@@ -60,25 +60,29 @@ tab shows all `ROWS` rows. `BENCH_JSON=<file>` writes the results as JSON.
 ## Results
 
 Apple M5 Max, Node 24.18 and Chromium 149, 8 rounds × 20 iterations, at
-#3206 (`036063e75f`).
+#3212 (`513a8091d0`).
 
 | Rows | Step | Lane | Node: tab busy (ms) | Node: wall (ms) | Chromium: tab busy (ms) | Chromium: wall (ms) |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 5,000 | reply | page | 2.28 | 4.55 | 1.97 | 3.90 |
-| 5,000 | reply | worker | 0.91 | 4.31 | 0.76 | 3.62 |
-| 5,000 | restore | page | 1.34 | 4.30 | 1.22 | 2.75 |
-| 5,000 | restore | worker | 1.00 | 4.57 | 0.83 | 2.90 |
-| 20,000 | reply | page | 9.40 | 19.16 | 8.56 | 16.80 |
-| 20,000 | reply | worker | 3.59 | 17.19 | 2.93 | 14.60 |
-| 20,000 | restore | page | 4.72 | 15.47 | 4.12 | 10.15 |
-| 20,000 | restore | worker | 3.55 | 16.98 | 2.69 | 11.18 |
+| 5,000 | reply | page | 2.35 | 4.72 | 2.04 | 4.00 |
+| 5,000 | reply | worker | 0.94 | 4.36 | 0.71 | 3.77 |
+| 5,000 | restore | page | 1.36 | 4.37 | 1.12 | 2.45 |
+| 5,000 | restore | worker | 1.02 | 4.30 | 0.82 | 2.50 |
+| 20,000 | reply | page | 9.32 | 19.46 | 8.57 | 16.80 |
+| 20,000 | reply | worker | 3.53 | 17.34 | 2.98 | 15.13 |
+| 20,000 | restore | page | 4.77 | 16.24 | 4.25 | 10.48 |
+| 20,000 | restore | worker | 3.58 | 15.56 | 2.75 | 10.02 |
 
 Tab schema calls are 1 for `page` and 0 for `worker` throughout.
 
-- Validating in the worker saves the tab 60–66% of its busy time on a reply
+- Validating in the worker saves the tab 60–65% of its busy time on a reply
   and 25–35% on a restore. Since #3204 the worker sends a value JSON keeps
-  exactly as JSON text, which the tab parses, and since #3206 it checks a
-  value it validated for that only once.
+  exactly as JSON text, which the tab parses. Since #3206 it checks a reply
+  it validated for that only once, and since #3212 a restored value too.
+- A restore now takes no longer from start to shown in the worker lane than in
+  the page lane. Before #3212 the worker walked a restored value twice, once
+  to check a clone keeps it and once to check JSON does, which made it 1.0 to
+  1.5 ms slower at 20,000 rows.
 - What a 5,000-row reply costs, each part timed alone in Node:
   - in the worker: Zod's parse 0.18 ms, checking that JSON keeps the value
     0.61 ms, and writing its text 0.50 ms;
