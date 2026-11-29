@@ -737,6 +737,23 @@ describe('octane/data replies validated by the owner', () => {
 		expect(calls).toEqual(['worker', 'worker', 'worker']);
 	});
 
+	it('gives the value to another tab holding a read whose input JSON would change, such as a Date', async () => {
+		let hour = 10;
+		const { stores, read: meeting } = served(
+			() => ({ start: `2026-11-24T${hour++}:00:00Z` }),
+			(at) => at,
+			{ count: 2 },
+		);
+		const [first, second] = stores as [DataStore, DataStore];
+		const day = { on: new Date('2026-11-24T00:00:00Z') };
+		const there = await observed(second.read(meeting, day));
+		const here = first.read(meeting, day);
+		await observed(here);
+		await here.refresh();
+		// The other tab finds the read by its input, so the message carries the Date as it came.
+		await vi.waitFor(() => expect(there().start).toBe('2026-11-24T12:00:00Z'));
+	});
+
 	it('leaves a value the trip would change to the page’s own validator, such as a class instance', async () => {
 		const {
 			stores,
