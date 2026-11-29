@@ -3606,8 +3606,10 @@ function materializeScopedForList(
 	const previous = record?.componentProps as UniversalForListInputs | null | undefined;
 	if (
 		previous != null &&
-		sameForRowDeps(previous.items, items) &&
-		sameForRowDeps(previous.deps, list.memoDeps!)
+		// The closed-over values first: a few, and when they changed every row
+		// renders anyway, so the items need no comparing.
+		sameForRowDeps(previous.deps, list.memoDeps!) &&
+		sameForRowDeps(previous.items, items)
 	) {
 		const retained = retainCommittedOwner(parent, record!);
 		if (retained !== null) return retained;
