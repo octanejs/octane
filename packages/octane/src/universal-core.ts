@@ -3586,6 +3586,7 @@ const NOT_RENDERED_ROW: unique symbol = Symbol('not rendered');
 
 // The memoized list whose rows are being materialized inside its own scope.
 let SCOPED_FOR_LIST: UniversalForValue | null = null;
+const FOR_LIST_OUTPUT_PATH: readonly unknown[] = ['for-list-output'];
 
 // Every row of a memoized `@for` renders only from its item, its index and
 // the list's closed-over values (`materializeMemoForRow`). So a list whose
@@ -3621,7 +3622,9 @@ function materializeScopedForList(
 			return list;
 		},
 		null,
-		[...listPath, 'output'],
+		// The scope holds only this list: its rows need no longer path than that,
+		// and a short one keeps their claims as cheap as before.
+		FOR_LIST_OUTPUT_PATH,
 		record,
 		inputs,
 	);
