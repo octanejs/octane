@@ -17,6 +17,7 @@ const quick = args.includes('--quick');
 const ROUNDS = Number(args.find((arg) => /^\d+$/.test(arg)) ?? (quick ? 2 : 8));
 const ITERATIONS = quick ? 5 : 20;
 const COUNT = Number(process.env.ROWS ?? 5000);
+const TABS = Number(process.env.TABS ?? 1);
 const WIRE = wireFrom(args);
 
 const DIST = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +49,7 @@ try {
 		const { metrics } = await cdp.send('Performance.getMetrics');
 		return metrics.find((metric) => metric.name === 'TaskDuration')!.value;
 	};
-	await page.goto(`http://127.0.0.1:${port}/?count=${COUNT}&wire=${WIRE}`);
+	await page.goto(`http://127.0.0.1:${port}/?count=${COUNT}&tabs=${TABS}&wire=${WIRE}`);
 	await page.waitForFunction(() => '__bench' in globalThis);
 
 	for (let index = 0; index < ROUNDS; index++) {
@@ -80,6 +81,7 @@ try {
 		title: `Chromium ${browser.version()}`,
 		wire: WIRE,
 		count: COUNT,
+		tabs: TABS,
 		rounds: ROUNDS,
 		iterations: ITERATIONS,
 		workers,
