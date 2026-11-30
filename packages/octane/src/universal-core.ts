@@ -637,6 +637,12 @@ interface UniversalForRowInputs {
 	readonly deps: readonly unknown[];
 }
 
+/** The items and row inputs a memoized `@for` list last rendered from (its scope's componentProps). */
+interface UniversalForListInputs {
+	readonly items: readonly unknown[];
+	readonly deps: readonly unknown[];
+}
+
 export interface UniversalTryValue {
 	readonly $$kind: typeof UNIVERSAL_TRY;
 	readonly body: () => UniversalRenderable;
@@ -3578,6 +3584,54 @@ function materializeMemoForRow(
 
 const NOT_RENDERED_ROW: unique symbol = Symbol('not rendered');
 
+// The memoized list whose rows are being materialized inside its own scope.
+let SCOPED_FOR_LIST: UniversalForValue | null = null;
+const FOR_LIST_OUTPUT_PATH: readonly unknown[] = ['for-list-output'];
+
+// Every row of a memoized `@for` renders only from its item, its index and
+// the list's closed-over values (`materializeMemoForRow`). So a list whose
+// items and closed-over values all match the last commit keeps every row,
+// and its scope is adopted wholesale, as an unchanged component subtree is:
+// the rows are neither visited here nor walked again by the commit. The items
+// are compared one by one against a copy, so an array changed in place still
+// renders its new items.
+function materializeScopedForList(
+	list: UniversalForValue,
+	items: readonly unknown[],
+	path: readonly unknown[],
+): BlueprintNode[] {
+	const parent = CURRENT_OWNER!;
+	const listPath = [...path, 'for-list'];
+	const record = findClaimableChildRecord(parent, null, listPath, null) ?? null;
+	const previous = record?.componentProps as UniversalForListInputs | null | undefined;
+	if (
+		previous != null &&
+		// The closed-over values first: a few, and when they changed every row
+		// renders anyway, so the items need no comparing.
+		sameForRowDeps(previous.deps, list.memoDeps!) &&
+		sameForRowDeps(previous.items, items)
+	) {
+		const retained = retainCommittedOwner(parent, record!);
+		if (retained !== null) return retained;
+	}
+	const inputs: UniversalForListInputs = { items: items.slice(), deps: list.memoDeps! };
+	return materializeScoped(
+		parent,
+		listPath,
+		null,
+		() => {
+			SCOPED_FOR_LIST = list;
+			return list;
+		},
+		null,
+		// The scope holds only this list: its rows need no longer path than that,
+		// and a short one keeps their claims as cheap as before.
+		FOR_LIST_OUTPUT_PATH,
+		record,
+		inputs,
+	);
+}
+
 function materializeScoped(
 	parent: DraftOwner,
 	path: readonly unknown[],
@@ -3588,7 +3642,7 @@ function materializeScoped(
 	// A record the caller already claimed (null: none to claim), and the row
 	// inputs a memoized `@for` row renders from.
 	claimed?: UniversalOwnerRecord | null,
-	rowInputs?: UniversalForRowInputs,
+	rowInputs?: UniversalForRowInputs | UniversalForListInputs,
 ): BlueprintNode[] {
 	const attempt = currentAttempt();
 	const universalIdCheckpoint = attempt.nextUniversalId;
@@ -4038,6 +4092,18 @@ function materializeValue(
 			list.componentScope === true &&
 			currentAttempt().root.driverCapabilities().templateProgramRuns === true &&
 			CURRENT_OWNER?.visibility === 'visible';
+		if (SCOPED_FOR_LIST === list) {
+			SCOPED_FOR_LIST = null;
+		} else if (
+			list.memoDeps !== undefined &&
+			list.empty === null &&
+			!list.ownerless &&
+			!compilerTemplateTree &&
+			!compilerComponentScope &&
+			Array.isArray(list.items)
+		) {
+			return materializeScopedForList(list, list.items, path);
+		}
 		if (
 			list.ownerless &&
 			list.compact &&

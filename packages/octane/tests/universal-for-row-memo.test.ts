@@ -71,6 +71,47 @@ describe('universal @for row memo', () => {
 		root.unmount();
 	});
 
+	it('renders the items of an array changed in place when unrelated parent state changes', () => {
+		const reads = new Map<string, number>();
+		const rows = ['a', 'b'].map((id) => countedRow(id, id.toUpperCase(), reads));
+		const selected: string[] = [];
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		let api!: { tick(): void; setRows(rows: unknown[]): void };
+		const props = {
+			rows,
+			prefix: 'p:',
+			select: (value: string) => selected.push(value),
+			expose: (value: typeof api) => (api = value),
+		};
+		root.render(MemoRows, props);
+		const before = hosts(container);
+
+		// Nothing changed: the rows, their output and their handlers stay.
+		flushUniversalSync(() => api.tick());
+		expect(hosts(container)).toEqual(before);
+		expect(hosts(container)[0]).toBe(before[0]);
+		container.dispatchEvent(hosts(container)[1], 'tap', undefined);
+		expect(selected).toEqual(['p:b']);
+
+		// The same array, changed in place: the next render shows what it holds now.
+		rows[1] = countedRow('b', 'B2', reads, true);
+		rows.push(countedRow('c', 'C', reads));
+		flushUniversalSync(() => api.tick());
+		expect(hosts(container).map((host) => host.props.id)).toEqual(['a', 'b', 'c']);
+		expect(hosts(container)[0]).toBe(before[0]);
+		expect(hosts(container)[1].props.class).toBe('row on');
+		expect(hosts(container)[1].children[0].props.value).toBe('B2');
+		expect(hosts(container)[2].children[0].props.value).toBe('C');
+
+		rows.splice(0, 1);
+		flushUniversalSync(() => api.tick());
+		expect(hosts(container).map((host) => host.props.id)).toEqual(['b', 'c']);
+		container.dispatchEvent(hosts(container)[1], 'tap', undefined);
+		expect(selected).toEqual(['p:b', 'p:c']);
+		root.unmount();
+	});
+
 	it('re-renders rows when a captured value changes so handlers read it', () => {
 		const reads = new Map<string, number>();
 		const rows = ['a', 'b'].map((id) => countedRow(id, id, reads));

@@ -5,7 +5,7 @@
 This remains an implementation experiment, not a
 release or merge recommendation. The [API guide](signals.md)
 describes the consolidated contract; the
-[accepted plan](plans/2026-08-27-experimental-scoped-async-signals-plan.md)
+[accepted plan](https://github.com/octanejs/octane/blob/d94b3448ec694f5d2f76d975befd8f26e4d5b2e3/docs/plans/2026-08-27-experimental-scoped-async-signals-plan.md)
 records the broader acceptance gates. The author has marked
 [PR 877](https://github.com/octanejs/octane/pull/877) ready so required CI can run.
 No packages have been published.
