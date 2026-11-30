@@ -309,16 +309,20 @@ if (ready) {
 			{ setup: true },
 		));
 	if (served) {
-		const playwright = (args) =>
-			run('npx', ['playwright', 'test', ...args, '--workers=2'], {
-				cwd: tests,
-				env: { ...env, PLAYGROUND_SERVED: '1' },
-			});
+		// Playwright empties its output directory as a run starts, so each run
+		// writes its own under test-results, or the leak run would delete the
+		// failed spec run's traces before CI uploads them.
+		const playwright = (output, args) =>
+			run(
+				'npx',
+				['playwright', 'test', ...args, '--workers=2', '--output', `test-results/${output}`],
+				{ cwd: tests, env: { ...env, PLAYGROUND_SERVED: '1' } },
+			);
 		const projects = PROJECTS.flatMap((project) => ['--project', project]);
 		await step(`Run the ${PROJECTS.join(' and ')} specs`, () =>
-			playwright([...SPECS, ...projects]),
+			playwright('specs', [...SPECS, ...projects]),
 		);
-		await step('Run the leak specs', () => playwright([LEAK_SPEC, ...projects]));
+		await step('Run the leak specs', () => playwright('leaks', [LEAK_SPEC, ...projects]));
 		await stop();
 	}
 }
