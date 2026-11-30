@@ -23,6 +23,7 @@ const quick = args.includes('--quick');
 const ROUNDS = Number(args.find((arg) => /^\d+$/.test(arg)) ?? (quick ? 2 : 8));
 const ITERATIONS = quick ? 5 : 20;
 const COUNT = Number(process.env.ROWS ?? 5000);
+const TABS = Number(process.env.TABS ?? 1);
 const WIRE = wireFrom(args);
 
 function startWorker(validate: boolean): Link & { worker: Worker } {
@@ -59,7 +60,7 @@ const measure: Measure<Sample> = async (run) => {
 const links = { page: startWorker(false), worker: startWorker(true) } satisfies Record<Lane, Link>;
 for (let index = 0; index < ROUNDS; index++) {
 	for (const lane of index % 2 ? [...LANES].reverse() : LANES) {
-		add(lane, 'reply', await replies(links[lane], ITERATIONS, measure));
+		add(lane, 'reply', await replies(links[lane], ITERATIONS, measure, TABS));
 		add(lane, 'restore', await restores(links[lane], ITERATIONS, measure));
 	}
 }
@@ -72,6 +73,7 @@ report({
 	title: 'Node',
 	wire: WIRE,
 	count: COUNT,
+	tabs: TABS,
 	rounds: ROUNDS,
 	iterations: ITERATIONS,
 	workers,

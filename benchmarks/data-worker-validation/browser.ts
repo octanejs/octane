@@ -10,6 +10,7 @@ import { replies, restores, type Link, type Measure } from './steps.ts';
 
 const search = new URLSearchParams(location.search);
 const count = Number(search.get('count'));
+const tabs = Number(search.get('tabs') ?? 1);
 
 function startWorker(validate: boolean): Link {
 	const wire = search.get('wire') ?? 'none';
@@ -46,6 +47,8 @@ const measure: Measure<{ wall: number; pageCalls: number }> = async (run) => {
 const links = { page: startWorker(false), worker: startWorker(true) } satisfies Record<Lane, Link>;
 (globalThis as Record<string, unknown>).__bench = {
 	step: (lane: Lane, step: Step, iterations: number) =>
-		(step === 'reply' ? replies : restores)(links[lane], iterations, measure),
+		step === 'reply'
+			? replies(links[lane], iterations, measure, tabs)
+			: restores(links[lane], iterations, measure),
 	stats: (lane: Lane) => links[lane].ask({ calls: true }),
 };

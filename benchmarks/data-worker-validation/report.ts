@@ -63,12 +63,15 @@ export function report(options: {
 	title: string;
 	wire?: string;
 	count: number;
+	/** How many tabs observe the read in a reply step; 1 unless `TABS` sets it. */
+	tabs?: number;
 	rounds: number;
 	iterations: number;
 	workers: Record<Lane, WorkerStats>;
 }): void {
 	const { title, count, rounds, iterations, workers } = options;
 	const wire = options.wire ?? 'none';
+	const tabs = options.tabs ?? 1;
 	const rowsOut = STEPS.flatMap((step) =>
 		LANES.map((lane) => {
 			const { busy, wall, pageCalls } = results[lane][step];
@@ -76,7 +79,7 @@ export function report(options: {
 		}),
 	);
 	console.log(
-		`data-worker-validation (${title}, wire: ${wire}): ${count} rows, ${rounds} rounds × ${iterations} iterations, median of round medians\n`,
+		`data-worker-validation (${title}, wire: ${wire}): ${count} rows, ${tabs} tab${tabs === 1 ? '' : 's'}, ${rounds} rounds × ${iterations} iterations, median of round medians\n`,
 	);
 	console.log('| Step | Lane | Tab schema calls | Tab busy (ms) | Wall (ms) | Busy ÷ page |');
 	console.log('| --- | --- | ---: | ---: | ---: | ---: |');
@@ -94,17 +97,20 @@ export function report(options: {
 				: `\nReply text: ${Math.round(workers.page.replyChars / workers.page.replies)} characters per reply.`),
 	);
 
-	// The work contract: the worker lane's tab never runs the schema; the page lane's runs it once per value.
+	// The work contract: the worker lane's tabs never run the schema; in the page lane, each
+	// tab that shows a value runs it once.
 	for (const step of STEPS) {
 		const page = results.page[step].pageCalls[0];
 		const worker = results.worker[step].pageCalls[0];
-		if (page !== 1 || worker !== 0)
+		const each = step === 'reply' ? tabs : 1;
+		if (page !== each || worker !== 0)
 			throw new Error(
-				`${step}: expected tab schema calls page 1, worker 0; got ${page}, ${worker}`,
+				`${step}: expected tab schema calls page ${each}, worker 0; got ${page}, ${worker}`,
 			);
 	}
-	// And the worker runs it once per value only when it validates: a first load, then each step's iterations.
-	const expected = rounds * (1 + STEPS.length * iterations);
+	// And the worker runs it once per value only when it validates: each tab's first load, then
+	// each step's iterations.
+	const expected = rounds * (tabs + STEPS.length * iterations);
 	if (workers.page.calls !== 0 || workers.worker.calls !== expected)
 		throw new Error(
 			`expected worker schema calls page 0, worker ${expected}; got ${workers.page.calls}, ${workers.worker.calls}`,
@@ -112,6 +118,6 @@ export function report(options: {
 	if (process.env.BENCH_JSON)
 		writeFileSync(
 			process.env.BENCH_JSON,
-			JSON.stringify({ runtime: title, wire, count, rows: rowsOut, workers }, null, 2),
+			JSON.stringify({ runtime: title, wire, count, tabs, rows: rowsOut, workers }, null, 2),
 		);
 }

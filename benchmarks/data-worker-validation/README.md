@@ -37,6 +37,7 @@ node benchmarks/data-worker-validation/run.mjs --quick      # 2 rounds × 5 iter
 node benchmarks/data-worker-validation/run.mjs --wire=json  # replies over the wire, JSON where exact
 node benchmarks/data-worker-validation/run.mjs --wire=devalue
 ROWS=20000 node benchmarks/data-worker-validation/run.mjs 4
+TABS=3 node benchmarks/data-worker-validation/run.mjs     # three tabs hold the read
 ```
 
 `run.mjs` bundles both runtimes' threads with esbuild, with `octane/data` from
@@ -102,6 +103,36 @@ Tab schema calls are 1 for `page` and 0 for `worker` throughout.
   bytes, than the same rows from `JSON.parse`. Text does not have the problem,
   since `JSON.parse` in the tab builds its lists packed.
 - Neither step includes network time, which in an app usually dwarfs both.
+
+## Other tabs
+
+With `TABS=n`, the reply step opens `n` replicas, which all observe the read,
+and refreshes it in the first. It ends once every tab shows the new value: the
+first takes it as its reply, and the others as the message the worker sends
+each tab holding the read. The restore step keeps one tab. All the tabs share
+the runtime's one tab thread, so their work runs one after another, and tab
+busy is all of it. In browsers, each tab would have its own thread. The
+contract becomes `n` tab schema calls per reply in the page lane, and in the
+worker one more call per round for each tab's first load.
+
+Apple M5 Max, Node 24.18 and Chromium 149, 8 rounds × 20 iterations, 3 tabs,
+reply step, the mean of two runs at `bd1f5eb5f7`:
+
+| Rows | Lane | Node: tab busy (ms) | Node: wall (ms) | Chromium: tab busy (ms) | Chromium: wall (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 5,000 | page | 7.94 | 10.06 | 7.54 | 9.00 |
+| 5,000 | worker | 3.94 | 7.72 | 3.74 | 6.43 |
+| 20,000 | page | 34.23 | 39.03 | 30.79 | 35.46 |
+| 20,000 | worker | 19.39 | 34.86 | 14.24 | 26.73 |
+
+- Validating in the worker saves the tabs 43–54% of their busy time, less
+  than the 60–65% one tab saves. Each worker-lane tab parses the value's text
+  and stores it, which validation does not save.
+- #3212 proves the value JSON-exact once for every tab and writes its text
+  once, where before it did both once per other tab. Against its parent
+  (`a363b1d287`) this changes neither time beyond run-to-run noise, in either
+  runtime. The worker's share runs while the tabs parse, and the tabs, one
+  after another on one thread, take longer.
 
 ## Over the wire
 
