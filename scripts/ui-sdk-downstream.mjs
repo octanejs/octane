@@ -151,15 +151,38 @@ function upstreamEnvironment() {
 	};
 }
 
+// New overrides make pnpm resolve every package again, and so check trustPolicy
+// on versions UI SDK's frozen install never rechecks, such as chokidar@4.0.3.
+// Exempt exactly the versions its lockfile pins: pnpm reads only the first
+// exclusion that names a package, so each name lists all of its versions.
+function lockfilePins() {
+	const lockfile = readFileSync(path.join(checkout, 'pnpm-lock.yaml'), 'utf8');
+	const packages = lockfile.split(/^packages:\n/m)[1].split(/^\S/m)[0];
+	const pins = new Map();
+	for (const [, name, pin] of packages.matchAll(
+		/^ {2}'?((?:@[^@/\s]+\/)?[^@\s']+)@([^\s':]+)'?:$/gm,
+	)) {
+		pins.set(name, [...(pins.get(name) ?? []), pin]);
+	}
+	return [...pins].map(([name, list]) => `  - ${JSON.stringify(`${name}@${list.join(' || ')}`)}`);
+}
+
 // Overrides swap in the tarball and the @tsrx pair this checkout builds with.
-// Every other package still resolves under UI SDK's minimumReleaseAge and
+// Every package they newly resolve still passes UI SDK's minimumReleaseAge and
 // trustPolicy; a local tarball is not a registry package, so neither applies.
 function installUpstream(env, archive, versions) {
 	const workspaceFile = path.join(checkout, 'pnpm-workspace.yaml');
 	const workspace = readFileSync(workspaceFile, 'utf8');
-	assert.doesNotMatch(workspace, /^overrides:/m, 'UI SDK now has overrides; merge into them.');
+	assert.doesNotMatch(
+		workspace,
+		/^(overrides|trustPolicyExclude):/m,
+		'UI SDK now sets overrides or trustPolicyExclude; merge into them.',
+	);
 	const overrides = { octane: `file:${archive}`, ...versions.tsrx };
-	writeFileSync(workspaceFile, `${workspace}\n${renderPackedExampleWorkspace(overrides)}`);
+	writeFileSync(
+		workspaceFile,
+		`${workspace}\n${renderPackedExampleWorkspace(overrides)}trustPolicyExclude:\n${lockfilePins().join('\n')}\n`,
+	);
 	run('pnpm', ['install', '--no-frozen-lockfile'], { cwd: checkout, env });
 
 	const installed = (name) => version(path.join(checkout, 'node_modules', name));
