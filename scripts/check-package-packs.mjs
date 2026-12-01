@@ -69,6 +69,7 @@ import { LYNX_TOOLCHAIN_LANES } from '../packages/rspeedy-plugin-octane/src/tool
 import {
 	assertRequiredPublicValueExports,
 	REQUIRED_PUBLIC_VALUE_EXPORTS,
+	TSRX_SOURCE_SUBPATHS,
 } from '../packages/octane/scripts/verify-dist.mjs';
 
 const privatePackScaffolds = new Set(['@octanejs/lynx', '@octanejs/rspeedy-plugin']);
@@ -1114,6 +1115,7 @@ export function renderProbe() {
 					'./signals/core',
 					'./data/manifest',
 					'./data/client',
+					...TSRX_SOURCE_SUBPATHS,
 				].includes(subpath),
 		)
 		.map((subpath) => [subpath, subpath === '.' ? 'octane' : `octane/${subpath.slice(2)}`]);
@@ -1139,6 +1141,30 @@ process.stdout.write(JSON.stringify(result));`,
 	);
 	for (const [subpath, specifier] of packedRuntimeSpecifiers) {
 		assertRequiredPublicValueExports(subpath, packedRuntimeExports[specifier]);
+	}
+	// Entries that ship `.tsrx` source load through the package's own
+	// server-script loader, the way a Node server imports them.
+	for (const subpath of TSRX_SOURCE_SUBPATHS) {
+		const specifier = `octane/${subpath.slice(2)}`;
+		const names = JSON.parse(
+			execFileSync(
+				process.execPath,
+				[
+					'--import',
+					'octane/compiler/register',
+					'--input-type=module',
+					'-e',
+					`process.stdout.write(JSON.stringify(Object.keys(await import(${JSON.stringify(specifier)}))));`,
+				],
+				{
+					cwd: consumerDirectory,
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'inherit'],
+					timeout: 30_000,
+				},
+			),
+		);
+		assertRequiredPublicValueExports(subpath, names);
 	}
 	const bindingEntry = consumerRequire.resolve('@octanejs/hook-form');
 	const peerRuntime = realpathSync(createRequire(bindingEntry).resolve('octane'));

@@ -950,6 +950,7 @@ const SUITES = [
 		cwd: 'router-data',
 		servers: [
 			{ filter: 'octane-floor-router-data-bench', port: 5341 },
+			{ filter: 'octane-router-router-data-bench', port: 5347 },
 			{ filter: 'octane-remix-router-data-bench', port: 5342 },
 			{ filter: 'octane-tanstack-router-data-bench', port: 5343 },
 			{ filter: 'react-router-data-bench', port: 5344 },

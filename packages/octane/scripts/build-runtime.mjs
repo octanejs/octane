@@ -12,7 +12,7 @@
 //   dist/cjs/   CommonJS for require(). Node evaluates these unbundled, so each
 //               module reads the environment once instead (compile-node-env.mjs).
 import { build } from 'esbuild';
-import { readFileSync, readdirSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,10 +114,20 @@ export async function buildPublishedRuntime(packageDir) {
 				!file.startsWith(`compiler${sep}`),
 		)
 		.map((file) => join(src, file));
+	// `.tsrx` modules ship as source, with their `.tsrx.d.ts` declarations: the
+	// application's toolchain compiles them like its own components, for the
+	// browser and for the server.
+	const tsrxSources = readdirSync(src, { recursive: true }).filter(
+		(file) => file.endsWith('.tsrx') || file.endsWith('.tsrx.d.ts'),
+	);
 	for (const [outdir, compileEnvironment] of [
 		[dist, false],
 		[join(dist, 'node'), true],
 	]) {
+		for (const file of tsrxSources) {
+			mkdirSync(dirname(join(outdir, file)), { recursive: true });
+			cpSync(join(src, file), join(outdir, file));
+		}
 		await build({
 			entryPoints,
 			outdir,
