@@ -63,6 +63,8 @@ export interface HostClock {
 	schedule(callback: () => void, delay: number, frame: boolean): HostClockTimer;
 	/** Run one callback that is already due, without moving time. act() drains these. */
 	step(): boolean;
+	/** Producer units one host task admits, or 0 to keep the time budget. */
+	budgetUnits: number;
 }
 
 /**
