@@ -273,10 +273,6 @@ These parts of the RFC are still planned:
   (RFC Q4), devalue-typed loader data (Q3), `prerender` loaders, a devtools
   panel over `router.inspect()`, and migration guides from the React Router and
   TanStack Router ports.
-- **Known issue:** a layout that reads `useNavigation()` above the outlet's
-  boundary shows that boundary's fallback on a loading navigation, instead of
-  holding the screen. The engine defect behind it is
-  [#3221](https://github.com/octanejs/octane/issues/3221).
 - **Performance:** the `router-data` benchmark's `octane-router` target matches
   `octane-floor` on every request and wave count, but not yet its CPU time on
   synchronous navigations or its bundle size (RFC section 10).

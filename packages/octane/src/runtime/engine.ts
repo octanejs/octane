@@ -2259,12 +2259,11 @@ export function runUrgent<A>(fn: (arg: A) => void, arg: A): void {
 }
 
 /**
- * An urgent update moves a waiting block onto the microtask flush, transition
- * work included. A pending cue does not: outside a flush, the block renders its
- * cue in the microtask flush over its committed cells and keeps its transition
+ * An urgent update or a pending cue queues a waiting block on the microtask
+ * flush, which renders it over its committed cells and keeps its transition
  * render for the task, in whichever order the two arrive (renderTransitionCue).
- * The cue therefore commits the previous transition state, as React renders
- * `isPending` in an urgent lane before the transition lane.
+ * The urgent render therefore commits the previous transition state, as React
+ * renders urgent lanes before the transition lane (#3221).
  */
 export function upgradeTransitionBlock(
 	block: Block,
@@ -2284,26 +2283,25 @@ export function upgradeTransitionBlock(
 				scheduled = true;
 				queueMicrotask(flush);
 			}
-		} else if (!waiting && block.pendingMode === 'transition') {
-			// A block queued for an urgent update renders this work with it, as it
-			// would after the work started waiting.
+		} else if (!waiting) {
+			// The work waits for the task even when an urgent update queued the
+			// block first: the drain decides whether to render the two apart.
 			TRANSITION_QUEUE.push(block);
 			scheduleTransitionTask();
 		}
 		return;
 	}
 	if (mode !== 'urgent' && !cue) return;
-	const index = TRANSITION_QUEUE.indexOf(block);
-	if (index === -1) return;
-	TRANSITION_QUEUE.splice(index, 1);
+	if (TRANSITION_QUEUE.indexOf(block) === -1) return;
+	// The block stays waiting: the drain renders the urgent update over its
+	// committed cells and leaves the transition work for the task, or takes the
+	// work over when the two cannot be split (splitTransitionCue).
 	QUEUE.push(block);
 	if (!scheduled) {
 		scheduled = true;
 		queueMicrotask(flush);
 		markDiscreteFlush();
 	}
-	// Nothing is left for the task: retire it. Waiting completions keep a task.
-	if (TRANSITION_QUEUE.length === 0) adoptTransitionQueue();
 }
 
 export function scheduleTransitionTask(): void {
@@ -2522,6 +2520,8 @@ function sortRenderWave(wave: Block[], drainId: number): Block[] {
 		next += above + 1;
 	}
 	wave.sort(compareWaveOrder);
+	// Only startTransition creates transition-priority work, and it installs the driver.
+	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.placeUrgent(wave);
 	return wave;
 }
 

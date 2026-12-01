@@ -286,7 +286,6 @@ describe('octane/router features', () => {
 		router!.afterNavigate((e) => seen.push('after:' + e.to.pathname));
 		void router!.navigate('/list');
 		await settle();
-		expect($('.root')?.getAttribute('data-nav')).toBe('loading');
 		expect(seen).toEqual(['before:/list', 'on:/list']);
 		expect($('.home')).not.toBeNull();
 		await act(async () => {
@@ -407,13 +406,17 @@ describe('octane/router features', () => {
 	}
 
 	it('holds the screen while a changed search dep loads, and reuses its entry on return', async () => {
-		const { log, settleLoad } = await slowList(views.QuietRoot);
+		// The root layout reads useNavigation() above the outlet's boundary (#3221).
+		const { log, settleLoad } = await slowList(views.Root);
 		await act(() => void router!.navigate('/slow?page=3'));
-		// The page-2 screen stays committed while page 3 loads.
+		// The page-2 screen stays committed while page 3 loads, under the loading state.
+		expect($('.root')?.getAttribute('data-nav')).toBe('loading');
 		expect($('.list')?.textContent).toBe('two');
+		expect(($('.list') as HTMLElement).style.display).toBe('');
 		expect($('.root-pending')).toBeNull();
 		await settleLoad(3, ['three']);
 		expect($('.list')?.textContent).toBe('three');
+		expect($('.root')?.getAttribute('data-nav')).toBe('idle');
 		await act(() => router!.navigate('/slow?page=2'));
 		await settle();
 		expect($('.list')?.textContent).toBe('two');
@@ -563,7 +566,7 @@ describe('octane/router features', () => {
 			scopeKey: 'router-entry-redirect',
 			routes: [
 				route('/', {
-					component: views.QuietRoot,
+					component: views.Root,
 					children: [
 						route('start', {
 							beforeLoad: () => {

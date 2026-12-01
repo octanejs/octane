@@ -200,7 +200,12 @@ function mountStateProbe() {
 		expose: (next: (value: number) => void) => (setValue = next),
 		onCommit: (entry: string) => log.push(entry),
 	});
-	return { container, log, set: (value: number) => setValue(value) };
+	return {
+		container,
+		log,
+		set: (value: number | ((previous: number) => number)) =>
+			(setValue as (next: number | ((previous: number) => number)) => void)(value),
+	};
 }
 
 describe('startTransition from async code', () => {
@@ -229,17 +234,19 @@ describe('startTransition from async code', () => {
 		expect(probe.log).toEqual(['0', '1', 'task']);
 	});
 
-	it('flushes a waiting transition with an urgent update to the same component', async () => {
+	it('commits an urgent update before the waiting transition on the same component', async () => {
 		const probe = mountStateProbe();
 
 		postTask(() => probe.log.push('task'));
 		await Promise.resolve();
 		startTransition(() => probe.set(1));
-		probe.set(2);
-		await untilTasks(() => probe.log.includes('task'));
+		probe.set((value) => value + 2);
+		await untilTasks(() => probe.log.includes('3'));
 
-		expect(probe.log).toEqual(['0', '2', 'task']);
-		expect(probe.container.textContent).toBe('2');
+		// React's processUpdateQueue: the urgent render skips the transition's
+		// update, and the transition's render rebases the urgent one onto it.
+		expect(probe.log).toEqual(['0', '2', 'task', '3']);
+		expect(probe.container.textContent).toBe('3');
 	});
 
 	it('commits a renderer event during an async Action without admitting an unrelated transition', async () => {
@@ -359,27 +366,27 @@ describe('pending cues commit before the transition they announce', () => {
 		expect(log).toEqual(['button pending', 'task', 'button idle']);
 	});
 
-	it('drops isPending in a later task after an urgent update takes over the waiting transition', async () => {
+	it('drops isPending with the transition after an urgent update to its component', async () => {
 		const log: string[] = [];
-		let setPanel!: (value: number) => void;
+		let setPanel!: (value: number | ((previous: number) => number)) => void;
 		const { container } = mountWith(PendingPanel, {
-			expose: (next: (value: number) => void) => (setPanel = next),
+			expose: (next: (value: number) => void) => (setPanel = next as typeof setPanel),
 			onCommit: (entry: string) => log.push(entry),
 			onPress: (start: (fn: () => void) => void) => {
 				postTask(() => log.push('task'));
 				start(() => setPanel(1));
-				// The urgent update renders the panel now, so nothing is left for the task.
-				setPanel(2);
+				// The urgent update renders the panel now, without the transition's update.
+				setPanel((value) => value + 2);
 			},
 		});
 		log.length = 0;
 
 		(container.querySelector('button') as HTMLButtonElement).click();
-		await untilTasks(() => log.includes('button idle'));
+		await untilTasks(() => log.includes('panel 3'));
 
-		// The transition's falling edge is still transition work, so it waits for the task.
-		expect(log).toEqual(['button pending', 'panel 2', 'task', 'button idle']);
-		expect(container.textContent).toBe('idlepanel 2');
+		// The transition's falling edge renders with its update, in the task.
+		expect(log).toEqual(['button pending', 'panel 2', 'task', 'button idle', 'panel 3']);
+		expect(container.textContent).toBe('idlepanel 3');
 	});
 
 	it('keeps the previous content when the transition suspends after its cue committed', async () => {
@@ -552,13 +559,13 @@ describe('a pending cue in the component that holds the transition update', () =
 		await flushMicrotasks();
 		expect(tabs.log).toEqual(['a pending']);
 
-		// The urgent update renders the waiting transition with it, applying the
-		// transition's update first, as React's rebasing does.
+		// The urgent render skips the waiting transition's update; the transition's
+		// render then applies both in order, as React's rebasing does.
 		tabs.controls().setTab((tab) => `${tab}!`);
 		await untilTasks(() => tabs.log.includes('b! idle'));
 
 		// isPending still falls with the transition lane, in the task.
-		expect(tabs.log).toEqual(['a pending', 'b! pending', 'task', 'b! idle']);
+		expect(tabs.log).toEqual(['a pending', 'a! pending', 'task', 'b! idle']);
 		expect(tabs.text()).toBe('b! idle');
 	});
 
@@ -567,21 +574,22 @@ describe('a pending cue in the component that holds the transition update', () =
 		const tabs = mountTabs({ exposePanel: (next) => (setPanel = next) });
 		await Promise.resolve();
 
-		// The sibling keeps the first transition waiting while an urgent update
-		// takes this component's share of it.
+		// The urgent update commits first, and the transition then commits in its task.
 		startTransition(() => {
 			tabs.controls().setTab('b');
 			setPanel(1);
 		});
 		tabs.controls().setCount(1);
 		await flushMicrotasks();
-		expect(tabs.text()).toBe('b1 idle');
+		expect(tabs.text()).toBe('a1 idle');
+		await untilTasks(() => tabs.text() === 'b1 idle');
+		expect(tabs.container.textContent).toBe('b1 idlepanel 1');
 
 		tabs.log.length = 0;
 		tabs.controls().start(() => tabs.controls().setCount(2));
 		await untilTasks(() => tabs.log.includes('b2 idle'));
 
-		// The cue shows the urgent render's committed tab, not the value before it.
+		// The cue shows the transition's committed tab, not the value before it.
 		expect(tabs.log[0]).toBe('b1 pending');
 		expect(tabs.container.textContent).toBe('b2 idlepanel 1');
 	});

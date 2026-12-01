@@ -92,6 +92,7 @@ import {
 	dropTransitionRender,
 	holdsUnrenderedTransition,
 	discardHeldRoot,
+	placeUrgentBeforeTransitions,
 	queueTransitionBlock,
 	splitsTransitionCue,
 	splitTransitionCue,
@@ -548,6 +549,7 @@ export function ensureTransitionDrivers(): void {
 			holdsUnrendered: holdsUnrenderedTransition,
 			wake: wakeHeldTransitions,
 			discard: discardHeldRoot,
+			placeUrgent: placeUrgentBeforeTransitions,
 		};
 		installPendingSignalHost();
 	}

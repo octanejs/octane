@@ -112,14 +112,3 @@ export function Hosted(props: { router: import('octane/router').Router }) @{
 		<p class="app-pending">{'starting'}</p>
 	}
 }
-
-/** A root layout that reads no navigation state: see #3221. */
-export function QuietRoot() @{
-	<div class="root">
-		@try {
-			<Outlet />
-		} @pending {
-			<p class="root-pending">{'loading'}</p>
-		}
-	</div>
-}

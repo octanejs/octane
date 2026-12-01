@@ -87,7 +87,11 @@ describe('committed binding state', () => {
 		try {
 			await Promise.resolve();
 			(view.find('button') as HTMLButtonElement).click();
-			expect(seen).toEqual(['true:1']);
+			// The cue commits at once, without the transition's update, as React
+			// renders an urgent update before the transition lane (#3221).
+			expect(seen).toEqual(['true:0']);
+			await act(async () => {});
+			expect(view.find('button').textContent).toBe('true:1');
 		} finally {
 			view.unmount();
 		}
