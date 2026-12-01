@@ -103,7 +103,9 @@ export function installTestClock(options: TestClockOptions = {}): TestClock {
 		throw new RangeError(
 			`installTestClock: expected budgetUnits to be a whole number, got ${budgetUnits}.`,
 		);
-	let time = typeof performance === 'object' ? performance.now() : Date.now();
+	// Start on a whole millisecond, rounded up so time never runs backwards: on a
+	// fractional origin, delays added and subtracted again pick up float error.
+	let time = Math.ceil(typeof performance === 'object' ? performance.now() : Date.now());
 	const installedAt = time;
 	const dateAtInstall = Date.now();
 	// Whole milliseconds, as `Date.now()` is: callers treat dates as integers.
