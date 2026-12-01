@@ -302,56 +302,61 @@ export function createDataOwner(options: {
 	let validating = false;
 	/** The replies and frames whose values this owner validated. */
 	const validated = new WeakSet<object>();
-	/** The values this owner validated that JSON keeps exactly. */
+	/** What this owner validated that JSON keeps exactly: a reply, frame, restored value or preview. */
 	const exact = new WeakSet<object>();
+	/** The read replies in `exact` whose request's input JSON keeps exactly beside them. */
+	const exactBeside = new WeakSet<object>();
 	/** No objects: `jsonExact` reads it for a primitive, which it never adds. */
 	const NONE = new Set<object>();
-	/**
-	 * `value` through `schema`, where the result survives the trip to a tab
-	 * unchanged; `NOT` where it fails or would not, and the tab validates it,
-	 * reporting what was wrong. With `json`, for a value its message holds
-	 * beside no other object, a result JSON keeps exactly also survives the
-	 * trip, and is marked so the message goes as text without a second walk.
-	 */
-	const validate = async (
-		schema: StandardSchema<unknown, unknown>,
-		value: unknown,
-		json = false,
-	) => {
+	/** `value` through `schema`, or `NOT` where it fails, and the tab validates it, reporting what was wrong. */
+	const parsed = async (schema: StandardSchema<unknown, unknown>, value: unknown) => {
 		try {
-			const output = await parse(schema, value);
-			if (!json || !jsonExact(output, new Set())) return cloneable(output) ? output : NOT;
-			if (typeof output === 'object' && output) exact.add(output);
-			return output;
+			return await parse(schema, value);
 		} catch {
 			return NOT;
 		}
 	};
 	/**
-	 * Whether JSON keeps `value` exactly, from what `exact` knows: a value in
-	 * it, or, `depth` levels down, a plain object of JSON's primitives and at
-	 * most one such value. With one object on each level, none is reached twice.
+	 * `checked`, holding the schema outputs `outputs`, where they survive the
+	 * trip to a tab unchanged, or `null`. Where JSON keeps all of `checked`
+	 * exactly, that one walk proves it, and marks `checked` so its message goes
+	 * as text without a second. Each output is walked with what holds it: one
+	 * reached twice stays one object in a clone, but JSON would copy it. The
+	 * same walk goes on into `beside`, to prove JSON keeps it apart from `checked`.
 	 */
-	const known = (value: object, depth: number): boolean => {
-		if (exact.has(value)) return true;
-		if (!depth || Object.getPrototypeOf(value) !== Object.prototype) return false;
+	const survives = <T extends object>(
+		checked: T,
+		outputs: unknown[],
+		beside?: unknown,
+	): T | null => {
+		const seen = new Set<object>();
+		if (!jsonExact(checked, seen)) return outputs.every(cloneable) ? checked : null;
+		exact.add(checked);
+		if (beside !== undefined && jsonExact(beside, seen)) exactBeside.add(checked);
+		return checked;
+	};
+	/**
+	 * Whether JSON keeps `message` exactly, from what `exact` knows: JSON's
+	 * primitives beside at most one object, which `exact` holds.
+	 */
+	const known = (message: object): boolean => {
 		let held = false;
-		for (const key in value) {
-			const item = (value as Record<string, unknown>)[key];
+		for (const key in message) {
+			const item = (message as Record<string, unknown>)[key];
 			if (typeof item !== 'object' || item === null) {
 				if (!jsonExact(item, NONE)) return false;
-			} else if (held || !known(item, depth - 1)) return false;
+			} else if (held || !exact.has(item)) return false;
 			else held = true;
 		}
 		return true;
 	};
 	/** A read's reply as the tabs should take it: validated here, where the value survives the trip. */
-	const check = async (name: string, reply: DataReply): Promise<DataReply> => {
+	const check = async (name: string, reply: DataReply, input: unknown): Promise<DataReply> => {
 		const read = outputs.get(name);
 		if (!validating || !read || !reply.ok) return reply;
-		const value = await validate(read.output, reply.value, true);
-		if (value === NOT) return reply;
-		const checked: DataReply = { ...reply, value };
+		const value = await parsed(read.output, reply.value);
+		const checked = value === NOT ? null : survives({ ...reply, value }, [value], input);
+		if (!checked) return reply;
 		validated.add(checked);
 		return checked;
 	};
@@ -359,16 +364,20 @@ export function createDataOwner(options: {
 	const checkWrite = async (name: string, reply: DataReply): Promise<DataReply> => {
 		const write = writeContracts.get(name);
 		if (!validating || !write || !reply.ok) return reply;
-		const value = write.output ? await validate(write.output, reply.value) : reply.value;
+		const value = write.output ? await parsed(write.output, reply.value) : reply.value;
 		if (value === NOT) return reply;
+		// A write without an output schema passes its value on as it came, unchecked here.
+		const values = write.output ? [value] : [];
 		const refreshed = [];
 		for (const item of reply.refreshed ?? []) {
 			const read = outputs.get(item.name);
-			const fresh = read ? await validate(read.output, item.value) : NOT;
+			const fresh = read ? await parsed(read.output, item.value) : NOT;
 			if (fresh === NOT) return reply;
+			values.push(fresh);
 			refreshed.push({ ...item, value: fresh });
 		}
-		const checked: DataReply = { ...reply, value, refreshed };
+		const checked = survives({ ...reply, value, refreshed }, values);
+		if (!checked) return reply;
 		validated.add(checked);
 		return checked;
 	};
@@ -376,9 +385,9 @@ export function createDataOwner(options: {
 	const checkFrame = async (name: string, frame: FeedFrame): Promise<FeedFrame> => {
 		const feed = feedContracts.get(name);
 		if (!validating || !feed || !('event' in frame)) return frame;
-		const event = await validate(feed.event, frame.event, true);
-		if (event === NOT) return frame;
-		const checked = { ...frame, event };
+		const event = await parsed(feed.event, frame.event);
+		const checked = event === NOT ? null : survives({ ...frame, event }, [event]);
+		if (!checked) return frame;
 		validated.add(checked);
 		return checked;
 	};
@@ -390,8 +399,9 @@ export function createDataOwner(options: {
 		// An entry key is the read's name, then its encoded input, which holds no newline.
 		const read =
 			validating && stored ? outputs.get(key.slice(0, key.lastIndexOf('\nwire:'))) : undefined;
-		const value = read ? await validate(read.output, stored!.value) : NOT;
-		return value === NOT ? [stored, false] : [{ ...stored!, value }, true];
+		const value = read ? await parsed(read.output, stored!.value) : NOT;
+		const checked = value === NOT ? null : survives({ ...stored!, value }, [value]);
+		return checked ? [checked, true] : [stored, false];
 	};
 	/**
 	 * The writes a previous session journaled, each whose input validates here
@@ -405,7 +415,8 @@ export function createDataOwner(options: {
 		const checked = [];
 		for (const item of items) {
 			const write = writeContracts.get(item.name);
-			const input = write ? await validate(write.input, item.raw) : NOT;
+			let input = write ? await parsed(write.input, item.raw) : NOT;
+			if (!cloneable(input)) input = NOT;
 			any ||= input !== NOT;
 			checked.push(input === NOT ? item : { ...item, input });
 		}
@@ -440,14 +451,16 @@ export function createDataOwner(options: {
 	 * Send `message` to each port it is given: as JSON text where JSON keeps it
 	 * exactly and the tab reads text, written once for them all. A tab parses a
 	 * large value's text faster than it takes a structured clone of its objects.
+	 * `proven`: the caller knows JSON keeps it exactly.
 	 */
-	const sender = (message: ToReplica) => {
+	const sender = (message: ToReplica, proven = false) => {
 		let text: string | false | undefined;
 		return (port: OwnerPort) =>
 			port.postMessage(
 				(readsText.has(port) &&
 					(text ??=
-						(known(message, 2) || jsonExact(message, new Set())) && JSON.stringify(message))) ||
+						(proven || known(message) || jsonExact(message, new Set())) &&
+						JSON.stringify(message))) ||
 					message,
 			);
 	};
@@ -831,13 +844,15 @@ export function createDataOwner(options: {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
 						asking.previewing = asking.previewing
-							.then(() => validate(read.output, raw))
+							.then(() => parsed(read.output, raw))
 							.then((value) =>
-								typeof value === 'object' && value !== null ? show(value, true) : show(raw, false),
+								typeof value === 'object' && value !== null && survives(value, [value])
+									? show(value, true)
+									: show(raw, false),
 							);
 					}),
 				)
-				.then((reply) => check(payload.name, reply)));
+				.then((reply) => check(payload.name, reply, payload.input)));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
@@ -881,8 +896,10 @@ export function createDataOwner(options: {
 							kept: kept.get(cacheKey)?.has(at) === true,
 							validated: validated.has(reply),
 						};
+						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
+						const send = sender(value, exactBeside.has(reply));
 						for (const port of replicas)
-							if (!asking.waiting.some(([asker]) => asker === port)) post(port, value);
+							if (!asking.waiting.some(([asker]) => asker === port)) send(port);
 					},
 					() => {},
 				);

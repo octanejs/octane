@@ -52,29 +52,42 @@ function next(handle: ReadHandle<Row[]>, before: Row[] | undefined): Promise<Row
 	});
 }
 
-/** `iterations` replies: `refresh()` an observed read until the tab shows the new value. */
+/**
+ * `iterations` replies: `refresh()` an observed read until the tab shows the
+ * new value. With `tabs` above 1, as many replicas observe the read, and a
+ * step ends once every one shows the value the first refreshed: the others
+ * take it from the worker's message to them, as other tabs do.
+ */
 export async function replies<S>(
 	link: Link,
 	iterations: number,
 	measure: Measure<S>,
+	tabs = 1,
 ): Promise<S[]> {
 	await link.ask({ offline: false, calls: true });
-	const { store, close } = connect(link);
-	const handle = store.read(rows);
-	const keep = handle.subscribe(() => {});
-	let value = await next(handle, undefined);
+	const sessions = Array.from({ length: tabs }, () => connect(link));
+	const handles = sessions.map(({ store }) => store.read(rows));
+	const keeps = handles.map((handle) => handle.subscribe(() => {}));
+	await Promise.all(handles.map((handle) => next(handle, undefined)));
+	// Each tab's first load is its own request, whose value the worker also gives the other
+	// tabs: once those have landed, every tab shows the same value.
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	let values = handles.map((handle) => handle.getSnapshot().value!);
 	const samples: S[] = [];
 	for (let index = 0; index < iterations; index++) {
 		samples.push(
 			await measure(async () => {
-				const before = value;
-				void handle.refresh();
-				return (value = await next(handle, before));
+				const before = values;
+				void handles[0]!.refresh();
+				values = await Promise.all(handles.map((handle, tab) => next(handle, before[tab])));
+				if (values.some((value) => value.length !== values[0]!.length))
+					throw new Error('the tabs show different values');
+				return values[0]!;
 			}),
 		);
 	}
-	keep();
-	close();
+	for (const keep of keeps) keep();
+	for (const session of sessions) session.close();
 	// Let the worker save the last reply before the restores read it back.
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	return samples;
