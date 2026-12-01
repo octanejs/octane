@@ -58,17 +58,17 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			'Effect setup calls a state updater synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.',
+			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
 		replacement:
-			'Derive the value during render, or use `useLinkedState` when state follows another value. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.',
-		primitives: ['useLinkedState', 'useLayoutSnapshot'],
+			'Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.',
+		primitives: ['useLinkedState', 'useLayoutSnapshot', 'derived$', 'query$'],
 	},
 	{
 		code: 'OCTANE_STRONG_REF_STATE_UPDATE',
 		section: 'effects',
 		severity: 'error',
 		detects:
-			"A host element's callback ref calls a state updater synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.",
+			"A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.",
 		replacement:
 			'Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and observer or listener callbacks the ref attaches remain event-driven.',
 		primitives: ['useRef', 'useLayoutSnapshot'],
@@ -190,7 +190,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'state',
 		severity: 'error',
 		detects:
-			'A `useState` or `useLinkedState` updater, a `useReducer` reducer, or a `useOptimistic` reducer calls `fetch`, schedules a timer, microtask, or promise callback, updates state, calls a state getter or Effect Event, reads or writes `useRef.current`, reads a browser global or reassigned module variable, or calls `Date.now()`, `Math.random()`, `performance.now()`, or `new Date()`. Octane can run updaters and reducers more than once.',
+			'A `useState`, `useLinkedState`, or signal `.set()` updater, a `useReducer` reducer, or a `useOptimistic` reducer calls `fetch`, schedules a timer, microtask, or promise callback, updates state or writes a signal, calls a state getter or Effect Event, reads or writes `useRef.current`, reads a browser global or reassigned module variable, or calls `Date.now()`, `Math.random()`, `performance.now()`, or `new Date()`. Octane can run updaters and reducers more than once.',
 		replacement:
 			'Do the side effect or nondeterministic read in the event handler, effect, or Action, and pass its result in: `const now = Date.now(); setValue((current) => current + now)`.',
 	},
@@ -257,10 +257,10 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'render',
 		severity: 'error',
 		detects:
-			'A `useState`, `useReducer`, or `useLinkedState` updater is called during render, including inside callbacks that known array methods run synchronously.',
+			"A `useState`, `useReducer`, or `useLinkedState` updater, or a signal handle's `.set()`, is called during render, including inside callbacks that known array methods run synchronously. A signal handle is a value whose name ends in `$`, such as `count$` or `props.value$`. A module function that writes a signal is checked only where a component or hook calls it while rendering, so actions called from events stay valid.",
 		replacement:
-			'Update state in an event handler, or use `useLinkedState` when state needs to reset or change with another value.',
-		primitives: ['useLinkedState'],
+			'Update state or write the signal in an event handler. Use `useLinkedState` when state needs to reset or change with another value, and `derived$` for a value computed from other signals or props.',
+		primitives: ['useLinkedState', 'derived$'],
 	},
 	{
 		code: 'OCTANE_STRONG_RENDER_STATE_GETTER_CALL',

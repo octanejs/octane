@@ -588,8 +588,9 @@ Alternatively, enable it across application-owned modules with
 application's `.tsx` and `.jsx` modules to `.tsrx`. Installed dependencies stay
 in compatibility mode unless their own source opts in.
 
-A Strong module cannot call a state updater during render or synchronously while
-setting up an effect, and it cannot read or assign to a `useRef` object's
+A Strong module cannot call a state updater, or write a signal with `.set()` on a
+`$`-named handle, during render or synchronously while setting up an effect, and
+it cannot read or assign to a `useRef` object's
 `current` during render (`OCTANE_STRONG_RENDER_REF_READ` for reads,
 `OCTANE_STRONG_RENDER_REF_WRITE` for writes). React's lazy initialization,
 `if (ref.current === null) ref.current = create()`, does both: create the value

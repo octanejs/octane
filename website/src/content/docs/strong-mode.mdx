@@ -24,12 +24,20 @@ A Strong module makes two promises about rendering:
   change without a new render, such as `ref.current`, a state getter, a reassigned
   module variable, or a browser global.
 - **Rendering is pure.** The same inputs produce the same output. Rendering does not
-  update state, schedule work, or read a clock or random source.
+  update state, write signals, schedule work, or read a clock or random source.
 
 The compiler reports each violation it can prove as an `OCTANE_STRONG_*` compile error.
 It also checks effects: a synchronous state update in effect setup, a request whose late
 result can overwrite a newer one, and a listener or timer that cleanup never releases.
 The [diagnostic reference](#diagnostic-reference) lists every code with its replacement.
+
+A signal write is a state update. Strong reports `.set()` on a
+[signal](/docs/signals) handle wherever it reports a state setter call: during render,
+synchronously in effect setup or a callback ref, and inside an updater function. It
+recognizes a handle by the `$` at the end of its name, as in `count$.set(next)`. A
+module function that writes a signal, such as an action that event handlers call, stays
+valid unless a component or hook calls it while rendering. Compute values that follow
+other signals with `derived$`.
 
 In return, the compiler caches eligible calculations and callbacks from their inferred
 inputs. Write ordinary declarations in Strong modules. When you need to control a
@@ -616,15 +624,15 @@ A hint never fails a build or `octane analyze --strict`. `octane analyze --code 
 	<code>OCTANE_STRONG_EFFECT_STATE_UPDATE</code>
 </h4>
 
-Effect setup calls a state updater synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.
+Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.
 
-**Replacement.** Derive the value during render, or use `useLinkedState` when state follows another value. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.
+**Replacement.** Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.
 
 <h4 id="octane-strong-ref-state-update">
 	<code>OCTANE_STRONG_REF_STATE_UPDATE</code>
 </h4>
 
-A host element's callback ref calls a state updater synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.
+A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.
 
 **Replacement.** Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and observer or listener callbacks the ref attaches remain event-driven.
 
@@ -730,7 +738,7 @@ A module compiled through the `manualSlots` integration option has a declaration
 	<code>OCTANE_STRONG_IMPURE_UPDATER</code>
 </h4>
 
-A `useState` or `useLinkedState` updater, a `useReducer` reducer, or a `useOptimistic` reducer calls `fetch`, schedules a timer, microtask, or promise callback, updates state, calls a state getter or Effect Event, reads or writes `useRef.current`, reads a browser global or reassigned module variable, or calls `Date.now()`, `Math.random()`, `performance.now()`, or `new Date()`. Octane can run updaters and reducers more than once.
+A `useState`, `useLinkedState`, or signal `.set()` updater, a `useReducer` reducer, or a `useOptimistic` reducer calls `fetch`, schedules a timer, microtask, or promise callback, updates state or writes a signal, calls a state getter or Effect Event, reads or writes `useRef.current`, reads a browser global or reassigned module variable, or calls `Date.now()`, `Math.random()`, `performance.now()`, or `new Date()`. Octane can run updaters and reducers more than once.
 
 **Replacement.** Do the side effect or nondeterministic read in the event handler, effect, or Action, and pass its result in: `const now = Date.now(); setValue((current) => current + now)`.
 
@@ -788,9 +796,9 @@ Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` pr
 	<code>OCTANE_STRONG_RENDER_STATE_UPDATE</code>
 </h4>
 
-A `useState`, `useReducer`, or `useLinkedState` updater is called during render, including inside callbacks that known array methods run synchronously.
+A `useState`, `useReducer`, or `useLinkedState` updater, or a signal handle's `.set()`, is called during render, including inside callbacks that known array methods run synchronously. A signal handle is a value whose name ends in `$`, such as `count$` or `props.value$`. A module function that writes a signal is checked only where a component or hook calls it while rendering, so actions called from events stay valid.
 
-**Replacement.** Update state in an event handler, or use `useLinkedState` when state needs to reset or change with another value.
+**Replacement.** Update state or write the signal in an event handler. Use `useLinkedState` when state needs to reset or change with another value, and `derived$` for a value computed from other signals or props.
 
 <h4 id="octane-strong-render-state-getter-call">
 	<code>OCTANE_STRONG_RENDER_STATE_GETTER_CALL</code>

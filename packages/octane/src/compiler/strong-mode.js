@@ -4,6 +4,7 @@ import {
 	collectReassignedBindings,
 } from './hook-deps.js';
 import { REF_HOOKS } from './hook-names.js';
+import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { analyzeStrongHTML } from './strong-html.js';
 import { analyzeStrongDOM } from './strong-dom.js';
@@ -103,6 +104,9 @@ const TRANSITION_TUPLE_BINDING = { kind: 'transition-tuple' };
 const UNDEFINED_BINDING = { kind: 'constant', value: UNDEFINED_VALUE, primitive: undefined };
 const GLOBAL_OBJECT_BINDING = { kind: 'global-object' };
 const FETCH_BINDING = { kind: 'fetch' };
+// `handle$.set(value)` writes a signal. It follows the state setter rules, but
+// belongs to no state tuple.
+const SIGNAL_SETTER_BINDING = { kind: 'setter', state: null, signal: true };
 // Array callbacks receive (item, index, array) or (accumulator, item, index, array).
 const ARRAY_CALLBACK_ARGUMENTS = [OTHER_BINDING, OTHER_BINDING, OTHER_BINDING, OTHER_BINDING];
 const AMBIENT_GLOBAL_BINDINGS = new Map(
@@ -1753,7 +1757,32 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
 	}
 
-	function reportSetter(node, phase) {
+	function reportSetter(node, phase, signal) {
+		if (signal) {
+			if (phase !== 'effect') {
+				// Unlike a state setter, a module signal is in scope for every module
+				// helper, and an ordinary helper may run only from events.
+				if (currentFunctionChecksRenderReads)
+					report(
+						STRONG_RENDER_STATE_UPDATE,
+						node,
+						'Strong mode does not allow signal writes during render. Write the signal from an event handler, or compute the value with derived$ instead of storing it.',
+					);
+			} else if (currentEffect?.ref === true) {
+				report(
+					STRONG_REF_STATE_UPDATE,
+					node,
+					'Strong mode does not allow synchronous signal writes in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so startTransition, queueMicrotask, Promise.resolve().then, and a zero-delay setTimeout count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
+				);
+			} else {
+				report(
+					STRONG_EFFECT_STATE_UPDATE,
+					node,
+					'Strong mode does not allow synchronous signal writes inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, a zero-delay setTimeout, and awaiting a value that is not a pending promise all run before the next paint, so they count as setup too. Compute the value with derived$, load it with query$, or render from a DOM measurement with useLayoutSnapshot. Writes from external subscription callbacks stay valid.',
+				);
+			}
+			return;
+		}
 		if (phase !== 'effect') {
 			report(
 				STRONG_RENDER_STATE_UPDATE,
@@ -4045,6 +4074,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const setter = stateTupleUpdater(node, scope);
 		if (setter !== null) return setter;
 		if (stateTupleGetter(node, scope)) return STATE_GETTER_BINDING;
+		// A `$` name marks a signal handle, the capability syntax direct DOM
+		// bindings also recognize.
+		if (
+			node?.type === 'MemberExpression' &&
+			(node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name) ===
+				'set' &&
+			isDirectSignalHandleExpression(node.object)
+		) {
+			return SIGNAL_SETTER_BINDING;
+		}
 		const member = returnedMember(node, scope);
 		if (isCallableValue(member)) return member;
 		if (node?.type === 'SequenceExpression') {
@@ -4806,7 +4845,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// Effect-owned deferred work resumes only from an await or a promise callback.
 				if (phase === 'deferred') effectPolicy.continuationWrite(currentEffect, origin);
 			}
-			if (phase === 'render' || phase === 'effect') reportSetter(origin, phase);
+			if (phase === 'render' || phase === 'effect') reportSetter(origin, phase, value.signal);
 		} else if (value?.kind === 'getter') {
 			if (phase === 'render' && currentFunctionChecksRenderReads) reportStateGetterCall(origin);
 		}
