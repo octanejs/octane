@@ -846,6 +846,11 @@ export function splitsTransitionCue(block: Block): boolean {
 	// A pure cue that gained queued hook work from a transition scheduled in this
 	// flush renders that work with it.
 	if (hasQueuedTransitionCells(block) !== waiting) return false;
+	return splitsOwner(block);
+}
+
+/** Whether neither a pending root request nor a boundary owns the block's render. */
+function splitsOwner(block: Block): boolean {
 	const owner = block.idState.renderOwner;
 	return (
 		(owner === undefined || owner.current !== block || owner.request === null) &&
@@ -859,8 +864,10 @@ export function splitsTransitionCue(block: Block): boolean {
  * priority, as React renders `isPending` and optimistic values in an urgent lane:
  * descendants with transition work waiting show their committed cells
  * (renderBlockInner) and keep that work for the task. A split cue also shows
- * its own block's committed cells (renderTransitionCue). Otherwise the drain's
- * own render consumes any transition work the block also has waiting.
+ * its own block's committed cells (renderTransitionCue), and so does an urgent
+ * update to a block with ready transition hook work (renderUrgentBeforeTransition).
+ * Otherwise the drain's own render consumes any transition work the block also
+ * has waiting.
  */
 export function splitTransitionCue(block: Block, position: number): typeof renderBlock | undefined {
 	// Release an earlier drain's cues at the next drained block.
@@ -868,8 +875,18 @@ export function splitTransitionCue(block: Block, position: number): typeof rende
 	// Renders queued as the drain's completions settled are falling edges.
 	if (TRANSITION_FALL_DRAIN === DRAIN_ID && position >= TRANSITION_FALL_FROM)
 		return renderTransitionFall;
-	if (block.pendingMode !== 'transition') return;
-	if (splitsTransitionCue(block)) {
+	if (block.pendingMode !== 'transition') {
+		// An urgent update to a block with ready transition hook work it has not
+		// rendered yet renders over its committed cells first (#3221).
+		if (
+			FLUSHED_TRANSITION_BATCHES.length !== 0 &&
+			hasQueuedTransitionCells(block) &&
+			splitsOwner(block)
+		)
+			return renderUrgentBeforeTransition;
+		// Otherwise this render takes over any work the block has waiting.
+		if (TRANSITION_QUEUE.length === 0) return;
+	} else if (splitsTransitionCue(block)) {
 		block.pendingMode = 'urgent';
 		if (TRANSITION_QUEUE.indexOf(block) === -1) return;
 		// An urgent ancestor may already have rendered this cue in the drain.
@@ -932,6 +949,18 @@ function renderTransitionCue(block: Block): void {
 		CUE_RENDERS.pop();
 		keepTransitionWork(block, pendingDeferred, queueEpoch);
 	}
+}
+
+/**
+ * Render an urgent update apart from the block's ready transition work, as React
+ * renders the urgent lane first: the transition then suspends inside revealed
+ * content and holds it. The work renders at transition priority in the task it
+ * waits for, or later in this drain when a flushSync, act() or discrete drain
+ * adopted it.
+ */
+function renderUrgentBeforeTransition(block: Block): void {
+	renderTransitionCue(block);
+	if (block.pending && TRANSITION_QUEUE.indexOf(block) === -1) QUEUE.push(block);
 }
 
 /**

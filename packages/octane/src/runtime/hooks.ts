@@ -252,10 +252,10 @@ function applyHookUpdate(state: unknown, action: unknown, reducer: HookReducer):
 
 /**
  * Fold `cell`'s queue for the Block rendering it. Urgent updates always apply,
- * and so do ready transition batches: an urgent update to a component whose
- * transition is waiting renders that work with it. A pending cue (CUE_RENDERS)
- * leaves it for the transition render, and nothing folds a held batch until
- * its holder retries it. From the first skipped update on, every update stays
+ * and so do ready transition batches, except in an urgent render of the Block
+ * itself (CUE_RENDERS: a pending cue, or an urgent update the drain renders
+ * apart from its transition work, splitTransitionCue), which leaves them for the
+ * transition render. Nothing folds a held batch until its holder retries it. From the first skipped update on, every update stays
  * queued over the base state before it, so a later render rebases them in
  * order (React's processUpdateQueue). Inside a root transaction the result is
  * published at commit (commitHookCells), so a dropped render leaves the queue
