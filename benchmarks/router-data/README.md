@@ -118,6 +118,7 @@ come from the design and not from defaults.
 | target | stack | configuration |
 | --- | --- | --- |
 | `octane-floor` | Octane, `octane/signals`, Strong mode | the RFC mechanism by hand ([`src/router.ts`](octane-floor/src/router.ts)) |
+| `octane-router` | Octane, `octane/router`, Strong mode | the router itself, configured as the floor is ([`src/router.ts`](octane-router/src/router.ts)) |
 | `octane-remix-router` | `@octanejs/remix-router` (React Router 8.2 port) | same as `react-router` |
 | `octane-tanstack-router` | `@octanejs/tanstack-router` | same as `tanstack-router` |
 | `react-router` | React Router 8.2 data mode, React 19 with the React Compiler | `shouldRevalidate` skips parents on search-only changes and after the task's action. Data mode has no loader cache or data preload (`Link prefetch` needs framework mode) |
@@ -188,7 +189,6 @@ There are no CPU guards yet. A new suite records work before it gains a ceiling.
 
 ## Planned
 
-- **An `octane-router` target**, when the package exists.
 - **SSR and hydration ops** (`hydrate_refetch_reads`, `hydrate_interactive`, `defer_stream`),
   once the RFC's Phase 2 lands. They will need server targets for React Router framework mode,
   TanStack Start and SvelteKit SSR.

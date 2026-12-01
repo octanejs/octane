@@ -38,6 +38,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 export const DEFAULT_TARGETS = [
 	{ name: 'octane-floor', dir: 'octane-floor', port: 5341 },
+	{ name: 'octane-router', dir: 'octane-router', port: 5347 },
 	{ name: 'octane-remix-router', dir: 'octane-remix-router', port: 5342 },
 	{ name: 'octane-tanstack-router', dir: 'octane-tanstack-router', port: 5343 },
 	{ name: 'react-router', dir: 'react-router', port: 5344 },

@@ -105,6 +105,9 @@
     "./data/octane/server": "./src/data/octane.server.ts",
     "./data/manifest": "./src/data/manifest.ts",
     "./data/client": "./src/data/client.ts",
+    "./router": "./src/router/index.ts",
+    "./router/server": "./src/router/server.ts",
+    "./router/boundary": "./src/router/boundary.ts",
     "./signals": "./src/signals/index.ts",
     "./signals/core": "./src/signals/core.ts",
     "./signals/client": "./src/signals/client.ts",
@@ -368,6 +371,21 @@
         "types": "./dist/data/client.d.ts",
         "node": "./dist/node/data/client.js",
         "default": "./dist/data/client.js"
+      },
+      "./router": {
+        "types": "./dist/router/index.d.ts",
+        "node": "./dist/node/router/index.js",
+        "default": "./dist/router/index.js"
+      },
+      "./router/boundary": {
+        "types": "./dist/router/boundary.d.ts",
+        "node": "./dist/node/router/boundary.js",
+        "default": "./dist/router/boundary.js"
+      },
+      "./router/server": {
+        "types": "./dist/router/server.d.ts",
+        "node": "./dist/node/router/server.js",
+        "default": "./dist/router/server.js"
       },
       "./signals": {
         "types": "./dist/signals/index.d.ts",

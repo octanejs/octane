@@ -1,0 +1,872 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, createRoot, hydrateRoot, type Root } from 'octane';
+import { renderToString } from 'octane/server';
+import * as RouterModule from 'octane/router';
+import {
+	RouterProvider,
+	createMemoryHistory,
+	createRouter,
+	notFound,
+	redirect,
+	route,
+	type Route,
+	type Router,
+	type RouterOptions,
+	type StandardSchemaV1,
+} from 'octane/router';
+import { RouteBoundary } from 'octane/router/boundary';
+import { handleRouterRequest, renderHead, routerScript } from 'octane/router/server';
+import { installTestClock, type TestClock } from 'octane/testing';
+import { loadServerFixture } from './_server-fixture.js';
+import { resetStreamRuntimeGlobals } from './_server-stream.js';
+import * as views from './_fixtures/signals-router-features.tsrx';
+
+/**
+ * octane/router beyond the client core (RFC #3001 Phases 1–3 and 5): search
+ * params, loader deps, beforeLoad, boundaries, preloading, deferred data,
+ * navigation lifecycle, actions and fetchers, single flight, and SSR seeds.
+ */
+const listSearch: StandardSchemaV1<unknown, { page: number; sort?: string }> = {
+	'~standard': {
+		version: 1,
+		vendor: 'test',
+		validate(value) {
+			const raw = value as Record<string, unknown>;
+			const page = Number(raw['page'] ?? 1);
+			if (!Number.isInteger(page)) return { issues: [{ message: 'page must be an integer' }] };
+			return { value: raw['sort'] === undefined ? { page } : { page, sort: String(raw['sort']) } };
+		},
+	},
+};
+
+interface Api {
+	log: string[];
+	likes: number;
+	titles: Map<string, string>;
+	actions: FormData[];
+	comments: { resolve: (rows: string[]) => void } | null;
+}
+
+function api(): Api {
+	return { log: [], likes: 0, titles: new Map(), actions: [], comments: null };
+}
+
+function routes(a: Api, overrides: Partial<RouterOptions> = {}): RouterOptions['routes'] {
+	const itemRoute = route('items/$id', {
+		component: views.Item,
+		catch: views.RouteCatch,
+		notFound: views.RouteNotFound,
+		tags: ['items'],
+		loader: async ({ params }) => {
+			a.log.push('item:' + params.id);
+			if (params.id === 'boom') throw new Error('item failed');
+			if (params.id === 'gone') throw notFound();
+			return { id: params.id, title: a.titles.get(params.id) ?? 'Item ' + params.id };
+		},
+		defer: {
+			comments: () =>
+				new Promise<string[]>((resolve) => {
+					a.comments = { resolve };
+				}),
+		},
+		head: ({ loaderData }) => ({
+			title: (loaderData as { title: string }).title,
+			meta: [{ name: 'description', content: 'item' }],
+		}),
+		action: async ({ formData, params }) => {
+			a.actions.push(formData);
+			if (formData.has('title')) {
+				a.titles.set(params.id, String(formData.get('title')));
+				return { saved: String(formData.get('title')) };
+			}
+			return { likes: ++a.likes };
+		},
+	});
+	return [
+		route('/', {
+			component: views.Root,
+			head: () => ({ title: 'App', meta: [{ name: 'description', content: 'app' }] }),
+			children: [
+				route('/', { component: views.Home }),
+				route('list', {
+					component: views.List,
+					catch: views.RouteCatch,
+					search: listSearch,
+					// Reads only `page`: a `sort` change never reloads it.
+					loader: async ({ search }) => {
+						a.log.push('list:' + search.page);
+						return { page: search.page, rows: ['r' + search.page] };
+					},
+				}),
+				itemRoute,
+				route('secret', {
+					component: views.Secret,
+					beforeLoad: ({ context }) => {
+						if (!context['user']) throw redirect('/list');
+						return { role: 'admin' };
+					},
+				}),
+				route('missing/$id', {
+					notFound: views.RouteNotFound,
+					beforeLoad: () => {
+						throw notFound();
+					},
+				}),
+				...(overrides.routes ?? []),
+			],
+		}),
+	];
+}
+
+describe('octane/router features', () => {
+	let container: HTMLElement | undefined;
+	let root: Root | undefined;
+	let router: Router | undefined;
+	let clock: TestClock;
+
+	beforeEach(() => {
+		clock = installTestClock({ globals: true });
+	});
+
+	afterEach(() => {
+		root?.unmount();
+		root = undefined;
+		router?.dispose();
+		router = undefined;
+		container?.remove();
+		container = undefined;
+		clock.uninstall();
+		resetStreamRuntimeGlobals();
+		vi.unstubAllGlobals();
+	});
+
+	const settle = () => act(() => clock.advance(0));
+	const $ = (selector: string) => container!.querySelector(selector);
+
+	async function mount(initial: string, options: Partial<RouterOptions> = {}) {
+		const a = api();
+		const history = createMemoryHistory(initial);
+		router = createRouter({
+			history,
+			scopeKey: 'router-features',
+			boundary: RouteBoundary,
+			notFound: views.AppNotFound,
+			context: { user: null },
+			...options,
+			routes: routes(a, options),
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(() => root!.render(RouterProvider, { router: router! }));
+		await settle();
+		return { a, history, router: router! };
+	}
+
+	it('validates search params, shares them structurally and keys loaders by the keys they read', async () => {
+		const { a, router } = await mount('/list?page=2');
+		expect($('.list')?.getAttribute('data-page')).toBe('2');
+		expect($('.list')?.getAttribute('data-search-page')).toBe('2');
+		expect(a.log).toEqual(['list:2']);
+		const before = router.location$.get().search;
+
+		// The loader never read `sort`, so changing it reloads nothing.
+		await act(() => router.navigate('/list?page=2&sort=new'));
+		await settle();
+		expect(a.log).toEqual(['list:2']);
+		expect(router.location$.get().search).not.toBe(before);
+
+		await act(() => router.navigate('/list?page=3&sort=new'));
+		await settle();
+		expect(a.log).toEqual(['list:2', 'list:3']);
+		expect($('.list')?.getAttribute('data-page')).toBe('3');
+	});
+
+	it('routes a search validation failure to the route catch arm', async () => {
+		await mount('/list?page=x');
+		expect($('.route-catch')?.textContent).toContain('page must be an integer');
+		expect($('.root')).not.toBeNull();
+	});
+
+	it('redirects from beforeLoad and merges its context', async () => {
+		const { history, a } = await mount('/');
+		await act(() => router!.navigate('/secret'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect(history.entries.at(-1)).toBe('/list');
+		expect(a.log).toEqual(['list:1']);
+		expect($('.secret')).toBeNull();
+
+		root!.unmount();
+		root = undefined;
+		router!.dispose();
+		const next = createRouter({
+			history: createMemoryHistory('/secret'),
+			scopeKey: 'router-features-2',
+			boundary: RouteBoundary,
+			context: { user: { id: 1 } },
+			routes: routes(api()),
+		});
+		router = next;
+		expect(next.matchesOf(next.matchKeys$.get()).at(-1)?.context).toEqual({
+			user: { id: 1 },
+			role: 'admin',
+		});
+	});
+
+	it('renders notFound from beforeLoad, a loader, and an unmatched URL', async () => {
+		await mount('/missing/1');
+		expect($('.route-not-found')?.textContent).toBe('no such item');
+		await act(() => router!.navigate('/nowhere'));
+		await settle();
+		expect($('.root .app-not-found')?.textContent).toBe('404');
+		await act(() => router!.navigate('/items/gone'));
+		await settle();
+		expect($('.route-not-found')?.textContent).toBe('no such item');
+	});
+
+	it('routes a loader error to the route catch arm', async () => {
+		await mount('/items/boom');
+		expect($('.route-catch')?.textContent).toBe('item failed');
+	});
+
+	it('preloads a route so the navigation adopts its loads', async () => {
+		const { a } = await mount('/');
+		await act(() => router!.preloadRoute('/items/1'));
+		await settle();
+		expect(a.log).toEqual(['item:1']);
+		await act(() => ($('#to-item') as HTMLElement).click());
+		await settle();
+		expect($('.item h1')?.textContent).toBe('Item 1');
+		expect(a.log).toEqual(['item:1']);
+	});
+
+	it('preloads on intent after the link’s delay', async () => {
+		const { a } = await mount('/');
+		const link = $('#to-item') as HTMLElement;
+		await act(() => link.dispatchEvent(new PointerEvent('pointerenter')));
+		expect(a.log).toEqual([]);
+		await act(() => clock.advance(10));
+		expect(a.log).toEqual(['item:1']);
+	});
+
+	it('streams deferred data into its own boundary', async () => {
+		const { a } = await mount('/items/1');
+		expect($('.item h1')?.textContent).toBe('Item 1');
+		expect($('.comments-pending')).not.toBeNull();
+		await act(async () => {
+			a.comments!.resolve(['first', 'second']);
+			await clock.advance(0);
+		});
+		expect($('.comments')?.textContent).toBe('first|second');
+	});
+
+	it('navigates shallowly without matching or loading', async () => {
+		const { a } = await mount('/items/1');
+		const item = $('.item');
+		await act(() => router!.navigate('/items/1?modal=1', { shallow: true, state: 'open' }));
+		expect($('.item')).toBe(item);
+		expect($('.item')?.getAttribute('data-state')).toBe('open');
+		expect(router!.location$.get().searchStr).toBe('?modal=1');
+		expect(a.log).toEqual(['item:1']);
+	});
+
+	it('runs navigation lifecycle hooks and blockers', async () => {
+		await mount('/');
+		const seen: string[] = [];
+		router!.beforeNavigate((e) => seen.push('before:' + e.to.pathname));
+		let release: (() => void) | undefined;
+		const stopOn = router!.onNavigate(
+			(e) =>
+				new Promise<void>((resolve) => {
+					seen.push('on:' + e.to.pathname);
+					release = resolve;
+				}),
+		);
+		router!.afterNavigate((e) => seen.push('after:' + e.to.pathname));
+		void router!.navigate('/list');
+		await settle();
+		expect($('.root')?.getAttribute('data-nav')).toBe('loading');
+		expect(seen).toEqual(['before:/list', 'on:/list']);
+		expect($('.home')).not.toBeNull();
+		await act(async () => {
+			release!();
+			await clock.advance(0);
+		});
+		stopOn();
+		expect($('.list')).not.toBeNull();
+		expect(seen).toEqual(['before:/list', 'on:/list', 'after:/list']);
+		expect($('.root')?.getAttribute('data-nav')).toBe('idle');
+
+		const unblock = router!.block(() => true);
+		await act(() => router!.navigate('/'));
+		expect(router!.location$.get().pathname).toBe('/list');
+		unblock();
+		await act(() => router!.navigate('/'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/');
+	});
+
+	it('submits a Form to the route action and revalidates the active loaders', async () => {
+		const { a } = await mount('/items/1');
+		expect(a.log).toEqual(['item:1']);
+		await act(() => ($('#rename-submit') as HTMLElement).click());
+		await settle();
+		expect(a.actions).toHaveLength(1);
+		expect(a.actions[0].get('title')).toBe('renamed');
+		expect($('.saved')?.textContent).toBe('renamed');
+		expect($('.item h1')?.textContent).toBe('renamed');
+		expect(a.log).toEqual(['item:1', 'item:1']);
+		expect(document.title).toBe('renamed');
+	});
+
+	it('submits a fetcher without navigating or revalidating', async () => {
+		const { a } = await mount('/items/1');
+		await act(() => ($('#like-submit') as HTMLElement).click());
+		await settle();
+		expect($('.like')?.getAttribute('data-likes')).toBe('1');
+		expect($('.like')?.getAttribute('data-state')).toBe('idle');
+		expect(a.log).toEqual(['item:1']);
+		expect($('.saved')).toBeNull();
+	});
+
+	it('invalidates by tag', async () => {
+		const { a } = await mount('/items/1');
+		await act(() => router!.invalidate({ tags: ['other'] }));
+		expect(a.log).toEqual(['item:1']);
+		await act(() => router!.invalidate({ tags: ['items'] }));
+		await settle();
+		expect(a.log).toEqual(['item:1', 'item:1']);
+	});
+
+	it('merges the head of the matches, deepest title first', async () => {
+		await mount('/items/1');
+		const head = router!.head();
+		expect(head.title).toBe('Item 1');
+		expect(head.meta).toEqual([{ name: 'description', content: 'item' }]);
+		expect(renderHead(head)).toBe('<title>Item 1</title><meta name="description" content="item">');
+	});
+
+	it('waits for parent data only where a loader asks for it', async () => {
+		const order: string[] = [];
+		const parent: Route<'parent', { n: number }> = route('parent', {
+			loader: async () => {
+				order.push('parent');
+				return { n: 1 };
+			},
+			children: [
+				route('child', {
+					loader: async ({ parentData }) => {
+						order.push('child');
+						const p = await parentData(parent);
+						return { n: p.n + 1 };
+					},
+				}),
+			],
+		});
+		await mount('/parent/child', { routes: [parent] });
+		// Both loaders started in the same tick; the child then waited for its parent.
+		expect(order).toEqual(['parent', 'child']);
+		const [, , child] = router!.matchesOf(router!.matchKeys$.get());
+		const snapshot = router!.loader$(child!)!.snapshot();
+		expect(snapshot.status === 'ready' && snapshot.value).toEqual({ n: 2 });
+	});
+
+	/** A `/slow?page=N` route whose loads settle when the test says, under `layout`. */
+	async function slowList(layout: typeof views.Root) {
+		const release = new Map<number, (rows: string[]) => void>();
+		const log: string[] = [];
+		const slow = route('slow', {
+			component: views.List,
+			search: listSearch,
+			staleTime: 60_000,
+			loader: ({ search }) => {
+				log.push('slow:' + search.page);
+				return new Promise<{ page: number; rows: string[] }>((resolve) => {
+					release.set(search.page, (rows) => resolve({ page: search.page, rows }));
+				});
+			},
+		});
+		router = createRouter({
+			history: createMemoryHistory('/slow?page=2'),
+			scopeKey: 'router-slow',
+			routes: [route('/', { component: layout, children: [slow] })],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(() => root!.render(RouterProvider, { router: router! }));
+		const settleLoad = (page: number, rows: string[]) =>
+			act(async () => {
+				release.get(page)!(rows);
+				await clock.advance(0);
+			});
+		await settleLoad(2, ['two']);
+		expect($('.list')?.textContent).toBe('two');
+		return { log, settleLoad };
+	}
+
+	it('holds the screen while a changed search dep loads, and reuses its entry on return', async () => {
+		const { log, settleLoad } = await slowList(views.QuietRoot);
+		await act(() => void router!.navigate('/slow?page=3'));
+		// The page-2 screen stays committed while page 3 loads.
+		expect($('.list')?.textContent).toBe('two');
+		expect($('.root-pending')).toBeNull();
+		await settleLoad(3, ['three']);
+		expect($('.list')?.textContent).toBe('three');
+		await act(() => router!.navigate('/slow?page=2'));
+		await settle();
+		expect($('.list')?.textContent).toBe('two');
+		expect(log).toEqual(['slow:2', 'slow:3']);
+	});
+
+	it('follows a loader redirect without showing the catch arm, and ignores a superseded one', async () => {
+		let reject: ((error: unknown) => void) | undefined;
+		await mount('/', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					catch: views.RouteCatch,
+					loader: () =>
+						new Promise((_, r) => {
+							reject = r;
+						}),
+				}),
+			],
+		});
+		void router!.navigate('/moved');
+		await settle();
+		// The catch arm must never appear, not even for the moment before the redirect commits.
+		let caught = false;
+		const watch = new MutationObserver(() => {
+			if ($('.route-catch')) caught = true;
+		});
+		watch.observe(container!, { childList: true, subtree: true });
+		await act(async () => {
+			reject!(redirect('/list'));
+			await clock.advance(0);
+		});
+		await settle();
+		watch.disconnect();
+		expect(caught).toBe(false);
+		expect(router!.location$.get().pathname).toBe('/list');
+
+		// A load the user navigated away from must not redirect them later.
+		await act(() => router!.navigate('/moved?again=1'));
+		await act(() => router!.navigate('/items/1'));
+		await settle();
+		await act(async () => {
+			reject!(redirect('/list'));
+			await clock.advance(0);
+		});
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/items/1');
+	});
+
+	it('never shows the catch arm for a loader redirect on entry', async () => {
+		let caught = false;
+		const watch = new MutationObserver(() => {
+			if (document.querySelector('.route-catch')) caught = true;
+		});
+		watch.observe(document.body, { childList: true, subtree: true });
+		await mount('/moved', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					catch: views.RouteCatch,
+					loader: async (): Promise<unknown> => {
+						throw redirect('/list');
+					},
+				}),
+			],
+		});
+		await settle();
+		watch.disconnect();
+		expect(caught).toBe(false);
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
+	});
+
+	it('follows a cached or preloaded loader redirect again instead of hanging', async () => {
+		let loads = 0;
+		await mount('/', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					staleTime: 60_000,
+					loader: async (): Promise<unknown> => {
+						loads++;
+						throw redirect('/list');
+					},
+				}),
+			],
+		});
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		// Within staleTime, the redirected entry is still cached.
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		await act(() => router!.navigate('/'));
+		await act(() => router!.preloadRoute('/moved'));
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect(loads).toBe(4);
+	});
+
+	it('reloads deferred data with a redirected entry, and keeps no waiters behind', async () => {
+		let redirecting = true;
+		let deferLoads = 0;
+		await mount('/', {
+			routes: [
+				route('flip', {
+					component: views.Home,
+					staleTime: 60_000,
+					loader: async (): Promise<unknown> => {
+						if (redirecting) throw redirect('/list');
+						return {};
+					},
+					defer: {
+						extra: async () => {
+							deferLoads++;
+							return deferLoads;
+						},
+					},
+				}),
+			],
+		});
+		await act(() => router!.navigate('/flip'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect(deferLoads).toBe(1);
+
+		// Each preload of the redirecting route waits once and lets go of its subscription.
+		for (let i = 0; i < 3; i++) await act(() => router!.preloadRoute('/flip'));
+		const flip = router!.inspect().find((x) => x.key.startsWith('route:/flip'))!;
+		const loader = flip.inspection.nodes.find((n) => n.key === 'loader')!;
+		expect(loader.subscribers).toBe(0);
+
+		redirecting = false;
+		await act(() => router!.navigate('/flip'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/flip');
+		expect($('.home')).not.toBeNull();
+		expect(deferLoads).toBeGreaterThan(1);
+	});
+
+	it('keeps suspending on entry through a beforeLoad redirect until its target commits', async () => {
+		let release!: (rows: string[]) => void;
+		router = createRouter({
+			history: createMemoryHistory('/start'),
+			scopeKey: 'router-entry-redirect',
+			routes: [
+				route('/', {
+					component: views.QuietRoot,
+					children: [
+						route('start', {
+							beforeLoad: () => {
+								throw redirect('/slow');
+							},
+						}),
+						route('slow', {
+							component: views.List,
+							loader: () =>
+								new Promise<{ page: number; rows: string[] }>((resolve) => {
+									release = (rows) => resolve({ page: 1, rows });
+								}),
+						}),
+					],
+				}),
+			],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		// Some pending UI is on screen at every moment: the host's, then the root layout's.
+		let blank = false;
+		const watch = new MutationObserver(() => {
+			if (!$('.app-pending') && !$('.root-pending') && !$('.list')) blank = true;
+		});
+		watch.observe(container, { childList: true, subtree: true });
+		root = createRoot(container);
+		await act(() => root!.render(views.Hosted, { router: router! }));
+		await settle();
+		expect($('.app-pending, .root-pending')).not.toBeNull();
+		await act(async () => {
+			release(['ready']);
+			await clock.advance(0);
+		});
+		await settle();
+		watch.disconnect();
+		expect($('.list')?.textContent).toBe('ready');
+		expect(blank).toBe(false);
+	});
+
+	it('renders not-found for a malformed percent escape instead of throwing', async () => {
+		await mount('/');
+		expect(router!.match('/items/%E0%A4%A')).toEqual([]);
+		await act(() => router!.navigate('/items/%E0%A4%A'));
+		await settle();
+		expect($('.app-not-found')?.textContent).toBe('404');
+	});
+
+	it('suspends on entry while an async beforeLoad runs, instead of painting nothing', async () => {
+		let allow!: () => void;
+		const history = createMemoryHistory('/gate');
+		router = createRouter({
+			history,
+			scopeKey: 'router-entry',
+			boundary: RouteBoundary,
+			routes: [
+				route('gate', {
+					component: views.Home,
+					beforeLoad: () =>
+						new Promise<void>((resolve) => {
+							allow = resolve;
+						}),
+				}),
+			],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(() => root!.render(views.Hosted, { router: router! }));
+		expect($('.app-pending')?.textContent).toBe('starting');
+		await act(async () => {
+			allow();
+			await clock.advance(0);
+		});
+		await settle();
+		expect($('.home')?.textContent).toBe('Home');
+	});
+
+	it('saves and restores route snapshots across back navigation', async () => {
+		let draft = 'hello';
+		const { history } = await mount('/', {
+			routes: [
+				route('draft', {
+					component: views.Home,
+					snapshot: { capture: () => draft, restore: (v) => (draft = v as string) },
+				}),
+			],
+		});
+		await act(() => router!.navigate('/draft'));
+		await settle();
+		await act(() => router!.navigate('/list'));
+		await settle();
+		draft = '';
+		await act(() => history.back());
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/draft');
+		expect(draft).toBe('hello');
+	});
+});
+
+describe('octane/router server', () => {
+	let clock: TestClock;
+	beforeEach(() => {
+		clock = installTestClock({ globals: true });
+	});
+	afterEach(() => {
+		clock.uninstall();
+		resetStreamRuntimeGlobals();
+		vi.unstubAllGlobals();
+	});
+
+	const serverComponents = loadServerFixture<Record<string, any>>(
+		'packages/octane/src/router/components.tsrx',
+	);
+	const serverRouter = { ...RouterModule, ...serverComponents };
+	const serverBoundary = loadServerFixture<Record<string, any>>(
+		'packages/octane/src/router/boundary.tsrx',
+		{ runtimeModules: { './components.tsrx': serverComponents } },
+	);
+	const serverViews = loadServerFixture<typeof views>(
+		'packages/octane/tests/_fixtures/signals-router-features.tsrx',
+		{ runtimeModules: { 'octane/router': serverRouter } },
+	);
+
+	function serverRoutes(a: Api) {
+		// The same route tree with server-compiled components.
+		const swap = (rs: readonly RouterModule.Route<string, any, any, any>[]): any[] =>
+			rs.map((r) =>
+				route(r.path, {
+					...r.options,
+					component: swapView(r.options.component),
+					catch: swapView(r.options.catch),
+					notFound: swapView(r.options.notFound),
+					...(r.options.children ? { children: swap(r.options.children) } : {}),
+				}),
+			);
+		return swap(routes(a));
+	}
+	function swapView(view: unknown): any {
+		if (!view) return view;
+		const name = Object.keys(views).find((k) => (views as any)[k] === view);
+		return name ? (serverViews as any)[name] : view;
+	}
+
+	async function serverRequest(url: string, a = api()) {
+		const router = createRouter({
+			history: createMemoryHistory(url),
+			scopeKey: 'router-server',
+			boundary: serverBoundary['RouteBoundary'],
+			isServer: true,
+			context: { user: null },
+			notFound: serverViews.AppNotFound,
+			routes: serverRoutes(a),
+		});
+		return { router, a };
+	}
+
+	it('loads, reports status and redirects, and renders the matched tree', async () => {
+		const { router: missing } = await serverRequest('/nowhere');
+		expect((await missing.load()).status).toBe(404);
+		missing.dispose();
+
+		const { router: secret } = await serverRequest('/secret');
+		expect((await secret.load()).redirect).toEqual({ to: '/list', status: 307 });
+		secret.dispose();
+
+		const { router, a } = await serverRequest('/items/7');
+		const pending = router.load();
+		await act(() => clock.advance(0));
+		const result = await pending;
+		expect(result.status).toBe(200);
+		expect(result.head.title).toBe('Item 7');
+		expect(a.log).toEqual(['item:7']);
+		const { html } = renderToString(serverRouter.RouterProvider, { router });
+		expect(html).toContain('Item 7');
+		router.dispose();
+	});
+
+	it('hydrates from the router script without running a loader', async () => {
+		const { router: server } = await serverRequest('/items/7');
+		const pending = server.load();
+		await act(() => clock.advance(0));
+		await pending;
+		const { html } = renderToString(serverRouter.RouterProvider, { router: server });
+		const script = routerScript(server);
+		expect(script).toMatch(/^<script type="application\/json" data-octane-router>/);
+		server.dispose();
+
+		const container = document.createElement('div');
+		container.innerHTML = html + script;
+		document.body.append(container);
+		const a = api();
+		const client = createRouter({
+			history: createMemoryHistory('/items/7'),
+			scopeKey: 'router-server',
+			boundary: RouteBoundary,
+			hydrate: true,
+			context: { user: null },
+			routes: routes(a),
+		});
+		const article = container.querySelector('.item');
+		let root: Root | undefined;
+		await act(() => {
+			root = hydrateRoot(container, RouterProvider, { router: client });
+		});
+		await act(() => clock.advance(0));
+		expect(a.log).toEqual([]);
+		expect(container.querySelector('.item')).toBe(article);
+		expect(container.querySelector('.item h1')?.textContent).toBe('Item 7');
+		root!.unmount();
+		client.dispose();
+		container.remove();
+	});
+
+	it('reports the status onError gives a loader error', async () => {
+		const router = createRouter({
+			history: createMemoryHistory('/private'),
+			scopeKey: 'router-forbidden',
+			isServer: true,
+			onError: () => 403,
+			routes: [
+				route('private', {
+					loader: async (): Promise<unknown> => {
+						throw new Error('forbidden');
+					},
+				}),
+			],
+		});
+		const pending = router.load();
+		await act(() => clock.advance(0));
+		expect((await pending).status).toBe(403);
+		router.dispose();
+	});
+
+	it('answers a native POST with 303, and a fail() with a re-render status', async () => {
+		const { router, a } = await serverRequest('/items/1');
+		const body = new FormData();
+		body.set('title', 'posted');
+		const response = handleRouterRequest(
+			router,
+			new Request('http://app.test/items/1', { method: 'POST', body }),
+		);
+		await act(() => clock.advance(0));
+		const res = (await response)!;
+		expect(res.status).toBe(303);
+		expect(res.headers.get('Location')).toBe('http://app.test/items/1');
+		expect(a.titles.get('1')).toBe('posted');
+		router.dispose();
+
+		const failing = createRouter({
+			history: createMemoryHistory('/form'),
+			scopeKey: 'router-fail',
+			isServer: true,
+			routes: [route('form', { action: () => RouterModule.fail(422, { error: 'bad' }) })],
+		});
+		const none = await handleRouterRequest(
+			failing,
+			new Request('http://app.test/form', { method: 'POST', body: new FormData() }),
+		);
+		expect(none).toBeNull();
+		expect((await failing.load()).status).toBe(422);
+		expect(failing.dehydrate().actionData).toEqual({ '/form': { error: 'bad' } });
+		failing.dispose();
+	});
+
+	it('answers a single-flight submission with the action data and the refreshed loaders', async () => {
+		const server = { a: api() };
+		vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+			const { router } = await serverRequest(url, server.a);
+			const response = await handleRouterRequest(
+				router,
+				new Request('http://app.test' + url, init),
+				{ buildId: 'b1' },
+			);
+			router.dispose();
+			return response;
+		});
+		const a = api();
+		const client = createRouter({
+			history: createMemoryHistory('/items/1'),
+			scopeKey: 'router-flight',
+			boundary: RouteBoundary,
+			singleFlight: true,
+			buildId: 'b1',
+			context: { user: null },
+			routes: routes(a),
+		});
+		const container = document.createElement('div');
+		document.body.append(container);
+		const root = createRoot(container);
+		await act(() => root.render(RouterProvider, { router: client }));
+		await act(() => clock.advance(0));
+		expect(a.log).toEqual(['item:1']);
+		const fd = new FormData();
+		fd.set('title', 'flown');
+		const submitted = client.submit(fd);
+		for (let i = 0; i < 5; i++) await act(() => clock.advance(0));
+		expect(await submitted).toEqual({ saved: 'flown' });
+		// The server ran the action and the loader; the client adopted, not reloaded.
+		expect(server.a.log).toEqual(['item:1']);
+		expect(a.log).toEqual(['item:1']);
+		expect(container.querySelector('.item h1')?.textContent).toBe('flown');
+		root.unmount();
+		client.dispose();
+		container.remove();
+	});
+});

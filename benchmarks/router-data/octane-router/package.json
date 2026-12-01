@@ -1,0 +1,18 @@
+{
+  "name": "octane-router-router-data-bench",
+  "private": true,
+  "type": "module",
+  "version": "0.0.1",
+  "description": "router-data target: octane/router itself, under Strong mode, held to within 1.10x of octane-floor.",
+  "scripts": {
+    "dev": "vite --host --port 5347 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5347 --strictPort"
+  },
+  "dependencies": {
+    "octane": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "catalog:default"
+  }
+}
