@@ -35,7 +35,7 @@ import { renderPackedExampleWorkspace } from './package-pack-canaries.mjs';
 // pushed commit, never a branch, so a run tests only the Octane change.
 const UPSTREAM = {
 	repository: 'jonkwheeler/ui',
-	revision: '5a319171f220acd999e8e3a92a7067da344bf53b',
+	revision: '99811fd7d39d6699642084bf3dd561d4270b36fa',
 };
 
 // The base spec of five components, the keyboard, pointer, focus and dismissal
@@ -172,12 +172,10 @@ function lockfilePins() {
 // trustPolicy; a local tarball is not a registry package, so neither applies.
 function installUpstream(env, archive, versions) {
 	const workspaceFile = path.join(checkout, 'pnpm-workspace.yaml');
-	const workspace = readFileSync(workspaceFile, 'utf8');
-	assert.doesNotMatch(
-		workspace,
-		/^(overrides|trustPolicyExclude):/m,
-		'UI SDK now sets overrides or trustPolicyExclude; merge into them.',
-	);
+	const original = readFileSync(workspaceFile, 'utf8');
+	assert.doesNotMatch(original, /^overrides:/m, 'UI SDK now sets overrides; merge into them.');
+	// UI SDK's own exclusions name versions its lockfile pins, which ours cover.
+	const workspace = original.replace(/^trustPolicyExclude:\n(?: {2}- .*\n)*/m, '');
 	const overrides = { octane: `file:${archive}`, ...versions.tsrx };
 	writeFileSync(
 		workspaceFile,
