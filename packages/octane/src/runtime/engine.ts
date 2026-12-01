@@ -2488,37 +2488,32 @@ export function drainHydrationRenderPhaseUpdates(
 // unplaced queued ancestor remains above it. The positive drain id resets both
 // before a block executes. Two walks over each unknown path avoid allocating a
 // path stack or collections.
-//
-// An urgent block is not placed behind a queued ancestor that renders at
-// transition priority, which a drain that adopted waiting transitions holds:
-// it renders first, over its committed props, as React renders the urgent lane
-// before the transition lane, and the ancestor's transition render then renders
-// it again and can hold (#3221). That ancestor takes its own place later.
 function sortRenderWave(wave: Block[], drainId: number): Block[] {
 	const stamp = -drainId;
+	let urgent = false;
+	let transition = false;
 	for (let i = 0; i < wave.length; i++) {
-		wave[i].drainStamp = stamp;
-		wave[i].drainRenders = -1;
+		const block = wave[i];
+		block.drainStamp = stamp;
+		block.drainRenders = -1;
+		if (block.pendingMode === 'transition') transition = true;
+		else urgent = true;
 	}
 	let next = 0;
 	for (let i = 0; i < wave.length; i++) {
 		const start = wave[i];
 		if (start.drainRenders !== -1) continue;
-		const urgent = start.pendingMode === 'urgent';
 		let above = 0;
 		let current = start.parentBlock;
 		while (current !== null && (current.drainStamp !== stamp || current.drainRenders === -1)) {
-			if (current.drainStamp === stamp && !(urgent && current.pendingMode === 'transition'))
-				above++;
+			if (current.drainStamp === stamp) above++;
 			current = current.parentBlock;
 		}
 		// Place those ancestors outermost first, then `start`.
 		let position = next + above;
 		current = start.parentBlock;
 		while (current !== null && (current.drainStamp !== stamp || current.drainRenders === -1)) {
-			if (current.drainStamp === stamp) {
-				if (!(urgent && current.pendingMode === 'transition')) current.drainRenders = --position;
-			}
+			if (current.drainStamp === stamp) current.drainRenders = --position;
 			// Lite ancestry proxies intentionally have no scheduler fields.
 			else if (current.drainStamp !== undefined) {
 				current.drainStamp = stamp;
@@ -2530,7 +2525,33 @@ function sortRenderWave(wave: Block[], drainId: number): Block[] {
 		next += above + 1;
 	}
 	wave.sort(compareWaveOrder);
+	if (urgent && transition) placeUrgentBeforeTransitions(wave);
 	return wave;
+}
+
+/**
+ * A wave that holds both priorities (a drain that adopted waiting transitions)
+ * renders each urgent block before its outermost queued ancestor at transition
+ * priority, over its committed props, as React renders the urgent lane before
+ * the transition lane. The ancestor's transition render then renders it again
+ * and can hold (#3221). Blocks moved earlier keep their order.
+ */
+function placeUrgentBeforeTransitions(wave: Block[]): void {
+	for (let i = 0; i < wave.length; i++) {
+		const block = wave[i];
+		if (block.pendingMode === 'transition') continue;
+		// The walk runs outward, so the last ancestor found is the outermost.
+		let target = -1;
+		for (let a = block.parentBlock; a !== null; a = a.parentBlock) {
+			if (a.pending && a.pendingMode === 'transition') {
+				const index = wave.indexOf(a);
+				if (index !== -1 && index < i) target = index;
+			}
+		}
+		if (target === -1) continue;
+		wave.splice(i, 1);
+		wave.splice(target, 0, block);
+	}
 }
 
 function compareWaveOrder(a: Block, b: Block): number {

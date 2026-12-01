@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { startTransition, use, useState } from 'octane';
+import { flushSync, startTransition, use, useState } from 'octane';
 import { createScope, query$, type SignalHandle, type WritableSignal } from 'octane/signals';
 import { act, mount } from './_helpers';
 
@@ -120,6 +120,8 @@ function OuterSignalApp(props: {
 const actModes = [
 	['sync act', (fn: () => void) => act(fn)],
 	['async act', (fn: () => void) => act(async () => fn())],
+	// flushSync queues both priorities in call order, the transition's owner first.
+	['flushSync', async (fn: () => void) => act(() => flushSync(fn))],
 ] as const;
 
 describe('an urgent update in the same tick as a suspending transition', () => {
