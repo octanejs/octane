@@ -1,12 +1,13 @@
 import cc from 'classcat';
 import type { PanelPosition } from '@xyflow/system';
 import type { HTMLAttributes } from '../../react-shim.js';
+import type { AllowUndefined } from '../../types/allow-undefined-props';
 import { fixedForwardRef } from '../../utils/general';
 
 /**
  * @expand
  */
-export type PanelProps = HTMLAttributes<HTMLDivElement> & {
+export type PanelProps = AllowUndefined<HTMLAttributes<HTMLDivElement>, 'style'> & {
 	/**
 	 * The position of the panel.
 	 * @default "top-left"
