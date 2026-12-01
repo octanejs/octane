@@ -4,6 +4,8 @@ import { HOST_CLOCK, hostNow, postHostTask, type HostClock } from './host-task.j
 // lets the sentinel reset it; a ready backlog cannot reset it per producer.
 const HOST_BUDGET_MS = 5;
 let started = 0;
+// Units admitted in this window, counted only under a test clock's unit budget.
+let admitted = 0;
 let sentinel: Promise<void> | undefined;
 /**
  * The test clock the window was opened under. Its start is that clock's time,
@@ -26,6 +28,7 @@ export function yieldForHostBudget(): Promise<void> | undefined {
 	const now = hostNow();
 	if (sentinel === undefined || windowClock !== HOST_CLOCK) {
 		started = now;
+		admitted = 0;
 		windowClock = HOST_CLOCK;
 		const opened: Promise<void> = new Promise<void>((resolve) => {
 			postHostTask(() => {
@@ -36,5 +39,7 @@ export function yieldForHostBudget(): Promise<void> | undefined {
 		});
 		sentinel = opened;
 	}
-	return now - started >= HOST_BUDGET_MS ? sentinel : undefined;
+	// No time passes within a task on a test clock, so its budget counts units.
+	const units = HOST_CLOCK ? HOST_CLOCK.budgetUnits : 0;
+	return (units ? ++admitted > units : now - started >= HOST_BUDGET_MS) ? sentinel : undefined;
 }
