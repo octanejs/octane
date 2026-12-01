@@ -9,6 +9,7 @@ import {
 	notFound,
 	redirect,
 	route,
+	type Route,
 	type Router,
 	type RouterOptions,
 	type StandardSchemaV1,
@@ -348,7 +349,7 @@ describe('octane/router features', () => {
 
 	it('waits for parent data only where a loader asks for it', async () => {
 		const order: string[] = [];
-		const parent = route('parent', {
+		const parent: Route<'parent', { n: number }> = route('parent', {
 			loader: async () => {
 				order.push('parent');
 				return { n: 1 };
@@ -369,6 +370,167 @@ describe('octane/router features', () => {
 		const [, , child] = router!.matchesOf(router!.matchKeys$.get());
 		const snapshot = router!.loader$(child!)!.snapshot();
 		expect(snapshot.status === 'ready' && snapshot.value).toEqual({ n: 2 });
+	});
+
+	/** A `/slow?page=N` route whose loads settle when the test says, under `layout`. */
+	async function slowList(layout: typeof views.Root) {
+		const release = new Map<number, (rows: string[]) => void>();
+		const log: string[] = [];
+		const slow = route('slow', {
+			component: views.List,
+			search: listSearch,
+			staleTime: 60_000,
+			loader: ({ search }) => {
+				log.push('slow:' + search.page);
+				return new Promise<{ page: number; rows: string[] }>((resolve) => {
+					release.set(search.page, (rows) => resolve({ page: search.page, rows }));
+				});
+			},
+		});
+		router = createRouter({
+			history: createMemoryHistory('/slow?page=2'),
+			scopeKey: 'router-slow',
+			routes: [route('/', { component: layout, children: [slow] })],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(() => root!.render(RouterProvider, { router: router! }));
+		const settleLoad = (page: number, rows: string[]) =>
+			act(async () => {
+				release.get(page)!(rows);
+				await clock.advance(0);
+			});
+		await settleLoad(2, ['two']);
+		expect($('.list')?.textContent).toBe('two');
+		return { log, settleLoad };
+	}
+
+	it('holds the screen while a changed search dep loads, and reuses its entry on return', async () => {
+		const { log, settleLoad } = await slowList(views.QuietRoot);
+		await act(() => void router!.navigate('/slow?page=3'));
+		// The page-2 screen stays committed while page 3 loads.
+		expect($('.list')?.textContent).toBe('two');
+		expect($('.root-pending')).toBeNull();
+		await settleLoad(3, ['three']);
+		expect($('.list')?.textContent).toBe('three');
+		await act(() => router!.navigate('/slow?page=2'));
+		await settle();
+		expect($('.list')?.textContent).toBe('two');
+		expect(log).toEqual(['slow:2', 'slow:3']);
+	});
+
+	// #3221: the urgent `loading` write that useNavigation() reads, in the same
+	// tick as the transition, reveals the fallback. Passes once the engine holds.
+	it.fails('holds the screen under a layout that reads the navigation state (#3221)', async () => {
+		await slowList(views.Root);
+		await act(() => void router!.navigate('/slow?page=3'));
+		expect($('.root-pending')).toBeNull();
+	});
+
+	it('follows a loader redirect without showing the catch arm, and ignores a superseded one', async () => {
+		let reject: ((error: unknown) => void) | undefined;
+		await mount('/', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					catch: views.RouteCatch,
+					loader: () =>
+						new Promise((_, r) => {
+							reject = r;
+						}),
+				}),
+			],
+		});
+		void router!.navigate('/moved');
+		await settle();
+		// The catch arm must never appear, not even for the moment before the redirect commits.
+		let caught = false;
+		const watch = new MutationObserver(() => {
+			if ($('.route-catch')) caught = true;
+		});
+		watch.observe(container!, { childList: true, subtree: true });
+		await act(async () => {
+			reject!(redirect('/list'));
+			await clock.advance(0);
+		});
+		await settle();
+		watch.disconnect();
+		expect(caught).toBe(false);
+		expect(router!.location$.get().pathname).toBe('/list');
+
+		// A load the user navigated away from must not redirect them later.
+		await act(() => router!.navigate('/moved?again=1'));
+		await act(() => router!.navigate('/items/1'));
+		await settle();
+		await act(async () => {
+			reject!(redirect('/list'));
+			await clock.advance(0);
+		});
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/items/1');
+	});
+
+	it('never shows the catch arm for a loader redirect on entry', async () => {
+		let caught = false;
+		const watch = new MutationObserver(() => {
+			if (document.querySelector('.route-catch')) caught = true;
+		});
+		watch.observe(document.body, { childList: true, subtree: true });
+		await mount('/moved', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					catch: views.RouteCatch,
+					loader: async (): Promise<unknown> => {
+						throw redirect('/list');
+					},
+				}),
+			],
+		});
+		await settle();
+		watch.disconnect();
+		expect(caught).toBe(false);
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
+	});
+
+	it('renders not-found for a malformed percent escape instead of throwing', async () => {
+		await mount('/');
+		expect(router!.match('/items/%E0%A4%A')).toEqual([]);
+		await act(() => router!.navigate('/items/%E0%A4%A'));
+		await settle();
+		expect($('.app-not-found')?.textContent).toBe('404');
+	});
+
+	it('suspends on entry while an async beforeLoad runs, instead of painting nothing', async () => {
+		let allow!: () => void;
+		const history = createMemoryHistory('/gate');
+		router = createRouter({
+			history,
+			scopeKey: 'router-entry',
+			boundary: RouteBoundary,
+			routes: [
+				route('gate', {
+					component: views.Home,
+					beforeLoad: () =>
+						new Promise<void>((resolve) => {
+							allow = resolve;
+						}),
+				}),
+			],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		root = createRoot(container);
+		await act(() => root!.render(views.Hosted, { router: router! }));
+		expect($('.app-pending')?.textContent).toBe('starting');
+		await act(async () => {
+			allow();
+			await clock.advance(0);
+		});
+		await settle();
+		expect($('.home')?.textContent).toBe('Home');
 	});
 
 	it('saves and restores route snapshots across back navigation', async () => {
@@ -505,6 +667,26 @@ describe('octane/router server', () => {
 		root!.unmount();
 		client.dispose();
 		container.remove();
+	});
+
+	it('reports the status onError gives a loader error', async () => {
+		const router = createRouter({
+			history: createMemoryHistory('/private'),
+			scopeKey: 'router-forbidden',
+			isServer: true,
+			onError: () => 403,
+			routes: [
+				route('private', {
+					loader: async (): Promise<unknown> => {
+						throw new Error('forbidden');
+					},
+				}),
+			],
+		});
+		const pending = router.load();
+		await act(() => clock.advance(0));
+		expect((await pending).status).toBe(403);
+		router.dispose();
 	});
 
 	it('answers a native POST with 303, and a fail() with a re-render status', async () => {

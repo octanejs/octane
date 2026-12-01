@@ -395,6 +395,8 @@ export interface Router {
 	block(blocked: (event: NavigationEvent) => boolean): () => void;
 	/** Called by `RouterProvider` once a navigation's matches have committed. */
 	committed(location: RouterLocation): void;
+	/** Settles once the first matches exist, when finding them waits on `beforeLoad`. */
+	readonly entering: Promise<void> | null;
 	/** The last committed navigation, for scroll restoration and snapshots. */
 	readonly lastNavigation: (NavigationEvent & { resetScroll: boolean }) | null;
 	/** Metadata-only inspection of every match scope, for devtools. */
@@ -501,8 +503,10 @@ interface Entry {
 	gc: ReturnType<typeof setTimeout> | undefined;
 	/** A loader redirect, reported by `load()` on the server. */
 	redirect: Redirect | null;
-	/** `readDeps()` when the loader last ran; `null` until it has, or with explicit deps. */
-	readDeps: string | null;
+	/** Every key `entries` holds this entry under: its match's, and an inferred-deps alias. */
+	readonly keys: string[];
+	/** The HTTP status `onError` gave the loader's error. */
+	errorStatus: number;
 }
 
 const PARAM_NAME = /^(?:\$(.+)|\{-\$(.+)\})$/;
@@ -680,6 +684,10 @@ export function createRouter(options: RouterOptions): Router {
 	};
 	/** Records the matches by key and returns the keys `matchKeys$` holds. */
 	const keysOf = (matches: readonly Match[]): readonly string[] => {
+		// Only the committed matches and these are ever looked up, so drop the rest:
+		// unique keys (params, not-found and error matches) must not accumulate.
+		const keep = new Set(matchKeys$.get());
+		for (const key of known.keys()) if (!keep.has(key)) known.delete(key);
 		for (const m of matches) known.set(m.key, m);
 		const keys = matches.map((m) => m.key);
 		listed.set(keys, matches);
@@ -741,20 +749,26 @@ export function createRouter(options: RouterOptions): Router {
 	}
 
 	/**
-	 * Explicit `loaderDeps` key the match, so each value keeps its own cache
-	 * entry. Inferred deps cannot: the keys a loader reads are known only once it
-	 * has run, so the entry is keyed by params and reloads when one changes.
+	 * Deps key the match, so each value keeps its own cache entry and a change
+	 * loads a new one while the old screen holds. Explicit `loaderDeps` give
+	 * them; otherwise they are the values of the search keys the loader has
+	 * read, which are known once it has run (its first entry is then aliased).
 	 */
 	function depsFor(c: CompiledRoute, search: unknown): Record<string, unknown> {
 		const explicit = c.route.options.loaderDeps;
-		return explicit ? explicit({ search }) : {};
-	}
-
-	/** The values of the search keys a loader has read, as a comparable string. */
-	function readDeps(c: CompiledRoute, search: unknown): string {
+		if (explicit) return explicit({ search });
 		const out: Record<string, unknown> = {};
 		for (const key of [...(c.reads ?? [])].sort()) out[key] = (search as SearchRecord)[key];
-		return JSON.stringify(out);
+		return out;
+	}
+
+	function matchKey(
+		c: CompiledRoute,
+		params: Readonly<Record<string, string>>,
+		deps: Record<string, unknown>,
+	): string {
+		const depsKey = Object.keys(deps).length ? ':' + JSON.stringify(deps) : '';
+		return `route:${c.id}:${JSON.stringify(c.names.map((n) => params[n] ?? null))}${depsKey}`;
 	}
 
 	/** A view of the search record that records which keys the loader reads (SvelteKit-style deps). */
@@ -774,8 +788,7 @@ export function createRouter(options: RouterOptions): Router {
 		deps: Record<string, unknown>,
 		context: Record<string, unknown>,
 	): Match {
-		const depsKey = Object.keys(deps).length ? ':' + JSON.stringify(deps) : '';
-		const key = `route:${c.id}:${JSON.stringify(c.names.map((n) => params[n] ?? null))}${depsKey}`;
+		const key = matchKey(c, params, deps);
 		let m = interned.get(key);
 		if (!m || !shallowEqual(m.context, context)) {
 			m = { id: c.id, key, params, deps, context, route: c.route, error: undefined };
@@ -928,12 +941,29 @@ export function createRouter(options: RouterOptions): Router {
 		} catch (error) {
 			if (isRedirect(error)) {
 				e.redirect = error;
-				if (!isServer)
-					queueMicrotask(() => void go(error.to, error.replace ? 'replace' : 'push', {}));
-			} else if (!isNotFound(error)) options.onError?.(error, { phase: 'loader', routeId: c.id });
+				if (!isServer) {
+					// Only the navigation being shown or staged follows it; a load it
+					// superseded must not move the user. Either way the match stays
+					// pending rather than reaching a `catch` arm.
+					if (!ctx.signal.aborted && (staged.includes(e.match) || active.includes(e.match)))
+						queueMicrotask(() => void go(error.to, error.replace ? 'replace' : 'push', {}));
+					return new Promise<never>(() => {});
+				}
+			} else if (!isNotFound(error)) {
+				const status = options.onError?.(error, { phase: 'loader', routeId: c.id });
+				if (typeof status === 'number') e.errorStatus = status;
+			}
 			throw error;
 		} finally {
-			if (!c.route.options.loaderDeps) e.readDeps = readDeps(c, e.search);
+			// The first load learns which search keys the loader reads: the entry is
+			// then also the one for those values, so revisiting them reuses it.
+			if (!c.route.options.loaderDeps) {
+				const alias = matchKey(c, e.match.params, depsFor(c, e.search));
+				if (!entries.has(alias)) {
+					entries.set(alias, e);
+					e.keys.push(alias);
+				}
+			}
 		}
 	}
 
@@ -982,7 +1012,8 @@ export function createRouter(options: RouterOptions): Router {
 				preloadUntil: 0,
 				gc: undefined,
 				redirect: null,
-				readDeps: null,
+				keys: [m.key],
+				errorStatus: 0,
 			};
 			entries.set(m.key, fresh);
 			const argument: LoadArgument = { key: m.key };
@@ -1002,11 +1033,7 @@ export function createRouter(options: RouterOptions): Router {
 			e.cause = cause;
 			e.search = searchFor(c, location);
 			const fresh = t < e.preloadUntil || t - e.loadedAt < (c.route.options.staleTime ?? 0);
-			if (e.readDeps !== null && e.readDeps !== readDeps(c, e.search)) {
-				// A search key the loader read changed: reload, and hold the screen for it.
-				e.loadedAt = t;
-				e.data$?.retry({ pending: true });
-			} else if (!shown && !fresh) {
+			if (!shown && !fresh) {
 				e.loadedAt = t;
 				e.data$?.retry(); // quiet: the cached value stays on screen
 				for (const d of e.deferred.values()) d.retry();
@@ -1017,11 +1044,19 @@ export function createRouter(options: RouterOptions): Router {
 		return e;
 	}
 
+	/** Whether `m`'s entry is on screen, under its own key or an inferred-deps alias. */
+	function onScreen(m: Match): boolean {
+		const e = entries.get(m.key);
+		return e !== undefined && active.some((a) => entries.get(a.key) === e);
+	}
+
 	function release(e: Entry, delay: number): void {
 		clearTimeout(e.gc);
 		e.gc = setTimeout(() => {
-			entries.delete(e.match.key);
-			interned.delete(e.match.key);
+			for (const key of e.keys) {
+				entries.delete(key);
+				interned.delete(key);
+			}
 			e.scope.dispose();
 		}, delay);
 	}
@@ -1037,13 +1072,14 @@ export function createRouter(options: RouterOptions): Router {
 		staged = matches;
 		let ready = true;
 		for (const m of matches) {
-			const data$ = ensure(m, location, cause, !refresh && active.includes(m))?.data$;
+			const data$ = ensure(m, location, cause, !refresh && onScreen(m))?.data$;
 			if (data$ && data$.snapshot().status !== 'ready') ready = false;
 		}
-		const keep = new Set(matches.map((m) => m.key));
+		// By entry, not key: an inferred-deps alias is the same entry under a new key.
+		const keep = new Set(matches.map((m) => entries.get(m.key)));
 		for (const m of active) {
 			const e = entries.get(m.key);
-			if (e && !keep.has(m.key)) release(e, m.route.options.gcTime ?? 300_000);
+			if (e && !keep.has(e)) release(e, m.route.options.gcTime ?? 300_000);
 		}
 		active = matches;
 		return ready;
@@ -1193,7 +1229,7 @@ export function createRouter(options: RouterOptions): Router {
 		ctx: ShouldReloadContext,
 	): Promise<void> {
 		const waits: Promise<void>[] = [];
-		for (const e of entries.values()) {
+		for (const e of new Set(entries.values())) {
 			if (!pick(e.match, e.route)) continue;
 			if (e.route.route.options.shouldReload?.(ctx) === false) continue;
 			e.loadedAt = -Infinity;
@@ -1359,7 +1395,8 @@ export function createRouter(options: RouterOptions): Router {
 					head: {},
 				};
 			const s = e?.data$?.snapshot();
-			if (s?.status === 'error') status = isNotFound(s.error) ? 404 : Math.max(status, 500);
+			if (s?.status === 'error')
+				status = isNotFound(s.error) ? 404 : e!.errorStatus || Math.max(status, 500);
 		}
 		return { status, redirect: null, head: head() };
 	}
@@ -1406,18 +1443,22 @@ export function createRouter(options: RouterOptions): Router {
 
 	// ---- start -----------------------------------------------------------------
 
+	let entering: Promise<void> | null = null;
 	// A server router waits for load(), so a POST's action runs before any loader.
 	if (!isServer) {
 		const location = location$.get();
 		const resolution = resolve(location, 'enter');
+		// Until the first matches exist, RouterProvider suspends on `entering`, so
+		// hydration keeps the server's DOM and a fresh mount shows no blank screen.
 		if (isThenable(resolution)) {
-			void resolution.then((r) => {
+			entering = resolution.then((r) => {
 				if (r.redirect) return go(r.redirect.to, 'replace', {});
 				activate(r.matches, location, 'enter', false);
 				matchKeys$.set(keysOf(r.matches));
 			});
 		} else if (resolution.redirect) {
-			queueMicrotask(() => void go(resolution.redirect!.to, 'replace', {}));
+			const to = resolution.redirect.to;
+			entering = Promise.resolve().then(() => go(to, 'replace', {}));
 		} else {
 			activate(resolution.matches, location, 'enter', false);
 			matchKeys$.set(keysOf(resolution.matches));
@@ -1452,6 +1493,9 @@ export function createRouter(options: RouterOptions): Router {
 		get lastNavigation() {
 			return lastNavigation;
 		},
+		get entering() {
+			return entering;
+		},
 		navigate: (href, navigateOptions = {}) =>
 			go(href, navigateOptions.replace ? 'replace' : 'push', navigateOptions),
 		preloadWhenVisible(element, href) {
@@ -1479,7 +1523,7 @@ export function createRouter(options: RouterOptions): Router {
 			if (isThenable(resolution)) resolution = await resolution;
 			const waits: Promise<void>[] = [];
 			for (const m of resolution.matches) {
-				const shown = active.includes(m);
+				const shown = onScreen(m);
 				const e = ensure(m, location, 'preload', shown);
 				if (!e) continue;
 				if (!shown) {
@@ -1553,7 +1597,7 @@ export function createRouter(options: RouterOptions): Router {
 			emit(listeners.after, event);
 		},
 		inspect: () =>
-			[...entries.values()].map((e) => ({
+			[...new Set(entries.values())].map((e) => ({
 				key: e.match.key,
 				active: active.includes(e.match),
 				inspection: e.scope.inspect(),
@@ -1562,7 +1606,7 @@ export function createRouter(options: RouterOptions): Router {
 			unlisten();
 			unblockUnload?.();
 			viewport?.disconnect();
-			for (const e of entries.values()) {
+			for (const e of new Set(entries.values())) {
 				clearTimeout(e.gc);
 				e.scope.dispose();
 			}

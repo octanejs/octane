@@ -5,6 +5,7 @@
 // runtime as 'octane' (never relatively) so that retargeting applies.
 import {
 	createContext,
+	use,
 	useContext,
 	useEffect,
 	useEffectEvent,
@@ -93,6 +94,8 @@ function Committed(props: { router: Router }) @{
 export function RouterProvider(props: { router: Router }) @{
 	const router = props.router;
 	const matches = router.matchesOf(router.matchKeys$.get());
+	// An async beforeLoad on entry: suspend, rather than paint nothing.
+	if (matches.length === 0 && router.entering) use(router.entering);
 	<RouterContext value={router}>
 		@if (matches.length > 0) {
 			<MatchView frame={router.frameOf(matches, 0)} />

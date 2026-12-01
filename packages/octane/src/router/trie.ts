@@ -144,8 +144,16 @@ export function createTrie<T>(
 		for (let i = 0; i < leaf.names.length; i++) {
 			const value = values[i];
 			// An absent optional param is left out, as in TanStack Router.
-			if (value !== undefined)
-				params[leaf.names[i]] = value.indexOf('%') === -1 ? value : decodeURIComponent(value);
+			if (value === undefined) continue;
+			if (value.indexOf('%') === -1) params[leaf.names[i]] = value;
+			else {
+				// A malformed escape matches nothing, so the URL renders not-found.
+				try {
+					params[leaf.names[i]] = decodeURIComponent(value);
+				} catch {
+					return null;
+				}
+			}
 		}
 		return { value: leaf.value, params };
 	};

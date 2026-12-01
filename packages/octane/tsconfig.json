@@ -14,7 +14,9 @@
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noPropertyAccessFromIndexSignature": true,
-    "noImplicitOverride": true
+    "noImplicitOverride": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "octane"
   },
   "include": ["./src/"],
   "exclude": ["node_modules", "dist", "tests"]

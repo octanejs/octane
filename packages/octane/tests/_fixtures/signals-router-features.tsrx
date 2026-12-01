@@ -2,6 +2,7 @@ import {
 	Form,
 	Link,
 	Outlet,
+	RouterProvider,
 	useActionData,
 	useDeferred$,
 	useFetcher,
@@ -101,4 +102,24 @@ export function AppNotFound() @{
 
 export function Secret() @{
 	<p class="secret">{'secret'}</p>
+}
+
+/** A host that shows its own fallback while the router suspends on entry. */
+export function Hosted(props: { router: import('octane/router').Router }) @{
+	@try {
+		<RouterProvider router={props.router} />
+	} @pending {
+		<p class="app-pending">{'starting'}</p>
+	}
+}
+
+/** A root layout that reads no navigation state: see #3221. */
+export function QuietRoot() @{
+	<div class="root">
+		@try {
+			<Outlet />
+		} @pending {
+			<p class="root-pending">{'loading'}</p>
+		}
+	</div>
 }
