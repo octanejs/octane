@@ -272,19 +272,21 @@ export function installTestClock(options: TestClockOptions = {}): TestClock {
 			// for one, arm only when their queue goes from empty to non-empty.
 			for (const timer of queue) {
 				if (timer.callback === null) continue;
-				const delay = Math.max(0, timer.time - time);
-				if (timer.every > 0) {
-					const id = hostSetInterval(() => {
-						if (timer.callback === null) hostClearInterval(id);
-						else timer.callback();
-					}, timer.every);
-					continue;
-				}
-				hostSetTimeout(() => {
-					const callback = timer.callback;
-					timer.callback = null;
-					if (callback !== null) callback();
-				}, delay);
+				// An interval resumes its period after the delay it had left.
+				hostSetTimeout(
+					() => {
+						const callback = timer.callback;
+						if (callback === null) return;
+						if (timer.every > 0) {
+							const id = hostSetInterval(() => {
+								if (timer.callback === null) hostClearInterval(id);
+								else timer.callback();
+							}, timer.every);
+						} else timer.callback = null;
+						callback();
+					},
+					Math.max(0, timer.time - time),
+				);
 			}
 			queue = [];
 		},

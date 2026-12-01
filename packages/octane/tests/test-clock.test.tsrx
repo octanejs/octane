@@ -227,6 +227,24 @@ describe('installTestClock({ globals: true })', () => {
 		expect(Date.now).toBe(realNow);
 		await vi.waitFor(() => expect(fired).toBe(true));
 	});
+	it('hands back an interval with the delay it had left', async () => {
+		clock = installTestClock({ globals: true });
+		const log: string[] = [];
+		const interval = setInterval(() => log.push('interval'), 40);
+		await clock.advance(30);
+
+		clock.uninstall();
+		clock = null;
+		// Due 10 ms after uninstalling, not a full period later.
+		await new Promise<void>((resolve) =>
+			setTimeout(() => {
+				log.push('real');
+				resolve();
+			}, 25),
+		);
+		clearInterval(interval);
+		expect(log).toEqual(['interval', 'real']);
+	});
 });
 
 describe('installTestClock({ shuffle })', () => {
