@@ -507,6 +507,8 @@ interface Entry {
 	readonly keys: string[];
 	/** The HTTP status `onError` gave the loader's error. */
 	errorStatus: number;
+	/** Waiters `loaded()` releases when the loader redirects. */
+	readonly redirected: (() => void)[];
 }
 
 const PARAM_NAME = /^(?:\$(.+)|\{-\$(.+)\})$/;
@@ -941,6 +943,7 @@ export function createRouter(options: RouterOptions): Router {
 		} catch (error) {
 			if (isRedirect(error)) {
 				e.redirect = error;
+				for (const done of e.redirected.splice(0)) done();
 				if (!isServer) {
 					// Only the navigation being shown or staged follows it; a load it
 					// superseded must not move the user. Either way the match stays
@@ -965,6 +968,19 @@ export function createRouter(options: RouterOptions): Router {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Settles when an entry's loader settles, or redirects: on the client a
+	 * redirected load stays pending, so waiting on the resource alone would hang.
+	 */
+	function loaded(e: Entry): Promise<void> {
+		if (!e.data$) return Promise.resolve();
+		if (e.redirect) return Promise.resolve();
+		return new Promise((resolve) => {
+			e.redirected.push(resolve);
+			void settled(e.data$!).then(resolve);
+		});
 	}
 
 	async function parentData<T>(m: Match, r: Route<string, T, any, any>): Promise<T> {
@@ -1014,6 +1030,7 @@ export function createRouter(options: RouterOptions): Router {
 				redirect: null,
 				keys: [m.key],
 				errorStatus: 0,
+				redirected: [],
 			};
 			entries.set(m.key, fresh);
 			const argument: LoadArgument = { key: m.key };
@@ -1033,7 +1050,13 @@ export function createRouter(options: RouterOptions): Router {
 			e.cause = cause;
 			e.search = searchFor(c, location);
 			const fresh = t < e.preloadUntil || t - e.loadedAt < (c.route.options.staleTime ?? 0);
-			if (!shown && !fresh) {
+			// A load that redirected stays pending, never ready: load it again, so
+			// this navigation follows the redirect rather than waiting forever.
+			if (e.redirect) {
+				e.redirect = null;
+				e.loadedAt = t;
+				e.data$?.retry();
+			} else if (!shown && !fresh) {
 				e.loadedAt = t;
 				e.data$?.retry(); // quiet: the cached value stays on screen
 				for (const d of e.deferred.values()) d.retry();
@@ -1238,7 +1261,7 @@ export function createRouter(options: RouterOptions): Router {
 			e.loadedAt = now();
 			if (e.data$) {
 				e.data$.retry();
-				waits.push(settled(e.data$));
+				waits.push(loaded(e));
 			}
 			for (const d of e.deferred.values()) d.retry();
 		}
@@ -1450,15 +1473,27 @@ export function createRouter(options: RouterOptions): Router {
 		const resolution = resolve(location, 'enter');
 		// Until the first matches exist, RouterProvider suspends on `entering`, so
 		// hydration keeps the server's DOM and a fresh mount shows no blank screen.
+		// It settles when the first matches commit, which a redirect's own
+		// transition may reach well after `go()` returns.
+		const firstCommit = () =>
+			new Promise<void>((resolve) => {
+				const stop = matchKeys$.subscribe(() => {
+					if (matchKeys$.get().length === 0) return;
+					stop();
+					resolve();
+				});
+			});
 		if (isThenable(resolution)) {
-			entering = resolution.then((r) => {
+			entering = firstCommit();
+			void resolution.then((r) => {
 				if (r.redirect) return go(r.redirect.to, 'replace', {});
 				activate(r.matches, location, 'enter', false);
 				matchKeys$.set(keysOf(r.matches));
 			});
 		} else if (resolution.redirect) {
 			const to = resolution.redirect.to;
-			entering = Promise.resolve().then(() => go(to, 'replace', {}));
+			entering = firstCommit();
+			queueMicrotask(() => void go(to, 'replace', {}));
 		} else {
 			activate(resolution.matches, location, 'enter', false);
 			matchKeys$.set(keysOf(resolution.matches));
@@ -1532,7 +1567,7 @@ export function createRouter(options: RouterOptions): Router {
 					e.preloadUntil = now() + hold;
 					release(e, Math.max(hold, m.route.options.gcTime ?? 300_000));
 				}
-				if (e.data$) waits.push(settled(e.data$));
+				waits.push(loaded(e));
 			}
 			await Promise.all(waits);
 		},

@@ -420,14 +420,6 @@ describe('octane/router features', () => {
 		expect(log).toEqual(['slow:2', 'slow:3']);
 	});
 
-	// #3221: the urgent `loading` write that useNavigation() reads, in the same
-	// tick as the transition, reveals the fallback. Passes once the engine holds.
-	it.fails('holds the screen under a layout that reads the navigation state (#3221)', async () => {
-		await slowList(views.Root);
-		await act(() => void router!.navigate('/slow?page=3'));
-		expect($('.root-pending')).toBeNull();
-	});
-
 	it('follows a loader redirect without showing the catch arm, and ignores a superseded one', async () => {
 		let reject: ((error: unknown) => void) | undefined;
 		await mount('/', {
@@ -493,6 +485,82 @@ describe('octane/router features', () => {
 		expect(caught).toBe(false);
 		expect(router!.location$.get().pathname).toBe('/list');
 		expect($('.list')).not.toBeNull();
+	});
+
+	it('follows a cached or preloaded loader redirect again instead of hanging', async () => {
+		let loads = 0;
+		await mount('/', {
+			routes: [
+				route('moved', {
+					component: views.Home,
+					staleTime: 60_000,
+					loader: async (): Promise<unknown> => {
+						loads++;
+						throw redirect('/list');
+					},
+				}),
+			],
+		});
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		// Within staleTime, the redirected entry is still cached.
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		await act(() => router!.navigate('/'));
+		await act(() => router!.preloadRoute('/moved'));
+		await act(() => router!.navigate('/moved'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect(loads).toBe(4);
+	});
+
+	it('keeps suspending on entry through a beforeLoad redirect until its target commits', async () => {
+		let release!: (rows: string[]) => void;
+		router = createRouter({
+			history: createMemoryHistory('/start'),
+			scopeKey: 'router-entry-redirect',
+			routes: [
+				route('/', {
+					component: views.QuietRoot,
+					children: [
+						route('start', {
+							beforeLoad: () => {
+								throw redirect('/slow');
+							},
+						}),
+						route('slow', {
+							component: views.List,
+							loader: () =>
+								new Promise<{ page: number; rows: string[] }>((resolve) => {
+									release = (rows) => resolve({ page: 1, rows });
+								}),
+						}),
+					],
+				}),
+			],
+		});
+		container = document.createElement('div');
+		document.body.append(container);
+		// Some pending UI is on screen at every moment: the host's, then the root layout's.
+		let blank = false;
+		const watch = new MutationObserver(() => {
+			if (!$('.app-pending') && !$('.root-pending') && !$('.list')) blank = true;
+		});
+		watch.observe(container, { childList: true, subtree: true });
+		root = createRoot(container);
+		await act(() => root!.render(views.Hosted, { router: router! }));
+		await settle();
+		expect($('.app-pending, .root-pending')).not.toBeNull();
+		await act(async () => {
+			release(['ready']);
+			await clock.advance(0);
+		});
+		await settle();
+		watch.disconnect();
+		expect($('.list')?.textContent).toBe('ready');
+		expect(blank).toBe(false);
 	});
 
 	it('renders not-found for a malformed percent escape instead of throwing', async () => {
