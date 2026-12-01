@@ -64,7 +64,7 @@ export function useMoveSelectedNodes(...rest: [slot?: symbol]) {
 					nodeExtent,
 					nodeOrigin,
 					onError,
-				});
+				} as Parameters<typeof calculateNodePosition>[0]);
 
 				node.position = position;
 				node.internals.positionAbsolute = positionAbsolute;

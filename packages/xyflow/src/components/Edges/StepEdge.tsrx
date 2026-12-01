@@ -1,4 +1,5 @@
 import { memo, useMemo } from 'octane';
+import type { SmoothStepPathOptions } from '@xyflow/system';
 
 import { SmoothStepEdge } from './SmoothStepEdge.tsrx';
 import type { StepEdgeProps } from '../../types';
@@ -13,7 +14,7 @@ function createStepEdge(params: { isInternal: boolean }) {
 				{...props}
 				id={_id}
 				pathOptions={useMemo(
-					() => ({ borderRadius: 0, offset: props.pathOptions?.offset }),
+					() => ({ borderRadius: 0, offset: props.pathOptions?.offset }) as SmoothStepPathOptions,
 					[props.pathOptions?.offset],
 				)}
 			/>

@@ -1,3 +1,4 @@
+import type { AllowUndefined } from '../../types/allow-undefined-props';
 import { isNumeric } from '@xyflow/system';
 import cc from 'classcat';
 
@@ -43,7 +44,19 @@ export function BaseEdge({
 	labelBgBorderRadius,
 	interactionWidth = 20,
 	...props
-}: BaseEdgeProps) {
+}: AllowUndefined<
+	BaseEdgeProps,
+	| 'id'
+	| 'style'
+	| 'markerStart'
+	| 'markerEnd'
+	| 'interactionWidth'
+	| 'labelStyle'
+	| 'labelShowBg'
+	| 'labelBgStyle'
+	| 'labelBgPadding'
+	| 'labelBgBorderRadius'
+>) {
 	return (
 		<>
 			<path

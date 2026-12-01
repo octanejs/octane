@@ -1,3 +1,4 @@
+import type { AllowUndefined } from '../../types/allow-undefined-props';
 import { memo, useState, useEffect, useRef } from 'octane';
 import cc from 'classcat';
 import type { Rect } from '@xyflow/system';
@@ -16,7 +17,10 @@ function EdgeTextComponent({
 	children,
 	className,
 	...rest
-}: EdgeTextProps) {
+}: AllowUndefined<
+	EdgeTextProps,
+	'labelStyle' | 'labelShowBg' | 'labelBgStyle' | 'labelBgPadding' | 'labelBgBorderRadius'
+>) {
 	const [edgeTextBbox, setEdgeTextBbox] = useState<Rect>({ x: 1, y: 0, width: 0, height: 0 });
 	const edgeTextClasses = cc(['react-flow__edge-textwrapper', className]);
 	const edgeTextRef = useRef<SVGTextElement | null>(null);

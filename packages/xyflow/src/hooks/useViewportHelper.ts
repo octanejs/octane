@@ -6,6 +6,7 @@ import {
 	type XYPosition,
 	rendererPointToPoint,
 	SnapGrid,
+	type PanZoomTransformOptions,
 } from '@xyflow/system';
 
 import { useStoreApi } from '../hooks/useStore';
@@ -71,7 +72,7 @@ const useViewportHelper = (...rest: [slot?: symbol]): ViewportHelperFunctions =>
 						duration: options?.duration,
 						ease: options?.ease,
 						interpolate: options?.interpolate,
-					});
+					} as PanZoomTransformOptions);
 					return true;
 				},
 				screenToFlowPosition: function screenToFlowPosition(

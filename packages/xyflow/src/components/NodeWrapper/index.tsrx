@@ -1,6 +1,6 @@
-import type { AllowUndefined } from '../../types/allow-undefined-props';
+import type { AllowUndefined, AllowUndefinedOptional } from '../../types/allow-undefined-props';
 import { memo } from 'octane';
-import type { KeyboardEvent, MouseEvent } from '../../react-shim.js';
+import type { ComponentType, KeyboardEvent, MouseEvent } from '../../react-shim.js';
 import cc from 'classcat';
 import { shallow } from '@octanejs/zustand/shallow';
 import {
@@ -20,7 +20,7 @@ import { useMoveSelectedNodes } from '../../hooks/useMoveSelectedNodes';
 import { handleNodeClick } from '../Nodes/utils';
 import { arrowKeyDiffs, builtinNodeTypes, getNodeInlineStyleDimensions } from './utils.tsrx';
 import { useNodeObserver } from './useNodeObserver';
-import type { InternalNode, Node, NodeWrapperProps } from '../../types';
+import type { InternalNode, Node, NodeProps, NodeWrapperProps } from '../../types';
 
 function NodeWrapper<NodeType extends Node>({
 	id,
@@ -73,6 +73,8 @@ function NodeWrapper<NodeType extends Node>({
 		nodeType = 'default';
 		NodeComponent = nodeTypes?.['default'] || builtinNodeTypes.default;
 	}
+	// Custom nodes are typed with exact optional props, but receive unset node fields as undefined.
+	const Component = NodeComponent as ComponentType<AllowUndefinedOptional<NodeProps>>;
 
 	const isDraggable = !!(
 		node.draggable ||
@@ -92,7 +94,8 @@ function NodeWrapper<NodeType extends Node>({
 	);
 
 	const store = useStoreApi();
-	const hasDimensions = nodeHasDimensions(node);
+	// A generic InternalNode<NodeType> loses its NodeBase constraint under exactOptionalPropertyTypes.
+	const hasDimensions = nodeHasDimensions(node as InternalNode);
 	const nodeRef = useNodeObserver({ node, nodeType, hasDimensions, resizeObserver });
 	const dragging = useDrag({
 		nodeRef,
@@ -109,7 +112,7 @@ function NodeWrapper<NodeType extends Node>({
 		return null;
 	}
 
-	const nodeDimensions = getNodeDimensions(node);
+	const nodeDimensions = getNodeDimensions(node as InternalNode);
 	const inlineDimensions = getNodeInlineStyleDimensions(node);
 
 	const hasPointerEvents =
@@ -258,7 +261,7 @@ function NodeWrapper<NodeType extends Node>({
 			{...node.domAttributes}
 		>
 			<Provider value={id}>
-				<NodeComponent
+				<Component
 					id={id}
 					data={node.data}
 					type={nodeType}

@@ -21,6 +21,7 @@ import {
 	type ConnectionState,
 	type FinalConnectionState,
 	type Optional,
+	type AddEdgeOptions,
 } from '@xyflow/system';
 
 import { useStore, useStoreApi } from '../../hooks/useStore';
@@ -129,7 +130,7 @@ function HandleComponent(
 		};
 		if (hasDefaultEdges) {
 			const { edges, setEdges, onError } = store.getState();
-			setEdges(addEdge(edgeParams, edges, { onError }));
+			setEdges(addEdge(edgeParams, edges, { onError } as AddEdgeOptions));
 		}
 
 		onConnectAction?.(edgeParams);
@@ -176,7 +177,7 @@ function HandleComponent(
 				getFromHandle: () => store.getState().connection.fromHandle,
 				autoPanSpeed: currentStore.autoPanSpeed,
 				dragThreshold: currentStore.connectionDragThreshold,
-			});
+			} as Parameters<typeof XYHandle.onPointerDown>[1]);
 		}
 
 		if (isMouseTriggered) {
@@ -226,7 +227,7 @@ function HandleComponent(
 			doc,
 			lib,
 			nodeLookup,
-		});
+		} as Parameters<typeof XYHandle.isValid>[1]);
 
 		if (isValid && connection) {
 			onConnectExtended(connection);

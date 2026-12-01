@@ -9,6 +9,7 @@ import {
 	XYMinimap,
 	type Rect,
 	type XYMinimapInstance,
+	type XYMinimapUpdate,
 } from '@xyflow/system';
 
 import { useStore, useStoreApi } from '../../hooks/useStore';
@@ -145,7 +146,7 @@ function MiniMapComponent<NodeType extends Node = Node>({
 			pannable,
 			zoomStep,
 			zoomable,
-		});
+		} as XYMinimapUpdate);
 	}, [pannable, zoomable, inversePan, zoomStep, translateExtent, flowWidth, flowHeight]);
 
 	const onSvgClick = onClick

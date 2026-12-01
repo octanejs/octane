@@ -1,4 +1,5 @@
 import { memo } from 'octane';
+import type { AllowUndefinedOptional } from '../../types/allow-undefined-props';
 
 import { FlowRenderer } from '../FlowRenderer/index.tsrx';
 import { NodeRenderer } from '../NodeRenderer/index.tsrx';
@@ -11,15 +12,20 @@ import { useNodeOrEdgeTypesWarning } from './useNodeOrEdgeTypesWarning';
 import type { Edge, Node, ReactFlowProps } from '../../types';
 import { useStylesLoadedWarning } from './useStylesLoadedWarning';
 
-export type GraphViewProps<NodeType extends Node = Node, EdgeType extends Edge = Edge> = Omit<
-	ReactFlowProps<NodeType, EdgeType>,
-	| 'onSelectionChange'
-	| 'nodes'
-	| 'edges'
-	| 'onMove'
-	| 'onMoveStart'
-	| 'onMoveEnd'
-	| 'elevateEdgesOnSelect'
+export type GraphViewProps<
+	NodeType extends Node = Node,
+	EdgeType extends Edge = Edge,
+> = AllowUndefinedOptional<
+	Omit<
+		ReactFlowProps<NodeType, EdgeType>,
+		| 'onSelectionChange'
+		| 'nodes'
+		| 'edges'
+		| 'onMove'
+		| 'onMoveStart'
+		| 'onMoveEnd'
+		| 'elevateEdgesOnSelect'
+	>
 > &
 	Required<
 		Pick<

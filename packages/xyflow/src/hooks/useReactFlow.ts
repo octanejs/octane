@@ -9,6 +9,7 @@ import {
 	NodeRemoveChange,
 	nodeToRect,
 	withResolvers,
+	type NodeLookup,
 	type Rect,
 } from '@xyflow/system';
 
@@ -81,13 +82,17 @@ export function useReactFlow<NodeType extends Node = Node, EdgeType extends Edge
 			const getNodeRect = (node: NodeType | { id: string }): Rect | null => {
 				const { nodeLookup, nodeOrigin } = store.getState();
 
-				const nodeToUse = isNode<NodeType>(node) ? node : nodeLookup.get(node.id)!;
+				// A generic InternalNode<NodeType> loses its InternalNodeBase constraint under
+				// exactOptionalPropertyTypes, so the system helpers below take the base types.
+				const nodeToUse: Node | InternalNode = isNode<NodeType>(node)
+					? node
+					: (nodeLookup.get(node.id)! as InternalNode);
 				const position = nodeToUse.parentId
 					? evaluateAbsolutePosition(
 							nodeToUse.position,
 							nodeToUse.measured,
 							nodeToUse.parentId,
-							nodeLookup,
+							nodeLookup as NodeLookup,
 							nodeOrigin,
 						)
 					: nodeToUse.position;
@@ -99,7 +104,7 @@ export function useReactFlow<NodeType extends Node = Node, EdgeType extends Edge
 					height: nodeToUse.measured?.height ?? nodeToUse.height,
 				};
 
-				return nodeToRect(nodeWithPosition);
+				return nodeToRect(nodeWithPosition as Node | InternalNode);
 			};
 
 			const updateNode: GeneralHelpers<NodeType, EdgeType>['updateNode'] = (
@@ -192,7 +197,7 @@ export function useReactFlow<NodeType extends Node = Node, EdgeType extends Edge
 						nodes,
 						edges,
 						onBeforeDelete,
-					});
+					} as Parameters<typeof getElementsToRemove<NodeType, EdgeType>>[0]);
 
 					const hasMatchingEdges = matchingEdges.length > 0;
 					const hasMatchingNodes = matchingNodes.length > 0;
@@ -242,7 +247,7 @@ export function useReactFlow<NodeType extends Node = Node, EdgeType extends Edge
 							return false;
 						}
 
-						const currNodeRect = nodeToRect(hasNodesOption ? n : internalNode!);
+						const currNodeRect = nodeToRect(hasNodesOption ? n : (internalNode as InternalNode));
 						const overlappingArea = getOverlappingArea(currNodeRect, nodeRect);
 						const partiallyVisible = partially && overlappingArea > 0;
 
@@ -298,7 +303,7 @@ export function useReactFlow<NodeType extends Node = Node, EdgeType extends Edge
 				},
 				getNodesBounds: (nodes: (NodeType | InternalNode | string)[]): Rect => {
 					const { nodeLookup, nodeOrigin } = store.getState();
-					return getNodesBounds(nodes, { nodeLookup, nodeOrigin });
+					return getNodesBounds(nodes, { nodeLookup: nodeLookup as NodeLookup, nodeOrigin });
 				},
 				getHandleConnections: ({ type, id, nodeId }) =>
 					Array.from(
