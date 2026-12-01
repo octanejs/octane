@@ -160,9 +160,12 @@ export function createStrongStatePolicy(api) {
 		);
 	}
 
-	function setterValues(value) {
-		if (value?.kind === 'setter') return value.state ? [value] : [];
-		if (value?.kind === 'callback-choice') return value.values.flatMap(setterValues);
+	// A signal setter belongs to no state, so only callers that accept it opt in.
+	function setterValues(value, signals = false) {
+		if (value?.kind === 'setter') return value.state || (signals && value.signal) ? [value] : [];
+		if (value?.kind === 'callback-choice') {
+			return value.values.flatMap((choice) => setterValues(choice, signals));
+		}
 		return [];
 	}
 
@@ -218,10 +221,9 @@ export function createStrongStatePolicy(api) {
 
 		/** Setters whose single argument may be an updater function. */
 		updaterSetters(callee, scope) {
-			const value = callableValue(callee, scope);
-			// A signal's functional update can replay over a held transition too.
-			if (value?.signal === true) return [value];
-			return setterValues(value).filter((setter) => {
+			return setterValues(callableValue(callee, scope), true).filter((setter) => {
+				// A signal's functional update can replay over a held transition too.
+				if (setter.signal) return true;
 				const hook = hookOf(setter.state);
 				return hook === 'useState' || hook === 'useLinkedState';
 			});

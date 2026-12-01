@@ -99,6 +99,14 @@ describe('Strong signal writes', () => {
 			'a signal updater that writes another signal',
 			`<button onClick={() => count$.set((c) => { other$.set(c); return c + 1; })}>{'x'}</button>`,
 		],
+		[
+			'an impure updater passed to a choice of signals',
+			`<button onClick={(event) => (event.shiftKey ? count$.set : other$.set)((c) => c + Date.now())}>{'x'}</button>`,
+		],
+		[
+			'an impure updater passed to a choice of a signal and a state setter',
+			'const [n, setN] = useState(0);\n\t<button onClick={(event) => (event.shiftKey ? count$.set : setN)((c) => c + Date.now())}>{String(n)}</button>',
+		],
 	])('rejects %s', (_, template) => {
 		expect(codes(`export function A() @{\n\t${template}\n}`)).toEqual([IMPURE_UPDATER]);
 	});
