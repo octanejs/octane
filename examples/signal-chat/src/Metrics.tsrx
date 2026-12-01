@@ -1,4 +1,3 @@
-import { useLayoutEffect } from 'octane';
 import 'octane/signals';
 import { session$ } from './State.tsrx';
 import {
@@ -8,18 +7,12 @@ import {
 	exportState$,
 	observationCount$,
 	observationRows$,
-	startCapturePolling,
 	timings$,
 	traceHref,
 } from './CaptureState.tsrx';
-import { recordActivation } from './measurements.ts';
 
 export function Metrics() @{
 	'use dom bindings';
-	useLayoutEffect(() => {
-		recordActivation('metrics');
-		return startCapturePolling();
-	}, []);
 	<section class="metrics" aria-label="Capture measurements">
 		<header class="panel-header">
 			<h2>Capture</h2>

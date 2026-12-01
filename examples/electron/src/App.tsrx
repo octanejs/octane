@@ -10,7 +10,7 @@ import {
 	useWindowState,
 	windowControls,
 } from '@octanejs/electron';
-import { useEffect, useState } from 'octane';
+import { useState } from 'octane';
 import type { BridgeMode } from './bridge';
 import type { LogLine, Task, TaskDetail } from './types';
 
@@ -25,12 +25,6 @@ function RunPanel(props: { taskId: string; runTask: (id: string) => Promise<void
 	const [running, setRunning] = useState(false);
 	const [watching, setWatching] = useState(true);
 	const [runError, setRunError] = useState('');
-
-	useEffect(() => {
-		setLines((current) => (current.length === 0 ? current : []));
-		setRunning(false);
-		setRunError('');
-	}, [props.taskId]);
 
 	useIpcEvent(
 		'workbench:log',
@@ -114,7 +108,7 @@ function TaskDetailPane(props: { taskId: string; runTask: (id: string) => Promis
 		} @else {
 			<div class="detail-loaded">
 				<TaskFacts detail={detail.data as TaskDetail} />
-				<RunPanel taskId={props.taskId} runTask={props.runTask} />
+				<RunPanel key={props.taskId} taskId={props.taskId} runTask={props.runTask} />
 			</div>
 		}
 	</div>

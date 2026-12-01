@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useInvoke, useInvokeState, useTauriEvent } from '@octanejs/tauri';
-import { useEffect, useState } from 'octane';
+import { useState } from 'octane';
 import type { BridgeMode } from './bridge';
 import type { LogLine, Task, TaskDetail } from './types';
 
@@ -15,12 +15,6 @@ function RunPanel(props: { taskId: string }) @{
 	const [running, setRunning] = useState(false);
 	const [watching, setWatching] = useState(true);
 	const [runError, setRunError] = useState('');
-
-	useEffect(() => {
-		setLines((current) => (current.length === 0 ? current : []));
-		setRunning(false);
-		setRunError('');
-	}, [props.taskId]);
 
 	useTauriEvent<LogLine>(
 		'workbench:log',
@@ -105,7 +99,7 @@ function TaskDetailPane(props: { taskId: string }) @{
 		} @else {
 			<div class="detail-loaded">
 				<TaskFacts detail={detail.data as TaskDetail} />
-				<RunPanel taskId={props.taskId} />
+				<RunPanel key={props.taskId} taskId={props.taskId} />
 			</div>
 		}
 	</div>

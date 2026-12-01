@@ -1,12 +1,17 @@
 import {
 	useActionState,
 	useCallback,
-	useEffect,
 	useFormStatus,
+	useLinkedState,
 	useMemo,
-	useRef,
 	useState,
 } from 'octane';
+import {
+	useEventListener,
+	useHydrated,
+	useOnline,
+	useTimeout,
+} from '../../_shared/scoped-effects/index.ts';
 import {
 	CHECKOUT_CITY_MAX_LENGTH,
 	CHECKOUT_EMAIL_MAX_LENGTH,
@@ -65,6 +70,30 @@ function writeStorage(kind: StorageKind, key: string, value: string): void {
 		// when privacy settings or quota make persistence unavailable.
 	}
 }
+
+function storeCart(lines: CartLine[]): void {
+	writeStorage('local', CART_STORAGE_KEY, JSON.stringify(lines));
+}
+
+/** The session's checkout key, or a fresh one that `keepCheckoutKey` stores. */
+function readCheckoutKey(): string {
+	const key = readStorage('session', SESSION_STORAGE_KEY);
+	return isValidCheckoutKey(key) ? key : crypto.randomUUID();
+}
+
+/** Stores a fresh checkout key when a submission first uses it. */
+function keepCheckoutKey(key: string): void {
+	if (!isValidCheckoutKey(readStorage('session', SESSION_STORAGE_KEY))) {
+		writeStorage('session', SESSION_STORAGE_KEY, key);
+	}
+}
+
+// The server has no window; the listener reads it only when it attaches.
+const browserWindow: { readonly current: Window | null } = {
+	get current() {
+		return window;
+	},
+};
 
 function pause(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -799,20 +828,27 @@ export function App(props: RenderRouteProps) @{
 		'scenario',
 	);
 	const [route, setRoute] = useState(() => routeFromUrl(initialUrl));
-	const [lines, setLines] = useState<CartLine[]>([]);
-	const [storageReady, setStorageReady] = useState(false);
-	const [checkoutKey, setCheckoutKey] = useState('');
-	const [lastOrder, setLastOrder] = useState<OrderReceipt | null>(null);
-	const [online, setOnline] = useState(true);
-	const [hydrated, setHydrated] = useState(false);
+	// Stored state is client-only: the server and hydration render the empty
+	// defaults, and the first render after hydration reads browser storage.
+	const hydrated = useHydrated();
+	const storageReady = hydrated;
+	const [lines, setLines, getLines] = useLinkedState(hydrated, (ready): CartLine[] =>
+		ready ? readStoredCart(readStorage('local', CART_STORAGE_KEY)) : [],
+	);
+	const [lastOrder, setLastOrder] = useLinkedState(hydrated, (ready): OrderReceipt | null =>
+		ready ? readStoredOrder(readStorage('local', ORDER_STORAGE_KEY)) : null,
+	);
+	const [checkoutKey, setCheckoutKey, getCheckoutKey] = useLinkedState(hydrated, (ready) =>
+		ready ? readCheckoutKey() : '',
+	);
+	const online = useOnline();
 	const [notice, setNotice] = useState('');
 	const [query, setQuery] = useState('');
 	const [category, setCategory] = useState('All');
 	const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>(
 		initialScenario === 'catalog-failure' ? 'loading' : 'ready',
 	);
-	const failurePendingRef = useRef(initialScenario === 'catalog-failure');
-	const catalogTimerRef = useRef<number | null>(null);
+	const [catalogRetried, setCatalogRetried] = useState(false);
 
 	const navigate = useCallback((destination: string) => {
 		history.pushState(null, '', destination);
@@ -820,52 +856,11 @@ export function App(props: RenderRouteProps) @{
 		window.scrollTo({ top: 0, behavior: 'instant' });
 	}, []);
 
-	useEffect(() => {
-		setLines(readStoredCart(readStorage('local', CART_STORAGE_KEY)));
-		setLastOrder(readStoredOrder(readStorage('local', ORDER_STORAGE_KEY)));
-		let key = readStorage('session', SESSION_STORAGE_KEY);
-		if (!isValidCheckoutKey(key)) {
-			key = crypto.randomUUID();
-			writeStorage('session', SESSION_STORAGE_KEY, key);
-		}
-		setCheckoutKey(key);
-		setStorageReady(true);
-		setOnline(navigator.onLine);
-		setHydrated(true);
-
-		const updateRoute = () => setRoute(routeFromUrl(window.location.href));
-		const markOnline = () => setOnline(true);
-		const markOffline = () => setOnline(false);
-		window.addEventListener('popstate', updateRoute);
-		window.addEventListener('online', markOnline);
-		window.addEventListener('offline', markOffline);
-		return () => {
-			window.removeEventListener('popstate', updateRoute);
-			window.removeEventListener('online', markOnline);
-			window.removeEventListener('offline', markOffline);
-		};
-	}, []);
-
-	useEffect(() => {
-		if (!storageReady) return;
-		writeStorage('local', CART_STORAGE_KEY, JSON.stringify(lines));
-	}, [lines, storageReady]);
-
-	useEffect(() => {
-		if (!failurePendingRef.current) return;
-		catalogTimerRef.current = window.setTimeout(() => setCatalogStatus('error'), 180);
-		return () => {
-			if (catalogTimerRef.current !== null) window.clearTimeout(catalogTimerRef.current);
-		};
-	}, []);
+	useEventListener(browserWindow, 'popstate', () => setRoute(routeFromUrl(window.location.href)));
 
 	const retryCatalog = useCallback(() => {
+		setCatalogRetried(true);
 		setCatalogStatus('loading');
-		if (catalogTimerRef.current !== null) window.clearTimeout(catalogTimerRef.current);
-		catalogTimerRef.current = window.setTimeout(() => {
-			failurePendingRef.current = false;
-			setCatalogStatus('ready');
-		}, 180);
 	}, []);
 
 	const addToCart = useCallback(async (formData: FormData) => {
@@ -874,7 +869,9 @@ export function App(props: RenderRouteProps) @{
 		if (!product) return;
 		const quantity = Number(formData.get('quantity') ?? 1);
 		await pause(90);
-		setLines((current) => addCartLine(current, productId, quantity));
+		const next = addCartLine(getLines(), productId, quantity);
+		setLines(next);
+		storeCart(next);
 		setNotice(product.name + ' added to your basket.');
 	}, []);
 
@@ -883,16 +880,20 @@ export function App(props: RenderRouteProps) @{
 		const intent = String(formData.get('intent') ?? '');
 		if (intent !== 'increase' && intent !== 'decrease' && intent !== 'remove') return;
 		await pause(45);
-		setLines((current) => {
-			const line = current.find((candidate) => candidate.productId === productId);
-			if (!line) return current;
-			if (intent === 'remove') return updateCartLine(current, productId, 0);
-			return updateCartLine(current, productId, line.quantity + (intent === 'increase' ? 1 : -1));
-		});
+		const current = getLines();
+		const line = current.find((candidate) => candidate.productId === productId);
+		if (!line) return;
+		const next =
+			intent === 'remove'
+				? updateCartLine(current, productId, 0)
+				: updateCartLine(current, productId, line.quantity + (intent === 'increase' ? 1 : -1));
+		setLines(next);
+		storeCart(next);
 	}, []);
 
 	const [checkoutState, checkoutAction, checkoutPending] = useActionState(
 		async (previous: CheckoutState, formData: FormData): Promise<CheckoutState> => {
+			keepCheckoutKey(getCheckoutKey());
 			if (!navigator.onLine) {
 				return {
 					status: 'failure',
@@ -929,6 +930,7 @@ export function App(props: RenderRouteProps) @{
 				setLastOrder(result.order);
 				writeStorage('local', ORDER_STORAGE_KEY, JSON.stringify(result.order));
 				setLines([]);
+				storeCart([]);
 				const nextCheckoutKey = crypto.randomUUID();
 				writeStorage('session', SESSION_STORAGE_KEY, nextCheckoutKey);
 				setCheckoutKey(nextCheckoutKey);
@@ -996,6 +998,13 @@ export function App(props: RenderRouteProps) @{
 				</div>
 			}
 		</div>
+		@if (catalogStatus === 'loading') {
+			@{
+				// The fixture stockroom answers each attempt after 180 ms: the
+				// failure scenario's first attempt fails and a retry succeeds.
+				useTimeout(() => setCatalogStatus(catalogRetried ? 'ready' : 'error'), 180);
+			}
+		}
 		@if (route.name === 'catalog') {
 			<Catalog
 				status={catalogStatus}

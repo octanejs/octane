@@ -1,9 +1,10 @@
 import { derived$, signal$ } from 'octane/signals';
-import { captureSnapshot, exportCapture } from './measurements.ts';
+import { captureSnapshot, exportCapture, recordActivation } from './measurements.ts';
 
 // The capture panel polls browser observations into document state, so its
-// island renders from signals and activates without the renderer.
-export const capture$ = signal$(captureSnapshot());
+// island renders from signals and activates without the renderer. Only that
+// panel observes the capture, so polling runs exactly while it is active.
+export const capture$ = signal$(captureSnapshot(), { watched: pollCapture });
 export const exportState$ = signal$('');
 
 export const captureEnabled$ = derived$(() => capture$.get().enabled);
@@ -28,8 +29,8 @@ export const observationRows$ = derived$(() =>
 	})),
 );
 
-/** Poll the capture while the panel is active; returns its cleanup. */
-export function startCapturePolling() {
+function pollCapture() {
+	recordActivation('metrics');
 	capture$.set(captureSnapshot());
 	const timer = setInterval(() => capture$.set(captureSnapshot()), 400);
 	return () => clearInterval(timer);

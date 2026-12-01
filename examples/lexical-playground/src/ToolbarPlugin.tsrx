@@ -22,13 +22,13 @@ import {
 	CAN_UNDO_COMMAND,
 	COMMAND_PRIORITY_LOW,
 	FORMAT_TEXT_COMMAND,
-	mergeRegister,
 	REDO_COMMAND,
 	UNDO_COMMAND,
 } from 'lexical';
-import type { LexicalCommand, TextFormatType } from 'lexical';
+import type { EditorState, LexicalCommand, TextFormatType } from 'lexical';
 import type { HeadingTagType } from '@lexical/rich-text';
-import { useEffect, useState } from 'octane';
+import { useState } from 'octane';
+import { useSubscribe } from '../../_shared/scoped-effects/index.ts';
 
 export function ToolbarPlugin() {
 	const [editor] = useLexicalComposerContext();
@@ -62,30 +62,32 @@ export function ToolbarPlugin() {
 		}
 	};
 
-	useEffect(() => {
-		editor.getEditorState().read($updateToolbar);
-		return mergeRegister(
-			editor.registerUpdateListener(({ editorState }) => {
-				editorState.read($updateToolbar);
-			}),
-			editor.registerCommand(
-				CAN_UNDO_COMMAND,
-				(payload) => {
-					setCanUndo(payload);
-					return false;
-				},
-				COMMAND_PRIORITY_LOW,
-			),
-			editor.registerCommand(
-				CAN_REDO_COMMAND,
-				(payload) => {
-					setCanRedo(payload);
-					return false;
-				},
-				COMMAND_PRIORITY_LOW,
-			),
-		);
-	}, [editor]);
+	// The toolbar reads the current editor state when it subscribes, then every
+	// update after it.
+	useSubscribe(
+		(listener: (update: { editorState: EditorState }) => void) => {
+			listener({ editorState: editor.getEditorState() });
+			return editor.registerUpdateListener(listener);
+		},
+		({ editorState }) => editorState.read($updateToolbar),
+		[editor],
+	);
+	useSubscribe(
+		(listener) => editor.registerCommand(CAN_UNDO_COMMAND, listener, COMMAND_PRIORITY_LOW),
+		(payload: boolean) => {
+			setCanUndo(payload);
+			return false;
+		},
+		[editor],
+	);
+	useSubscribe(
+		(listener) => editor.registerCommand(CAN_REDO_COMMAND, listener, COMMAND_PRIORITY_LOW),
+		(payload: boolean) => {
+			setCanRedo(payload);
+			return false;
+		},
+		[editor],
+	);
 
 	const formatText = (format: TextFormatType) =>
 		editor.dispatchCommand(FORMAT_TEXT_COMMAND, format);

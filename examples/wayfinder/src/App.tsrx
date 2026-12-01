@@ -1,4 +1,4 @@
-import { use, useCallback, useEffect, useMemo, useRef, useState } from 'octane';
+import { Fragment, use, useCallback, useLinkedState, useMemo, useRef, useState } from 'octane';
 import type { OctaneNode } from 'octane';
 import { Head, Meta, Seo, Title } from '@octanejs/seo';
 import type { RenderRouteProps } from '@octanejs/vite-plugin';
@@ -13,6 +13,11 @@ import {
 	searchDestinations,
 } from './data.ts';
 import type { Destination, Month, PlanningRun } from './data.ts';
+import {
+	useAbortSignal,
+	useEventListener,
+	useHydrated,
+} from '../../_shared/scoped-effects/index.ts';
 import './styles.css';
 
 const SAVED_STORAGE_KEY = 'wayfinder:saved:v1';
@@ -234,6 +239,7 @@ function DiscoverPage(props: DiscoverPageProps) @{
 	});
 	const [abortNotice, setAbortNotice] = useState('');
 	const activeSearch = useRef<AbortController | null>(null);
+	const unmounted = useAbortSignal();
 
 	const runSearch = (nextQuery: string, recover = false) => {
 		setQuery(nextQuery);
@@ -252,7 +258,8 @@ function DiscoverPage(props: DiscoverPageProps) @{
 		const controller = new AbortController();
 		activeSearch.current = controller;
 		setResult({ status: 'loading', items: [], message: `Looking for ${normalized}…` });
-		void searchDestinations(normalized, { signal: controller.signal, recover }).then(
+		const signal = AbortSignal.any([controller.signal, unmounted]);
+		void searchDestinations(normalized, { signal, recover }).then(
 			(items) => {
 				if (activeSearch.current !== controller) return;
 				activeSearch.current = null;
@@ -269,8 +276,6 @@ function DiscoverPage(props: DiscoverPageProps) @{
 			},
 		);
 	};
-
-	useEffect(() => () => activeSearch.current?.abort(), []);
 
 	<main id="main-content" class="discover-page">
 		<Head>
@@ -550,9 +555,10 @@ interface TripPageProps {
 function TripPage(props: TripPageProps) @{
 	const destination = findDestination(props.tripId);
 	const noteInput = useRef<HTMLTextAreaElement | null>(null);
-	const noteTrip = useRef(props.tripId);
-	const storageNoteReady = useRef(false);
-	const [noteStatus, setNoteStatus] = useState('');
+	// Each trip gets a fresh textarea (keyed below) and a cleared save status. Once
+	// storage is ready the stored note is the textarea's default, which does not
+	// replace a note typed before hydration.
+	const [noteStatus, setNoteStatus] = useLinkedState(props.tripId, () => '');
 	const planningRun = useMemo(
 		() =>
 			destination === undefined
@@ -560,20 +566,6 @@ function TripPage(props: TripPageProps) @{
 				: getPlanningRun(props.requestState, destination.id, props.month),
 		[props.requestState, destination?.id, props.month],
 	);
-	useEffect(() => {
-		if (!props.storageReady || noteInput.current === null) return;
-		if (!storageNoteReady.current) {
-			storageNoteReady.current = true;
-			noteTrip.current = props.tripId;
-			if (noteInput.current.value === '') noteInput.current.value = readNote(props.tripId);
-			return;
-		}
-		if (noteTrip.current === props.tripId) return;
-		noteTrip.current = props.tripId;
-		noteInput.current.value = readNote(props.tripId);
-		setNoteStatus('');
-	}, [props.tripId, props.storageReady]);
-
 	@if (destination === undefined || planningRun === null) {
 		<main id="main-content" class="not-found-page">
 			<Head>
@@ -704,13 +696,15 @@ function TripPage(props: TripPageProps) @{
 				</div>
 				<div class="note-form">
 					<label for="trip-note">Trip note</label>
-					<textarea
-						id="trip-note"
-						data-trip-note="true"
-						ref={noteInput}
-						defaultValue={props.initialNote}
-						placeholder="A restaurant, a book, a person to call…"
-					></textarea>
+					<Fragment key={props.tripId}>
+						<textarea
+							id="trip-note"
+							data-trip-note="true"
+							ref={noteInput}
+							defaultValue={props.storageReady ? readNote(props.tripId) : props.initialNote}
+							placeholder="A restaurant, a book, a person to call…"
+						></textarea>
+					</Fragment>
 					<button
 						class="button button-dark"
 						type="button"
@@ -800,9 +794,12 @@ function Footer(props: FooterProps) @{
 export function App(props: RenderRouteProps) @{
 	const initialUrl = props.url ?? '/';
 	const [route, setRoute] = useState(() => parseRoute(initialUrl));
-	const [saved, setSaved] = useState<string[]>([]);
-	const [storageReady, setStorageReady] = useState(false);
-	const [hydrated, setHydrated] = useState(false);
+	// The server and hydration render an empty shelf; storage is read once hydration ends.
+	const hydrated = useHydrated();
+	const storageReady = hydrated;
+	const [saved, setSaved] = useLinkedState(hydrated, (ready): string[] =>
+		ready ? readStringArray(SAVED_STORAGE_KEY) : [],
+	);
 
 	const navigate = useCallback((href: string) => {
 		history.pushState(null, '', href);
@@ -822,14 +819,9 @@ export function App(props: RenderRouteProps) @{
 		});
 	};
 
-	useEffect(() => {
-		setSaved(readStringArray(SAVED_STORAGE_KEY));
-		setStorageReady(true);
-		setHydrated(true);
-		const onPopState = () => setRoute(parseRoute(window.location.href));
-		window.addEventListener('popstate', onPopState);
-		return () => window.removeEventListener('popstate', onPopState);
-	}, []);
+	useEventListener(typeof window === 'undefined' ? null : window, 'popstate', () =>
+		setRoute(parseRoute(window.location.href)),
+	);
 
 	// One <Head> wraps the app, so every <Head> block a page renders merges into
 	// it rather than emitting a second set of tags. The blocks below are siblings

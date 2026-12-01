@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'octane';
+import { useCallback, useLinkedState, useRef, useState } from 'octane';
 import { defaultRangeExtractor, useVirtualizer } from '@octanejs/tanstack-virtual';
+import {
+	useAbortSignal,
+	useEventListener,
+	useTimeout,
+} from '../../_shared/scoped-effects/index.ts';
 import {
 	COLUMN_COUNT,
 	MAX_CELL_TEXT_LENGTH,
@@ -23,6 +28,7 @@ type LoadState = 'loading' | 'ready' | 'error';
 type SyncState = 'saved' | 'queued' | 'saving' | 'error' | 'offline' | 'storage-error';
 type CellValues = Record<string, string>;
 type DirtyVersions = Record<string, number>;
+type DraftSource = readonly [CellAddress, (address: CellAddress) => string];
 
 const ROW_HEIGHT = 34;
 const DEFAULT_COLUMN_WIDTH = 132;
@@ -62,6 +68,12 @@ function syncLabel(state: SyncState, pending: number): string {
 			return 'All changes saved';
 	}
 }
+
+/** Drafts restart when the selection is set or any cell value changes. */
+const DRAFT_SOURCE_OPTIONS = {
+	sourceEqual: (previous: DraftSource, next: DraftSource) =>
+		previous[0] === next[0] && previous[1] === next[1],
+};
 
 function rangeLabel(range: SelectionRange): string {
 	const start = addressLabel({ row: range.startRow, column: range.startColumn });
@@ -137,8 +149,6 @@ export function App() @{
 	const [anchor, setAnchor] = useState<CellAddress>({ row: 0, column: 0 });
 	const [editing, setEditing] = useState<CellAddress | null>(null);
 	const [editorDraft, setEditorDraft] = useState('');
-	const [formulaDraft, setFormulaDraft] = useState('');
-	const [nameDraft, setNameDraft] = useState('A1');
 	const [scrollPosition, setScrollPosition] = useState({ left: 0, top: 0 });
 	const [online, setOnline] = useState(() => navigator.onLine);
 	const [syncState, setSyncState] = useState<SyncState>('saved');
@@ -149,7 +159,6 @@ export function App() @{
 	const cellValuesRef = useRef<CellValues>({});
 	const composingRef = useRef(false);
 	const skipBlurCommitRef = useRef(false);
-	const loadTimerRef = useRef<number | null>(null);
 	const debounceTimerRef = useRef<number | null>(null);
 	const requestTimerRef = useRef<number | null>(null);
 	const requestGenerationRef = useRef(0);
@@ -176,8 +185,23 @@ export function App() @{
 		},
 		[cellValues],
 	);
+	const draftSource: DraftSource = [selected, readRaw];
+	const [formulaDraft, setFormulaDraft] = useLinkedState(
+		draftSource,
+		([address, read]) => read(address),
+		DRAFT_SOURCE_OPTIONS,
+	);
+	const [nameDraft, setNameDraft] = useLinkedState(
+		draftSource,
+		([address]) => addressLabel(address),
+		DRAFT_SOURCE_OPTIONS,
+	);
+
+	// Sync timers start from events; their work must not land after unmount.
+	const lifetime = useAbortSignal();
 
 	const runSync = useCallback(() => {
+		if (lifetime.aborted) return;
 		if (debounceTimerRef.current !== null) {
 			window.clearTimeout(debounceTimerRef.current);
 			debounceTimerRef.current = null;
@@ -202,7 +226,7 @@ export function App() @{
 		setSyncState('saving');
 		requestTimerRef.current = window.setTimeout(() => {
 			requestTimerRef.current = null;
-			if (generation !== requestGenerationRef.current) return;
+			if (lifetime.aborted || generation !== requestGenerationRef.current) return;
 			if (!onlineRef.current) {
 				setSyncState('offline');
 				return;
@@ -279,83 +303,61 @@ export function App() @{
 		[scheduleSync],
 	);
 
-	const loadSheet = useCallback(() => {
-		setLoadState('loading');
-		if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-		loadTimerRef.current = window.setTimeout(() => {
-			loadTimerRef.current = null;
-			if (loadFailurePendingRef.current) {
-				loadFailurePendingRef.current = false;
-				setLoadState('error');
-				return;
-			}
-			const emptyScenario = emptyScenarioRef.current;
-			const stored = emptyScenario
-				? { status: 'empty' as const, cells: {} }
-				: readStoredCellValues();
-			cellValuesRef.current = stored.cells;
-			setCellValues(stored.cells);
-			storageAvailableRef.current = stored.status !== 'unavailable';
-			setSyncState(stored.status === 'unavailable' ? 'storage-error' : 'saved');
-			setSampleReady(!emptyScenario);
-			setLoadState('ready');
-			if (emptyScenario) setActivity('Blank workbook opened');
-			else if (stored.status === 'restored') {
-				const count = Object.keys(stored.cells).length;
-				setActivity(`${count} saved cell${count === 1 ? '' : 's'} restored`);
-			} else if (stored.status === 'invalid') {
-				setActivity('Invalid local workbook ignored · sample loaded');
-			} else if (stored.status === 'unavailable') {
-				setActivity('Local storage unavailable · sample loaded');
-			} else setActivity('1,000 planning rows loaded');
-		}, 180);
-	}, []);
+	// The loading arm below runs this 180ms after it renders, on first open and on
+	// every retry.
+	const finishLoading = () => {
+		if (loadFailurePendingRef.current) {
+			loadFailurePendingRef.current = false;
+			setLoadState('error');
+			return;
+		}
+		const emptyScenario = emptyScenarioRef.current;
+		const stored = emptyScenario ? { status: 'empty' as const, cells: {} } : readStoredCellValues();
+		cellValuesRef.current = stored.cells;
+		setCellValues(stored.cells);
+		storageAvailableRef.current = stored.status !== 'unavailable';
+		setSyncState(stored.status === 'unavailable' ? 'storage-error' : 'saved');
+		setSampleReady(!emptyScenario);
+		setLoadState('ready');
+		if (emptyScenario) setActivity('Blank workbook opened');
+		else if (stored.status === 'restored') {
+			const count = Object.keys(stored.cells).length;
+			setActivity(`${count} saved cell${count === 1 ? '' : 's'} restored`);
+		} else if (stored.status === 'invalid') {
+			setActivity('Invalid local workbook ignored · sample loaded');
+		} else if (stored.status === 'unavailable') {
+			setActivity('Local storage unavailable · sample loaded');
+		} else setActivity('1,000 planning rows loaded');
+	};
 
-	useEffect(() => {
-		loadSheet();
-		const markOffline = () => {
-			onlineRef.current = false;
-			setOnline(false);
-			if (debounceTimerRef.current !== null) {
-				window.clearTimeout(debounceTimerRef.current);
-				debounceTimerRef.current = null;
-			}
-			if (requestTimerRef.current !== null) {
-				window.clearTimeout(requestTimerRef.current);
-				requestTimerRef.current = null;
-				requestGenerationRef.current++;
-			}
-			setSyncState(
-				!storageAvailableRef.current
-					? 'storage-error'
-					: Object.keys(dirtyVersionsRef.current).length > 0
-						? 'offline'
-						: 'saved',
-			);
-			setActivity('Offline · edits stay in this browser');
-		};
-		const markOnline = () => {
-			onlineRef.current = true;
-			setOnline(true);
-			const pending = Object.keys(dirtyVersionsRef.current).length;
-			setActivity(pending > 0 ? `Back online · ${pending} pending` : 'Back online');
-			if (pending > 0) scheduleSync();
-		};
-		window.addEventListener('offline', markOffline);
-		window.addEventListener('online', markOnline);
-		return () => {
-			window.removeEventListener('offline', markOffline);
-			window.removeEventListener('online', markOnline);
-			if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-			if (debounceTimerRef.current !== null) window.clearTimeout(debounceTimerRef.current);
-			if (requestTimerRef.current !== null) window.clearTimeout(requestTimerRef.current);
-		};
-	}, [loadSheet, scheduleSync]);
-
-	useEffect(() => {
-		setFormulaDraft(readRaw(selected));
-		setNameDraft(addressLabel(selected));
-	}, [readRaw, selected]);
+	useEventListener(window, 'offline', () => {
+		onlineRef.current = false;
+		setOnline(false);
+		if (debounceTimerRef.current !== null) {
+			window.clearTimeout(debounceTimerRef.current);
+			debounceTimerRef.current = null;
+		}
+		if (requestTimerRef.current !== null) {
+			window.clearTimeout(requestTimerRef.current);
+			requestTimerRef.current = null;
+			requestGenerationRef.current++;
+		}
+		setSyncState(
+			!storageAvailableRef.current
+				? 'storage-error'
+				: Object.keys(dirtyVersionsRef.current).length > 0
+					? 'offline'
+					: 'saved',
+		);
+		setActivity('Offline · edits stay in this browser');
+	});
+	useEventListener(window, 'online', () => {
+		onlineRef.current = true;
+		setOnline(true);
+		const pending = Object.keys(dirtyVersionsRef.current).length;
+		setActivity(pending > 0 ? `Back online · ${pending} pending` : 'Back online');
+		if (pending > 0) scheduleSync();
+	});
 
 	const rowVirtualizer = useVirtualizer({
 		count: ROW_COUNT,
@@ -555,9 +557,10 @@ export function App() @{
 	);
 
 	@if (loadState === 'loading') {
+		useTimeout(finishLoading, 180);
 		<LoadingSheet />
 	} @else if (loadState === 'error') {
-		<LoadFailure onRetry={loadSheet} />
+		<LoadFailure onRetry={() => setLoadState('loading')} />
 	} @else if (!sampleReady) {
 		<EmptySheet
 			onRestore={() => {

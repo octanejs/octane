@@ -1,7 +1,14 @@
-import { createPortal, useCallback, useEffect, useMemo, useRef, useState } from 'octane';
+import { createPortal, useCallback, useMemo, useRef, useState } from 'octane';
 import { DragDropProvider, DragOverlay, useDroppable } from '@octanejs/dnd-kit';
 import type { DragEndEvent, DragStartEvent } from '@octanejs/dnd-kit';
 import { useSortable } from '@octanejs/dnd-kit/sortable';
+import {
+	useEventListener,
+	useFocusWhen,
+	useModalWhen,
+	useOnline,
+	useTimeout,
+} from '../../_shared/scoped-effects/index.ts';
 import { createSeededIssues } from './seed';
 import { boardURL, issueURL, readBoardRoute } from './router';
 import { ISSUE_STATUSES, isIssueStatus, statusLabel } from './types';
@@ -86,7 +93,7 @@ export function App() @{
 	const [issues, setIssues] = useState<Issue[]>([]);
 	const [query, setQuery] = useState('');
 	const [priority, setPriority] = useState<PriorityFilter>('all');
-	const [online, setOnline] = useState(() => navigator.onLine);
+	const online = useOnline();
 	const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
 	const [activity, setActivity] = useState('Board ready');
 	const [moveCount, setMoveCount] = useState(0);
@@ -96,43 +103,8 @@ export function App() @{
 	const returnFocusRef = useRef<HTMLElement | null>(null);
 	const boardHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const cardElementsRef = useRef(new Map<string, HTMLElement>());
-	const loadTimerRef = useRef<number | null>(null);
 
-	const loadBoard = useCallback(() => {
-		setLoadState('loading');
-		if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-		loadTimerRef.current = window.setTimeout(() => {
-			if (failurePendingRef.current) {
-				failurePendingRef.current = false;
-				setLoadState('error');
-				return;
-			}
-			setIssues(createSeededIssues());
-			setLoadState('ready');
-			setActivity('6 issues loaded from the local fixture');
-		}, 180);
-	}, []);
-
-	useEffect(() => {
-		loadBoard();
-		return () => {
-			if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-		};
-	}, [loadBoard]);
-
-	useEffect(() => {
-		const syncRoute = () => setRoute(readBoardRoute());
-		const markOnline = () => setOnline(true);
-		const markOffline = () => setOnline(false);
-		window.addEventListener('popstate', syncRoute);
-		window.addEventListener('online', markOnline);
-		window.addEventListener('offline', markOffline);
-		return () => {
-			window.removeEventListener('popstate', syncRoute);
-			window.removeEventListener('online', markOnline);
-			window.removeEventListener('offline', markOffline);
-		};
-	}, []);
+	useEventListener(window, 'popstate', () => setRoute(readBoardRoute()));
 
 	const openIssue = useCallback((issueId: string, trigger: HTMLElement | null) => {
 		returnFocusRef.current = trigger;
@@ -273,9 +245,20 @@ export function App() @{
 			}
 
 			@if (loadState === 'loading') {
+				// The seeded fixture loads while this arm shows: on mount and after a retry.
+				useTimeout(() => {
+					if (failurePendingRef.current) {
+						failurePendingRef.current = false;
+						setLoadState('error');
+						return;
+					}
+					setIssues(createSeededIssues());
+					setLoadState('ready');
+					setActivity('6 issues loaded from the local fixture');
+				}, 180);
 				<LoadingBoard />
 			} @else if (loadState === 'error') {
-				<FailureState onRetry={loadBoard} />
+				<FailureState onRetry={() => setLoadState('loading')} />
 			} @else {
 				<section id="flowboard-board" class="board-workspace" data-testid="board-ready">
 					<div class="board-toolbar">
@@ -601,18 +584,18 @@ function IssuePortal(props: IssueDialogProps) {
 }
 
 function IssueDialog(props: IssueDialogProps) @{
-	const closeRef = useRef<HTMLButtonElement | null>(null);
 	const dialogRef = useRef<HTMLDialogElement | null>(null);
+	// Shown modally on mount, then focus moves to the close button.
+	const showModal = useModalWhen(true);
+	const focusOnOpen = useFocusWhen(true);
 
-	useEffect(() => {
-		const dialog = dialogRef.current;
-		if (dialog === null) return;
-		const onCancel = (event: Event) => {
-			event.preventDefault();
-			props.onClose();
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== 'Tab') return;
+	// Tab cycles inside the dialog, even when focus has escaped to the document.
+	useEventListener(
+		document,
+		'keydown',
+		(event) => {
+			const dialog = dialogRef.current;
+			if (event.key !== 'Tab' || dialog === null) return;
 			const focusable = Array.from(
 				dialog.querySelectorAll<HTMLElement>(
 					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
@@ -634,21 +617,17 @@ function IssueDialog(props: IssueDialogProps) @{
 				event.preventDefault();
 				first.focus();
 			}
-		};
-		dialog.addEventListener('cancel', onCancel);
-		document.addEventListener('keydown', onKeyDown, true);
-		if (!dialog.open) dialog.showModal();
-		closeRef.current?.focus();
-		return () => {
-			dialog.removeEventListener('cancel', onCancel);
-			document.removeEventListener('keydown', onKeyDown, true);
-			if (dialog.open) dialog.close();
-		};
-	}, [props.onClose]);
+		},
+		{ capture: true },
+	);
 
 	<dialog
 		class="issue-dialog"
-		ref={dialogRef}
+		ref={[dialogRef, showModal]}
+		onCancel={(event) => {
+			event.preventDefault();
+			props.onClose();
+		}}
 		tabIndex={-1}
 		aria-labelledby="issue-dialog-title"
 		aria-describedby="issue-dialog-description"
@@ -661,7 +640,7 @@ function IssueDialog(props: IssueDialogProps) @{
 			<button
 				type="button"
 				class="dialog-close"
-				ref={closeRef}
+				ref={focusOnOpen}
 				onClick={props.onClose}
 				aria-label="Close issue details"
 			>

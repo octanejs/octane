@@ -54,6 +54,7 @@ function Transcript({ frame }: { frame: AnswerFrame }) @{
 
 export function Conversation() @{
 	'use dom bindings';
+	// SCOPED-EFFECTS-TRIAL: island-activation telemetry; binding views accept no primitive and binding islands never call Hydrate onHydrated.
 	useLayoutEffect(() => recordActivation('answer'), []);
 	<section class="conversation" aria-label="Conversation" data-complete={answerComplete$}>
 		<header class="panel-header">

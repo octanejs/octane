@@ -1,11 +1,16 @@
 import {
 	createPortal,
 	useCallback,
-	useEffect,
 	useImperativeHandle,
+	useLinkedState,
 	useRef,
 	useState,
 } from 'octane';
+import {
+	useAbortSignal,
+	useEventListener,
+	useTimeout,
+} from '../../_shared/scoped-effects/index.ts';
 import { boardURL, readBoardId } from './router';
 import { createFirstShape, createSeededBoard } from './seed';
 import { readStoredBoard, writeStoredBoard } from './storage';
@@ -43,6 +48,7 @@ interface PersistenceWaiter extends PersistenceRecord {
 
 const VIEW_WIDTH = 1200;
 const VIEW_HEIGHT = 720;
+const LOAD_DELAY_MS = 220;
 const SAVE_DEBOUNCE_MS = 300;
 const SHAPE_COLORS = ['#ffd166', '#74d3ae', '#8ec5ff', '#f6a6c1'] as const;
 
@@ -50,6 +56,10 @@ function scenarioIncludes(name: string): boolean {
 	return (
 		new URLSearchParams(window.location.search).get('scenario')?.split(',').includes(name) ?? false
 	);
+}
+
+function boardTitle(boardId: BoardId): string {
+	return boardId === 'launch' ? 'Launch narrative' : 'Blank exploration';
 }
 
 function syncLabel(state: SyncState, online: boolean, pendingChanges: number): string {
@@ -74,7 +84,7 @@ function syncLabel(state: SyncState, online: boolean, pendingChanges: number): s
 export function App() @{
 	const saveRaceScenario = scenarioIncludes('save-race');
 	const [boardId, setBoardId] = useState<BoardId>(() => readBoardId());
-	const [loadState, setLoadState] = useState<LoadState>('loading');
+	const [loadState, setLoadState, getLoadState] = useState<LoadState>('loading');
 	const [document, setDocument] = useState<BoardDocument | null>(null);
 	const [selectedIds, setSelectedIds] = useState<string[]>([]);
 	const [tool, setTool] = useState<Tool>('select');
@@ -84,8 +94,7 @@ export function App() @{
 	const [syncState, setSyncState] = useState<SyncState>('saved');
 	const [changeRevision, setChangeRevision] = useState(0);
 	const [savedRevision, setSavedRevision] = useState(0);
-	const [saveRetry, setSaveRetry] = useState(0);
-	const [activity, setActivity] = useState('Opening Draftboard');
+	const [activity, setActivity] = useState(() => `Loading ${boardTitle(boardId)}`);
 	const [showShortcuts, setShowShortcuts] = useState(false);
 	const [pendingPersistenceRecords, setPendingPersistenceRecords] = useState<PersistenceRecord[]>(
 		[],
@@ -95,9 +104,7 @@ export function App() @{
 	);
 	const loadFailurePendingRef = useRef(scenarioIncludes('load-failure'));
 	const saveFailurePendingRef = useRef(scenarioIncludes('save-failure'));
-	const loadTimerRef = useRef<number | null>(null);
 	const saveTimerRef = useRef<number | null>(null);
-	const loadGenerationRef = useRef(0);
 	const saveGenerationRef = useRef(0);
 	const documentRef = useRef<BoardDocument | null>(null);
 	const activeBoardIdRef = useRef<BoardId>(boardId);
@@ -107,7 +114,7 @@ export function App() @{
 	const boardDraftsRef = useRef(new Map<BoardId, BoardDraft>());
 	const persistenceSequenceRef = useRef(0);
 	const persistenceWaitersRef = useRef<PersistenceWaiter[]>([]);
-	const mountedRef = useRef(true);
+	const lifetime = useAbortSignal();
 	const canvasApiRef = useRef<CanvasHandle | null>(null);
 	const shortcutsTriggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -118,7 +125,7 @@ export function App() @{
 	onlineRef.current = online;
 
 	const publishPendingPersistence = useCallback(() => {
-		if (!mountedRef.current) return;
+		if (lifetime.aborted) return;
 		setPendingPersistenceRecords(
 			persistenceWaitersRef.current.map(({ id, boardId, generation, revision }) => ({
 				id,
@@ -143,7 +150,7 @@ export function App() @{
 	const cancelPersistence = useCallback((outcome: string) => {
 		const waiters = persistenceWaitersRef.current.splice(0);
 		if (waiters.length === 0) return;
-		if (mountedRef.current) {
+		if (!lifetime.aborted) {
 			setPendingPersistenceRecords([]);
 			setPersistenceOutcome(outcome);
 		}
@@ -175,6 +182,108 @@ export function App() @{
 		if (newest !== undefined) settlePersistence(newest.id, 'released');
 	}, [settlePersistence]);
 
+	// Starts the debounced save of `currentDocument` at `revision`. Offline, the
+	// change stays queued until reconnecting arms it again.
+	const armSave = useCallback(
+		(currentDocument: BoardDocument, revision: number) => {
+			if (saveTimerRef.current !== null) {
+				window.clearTimeout(saveTimerRef.current);
+				saveTimerRef.current = null;
+			}
+			const generation = ++saveGenerationRef.current;
+			const documentToSave = cloneDocument(currentDocument);
+			if (!onlineRef.current) {
+				setSyncState('queued');
+				return;
+			}
+			setSyncState('saving');
+			saveTimerRef.current = window.setTimeout(async () => {
+				if (
+					lifetime.aborted ||
+					generation !== saveGenerationRef.current ||
+					revision !== changeRevisionRef.current ||
+					activeBoardIdRef.current !== documentToSave.id
+				) {
+					return;
+				}
+				saveTimerRef.current = null;
+				if (saveFailurePendingRef.current) {
+					saveFailurePendingRef.current = false;
+					setSyncState('error');
+					setActivity('Autosave failed. Your edits are still on this canvas.');
+					return;
+				}
+				const persistenceResult = await waitForSavePersistence({
+					boardId: documentToSave.id,
+					generation,
+					revision,
+				});
+				if (persistenceResult === 'cancelled' || lifetime.aborted) return;
+				if (
+					generation !== saveGenerationRef.current ||
+					revision !== changeRevisionRef.current ||
+					activeBoardIdRef.current !== documentToSave.id
+				) {
+					if (
+						saveRaceScenario &&
+						onlineRef.current &&
+						activeBoardIdRef.current === documentToSave.id
+					) {
+						setPersistenceOutcome(
+							'Older save completion ignored; latest saved canvas was preserved.',
+						);
+					}
+					return;
+				}
+				const didSave = writeStoredBoard(documentToSave);
+				if (lifetime.aborted) return;
+				if (
+					generation !== saveGenerationRef.current ||
+					revision !== changeRevisionRef.current ||
+					activeBoardIdRef.current !== documentToSave.id
+				) {
+					if (
+						saveRaceScenario &&
+						onlineRef.current &&
+						activeBoardIdRef.current === documentToSave.id
+					) {
+						setPersistenceOutcome(
+							'Older save completion ignored; latest saved canvas was preserved.',
+						);
+					}
+					return;
+				}
+				if (!didSave) {
+					setSyncState('error');
+					setActivity('Browser storage refused the save. Your canvas is still open.');
+					return;
+				}
+				const latestDraft = boardDraftsRef.current.get(documentToSave.id);
+				if (latestDraft !== undefined && latestDraft.changeRevision === revision) {
+					boardDraftsRef.current.set(documentToSave.id, {
+						...latestDraft,
+						savedRevision: revision,
+					});
+				}
+				savedRevisionRef.current = revision;
+				setSavedRevision(revision);
+				setSyncState('saved');
+				setActivity('Latest board changes saved');
+				if (saveRaceScenario) setPersistenceOutcome('Latest save completion applied.');
+			}, SAVE_DEBOUNCE_MS);
+		},
+		[lifetime, saveRaceScenario, waitForSavePersistence],
+	);
+
+	// Every event that can leave a ready board with unsaved changes calls this, so
+	// such a board always has a save armed, or queued while offline.
+	const armPendingSave = useCallback(() => {
+		const currentDocument = documentRef.current;
+		if (getLoadState() !== 'ready' || currentDocument === null) return;
+		if (changeRevisionRef.current <= savedRevisionRef.current) return;
+		armSave(currentDocument, changeRevisionRef.current);
+	}, [armSave, getLoadState]);
+
 	const loadBoard = useCallback(
 		(nextBoardId: BoardId) => {
 			cancelPersistence('Pending saves cancelled because the board was reloaded.');
@@ -193,9 +302,7 @@ export function App() @{
 					});
 				}
 			}
-			const generation = ++loadGenerationRef.current;
 			++saveGenerationRef.current;
-			if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
 			if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
 			setLoadState('loading');
 			setDocument(null);
@@ -207,208 +314,92 @@ export function App() @{
 			setChangeRevision(0);
 			setSavedRevision(0);
 			setSyncState('saved');
-			setActivity(`Loading ${nextBoardId === 'launch' ? 'Launch narrative' : 'Blank exploration'}`);
-			loadTimerRef.current = window.setTimeout(() => {
-				if (generation !== loadGenerationRef.current) return;
-				loadTimerRef.current = null;
-				if (loadFailurePendingRef.current) {
-					loadFailurePendingRef.current = false;
-					setLoadState('error');
-					setActivity('Board load failed');
-					return;
-				}
-				const cachedDraft = boardDraftsRef.current.get(nextBoardId);
-				const nextDocument =
-					cachedDraft?.document ?? readStoredBoard(nextBoardId) ?? createSeededBoard(nextBoardId);
-				const nextDraft = cachedDraft ?? {
-					document: nextDocument,
-					changeRevision: 0,
-					savedRevision: 0,
-				};
-				boardDraftsRef.current.set(nextBoardId, nextDraft);
-				documentRef.current = nextDocument;
-				changeRevisionRef.current = nextDraft.changeRevision;
-				savedRevisionRef.current = nextDraft.savedRevision;
-				setDocument(nextDocument);
-				setChangeRevision(nextDraft.changeRevision);
-				setSavedRevision(nextDraft.savedRevision);
-				setSyncState(
-					nextDraft.changeRevision > nextDraft.savedRevision
-						? onlineRef.current
-							? 'queued'
-							: 'queued'
-						: 'saved',
-				);
-				setLoadState('ready');
-				setActivity(
-					nextDocument.shapes.length === 0
-						? 'Blank exploration is ready'
-						: `${nextDocument.shapes.length} objects loaded`,
-				);
-			}, 220);
+			setActivity(`Loading ${boardTitle(nextBoardId)}`);
 		},
 		[cancelPersistence],
 	);
 
-	useEffect(() => {
-		loadBoard(boardId);
-	}, [boardId, loadBoard]);
-
-	useEffect(() => {
-		mountedRef.current = true;
-		const handleRoute = () => {
-			const nextBoardId = readBoardId();
-			activeBoardIdRef.current = nextBoardId;
-			++saveGenerationRef.current;
-			cancelPersistence('Pending saves cancelled because the board route changed.');
-			setBoardId(nextBoardId);
-		};
-		const handleOnline = () => {
-			onlineRef.current = true;
-			setOnline(true);
-			for (const [draftBoardId, draft] of boardDraftsRef.current) {
-				if (draft.changeRevision <= draft.savedRevision) continue;
-				if (!writeStoredBoard(draft.document)) {
-					if (draftBoardId === activeBoardIdRef.current) setSyncState('error');
-					continue;
-				}
-				const savedDraft = { ...draft, savedRevision: draft.changeRevision };
-				boardDraftsRef.current.set(draftBoardId, savedDraft);
-				if (draftBoardId === activeBoardIdRef.current) {
-					savedRevisionRef.current = savedDraft.savedRevision;
-					setSavedRevision(savedDraft.savedRevision);
-					setSyncState('saved');
-					setActivity('All offline board changes saved');
-				}
+	// Runs when the loading canvas's simulated latency elapses.
+	const finishLoad = useCallback(
+		(nextBoardId: BoardId) => {
+			if (loadFailurePendingRef.current) {
+				loadFailurePendingRef.current = false;
+				setLoadState('error');
+				setActivity('Board load failed');
+				return;
 			}
-		};
-		const handleOffline = () => {
-			onlineRef.current = false;
-			++saveGenerationRef.current;
-			if (saveTimerRef.current !== null) {
-				window.clearTimeout(saveTimerRef.current);
-				saveTimerRef.current = null;
-			}
-			cancelPersistence('Pending saves cancelled while Draftboard is offline.');
-			setOnline(false);
-		};
-		window.addEventListener('popstate', handleRoute);
-		window.addEventListener('online', handleOnline);
-		window.addEventListener('offline', handleOffline);
-		return () => {
-			mountedRef.current = false;
-			++saveGenerationRef.current;
-			cancelPersistence('Pending saves cancelled because Draftboard closed.');
-			window.removeEventListener('popstate', handleRoute);
-			window.removeEventListener('online', handleOnline);
-			window.removeEventListener('offline', handleOffline);
-			if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-			if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-		};
-	}, [cancelPersistence]);
+			const cachedDraft = boardDraftsRef.current.get(nextBoardId);
+			const nextDocument =
+				cachedDraft?.document ?? readStoredBoard(nextBoardId) ?? createSeededBoard(nextBoardId);
+			const nextDraft = cachedDraft ?? {
+				document: nextDocument,
+				changeRevision: 0,
+				savedRevision: 0,
+			};
+			boardDraftsRef.current.set(nextBoardId, nextDraft);
+			documentRef.current = nextDocument;
+			changeRevisionRef.current = nextDraft.changeRevision;
+			savedRevisionRef.current = nextDraft.savedRevision;
+			setDocument(nextDocument);
+			setChangeRevision(nextDraft.changeRevision);
+			setSavedRevision(nextDraft.savedRevision);
+			setSyncState(
+				nextDraft.changeRevision > nextDraft.savedRevision
+					? onlineRef.current
+						? 'queued'
+						: 'queued'
+					: 'saved',
+			);
+			setLoadState('ready');
+			setActivity(
+				nextDocument.shapes.length === 0
+					? 'Blank exploration is ready'
+					: `${nextDocument.shapes.length} objects loaded`,
+			);
+			armPendingSave();
+		},
+		[armPendingSave],
+	);
 
-	useEffect(() => {
-		if (loadState !== 'ready' || changeRevision <= savedRevision) return;
-		const currentDocument = documentRef.current;
-		if (currentDocument === null) return;
-		if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
-		const generation = ++saveGenerationRef.current;
-		const revision = changeRevision;
-		const documentToSave = cloneDocument(currentDocument);
-		if (!online) {
-			setSyncState('queued');
-			return;
+	useEventListener(window, 'popstate', () => {
+		const nextBoardId = readBoardId();
+		activeBoardIdRef.current = nextBoardId;
+		++saveGenerationRef.current;
+		cancelPersistence('Pending saves cancelled because the board route changed.');
+		setBoardId(nextBoardId);
+		if (nextBoardId !== boardId) loadBoard(nextBoardId);
+	});
+	useEventListener(window, 'online', () => {
+		onlineRef.current = true;
+		setOnline(true);
+		for (const [draftBoardId, draft] of boardDraftsRef.current) {
+			if (draft.changeRevision <= draft.savedRevision) continue;
+			if (!writeStoredBoard(draft.document)) {
+				if (draftBoardId === activeBoardIdRef.current) setSyncState('error');
+				continue;
+			}
+			const savedDraft = { ...draft, savedRevision: draft.changeRevision };
+			boardDraftsRef.current.set(draftBoardId, savedDraft);
+			if (draftBoardId === activeBoardIdRef.current) {
+				savedRevisionRef.current = savedDraft.savedRevision;
+				setSavedRevision(savedDraft.savedRevision);
+				setSyncState('saved');
+				setActivity('All offline board changes saved');
+			}
 		}
-		setSyncState('saving');
-		saveTimerRef.current = window.setTimeout(async () => {
-			if (
-				generation !== saveGenerationRef.current ||
-				revision !== changeRevisionRef.current ||
-				activeBoardIdRef.current !== documentToSave.id
-			) {
-				return;
-			}
+		armPendingSave();
+	});
+	useEventListener(window, 'offline', () => {
+		onlineRef.current = false;
+		++saveGenerationRef.current;
+		if (saveTimerRef.current !== null) {
+			window.clearTimeout(saveTimerRef.current);
 			saveTimerRef.current = null;
-			if (saveFailurePendingRef.current) {
-				saveFailurePendingRef.current = false;
-				setSyncState('error');
-				setActivity('Autosave failed. Your edits are still on this canvas.');
-				return;
-			}
-			const persistenceResult = await waitForSavePersistence({
-				boardId: documentToSave.id,
-				generation,
-				revision,
-			});
-			if (persistenceResult === 'cancelled' || !mountedRef.current) return;
-			if (
-				generation !== saveGenerationRef.current ||
-				revision !== changeRevisionRef.current ||
-				activeBoardIdRef.current !== documentToSave.id
-			) {
-				if (
-					saveRaceScenario &&
-					onlineRef.current &&
-					activeBoardIdRef.current === documentToSave.id
-				) {
-					setPersistenceOutcome(
-						'Older save completion ignored; latest saved canvas was preserved.',
-					);
-				}
-				return;
-			}
-			const didSave = writeStoredBoard(documentToSave);
-			if (!mountedRef.current) return;
-			if (
-				generation !== saveGenerationRef.current ||
-				revision !== changeRevisionRef.current ||
-				activeBoardIdRef.current !== documentToSave.id
-			) {
-				if (
-					saveRaceScenario &&
-					onlineRef.current &&
-					activeBoardIdRef.current === documentToSave.id
-				) {
-					setPersistenceOutcome(
-						'Older save completion ignored; latest saved canvas was preserved.',
-					);
-				}
-				return;
-			}
-			if (!didSave) {
-				setSyncState('error');
-				setActivity('Browser storage refused the save. Your canvas is still open.');
-				return;
-			}
-			const latestDraft = boardDraftsRef.current.get(documentToSave.id);
-			if (latestDraft !== undefined && latestDraft.changeRevision === revision) {
-				boardDraftsRef.current.set(documentToSave.id, {
-					...latestDraft,
-					savedRevision: revision,
-				});
-			}
-			savedRevisionRef.current = revision;
-			setSavedRevision(revision);
-			setSyncState('saved');
-			setActivity('Latest board changes saved');
-			if (saveRaceScenario) setPersistenceOutcome('Latest save completion applied.');
-		}, SAVE_DEBOUNCE_MS);
-		return () => {
-			if (saveTimerRef.current !== null) {
-				window.clearTimeout(saveTimerRef.current);
-				saveTimerRef.current = null;
-			}
-		};
-	}, [
-		boardId,
-		changeRevision,
-		loadState,
-		online,
-		saveRaceScenario,
-		saveRetry,
-		savedRevision,
-		waitForSavePersistence,
-	]);
+		}
+		cancelPersistence('Pending saves cancelled while Draftboard is offline.');
+		setOnline(false);
+		armPendingSave();
+	});
 
 	const navigateToBoard = useCallback(
 		(nextBoardId: BoardId) => {
@@ -418,26 +409,25 @@ export function App() @{
 			cancelPersistence('Pending saves cancelled because the board route changed.');
 			history.pushState(null, '', boardURL(nextBoardId));
 			setBoardId(nextBoardId);
+			loadBoard(nextBoardId);
 		},
-		[boardId, cancelPersistence],
+		[boardId, cancelPersistence, loadBoard],
 	);
 
-	const markDocumentChanged = useCallback((next: BoardDocument) => {
-		++saveGenerationRef.current;
-		if (saveTimerRef.current !== null) {
-			window.clearTimeout(saveTimerRef.current);
-			saveTimerRef.current = null;
-		}
-		const nextRevision = changeRevisionRef.current + 1;
-		changeRevisionRef.current = nextRevision;
-		setChangeRevision(nextRevision);
-		setSyncState('queued');
-		boardDraftsRef.current.set(next.id, {
-			document: next,
-			changeRevision: nextRevision,
-			savedRevision: savedRevisionRef.current,
-		});
-	}, []);
+	const markDocumentChanged = useCallback(
+		(next: BoardDocument) => {
+			const nextRevision = changeRevisionRef.current + 1;
+			changeRevisionRef.current = nextRevision;
+			setChangeRevision(nextRevision);
+			boardDraftsRef.current.set(next.id, {
+				document: next,
+				changeRevision: nextRevision,
+				savedRevision: savedRevisionRef.current,
+			});
+			armSave(next, nextRevision);
+		},
+		[armSave],
+	);
 
 	const recordCommit = useCallback(
 		(before: BoardDocument, next: BoardDocument, message: string) => {
@@ -566,9 +556,7 @@ export function App() @{
 			<header class="topbar">
 				<div class="board-heading">
 					<p class="eyebrow">Northstar workspace / Product strategy</p>
-					<h1>
-						{document?.title ?? (boardId === 'launch' ? 'Launch narrative' : 'Blank exploration')}
-					</h1>
+					<h1>{document?.title ?? boardTitle(boardId)}</h1>
 					<p class="collaborators">{document?.updatedBy ?? 'Opening board'}</p>
 				</div>
 				<div class="topbar-actions">
@@ -650,14 +638,14 @@ export function App() @{
 						<strong>We couldn’t save the latest board.</strong>
 						<span>Your edits remain visible and can be retried safely.</span>
 					</div>
-					<button type="button" onClick={() => setSaveRetry((value) => value + 1)}>
+					<button type="button" onClick={armPendingSave}>
 						Retry save
 					</button>
 				</div>
 			}
 
 			@if (loadState === 'loading') {
-				<LoadingCanvas />
+				<LoadingCanvas key={boardId} onLoaded={() => finishLoad(boardId)} />
 			} @else if (loadState === 'error') {
 				<LoadFailure onRetry={() => loadBoard(boardId)} />
 			} @else if (document) {
@@ -836,7 +824,10 @@ export function App() @{
 	</div>
 }
 
-function LoadingCanvas() @{
+// The fixture's simulated load latency runs while the skeleton is shown: a new
+// board key restarts it, and leaving the loading state cancels it.
+function LoadingCanvas(props: { onLoaded: () => void }) @{
+	useTimeout(props.onLoaded, LOAD_DELAY_MS);
 	<section class="loading-canvas" aria-label="Loading whiteboard" aria-busy="true">
 		<div class="loading-toolbar skeleton"></div>
 		<div class="loading-stage skeleton">
@@ -908,8 +899,13 @@ function BoardCanvas(props: BoardCanvasProps) @{
 	const [zoom, setZoom] = useState(1);
 	const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
 	const [draftShape, setDraftShape] = useState<BoardShape | null>(null);
-	const [keyboardShapeId, setKeyboardShapeId] = useState<string | null>(
-		() => props.document.shapes[0]?.id ?? null,
+	// The shape in the tab order. When the shapes change without it, the first shape takes over.
+	const [keyboardShapeId, setKeyboardShapeId] = useLinkedState(
+		props.document.shapes,
+		(shapes, previous): string | null =>
+			previous?.value != null && shapes.some((shape) => shape.id === previous.value)
+				? previous.value
+				: (shapes[0]?.id ?? null),
 	);
 	const svgRef = useRef<SVGSVGElement | null>(null);
 	const interactionRef = useRef<CanvasInteraction | null>(null);
@@ -919,15 +915,6 @@ function BoardCanvas(props: BoardCanvasProps) @{
 	const shapeSequenceRef = useRef(1);
 
 	documentRef.current = props.document;
-
-	useEffect(() => {
-		if (
-			keyboardShapeId === null ||
-			!props.document.shapes.some((shape) => shape.id === keyboardShapeId)
-		) {
-			setKeyboardShapeId(props.document.shapes[0]?.id ?? null);
-		}
-	}, [keyboardShapeId, props.document.shapes]);
 
 	const focusCanvas = useCallback(() => {
 		svgRef.current?.focus();
@@ -1412,16 +1399,16 @@ function KeyboardHelpPortal(props: { onClose: () => void }) {
 function KeyboardHelpDialog(props: { onClose: () => void }) @{
 	const closeRef = useRef<HTMLButtonElement | null>(null);
 	const doneRef = useRef<HTMLButtonElement | null>(null);
-	useEffect(() => {
-		closeRef.current?.focus();
-		const handleEscape = (event: KeyboardEvent) => {
+	useEventListener(
+		document,
+		'keydown',
+		(event) => {
 			if (event.key !== 'Escape') return;
 			event.preventDefault();
 			props.onClose();
-		};
-		document.addEventListener('keydown', handleEscape, true);
-		return () => document.removeEventListener('keydown', handleEscape, true);
-	}, [props.onClose]);
+		},
+		{ capture: true },
+	);
 	<div
 		class="modal-backdrop"
 		onPointerDown={(event) => {
@@ -1452,7 +1439,13 @@ function KeyboardHelpDialog(props: { onClose: () => void }) @{
 					<p class="eyebrow">Work at canvas speed</p>
 					<h2 id="shortcut-title">Draftboard shortcuts</h2>
 				</div>
-				<button ref={closeRef} type="button" aria-label="Close shortcuts" onClick={props.onClose}>
+				<button
+					ref={closeRef}
+					type="button"
+					aria-label="Close shortcuts"
+					autoFocus={true}
+					onClick={props.onClose}
+				>
 					×
 				</button>
 			</div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'octane';
+import { useEffect, useLinkedState, useRef, useState } from 'octane';
 import {
 	Link,
 	Outlet,
@@ -16,6 +16,11 @@ import {
 	useRouteError,
 	useRouteLoaderData,
 } from '@octanejs/remix-router';
+import {
+	useAfterCommit,
+	useEventListener,
+	useSubscribe,
+} from '../../_shared/scoped-effects/index.ts';
 import { composeLoader, mailAction, mailboxLoader, shellLoader } from './data';
 import type {
 	ComposeSnapshot,
@@ -47,6 +52,8 @@ const FOLDER_ICONS: Record<FolderId, string> = {
 };
 
 const FOLDER_ORDER: FolderId[] = ['inbox', 'starred', 'sent', 'drafts', 'archive', 'outbox'];
+
+const COMPOSE_FETCHER = 'mailroom-compose';
 
 function withSearch(path: string, search: string): string {
 	return `${path}${search}`;
@@ -91,6 +98,7 @@ function OutboxSync(props: { workspace: WorkspaceSnapshot; online: boolean; sear
 	const fetcher = useFetcher({ key: 'mailroom-outbox-sync' });
 	const queued = props.workspace.outbox[0];
 
+	// SCOPED-EFFECTS-TRIAL: reacts whenever online && queued && fetcher idle holds, including on mount; the router cannot be re-entered from its own notification, so this needs a post-commit "when condition holds" primitive.
 	useEffect(() => {
 		if (!props.online || queued === undefined || fetcher.state !== 'idle') return;
 		fetcher.submit(
@@ -126,17 +134,8 @@ function Shell() {
 	const activeFetchers = useFetchers();
 	const durableMutation = useFetcher({ key: 'mailroom-message-action' });
 	const [online, setOnline] = useState(navigator.onLine);
-
-	useEffect(() => {
-		const wentOnline = () => setOnline(true);
-		const wentOffline = () => setOnline(false);
-		window.addEventListener('online', wentOnline);
-		window.addEventListener('offline', wentOffline);
-		return () => {
-			window.removeEventListener('online', wentOnline);
-			window.removeEventListener('offline', wentOffline);
-		};
-	}, []);
+	useEventListener(window, 'online', () => setOnline(true));
+	useEventListener(window, 'offline', () => setOnline(false));
 
 	const pathname = location.pathname;
 	const composeActive = pathname.startsWith('/compose/');
@@ -450,67 +449,62 @@ function Compose() {
 	const data = useLoaderData() as ComposeSnapshot;
 	const location = useLocation();
 	const navigate = useNavigate();
-	const fetcher = useFetcher({ key: 'mailroom-compose' });
-	const [to, setTo] = useState(data.draft.to);
-	const [subject, setSubject] = useState(data.draft.subject);
-	const [body, setBody] = useState(data.draft.body);
-	const [dirty, setDirty] = useState(false);
+	const fetcher = useFetcher({ key: COMPOSE_FETCHER });
+	// Opening a different draft resets the editor.
+	const [to, setTo] = useLinkedState(data.draft.id, () => data.draft.to);
+	const [subject, setSubject] = useLinkedState(data.draft.id, () => data.draft.subject);
+	const [body, setBody] = useLinkedState(data.draft.id, () => data.draft.body);
+	const [dirty, setDirty] = useLinkedState(data.draft.id, () => false);
+	const [localError, setLocalError] = useLinkedState(data.draft.id, () => '');
+	// Set just before this editor navigates itself; the blocker reads it through the
+	// getter because the navigation starts before the update renders.
+	const [, setBypassBlocker, getBypassBlocker] = useLinkedState(data.draft.id, () => false);
 	const [online, setOnline] = useState(navigator.onLine);
-	const [localError, setLocalError] = useState('');
 	const bodyRef = useRef<HTMLTextAreaElement | null>(null);
-	const stayRef = useRef<HTMLButtonElement | null>(null);
-	const bypassBlocker = useRef(false);
+	const lastActionResult = useRef<unknown>(undefined);
+	const after = useAfterCommit();
 	const blocker = useBlocker(
 		({ currentLocation, nextLocation }) =>
-			dirty && !bypassBlocker.current && currentLocation.pathname !== nextLocation.pathname,
+			dirty && !getBypassBlocker() && currentLocation.pathname !== nextLocation.pathname,
 	);
 
+	// SCOPED-EFFECTS-TRIAL: the shared fetcher must be reset (result cleared, in-flight request aborted) on mount and on every draft change; useSubscribe misses the mount and useResource would only wrap this effect.
 	useEffect(() => {
-		setTo(data.draft.to);
-		setSubject(data.draft.subject);
-		setBody(data.draft.body);
-		setDirty(false);
-		setLocalError('');
-		bypassBlocker.current = false;
 		fetcher.reset();
 	}, [data.draft.id]);
 
-	useEffect(() => {
-		const wentOnline = () => setOnline(true);
-		const wentOffline = () => setOnline(false);
-		window.addEventListener('online', wentOnline);
-		window.addEventListener('offline', wentOffline);
-		return () => {
-			window.removeEventListener('online', wentOnline);
-			window.removeEventListener('offline', wentOffline);
-		};
-	}, []);
+	useEventListener(window, 'online', () => setOnline(true));
+	useEventListener(window, 'offline', () => setOnline(false));
 
-	useEffect(() => {
-		if (blocker.state === 'blocked') stayRef.current?.focus();
-	}, [blocker.state]);
-
-	useEffect(() => {
-		const result = fetcher.data as MailActionResult | undefined;
-		if (!result?.ok) return;
+	const finishAction = (result: MailActionResult) => {
 		if (result.kind === 'draft') {
 			setDirty(false);
 			if (data.draft.id === 'new' && result.draftId !== undefined) {
-				bypassBlocker.current = true;
+				setBypassBlocker(true);
 				navigate(composeURL(result.draftId, location.search), { replace: true });
 			}
 		}
 		if (result.kind === 'send') {
-			bypassBlocker.current = true;
+			setBypassBlocker(true);
 			setDirty(false);
 			navigate(folderURL('sent', location.search));
 		}
 		if (result.kind === 'queue') {
-			bypassBlocker.current = true;
+			setBypassBlocker(true);
 			setDirty(false);
 			navigate(folderURL('outbox', location.search));
 		}
-	}, [fetcher.data]);
+	};
+
+	// An action's result first appears on the revalidating fetcher and repeats until
+	// the fetcher settles, so act once per result, after the commit that shows it:
+	// navigating from inside the router's own notification would re-enter it.
+	useSubscribe(router.subscribe, (state) => {
+		const result = state.fetchers.get(COMPOSE_FETCHER)?.data as MailActionResult | null | undefined;
+		if (result === undefined || result === lastActionResult.current) return;
+		lastActionResult.current = result;
+		if (result?.ok) after(() => finishAction(result));
+	});
 
 	const updateTo = (event: InputEvent & { currentTarget: HTMLInputElement }) => {
 		setTo(event.currentTarget.value);
@@ -662,7 +656,7 @@ function Compose() {
 						<p>Your latest edits have not been saved or queued.</p>
 						<div class="dialog-actions">
 							<button
-								ref={stayRef}
+								autoFocus={true}
 								type="button"
 								class="secondary-button"
 								onClick={() => {
@@ -676,7 +670,7 @@ function Compose() {
 								type="button"
 								class="danger-button"
 								onClick={() => {
-									bypassBlocker.current = true;
+									setBypassBlocker(true);
 									blocker.proceed();
 								}}
 							>

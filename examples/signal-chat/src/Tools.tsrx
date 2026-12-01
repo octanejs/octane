@@ -5,6 +5,7 @@ import { tools$ } from './State.tsrx';
 
 export function Tools() @{
 	'use dom bindings';
+	// SCOPED-EFFECTS-TRIAL: island-activation telemetry; binding views accept no primitive and binding islands never call Hydrate onHydrated.
 	useLayoutEffect(() => recordActivation('tools'), []);
 	<section class="tools" aria-label="Tool activity">
 		<header class="panel-header">

@@ -17,13 +17,14 @@ import {
 	CAN_UNDO_COMMAND,
 	COMMAND_PRIORITY_LOW,
 	FORMAT_TEXT_COMMAND,
-	mergeRegister,
 	REDO_COMMAND,
 	SELECTION_CHANGE_COMMAND,
 	UNDO_COMMAND,
 } from 'lexical';
-import { useEffect, useRef, useState } from 'octane';
+import type { EditorState } from 'lexical';
+import { use, useState } from 'octane';
 import type { OctaneNode } from 'octane';
+import { useEventListener, useSubscribe } from '../../_shared/scoped-effects/index.ts';
 import { loadDocument, loadDocuments, saveDocument } from './api';
 import { PAGECRAFT_NODES } from './nodes';
 import { documentURL, readRoute } from './router';
@@ -80,36 +81,39 @@ function EditorToolbar() {
 		setBlockType($isHeadingNode(element) ? element.getTag() : element.getType());
 	};
 
-	useEffect(() => {
-		editor.getEditorState().read(updateToolbar);
-		return mergeRegister(
-			editor.registerUpdateListener(({ editorState }) => editorState.read(updateToolbar)),
-			editor.registerCommand(
-				SELECTION_CHANGE_COMMAND,
-				() => {
-					updateToolbar();
-					return false;
-				},
-				COMMAND_PRIORITY_LOW,
-			),
-			editor.registerCommand(
-				CAN_UNDO_COMMAND,
-				(value) => {
-					setCanUndo(value);
-					return false;
-				},
-				COMMAND_PRIORITY_LOW,
-			),
-			editor.registerCommand(
-				CAN_REDO_COMMAND,
-				(value) => {
-					setCanRedo(value);
-					return false;
-				},
-				COMMAND_PRIORITY_LOW,
-			),
-		);
-	}, [editor]);
+	useSubscribe(
+		(listener: (editorState: EditorState) => void) => {
+			// Like a store subscription, report the current state before any update.
+			listener(editor.getEditorState());
+			return editor.registerUpdateListener(({ editorState }) => listener(editorState));
+		},
+		(editorState) => editorState.read(updateToolbar),
+		[editor],
+	);
+	useSubscribe(
+		(listener) => editor.registerCommand(SELECTION_CHANGE_COMMAND, listener, COMMAND_PRIORITY_LOW),
+		() => {
+			updateToolbar();
+			return false;
+		},
+		[editor],
+	);
+	useSubscribe(
+		(listener) => editor.registerCommand(CAN_UNDO_COMMAND, listener, COMMAND_PRIORITY_LOW),
+		(value: boolean) => {
+			setCanUndo(value);
+			return false;
+		},
+		[editor],
+	);
+	useSubscribe(
+		(listener) => editor.registerCommand(CAN_REDO_COMMAND, listener, COMMAND_PRIORITY_LOW),
+		(value: boolean) => {
+			setCanRedo(value);
+			return false;
+		},
+		[editor],
+	);
 
 	const setParagraph = () =>
 		editor.update(() => {
@@ -391,6 +395,23 @@ function setSaveOwnersOnline(online: boolean) {
 	}
 }
 
+function subscribeSaveOwner(owner: SaveOwner, listener: () => void) {
+	owner.listeners.add(listener);
+	return () => {
+		owner.listeners.delete(listener);
+	};
+}
+
+// Connects the workspace to the save owners: saved titles reach `listener` while
+// connected, and disconnecting stops every pending autosave timer.
+function connectAutosave(listener: (documentId: string, title: string) => void) {
+	savedDocumentListeners.add(listener);
+	return () => {
+		savedDocumentListeners.delete(listener);
+		for (const owner of saveOwners.values()) clearSaveOwnerTimer(owner);
+	};
+}
+
 function saveLabel(state: SaveOwnerStatus | 'invalid') {
 	if (state === 'dirty') return 'Unsaved changes';
 	if (state === 'saving') return 'Saving…';
@@ -407,15 +428,11 @@ function DocumentSurface(props: { document: PageDocument }) {
 	const [titleInvalid, setTitleInvalid] = useState(false);
 	const [, forceRender] = useState(0);
 
-	useEffect(() => {
-		const listener = () => {
-			forceRender((value) => value + 1);
-		};
-		owner.listeners.add(listener);
-		return () => {
-			owner.listeners.delete(listener);
-		};
-	}, [owner]);
+	useSubscribe(
+		(listener: () => void) => subscribeSaveOwner(owner, listener),
+		() => forceRender((value) => value + 1),
+		[owner],
+	);
 
 	const saveState = titleInvalid ? 'invalid' : owner.status;
 
@@ -536,100 +553,106 @@ function LoadingDocument() {
 }
 
 type DocumentState =
-	| { status: 'idle'; documentId: null }
-	| { status: 'loading'; documentId: string }
-	| { status: 'ready'; documentId: string; document: PageDocument }
-	| { status: 'not-found' | 'error'; documentId: string; message: string };
+	{ status: 'ready'; document: PageDocument } | { status: 'not-found' | 'error'; message: string };
+
+// Loads one document for display. Failures resolve to a problem state, so the
+// pane renders them in place rather than through a catch arm.
+function requestDocument(documentId: string): Promise<DocumentState> {
+	return loadDocument(documentId).then(
+		(result): DocumentState =>
+			result.ok
+				? { status: 'ready', document: result.document }
+				: {
+						status: result.kind === 'not-found' ? 'not-found' : 'error',
+						message: result.message,
+					},
+		(): DocumentState => ({
+			status: 'error',
+			message: navigator.onLine
+				? 'Pagecraft could not open this document.'
+				: 'You are offline. Reconnect, then try again.',
+		}),
+	);
+}
+
+// Resolves to the document list, or null when the library is unavailable.
+function requestLibrary(): Promise<DocumentSummary[] | null> {
+	return loadDocuments().then(
+		(result) => result.documents,
+		() => null,
+	);
+}
+
+interface DocumentPaneProps {
+	documentId: string;
+	onRetry: () => void;
+	onReturn: (event: MouseEvent) => void;
+}
+
+// Rendered with a key per document and attempt, so every load starts in a fresh
+// boundary and the previous document unmounts instead of hiding behind it.
+const DocumentPane = (props: DocumentPaneProps) => (
+	@try {
+		const documentState = use(requestDocument(props.documentId));
+		@if (documentState.status === 'error') {
+			<section class="document-problem" role="alert">
+				<span class="problem-mark" aria-hidden="true">
+					{'↻'}
+				</span>
+				<p class="document-eyebrow">A temporary pause</p>
+				<h1>Let’s try that document again.</h1>
+				<p>{documentState.message as string}</p>
+				<button type="button" class="primary-button" onClick={props.onRetry}>
+					Retry opening
+				</button>
+			</section>
+		} @else if (documentState.status === 'not-found') {
+			<section class="document-problem" role="alert">
+				<span class="problem-mark" aria-hidden="true">
+					{'404'}
+				</span>
+				<p class="document-eyebrow">Missing page</p>
+				<h1>That document is not in this workspace.</h1>
+				<p>{documentState.message as string}</p>
+				<a
+					class="primary-link"
+					href={`/documents${window.location.search}`}
+					onClick={props.onReturn}
+				>
+					Return to Pagecraft
+				</a>
+			</section>
+		} @else if (documentState.status === 'ready') {
+			<DocumentSurface document={documentState.document} />
+		}
+	} @pending {
+		<LoadingDocument />
+	}
+);
 
 export function App() {
 	const [route, setRoute] = useState(readRoute);
-	const [documents, setDocuments] = useState<DocumentSummary[]>([]);
-	const [libraryState, setLibraryState] = useState('loading');
-	const [documentState, setDocumentState] = useState<DocumentState>({
-		status: 'idle',
-		documentId: null,
-	});
+	const [library] = useState(requestLibrary);
+	const [savedTitles, setSavedTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
 	const [loadAttempt, setLoadAttempt] = useState(0);
-	const routeRef = useRef(route);
-	routeRef.current = route;
 
-	useEffect(() => {
-		let active = true;
-		loadDocuments().then(
-			(result) => {
-				if (!active) return;
-				setDocuments(result.documents);
-				setLibraryState('ready');
-			},
-			() => {
-				if (active) setLibraryState('error');
-			},
-		);
-		return () => {
-			active = false;
-		};
-	}, []);
+	useEventListener(window, 'popstate', () => {
+		flushSaveOwner(route.documentId);
+		setRoute(readRoute());
+	});
+	useEventListener(window, 'online', () => setSaveOwnersOnline(true));
+	useEventListener(window, 'offline', () => setSaveOwnersOnline(false));
+	useSubscribe(connectAutosave, (documentId: string, title: string) =>
+		setSavedTitles((titles) => new Map(titles).set(documentId, title)),
+	);
 
-	useEffect(() => {
-		const onPopState = () => {
-			flushSaveOwner(routeRef.current.documentId);
-			setRoute(readRoute());
-		};
-		const onOnline = () => setSaveOwnersOnline(true);
-		const onOffline = () => setSaveOwnersOnline(false);
-		const onSavedDocument = (documentId: string, title: string) => {
-			updateDocumentTitle(documentId, title);
-		};
-		window.addEventListener('popstate', onPopState);
-		window.addEventListener('online', onOnline);
-		window.addEventListener('offline', onOffline);
-		savedDocumentListeners.add(onSavedDocument);
-		return () => {
-			window.removeEventListener('popstate', onPopState);
-			window.removeEventListener('online', onOnline);
-			window.removeEventListener('offline', onOffline);
-			savedDocumentListeners.delete(onSavedDocument);
-			for (const owner of saveOwners.values()) clearSaveOwnerTimer(owner);
-		};
-	}, []);
-
-	useEffect(() => {
-		const documentId = route.documentId;
-		if (documentId === null) {
-			setDocumentState({ status: 'idle', documentId: null });
-			return;
-		}
-		let active = true;
-		setDocumentState({ status: 'loading', documentId });
-		loadDocument(documentId).then(
-			(result) => {
-				if (!active) return;
-				if (result.ok) {
-					setDocumentState({ status: 'ready', documentId, document: result.document });
-				} else {
-					setDocumentState({
-						status: result.kind === 'not-found' ? 'not-found' : 'error',
-						documentId,
-						message: result.message,
-					});
-				}
-			},
-			() => {
-				if (active) {
-					setDocumentState({
-						status: 'error',
-						documentId,
-						message: navigator.onLine
-							? 'Pagecraft could not open this document.'
-							: 'You are offline. Reconnect, then try again.',
-					});
-				}
-			},
-		);
-		return () => {
-			active = false;
-		};
-	}, [route.documentId, loadAttempt]);
+	function documentsIn(loaded: DocumentSummary[] | null): DocumentSummary[] {
+		if (loaded === null) return [];
+		return loaded.map((item) => {
+			const title = savedTitles.get(item.id);
+			return title === undefined ? item : { ...item, title, updatedAt: 'Edited just now' };
+		});
+	}
 
 	function openDocument(documentId: string, event?: MouseEvent) {
 		if (event !== undefined) {
@@ -652,16 +675,6 @@ export function App() {
 		setRoute({ documentId: null });
 	}
 
-	function updateDocumentTitle(documentId: string, title: string) {
-		setDocuments((items) =>
-			items.map((item) =>
-				item.id === documentId ? { ...item, title, updatedAt: 'Edited just now' } : item,
-			),
-		);
-	}
-
-	const currentMatches = documentState.documentId === route.documentId;
-
 	return (
 		<div class="workspace-shell">
 			<a class="skip-link" href="#document-workspace">
@@ -681,32 +694,41 @@ export function App() {
 				</header>
 				<div class="sidebar-heading">
 					<span>Your documents</span>
-					<span class="document-count">{`${documents.length}`}</span>
+					@try {
+						<span class="document-count">{`${documentsIn(use(library)).length}`}</span>
+					} @pending {
+						<span class="document-count">{'0'}</span>
+					}
 				</div>
 				<nav class="document-nav" aria-label="Documents">
-					@if (libraryState === 'loading') {
+					@try {
+						const loaded = use(library);
+						@if (loaded === null) {
+							<p class="nav-error">The document list is unavailable.</p>
+						} @else {
+							@for (const item of documentsIn(loaded); key item.id) {
+								<a
+									class={
+										route.documentId === item.id ? 'document-link is-current' : 'document-link'
+									}
+									href={documentURL(item.id)}
+									aria-current={route.documentId === item.id ? 'page' : undefined}
+									onClick={(event) => openDocument(item.id, event)}
+								>
+									<span class="document-glyph" aria-hidden="true">
+										{'◇'}
+									</span>
+									<span class="document-link-copy">
+										<strong>{item.title as string}</strong>
+										<small>{item.updatedAt as string}</small>
+									</span>
+								</a>
+							}
+						}
+					} @pending {
 						<div class="nav-loading" role="status">
 							Loading documents…
 						</div>
-					} @else if (libraryState === 'error') {
-						<p class="nav-error">The document list is unavailable.</p>
-					} @else {
-						@for (const item of documents; key item.id) {
-							<a
-								class={route.documentId === item.id ? 'document-link is-current' : 'document-link'}
-								href={documentURL(item.id)}
-								aria-current={route.documentId === item.id ? 'page' : undefined}
-								onClick={(event) => openDocument(item.id, event)}
-							>
-								<span class="document-glyph" aria-hidden="true">
-									{'◇'}
-								</span>
-								<span class="document-link-copy">
-									<strong>{item.title as string}</strong>
-									<small>{item.updatedAt as string}</small>
-								</span>
-							</a>
-						}
 					}
 				</nav>
 				<footer class="sidebar-footer">
@@ -729,53 +751,28 @@ export function App() {
 						<p class="document-eyebrow">Northstar studio</p>
 						<h1>Choose a document and make a little progress.</h1>
 						<p>Your recent work is waiting in the sidebar. Every change saves as you type.</p>
-						@if (documents.length > 0) {
-							<a
-								class="primary-link"
-								href={documentURL(documents[0].id)}
-								onClick={(event) => openDocument(documents[0].id, event)}
-							>
-								Open
-								{documents[0].title as string}
-							</a>
+						@try {
+							const documents = documentsIn(use(library));
+							@if (documents.length > 0) {
+								<a
+									class="primary-link"
+									href={documentURL(documents[0].id)}
+									onClick={(event) => openDocument(documents[0].id, event)}
+								>
+									Open
+									{documents[0].title as string}
+								</a>
+							}
+						} @pending {
 						}
 					</section>
-				} @else if (!currentMatches || documentState.status === 'loading') {
-					<LoadingDocument />
-				} @else if (documentState.status === 'error') {
-					<section class="document-problem" role="alert">
-						<span class="problem-mark" aria-hidden="true">
-							{'↻'}
-						</span>
-						<p class="document-eyebrow">A temporary pause</p>
-						<h1>Let’s try that document again.</h1>
-						<p>{documentState.message as string}</p>
-						<button
-							type="button"
-							class="primary-button"
-							onClick={() => setLoadAttempt((value) => value + 1)}
-						>
-							Retry opening
-						</button>
-					</section>
-				} @else if (documentState.status === 'not-found') {
-					<section class="document-problem" role="alert">
-						<span class="problem-mark" aria-hidden="true">
-							{'404'}
-						</span>
-						<p class="document-eyebrow">Missing page</p>
-						<h1>That document is not in this workspace.</h1>
-						<p>{documentState.message as string}</p>
-						<a
-							class="primary-link"
-							href={`/documents${window.location.search}`}
-							onClick={openWorkspace}
-						>
-							Return to Pagecraft
-						</a>
-					</section>
-				} @else if (documentState.status === 'ready') {
-					<DocumentSurface key={documentState.document.id} document={documentState.document} />
+				} @else {
+					<DocumentPane
+						key={`${route.documentId}#${loadAttempt}`}
+						documentId={route.documentId}
+						onRetry={() => setLoadAttempt((value) => value + 1)}
+						onReturn={openWorkspace}
+					/>
 				}
 			</main>
 		</div>

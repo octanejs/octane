@@ -1,18 +1,18 @@
+import { createPortal, useCallback, useLinkedState, useMemo, useRef, useState } from 'octane';
 import {
-	createPortal,
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from 'octane';
-import { loadHistory, loadThread, publishMessage, requestTeammateUpdate, subscribe } from './api';
+	useAfterCommit,
+	useEventListener,
+	useFocusWhen,
+	useResource,
+} from '../../_shared/scoped-effects/index.ts';
+import { loadHistory, publishMessage, requestTeammateUpdate } from './api';
+import { historyRequest, relayStream, threadRequest } from './relay.external';
 import { CHANNELS, CHANNEL_DETAILS, channelURL, readRoute, threadURL } from './router';
 import type {
 	Author,
 	ChannelId,
 	ConnectionState,
+	HistoryPage,
 	LoadState,
 	Message,
 	Route,
@@ -33,7 +33,6 @@ interface PendingHistoryLoad {
 }
 
 interface ThreadLoadState {
-	key: string | null;
 	status: 'idle' | 'loading' | 'ready' | 'unavailable';
 	replies: readonly ThreadReply[];
 }
@@ -220,6 +219,7 @@ function ThreadPanel({
 	headingRef,
 }: ThreadPanelProps) @{
 	const [draft, setDraft] = useState('');
+	const focusWhenResolved = useFocusWhen(!loading);
 	const submit = (event: SubmitEvent) => {
 		event.preventDefault();
 		const body = draft.trim();
@@ -268,7 +268,7 @@ function ThreadPanel({
 			<header class="thread-header">
 				<div>
 					<p class="eyebrow">Focused conversation</p>
-					<h2 id="thread-heading" ref={headingRef} tabIndex={-1}>
+					<h2 id="thread-heading" ref={[headingRef, focusWhenResolved]} tabIndex={-1}>
 						Thread
 					</h2>
 				</div>
@@ -347,13 +347,17 @@ function ThreadPortal(props: ThreadPanelProps) {
 }
 
 export function App() @{
-	const [route, setRoute] = useState<Route>(() => readRoute());
+	const [route, setRoute, getRoute] = useState<Route>(() => readRoute());
 	const [loadState, setLoadState] = useState<LoadState>('loading');
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [hasMore, setHasMore] = useState(false);
 	const [loadingOlder, setLoadingOlder] = useState(false);
-	const [connection, setConnection] = useState<ConnectionState>('connecting');
 	const [paused, setPaused] = useState(false);
+	// The live stream reconnects whenever the channel changes or updates resume.
+	const [connection, setConnection] = useLinkedState<ChannelId | null, ConnectionState>(
+		paused ? null : route.channel,
+		(channel) => (channel === null ? 'paused' : 'connecting'),
+	);
 	const [composerByChannel, setComposerByChannel] = useState<Record<ChannelId, string>>({
 		general: '',
 		design: '',
@@ -361,16 +365,9 @@ export function App() @{
 	});
 	const [activity, setActivity] = useState('Opening Relay');
 	const [localThreadReplies, setLocalThreadReplies] = useState<Record<string, ThreadReply[]>>({});
-	const [threadLoadState, setThreadLoadState] = useState<ThreadLoadState>({
-		key: null,
-		status: 'idle',
-		replies: [],
-	});
-	const sessionRef = useRef(`relay-${crypto.randomUUID()}`);
-	const sequenceByChannelRef = useRef(new Map<ChannelId, number>());
+	const [session] = useState(() => `relay-${crypto.randomUUID()}`);
 	const requestCounterRef = useRef(0);
 	const conversationGenerationRef = useRef(0);
-	const threadGenerationRef = useRef(0);
 	const pendingHistoryLoadRef = useRef<PendingHistoryLoad | null>(null);
 	const faultPendingRef = useRef(
 		new URLSearchParams(window.location.search).get('fault') === 'history',
@@ -379,177 +376,106 @@ export function App() @{
 	const channelHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const threadHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const threadReturnFocusRef = useRef<HTMLElement | null>(null);
-	const prependSnapshotRef = useRef<PrependSnapshot | null>(null);
+	const after = useAfterCommit();
 	const channelDetails = CHANNEL_DETAILS[route.channel];
 	const composer = composerByChannel[route.channel];
 	const activeThreadKey =
 		route.threadId === null ? null : threadStateKey(route.channel, route.threadId);
-	const threadLoadIsCurrent = activeThreadKey !== null && threadLoadState.key === activeThreadKey;
-	const threadLoading =
-		activeThreadKey !== null && (!threadLoadIsCurrent || threadLoadState.status === 'loading');
-	const threadUnavailable = threadLoadIsCurrent && threadLoadState.status === 'unavailable';
-	const threadReady = threadLoadIsCurrent && threadLoadState.status === 'ready';
+	// Opening another thread, or closing this one, starts its load over.
+	const [threadLoadState, setThreadLoadState] = useLinkedState(
+		activeThreadKey,
+		(key): ThreadLoadState => ({ status: key === null ? 'idle' : 'loading', replies: [] }),
+	);
+	const threadLoading = threadLoadState.status === 'loading';
+	const threadUnavailable = threadLoadState.status === 'unavailable';
+	const threadReady = threadLoadState.status === 'ready';
 
-	const navigate = useCallback((next: Route, replace = false) => {
-		const url = next.threadId ? threadURL(next.channel, next.threadId) : channelURL(next.channel);
-		if (replace) history.replaceState(null, '', url);
-		else history.pushState(null, '', url);
-		setRoute(next);
-	}, []);
-
-	useEffect(() => {
-		if (!window.location.pathname.startsWith('/channels/')) {
-			navigate({ channel: 'general', threadId: null }, true);
-		}
-		const sync = () => setRoute(readRoute());
-		window.addEventListener('popstate', sync);
-		return () => window.removeEventListener('popstate', sync);
-	}, [navigate]);
-
-	const fetchConversation = useCallback(() => {
-		const channel = route.channel;
-		const generation = ++conversationGenerationRef.current;
-		const failOnce = faultPendingRef.current;
-		faultPendingRef.current = false;
-		prependSnapshotRef.current = null;
+	// A new conversation drops the previous one's messages, paging and pending
+	// history request; the loading view then requests its first page.
+	const beginConversation = useCallback(() => {
+		conversationGenerationRef.current++;
 		pendingHistoryLoadRef.current = null;
 		setLoadingOlder(false);
 		setLoadState('loading');
 		setMessages([]);
 		setHasMore(false);
-		void loadHistory(sessionRef.current, channel, { failOnce })
-			.then((page) => {
-				if (readRoute().channel !== channel || conversationGenerationRef.current !== generation)
-					return;
-				setMessages((current) =>
-					normalizeMessages([
-						...page.messages,
-						...current.filter((item) => item.channel === channel),
-					]),
-				);
-				setHasMore(page.hasMore);
-				setLoadState('ready');
-				setActivity(`${page.messages.length} recent messages loaded in #${channel}`);
-				requestAnimationFrame(() => {
-					const conversation = conversationRef.current;
-					if (conversation !== null) conversation.scrollTop = conversation.scrollHeight;
-				});
-			})
-			.catch(() => {
-				if (readRoute().channel !== channel || conversationGenerationRef.current !== generation)
-					return;
-				setLoadState('error');
-				setActivity(`Could not load #${channel}`);
-			});
-	}, [route.channel]);
+	}, []);
 
-	useEffect(() => {
-		fetchConversation();
-	}, [fetchConversation]);
+	const showRoute = useCallback(
+		(next: Route) => {
+			if (next.channel !== getRoute().channel) beginConversation();
+			setRoute(next);
+		},
+		[beginConversation],
+	);
 
-	useEffect(() => {
-		if (paused) {
-			setConnection('paused');
-			return;
-		}
-		const channel = route.channel;
-		setConnection('connecting');
-		const subscription = subscribe(
-			sessionRef.current,
-			channel,
-			sequenceByChannelRef.current.get(channel) ?? 0,
-			{
-				onOpen: () => {
-					setConnection('live');
-					setActivity(`Live updates connected for #${channel}`);
-				},
-				onReconnect: () => setConnection('reconnecting'),
-				onMessage: (message, sequence) => {
-					sequenceByChannelRef.current.set(
-						channel,
-						Math.max(sequenceByChannelRef.current.get(channel) ?? 0, sequence),
-					);
-					if (readRoute().channel !== channel) return;
-					setMessages((current) => mergeIncoming(current, message));
-					setActivity(`${message.author.name} posted in #${channel}`);
-				},
+	const navigate = useCallback(
+		(next: Route) => {
+			history.pushState(
+				null,
+				'',
+				next.threadId ? threadURL(next.channel, next.threadId) : channelURL(next.channel),
+			);
+			showRoute(next);
+		},
+		[showRoute],
+	);
+
+	useEventListener(window, 'popstate', () => showRoute(readRoute()));
+
+	const takeHistoryFault = () => {
+		const failOnce = faultPendingRef.current;
+		faultPendingRef.current = false;
+		return failOnce;
+	};
+
+	const showHistory = (page: HistoryPage, channel: ChannelId) => {
+		if (readRoute().channel !== channel) return;
+		setMessages((current) =>
+			normalizeMessages([...page.messages, ...current.filter((item) => item.channel === channel)]),
+		);
+		setHasMore(page.hasMore);
+		setLoadState('ready');
+		setActivity(`${page.messages.length} recent messages loaded in #${channel}`);
+		requestAnimationFrame(() => {
+			const conversation = conversationRef.current;
+			if (conversation !== null) conversation.scrollTop = conversation.scrollHeight;
+		});
+	};
+
+	const showHistoryFailure = (channel: ChannelId) => {
+		if (readRoute().channel !== channel) return;
+		setLoadState('error');
+		setActivity(`Could not load #${channel}`);
+	};
+
+	if (!paused) {
+		useResource(relayStream, {
+			session,
+			channel: route.channel,
+			onOpen: (channel: ChannelId) => {
+				setConnection('live');
+				setActivity(`Live updates connected for #${channel}`);
 			},
-		);
-		return () => subscription.close();
-	}, [route.channel, paused]);
+			onReconnect: () => setConnection('reconnecting'),
+			onMessage: (message: Message, channel: ChannelId) => {
+				if (readRoute().channel !== channel) return;
+				setMessages((current) => mergeIncoming(current, message));
+				setActivity(`${message.author.name} posted in #${channel}`);
+			},
+		});
+	}
 
-	useLayoutEffect(() => {
-		const snapshot = prependSnapshotRef.current;
-		if (snapshot === null) return;
-		prependSnapshotRef.current = null;
-		const conversation = conversationRef.current;
-		if (conversation === null) return;
-		const anchor = conversation.querySelector<HTMLElement>(
-			`[data-message-id="${snapshot.messageId}"]`,
-		);
-		if (anchor === null) return;
-		conversation.scrollTop += anchor.getBoundingClientRect().top - snapshot.top;
-		setActivity('Earlier messages loaded without moving your place');
-	}, [messages]);
-
-	useEffect(() => {
-		const channel = route.channel;
-		const threadId = route.threadId;
-		const generation = ++threadGenerationRef.current;
-		if (threadId === null) {
-			setThreadLoadState({ key: null, status: 'idle', replies: [] });
-			return;
-		}
-		const key = threadStateKey(channel, threadId);
-		const focusResolvedThread = () => {
-			requestAnimationFrame(() => {
-				const latestRoute = readRoute();
-				if (
-					threadGenerationRef.current !== generation ||
-					latestRoute.channel !== channel ||
-					latestRoute.threadId !== threadId
-				)
-					return;
-				threadHeadingRef.current?.focus();
-			});
-		};
-		setThreadLoadState({ key, status: 'loading', replies: [] });
-		void loadThread(channel, threadId)
-			.then((thread) => {
-				const currentRoute = readRoute();
-				if (
-					threadGenerationRef.current !== generation ||
-					currentRoute.channel !== channel ||
-					currentRoute.threadId !== threadId
-				)
-					return;
-				setThreadLoadState({ key, status: 'ready', replies: thread.replies });
-				focusResolvedThread();
-			})
-			.catch(() => {
-				const currentRoute = readRoute();
-				if (
-					threadGenerationRef.current !== generation ||
-					currentRoute.channel !== channel ||
-					currentRoute.threadId !== threadId
-				)
-					return;
-				setThreadLoadState({ key, status: 'unavailable', replies: [] });
-				focusResolvedThread();
-			});
-	}, [route.channel, route.threadId]);
-
-	useEffect(() => {
-		if (route.threadId === null) return;
-		const closeOnEscape = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') {
-				event.preventDefault();
-				closeThread();
-			}
-		};
-		window.addEventListener('keydown', closeOnEscape);
-		return () => window.removeEventListener('keydown', closeOnEscape);
-	}, [route.threadId]);
+	const settleThread = (
+		channel: ChannelId,
+		threadId: string,
+		status: 'ready' | 'unavailable',
+		replies: readonly ThreadReply[],
+	) => {
+		const currentRoute = readRoute();
+		if (currentRoute.channel !== channel || currentRoute.threadId !== threadId) return;
+		setThreadLoadState({ status, replies });
+	};
 
 	const openChannel = useCallback(
 		(channel: ChannelId) => {
@@ -596,10 +522,7 @@ export function App() @{
 		};
 		pendingHistoryLoadRef.current = request;
 		setLoadingOlder(true);
-		const historyRequest = loadHistory(sessionRef.current, request.channel, {
-			before: request.before,
-		});
-		void historyRequest
+		void loadHistory(session, request.channel, { before: request.before })
 			.then((page) => {
 				if (
 					pendingHistoryLoadRef.current !== request ||
@@ -608,10 +531,19 @@ export function App() @{
 				)
 					return;
 				pendingHistoryLoadRef.current = null;
-				prependSnapshotRef.current = snapshot;
 				setMessages((current) => normalizeMessages([...page.messages, ...current]));
 				setHasMore(page.hasMore);
 				setLoadingOlder(false);
+				// Once the earlier page renders above it, put the anchor back where it was.
+				after(() => {
+					const list = conversationRef.current;
+					const moved = list?.querySelector<HTMLElement>(
+						`[data-message-id="${snapshot.messageId}"]`,
+					);
+					if (list == null || moved == null) return;
+					list.scrollTop += moved.getBoundingClientRect().top - snapshot.top;
+					setActivity('Earlier messages loaded without moving your place');
+				});
 			})
 			.catch(() => {
 				if (
@@ -621,7 +553,6 @@ export function App() @{
 				)
 					return;
 				pendingHistoryLoadRef.current = null;
-				prependSnapshotRef.current = null;
 				setLoadingOlder(false);
 				setActivity('Earlier messages could not be loaded');
 			});
@@ -634,7 +565,7 @@ export function App() @{
 			if (body === '' || paused) return;
 			const channel = route.channel;
 			const generation = conversationGenerationRef.current;
-			const requestId = `${sessionRef.current}-${++requestCounterRef.current}`;
+			const requestId = `${session}-${++requestCounterRef.current}`;
 			const optimistic: Message = {
 				id: `optimistic-${requestId}`,
 				channel,
@@ -650,7 +581,7 @@ export function App() @{
 			setMessages((current) => normalizeMessages([...current, optimistic]));
 			setComposerByChannel((current) => ({ ...current, [channel]: '' }));
 			setActivity('Sending your message');
-			void publishMessage(sessionRef.current, channel, body, requestId).catch(() => {
+			void publishMessage(session, channel, body, requestId).catch(() => {
 				if (readRoute().channel !== channel || conversationGenerationRef.current !== generation)
 					return;
 				setMessages((current) =>
@@ -677,7 +608,7 @@ export function App() @{
 		setActivity(
 			paused ? 'A teammate update is waiting for reconnect' : 'Requesting a teammate update',
 		);
-		void requestTeammateUpdate(sessionRef.current, channel).catch(() => {
+		void requestTeammateUpdate(session, channel).catch(() => {
 			if (readRoute().channel !== channel || conversationGenerationRef.current !== generation)
 				return;
 			setActivity('The teammate update could not be queued');
@@ -835,9 +766,16 @@ export function App() @{
 
 			<div id="conversation" class="conversation" ref={conversationRef} tabIndex={-1}>
 				@if (loadState === 'loading') {
+					useResource(historyRequest, {
+						session,
+						channel: route.channel,
+						failOnce: takeHistoryFault,
+						onLoad: showHistory,
+						onError: showHistoryFailure,
+					});
 					<LoadingConversation />
 				} @else if (loadState === 'error') {
-					<HistoryFailure onRetry={fetchConversation} />
+					<HistoryFailure onRetry={beginConversation} />
 				} @else if (messages.length === 0) {
 					<EmptyConversation channel={route.channel} />
 				} @else {
@@ -920,6 +858,20 @@ export function App() @{
 			{activity}
 		</div>
 		@if (route.threadId !== null) {
+			useEventListener(window, 'keydown', (event) => {
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					closeThread();
+				}
+			});
+			useResource(threadRequest, {
+				channel: route.channel,
+				threadId: route.threadId,
+				onReady: (replies: readonly ThreadReply[], channel: ChannelId, threadId: string) =>
+					settleThread(channel, threadId, 'ready', replies),
+				onUnavailable: (channel: ChannelId, threadId: string) =>
+					settleThread(channel, threadId, 'unavailable', []),
+			});
 			<ThreadPortal
 				key={threadStateKey(route.channel, route.threadId)}
 				parent={currentThreadParent}

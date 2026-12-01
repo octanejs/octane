@@ -1,5 +1,6 @@
 import { derived$, query$, signal$, skip } from 'octane/signals';
 import { openSession, watchAnswer, watchHistory, watchTools } from './Calls.tsrx';
+import { recordActivation } from './measurements.ts';
 import type { AnswerFrame, HistoryFrame, LabConfig, ToolFrame } from './types.ts';
 
 export const session$ = query$<string, LabConfig>(
@@ -42,8 +43,15 @@ export const tools$ = query$<LabConfig, ToolFrame>(
 
 export const draft$ = signal$('');
 export const draftLength$ = derived$(() => String(draft$.get().length));
-// The composer's activation effect flips this; the server renders it false.
-export const composerReady$ = signal$(false);
+// Only the composer observes this flag, so its first observer is the composer
+// activating. The server has no observer and renders it false.
+export const composerReady$ = signal$(false, { watched: markComposerReady });
+
+function markComposerReady() {
+	composerReady$.set(true);
+	recordActivation('composer');
+}
+
 export const answerActivity$ = derived$(() => {
 	const snapshot = answer$.snapshot();
 	return `${snapshot.status} · ${snapshot.connection}${snapshot.refreshing ? ' · refreshing' : ''}${

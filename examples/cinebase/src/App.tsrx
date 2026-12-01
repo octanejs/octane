@@ -1,9 +1,17 @@
-import { Suspense, use, useEffect, useRef, useState } from 'octane';
+import { Suspense, use, useRef, useState } from 'octane';
 import type { ApolloClient, ReactiveVar } from '@octanejs/apollo-client';
 import { ApolloProvider, useQuery, useReactiveVar } from '@octanejs/apollo-client/react';
+import {
+	useEventListener,
+	useHydrated,
+	useOnline,
+	useResource,
+} from '../../_shared/scoped-effects/index.ts';
 import { CATALOG_QUERY, TITLE_QUERY } from './graphql.js';
 import { catalogHref, parseRoute } from './routes.js';
+import { uncontrolledValue } from './search.external.ts';
 import type { Editorial, Title } from './types.js';
+import { storedWatchlist } from './watchlist.external.ts';
 
 export interface AppProps {
 	client: ApolloClient;
@@ -11,6 +19,13 @@ export interface AppProps {
 	initialPath: string;
 	editorialPromise: Promise<Editorial>;
 }
+
+// The server has no window; the listener reads it only when it attaches.
+const browserWindow: { readonly current: Window | null } = {
+	get current() {
+		return window;
+	},
+};
 
 interface NavigationProps {
 	navigate: (href: string, replace?: boolean) => void;
@@ -78,17 +93,7 @@ function Header(props: NavigationProps & { watchlistCount: number }) @{
 }
 
 function OfflineBanner() @{
-	const [online, setOnline] = useState(true);
-	useEffect(() => {
-		const sync = () => setOnline(navigator.onLine);
-		sync();
-		window.addEventListener('online', sync);
-		window.addEventListener('offline', sync);
-		return () => {
-			window.removeEventListener('online', sync);
-			window.removeEventListener('offline', sync);
-		};
-	}, []);
+	const online = useOnline();
 
 	@if (!online) {
 		<div class="offline-banner" role="status">
@@ -207,18 +212,13 @@ function CatalogPage(props: {
 	editorialPromise: Promise<Editorial>;
 }) @{
 	const searchInput = useRef<HTMLInputElement | null>(null);
-	const lastSearch = useRef(props.search);
 	const result = useQuery(CATALOG_QUERY, {
 		variables: { search: props.search, genre: props.genre, recover: false },
 		notifyOnNetworkStatusChange: true,
 	});
 	const titles = result.data?.catalog ?? [];
 	const genres = ['All', 'Drama', 'Science fiction', 'Mystery', 'Comedy'];
-	useEffect(() => {
-		if (props.search === lastSearch.current) return;
-		lastSearch.current = props.search;
-		if (searchInput.current !== null) searchInput.current.value = props.search;
-	}, [props.search]);
+	useResource(uncontrolledValue, { input: searchInput, value: props.search });
 
 	<section class="catalog-page" aria-labelledby="catalog-title">
 		<div class="hero-copy">
@@ -444,24 +444,12 @@ function NotFoundPage(props: NavigationProps) @{
 
 function Shell(props: AppProps) @{
 	const [path, setPath] = useState(props.initialPath);
-	const [hydrated, setHydrated] = useState(false);
+	const hydrated = useHydrated();
 	const watchlistIds = useReactiveVar(props.watchlist);
 	const route = parseRoute(path);
 
-	useEffect(() => {
-		setHydrated(true);
-		const onPopState = () => setPath(location.pathname + location.search);
-		window.addEventListener('popstate', onPopState);
-		try {
-			const stored = JSON.parse(localStorage.getItem('cinebase:watchlist') ?? '[]');
-			if (Array.isArray(stored) && stored.every((id) => typeof id === 'string')) {
-				props.watchlist(stored);
-			}
-		} catch {
-			// A blocked or malformed store starts as an empty watchlist.
-		}
-		return () => window.removeEventListener('popstate', onPopState);
-	}, []);
+	useEventListener(browserWindow, 'popstate', () => setPath(location.pathname + location.search));
+	useResource(storedWatchlist, { watchlist: props.watchlist });
 
 	const navigate = (href: string, replace = false) => {
 		if (typeof window !== 'undefined') {

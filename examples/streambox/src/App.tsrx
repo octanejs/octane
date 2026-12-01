@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'octane';
+import { useCallback, useLinkedState, useMemo, useRef, useState } from 'octane';
+import { useEventListener, useOnline, useTimeout } from '../../_shared/scoped-effects/index.ts';
 import { useVirtualizer } from '@octanejs/tanstack-virtual';
 import { createComments, findVideo, VIDEOS } from './seed';
 import { readWatchRoute, watchURL } from './router';
@@ -183,28 +184,30 @@ function CommentsPanel(props: {
 
 export function App() @{
 	const [route, setRoute] = useState<WatchRoute>(() => readWatchRoute());
+	const video = findVideo(route.videoId);
 	const [loadState, setLoadState] = useState<LoadState>('loading');
 	const [catalogQuery, setCatalogQuery] = useState('');
-	const [online, setOnline] = useState(() => navigator.onLine);
-	const [isPlaying, setIsPlaying] = useState(false);
-	const [mediaReady, setMediaReady] = useState(false);
-	const [mediaFailed, setMediaFailed] = useState(false);
-	const [currentTime, setCurrentTime] = useState(0);
+	const online = useOnline();
+	// Playback state belongs to the current video: a new video starts from a blank player.
+	const [isPlaying, setIsPlaying] = useLinkedState(video.id, () => false);
+	const [mediaReady, setMediaReady] = useLinkedState(video.id, () => false);
+	const [mediaFailed, setMediaFailed] = useLinkedState(video.id, () => false);
+	const [currentTime, setCurrentTime] = useLinkedState(video.id, () => 0);
 	const [duration, setDuration] = useState(6);
 	const [muted, setMuted] = useState(true);
-	const [lastMediaEvent, setLastMediaEvent] = useState('Waiting for media');
+	const [lastMediaEvent, setLastMediaEvent] = useLinkedState(video.id, () => 'Waiting for media');
 	const [likedVideoIds, setLikedVideoIds] = useState<Set<string>>(() => new Set());
 	const [savedVideoIds, setSavedVideoIds] = useState<Set<string>>(() => new Set());
 	const [followedCreators, setFollowedCreators] = useState<Set<string>>(() => new Set());
 	const [queuedActions, setQueuedActions] = useState(0);
 	const [theaterMode, setTheaterMode] = useState(false);
-	const [activity, setActivity] = useState('Loading local catalog');
+	const [activity, setActivity] = useLinkedState(video.id, (_, previous) =>
+		previous === undefined ? 'Loading local catalog' : `Loading ${video.title}`,
+	);
 	const videoRef = useRef<HTMLVideoElement | null>(null);
-	const loadTimerRef = useRef<number | null>(null);
 	const failurePendingRef = useRef(
 		new URLSearchParams(window.location.search).get('scenario') === 'failure',
 	);
-	const video = findVideo(route.videoId);
 	const comments = useMemo(() => createComments(video.id), [video.id]);
 	const liked = likedVideoIds.has(video.id);
 	const saved = savedVideoIds.has(video.id);
@@ -213,63 +216,14 @@ export function App() @{
 	const loadCatalog = useCallback(() => {
 		setLoadState('loading');
 		setActivity('Loading local catalog');
-		if (loadTimerRef.current !== null) {
-			window.clearTimeout(loadTimerRef.current);
-			loadTimerRef.current = null;
-		}
-		loadTimerRef.current = window.setTimeout(() => {
-			loadTimerRef.current = null;
-			if (failurePendingRef.current) {
-				failurePendingRef.current = false;
-				setLoadState('error');
-				setActivity('Catalog load failed');
-				return;
-			}
-			const activeVideo = findVideo(readWatchRoute().videoId);
-			setLoadState('ready');
-			setActivity(`${activeVideo.title} loaded from the local catalog`);
-		}, 220);
 	}, []);
 
-	useEffect(() => {
-		loadCatalog();
-		return () => {
-			if (loadTimerRef.current !== null) {
-				window.clearTimeout(loadTimerRef.current);
-				loadTimerRef.current = null;
-			}
-		};
-	}, [loadCatalog]);
-
-	useEffect(() => {
-		const syncRoute = () => setRoute(readWatchRoute());
-		const markOnline = () => setOnline(true);
-		const markOffline = () => setOnline(false);
-		window.addEventListener('popstate', syncRoute);
-		window.addEventListener('online', markOnline);
-		window.addEventListener('offline', markOffline);
-		return () => {
-			window.removeEventListener('popstate', syncRoute);
-			window.removeEventListener('online', markOnline);
-			window.removeEventListener('offline', markOffline);
-		};
-	}, []);
-
-	useEffect(() => {
-		if (online && queuedActions > 0) {
-			setActivity(`${queuedActions} offline action${queuedActions === 1 ? '' : 's'} synced`);
-			setQueuedActions(0);
-		}
-	}, [online]);
-
-	useLayoutEffect(() => {
-		setMediaReady(false);
-		setMediaFailed(false);
-		setCurrentTime(0);
-		setIsPlaying(false);
-		setLastMediaEvent('Waiting for media');
-		setActivity(`Loading ${video.title}`);
-	}, [video.id, video.title]);
+	useEventListener(window, 'popstate', () => setRoute(readWatchRoute()));
+	useEventListener(window, 'online', () => {
+		if (queuedActions === 0) return;
+		setActivity(`${queuedActions} offline action${queuedActions === 1 ? '' : 's'} synced`);
+		setQueuedActions(0);
+	});
 
 	const navigate = useCallback((videoId: string, panel: WatchPanel = 'overview') => {
 		history.pushState(null, '', watchURL(videoId, panel));
@@ -458,6 +412,18 @@ export function App() @{
 				</div>
 			}
 			@if (loadState === 'loading') {
+				// The fixture's simulated catalog latency runs while the skeleton is shown.
+				useTimeout(() => {
+					if (failurePendingRef.current) {
+						failurePendingRef.current = false;
+						setLoadState('error');
+						setActivity('Catalog load failed');
+						return;
+					}
+					const activeVideo = findVideo(readWatchRoute().videoId);
+					setLoadState('ready');
+					setActivity(`${activeVideo.title} loaded from the local catalog`);
+				}, 220);
 				<section class="loading-shell" aria-label="Loading Streambox video" aria-busy="true">
 					<div class="skeleton skeleton--player"></div>
 					<div class="skeleton skeleton--title"></div>

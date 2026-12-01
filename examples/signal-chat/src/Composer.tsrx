@@ -1,4 +1,3 @@
-import { useLayoutEffect } from 'octane';
 import {
 	answerActivity$,
 	answer$,
@@ -9,14 +8,9 @@ import {
 	sendMessage,
 	stopResponse,
 } from './State.tsrx';
-import { recordActivation } from './measurements.ts';
 
 export function Composer() @{
 	'use dom bindings';
-	useLayoutEffect(() => {
-		composerReady$.set(true);
-		recordActivation('composer');
-	}, []);
 	<section class="composer" aria-label="Composer" data-composer-ready={composerReady$}>
 		<form
 			onSubmit={(event: SubmitEvent) => {

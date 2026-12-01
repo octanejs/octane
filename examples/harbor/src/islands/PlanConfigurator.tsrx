@@ -6,10 +6,11 @@
 //
 // Pre-hydration recovery: keystrokes typed into the server DOM before
 // hydrateRoot ran never fired onInput, so adoption preserves the visible
-// value while state still holds the server initial. The mount-time layout
-// effect reads the adopted input ONCE and folds any pre-hydration edit into
-// state, so the first "Add to compare" reports what the user actually typed.
-import { use, useLayoutEffect, useRef, useState } from 'octane';
+// value while state still holds the server initial. A layout snapshot reports
+// the seats the committed input shows when they differ from state, and the
+// linked seats state adopts them, so the first "Add to compare" reports what
+// the user actually typed.
+import { use, useLayoutSnapshot, useLinkedState, useRef } from 'octane';
 import type { Plan } from '../data/plans.ts';
 import { LocaleContext } from '../shell/contexts.ts';
 
@@ -35,14 +36,20 @@ export interface PlanConfiguratorProps {
 
 export function PlanConfigurator(props: PlanConfiguratorProps) @{
 	const locale = use(LocaleContext);
-	const [seats, setSeats] = useState(3);
 	const inputRef = useRef<HTMLInputElement | null>(null);
-	useLayoutEffect(() => {
-		const element = inputRef.current;
-		if (element && element.value !== String(seats)) {
-			setSeats(clampSeats(element.value));
-		}
-	}, []);
+	// Measured after each commit: the seats the input shows when state never
+	// heard about them, else `null`. Only the adopting commit can disagree.
+	const unheardSeats = useLayoutSnapshot(
+		(): number | null => {
+			const shown = clampSeats(inputRef.current?.value ?? seats);
+			return shown === seats ? null : shown;
+		},
+		{ initial: null },
+	);
+	const [seats, setSeats] = useLinkedState<number | null, number>(
+		unheardSeats,
+		(unheard, previous) => unheard ?? previous?.value ?? 3,
+	);
 	const total = new Intl.NumberFormat(locale, {
 		style: 'currency',
 		currency: locale === 'de-DE' ? 'EUR' : 'USD',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'octane';
+import { useLinkedState, useMemo, useRef, useState } from 'octane';
 import {
 	cellSelectionFeature,
 	columnFilteringFeature,
@@ -21,6 +21,11 @@ import { ParentSize } from '@octanejs/visx/responsive';
 import { scaleLinear, scalePoint } from '@octanejs/visx/scale';
 import { LinePath } from '@octanejs/visx/shape';
 import { GridRows } from '@octanejs/visx/grid';
+import {
+	useAbortSignal,
+	useEventListener,
+	useTimeout,
+} from '../../_shared/scoped-effects/index.ts';
 import {
 	ACTIVITY_EVENTS,
 	CAMPAIGNS,
@@ -257,6 +262,9 @@ function MobileNavigation(props: {
 		{ view: 'acquisition', label: 'Acquisition' },
 		{ view: 'revenue', label: 'Revenue' },
 	];
+	useEventListener(window, 'keydown', (event) => {
+		if (event.key === 'Escape') props.onClose();
+	});
 	return (
 		<nav class="mobile-navigation" id="mobile-navigation" aria-label="Mobile workspace sections">
 			<div>
@@ -327,7 +335,8 @@ function ChartFrame(props: { width: number; points: TrendPoint[]; range: DateRan
 	const width = Math.max(320, Math.round(props.width));
 	const innerWidth = Math.max(220, width - CHART_MARGIN.left - CHART_MARGIN.right);
 	const innerHeight = CHART_HEIGHT - CHART_MARGIN.top - CHART_MARGIN.bottom;
-	const [activeIndex, setActiveIndex] = useState(props.points.length - 1);
+	// A new series starts on its latest point.
+	const [activeIndex, setActiveIndex] = useLinkedState(props.points, (points) => points.length - 1);
 	const pointRefs = useRef(new Map<number, SVGGElement>());
 	const xScale = scalePoint({
 		domain: props.points.map((point) => point.id),
@@ -342,10 +351,6 @@ function ChartFrame(props: { width: number; points: TrendPoint[]; range: DateRan
 	});
 	const safeIndex = Math.min(activeIndex, props.points.length - 1);
 	const activePoint = props.points[safeIndex];
-
-	useEffect(() => {
-		setActiveIndex(props.points.length - 1);
-	}, [props.points]);
 
 	const moveFocus = (currentIndex: number, direction: number) => {
 		const next = Math.max(0, Math.min(props.points.length - 1, currentIndex + direction));
@@ -939,11 +944,11 @@ export function App() @{
 	const [unreadNotifications, setUnreadNotifications] = useState(NOTIFICATIONS.length);
 	const loadFailurePendingRef = useRef(scenarioSet().has('load-failure'));
 	const refreshFailurePendingRef = useRef(scenarioSet().has('refresh-failure'));
-	const loadTimerRef = useRef<number | null>(null);
 	const rangeGenerationRef = useRef(0);
 	const rangeTimerRef = useRef<number | null>(null);
 	const refreshGenerationRef = useRef(0);
 	const mobileNavigationButtonRef = useRef<HTMLButtonElement | null>(null);
+	const unmounted = useAbortSignal();
 	const normalizedSearchQuery = globalSearchQuery.trim().toLowerCase();
 	const trendPoints = useMemo(() => trendFor(view, range), [view, range]);
 	const searchResults =
@@ -955,51 +960,16 @@ export function App() @{
 						.includes(normalizedSearchQuery),
 				);
 
-	const loadDashboard = useCallback(() => {
-		if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-		setLoadState('loading');
-		loadTimerRef.current = window.setTimeout(() => {
-			loadTimerRef.current = null;
-			if (loadFailurePendingRef.current) {
-				loadFailurePendingRef.current = false;
-				setLoadState('error');
-				return;
-			}
-			setEmpty(scenarioSet().has('empty'));
-			setLoadState('ready');
-		}, 260);
-	}, []);
-
-	useEffect(() => {
-		loadDashboard();
-		const onPopState = () => {
-			rangeGenerationRef.current += 1;
-			if (rangeTimerRef.current !== null) {
-				window.clearTimeout(rangeTimerRef.current);
-				rangeTimerRef.current = null;
-			}
-			setPendingRange(null);
-			setView(readView());
-			setRange(readRange());
-		};
-		window.addEventListener('popstate', onPopState);
-		return () => {
-			window.removeEventListener('popstate', onPopState);
-			if (loadTimerRef.current !== null) window.clearTimeout(loadTimerRef.current);
-			if (rangeTimerRef.current !== null) window.clearTimeout(rangeTimerRef.current);
-		};
-	}, []);
-
-	useEffect(() => {
-		if (!mobileNavigationOpen) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== 'Escape') return;
-			setMobileNavigationOpen(false);
-			window.requestAnimationFrame(() => mobileNavigationButtonRef.current?.focus());
-		};
-		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [mobileNavigationOpen]);
+	useEventListener(window, 'popstate', () => {
+		rangeGenerationRef.current += 1;
+		if (rangeTimerRef.current !== null) {
+			window.clearTimeout(rangeTimerRef.current);
+			rangeTimerRef.current = null;
+		}
+		setPendingRange(null);
+		setView(readView());
+		setRange(readRange());
+	});
 
 	const navigate = (nextView: DashboardView) => {
 		history.pushState(null, '', hrefFor(nextView, range));
@@ -1036,7 +1006,7 @@ export function App() @{
 		setPendingRange(nextRange);
 		const delay = generation % 3 === 1 ? 260 : generation % 3 === 2 ? 150 : 70;
 		rangeTimerRef.current = window.setTimeout(() => {
-			if (generation !== rangeGenerationRef.current) return;
+			if (unmounted.aborted || generation !== rangeGenerationRef.current) return;
 			rangeTimerRef.current = null;
 			setRange(nextRange);
 			setPendingRange(null);
@@ -1063,9 +1033,19 @@ export function App() @{
 	};
 
 	@if (loadState === 'loading') {
+		// The seeded snapshot loads while this arm shows: on mount and after a retry.
+		useTimeout(() => {
+			if (loadFailurePendingRef.current) {
+				loadFailurePendingRef.current = false;
+				setLoadState('error');
+				return;
+			}
+			setEmpty(scenarioSet().has('empty'));
+			setLoadState('ready');
+		}, 260);
 		<LoadingDashboard />
 	} @else if (loadState === 'error') {
-		<LoadFailure onRetry={loadDashboard} />
+		<LoadFailure onRetry={() => setLoadState('loading')} />
 	} @else {
 		<div class="app-shell" data-testid="pulseboard-ready">
 			<a class="skip-link" href="#main-content">
