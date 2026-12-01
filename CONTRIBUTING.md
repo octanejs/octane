@@ -28,9 +28,9 @@ larger than a contained fix, open an issue and agree on the approach first.
 
 ## Setup
 
-Node.js 22.22.2 or newer (CI runs the suite on 22.22.2 and 24) and pnpm 11. The repo pins
-its pnpm version in `package.json`, so `corepack enable` is the easiest way to
-get the right one.
+Node.js 22.22.2 or newer (CI runs the suite on Node 24). The repo pins its
+pnpm version in the `packageManager` field of `package.json`; run
+`corepack enable` to use the pinned version.
 
 ```bash
 git clone https://github.com/octanejs/octane.git
@@ -271,8 +271,8 @@ the computed release plan.
   the title does not declare one. `bug` and `enhancement` belong to issues.
 
 CI intentionally runs nothing while a pull request is a draft and starts on the
-`ready_for_review` event. From there it runs the sharded test suite on Node 22 and
-24, `typecheck`, the lint job with all the generated-file checks, the heavy
+`ready_for_review` event. From there it runs the sharded test suite on Node 24,
+`typecheck`, the lint job with all the generated-file checks, the heavy
 integration lanes, the example browser journeys, and the website integration
 suite. Documentation-only changes take a lighter path.
 
