@@ -533,15 +533,18 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
 const now = () => (typeof performance === 'object' ? performance.now() : Date.now());
 
 /** Resolves once `data$` holds a settled value or error and is not refreshing. */
+/** Whether `data$` holds a settled value or error and is not refreshing. */
+function isSettled(data$: Resource<unknown>): boolean {
+	const s = data$.snapshot();
+	return (s.status === 'ready' || s.status === 'error') && !s.refreshing;
+}
+
+/** Resolves once `data$` is settled. */
 function settled(data$: Resource<unknown>): Promise<void> {
-	const done = () => {
-		const s = data$.snapshot();
-		return (s.status === 'ready' || s.status === 'error') && !s.refreshing;
-	};
-	if (done()) return Promise.resolve();
+	if (isSettled(data$)) return Promise.resolve();
 	return new Promise((resolve) => {
 		const stop = data$.subscribe(() => {
-			if (!done()) return;
+			if (!isSettled(data$)) return;
 			stop();
 			resolve();
 		});
@@ -975,11 +978,21 @@ export function createRouter(options: RouterOptions): Router {
 	 * redirected load stays pending, so waiting on the resource alone would hang.
 	 */
 	function loaded(e: Entry): Promise<void> {
-		if (!e.data$) return Promise.resolve();
-		if (e.redirect) return Promise.resolve();
+		const data$ = e.data$;
+		if (!data$ || e.redirect || isSettled(data$)) return Promise.resolve();
 		return new Promise((resolve) => {
-			e.redirected.push(resolve);
-			void settled(e.data$!).then(resolve);
+			// Whichever comes first ends the wait and removes the other, so a
+			// redirected load that never settles keeps no subscription behind.
+			const done = () => {
+				stop();
+				const i = e.redirected.indexOf(done);
+				if (i !== -1) e.redirected.splice(i, 1);
+				resolve();
+			};
+			const stop = data$.subscribe(() => {
+				if (isSettled(data$)) done();
+			});
+			e.redirected.push(done);
 		});
 	}
 
@@ -1056,6 +1069,7 @@ export function createRouter(options: RouterOptions): Router {
 				e.redirect = null;
 				e.loadedAt = t;
 				e.data$?.retry();
+				for (const d of e.deferred.values()) d.retry();
 			} else if (!shown && !fresh) {
 				e.loadedAt = t;
 				e.data$?.retry(); // quiet: the cached value stays on screen

@@ -516,6 +516,46 @@ describe('octane/router features', () => {
 		expect(loads).toBe(4);
 	});
 
+	it('reloads deferred data with a redirected entry, and keeps no waiters behind', async () => {
+		let redirecting = true;
+		let deferLoads = 0;
+		await mount('/', {
+			routes: [
+				route('flip', {
+					component: views.Home,
+					staleTime: 60_000,
+					loader: async (): Promise<unknown> => {
+						if (redirecting) throw redirect('/list');
+						return {};
+					},
+					defer: {
+						extra: async () => {
+							deferLoads++;
+							return deferLoads;
+						},
+					},
+				}),
+			],
+		});
+		await act(() => router!.navigate('/flip'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect(deferLoads).toBe(1);
+
+		// Each preload of the redirecting route waits once and lets go of its subscription.
+		for (let i = 0; i < 3; i++) await act(() => router!.preloadRoute('/flip'));
+		const flip = router!.inspect().find((x) => x.key.startsWith('route:/flip'))!;
+		const loader = flip.inspection.nodes.find((n) => n.key === 'loader')!;
+		expect(loader.subscribers).toBe(0);
+
+		redirecting = false;
+		await act(() => router!.navigate('/flip'));
+		await settle();
+		expect(router!.location$.get().pathname).toBe('/flip');
+		expect($('.home')).not.toBeNull();
+		expect(deferLoads).toBeGreaterThan(1);
+	});
+
 	it('keeps suspending on entry through a beforeLoad redirect until its target commits', async () => {
 		let release!: (rows: string[]) => void;
 		router = createRouter({
