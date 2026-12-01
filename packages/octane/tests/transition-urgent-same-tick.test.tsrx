@@ -69,6 +69,59 @@ function SignalApp(props: {
 	</div>
 }
 
+// The transition's state lives in an ancestor, and the urgent update in the
+// layout below it that owns the boundary: a router writes its location in a
+// transition and its navigation state urgently.
+function OuterLayout(props: { data: Promise<string>; controls: HookControls }) @{
+	const [urgent, setUrgent] = useState(0);
+	props.controls.setUrgent = setUrgent;
+	<div class="app" data-urgent={String(urgent)}>
+		@try {
+			<HookLeaf data={props.data} />
+		} @pending {
+			<p class="fallback">{'fallback'}</p>
+		}
+	</div>
+}
+
+function OuterHookApp(props: { initial: Promise<string>; controls: HookControls }) @{
+	const [data, setData] = useState(props.initial);
+	props.controls.setData = setData;
+	<OuterLayout data={data} controls={props.controls} />
+}
+
+function KeyedLeaf(props: { k: string; load: (key: string) => string | Promise<string> }) @{
+	const value$ = query$(() => props.k, props.load);
+	<p class="leaf">{value$.get() as string}</p>
+}
+
+function OuterSignalLayout(props: {
+	urgent$: WritableSignal<number>;
+	k: string;
+	load: (key: string) => string | Promise<string>;
+}) @{
+	<div class="app" data-urgent={String(props.urgent$.get())}>
+		@try {
+			<KeyedLeaf k={props.k} load={props.load} />
+		} @pending {
+			<p class="fallback">{'fallback'}</p>
+		}
+	</div>
+}
+
+function OuterSignalApp(props: {
+	urgent$: WritableSignal<number>;
+	selected$: WritableSignal<string>;
+	load: (key: string) => string | Promise<string>;
+}) @{
+	<OuterSignalLayout urgent$={props.urgent$} k={props.selected$.get()} load={props.load} />
+}
+
+const actModes = [
+	['sync act', (fn: () => void) => act(fn)],
+	['async act', (fn: () => void) => act(async () => fn())],
+] as const;
+
 describe('an urgent update in the same tick as a suspending transition', () => {
 	it.each(['before', 'after'] as const)(
 		'holds the committed content for hook state (urgent %s)',
@@ -151,4 +204,48 @@ describe('an urgent update in the same tick as a suspending transition', () => {
 			}
 		},
 	);
+
+	describe.each(actModes)('below the component that owns the transition (%s)', (_, run) => {
+		it('holds the committed content for hook state', async () => {
+			const controls: HookControls = {};
+			const root = mount(OuterHookApp, { initial: ready('one'), controls });
+			try {
+				const leaf = root.find('.leaf') as HTMLElement;
+				await run(() => {
+					startTransition(() => controls.setData!(new Promise<string>(() => {})));
+					controls.setUrgent!(1);
+				});
+				expect(root.find('.app').getAttribute('data-urgent')).toBe('1');
+				expect(root.find('.leaf')).toBe(leaf);
+				expect(leaf.style.display).toBe('');
+				expect(root.findAll('.fallback')).toHaveLength(0);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('holds the committed content for signals', async () => {
+			const scope = createScope({ scopeKey: `urgent-below-transition-${_}` });
+			const urgent$ = scope.signal$('urgent', 0);
+			const selected$ = scope.signal$('selected', 'A');
+			const load = (key: string) => (key === 'A' ? 'one' : new Promise<string>(() => {}));
+			const root = mount(OuterSignalApp, { urgent$, selected$, load });
+			try {
+				await act(() => {});
+				const leaf = root.find('.leaf') as HTMLElement;
+				expect(leaf.textContent).toBe('one');
+				await run(() => {
+					startTransition(() => selected$.set('B'));
+					urgent$.set(1);
+				});
+				expect(root.find('.app').getAttribute('data-urgent')).toBe('1');
+				expect(root.find('.leaf')).toBe(leaf);
+				expect(leaf.style.display).toBe('');
+				expect(root.findAll('.fallback')).toHaveLength(0);
+			} finally {
+				root.unmount();
+				scope.dispose();
+			}
+		});
+	});
 });
