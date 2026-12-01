@@ -25,7 +25,7 @@ import {
 	useAbortSignal,
 	useEventListener,
 	useTimeout,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import {
 	ACTIVITY_EVENTS,
 	CAMPAIGNS,

@@ -1,4 +1,4 @@
-import { defineResource } from '../../_shared/scoped-effects/index.ts';
+import { defineResource } from '../../_shared/scoped-effects/index.tsrx';
 import { loadHistory, loadThread, subscribe, type RelaySubscription } from './api';
 import type { ChannelId, HistoryPage, Message, ThreadReply } from './types';
 

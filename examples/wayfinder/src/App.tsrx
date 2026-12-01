@@ -17,7 +17,7 @@ import {
 	useAbortSignal,
 	useEventListener,
 	useHydrated,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import './styles.css';
 
 const SAVED_STORAGE_KEY = 'wayfinder:saved:v1';

@@ -24,7 +24,7 @@ import {
 import type { EditorState } from 'lexical';
 import { use, useState } from 'octane';
 import type { OctaneNode } from 'octane';
-import { useEventListener, useSubscribe } from '../../_shared/scoped-effects/index.ts';
+import { useEventListener, useSubscribe } from '../../_shared/scoped-effects/index.tsrx';
 import { loadDocument, loadDocuments, saveDocument } from './api';
 import { PAGECRAFT_NODES } from './nodes';
 import { documentURL, readRoute } from './router';

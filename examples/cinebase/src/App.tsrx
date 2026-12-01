@@ -6,7 +6,7 @@ import {
 	useHydrated,
 	useOnline,
 	useResource,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import { CATALOG_QUERY, TITLE_QUERY } from './graphql.js';
 import { catalogHref, parseRoute } from './routes.js';
 import { uncontrolledValue } from './search.external.ts';

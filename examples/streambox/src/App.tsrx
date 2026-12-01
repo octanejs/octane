@@ -1,5 +1,5 @@
 import { useCallback, useLinkedState, useMemo, useRef, useState } from 'octane';
-import { useEventListener, useOnline, useTimeout } from '../../_shared/scoped-effects/index.ts';
+import { useEventListener, useOnline, useTimeout } from '../../_shared/scoped-effects/index.tsrx';
 import { useVirtualizer } from '@octanejs/tanstack-virtual';
 import { createComments, findVideo, VIDEOS } from './seed';
 import { readWatchRoute, watchURL } from './router';

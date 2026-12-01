@@ -1,5 +1,5 @@
 import type { ReactiveVar } from '@octanejs/apollo-client';
-import { defineResource } from '../../_shared/scoped-effects/index.ts';
+import { defineResource } from '../../_shared/scoped-effects/index.tsrx';
 
 /**
  * Restores this device's saved watchlist into the Apollo reactive variable once

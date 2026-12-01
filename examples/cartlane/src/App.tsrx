@@ -11,7 +11,7 @@ import {
 	useHydrated,
 	useOnline,
 	useTimeout,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import {
 	CHECKOUT_CITY_MAX_LENGTH,
 	CHECKOUT_EMAIL_MAX_LENGTH,

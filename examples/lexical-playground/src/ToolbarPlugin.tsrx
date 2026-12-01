@@ -28,7 +28,7 @@ import {
 import type { EditorState, LexicalCommand, TextFormatType } from 'lexical';
 import type { HeadingTagType } from '@lexical/rich-text';
 import { useState } from 'octane';
-import { useSubscribe } from '../../_shared/scoped-effects/index.ts';
+import { useSubscribe } from '../../_shared/scoped-effects/index.tsrx';
 
 export function ToolbarPlugin() {
 	const [editor] = useLexicalComposerContext();

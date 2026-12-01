@@ -1,4 +1,4 @@
-import { defineResource } from '../../_shared/scoped-effects/index.ts';
+import { defineResource } from '../../_shared/scoped-effects/index.tsrx';
 
 type UncontrolledValueProps = {
 	input: { readonly current: HTMLInputElement | null };

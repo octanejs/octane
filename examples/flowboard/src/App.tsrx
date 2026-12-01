@@ -8,7 +8,7 @@ import {
 	useModalWhen,
 	useOnline,
 	useTimeout,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import { createSeededIssues } from './seed';
 import { boardURL, issueURL, readBoardRoute } from './router';
 import { ISSUE_STATUSES, isIssueStatus, statusLabel } from './types';

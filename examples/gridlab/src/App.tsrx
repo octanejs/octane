@@ -4,7 +4,7 @@ import {
 	useAbortSignal,
 	useEventListener,
 	useTimeout,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import {
 	COLUMN_COUNT,
 	MAX_CELL_TEXT_LENGTH,

@@ -4,7 +4,7 @@ import {
 	useEventListener,
 	useFocusWhen,
 	useResource,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import { loadHistory, publishMessage, requestTeammateUpdate } from './api';
 import { historyRequest, relayStream, threadRequest } from './relay.external';
 import { CHANNELS, CHANNEL_DETAILS, channelURL, readRoute, threadURL } from './router';

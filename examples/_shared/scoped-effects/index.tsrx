@@ -5,6 +5,10 @@
 // `useLayoutEffect`, `useInsertionEffect` and `useEffectEvent`; only this module
 // may use them.
 //
+// The module is `.tsrx` so every app's build compiles it. A plain `.ts` here sits
+// outside each app's root with no manifest that declares Octane, so the plugin
+// passes it through unslotted and each primitive's inner hooks share one slot.
+//
 // Known gaps compared with the runtime version:
 // - The compiler would infer the inputs of `useSubscribe` and `useResource`;
 //   here callers pass them.

@@ -20,7 +20,7 @@ import {
 	useAfterCommit,
 	useEventListener,
 	useSubscribe,
-} from '../../_shared/scoped-effects/index.ts';
+} from '../../_shared/scoped-effects/index.tsrx';
 import { composeLoader, mailAction, mailboxLoader, shellLoader } from './data';
 import type {
 	ComposeSnapshot,
