@@ -61,7 +61,7 @@ const MarkerDefinitions = ({ defaultColor, rfId }: MarkerDefinitionsProps) => {
 			defaultColor,
 			defaultMarkerStart: defaultEdgeOptions?.markerStart,
 			defaultMarkerEnd: defaultEdgeOptions?.markerEnd,
-		});
+		} as Parameters<typeof createMarkerIds>[1]);
 
 		return markers;
 	}, [edges, defaultEdgeOptions, rfId, defaultColor]);

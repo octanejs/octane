@@ -1,4 +1,5 @@
 import { useState, type OctaneNode } from 'octane';
+import type { AllowUndefinedOptional } from '../../types/allow-undefined-props';
 
 import { Provider } from '../../contexts/StoreContext';
 import { createStore } from '../../store';
@@ -101,7 +102,7 @@ export function ReactFlowProvider({
 	nodeExtent,
 	zIndexMode,
 	children,
-}: ReactFlowProviderProps) {
+}: AllowUndefinedOptional<ReactFlowProviderProps>) {
 	const [store] = useState(() =>
 		createStore({
 			nodes,

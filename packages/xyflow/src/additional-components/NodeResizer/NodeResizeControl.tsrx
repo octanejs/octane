@@ -1,3 +1,4 @@
+import type { AllowUndefined } from '../../types/allow-undefined-props';
 import { useRef, useEffect, memo, useCallback } from 'octane';
 import cc from 'classcat';
 import { shallow } from '@octanejs/zustand/shallow';
@@ -49,7 +50,23 @@ function ResizeControl({
 	onResizeStart,
 	onResize,
 	onResizeEnd,
-}: ResizeControlProps) {
+}: AllowUndefined<
+	ResizeControlProps,
+	| 'nodeId'
+	| 'color'
+	| 'minWidth'
+	| 'minHeight'
+	| 'maxWidth'
+	| 'maxHeight'
+	| 'keepAspectRatio'
+	| 'shouldResize'
+	| 'autoScale'
+	| 'onResizeStart'
+	| 'onResize'
+	| 'onResizeEnd'
+	| 'className'
+	| 'style'
+>) {
 	const contextNodeId = useNodeId();
 	const id = typeof nodeId === 'string' ? nodeId : contextNodeId;
 	const store = useStoreApi();
@@ -198,7 +215,7 @@ function ResizeControl({
 			onResize,
 			onResizeEnd,
 			shouldResize,
-		});
+		} as Parameters<XYResizerInstance['update']>[0]);
 
 		return () => {
 			resizer.current?.destroy();

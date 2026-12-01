@@ -1,5 +1,5 @@
 import { memo } from 'octane';
-import { Position, getBezierPath } from '@xyflow/system';
+import { Position, getBezierPath, type GetBezierPathParams } from '@xyflow/system';
 
 import { BaseEdge } from './BaseEdge.tsrx';
 import type { BezierEdgeProps } from '../../types';
@@ -35,7 +35,7 @@ function createBezierEdge(params: { isInternal: boolean }) {
 				targetY,
 				targetPosition,
 				curvature: pathOptions?.curvature,
-			});
+			} as GetBezierPathParams);
 
 			const _id = params.isInternal ? undefined : id;
 

@@ -1,6 +1,10 @@
-import type { AllowUndefined } from '../../types/allow-undefined-props';
+import type { AllowUndefined, AllowUndefinedOptional } from '../../types/allow-undefined-props';
 import { useState, useMemo, useRef, useCallback, memo } from 'octane';
-import type { KeyboardEvent, MouseEvent as ReactMouseEvent } from '../../react-shim.js';
+import type {
+	ComponentType,
+	KeyboardEvent,
+	MouseEvent as ReactMouseEvent,
+} from '../../react-shim.js';
 import type { Octane } from 'octane/jsx-runtime';
 import cc from 'classcat';
 import { shallow } from '@octanejs/zustand/shallow';
@@ -10,13 +14,15 @@ import {
 	getEdgePosition,
 	errorMessages,
 	getElevatedEdgeZIndex,
+	type GetEdgePositionParams,
+	type GetEdgeZIndexParams,
 } from '@xyflow/system';
 
 import { useStoreApi, useStore } from '../../hooks/useStore';
 import { ARIA_EDGE_DESC_KEY } from '../A11yDescriptions/index.tsrx';
 import { builtinEdgeTypes, nullPosition } from './utils';
 import { EdgeUpdateAnchors } from './EdgeUpdateAnchors.tsrx';
-import type { Edge, EdgeWrapperProps } from '../../types';
+import type { Edge, EdgeProps, EdgeWrapperProps } from '../../types';
 
 function EdgeWrapper<EdgeType extends Edge = Edge>({
 	id,
@@ -65,6 +71,8 @@ function EdgeWrapper<EdgeType extends Edge = Edge>({
 		edgeType = 'default';
 		EdgeComponent = edgeTypes?.['default'] || builtinEdgeTypes.default;
 	}
+	// Custom edges are typed with exact optional props, but receive unset edge fields as undefined.
+	const Component = EdgeComponent as ComponentType<AllowUndefinedOptional<EdgeProps>>;
 
 	const isFocusable = !!(
 		edge.focusable ||
@@ -109,7 +117,7 @@ function EdgeWrapper<EdgeType extends Edge = Edge>({
 					targetHandle: edge.targetHandle || null,
 					connectionMode: store.connectionMode,
 					onError,
-				});
+				} as GetEdgePositionParams);
 
 				const zIndex = getElevatedEdgeZIndex({
 					selected: edge.selected,
@@ -118,7 +126,7 @@ function EdgeWrapper<EdgeType extends Edge = Edge>({
 					targetNode,
 					elevateOnSelect: store.elevateEdgesOnSelect,
 					zIndexMode: store.zIndexMode,
-				});
+				} as GetEdgeZIndexParams);
 
 				return {
 					...(edgePosition || nullPosition),
@@ -241,7 +249,7 @@ function EdgeWrapper<EdgeType extends Edge = Edge>({
 				{...edge.domAttributes}
 			>
 				{!reconnecting && (
-					<EdgeComponent
+					<Component
 						id={id}
 						source={edge.source}
 						target={edge.target}

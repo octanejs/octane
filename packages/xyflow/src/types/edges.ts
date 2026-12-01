@@ -285,7 +285,7 @@ export type SimpleBezierEdgeProps = EdgeComponentProps;
  * @public
  */
 export type ConnectionLineComponentProps<NodeType extends Node = Node> = {
-	connectionLineStyle?: CSSProperties;
+	connectionLineStyle?: CSSProperties | undefined;
 	connectionLineType: ConnectionLineType;
 	/** The node the connection line originates from. */
 	fromNode: InternalNode<NodeType>;

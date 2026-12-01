@@ -1,7 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useRef } from 'octane';
 import { shallow } from '@octanejs/zustand/shallow';
-import { XYPanZoom, PanOnScrollMode, type Transform, type PanZoomInstance } from '@xyflow/system';
+import {
+	XYPanZoom,
+	PanOnScrollMode,
+	type Transform,
+	type PanZoomInstance,
+	type PanZoomUpdateOptions,
+} from '@xyflow/system';
 
 import { useKeyPress } from '../../hooks/useKeyPress';
 import { useResizeHandler } from '../../hooks/useResizeHandler';
@@ -132,7 +138,7 @@ export function ZoomPane({
 			connectionInProgress,
 			selectionOnDrag,
 			paneClickDistance,
-		});
+		} as PanZoomUpdateOptions);
 	}, [
 		onPaneContextMenu,
 		zoomOnScroll,

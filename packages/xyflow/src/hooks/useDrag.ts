@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'octane';
 import type { RefObject } from '../react-shim.js';
 import { resolveHookSlot, subSlot } from './slot';
-import { XYDrag, type XYDragInstance } from '@xyflow/system';
+import { XYDrag, type XYDragInstance, type DragUpdateParams } from '@xyflow/system';
 
 import { handleNodeClick } from '../components/Nodes/utils';
 import { useStoreApi } from './useStore';
@@ -85,7 +85,7 @@ export function useDrag(
 				isSelectable,
 				nodeId,
 				nodeClickDistance,
-			});
+			} as DragUpdateParams);
 		},
 		[noDragClassName, handleSelector, disabled, isSelectable, nodeRef, nodeId, nodeClickDistance],
 		subSlot(slot, 'update'),

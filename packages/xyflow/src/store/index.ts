@@ -14,6 +14,7 @@ import {
 	fitViewport,
 	getHandlePosition,
 	Position,
+	type PanZoomTransformOptions,
 } from '@xyflow/system';
 
 import {
@@ -123,7 +124,7 @@ const createStore = ({
 						elevateNodesOnSelect,
 						checkEquality: true,
 						zIndexMode,
-					},
+					} as Parameters<typeof adoptUserNodes<Node>>[3],
 				);
 
 				const nextNodesSelectionActive = nodesSelectionActive && hasSelectedNodes;
@@ -472,7 +473,11 @@ const createStore = ({
 						y: height / 2 - y * nextZoom,
 						zoom: nextZoom,
 					},
-					{ duration: options?.duration, ease: options?.ease, interpolate: options?.interpolate },
+					{
+						duration: options?.duration,
+						ease: options?.ease,
+						interpolate: options?.interpolate,
+					} as PanZoomTransformOptions,
 				);
 
 				return true;

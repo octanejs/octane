@@ -132,8 +132,8 @@ export type MiniMapNodeProps = {
 	color?: string;
 	shapeRendering: string;
 	strokeColor?: string;
-	strokeWidth?: number;
-	style?: CSSProperties;
+	strokeWidth?: number | undefined;
+	style?: CSSProperties | undefined;
 	selected: boolean;
-	onClick?: (event: MouseEvent, id: string) => void;
+	onClick?: ((event: MouseEvent, id: string) => void) | undefined;
 };

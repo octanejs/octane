@@ -1,5 +1,6 @@
+import type { AllowUndefined } from '../../types/allow-undefined-props';
 import { memo } from 'octane';
-import { Position, getSmoothStepPath } from '@xyflow/system';
+import { Position, getSmoothStepPath, type GetSmoothStepPathParams } from '@xyflow/system';
 
 import { BaseEdge } from './BaseEdge.tsrx';
 import type { SmoothStepEdgeProps } from '../../types';
@@ -26,7 +27,7 @@ function createSmoothStepEdge(params: { isInternal: boolean }) {
 			markerStart,
 			pathOptions,
 			interactionWidth,
-		}: SmoothStepEdgeProps) => {
+		}: AllowUndefined<SmoothStepEdgeProps, 'id'>) => {
 			const [path, labelX, labelY] = getSmoothStepPath({
 				sourceX,
 				sourceY,
@@ -37,7 +38,7 @@ function createSmoothStepEdge(params: { isInternal: boolean }) {
 				borderRadius: pathOptions?.borderRadius,
 				offset: pathOptions?.offset,
 				stepPosition: pathOptions?.stepPosition,
-			});
+			} as GetSmoothStepPathParams);
 
 			const _id = params.isInternal ? undefined : id;
 
