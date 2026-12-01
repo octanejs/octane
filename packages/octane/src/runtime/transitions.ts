@@ -126,6 +126,7 @@ export interface TransitionRootDriver {
 	holdsUnrendered: typeof holdsUnrenderedTransition;
 	wake: typeof wakeHeldTransitions;
 	discard: typeof discardHeldRoot;
+	placeUrgent: typeof placeUrgentBeforeTransitions;
 }
 
 /**
@@ -961,6 +962,35 @@ function renderTransitionCue(block: Block): void {
 function renderUrgentBeforeTransition(block: Block): void {
 	renderTransitionCue(block);
 	if (block.pending && TRANSITION_QUEUE.indexOf(block) === -1) QUEUE.push(block);
+}
+
+/**
+ * After the drain's ancestor-first sort (sortRenderWave), a wave that holds both
+ * priorities (a drain that adopted waiting transitions) renders each urgent block before its outermost queued ancestor at transition
+ * priority, over its committed props, as React renders the urgent lane before
+ * the transition lane. The ancestor's transition render then renders it again
+ * and can hold (#3221). Blocks moved earlier keep their order.
+ */
+export function placeUrgentBeforeTransitions(wave: Block[]): void {
+	let transition = false;
+	for (let i = 0; i < wave.length && !transition; i++)
+		transition = wave[i].pendingMode === 'transition';
+	if (!transition) return;
+	for (let i = 0; i < wave.length; i++) {
+		const block = wave[i];
+		if (block.pendingMode === 'transition') continue;
+		// The walk runs outward, so the last ancestor found is the outermost.
+		let target = -1;
+		for (let a = block.parentBlock; a !== null; a = a.parentBlock) {
+			if (a.pending && a.pendingMode === 'transition') {
+				const index = wave.indexOf(a);
+				if (index !== -1 && index < i) target = index;
+			}
+		}
+		if (target === -1) continue;
+		wave.splice(i, 1);
+		wave.splice(target, 0, block);
+	}
 }
 
 /**

@@ -2490,14 +2490,9 @@ export function drainHydrationRenderPhaseUpdates(
 // path stack or collections.
 function sortRenderWave(wave: Block[], drainId: number): Block[] {
 	const stamp = -drainId;
-	let urgent = false;
-	let transition = false;
 	for (let i = 0; i < wave.length; i++) {
-		const block = wave[i];
-		block.drainStamp = stamp;
-		block.drainRenders = -1;
-		if (block.pendingMode === 'transition') transition = true;
-		else urgent = true;
+		wave[i].drainStamp = stamp;
+		wave[i].drainRenders = -1;
 	}
 	let next = 0;
 	for (let i = 0; i < wave.length; i++) {
@@ -2525,33 +2520,9 @@ function sortRenderWave(wave: Block[], drainId: number): Block[] {
 		next += above + 1;
 	}
 	wave.sort(compareWaveOrder);
-	if (urgent && transition) placeUrgentBeforeTransitions(wave);
+	// Only startTransition creates transition-priority work, and it installs the driver.
+	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.placeUrgent(wave);
 	return wave;
-}
-
-/**
- * A wave that holds both priorities (a drain that adopted waiting transitions)
- * renders each urgent block before its outermost queued ancestor at transition
- * priority, over its committed props, as React renders the urgent lane before
- * the transition lane. The ancestor's transition render then renders it again
- * and can hold (#3221). Blocks moved earlier keep their order.
- */
-function placeUrgentBeforeTransitions(wave: Block[]): void {
-	for (let i = 0; i < wave.length; i++) {
-		const block = wave[i];
-		if (block.pendingMode === 'transition') continue;
-		// The walk runs outward, so the last ancestor found is the outermost.
-		let target = -1;
-		for (let a = block.parentBlock; a !== null; a = a.parentBlock) {
-			if (a.pending && a.pendingMode === 'transition') {
-				const index = wave.indexOf(a);
-				if (index !== -1 && index < i) target = index;
-			}
-		}
-		if (target === -1) continue;
-		wave.splice(i, 1);
-		wave.splice(target, 0, block);
-	}
 }
 
 function compareWaveOrder(a: Block, b: Block): number {
