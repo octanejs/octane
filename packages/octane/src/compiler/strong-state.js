@@ -218,7 +218,10 @@ export function createStrongStatePolicy(api) {
 
 		/** Setters whose single argument may be an updater function. */
 		updaterSetters(callee, scope) {
-			return setterValues(callableValue(callee, scope)).filter((setter) => {
+			const value = callableValue(callee, scope);
+			// A signal's functional update can replay over a held transition too.
+			if (value?.signal === true) return [value];
+			return setterValues(value).filter((setter) => {
 				const hook = hookOf(setter.state);
 				return hook === 'useState' || hook === 'useLinkedState';
 			});

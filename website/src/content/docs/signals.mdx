@@ -80,6 +80,15 @@ The `$` suffix tells you which names carry a handle. Keep it on the variable
 and on any prop you pass the handle through. Once you've read the value, give
 it an ordinary name, as in `const count = count$.get()`.
 
+Rendering reads signals but never writes them. Call `.set()` from an event
+handler, an Action, a subscription callback, or code that runs after an
+`await`. When a value follows other signals, calculate it with `derived$`
+instead of copying it into a signal. In a [Strong](/docs/strong-mode) module,
+the compiler treats a signal write as a state update. It reports `.set()`
+during render, synchronously in effect setup or a callback ref, and inside an
+updater, the same places it reports a state setter. It finds the writes by the
+`$` suffix, so keep the suffix on every handle.
+
 <h3 id="hooks-and-memos">Use signals with existing hooks</h3>
 
 You can read the count inside a `useMemo` callback, too. When you leave out

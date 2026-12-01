@@ -292,6 +292,8 @@ Signals are a stable API and work with the standard Octane compiler and its Vite
 
 `OCTANE_NATIVE_SIGNAL_IMPORT` reports a missing runtime import when the compiler can identify a native signal read during rendering from locally available signal types. Opaque cross-module or untyped values may escape the diagnostic; the import is still required for reactive reads. Use `import 'octane/signals';` when no named signals API is needed.
 
+Rendering reads signals and never writes them. Call `.set()` from event handlers, Actions, subscription callbacks, or code after an `await`; a value computed from other signals is a `derived$`. Strong modules report a `.set()` on a `$`-named handle during render, synchronously in effect setup or a callback ref, or inside an updater, with the same codes as a state setter call (see Strong mode below).
+
 ### Declarations, async derivations, and queries
 
 `signal$(initial)` is writable; `derived$(compute)` is read-only and accepts an immediate value, Promise, async iterable, or Promise of an async iterable. Synchronous calculations remain immediate. Module declarations resolve to request-local cells on the server and document-local cells in the browser. Stable compiler-identified feature instances own their instance declarations. Browser modules need no renderer root; server reads/writes require a request owner. Unmounting one root does not dispose document-global state.
@@ -569,7 +571,7 @@ export function App(props: { store: DataStore }) @{
 
 ## Strong mode
 
-Strong mode is an opt-in compiler contract. A Strong module asserts that rendering reads immutable snapshots (props, state, context) and is pure: the same inputs produce the same output, with no state updates, scheduled work, clock or random reads, or `ref.current` access during render. The compiler rejects the violations it can prove with `OCTANE_STRONG_*` compile errors, and it owns memoization and dependency inference. Compatibility mode, the default, keeps React semantics, including `useMemo`, `useCallback`, and explicit dependency arrays.
+Strong mode is an opt-in compiler contract. A Strong module asserts that rendering reads immutable snapshots (props, state, context) and is pure: the same inputs produce the same output, with no state updates, signal writes, scheduled work, clock or random reads, or `ref.current` access during render. The compiler rejects the violations it can prove with `OCTANE_STRONG_*` compile errors, and it owns memoization and dependency inference. Compatibility mode, the default, keeps React semantics, including `useMemo`, `useCallback`, and explicit dependency arrays.
 
 Enable it per module with `"use strong"` before the imports; comments, other directives, and a leading `@jsxImportSource` pragma may precede it, and a directive anywhere else reports `OCTANE_STRONG_DIRECTIVE_PLACEMENT`. Or set `compiler: { strong: true }` in `octane.config.ts` for all application-owned modules. Vite, Rspack, and Rsbuild also accept `strong: true` as a plugin option; it wins over the config file, standalone Rspack needs it, and `octane analyze` cannot see it, so prefer the config file. Installed dependencies keep their own mode unless their source opts in. Strong compiles `.tsrx`, `.ts`, and `.js` only: a `.tsx` or `.jsx` module it reaches reports `OCTANE_STRONG_TSX_MODULE`, so convert it to `.tsrx`. Strong `.tsrx` selects the branded `trustHTML` JSX types automatically.
 
@@ -580,6 +582,7 @@ In a Strong module:
 - Render never reads or writes `ref.current` (`OCTANE_STRONG_RENDER_REF_READ`, `OCTANE_STRONG_RENDER_REF_WRITE`). Create a value once with `useLazyRef(() => create())` instead of `if (ref.current === null) ref.current = create()`.
 - Effect setup never updates state synchronously (`OCTANE_STRONG_EFFECT_STATE_UPDATE`). Render a DOM measurement from `useLayoutSnapshot(measure, { initial })` instead of setting state in a layout effect, and use `useLinkedState` when state follows a prop.
 - Event handlers update state as usual. Effects synchronize external systems and release what they acquire in cleanup. Read the latest props from an effect with `useEffectEvent`.
+- A signal write is a state update. `.set()` on a handle whose name ends in `$` (`count$.set(next)`, `props.value$.set(next)`) reports the same codes as a state setter: during render (`OCTANE_STRONG_RENDER_STATE_UPDATE`), synchronously in effect setup or a callback ref (`OCTANE_STRONG_EFFECT_STATE_UPDATE`, `OCTANE_STRONG_REF_STATE_UPDATE`), and inside an updater (`OCTANE_STRONG_IMPURE_UPDATER`). A module action that writes a signal stays valid unless a component or hook calls it while rendering. Compute values that follow other signals with `derived$`, and load keyed data with `query$`.
 - Effect setup may read or write a ref's `current` and call a state getter; neither subscribes to changes. Read the state snapshot when the effect should re-run as state changes. Reading a reassigned module `let` or `var` in setup still reports `OCTANE_STRONG_EFFECT_HIDDEN_DEPENDENCY`.
 - Resource cleanup analysis follows same-module helpers and `useEffectEvent` callbacks called during setup with that call's arguments. Return their disposer from the effect: `useLayoutEffect(() => start())` returns the cleanup, while `useLayoutEffect(() => { start(); })` discards it. Imported helpers remain opaque, including resources acquired internally and cleanup they return. See the [resource cleanup reference](https://github.com/octanejs/octane/blob/main/docs/strong-compiler-checks.md#effect-cleanup) for proof limits.
 
@@ -612,7 +615,7 @@ Every Strong diagnostic and its replacement:
 
 Effects, state, and dependencies:
 
-- `OCTANE_STRONG_EFFECT_STATE_UPDATE`: Derive the value during render, or use `useLinkedState` when state follows another value. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.
+- `OCTANE_STRONG_EFFECT_STATE_UPDATE`: Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.
 - `OCTANE_STRONG_REF_STATE_UPDATE`: Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and observer or listener callbacks the ref attaches remain event-driven.
 - `OCTANE_STRONG_EFFECT_DATA_FETCH`: Read asynchronous render data with `use()` or a query binding. For external synchronization, abort an `AbortController` whose `signal` is passed to the request, or set a flag declared in the effect from its cleanup and check it before the update.
 - `OCTANE_STRONG_EFFECT_HIDDEN_DEPENDENCY`: Keep the value in state, a prop, or context and read its snapshot, or move the non-reactive read into a `useEffectEvent` callback. Octane never double-invokes effects, so `didInit` guards are unnecessary.
@@ -639,7 +642,7 @@ State values, updaters, and subscriptions:
 
 Render snapshots and determinism:
 
-- `OCTANE_STRONG_RENDER_STATE_UPDATE`: Update state in an event handler, or use `useLinkedState` when state needs to reset or change with another value.
+- `OCTANE_STRONG_RENDER_STATE_UPDATE`: Update state or write the signal in an event handler. Use `useLinkedState` when state needs to reset or change with another value, and `derived$` for a value computed from other signals or props.
 - `OCTANE_STRONG_RENDER_STATE_GETTER_CALL`: Render from the first tuple member. Call the getter in an event, effect, or deferred callback for the latest scheduled state.
 - `OCTANE_STRONG_RENDER_REF_READ`: Read the ref in an event or effect, or render from state or `useLinkedState`. Create a value once with `useLazyRef(() => value)`, and render from a DOM measurement with `useLayoutSnapshot`. Pass the ref itself to a `ref` prop as usual.
 - `OCTANE_STRONG_RENDER_REF_WRITE`: Create a value once with `useLazyRef(() => create())`. Read the latest props or state from an effect with `useEffectEvent`. Otherwise move the write to an event or effect, or express the value as state. `octane analyze --fix` rewrites the lazy initialization idiom.

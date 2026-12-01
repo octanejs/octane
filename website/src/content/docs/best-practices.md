@@ -837,6 +837,8 @@ export function Counter() @{
 
 Where you declare a `signal$` determines who shares it. Inside a component, each instance gets its own signal. At module level, the state is shared across one browser document or one server request. Use `derived$` for a calculation that reads other signals. If your code needs to decide how long a group of signals lives, use `createScope` and dispose of the scope when you're finished with it.
 
+Write a signal the way you'd update state: from an event handler or an Action, not while rendering, and not from an effect that copies one value into another. A value that follows other signals belongs in `derived$`. A Strong module reports a `.set()` during render or in effect setup with the same errors as a state setter call there.
+
 ### Load keyed data with query$
 
 A user card needs to load a new record whenever the selected ID changes. With `query$(select, load)`, `select` picks the key and `load` fetches the corresponding value. When the key changes, the query cancels the previous request through its `AbortSignal`. Return `skip` from `select` while there's no user selected. The query stays idle, so check `snapshot().status` before you try to read it.
