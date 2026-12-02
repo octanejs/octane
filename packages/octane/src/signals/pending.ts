@@ -12,7 +12,7 @@ import {
 	REACTIVE_DIRTY,
 	REACTIVE_MUTABLE,
 	REACTIVE_PENDING,
-	REACTIVE_SLOW,
+	REACTIVE_SCOPED_STATIC,
 	REACTIVE_WATCHING,
 } from './graph-flags.js';
 import {
@@ -213,7 +213,10 @@ function fork(slot: PendingSlot): ScopedNode {
 				const forkBinding = binding.forkCandidate ?? candidateHooks.derived;
 				if (!forkBinding) throw new CandidateUnsupportedError(formatClientError(136));
 				slot.producer = forkBinding.call(binding as DerivedBinding<unknown>, shadow, slot);
-			} else shadow.compute = node.compute;
+			} else {
+				shadow.compute = node.compute;
+				shadow.plain = node.plain;
+			}
 		}
 	} catch (error) {
 		release(slot, false);
@@ -623,7 +626,8 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 		candidateHooks.defer = deferred;
 	}
 	for (const { slot } of installs)
-		slot.node.flags = REACTIVE_MUTABLE | REACTIVE_WATCHING | (slot.node.flags & REACTIVE_SLOW);
+		slot.node.flags =
+			REACTIVE_MUTABLE | REACTIVE_WATCHING | (slot.node.flags & REACTIVE_SCOPED_STATIC);
 	try {
 		for (const { receipt } of installs) receipt?.accept?.();
 	} finally {

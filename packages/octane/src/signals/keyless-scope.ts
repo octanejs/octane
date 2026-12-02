@@ -44,7 +44,11 @@ registerNativeBatchHooks({
 registerNativeSignalHydration();
 
 export function requireKey(key: string, label: string): void {
-	if (typeof key !== 'string' || !key.trim()) {
+	if (typeof key !== 'string' || key.length === 0) {
+		throw new TypeError(formatClientError(125, label));
+	}
+	const code = key.charCodeAt(0);
+	if ((code <= 32 || code >= 127) && !key.trim()) {
 		throw new TypeError(formatClientError(125, label));
 	}
 }
@@ -77,6 +81,8 @@ export class ScopeLifetime implements GraphOwner {
 	/** Effects this scope stops when it retires. */
 	effects: EffectNode | undefined = undefined;
 	heldCells: Set<PlainCell> | undefined = undefined;
+	/** Cached single-element provenance set so single-foreign-owner reads allocate no Set. */
+	ownerSet: ReadonlySet<GraphOwner> | undefined = undefined;
 
 	constructor(
 		protected readonly key: string,
