@@ -2254,7 +2254,7 @@
       "argumentCount": 1,
       "runtime": ["client"],
       "status": "active",
-      "note": "A plain `.ts` or `.js` module gets hook slots when it sits inside the app root or its nearest package.json declares `octane`. Without them, each base hook in a custom hook takes the custom hook's call site as its slot, which can hold only one hook's state. Modules marked `// octane-no-slot`, matched by the plugin's `exclude`, under a package's `octane.hookSlots.manual` directories, or left unmarked in a `requireDirective` build are not slotted. Development builds report the second such hook; production builds do not check."
+      "note": "A plain `.ts` or `.js` module gets hook slots when it sits inside the app root or its nearest package.json declares `octane`. Without them, each base hook in a custom hook takes the custom hook's call site as its slot, which holds the state of one hook, plus one `useSyncExternalStore`, whose state sits under keys derived from that slot. Modules marked `// octane-no-slot`, matched by the plugin's `exclude`, under a package's `octane.hookSlots.manual` directories, or left unmarked in a `requireDirective` build are not slotted. Development builds report the second such hook; production builds do not check."
     }
   }
 }

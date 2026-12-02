@@ -1,6 +1,12 @@
 import { useExternalCounter, useLabelled } from './external-hook.ts';
 import { useCrossModuleCounters } from './external-hook-composed.ts';
-import { useUnslottedCounter, useUnslottedLabelledCounter } from './unslotted-hook.ts';
+import {
+	type CounterStore,
+	useUnslottedCounter,
+	useUnslottedLabelledCounter,
+	useUnslottedStoreLabel,
+	useUnslottedStorePair,
+} from './unslotted-hook.ts';
 
 // `.tsrx` components consuming a custom hook that lives in a plain `.ts` module.
 export function TsrxSingle() @{
@@ -60,4 +66,15 @@ export function UnslottedPair() @{
 	<button class="up" onClick={c.inc}>
 		{c.text as string}
 	</button>
+}
+
+export function UnslottedStoreLabels(props: { a: CounterStore; b: CounterStore }) @{
+	const a = useUnslottedStoreLabel(props.a, 'a');
+	const b = useUnslottedStoreLabel(props.b, 'b');
+	<p class="us">{(a + ' ' + b) as string}</p>
+}
+
+export function UnslottedStorePair(props: { a: CounterStore; b: CounterStore }) @{
+	const pair = useUnslottedStorePair(props.a, props.b);
+	<p class="usp">{pair as string}</p>
 }

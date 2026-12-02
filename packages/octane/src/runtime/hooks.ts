@@ -160,10 +160,10 @@ export function checkHookOwner(): void {
 // compile.js — the keyed `@for` template block is the supported loop: each item
 // renders in its own scope).
 export const slotStack: HookSlot[] = [];
-// Development only: whether the custom-hook call at each depth of slotStack
-// already gave its path to a base hook with no slot of its own. withSlot clears
-// its depth on entry.
-export const slotlessFrames: boolean[] = [];
+// Development only: what the custom-hook call at each depth of slotStack already
+// gave its path to, as resolveCustomSlot's claim bits. withSlot clears its depth
+// on entry.
+export const slotlessFrames: number[] = [];
 
 /** @internal Adapt an expression provider that owns the trailing hook-slot ABI. */
 export function manualHook<F extends (...args: any[]) => any>(fn: F, name?: string): F {
@@ -206,18 +206,25 @@ function appendSlotKey(key: string, slot: HookSlot): string {
 // wrapper's call-site symbol is folded in, so the SAME custom hook used at two call
 // sites (or reused) keeps its inner hooks independent. A base hook with no slot of
 // its own (a hand-written or library-binding base hook) falls back to the path.
-// The path holds one hook's state, so in development a second such hook in the
-// same custom-hook call gets no slot: missingSlot then reports a module Octane
-// did not compile, instead of the two silently sharing one cell.
-export function resolveCustomSlot(slot: HookSlot | undefined): HookSlot | undefined {
+// Most hooks keep their cell at the path itself; a `derived` hook
+// (useSyncExternalStore) keeps its cells under keys derived from it. So the path
+// holds one hook of each kind, and in development a second hook of the same kind
+// in one custom-hook call gets no slot: missingSlot then reports a module Octane
+// did not compile, instead of the two silently sharing a cell.
+export function resolveCustomSlot(
+	slot: HookSlot | undefined,
+	derived?: boolean,
+): HookSlot | undefined {
 	const n = slotStack.length;
 	// A hook with neither a slot nor a path keeps the missingSlot diagnostic.
 	if (process.env.NODE_ENV !== 'production' && (slot !== undefined || n !== 0)) checkHookOwner();
 	if (n === 0) return slot;
 	if (slot === undefined) {
 		if (process.env.NODE_ENV !== 'production') {
-			if (slotlessFrames[n - 1]) return undefined;
-			slotlessFrames[n - 1] = true;
+			const claim = derived ? 2 : 1;
+			const claimed = slotlessFrames[n - 1];
+			if (claimed & claim) return undefined;
+			slotlessFrames[n - 1] = claimed | claim;
 		}
 		if (n === 1) return slotStack[0];
 	}

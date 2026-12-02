@@ -11,7 +11,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mount } from './_helpers';
+import { flushSync } from '../src/index.js';
+import { flushEffects, mount } from './_helpers';
 import { slotHooks } from '../src/compiler/slot-hooks.js';
 import { discoverOctaneSourceDependencies, octane } from '../src/compiler/vite.js';
 import {
@@ -21,7 +22,10 @@ import {
 	TsrxCrossModule,
 	UnslottedReuse,
 	UnslottedPair,
+	UnslottedStoreLabels,
+	UnslottedStorePair,
 } from './_fixtures/external-hook-callers.tsrx';
+import { createCounterStore } from './_fixtures/unslotted-hook.ts';
 import { TsxApp, TsxReuse } from './_fixtures/external-hook-tsx.tsx';
 
 // Cross-file "hooks everywhere": a custom hook in a plain .ts module gets its base
@@ -88,7 +92,8 @@ describe('.ts custom hook consumed from .tsx', () => {
 
 // A module Octane does not compile gives its base hooks no slots, so each one
 // takes the caller's `withSlot` call site as its slot. That is enough for one
-// base hook per call. A second would share the first one's state.
+// base hook per call, plus one useSyncExternalStore, whose state sits under keys
+// derived from the slot. A second hook of either kind would share state.
 describe('.ts custom hook that Octane does not compile', () => {
 	it('keeps one base hook per call independent at each call site', () => {
 		const r = mount(UnslottedReuse as any);
@@ -100,9 +105,29 @@ describe('.ts custom hook that Octane does not compile', () => {
 		r.unmount();
 	});
 
-	it('rejects a second base hook that would share the call site slot', () => {
-		expect(() => mount(UnslottedPair as any)).toThrow(
-			/useRef was called without a hook slot in a custom hook that already gave its slot to another hook/,
+	it('keeps a base hook and a store subscription in one call apart', () => {
+		const a = createCounterStore();
+		const b = createCounterStore();
+		const r = mount(UnslottedStoreLabels as any, { a, b });
+		flushEffects();
+		expect(r.find('.us').textContent).toBe('a:0 b:0');
+		flushSync(() => a.inc());
+		expect(r.find('.us').textContent).toBe('a:1 b:0');
+		flushSync(() => b.inc());
+		expect(r.find('.us').textContent).toBe('a:1 b:1');
+		r.unmount();
+	});
+
+	it.each([
+		['useRef', UnslottedPair, undefined],
+		[
+			'useSyncExternalStore',
+			UnslottedStorePair,
+			{ a: createCounterStore(), b: createCounterStore() },
+		],
+	])('rejects a second %s that would share the call site slot', (name, body, props) => {
+		expect(() => mount(body as any, props)).toThrow(
+			`${name} was called without a hook slot in a custom hook that already gave its slot to another hook`,
 		);
 	});
 });

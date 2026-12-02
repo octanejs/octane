@@ -360,7 +360,9 @@ export function installEffectDrivers(): void {
 export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
-export let resolveSlot = (slot: HookSlot | undefined): HookSlot | undefined => {
+export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
+	slot,
+) => {
 	if (process.env.NODE_ENV !== 'production' && slot !== undefined) checkHookOwner();
 	return slot;
 };
@@ -665,7 +667,7 @@ export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[
 		driver.active = false;
 	}
 	slotStack.push(sym);
-	if (process.env.NODE_ENV !== 'production') slotlessFrames[slotStack.length - 1] = false;
+	if (process.env.NODE_ENV !== 'production') slotlessFrames[slotStack.length - 1] = 0;
 	try {
 		return fn(...args);
 	} finally {
