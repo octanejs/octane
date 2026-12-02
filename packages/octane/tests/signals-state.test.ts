@@ -1810,6 +1810,32 @@ describe('transaction', () => {
 		]);
 	});
 
+	it('replays nested edits independently and leaves canceled writes alone', () => {
+		const scope = owner();
+		const canceled$ = scope.signal$(null, 0);
+		const rows = Array.from({ length: 12 }, () => scope.signal$(null, 0));
+		const first$ = rows[0];
+		const outer = scope.transaction(() => {
+			canceled$.set(1);
+			const inner = scope.transaction(() => {
+				for (const row$ of rows) row$.set(1);
+				first$.set(2);
+			});
+			first$.set(3);
+			canceled$.set(0);
+			return inner;
+		});
+		expect(outer.changes.map((change) => change.signal$)).toEqual(rows);
+		canceled$.set(9);
+		outer.undo();
+		expect(rows.every((row$) => row$.get() === 0)).toBe(true);
+		outer.value.redo();
+		expect(first$.get()).toBe(2);
+		outer.redo();
+		expect(first$.get()).toBe(3);
+		expect(canceled$.get()).toBe(9);
+	});
+
 	it('restores exact values: a function, and a reference equals kept', () => {
 		const scope = owner();
 		const initial = { x: 1 };
