@@ -1,5 +1,32 @@
 # @octanejs/lucide
 
+## 0.1.74
+
+### Patch Changes
+
+- 6c43633: Merge an Octane `class` prop into the icon's classes.
+
+  `Icon` merged `className` with its own `lucide lucide-<name>` classes but passed
+  `class` through untouched. On the client the `class` value then replaced the
+  icon's classes, and on a server render the svg carried two `class` attributes,
+  of which the browser keeps the first, so `<Camera class="size-5" />` lost
+  `size-5` on server-rendered pages. `class` now composes clsx-style (strings,
+  arrays, objects) and merges after `className`, on the client, on the server and
+  through hydration.
+- Updated dependencies [b81fa19]
+- Updated dependencies [036063e]
+- Updated dependencies [513a809]
+- Updated dependencies [7418b57]
+- Updated dependencies [e833687]
+- Updated dependencies [457ac5f]
+- Updated dependencies [3baf57f]
+- Updated dependencies [26cfcb9]
+- Updated dependencies [3435626]
+- Updated dependencies [199e5a5]
+- Updated dependencies [ca40c96]
+- Updated dependencies [1c253cb]
+  - octane@0.28.0
+
 ## 0.1.73
 
 ### Patch Changes

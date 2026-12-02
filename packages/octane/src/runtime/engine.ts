@@ -5097,7 +5097,8 @@ export function useSyncExternalStore<T>(
 					? undefined
 					: serverSnapshotOrSlot
 	) as HookSlot | undefined;
-	slot = resolveSlot(slot);
+	// Its cells sit under keys derived from the slot (usesSubslots), never at it.
+	slot = resolveSlot(slot, true);
 	if (slot === undefined) missingSlot('useSyncExternalStore');
 	const subs = usesSubslots(slot);
 
