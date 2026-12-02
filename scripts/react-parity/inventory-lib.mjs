@@ -913,7 +913,9 @@ export function extractTestCases(
 				kind: name,
 				title: rowVariant.title,
 				declaredTitle,
-				titleExpression,
+				// A title the scanner cannot read keeps its source, including an each pattern.
+				titleExpression:
+					rowVariant.title === null ? expressionSource(source, tokens, titleRange) : null,
 				line: location.line,
 				column: location.column,
 				modifiers: parsed.modifiers,

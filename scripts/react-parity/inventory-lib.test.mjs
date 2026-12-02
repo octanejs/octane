@@ -131,8 +131,13 @@ describe('extractTestCases', () => {
 			['through form', 'through submitter'],
 		);
 		assert.deepEqual(
-			titles(`test.each([[FLAG, 'e'], [[1, other], 'w']])('%i %s, %s %o', () => {});`),
-			[null, null],
+			extractTestCases(
+				`test.each([[FLAG, 'e'], [[1, other], 'w']])('%i %s, %s %o', () => {});`,
+			).map((testCase) => [testCase.title, testCase.titleExpression]),
+			[
+				[null, "'%i %s, %s %o'"],
+				[null, "'%i %s, %s %o'"],
+			],
 		);
 	});
 
