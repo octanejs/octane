@@ -2089,7 +2089,8 @@ function updatePlain(node: ScopedNode, stabilizing?: boolean): boolean {
 				node.last = value;
 				node.revision++;
 				let nextFlags = flags | REACTIVE_VALUE_ONLY;
-				if (!(flags & REACTIVE_SLOW) && node.wakeup === undefined) nextFlags &= ~REACTIVE_WATCHING;
+				if (node.wakeup === undefined && node.owner.traceLimit === 0)
+					nextFlags &= ~REACTIVE_WATCHING;
 				node.flags = nextFlags;
 				return true;
 			}
