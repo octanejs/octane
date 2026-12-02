@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/legendapp-list",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -42,7 +42,7 @@
     "upstream:verify": "node ../../scripts/react-parity/verify-provenance.mjs"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.27.0"
+    "octane": "workspace:^0.28.0"
   },
   "devDependencies": {
     "@legendapp/list": "3.3.5",
