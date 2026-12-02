@@ -53,8 +53,8 @@ The full workspace pack check passes with the current public type and export-map
 changes: 124 tarballs, 1,174 raw TSRX files, and 51 strict installed binding
 consumers, each checked with and without Node ambient types.
 
-The registration crosswalk accounts for all 9,342 immutable source registrations:
-9,326 retained conformance registrations and 16 explicit React-only exclusions.
+The registration crosswalk accounts for all 9,343 immutable source registrations:
+9,327 retained conformance registrations and 16 explicit React-only exclusions.
 These are source registrations, including type assertions and helper expansions;
 they are distinct from executed test counts. Regenerate it with
 `node packages/base-ui/scripts/build-registration-crosswalk.mjs --source-checkout <Base-UI-git-checkout>`.

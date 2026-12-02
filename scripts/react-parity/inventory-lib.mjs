@@ -448,26 +448,56 @@ function describeEachContexts(source, tokens, pairs, staticCounts) {
 	return contexts;
 }
 
+const CONTROL_STATEMENTS = new Set(['for', 'while', 'if']);
+
+// The last token of the statement at `index`: a block, a control statement and
+// its body, or a simple statement ending at `;`, the enclosing block's close, or
+// a line break between a complete expression and the next statement.
+function statementEnd(source, tokens, pairs, index) {
+	if (tokens[index]?.value === '{') return pairs.get(index) ?? tokens.length - 1;
+	const header = index + (tokens[index + 1]?.value === 'await' ? 2 : 1);
+	if (CONTROL_STATEMENTS.has(tokens[index]?.value) && pairs.get(header) > header) {
+		const end = statementEnd(source, tokens, pairs, pairs.get(header) + 1);
+		return tokens[index].value === 'if' && tokens[end + 1]?.value === 'else'
+			? statementEnd(source, tokens, pairs, end + 2)
+			: end;
+	}
+	for (let cursor = index; cursor < tokens.length; cursor++) {
+		const pair = pairs.get(cursor) ?? cursor;
+		if (pair < cursor) return cursor - 1;
+		cursor = pair;
+		const token = tokens[cursor];
+		const next = tokens[cursor + 1];
+		if (
+			token.value === ';' ||
+			(next?.type === 'identifier' &&
+				(token.type !== 'punctuator' || [')', ']', '}'].includes(token.value)) &&
+				source.slice(token.end, next.start).includes('\n'))
+		)
+			return cursor;
+	}
+	return tokens.length - 1;
+}
+
 function loopContexts(source, tokens, pairs, staticCounts) {
 	const contexts = [];
 
-	const addBody = (kind, labelStart, searchStart, searchEnd, rowCount = null) => {
-		for (let index = searchStart; index < searchEnd; index++) {
-			if (tokens[index]?.value !== '{') continue;
-			const close = pairs.get(index);
-			if (close === undefined || close > searchEnd) continue;
-			contexts.push({
-				kind,
-				rowCount,
-				start: tokens[index].end,
-				end: tokens[close].start,
-				source: source
-					.slice(tokens[labelStart].start, tokens[index].end)
-					.replace(/\s+/g, ' ')
-					.trim(),
-			});
-			break;
-		}
+	// A loop body starts at `bodyStart`: a block, or a single brace-less statement.
+	const addBody = (kind, labelStart, bodyStart, rowCount) => {
+		if (bodyStart >= tokens.length) return;
+		const braced = tokens[bodyStart].value === '{';
+		const end = statementEnd(source, tokens, pairs, bodyStart);
+		contexts.push({
+			kind,
+			rowCount,
+			// Registrations are inside when they start after `start` and before `end`.
+			start: braced ? tokens[bodyStart].end : tokens[bodyStart - 1].start,
+			end: braced ? tokens[end].start : tokens[end].end,
+			source: source
+				.slice(tokens[labelStart].start, tokens[braced ? bodyStart : bodyStart - 1].end)
+				.replace(/\s+/g, ' ')
+				.trim(),
+		});
 	};
 	for (let index = 0; index < tokens.length; index++) {
 		const forHeader = index + (tokens[index + 1]?.value === 'await' ? 2 : 1);
@@ -478,13 +508,7 @@ function loopContexts(source, tokens, pairs, staticCounts) {
 		) {
 			const headerEnd = pairs.get(forHeader);
 			if (headerEnd !== undefined)
-				addBody(
-					'for',
-					index,
-					headerEnd + 1,
-					tokens.length,
-					staticCounts.get(tokens[index].start) ?? null,
-				);
+				addBody('for', index, headerEnd + 1, staticCounts.get(tokens[index].start) ?? null);
 		}
 		if (
 			tokens[index].value === 'forEach' &&
@@ -493,12 +517,13 @@ function loopContexts(source, tokens, pairs, staticCounts) {
 		) {
 			const invocationEnd = pairs.get(index + 1);
 			if (invocationEnd === undefined) continue;
-			const arrow = tokens.findIndex(
-				(token, tokenIndex) =>
-					tokenIndex > index + 1 && tokenIndex < invocationEnd && token.value === '=>',
-			);
+			// The callback's body follows its own `=>`, or is a `function`'s block.
+			let body = index + 2;
+			while (body < invocationEnd && !['=>', '{'].includes(tokens[body].value))
+				body = Math.max(body, pairs.get(body) ?? body) + 1;
+			if (body >= invocationEnd) continue;
 			const rowCount = staticCounts.get(tokens[index].start) ?? null;
-			addBody('forEach', index, arrow === -1 ? index + 2 : arrow + 1, invocationEnd, rowCount);
+			addBody('forEach', index, tokens[body].value === '=>' ? body + 1 : body, rowCount);
 		}
 	}
 	return contexts;
