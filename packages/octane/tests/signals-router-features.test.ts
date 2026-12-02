@@ -337,6 +337,15 @@ describe('octane/router features', () => {
 		expect($('.list')).not.toBeNull();
 	});
 
+	it('creates a browser history on a page whose path starts with //', () => {
+		// The path alone would read as a URL on another host.
+		window.history.replaceState('app state', '', window.location.origin + '//double');
+		const history = createBrowserHistory();
+		expect(window.location.pathname).toBe('//double');
+		expect(history.current()).toMatchObject({ href: '//double', state: 'app state' });
+		window.history.replaceState(null, '', '/');
+	});
+
 	it('submits a Form to the route action and revalidates the active loaders', async () => {
 		const { a } = await mount('/items/1');
 		expect(a.log).toEqual(['item:1']);
