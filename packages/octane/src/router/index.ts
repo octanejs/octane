@@ -1112,14 +1112,20 @@ export function createRouter(options: RouterOptions): Router {
 			const data$ = ensure(m, location, cause, !refresh && onScreen(m))?.data$;
 			if (data$ && data$.snapshot().status !== 'ready') ready = false;
 		}
+		hold(matches);
+		return ready;
+	}
+
+	/** Makes `matches` the active ones, releasing the entries only the previous ones held. */
+	function hold(matches: readonly Match[]): void {
 		// By entry, not key: an inferred-deps alias is the same entry under a new key.
 		const keep = new Set(matches.map((m) => entries.get(m.key)));
 		for (const m of active) {
 			const e = entries.get(m.key);
 			if (e && !keep.has(e)) release(e, m.route.options.gcTime ?? 300_000);
 		}
+		for (const e of keep) clearTimeout(e?.gc);
 		active = matches;
-		return ready;
 	}
 
 	// ---- navigation --------------------------------------------------------
@@ -1177,6 +1183,15 @@ export function createRouter(options: RouterOptions): Router {
 		const next = parse(entry, from);
 		const navigation = { ...event, to: next };
 		if (shallow) {
+			if (navigation$.get().state === 'loading') {
+				// It supersedes a navigation still waiting, and the page keeps its matches.
+				navigationId++;
+				staged = [];
+				hold(committedMatches());
+				// Rebases matches a navigation already wrote in its transition.
+				matchKeys$.set(matchKeys$.get());
+				navigation$.set(IDLE);
+			}
 			location$.set(next);
 			lastNavigation = { ...navigation, resetScroll: false };
 			emit(listeners.after, navigation);

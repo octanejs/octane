@@ -271,6 +271,63 @@ describe('octane/router features', () => {
 		expect(a.log).toEqual(['item:1']);
 	});
 
+	it.each([
+		['push', 'onNavigate', '/bounce'],
+		['replace', 'onNavigate', '/bounce'],
+		['push', 'an async beforeLoad', '/gated'],
+		['replace', 'an async beforeLoad', '/gated'],
+		['push', 'its loader', '/slow'],
+		['replace', 'its loader', '/slow'],
+	] as const)('a shallow %s supersedes a navigation waiting on %s', async (mode, _, to) => {
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const { a, history } = await mount('/items/1', {
+			routes: [
+				route('gated', { component: views.Home, beforeLoad: () => held }),
+				route('slow', {
+					component: views.List,
+					loader: async () => {
+						await held;
+						return { page: 9, rows: [] };
+					},
+				}),
+				// A superseded navigation must not follow its loader's redirect either.
+				route('bounce', {
+					component: views.Home,
+					loader: async (): Promise<unknown> => {
+						await held;
+						throw redirect('/list');
+					},
+				}),
+			],
+		});
+		const item = $('.item');
+		router!.onNavigate((e) => (e.to.pathname === '/bounce' ? held : undefined));
+		const slow = router!.navigate(to);
+		await settle();
+		expect($('.root')?.getAttribute('data-nav')).toBe('loading');
+
+		await act(() =>
+			router!.navigate('/items/1?modal=1', { shallow: true, replace: mode === 'replace' }),
+		);
+		expect($('.root')?.getAttribute('data-nav')).toBe('idle');
+		await act(async () => {
+			release();
+			await slow;
+		});
+		await settle();
+		expect(history.current().href).toBe('/items/1?modal=1');
+		expect(router!.location$.get().href).toBe('/items/1?modal=1');
+		expect($('.item')).toBe(item);
+		expect($('.root')?.getAttribute('data-nav')).toBe('idle');
+
+		// The page's loaders stay the active ones, past the superseded one's gcTime.
+		await act(() => clock.advance(300_001));
+		a.log.length = 0;
+		await act(() => router!.refreshAll());
+		expect(a.log).toEqual(['item:1']);
+	});
+
 	it('runs navigation lifecycle hooks and blockers', async () => {
 		await mount('/');
 		const seen: string[] = [];
