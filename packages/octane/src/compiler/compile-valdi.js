@@ -252,6 +252,7 @@ function ownerHookName(node, state) {
 function validateRuntimeImports(ast, state) {
 	const supported = state.componentRuntime ? VALDI_COMPONENT_RUNTIME : VALDI_HOOKS;
 	const forbidden = state.renderer.validation?.forbiddenRuntimeImports;
+	const supports = (name) => supported.has(name) && !forbidden?.includes(name);
 	for (const node of ast.body ?? []) {
 		if (node.importKind === 'type' || node.exportKind === 'type') continue;
 		if (
@@ -276,7 +277,7 @@ function validateRuntimeImports(ast, state) {
 				throw valdiError(state, specifier, 'Valdi modules require named imports from octane.');
 			}
 			const name = specifier.imported?.name ?? specifier.imported?.value;
-			if (!supported.has(name) || forbidden?.includes(name)) {
+			if (!supports(name)) {
 				throw valdiError(
 					state,
 					specifier,
@@ -292,7 +293,7 @@ function validateRuntimeImports(ast, state) {
 		}
 		if (node.type !== 'CallExpression') return;
 		const name = importedHookName(node, state);
-		if ((HOOK_NAMES.has(name) || name === 'use' || name === 'useContext') && !supported.has(name)) {
+		if (name !== null && !supports(name)) {
 			throw valdiError(state, node, `hook ${JSON.stringify(name)} is not supported yet.`);
 		}
 	});

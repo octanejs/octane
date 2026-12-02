@@ -39,6 +39,17 @@ describe('Valdi component runtime capability', () => {
 		).toEqual([]);
 	});
 
+	it('rejects an implicit adapter hook but allows a local hook of the same name', () => {
+		const options = {
+			renderer: { ...renderer, validation: { forbiddenRuntimeImports: ['useLazyRef'] } },
+		};
+		const input = 'export function Scene() @{ useLazyRef(() => 0); <view /> }';
+		const filename = '/src/Scene.tsrx';
+		expect(() => compile(input, filename, options)).toThrow('hook "useLazyRef" is not supported');
+		const local = 'function useLazyRef(init) { return init(); }';
+		expect(compile(local + input, filename, options).diagnostics).toEqual([]);
+	});
+
 	it('rejects a switch arm exit that would skip closing the surrounding host', () => {
 		const source = `export function Scene(props) @{
 			<view>@switch (props.kind) {

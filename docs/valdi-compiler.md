@@ -316,8 +316,8 @@ when the authored module imports them.
 
 If an adapter lacks an API, list its exported name in
 `validation.forbiddenRuntimeImports`. For example, `['useLazyRef', 'flushSync']`
-rejects both named value imports from `octane`, including aliases. Type-only
-imports are still allowed.
+rejects those named value imports from `octane`, including aliases, and the
+implicit `useLazyRef()` hook. Local hooks and type-only imports are still allowed.
 
 If the adapter exports a native `SuspenseProps` type, add `'suspense-props'`
 to its ABI 4 capabilities. TypeScript output and both editor views then resolve
