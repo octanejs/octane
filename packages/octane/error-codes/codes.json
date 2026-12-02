@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 375,
+  "nextCode": 376,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2248,6 +2248,13 @@
       "argumentCount": 0,
       "runtime": ["client", "server"],
       "status": "active"
+    },
+    "375": {
+      "message": "%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
+      "argumentCount": 1,
+      "runtime": ["client"],
+      "status": "active",
+      "note": "A plain `.ts` or `.js` module gets hook slots when it sits inside the app root or its nearest package.json declares `octane`. Without them, each base hook in a custom hook takes the custom hook's call site as its slot, which can hold only one hook's state. Modules marked `// octane-no-slot`, matched by the plugin's `exclude`, under a package's `octane.hookSlots.manual` directories, or left unmarked in a `requireDirective` build are not slotted. Development builds report the second such hook; production builds do not check."
     }
   }
 }

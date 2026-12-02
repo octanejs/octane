@@ -19,6 +19,8 @@ import {
 	TsrxReuse,
 	TsrxNested,
 	TsrxCrossModule,
+	UnslottedReuse,
+	UnslottedPair,
 } from './_fixtures/external-hook-callers.tsrx';
 import { TsxApp, TsxReuse } from './_fixtures/external-hook-tsx.tsx';
 
@@ -81,6 +83,27 @@ describe('.ts custom hook consumed from .tsx', () => {
 		r.click('.xa');
 		expect([r.find('.xa').textContent, r.find('.xb').textContent]).toEqual(['1', '100']);
 		r.unmount();
+	});
+});
+
+// A module Octane does not compile gives its base hooks no slots, so each one
+// takes the caller's `withSlot` call site as its slot. That is enough for one
+// base hook per call. A second would share the first one's state.
+describe('.ts custom hook that Octane does not compile', () => {
+	it('keeps one base hook per call independent at each call site', () => {
+		const r = mount(UnslottedReuse as any);
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['0', '100']);
+		r.click('.ua');
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['1', '100']);
+		r.click('.ub');
+		expect([r.find('.ua').textContent, r.find('.ub').textContent]).toEqual(['1', '101']);
+		r.unmount();
+	});
+
+	it('rejects a second base hook that would share the call site slot', () => {
+		expect(() => mount(UnslottedPair as any)).toThrow(
+			/useRef was called without a hook slot in a custom hook that already gave its slot to another hook/,
+		);
 	});
 });
 

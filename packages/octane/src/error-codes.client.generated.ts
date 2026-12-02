@@ -334,6 +334,7 @@ type ClientErrorArguments = {
 	372: [];
 	373: [];
 	374: [];
+	375: [unknown];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1479,6 +1480,11 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 			case 374:
 				return formatDevErrorMessage(
 					'useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.',
+					args,
+				);
+			case 375:
+				return formatDevErrorMessage(
+					"%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
 					args,
 				);
 			default:

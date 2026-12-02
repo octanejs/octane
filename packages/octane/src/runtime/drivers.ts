@@ -81,6 +81,7 @@ import {
 	registerHookCleanup,
 	missingSlot,
 	slotStack,
+	slotlessFrames,
 	resolveCustomSlot,
 } from './hooks.js';
 import {
@@ -664,6 +665,7 @@ export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[
 		driver.active = false;
 	}
 	slotStack.push(sym);
+	if (process.env.NODE_ENV !== 'production') slotlessFrames[slotStack.length - 1] = false;
 	try {
 		return fn(...args);
 	} finally {

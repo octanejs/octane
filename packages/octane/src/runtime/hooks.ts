@@ -132,6 +132,10 @@ export function hookSlots(count: number): number {
 // ---------------------------------------------------------------------------
 
 export function missingSlot(name: string): never {
+	// Inside a custom hook, a hook lacks a slot only when another hook with no
+	// slot of its own already took the call's path (resolveCustomSlot).
+	if (process.env.NODE_ENV !== 'production' && slotStack.length !== 0)
+		throw new Error(formatClientError(375, name));
 	throw new Error(formatClientError(15, name));
 }
 
@@ -156,6 +160,10 @@ export function checkHookOwner(): void {
 // compile.js — the keyed `@for` template block is the supported loop: each item
 // renders in its own scope).
 export const slotStack: HookSlot[] = [];
+// Development only: whether the custom-hook call at each depth of slotStack
+// already gave its path to a base hook with no slot of its own. withSlot clears
+// its depth on entry.
+export const slotlessFrames: boolean[] = [];
 
 /** @internal Adapt an expression provider that owns the trailing hook-slot ABI. */
 export function manualHook<F extends (...args: any[]) => any>(fn: F, name?: string): F {
@@ -198,12 +206,21 @@ function appendSlotKey(key: string, slot: HookSlot): string {
 // wrapper's call-site symbol is folded in, so the SAME custom hook used at two call
 // sites (or reused) keeps its inner hooks independent. A base hook with no slot of
 // its own (a hand-written or library-binding base hook) falls back to the path.
+// The path holds one hook's state, so in development a second such hook in the
+// same custom-hook call gets no slot: missingSlot then reports a module Octane
+// did not compile, instead of the two silently sharing one cell.
 export function resolveCustomSlot(slot: HookSlot | undefined): HookSlot | undefined {
 	const n = slotStack.length;
 	// A hook with neither a slot nor a path keeps the missingSlot diagnostic.
 	if (process.env.NODE_ENV !== 'production' && (slot !== undefined || n !== 0)) checkHookOwner();
 	if (n === 0) return slot;
-	if (slot === undefined && n === 1) return slotStack[0];
+	if (slot === undefined) {
+		if (process.env.NODE_ENV !== 'production') {
+			if (slotlessFrames[n - 1]) return undefined;
+			slotlessFrames[n - 1] = true;
+		}
+		if (n === 1) return slotStack[0];
+	}
 	const resolved = resolveHookPath(slotStack, slot, false);
 	return typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
 		? __profileResolveHook(resolved, typeof slot === 'symbol' ? slot : undefined)
