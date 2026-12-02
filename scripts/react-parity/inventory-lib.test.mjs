@@ -292,6 +292,56 @@ describe('extractTestCases', () => {
 		assert.match(cases[0].manualReviewReason, /inside a loop/);
 	});
 
+	test('a brace-less loop body ends with its statement', () => {
+		const cases = extractTestCases(`
+			afterEach(() => {
+				for (const container of containers.splice(0)) container.remove();
+			});
+			function retainedCount(refs) {
+				let count = 0;
+				for (const ref of refs) if (ref.deref()) count++;
+				return count;
+			}
+			for (const root of roots) root.unmount()
+			describe('portal', () => {
+				it('renders', () => {});
+				it('unmounts', () => {});
+			});
+		`);
+
+		assert.deepEqual(
+			cases.map((testCase) => [testCase.estimatedRegistrations, testCase.dynamicExpansion]),
+			[
+				[1, null],
+				[1, null],
+			],
+		);
+	});
+
+	test('a test registered as a brace-less loop body keeps the loop factor', () => {
+		const cases = extractTestCases(`
+			for (const dev of [false, true])
+				for (const split of [false, true])
+					if (enabled) it(\`dev=\${dev} split=\${split}\`, () => {});
+			['a', 'b', 'c'].forEach((name) => it(name, () => {}));
+			[1, 2].forEach(function (value) {
+				test('value', () => value);
+			});
+			for (const key of keys) test.each([1, 2])('key %s', () => key);
+		`);
+
+		assert.deepEqual(
+			cases.map((testCase) => [testCase.estimatedRegistrations, testCase.dynamicExpansion?.kind]),
+			[
+				[4, 'loop'],
+				[3, 'loop'],
+				[2, 'loop'],
+				[null, 'loop'],
+				[null, 'loop'],
+			],
+		);
+	});
+
 	test('counts nested literal forEach registration matrices', () => {
 		const cases = extractTestCases(`
 			[true, false].forEach(native => {

@@ -18650,7 +18650,12 @@
     "localEvidence": "tests/upstream/src/menu/checkbox-item/MenuCheckboxItem.test.tsx"
   },
   {
-    "id": "react-case-v1:4f805030185d4865b821",
+    "id": "react-registration-v1:c69ef7d37b15a0f305db",
+    "classification": "conformance",
+    "localEvidence": "tests/upstream/src/menu/checkbox-item/MenuCheckboxItem.test.tsx"
+  },
+  {
+    "id": "react-registration-v1:2aabca836c95a83a7aaa",
     "classification": "conformance",
     "localEvidence": "tests/upstream/src/menu/checkbox-item/MenuCheckboxItem.test.tsx"
   },

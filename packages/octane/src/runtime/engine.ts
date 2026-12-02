@@ -1613,11 +1613,14 @@ export function commitRootRenders(): void {
 									reportEffectError(target.next[target.$ & BAG_SIZE].block, error);
 							}
 							// While the pool is short, an idle bag returns its cells and holds `C`
-							// again: a queued bag's entry always names its staged cells.
+							// again: a queued bag's entry always names its staged cells. They go
+							// back empty: the pool, or a later bag with fewer cells, would otherwise
+							// keep this bag, its DOM and its Scope alive after a removal.
 							if (bag && BAG_POOL.length < 8 && target.$ <= BAG_SIZE) {
 								const next = target.next;
-								BAG_POOL.push(next);
 								target.next = next[target.$ + 2];
+								for (let c = target.$ + 2; c >= 0; c--) next[c] = undefined;
+								BAG_POOL.push(next);
 							}
 						}
 						acceptedGeneration = COMMITTING_GENERATION;
