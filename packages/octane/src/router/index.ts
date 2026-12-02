@@ -1124,7 +1124,6 @@ export function createRouter(options: RouterOptions): Router {
 			const e = entries.get(m.key);
 			if (e && !keep.has(e)) release(e, m.route.options.gcTime ?? 300_000);
 		}
-		for (const e of keep) clearTimeout(e?.gc);
 		active = matches;
 	}
 
@@ -1184,10 +1183,18 @@ export function createRouter(options: RouterOptions): Router {
 		const navigation = { ...event, to: next };
 		if (shallow) {
 			if (navigation$.get().state === 'loading') {
-				// It supersedes a navigation still waiting, and the page keeps its matches.
+				// It supersedes a navigation still waiting. The page keeps its matches,
+				// and their entries point back at it, unloaded and unreleased.
 				navigationId++;
 				staged = [];
-				hold(committedMatches());
+				const shown = committedMatches();
+				const cause = !lastNavigation
+					? 'enter'
+					: lastNavigation.type === 'pop'
+						? 'pop'
+						: 'navigate';
+				for (const m of shown) ensure(m, from, cause, true);
+				hold(shown);
 				// Rebases matches a navigation already wrote in its transition.
 				matchKeys$.set(matchKeys$.get());
 				navigation$.set(IDLE);
