@@ -1,4 +1,5 @@
 import type {
+	RenderingPhase as Phase,
 	ValdiChild as Child,
 	ValdiComponent as Component,
 	ValdiComponentRuntimeAdapter,
@@ -52,6 +53,12 @@ export declare const useInitialValue: NonNullable<Adapter['useInitialValue']>;
 export declare const useLazyRef: Adapter['useLazyRef'];
 export declare const useLayoutSnapshot: Adapter['useLayoutSnapshot'];
 export declare const flushSync: Adapter['flushSync'];
+export type RenderingPhase = Phase;
+export declare const RenderingPhase: NonNullable<Adapter['RenderingPhase']>;
+export declare const getPhase: NonNullable<Adapter['getPhase']>;
+export declare const readLayout: NonNullable<Adapter['readLayout']>;
+export declare const writeLayout: NonNullable<Adapter['writeLayout']>;
+export declare const flushLayoutSync: NonNullable<Adapter['flushLayoutSync']>;
 export declare const ErrorBoundary: Adapter['ErrorBoundary'];
 export declare const Suspense: Adapter['Suspense'];
 export declare const lazy: Adapter['lazy'];

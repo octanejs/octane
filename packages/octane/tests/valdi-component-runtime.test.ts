@@ -14,7 +14,7 @@ const renderer = {
 
 type Deferred = { render: () => void };
 
-function fixture(source: string, dev: boolean, abi = 4) {
+function fixture(source: string, dev: boolean, abi = 4, exports: object = {}) {
 	const recorder = createWriterRecorder(abi);
 	const keys: Array<string | undefined> = [];
 	const beginComponent = recorder.adapter.jsx.beginComponent;
@@ -46,6 +46,7 @@ function fixture(source: string, dev: boolean, abi = 4) {
 		createValdiChildren(render: () => void): Deferred {
 			return { render };
 		},
+		...exports,
 	};
 	const module = loadCompiledFixtureSource(source, {
 		id: '/src/ComponentRuntime.tsrx',
@@ -138,6 +139,48 @@ describe.each([false, true])('Valdi component runtime in dev=%s', (dev) => {
 		expect(show(2, false)['second']).toBe(2);
 		expect(show(3, true)).toMatchObject({ first: 3, second: 2 });
 		expect(show(4, true)).toMatchObject({ first: 3, second: 2 });
+	});
+
+	it('runs the layout phase API on the queue the adapter owns', () => {
+		const queue = { phase: 0, reads: [] as (() => void)[], writes: [] as (() => void)[] };
+		const drain = (tasks: (() => void)[], phase: number) => {
+			queue.phase = phase;
+			for (const task of tasks.splice(0)) task();
+			queue.phase = 0;
+		};
+		const { module, render, effects } = fixture(
+			`import { RenderingPhase, getPhase, readLayout, writeLayout, flushLayoutSync, useLayoutEffect } from 'octane';
+			 function width(element) {
+				 if (getPhase() !== RenderingPhase.READ) throw new Error('Can only be called in the READ phase.');
+				 return element.width;
+			 }
+			 export function Scene({ element }) @{
+				 useLayoutEffect(() => readLayout(() => {
+					 const next = width(element) * 2;
+					 writeLayout(() => { element.width = next; });
+				 }));
+				 <frame />
+			 }
+			 export const flush = flushLayoutSync;`,
+			dev,
+			4,
+			{
+				RenderingPhase: { IDLE: 0, READ: 1, WRITE: 2 },
+				getPhase: () => queue.phase,
+				readLayout: (task: () => void) => queue.reads.push(task),
+				writeLayout: (task: () => void) => queue.writes.push(task),
+				flushLayoutSync() {
+					drain(queue.reads, 1);
+					drain(queue.writes, 2);
+				},
+			},
+		);
+		const element = { width: 3 };
+		render(module['Scene'], { element });
+		for (const effect of effects) effect.create();
+		expect(element.width).toBe(3);
+		module['flush']();
+		expect(element.width).toBe(6);
 	});
 
 	it('registers hoisted memo bodies and keeps recursive names local to the default export', () => {

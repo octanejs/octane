@@ -43,6 +43,10 @@ describe('Valdi component runtime capability', () => {
 			'import { memo } from "octane"; export const Row = memo(() => <view />);',
 			/runtime import "memo"/,
 		],
+		[
+			'import { readLayout } from "octane"; export const read = (task) => readLayout(task);',
+			/runtime import "readLayout"/,
+		],
 		['export function Row(p) @{ <{p.rows[p.id]} /> }', /dynamic component tags/],
 	] as const)('keeps component-runtime syntax opt-in: %s', (source, diagnostic) => {
 		expect(() =>

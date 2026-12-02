@@ -125,7 +125,7 @@ describe.each(['native', 'javascript'])(
 	(parserName) => {
 		it('checks component-runtime hooks, children, boundaries and dynamic descriptors against the adapter', () => {
 			parser.javascript = parserName === 'javascript';
-			const source = `import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutSnapshot, useLazyRef, useLinkedState, useSyncExternalStore, flushSync, ErrorBoundary, Suspense, lazy } from 'octane';
+			const source = `import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutSnapshot, useLazyRef, useLinkedState, useSyncExternalStore, flushSync, ErrorBoundary, Suspense, lazy, RenderingPhase, getPhase, readLayout, writeLayout, flushLayoutSync } from 'octane';
 import type { Context, FunctionComponent, OctaneNode, LayoutSnapshotOptionsWithInitial } from 'octane';
 const Theme: Context<string> = createContext('light');
 const initial: LayoutSnapshotOptionsWithInitial<number> = { initial: 0, equal: (a, b) => a === b };
@@ -140,6 +140,10 @@ export function Scene(props: { Component: FunctionComponent<{ children?: OctaneN
 	const snapshot = useSyncExternalStore(() => () => {}, () => props.source);
 	const event = useEffectEvent(() => flushSync(() => setValue(read() + 1)));
 	useEffect(() => { ref.current.value = value; }, [value]);
+	useEffect(() => readLayout(() => {
+		const phase: RenderingPhase = getPhase();
+		if (phase === RenderingPhase.READ) writeLayout(flushLayoutSync);
+	}), []);
 	<ErrorBoundary fallback={(error, reset) => <label value={String(error)} onPress={reset} />}>
 		<Theme value={theme}><Suspense fallback={<label value="Loading" />}><props.Component render={number => <label value={number.toFixed()} />}><Deferred><label value={id + value + size + snapshot} onPress={event} /></Deferred></props.Component></Suspense></Theme>
 	</ErrorBoundary>
