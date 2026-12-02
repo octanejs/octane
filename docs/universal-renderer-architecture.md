@@ -1292,7 +1292,7 @@ declare, implement, or reject these independently.
 | Visibility / `Activity` | Core-owned Activity and retained Suspense issue capability-gated visibility commands, retain identity/resources/insertion effects, and disconnect public refs, events, and layout/passive effects. Hidden Activity contains suspension without replacing the visible shell; reveal reconnects the current refs. Three maps visibility onto `Object3D.visible`, and its client pending/error projection is implemented. | Cross-boundary DOM-owner Activity propagation remains separate from local Three visibility. |
 | Portal | `createPortal` creates a logical range whose hosts are placed under an opaque, root-scoped driver target handle. Registration, stable reuse, retarget, retained Suspense, abort, rejected preparation, removal, and teardown are transactional. Three Milestone 6 supplies borrowed `Object3D` targets, R3F-style state/event enclaves, nested context, shared frame/interaction state, and physical Three event bubbling. | Transported renderers must resolve serializable target tokens without sharing local objects; cross-renderer portals remain unsupported. |
 | Hydration / serialization | Client-only renderers preserve server exports, omit declared regions, and expose stable manifest identity for one client mount without serializing the host tree. | A live renderer serializer/adopter must define seed identity and mismatch behavior separately; absence remains valid. |
-| Layout measurement | Local public instances are available after commit. A transported adapter installs a cloned public/layout snapshot before acknowledgement; refs and layout effects run only after that acknowledgement. There is no neutral live measure call. | A native renderer may add an explicitly asynchronous measure capability; it must not imply synchronous access to a remote live object. |
+| Layout measurement | Local public instances are available after commit. A transported adapter installs a cloned public/layout snapshot before acknowledgement; refs and layout effects run only after that acknowledgement. A renderer whose host reads committed layout synchronously declares `layout-snapshot` for `useLayoutSnapshot` and the layout phase API; see below. | A native renderer may add an explicitly asynchronous measure capability; it must not imply synchronous access to a remote live object. Lynx does not declare `layout-snapshot`. |
 | Specialized collections | Not forced into generic child insertion. | Add renderer-namespaced commands/capabilities for Three `attach`, render lists, native collections, or other ownership models. |
 
 The serializable descriptor capabilities are compiler/tooling metadata; driver
@@ -1403,6 +1403,45 @@ to reject scoped blocks, including themes and `apply`, with a capability
 message. Host CSS selector/property support remains the adapter's responsibility.
 DOM and SSR delivery remain unchanged; this ABI does not add universal SSR or
 hydration support.
+
+### Layout snapshots and layout phases
+
+A renderer whose host can read its committed layout synchronously, from a ref's
+public instance, opts in with `capabilities: ['layout-snapshot']`. Its modules
+may then import `useLayoutSnapshot`, `getPhase`, `RenderingPhase`, `readLayout`,
+`writeLayout`, `flushLayoutSync` and `setLayoutSnapshotTiming` from `octane`.
+The compiler routes them to the renderer module, which re-exports them from
+`octane/universal/native` or `octane/universal`. Without the capability these
+imports are a compile error that names it. Lynx does not declare it: its
+background thread cannot read layout synchronously.
+
+The contract is the DOM runtime's (see `docs/tsrx-basics.md`), with a universal
+commit in place of a DOM commit:
+
+- A component's snapshot measures after every commit that rendered it, in one
+  read pass that follows all the layout effects of that commit. A changed
+  snapshot schedules an urgent update, as a layout effect's state update does,
+  so it has rendered when `flushUniversalSync` returns. Measurements skip hidden
+  Activity and retained Suspense content, and errors go to the nearest
+  `@catch`.
+- `setLayoutSnapshotTiming('frame')` measures in the layout queue's
+  `readLayout` pass instead and commits changed snapshots in its `writeLayout`
+  pass. Use it when the host lays out after the commit but before the next
+  frame. `flushUniversalAct` runs the queue while snapshots wait for it.
+  Snapshots already waiting for a frame when the timing changes still measure
+  in that frame.
+- `getPhase()` returns `READ` in a `readLayout` task and a measurement. It
+  returns `WRITE` in a `writeLayout` task and during a commit: host mutations,
+  refs, lifecycle callbacks, insertion and layout effects, and a root's
+  unmount. Renders, passive effects and event handlers are `IDLE`.
+- `flushUniversalSync` called from a `readLayout` task does not commit there;
+  its updates commit in the microtask after the queue.
+
+There is one layout queue per app. The DOM runtime and every universal entry
+export the same queue, so DOM and universal reads share one read pass, and a
+native adapter that batches host layout work should queue it there. The
+timing setting and `getPhase` are per runtime: the universal ones see universal
+commits, and the DOM ones see DOM commits.
 
 ## 10. Invariants
 

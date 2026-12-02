@@ -84,6 +84,7 @@ import {
 	forEachRuntimeAstChild,
 	isIdentifierReference,
 	UNIVERSAL_COMPILER_RUNTIME_IMPORTS,
+	UNIVERSAL_LAYOUT_RUNTIME_IMPORTS,
 	UNIVERSAL_THREAD_RUNTIME_IMPORTS,
 } from './compile-universal.js';
 import {
@@ -12739,6 +12740,8 @@ function compileInternal(
 								module: renderer.module,
 								imported: UNIVERSAL_COMPILER_RUNTIME_IMPORTS,
 							},
+							// Accepted only with the layout-snapshot capability.
+							{ module: renderer.module, imported: UNIVERSAL_LAYOUT_RUNTIME_IMPORTS },
 						],
 						__rendererBoundariesLowered: true,
 						__universal: universal,

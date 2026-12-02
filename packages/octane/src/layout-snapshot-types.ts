@@ -17,3 +17,6 @@ export interface LayoutSnapshotOptionsWithInitial<T> {
 	/** Defaults to `Object.is`. */
 	equal?: (previous: T, next: T) => boolean;
 }
+
+/** When `useLayoutSnapshot` measures; see `setLayoutSnapshotTiming`. */
+export type LayoutSnapshotTiming = 'commit' | 'frame';
