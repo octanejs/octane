@@ -316,7 +316,9 @@ when the authored module imports them.
 
 The layout phase API is optional in the same way: `RenderingPhase`, `getPhase`,
 `readLayout`, `writeLayout`, and `flushLayoutSync`. Every module that imports it
-calls the adapter, so the adapter owns the app's one queue and phase. Follow the
+calls the adapter, so the adapter owns the app's one queue and phase. Type-only
+imports of `RenderingPhase` resolve to the adapter too, so it exports
+`RenderingPhase` as both a value and a type. Follow the
 [DOM runtime's contract](./tsrx-basics.md#batched-layout-reads-and-writes):
 each pass runs every queued read, then every queued write, and a task that
 another task queues waits for the next pass. `useLayoutSnapshot` measures in a

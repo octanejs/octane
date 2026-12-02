@@ -37,6 +37,7 @@ const RUNTIME_TYPES = new Map([
 	['LinkedStateOptions', 'LinkedStateOptions'],
 	['LayoutSnapshotOptions', 'LayoutSnapshotOptions'],
 	['LayoutSnapshotOptionsWithInitial', 'LayoutSnapshotOptionsWithInitial'],
+	['RenderingPhase', 'RenderingPhase'],
 	['OctaneNode', 'ValdiChild'],
 	['ReactNode', 'ValdiChild'],
 	['FunctionComponent', 'ValdiComponent'],
