@@ -300,7 +300,10 @@ globalThis.renderedValue = container.children[0].props.value;
 				),
 			),
 		).toBe(false);
-		expect(output).not.toMatch(/\b(?:document|window|MutationObserver|HTMLElement)\b/);
+		// A free DOM global throws on a host without one. Host-neutral code probes an
+		// optional host API as a property of globalThis instead, as the layout
+		// queue's frame check reads a hidden page's `document.visibilityState`.
+		expect(output).not.toMatch(/(?<![.\w$])(?:document|window|MutationObserver|HTMLElement)\b/);
 	});
 
 	it('keeps a DOM-only public root independent of universal renderer modules', async () => {

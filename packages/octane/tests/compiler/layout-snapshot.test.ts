@@ -1,5 +1,10 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { compile } from 'octane/compiler';
+
+const { parseModule } = createRequire(import.meta.url)('@tsrx/core') as {
+	parseModule(source: string, filename: string): { body: any[] };
+};
 
 describe('layout snapshots in Strong mode', () => {
 	it('allows committed ref reads and an options object', () => {
@@ -157,7 +162,70 @@ export function App() @{ const value = useLayoutSnapshot(() => 1); <div>{value a
 		],
 	] as const)('rejects %s with a named diagnostic', (_name, renderer) => {
 		expect(() => compile(source, '/src/App.tsrx', { renderer, hmr: false })).toThrow(
-			/useLayoutSnapshot.*(?:universal renderer implementation|Valdi writer implementation)/,
+			/useLayoutSnapshot.*(?:capabilities: \["layout-snapshot"\]|Valdi writer implementation)/,
 		);
+	});
+
+	it.each(['getPhase', 'readLayout', 'setLayoutSnapshotTiming'])(
+		'rejects %s on a universal renderer without the layout-snapshot capability',
+		(name) => {
+			const imported = `import { ${name} } from 'octane';
+export function App() @{ <div value={${name} as unknown} /> }`;
+			expect(() =>
+				compile(imported, '/src/App.tsrx', {
+					renderer: { id: 'object', module: 'octane/universal', target: 'universal' },
+					hmr: false,
+				}),
+			).toThrow(`runtime import "${name}" requires renderer capabilities: ["layout-snapshot"]`);
+		},
+	);
+});
+
+describe('layout snapshots on a universal renderer with the layout-snapshot capability', () => {
+	const renderer = {
+		id: 'object',
+		module: '@test/object-renderer',
+		target: 'universal',
+		capabilities: ['layout-snapshot'],
+	} as const;
+
+	it.each([false, true])('imports the layout API from the renderer module (hmr: %s)', (hmr) => {
+		const source = `import {
+	RenderingPhase,
+	flushLayoutSync,
+	getPhase,
+	readLayout,
+	setLayoutSnapshotTiming,
+	useLayoutSnapshot,
+	useRef,
+	writeLayout,
+} from 'octane';
+export function App() @{
+	const ref = useRef(null);
+	const value = useLayoutSnapshot(() => ref.current?.width);
+	const read = () => readLayout(() => writeLayout(() => flushLayoutSync()));
+	<view ref={ref} value={value} phase={getPhase() === RenderingPhase.READ} read={read} timing={setLayoutSnapshotTiming} />
+}`;
+		const { code } = compile(source, '/src/App.tsrx', { renderer, hmr });
+		const modules = new Map<string, string>();
+		for (const statement of parseModule(code, '/dist/App.js').body) {
+			if (statement.type !== 'ImportDeclaration') continue;
+			for (const specifier of statement.specifiers) {
+				if (specifier.type === 'ImportSpecifier') {
+					modules.set(specifier.imported.name, statement.source.value);
+				}
+			}
+		}
+		for (const name of [
+			'RenderingPhase',
+			'flushLayoutSync',
+			'getPhase',
+			'readLayout',
+			'setLayoutSnapshotTiming',
+			'useLayoutSnapshot',
+			'writeLayout',
+		]) {
+			expect(modules.get(name), name).toBe('@test/object-renderer');
+		}
 	});
 });

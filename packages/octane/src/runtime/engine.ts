@@ -34,6 +34,7 @@ import {
 	type RenderingPhase,
 } from '../layout-phases.js';
 import { hasPendingHostBudget } from '../host-budget.js';
+import type { LayoutSnapshotTiming } from '../layout-snapshot-types.js';
 import {
 	__profileEffect,
 	__profileRootRolledBack,
@@ -415,8 +416,7 @@ interface LayoutFrameQueue {
 export let FRAME_SNAPSHOT_DRIVER: (LayoutFrameQueue & { pending: LayoutSnapshots | null }) | null =
 	null;
 
-/** When `useLayoutSnapshot` measures. */
-export type LayoutSnapshotTiming = 'commit' | 'frame';
+export type { LayoutSnapshotTiming };
 
 /**
  * Choose when every `useLayoutSnapshot` in the document measures.
