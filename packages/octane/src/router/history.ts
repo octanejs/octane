@@ -40,7 +40,8 @@ function read(raw: unknown, fallbackIndex: number): { key: string; index: number
 
 export function createBrowserHistory(): RouterHistory {
 	const href = () => window.location.pathname + window.location.search + window.location.hash;
-	let index = read(window.history.state, 0).index;
+	const loaded = read(window.history.state, 0);
+	let index = loaded.index;
 	const write = (method: 'pushState' | 'replaceState', to: string, state: unknown) => {
 		if (method === 'pushState') index++;
 		const key = nextKey();
@@ -48,6 +49,10 @@ export function createBrowserHistory(): RouterHistory {
 		window.history[method](stored, '', to);
 		return { href: href(), key, index, state };
 	};
+	// No router wrote the entry the page loaded on, so `read` gives it the
+	// 'default' key. Stamp it, so a back navigation to it reads its own index
+	// rather than the current one and can be undone when cancelled.
+	if (loaded.key === 'default') write('replaceState', href(), loaded.state);
 	return {
 		current() {
 			const s = read(window.history.state, index);

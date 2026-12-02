@@ -4,6 +4,7 @@ import { renderToString } from 'octane/server';
 import * as RouterModule from 'octane/router';
 import {
 	RouterProvider,
+	createBrowserHistory,
 	createMemoryHistory,
 	createRouter,
 	notFound,
@@ -304,6 +305,36 @@ describe('octane/router features', () => {
 		await act(() => router!.navigate('/'));
 		await settle();
 		expect(router!.location$.get().pathname).toBe('/');
+	});
+
+	it('undoes a blocked browser Back to the initial entry, which keeps its URL and state', async () => {
+		// A fresh page load: an entry the router never wrote, carrying the app's own state.
+		window.history.replaceState('app state', '', '/');
+		const length = window.history.length;
+		await mount('/', { history: createBrowserHistory() });
+		expect(window.history.length).toBe(length);
+		expect(window.location.pathname).toBe('/');
+		expect(router!.location$.get().state).toBe('app state');
+		await act(() => router!.navigate('/list'));
+		await settle();
+
+		const unblock = router!.block(() => true);
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/list');
+		expect(router!.location$.get().pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
+
+		unblock();
+		window.history.back();
+		await settle();
+		expect(window.location.pathname).toBe('/');
+		expect(router!.location$.get().state).toBe('app state');
+		expect($('.home')).not.toBeNull();
+		window.history.forward();
+		await settle();
+		expect(window.location.pathname).toBe('/list');
+		expect($('.list')).not.toBeNull();
 	});
 
 	it('submits a Form to the route action and revalidates the active loaders', async () => {
