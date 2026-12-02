@@ -35,6 +35,13 @@ export interface IndependentHydrateActivationContext {
 	readonly manifest: IndependentHydrateManifest;
 	readonly captures: readonly unknown[];
 	readonly intents: readonly HydrationReplayIntent[];
+	/**
+	 * The activator calls this once, after the island's first commit has run its
+	 * mount effects and before captured input replays. It dispatches
+	 * `octane:hydrated` on `element`, the event an independent island fires where
+	 * an ordinary `<Hydrate>` calls `onHydrated`.
+	 */
+	readonly hydrated: () => void;
 	readonly signalOwner?: SignalOwner;
 	/** Initial document history shared with the matching server renderer. */
 	readonly initialDocumentSignals?: ScopeSeed;
@@ -250,6 +257,8 @@ export function registerIndependentHydrationIsland(
 										manifest,
 										captures: manifest.captures.map((value) => decodeSignalValue(value)),
 										intents: replays,
+										hydrated: () =>
+											element.dispatchEvent(new Event('octane:hydrated', { bubbles: true })),
 										...(signalOwner === undefined ? {} : { signalOwner }),
 										...(initialDocumentSignals === undefined ? {} : { initialDocumentSignals }),
 									}),
