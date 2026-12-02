@@ -4,10 +4,12 @@ import { defineResource } from '../../_shared/scoped-effects/index.tsrx';
 /**
  * Restores this device's saved watchlist into the Apollo reactive variable once
  * the client runs. The server and hydration render the empty list, and
- * `WatchlistButton` writes each change back.
+ * `WatchlistButton` writes each change back. It restores at layout time, before
+ * the hydration commit syncs `useHydrated`, so `data-app-ready` turns true in
+ * the same update that shows the saved titles.
  */
 export const storedWatchlist = defineResource<{ watchlist: ReactiveVar<string[]> }, void>({
-	timing: 'passive',
+	timing: 'layout',
 	create({ watchlist }) {
 		try {
 			const stored: unknown = JSON.parse(localStorage.getItem('cinebase:watchlist') ?? '[]');
