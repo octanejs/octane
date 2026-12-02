@@ -337,6 +337,14 @@ function preparePackedExample(tempRoot, archives, canary) {
 		},
 		recursive: true,
 	});
+	// Examples import shared example modules by relative path, as
+	// `../../_shared/…` from `src/`. Keep that path valid beside the consumer;
+	// the Octane plugin dedupes `octane`, so those modules resolve it from the
+	// consumer's packed install.
+	const sharedDirectory = path.join(REPO_ROOT, 'examples', '_shared');
+	if (existsSync(sharedDirectory)) {
+		cpSync(sharedDirectory, path.join(tempRoot, '_shared'), { recursive: true });
+	}
 
 	const manifestPath = path.join(consumerDirectory, 'package.json');
 	const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
