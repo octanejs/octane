@@ -5,6 +5,7 @@ import {
 	createMemoryHistory,
 	createRouter,
 	route,
+	type LoaderContext,
 	type Router,
 } from 'octane/router';
 import { installTestClock, type TestClock } from 'octane/testing';
@@ -47,7 +48,8 @@ describe('octane/router client core', () => {
 
 	/** Loads that settle only when a test says so, logged in start order. */
 	function loads() {
-		const log: { key: string; signal: AbortSignal; settled: boolean }[] = [];
+		const log: { key: string; signal: AbortSignal; settled: boolean; at: string; cause: string }[] =
+			[];
 		const pending = new Map<string, Deferred<object>>();
 		const settle = (key: string) => {
 			let d = pending.get(key);
@@ -59,9 +61,9 @@ describe('octane/router client core', () => {
 			id === 'org' ? `org:${org}` : id === 'project' ? `project:${org}/${project}` : `task:${task}`;
 		const loader =
 			(id: string) =>
-			({ params, signal }: { params: Args; signal: AbortSignal }) => {
+			({ params, signal, location, cause }: LoaderContext) => {
 				const key = keyOf(id, params);
-				const entry = { key, signal, settled: false };
+				const entry = { key, signal, settled: false, at: location.href, cause };
 				log.push(entry);
 				return settle(key).promise.then((v) => ((entry.settled = true), v));
 			};
@@ -206,6 +208,22 @@ describe('octane/router client core', () => {
 		await data.resolve('task', { task: '5' });
 		expect($('.task')?.textContent).toBe('Task 5');
 		expect(four.signal.aborted || four.settled).toBe(true);
+	});
+
+	it('reloads the layouts for the page after a shallow navigation supersedes a waiting one', async () => {
+		const { data } = await atTask3();
+		await click('l-4');
+		await act(() => router!.navigate('/org/1/project/2/task/3?panel=1', { shallow: true }));
+		await data.resolve('task', { task: '4' });
+		holds('Task 3');
+		void router!.refreshAll();
+		await act(() => clock.advance(0));
+		const page = '/org/1/project/2/task/3';
+		expect(data.log.slice(4).map((l) => [l.key, l.at, l.cause])).toEqual([
+			['org:1', page, 'enter'],
+			['project:1/2', page, 'enter'],
+			['task:3', page, 'enter'],
+		]);
 	});
 
 	it('starts all of a cold navigation’s loaders in one tick', async () => {
