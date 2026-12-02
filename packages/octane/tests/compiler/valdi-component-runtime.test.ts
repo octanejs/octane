@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { compile } from 'octane/compiler';
+import { resolveRendererForFile } from 'octane/compiler/renderers';
 import { compileToVolarMappings, compileTypesInspection } from 'octane/compiler/volar';
 import ts from 'typescript';
 
@@ -17,6 +18,38 @@ const source = `import { useEffect } from 'octane';
 export function Scene() @{ useEffect(() => {}); <view /> }`;
 
 describe('Valdi component runtime capability', () => {
+	it.each(['useLazyRef', 'flushSync'])('rejects an unavailable %s even when aliased', (name) => {
+		const { id, ...entry } = renderer;
+		const filename = '/src/scene.ts';
+		const restricted = resolveRendererForFile(
+			{
+				default: id,
+				registry: { [id]: { ...entry, validation: { forbiddenRuntimeImports: [name] } } },
+			},
+			filename,
+		);
+		const input = `import { ${name} as api } from 'octane'; export const value = api;`;
+		expect(() => compile(input, filename, { renderer: { ...restricted } })).toThrow(
+			`runtime import "${name}" has no Valdi writer implementation`,
+		);
+		expect(compile(input, filename, { renderer }).diagnostics).toEqual([]);
+		const typeOnly = `import type { ${name} } from 'octane'; export type Api = typeof ${name};`;
+		expect(
+			compile(typeOnly, filename, { renderer: { ...restricted }, output: 'ts' }).diagnostics,
+		).toEqual([]);
+	});
+
+	it('rejects an implicit adapter hook but allows a local hook of the same name', () => {
+		const options = {
+			renderer: { ...renderer, validation: { forbiddenRuntimeImports: ['useLazyRef'] } },
+		};
+		const input = 'export function Scene() @{ useLazyRef(() => 0); <view /> }';
+		const filename = '/src/Scene.tsrx';
+		expect(() => compile(input, filename, options)).toThrow('hook "useLazyRef" is not supported');
+		const local = 'function useLazyRef(init) { return init(); }';
+		expect(compile(local + input, filename, options).diagnostics).toEqual([]);
+	});
+
 	it('rejects a switch arm exit that would skip closing the surrounding host', () => {
 		const source = `export function Scene(props) @{
 			<view>@switch (props.kind) {
@@ -87,15 +120,19 @@ describe('Valdi component runtime capability', () => {
 		).toEqual([]);
 	});
 
-	it('projects component values and native child types into both authoring views', () => {
+	it.each([false, true])('projects adapter types with suspense-props enabled: %s', (enabled) => {
 		const input = `import { createContext, useContext, useEffect, memo as cache, useInitialValue } from 'octane';
 import type { Context, OctaneNode } from 'octane';
+import type { SuspenseProps as Props } from 'octane';
+export type BoundaryProps = Props;
 const Theme: Context<string> = createContext('light');
 export const Scene = cache(function Scene(props: { children?: OctaneNode }) @{ const theme = useContext(Theme); const first = useInitialValue(theme); useEffect(() => {}); <view>{props.children}{first}</view> });`;
 		const { id, ...entry } = renderer;
+		const capabilities = enabled ? [...entry.capabilities, 'suspense-props'] : entry.capabilities;
+		const adapter = { ...entry, capabilities };
 		const options = {
 			renderers: {
-				registry: { [id]: entry },
+				registry: { [id]: adapter },
 				rules: [{ include: '**/*.native.tsrx', renderer: id }],
 			},
 		};
@@ -118,6 +155,12 @@ export const Scene = cache(function Scene(props: { children?: OctaneNode }) @{ c
 					: [];
 			});
 		};
+		const propsImport = [enabled ? renderer.module : 'octane', 'SuspenseProps', 'Props'];
+		const typed = compile(input, '/src/Scene.native.tsrx', {
+			renderer: { id, ...adapter },
+			output: 'ts',
+		});
+		expect(imports(typed.code)).toContainEqual(propsImport);
 		for (const project of [compileToVolarMappings, compileTypesInspection]) {
 			const result = project(input, '/src/Scene.native.tsrx', options);
 			expect(imports(result.code)).toEqual([
@@ -128,6 +171,7 @@ export const Scene = cache(function Scene(props: { children?: OctaneNode }) @{ c
 				[renderer.module, 'memo', 'cache'],
 				[renderer.module, 'Context', 'Context'],
 				[renderer.module, 'ValdiChild', 'OctaneNode'],
+				propsImport,
 			]);
 		}
 	});

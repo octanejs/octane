@@ -326,6 +326,15 @@ read pass, and `getPhase` reports the adapter's own commits as `WRITE`. Valdi
 completes the layout of one frame's writes before the next frame's callback
 runs, so the queue needs no layout-complete signal from the host.
 
+If an adapter lacks an API, list its exported name in
+`validation.forbiddenRuntimeImports`. For example, `['useLazyRef', 'flushSync']`
+rejects those named value imports from `octane`, including aliases, and the
+implicit `useLazyRef()` hook. Local hooks and type-only imports are still allowed.
+
+If the adapter exports a native `SuspenseProps` type, add `'suspense-props'`
+to its ABI 4 capabilities. TypeScript output and both editor views then resolve
+`import type { SuspenseProps } from 'octane'` against the adapter module.
+
 The adapter supplies the runtime values and compiler-selected helpers. `createValdiChildren(render)` creates a child value that retains
 the authored closure and can be rendered by the adapter under its own component
 scope. Component children, JSX-valued props, and render callbacks use this
