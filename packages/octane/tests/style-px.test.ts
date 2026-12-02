@@ -138,10 +138,11 @@ describe('numeric style px — SSR', () => {
 		expect(html).toContain('--gap:8'); // custom prop → no px
 	});
 
-	it('serialises kebab-case and vendor-prefixed numeric styles with the same px rules', async function () {
+	it('applies the same px rules to camelCase, kebab-case and vendor-prefixed styles', async function () {
 		const { html } = await ServerRT.renderToString(server.DynStyle, {
-			s: { 'line-height': 2, 'font-size': 12, WebkitLineClamp: 3 },
+			s: { readingOrder: -2, 'line-height': 2, 'font-size': 12, WebkitLineClamp: 3 },
 		});
+		expect(html).toContain('reading-order:-2;');
 		expect(html).toContain('line-height:2');
 		expect(html).not.toContain('line-height:2px');
 		expect(html).toContain('font-size:12px');

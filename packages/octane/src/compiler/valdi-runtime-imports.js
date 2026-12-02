@@ -68,11 +68,18 @@ export function projectValdiRuntimeImports(ast, renderer, includeValues) {
 		for (const specifier of node.specifiers) {
 			const name = specifier.imported?.name ?? specifier.imported?.value;
 			const typeOnly = node.importKind === 'type' || specifier.importKind === 'type';
-			const target = typeOnly
+			let target = typeOnly
 				? RUNTIME_TYPES.get(name)
 				: includeValues && COMPONENT_VALUES.has(name)
 					? name
 					: undefined;
+			if (
+				typeOnly &&
+				name === 'SuspenseProps' &&
+				renderer.capabilities.includes('suspense-props')
+			) {
+				target = name;
+			}
 			if (target === undefined && !(typeOnly && name === 'JSX' && renderer.intrinsics)) {
 				remaining.push(specifier);
 				continue;

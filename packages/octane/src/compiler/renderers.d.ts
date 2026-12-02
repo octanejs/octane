@@ -19,6 +19,8 @@ export interface OctaneRendererValidationOptions {
 	forbiddenGlobals?: readonly string[];
 	/** Package IDs whose static imports, subpaths, and CommonJS requires are forbidden. */
 	forbiddenImports?: readonly string[];
+	/** Named value imports from octane that the Valdi adapter does not implement. */
+	forbiddenRuntimeImports?: readonly string[];
 	/** Allowed static JSX attributes by host name; `*` supplies shared patterns. */
 	hostProps?: Readonly<Record<string, readonly string[]>>;
 }
