@@ -1,8 +1,6 @@
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 import { describe, it, expect } from 'vitest';
 import { flushSync } from '../src/index.js';
-import { act, flushEffects, mount } from './_helpers';
+import { act, collectGarbage, flushEffects, mount } from './_helpers';
 import {
 	App,
 	InlineModal,
@@ -51,21 +49,7 @@ function observeRange(target: Element, into: WeakRef<Node>[]): void {
 }
 
 function retainedCount(refs: WeakRef<Node>[]): number {
-	let count = 0;
-	for (const ref of refs) if (ref.deref() !== undefined) count++;
-	return count;
-}
-
-// A WeakRef keeps its target alive until the current job ends, so collect on
-// later macrotasks.
-async function collectGarbage(): Promise<void> {
-	setFlagsFromString('--expose-gc');
-	const gc = runInNewContext('gc') as () => void;
-	setFlagsFromString('--no-expose-gc');
-	for (let attempt = 0; attempt < 3; attempt++) {
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		gc();
-	}
+	return refs.filter((ref) => ref.deref() !== undefined).length;
 }
 
 describe('portal', () => {

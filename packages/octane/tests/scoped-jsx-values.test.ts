@@ -1,5 +1,3 @@
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as ServerRuntime from 'octane/server';
 
@@ -13,7 +11,7 @@ import {
 	type ElementDescriptor,
 } from '../src/index.js';
 import { createScopedElement, createScopedValue } from '../src/internal/client.js';
-import { act, mount } from './_helpers.js';
+import { act, collectGarbage, mount } from './_helpers.js';
 import { loadCompiledFixtureSource, loadServerFixture } from './_server-fixture.js';
 import * as tsx from './_fixtures/scoped-jsx-values.tsx';
 import {
@@ -1521,18 +1519,6 @@ it('allows later inherited setters to write copied children before deferral', ()
 		delete (Object.prototype as Record<string, unknown>)[property];
 	}
 });
-
-// A WeakRef keeps its target alive until the current job ends, so collect on
-// later macrotasks.
-async function collectGarbage(): Promise<void> {
-	setFlagsFromString('--expose-gc');
-	const gc = runInNewContext('gc') as () => void;
-	setFlagsFromString('--no-expose-gc');
-	for (let attempt = 0; attempt < 3; attempt++) {
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		gc();
-	}
-}
 
 // Open, weakly observe, and close the disclosure. Kept out of async frames so
 // no strong local outlives the call.

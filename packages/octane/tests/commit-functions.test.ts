@@ -4,10 +4,11 @@
 // DOM, memo bail-outs and event dispatch observe when a render is dropped.
 import { afterEach, describe, expect, it } from 'vitest';
 import { createElement, createRoot, flushSync, startTransition } from '../src/index.js';
-import { act } from './_helpers';
+import { act, collectGarbage } from './_helpers';
 import {
 	CommitCallback,
 	CommitError,
+	CountedRows,
 	Held,
 	HeldDescriptor,
 	HeldSpread,
@@ -30,6 +31,11 @@ function host(): HTMLElement {
 afterEach(() => {
 	for (const container of containers.splice(0)) container.remove();
 });
+
+// Kept out of async frames so no strong local outlives the call.
+function observe(container: HTMLElement, selector: string): WeakRef<Element> {
+	return new WeakRef(container.querySelector(selector)!);
+}
 
 describe('commit functions', () => {
 	it('leaves the committed DOM after a dropped transition, and a later urgent update still writes', async () => {
@@ -279,6 +285,22 @@ describe('commit functions', () => {
 			['B', 'B', ''],
 			['C', '', 'C'],
 		]);
+		root.unmount();
+	});
+
+	it('releases a removed row after its update committed', async () => {
+		const container = host();
+		const root = createRoot(container);
+		const rows = (...labels: string[]) => labels.map((label) => ({ id: label[0], label }));
+		flushSync(() => root.render(CountedRows, { rows: rows('a0', 'b0') }));
+		flushSync(() => root.render(CountedRows, { rows: rows('a0', 'b1') }));
+		const removed = observe(container, '[data-row="b"]');
+		// The count is the one binding the removal changes, and the next commit
+		// can reuse whatever the row's update left behind.
+		flushSync(() => root.render(CountedRows, { rows: rows('a0') }));
+		expect(container.querySelector('#row-count')!.textContent).toBe('1');
+		await collectGarbage();
+		expect(removed.deref()).toBeUndefined();
 		root.unmount();
 	});
 
