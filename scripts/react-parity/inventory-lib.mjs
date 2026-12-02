@@ -334,6 +334,8 @@ function staticValue(tokens, start, end, pairs) {
 		if (token.value === 'null') return null;
 		if (token.value === 'undefined') return undefined;
 	}
+	if (end - start === 2 && tokens[start].value === '-' && tokens[start + 1].type === 'number')
+		return -staticValue(tokens, start + 1, end, pairs);
 	if (tokens[start]?.value === '[' && pairs.get(start) === end - 1) {
 		return splitElements(tokens, start + 1, end - 1).map(([itemStart, itemEnd]) =>
 			staticValue(tokens, itemStart, itemEnd, pairs),
@@ -360,15 +362,23 @@ function formatEachValue(value, specifier) {
 	return String(value);
 }
 
+const hasUnknownValue = (value) =>
+	value === UNKNOWN_STATIC_VALUE || (Array.isArray(value) && value.some(hasUnknownValue));
+
+// Null when the title formats a value the scanner could not read.
 function substituteEachTitle(pattern, row, rowIndex) {
 	const values = Array.isArray(row) ? [...row] : [row];
 	let valueIndex = 0;
-	return pattern.replace(/%%|%([sdifjop#])/g, (match, specifier) => {
+	let known = true;
+	const title = pattern.replace(/%%|%([sdifjop#])/g, (match, specifier) => {
 		if (match === '%%') return '%';
 		if (specifier === '#') return String(rowIndex);
 		if (valueIndex >= values.length) return match;
-		return formatEachValue(values[valueIndex++], specifier);
+		const value = values[valueIndex++];
+		known &&= !hasUnknownValue(value);
+		return known ? formatEachValue(value, specifier) : match;
 	});
+	return known ? title : null;
 }
 
 function taggedTemplateRows(token) {

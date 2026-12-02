@@ -122,6 +122,20 @@ describe('extractTestCases', () => {
 		assert.equal(matrix[0].parameterization.confidence, 'exact');
 	});
 
+	test('expands each titles only from values the scanner can read', () => {
+		const titles = (source) => extractTestCases(source).map((testCase) => testCase.title);
+
+		assert.deepEqual(titles(`test.each([-1, 2])('skew %i', () => {});`), ['skew -1', 'skew 2']);
+		assert.deepEqual(
+			titles(`test.each([['form', Form], ['submitter', -Infinity]])('through %s', () => {});`),
+			['through form', 'through submitter'],
+		);
+		assert.deepEqual(
+			titles(`test.each([[FLAG, 'e'], [[1, other], 'w']])('%i %s, %s %o', () => {});`),
+			[null, null],
+		);
+	});
+
 	test('multiplies registrations inside a static describe.each matrix', () => {
 		const cases = extractTestCases(`
 			describe.each(['button', 'input'])('%s', tag => {
