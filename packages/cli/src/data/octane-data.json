@@ -7806,6 +7806,11 @@
       "message": "useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.",
       "runtime": ["client", "server"],
       "status": "active"
+    },
+    "375": {
+      "message": "%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
+      "runtime": ["client"],
+      "status": "active"
     }
   },
   "strongDiagnostics": {
