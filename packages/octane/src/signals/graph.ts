@@ -1292,7 +1292,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 					? untrack(() => pure(() => (value as (previous: T) => T)(previous)))
 					: value;
 			if (!Object.is(previous, next) && !this.isEqual(previous, next)) {
-				if (journal !== undefined && !journal.has(this)) journal.set(this, previous);
+				if (journal !== undefined && !journal.has(this)) journal.add(this, previous);
 				writeValue(this, next);
 				if (signalMode & CHANGE_OBSERVED) reportChange(this, 'change');
 				this.owner.trace('write', this);
@@ -1304,7 +1304,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 			const slot = this.pending;
 			if (slot !== undefined && restoring !== ROLLING_BACK) {
 				if (journal !== undefined && !journal.has(slot))
-					journal.set(slot, strictValue(refreshNode(slot.shadow!), this.key));
+					journal.add(slot, strictValue(refreshNode(slot.shadow!), this.key));
 				pending!.rebase(this, value);
 			}
 		} finally {
@@ -2490,7 +2490,7 @@ function writeCell<T>(cell: PlainCell<T>, value: T | ((previous: T) => T)): void
 			untrack(() => cellEquals!.get(cell)!(cell.last, next))
 		)
 	) {
-		if (journal !== undefined && !journal.has(cell)) journal.set(cell, cell.last);
+		if (journal !== undefined && !journal.has(cell)) journal.add(cell, cell.last);
 		cell.last = next;
 		cell.revision++;
 		inputVersion++;
@@ -2517,12 +2517,45 @@ Object.defineProperties(PlainCell.prototype, {
 	depsTail: { value: undefined },
 });
 
+type JournalNode = ScopedNode | PlainCell | PendingSlotLike;
+type JournalEntry = { node: JournalNode; previous: unknown; next: unknown };
+
 /**
  * The open transaction's journal: each writable signal it changed, in the order
  * of its first change, and the value it had before. Writes leave their fast
  * paths while WRITE_JOURNALED is set, so only a transaction's writes record.
  */
-let journal: Map<ScopedNode | PlainCell | PendingSlotLike, unknown> | undefined;
+class Journal {
+	declare readonly entries: JournalEntry[];
+	declare private nodes: Set<JournalNode> | undefined;
+
+	constructor() {
+		this.entries = [];
+		this.nodes = undefined;
+	}
+
+	has(node: JournalNode): boolean {
+		const nodes = this.nodes;
+		if (nodes !== undefined) return nodes.has(node);
+		const entries = this.entries;
+		for (let i = 0; i < entries.length; i++) if (entries[i].node === node) return true;
+		return false;
+	}
+
+	add(node: JournalNode, previous: unknown): void {
+		const entries = this.entries;
+		// Small edits can check the journal directly. Bound the scan when a batch grows.
+		let nodes = this.nodes;
+		if (entries.length === 8) {
+			nodes = this.nodes = new Set();
+			for (const entry of entries) nodes.add(entry.node);
+		}
+		nodes?.add(node);
+		entries.push({ node, previous, next: undefined });
+	}
+}
+
+let journal: Journal | undefined;
 /**
  * While a transaction restores values a write compares by identity alone. An
  * undo or redo is an urgent write; a rollback also leaves pending values alone.
@@ -2539,7 +2572,7 @@ const ROLLING_BACK = 2;
  */
 export function signalTransaction<T>(write: () => T): SignalTransaction<T> {
 	const parent = journal;
-	const own: Map<ScopedNode | PlainCell | PendingSlotLike, unknown> = (journal = new Map());
+	const own = (journal = new Journal());
 	setSignalMode(WRITE_JOURNALED, true);
 	startSignalBatch();
 	try {
@@ -2551,27 +2584,33 @@ export function signalTransaction<T>(write: () => T): SignalTransaction<T> {
 			// Restoring records nothing: what the parent had before is still current.
 			journal = undefined;
 			setSignalMode(WRITE_JOURNALED, false);
-			restore([...own].reverse(), ROLLING_BACK);
+			restore(own.entries, 'rollback');
 			throw error;
 		} finally {
 			journal = parent;
 			setSignalMode(WRITE_JOURNALED, parent !== undefined);
 		}
 		const changes: SignalChange[] = [];
-		for (const [node, previous] of own) {
-			if (parent !== undefined && !parent.has(node)) parent.set(node, previous);
+		// Compact the journal into a private replay list, skipping pending and canceled
+		// writes. Only the entries survive commit, independent of the public changes.
+		const replay = own.entries;
+		for (const entry of replay) {
+			const { node, previous } = entry;
+			if (parent !== undefined && !parent.has(node)) parent.add(node, previous);
 			if (!(node instanceof PlainCell || isScopedNode(node))) continue;
 			const next = node.last;
-			if (!Object.is(previous, next))
+			if (!Object.is(previous, next)) {
 				changes.push({ signal$: node as unknown as WritableSignal<unknown>, previous, next });
+				entry.next = next;
+				replay[changes.length - 1] = entry;
+			}
 		}
-		const undo = changes.map((change) => [change.signal$, change.previous] as const).reverse();
-		const redo = changes.map((change) => [change.signal$, change.next] as const);
+		if (replay.length !== changes.length) replay.length = changes.length;
 		return {
 			value,
 			changes,
-			undo: () => signalBatch(() => restore(undo, RESTORING)),
-			redo: () => signalBatch(() => restore(redo, RESTORING)),
+			undo: () => signalBatch(() => restore(replay, 'undo')),
+			redo: () => signalBatch(() => restore(replay, 'redo')),
 		};
 	} finally {
 		endSignalBatch();
@@ -2583,17 +2622,18 @@ export function signalTransaction<T>(write: () => T): SignalTransaction<T> {
  * and put back each pending transition value a rollback recorded, if its
  * transition is still pending.
  */
-function restore(
-	entries: readonly (readonly [unknown, unknown])[],
-	mode: typeof RESTORING | typeof ROLLING_BACK,
-): void {
-	restoring = mode;
+function restore(entries: readonly JournalEntry[], mode: 'undo' | 'redo' | 'rollback'): void {
+	restoring = mode === 'rollback' ? ROLLING_BACK : RESTORING;
+	const redo = mode === 'redo';
 	try {
-		for (const [key, value] of entries) {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[redo ? i : entries.length - 1 - i];
+			const key = entry.node;
+			const value = redo ? entry.next : entry.previous;
 			if (key instanceof PlainCell || isScopedNode(key)) {
 				if (!key.owner.retired) key.set(() => value);
 			} else {
-				keyed!.restorePending(key as PendingSlotLike, value);
+				keyed!.restorePending(key, value);
 			}
 		}
 	} finally {
