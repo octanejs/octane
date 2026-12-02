@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/mcp-server",
-  "version": "0.3.15",
+  "version": "0.3.16",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"

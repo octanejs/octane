@@ -1,5 +1,23 @@
 # @octanejs/sanity-logos
 
+## 0.1.29
+
+### Patch Changes
+
+- Updated dependencies [b81fa19]
+- Updated dependencies [036063e]
+- Updated dependencies [513a809]
+- Updated dependencies [7418b57]
+- Updated dependencies [e833687]
+- Updated dependencies [457ac5f]
+- Updated dependencies [3baf57f]
+- Updated dependencies [26cfcb9]
+- Updated dependencies [3435626]
+- Updated dependencies [199e5a5]
+- Updated dependencies [ca40c96]
+- Updated dependencies [1c253cb]
+  - octane@0.28.0
+
 ## 0.1.28
 
 ### Patch Changes

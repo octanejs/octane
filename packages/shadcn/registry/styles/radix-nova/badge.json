@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/radix@0.1.81",
+    "@octanejs/radix@0.1.82",
     "class-variance-authority",
     "cn"
   ],

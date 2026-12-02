@@ -1,5 +1,36 @@
 # octane
 
+## 0.28.0
+
+### Minor Changes
+
+- 457ac5f: Add `octane/router`, the data router from the octane/router RFC. Nested code routes use TanStack path syntax, and every match's loader starts in the same tick before rendering. Search params are validated with Standard Schema, loader dependencies are inferred from the search keys a loader reads, and `beforeLoad` supports `redirect()` and `notFound()`. Per-route `pending`, `catch` and `notFound` boundaries come from `octane/router/boundary`. The router adds deferred data, intent, viewport and render preloading, a `staleTime`/`gcTime` match cache, shallow navigation, lifecycle hooks and blockers, scroll restoration, and snapshots. Mutations use route actions with `<Form>`, `useFetcher` and single-flight revalidation. `octane/router/server` adds SSR `load()`, status codes and head, plus `routerScript` seeds that hydration adopts without running a loader, and `handleRouterRequest` for native POST/303 and single-flight JSON.
+
+### Patch Changes
+
+- b81fa19: A removed row or component can now be garbage-collected after an update to it committed. The commit returned that update's pending cells to a shared pool without clearing them, so the pool, or a later template that reused the cells, kept the removed bindings, their DOM and their scope alive.
+- 036063e: A data worker that validates a read's reply or a feed event now checks once that JSON keeps it, in place of walking it twice before sending it to a tab as text.
+- 513a809: A data worker that validates a restored value, a write's reply, a preview, or a read's value it passes on to the other tabs now checks once that JSON keeps the message, in place of walking it twice before sending it to a tab as text. It also writes a read's value for the other tabs as text once, not once per tab.
+- 7418b57: The data worker sends a reply, a restored value, or any other message that JSON keeps exactly to its tabs as JSON text, and the tab parses it. That's faster to receive than a structured clone of the same objects. In Chromium, a tab takes a 20,000-row reply the worker validated in 3.1 ms instead of 5.5 ms. A tab says it reads text when it connects, so a tab from an earlier version still gets objects.
+- e833687: Key the rows of a keyless `@for` under a `descriptorChildren` part by position when a row's element has an empty `key`, such as `<Item key />`, including the elements of a nested `@if` row. Each row had the shared key `true`, so the part saw duplicate keys and the runtime warned. Keyed lists already gave such rows the header key.
+- 3baf57f: Apply the latest attributes and reset defaults to keyed form controls in dormant streamed SSR regions. Compatible controls keep their DOM identity and native edits, and newly disabled fields are excluded from form submission.
+- 26cfcb9: Strong mode treats a signal write as a state update. `.set()` on a handle whose
+  name ends in `$` now reports the same diagnostics as a state setter call: during
+  render (`OCTANE_STRONG_RENDER_STATE_UPDATE`), synchronously in effect setup or a
+  callback ref (`OCTANE_STRONG_EFFECT_STATE_UPDATE`, `OCTANE_STRONG_REF_STATE_UPDATE`),
+  inside a state or signal updater (`OCTANE_STRONG_IMPURE_UPDATER`), and after a
+  request an effect starts without cleanup (`OCTANE_STRONG_EFFECT_DATA_FETCH`). A
+  module function that writes a signal is checked only where a component or hook
+  calls it while rendering, so actions called from event handlers stay valid.
+- 3435626: `installTestClock()` from `octane/testing` takes options:
+
+  - `globals: true`: the clock also owns the app's and its libraries' `setTimeout`, `setInterval`, `requestAnimationFrame`, their clear functions, `Date.now()` and `performance.now()`. One `advance` moves them in time order with Octane's own work, and `uninstall()` restores them.
+  - `shuffle: seed`: host tasks, timers and frames that fall due at the same time run in an order drawn from the seed. Each kind still runs in the order it was scheduled.
+  - `budgetUnits: n`: each host task admits `n` producer units, such as query pulls, stream deliveries and signal publications. `1` is the worst case: every unit waits for the next task.
+- 199e5a5: Start `installTestClock` on a whole millisecond, so timers and intervals report exact elapsed times instead of picking up floating-point error from a fractional `performance.now()` origin.
+- ca40c96: A universal `@for` list whose rows are proven to render only from their item, index and closed-over values now keeps all of its rows without visiting them when its items and those values are unchanged, so a render of its component for unrelated state no longer costs a step per row.
+- 1c253cb: An urgent update scheduled in the same tick as a transition now renders first, without the transition's update, as React does. This applies whether the urgent update is to the transition's own component or to one below it, and also when `flushSync`, `act()` or a discrete event flushes both together. When the transition then suspends inside a revealed boundary, the boundary holds the committed content instead of showing its fallback. For `octane/router`, a layout that reads `useNavigation()` now keeps the current screen during a loading navigation.
+
 ## 0.27.3
 
 ### Patch Changes
