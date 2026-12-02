@@ -31,6 +31,7 @@ const VALIDATION_KEYS = new Set([
 	'allowedTags',
 	'forbiddenGlobals',
 	'forbiddenImports',
+	'forbiddenRuntimeImports',
 	'hostProps',
 	'textHosts',
 	'textParents',
@@ -185,6 +186,13 @@ function normalizeValidation(value, path) {
 			validateModuleId,
 		);
 	}
+	if (value.forbiddenRuntimeImports !== undefined) {
+		validation.forbiddenRuntimeImports = normalizeValidationList(
+			value.forbiddenRuntimeImports,
+			`${path}.forbiddenRuntimeImports`,
+			validateGlobalName,
+		);
+	}
 	if (value.hostProps !== undefined) {
 		validation.hostProps = normalizeHostProps(value.hostProps, `${path}.hostProps`);
 	}
@@ -261,6 +269,9 @@ function normalizeRegistryEntry(id, value, path) {
 			);
 		}
 		validation = normalizeValidation(value.validation, `${path}.validation`);
+		if (validation?.forbiddenRuntimeImports && target !== 'valdi') {
+			throw configError(`${path}.validation.forbiddenRuntimeImports requires a Valdi renderer.`);
+		}
 	}
 
 	if (id === DOM_RENDERER_ID) {

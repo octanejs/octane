@@ -35,6 +35,7 @@ for (const base of [
 	'opacity',
 	'order',
 	'orphans',
+	'readingOrder',
 	'scale',
 	'tabSize',
 	'widows',

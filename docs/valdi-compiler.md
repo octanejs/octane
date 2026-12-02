@@ -314,6 +314,15 @@ wrap a registered descriptor. The adapter handles prop comparison.
 These exports are optional in `ValdiComponentRuntimeAdapter` and required
 when the authored module imports them.
 
+If an adapter lacks an API, list its exported name in
+`validation.forbiddenRuntimeImports`. For example, `['useLazyRef', 'flushSync']`
+rejects both named value imports from `octane`, including aliases. Type-only
+imports are still allowed.
+
+If the adapter exports a native `SuspenseProps` type, add `'suspense-props'`
+to its ABI 4 capabilities. TypeScript output and both editor views then resolve
+`import type { SuspenseProps } from 'octane'` against the adapter module.
+
 The adapter supplies the runtime values and compiler-selected helpers. `createValdiChildren(render)` creates a child value that retains
 the authored closure and can be rendered by the adapter under its own component
 scope. Component children, JSX-valued props, and render callbacks use this
