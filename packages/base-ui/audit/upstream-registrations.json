@@ -22362,8 +22362,14 @@
     "title": "perf: does not rerender menu items unnecessarily"
   },
   {
-    "id": "react-case-v1:4f805030185d4865b821",
-    "source": "packages/react/src/menu/checkbox-item/MenuCheckboxItem.test.tsx:108:7",
+    "id": "react-registration-v1:c69ef7d37b15a0f305db",
+    "source": "packages/react/src/menu/checkbox-item/MenuCheckboxItem.test.tsx:108:7:registration:0",
+    "kind": "it",
+    "title": "adds the state and ARIA attributes when checked"
+  },
+  {
+    "id": "react-registration-v1:2aabca836c95a83a7aaa",
+    "source": "packages/react/src/menu/checkbox-item/MenuCheckboxItem.test.tsx:108:7:registration:1",
     "kind": "it",
     "title": "adds the state and ARIA attributes when checked"
   },
