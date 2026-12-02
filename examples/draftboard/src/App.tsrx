@@ -10,6 +10,7 @@ import {
 	useAbortSignal,
 	useEventListener,
 	useTimeout,
+	useTimer,
 } from '../../_shared/scoped-effects/index.tsrx';
 import { boardURL, readBoardId } from './router';
 import { createFirstShape, createSeededBoard } from './seed';
@@ -104,7 +105,7 @@ export function App() @{
 	);
 	const loadFailurePendingRef = useRef(scenarioIncludes('load-failure'));
 	const saveFailurePendingRef = useRef(scenarioIncludes('save-failure'));
-	const saveTimerRef = useRef<number | null>(null);
+	const saveTimer = useTimer();
 	const saveGenerationRef = useRef(0);
 	const documentRef = useRef<BoardDocument | null>(null);
 	const activeBoardIdRef = useRef<BoardId>(boardId);
@@ -157,9 +158,15 @@ export function App() @{
 		for (const waiter of waiters) waiter.settle('cancelled');
 	}, []);
 
+	const cancelOnClose = useCallback(() => {
+		cancelPersistence('Pending saves cancelled because Draftboard closed.');
+	}, [cancelPersistence]);
+
 	const waitForSavePersistence = useCallback(
 		(record: Omit<PersistenceRecord, 'id'>) => {
 			if (!saveRaceScenario) return Promise.resolve<PersistenceSettlement>('released');
+			// Waiters still pending when Draftboard closes settle as cancelled.
+			lifetime.addEventListener('abort', cancelOnClose, { once: true });
 			return new Promise<PersistenceSettlement>((settle) => {
 				persistenceWaitersRef.current.push({
 					...record,
@@ -169,7 +176,7 @@ export function App() @{
 				publishPendingPersistence();
 			});
 		},
-		[publishPendingPersistence, saveRaceScenario],
+		[cancelOnClose, lifetime, publishPendingPersistence, saveRaceScenario],
 	);
 
 	const releaseOldestPersistence = useCallback(() => {
@@ -186,10 +193,7 @@ export function App() @{
 	// change stays queued until reconnecting arms it again.
 	const armSave = useCallback(
 		(currentDocument: BoardDocument, revision: number) => {
-			if (saveTimerRef.current !== null) {
-				window.clearTimeout(saveTimerRef.current);
-				saveTimerRef.current = null;
-			}
+			saveTimer.cancel();
 			const generation = ++saveGenerationRef.current;
 			const documentToSave = cloneDocument(currentDocument);
 			if (!onlineRef.current) {
@@ -197,16 +201,14 @@ export function App() @{
 				return;
 			}
 			setSyncState('saving');
-			saveTimerRef.current = window.setTimeout(async () => {
+			saveTimer.start(async () => {
 				if (
-					lifetime.aborted ||
 					generation !== saveGenerationRef.current ||
 					revision !== changeRevisionRef.current ||
 					activeBoardIdRef.current !== documentToSave.id
 				) {
 					return;
 				}
-				saveTimerRef.current = null;
 				if (saveFailurePendingRef.current) {
 					saveFailurePendingRef.current = false;
 					setSyncState('error');
@@ -303,7 +305,7 @@ export function App() @{
 				}
 			}
 			++saveGenerationRef.current;
-			if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+			saveTimer.cancel();
 			setLoadState('loading');
 			setDocument(null);
 			setSelectedIds([]);
@@ -392,10 +394,7 @@ export function App() @{
 	useEventListener(window, 'offline', () => {
 		onlineRef.current = false;
 		++saveGenerationRef.current;
-		if (saveTimerRef.current !== null) {
-			window.clearTimeout(saveTimerRef.current);
-			saveTimerRef.current = null;
-		}
+		saveTimer.cancel();
 		cancelPersistence('Pending saves cancelled while Draftboard is offline.');
 		setOnline(false);
 		armPendingSave();

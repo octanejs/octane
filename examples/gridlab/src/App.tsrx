@@ -1,10 +1,6 @@
 import { useCallback, useLinkedState, useRef, useState } from 'octane';
 import { defaultRangeExtractor, useVirtualizer } from '@octanejs/tanstack-virtual';
-import {
-	useAbortSignal,
-	useEventListener,
-	useTimeout,
-} from '../../_shared/scoped-effects/index.tsrx';
+import { useEventListener, useTimeout, useTimer } from '../../_shared/scoped-effects/index.tsrx';
 import {
 	COLUMN_COUNT,
 	MAX_CELL_TEXT_LENGTH,
@@ -159,14 +155,14 @@ export function App() @{
 	const cellValuesRef = useRef<CellValues>({});
 	const composingRef = useRef(false);
 	const skipBlurCommitRef = useRef(false);
-	const debounceTimerRef = useRef<number | null>(null);
-	const requestTimerRef = useRef<number | null>(null);
+	// Sync timers start from events and are dropped on unmount.
+	const debounceTimer = useTimer();
+	const requestTimer = useTimer();
 	const requestGenerationRef = useRef(0);
 	const revisionRef = useRef(0);
 	const dirtyVersionsRef = useRef<DirtyVersions>({});
 	const onlineRef = useRef(navigator.onLine);
 	const storageAvailableRef = useRef(true);
-	const syncActionRef = useRef<() => void>(() => {});
 	const parametersRef = useRef(new URLSearchParams(window.location.search));
 	const loadFailurePendingRef = useRef(
 		parametersRef.current.get('scenario') === 'load-failure' ||
@@ -197,16 +193,9 @@ export function App() @{
 		DRAFT_SOURCE_OPTIONS,
 	);
 
-	// Sync timers start from events; their work must not land after unmount.
-	const lifetime = useAbortSignal();
-
 	const runSync = useCallback(() => {
-		if (lifetime.aborted) return;
-		if (debounceTimerRef.current !== null) {
-			window.clearTimeout(debounceTimerRef.current);
-			debounceTimerRef.current = null;
-		}
-		if (requestTimerRef.current !== null) return;
+		debounceTimer.cancel();
+		if (requestTimer.pending) return;
 		if (!storageAvailableRef.current) {
 			setSyncState('storage-error');
 			return;
@@ -224,9 +213,8 @@ export function App() @{
 
 		const generation = ++requestGenerationRef.current;
 		setSyncState('saving');
-		requestTimerRef.current = window.setTimeout(() => {
-			requestTimerRef.current = null;
-			if (lifetime.aborted || generation !== requestGenerationRef.current) return;
+		requestTimer.start(() => {
+			if (generation !== requestGenerationRef.current) return;
 			if (!onlineRef.current) {
 				setSyncState('offline');
 				return;
@@ -251,11 +239,10 @@ export function App() @{
 			} else {
 				setSyncState('queued');
 				setActivity(`${remaining} newer change${remaining === 1 ? '' : 's'} still queued`);
-				debounceTimerRef.current = window.setTimeout(() => syncActionRef.current(), 350);
+				debounceTimer.start(runSync, 350);
 			}
 		}, 420);
 	}, []);
-	syncActionRef.current = runSync;
 
 	const scheduleSync = useCallback(() => {
 		if (!storageAvailableRef.current) {
@@ -266,10 +253,9 @@ export function App() @{
 			setSyncState('offline');
 			return;
 		}
-		if (requestTimerRef.current !== null) return;
-		if (debounceTimerRef.current !== null) window.clearTimeout(debounceTimerRef.current);
+		if (requestTimer.pending) return;
 		setSyncState('queued');
-		debounceTimerRef.current = window.setTimeout(() => syncActionRef.current(), 180);
+		debounceTimer.start(runSync, 180);
 	}, []);
 
 	const applyValues = useCallback(
@@ -333,13 +319,9 @@ export function App() @{
 	useEventListener(window, 'offline', () => {
 		onlineRef.current = false;
 		setOnline(false);
-		if (debounceTimerRef.current !== null) {
-			window.clearTimeout(debounceTimerRef.current);
-			debounceTimerRef.current = null;
-		}
-		if (requestTimerRef.current !== null) {
-			window.clearTimeout(requestTimerRef.current);
-			requestTimerRef.current = null;
+		debounceTimer.cancel();
+		if (requestTimer.pending) {
+			requestTimer.cancel();
 			requestGenerationRef.current++;
 		}
 		setSyncState(

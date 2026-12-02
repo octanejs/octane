@@ -1,4 +1,4 @@
-import { useEffect, useLinkedState, useRef, useState } from 'octane';
+import { useLinkedState, useRef, useState } from 'octane';
 import {
 	Link,
 	Outlet,
@@ -16,11 +16,7 @@ import {
 	useRouteError,
 	useRouteLoaderData,
 } from '@octanejs/remix-router';
-import {
-	useAfterCommit,
-	useEventListener,
-	useSubscribe,
-} from '../../_shared/scoped-effects/index.tsrx';
+import { useEventListener, useSubscribe } from '../../_shared/scoped-effects/index.tsrx';
 import { composeLoader, mailAction, mailboxLoader, shellLoader } from './data';
 import type {
 	ComposeSnapshot,
@@ -54,6 +50,23 @@ const FOLDER_ICONS: Record<FolderId, string> = {
 const FOLDER_ORDER: FolderId[] = ['inbox', 'starred', 'sent', 'drafts', 'archive', 'outbox'];
 
 const COMPOSE_FETCHER = 'mailroom-compose';
+
+// Each draft gets its own compose fetcher, which the router deletes once the
+// editor stops using it and it is idle. Another draft's result is never read,
+// and an editor mounts with no result.
+function composeFetcherKey(draftId: string): string {
+	return `${COMPOSE_FETCHER}:${draftId}`;
+}
+
+// The outbox can start flushing when the router changes or the browser reconnects.
+function subscribeOutboxTriggers(notify: () => void): () => void {
+	const stop = router.subscribe(() => notify());
+	window.addEventListener('online', notify);
+	return () => {
+		stop();
+		window.removeEventListener('online', notify);
+	};
+}
 
 function withSearch(path: string, search: string): string {
 	return `${path}${search}`;
@@ -98,17 +111,24 @@ function OutboxSync(props: { workspace: WorkspaceSnapshot; online: boolean; sear
 	const fetcher = useFetcher({ key: 'mailroom-outbox-sync' });
 	const queued = props.workspace.outbox[0];
 
-	// SCOPED-EFFECTS-TRIAL: reacts whenever online && queued && fetcher idle holds, including on mount; the router cannot be re-entered from its own notification, so this needs a post-commit "when condition holds" primitive.
-	useEffect(() => {
-		if (!props.online || queued === undefined || fetcher.state !== 'idle') return;
-		fetcher.submit(
-			{ intent: 'flush-outbox', outboxId: queued.id },
-			{
-				method: 'post',
-				action: mailActionURL(props.search),
-			},
-		);
-	}, [props.online, queued?.id, fetcher.state, props.search]);
+	// Flush the oldest queued message while online once the last flush settles:
+	// checked on mount and after the commit that follows each router change or
+	// reconnect, never inside the router's own notification.
+	useSubscribe(
+		subscribeOutboxTriggers,
+		() => {
+			if (!props.online || queued === undefined || fetcher.state !== 'idle') return;
+			fetcher.submit(
+				{ intent: 'flush-outbox', outboxId: queued.id },
+				{
+					method: 'post',
+					action: mailActionURL(props.search),
+				},
+			);
+		},
+		[],
+		{ current: true, afterCommit: true },
+	);
 
 	return (
 		<>
@@ -449,7 +469,8 @@ function Compose() {
 	const data = useLoaderData() as ComposeSnapshot;
 	const location = useLocation();
 	const navigate = useNavigate();
-	const fetcher = useFetcher({ key: COMPOSE_FETCHER });
+	const fetcherKey = composeFetcherKey(data.draft.id);
+	const fetcher = useFetcher({ key: fetcherKey });
 	// Opening a different draft resets the editor.
 	const [to, setTo] = useLinkedState(data.draft.id, () => data.draft.to);
 	const [subject, setSubject] = useLinkedState(data.draft.id, () => data.draft.subject);
@@ -462,16 +483,10 @@ function Compose() {
 	const [online, setOnline] = useState(navigator.onLine);
 	const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 	const lastActionResult = useRef<unknown>(undefined);
-	const after = useAfterCommit();
 	const blocker = useBlocker(
 		({ currentLocation, nextLocation }) =>
 			dirty && !getBypassBlocker() && currentLocation.pathname !== nextLocation.pathname,
 	);
-
-	// SCOPED-EFFECTS-TRIAL: the shared fetcher must be reset (result cleared, in-flight request aborted) on mount and on every draft change; useSubscribe misses the mount and useResource would only wrap this effect.
-	useEffect(() => {
-		fetcher.reset();
-	}, [data.draft.id]);
 
 	useEventListener(window, 'online', () => setOnline(true));
 	useEventListener(window, 'offline', () => setOnline(false));
@@ -499,12 +514,17 @@ function Compose() {
 	// An action's result first appears on the revalidating fetcher and repeats until
 	// the fetcher settles, so act once per result, after the commit that shows it:
 	// navigating from inside the router's own notification would re-enter it.
-	useSubscribe(router.subscribe, (state) => {
-		const result = state.fetchers.get(COMPOSE_FETCHER)?.data as MailActionResult | null | undefined;
-		if (result === undefined || result === lastActionResult.current) return;
-		lastActionResult.current = result;
-		if (result?.ok) after(() => finishAction(result));
-	});
+	useSubscribe(
+		router.subscribe,
+		(state) => {
+			const result = state.fetchers.get(fetcherKey)?.data as MailActionResult | null | undefined;
+			if (result === undefined || result === lastActionResult.current) return;
+			lastActionResult.current = result;
+			if (result?.ok) finishAction(result);
+		},
+		[],
+		{ afterCommit: true },
+	);
 
 	const updateTo = (event: InputEvent & { currentTarget: HTMLInputElement }) => {
 		setTo(event.currentTarget.value);

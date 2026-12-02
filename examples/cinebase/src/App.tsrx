@@ -20,13 +20,6 @@ export interface AppProps {
 	editorialPromise: Promise<Editorial>;
 }
 
-// The server has no window; the listener reads it only when it attaches.
-const browserWindow: { readonly current: Window | null } = {
-	get current() {
-		return window;
-	},
-};
-
 interface NavigationProps {
 	navigate: (href: string, replace?: boolean) => void;
 }
@@ -448,7 +441,7 @@ function Shell(props: AppProps) @{
 	const watchlistIds = useReactiveVar(props.watchlist);
 	const route = parseRoute(path);
 
-	useEventListener(browserWindow, 'popstate', () => setPath(location.pathname + location.search));
+	useEventListener('window', 'popstate', () => setPath(location.pathname + location.search));
 	useResource(storedWatchlist, { watchlist: props.watchlist });
 
 	const navigate = (href: string, replace = false) => {

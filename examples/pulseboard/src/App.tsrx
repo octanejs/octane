@@ -21,11 +21,7 @@ import { ParentSize } from '@octanejs/visx/responsive';
 import { scaleLinear, scalePoint } from '@octanejs/visx/scale';
 import { LinePath } from '@octanejs/visx/shape';
 import { GridRows } from '@octanejs/visx/grid';
-import {
-	useAbortSignal,
-	useEventListener,
-	useTimeout,
-} from '../../_shared/scoped-effects/index.tsrx';
+import { useEventListener, useTimeout, useTimer } from '../../_shared/scoped-effects/index.tsrx';
 import {
 	ACTIVITY_EVENTS,
 	CAMPAIGNS,
@@ -945,10 +941,10 @@ export function App() @{
 	const loadFailurePendingRef = useRef(scenarioSet().has('load-failure'));
 	const refreshFailurePendingRef = useRef(scenarioSet().has('refresh-failure'));
 	const rangeGenerationRef = useRef(0);
-	const rangeTimerRef = useRef<number | null>(null);
+	const rangeTimer = useTimer();
 	const refreshGenerationRef = useRef(0);
 	const mobileNavigationButtonRef = useRef<HTMLButtonElement | null>(null);
-	const unmounted = useAbortSignal();
+	const refreshTimer = useTimer();
 	const normalizedSearchQuery = globalSearchQuery.trim().toLowerCase();
 	const trendPoints = useMemo(() => trendFor(view, range), [view, range]);
 	const searchResults =
@@ -962,10 +958,7 @@ export function App() @{
 
 	useEventListener(window, 'popstate', () => {
 		rangeGenerationRef.current += 1;
-		if (rangeTimerRef.current !== null) {
-			window.clearTimeout(rangeTimerRef.current);
-			rangeTimerRef.current = null;
-		}
+		rangeTimer.cancel();
 		setPendingRange(null);
 		setView(readView());
 		setRange(readRange());
@@ -993,21 +986,16 @@ export function App() @{
 		if (nextRange === range) {
 			if (pendingRange !== null) {
 				rangeGenerationRef.current += 1;
-				if (rangeTimerRef.current !== null) {
-					window.clearTimeout(rangeTimerRef.current);
-					rangeTimerRef.current = null;
-				}
+				rangeTimer.cancel();
 				setPendingRange(null);
 			}
 			return;
 		}
-		if (rangeTimerRef.current !== null) window.clearTimeout(rangeTimerRef.current);
 		const generation = ++rangeGenerationRef.current;
 		setPendingRange(nextRange);
 		const delay = generation % 3 === 1 ? 260 : generation % 3 === 2 ? 150 : 70;
-		rangeTimerRef.current = window.setTimeout(() => {
-			if (unmounted.aborted || generation !== rangeGenerationRef.current) return;
-			rangeTimerRef.current = null;
+		rangeTimer.start(() => {
+			if (generation !== rangeGenerationRef.current) return;
 			setRange(nextRange);
 			setPendingRange(null);
 			history.replaceState(null, '', hrefFor(readView(), nextRange));
@@ -1017,7 +1005,7 @@ export function App() @{
 	const refresh = () => {
 		const generation = ++refreshGenerationRef.current;
 		setRefreshState('refreshing');
-		window.setTimeout(
+		refreshTimer.start(
 			() => {
 				if (generation !== refreshGenerationRef.current) return;
 				if (refreshFailurePendingRef.current) {

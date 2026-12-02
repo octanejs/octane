@@ -16,6 +16,8 @@
 //   `ref={…}` cannot keep identity without runtime support.
 // - `afterCommit` is `useAfterCommit()`, which bumps its own component so the
 //   queued callback runs in the commit that carries the caller's updates.
+//   `useSubscribe`'s `afterCommit` option uses it too, so each notification
+//   re-renders the subscriber; the runtime version would queue on the commit.
 
 import {
 	useCallback,
@@ -47,42 +49,121 @@ type EventMapOf<T> = T extends Window
 /**
  * Listen for `type` on `target` while this call site renders. The handler always
  * sees the latest render. Put the call inside an `@if` arm to listen only while
- * the arm renders.
+ * the arm renders. The `'window'` target names the browser window without reading
+ * it in render, so the call is safe in a component the server renders.
  */
+export function useEventListener<K extends keyof WindowEventMap & string>(
+	target: 'window',
+	type: K,
+	handler: (event: WindowEventMap[K]) => void,
+	options?: { capture?: boolean },
+): void;
 export function useEventListener<T extends EventTarget, K extends keyof EventMapOf<T> & string>(
 	target: Target<T>,
 	type: K,
 	handler: (event: EventMapOf<T>[K]) => void,
 	options?: { capture?: boolean },
+): void;
+export function useEventListener(
+	target: Target<EventTarget> | 'window',
+	type: string,
+	handler: (event: Event) => void,
+	options?: { capture?: boolean },
 ): void {
 	const onEvent = useEffectEvent(handler);
 	const capture = options?.capture ?? false;
 	useLayoutEffect(() => {
-		const node = resolve(target);
+		const node = target === 'window' ? window : resolve(target);
 		if (!node) return undefined;
-		const listener = (event: Event) => onEvent(event as EventMapOf<T>[K]);
+		const listener = (event: Event) => onEvent(event);
 		node.addEventListener(type, listener, capture);
 		return () => node.removeEventListener(type, listener, capture);
 	}, [target, type, capture]);
 }
 
+export type SubscribeOptions<A extends unknown[]> = {
+	/**
+	 * Reads the source's current value. The handler receives it when this call
+	 * site subscribes, on mount and whenever `inputs` change. For a source whose
+	 * listener takes no arguments, `true` calls the handler on subscribe.
+	 */
+	current?: (() => A) | (A extends [] ? true : never);
+	/**
+	 * Calls the handler after the commit that applies the updates the
+	 * notification scheduled, never inside the source's own notification. Use it
+	 * when the handler calls back into the source, such as a router.
+	 */
+	afterCommit?: boolean;
+};
+
 /**
  * Subscribe with a function that takes a listener and returns its disposer, such
  * as `router.subscribe` or `store.subscribe`. It resubscribes when `inputs`
- * change; the runtime version would infer them. A handler called synchronously
- * by the source returns its value to the source.
+ * change; the runtime version would infer them. Without `afterCommit`, a handler
+ * called synchronously by the source returns its value to the source.
  */
 export function useSubscribe<A extends unknown[], R>(
 	subscribe: (listener: (...args: A) => R) => (() => void) | void,
 	handler: (...args: A) => R,
 	inputs: readonly unknown[] = [],
+	options: SubscribeOptions<A> = {},
 ): void {
 	const onEvent = useEffectEvent(handler);
 	const latestSubscribe = useEffectEvent(subscribe);
+	const readCurrent = useEffectEvent((): A | undefined => {
+		const current = options.current;
+		return current === true ? ([] as unknown[] as A) : current?.();
+	});
+	const after = useAfterCommit();
+	const afterCommit = options.afterCommit ?? false;
 	useLayoutEffect(() => {
-		const stop = latestSubscribe((...args: A) => onEvent(...args));
+		const stop = latestSubscribe((...args: A) => {
+			if (!afterCommit) return onEvent(...args);
+			after(() => onEvent(...args));
+			return undefined as R;
+		});
+		// A layout effect already runs after the commit.
+		const initial = readCurrent();
+		if (initial !== undefined) onEvent(...initial);
 		return typeof stop === 'function' ? stop : undefined;
-	}, inputs);
+	}, [...inputs, afterCommit]);
+}
+
+/**
+ * A timer this call site owns, for work an event schedules. `start(fn, ms)` runs
+ * `fn` once after `ms`, replacing any run still pending; `cancel()` drops it. A
+ * pending run is dropped on unmount, so `fn` never runs after the component is
+ * gone. Read `pending` in events, never in render.
+ */
+export interface Timer {
+	start(fn: () => void, ms: number): void;
+	cancel(): void;
+	readonly pending: boolean;
+}
+
+export function useTimer(): Timer {
+	const [timer] = useState((): Timer => {
+		let id: ReturnType<typeof setTimeout> | undefined;
+		const cancel = () => {
+			if (id !== undefined) clearTimeout(id);
+			id = undefined;
+		};
+		return {
+			start(fn, ms) {
+				cancel();
+				id = setTimeout(() => {
+					id = undefined;
+					fn();
+				}, ms);
+			},
+			cancel,
+			get pending() {
+				return id !== undefined;
+			},
+		};
+	});
+	useLayoutEffect(() => timer.cancel, [timer]);
+	return timer;
 }
 
 /** Calls `handler` once, `ms` milliseconds after this call site mounts or `ms` changes. */
@@ -94,10 +175,17 @@ export function useTimeout(handler: () => void, ms: number): void {
 	}, [ms]);
 }
 
-/** An AbortSignal that aborts when this call site unmounts. */
+/**
+ * An AbortSignal that aborts when this call site unmounts. Pass it to work an
+ * event starts, such as `fetch`. To clean up other event-started work on
+ * unmount, register a stable function from the event with
+ * `signal.addEventListener('abort', fn, { once: true })`; the platform registers
+ * the same function once however many events add it. It aborts at layout time,
+ * before passive cleanups run.
+ */
 export function useAbortSignal(): AbortSignal {
 	const [controller] = useState(() => new AbortController());
-	useEffect(() => () => controller.abort(), [controller]);
+	useLayoutEffect(() => () => controller.abort(), [controller]);
 	return controller.signal;
 }
 

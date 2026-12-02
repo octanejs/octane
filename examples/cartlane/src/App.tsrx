@@ -88,13 +88,6 @@ function keepCheckoutKey(key: string): void {
 	}
 }
 
-// The server has no window; the listener reads it only when it attaches.
-const browserWindow: { readonly current: Window | null } = {
-	get current() {
-		return window;
-	},
-};
-
 function pause(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -856,7 +849,7 @@ export function App(props: RenderRouteProps) @{
 		window.scrollTo({ top: 0, behavior: 'instant' });
 	}, []);
 
-	useEventListener(browserWindow, 'popstate', () => setRoute(routeFromUrl(window.location.href)));
+	useEventListener('window', 'popstate', () => setRoute(routeFromUrl(window.location.href)));
 
 	const retryCatalog = useCallback(() => {
 		setCatalogRetried(true);
