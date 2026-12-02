@@ -49,9 +49,7 @@ function observeRange(target: Element, into: WeakRef<Node>[]): void {
 }
 
 function retainedCount(refs: WeakRef<Node>[]): number {
-	let count = 0;
-	for (const ref of refs) if (ref.deref() !== undefined) count++;
-	return count;
+	return refs.filter((ref) => ref.deref() !== undefined).length;
 }
 
 describe('portal', () => {
