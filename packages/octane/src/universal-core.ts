@@ -7670,7 +7670,16 @@ export function useLayoutSnapshot<T>(
 	return box.value;
 }
 
-function stageLayoutSnapshots(snapshots: readonly EffectHook[]): void {
+function stageLayoutSnapshots(
+	changes: readonly { owner: DraftOwner; next: EffectHook; changed: boolean }[],
+): void {
+	const snapshots: EffectHook[] = [];
+	for (const { owner, next, changed } of changes) {
+		if (changed && next.phase === 'snapshot' && owner.visibility === 'visible') {
+			snapshots.push(next);
+		}
+	}
+	if (snapshots.length === 0) return;
 	const frame = FRAME_SNAPSHOT_DRIVER;
 	if (!frame) {
 		measureLayoutSnapshots(snapshots, null);
@@ -13901,14 +13910,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					}
 					tasks.push(() => this.flushPendingHostAttachmentBatches());
 				}
-				let snapshots: EffectHook[] | null = null;
 				for (const { owner, next, changed } of effectChanges) {
-					if (!changed || owner.visibility !== 'visible') continue;
-					if (next.phase === 'layout') tasks.push(() => runOwnedEffectCreate(next));
-					else if (next.phase === 'snapshot') (snapshots ??= []).push(next);
+					if (changed && next.phase === 'layout' && owner.visibility === 'visible') {
+						tasks.push(() => runOwnedEffectCreate(next));
+					}
 				}
-				// Measure after every layout effect of the commit.
-				if (snapshots !== null) tasks.push(() => LAYOUT_SNAPSHOT_DRIVER!(snapshots!));
+				// Snapshots measure after every layout effect of the commit.
+				const snapshots = LAYOUT_SNAPSHOT_DRIVER;
+				if (snapshots) tasks.push(() => snapshots(effectChanges));
 				runCommitTasks(tasks);
 			},
 			hasPassiveWork
@@ -15361,16 +15370,15 @@ function runUniversalSyncBoundary<T>(
 				flushScheduledUniversalWave();
 				if (includePassives) {
 					flushUniversalPassiveWave();
-					// act also settles snapshots waiting for the layout queue.
+					// act also settles snapshots waiting for the layout queue. A change
+					// they publish schedules a root, so the loop commits it next pass.
 					if (FRAME_SNAPSHOT_DRIVER && FRAME_SNAPSHOT_DRIVER.pending !== null)
 						FRAME_SNAPSHOT_DRIVER.flush();
 				}
 			});
 			if (
 				SCHEDULED_UNIVERSAL_ROOTS.size === 0 &&
-				(!includePassives ||
-					(PENDING_UNIVERSAL_PASSIVE_ROOTS.size === 0 &&
-						(FRAME_SNAPSHOT_DRIVER ? FRAME_SNAPSHOT_DRIVER.pending === null : true)))
+				(!includePassives || PENDING_UNIVERSAL_PASSIVE_ROOTS.size === 0)
 			) {
 				completed = true;
 				return result;
