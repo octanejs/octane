@@ -123,8 +123,9 @@ let TRANSITION_JOURNAL_REPLAYING = false;
 // cells carry three trailing ones: the rendering Scope (for commit-phase error
 // routing), the index of the bag's entry in the root's ops, and `C`. The cells
 // come from BAG_POOL while it has spares, and while it is short a queued commit
-// returns them (commitRootRenders), so a newly mounted template's first update
-// allocates nothing; a bag past the pool keeps its own array.
+// returns them emptied (commitRootRenders), so a newly mounted template's first
+// update allocates nothing and a pooled array keeps nothing alive; a bag past
+// the pool keeps its own array.
 //
 // A render that cannot be dropped calls `C` at once, from the template's
 // trailing bagDone: a fresh Block the root attempt discards whole, a render

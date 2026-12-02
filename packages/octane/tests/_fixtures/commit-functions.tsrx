@@ -203,3 +203,17 @@ export function Twins(props: {
 		}
 	</section>
 }
+
+// Keyed rows with several bindings each, under a count with one.
+export function CountedRows(props: { rows: Array<{ id: string; label: string }> }) @{
+	<section>
+		<p id="row-count">{String(props.rows.length)}</p>
+		<ul>
+			@for (const row of props.rows; key row.id) {
+				<li data-row={row.id} title={row.label} class={row.label}>
+					{row.label as string}
+				</li>
+			}
+		</ul>
+	</section>
+}
