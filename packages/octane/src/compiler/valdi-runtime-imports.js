@@ -24,6 +24,11 @@ export const VALDI_COMPONENT_RUNTIME = new Set([
 	'ErrorBoundary',
 	'Suspense',
 	'lazy',
+	'RenderingPhase',
+	'getPhase',
+	'readLayout',
+	'writeLayout',
+	'flushLayoutSync',
 ]);
 
 const RUNTIME_TYPES = new Map([
@@ -32,6 +37,7 @@ const RUNTIME_TYPES = new Map([
 	['LinkedStateOptions', 'LinkedStateOptions'],
 	['LayoutSnapshotOptions', 'LayoutSnapshotOptions'],
 	['LayoutSnapshotOptionsWithInitial', 'LayoutSnapshotOptionsWithInitial'],
+	['RenderingPhase', 'RenderingPhase'],
 	['OctaneNode', 'ValdiChild'],
 	['ReactNode', 'ValdiChild'],
 	['FunctionComponent', 'ValdiComponent'],

@@ -129,6 +129,8 @@ import type {
 	LayoutSnapshotOptions,
 	LayoutSnapshotOptionsWithInitial,
 } from '../layout-snapshot-types.js';
+/** What `getPhase` reports: IDLE 0, READ 1 or WRITE 2. */
+export type RenderingPhase = 0 | 1 | 2;
 
 export interface LinkedStatePrevious<Source, Value> {
 	source: Source;
@@ -218,6 +220,16 @@ export interface ValdiComponentRuntimeAdapter<
 		slot?: ValdiHookSlot,
 	): Value | undefined;
 	flushSync<Result>(callback: () => Result): Result;
+	/**
+	 * The layout phase API, required only when a module imports it. The adapter
+	 * owns the one queue: `useLayoutSnapshot` measures in its READ pass, and
+	 * `getPhase` reports the adapter's own commits as WRITE.
+	 */
+	readonly RenderingPhase?: { readonly IDLE: 0; readonly READ: 1; readonly WRITE: 2 };
+	getPhase?(): RenderingPhase;
+	readLayout?(task: () => void): () => void;
+	writeLayout?(task: () => void): () => void;
+	flushLayoutSync?(): void;
 	readonly ErrorBoundary: ValdiComponent<
 		{
 			children?: ValdiChild<Element>;

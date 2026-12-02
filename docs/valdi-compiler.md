@@ -314,6 +314,18 @@ wrap a registered descriptor. The adapter handles prop comparison.
 These exports are optional in `ValdiComponentRuntimeAdapter` and required
 when the authored module imports them.
 
+The layout phase API is optional in the same way: `RenderingPhase`, `getPhase`,
+`readLayout`, `writeLayout`, and `flushLayoutSync`. Every module that imports it
+calls the adapter, so the adapter owns the app's one queue and phase. Type-only
+imports of `RenderingPhase` resolve to the adapter too, so it exports
+`RenderingPhase` as both a value and a type. Follow the
+[DOM runtime's contract](./tsrx-basics.md#batched-layout-reads-and-writes):
+each pass runs every queued read, then every queued write, and a task that
+another task queues waits for the next pass. `useLayoutSnapshot` measures in a
+read pass, and `getPhase` reports the adapter's own commits as `WRITE`. Valdi
+completes the layout of one frame's writes before the next frame's callback
+runs, so the queue needs no layout-complete signal from the host.
+
 If an adapter lacks an API, list its exported name in
 `validation.forbiddenRuntimeImports`. For example, `['useLazyRef', 'flushSync']`
 rejects those named value imports from `octane`, including aliases, and the
