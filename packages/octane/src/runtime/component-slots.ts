@@ -47,6 +47,7 @@ import type {
 } from './types.js';
 import {
 	NATIVE_READ_DRIVER,
+	DEOPT_REF_DETACH,
 	SIGNAL_BINDINGS_ENABLED,
 	MEMO_BAIL,
 	installMemoBail,
@@ -121,7 +122,7 @@ import {
 import { childSlot } from './child-slots.js';
 import { sharesBlockBoundary, freshSlotEnd, settleFreshSlot, removeAfter } from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
-import { forEachSubtreeChild, detachDeoptTreeRefs } from './activity.js';
+import { forEachSubtreeChild } from './activity.js';
 import { type ForSlot, removeRange } from './lists.js';
 import {
 	slotNext,
@@ -1750,7 +1751,7 @@ export function clearChildContent(state: ChildSlot): void {
 				slotNext(state).out.push(oldList, first, last);
 			} else
 				slotNext(state).out.push(
-					oldHost === null ? null : () => detachDeoptTreeRefs(oldHost, null),
+					oldHost === null || !DEOPT_REF_DETACH ? null : () => DEOPT_REF_DETACH!(oldHost, null),
 					first,
 					last,
 				);
@@ -1783,7 +1784,7 @@ export function clearChildContent(state: ChildSlot): void {
 		let n: Node | null = getFirstChild(host);
 		while (n !== null) {
 			const next: Node | null = getNextSibling(n);
-			if (!hadBlock) detachDeoptTreeRefs(n, null);
+			if (!hadBlock && DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 			host.removeChild(n);
 			n = next;
 		}
@@ -1807,7 +1808,7 @@ export function clearChildContent(state: ChildSlot): void {
 			let n: Node | null = getNextSibling(state.start);
 			while (n !== null && n !== state.end) {
 				const next: Node | null = getNextSibling(n);
-				if (!hadBlock) detachDeoptTreeRefs(n, null);
+				if (!hadBlock && DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 				parent.removeChild(n);
 				n = next;
 			}
@@ -1823,7 +1824,7 @@ export function clearChildContent(state: ChildSlot): void {
 		// self-delimiting node directly — the marker sweep above has nothing to
 		// anchor on. Reached via disposeReturnSlot's kind-flip teardown; childSlot's
 		// own mode flips promote to markers before ever clearing.
-		detachDeoptTreeRefs(state.hostNode, null);
+		if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(state.hostNode, null);
 		state.hostNode.parentNode!.removeChild(state.hostNode);
 	}
 	state.text = null;

@@ -2,7 +2,7 @@
 //
 // `<Activity mode>`: hiding and showing subtrees, with their refs and effects.
 
-import { DEOPT_REFS_STAMPED, getDeoptDesc, nodeAfterPortalRange, isHostBlock } from './deopt.js';
+import { getDeoptDesc, nodeAfterPortalRange, isHostBlock } from './deopt.js';
 import { hydrating } from '../hydration-flag.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import type {
@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
+	DEOPT_REF_DETACH,
 	activityRefState,
 	activityRefOwners,
 	retainActivityTracking,
@@ -670,8 +671,8 @@ export function detachRegisteredSubtreeRefs(
 		// every node the de-opt reconciler built carries its descriptor (DEOPT_DESC),
 		// whose props may hold a ref — walk the DOM subtree for them.
 		const deoptRoot = (current as any).deoptNode as Node | null | undefined;
-		if (deoptRoot != null)
-			detachDeoptTreeRefs(deoptRoot, out, shouldDetach, current, uncommitted, activityRefs);
+		if (deoptRoot != null && DEOPT_REF_DETACH)
+			DEOPT_REF_DETACH(deoptRoot, out, shouldDetach, current, uncommitted, activityRefs);
 		const rm = current.refFields;
 		if (rm !== null) {
 			const bag = current.slots[0];
@@ -721,8 +722,8 @@ export function detachRegisteredSubtreeRefs(
 				}
 			}
 			// childSlot managing a pure-host de-opt node — same DEOPT_DESC walk.
-			if (s.__kind === 'childSlot' && s.hostNode != null) {
-				detachDeoptTreeRefs(s.hostNode, out, shouldDetach, current, uncommitted, activityRefs);
+			if (s.__kind === 'childSlot' && s.hostNode != null && DEOPT_REF_DETACH) {
+				DEOPT_REF_DETACH(s.hostNode, out, shouldDetach, current, uncommitted, activityRefs);
 			}
 		}
 		forEachSubtreeChild(current, walk, includeHiddenTry);
@@ -749,52 +750,52 @@ export function collectVisibleSubtreeRefs(
 // A host Block renders its element's children through its child slots, whose
 // Blocks and hosts hold their own refs: its walk takes only its element's.
 export function detachDeoptTreeRefs(
-	node: Node,
+	rootNode: Node,
 	out: SuspenseRefEntry[] | null,
 	shouldDetach: boolean = true,
 	ownerScope?: Scope,
 	uncommitted: UncommittedRefAttaches | null = null,
 	activityRefs: WeakMap<Element | FragmentInstance, ActivityRefState> | null = null,
 ): void {
-	// No de-opt descriptor ref was ever stamped → nothing to detach or collect
-	// anywhere; skip the subtree scan. (Monotone flag — see noteDeoptRef.)
-	if (!DEOPT_REFS_STAMPED) return;
-	const ref = getDeoptDesc(node)?.props?.ref ?? activityRefs?.get(node as Element)?.connected;
-	if (ref != null) {
-		if (out !== null) {
-			// Suspense-hide: detach NOW (the caller re-attaches on reveal).
-			out.push({ ref, el: node as Element, scope: ownerScope! });
-			if (shouldDetach && !refAttachWasDiscarded(uncommitted, node as Element, ref)) {
-				attachRef(ref, null, node as Element);
+	function walk(node: Node): void {
+		const ref = getDeoptDesc(node)?.props?.ref ?? activityRefs?.get(node as Element)?.connected;
+		if (ref != null) {
+			if (out !== null) {
+				// Suspense-hide: detach NOW (the caller re-attaches on reveal).
+				out.push({ ref, el: node as Element, scope: ownerScope! });
+				if (shouldDetach && !refAttachWasDiscarded(uncommitted, node as Element, ref)) {
+					attachRef(ref, null, node as Element);
+				}
+			} else {
+				// Teardown: DEFER the detach to commit (drainRefDetaches), before the
+				// mount attaches. Teardown runs mid-render (reconcile/unmount), and a
+				// ref can be a setState function whose value feeds back into what the
+				// owner renders (Radix Toast: `ref={setTarget}` gates a portal). Firing
+				// `ref(null)` synchronously lets that null-update RENDER before the
+				// rebuilt element's deferred attach fires — flipping the owner back,
+				// rebuilding again, forever. Deferring puts null + new-element in the
+				// SAME commit (React's mutation→layout phasing), so state settles on
+				// the new element before the next render pass. Route through
+				// queueRefDetach so the entry stride (ref, el, teardown-handler) stays
+				// uniform with the compiled-binding path.
+				queueRefDetach(ref, node as Element);
 			}
-		} else {
-			// Teardown: DEFER the detach to commit (drainRefDetaches), before the
-			// mount attaches. Teardown runs mid-render (reconcile/unmount), and a
-			// ref can be a setState function whose value feeds back into what the
-			// owner renders (Radix Toast: `ref={setTarget}` gates a portal). Firing
-			// `ref(null)` synchronously lets that null-update RENDER before the
-			// rebuilt element's deferred attach fires — flipping the owner back,
-			// rebuilding again, forever. Deferring puts null + new-element in the
-			// SAME commit (React's mutation→layout phasing), so state settles on
-			// the new element before the next render pass. Route through
-			// queueRefDetach so the entry stride (ref, el, teardown-handler) stays
-			// uniform with the compiled-binding path.
-			queueRefDetach(ref, node as Element);
+		}
+		let c: Node | null =
+			node === (ownerScope as Block | undefined)?.deoptNode && isHostBlock(ownerScope as Block)
+				? null
+				: getFirstChild(node);
+		while (c !== null) {
+			const rangeEnd = (c as any).$$portalEnd as Node | undefined;
+			if (rangeEnd != null) {
+				c = nodeAfterPortalRange(c, rangeEnd);
+				continue;
+			}
+			walk(c);
+			c = getNextSibling(c);
 		}
 	}
-	let c: Node | null =
-		node === (ownerScope as Block | undefined)?.deoptNode && isHostBlock(ownerScope as Block)
-			? null
-			: getFirstChild(node);
-	while (c !== null) {
-		const rangeEnd = (c as any).$$portalEnd as Node | undefined;
-		if (rangeEnd != null) {
-			c = nodeAfterPortalRange(c, rangeEnd);
-			continue;
-		}
-		detachDeoptTreeRefs(c, out, shouldDetach, ownerScope, uncommitted, activityRefs);
-		c = getNextSibling(c);
-	}
+	walk(rootNode);
 }
 
 /**

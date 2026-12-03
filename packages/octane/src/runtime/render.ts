@@ -688,8 +688,9 @@ export function renderBlockInner(block: Block): true | undefined {
 	const warmPlanCheckpoint = ACTIVE_WARM_PLANS.length;
 	const prevEffectEventTarget = EFFECT_EVENT_RENDER_TARGET;
 	const prevEffectEventActionTarget = EFFECT_EVENT_ACTION_TARGET;
-	const effectEventTarget = WIP_CAPTURE?.events ?? prevEffectEventTarget;
-	const effectEventActionTarget = WIP_CAPTURE?.eventActions ?? prevEffectEventActionTarget;
+	const entryCapture = WIP_CAPTURE;
+	const effectEventTarget = entryCapture?.events ?? prevEffectEventTarget;
+	const effectEventActionTarget = entryCapture?.eventActions ?? prevEffectEventActionTarget;
 	const effectEventCheckpoint = effectEventTarget.length;
 	const effectEventActionCheckpoint = effectEventActionTarget.length;
 	CURRENT_SCOPE = block;
@@ -915,6 +916,10 @@ export function renderBlockInner(block: Block): true | undefined {
 					}
 				}
 				invalidateRender(block, owner);
+			}
+			if (CAPTURE_DRIVER && entryCapture === null && WIP_CAPTURE !== null) {
+				WIP_CAPTURE.events.length = 0;
+				WIP_CAPTURE.eventActions.length = 0;
 			}
 			effectEventTarget.length = effectEventCheckpoint;
 			effectEventActionTarget.length = effectEventActionCheckpoint;

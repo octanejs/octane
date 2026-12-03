@@ -6228,7 +6228,9 @@ export function makeRoot(
 					// its handlers belong to this root.
 					retireHostRange(getFirstChild(container), null);
 					if (hydrationStarted && presentationRefs !== null)
-						withRefDetachSuppression(presentationRefs, () => unmountBlock(rootBlock!, false));
+						HYDRATION_DRIVER!.withRefDetachSuppression(presentationRefs, () =>
+							unmountBlock(rootBlock!, false),
+						);
 					else unmountBlock(rootBlock!, false);
 					// Root unmount runs outside any flush, so no commit follows — drain the
 					// teardown ref detaches queued above directly.

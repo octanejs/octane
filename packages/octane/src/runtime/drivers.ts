@@ -130,8 +130,9 @@ import {
 	registerActivityRef,
 	registerActivityInsertionEffect,
 	registerActivityPortal,
+	detachDeoptTreeRefs,
 } from './activity.js';
-import { JOURNAL_OPS } from './commit.js';
+import { JOURNAL_OPS, withRefDetachSuppression } from './commit.js';
 import { publishRegisteredManualFormPending } from './actions.js';
 import { delegateEvents } from './events.js';
 import {
@@ -238,6 +239,14 @@ export function installCapture(): void {
 // queueRefAttach directly so ref-free apps never retain the ref runtime.
 export let REF_ATTACH_DRIVER: typeof queueRefAttach | null = null;
 export let drainRefAttaches: typeof drainQueuedRefAttaches = noop;
+// Creator-installed de-opt host ref teardown walker. Only `noteDeoptRef`
+// (when a de-opt descriptor actually carries a ref) installs it, so compiled
+// apps and ref-free de-opt apps skip per-DOM-node teardown walks and drop the
+// walker completely.
+export let DEOPT_REF_DETACH: typeof detachDeoptTreeRefs | null = null;
+export function installDeoptRefDetach(): void {
+	DEOPT_REF_DETACH = detachDeoptTreeRefs;
+}
 // Root scope of an aborted mount currently being torn down. Guards against
 // firing ref detaches for uncommitted work without retaining subtree ref walks.
 export let ABORTED_UNMOUNT_ROOT: Scope | null = null;
@@ -522,6 +531,8 @@ export interface HydrationDriver {
 	retireDetachedBindingLeases(owner: RootRenderOwner): void;
 	/** An unmounting root's prepared presentations' refs, or null. */
 	unmountPresentationRefs(owner: RootRenderOwner): SuspenseRefEntry[] | null;
+	/** Suppress teardown detaches for refs that never published (unmountPresentationRefs). */
+	withRefDetachSuppression: typeof withRefDetachSuppression;
 	/** An unmounted root ends its control and binding leases. */
 	releaseRootLeases(owner: RootRenderOwner, root: Block | null): void;
 	isPresentationMiss(error: unknown): error is PresentationAdoptionMiss;
@@ -804,6 +815,7 @@ export function installHydrationDriver(): void {
 		retryPresentations,
 		retireDetachedBindingLeases,
 		unmountPresentationRefs,
+		withRefDetachSuppression,
 		releaseRootLeases,
 		isPresentationMiss: (error): error is PresentationAdoptionMiss =>
 			error instanceof PresentationAdoptionMiss,

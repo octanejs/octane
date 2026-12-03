@@ -43,6 +43,7 @@ import type {
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
+	DEOPT_REF_DETACH,
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
@@ -109,7 +110,6 @@ import {
 	replaceSharedBlockBoundary,
 	sharesBlockBoundary,
 } from './branches.js';
-import { detachDeoptTreeRefs } from './activity.js';
 import { type ForSlot, removeRange, RANGE_CLEAR_MIN_ITEMS } from './lists.js';
 import {
 	JOURNAL_PROP,
@@ -1119,8 +1119,8 @@ function unmountBlockInner(block: Block, detachDom: boolean): void {
 		// the parentBlock chain) whenever a descriptor carrying a ref is stamped
 		// anywhere in this block's subtree, so a ref-free region skips the
 		// whole-DOM descriptor scan.
-		if (block.deoptNode !== null && block.deoptRefs)
-			detachDeoptTreeRefs(block.deoptNode, null, true, block);
+		if (DEOPT_REF_DETACH && block.deoptNode !== null && block.deoptRefs)
+			DEOPT_REF_DETACH(block.deoptNode, null, true, block);
 		// When THIS call removes the block's entire DOM range below, descendants must
 		// not detach their own ranges first: every non-portal descendant's DOM lies
 		// inside this range (portals always self-detach — unmountScopeChildrenAndSlotsOnly
@@ -1377,7 +1377,7 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		// this wholesale unmount is the only teardown it gets, so detach its
 		// stamped refs here (the Block/forSlot cases above handle theirs via
 		// unmountBlock's deoptNode hook).
-		if (val.hostNode != null) detachDeoptTreeRefs(val.hostNode, null);
+		if (DEOPT_REF_DETACH && val.hostNode != null) DEOPT_REF_DETACH(val.hostNode, null);
 	} else {
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
@@ -1415,7 +1415,7 @@ export function resetHmrBlock(block: Block): void {
 	const setAborted = REF_ATTACH_DRIVER && ABORTED_UNMOUNT_ROOT === null && !block.mounted;
 	if (setAborted) setAbortedUnmountRoot(block);
 	try {
-		if (block.deoptNode !== null) detachDeoptTreeRefs(block.deoptNode, null);
+		if (DEOPT_REF_DETACH && block.deoptNode !== null) DEOPT_REF_DETACH(block.deoptNode, null);
 		const cleanups = block.cleanups;
 		let preserved: Cleanup[] | null = null;
 		if (cleanups !== null) {
@@ -1588,7 +1588,8 @@ export function clearItems(first: Block | null, start: Comment, end: Comment, si
 				// that must not keep pointing at the batch-removed DOM. Guarded so the
 				// common template-row clear stays a single null check; `deoptRefs`
 				// additionally skips the subtree scan for ref-free items.
-				if (b.deoptNode !== null && b.deoptRefs) detachDeoptTreeRefs(b.deoptNode, null);
+				if (DEOPT_REF_DETACH && b.deoptNode !== null && b.deoptRefs)
+					DEOPT_REF_DETACH(b.deoptNode, null);
 				b.disposed = true;
 			}
 		}

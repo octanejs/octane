@@ -66,6 +66,7 @@ const REF_DECLARATIONS = [
 	'drainQueuedRefAttaches',
 	'drainQueuedRefDetaches',
 	'detachRegisteredSubtreeRefs',
+	'detachDeoptTreeRefs',
 	'withRegisteredRefDetachSuppression',
 ];
 const OFFSCREEN_CAPTURE_DECLARATIONS = [
@@ -994,7 +995,36 @@ export function run(container) {
 			otherCalls: ['attach', 'null'],
 		});
 		expect(retained.has('detachRegisteredSubtreeRefs')).toBe(false);
+		expect(retained.has('detachDeoptTreeRefs')).toBe(false);
 		expect(retained.has('withRegisteredRefDetachSuppression')).toBe(false);
+	});
+
+	it('rolls back late-capture effect-event actions when a render retries after installing capture mid-body', async () => {
+		const { chunk } =
+			await buildApp(`import { createRoot, flushSync, useLinkedState, useState } from 'octane';
+export function run(container) {
+	let getCommitted;
+	function RetryLinked(props) @{
+		const [step, setStep] = useState(0);
+		if (step === 0) {
+			const [, , getVal] = useLinkedState(props.source, (src) => src);
+			getCommitted = getVal;
+			if (props.source === 'next') setStep(1);
+		}
+		<span>{(step + ':' + props.source) as string}</span>
+	}
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(RetryLinked, { source: 'init' }));
+		const before = getCommitted();
+		flushSync(() => root.render(RetryLinked, { source: 'next' }));
+		return { before, text: container.textContent, committed: getCommitted() };
+	} finally {
+		root.unmount();
+	}
+}
+`);
+		expect(await run(chunk)).toEqual({ before: 'init', text: '1:next', committed: 'init' });
 	});
 
 	it.each(['reveal', 'discard'])(
