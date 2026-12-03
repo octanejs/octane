@@ -13407,6 +13407,9 @@ function compileInternal(
 		ctx.componentEffectOwnership,
 	);
 	ctx._usesViewTransition = viewTransitions.global;
+	ctx._usesVtScope = false;
+	ctx._usesVtCallbacks = false;
+	ctx._usesVtRelay = false;
 	ctx.viewTransitionOwners = viewTransitions.owners;
 
 	// List of exported components needing HMR wrapping. Each entry: { name,
@@ -14505,6 +14508,18 @@ function compileInternal(
 	if (ctx._usesViewTransition) {
 		ctx.runtimeNeeded.add('__vtSeen');
 		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtSeen'))), moduleOrigin));
+	}
+	if (ctx._usesVtScope) {
+		ctx.runtimeNeeded.add('__vtScope');
+		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtScope'))), moduleOrigin));
+	}
+	if (ctx._usesVtCallbacks) {
+		ctx.runtimeNeeded.add('__vtCallbacks');
+		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtCallbacks'))), moduleOrigin));
+	}
+	if (ctx._usesVtRelay) {
+		ctx.runtimeNeeded.add('__vtRelay');
+		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtRelay'))), moduleOrigin));
 	}
 	const signalBindingNodes = [];
 	if (
@@ -18832,6 +18847,18 @@ function finalizeComponentInitializers(ctx, bodyNodes) {
 			ctx.runtimeNeeded.add('__vtSeen');
 			calls.push(b.call(rtAlias('__vtSeen')));
 		}
+		if (owner.vtScope && !ctx._usesVtScope) {
+			ctx.runtimeNeeded.add('__vtScope');
+			calls.push(b.call(rtAlias('__vtScope')));
+		}
+		if (owner.vtCallbacks && !ctx._usesVtCallbacks) {
+			ctx.runtimeNeeded.add('__vtCallbacks');
+			calls.push(b.call(rtAlias('__vtCallbacks')));
+		}
+		if (owner.vtRelay && !ctx._usesVtRelay) {
+			ctx.runtimeNeeded.add('__vtRelay');
+			calls.push(b.call(rtAlias('__vtRelay')));
+		}
 
 		const delegated = [...owner.delegatedEvents]
 			.filter((event) => delegatedOwners.get(event) === 1 && !ctx.unownedDelegatedEvents.has(event))
@@ -19025,6 +19052,9 @@ function compileComponent(node, ctx, options) {
 					capturedEvents: new Set(),
 					styles: [],
 					transition: ctx.viewTransitionOwners.has(name),
+					vtScope: false,
+					vtCallbacks: false,
+					vtRelay: false,
 					declaration: null,
 				}
 			: null;
@@ -19161,6 +19191,9 @@ function compileComponent(node, ctx, options) {
 			for (const event of owner.delegatedEvents) ctx.unownedDelegatedEvents.add(event);
 			for (const event of owner.capturedEvents) ctx.unownedCapturedEvents.add(event);
 			if (owner.transition) ctx._usesViewTransition = true;
+			if (owner.vtScope) ctx._usesVtScope = true;
+			if (owner.vtCallbacks) ctx._usesVtCallbacks = true;
+			if (owner.vtRelay) ctx._usesVtRelay = true;
 		}
 		// Every stamp is `typeof`-guarded: route code-splitters (TanStack's) may
 		// EXTRACT the declaration into its own module and leave these statements
@@ -38561,6 +38594,33 @@ function makeCompCall(
 		const tag = node.openingElement?.name ?? node.id;
 		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__ViewTransition')), tag);
 		voidComponent = true;
+		for (const attr of attrs) {
+			if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') continue;
+			const attrName = attr.name?.name || attr.name;
+			if (attrName === 'scope') {
+				if (ctx.currentComponentOwner !== null) ctx.currentComponentOwner.vtScope = true;
+				else ctx._usesVtScope = true;
+			} else if (
+				attrName === 'onEnter' ||
+				attrName === 'onExit' ||
+				attrName === 'onUpdate' ||
+				attrName === 'onShare'
+			) {
+				if (ctx.currentComponentOwner !== null) ctx.currentComponentOwner.vtCallbacks = true;
+				else ctx._usesVtCallbacks = true;
+			} else if (attrName === 'parentEnter' || attrName === 'parentExit') {
+				if (ctx.currentComponentOwner !== null) ctx.currentComponentOwner.vtRelay = true;
+				else ctx._usesVtRelay = true;
+			} else if (attrName === 'onParentEnter' || attrName === 'onParentExit') {
+				if (ctx.currentComponentOwner !== null) {
+					ctx.currentComponentOwner.vtCallbacks = true;
+					ctx.currentComponentOwner.vtRelay = true;
+				} else {
+					ctx._usesVtCallbacks = true;
+					ctx._usesVtRelay = true;
+				}
+			}
+		}
 	} else if (compiledSuspenseOk) {
 		const tag = node.openingElement?.name ?? node.id;
 		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__Suspense')), tag);

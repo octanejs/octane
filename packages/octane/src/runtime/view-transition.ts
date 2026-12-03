@@ -20,7 +20,16 @@ import type {
 	SlotNext,
 	ViewTransitionProps,
 } from './types.js';
-import { TRANSITION_ROOT_DRIVER, TRANSITION_JOURNAL } from './drivers.js';
+import {
+	TRANSITION_HOOK_DRIVER,
+	TRANSITION_JOURNAL,
+	VT_SCOPE_DRIVER,
+	setVtScopeDriver,
+	VT_CALLBACK_DRIVER,
+	setVtCallbackDriver,
+	VT_RELAY_DRIVER,
+	setVtRelayDriver,
+} from './drivers.js';
 import { LAYOUT_CASCADE_LIMIT, applyRefValue } from './refs.js';
 import {
 	DEFERRED_LAYOUT_DRIVER,
@@ -268,6 +277,165 @@ export interface ViewTransitionDriver {
 	renderBoundary(block: Block, props: ViewTransitionProps): void;
 }
 
+export interface VtScopeDriver {
+	scopeName: typeof vtScopeName;
+	blockScopeName(block: Block): string | null;
+	closestScope: typeof vtClosestScope;
+	scopeForBlock: typeof vtScopeForBlockElement;
+	filterElements(els: Element[], owner: VTOwner): Element[];
+	prepare: typeof vtPrepareScopeBoundary;
+	release: typeof vtReleaseScopeBoundary;
+	ownerAffected(owner: VTOwner, owners: Set<VTOwner>): boolean;
+	registerHandle(doc: VTDocument, owner: Element, handle: VTHandle): void;
+	finishHandle(doc: VTDocument, owner: Element, handle: VTHandle): void;
+	collectHandles(doc: VTDocument, owners: Set<VTOwner> | null, handles: Set<VTHandle>): void;
+	clearHandle(doc: VTDocument, handle: VTHandle): void;
+	hasHandles(doc: VTDocument): boolean;
+	refInstance: typeof vtScopeRefInstance;
+	liveRefInstance(block: Block, scope: Element, name: string): ViewTransitionInstance | null;
+}
+
+export interface VtCallbackDriver {
+	fire: typeof vtFireCallback;
+}
+
+export interface VtRelayDriver {
+	prepareNestedExit(
+		rec: VtRec,
+		records: Map<Block, VtRec>,
+		visibleBefore: Set<Block>,
+		planned: Map<Block, ViewTransitionProps | null>,
+		appearing: Set<string>,
+		types: string[],
+	): string;
+	finalizeRelays(
+		recs: VtRec[],
+		shared: Set<Block>,
+		exited: (block: Block) => boolean,
+		entered: Set<Block>,
+		active: Set<Block>,
+		newClasses: Map<Block, string>,
+		acts: VtGroup['acts'],
+		types: string[],
+	): void;
+}
+
+function installVtScopeDriver(): void {
+	if (VT_SCOPE_DRIVER) return;
+	setVtScopeDriver({
+		scopeName: vtScopeName,
+		blockScopeName(block) {
+			const host = vtScopeHost(block);
+			return host !== null ? vtScopeName(host, (host as HTMLElement).style) : null;
+		},
+		closestScope: vtClosestScope,
+		scopeForBlock: vtScopeForBlockElement,
+		filterElements(els, owner) {
+			return els.filter((element) => {
+				const nearest = vtClosestScope(element);
+				return owner.nodeType === 9 ? nearest === null : nearest === owner;
+			});
+		},
+		prepare: vtPrepareScopeBoundary,
+		release: vtReleaseScopeBoundary,
+		ownerAffected(owner, owners) {
+			if (owner.nodeType === 9) return false;
+			for (const candidate of owners) {
+				if (candidate.nodeType !== 9 && (candidate as Element).contains(owner as Element))
+					return true;
+			}
+			return false;
+		},
+		registerHandle(doc, owner, handle) {
+			(doc.__octaneViewTransitionScopes ??= new Map()).set(owner, handle);
+		},
+		finishHandle(doc, owner, handle) {
+			if (doc.__octaneViewTransitionScopes?.get(owner) === handle)
+				doc.__octaneViewTransitionScopes.delete(owner);
+		},
+		collectHandles(doc, owners, handles) {
+			for (const [owner, scoped] of doc.__octaneViewTransitionScopes ?? []) {
+				if (vtOwnerAffected(owner as VTOwner, owners)) handles.add(scoped);
+			}
+		},
+		clearHandle(doc, handle) {
+			for (const [owner, scoped] of doc.__octaneViewTransitionScopes ?? []) {
+				if (scoped === handle && VT_SESSIONS.get(owner as VTOwner)?.handle !== handle)
+					doc.__octaneViewTransitionScopes!.delete(owner);
+			}
+		},
+		hasHandles(doc) {
+			return (doc.__octaneViewTransitionScopes?.size ?? 0) > 0;
+		},
+		refInstance: vtScopeRefInstance,
+		liveRefInstance(block, scope, name) {
+			const live = VT_SCOPE_REFS.get(block);
+			return live?.scope === scope && live.instance.name === name ? live.instance : null;
+		},
+	});
+}
+
+function installVtCallbackDriver(): void {
+	if (VT_CALLBACK_DRIVER) return;
+	setVtCallbackDriver({ fire: vtFireCallback });
+}
+
+function installVtRelayDriver(): void {
+	if (VT_RELAY_DRIVER) return;
+	setVtRelayDriver({
+		prepareNestedExit(rec, records, visibleBefore, planned, appearing, types) {
+			const outer = vtRelayOutermost(
+				rec.block,
+				'parent-exit',
+				(block) => visibleBefore.has(block) && !planned.has(block),
+				types,
+			);
+			const outerRec = outer === null ? undefined : records.get(outer);
+			const outerShared = outerRec?.props?.name != null && appearing.has(outerRec.props.name);
+			return outerRec !== undefined &&
+				!outerShared &&
+				vtAnyInViewport(outerRec.rects) &&
+				vtResolveClass(outerRec.props, 'exit', types) !== 'none' &&
+				vtRelayHasClass(rec.props, 'parent-exit')
+				? vtResolveClass(rec.props, 'parent-exit', types)
+				: 'none';
+		},
+		finalizeRelays(recs, shared, exited, entered, active, newClasses, acts, types) {
+			for (const rec of recs) {
+				const block = rec.block;
+				if (shared.has(block)) continue;
+				const kind = exited(block) ? 'parent-exit' : entered.has(block) ? 'parent-enter' : null;
+				if (kind === null || !vtRelayParticipates(rec.props, kind)) continue;
+				const outer = vtRelayOutermost(
+					block,
+					kind,
+					kind === 'parent-exit' ? exited : (b) => entered.has(b),
+					types,
+				);
+				if (outer === null || shared.has(outer) || !active.has(outer)) continue;
+				if (vtRelayHasClass(rec.props, kind)) {
+					const cls = vtResolveClass(rec.props, kind, types);
+					if (cls === 'none') continue;
+					active.add(block);
+					if (kind === 'parent-enter') newClasses.set(block, cls);
+				}
+				acts.push({ kind, rec });
+			}
+		},
+	});
+}
+
+/** Compiler-emitted hints for optional compiled `<ViewTransition>` capabilities. */
+export function __vtScope(): void {
+	installVtScopeDriver();
+}
+export function __vtCallbacks(): void {
+	installVtCallbackDriver();
+}
+export function __vtRelay(): void {
+	installVtRelayDriver();
+}
+
 /** Mounted boundary blocks; pruned lazily (disposed) + on unmount. */
 export const VT_REGISTRY = /* @__PURE__ */ new Set<Block>();
 /** Boundaries dirtied by tracked mutations during the current wrapped drain. */
@@ -323,9 +491,9 @@ export function vtGetName(
 	props: ViewTransitionProps | null = vtProps(block),
 ): string {
 	if (props?.name != null && props.name !== 'auto') return props.name;
-	if (props?.scope === 'element') {
-		const host = vtScopeHost(block);
-		if (host !== null) return vtScopeName(host, (host as HTMLElement).style);
+	if (VT_SCOPE_DRIVER && props?.scope === 'element') {
+		const name = VT_SCOPE_DRIVER.blockScopeName(block);
+		if (name !== null) return name;
 	}
 	const state = vtBoundaryState(block);
 	if (state.autoName === '') state.autoName = '‹vt' + ++VT_NAME_SEQ + '›';
@@ -385,7 +553,7 @@ export function vtContains(host: Node, node: Node | null): boolean {
 }
 
 /** Logical declarations bound their physical hosts, including portaled descendants. */
-export function vtScopeForBlock(block: Block): VTOwner | null {
+function vtScopeForBlockElement(block: Block): VTOwner | null {
 	for (let ancestor: Block | null = block; ancestor !== null; ancestor = ancestor.parentBlock) {
 		if (vtProps(ancestor)?.scope !== 'element') continue;
 		const host = vtScopeHost(ancestor);
@@ -413,12 +581,21 @@ export function vtScopeForBlock(block: Block): VTOwner | null {
 	return null;
 }
 
+export function vtScopeForBlock(block: Block): VTOwner | null {
+	if (VT_SCOPE_DRIVER) return VT_SCOPE_DRIVER.scopeForBlock(block);
+	for (let current: Block | null = block; current !== null; current = current.parentBlock) {
+		const parent = current.parentNode;
+		const owner = parent.nodeType === 9 ? (parent as Document) : parent.ownerDocument!;
+		// A template clone still belongs to the inert template document.
+		if (owner.defaultView !== null) return owner as VTOwner;
+	}
+	return null;
+}
+
 /** A nested declaration owns its hosts even while its native animation is idle. */
 export function vtCaptureElements(block: Block, owner: VTOwner): Element[] {
-	return vtRangeElements(block).filter((element) => {
-		const nearest = vtClosestScope(element);
-		return owner.nodeType === 9 ? nearest === null : nearest === owner;
-	});
+	const els = vtRangeElements(block);
+	return VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.filterElements(els, owner) : els;
 }
 
 /** Nested declarations may share a direct host; the final release removes its marker. */
@@ -577,13 +754,14 @@ function vtGetInstance(
 	// prop equal to the current CSS name must still detach the live ref lifetime.
 	const props = vtProps(block);
 	if (
+		VT_SCOPE_DRIVER &&
 		!block.disposed &&
 		target?.nodeType === 1 &&
 		props?.scope === 'element' &&
 		(props.name == null || props.name === 'auto')
 	) {
-		const live = VT_SCOPE_REFS.get(block);
-		if (live?.scope === scope && live.instance.name === name) return live.instance;
+		const live = VT_SCOPE_DRIVER.liveRefInstance(block, scope, name);
+		if (live !== null) return live;
 	}
 	if (state.instance !== null && state.instance.name === name && state.instanceScope === scope)
 		return state.instance;
@@ -1018,7 +1196,9 @@ export function vtWaitForResources(
 			// snapshots. Fonts and stylesheets still affect document-wide layout.
 			if (
 				captureOwners !== undefined &&
-				!captureOwners.has((vtClosestScope(el) ?? owner) as VTOwner)
+				!captureOwners.has(
+					((VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.closestScope(el) : null) ?? owner) as VTOwner,
+				)
 			)
 				continue;
 			const img = el as HTMLImageElement;
@@ -1145,7 +1325,7 @@ export function vtRegisterHandle(
 	VT_SESSIONS.set(owner, session);
 	const doc = vtOwnerDocument(owner);
 	if (owner.nodeType === 9) doc.__octaneViewTransition = handle;
-	else (doc.__octaneViewTransitionScopes ??= new Map()).set(owner as Element, handle);
+	else if (VT_SCOPE_DRIVER) VT_SCOPE_DRIVER.registerHandle(doc, owner as Element, handle);
 	return session;
 }
 
@@ -1164,8 +1344,8 @@ export function vtFinishHandle(session: VTSession): void {
 	const doc = vtOwnerDocument(owner);
 	if (owner.nodeType === 9) {
 		if (doc.__octaneViewTransition === handle) doc.__octaneViewTransition = null;
-	} else if (doc.__octaneViewTransitionScopes?.get(owner as Element) === handle) {
-		doc.__octaneViewTransitionScopes.delete(owner as Element);
+	} else if (VT_SCOPE_DRIVER) {
+		VT_SCOPE_DRIVER.finishHandle(doc, owner as Element, handle);
 	}
 	vtScheduleQueuedWork();
 }
@@ -1181,7 +1361,7 @@ export function vtQueuedOwners(blocks: readonly Block[] = QUEUE): Set<VTOwner> |
 		const parent = block.parentNode;
 		const owner =
 			vtScopeForBlock(block) ??
-			vtClosestScope(parent) ??
+			(VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.closestScope(parent) : null) ??
 			(parent.nodeType === 9 ? parent : parent.ownerDocument!);
 		owners.add(owner as VTOwner);
 	}
@@ -1200,19 +1380,11 @@ export function vtQueuedOwners(blocks: readonly Block[] = QUEUE): Set<VTOwner> |
 
 function vtOwnerAffected(owner: VTOwner, owners: Set<VTOwner> | null): boolean {
 	if (owners === null || owners.has(owner)) return true;
-	for (const candidate of owners) {
-		// Persistent child scopes are isolated from animating ancestors. An
-		// incoming element owner may remove its children. Document ownership
-		// alone is insufficient: unrelated unscoped updates share that owner,
-		// while queued root/ancestor blocks explicitly include nested scopes.
-		if (
-			candidate.nodeType !== 9 &&
-			owner.nodeType !== 9 &&
-			(candidate as Element).contains(owner as Element)
-		)
-			return true;
-	}
-	return false;
+	// Persistent child scopes are isolated from animating ancestors. An
+	// incoming element owner may remove its children. Document ownership
+	// alone is insufficient: unrelated unscoped updates share that owner,
+	// while queued root/ancestor blocks explicitly include nested scopes.
+	return VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.ownerAffected(owner, owners) : false;
 }
 
 function vtDocumentsForOwners(owners: Set<VTOwner> | null): Set<VTDocument> {
@@ -1235,9 +1407,7 @@ export function vtActiveHandles(owners: Set<VTOwner> | null): Set<VTHandle> {
 		// An external document update has no Octane capture receipt. Its pending
 		// callback can block element callbacks, so wait conservatively.
 		if (handle != null && VT_SESSIONS.get(doc)?.handle !== handle) handles.add(handle);
-		for (const [owner, scoped] of doc.__octaneViewTransitionScopes ?? []) {
-			if (vtOwnerAffected(owner as VTOwner, owners)) handles.add(scoped);
-		}
+		if (VT_SCOPE_DRIVER) VT_SCOPE_DRIVER.collectHandles(doc, owners, handles);
 	}
 	return handles;
 }
@@ -1254,9 +1424,7 @@ export function vtWaitForHandles(handles: Set<VTHandle>, owners: Set<VTOwner> | 
 			for (const doc of docs) {
 				if (doc.__octaneViewTransition === handle && VT_SESSIONS.get(doc)?.handle !== handle)
 					doc.__octaneViewTransition = null;
-				for (const [owner, scoped] of doc.__octaneViewTransitionScopes ?? [])
-					if (scoped === handle && VT_SESSIONS.get(owner as VTOwner)?.handle !== handle)
-						doc.__octaneViewTransitionScopes!.delete(owner);
+				if (VT_SCOPE_DRIVER) VT_SCOPE_DRIVER.clearHandle(doc, handle);
 			}
 			vtScheduleQueuedWork();
 		};
@@ -1344,14 +1512,16 @@ export function queueAllTransition(): boolean {
 }
 
 export function queuedTransitionCue(block: Block): boolean {
-	return !!TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.splitsCue(block);
+	return !!TRANSITION_HOOK_DRIVER && TRANSITION_HOOK_DRIVER.splitsCue(block);
 }
 
 export function vtHasActiveHandles(): boolean {
 	if (VT_SESSIONS.size > 0) return true;
 	if (typeof document === 'undefined') return false;
 	const doc = document as VTDocument;
-	return doc.__octaneViewTransition != null || (doc.__octaneViewTransitionScopes?.size ?? 0) > 0;
+	return (
+		doc.__octaneViewTransition != null || (!!VT_SCOPE_DRIVER && VT_SCOPE_DRIVER.hasHandles(doc))
+	);
 }
 
 export function vtNativeAvailable(owners: Set<VTOwner> | null): boolean {
@@ -1423,24 +1593,17 @@ export function vtPrepareGroup(group: VtGroup, types: string[]): void {
 			const ancestor = vtNearestBoundaryAncestor(rec.block);
 			const nestedExit = ancestor !== null && visibleBefore.has(ancestor) && !planned.has(ancestor);
 			if (!nestedExit) cls = vtResolveClass(rec.props, 'exit', types);
-			else {
-				const outer = vtRelayOutermost(
-					rec.block,
-					'parent-exit',
-					(block) => visibleBefore.has(block) && !planned.has(block),
-					types,
-				);
-				const outerRec = outer === null ? undefined : records.get(outer);
-				const outerShared = outerRec?.props?.name != null && appearing.has(outerRec.props.name);
-				cls =
-					outerRec !== undefined &&
-					!outerShared &&
-					vtAnyInViewport(outerRec.rects) &&
-					vtResolveClass(outerRec.props, 'exit', types) !== 'none' &&
-					vtRelayHasClass(rec.props, 'parent-exit')
-						? vtResolveClass(rec.props, 'parent-exit', types)
-						: 'none';
-			}
+			else
+				cls = VT_RELAY_DRIVER
+					? VT_RELAY_DRIVER.prepareNestedExit(
+							rec,
+							records,
+							visibleBefore,
+							planned,
+							appearing,
+							types,
+						)
+					: 'none';
 		}
 		if (cls !== 'none' && vtAnyInViewport(rec.rects)) {
 			rec.oldCaptured = true;
@@ -1564,25 +1727,8 @@ export function vtFinalizeGroup(group: VtGroup, types: string[], blocks?: Block[
 			acts.push({ kind: 'update', rec });
 		}
 	}
-	for (const rec of recs) {
-		const block = rec.block;
-		if (shared.has(block)) continue;
-		const kind = exited(block) ? 'parent-exit' : entered.has(block) ? 'parent-enter' : null;
-		if (kind === null || !vtRelayParticipates(rec.props, kind)) continue;
-		const outer = vtRelayOutermost(
-			block,
-			kind,
-			kind === 'parent-exit' ? exited : (b) => entered.has(b),
-			types,
-		);
-		if (outer === null || shared.has(outer) || !active.has(outer)) continue;
-		if (vtRelayHasClass(rec.props, kind)) {
-			const cls = vtResolveClass(rec.props, kind, types);
-			if (cls === 'none') continue;
-			active.add(block);
-			if (kind === 'parent-enter') newClasses.set(block, cls);
-		}
-		acts.push({ kind, rec });
+	if (VT_RELAY_DRIVER) {
+		VT_RELAY_DRIVER.finalizeRelays(recs, shared, exited, entered, active, newClasses, acts, types);
 	}
 	// Apply only resolved new captures. Suppressed or unchanged boundaries
 	// stay part of their surrounding snapshot instead of animating separately.
@@ -1724,10 +1870,7 @@ export function vtPendingCaptureElements(
 				els.push(nodes as Element);
 		}
 	}
-	return els.filter((element) => {
-		const nearest = vtClosestScope(element);
-		return owner.nodeType === 9 ? nearest === null : nearest === owner;
-	});
+	return VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.filterElements(els, owner) : els;
 }
 
 function renderViewTransitionBody(
@@ -1738,7 +1881,7 @@ function renderViewTransitionBody(
 	const block = scope.block;
 	ensureViewTransitionDriver().renderBoundary(block, props);
 	renderChildren(scope, block, props.children);
-	vtPrepareScopeBoundary(block);
+	if (VT_SCOPE_DRIVER) VT_SCOPE_DRIVER.prepare(block);
 	return block;
 }
 
@@ -1746,10 +1889,11 @@ function attachViewTransitionRef(block: Block, props: ViewTransitionProps): void
 	if (props.ref == null) return;
 	const target = vtScopeForBlock(block);
 	const instance =
+		VT_SCOPE_DRIVER &&
 		props.scope === 'element' &&
 		(props.name == null || props.name === 'auto') &&
 		target?.nodeType === 1
-			? vtScopeRefInstance(block, target as Element)
+			? VT_SCOPE_DRIVER.refInstance(block, target as Element)
 			: vtGetInstance(block, undefined, target);
 	const ref = props.ref;
 	// A boundary ref follows its layout lifetime, including retained
@@ -1791,6 +1935,9 @@ function renderCompiledViewTransitionChildren(scope: Scope, block: Block, childr
 export function initializeViewTransitionComponent(): ComponentBody<ViewTransitionProps> {
 	return markComponentFlags<ComponentBody<ViewTransitionProps>>(
 		function ViewTransition(props, scope) {
+			installVtScopeDriver();
+			installVtCallbackDriver();
+			installVtRelayDriver();
 			const block = renderViewTransitionBody(props, scope, renderGenericViewTransitionChildren);
 			attachViewTransitionRef(block, props);
 		},

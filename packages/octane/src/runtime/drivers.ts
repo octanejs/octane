@@ -20,11 +20,13 @@ import {
 import { signalOwnerUse } from '../signals/owner-context.js';
 import { enableSignalDocument } from '../signals/document-owner.js';
 import { enableOrderedInputProps } from './host-props.js';
+import type { VtScopeDriver, VtCallbackDriver, VtRelayDriver } from './view-transition.js';
 import type {
 	HookSlot,
 	EffectEventCell,
 	Scope,
 	Block,
+	TransitionActionBatch,
 	RootRenderOwner,
 	RootRenderTransaction,
 	RefAttach,
@@ -99,6 +101,10 @@ import {
 	splitTransitionCue,
 	armTransitionFalls,
 	cancelTransitionFall,
+	addTransitionHookToBatch,
+	publishTransitionHookBatch,
+	fallTransitionHook,
+	markTransitionCue,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { hideTryContentAndMountPending, findScheduledVisibilityOwner } from './suspense.js';
@@ -110,6 +116,7 @@ import {
 	setWipCapture,
 	renderVisibleTry,
 	attemptHiddenReveal,
+	renderTransitionFall,
 } from './render.js';
 import {
 	type RootOptions,
@@ -483,6 +490,54 @@ export let WARM_RECORD: typeof recordRealWarmMemo | null = null;
 export function installWarmRecord(): void {
 	WARM_RECORD = recordRealWarmMemo;
 }
+/** Installed by useTransition / useActionState / useOptimistic so startTransition-only apps drop hook pending cues and falling-edge machinery. */
+export let TRANSITION_HOOK_DRIVER: {
+	add: typeof addTransitionHookToBatch;
+	publish: typeof publishTransitionHookBatch;
+	cancelFall: typeof cancelTransitionFall;
+	fall: typeof fallTransitionHook;
+	renderFall: typeof renderTransitionFall;
+	splitsCue: typeof splitsTransitionCue;
+	markCue: typeof markTransitionCue;
+	finishPending(batch: TransitionActionBatch): void;
+} | null = null;
+export function installTransitionHookDriver(): void {
+	TRANSITION_HOOK_DRIVER ??= {
+		add: addTransitionHookToBatch,
+		publish: publishTransitionHookBatch,
+		cancelFall: cancelTransitionFall,
+		fall: fallTransitionHook,
+		renderFall: renderTransitionFall,
+		splitsCue: splitsTransitionCue,
+		markCue: markTransitionCue,
+		finishPending(batch) {
+			batch.hooksPending = false;
+			const hook = batch.hook!;
+			if (--hook.pendingBatches === 0) hook.publish(false);
+			const hooks = batch.hooks;
+			if (hooks !== null) {
+				for (let i = 0; i < hooks.length; i++) {
+					if (--hooks[i].pendingBatches === 0) hooks[i].publish(false);
+				}
+			}
+		},
+	};
+}
+/** Installed by ViewTransition scope="element" (or public ViewTransition) so document-only VT apps drop element-scope machinery. */
+export let VT_SCOPE_DRIVER: VtScopeDriver | null = null;
+export function setVtScopeDriver(driver: VtScopeDriver): void {
+	VT_SCOPE_DRIVER = driver;
+}
+/** Installed by ViewTransition on* callbacks (or public ViewTransition) so callback-free VT apps drop ViewTransitionPseudoElement & callback dispatch. */
+export let VT_CALLBACK_DRIVER: VtCallbackDriver | null = null;
+export function setVtCallbackDriver(driver: VtCallbackDriver): void {
+	VT_CALLBACK_DRIVER = driver;
+}
+/** Installed by ViewTransition parentEnter/parentExit props (or public ViewTransition) so relay-free VT apps drop nested relay traversal. */
+export let VT_RELAY_DRIVER: VtRelayDriver | null = null;
+export function setVtRelayDriver(driver: VtRelayDriver): void {
+	VT_RELAY_DRIVER = driver;
+}
 /** Installed by mountFragmentRef when a Fragment ref is created. */
 export let FRAGMENT_REF_TRAMPOLINE: ((instance: any) => void) | null = null;
 export function installFragmentRefTrampoline(fn: (instance: any) => void): void {
@@ -718,10 +773,8 @@ export function ensureTransitionDrivers(): void {
 			memoCells: transitionMemoCells,
 			keep: keepTransitionWork,
 			splitCue: splitTransitionCue,
-			splitsCue: splitsTransitionCue,
 			armFalls: armTransitionFalls,
 			settleFalls: settleTransitionFalls,
-			cancelFall: cancelTransitionFall,
 			drop: dropTransitionRender,
 			retry: retryTransitionHolder,
 			unsuspend: unsuspendTransitionHolder,
