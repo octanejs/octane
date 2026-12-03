@@ -48,7 +48,7 @@ const ROOT_ERROR_DECLARATIONS = [
 	'registeredEnqueueInlineCaughtError',
 	'registeredPublishInlineCaughtErrorReports',
 ];
-const CAPTURE_DECLARATIONS = ['CAPTURE_FINISH', 'finishCaptureDispatch'];
+const CAPTURE_DECLARATIONS = ['CAPTURE_DISPATCH', 'runCaptureDispatch'];
 const TRANSITION_HOOK_DECLARATIONS = [
 	'foldTransitionUpdate',
 	'queueTransitionUpdate',
@@ -60,7 +60,9 @@ const TRANSITION_HOOK_DECLARATIONS = [
 const COMMIT_DECLARATIONS = ['drainQueuedEffectEventUpdates', 'drainQueuedStoreSyncs'];
 const FORM_COMMIT_DECLARATIONS = [
 	'drainQueuedControlledSyncs',
+	'snapshotSubmitDispatch',
 	'publishRegisteredManualFormPending',
+	'flushFormResets',
 ];
 const REF_DECLARATIONS = [
 	'drainQueuedRefAttaches',
@@ -113,6 +115,16 @@ const OPTIONAL_HYDRATION_DECLARATIONS = [
 	{ name: 'ctxDirectChanged', source: 'runtime.ts' },
 	{ name: 'reconnectBailedEffects', source: 'runtime.ts' },
 ];
+const PHASE1_OPTIONAL_DECLARATIONS = [
+	{ name: 'captureInitialDocumentSignals', source: 'signals/native-read-seeds.ts' },
+	{ name: 'parseNativeSignalManifest', source: 'signals/native-adoption.ts' },
+	{ name: 'handOverSignalRetryScope', source: 'runtime/signal-owners.ts' },
+	{ name: 'clearSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'supersedeSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'recordRealWarmMemo', source: 'runtime/engine.ts' },
+	{ name: 'adoptMemoEntry', source: 'runtime/hooks.ts' },
+	{ name: 'removePassthroughItemRange', source: 'runtime/lists.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -134,6 +146,7 @@ const ranges = resolveDeclarationRanges(
 		...OPTIONAL_SIGNAL_GRAPH_DECLARATIONS,
 		...OPTIONAL_SHELL_CAPABILITY_DECLARATIONS,
 		...OPTIONAL_HYDRATION_DECLARATIONS,
+		...PHASE1_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -1231,6 +1244,7 @@ export function run(container) {
 			before: 'idle',
 			snapshots: ['idleready', 'pending:post:keptworking', 'pending:post:keptworking', 'idleready'],
 		});
+		expect(retained.has('snapshotSubmitDispatch')).toBe(true);
 		expect(retained.has('publishRegisteredManualFormPending')).toBe(true);
 	});
 
@@ -1782,5 +1796,110 @@ export function run(container) {
 		]) {
 			expect(fullRetained.has(name), name).toBe(true);
 		}
+	});
+
+	it('omits native signal hydration seeds and retry handoff in a useSignal$-only hydrating app while preserving implicit signal child holes', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+import { useSignal$ } from 'octane/signals/client';
+function Counter() @{
+	const count$ = useSignal$(0);
+	<main>
+		<p>{String(count$.get()) as string}</p>
+		<button onClick={() => count$.set(count$.get() + 1)}>{'inc'}</button>
+	</main>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><main><p>0</p><button>inc</button></main>';
+	const serverP = container.querySelector('p');
+	const root = hydrateRoot(container, Counter);
+	try {
+		const adopted = container.querySelector('p') === serverP;
+		const before = serverP.textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = serverP.textContent;
+		return { adopted, before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ adopted: true, before: '0', after: '1' });
+		expect(
+			[
+				'captureInitialDocumentSignals',
+				'parseNativeSignalManifest',
+				'decodeSignalValue',
+				'handOverSignalRetryScope',
+				'clearSignalRetryOwners',
+				'supersedeSignalRetryOwners',
+			].filter((name) => leanRetained.has(name)),
+		).toEqual([]);
+
+		// Passing a useSignal$ handle directly into a renderable child hole still
+		// works without pulling seedable-scope native hydration manifest decoding.
+		const { retained: childRetained, chunk: childChunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+import { useSignal$ } from 'octane/signals/client';
+function Counter() @{
+	const count$ = useSignal$(0);
+	<main>
+		<p>{count$}</p>
+		<button onClick={() => count$.set(count$.get() + 1)}>{'inc'}</button>
+	</main>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><main><p>0</p><button>inc</button></main>';
+	const serverP = container.querySelector('p');
+	const root = hydrateRoot(container, Counter);
+	try {
+		const adopted = container.querySelector('p') === serverP;
+		const before = serverP.textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = serverP.textContent;
+		return { adopted, before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(childChunk)).toEqual({ adopted: true, before: '0', after: '1' });
+		expect(
+			['captureInitialDocumentSignals', 'parseNativeSignalManifest', 'decodeSignalValue'].filter(
+				(name) => childRetained.has(name),
+			),
+		).toEqual([]);
+	});
+
+	it('omits warm-memo machinery in a useMemo-only app and drops passthrough list cleanup in client-only keyed lists', async () => {
+		const { retained, chunk } = await buildApp(
+			`import { createRoot, flushSync, useMemo, useState } from 'octane';
+function App() @{
+	const [n, setN] = useState(1);
+	const items = useMemo(() => [n, n + 1], [n]);
+	<div>
+		<button onClick={() => setN((v) => v + 1)}>{'next'}</button>
+		<ul>@for (const item of items; key item) { <li>{String(item) as string}</li> }</ul>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.querySelector('ul').textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.querySelector('ul').textContent;
+		return { before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(chunk)).toEqual({ before: '12', after: '23' });
+		expect(
+			['recordRealWarmMemo', 'adoptMemoEntry', 'removePassthroughItemRange'].filter((name) =>
+				retained.has(name),
+			),
+		).toEqual([]);
 	});
 });

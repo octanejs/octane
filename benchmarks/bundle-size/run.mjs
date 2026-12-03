@@ -294,6 +294,16 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'EffectNode', source: 'signals/graph.ts' },
 	{ name: 'updatePlain', source: 'signals/graph.ts' },
 	{ name: 'encodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'snapshotSignalValue', source: 'data-encoding.ts' },
+	{ name: 'decodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'captureInitialDocumentSignals', source: 'signals/native-read-seeds.ts' },
+	{ name: 'parseNativeSignalManifest', source: 'signals/native-adoption.ts' },
+	{ name: 'handOverSignalRetryScope', source: 'runtime/signal-owners.ts' },
+	{ name: 'clearSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'supersedeSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'snapshotSubmitDispatch', source: 'runtime/actions.ts' },
+	{ name: 'flushFormResets', source: 'runtime/actions.ts' },
+	{ name: 'recordRealWarmMemo', source: 'runtime/engine.ts' },
 	{ name: 'PresentationAdoptionMiss', source: 'runtime.ts' },
 	{ name: 'claimBindingHandoff', source: 'dom-binding-handoff.ts' },
 	{ name: 'parseSeedJson', source: 'runtime.ts' },
@@ -306,11 +316,7 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'scopeSignalOwner', source: 'runtime.ts' },
 	...HOST_DESCRIPTOR_PROPS,
 ];
-const SHELL_CLIENT_ONLY_EXCLUDED = [
-	{ name: 'snapshotSignalValue', source: 'data-encoding.ts' },
-	{ name: 'decodeSignalValue', source: 'data-encoding.ts' },
-	{ name: 'renderPassthroughTry', source: 'runtime.ts' },
-];
+const SHELL_CLIENT_ONLY_EXCLUDED = [{ name: 'renderPassthroughTry', source: 'runtime.ts' }];
 const shellHostRanges = resolveDeclarationRanges(
 	(source) => fs.readFileSync(path.resolve(__dirname, '../../packages/octane/src', source), 'utf8'),
 	(text, source) => parseAst(text, { lang: 'ts' }, source),

@@ -16,6 +16,8 @@ import { isSuspenseException } from './use.js';
 import { SHARED_BODY_SCOPE } from './context.js';
 import { CURSOR, END_OF_CONTENT } from './hydration.js';
 import { isBlockOpen } from '../stream-protocol.js';
+
+declare const process: { env: { NODE_ENV?: string } };
 import {
 	ScopeImpl,
 	createBlock,
@@ -936,12 +938,16 @@ function renderBranchSlot(
 						// cannot be this branch's own range: the server encoded this slot
 						// differently, such as a value-hole list's outer pair with one pair
 						// per item.
-						hydration.failAt(
-							parentScope,
-							slotKey,
-							'a single branch range',
-							getNextSibling(innerEnd),
-						);
+						if (process.env.NODE_ENV !== 'production') {
+							hydration.failAt(
+								parentScope,
+								slotKey,
+								'a single branch range',
+								getNextSibling(innerEnd),
+							);
+						} else {
+							hydration.fail();
+						}
 					}
 				}
 				if (inner !== null) {
@@ -992,7 +998,11 @@ function renderBranchSlot(
 				// An empty client branch, but the server rendered content in this slot
 				// (e.g. an `@else` with content on the server, an empty `@if` on the
 				// client).
-				hydration.failAt(parentScope, slotKey, END_OF_CONTENT, getNextSibling(state.start));
+				if (process.env.NODE_ENV !== 'production') {
+					hydration.failAt(parentScope, slotKey, END_OF_CONTENT, getNextSibling(state.start));
+				} else {
+					hydration.fail();
+				}
 			}
 		} else if (body) {
 			// Markerless client mount — pick the boundary by what the branch renders.

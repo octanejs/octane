@@ -279,6 +279,7 @@ export function retainSignalRetryScope(
 // retirement when deleted. A nested boundary's primary claims only from its own
 // cache, so its owners stay with it and retire with this tree.
 export function handOverSignalRetryScope(scope: Scope, root: Scope, state: TrySlot): void {
+	if (!signalDocumentEnabled && !registerRootOptions) return;
 	const owner = scope.signalOwner;
 	const path = owner ? signalRetryPath(scope, root) : null;
 	if (path !== null) {
@@ -303,6 +304,7 @@ export function handOverSignalRetryScope(scope: Scope, root: Scope, state: TrySl
 export function clearSignalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
 }): void {
+	if (!signalDocumentEnabled && !registerRootOptions) return;
 	const cache = holder.retrySignalOwners;
 	if (cache === undefined) return;
 	holder.retrySignalOwners = undefined;
@@ -316,6 +318,7 @@ export function clearSignalRetryOwners(holder: {
 export function supersedeSignalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
 }): void {
+	if (!signalDocumentEnabled && !registerRootOptions) return;
 	const cache = holder.retrySignalOwners;
 	if (cache === undefined) return;
 	const retired: SignalRendererOwnerIdentity[] = [];

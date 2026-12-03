@@ -23,7 +23,7 @@ import { textareaChildText } from '../shared-value-helpers.js';
 import { __profileHasComponentMetadata, __profileTrackComponent } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { ELEMENT_TAG, CONTEXT_TAG } from '../runtime-tags.js';
-import { nativeSignalHydration as NATIVE_SIGNAL_HYDRATION } from '../signals/read-protocol.js';
+import { nativeBatchHooks } from '../signals/read-protocol.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { withProfileComponentOverride } from './profile-probes.js';
 import type { ComponentBody, Scope, Block, ElementDescriptor, ChildSlot } from './types.js';
@@ -621,7 +621,7 @@ export function childSlot(
 		)
 			return;
 	} else if (
-		NATIVE_SIGNAL_HYDRATION &&
+		nativeBatchHooks &&
 		bindImplicitSignalChild(
 			renderSignalChildSlot,
 			parentScope,

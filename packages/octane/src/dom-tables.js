@@ -18,6 +18,8 @@
  * the same `Set`/`Map` instances, `.has()`/`.get()` at every call site.
  */
 
+const wordSet = (words) => new Set(words.split(' '));
+
 /**
  * HTML void elements (no content model, no end tag). The compiler rejects
  * children/`dangerouslySetInnerHTML` on them at compile time and emits
@@ -25,22 +27,9 @@
  * routes the compiler can't see (spreads, de-opt descriptors); the SSR
  * serializer skips the closing tag.
  */
-export const VOID_ELEMENTS = new Set([
-	'area',
-	'base',
-	'br',
-	'col',
-	'embed',
-	'hr',
-	'img',
-	'input',
-	'link',
-	'meta',
-	'param',
-	'source',
-	'track',
-	'wbr',
-]);
+export const VOID_ELEMENTS = /* @__PURE__ */ wordSet(
+	'area base br col embed hr img input link meta param source track wbr',
+);
 
 /**
  * HTML elements whose content the parser reads as RCDATA or raw text (noscript
@@ -48,25 +37,16 @@ export const VOID_ELEMENTS = new Set([
  * text. The SSR serializer emits no comment separators there; the compiler's
  * template compaction leaves that content byte for byte.
  */
-export const RAW_TEXT_CONTENT = new Set([
-	'textarea',
-	'title',
-	'script',
-	'style',
-	'xmp',
-	'iframe',
-	'noembed',
-	'noframes',
-	'noscript',
-	'plaintext',
-]);
+export const RAW_TEXT_CONTENT = /* @__PURE__ */ wordSet(
+	'textarea title script style xmp iframe noembed noframes noscript plaintext',
+);
 
 /**
  * `<input>` types whose value the user never edits (ReactDOMInput's
  * hasReadOnlyValue): a controlled `value` there needs no client re-assertion.
  * Shared by the compiler's and the server runtime's islands shell witness.
  */
-export const READ_ONLY_VALUE_INPUT_TYPES = new Set([
+export const READ_ONLY_VALUE_INPUT_TYPES = /* @__PURE__ */ new Set([
 	'button',
 	'checkbox',
 	'image',
@@ -107,32 +87,9 @@ export function inputValueConstraintType(name) {
  * through verbatim (`download={0}` → "0", like React). Lowercased; match with
  * name.toLowerCase().
  */
-export const BOOLEAN_ATTR_PROPS = new Set([
-	'allowfullscreen',
-	'async',
-	'autoplay',
-	'controls',
-	'credentialless',
-	'default',
-	'defer',
-	'disabled',
-	'disablepictureinpicture',
-	'disableremoteplayback',
-	'formnovalidate',
-	'hidden',
-	'inert',
-	'itemscope',
-	'loop',
-	'nomodule',
-	'novalidate',
-	'open',
-	'playsinline',
-	'readonly',
-	'required',
-	'reversed',
-	'scoped',
-	'seamless',
-]);
+export const BOOLEAN_ATTR_PROPS = /* @__PURE__ */ wordSet(
+	'allowfullscreen async autoplay controls credentialless default defer disabled disablepictureinpicture disableremoteplayback formnovalidate hidden inert itemscope loop nomodule novalidate open playsinline readonly required reversed scoped seamless',
+);
 
 /**
  * React's mustUseProperty set minus value/checked (owned by the controlled
@@ -141,13 +98,18 @@ export const BOOLEAN_ATTR_PROPS = new Set([
  * playing element. The client writes the PROPERTY for dynamic values; static
  * literals and SSR keep the attribute (correct initial state). Lowercased.
  */
-export const MUST_USE_PROPERTY_PROPS = new Set(['muted', 'multiple', 'selected']);
+export const MUST_USE_PROPERTY_PROPS = /* @__PURE__ */ new Set(['muted', 'multiple', 'selected']);
 
 /**
  * React's positive-numeric props. Values below 1 (including zero and values
  * that do not coerce to a number) are omitted instead of serialized.
  */
-export const POSITIVE_NUMERIC_ATTR_PROPS = new Set(['size', 'cols', 'rows', 'span']);
+export const POSITIVE_NUMERIC_ATTR_PROPS = /* @__PURE__ */ new Set([
+	'size',
+	'cols',
+	'rows',
+	'span',
+]);
 
 /**
  * Tags that exist ONLY in the SVG namespace (no HTML element shares the name),
@@ -159,81 +121,9 @@ export const POSITIVE_NUMERIC_ATTR_PROPS = new Set(['size', 'cols', 'rows', 'spa
  * the compiler's nsForSelf/nsForChildren (template namespaces baked at compile
  * time) and the runtime's de-opt reconciler.
  */
-export const SVG_ONLY_TAGS = new Set([
-	'altGlyph',
-	'altGlyphDef',
-	'altGlyphItem',
-	'animate',
-	'animateColor',
-	'animateMotion',
-	'animateTransform',
-	'circle',
-	'clipPath',
-	'defs',
-	'desc',
-	'ellipse',
-	'feBlend',
-	'feColorMatrix',
-	'feComponentTransfer',
-	'feComposite',
-	'feConvolveMatrix',
-	'feDiffuseLighting',
-	'feDisplacementMap',
-	'feDistantLight',
-	'feDropShadow',
-	'feFlood',
-	'feFuncA',
-	'feFuncB',
-	'feFuncG',
-	'feFuncR',
-	'feGaussianBlur',
-	'feImage',
-	'feMerge',
-	'feMergeNode',
-	'feMorphology',
-	'feOffset',
-	'fePointLight',
-	'feSpecularLighting',
-	'feSpotLight',
-	'feTile',
-	'feTurbulence',
-	'filter',
-	'font-face',
-	'font-face-format',
-	'font-face-name',
-	'font-face-src',
-	'font-face-uri',
-	'foreignObject',
-	'g',
-	'glyph',
-	'glyphRef',
-	'hkern',
-	'image',
-	'line',
-	'linearGradient',
-	'marker',
-	'mask',
-	'metadata',
-	'missing-glyph',
-	'mpath',
-	'path',
-	'pattern',
-	'polygon',
-	'polyline',
-	'radialGradient',
-	'rect',
-	'set',
-	'stop',
-	'switch',
-	'symbol',
-	'text',
-	'textPath',
-	'tref',
-	'tspan',
-	'use',
-	'view',
-	'vkern',
-]);
+export const SVG_ONLY_TAGS = /* @__PURE__ */ wordSet(
+	'altGlyph altGlyphDef altGlyphItem animate animateColor animateMotion animateTransform circle clipPath defs desc ellipse feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence filter font-face font-face-format font-face-name font-face-src font-face-uri foreignObject g glyph glyphRef hkern image line linearGradient marker mask metadata missing-glyph mpath path pattern polygon polyline radialGradient rect set stop switch symbol text textPath tref tspan use view vkern',
+);
 
 /**
  * Tags that exist ONLY in the HTML namespace (the WHATWG living-standard
@@ -410,100 +300,46 @@ export const MATHML_ONLY_TAGS = /* @__PURE__ */ new Set([
  * bakes static attributes into template/SSR markup. Custom elements are exempt
  * everywhere (raw props).
  */
-export const ATTRIBUTE_ALIASES = new Map([
-	['acceptCharset', 'accept-charset'],
-	['htmlFor', 'for'],
-	['httpEquiv', 'http-equiv'],
-	['crossOrigin', 'crossorigin'],
-	['accentHeight', 'accent-height'],
-	['alignmentBaseline', 'alignment-baseline'],
-	['arabicForm', 'arabic-form'],
-	['baselineShift', 'baseline-shift'],
-	['capHeight', 'cap-height'],
-	['clipPath', 'clip-path'],
-	['clipRule', 'clip-rule'],
-	['colorInterpolation', 'color-interpolation'],
-	['colorInterpolationFilters', 'color-interpolation-filters'],
-	['colorProfile', 'color-profile'],
-	['colorRendering', 'color-rendering'],
-	['dominantBaseline', 'dominant-baseline'],
-	['enableBackground', 'enable-background'],
-	['fillOpacity', 'fill-opacity'],
-	['fillRule', 'fill-rule'],
-	['floodColor', 'flood-color'],
-	['floodOpacity', 'flood-opacity'],
-	['fontFamily', 'font-family'],
-	['fontSize', 'font-size'],
-	['fontSizeAdjust', 'font-size-adjust'],
-	['fontStretch', 'font-stretch'],
-	['fontStyle', 'font-style'],
-	['fontVariant', 'font-variant'],
-	['fontWeight', 'font-weight'],
-	['glyphName', 'glyph-name'],
-	['glyphOrientationHorizontal', 'glyph-orientation-horizontal'],
-	['glyphOrientationVertical', 'glyph-orientation-vertical'],
-	['horizAdvX', 'horiz-adv-x'],
-	['horizOriginX', 'horiz-origin-x'],
-	['imageRendering', 'image-rendering'],
-	['letterSpacing', 'letter-spacing'],
-	['lightingColor', 'lighting-color'],
-	['markerEnd', 'marker-end'],
-	['markerMid', 'marker-mid'],
-	['markerStart', 'marker-start'],
-	['overlinePosition', 'overline-position'],
-	['overlineThickness', 'overline-thickness'],
-	['paintOrder', 'paint-order'],
-	['panose-1', 'panose-1'],
-	['pointerEvents', 'pointer-events'],
-	['renderingIntent', 'rendering-intent'],
-	['shapeRendering', 'shape-rendering'],
-	['stopColor', 'stop-color'],
-	['stopOpacity', 'stop-opacity'],
-	['strikethroughPosition', 'strikethrough-position'],
-	['strikethroughThickness', 'strikethrough-thickness'],
-	['strokeDasharray', 'stroke-dasharray'],
-	['strokeDashoffset', 'stroke-dashoffset'],
-	['strokeLinecap', 'stroke-linecap'],
-	['strokeLinejoin', 'stroke-linejoin'],
-	['strokeMiterlimit', 'stroke-miterlimit'],
-	['strokeOpacity', 'stroke-opacity'],
-	['strokeWidth', 'stroke-width'],
-	['textAnchor', 'text-anchor'],
-	['textDecoration', 'text-decoration'],
-	['textRendering', 'text-rendering'],
-	['transformOrigin', 'transform-origin'],
-	['underlinePosition', 'underline-position'],
-	['underlineThickness', 'underline-thickness'],
-	['unicodeBidi', 'unicode-bidi'],
-	['unicodeRange', 'unicode-range'],
-	['unitsPerEm', 'units-per-em'],
-	['vAlphabetic', 'v-alphabetic'],
-	['vHanging', 'v-hanging'],
-	['vIdeographic', 'v-ideographic'],
-	['vMathematical', 'v-mathematical'],
-	['vectorEffect', 'vector-effect'],
-	['vertAdvY', 'vert-adv-y'],
-	['vertOriginX', 'vert-origin-x'],
-	['vertOriginY', 'vert-origin-y'],
-	['wordSpacing', 'word-spacing'],
-	['writingMode', 'writing-mode'],
-	['xmlnsXlink', 'xmlns:xlink'],
-	['xHeight', 'x-height'],
-	['xlinkActuate', 'xlink:actuate'],
-	['xlinkArcrole', 'xlink:arcrole'],
-	['xlinkHref', 'xlink:href'],
-	['xlinkRole', 'xlink:role'],
-	['xlinkShow', 'xlink:show'],
-	['xlinkTitle', 'xlink:title'],
-	['xlinkType', 'xlink:type'],
-	['xmlBase', 'xml:base'],
-	['xmlLang', 'xml:lang'],
-	['xmlSpace', 'xml:space'],
-	// React writes this via a setProp switch case rather than its aliases map;
-	// same observable output. Matters on SVG hosts (setAttribute preserves case,
-	// and `tabIndex` verbatim is not focusable).
-	['tabIndex', 'tabindex'],
-]);
+export const ATTRIBUTE_ALIASES = /* @__PURE__ */ (() => {
+	// Irregular aliases (including tabIndex: React writes it via a setProp
+	// switch case rather than its aliases map; same observable output — matters
+	// on SVG hosts where setAttribute preserves case).
+	const map = new Map([
+		['htmlFor', 'for'],
+		['crossOrigin', 'crossorigin'],
+		['tabIndex', 'tabindex'],
+	]);
+	for (const name of (
+		'acceptCharset httpEquiv accentHeight alignmentBaseline arabicForm baselineShift ' +
+		'capHeight clipPath clipRule colorInterpolation colorInterpolationFilters colorProfile ' +
+		'colorRendering dominantBaseline enableBackground fillOpacity fillRule floodColor ' +
+		'floodOpacity fontFamily fontSize fontSizeAdjust fontStretch fontStyle fontVariant ' +
+		'fontWeight glyphName glyphOrientationHorizontal glyphOrientationVertical horizAdvX ' +
+		'horizOriginX imageRendering letterSpacing lightingColor markerEnd markerMid markerStart ' +
+		'overlinePosition overlineThickness paintOrder panose-1 pointerEvents renderingIntent ' +
+		'shapeRendering stopColor stopOpacity strikethroughPosition strikethroughThickness ' +
+		'strokeDasharray strokeDashoffset strokeLinecap strokeLinejoin strokeMiterlimit ' +
+		'strokeOpacity strokeWidth textAnchor textDecoration textRendering transformOrigin ' +
+		'underlinePosition underlineThickness unicodeBidi unicodeRange unitsPerEm vAlphabetic ' +
+		'vHanging vIdeographic vMathematical vectorEffect vertAdvY vertOriginX vertOriginY ' +
+		'wordSpacing writingMode xHeight'
+	).split(' ')) {
+		map.set(
+			name,
+			name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()),
+		);
+	}
+	for (const name of (
+		'xmlnsXlink xlinkActuate xlinkArcrole xlinkHref xlinkRole xlinkShow xlinkTitle xlinkType ' +
+		'xmlBase xmlLang xmlSpace'
+	).split(' ')) {
+		map.set(
+			name,
+			name.replace(/[A-Z]/g, (c) => ':' + c.toLowerCase()),
+		);
+	}
+	return map;
+})();
 
 /**
  * The three global ENUMERATED attributes whose boolean prop forms must

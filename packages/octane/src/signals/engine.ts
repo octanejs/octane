@@ -53,6 +53,7 @@ import {
 	nativeAdoptionEnabled,
 	nativeAdoptionMiss,
 	nativeReadRebase,
+	registerNativeSignalHydration,
 	reportNativeRead,
 	type NativeReadSource,
 } from './read-protocol.js';
@@ -854,6 +855,7 @@ export function installPublicScope(): void {
 export function createScope(options: ScopeOptions): Scope {
 	if (!options || typeof options !== 'object') throw new TypeError(formatClientError(147));
 	installPublicScope();
+	registerNativeSignalHydration();
 	const key = options.scopeKey;
 	requireKey(key, 'scopeKey');
 	const traceLimit = options.debug ? (options.debug.traceLimit ?? 256) : 0;
@@ -872,12 +874,14 @@ export function createScope(options: ScopeOptions): Scope {
 /** @internal A runtime-created owner scope. */
 export function createOwnerScope(scopeKey: string): OwnerScope {
 	seededOwnerCreated = true;
+	registerNativeSignalHydration();
 	return new ScopeImpl(scopeKey, true, undefined, 0);
 }
 
 /** @internal A runtime-created owner scope holding the initial response's seed. */
 export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): OwnerScope {
 	scopeAdoption = true;
+	registerNativeSignalHydration();
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);
 }
 

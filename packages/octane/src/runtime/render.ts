@@ -133,6 +133,7 @@ import {
 	exitRootJournal,
 	openJournalWindow,
 	closeJournalWindow,
+	WARM_EVER,
 } from './drivers.js';
 import {
 	NATIVE_BLOCK_RETRIES,
@@ -175,7 +176,6 @@ import {
 	drainHydrationRenderPhaseUpdates,
 	commitEffects,
 	discardHydratePresentation,
-	WARM_EVER,
 } from './engine.js';
 import {
 	PASSIVE,

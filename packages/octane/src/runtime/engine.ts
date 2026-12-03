@@ -129,8 +129,9 @@ import {
 	resolveSlot,
 	CONTROLLED_RESTORE_DRIVER,
 	drainControlledSyncs,
-	publishManualFormPending,
-	installManualFormPending,
+	SUBMIT_DISPATCH_DRIVER,
+	FORM_RESET_DRIVER,
+	markWarmEver,
 	SIGNAL_COMMIT_RETRY,
 	HYDRATION_DRIVER,
 	HYDRATION_SUSPENSE,
@@ -365,7 +366,7 @@ import {
 	restoreFocusedMovements,
 } from './commit.js';
 import { getFirstChild } from './templates.js';
-import { type SubmitDispatchRec, settleSubmitTransition, flushFormResets } from './actions.js';
+import { type SubmitDispatchRec } from './actions.js';
 import {
 	retireHostRange,
 	_portalEventRanges,
@@ -1045,7 +1046,7 @@ export function restoreTransitionMemos(transaction: RootRenderTransaction, harve
 			};
 			if (published.nativeWitness !== undefined) harvested.nativeWitness = published.nativeWitness;
 			(TRANSITION_HARVEST ??= []).push(harvested);
-			WARM_EVER = true;
+			markWarmEver();
 		}
 		if (previous === undefined) target.delete(key);
 		else target.set(key, previous);
@@ -2386,8 +2387,8 @@ export function settleTransitionFalls(): boolean {
 		}
 		if (submit !== undefined) {
 			tickTransitionCount(-1);
-			if (submit !== null) settleSubmitTransition(submit);
-			flushFormResets();
+			if (SUBMIT_DISPATCH_DRIVER && submit !== null) SUBMIT_DISPATCH_DRIVER.settle(submit);
+			if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
 		}
 		batch.workComplete = true;
 		// The falling edge is transition work: if its render suspends, it holds.
@@ -5274,9 +5275,6 @@ export function discardHydratePresentation(state: HydrateSlot, capture: Offscree
 }
 export let CURRENT_WARM: Map<HookSlot, WarmEntry[]> | null = null;
 export let CURRENT_WARM_CLAIMS: Set<object> | null = null;
-/** Flips true forever on first warm — gates useMemo's ancestor walk so apps
- * that never warm never pay for it. */
-export let WARM_EVER = false;
 
 // A real memo that executes while an ancestor warm plan is live represents one
 // concrete component occurrence. Retain an unavailable entry for this episode
@@ -5303,7 +5301,7 @@ export function recordRealWarmMemo(slot: HookSlot, deps: any[], source: MemoHook
 	const entry: WarmEntry = { deps, value: undefined, available: false, source };
 	list.push(entry);
 	source.warmRecord = entry;
-	WARM_EVER = true;
+	markWarmEver();
 	return true;
 }
 
@@ -5327,7 +5325,7 @@ export function runActiveWarmPlans(local?: () => void): void {
 	if (first === end && local === undefined) return;
 	// Cache above adjacent siblings, reusing an enclosing owner's current cache.
 	const cache = warmCacheForOwner(owner);
-	WARM_EVER = true;
+	markWarmEver();
 	const previous = CURRENT_WARM;
 	const previousClaims = CURRENT_WARM_CLAIMS;
 	CURRENT_WARM = cache;
@@ -5380,7 +5378,7 @@ export function publishNativeMemoEntry<T>(
 		list.push(record);
 		entry.warmRecord = record;
 		entry.warmEpisode = CURRENT_WARM_EPISODE;
-		WARM_EVER = true;
+		markWarmEver();
 	}
 	return value;
 }
@@ -5497,11 +5495,10 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	}
 	// A transition started synchronously during a form's submit dispatch
 	// entangles with that form's status (manual-action useFormStatus activation —
-	// see publishManualFormPending). Registered here; every settle path below
+	// see publishRegisteredManualFormPending). Registered here; every settle path below
 	// notifies the record exactly once.
-	const submitRec = ACTIVE_SUBMIT_DISPATCH;
+	const submitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
 	if (submitRec !== null) {
-		if (publishManualFormPending === noop) installManualFormPending();
 		submitRec.transitions++;
 	}
 	let result: unknown;
@@ -5529,11 +5526,11 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 		}
 	} catch (err) {
 		tickTransitionCount(-1);
-		if (submitRec !== null) settleSubmitTransition(submitRec);
+		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 		// Don't strand resets queued before the throw — they'd fire on an unrelated
 		// later transition's settle otherwise. (flushFormResets self-guards if an
 		// outer transition window is still open.)
-		flushFormResets();
+		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
 		actionBatch.workComplete = true;
 		finishTransitionHookBatch(actionBatch);
 		reportTransitionError(err, hook);
@@ -5560,9 +5557,9 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 			// to urgent before a suspending transition render gets to hold its DOM.
 			tickTransitionCount(-1);
 			ASYNC_TRANSITION_COUNT--;
-			if (submitRec !== null) settleSubmitTransition(submitRec);
+			if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 			// The action window (may have) closed — apply queued requestFormReset()s.
-			flushFormResets();
+			if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
 			// isPending falls with the render of the Action's promoted updates.
 			queueTransitionFall(actionBatch, undefined);
 		};

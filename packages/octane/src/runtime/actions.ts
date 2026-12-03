@@ -9,7 +9,13 @@ import { hydrating } from '../hydration-flag.js';
 import { __profileSchedule } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import type { HookSlot, Block, TransitionActionBatch } from './types.js';
-import { resolveSlot, noop, TRANSITION_ROOT_DRIVER } from './drivers.js';
+import {
+	resolveSlot,
+	noop,
+	TRANSITION_ROOT_DRIVER,
+	installSubmitDispatchDriver,
+	installFormResetDriver,
+} from './drivers.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	TRANSITION_DEPTH,
@@ -195,6 +201,7 @@ function resetFormNow(form: HTMLFormElement): void {
  */
 export function requestFormReset(form: HTMLFormElement): void {
 	if (isTransitionUpdateContext()) {
+		installFormResetDriver();
 		(PENDING_FORM_RESETS ??= new Set()).add(form);
 		return;
 	}
@@ -238,6 +245,7 @@ export function setFormAction(
 		if (!(el as any).$$formSubmitWired) {
 			(el as any).$$formSubmitWired = true;
 			FORM_SUBMIT_DRIVER = handleFormSubmit;
+			installSubmitDispatchDriver();
 			delegateEvents(['submit']);
 		}
 		// A function action implies a non-native submit; drop any stale attribute,
@@ -615,6 +623,7 @@ export function useFormStatus(slot?: HookSlot): FormStatus {
 	const block = CURRENT_BLOCK!;
 	let s = scope.hooks?.get(slot) as FormStatusSlot | undefined;
 	if (s === undefined) {
+		installSubmitDispatchDriver();
 		s = { form: null, listener: null, portal: findPortalAncestor(scope.block) };
 		const slotRef = s;
 		ensureHooks(scope).set(slot, slotRef);

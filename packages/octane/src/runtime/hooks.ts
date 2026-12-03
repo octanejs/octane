@@ -35,6 +35,8 @@ import {
 	installCommitWork,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
+	WARM_EVER,
+	WARM_RECORD,
 } from './drivers.js';
 import { compilerMemoPass, captureRenderPhaseUpdate } from './signal-owners.js';
 import { storeSyncQueue } from './refs.js';
@@ -46,8 +48,6 @@ import {
 	readStateHook,
 	LAYOUT_SNAPSHOT_CHANGES,
 	countLayoutSnapshotChange,
-	WARM_EVER,
-	recordRealWarmMemo,
 	markLayoutSnapshotEffect,
 } from './engine.js';
 import { PASSIVE, LAYOUT, INSERTION, checkStoreChanged } from './effects.js';
@@ -1062,8 +1062,9 @@ export interface MemoHookEntry<T = any> {
 
 export function memoEntryHit<T>(slot: HookSlot, entry: MemoHookEntry<T>): MemoHookEntry<T> {
 	if (
+		WARM_RECORD &&
 		entry.warmEpisode !== CURRENT_WARM_EPISODE &&
-		recordRealWarmMemo(slot, entry.deps as any[], entry)
+		WARM_RECORD(slot, entry.deps as any[], entry)
 	) {
 		entry.warmEpisode = CURRENT_WARM_EPISODE;
 	}
@@ -1122,7 +1123,7 @@ export function publishMemoEntry<T>(
 		nativeWitness,
 	};
 	setMemoEntry(scope, slot, entry);
-	if (deps !== undefined && recordRealWarmMemo(slot, deps, entry)) {
+	if (WARM_RECORD && deps !== undefined && WARM_RECORD(slot, deps, entry)) {
 		entry.warmEpisode = CURRENT_WARM_EPISODE;
 	}
 	return value;

@@ -1138,15 +1138,18 @@ function createHydrateSlot(
 		// Suspense boundary whose server marker is missing.
 		if (serverPreserved) {
 			// DEV: the nearest component that renders the island names the mismatch.
-			let loc: string | undefined;
-			if (process.env.NODE_ENV !== 'production')
+			if (process.env.NODE_ENV !== 'production') {
+				let loc: string | undefined;
 				for (
 					let block = parentBlock.parentBlock;
 					block !== null && loc === undefined;
 					block = block.parentBlock
 				)
 					loc = componentSourceLoc(block.body);
-			hydration!.fail(loc, () => 'a Hydrate boundary range', getFirstChild(wrapper));
+				hydration!.fail(loc, () => 'a Hydrate boundary range', getFirstChild(wrapper));
+			} else {
+				hydration!.fail();
+			}
 		}
 		start = document.createComment('hydrate');
 		end = document.createComment('/hydrate');
@@ -1245,13 +1248,11 @@ export function settleHydrateTail(hydration: HydrationCapability, end: Node): vo
 	while (node !== null && (isRendererHydrationStyle(node) || isHydrateSeedSidecar(node)))
 		node = getNextSibling(node);
 	if (node === null) return;
-	hydration.fail(
-		process.env.NODE_ENV !== 'production'
-			? componentSourceLoc(hydration.rootBlock.body)
-			: undefined,
-		() => 'the end of the root',
-		node,
-	);
+	if (process.env.NODE_ENV !== 'production') {
+		hydration.fail(componentSourceLoc(hydration.rootBlock.body), () => 'the end of the root', node);
+	} else {
+		hydration.fail();
+	}
 }
 
 /**

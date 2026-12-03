@@ -24,7 +24,7 @@ import {
 	type SignalObserver,
 	type ScopedNode,
 } from './graph.js';
-import { registerNativeBatchHooks, registerNativeSignalHydration } from './read-protocol.js';
+import { registerNativeBatchHooks } from './read-protocol.js';
 import type {
 	AdoptionFrame,
 	ScopeSeed,
@@ -42,7 +42,6 @@ registerNativeBatchHooks({
 	endBatch: endSignalBatch,
 	present: presentDuringFlush,
 });
-registerNativeSignalHydration();
 
 export function requireKey(key: string, label: string): void {
 	if (typeof key !== 'string' || key.length === 0) {

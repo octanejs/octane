@@ -3,12 +3,7 @@
 // Native delegated events: handler slots and bundles, event-name parsing,
 // delegation targets, portal-aware dispatch paths and propagation.
 
-import {
-	FORM_SUBMIT_DRIVER,
-	clearCurrentTarget,
-	type SubmitDispatchRec,
-	snapshotSubmitDispatch,
-} from './actions.js';
+import { FORM_SUBMIT_DRIVER, clearCurrentTarget, type SubmitDispatchRec } from './actions.js';
 import { beginBindingEvent, consumeBindingEvent } from '../dom-binding-handoff.js';
 import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout } from '../host-task.js';
@@ -39,7 +34,7 @@ import type { SignalOwner } from '../signals/types.js';
 import type { RootRenderTransaction } from './types.js';
 import {
 	CONTROLLED_RESTORE_DRIVER,
-	publishManualFormPending,
+	SUBMIT_DISPATCH_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
 	noop,
 	TRANSITION_JOURNAL,
@@ -581,7 +576,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 // one native capture callback for their capture and emulated bubble queues.
 export const _delegatedCapture = new Map<string, DelegatedEventType>();
 // Capture registration installs this target before publishing its capture flag.
-let CAPTURE_FINISH: typeof finishCaptureDispatch | null = null;
+let CAPTURE_DISPATCH: typeof runCaptureDispatch | null = null;
 
 const ACTIVE_TOUCH_BUBBLE: AddEventListenerOptions = { passive: false };
 const ACTIVE_TOUCH_CAPTURE: AddEventListenerOptions = { capture: true, passive: false };
@@ -669,7 +664,7 @@ export function __delegateCaptureEvents(eventNames: string[], eventFlags: number
 
 function registerDelegatedCapture(type: DelegatedEventType, canSeed: boolean): void {
 	const name = type.name;
-	CAPTURE_FINISH = finishCaptureDispatch;
+	CAPTURE_DISPATCH = runCaptureDispatch;
 	type.flags |= EVENT_CAPTURE;
 	_delegatedCapture.set(name, type);
 	if (canSeed) seedExpando(Element.prototype, CAPTURE_PREFIX + name);
@@ -1326,7 +1321,7 @@ function dispatchDelegated(this: Node, event: Event): void {
 	// A submit dispatch targeting a form opens the manual-action useFormStatus
 	// window (see publishManualFormPending): handlers' startTransition calls
 	// register on the record; the walk's end decides whether to publish.
-	const prevSubmitRec = ACTIVE_SUBMIT_DISPATCH;
+	const prevSubmitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
 	let submitRec: SubmitDispatchRec | null = null;
 	let nativeBatch: ReturnType<typeof beginNativeEventBatch> | undefined;
 	let stop: PropertyDescriptor | undefined;
@@ -1342,8 +1337,13 @@ function dispatchDelegated(this: Node, event: Event): void {
 		_dispatchDepth++;
 		(event as any)[DELEGATED_BUBBLE_VERSION] = ((event as any)[DELEGATED_BUBBLE_VERSION] || 0) + 1;
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.enqueue(event, type);
-		if (event.type === 'submit' && node != null && node.nodeName === 'FORM') {
-			submitRec = snapshotSubmitDispatch(node as HTMLFormElement, event as SubmitEvent);
+		if (
+			SUBMIT_DISPATCH_DRIVER &&
+			event.type === 'submit' &&
+			node != null &&
+			node.nodeName === 'FORM'
+		) {
+			submitRec = SUBMIT_DISPATCH_DRIVER.snapshot(node as HTMLFormElement, event as SubmitEvent);
 			ACTIVE_SUBMIT_DISPATCH = submitRec;
 		}
 		// Non-bubbling families share one native capture callback. Run the logical
@@ -1401,11 +1401,11 @@ function dispatchDelegated(this: Node, event: Event): void {
 		CAPTURE_SLOTS.length = pathBase;
 		if (CAPTURE_OWNERS !== null) CAPTURE_OWNERS.length = pathBase;
 		if (propagationStarted) endDelegatedPropagation(event, stop, null);
-		if (submitRec !== null) {
+		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) {
 			ACTIVE_SUBMIT_DISPATCH = prevSubmitRec;
 			// Before the depth drop + discrete flush, so a published pending status
 			// commits in this event's flush window (like handleFormSubmit's does).
-			publishManualFormPending(submitRec);
+			SUBMIT_DISPATCH_DRIVER.publish(submitRec);
 		}
 		// Only this bubble queue sets currentTarget here; the capture queue clears its own.
 		if (propagationStarted) clearCurrentTarget(event);
@@ -1430,14 +1430,22 @@ function dispatchDelegatedCapture(
 ): boolean {
 	path ??= prepareDelegatedEvent(event, this);
 	if (type === undefined || (type.flags & EVENT_CAPTURE) === 0) return false;
-	// Root observation above is mandatory; this standalone guard lets bundles
-	// without authored capture discard the logical phase below.
-	if (!CAPTURE_FINISH) return false;
+	// Root observation above is mandatory; installing the capture body behind
+	// CAPTURE_DISPATCH lets both Vite/Oxc and esbuild drop it without capture handlers.
+	return CAPTURE_DISPATCH ? CAPTURE_DISPATCH(this, event, path, type) : false;
+}
+
+function runCaptureDispatch(
+	target: Node,
+	event: Event,
+	path: EventTarget[] | undefined,
+	type: DelegatedEventType,
+): boolean {
 	path ??= event.composedPath();
 	if ((!event.bubbles || (type.flags & EVENT_BUBBLE) === 0) && CONTROLLED_RESTORE_DRIVER)
 		CONTROLLED_RESTORE_DRIVER.enqueue(event, type);
 	const pathBase = CAPTURE_PATH.length;
-	buildDelegatedPath(event, this, path);
+	buildDelegatedPath(event, target, path);
 	// Without a capture handler on the path no callback can observe the frame, so
 	// the native stopPropagation/currentTarget stay untouched (see dispatchDelegated).
 	const hasSlot = snapshotDelegatedSlots(event, pathBase, type, true);
@@ -1483,7 +1491,7 @@ function dispatchDelegatedCapture(
 		_dispatchDepth--;
 		if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 			DISCRETE_DISPATCH_COUNT++;
-		CAPTURE_FINISH(event, type);
+		finishCaptureDispatch(event, type);
 	}
 	return stopped;
 }
