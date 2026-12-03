@@ -895,6 +895,33 @@ const manifest = {
 			reviewCondition: 'Review when FloatingList registration timing changes.',
 		},
 		{
+			id: 'floating-ui-strong-positioning',
+			caseIds: ['ordinary:floating-ui-strong-positioning'],
+			upstreamResult:
+				'useFloating clears isPositioned from a layout effect, stabilizes middleware with a render-phase setter, and commits each computed position with flushSync.',
+			octaneResult:
+				'Linked state clears isPositioned and keeps deep-equal middleware in the render that sees the change, and an effect event publishes the computed position.',
+			rationale:
+				'The positioning modules compile under Strong mode for Strong consumers such as @octanejs/base-ui (octanejs/octane#3259).',
+			classification: 'framework-integration',
+			consumerImpact:
+				'isPositioned is false in the closing render itself, and a position computed for elements the hook has since replaced is not published.',
+			migrationGuidance: 'Read isPositioned and the position from the returned value as before.',
+			owner: '@octanejs/floating-ui',
+			reviewCondition: 'Review when Strong mode rules or upstream useFloating change.',
+			ordinaryEvidence: [
+				{
+					id: 'ordinary:floating-ui-strong-positioning',
+					path: 'packages/floating-ui/tests/react-dom.test.ts',
+					testName:
+						'clears isPositioned when closing and sets it again once a reopened position is computed',
+					fullName:
+						'clears isPositioned when closing and sets it again once a reopened position is computed',
+					sha256: fileSha256('packages/floating-ui/tests/react-dom.test.ts'),
+				},
+			],
+		},
+		{
 			id: 'floating-ui-type-entrypoint',
 			caseIds: ['types:floating-ui-adapted-react-dom'],
 			upstreamResult:

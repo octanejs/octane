@@ -8,14 +8,17 @@ import {
 
 export function PositionOnly({
 	gap,
+	open,
 	observe,
 	subscribe,
 }: {
 	gap: number;
+	open?: boolean;
 	observe: (value: UseFloatingReturn) => void;
 	subscribe: UseFloatingOptions['whileElementsMounted'];
 }) {
 	const floating = useFloating({
+		open,
 		placement: 'bottom-start',
 		middleware: [offset(() => gap, [gap])],
 		whileElementsMounted: subscribe,

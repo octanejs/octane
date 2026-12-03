@@ -47,3 +47,24 @@ The `@octanejs/floating-ui/react-dom` entry tracks `@floating-ui/react-dom@2.1.9
 The npm tarball integrity is `sha512-JDjEFGCpImxDCA7JJKviA0M9+RtmJdj0m/NVU5IMgBK+AmZouAQQ7/+2GLH0GXXY0YMw9oXPB8hKdbPYg5QLYg==`.
 The positioning hook and reactive middleware have the same runtime implementation as the vendored 2.1.8 sources.
 The 2.1.9 declarations accept explicit `undefined` in optional arrow padding and positioning options.
+
+## Strong positioning modules
+
+`src/useFloating.ts` and `src/autoUpdate.ts` are declared Strong in `package.json`, so
+Strong consumers such as `@octanejs/base-ui` reach only Strong modules for positioning
+(octanejs/octane#3259). `useFloating` keeps upstream's results with Strong-legal forms:
+
+- Linked state stabilizes deep-equal middleware in the same render, replacing
+  upstream's render-phase setter.
+- Linked state also clears `isPositioned` in the render that closes, replacing
+  upstream's layout-effect update.
+- An effect event publishes each computed position instead of `flushSync`. Octane
+  commits an urgent update in the same microtask checkpoint, before paint, and an
+  effect event keeps it urgent while an async Action is in flight.
+- The element effect aborts its own position request on cleanup, so a position
+  computed for replaced elements or options is not published.
+- An effect event reads the latest `whileElementsMounted`.
+
+The package keeps manual hook slots. The compiler does not infer an omitted dependency
+array in manual-slot modules, so the effects keep explicit arrays that it proves
+equivalent to their inputs.

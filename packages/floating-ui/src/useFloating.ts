@@ -1,5 +1,5 @@
 // Ported from @floating-ui/react-dom (the positioning useFloating + the ref-aware
-// `arrow` wrapper). React hooks → octane hooks; ReactDOM.flushSync → octane flushSync.
+// `arrow` wrapper). React hooks → octane hooks.
 // Every internal hook gets a distinct sub-slot derived from the caller's slot (see
 // ./internal). The returned `context`/refs carry the root slot so the interaction
 // hooks (later phases) can compose without their own slot.
@@ -10,7 +10,15 @@ import type {
 	Middleware,
 	MiddlewareState,
 } from '@floating-ui/dom';
-import { flushSync, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'octane';
+import {
+	useCallback,
+	useEffectEvent,
+	useLayoutEffect,
+	useLinkedState,
+	useMemo,
+	useRef,
+	useState,
+} from 'octane';
 
 import type { UseFloatingOptions, UseFloatingReturn } from './react-dom';
 import { splitSlot, subSlot } from './internal';
@@ -87,29 +95,33 @@ function usePositionCore(
 	const whileElementsMounted = options.whileElementsMounted;
 	const open = options.open;
 
-	const [data, setData] = useState<UsePositionFloatingData>(
-		{
-			x: 0,
-			y: 0,
-			strategy,
-			placement,
-			middlewareData: {},
-			isPositioned: false,
+	// OCTANE DIVERGENCE[floating-ui-strong-positioning][ordinary:floating-ui-strong-positioning]:
+	// upstream clears `isPositioned` from a layout effect when `open`
+	// becomes false, and stabilizes middleware with a render-phase setter. Linked state
+	// does both in the render that sees the change, and `valueEqual` keeps a deep-equal
+	// position or middleware array at its previous identity.
+	const [data, setData] = useLinkedState(
+		open,
+		(
+			nextOpen,
+			previous: { value: UsePositionFloatingData } | undefined,
+		): UsePositionFloatingData => {
+			if (previous === undefined) {
+				return { x: 0, y: 0, strategy, placement, middlewareData: {}, isPositioned: false };
+			}
+			return nextOpen === false && previous.value.isPositioned
+				? { ...previous.value, isPositioned: false }
+				: previous.value;
 		},
+		{ valueEqual: deepEqual },
 		subSlot(slot, 'data'),
 	);
-
-	// Octane state updates requested while rendering are scheduled after the
-	// current pass. Keep the deep-equal upstream stabilization synchronously in
-	// a ref so `update` always observes the middleware from this render without
-	// making fresh-but-equivalent arrays invalidate the positioning effect.
-	const latestMiddlewareRef = useRef({ value: middleware, revision: 0 }, subSlot(slot, 'mw'));
-	if (!deepEqual(latestMiddlewareRef.current.value, middleware)) {
-		latestMiddlewareRef.current.value = middleware;
-		latestMiddlewareRef.current.revision += 1;
-	}
-	const middlewareRevision = latestMiddlewareRef.current.revision;
-	const middlewareAtRender = latestMiddlewareRef.current.value;
+	const [latestMiddleware] = useLinkedState(
+		middleware,
+		(next) => next,
+		{ valueEqual: deepEqual },
+		subSlot(slot, 'mw'),
+	);
 
 	const [_reference, _setReference] = useState<ReferenceType | null>(null, subSlot(slot, 'ref'));
 	const [_floating, _setFloating] = useState<HTMLElement | null>(null, subSlot(slot, 'flo'));
@@ -169,53 +181,53 @@ function usePositionCore(
 	const referenceEl = externalReference || _reference;
 	const floatingEl = externalFloating || _floating;
 
-	const dataRef = useRef(data, subSlot(slot, 'dref'));
 	const hasWhileElementsMounted = whileElementsMounted != null;
-	const whileElementsMountedRef = useLatestRef(whileElementsMounted, subSlot(slot, 'wem'));
+	// An effect event reads the latest `whileElementsMounted` without making a new
+	// function identity resubscribe, as upstream's latest-value ref does.
+	const mountWhileElements = useEffectEvent(
+		(reference: ReferenceType, floating: HTMLElement, onUpdate: () => void) =>
+			whileElementsMounted!(reference, floating, onUpdate),
+		subSlot(slot, 'wem'),
+	);
 	const platformRef = useLatestRef(platform, subSlot(slot, 'plat'));
 	const openRef = useLatestRef(open, subSlot(slot, 'open'));
 	const isMountedRef = useRef(false, subSlot(slot, 'mnt'));
 
+	// OCTANE DIVERGENCE[floating-ui-strong-positioning][ordinary:floating-ui-strong-positioning]:
+	// upstream commits the computed position with `flushSync`,
+	// because React renders an update from a promise continuation in a later task.
+	// Octane commits it in the same microtask checkpoint, before paint. Publishing from
+	// an effect event keeps it urgent while an async Action is in flight, which
+	// `flushSync` guaranteed.
+	const publishPosition = useEffectEvent(
+		(computed: UsePositionFloatingData) => {
+			if (isMountedRef.current) setData(computed);
+		},
+		subSlot(slot, 'pub'),
+	);
+
+	// The element effect passes a signal it aborts on cleanup, so a position computed
+	// for elements or options that effect has since replaced is not published.
 	const update = useCallback(
-		() => {
+		(signal?: AbortSignal) => {
 			if (!referenceRef.current || !floatingRef.current) {
 				return;
 			}
 			const config: Partial<ComputePositionConfig> = {
 				placement,
 				strategy,
-				// A positioning update retained from an earlier render keeps its middleware.
-				middleware: mode === 'positioning' ? middlewareAtRender : latestMiddlewareRef.current.value,
+				middleware: latestMiddleware,
 			};
 			if (platformRef.current) {
 				config.platform = platformRef.current;
 			}
 			computePosition(referenceRef.current, floatingRef.current, config).then((computed) => {
-				const fullData = {
-					...computed,
-					isPositioned: openRef.current !== false,
-				};
-				if (isMountedRef.current && !deepEqual(dataRef.current, fullData)) {
-					dataRef.current = fullData;
-					flushSync(() => {
-						setData(fullData);
-					});
-				}
+				if (signal?.aborted) return;
+				publishPosition({ ...computed, isPositioned: openRef.current !== false });
 			});
 		},
-		[middlewareRevision, placement, strategy, platformRef, openRef],
+		[latestMiddleware, placement, strategy, platformRef, openRef],
 		subSlot(slot, 'upd'),
-	);
-
-	useLayoutEffect(
-		() => {
-			if (open === false && dataRef.current.isPositioned) {
-				dataRef.current.isPositioned = false;
-				setData((d) => ({ ...d, isPositioned: false }));
-			}
-		},
-		[open],
-		subSlot(slot, 'e:open'),
 	);
 
 	useLayoutEffect(
@@ -234,13 +246,15 @@ function usePositionCore(
 			if (referenceEl) referenceRef.current = referenceEl;
 			if (floatingEl) floatingRef.current = floatingEl;
 			if (referenceEl && floatingEl) {
-				if (whileElementsMountedRef.current) {
-					return whileElementsMountedRef.current(referenceEl, floatingEl, update);
+				if (hasWhileElementsMounted) {
+					return mountWhileElements(referenceEl, floatingEl, update);
 				}
-				update();
+				const controller = new AbortController();
+				update(controller.signal);
+				return () => controller.abort();
 			}
 		},
-		[referenceEl, floatingEl, update, whileElementsMountedRef, hasWhileElementsMounted],
+		[referenceEl, floatingEl, hasWhileElementsMounted, update],
 		subSlot(slot, 'e:el'),
 	);
 

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import * as dom from '@floating-ui/dom';
+import { flushSync } from 'octane';
 import * as position from '@octanejs/floating-ui/react-dom';
 import { mount } from '../../octane/tests/_helpers';
 import { PositionOnly } from './_fixtures/position-only';
@@ -58,6 +59,36 @@ it('retains each update’s middleware and releases a still-connected floating n
 		expect(connected.isConnected).toBe(true);
 		expect(result.refs.floating.current).toBeNull();
 		await vi.waitFor(() => expect(release.mock.calls.length).toBeGreaterThan(previousReleases));
+	} finally {
+		r.unmount();
+	}
+});
+
+// @parity-case ordinary:floating-ui-strong-positioning
+it('clears isPositioned when closing and sets it again once a reopened position is computed', async () => {
+	let result!: position.UseFloatingReturn;
+	const observe = (next: position.UseFloatingReturn) => {
+		result = next;
+	};
+	const subscribe: NonNullable<position.UseFloatingOptions['whileElementsMounted']> = (
+		_anchor,
+		_floating,
+		update,
+	) => {
+		update();
+		return () => {};
+	};
+	const props = { gap: 4, open: true, observe, subscribe };
+	const r = mount(PositionOnly, props);
+	try {
+		await vi.waitFor(() => expect(result.isPositioned).toBe(true));
+		flushSync(() => r.root.render(PositionOnly, { ...props, open: false }));
+		expect(result.isPositioned).toBe(false);
+		flushSync(() => r.root.render(PositionOnly, { ...props, open: true }));
+		expect(result.isPositioned).toBe(false);
+		// The floating element stayed mounted, so nothing re-runs the element effect.
+		result.update();
+		await vi.waitFor(() => expect(result.isPositioned).toBe(true));
 	} finally {
 		r.unmount();
 	}

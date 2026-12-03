@@ -292,7 +292,7 @@
         {
           "path": "packages/floating-ui/scripts/generate-parity-evidence.mjs",
           "role": "support",
-          "sha256": "ad65d0f2fda0d07a6d363a2e0c5dbdbfafddf4614252a4113945fff8a90fca46"
+          "sha256": "bb8e35c2dde714fe6e1c37d6f2f9c9cb23f55d1beb8febe54a75f1df8b399144"
         },
         {
           "path": "packages/floating-ui/audit/upstream-patches/tests/upstream/react-dom/index.test-d.tsx.patch",
@@ -709,6 +709,27 @@
       "migrationGuidance": "Keep grid item registration stable during an active navigation interaction.",
       "owner": "@octanejs/floating-ui",
       "reviewCondition": "Review when FloatingList registration timing changes."
+    },
+    {
+      "id": "floating-ui-strong-positioning",
+      "caseIds": ["ordinary:floating-ui-strong-positioning"],
+      "upstreamResult": "useFloating clears isPositioned from a layout effect, stabilizes middleware with a render-phase setter, and commits each computed position with flushSync.",
+      "octaneResult": "Linked state clears isPositioned and keeps deep-equal middleware in the render that sees the change, and an effect event publishes the computed position.",
+      "rationale": "The positioning modules compile under Strong mode for Strong consumers such as @octanejs/base-ui (octanejs/octane#3259).",
+      "classification": "framework-integration",
+      "consumerImpact": "isPositioned is false in the closing render itself, and a position computed for elements the hook has since replaced is not published.",
+      "migrationGuidance": "Read isPositioned and the position from the returned value as before.",
+      "owner": "@octanejs/floating-ui",
+      "reviewCondition": "Review when Strong mode rules or upstream useFloating change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:floating-ui-strong-positioning",
+          "path": "packages/floating-ui/tests/react-dom.test.ts",
+          "testName": "clears isPositioned when closing and sets it again once a reopened position is computed",
+          "fullName": "clears isPositioned when closing and sets it again once a reopened position is computed",
+          "sha256": "29ef02c56b0370d3841ea2318c11fe6e40742270d91ed76bd21502f53b73884e"
+        }
+      ]
     },
     {
       "id": "floating-ui-type-entrypoint",
