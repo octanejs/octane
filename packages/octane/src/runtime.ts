@@ -145,6 +145,9 @@ export {
 	ViewTransitionPseudoElement,
 	addTransitionType,
 	__vtSeen,
+	__vtScope,
+	__vtCallbacks,
+	__vtRelay,
 } from './runtime/view-transition.js';
 export type { ViewTransitionInstance } from './runtime/view-transition.js';
 export {

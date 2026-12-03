@@ -132,6 +132,10 @@ import {
 	SUBMIT_DISPATCH_DRIVER,
 	FORM_RESET_DRIVER,
 	markWarmEver,
+	VT_SCOPE_DRIVER,
+	VT_CALLBACK_DRIVER,
+	TRANSITION_HOOK_DRIVER,
+	installTransitionHookDriver,
 	SIGNAL_COMMIT_RETRY,
 	HYDRATION_DRIVER,
 	HYDRATION_SUSPENSE,
@@ -196,16 +200,13 @@ import {
 	VT_REGISTRY,
 	VT_DIRTY,
 	VT_CAPTURE,
-	vtScopeName,
 	vtProps,
 	vtGetName,
 	vtScopeForBlock,
 	vtCaptureElements,
-	vtReleaseScopeBoundary,
 	vtMarkDirtyFromCurrentBlock,
 	vtRevertNames,
 	vtCreateRecord,
-	vtFireCallback,
 	vtObserveChanges,
 	vtWaitForResources,
 	vtReportError,
@@ -265,8 +266,6 @@ import {
 	clearFlushedTransitions,
 	scheduleTransitionBatch,
 	flushTransitionActionBatchIfReady,
-	addTransitionHookToBatch,
-	publishTransitionHookBatch,
 	finishTransitionHookBatch,
 	type TransitionHold,
 	raiseHeldTransitionBatch,
@@ -275,9 +274,7 @@ import {
 	type WarmHarvestEntry,
 	rootTransitionBatch,
 	type queueTransitionBlock,
-	markTransitionCue,
 	queueTransitionFall,
-	cancelTransitionFall,
 	startTransition,
 	type TransitionHookSlot,
 	reportTransitionError,
@@ -1812,7 +1809,7 @@ export function ensureViewTransitionDriver(): ViewTransitionDriver {
 		},
 		unregister(block) {
 			if (block.rare !== null && block.rare.vt !== null) {
-				vtReleaseScopeBoundary(block);
+				if (VT_SCOPE_DRIVER) VT_SCOPE_DRIVER.release(block);
 				VT_REGISTRY.delete(block);
 			}
 		},
@@ -2376,9 +2373,9 @@ export function settleTransitionFalls(): boolean {
 	for (let i = 0; i < armed.length; i += 2) {
 		const batch = armed[i] as TransitionActionBatch;
 		const submit = armed[i + 1] as SubmitDispatchRec | null | undefined;
-		if (batch.falling) {
+		if (TRANSITION_HOOK_DRIVER && batch.falling) {
 			if (discardsTransitionFall(batch)) {
-				cancelTransitionFall(batch);
+				TRANSITION_HOOK_DRIVER.cancelFall(batch);
 				TRANSITION_FALLS.push(batch, submit);
 				scheduleTransitionTask();
 				continue;
@@ -3283,7 +3280,8 @@ function vtFlush(
 			// promote its contents to a document animation as a fallback.
 			valid:
 				typeof owner.startViewTransition === 'function' &&
-				(owner.nodeType === 9 ||
+				(!VT_SCOPE_DRIVER ||
+					owner.nodeType === 9 ||
 					(owner.isConnected && (owner as Element).getAttribute('vt-scope') === 'element')),
 		};
 		groups.set(owner, group);
@@ -3312,7 +3310,7 @@ function vtFlush(
 			VT_REGISTRY.delete(block);
 			continue;
 		}
-		if (vtProps(block)?.scope === 'element') hasScopedBoundary = true;
+		if (VT_SCOPE_DRIVER && vtProps(block)?.scope === 'element') hasScopedBoundary = true;
 		const owner = vtScopeForBlock(block);
 		if (owner === null) continue;
 		if (queuedOwners !== null && !queuedOwners.has(owner)) {
@@ -3390,7 +3388,7 @@ function vtFlush(
 			const preview = vtPreview(held);
 			for (const block of VT_REGISTRY) {
 				if (block.disposed) continue;
-				if (vtProps(block)?.scope === 'element') hasScopedBoundary = true;
+				if (VT_SCOPE_DRIVER && vtProps(block)?.scope === 'element') hasScopedBoundary = true;
 				const owner = vtScopeForBlock(block);
 				if (
 					owner === null ||
@@ -3420,14 +3418,16 @@ function vtFlush(
 						groups.get(owner)!.planned.set(block, vtProps(block));
 				}
 			}
-			for (const group of groups.values()) {
-				if (
-					group.owner.nodeType !== 9 &&
-					(!group.owner.isConnected ||
-						vtLeaving(group.owner, preview) ||
-						(group.owner as Element).getAttribute('vt-scope') !== 'element')
-				)
-					group.valid = false;
+			if (VT_SCOPE_DRIVER) {
+				for (const group of groups.values()) {
+					if (
+						group.owner.nodeType !== 9 &&
+						(!group.owner.isConnected ||
+							vtLeaving(group.owner, preview) ||
+							(group.owner as Element).getAttribute('vt-scope') !== 'element')
+					)
+						group.valid = false;
+				}
 			}
 		} catch (error) {
 			drainError ??= { error };
@@ -3449,7 +3449,8 @@ function vtFlush(
 					group.styles,
 					before.props,
 					owner,
-					before.name ?? vtScopeName(owner as HTMLElement),
+					before.name ??
+						(VT_SCOPE_DRIVER ? VT_SCOPE_DRIVER.scopeName(owner as HTMLElement) : 'root'),
 				);
 				group.visibleBefore.add(before.block);
 				group.recs.push(rec);
@@ -3680,7 +3681,11 @@ function vtFlush(
 		// A document callback can block a later element callback. Enter every
 		// element callback before starting documents, then publish the shared plan.
 		if (!documentsStarted) {
-			if (participants.some((group) => group.owner.nodeType !== 9 && !group.arrived)) return;
+			if (
+				VT_SCOPE_DRIVER &&
+				participants.some((group) => group.owner.nodeType !== 9 && !group.arrived)
+			)
+				return;
 			documentsStarted = true;
 			for (const group of participants) if (group.owner.nodeType === 9) start(group);
 		}
@@ -3734,10 +3739,12 @@ function vtFlush(
 					if (group.interrupted || group.settled) return;
 					capture.committed = true;
 					session.release = releasePassives;
-					for (const activation of group.acts) {
-						if (group.interrupted || group.settled) break;
-						const cleanup = vtFireCallback(activation.kind, activation.rec, types);
-						if (cleanup !== undefined) group.cleanups.push(cleanup);
+					if (VT_CALLBACK_DRIVER) {
+						for (const activation of group.acts) {
+							if (group.interrupted || group.settled) break;
+							const cleanup = VT_CALLBACK_DRIVER.fire(activation.kind, activation.rec, types);
+							if (cleanup !== undefined) group.cleanups.push(cleanup);
+						}
 					}
 					const owner = vtOwnerDocument(group.owner);
 					const root =
@@ -3779,7 +3786,8 @@ function vtFlush(
 			return;
 		}
 		for (const group of participants) vtPrepareGroup(group, types);
-		for (const group of participants) if (group.owner.nodeType !== 9) start(group);
+		if (VT_SCOPE_DRIVER)
+			for (const group of participants) if (group.owner.nodeType !== 9) start(group);
 		elementsStarted = true;
 		progress();
 		if (participants.every((group) => group.settled) && drainError !== null) throw drainError.error;
@@ -5489,9 +5497,9 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
-	if (hook !== undefined) {
-		addTransitionHookToBatch(actionBatch, hook);
-		publishTransitionHookBatch(actionBatch);
+	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
+		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
+		TRANSITION_HOOK_DRIVER.publish(actionBatch);
 	}
 	// A transition started synchronously during a form's submit dispatch
 	// entangles with that form's status (manual-action useFormStatus activation —
@@ -5588,6 +5596,7 @@ export function useTransition(
 	const block = CURRENT_BLOCK!;
 	let s = scope.hooks?.get(slot) as TransitionHookSlot | undefined;
 	if (s === undefined) {
+		installTransitionHookDriver();
 		const hook: TransitionHookSlot = {
 			isPending: false,
 			block,
@@ -5605,7 +5614,7 @@ export function useTransition(
 					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 						__profileSchedule(block, 'transition-pending', slot);
 					// The rising edge is a pending cue; the falling edge is transition work.
-					if (pending) markTransitionCue(block);
+					if (pending) TRANSITION_HOOK_DRIVER!.markCue(block);
 					scheduleRender(block, false, pending);
 				} finally {
 					TRANSITION_HOOK_PUBLISH_DEPTH--;
