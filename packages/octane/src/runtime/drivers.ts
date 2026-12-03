@@ -444,6 +444,16 @@ export let publishManualFormPending: typeof publishRegisteredManualFormPending =
 export function installManualFormPending(): void {
 	publishManualFormPending = publishRegisteredManualFormPending;
 }
+/** Installed by keyed-list reconciliation when a committed move entry is queued. */
+export let MOVE_BLOCK_DRIVER: ((block: Block, anchor: Node) => void) | null = null;
+export function installMoveBlockDriver(fn: (block: Block, anchor: Node) => void): void {
+	MOVE_BLOCK_DRIVER = fn;
+}
+/** Installed by mountFragmentRef when a Fragment ref is created. */
+export let FRAGMENT_REF_TRAMPOLINE: ((instance: any) => void) | null = null;
+export function installFragmentRefTrampoline(fn: (instance: any) => void): void {
+	FRAGMENT_REF_TRAMPOLINE = fn;
+}
 /**
  * The host element descriptor renderer. Host descriptors are built only by an
  * element factory (createHostElement, a scoped element record, the public

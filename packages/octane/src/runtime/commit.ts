@@ -33,10 +33,11 @@ import {
 import { CURRENT_SCOPE, ROOT_RENDER_TRANSACTION, ROOT_DISCARD_STAMP } from './render.js';
 import { owningBlock, replaceSharedBlockBoundary } from './branches.js';
 import { forEachSubtreeChild } from './activity.js';
-import { type ForSlot, moveBlockBefore } from './lists.js';
+import type { ForSlot } from './lists.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { type HandlerBundle, EMPTY_ARGS, _dispatchDepth, CAPTURE_SLOTS } from './events.js';
 import {
+	MOVE_BLOCK_DRIVER,
 	REF_ATTACH_DRIVER,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
@@ -629,13 +630,17 @@ export function queueRootDeletion(owner: unknown, first: Node | null, last: Node
 export function applyOutgoing(out: any[], parent?: Node): void {
 	for (let i = 0; i < out.length; i += 3) {
 		const kind = out[i];
-		if (kind === placeRoots || kind === moveBlockBefore || kind === placeRun) {
+		if (
+			kind === placeRoots ||
+			(MOVE_BLOCK_DRIVER !== null && kind === MOVE_BLOCK_DRIVER) ||
+			kind === placeRun
+		) {
 			// A deletion cleanup can unmount the list before the rest of its log.
 			const anchor: Node = out[i + 2];
 			if (anchor.parentNode === parent) {
 				if (kind === placeRoots) placeRoots(parent!, out[i + 1], anchor);
 				else if (kind === placeRun) placeRun(parent!, out[i + 1], anchor);
-				else if (!out[i + 1].disposed) moveBlockBefore(out[i + 1], anchor);
+				else if (!out[i + 1].disposed) MOVE_BLOCK_DRIVER!(out[i + 1], anchor);
 			}
 			continue;
 		}

@@ -59,6 +59,16 @@ export interface BindingMarker {
 	key?: string;
 }
 
+/** True iff `data` is a binding-view `@try` primary-arm marker (`[b;<id>;<site>;y0`). */
+export function isBindingTryPrimaryMarker(data: string): boolean {
+	if (!data.startsWith(BINDING_OPEN_PREFIX)) return false;
+	const idEnd = data.indexOf(';', BINDING_ID_START);
+	if (idEnd <= BINDING_ID_START || idEnd === data.length - 1) return false;
+	const siteEnd = data.indexOf(';', idEnd + 1);
+	if (siteEnd <= idEnd + 1 || siteEnd === data.length - 1) return false;
+	return data.slice(siteEnd + 1) === 'y0';
+}
+
 export function parseBindingMarker(data: string): BindingMarker | null {
 	if (data.startsWith(BINDING_FOR_EMPTY_PREFIX) || data.startsWith(BINDING_FOR_ITEMS_PREFIX)) {
 		const separator = data.indexOf(';', BINDING_FOR_ID_START);

@@ -200,6 +200,7 @@ export {
 	mapSlot,
 	ifBlock,
 	errorBlock,
+	suspenseBlock,
 	tryBlock,
 	switchBlock,
 	activityBlock,

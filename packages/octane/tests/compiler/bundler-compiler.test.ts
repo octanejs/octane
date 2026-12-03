@@ -2363,12 +2363,21 @@ export function App(p: { target: Element; dynamic: unknown }) @{
 		);
 		expect(catchOnly).toContain('_$errorBlock(');
 		expect(catchOnly).not.toContain('_$tryBlock(');
+		expect(catchOnly).not.toContain('_$suspenseBlock(');
+
+		const pendingOnly = client(
+			`export function App(p) @{ @try { <span>ok</span> } @pending { <span>wait</span> } }`,
+		);
+		expect(pendingOnly).toContain('_$suspenseBlock(');
+		expect(pendingOnly).not.toContain('_$tryBlock(');
+		expect(pendingOnly).not.toContain('_$errorBlock(');
 
 		const pending = client(
 			`export function App(p) @{ @try { <span>ok</span> } @pending { <span>wait</span> } @catch (error) { <span>{String(error)}</span> } }`,
 		);
 		expect(pending).toContain('_$tryBlock(');
 		expect(pending).not.toContain('_$errorBlock(');
+		expect(pending).not.toContain('_$suspenseBlock(');
 
 		// A presentation-binding view's server render owns its catch-only
 		// suspension, so its client keeps the boundary that can claim that arm.
