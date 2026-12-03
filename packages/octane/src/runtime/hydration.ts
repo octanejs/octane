@@ -16,7 +16,7 @@ import {
 } from '../constants.js';
 import { unpatchedStatics, unpatchedHTML, takeUnpatchedValues } from '../hydration/dev-values.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import { BINDING_OPEN_PREFIX, parseBindingMarker } from '../dom-binding-protocol.js';
+import { BINDING_OPEN_PREFIX, isBindingTryPrimaryMarker } from '../dom-binding-protocol.js';
 import {
 	HYDRATION_PROTOCOL_VERSION,
 	BOUNDARY_STREAMED,
@@ -455,10 +455,7 @@ export function auditHydrationProbe(kind: string, hit: boolean): void {
 /** A catch guard is either its own boundary or a binding view's primary arm. */
 function isCatchGuardOpen(open: Node): boolean {
 	const data = (open as Comment).data;
-	if (data.startsWith(BOUNDARY_CATCH_GUARD)) return true;
-	if (!data.startsWith(BINDING_OPEN_PREFIX)) return false;
-	const binding = parseBindingMarker(data);
-	return binding?.kind === 'try' && binding.arm === 0;
+	return data.startsWith(BOUNDARY_CATCH_GUARD) || isBindingTryPrimaryMarker(data);
 }
 
 /** A caught guard records the primary's original IDs and positional seeds. */

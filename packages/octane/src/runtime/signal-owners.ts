@@ -7,6 +7,7 @@
 import {
 	TRANSITION_ROOT_DRIVER,
 	NATIVE_READ_DRIVER,
+	FRAGMENT_REF_TRAMPOLINE,
 	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
 	registerRootOptions,
@@ -61,7 +62,6 @@ import {
 	scheduleNativeRead,
 	journalUndo,
 	journalRootProperty,
-	attachLiveFragmentRef,
 	maximumUpdateDepthError,
 	RENDER_PHASE_UPDATE_LIMIT,
 } from './engine.js';
@@ -1313,7 +1313,10 @@ export function replayNativeUnpublishedRefs(
 		if (skipped === undefined || queued.has(entry.el) || blockSubtreeDisposed(entry.scope.block))
 			continue;
 		capture.refs.push({
-			ref: skipped.ref === attachLiveFragmentRef ? attachLiveFragmentRef : entry.ref,
+			ref:
+				FRAGMENT_REF_TRAMPOLINE !== null && skipped.ref === FRAGMENT_REF_TRAMPOLINE
+					? FRAGMENT_REF_TRAMPOLINE
+					: entry.ref,
 			el: entry.el,
 			block: entry.scope.block,
 			op: 0,

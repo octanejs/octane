@@ -251,6 +251,7 @@ export {
 	setTransitionFallbackTimeout,
 	getTransitionFallbackTimeout,
 	errorBlock,
+	suspenseBlock,
 	tryBlock,
 } from './runtime/suspense.js';
 export {

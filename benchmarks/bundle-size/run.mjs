@@ -276,6 +276,14 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'renderReturnedValue', source: 'runtime.ts' },
 	{ name: 'deoptItemBody', source: 'runtime.ts' },
 	{ name: 'reconcileKeyed', source: 'runtime.ts' },
+	{ name: 'moveBlockBefore', source: 'runtime/lists.ts' },
+	{ name: 'moveNativeNodeBefore', source: 'dom-focused-move.ts' },
+	{ name: 'parseBindingMarker', source: 'dom-binding-protocol.ts' },
+	{ name: 'mountCatchArm', source: 'runtime/suspense.ts' },
+	{ name: 'attachViewTransitionRef', source: 'runtime/view-transition.ts' },
+	{ name: 'attachLiveFragmentRef', source: 'runtime/engine.ts' },
+	{ name: 'applyRefValue', source: 'runtime/refs.ts' },
+	{ name: 'drainRegisteredMutationEffects', source: 'runtime/effects.ts' },
 	{ name: 'drainQueuedRefAttaches', source: 'runtime.ts' },
 	{ name: 'detachRegisteredSubtreeRefs', source: 'runtime.ts' },
 	{ name: 'withRegisteredRefDetachSuppression', source: 'runtime.ts' },
@@ -287,10 +295,19 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'updatePlain', source: 'signals/graph.ts' },
 	...HOST_DESCRIPTOR_PROPS,
 ];
+const SHELL_CLIENT_ONLY_EXCLUDED = [
+	{ name: 'encodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'snapshotSignalValue', source: 'data-encoding.ts' },
+	{ name: 'decodeSignalValue', source: 'data-encoding.ts' },
+];
 const shellHostRanges = resolveDeclarationRanges(
 	(source) => fs.readFileSync(path.resolve(__dirname, '../../packages/octane/src', source), 'utf8'),
 	(text, source) => parseAst(text, { lang: 'ts' }, source),
-	[{ name: 'componentSlotVoid', source: 'runtime.ts' }, ...SHELL_DESCRIPTOR_FREE_EXCLUDED],
+	[
+		{ name: 'componentSlotVoid', source: 'runtime.ts' },
+		...SHELL_DESCRIPTOR_FREE_EXCLUDED,
+		...SHELL_CLIENT_ONLY_EXCLUDED,
+	],
 );
 
 // js-framework and chat-stream use no effects, refs, Effect Events, Activity,
@@ -416,10 +433,12 @@ for (const set of SETS)
 				retained.has('componentSlotVoid'),
 				`${setLabel}${name}: compiled-slot control is absent; update its reachability check`,
 			);
+			const excluded =
+				set.prefix === 'shell_client_'
+					? [...SHELL_DESCRIPTOR_FREE_EXCLUDED, ...SHELL_CLIENT_ONLY_EXCLUDED]
+					: SHELL_DESCRIPTOR_FREE_EXCLUDED;
 			assert.deepEqual(
-				SHELL_DESCRIPTOR_FREE_EXCLUDED.filter(({ name }) => retained.has(name)).map(
-					({ name }) => name,
-				),
+				excluded.filter(({ name }) => retained.has(name)).map(({ name }) => name),
 				[],
 				`${setLabel}${name}: a descriptor-free .tsrx app retained generic slot/list/host-prop machinery`,
 			);

@@ -84,10 +84,22 @@ const HOST_SPREAD_SIGNAL_DECLARATIONS = [
 const OPTIONAL_SIGNAL_GRAPH_DECLARATIONS = [
 	{ name: 'AdoptionFrameImpl', source: 'signals/engine.ts' },
 	{ name: 'decodeSeed', source: 'signals/engine.ts' },
+	{ name: 'encodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'snapshotSignalValue', source: 'data-encoding.ts' },
+	{ name: 'decodeSignalValue', source: 'data-encoding.ts' },
 	{ name: 'PlainCell', source: 'signals/graph.ts' },
 	{ name: 'PlainComputed', source: 'signals/graph.ts' },
 	{ name: 'EffectNode', source: 'signals/graph.ts' },
 	{ name: 'updatePlain', source: 'signals/graph.ts' },
+];
+const OPTIONAL_SHELL_CAPABILITY_DECLARATIONS = [
+	{ name: 'attachViewTransitionRef', source: 'runtime/view-transition.ts' },
+	{ name: 'drainRegisteredMutationEffects', source: 'runtime/effects.ts' },
+	{ name: 'applyRefValue', source: 'runtime/refs.ts' },
+	{ name: 'attachLiveFragmentRef', source: 'runtime/engine.ts' },
+	{ name: 'moveBlockBefore', source: 'runtime/lists.ts' },
+	{ name: 'moveNativeNodeBefore', source: 'dom-focused-move.ts' },
+	{ name: 'mountCatchArm', source: 'runtime/suspense.ts' },
 ];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
@@ -108,6 +120,7 @@ const ranges = resolveDeclarationRanges(
 			source: 'runtime.ts',
 		})),
 		...OPTIONAL_SIGNAL_GRAPH_DECLARATIONS,
+		...OPTIONAL_SHELL_CAPABILITY_DECLARATIONS,
 	],
 );
 
@@ -1537,6 +1550,8 @@ export function run(container) {
 				minimalRetained.has(name),
 			),
 		).toEqual([]);
+		expect(minimalRetained.has('attachLiveFragmentRef')).toBe(false);
+		expect(minimalRetained.has('applyRefValue')).toBe(false);
 
 		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
 			`import { createRoot, flushSync } from 'octane';
@@ -1573,6 +1588,104 @@ export function run(container) {
 		);
 		expect(await run(fullChunk)).toEqual({ before: '1', seen: [23, 43, 45], adopted: 5 });
 		for (const { name } of OPTIONAL_SIGNAL_GRAPH_DECLARATIONS) {
+			expect(fullRetained.has(name), name).toBe(true);
+		}
+	});
+
+	it('omits ViewTransition ref/effects, catch-arm, and keyed-move machinery until used', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync, ViewTransition } from 'octane';
+function App() @{
+	<ViewTransition>
+		@try {
+			<p>{'ready'}</p>
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</ViewTransition>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		return container.textContent;
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toBe('ready');
+		expect(
+			OPTIONAL_SHELL_CAPABILITY_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		// Opting into <ViewTransition ref={...}>, @catch, and keyed list reorder retains
+		// each capability and preserves its observable runtime semantics.
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { createRoot, flushSync, useState, ViewTransition } from 'octane';
+function Boom(props) @{
+	if (props.fail) throw new Error('boom');
+	<span>{'ok'}</span>
+}
+const vtRefEvents = [];
+const vtRef = (inst) => {
+	vtRefEvents.push(inst !== null ? 'attach' : 'detach');
+	return () => vtRefEvents.push('cleanup');
+};
+function App() @{
+	const [fail, setFail] = useState(false);
+	const [items, setItems] = useState(['a', 'b', 'c']);
+	<div>
+		<ViewTransition ref={vtRef}>
+			@try {
+				<Boom fail={fail} />
+			} @pending {
+				<span>{'wait'}</span>
+			} @catch (err) {
+				<span class="caught">{String(err.message) as string}</span>
+			}
+		</ViewTransition>
+		<ul>
+			@for (const item of items; key item) {
+				<li>{item as string}</li>
+			}
+		</ul>
+		<button id="fail" onClick={() => setFail(true)}>{'fail'}</button>
+		<button id="rev" onClick={() => setItems([...items].reverse())}>{'rev'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	let beforeList, afterList, caught;
+	try {
+		flushSync(() => root.render(App));
+		beforeList = [...container.querySelectorAll('li')].map((el) => el.textContent).join('');
+		flushSync(() => container.querySelector('#rev').click());
+		afterList = [...container.querySelectorAll('li')].map((el) => el.textContent).join('');
+		flushSync(() => container.querySelector('#fail').click());
+		caught = container.querySelector('.caught')?.textContent ?? null;
+	} finally {
+		root.unmount();
+	}
+	return { beforeList, afterList, caught, vtRefEvents };
+}`,
+		);
+		expect(await run(fullChunk)).toEqual({
+			beforeList: 'abc',
+			afterList: 'cba',
+			caught: 'boom',
+			vtRefEvents: ['attach', 'cleanup'],
+		});
+		for (const name of [
+			'attachViewTransitionRef',
+			'drainRegisteredMutationEffects',
+			'applyRefValue',
+			'moveBlockBefore',
+			'moveNativeNodeBefore',
+			'mountCatchArm',
+		]) {
 			expect(fullRetained.has(name), name).toBe(true);
 		}
 	});

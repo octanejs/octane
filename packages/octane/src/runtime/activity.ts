@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
+	FRAGMENT_REF_TRAMPOLINE,
 	DEOPT_REF_DETACH,
 	activityRefState,
 	activityRefOwners,
@@ -35,7 +36,6 @@ import {
 import {
 	runEffectCleanupCallback,
 	journalRootProperty,
-	attachLiveFragmentRef,
 	activeFragments,
 	MaximumUpdateDepthError,
 	scheduleRender,
@@ -321,7 +321,9 @@ function queueCurrentActivityRefs(activity: ActivitySlot): void {
 		if (record !== undefined && !record.hidden && record.connected === entry.ref) continue;
 		REF_ATTACH_DRIVER(
 			entry.scope,
-			activeFragments.has(entry.el as FragmentInstance) ? attachLiveFragmentRef : entry.ref, // instanceof would retain FragmentInstance in Activity-only bundles
+			FRAGMENT_REF_TRAMPOLINE !== null && activeFragments.has(entry.el as FragmentInstance)
+				? FRAGMENT_REF_TRAMPOLINE
+				: entry.ref, // instanceof would retain FragmentInstance in Activity-only bundles
 			entry.el,
 		);
 	}
