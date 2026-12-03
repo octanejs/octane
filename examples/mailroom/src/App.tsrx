@@ -120,7 +120,8 @@ function OutboxSync(props: { online: boolean; search: string }) {
 	useSubscribe(
 		subscribeOutboxTriggers,
 		() => {
-			if (!props.online || router.getFetcher(OUTBOX_FETCHER).state !== 'idle') return;
+			const flush = router.state.fetchers.get(OUTBOX_FETCHER);
+			if (!props.online || (flush !== undefined && flush.state !== 'idle')) return;
 			const queued = (router.state.loaderData.root as WorkspaceSnapshot).outbox[0];
 			if (queued === undefined) return;
 			fetcher.submit(
