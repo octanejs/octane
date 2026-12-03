@@ -19,6 +19,7 @@ import {
 	signalTransaction,
 	startSignalBatch,
 	stopEffect,
+	stopScopeEffects,
 	type GraphOwner,
 	type SignalObserver,
 	type ScopedNode,
@@ -113,9 +114,7 @@ export class ScopeLifetime implements GraphOwner {
 	protected stopEffectsAndRetire(): void {
 		// Effects stop first, so their cleanups still read this scope's values.
 		const ring = this.effects;
-		if (ring !== undefined) {
-			while (ring.next !== ring) stopEffect(ring.next!);
-		}
+		if (ring !== undefined) stopScopeEffects(ring);
 		this.disposed = true;
 		this.lifetime++;
 	}

@@ -281,9 +281,38 @@ let propagateStackTop = 0;
 const checkStack: Array<Link | undefined> = [];
 let checkStackTop = 0;
 
+// Optional graph capability drivers. Each starts null above every reader and is
+// installed only by its creator, so signal bundles without keyless derived
+// nodes, scope effects, or plain scope derived cells fold their machinery out.
+interface LeanComputedDriver {
+	update(node: PlainComputed): boolean;
+	refresh(node: PlainComputed): void;
+	refreshObserver(node: PlainComputed, flags: ReactiveFlags): boolean;
+	reconnect(node: PlainComputed): void;
+	disconnect(node: PlainComputed): void;
+	linkDetached(dep: ReactiveNode, sub: ReactiveNode, prevDep: Link | undefined): void;
+}
+let leanComputed: LeanComputedDriver | null = null;
+
+interface EffectDriver {
+	queue(effect: EffectNode): void;
+	drain(): void;
+	stopRing(ring: EffectNode): void;
+}
+let effectDriver: EffectDriver | null = null;
+
+let plainDerivedUpdate: typeof updatePlain | null = null;
+export function installPlainDerived(): void {
+	plainDerivedUpdate = updatePlain;
+}
+
+export function stopScopeEffects(ring: EffectNode): void {
+	if (effectDriver) effectDriver.stopRing(ring);
+}
+
 // Small enough that propagate, which calls it per watched node, still inlines into a write.
 function notifyNode(node: ReactiveNode, flags: ReactiveFlags): void {
-	if (flags & REACTIVE_EFFECT) queueEffect(node as EffectNode);
+	if (effectDriver && flags & REACTIVE_EFFECT) effectDriver.queue(node as EffectNode);
 	else if (flags & REACTIVE_OBSERVER) enqueue(node as SignalObserver);
 	else keyed!.notify(node as ScopedNode);
 }
@@ -320,8 +349,8 @@ function linkDependency(dep: ReactiveNode, sub: ReactiveNode, version: number): 
 	if (prevDep !== undefined && prevDep.dep === dep) {
 		return;
 	}
-	if (sub.flags & REACTIVE_DETACHED) {
-		linkDetached(dep, sub, prevDep);
+	if (leanComputed && sub.flags & REACTIVE_DETACHED) {
+		leanComputed.linkDetached(dep, sub, prevDep);
 		return;
 	}
 	const nextDep = prevDep !== undefined ? prevDep.nextDep : sub.deps;
@@ -373,7 +402,7 @@ function addLink(
 ): void {
 	// With no subscriber tail to deduplicate repeated idle reads, index
 	// consumed inputs only when the next dependency cannot be reused.
-	if (prevDep && sub.flags & REACTIVE_DETACHED && !idleInputs) {
+	if (leanComputed && prevDep && sub.flags & REACTIVE_DETACHED && !idleInputs) {
 		idleInputs = new Set();
 		for (let link: Link | undefined = prevDep; link; link = link.prevDep) idleInputs.add(link.dep);
 		if (idleInputs.has(dep)) return;
@@ -396,11 +425,11 @@ function addLink(
 	} else {
 		sub.deps = newLink;
 	}
-	if (sub.flags & REACTIVE_DETACHED) {
+	if (leanComputed && sub.flags & REACTIVE_DETACHED) {
 		newLink.prevSub = undefined;
 		return;
 	}
-	if (dep.flags & REACTIVE_DETACHED) reconnect(dep as PlainComputed);
+	if (leanComputed && dep.flags & REACTIVE_DETACHED) leanComputed.reconnect(dep as PlainComputed);
 	attachLink(newLink, prevSub);
 }
 
@@ -434,8 +463,8 @@ function unlink(link: Link, sub = link.sub): Link | undefined {
 		sub.deps = nextDep;
 	}
 	detachLink(link, sub);
-	if (!link.dep.subs && (link.dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
-		disconnect(link.dep as PlainComputed);
+	if (leanComputed && !link.dep.subs && (link.dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
+		leanComputed.disconnect(link.dep as PlainComputed);
 	return nextDep;
 }
 
@@ -502,7 +531,8 @@ function propagate(link: Link, innerWrite: boolean): void {
 				sub.flags = (flags & ~REACTIVE_RECURSED) | REACTIVE_PENDING;
 			} else if (!(flags & (REACTIVE_DIRTY | REACTIVE_PENDING)) && isValidLink(link, sub)) {
 				sub.flags = flags | (REACTIVE_RECURSED | REACTIVE_PENDING);
-				if (runningWatchHook && flags & REACTIVE_EFFECT) queueEffect(sub as EffectNode);
+				if (effectDriver && runningWatchHook && flags & REACTIVE_EFFECT)
+					effectDriver.queue(sub as EffectNode);
 				flags &= REACTIVE_MUTABLE;
 			} else {
 				flags = REACTIVE_NONE;
@@ -584,7 +614,8 @@ function propagateDirty(subs: Link, innerWrite: boolean): void {
 			isValidLink(direct, directSub)
 		) {
 			directSub.flags = directFlags | (REACTIVE_RECURSED | REACTIVE_DIRTY);
-			if (runningWatchHook && directFlags & REACTIVE_EFFECT) queueEffect(directSub as EffectNode);
+			if (effectDriver && runningWatchHook && directFlags & REACTIVE_EFFECT)
+				effectDriver.queue(directSub as EffectNode);
 			recurse = (directFlags & REACTIVE_MUTABLE) !== 0;
 		} else if ((directFlags & (REACTIVE_PENDING | REACTIVE_DIRTY)) === REACTIVE_PENDING) {
 			directSub.flags = directFlags | REACTIVE_DIRTY;
@@ -824,12 +855,8 @@ function drain(): void {
 				if (!(work as ScopedNode).owner.retired) keyed!.refresh(work as ScopedNode);
 			}
 		}
-		if (effectIndex === effectLength) return;
-		while (effectIndex < effectLength && queueIndex === queueLength) {
-			const effect = effectQueue[effectIndex]!;
-			effectQueue[effectIndex++] = undefined;
-			runEffect(effect);
-		}
+		if (!effectDriver || effectIndex === effectLength) return;
+		effectDriver.drain();
 	}
 }
 
@@ -1704,7 +1731,7 @@ export function readValue<T>(node: ScopedNode<T>): T {
 function fresh(node: ScopedNode): boolean {
 	const flags = node.flags;
 	if (!(flags & (REACTIVE_DIRTY | REACTIVE_PENDING))) return true;
-	if (node.plain === undefined) return false;
+	if (!plainDerivedUpdate || node.plain === undefined) return false;
 	let dirty = (flags & REACTIVE_DIRTY) !== 0;
 	if (!dirty) {
 		// Dependency checks belong to the computation's pure read boundary (see refresh).
@@ -1716,7 +1743,7 @@ function fresh(node: ScopedNode): boolean {
 		}
 		if (!dirty) node.flags = flags & ~REACTIVE_PENDING;
 	}
-	if (dirty && keyed!.updatePlain(node) && node.subs !== undefined) shallowPropagate(node.subs);
+	if (dirty && plainDerivedUpdate(node) && node.subs !== undefined) shallowPropagate(node.subs);
 	return (
 		(node.flags & (REACTIVE_VALUE_ONLY | REACTIVE_DIRTY | REACTIVE_PENDING)) === REACTIVE_VALUE_ONLY
 	);
@@ -1999,7 +2026,7 @@ export function computeEqual<T>(
 ): () => T {
 	// A keyless node holds its value or error in `last`; until its first result,
 	// and from a failure until its next, `last` is NO_FAILURE.
-	if (node instanceof PlainComputed) node.last = NO_FAILURE;
+	if (node.flags & REACTIVE_KEYLESS_COMPUTED) (node as PlainComputed<T>).last = NO_FAILURE;
 	return () => equalComputedValue(node, compute(), equals);
 }
 
@@ -2010,7 +2037,10 @@ export function equalComputedValue<T>(
 	equals: SignalEquals<T>,
 ): T {
 	if (node.flags & REACTIVE_RECURSED) return next;
-	const previous = node instanceof PlainComputed ? node.last : readyValueOf(node);
+	const previous =
+		node.flags & REACTIVE_KEYLESS_COMPUTED
+			? (node as PlainComputed<T>).last
+			: readyValueOf(node as ScopedNode<T>);
 	if (previous === NO_FAILURE || same(previous, next)) return next;
 	const tail = node.depsTail;
 	const obsolete = tail ? tail.nextDep : node.deps;
@@ -2105,8 +2135,8 @@ function stabilizeScoped(node: ScopedNode): boolean {
 	while (true) {
 		if (++rounds > 100) throw new SignalCycleError(node.key);
 		const changed =
-			node.plain !== undefined && (signalMode & READS_SPECIAL) === 0
-				? updatePlain(node, true)
+			plainDerivedUpdate && node.plain !== undefined && (signalMode & READS_SPECIAL) === 0
+				? plainDerivedUpdate(node, true)
 				: evaluate(node, true);
 		if (!(node.flags & REACTIVE_RECURSED)) return changed;
 	}
@@ -2137,17 +2167,22 @@ function settlePlain(
 
 /** evaluate(node), by the plain steps when the node and the moment allow them. */
 function update(node: ScopedNode | PlainComputed): boolean {
-	if (node.flags & REACTIVE_KEYLESS_COMPUTED) return updateLean(node as PlainComputed);
+	if (leanComputed && node.flags & REACTIVE_KEYLESS_COMPUTED)
+		return leanComputed.update(node as PlainComputed);
 	return keyed!.update(node as ScopedNode);
 }
 
 function updateScoped(node: ScopedNode): boolean {
-	if (node.plain !== undefined && (signalMode & (READS_SPECIAL | CHANGE_OBSERVED)) === 0)
-		return updatePlain(node);
+	if (
+		plainDerivedUpdate &&
+		node.plain !== undefined &&
+		(signalMode & (READS_SPECIAL | CHANGE_OBSERVED)) === 0
+	)
+		return plainDerivedUpdate(node);
 	if (signalMode & CHANGE_OBSERVED) {
 		const changed =
-			node.plain !== undefined && (signalMode & READS_SPECIAL) === 0
-				? updatePlain(node)
+			plainDerivedUpdate && node.plain !== undefined && (signalMode & READS_SPECIAL) === 0
+				? plainDerivedUpdate(node)
 				: evaluate(node);
 		if (changed && node.kind !== 'signal') reportChange(node, 'change');
 		return changed;
@@ -2457,10 +2492,10 @@ function isPlainReady(state: NodeState | undefined, value: unknown): boolean {
  */
 function observeCurrent(observer: SignalObserver, observed: ScopedNode): boolean {
 	const flags = observed.flags;
-	if (flags & REACTIVE_KEYLESS_COMPUTED) {
+	if (leanComputed && flags & REACTIVE_KEYLESS_COMPUTED) {
 		const node = observed as unknown as PlainComputed;
 		try {
-			refreshLean(node);
+			leanComputed.refresh(node);
 		} catch {
 			// A failure is what the subscriber hears of; its readers see the error.
 		}
@@ -2567,13 +2602,14 @@ function runObserver(observer: SignalObserver): void {
 		const flags = node.flags;
 		if (
 			observer.plain &&
-			((flags &
+			(leanComputed &&
+			(flags &
 				(REACTIVE_KEYLESS_COMPUTED |
 					REACTIVE_RECURSED_CHECK |
 					REACTIVE_FAILED |
 					REACTIVE_DETACHED)) ===
-			REACTIVE_KEYLESS_COMPUTED
-				? refreshLeanObserver(node as unknown as PlainComputed, flags)
+				REACTIVE_KEYLESS_COMPUTED
+				? leanComputed.refreshObserver(node as unknown as PlainComputed, flags)
 				: (signalMode & (READS_SPECIAL | CHANGE_OBSERVED)) === 0 &&
 					((flags &
 						(REACTIVE_VALUE_ONLY |
@@ -2627,20 +2663,27 @@ export class PlainCell<T = any> implements ReactiveNode {
 	declare readonly key: '';
 	declare readonly deps: undefined;
 	declare readonly depsTail: undefined;
+	declare readonly [SIGNAL_HANDLE]: true;
+	declare [SIGNAL_BINDING_READ]: () => T;
+	declare [SIGNAL_BINDING_SUBSCRIBE]: (
+		notify: () => void,
+		onRetire?: () => void,
+		speculative?: boolean,
+	) => NativeReadSubscription;
+	declare [SIGNAL_BINDING_RETIRED]: () => boolean;
+	declare [SIGNAL_BINDING_IDENTITY]: () => { readonly scope: 'instance'; readonly nodeKey: '' };
+	declare [NATIVE_DOM_VALUE]: () => T;
 
 	// Every keyless node starts flags, then subs or run, then deps: graph walks read
 	// one field of mixed node kinds, and a shared offset keeps that read a single load.
 	constructor(last: T, owner: GraphOwner) {
+		if (!plainCellReady) installPlainCell();
 		this.flags = REACTIVE_MUTABLE | REACTIVE_KEYLESS_CELL | REACTIVE_VALUE_ONLY | REACTIVE_SIGNAL;
 		this.subs = undefined;
 		this.subsTail = undefined;
 		this.revision = 0;
 		this.last = last;
 		(this as { owner: GraphOwner }).owner = owner;
-	}
-
-	get [SIGNAL_HANDLE](): true {
-		return true;
 	}
 
 	get(): T {
@@ -2708,13 +2751,25 @@ export class PlainCell<T = any> implements ReactiveNode {
 		if (typeof notify !== 'function') throw new TypeError(formatClientError(165));
 		return attachObserver(this as unknown as ScopedNode, notify, false);
 	}
+}
 
-	[SIGNAL_BINDING_READ](): T {
+let plainCellReady = false;
+function installPlainCell(): void {
+	plainCellReady = true;
+	const prototype = PlainCell.prototype;
+	Object.defineProperties(prototype, {
+		valueOnly: { value: true },
+		kind: { value: 'signal' },
+		key: { value: '' },
+		deps: { value: undefined },
+		depsTail: { value: undefined },
+		[SIGNAL_HANDLE]: { get: () => true },
+	});
+	prototype[SIGNAL_BINDING_READ] = function () {
 		assertAlive(this.owner);
 		return this.last;
-	}
-
-	[SIGNAL_BINDING_SUBSCRIBE](
+	};
+	prototype[SIGNAL_BINDING_SUBSCRIBE] = function (
 		notify: () => void,
 		onRetire?: () => void,
 		speculative?: boolean,
@@ -2726,19 +2781,16 @@ export class PlainCell<T = any> implements ReactiveNode {
 			true,
 			speculative,
 		);
-	}
-
-	[SIGNAL_BINDING_RETIRED](): boolean {
+	};
+	prototype[SIGNAL_BINDING_RETIRED] = function (): boolean {
 		return this.owner.retired;
-	}
-
-	[SIGNAL_BINDING_IDENTITY]() {
+	};
+	prototype[SIGNAL_BINDING_IDENTITY] = function () {
 		return { scope: 'instance' as const, nodeKey: '' };
-	}
-
-	[NATIVE_DOM_VALUE](): T {
+	};
+	prototype[NATIVE_DOM_VALUE] = function () {
 		return this.get();
-	}
+	};
 }
 
 function writeCell<T>(cell: PlainCell<T>, value: T | ((previous: T) => T)): void {
@@ -2783,13 +2835,6 @@ function writeCell<T>(cell: PlainCell<T>, value: T | ((previous: T) => T)): void
 	}
 	if (batchDepth === 0 && (queueLength | effectLength) !== 0) flush();
 }
-Object.defineProperties(PlainCell.prototype, {
-	valueOnly: { value: true },
-	kind: { value: 'signal' },
-	key: { value: '' },
-	deps: { value: undefined },
-	depsTail: { value: undefined },
-});
 
 type JournalNode = ScopedNode | PlainCell | PendingSlotLike;
 type JournalEntry = { node: JournalNode; previous: unknown; next: unknown };
@@ -3252,7 +3297,8 @@ function countLink(dep: ReactiveNode, sub: ReactiveNode, state: Observation): vo
 	// Starting a source can synchronously invalidate the derived value being
 	// linked. Finish that read before its new observer sees the value.
 	if (dep.flags & (REACTIVE_DIRTY | REACTIVE_PENDING) && !(dep.flags & REACTIVE_RECURSED_CHECK)) {
-		if (dep instanceof PlainComputed) refreshLean(dep);
+		if (leanComputed && dep.flags & REACTIVE_KEYLESS_COMPUTED)
+			leanComputed.refresh(dep as PlainComputed);
 		else if (isScopedNode(dep)) keyed!.refresh(dep);
 	}
 }
@@ -3380,8 +3426,18 @@ export class PlainComputed<T = any> implements ReactiveNode {
 	declare readonly key: '';
 	declare readonly owner: undefined;
 	declare readonly plain: undefined;
+	declare readonly [SIGNAL_HANDLE]: true;
+	declare [SIGNAL_BINDING_READ]: () => T;
+	declare [SIGNAL_BINDING_SUBSCRIBE]: (
+		notify: () => void,
+		onRetire?: () => void,
+		speculative?: boolean,
+	) => NativeReadSubscription;
+	declare [SIGNAL_BINDING_IDENTITY]: () => { readonly scope: 'instance'; readonly nodeKey: '' };
+	declare [NATIVE_DOM_VALUE]: () => T;
 
 	constructor(getter: () => T) {
+		if (!leanComputed) installLeanComputed();
 		this.flags =
 			REACTIVE_MUTABLE | REACTIVE_DIRTY | REACTIVE_KEYLESS_COMPUTED | REACTIVE_VALUE_ONLY;
 		this.subs = undefined;
@@ -3392,10 +3448,6 @@ export class PlainComputed<T = any> implements ReactiveNode {
 		this.checkedAt = -1;
 		this.last = undefined;
 		this.getter = getter;
-	}
-
-	get [SIGNAL_HANDLE](): true {
-		return true;
 	}
 
 	get(): T {
@@ -3447,39 +3499,48 @@ export class PlainComputed<T = any> implements ReactiveNode {
 		if (typeof notify !== 'function') throw new TypeError(formatClientError(165));
 		return attachObserver(this as unknown as ScopedNode, notify, false);
 	}
+}
 
-	[SIGNAL_BINDING_READ](): T {
+function installLeanComputed(): void {
+	const prototype = PlainComputed.prototype;
+	Object.defineProperties(prototype, {
+		valueOnly: { value: true },
+		kind: { value: 'derived' },
+		key: { value: '' },
+		owner: { value: undefined },
+		plain: { value: undefined },
+		[SIGNAL_HANDLE]: { get: () => true },
+	});
+	prototype[SIGNAL_BINDING_READ] = function () {
 		const observer = setNativeReadObserver(null);
 		try {
 			return this.get();
 		} finally {
 			setNativeReadObserver(observer);
 		}
-	}
-
-	[SIGNAL_BINDING_SUBSCRIBE](
+	};
+	prototype[SIGNAL_BINDING_SUBSCRIBE] = function (
 		notify: () => void,
 		_onRetire?: () => void,
 		speculative?: boolean,
 	): NativeReadSubscription {
 		return attachObserver(this as unknown as ScopedNode, notify, true, speculative);
-	}
-
-	[SIGNAL_BINDING_IDENTITY]() {
+	};
+	prototype[SIGNAL_BINDING_IDENTITY] = function () {
 		return { scope: 'instance' as const, nodeKey: '' };
-	}
-
-	[NATIVE_DOM_VALUE](): T {
+	};
+	prototype[NATIVE_DOM_VALUE] = function () {
 		return this.get();
-	}
+	};
+	leanComputed = {
+		update: updateLean,
+		refresh: refreshLean,
+		refreshObserver: refreshLeanObserver,
+		reconnect,
+		disconnect,
+		linkDetached,
+	};
 }
-Object.defineProperties(PlainComputed.prototype, {
-	valueOnly: { value: true },
-	kind: { value: 'derived' },
-	key: { value: '' },
-	owner: { value: undefined },
-	plain: { value: undefined },
-});
 
 const leanChannels = new WeakMap<PlainComputed, NativeReadSource>();
 
@@ -3704,6 +3765,7 @@ export class EffectNode implements ReactiveNode {
 	declare readonly owner: undefined;
 
 	constructor(run: (() => void | (() => void)) | undefined) {
+		if (!effectDriver) installEffectDriver();
 		this.flags = REACTIVE_WATCHING | REACTIVE_EFFECT;
 		this.run = run;
 		this.cleanup = undefined;
@@ -3713,8 +3775,28 @@ export class EffectNode implements ReactiveNode {
 		this.next = undefined;
 	}
 }
-// An effect keeps no provenance: its reads see no owner of its own.
-Object.defineProperty(EffectNode.prototype, 'owner', { value: undefined });
+
+function drainEffects(): void {
+	while (effectIndex < effectLength && queueIndex === queueLength) {
+		const effect = effectQueue[effectIndex]!;
+		effectQueue[effectIndex++] = undefined;
+		runEffect(effect);
+	}
+}
+
+function stopEffectRing(ring: EffectNode): void {
+	while (ring.next !== ring) stopEffect(ring.next!);
+}
+
+function installEffectDriver(): void {
+	// An effect keeps no provenance: its reads see no owner of its own.
+	Object.defineProperty(EffectNode.prototype, 'owner', { value: undefined });
+	effectDriver = {
+		queue: queueEffect,
+		drain: drainEffects,
+		stopRing: stopEffectRing,
+	};
+}
 
 /** A ring of effects, entered through `head`, a sentinel that never runs. */
 export function addEffect(head: EffectNode, effect: EffectNode): void {
@@ -4135,8 +4217,8 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 						const dep = link.dep;
 						if ((dep as ScopedNode).owner !== owner) {
 							detachLink(link, node);
-							if (!dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
-								disconnect(dep as PlainComputed);
+							if (leanComputed && !dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
+								leanComputed.disconnect(dep as PlainComputed);
 						}
 						link = next;
 					}
@@ -4168,7 +4250,6 @@ let keyed:
 			Node: typeof ScopedNode;
 			notify: typeof notifyScoped;
 			update: typeof updateScoped;
-			updatePlain: typeof updatePlain;
 			refresh: typeof refresh;
 			observe: typeof observeScoped;
 			restorePending: typeof restorePending;
@@ -4231,7 +4312,6 @@ export function installKeyedGraph(): void {
 		Node: ScopedNode,
 		notify: notifyScoped,
 		update: updateScoped,
-		updatePlain,
 		refresh,
 		observe: observeScoped,
 		restorePending,

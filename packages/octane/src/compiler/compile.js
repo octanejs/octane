@@ -753,9 +753,24 @@ function spreadContainsDirectSignalHandle(node) {
 		node &&
 		(node.type === 'TSAsExpression' ||
 			node.type === 'TSTypeAssertion' ||
-			node.type === 'TSNonNullExpression')
+			node.type === 'TSNonNullExpression' ||
+			node.type === 'TSSatisfiesExpression' ||
+			node.type === 'TSInstantiationExpression' ||
+			node.type === 'ParenthesizedExpression' ||
+			node.type === 'ChainExpression')
 	) {
 		node = node.expression;
+	}
+	if (node?.type === 'ConditionalExpression') {
+		return (
+			spreadContainsDirectSignalHandle(node.consequent) ||
+			spreadContainsDirectSignalHandle(node.alternate)
+		);
+	}
+	if (node?.type === 'LogicalExpression') {
+		return (
+			spreadContainsDirectSignalHandle(node.left) || spreadContainsDirectSignalHandle(node.right)
+		);
 	}
 	if (node?.type === 'ObjectExpression') {
 		return (node.properties ?? []).some((property) => {
@@ -769,6 +784,14 @@ function spreadContainsDirectSignalHandle(node) {
 		return (node.elements ?? []).some(spreadContainsDirectSignalHandle);
 	}
 	return false;
+}
+
+function spreadCanCarrySignalHandle(ctx, node) {
+	return (
+		ctx.nativeReads === true ||
+		ctx.opaqueSignalHandles === true ||
+		spreadContainsDirectSignalHandle(node)
+	);
 }
 
 function directSignalSite(ctx, node, kind = 'binding') {
@@ -16274,7 +16297,15 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 		ctx.runtimeNeeded.add('ssrSignalControlValue');
 		return ssrCall('ssrSignalControlValue', [expression, b.literal(site)], origin);
 	};
-	if (firstSpreadIdx !== -1 && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
+	const hasSignalHostSpread =
+		firstSpreadIdx !== -1 &&
+		attrs.some(
+			(a) =>
+				!a.knownSource &&
+				(a.type === 'SpreadAttribute' || a.type === 'JSXSpreadAttribute') &&
+				spreadCanCarrySignalHandle(ctx, a.argument),
+		);
+	if (hasSignalHostSpread && (tag === 'input' || tag === 'textarea' || tag === 'select')) {
 		directSignalControlValues = true;
 		directSignalControlSite = hostSignalSite;
 		if (directAttributeIdentities.has('data-octane-input')) {
@@ -16459,7 +16490,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 		}
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
 			ensureAttrPart();
-			ctx.signalBindingsUsed = true;
+			if (spreadCanCarrySignalHandle(ctx, attr.argument)) ctx.signalBindingsUsed = true;
 			ctx.runtimeNeeded.add('ssrAttrs');
 			ctx.runtimeNeeded.add('ssrSnapshotSpread');
 			const tmp = bindAttributeEvaluation(
@@ -16467,7 +16498,7 @@ function ssrEmitElement(node, ctx, name, inlinedSubs, parentNs, cssHash, compone
 					'ssrSnapshotSpread',
 					[
 						tsrxExprNode(attr.argument, ctx, name, inlinedSubs),
-						...(tag === 'input' || tag === 'textarea' || tag === 'select'
+						...(hasSignalHostSpread && (tag === 'input' || tag === 'textarea' || tag === 'select')
 							? [b.literal(hostSignalSite)]
 							: ctx.nativeReads
 								? [undefinedNode()]
@@ -35460,7 +35491,15 @@ function emitElementHtml(
 		node,
 		formHost && firstSpreadIdx === -1 ? 'input' : 'binding',
 	);
-	if (firstSpreadIdx !== -1 && formHost) {
+	const hasSignalHostSpread =
+		firstSpreadIdx !== -1 &&
+		attrs.some(
+			(a) =>
+				!a.knownSource &&
+				(a.type === 'SpreadAttribute' || a.type === 'JSXSpreadAttribute') &&
+				spreadCanCarrySignalHandle(ctx, a.argument),
+		);
+	if (hasSignalHostSpread && formHost) {
 		ensureDirectControlSite(hostSignalSite);
 	}
 	let sawRef = false;
@@ -36202,7 +36241,7 @@ function emitElementHtml(
 	}
 	if (resolveHostPropsAcrossSources) {
 		const signalHostSources =
-			firstSpreadIdx !== -1 ||
+			hasSignalHostSpread ||
 			hasDirectSignalStyle ||
 			hostClientSources.some(
 				(source) => !source.spread && canCarrySignalHandle(ctx, source.binding.expr),

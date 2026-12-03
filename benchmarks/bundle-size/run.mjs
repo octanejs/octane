@@ -279,6 +279,12 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'drainQueuedRefAttaches', source: 'runtime.ts' },
 	{ name: 'detachRegisteredSubtreeRefs', source: 'runtime.ts' },
 	{ name: 'withRegisteredRefDetachSuppression', source: 'runtime.ts' },
+	{ name: 'AdoptionFrameImpl', source: 'signals/engine.ts' },
+	{ name: 'decodeSeed', source: 'signals/engine.ts' },
+	{ name: 'PlainCell', source: 'signals/graph.ts' },
+	{ name: 'PlainComputed', source: 'signals/graph.ts' },
+	{ name: 'EffectNode', source: 'signals/graph.ts' },
+	{ name: 'updatePlain', source: 'signals/graph.ts' },
 	...HOST_DESCRIPTOR_PROPS,
 ];
 const shellHostRanges = resolveDeclarationRanges(
@@ -320,7 +326,6 @@ const creatorInstalledRanges = resolveDeclarationRanges(
 		'discardSignalRetryItem',
 		'clearSignalRetryOwners',
 		'retireRendererSignalOwner',
-		'deferScopeSignalOwner',
 		'deferredOwnerToken',
 		'queueEventOwner',
 		'closeNativeEventBatch',
@@ -328,12 +333,10 @@ const creatorInstalledRanges = resolveDeclarationRanges(
 	]
 		.map((name) => ({ name, source: 'runtime.ts' }))
 		.concat(
-			[
-				'runWithSignalOwner',
-				'runInSignalOwner',
-				'currentExplicitSignalOwner',
-				'enterDeferredSignalOwner',
-			].map((name) => ({ name, source: 'signals/owner-context.ts' })),
+			['runWithSignalOwner', 'runInSignalOwner', 'currentExplicitSignalOwner'].map((name) => ({
+				name,
+				source: 'signals/owner-context.ts',
+			})),
 			['beginNativeBatch', 'endNativeBatch'].map((name) => ({
 				name,
 				source: 'signals/read-protocol.ts',

@@ -25,6 +25,7 @@ import {
 	historicalBindingRead,
 	initializeValue,
 	installKeyedGraph,
+	installPlainDerived,
 	inspectNativeNode,
 	readNode,
 	readValue,
@@ -49,6 +50,7 @@ import {
 	beginNativeWriteGuard,
 	endNativeWriteGuard,
 	getNativeAdoptionResolver,
+	nativeAdoptionEnabled,
 	nativeAdoptionMiss,
 	nativeReadRebase,
 	reportNativeRead,
@@ -118,6 +120,8 @@ interface FrameData {
 }
 
 let activeFrames: Map<ScopeImpl, AdoptionFrameImpl> | undefined;
+let scopeAdoption = false;
+let seededOwnerCreated = false;
 
 installKeyedGraph();
 // Renderer transitions keep signal writes pending, including writes to signals
@@ -255,11 +259,10 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 		this.seedEntries = seedEntries;
 	}
 
-	// installPublicScope adds the `equals` option, which only createScope's scopes take.
+	// installPublicScope adds null keys (PlainCell) and the `equals` option,
+	// which only createScope's scopes take.
 	signal$<T>(key: string | null, initial: T): WritableSignal<T> {
-		if (key !== null) return this.keyedSignal(key, initial);
-		if (this.disposed) throw new ScopeDisposedError(this.key);
-		return new PlainCell(initial, this) as unknown as WritableSignal<T>;
+		return this.keyedSignal(key as string, initial);
 	}
 
 	private keyedSignal<T>(key: string, initial: T): WritableSignal<T> {
@@ -273,15 +276,12 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	// Hydration adopts internal owner scopes too. It reaches them through the
 	// owner: its protocol modules load without signals, so importing the engine
 	// there would ship it in applications that never create a signal.
+	// Guarded so bundles without public scopes or hydrated signal owners omit
+	// AdoptionFrameImpl, decodeSeed, and data-encoding completely.
 	override beginAdoption(seed: ScopeSeed): AdoptionFrame {
-		assertAlive(this);
-		if (!this.seedable) throw new SignalFrameError(formatClientError(142));
-		const data: FrameData = {
-			owner: this,
-			entries: decodeSeed(this.scopeKey, seed),
-			references: 0,
-		};
-		return new AdoptionFrameImpl(data);
+		if (scopeAdoption || (seededOwnerCreated && nativeAdoptionEnabled))
+			return beginScopeAdoption(this, seed);
+		return super.beginAdoption(seed);
 	}
 
 	override trace(type: SignalTraceEvent['type'], node?: ScopedNode): void {
@@ -446,6 +446,17 @@ interface HistoricalSource extends NativeReadSource {
 	/** A targeted binding's read, kept apart from the render's read of the same channel. */
 	readonly binding: boolean;
 	readonly subscribers: Set<() => void>;
+}
+
+function beginScopeAdoption(owner: ScopeImpl, seed: ScopeSeed): AdoptionFrame {
+	assertAlive(owner);
+	if (!owner.seedable) throw new SignalFrameError(formatClientError(142));
+	const data: FrameData = {
+		owner,
+		entries: decodeSeed(owner.scopeKey, seed),
+		references: 0,
+	};
+	return new AdoptionFrameImpl(data);
 }
 
 class AdoptionFrameImpl implements AdoptionFrame {
@@ -731,6 +742,7 @@ export function prepareDeclaredCellOptions<T>(
 export function installPublicScope(): void {
 	if (publicScope) return;
 	publicScope = true;
+	scopeAdoption = true;
 	const prototype = ScopeImpl.prototype;
 	const plainSignal: (
 		this: ScopeImpl,
@@ -744,7 +756,13 @@ export function installPublicScope(): void {
 		options?: ScopeSignalOptions<T>,
 	): WritableSignal<T> {
 		const equals = equalsOption(options);
-		const signal$: WritableSignal<T> = plainSignal.call(this, key, initial);
+		let signal$: WritableSignal<T>;
+		if (key === null) {
+			if (this.disposed) throw new ScopeDisposedError(this.key);
+			signal$ = new PlainCell(initial, this) as unknown as WritableSignal<T>;
+		} else {
+			signal$ = plainSignal.call(this, key, initial);
+		}
 		if (equals !== undefined) setEquals(signal$ as unknown as ScopedNode<T> | PlainCell<T>, equals);
 		if (options?.watched)
 			setWatched(signal$ as unknown as ScopedNode<T> | PlainCell<T>, options.watched);
@@ -761,6 +779,7 @@ export function installPublicScope(): void {
 		if (key === null) {
 			return deriveKeyless(this, compute, options, equals);
 		}
+		installPlainDerived();
 		const node = createScopeNode<T>(this, key, 'derived');
 		const read: () => T = equals ? computeEqual(node, compute, equals) : compute;
 		// A transition's shadow takes `compute` alone: its results compare with its own.
@@ -852,11 +871,13 @@ export function createScope(options: ScopeOptions): Scope {
 
 /** @internal A runtime-created owner scope. */
 export function createOwnerScope(scopeKey: string): OwnerScope {
+	seededOwnerCreated = true;
 	return new ScopeImpl(scopeKey, true, undefined, 0);
 }
 
 /** @internal A runtime-created owner scope holding the initial response's seed. */
 export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): OwnerScope {
+	scopeAdoption = true;
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);
 }
 

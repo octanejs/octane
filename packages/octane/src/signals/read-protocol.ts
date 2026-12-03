@@ -261,11 +261,16 @@ let nativeAdoptionResolver: NativeAdoptionResolver | null = null;
 // Hydration and signals can load in either order. Record only availability
 // here: the signal engine must not make renderer seed decoding reachable.
 export let nativeSignalHydration = false;
+export let nativeAdoptionEnabled = false;
 let signalDeclarationsEnabled = false;
 let earlySignalHydrationStarter: (() => void) | null = null;
 
 export function registerNativeSignalHydration(): void {
 	nativeSignalHydration = true;
+}
+
+export function enableNativeAdoption(): void {
+	nativeAdoptionEnabled = true;
 }
 
 /** Only declarations can consume pre-module edits when their cells are created. */

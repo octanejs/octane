@@ -1531,7 +1531,7 @@ export function commitCompiledHostSources(
 	const previous = CURRENT_SCOPE;
 	CURRENT_SCOPE = scope;
 	try {
-		if (site === null)
+		if ((!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled) || site === null)
 			return setCompiledHostPropSources(
 				el,
 				sources,
