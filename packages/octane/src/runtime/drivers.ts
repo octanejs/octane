@@ -463,12 +463,17 @@ export let CONTROLLED_RESTORE_DRIVER: {
 // Install before queued work drains or a submit transition publishes pending status.
 // Keep the call targets stable after installation, including after rollback.
 export let drainControlledSyncs: typeof drainQueuedControlledSyncs = noop;
+export let TRANSITION_FALL_RENDER: typeof renderTransitionFall | null = null;
+export function installTransitionFallRender(): void {
+	TRANSITION_FALL_RENDER = renderTransitionFall;
+}
 export let SUBMIT_DISPATCH_DRIVER: {
 	snapshot: typeof snapshotSubmitDispatch;
 	publish: typeof publishRegisteredManualFormPending;
 	settle: typeof settleSubmitTransition;
 } | null = null;
 export function installSubmitDispatchDriver(): void {
+	installTransitionFallRender();
 	SUBMIT_DISPATCH_DRIVER ??= {
 		snapshot: snapshotSubmitDispatch,
 		publish: publishRegisteredManualFormPending,
@@ -477,6 +482,7 @@ export function installSubmitDispatchDriver(): void {
 }
 export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;
 export function installFormResetDriver(): void {
+	installTransitionFallRender();
 	FORM_RESET_DRIVER = flushFormResets;
 }
 /** Flips true forever on first warm — gates useMemo's ancestor walk so apps
@@ -490,24 +496,23 @@ export let WARM_RECORD: typeof recordRealWarmMemo | null = null;
 export function installWarmRecord(): void {
 	WARM_RECORD = recordRealWarmMemo;
 }
-/** Installed by useTransition / useActionState / useOptimistic so startTransition-only apps drop hook pending cues and falling-edge machinery. */
+/** Installed by useTransition / useActionState / useOptimistic so plain startTransition-only apps drop hook pending cues and falling-edge machinery. */
 export let TRANSITION_HOOK_DRIVER: {
 	add: typeof addTransitionHookToBatch;
 	publish: typeof publishTransitionHookBatch;
 	cancelFall: typeof cancelTransitionFall;
 	fall: typeof fallTransitionHook;
-	renderFall: typeof renderTransitionFall;
 	splitsCue: typeof splitsTransitionCue;
 	markCue: typeof markTransitionCue;
 	finishPending(batch: TransitionActionBatch): void;
 } | null = null;
 export function installTransitionHookDriver(): void {
+	installTransitionFallRender();
 	TRANSITION_HOOK_DRIVER ??= {
 		add: addTransitionHookToBatch,
 		publish: publishTransitionHookBatch,
 		cancelFall: cancelTransitionFall,
 		fall: fallTransitionHook,
-		renderFall: renderTransitionFall,
 		splitsCue: splitsTransitionCue,
 		markCue: markTransitionCue,
 		finishPending(batch) {

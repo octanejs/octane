@@ -1991,6 +1991,57 @@ export async function run(container) {
 		}
 	});
 
+	it('keeps falling-edge ordering for useFormStatus with plain startTransition', async () => {
+		const { retained, chunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useFormStatus, useLayoutEffect, useState } from 'octane';
+const log = [];
+function Status() @{
+	const { pending } = useFormStatus();
+	useLayoutEffect(() => { log.push('status:' + pending); }, [pending]);
+	<span>{(pending ? 'pending' : 'idle') as string}</span>
+}
+function App(props) @{
+	const [n, setN] = useState(0);
+	useLayoutEffect(() => { log.push('state:' + n); }, [n]);
+	<form onSubmit={(e) => {
+		e.preventDefault();
+		startTransition(async () => {
+			await props.gate;
+			setN((v) => v + 1);
+		});
+	}}>
+		<Status />
+		<p>{String(n) as string}</p>
+	</form>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { gate }));
+		log.length = 0;
+		flushSync(() => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+		const during = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return { during, after: container.textContent, log: log.slice() };
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(chunk)).toEqual({
+			during: 'pending0',
+			after: 'idle1',
+			log: ['status:true', 'status:false', 'state:1'],
+		});
+		expect(retained.has('renderTransitionFall')).toBe(true);
+		expect(retained.has('addTransitionHookToBatch')).toBe(false);
+	});
+
 	it('omits deferred Hydrate strategy and replay machinery in an independent-only Hydrate bundle', async () => {
 		const { retained, chunk } = await buildApp(
 			`import { flushSync, hydrateRoot } from 'octane';

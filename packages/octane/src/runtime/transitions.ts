@@ -24,6 +24,7 @@ import {
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_HOOK_DRIVER,
+	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	resolveSlot,
@@ -859,13 +860,16 @@ function splitsOwner(block: Block): boolean {
  * has waiting.
  */
 export function splitTransitionCue(block: Block, position: number): typeof renderBlock | undefined {
-	if (TRANSITION_HOOK_DRIVER) {
-		// Release an earlier drain's cues at the next drained block.
-		if (TRANSITION_CUE_EPOCH !== QUEUE_REINDEX_EPOCH) TRANSITION_CUES.length = 0;
-		// Renders queued as the drain's completions settled are falling edges.
-		if (TRANSITION_FALL_DRAIN === DRAIN_ID && position >= TRANSITION_FALL_FROM)
-			return TRANSITION_HOOK_DRIVER.renderFall;
-	}
+	// Release an earlier drain's cues at the next drained block.
+	if (TRANSITION_HOOK_DRIVER && TRANSITION_CUE_EPOCH !== QUEUE_REINDEX_EPOCH)
+		TRANSITION_CUES.length = 0;
+	// Renders queued as the drain's completions settled are falling edges.
+	if (
+		TRANSITION_FALL_RENDER &&
+		TRANSITION_FALL_DRAIN === DRAIN_ID &&
+		position >= TRANSITION_FALL_FROM
+	)
+		return TRANSITION_FALL_RENDER;
 	if (block.pendingMode !== 'transition') {
 		// An urgent update to a block with ready transition hook work it has not
 		// rendered yet renders over its committed cells first (#3221).

@@ -617,8 +617,7 @@ export function armTransitionFall(
 	submit: SubmitDispatchRec | null | undefined,
 ): void {
 	// One sequence orders every falling-edge render of the drain (renderTransitionFall).
-	if (TRANSITION_HOOK_DRIVER && ARMED_TRANSITION_FALLS.length === 0)
-		TRANSITION_FALL_SEQ = commitSeq++;
+	if (ARMED_TRANSITION_FALLS.length === 0) TRANSITION_FALL_SEQ = commitSeq++;
 	ARMED_TRANSITION_FALLS.push(batch, submit);
 	// A held batch, or one whose Action is still in flight, keeps its hooks pending.
 	if (
