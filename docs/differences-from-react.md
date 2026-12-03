@@ -2292,10 +2292,10 @@ As in React:
   the client's. A text node there is a mismatch.
 - A root that falls back clears its container. A `<head>` or `<body>`
   container keeps its scripts, styles and stylesheet links. Octane has no
-  host singletons, so unlike React a `Document` or `<html>` container does
-  not keep its existing `<html>`, `<head>` and `<body>` elements, or the
-  scripts, styles and stylesheet links inside them: the client render's own
-  elements replace them. A `Document` keeps its doctype.
+  host singletons. A `Document` or `<html>` container replaces its contents
+  with the client shell. If that shell supplies a body without a head, the
+  server head and its resources move into the new shell. A client head
+  replaces the server head and its resources. A `Document` keeps its doctype.
 - A suspension while hydrating keeps the server HTML; it never causes a
   fallback. A streamed boundary whose content has not arrived keeps the
   server's fallback until the stream swaps the content in, which then

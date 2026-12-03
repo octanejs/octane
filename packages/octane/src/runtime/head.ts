@@ -16,7 +16,7 @@ import { blockSubtreeDisposed } from './refs.js';
 import { journalRootProperty } from './engine.js';
 import { CURSOR } from './hydration.js';
 import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
-import { DISCARDED_HEADS, removeNodes } from './roots.js';
+import { removeNodes } from './roots.js';
 import { deoptChildNamespace, setAttribute, coerceAttrValue } from './host-props.js';
 import { createElement } from './elements.js';
 import { queueRootDeletion, journalBag, journalObjectOnce } from './commit.js';
@@ -195,24 +195,29 @@ export function headBlock(
 		const parent = scope.block.parentNode;
 		const ownerDocument = parent.nodeType === 9 ? (parent as Document) : parent.ownerDocument!;
 		const head = ownerDocument.head;
-		// A client render that replaces a document's failed hydration claims nothing
-		// from the server head it discards (installHydrationFallback).
-		let el =
-			DISCARDED_HEADS?.has(head) === true
-				? null
-				: adoptServerHeadEl(head, headOwnershipKey(key, rootIdentifierPrefix(scope.block)), tag);
+		const transaction = ROOT_RENDER_TRANSACTION;
+		const serverEl = adoptServerHeadEl(
+			head,
+			headOwnershipKey(key, rootIdentifierPrefix(scope.block)),
+			tag,
+		);
+		// A recovery renders off-document until it knows which head the shell will use.
+		let el = transaction?.recoveringHead === head ? null : serverEl;
 		const adopted = el !== null;
 		if (el === null) {
 			el = ownerDocument.createElement(tag);
-			const transaction = ROOT_RENDER_TRANSACTION;
 			if (transaction !== null && !transaction.aborted && !ROOT_RENDER_ROLLBACK) {
 				// A root render's new head element joins <head> as it commits,
 				// unless an earlier deletion cleanup released its scope: the
 				// document's head then, which a commit that replaces it has swapped in.
 				const created = el;
+				// Keep the old node out of the scope shared with the unmount cleanup.
+				const previous = serverEl;
 				transaction.ops.push(() => {
-					if ((scope.slots[slot] as HeadSlot | undefined)?.el === created)
-						ownerDocument.head.appendChild(created);
+					if ((scope.slots[slot] as HeadSlot | undefined)?.el !== created) return;
+					const target = ownerDocument.head;
+					if (previous !== null && previous.parentNode === target) previous.replaceWith(created);
+					else target.appendChild(created);
 				}, null);
 			} else head.appendChild(el);
 		}
@@ -239,7 +244,6 @@ export function headBlock(
 		});
 		// The claimed element takes the client's props once hydration ends: at
 		// the attempt's commit, as a server element a client render claims does.
-		const transaction = ROOT_RENDER_TRANSACTION;
 		if (hydration !== null && transaction === null) {
 			hydration.suspend(() => applyHeadProps(state!, tag, attrs, text));
 			return;

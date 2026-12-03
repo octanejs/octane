@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, createRoot, flushSync, hydrateRoot } from 'octane';
+import { act, createElement, createRoot, flushSync, hydrateRoot } from 'octane';
 import { setIsOctaneActEnvironment } from 'octane/internal/client';
 import { renderToString } from 'octane/server';
 import { loadServerFixture } from './_server-fixture.js';
@@ -10,6 +10,7 @@ import {
 	HoistedTitleDocument,
 	Label,
 	NestedChildren,
+	ServerHeadDocument,
 	SuppressedLabel,
 	SuppressedNestedChildren,
 } from './_fixtures/root-container-contract.tsrx';
@@ -184,6 +185,7 @@ describe('public root containers and test environment', () => {
 		const container = new DOMParser().parseFromString('<!DOCTYPE html>' + html, 'text/html');
 		const doctype = container.doctype;
 		const serverHtml = container.documentElement;
+		const serverHead = container.head;
 		// A body that no longer matches fails the attempt, which claimed the head's title.
 		container.querySelector('p')!.replaceWith(container.createElement('div'));
 		const onRecoverableError = vi.fn();
@@ -195,12 +197,56 @@ describe('public root containers and test environment', () => {
 		);
 		flushSync(() => {});
 		expect(serverHtml.isConnected).toBe(false);
+		expect(container.head).not.toBe(serverHead);
 		expect(container.querySelectorAll('title')).toHaveLength(1);
 		expect(container.title).toBe('client');
 		expect(container.body.textContent).toBe('client');
 		expect(container.doctype).toBe(doctype);
 		await Promise.resolve();
 		expect(onRecoverableError).toHaveBeenCalledOnce();
+		root.unmount();
+	});
+	it('keeps the server-only head when a document recovers from a body mismatch', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const headHtml =
+			'<title>Directory</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/theme.css">';
+		const { html } = renderToString(server.ServerHeadDocument, { headHtml, label: 'server' });
+		const doc = new DOMParser().parseFromString('<!DOCTYPE html>' + html, 'text/html');
+		const head = doc.head;
+		const links = head.querySelectorAll('link');
+		expect(links).toHaveLength(2);
+		expect(head.querySelector('meta')!.content).toBe('server');
+		doc.querySelector('p')!.replaceWith(doc.createElement('aside'));
+		const onRecoverableError = vi.fn();
+		const root = hydrateRoot(doc, ServerHeadDocument, { label: 'client' }, { onRecoverableError });
+		await Promise.resolve();
+		expect(onRecoverableError).toHaveBeenCalledOnce();
+		expect(doc.body.textContent).toBe('client');
+		expect(doc.head).toBe(head);
+		expect(doc.title).toBe('Directory');
+		expect(Array.from(head.querySelectorAll('meta'), (meta) => meta.content)).toEqual(['client']);
+		const restored = head.querySelectorAll('link');
+		expect(restored).toHaveLength(links.length);
+		links.forEach((link, i) => expect(restored[i]).toBe(link));
+		flushSync(() => root.render(ServerHeadDocument, { label: 'updated' }));
+		expect(doc.body.textContent).toBe('updated');
+		expect(doc.head).toBe(head);
+		expect(head.querySelector('meta')!.content).toBe('updated');
+		root.unmount();
+		expect(head.querySelector('meta')).toBeNull();
+	});
+	it('keeps the server head when an html element root recovers with only a body', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const doc = document.implementation.createHTMLDocument('Server');
+		const head = doc.head;
+		const onRecoverableError = vi.fn();
+		const root = hydrateRoot(doc.documentElement, createElement('body', null, 'client'), {
+			onRecoverableError,
+		});
+		await Promise.resolve();
+		expect(onRecoverableError).toHaveBeenCalledOnce();
+		expect(doc.head).toBe(head);
+		expect(doc.body.textContent).toBe('client');
 		root.unmount();
 	});
 	it('renders and hydrates detached DocumentFragment containers', () => {

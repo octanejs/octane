@@ -635,6 +635,8 @@ export interface RootRenderTransaction {
 	 * (keptHydrationIsland).
 	 */
 	keptIslands?: Element[];
+	/** The server head while this transaction prepares a replacement document shell. */
+	recoveringHead?: HTMLHeadElement;
 }
 
 /**

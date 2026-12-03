@@ -1,4 +1,17 @@
-import { createElement, use, useState } from 'octane';
+import { createElement, Hydrate, use, useState } from 'octane';
+import { never } from 'octane/hydration';
+
+export function ServerHeadDocument(props: { headHtml?: string; label: string }) @{
+	<html>
+		<Hydrate split={false} when={never()}>
+			<head dangerouslySetInnerHTML={{ __html: props.headHtml ?? '' }} />
+		</Hydrate>
+		<body>
+			<meta name="description" content={props.label} />
+			<p>{props.label as string}</p>
+		</body>
+	</html>
+}
 
 export function DocumentView(props: { label: string }) @{
 	const [count, setCount] = useState(0);

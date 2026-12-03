@@ -164,9 +164,6 @@ declare const process: { env: { NODE_ENV?: string } };
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
-/** Server heads a client render discards with the document it replaces (installHydrationFallback). */
-export let DISCARDED_HEADS: WeakSet<HTMLHeadElement> | null = null;
-
 // ---------------------------------------------------------------------------
 // Post-hydration exact-range compaction
 // ---------------------------------------------------------------------------
@@ -491,11 +488,10 @@ function isDocumentResource(node: Node): boolean {
  * The server nodes that a root replacing a failed hydration discards, as
  * React's clearContainer does: a `<head>` or `<body>` container keeps its
  * document resources, and any other element keeps the renderer's scoped-CSS
- * sidecars, which style the client tree as they styled the server's. A
- * document keeps only its doctype. React keeps a document's `<html>`, `<head>`
- * and `<body>` for its host singletons to reuse. Octane has none, so the
- * client render brings its own, and an `<html>` container discards the
- * server's `<head>` and `<body>` as a document discards its `<html>`.
+ * sidecars, which style the client tree as they styled the server's.
+ * A document keeps its doctype while the client render builds its own shell.
+ * If that shell supplies a body without a head, the commit carries over the
+ * server head (installHydrationFallback).
  */
 function hydrationFallbackNodes(container: RootContainer): Node[] {
 	const nodes: Node[] = [];
@@ -720,17 +716,19 @@ function installHydrationFallback(
 		const islands = Array.from(container.querySelectorAll('[' + HYDRATE_INDEPENDENT_ATTR + ']'));
 		const unadopted = (transaction.keptIslands = islands.slice());
 		ids.next = idSeed;
-		// A document or `<html>` container renders its client `<html>`, or its
-		// `<head>` and `<body>`, off-document too: the commit removes the server's
-		// first, so the document never holds two. Its server head goes with them,
-		// so the render claims none of its elements, and the head entries it places
-		// land in the client's head at commit (headBlock).
-		if (container.nodeType === 9 || (container as Element).localName === 'html') {
-			const head = (container.nodeType === 9 ? (container as Document) : container.ownerDocument!)
-				.head;
-			if (head !== null) (DISCARDED_HEADS ??= new WeakSet()).add(head);
-		}
 		const frontier = (queueFrontier(null, container, null) as any).$$next as SlotNext;
+		const doc = container.nodeType === 9 ? (container as Document) : container.ownerDocument!;
+		if (container === doc || container === doc.documentElement) {
+			const head = doc.head;
+			if (head !== null) {
+				transaction.recoveringHead = head;
+				// A server-only head has no client node. Restore it after the shell
+				// lands and before the client's hoisted metadata and layout effects.
+				transaction.ops.push(() => {
+					if (doc.head === null) doc.body?.before(head);
+				}, null);
+			}
+		}
 		const commit = () => {
 			owner.hydrationFallback = undefined;
 			// An island the client render adopted belongs to its tree now.
