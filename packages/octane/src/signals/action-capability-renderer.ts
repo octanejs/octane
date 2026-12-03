@@ -1,5 +1,5 @@
 import { installDerivedCandidates, installResourceCandidates } from './candidate-producers.js';
-import { createPendingSignals } from './pending.js';
+import { createPendingSignals, installPendingDerived } from './pending.js';
 import { registerPendingSignals } from './transition-state.js';
 
 /**
@@ -13,5 +13,6 @@ import { registerPendingSignals } from './transition-state.js';
 export function installRendererSignalActions(): void {
 	installResourceCandidates();
 	installDerivedCandidates();
+	installPendingDerived();
 	registerPendingSignals(createPendingSignals());
 }

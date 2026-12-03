@@ -137,6 +137,22 @@ const PHASE2A_OPTIONAL_DECLARATIONS = [
 	{ name: 'installHydrateBoundary', source: 'runtime/hydrate-boundary.ts' },
 	{ name: 'notifyHydrateBoundary', source: 'runtime/hydrate-boundary.ts' },
 ];
+const PHASE2B_OPTIONAL_DECLARATIONS = [
+	{ name: 'evaluate', source: 'signals/graph.ts' },
+	{ name: 'checkDirty', source: 'signals/graph.ts' },
+	{ name: 'shallowPropagate', source: 'signals/graph.ts' },
+	{ name: 'releaseRetainedOwners', source: 'signals/graph.ts' },
+	{ name: 'retainOwners', source: 'signals/graph.ts' },
+	{ name: 'revokeRetainedValues', source: 'signals/graph.ts' },
+	{ name: 'notifyScoped', source: 'signals/graph.ts' },
+	{ name: 'forkDerived', source: 'signals/pending.ts' },
+	{ name: 'enlistDerived', source: 'signals/pending.ts' },
+	{ name: 'reprepareSlots', source: 'signals/pending.ts' },
+	{ name: 'filterDerivedInstalls', source: 'signals/pending.ts' },
+	{ name: 'presentedShadows', source: 'signals/pending.ts' },
+	{ name: 'createNativeRefDriver', source: 'signals/native-read-client.ts' },
+	{ name: 'replayNativeUnpublishedRefs', source: 'runtime/signal-owners.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -160,6 +176,7 @@ const ranges = resolveDeclarationRanges(
 		...OPTIONAL_HYDRATION_DECLARATIONS,
 		...PHASE1_OPTIONAL_DECLARATIONS,
 		...PHASE2A_OPTIONAL_DECLARATIONS,
+		...PHASE2B_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -2073,5 +2090,102 @@ export function run(container) {
 				retained.has(name),
 			),
 		).toEqual([]);
+	});
+
+	it('omits derived signal graph, derived pending, and native ref-deferral machinery in writable-only signal bundles', async () => {
+		const { retained: writableRetained, chunk: writableChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(0);
+function App() @{
+	<main>
+		<span>{String(count$.get()) as string}</span>
+	</main>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.textContent;
+		startTransition(async () => {
+			count$.set((v) => v + 10);
+			await gate;
+		});
+		const duringTransition = container.textContent;
+		flushSync(() => count$.set((v) => v + 1));
+		const afterUrgent = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return { before, duringTransition, afterUrgent, settled: container.textContent };
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(writableChunk)).toEqual({
+			before: '0',
+			duringTransition: '0',
+			afterUrgent: '1',
+			settled: '11',
+		});
+		expect(
+			PHASE2B_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				writableRetained.has(name),
+			),
+		).toEqual([]);
+
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useRef } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+const doubled$ = derived$(() => count$.get() * 2);
+function App(props) @{
+	const spanRef = useRef(null);
+	props.onRef(spanRef);
+	<main>
+		<span ref={spanRef}>{String(doubled$.get()) as string}</span>
+	</main>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	let seenRef;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { onRef: (r) => { seenRef = r; } }));
+		const before = container.textContent;
+		startTransition(async () => {
+			count$.set((v) => v + 2);
+			await gate;
+		});
+		const duringTransition = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return {
+			before,
+			duringTransition,
+			settled: container.textContent,
+			refConnected: seenRef?.current?.tagName === 'SPAN',
+		};
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(fullChunk)).toEqual({
+			before: '2',
+			duringTransition: '2',
+			settled: '6',
+			refConnected: true,
+		});
+		for (const { name } of PHASE2B_OPTIONAL_DECLARATIONS) {
+			expect(fullRetained.has(name), name).toBe(true);
+		}
 	});
 });

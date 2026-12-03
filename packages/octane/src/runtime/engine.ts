@@ -126,6 +126,8 @@ import {
 	drainDeferredPassiveUnmounts,
 	schedulePassiveFlush,
 	NATIVE_READ_DRIVER,
+	NATIVE_REF_DRIVER,
+	ensureNativeRefDriver,
 	resolveSlot,
 	CONTROLLED_RESTORE_DRIVER,
 	drainControlledSyncs,
@@ -1639,7 +1641,7 @@ export function commitRootRenders(): void {
 						if (previousOwner === null) retiringHostsSince = 0;
 					}
 				}
-				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.pruneDeferredRefs(owner);
+				if (NATIVE_REF_DRIVER) NATIVE_REF_DRIVER.pruneDeferredRefs(owner);
 				if (owner.disposed || owner.generation !== acceptedGeneration) {
 					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
@@ -4045,7 +4047,7 @@ export function drainQueuedRefAttaches(): void {
 		// resurrecting an object ref the cleanup just nulled.
 		if (blockSubtreeDisposed(r.block)) continue;
 		if (NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.publicationCurrent(r)) {
-			NATIVE_READ_DRIVER.deferRef(
+			ensureNativeRefDriver().deferRef(
 				r,
 				r.el,
 				FRAGMENT_REF_TRAMPOLINE !== null && r.ref === FRAGMENT_REF_TRAMPOLINE
@@ -4060,7 +4062,7 @@ export function drainQueuedRefAttaches(): void {
 			continue;
 		}
 		try {
-			if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.forgetUnpublishedRef(r.el);
+			if (NATIVE_REF_DRIVER) NATIVE_REF_DRIVER.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
 				attachRef(r.ref, r.el, undefined, r.block);
@@ -6270,7 +6272,8 @@ export function makeRoot(
 				// An unresolved wakeable may retain its ping indefinitely. Leave it
 				// only the disposed owner token, not a tree, hydration closure or props.
 				idState.signalState?.opaqueKeys?.clear();
-				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.clearDeferredRefs(renderOwner);
+				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.clearPublication(renderOwner);
+				if (NATIVE_REF_DRIVER) NATIVE_REF_DRIVER.clearDeferredRefs(renderOwner);
 				renderOwner.current = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;

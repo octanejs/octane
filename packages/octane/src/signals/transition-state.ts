@@ -18,10 +18,17 @@ import type { ResourceBinding } from './requests.js';
  * graph registers them, so pending state can live with the renderer
  * (`octane-islands`, see action-capability.ts) and a server render that never
  * creates a signal never loads the graph, without either importing it.
+ *
+ * Derived-only operations start `undefined` and are populated by
+ * `installDerivedGraph()`, keeping every property declared up front (fixed
+ * shape) while allowing writable-only bundles to omit the derived engine.
  */
-interface GraphBridge {
+export interface GraphBridge {
 	ScopedNode: typeof import('./graph.js').ScopedNode;
-	graph: SignalGraph;
+	unlink: SignalGraph['unlink'];
+	propagateWritable(subs: NonNullable<ScopedNode['subs']>): void;
+	propagate: SignalGraph['propagate'] | undefined;
+	shallowPropagate: SignalGraph['shallowPropagate'] | undefined;
 	historical(): boolean;
 	assertAlive(owner: GraphOwner): void;
 	link(from: ScopedNode, to: ScopedNode | SignalObserver): void;
@@ -37,8 +44,8 @@ interface GraphBridge {
 	readyState<T>(value: T): NodeState<T>;
 	commitState(node: ScopedNode, state: NodeState): void;
 	sameState(a: NodeState | undefined, b: NodeState): boolean;
-	releaseRetainedOwners(node: ScopedNode): void;
-	retainOwners(node: ScopedNode): void;
+	releaseRetainedOwners: ((node: ScopedNode) => void) | undefined;
+	retainOwners: ((node: ScopedNode) => void) | undefined;
 	releaseRetention(node: ScopedNode): void;
 	attachObserver(
 		node: ScopedNode,
@@ -46,8 +53,8 @@ interface GraphBridge {
 		native: boolean,
 		speculative?: boolean,
 	): NativeReadSubscription;
-	declarationViewFork(node: ScopedNode): DeclarationViewFork | undefined;
-	isDeclarationView(node: unknown): boolean;
+	declarationViewFork: ((node: ScopedNode) => DeclarationViewFork | undefined) | undefined;
+	isDeclarationView: ((node: unknown) => boolean) | undefined;
 }
 
 export let graphBridge: GraphBridge;

@@ -5,7 +5,7 @@ import {
 	requireKey,
 	ScopeLifetime,
 } from './keyless-scope.js';
-import { installSignalActions } from '#octane/signal-actions/graph';
+import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
 import { REACTIVE_SLOW } from './graph-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -24,6 +24,7 @@ import {
 	endSignalBatch,
 	historicalBindingRead,
 	initializeValue,
+	installDerivedGraph,
 	installKeyedGraph,
 	installPlainDerived,
 	inspectNativeNode,
@@ -781,6 +782,7 @@ export function installPublicScope(): void {
 			return deriveKeyless(this, compute, options, equals);
 		}
 		installPlainDerived();
+		installDerivedSignalActions();
 		const node = createScopeNode<T>(this, key, 'derived');
 		const read: () => T = equals ? computeEqual(node, compute, equals) : compute;
 		// A transition's shadow takes `compute` alone: its results compare with its own.
@@ -924,6 +926,8 @@ export function createDerivedCellWith<T>(
 ): DerivedSignal<T> {
 	if (!(owner instanceof ScopeImpl)) throw new TypeError(formatClientError(149));
 	if (typeof compute !== 'function') throw new TypeError(formatClientError(122));
+	installDerivedGraph();
+	installDerivedSignalActions();
 	const configure = prepare !== undefined && !owner.nodes.has(key) ? prepare() : undefined;
 	const [node, created] = declaredScopeNode<T>(owner, key, 'derived');
 	if (!created) {
@@ -965,6 +969,8 @@ export function createResourceCellWith<T>(
 ): Resource<T> {
 	if (!(owner instanceof ScopeImpl)) throw new TypeError(formatClientError(150));
 	if (typeof describe !== 'function') throw new TypeError(formatClientError(137));
+	installDerivedGraph();
+	installDerivedSignalActions();
 	let node: ScopedNode<T>;
 	if (unique) node = createScopeNode<T>(owner, key, 'async');
 	else {

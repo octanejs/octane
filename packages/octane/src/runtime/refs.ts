@@ -18,7 +18,7 @@ import type {
 } from './types.js';
 import {
 	activityRefState,
-	NATIVE_READ_DRIVER,
+	NATIVE_REF_DRIVER,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	installFragmentRefTrampoline,
@@ -149,8 +149,8 @@ export function queueRefDetach(ref: any, el: Element | FragmentInstance | null):
 		isRefDetachSuppressed(el)
 	)
 		return;
-	if (el !== null && NATIVE_READ_DRIVER && NATIVE_READ_DRIVER.unpublishedRef(el, ref)) {
-		NATIVE_READ_DRIVER.forgetUnpublishedRef(el);
+	if (el !== null && NATIVE_REF_DRIVER && NATIVE_REF_DRIVER.unpublishedRef(el, ref)) {
+		NATIVE_REF_DRIVER.forgetUnpublishedRef(el);
 		return;
 	}
 	const activity = el === null || !activityRefState ? undefined : activityRefState.get(el);

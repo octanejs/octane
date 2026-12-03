@@ -21,11 +21,15 @@ interface NativeReadHost {
 	capture(): object | null;
 	cleanup(scope: Scope, dispose: () => void): void;
 	schedule(block: Block): void;
+	/** Failed reads may outlive a discarded mount while its existing owner retries. */
+	suspended(block: Block, reads: NativeReadWitness): void;
+}
+
+export interface NativeRefHost {
+	publicationOf(entry: object): Publication | undefined;
 	/** Reuse current ref manifests after a superseding root commits. */
 	replayRefs(capture: object, owner: PublicationOwner): boolean;
 	refDisposed(entry: object): boolean;
-	/** Failed reads may outlive a discarded mount while its existing owner retries. */
-	suspended(block: Block, reads: NativeReadWitness): void;
 }
 
 interface Subscription {
@@ -177,6 +181,57 @@ interface UnpublishedRef {
 	ref: unknown;
 }
 
+export function createNativeRefDriver(host: NativeRefHost) {
+	let unpublishedRefs: WeakMap<object, UnpublishedRef> | null = null;
+	let deferredRefs: WeakMap<PublicationOwner, Map<object, object>> | null = null;
+
+	function forgetUnpublishedRef(target: object): void {
+		const unpublished = unpublishedRefs?.get(target);
+		if (unpublished === undefined) return;
+		unpublishedRefs!.delete(target);
+		const pending = deferredRefs?.get(unpublished.owner);
+		pending?.delete(target);
+		if (pending?.size === 0) deferredRefs!.delete(unpublished.owner);
+	}
+
+	return {
+		deferRef(entry: object, target: object, ref: unknown): void {
+			const publication = host.publicationOf(entry);
+			if (publication === undefined || publication.owner.disposed) return;
+			forgetUnpublishedRef(target);
+			const owner = publication.owner;
+			(unpublishedRefs ??= new WeakMap()).set(target, { owner, entry, ref });
+			const owners = (deferredRefs ??= new WeakMap());
+			let pending = owners.get(owner);
+			if (pending === undefined) owners.set(owner, (pending = new Map()));
+			pending.set(target, entry);
+		},
+		unpublishedRef(target: object, ref: unknown): boolean {
+			const unpublished = unpublishedRefs?.get(target);
+			return unpublished !== undefined && unpublished.ref === ref;
+		},
+		forgetUnpublishedRef,
+		deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined {
+			return deferredRefs?.get(owner);
+		},
+		clearDeferredRefs(owner: PublicationOwner): void {
+			const pending = deferredRefs?.get(owner);
+			if (pending === undefined) return;
+			for (const target of pending.keys()) forgetUnpublishedRef(target);
+		},
+		pruneDeferredRefs(owner: PublicationOwner): void {
+			const pending = deferredRefs?.get(owner);
+			if (pending === undefined) return;
+			for (const [target, entry] of pending) {
+				if (host.refDisposed(entry)) forgetUnpublishedRef(target);
+			}
+		},
+		replayDeferredRefs: host.replayRefs,
+	};
+}
+
+export type NativeRefDriver = ReturnType<typeof createNativeRefDriver>;
+
 /**
  * The native adapter owns no DOM queue or parent/child tree. Renderer Scopes
  * own consumers, real Blocks schedule them, and existing captures own each
@@ -190,17 +245,6 @@ export function createNativeReadDriver(host: NativeReadHost) {
 	let invocations = 0;
 	let publications: WeakMap<object, Publication> | null = null;
 	let ownerPublications: WeakMap<PublicationOwner, Publication> | null = null;
-	let unpublishedRefs: WeakMap<object, UnpublishedRef> | null = null;
-	let deferredRefs: WeakMap<PublicationOwner, Map<object, object>> | null = null;
-
-	function forgetUnpublishedRef(target: object): void {
-		const unpublished = unpublishedRefs?.get(target);
-		if (unpublished === undefined) return;
-		unpublishedRefs!.delete(target);
-		const pending = deferredRefs?.get(unpublished.owner);
-		pending?.delete(target);
-		if (pending?.size === 0) deferredRefs!.delete(unpublished.owner);
-	}
 
 	function release(candidate: Candidate): void {
 		if (!candidate.active) return;
@@ -432,6 +476,9 @@ export function createNativeReadDriver(host: NativeReadHost) {
 			const publication = ownerPublications?.get(owner);
 			if (publication !== undefined) publications!.set(entry, publication);
 		},
+		publicationOf(entry: object): Publication | undefined {
+			return publications?.get(entry);
+		},
 		publicationCurrent(entry: object): boolean {
 			const publication = publications?.get(entry);
 			return (
@@ -439,39 +486,9 @@ export function createNativeReadDriver(host: NativeReadHost) {
 				(!publication.owner.disposed && publication.owner.generation === publication.generation)
 			);
 		},
-		deferRef(entry: object, target: object, ref: unknown): void {
-			const publication = publications?.get(entry);
-			if (publication === undefined || publication.owner.disposed) return;
-			forgetUnpublishedRef(target);
-			const owner = publication.owner;
-			(unpublishedRefs ??= new WeakMap()).set(target, { owner, entry, ref });
-			const owners = (deferredRefs ??= new WeakMap());
-			let pending = owners.get(owner);
-			if (pending === undefined) owners.set(owner, (pending = new Map()));
-			pending.set(target, entry);
-		},
-		unpublishedRef(target: object, ref: unknown): boolean {
-			const unpublished = unpublishedRefs?.get(target);
-			return unpublished !== undefined && unpublished.ref === ref;
-		},
-		forgetUnpublishedRef,
-		deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined {
-			return deferredRefs?.get(owner);
-		},
-		clearDeferredRefs(owner: PublicationOwner): void {
+		clearPublication(owner: PublicationOwner): void {
 			ownerPublications?.delete(owner);
-			const pending = deferredRefs?.get(owner);
-			if (pending === undefined) return;
-			for (const target of pending.keys()) forgetUnpublishedRef(target);
 		},
-		pruneDeferredRefs(owner: PublicationOwner): void {
-			const pending = deferredRefs?.get(owner);
-			if (pending === undefined) return;
-			for (const [target, entry] of pending) {
-				if (host.refDisposed(entry)) forgetUnpublishedRef(target);
-			}
-		},
-		replayDeferredRefs: host.replayRefs,
 		beginRender(block: Block): void {
 			// Any call here can exhaust the native stack, and the renderer then ends
 			// whatever was published. Publish only state endRender can restore: the

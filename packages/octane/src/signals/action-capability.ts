@@ -1,4 +1,4 @@
-import { createPendingSignals } from './pending.js';
+import { createPendingSignals, installPendingDerived } from './pending.js';
 import { registerPendingSignals } from './transition-state.js';
 
 /**
@@ -26,4 +26,8 @@ import { registerPendingSignals } from './transition-state.js';
  */
 export function installSignalActions(): void {
 	registerPendingSignals(createPendingSignals());
+}
+
+export function installDerivedSignalActions(): void {
+	installPendingDerived();
 }
