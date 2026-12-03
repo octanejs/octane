@@ -143,6 +143,7 @@ export const WRITERS = new Map(
 		forBlock: 'fresh',
 		mountItem: 'fresh',
 		makeRoot: 'fresh',
+		adoptHydrateWrapper: 'fresh',
 		createHydrateSlot: 'fresh',
 		adoptText: 'fresh',
 		stylesheetLink: 'fresh',
@@ -307,7 +308,7 @@ export const AUDITED_FRESH = new Map(
 			'the active, non-aborted transaction branch queues the insertion instead',
 		],
 		'head.ts:headBlock:call:remove:state!.el.remove': [1, 'runs from the scope unmount cleanup'],
-		'hydrate-boundary.ts:createHydrateSlot:call:setAttribute:wrapper.setAttribute': [
+		'hydrate-boundary.ts:adoptHydrateWrapper:call:setAttribute:wrapper.setAttribute': [
 			3,
 			'serverPreserved is false; the client wrapper has not been placed',
 		],

@@ -23,6 +23,8 @@ import type {
 import {
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_HOOK_DRIVER,
+	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
 	resolveSlot,
@@ -87,7 +89,6 @@ import {
 	CURRENT_BLOCK,
 	ROOT_RENDER_TRANSACTION,
 	armTransitionFall,
-	renderTransitionFall,
 } from './render.js';
 import { owningBlock } from './branches.js';
 import { journalObjectOnce } from './commit.js';
@@ -116,10 +117,8 @@ export interface TransitionRootDriver {
 	memoCells: typeof transitionMemoCells;
 	keep: typeof keepTransitionWork;
 	splitCue: typeof splitTransitionCue;
-	splitsCue: typeof splitsTransitionCue;
 	armFalls: typeof armTransitionFalls;
 	settleFalls: typeof settleTransitionFalls;
-	cancelFall: typeof cancelTransitionFall;
 	drop: typeof dropTransitionRender;
 	retry: typeof retryTransitionHolder;
 	unsuspend: typeof unsuspendTransitionHolder;
@@ -409,17 +408,7 @@ export function finishTransitionHookBatch(batch: TransitionActionBatch): void {
 	if (batch.merged !== null && !rootTransitionBatch(batch).finished) return;
 	batch.finished = true;
 	publishTransitionBatchFinished(batch);
-	if (batch.hooksPending) {
-		batch.hooksPending = false;
-		const hook = batch.hook!;
-		if (--hook.pendingBatches === 0) hook.publish(false);
-		const hooks = batch.hooks;
-		if (hooks !== null) {
-			for (let i = 0; i < hooks.length; i++) {
-				if (--hooks[i].pendingBatches === 0) hooks[i].publish(false);
-			}
-		}
-	}
+	if (TRANSITION_HOOK_DRIVER && batch.hooksPending) TRANSITION_HOOK_DRIVER.finishPending(batch);
 	const members = batch.members;
 	if (members !== null)
 		for (let i = 0; i < members.length; i++) finishTransitionHookBatch(members[i]);
@@ -441,11 +430,11 @@ export interface TransitionHold {
 /** A held batch and the batches entangled into it stay pending until it finishes. */
 export function raiseHeldTransitionBatch(batch: TransitionActionBatch): void {
 	batch.finished = false;
-	if (batch.hook !== null) {
+	if (TRANSITION_HOOK_DRIVER && batch.hook !== null) {
 		// The drain rendering this batch's work held it: isPending stays raised.
-		if (batch.falling) TRANSITION_ROOT_DRIVER!.cancelFall(batch);
+		if (batch.falling) TRANSITION_HOOK_DRIVER.cancelFall(batch);
 		// A finished batch that a later round re-holds becomes pending again.
-		publishTransitionHookBatch(batch);
+		TRANSITION_HOOK_DRIVER.publish(batch);
 	}
 	const members = batch.members;
 	if (members !== null)
@@ -872,10 +861,15 @@ function splitsOwner(block: Block): boolean {
  */
 export function splitTransitionCue(block: Block, position: number): typeof renderBlock | undefined {
 	// Release an earlier drain's cues at the next drained block.
-	if (TRANSITION_CUE_EPOCH !== QUEUE_REINDEX_EPOCH) TRANSITION_CUES.length = 0;
+	if (TRANSITION_HOOK_DRIVER && TRANSITION_CUE_EPOCH !== QUEUE_REINDEX_EPOCH)
+		TRANSITION_CUES.length = 0;
 	// Renders queued as the drain's completions settled are falling edges.
-	if (TRANSITION_FALL_DRAIN === DRAIN_ID && position >= TRANSITION_FALL_FROM)
-		return renderTransitionFall;
+	if (
+		TRANSITION_FALL_RENDER &&
+		TRANSITION_FALL_DRAIN === DRAIN_ID &&
+		position >= TRANSITION_FALL_FROM
+	)
+		return TRANSITION_FALL_RENDER;
 	if (block.pendingMode !== 'transition') {
 		// An urgent update to a block with ready transition hook work it has not
 		// rendered yet renders over its committed cells first (#3221).
@@ -887,7 +881,7 @@ export function splitTransitionCue(block: Block, position: number): typeof rende
 			return renderUrgentBeforeTransition;
 		// Otherwise this render takes over any work the block has waiting.
 		if (TRANSITION_QUEUE.length === 0) return;
-	} else if (splitsTransitionCue(block)) {
+	} else if (TRANSITION_HOOK_DRIVER && TRANSITION_HOOK_DRIVER.splitsCue(block)) {
 		block.pendingMode = 'urgent';
 		if (TRANSITION_QUEUE.indexOf(block) === -1) return;
 		// An urgent ancestor may already have rendered this cue in the drain.

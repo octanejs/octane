@@ -13,6 +13,8 @@ import {
 	resolveSlot,
 	noop,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_HOOK_DRIVER,
+	installTransitionHookDriver,
 	installSubmitDispatchDriver,
 	installFormResetDriver,
 } from './drivers.js';
@@ -28,7 +30,6 @@ import { ensureHooks, registerHookCleanup, missingSlot } from './hooks.js';
 import {
 	transitionActionBatchForUpdate,
 	onTransitionBatchFinished,
-	markTransitionCue,
 	rootTransitionBatch,
 	startTransition,
 } from './transitions.js';
@@ -416,7 +417,8 @@ export function useActionState<S>(
 					// The rising edge is a pending cue; the falling edge commits with the result.
 					if (next) {
 						if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.markActionCue();
-						markTransitionCue(block);
+						installTransitionHookDriver();
+						TRANSITION_HOOK_DRIVER!.markCue(block);
 					}
 					scheduleRender(block, false, next);
 				}
@@ -796,7 +798,8 @@ export function useOptimistic<S, V = S>(
 				if (!block.disposed) {
 					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 						__profileSchedule(block, 'optimistic', slot);
-					markTransitionCue(block);
+					installTransitionHookDriver();
+					TRANSITION_HOOK_DRIVER!.markCue(block);
 					scheduleRender(block, false, true);
 				}
 			},
