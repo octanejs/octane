@@ -616,6 +616,17 @@ const SUITES = [
 		],
 	},
 	{
+		// Production Base UI Select, Menu, Combobox, Dialog, and Toast: mounting 24
+		// instances, ten parent re-renders that reach every Root and Trigger, and
+		// opening every popup, each verified in the timed task. The fixture builds
+		// itself; BASE_UI_BENCH_ROOT=<checkout> builds another tree for a paired A/B.
+		name: 'base-ui-components',
+		cwd: 'base-ui-components',
+		servers: [],
+		iter: { normal: 8, quick: 2 },
+		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
+	},
+	{
 		// Public Activity lifecycle and hidden descendant work. The paired fixture
 		// builds itself, and a separate production-work pass defends the range walk.
 		name: 'activity',

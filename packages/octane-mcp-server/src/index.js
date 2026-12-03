@@ -103,6 +103,7 @@ export const BENCHMARK_SUITES = [
 	'vite-client-assets',
 	'store-selector-fanout',
 	'hook-store-composition',
+	'base-ui-components',
 	'activity',
 	'effectful-list',
 	'list-clear',

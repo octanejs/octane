@@ -101,6 +101,7 @@
     "cli:data:check": "node scripts/generate-cli-data.mjs --check",
     "strong:diagnostics": "node scripts/generate-strong-diagnostics.mjs",
     "strong:diagnostics:check": "node scripts/generate-strong-diagnostics.mjs --check",
+    "strong:baselines:check": "cd packages/base-ui-utils && node ../cli/src/bin/octane.js analyze && cd ../base-ui && node ../cli/src/bin/octane.js analyze",
     "website:ecosystem-data": "node scripts/generate-website-ecosystem-data.mjs",
     "website:ecosystem-data:check": "node scripts/generate-website-ecosystem-data.mjs --check && node --test scripts/website-ecosystem-data.test.mjs",
     "scaffold:manifest": "node scripts/generate-scaffold-manifest.mjs",
