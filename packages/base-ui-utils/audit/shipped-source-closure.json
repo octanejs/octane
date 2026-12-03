@@ -10,7 +10,6 @@
         "src/createLogOnce.ts",
         "src/empty.ts",
         "src/error.ts",
-        "src/fastHooks.ts",
         "src/fastObjectShallowCompare.ts",
         "src/formatErrorMessage.ts",
         "src/formatNumber.ts",
@@ -100,12 +99,6 @@
       "path": "src/error.ts",
       "origin": "adapted",
       "sha256": "957b3369d680d50a26cce3b4e9add608b2e829cb299636bde056e76297002847",
-      "packageName": "@base-ui/utils"
-    },
-    {
-      "path": "src/fastHooks.ts",
-      "origin": "adapted",
-      "sha256": "10632d38f1592e1be2d811a2271bb4e216c4f036ca7c5c1da52cbc70dc20c523",
       "packageName": "@base-ui/utils"
     },
     {
@@ -249,7 +242,7 @@
     {
       "path": "src/store/ReactStore.ts",
       "origin": "adapted",
-      "sha256": "eb35f2c2342b7700c97c5e2dfbd306a7da76eec89149bce5f929e7a680cd1bfb",
+      "sha256": "a02c415e272c8ee34606eeba156bbd098e2ce46bfd89b19132e71e6f9ec001ad",
       "packageName": "@base-ui/utils"
     },
     {
@@ -285,7 +278,7 @@
     {
       "path": "src/store/useStore.ts",
       "origin": "adapted",
-      "sha256": "03aa6ef08d3f5d3d9bb0b9f233862e3633181cef584d4cb8fe1c0fb8429c884b",
+      "sha256": "d5e26bda17f20ad2932a06faa0581142f5a1ba90694b47efc79877a54815d904",
       "packageName": "@base-ui/utils"
     },
     {
@@ -309,7 +302,7 @@
     {
       "path": "src/useControlled.ts",
       "origin": "adapted",
-      "sha256": "536a9933ab9e0a43c21a302468412082b93318feaabeda170ddba3c3fb41d4c2",
+      "sha256": "069cb4f9c5ddfd8758df22f922dc6c0186dc28e864d0e52833eda75116f20150",
       "packageName": "@base-ui/utils"
     },
     {
@@ -321,7 +314,7 @@
     {
       "path": "src/useForcedRerendering.ts",
       "origin": "adapted",
-      "sha256": "49963d2103b04c6ea94c7fa695e2d92b3f44e1f90c7c9015eac2bd40fe7aa4af",
+      "sha256": "70885ca92d5e7585a6ca8018a9048d0a355b722ec934bc9adebcba29b23346b5",
       "packageName": "@base-ui/utils"
     },
     {
@@ -345,7 +338,7 @@
     {
       "path": "src/useIsoLayoutEffect.ts",
       "origin": "adapted",
-      "sha256": "a34c8378bf80a9999d3fb36933607119d6a47d2c7b0b1ec68946e5c0e0b05ca3",
+      "sha256": "6af815f74931317b51c1cd03876e791e262d8a1354cebdfc6c6dc38b50d23545",
       "packageName": "@base-ui/utils"
     },
     {
@@ -357,25 +350,25 @@
     {
       "path": "src/useOnFirstRender.ts",
       "origin": "adapted",
-      "sha256": "bafb79c35c0fad368a48c352c87b71eaacd0e90893c3dc119f484acaf141835b",
+      "sha256": "d3646afaf03ce046b23f046b4e110d554184f8207c2b9893143152860b2c4843",
       "packageName": "@base-ui/utils"
     },
     {
       "path": "src/useOnMount.ts",
       "origin": "adapted",
-      "sha256": "82108f63436a691eba7652cf4e6860e6280d81394ca636fd3fa2d929aa9176cc",
+      "sha256": "7ea2a72083256d3749b882878cd713317fe7c44bae2966a7ec509060476253a6",
       "packageName": "@base-ui/utils"
     },
     {
       "path": "src/usePreviousValue.ts",
       "origin": "adapted",
-      "sha256": "41b6c6b56b01aaa23f2da840646171b99909ff94fc454065af6242e669c959bb",
+      "sha256": "cd23d5c135d67db2fe0fc5090f06ab81cbd1db03442aabf5d9d1700e652494c8",
       "packageName": "@base-ui/utils"
     },
     {
       "path": "src/useRefWithInit.ts",
       "origin": "adapted",
-      "sha256": "b54a48ce8543ca48f4c383261dfcd3f587a94f3487bbd5ff6492e255e22e75c7",
+      "sha256": "bbd16977e0bc075f1fd94396568e3c6ae94c5e16a1f9ffaa34348917320b0826",
       "packageName": "@base-ui/utils"
     },
     {
@@ -387,7 +380,7 @@
     {
       "path": "src/useStableCallback.ts",
       "origin": "adapted",
-      "sha256": "d4de9b10fdad3853dff6e693423e73415300dfc506eedfbec0222b4766ccf3bf",
+      "sha256": "71f9419c1c2fcfa95d38226b5d5b29a92a70b6371f0b1ce92dbba3401cd0e07c",
       "packageName": "@base-ui/utils"
     },
     {
@@ -399,7 +392,7 @@
     {
       "path": "src/useValueAsRef.ts",
       "origin": "adapted",
-      "sha256": "c9d1fb927b7075ab09e1b1ef1614f521822a8f50455a606814babd21103fd6c8",
+      "sha256": "88d25e6e8266fb1b114a76c45aa90930bd9c9639071b698c4761e60f67489738",
       "packageName": "@base-ui/utils"
     },
     {
@@ -421,7 +414,7 @@
       "publicBehaviors": [
         "Native store subscriptions render the latest values of every selector after consecutive updates."
       ],
-      "localEvidence": ["tests/fast-store.test.tsrx"]
+      "localEvidence": ["tests/store-subscriptions.test.tsrx"]
     }
   ]
 }

@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "dfdbff5bbf2ac0c3460ee99a77227ba35244057ded1c4dfdc4c135e293f8ec64"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "dfdbff5bbf2ac0c3460ee99a77227ba35244057ded1c4dfdc4c135e293f8ec64"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "dfdbff5bbf2ac0c3460ee99a77227ba35244057ded1c4dfdc4c135e293f8ec64"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "dfdbff5bbf2ac0c3460ee99a77227ba35244057ded1c4dfdc4c135e293f8ec64"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -587,6 +587,27 @@
       "migrationGuidance": "Use effect dependencies and cleanup; depend on visible state and unrelated-consumer isolation instead of absolute active commit counts.",
       "owner": "octane",
       "reviewCondition": "Review if Octane changes layout cascade scheduling or commits updates to unrelated delay-group consumers."
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-strong-popup-roots"],
+      "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",
+      "octaneResult": "Popup roots and triggers render directly, and each store selector subscribes through Octane's native useSyncExternalStore.",
+      "rationale": "The package is becoming a Strong package, so its modules must compile under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Roots and triggers render the same output and state; store subscriptions are per selector.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-popup-roots",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "sha256": "bc47bbc7d52a424240e4864207ae906f5906c0e868275ae0d49fe045668ab798"
+        }
+      ]
     }
   ]
 }

@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponentRef } from '@octanejs/base-ui-utils/fastHooks';
 import { useDialogRootContext } from '../root/DialogRootContext';
 import { useButton } from '../../internals/use-button/useButton';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -19,10 +18,12 @@ import { useOpenMethodTriggerProps } from '../../utils/useOpenInteractionType';
  *
  * Documentation: [Base UI Dialog](https://base-ui.com/react/components/dialog)
  */
-export const DialogTrigger = fastComponentRef(function DialogTrigger(
-	componentProps: DialogTrigger.Props,
-	forwardedRef: React.Ref<HTMLButtonElement>,
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const DialogTrigger = function DialogTrigger(
+	componentPropsWithRef: DialogTrigger.Props & { ref?: React.Ref<HTMLButtonElement> },
 ) {
+	const { ref: forwardedRef = null, ...componentProps } = componentPropsWithRef;
 	const {
 		render,
 		className,
@@ -99,7 +100,7 @@ export const DialogTrigger = fastComponentRef(function DialogTrigger(
 		],
 		stateAttributesMapping: triggerOpenStateMapping,
 	});
-}) as DialogTrigger;
+} as DialogTrigger;
 
 export interface DialogTrigger {
 	<Payload>(

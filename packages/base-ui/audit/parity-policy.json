@@ -35,6 +35,26 @@
       "migrationGuidance": "Use effect dependencies and cleanup; depend on visible state and unrelated-consumer isolation instead of absolute active commit counts.",
       "owner": "octane",
       "reviewCondition": "Review if Octane changes layout cascade scheduling or commits updates to unrelated delay-group consumers."
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-strong-popup-roots"],
+      "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",
+      "octaneResult": "Popup roots and triggers render directly, and each store selector subscribes through Octane's native useSyncExternalStore.",
+      "rationale": "The package is becoming a Strong package, so its modules must compile under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Roots and triggers render the same output and state; store subscriptions are per selector.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-popup-roots",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root"
+        }
+      ]
     }
   ]
 }

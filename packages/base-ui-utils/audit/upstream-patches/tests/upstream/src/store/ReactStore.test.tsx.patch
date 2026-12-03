@@ -1,7 +1,15 @@
 diff --git a/tests/upstream/src/store/ReactStore.test.tsx b/tests/upstream/src/store/ReactStore.test.tsx
 --- a/tests/upstream/src/store/ReactStore.test.tsx
 +++ b/tests/upstream/src/store/ReactStore.test.tsx
-@@ -80,7 +80,6 @@ describe('ReactStore', () => {
+@@ -4,7 +4,6 @@ import * as React from 'octane';
+ import { act, createRenderer, screen } from '@mui/internal-test-utils';
+ import { ReactStore } from './ReactStore';
+ import { useRefWithInit } from '../useRefWithInit';
+-import { fastComponent } from '../fastHooks';
+ import { createSelector } from './createSelector';
+ 
+ type TestState = { value: number; label: string };
+@@ -80,7 +79,6 @@ describe('ReactStore', () => {
        act(() => setProps({ controlled: 1 }));
      }).toErrorDev([
        'A component is changing the controlled state of value to be uncontrolled. Elements should not switch from uncontrolled to controlled (or vice versa).',
@@ -9,7 +17,7 @@ diff --git a/tests/upstream/src/store/ReactStore.test.tsx b/tests/upstream/src/s
      ]);
    });
  
-@@ -97,7 +96,6 @@ describe('ReactStore', () => {
+@@ -97,7 +95,6 @@ describe('ReactStore', () => {
        act(() => setProps({ controlled: undefined }));
      }).toErrorDev([
        'A component is changing the uncontrolled state of value to be controlled. Elements should not switch from uncontrolled to controlled (or vice versa).',
@@ -17,7 +25,7 @@ diff --git a/tests/upstream/src/store/ReactStore.test.tsx b/tests/upstream/src/s
      ]);
    });
  
-@@ -202,7 +200,6 @@ describe('ReactStore', () => {
+@@ -202,7 +199,6 @@ describe('ReactStore', () => {
        });
      }).toErrorDev([
        'ReactStore.useSyncedValues expects the same prop keys on every render. Keys should be stable.',
@@ -25,3 +33,14 @@ diff --git a/tests/upstream/src/store/ReactStore.test.tsx b/tests/upstream/src/s
      ]);
    });
  
+@@ -378,8 +374,8 @@ describe('ReactStore', () => {
+       return <output data-testid="output">{value}</output>;
+     }
+ 
+-    const Test = fastComponent(TestComponent);
+-    const { setProps } = render(<Test valueKey="first" />, { strict: false });
++    // OCTANE DIVERGENCE[strong-mode]: Octane does not export fastComponent; the component renders directly.
++    const { setProps } = render(<TestComponent valueKey="first" />, { strict: false });
+     const output = screen.getByTestId('output');
+ 
+     expect(output.textContent).toBe('one');

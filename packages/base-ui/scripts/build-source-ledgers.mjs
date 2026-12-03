@@ -67,7 +67,7 @@ for (const name of ['base-ui', 'base-ui-utils']) {
 								publicBehaviors: [
 									'Native store subscriptions render the latest values of every selector after consecutive updates.',
 								],
-								localEvidence: ['tests/fast-store.test.tsrx'],
+								localEvidence: ['tests/store-subscriptions.test.tsrx'],
 							},
 						],
 		}),
