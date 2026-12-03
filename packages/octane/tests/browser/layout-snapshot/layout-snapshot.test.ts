@@ -7,8 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { compile } from '../../../src/compiler/index.js';
 import type * as Runtime from '../../../src/index.js';
-import type { EffectResize } from './effect-resize.tsrx';
-import type { Deferred, Measured, MeasuredSibling, SnapshotResize } from './measurement.tsrx';
+import type { Deferred, EffectResize } from './effect-resize.tsrx';
+import type { Measured, MeasuredSibling, SnapshotResize } from './measurement.tsrx';
 
 declare global {
 	interface Window {
@@ -36,8 +36,8 @@ async function bundle(mode: Mode): Promise<string> {
 		stdin: {
 			contents: `
 				export { createRoot, createElement, flushSync } from 'octane';
-				export { Measured, Deferred, MeasuredSibling, SnapshotResize } from ${JSON.stringify(fixture)};
-				export { EffectResize } from ${JSON.stringify(effectResize)};
+				export { Measured, MeasuredSibling, SnapshotResize } from ${JSON.stringify(fixture)};
+				export { Deferred, EffectResize } from ${JSON.stringify(effectResize)};
 			`,
 			resolveDir: packageRoot,
 			sourcefile: 'layout-snapshot.js',
@@ -200,7 +200,7 @@ describe.sequential('layout snapshots in Chromium at the next rendering opportun
 			}
 		});
 
-		it(`detects a deliberately deferred snapshot in Strong ${mode}`, async () => {
+		it(`detects a deliberately deferred snapshot in compatibility ${mode}`, async () => {
 			const { page, errors } = await openPage(mode);
 			try {
 				const result = await runScenario(page, 'Deferred');
