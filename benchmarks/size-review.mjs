@@ -3,16 +3,15 @@
 // commit, on one runner. This script turns those results into a review:
 //
 //   node benchmarks/size-review.mjs growth --base=<dir> --head=<dir> --out=<dir>
-//   node benchmarks/size-review.mjs prompt --out=<dir>
+//   node benchmarks/size-review.mjs range --out=<dir>
 //   node benchmarks/size-review.mjs publish --out=<dir>
 //
 // `growth` compares the two result directories and writes growth.json, and
 // `grew=true` to GITHUB_OUTPUT when some bundle grew by at least
-// SIZE_REVIEW_MIN_GZIP_BYTES gzip bytes. `prompt` writes the instructions
-// Claude reviews the landed diff with. `publish` records the growth and
-// Claude's review (analysis.md, when present) as one comment on a rolling
-// issue: the open issue collects every entry, and a new issue is opened only
-// when none is open. Concurrent publishes converge on the oldest open issue.
+// SIZE_REVIEW_MIN_GZIP_BYTES gzip bytes. `range` writes the landed commits and
+// their pull requests to range.json. `publish` records the growth as one
+// comment on a rolling issue: the open issue collects every entry, and a new
+// issue is opened only when none is open. Concurrent publishes converge on the oldest open issue.
 // Nothing here gates a merge; it reports what landed.
 //
 // BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, and RUN_URL describe the range; `gh`
@@ -30,8 +29,6 @@ export const ISSUE_MARKER = '<!-- octane-size-review -->';
 export const DEFAULT_MIN_GZIP_BYTES = 32;
 const entryStart = (sha) => `<!-- size-review:entry ${sha} -->`;
 const ENTRY_START = /^<!-- size-review:entry ([0-9a-f]+) -->/;
-// Keeps an entry comment well under GitHub's 65,536-character limit.
-const ANALYSIS_LIMIT = 12_000;
 const TABLE_ROWS = 20;
 const METRIC = /^(?:(.*)_)?(raw|gzip|brotli)$/;
 
@@ -107,39 +104,9 @@ const describeCommit = ({ sha, subject, pr }) =>
 		? `- ${shortSha(sha)} [#${pr.number}](${pr.url}) ${pr.title} (@${pr.author})`
 		: `- ${shortSha(sha)} ${subject}`;
 
-export function buildPrompt({ baseSha, headSha, commits, growth }) {
-	return `You are reviewing a change that just landed on main in the Octane repository, a React-shaped UI framework compiled ahead of time from .tsrx. CLAUDE.md orients you, and packages/octane/src/runtime.ts carries the runtime's design notes.
-
-The landed range is ${baseSha}..${headSha}:
-${commits.map(describeCommit).join('\n')}
-
-It grew these production bundles, measured by deterministic builds of the same scenarios on both commits on one runner:
-
-${renderGrowthTable(growth, 30)}
-
-What the rows are:
-- \`bundle-reachability\` targets are minimal public-import entries built and executed by benchmarks/bundle-size/run-minimal.mjs (fixtures in benchmarks/bundle-size/fixtures/minimal).
-- \`bundle-size\` targets are complete applications built by benchmarks/bundle-size/run.mjs. In the bundle column, \`app\` is authored and compiled application code, \`fw\` is the runtime it reaches, \`js\` is both, \`full_fw\` is every export of the framework entry points, and a \`todo_\`, \`chat_\`, \`weather_\`, \`bindings_\`, or \`shell_\` prefix names the application.
-
-Do this:
-1. Read the landed diff with \`git diff ${baseSha} ${headSha}\`, narrowing it by path. Focus on code that ships to clients: packages/octane/src (runtime and compiler output) and binding sources.
-2. Attribute the growth to specific hunks.
-3. Judge each hunk. It is earned when a feature or fix needs it; name what. It is slop when it is duplicated logic, a dead or unreachable branch, a development-only diagnostic or string reaching production, a defensive check for an impossible state, verbose code that minifies poorly, a new helper where an existing one fits, or code the measured scenarios never use that cannot be tree-shaken.
-4. For each item that could be smaller, give a concrete rewrite: the file and line, what to change, and roughly how many bytes it saves.
-
-Do not edit any file. Reply with only GitHub Markdown, no preamble, under about 600 words:
-- First line: **Verdict:** earned, partly slop, or slop, then one sentence.
-- \`#### Where the bytes went\`: the hunks responsible, with file:line references.
-- \`#### Could be smaller\`: a numbered list of concrete rewrites. If everything is earned, say so in one line.
-`;
-}
-
-export function renderEntry({ baseSha, headSha, commits, growth, analysis, runUrl }) {
+export function renderEntry({ baseSha, headSha, commits, growth, runUrl }) {
 	const largest = growth.grown[0];
 	const heading = commits.find((commit) => commit.pr)?.pr;
-	const review = analysis?.trim()
-		? analysis.trim().slice(0, ANALYSIS_LIMIT)
-		: '_No Claude review: add an `ANTHROPIC_API_KEY` repository secret to enable it, or check the workflow run._';
 	return [
 		entryStart(headSha),
 		`### ${heading ? `#${heading.number} ${heading.title}` : shortSha(headSha)}`,
@@ -152,10 +119,6 @@ export function renderEntry({ baseSha, headSha, commits, growth, analysis, runUr
 			`\`${shortSha(baseSha)}\` and \`${shortSha(headSha)}\`.`,
 		'',
 		renderGrowthTable(growth),
-		'',
-		'#### Review',
-		'',
-		review,
 		'',
 		runUrl ? `<sub>[Workflow run](${runUrl})</sub>` : '',
 	]
@@ -173,9 +136,7 @@ export function issueBody(repository, minGzip) {
 		'## Bundle size review',
 		'',
 		`Each comment below is a change that landed on \`main\` and grew a production bundle by at least ${minGzip} gzip bytes, ` +
-			'measured by deterministic builds of the bundle-size and reachability scenarios before and after the push. ' +
-			'Claude reviewed each landed diff for where the bytes went, whether the growth is earned or slop, and how the ' +
-			'change could have been written smaller.',
+			'measured by deterministic builds of the bundle-size and reachability scenarios before and after the push.',
 		'',
 		`${workflow} adds a comment for each new entry while this issue is open. Close it once the entries are triaged; ` +
 			'the next growth opens a new one.',
@@ -354,16 +315,7 @@ function publish(directory) {
 	const { baseSha, headSha, commits } = JSON.parse(
 		fs.readFileSync(path.join(directory, 'range.json'), 'utf8'),
 	);
-	const analysisFile = path.join(directory, 'analysis.md');
-	const analysis = fs.existsSync(analysisFile) ? fs.readFileSync(analysisFile, 'utf8') : '';
-	const entry = renderEntry({
-		baseSha,
-		headSha,
-		commits,
-		growth,
-		analysis,
-		runUrl: process.env.RUN_URL,
-	});
+	const entry = renderEntry({ baseSha, headSha, commits, growth, runUrl: process.env.RUN_URL });
 	const github = githubIssues(repository, path.join(directory, 'issue-body.md'));
 	const number = publishEntry(github, { entry, headSha, repository, minGzip: growth.minGzip });
 	console.log(`size review recorded in ${repository}#${number}`);
@@ -377,8 +329,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 			.map((arg) => [arg.slice(2, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]),
 	);
 	const directory = options.out;
-	if (!directory || !['growth', 'prompt', 'publish'].includes(command)) {
-		console.error('usage: node benchmarks/size-review.mjs growth|prompt|publish --out=<dir>');
+	if (!directory || !['growth', 'range', 'publish'].includes(command)) {
+		console.error('usage: node benchmarks/size-review.mjs growth|range|publish --out=<dir>');
 		process.exit(2);
 	}
 	fs.mkdirSync(directory, { recursive: true });
@@ -399,18 +351,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 		if (process.env.GITHUB_OUTPUT) {
 			fs.appendFileSync(process.env.GITHUB_OUTPUT, `grew=${growth.grew}\n`);
 		}
-	} else if (command === 'prompt') {
+	} else if (command === 'range') {
 		const baseSha = process.env.BASE_SHA;
 		const headSha = process.env.HEAD_SHA;
 		const commits = landedCommits(baseSha, headSha, process.env.GITHUB_REPOSITORY);
-		const growth = JSON.parse(fs.readFileSync(path.join(directory, 'growth.json'), 'utf8'));
 		fs.writeFileSync(
 			path.join(directory, 'range.json'),
 			JSON.stringify({ baseSha, headSha, commits }, null, '\t'),
-		);
-		fs.writeFileSync(
-			path.join(directory, 'prompt.md'),
-			buildPrompt({ baseSha, headSha, commits, growth }),
 		);
 	} else {
 		publish(directory);
