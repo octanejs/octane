@@ -386,9 +386,9 @@ export function findVoidComponentImports(source, id) {
 
 function collectRootEdits(candidates, defaultOptionsCalls, st, isVoidComponentImport) {
 	const roots = new Map(
-		defaultOptionsCalls.map((callee) => [
+		defaultOptionsCalls.map(({ callee, helper }) => [
 			callee.start,
-			{ start: callee.start, end: callee.end, helper: '__createRootDefaultOptions' },
+			{ start: callee.start, end: callee.end, helper },
 		]),
 	);
 	if (typeof isVoidComponentImport === 'function')

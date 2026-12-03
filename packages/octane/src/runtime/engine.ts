@@ -133,6 +133,8 @@ import {
 	installManualFormPending,
 	SIGNAL_COMMIT_RETRY,
 	HYDRATION_DRIVER,
+	HYDRATION_SUSPENSE,
+	PRESENTATION_HYDRATION_DRIVER,
 	registerRootOptions,
 	reportCaughtError,
 	reportUncaughtError,
@@ -1530,27 +1532,29 @@ export function commitRootRenders(): void {
 				const capture = transaction.capture;
 				if (
 					capture !== null &&
-					((hydrationStarted && !HYDRATION_DRIVER!.currentPresentations(capture)) ||
+					((PRESENTATION_HYDRATION_DRIVER &&
+						!PRESENTATION_HYDRATION_DRIVER.currentPresentations(capture)) ||
 						(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(capture)))
 				) {
-					const presentationChanged = hydrationStarted
-						? !HYDRATION_DRIVER!.currentPresentations(capture)
+					const presentationChanged = PRESENTATION_HYDRATION_DRIVER
+						? !PRESENTATION_HYDRATION_DRIVER.currentPresentations(capture)
 						: false;
 					rollbackRootRender(transaction);
 					if (owner.transaction === transaction) owner.transaction = null;
 					if (!owner.disposed) {
 						owner.wakeable = null;
 						owner.generation++;
-						if (presentationChanged) HYDRATION_DRIVER!.retryPresentations(capture);
+						if (presentationChanged && PRESENTATION_HYDRATION_DRIVER)
+							PRESENTATION_HYDRATION_DRIVER.retryPresentations(capture);
 						else owner.retry();
 					}
 					continue;
 				}
 				if (
-					hydrationStarted &&
+					HYDRATION_SUSPENSE &&
 					capture !== null &&
 					capture.hostEvents !== undefined &&
-					!HYDRATION_DRIVER!.acceptHostEvents(transaction)
+					!HYDRATION_SUSPENSE.acceptHostEvents(transaction)
 				)
 					continue;
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -1646,9 +1650,13 @@ export function commitRootRenders(): void {
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
 				if (COMMIT_WORK && split > refsAt) placeCommitRefs(refsAt, split);
-				if (hydrationStarted && owner.bindingLeases !== undefined && owner.bindingLeases.size > 0) {
+				if (
+					PRESENTATION_HYDRATION_DRIVER &&
+					owner.bindingLeases !== undefined &&
+					owner.bindingLeases.size > 0
+				) {
 					// A successful replacement may remove a still-dormant leased view.
-					HYDRATION_DRIVER!.retireDetachedBindingLeases(owner);
+					PRESENTATION_HYDRATION_DRIVER.retireDetachedBindingLeases(owner);
 				}
 			} finally {
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -2730,8 +2738,8 @@ function drainQueue(): { err: any } | null {
 				// several unhandled errors surfaces an AggregateError (React
 				// parity), a single one rethrows as-is.
 				const reported =
-					hydrationStarted &&
-					HYDRATION_DRIVER!.isPresentationMiss(unhandled) &&
+					PRESENTATION_HYDRATION_DRIVER &&
+					PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(unhandled) &&
 					Object.prototype.hasOwnProperty.call(unhandled, 'failure')
 						? unhandled.failure
 						: unhandled;
@@ -2769,8 +2777,8 @@ function drainQueue(): { err: any } | null {
 			// teardown of its committed tree runs after it closes.
 			if (uncaughtRoot !== null && !uncaughtRoot.disposed) {
 				if (
-					hydrationStarted &&
-					HYDRATION_DRIVER!.isPresentationMiss(uncaught) &&
+					PRESENTATION_HYDRATION_DRIVER &&
+					PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(uncaught) &&
 					uncaughtRoot.idState.renderOwner !== undefined
 				) {
 					uncaughtRoot.idState.renderOwner.preservePresentation = true;
@@ -3154,16 +3162,16 @@ function releaseHeldRootRenders(held: RootRenderTransaction[]): RootRenderTransa
 		// again before the update's own callbacks can join its render.
 		const capture = transaction.capture;
 		if (
-			hydrationStarted &&
+			PRESENTATION_HYDRATION_DRIVER &&
 			capture !== null &&
 			capture.presentations !== undefined &&
-			(!HYDRATION_DRIVER!.currentPresentations(capture) ||
+			(!PRESENTATION_HYDRATION_DRIVER.currentPresentations(capture) ||
 				(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(capture)))
 		) {
 			rollbackRootRender(transaction);
 			if (owner.transaction === transaction) owner.transaction = null;
 			owner.generation++;
-			HYDRATION_DRIVER!.retryPresentations(capture);
+			PRESENTATION_HYDRATION_DRIVER.retryPresentations(capture);
 			// Rollback restored the preceding root props as well as child scopes.
 			// Reapply this still-current public request, including its gate.
 			if (transaction.rootRequest) owner.retry();
@@ -6163,8 +6171,8 @@ export function makeRoot(
 			// An explicit unmount must not first accept a speculative early takeover.
 			// Only a hydrateRoot root holds leases.
 			const presentationRefs =
-				hydrationStarted && renderOwner.bindingLeases !== undefined
-					? HYDRATION_DRIVER!.unmountPresentationRefs(renderOwner)
+				PRESENTATION_HYDRATION_DRIVER && renderOwner.bindingLeases !== undefined
+					? PRESENTATION_HYDRATION_DRIVER.unmountPresentationRefs(renderOwner)
 					: null;
 			if (presentationRefs !== null) renderOwner.generation++;
 			// Public unmount owns a synchronous subscription/ref teardown even when
@@ -6203,7 +6211,8 @@ export function makeRoot(
 			}
 			unmounted = true;
 			renderOwner.disposed = true;
-			if (hydrationStarted) HYDRATION_DRIVER!.releaseRootLeases(renderOwner, rootBlock);
+			if (PRESENTATION_HYDRATION_DRIVER)
+				PRESENTATION_HYDRATION_DRIVER.releaseRootLeases(renderOwner, rootBlock);
 			renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || registerRootOptions) &&
@@ -6234,8 +6243,8 @@ export function makeRoot(
 					// retires before any cleanup runs, even a presentation left in place:
 					// its handlers belong to this root.
 					retireHostRange(getFirstChild(container), null);
-					if (hydrationStarted && presentationRefs !== null)
-						HYDRATION_DRIVER!.withRefDetachSuppression(presentationRefs, () =>
+					if (PRESENTATION_HYDRATION_DRIVER && presentationRefs !== null)
+						PRESENTATION_HYDRATION_DRIVER.withRefDetachSuppression(presentationRefs, () =>
 							unmountBlock(rootBlock!, false),
 						);
 					else unmountBlock(rootBlock!, false);

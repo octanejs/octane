@@ -651,7 +651,7 @@ export async function run() {
  return {updated,disposed,later,cleanups,cleaned:other.childNodes.length===0};
 }`;
 			expect(specialized(source)).toContain(
-				hydrate ? '__hydrateVoidRoot as' : '__createVoidRootDefaultOptions as',
+				hydrate ? '__hydrateVoidRootDefaultOptions as' : '__createVoidRootDefaultOptions as',
 			);
 			for (const dev of [false, true])
 				expect(await consume(source, dev)).toEqual({
@@ -792,7 +792,7 @@ const adopted = main === host.firstElementChild;
 export async function run() { await Promise.resolve();
  return {adopted, text: host.textContent, draft: host.querySelector('input').value}; }`;
 		const code = specialized(source);
-		expect(code).toContain('__hydrateVoidRoot as');
+		expect(code).toContain('__hydrateVoidRootDefaultOptions as');
 		expect(code).not.toContain('createElementFromConfig');
 		for (const dev of [false, true])
 			expect(await consume(source, dev)).toEqual({

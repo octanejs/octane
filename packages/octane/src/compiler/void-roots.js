@@ -31,13 +31,16 @@ export function findRootFactoryImports(ast) {
 }
 
 /**
- * Calls of the module's own createRoot import with exactly one non-spread
- * argument cannot receive root options. Unlike the void-output proof, this
- * says nothing about the root's lifetime or the values it may later render.
- * Return callee nodes only; callers preserve the original arguments and ABI.
+ * Calls of the module's own createRoot/hydrateRoot import whose argument count
+ * cannot carry root options (`createRoot(container)` or `hydrateRoot(container, target)`).
+ * Unlike the void-output proof, this says nothing about the root's lifetime or
+ * the values it may later render. Returns `{ callee, helper }` entries; callers
+ * preserve the original arguments and ABI.
  */
 export function findDefaultOptionsRootCalls(ast, { factories, skip }) {
-	if (![...factories.values()].includes('createRoot')) return [];
+	const hasCreate = [...factories.values()].includes('createRoot');
+	const hasHydrate = [...factories.values()].includes('hydrateRoot');
+	if (!hasCreate && !hasHydrate) return [];
 	const analysis = createLexicalAnalysis(ast);
 	const callees = [];
 	let opaque = false;
@@ -49,17 +52,28 @@ export function findDefaultOptionsRootCalls(ast, { factories, skip }) {
 			!skipped &&
 			node.type === 'CallExpression' &&
 			node.optional !== true &&
-			node.callee?.type === 'Identifier' &&
-			factories.get(node.callee.name) === 'createRoot' &&
-			node.arguments.length === 1 &&
-			node.arguments[0].type !== 'SpreadElement'
+			node.callee?.type === 'Identifier'
 		) {
-			const binding = analysis.resolveBinding(
-				analysis.nodeScopes.get(node.callee),
-				node.callee.name,
-			);
-			if (binding?.scope === analysis.rootScope && binding.importSource?.value === 'octane')
-				callees.push(node.callee);
+			const factory = factories.get(node.callee.name);
+			const defaultHelper =
+				factory === 'createRoot' &&
+				node.arguments.length === 1 &&
+				node.arguments[0].type !== 'SpreadElement'
+					? '__createRootDefaultOptions'
+					: factory === 'hydrateRoot' &&
+						  node.arguments.length === 2 &&
+						  node.arguments[0].type !== 'SpreadElement' &&
+						  node.arguments[1].type !== 'SpreadElement'
+						? '__hydrateRootDefaultOptions'
+						: null;
+			if (defaultHelper !== null) {
+				const binding = analysis.resolveBinding(
+					analysis.nodeScopes.get(node.callee),
+					node.callee.name,
+				);
+				if (binding?.scope === analysis.rootScope && binding.importSource?.value === 'octane')
+					callees.push({ callee: node.callee, helper: defaultHelper });
+			}
 		}
 		forEachRuntimeAstChild(node, (child) => visit(child, skipped));
 	};
@@ -204,6 +218,9 @@ export function proveVoidRoots(ast, { factories, component, skip, defaultOptions
 					? target(args[1], element)
 					: undefined;
 			if (initial === undefined) return;
+			if (defaultOptionsRoot && (element ? args.length === 2 : args.length <= 3)) {
+				root.helper = '__hydrateVoidRootDefaultOptions';
+			}
 			root.components.push(initial);
 			if (element) root.elements.push({ call, index: 1 });
 		}

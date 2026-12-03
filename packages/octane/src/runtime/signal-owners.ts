@@ -10,6 +10,7 @@ import {
 	FRAGMENT_REF_TRAMPOLINE,
 	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
+	ensureHydrationSuspense,
 	registerRootOptions,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
@@ -1416,7 +1417,7 @@ export function takeNativeFreshArm(
 	ids: RootIdState,
 ): RootIdState | null {
 	if (hydration === null) return null;
-	const value = hydration.clientTryState(state.start);
+	const value = ensureHydrationSuspense().clientTryState(hydration, state.start);
 	const count = value.startsWith(BOUNDARY_CLIENT) ? boundaryIdCount(value) : -1;
 	if (count < 0) return null;
 	reserveHydrationIds(ids, count);

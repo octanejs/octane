@@ -152,7 +152,7 @@ export const WRITERS = new Map(
 		discardHydrateTail: 'hydration',
 		notifyHydrateBoundary: 'hydration',
 		skipFoldedHeadPrefix: 'hydration',
-		'HydrationCapability.adoptBindingText': 'hydration',
+		adoptBindingText: 'hydration',
 		'HydrationCapability.newText': 'hydration',
 		'HydrationCapability.insertRoot': 'hydration',
 		finishInitialSuspenseHydration: 'hydration',

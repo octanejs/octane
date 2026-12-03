@@ -83,6 +83,8 @@ import {
 	installRootOptions,
 	reportUncaughtError,
 	installHydrationDriver,
+	PRESENTATION_HYDRATION_DRIVER,
+	installPresentationHydrationDriver,
 } from './drivers.js';
 import { rootSignalInstanceKey, stampSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {
@@ -120,7 +122,6 @@ import {
 	claimDeferred,
 	hydrationFailure,
 	settleTexts,
-	parseSeedJson,
 	HydrationMismatch,
 } from './hydration.js';
 import type { PortalDescriptor } from './portals.js';
@@ -143,15 +144,11 @@ import {
 	type EffectReconnectContext,
 	handleRenderError,
 } from './suspense.js';
-import {
-	BINDING_VIEW_ROOT,
-	PresentationAdoptionMiss,
-	retryPresentationMiss,
-} from './hydration-presentation.js';
+import { BINDING_VIEW_ROOT } from './hydration-presentation.js';
 import { isElementDescriptor } from './elements.js';
 import { componentSlotVoid } from './component-slots.js';
 import { collectVisibleSubtreeRefs } from './activity.js';
-import { withRefDetachSuppression, queueFrontier, noteFrontierMember } from './commit.js';
+import { queueFrontier, noteFrontierMember } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { registerDelegationTarget } from './events.js';
 
@@ -778,11 +775,26 @@ export function hydrateRoot(
 	propsOrOptions?: any,
 	rootOptions?: RootOptions,
 ): Root {
+	installRootOptions();
 	return hydrateRootWithOutputHandler(
 		container,
 		bodyOrElement,
 		propsOrOptions,
 		rootOptions,
+		renderReturnedValue,
+	);
+}
+
+/** Compiler-only generic hydration whose source call supplies no options argument. */
+export function __hydrateRootDefaultOptions(
+	container: RootContainer,
+	bodyOrElement: ComponentBody | ElementDescriptor,
+): Root {
+	return hydrateRootWithOutputHandler(
+		container,
+		bodyOrElement,
+		undefined,
+		undefined,
 		renderReturnedValue,
 	);
 }
@@ -794,7 +806,17 @@ export function __hydrateVoidRoot(
 	props?: any,
 	options?: RootOptions,
 ): Root {
+	installRootOptions();
 	return hydrateRootWithOutputHandler(container, body, props, options, null);
+}
+
+/** Compiler-only void hydration whose source call supplies no options argument. */
+export function __hydrateVoidRootDefaultOptions(
+	container: RootContainer,
+	body: ComponentBody,
+	props?: any,
+): Root {
+	return hydrateRootWithOutputHandler(container, body, props, undefined, null);
 }
 
 function hydrateRootWithOutputHandler(
@@ -804,7 +826,6 @@ function hydrateRootWithOutputHandler(
 	rootOptions: RootOptions | undefined,
 	outputHandler: OutputHandler | null,
 ): Root {
-	installRootOptions();
 	assertValidRootContainer(container);
 	// Leases, presentations and streamed arms below outlive the adoption pass.
 	installHydrationDriver();
@@ -838,45 +859,51 @@ function hydrateRootWithOutputHandler(
 		body = ROOT_RENDERABLE_BODY;
 		props = bodyOrElement;
 	}
-	const bindingLeases = rootOptions?.bindingLeases?.map((handle) => {
-		const capability = handle as BindingHandle & Partial<BindingHandoffCapability>;
-		const lease = capability[BINDING_HANDOFF]?.();
-		if (
-			lease === undefined ||
-			!lease.active() ||
-			(lease.host !== undefined && lease.valid?.() === false) ||
-			lease.owner !== undefined ||
-			!container.contains(lease.root)
-		)
-			throw new Error(formatClientError(77));
-		return lease;
-	});
+	const bindingLeases = registerRootOptions
+		? rootOptions?.bindingLeases?.map((handle) => {
+				const capability = handle as BindingHandle & Partial<BindingHandoffCapability>;
+				const lease = capability[BINDING_HANDOFF]?.();
+				if (
+					lease === undefined ||
+					!lease.active() ||
+					(lease.host !== undefined && lease.valid?.() === false) ||
+					lease.owner !== undefined ||
+					!container.contains(lease.root)
+				)
+					throw new Error(formatClientError(77));
+				return lease;
+			})
+		: undefined;
 	if (bindingLeases !== undefined && new Set(bindingLeases).size !== bindingLeases.length)
 		throw new Error(formatClientError(78));
-	const controlLeases = rootOptions?.controlLeases?.map((handle) => {
-		const lease = handle?.[CONTROL_HANDOFF]?.();
-		if (
-			!bindingLeases?.length ||
-			lease === undefined ||
-			!lease.active() ||
-			lease.owner !== undefined ||
-			lease.channel !== 'value' ||
-			lease.control.localName !== 'textarea' ||
-			!container.contains(lease.control)
-		)
-			throw new Error(formatClientError(77));
-		return lease;
-	});
+	const controlLeases = registerRootOptions
+		? rootOptions?.controlLeases?.map((handle) => {
+				const lease = handle?.[CONTROL_HANDOFF]?.();
+				if (
+					!bindingLeases?.length ||
+					lease === undefined ||
+					!lease.active() ||
+					lease.owner !== undefined ||
+					lease.channel !== 'value' ||
+					lease.control.localName !== 'textarea' ||
+					!container.contains(lease.control)
+				)
+					throw new Error(formatClientError(77));
+				return lease;
+			})
+		: undefined;
 	if (
 		controlLeases !== undefined &&
 		new Set(controlLeases.map((lease) => lease.control)).size !== controlLeases.length
 	)
 		throw new Error(formatClientError(78));
+	if (registerRootOptions && (bindingLeases !== undefined || controlLeases !== undefined))
+		installPresentationHydrationDriver();
 	const signalOwner =
-		rootOptions?.signalOwner ??
+		(registerRootOptions ? rootOptions?.signalOwner : undefined) ??
 		(signalDocumentEnabled ? documentSignalOwner(container) : undefined);
 	const initialDocumentSignals =
-		rootOptions?.initialDocumentSignals === undefined
+		!registerRootOptions || rootOptions?.initialDocumentSignals === undefined
 			? undefined
 			: NATIVE_SIGNAL_HYDRATION
 				? captureInitialDocumentSignals(
@@ -924,7 +951,7 @@ function hydrateRootWithOutputHandler(
 		},
 	};
 	rootBlock.idState = idState;
-	registerRootOptions!(rootBlock, rootOptions);
+	if (registerRootOptions) registerRootOptions(rootBlock, rootOptions);
 	// The comment that opens the root's output names the hydration protocol its
 	// server spoke. Without it, or with another version, the root renders on the
 	// client instead of adopting ranges it would misread. Like a range's
@@ -952,7 +979,7 @@ function hydrateRootWithOutputHandler(
 			for (let node = parent && getFirstChild(parent); node; node = getNextSibling(node))
 				if (isProtocolMark(node)) protocolSkew = false;
 	}
-	let seeds: unknown[] | null = null;
+	let seedRaw: string | null = null;
 	// The root-local counter starts at zero, matching the server render carrying
 	// the same identifierPrefix. Other roots cannot perturb hydration ordering.
 	// Adopt server-serialized use(thenable) values, if any: pull them out of the
@@ -960,7 +987,7 @@ function hydrateRootWithOutputHandler(
 	// node) and stage them for useThenable to consume in render order.
 	const seedScript = container.querySelector('script[' + SUSPENSE_SCRIPT_ATTR + ']');
 	if (seedScript !== null) {
-		if (!protocolSkew) seeds = parseSeedJson(seedScript.textContent || '[]');
+		if (!protocolSkew) seedRaw = seedScript.textContent || '[]';
 		seedScript.remove();
 	}
 	// Executed stream runtime/reveal scripts remain in a real browser's DOM. They
@@ -990,12 +1017,13 @@ function hydrateRootWithOutputHandler(
 				},
 	);
 	const owner = idState.renderOwner!;
-	if (initialDocumentSignals !== undefined) owner.initialDocumentSignals = initialDocumentSignals;
-	if (controlLeases !== undefined) {
+	if (registerRootOptions && initialDocumentSignals !== undefined)
+		owner.initialDocumentSignals = initialDocumentSignals;
+	if (registerRootOptions && controlLeases !== undefined) {
 		owner.controlLeases = new Map(controlLeases.map((lease) => [lease.control, lease]));
 		for (const lease of controlLeases) lease.owner = owner;
 	}
-	if (bindingLeases !== undefined) {
+	if (registerRootOptions && bindingLeases !== undefined) {
 		owner.bindingLeases = new Set(bindingLeases);
 		owner.bindingContainer = container;
 		for (const lease of bindingLeases) claimBindingHandoff(lease, owner);
@@ -1015,7 +1043,7 @@ function hydrateRootWithOutputHandler(
 				outputHandler,
 			);
 			rootBlock.idState = idState;
-			registerRootOptions!(rootBlock, rootOptions);
+			if (registerRootOptions) registerRootOptions(rootBlock, rootOptions);
 			owner.adopt!(rootBlock);
 		}
 		const frame = beginHydratingRootRender(owner);
@@ -1028,16 +1056,18 @@ function hydrateRootWithOutputHandler(
 			mark === null
 				? skipFoldedHeadPrefix(container, getFirstChild(container))
 				: (foreignText ?? skipFoldedHeadPrefix(container, getNextSibling(mark)));
-		const hydration = new HydrationCapability(rootBlock, firstNode, seeds);
+		const hydration = new HydrationCapability(rootBlock, firstNode, seedRaw);
 		// A suspended attempt rolls back, and its retry adopts afresh.
 		hydration.defers = true;
-		if (bindingLeases?.length) {
+		if (PRESENTATION_HYDRATION_DRIVER && bindingLeases?.length) {
 			const attempted = rootBlock;
 			hydration.retryPresentation = () => {
 				if (owner.disposed || owner.current !== attempted) return;
 				const refs: SuspenseRefEntry[] = [];
 				collectVisibleSubtreeRefs(attempted, refs);
-				withRefDetachSuppression(refs, () => unmountBlock(attempted, false));
+				PRESENTATION_HYDRATION_DRIVER!.withRefDetachSuppression(refs, () =>
+					unmountBlock(attempted, false),
+				);
 				queueMicrotask(() => {
 					if (owner.disposed || owner.current !== attempted) return;
 					retry();
@@ -1058,7 +1088,11 @@ function hydrateRootWithOutputHandler(
 		let teardown: (() => void) | null = null;
 		try {
 			if (protocolSkew) throw new HydrationMismatch(formatClientError(348));
-			if (owner.initialDocumentSignals !== undefined && NATIVE_SIGNAL_HYDRATION)
+			if (
+				registerRootOptions &&
+				owner.initialDocumentSignals !== undefined &&
+				NATIVE_SIGNAL_HYDRATION
+			)
 				owner.initialDocumentSignals = captureInitialDocumentSignals(
 					owner.initialDocumentSignals,
 					((signalOwner as SignalRendererOwnerIdentity | undefined)?.documentOwner ?? signalOwner)
@@ -1097,13 +1131,18 @@ function hydrateRootWithOutputHandler(
 			completed = true;
 		} catch (thrown) {
 			const error = hydrationFailure(hydration, thrown);
-			if (error instanceof PresentationAdoptionMiss) {
+			if (
+				PRESENTATION_HYDRATION_DRIVER &&
+				PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(error)
+			) {
 				rollbackRootRender(owner.transaction!);
 				const refs: SuspenseRefEntry[] = [];
 				collectVisibleSubtreeRefs(rootBlock, refs);
-				withRefDetachSuppression(refs, () => unmountBlock(rootBlock, false));
+				PRESENTATION_HYDRATION_DRIVER.withRefDetachSuppression(refs, () =>
+					unmountBlock(rootBlock, false),
+				);
 				if (error.retry && error.lease?.active()) {
-					retryPresentationMiss(error, retry);
+					PRESENTATION_HYDRATION_DRIVER.retryPresentationMiss(error, retry);
 				} else {
 					owner.preservePresentation = true;
 					teardown = () => {

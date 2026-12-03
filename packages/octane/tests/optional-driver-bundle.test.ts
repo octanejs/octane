@@ -101,6 +101,18 @@ const OPTIONAL_SHELL_CAPABILITY_DECLARATIONS = [
 	{ name: 'moveNativeNodeBefore', source: 'dom-focused-move.ts' },
 	{ name: 'mountCatchArm', source: 'runtime/suspense.ts' },
 ];
+const OPTIONAL_HYDRATION_DECLARATIONS = [
+	{ name: 'PresentationAdoptionMiss', source: 'runtime.ts' },
+	{ name: 'parseSeedJson', source: 'runtime.ts' },
+	{ name: 'createHydrationUseSeeds', source: 'runtime.ts' },
+	{ name: 'createHydrationChildSlots', source: 'runtime.ts' },
+	{ name: 'createHydrationOptionalDom', source: 'runtime.ts' },
+	{ name: 'createHydrationSuspense', source: 'runtime.ts' },
+	{ name: 'renderInitialSuspenseHydration', source: 'runtime.ts' },
+	{ name: 'restampCtxDeps', source: 'runtime.ts' },
+	{ name: 'ctxDirectChanged', source: 'runtime.ts' },
+	{ name: 'reconnectBailedEffects', source: 'runtime.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -121,6 +133,7 @@ const ranges = resolveDeclarationRanges(
 		})),
 		...OPTIONAL_SIGNAL_GRAPH_DECLARATIONS,
 		...OPTIONAL_SHELL_CAPABILITY_DECLARATIONS,
+		...OPTIONAL_HYDRATION_DECLARATIONS,
 	],
 );
 
@@ -1685,6 +1698,87 @@ export function run(container) {
 			'moveBlockBefore',
 			'moveNativeNodeBefore',
 			'mountCatchArm',
+		]) {
+			expect(fullRetained.has(name), name).toBe(true);
+		}
+	});
+
+	it('omits unused hydration sub-drivers, presentation handoff, and seed parsing from default-options hydrating apps', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { flushSync, hydrateRoot, useState } from 'octane';
+function App() @{
+	const [count, setCount] = useState(0);
+	<main><button onClick={() => setCount((c) => c + 1)}>{String(count) as string}</button></main>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><main><button>0</button></main>';
+	const serverBtn = container.querySelector('button');
+	const root = hydrateRoot(container, <App />);
+	try {
+		const adopted = container.querySelector('button') === serverBtn;
+		const before = serverBtn.textContent;
+		flushSync(() => serverBtn.click());
+		const after = serverBtn.textContent;
+		return { adopted, before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ adopted: true, before: '0', after: '1' });
+		expect(
+			OPTIONAL_HYDRATION_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { flushSync, hydrateRoot, use, useState } from 'octane';
+const pending = new Promise(() => {});
+function Seeded(props) @{
+	const value = use(pending);
+	<div><span>{'v:'}{value as string}</span><p>{props.slot}</p></div>
+}
+function App() @{
+	const [label, setLabel] = useState('child');
+	<main>
+		@try {
+			<Seeded slot={label} />
+		} @pending {
+			<span>{'loading'}</span>
+		}
+		<button onClick={() => setLabel('updated')}>{'go'}</button>
+	</main>
+}
+export function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[$:0--><script data-octane-suspense-seeds type="application/json">["seeded"]</script><!--[--><div><span>v:<!-- -->seeded</span><p>child</p></div><!--]--><!--]--><button>go</button></main>';
+	const serverSpan = container.querySelector('span');
+	const root = hydrateRoot(container, <App />, { bindingLeases: [] });
+	try {
+		const adopted = container.querySelector('span') === serverSpan;
+		const before = container.querySelector('div')?.textContent ?? null;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.querySelector('div')?.textContent ?? null;
+		return { adopted, before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(fullChunk)).toEqual({
+			adopted: true,
+			before: 'v:seededchild',
+			after: 'v:seededupdated',
+		});
+		for (const name of [
+			'PresentationAdoptionMiss',
+			'parseSeedJson',
+			'createHydrationUseSeeds',
+			'createHydrationChildSlots',
+			'createHydrationOptionalDom',
+			'createHydrationSuspense',
+			'renderInitialSuspenseHydration',
 		]) {
 			expect(fullRetained.has(name), name).toBe(true);
 		}

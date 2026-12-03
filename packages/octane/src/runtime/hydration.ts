@@ -57,6 +57,7 @@ import {
 	journalUndo,
 	journalRootProperty,
 	inRootHydrationAttempt,
+	acceptHydrationHostEvents,
 	placeRun,
 } from './engine.js';
 import {
@@ -544,74 +545,14 @@ function prepareEventCell(target: Element, key: string): EventCell {
 export class HydrationCapability {
 	depth = 0;
 	recoverHostEvent: ((error: unknown) => void) | undefined;
-	private nativeEventStages?: WeakMap<Element, Map<string, NativeEventStage>>;
-
-	stageEvent(target: Element, key: string, handler: unknown): boolean {
-		if (
-			this.recoverHostEvent === undefined ||
-			WIP_CAPTURE === null ||
-			ROOT_RENDER_TRANSACTION === null ||
-			!canPrepareEventCell(target, key) ||
-			(key !== '$$signalOwner' && !canPrepareEventCell(target, '$$signalOwner'))
-		)
-			return false;
-		const cell = prepareEventCell(target, key);
-		const version = cell.version;
-		(WIP_CAPTURE.hostEvents ??= []).push(() => {
-			if (cell.version !== version) return;
-			const previous = cell.value;
-			const activation = ++cell.activation;
-			cell.value = handler;
-			return () => {
-				if (cell.version !== version || cell.activation !== activation) return;
-				cell.value = previous;
-				cell.activation--;
-			};
-		});
-		return true;
-	}
-
-	stageNativeEvent(target: Element, name: string, value: unknown): boolean {
-		if (
-			this.recoverHostEvent === undefined ||
-			WIP_CAPTURE === null ||
-			ROOT_RENDER_TRANSACTION === null
-		)
-			return false;
-		let stages = this.nativeEventStages?.get(target);
-		const previous = stages?.get(name);
-		if (typeof value !== 'function' && previous === undefined) return false;
-		if (stages === undefined) {
-			stages = new Map();
-			(this.nativeEventStages ??= new WeakMap()).set(target, stages);
-		}
-		const pending = stages;
-		const stage: NativeEventStage = { previous, active: true };
-		pending.set(name, stage);
-		(WIP_CAPTURE.renderCleanups ??= []).push(() => {
-			stage.active = false;
-			if (pending.get(name) !== stage) return;
-			let prior = previous;
-			while (prior !== undefined && !prior.active) prior = prior.previous;
-			if (prior === undefined) pending.delete(name);
-			else pending.set(name, prior);
-		});
-		preserveRootCreatedDom(this.rootBlock);
-		// Preserve native listener identity by waiting to register until acceptance.
-		// This can reorder it relative to a third-party listener registered during render.
-		function activateHydrationNativeEvent(): void {
-			if (pending.get(name) === stage) setCustomElementListener(target, name, value);
-		}
-		activateHydrationNativeEvent.recover = this.recoverHostEvent;
-		(WIP_CAPTURE.hostEvents ??= []).push(activateHydrationNativeEvent);
-		return true;
-	}
+	nativeEventStages?: WeakMap<Element, Map<string, NativeEventStage>>;
 	/**
 	 * Depth of a render that adopts nothing but still consumes positional seeds:
 	 * the client render that continues after a deferred mismatch (adoptOrDefer).
 	 */
 	replayDepth = -1;
 	seedCursor = 0;
+	seeds: unknown[] | null | undefined = undefined;
 	/** Pairs discovered while matching an outer range; released with this hydration pass. */
 	private matchingCloses: WeakMap<Node, Comment> | null = null;
 	/**
@@ -675,10 +616,8 @@ export class HydrationCapability {
 	constructor(
 		public rootBlock: Block,
 		public node: Node | null,
-		public seeds: unknown[] | null,
-	) {
-		initialSuspenseHydrationRenderer = renderInitialSuspenseHydration;
-	}
+		public seedRaw: string | null,
+	) {}
 
 	/**
 	 * Whether `publish`, a hydration diagnostic, waits for the commit of a root's
@@ -689,10 +628,6 @@ export class HydrationCapability {
 		if (!inRootHydrationAttempt()) return false;
 		ROOT_RENDER_TRANSACTION!.ops.push(publish, null);
 		return true;
-	}
-
-	consumesSeeds(): boolean {
-		return this.depth === 0 || this.depth === this.replayDepth;
 	}
 
 	/**
@@ -737,50 +672,6 @@ export class HydrationCapability {
 		if (HYDRATION_DIAGNOSTIC_HOLDS === 0) return false;
 		(HELD_HYDRATION_DIAGNOSTICS ??= []).push(publish);
 		return true;
-	}
-
-	/**
-	 * Render a hydrating try body under a diagnostic hold. When the boundary
-	 * `catches` and the body throws an application error, the catch arm
-	 * replaces the region, so the hold drops what the body reported.
-	 *
-	 * An error thrown while this hydration adopted the body's server DOM
-	 * (HYDRATION_THROWN), where the server's body did not throw (it would have
-	 * marked its Suspense boundary for a client render instead), fails the
-	 * hydration of the nearest fallback owner, as React's does, even though the
-	 * catch arm would catch it. That owner renders on the client, where a
-	 * repeated throw reaches the catch arm.
-	 */
-	renderTryBody(block: Block, catches: boolean): void {
-		const mark = holdDiagnostics();
-		const texts = this.pendingTexts === null ? 0 : this.pendingTexts.size;
-		let caught = false;
-		try {
-			renderBlock(block);
-		} catch (error) {
-			caught =
-				catches &&
-				!isHostContextRequest(error) &&
-				!isSuspenseException(error) &&
-				!isAdoptionControl(error);
-			if (caught && this.deferred !== null) {
-				// A deferred mismatch's diagnostic is not the catch arm's to drop.
-				caught = false;
-				clearHydrationThrow();
-				throw hydrationFailure(this, error);
-			}
-			const failure = caught ? thrownWhileAdopting(this, error) : null;
-			if (failure !== null) throw failure;
-			throw error;
-		} finally {
-			releaseDiagnostics(mark, caught);
-			// The catch arm's commit discards the body's server texts: none compares.
-			const pending = this.pendingTexts;
-			if (caught && pending !== null && pending.size > texts) {
-				let i = 0;
-				for (const node of pending.keys()) if (i++ >= texts) pending.delete(node);
-			}
-		}
 	}
 
 	/**
@@ -898,180 +789,15 @@ export class HydrationCapability {
 		);
 	}
 
-	/**
-	 * The renderer-owned marker leading a streamed boundary: its pending template
-	 * sentinel, a revealed catch comment, or null for ordinary revealed content.
-	 * A method so client-only bundles drop the stream-protocol validator.
-	 */
-	streamedArmMarker(open: Node): Element | Comment | null {
-		let marker = getNextSibling(open);
-		if (marker?.nodeType === 1)
-			return isRendererStreamBoundaryTemplate(marker as Element) ? (marker as Element) : null;
-		// A binding view keeps the stream's seed-scope comment before its content.
-		if (marker?.nodeType === 8 && (marker as Comment).data.startsWith(STREAM_SEED_COMMENT))
-			marker = getNextSibling(marker);
-		return marker?.nodeType === 8 && (marker as Comment).data === STREAM_CATCH_COMMENT
-			? (marker as Comment)
-			: null;
-	}
-
-	/**
-	 * Render `state`, a boundary the server left to the client, as a dehydrated
-	 * boundary, and report one whose server render threw (`errored`) or
-	 * suspended unless a catch arm caught an error in that render
-	 * (claimClientArm). A method, so client code never names the flag setters
-	 * that render calls.
-	 */
-	clientRender(state: TrySlot, errored: boolean | null): void {
-		if (!clientRenderDehydratedTry(state, this) && errored !== null)
-			noteRecoverableHydrationError(
-				() => new Error(errored ? formatClientError(347) : formatClientError(341)),
-				state.parentBlock,
-			);
-	}
-
-	/**
-	 * The range a boundary's body adopts on its first render, from `open` to
-	 * `end`: the boundary's own, since the server renders a boundary's content
-	 * directly inside its one range (hydration-protocol.ts). The body borrows it,
-	 * and the first arm that shows beside the body bounds it (mountPendingBody).
-	 * A presentation-binding view's arm keeps the range of its own that opens at
-	 * `first` (bindingTryState).
-	 */
-	armRange(open: Node, first: Node | null, end: Node): readonly [Node, Node] {
-		return (open as Comment).data.startsWith(BINDING_OPEN_PREFIX) && this.isOpen(first)
-			? [first, this.close(first)]
-			: [open, end];
-	}
-
-	/** Adopt a primary arm, claiming any guard on its pending descendants at commit. */
-	beginTryArm(open: Node, end: Node): readonly [Node, Node] {
-		let first = getNextSibling(open);
-		if (
-			first?.nodeType === 1 &&
-			isCatchGuardOpen(open) &&
-			isRendererStreamBoundaryTemplate(first as Element)
-		) {
-			const sentinel = first;
-			first = getNextSibling(sentinel);
-			// A discarded attempt leaves the server's ability to replace this arm.
-			atCommit(discardMarker, sentinel);
-		}
-		const range = this.armRange(open, first, end);
-		this.node = range[0] === open ? first : getNextSibling(range[0]);
-		return range;
-	}
-
-	/**
-	 * What a presentation-binding view's `@try` range holds, spelled as a
-	 * boundary's open (hydration-protocol.ts), or null for any other range.
-	 * The view keeps its own shape: its open records the arm, the node after
-	 * the open may say what the server rendered, and the arm has a range of its
-	 * own (armRange).
-	 */
-	bindingTryState(open: Node): string | null {
-		if (!(open as Comment).data.startsWith(BINDING_OPEN_PREFIX)) return null;
-		const lead = getNextSibling(open);
-		if (lead?.nodeType === 1) {
-			const sentinel = lead as Element;
-			return isRendererStreamBoundaryTemplate(sentinel) && !isCatchGuardOpen(open)
-				? BOUNDARY_STREAMED + sentinel.getAttribute(STREAM_BOUNDARY_ATTR)
-				: HYDRATION_START;
-		}
-		const data = lead?.nodeType === 8 ? (lead as Comment).data : '';
-		if (data.startsWith(SUSPENSE_RESOLVED_COMMENT))
-			return BOUNDARY_CONTENT + data.slice(SUSPENSE_RESOLVED_COMMENT.length);
-		if (data.startsWith(STREAM_SEED_COMMENT))
-			return (
-				caughtGuardState(getNextSibling(lead!)) ??
-				BOUNDARY_STREAMED + data.slice(STREAM_SEED_COMMENT.length)
-			);
-		const caught = caughtGuardState(lead);
-		if (caught !== null) return caught;
-		if (data.startsWith(NATIVE_SIGNAL_FRESH_COMMENT))
-			return (
-				BOUNDARY_CLIENT + BOUNDARY_CLIENT_NATIVE + data.slice(NATIVE_SIGNAL_FRESH_COMMENT.length)
-			);
-		return HYDRATION_START;
-	}
-
-	/** Claim a boundary's first-render state, including a replaced guard's seed span. */
-	clientTryState(open: Node): string {
-		const binding = this.bindingTryState(open);
-		const data = (open as Comment).data;
-		const state =
-			binding ??
-			(data.startsWith(BOUNDARY_CATCH_GUARD)
-				? (caughtGuardState(getNextSibling(open)) ?? data)
-				: data);
-		if (
-			state.startsWith(BOUNDARY_CLIENT) &&
-			state.charAt(BOUNDARY_CLIENT.length) === BOUNDARY_CLIENT_CAUGHT
-		) {
-			const separator = state.indexOf(':', BOUNDARY_CLIENT.length + 1);
-			if (separator !== -1) {
-				const ids = state.slice(0, separator);
-				const seeds = boundaryIdCount(BOUNDARY_CONTENT + state.slice(separator + 1));
-				if (boundaryIdCount(ids) >= 0 && seeds >= 0) {
-					// The replaced primary's positional seeds still precede the next
-					// sibling's in this hydration scope, but no client will consume them.
-					this.seedCursor += seeds;
-					return ids;
-				}
-			}
-		}
-		return state;
-	}
-
-	/**
-	 * The client rebuilt this slot's arm, adopting nothing inside it. Park the
-	 * cursor past its end, where the next sibling's server content starts, as
-	 * the boundary itself does after it renders.
-	 */
-	rebuiltSlot(end: Node): void {
-		this.node = getNextSibling(end);
-	}
-
 	isOpen(node: Node | null): node is Comment {
 		const open = isBlockOpen(node);
 		if (process.env.NODE_ENV !== 'production') auditHydrationProbe('isOpen', open);
 		return open;
 	}
 
-	isClose(node: Node | null): node is Comment {
-		return isBlockClose(node);
-	}
-
 	close(open: Node): Comment {
 		const known = this.matchingCloses?.get(open);
 		return known ?? findMatchingClose(open, (this.matchingCloses ??= new WeakMap<Node, Comment>()));
-	}
-
-	/**
-	 * Adopt the text of a binding-view text hole whose server range `posNode`
-	 * opens: the range's one text node, or a new one when the server rendered it
-	 * empty. The text compares as any server text does (keepsText). Any other
-	 * range content does not match the template. Null when `posNode` opens no
-	 * range, so bindingText builds one.
-	 */
-	adoptBindingText(posNode: Node | null, text: string): Text | null {
-		const open = isBlockOpen(posNode);
-		if (process.env.NODE_ENV !== 'production') auditHydrationProbe('bindingTextOpen', open);
-		if (!open) return null;
-		const close = this.close(posNode);
-		const existing = getNextSibling(posNode);
-		const host = posNode.parentNode;
-		if (existing !== close && existing?.nodeType === 3 && getNextSibling(existing) === close) {
-			const server = existing.nodeValue;
-			if (!this.keepsText(host, existing, server, text, (host as any)?.__oct_loc))
-				existing.nodeValue = text;
-			return existing as Text;
-		}
-		if (existing !== close) throw new TypeError(formatClientError(72));
-		// An empty range is the server's empty text.
-		const node = this.newText(host, text, (host as any)?.__oct_loc);
-		atCommit(placeHydratedText, [close.parentNode!, node, close, false]);
-		return node;
 	}
 
 	/**
@@ -1176,131 +902,6 @@ export class HydrationCapability {
 	}
 
 	/**
-	 * Before a child slot's first hydrating render of the server range
-	 * `start`…`end`, which it adopted or was lent, check that `value` can adopt
-	 * what the range holds. A host descriptor serializes as exactly one element
-	 * of its tag. A list (`list`, from prepareDeoptList) frames or self-delimits
-	 * each of its items, so it neither leaves the range empty nor opens it with
-	 * text, unless it has no items, and then the range is empty. A portal does
-	 * not open it with text either. Anything else is server content the client
-	 * cannot adopt: what the server rendered for another value, or invalid
-	 * nesting that the HTML parser repaired (`<p><div></div></p>` arrives as
-	 * `<p></p><div></div><p></p>`, all inside the range). Items that render
-	 * nothing differ from an empty range only in the frames the server would
-	 * have given them: returns true for those, and the caller builds them in
-	 * the range as a client mount would.
-	 */
-	claimRange(
-		scope: Scope,
-		slotKey: number,
-		start: Node,
-		end: Node,
-		value: unknown,
-		list: { items: readonly unknown[] } | null,
-	): boolean {
-		// Only a bundle with a host descriptor factory can hold one.
-		const type = HOST_BODY && list === null && isHostDescriptor(value) ? value.type : null;
-		// Other values, such as a component or text, check what they adopt as
-		// they render.
-		if (type === null && list === null && (value as any)?.$$kind !== PORTAL_TAG) return false;
-		const first = getNextSibling(start)!;
-		const matches =
-			type !== null &&
-			first !== end &&
-			first.nodeType === 1 &&
-			isHostElementOfType(first as Element, type);
-		if (
-			type !== null
-				? matches && getNextSibling(first) === end
-				: list !== null && first === end
-					? list.items.length === 0
-					: first.nodeType !== 3 && list?.items.length !== 0
-		)
-			return false;
-		if (
-			list !== null &&
-			first === end &&
-			!list.items.some((item) => item != null && typeof item !== 'boolean' && item !== '')
-		) {
-			this.node = end;
-			return true;
-		}
-		this.fail(
-			process.env.NODE_ENV !== 'production'
-				? // A return slot or a list item has no site of its own: name the
-					// returning component, else the list's host.
-					siteLoc(scope, slotKey) ||
-						componentSourceLoc(scope.block.body) ||
-						(end.parentNode as any)?.__oct_loc
-				: undefined,
-			() =>
-				type !== null
-					? matches
-						? `the end of <${type}>`
-						: `<${type}>`
-					: list?.items.length === 0
-						? 'nothing'
-						: list !== null
-							? 'a renderable list range'
-							: 'a portal',
-			matches ? getNextSibling(first) : first === end ? null : first,
-		);
-	}
-
-	/**
-	 * A child slot's first hydrating render without a server range of its own,
-	 * such as a return slot's when its component's range holds server text. A
-	 * list, a fragment, a keyed or lone element, and a portal never serialize as
-	 * bare text, so a lone text node before `end` in `parent` is what the server
-	 * rendered for a primitive, which the value cannot adopt: a mismatch.
-	 */
-	rejectServerText(
-		scope: Scope,
-		slotKey: number,
-		parent: Node,
-		end: Node | null,
-		value: unknown,
-		list: boolean,
-	): void {
-		const text = this.node;
-		if (
-			text === null ||
-			text.nodeType !== 3 ||
-			!(list || (value as any)?.$$kind === PORTAL_TAG || (HOST_BODY && isHostDescriptor(value))) ||
-			text.parentNode !== parent ||
-			getNextSibling(text) !== end
-		)
-			return;
-		this.fail(
-			process.env.NODE_ENV !== 'production'
-				? siteLoc(scope, slotKey) ||
-						componentSourceLoc(scope.block.body) ||
-						(parent as any).__oct_loc
-				: undefined,
-			() =>
-				list
-					? 'a renderable list range'
-					: (value as any).$$kind === PORTAL_TAG
-						? 'a portal'
-						: `<${(value as ElementDescriptor).type as string}>`,
-			text,
-		);
-	}
-
-	/**
-	 * Whether a hydrating update of `slot`, whose list exists, builds that list
-	 * on the client. It adopts the server's items instead, and when it kept
-	 * none, as after a fill that threw, its first fill starts over from the
-	 * first of them.
-	 */
-	buildsList(slot: ChildSlot): boolean {
-		const list = slot.forSlot!;
-		if (list.size === 0 && !(this.passthroughRanges && slot.borrowed) && this.isOpen(list.start))
-			this.node = getNextSibling(list.start);
-		return false;
-	}
-
-	/**
 	 * A slot of `parent` claimed the server range that `close` ends. Step the
 	 * cursor past it to the next sibling's server content. A parent that the
 	 * slot's render disposed, as a cleanup error an ancestor boundary caught
@@ -1373,100 +974,6 @@ export class HydrationCapability {
 	}
 
 	/**
-	 * Runs before the first hydrating render of a text or empty value `str` in a
-	 * child slot that adopted the server's `<!--[-->…<!--]-->` range. The value
-	 * serializes as at most one text node there, which the slot adopts when it
-	 * leads the range. Anything else in the range is server content the client
-	 * cannot adopt, such as an element or component the server rendered for a
-	 * value the client renders as text or nothing: a mismatch, as claimRange
-	 * finds for a host descriptor.
-	 */
-	settleTextRange(scope: Scope, slotKey: number, state: ChildSlot, str: string): void {
-		const first = getNextSibling(state.start!)!;
-		if (str !== '' && first.nodeType === 3)
-			this.settle(state.end!, scope, slotKey, getNextSibling(first));
-		else if (first !== state.end)
-			this.fail(
-				process.env.NODE_ENV !== 'production' ? siteLoc(scope, slotKey) : undefined,
-				() => (str === '' ? 'nothing' : `text ${JSON.stringify(str)}`),
-				first,
-			);
-	}
-
-	useSeed<T>(
-		thenable: TrackedThenable<T>,
-		state: TrackedThenable<any>[],
-		index: number,
-		replaceOnResume: boolean,
-	): T {
-		// A compiled site's thenable whose seed is not the next one renders what
-		// its factory makes instead (hydration/use-seeds.ts).
-		const factory = SEED_SITES ? SEED_SITES.factoryOf(thenable) : undefined;
-		if (factory !== undefined && factory.index !== this.seedCursor) {
-			// useThenable allocated the record before seeding this call.
-			CURRENT_BLOCK!.rare!.thenableIdx = index;
-			const usable = SEED_SITES!.materialize(factory);
-			if (
-				replaceOnResume &&
-				usable !== null &&
-				usable !== undefined &&
-				typeof (usable as PromiseLike<T>).then === 'function'
-			) {
-				return useThenable(usable as TrackedThenable<T>, true);
-			}
-			return useImpl(usable as PromiseLike<T>) as T;
-		}
-
-		const seed = this.seeds![this.seedCursor++];
-		if (factory === undefined) observeHydrationSeedThenable(thenable);
-		else factory.factory = null;
-		const { status, value: previous, reason } = thenable;
-		const restore = () => {
-			thenable.status = status;
-			thenable.value = previous;
-			thenable.reason = reason;
-		};
-		(this.seeded ??= []).push(restore);
-		// A root attempt that is discarded, by a suspension or a fallback,
-		// restores it too.
-		if (
-			ROOT_RENDER_TRANSACTION !== null &&
-			ROOT_RENDER_TRANSACTION.hydrating === true &&
-			!ROOT_RENDER_TRANSACTION.aborted &&
-			!ROOT_RENDER_ROLLBACK
-		)
-			journalUndo(restore);
-		const value = seed as T;
-		thenable.status = 'fulfilled';
-		thenable.value = value;
-		state[index] = thenable;
-		return value;
-	}
-
-	/**
-	 * Hydrating, `el`'s server children differ from its de-opt children: the
-	 * server rendered no node where they render `child`, or `extra`, a server
-	 * child none of them adopted, is content the client renders nothing for.
-	 * As React does, the nearest fallback owner renders on the client. An
-	 * element the client built holds client children only, and the parser
-	 * keeps a `<noscript>`'s server content as text, which React never
-	 * hydrates. A method, so that bundles which never hydrate do not retain it.
-	 */
-	deoptMismatch(el: Element, child: unknown, extra: Node | null = null): void {
-		if (this.depth !== 0 || el.localName === 'noscript') return;
-		this.fail(
-			process.env.NODE_ENV !== 'production' ? (el as any).__oct_loc : undefined,
-			() =>
-				extra !== null
-					? `the end of <${el.localName}>`
-					: isHostDescriptor(child)
-						? `<${String((child as ElementDescriptor).type)}>`
-						: `text ${JSON.stringify(String(child))}`,
-			extra,
-		);
-	}
-
-	/**
 	 * Hydrating `el`'s `dangerouslySetInnerHTML`, `next`. As in React, the
 	 * server's content stays, even where it differs, until `next` changes
 	 * (setHTML), and production compares nothing. Development lists a
@@ -1474,34 +981,6 @@ export class HydrationCapability {
 	 */
 	adoptHTML(el: Element, next: string): void {
 		if (process.env.NODE_ENV !== 'production') unpatchedHTML(this, el, next);
-	}
-
-	/**
-	 * Before a first render of `value` in a slot of the root, whose server
-	 * content is the root container's. The server renders a root's value in a
-	 * range of its own, at `anchor` or the cursor, which the slot adopts, but
-	 * for the root's two unframed forms (serverComponentOutput): nothing,
-	 * which claims nothing, as React leaves the root container's children that
-	 * do not match in place, and a string's bare text. Any other markup does
-	 * not match the client render, such as a component's markup that no range
-	 * bounds, which only a server other than Octane's renders.
-	 */
-	rootSlot(anchor: Node | null, value: unknown, list: boolean): void {
-		const cursor = this.node;
-		if (
-			isBlockOpen(anchor) ||
-			isBlockOpen(cursor) ||
-			value == null ||
-			value === '' ||
-			typeof value === 'boolean' ||
-			(typeof value === 'string' && cursor?.nodeType === 3)
-		)
-			return;
-		this.fail(
-			process.env.NODE_ENV !== 'production' ? componentSourceLoc(this.rootBlock.body) : undefined,
-			() => (list ? 'a renderable list range' : 'a renderable root'),
-			cursor,
-		);
 	}
 
 	clone<T extends Node>(template: T, loc?: string, partialStyles?: string): T {
@@ -1557,24 +1036,6 @@ export class HydrationCapability {
 	}
 
 	/**
-	 * Whether `el`, whose only child is a text value, keeps the server content
-	 * it holds: React compares such a host's text content as a whole, and under
-	 * its suppressHydrationWarning not at all, so whatever the server rendered
-	 * there stays, unreported, until the client next changes the text
-	 * (clearKeptTextContent). A lone server Text node, or none, or a text-only
-	 * frame, is the server's text itself, which the hole adopts (htext,
-	 * hempty). A textarea's text is its default value, which its value props
-	 * own. A method, so that bundles which never hydrate do not retain it.
-	 */
-	keepsServerContent(el: Node): boolean {
-		if (!isHydrationSuppressed(el) || (el as Element).localName === 'textarea') return false;
-		const first = getFirstChild(el);
-		if (first === null || (first.nodeType === 3 && getNextSibling(first) === null)) return false;
-		(KEPT_TEXT_CONTENT ??= new WeakSet()).add(el);
-		return true;
-	}
-
-	/**
 	 * Adopt the text of an only-child text hole of `el`: the server's one Text
 	 * node, which compares as keepsText decides, or a new one when the server
 	 * rendered `el` empty. What an early host binding published there is the
@@ -1598,125 +1059,6 @@ export class HydrationCapability {
 		if (first !== null) unclaimedText(this, el, first, text, loc);
 		const created = this.newText(el, text, loc);
 		atCommit(placeHydratedText, [el, created, null, false]);
-		return created;
-	}
-
-	/**
-	 * childTextHole's first hydrating render of `value`, an element, a
-	 * component, or a list. The server frames such a value in a
-	 * `<!--[-->…<!--]-->` range, which the hole's child slot adopts from the
-	 * cursor. Anything else in the host is what the server rendered for a
-	 * primitive value: its text, which none of these values can adopt, or
-	 * nothing for an empty one, where the value must render nothing too. Either
-	 * way a difference is a mismatch, as React finds where its render reaches
-	 * the host, and a component renders before it does (renderBeforeMismatch).
-	 * A textarea's text is its default value, which its value props own, and
-	 * the value builds after it. `render` is the hole's childSlot call into the
-	 * parent it is given, passed in so that hydration alone never retains the
-	 * child-slot graph.
-	 */
-	hydrateOnlyChild(
-		scope: Scope,
-		slotKey: number,
-		el: Node,
-		value: unknown,
-		render: (parent: Node) => void,
-	): void {
-		let stale = getFirstChild(el);
-		if (isBlockOpen(stale)) {
-			this.node = stale;
-			render(el);
-			return;
-		}
-		const textarea = (el as Element).localName === 'textarea';
-		const loc =
-			process.env.NODE_ENV !== 'production'
-				? siteLoc(scope, slotKey) || (el as any).__oct_loc
-				: undefined;
-		if (stale !== null && !textarea) {
-			if (ELEMENT_DESCRIPTORS && isElementDescriptor(value) && !isHostDescriptor(value))
-				renderBeforeMismatch(this, el, render);
-			this.fail(loc, () => 'a renderable range', stale);
-		}
-		// A textarea's text past its first node leaves at commit.
-		if (stale !== null && getNextSibling(stale) !== null)
-			atCommit(applyOutgoing, [null, getNextSibling(stale), el.lastChild]);
-		this.suspend(() => render(el));
-		if (textarea) return;
-		// An element or text the value built, which lands with its slot's
-		// frontier at commit, is a node the server did not render.
-		const built = (scope.slots[slotKey] as ChildSlot).next;
-		const runs = (scope.slots[slotKey] as ChildSlot).forSlot?.next?.out;
-		let shows = built !== null && built.frag !== null && showsContent(built.frag);
-		for (let i = 0; runs !== undefined && i < runs.length && !shows; i += 3)
-			shows = runs[i] === placeRun && showsContent(runs[i + 1]);
-		if (shows || showsContent(el)) this.fail(loc, () => 'a renderable range', null);
-	}
-
-	/**
-	 * htext's counterpart for an only-child hole whose first hydrating value
-	 * renders nothing: `''` (`text`), or `null`, `undefined` or a boolean. The
-	 * server serializes that as no children, or as an empty `<!--[--><!--]-->`
-	 * frame. A lone server Text node, bare or in a text-only frame, which both
-	 * unwrap as in htext, is the server's text, and the hole adopts it. For
-	 * `''` it compares as keepsText decides, as React compares the text content
-	 * of a host whose child is a string. For any other value React hydrates no
-	 * child there, so the text compares without the host's
-	 * suppressHydrationWarning, which keeps no unhydrated child. Anything else
-	 * is server content the client renders no node for. A textarea's text is
-	 * its default value, which its value props own. Returns the Text node the
-	 * hole adopted, if any.
-	 */
-	hempty(el: Node, text: boolean, loc?: string): Text | null {
-		const first = getFirstChild(el);
-		if (first === null || (el as Element).localName === 'textarea') return null;
-		if (first.nodeType === 8 && (first as Comment).data === HYDRATION_START) {
-			const end = getNextSibling(first);
-			if (isBlockClose(end) && getNextSibling(end) === null) return null;
-		}
-		if (first.nodeType === 3 && getNextSibling(first) === null) {
-			// With no host, keepsText applies no suppressHydrationWarning, and the
-			// hole already ruled out a host it would write the client's text into.
-			if (!this.keepsText(text ? el : null, first, first.nodeValue, '', loc))
-				adoptText(this, first as Text, '');
-			return first as Text;
-		}
-		unclaimedText(this, el, first, '', loc);
-	}
-
-	htextSwap(posNode: Node | null, text: string): Text {
-		// The server's stand-in for an empty sibling hole (ssrTextSlot). Swap it for
-		// the hole's Text node, then compare against the server's '' like any text.
-		// Every compiled walk has already resolved its positions (htextSwap mounts
-		// run after them), so replacing the comment moves no later claim.
-		const host = posNode?.parentNode ?? null;
-		if (isEmptyTextSlot(posNode)) {
-			const empty = document.createTextNode('');
-			atCommit(placeHydratedText, [host!, empty, posNode, true]);
-			posNode = empty;
-		}
-		// An element where the server's text belongs is a structural difference,
-		// which suppressHydrationWarning never keeps.
-		if (posNode !== null && posNode.nodeType === 1)
-			this.fail(
-				(host as any)?.__oct_loc,
-				() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
-				posNode,
-			);
-		if (posNode !== null && posNode.nodeType === 3) {
-			const server = (posNode as Text).nodeValue;
-			// A client-built template's `<!>` reads as the server's empty slot,
-			// swapped for '' above, and takes the client's text.
-			if (!this.keepsText(host, posNode, server, text, (host as any)?.__oct_loc))
-				adoptText(this, posNode as Text, text);
-			return posNode as Text;
-		}
-		// No server text node stands here: the server rendered the hole empty. A
-		// host that keeps that installs an empty tracking node, which later
-		// commits update normally.
-		const created = this.newText(host, text, (host as any)?.__oct_loc);
-		if (posNode !== null && host !== null)
-			atCommit(placeHydratedText, [host, created, posNode, false]);
 		return created;
 	}
 
@@ -1766,6 +1108,591 @@ export class HydrationCapability {
 	adopts(el: Element | null): void {
 		if (el === null) this.fail(undefined, () => 'an element', null);
 	}
+}
+
+export interface HydrationUseSeeds {
+	consumesSeeds(h: HydrationCapability): boolean;
+	seeds(h: HydrationCapability): unknown[] | null;
+	useSeed<T>(
+		h: HydrationCapability,
+		thenable: TrackedThenable<T>,
+		state: TrackedThenable<any>[],
+		index: number,
+		replaceOnResume: boolean,
+	): T;
+}
+
+export function createHydrationUseSeeds(): HydrationUseSeeds {
+	function getSeeds(h: HydrationCapability): unknown[] | null {
+		if (h.seeds === undefined) {
+			h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
+		}
+		return h.seeds;
+	}
+	return {
+		consumesSeeds: (h) => h.depth === 0 || h.depth === h.replayDepth,
+		seeds: getSeeds,
+		useSeed<T>(
+			h: HydrationCapability,
+			thenable: TrackedThenable<T>,
+			state: TrackedThenable<any>[],
+			index: number,
+			replaceOnResume: boolean,
+		): T {
+			// A compiled site's thenable whose seed is not the next one renders what
+			// its factory makes instead (hydration/use-seeds.ts).
+			const factory = SEED_SITES ? SEED_SITES.factoryOf(thenable) : undefined;
+			if (factory !== undefined && factory.index !== h.seedCursor) {
+				// useThenable allocated the record before seeding this call.
+				CURRENT_BLOCK!.rare!.thenableIdx = index;
+				const usable = SEED_SITES!.materialize(factory);
+				if (
+					replaceOnResume &&
+					usable !== null &&
+					usable !== undefined &&
+					typeof (usable as PromiseLike<T>).then === 'function'
+				) {
+					return useThenable(usable as TrackedThenable<T>, true);
+				}
+				return useImpl(usable as PromiseLike<T>) as T;
+			}
+
+			const seed = getSeeds(h)![h.seedCursor++];
+			if (factory === undefined) observeHydrationSeedThenable(thenable);
+			else factory.factory = null;
+			const { status, value: previous, reason } = thenable;
+			const restore = () => {
+				thenable.status = status;
+				thenable.value = previous;
+				thenable.reason = reason;
+			};
+			(h.seeded ??= []).push(restore);
+			// A root attempt that is discarded, by a suspension or a fallback,
+			// restores it too.
+			if (
+				ROOT_RENDER_TRANSACTION !== null &&
+				ROOT_RENDER_TRANSACTION.hydrating === true &&
+				!ROOT_RENDER_TRANSACTION.aborted &&
+				!ROOT_RENDER_ROLLBACK
+			)
+				journalUndo(restore);
+			const value = seed as T;
+			thenable.status = 'fulfilled';
+			thenable.value = value;
+			state[index] = thenable;
+			return value;
+		},
+	};
+}
+
+export interface HydrationChildSlots {
+	claimRange(
+		h: HydrationCapability,
+		scope: Scope,
+		slotKey: number,
+		start: Node,
+		end: Node,
+		value: unknown,
+		list: { items: readonly unknown[] } | null,
+	): boolean;
+	rejectServerText(
+		h: HydrationCapability,
+		scope: Scope,
+		slotKey: number,
+		parent: Node,
+		end: Node | null,
+		value: unknown,
+		list: boolean,
+	): void;
+	buildsList(h: HydrationCapability, slot: ChildSlot): boolean;
+	settleTextRange(
+		h: HydrationCapability,
+		scope: Scope,
+		slotKey: number,
+		state: ChildSlot,
+		str: string,
+	): void;
+	rootSlot(h: HydrationCapability, anchor: Node | null, value: unknown, list: boolean): void;
+	keepsServerContent(el: Node): boolean;
+	hempty(h: HydrationCapability, el: Node, text: boolean, loc?: string): Text | null;
+	hydrateOnlyChild(
+		h: HydrationCapability,
+		scope: Scope,
+		slotKey: number,
+		el: Node,
+		value: unknown,
+		render: (parent: Node) => void,
+	): void;
+}
+
+export function createHydrationChildSlots(): HydrationChildSlots {
+	return {
+		claimRange(h, scope, slotKey, start, end, value, list) {
+			// Only a bundle with a host descriptor factory can hold one.
+			const type = HOST_BODY && list === null && isHostDescriptor(value) ? value.type : null;
+			// Other values, such as a component or text, check what they adopt as
+			// they render.
+			if (type === null && list === null && (value as any)?.$$kind !== PORTAL_TAG) return false;
+			const first = getNextSibling(start)!;
+			const matches =
+				type !== null &&
+				first !== end &&
+				first.nodeType === 1 &&
+				isHostElementOfType(first as Element, type);
+			if (
+				type !== null
+					? matches && getNextSibling(first) === end
+					: list !== null && first === end
+						? list.items.length === 0
+						: first.nodeType !== 3 && list?.items.length !== 0
+			)
+				return false;
+			if (
+				list !== null &&
+				first === end &&
+				!list.items.some((item) => item != null && typeof item !== 'boolean' && item !== '')
+			) {
+				h.node = end;
+				return true;
+			}
+			return h.fail(
+				process.env.NODE_ENV !== 'production'
+					? // A return slot or a list item has no site of its own: name the
+						// returning component, else the list's host.
+						siteLoc(scope, slotKey) ||
+							componentSourceLoc(scope.block.body) ||
+							(end.parentNode as any)?.__oct_loc
+					: undefined,
+				() =>
+					type !== null
+						? matches
+							? `the end of <${type}>`
+							: `<${type}>`
+						: list?.items.length === 0
+							? 'nothing'
+							: list !== null
+								? 'a renderable list range'
+								: 'a portal',
+				matches ? getNextSibling(first) : first === end ? null : first,
+			);
+		},
+		rejectServerText(h, scope, slotKey, parent, end, value, list) {
+			const text = h.node;
+			if (
+				text === null ||
+				text.nodeType !== 3 ||
+				!(
+					list ||
+					(value as any)?.$$kind === PORTAL_TAG ||
+					(HOST_BODY && isHostDescriptor(value))
+				) ||
+				text.parentNode !== parent ||
+				getNextSibling(text) !== end
+			)
+				return;
+			h.fail(
+				process.env.NODE_ENV !== 'production'
+					? siteLoc(scope, slotKey) ||
+							componentSourceLoc(scope.block.body) ||
+							(parent as any).__oct_loc
+					: undefined,
+				() =>
+					list
+						? 'a renderable list range'
+						: (value as any).$$kind === PORTAL_TAG
+							? 'a portal'
+							: `<${(value as ElementDescriptor).type as string}>`,
+				text,
+			);
+		},
+		buildsList(h, slot) {
+			const list = slot.forSlot!;
+			if (list.size === 0 && !(h.passthroughRanges && slot.borrowed) && h.isOpen(list.start))
+				h.node = getNextSibling(list.start);
+			return false;
+		},
+		settleTextRange(h, scope, slotKey, state, str) {
+			const first = getNextSibling(state.start!)!;
+			if (str !== '' && first.nodeType === 3)
+				h.settle(state.end!, scope, slotKey, getNextSibling(first));
+			else if (first !== state.end)
+				h.fail(
+					process.env.NODE_ENV !== 'production' ? siteLoc(scope, slotKey) : undefined,
+					() => (str === '' ? 'nothing' : `text ${JSON.stringify(str)}`),
+					first,
+				);
+		},
+		rootSlot(h, anchor, value, list) {
+			const cursor = h.node;
+			if (
+				isBlockOpen(anchor) ||
+				isBlockOpen(cursor) ||
+				value == null ||
+				value === '' ||
+				typeof value === 'boolean' ||
+				(typeof value === 'string' && cursor?.nodeType === 3)
+			)
+				return;
+			h.fail(
+				process.env.NODE_ENV !== 'production' ? componentSourceLoc(h.rootBlock.body) : undefined,
+				() => (list ? 'a renderable list range' : 'a renderable root'),
+				cursor,
+			);
+		},
+		keepsServerContent(el) {
+			if (!isHydrationSuppressed(el) || (el as Element).localName === 'textarea') return false;
+			const first = getFirstChild(el);
+			if (first === null || (first.nodeType === 3 && getNextSibling(first) === null)) return false;
+			(KEPT_TEXT_CONTENT ??= new WeakSet()).add(el);
+			return true;
+		},
+		hempty(h, el, text, loc) {
+			const first = getFirstChild(el);
+			if (first === null || (el as Element).localName === 'textarea') return null;
+			if (first.nodeType === 8 && (first as Comment).data === HYDRATION_START) {
+				const end = getNextSibling(first);
+				if (isBlockClose(end) && getNextSibling(end) === null) return null;
+			}
+			if (first.nodeType === 3 && getNextSibling(first) === null) {
+				// With no host, keepsText applies no suppressHydrationWarning, and the
+				// hole already ruled out a host it would write the client's text into.
+				if (!h.keepsText(text ? el : null, first, first.nodeValue, '', loc))
+					adoptText(h, first as Text, '');
+				return first as Text;
+			}
+			unclaimedText(h, el, first, '', loc);
+		},
+		hydrateOnlyChild(h, scope, slotKey, el, value, render) {
+			let stale = getFirstChild(el);
+			if (isBlockOpen(stale)) {
+				h.node = stale;
+				render(el);
+				return;
+			}
+			const textarea = (el as Element).localName === 'textarea';
+			const loc =
+				process.env.NODE_ENV !== 'production'
+					? siteLoc(scope, slotKey) || (el as any).__oct_loc
+					: undefined;
+			if (stale !== null && !textarea) {
+				if (ELEMENT_DESCRIPTORS && isElementDescriptor(value) && !isHostDescriptor(value))
+					renderBeforeMismatch(h, el, render);
+				h.fail(loc, () => 'a renderable range', stale);
+			}
+			// A textarea's text past its first node leaves at commit.
+			if (stale !== null && getNextSibling(stale) !== null)
+				atCommit(applyOutgoing, [null, getNextSibling(stale), el.lastChild]);
+			h.suspend(() => render(el));
+			if (textarea) return;
+			// An element or text the value built, which lands with its slot's
+			// frontier at commit, is a node the server did not render.
+			const built = (scope.slots[slotKey] as ChildSlot).next;
+			const runs = (scope.slots[slotKey] as ChildSlot).forSlot?.next?.out;
+			let shows = built !== null && built.frag !== null && showsContent(built.frag);
+			for (let i = 0; runs !== undefined && i < runs.length && !shows; i += 3)
+				shows = runs[i] === placeRun && showsContent(runs[i + 1]);
+			if (shows || showsContent(el)) h.fail(loc, () => 'a renderable range', null);
+		},
+	};
+}
+
+export interface HydrationOptionalDom {
+	deoptMismatch(h: HydrationCapability, el: Element, child: unknown, extra?: Node | null): void;
+	htextSwap(h: HydrationCapability, posNode: Node | null, text: string): Text;
+	adoptBindingText(h: HydrationCapability, posNode: Node | null, text: string): Text | null;
+}
+
+function adoptBindingText(h: HydrationCapability, posNode: Node | null, text: string): Text | null {
+	const open = isBlockOpen(posNode);
+	if (process.env.NODE_ENV !== 'production') auditHydrationProbe('bindingTextOpen', open);
+	if (!open) return null;
+	const close = h.close(posNode);
+	const existing = getNextSibling(posNode);
+	const host = posNode.parentNode;
+	if (existing !== close && existing?.nodeType === 3 && getNextSibling(existing) === close) {
+		const server = existing.nodeValue;
+		if (!h.keepsText(host, existing, server, text, (host as any)?.__oct_loc))
+			existing.nodeValue = text;
+		return existing as Text;
+	}
+	if (existing !== close) throw new TypeError(formatClientError(72));
+	// An empty range is the server's empty text.
+	const node = h.newText(host, text, (host as any)?.__oct_loc);
+	atCommit(placeHydratedText, [close.parentNode!, node, close, false]);
+	return node;
+}
+
+export function createHydrationOptionalDom(): HydrationOptionalDom {
+	return {
+		deoptMismatch(h, el, child, extra = null) {
+			if (h.depth !== 0 || el.localName === 'noscript') return;
+			h.fail(
+				process.env.NODE_ENV !== 'production' ? (el as any).__oct_loc : undefined,
+				() =>
+					extra !== null
+						? `the end of <${el.localName}>`
+						: isHostDescriptor(child)
+							? `<${String((child as ElementDescriptor).type)}>`
+							: `text ${JSON.stringify(String(child))}`,
+				extra,
+			);
+		},
+		htextSwap(h, posNode, text) {
+			// The server's stand-in for an empty sibling hole (ssrTextSlot). Swap it for
+			// the hole's Text node, then compare against the server's '' like any text.
+			// Every compiled walk has already resolved its positions (htextSwap mounts
+			// run after them), so replacing the comment moves no later claim.
+			const host = posNode?.parentNode ?? null;
+			if (isEmptyTextSlot(posNode)) {
+				const empty = document.createTextNode('');
+				atCommit(placeHydratedText, [host!, empty, posNode, true]);
+				posNode = empty;
+			}
+			// An element where the server's text belongs is a structural difference,
+			// which suppressHydrationWarning never keeps.
+			if (posNode !== null && posNode.nodeType === 1)
+				h.fail(
+					(host as any)?.__oct_loc,
+					() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
+					posNode,
+				);
+			if (posNode !== null && posNode.nodeType === 3) {
+				const server = (posNode as Text).nodeValue;
+				// A client-built template's `<!>` reads as the server's empty slot,
+				// swapped for '' above, and takes the client's text.
+				if (!h.keepsText(host, posNode, server, text, (host as any)?.__oct_loc))
+					adoptText(h, posNode as Text, text);
+				return posNode as Text;
+			}
+			// No server text node stands here: the server rendered the hole empty. A
+			// host that keeps that installs an empty tracking node, which later
+			// commits update normally.
+			const created = h.newText(host, text, (host as any)?.__oct_loc);
+			if (posNode !== null && host !== null)
+				atCommit(placeHydratedText, [host, created, posNode, false]);
+			return created;
+		},
+		adoptBindingText,
+	};
+}
+
+export interface HydrationSuspense {
+	renderInitialSuspense: typeof renderInitialSuspenseHydration;
+	acceptHostEvents: typeof acceptHydrationHostEvents;
+	renderTryBody(h: HydrationCapability, block: Block, catches: boolean): void;
+	streamedArmMarker(open: Node): Element | Comment | null;
+	clientRender(h: HydrationCapability, state: TrySlot, errored: boolean | null): void;
+	armRange(
+		h: HydrationCapability,
+		open: Node,
+		first: Node | null,
+		end: Node,
+	): readonly [Node, Node];
+	beginTryArm(h: HydrationCapability, open: Node, end: Node): readonly [Node, Node];
+	bindingTryState(open: Node): string | null;
+	clientTryState(h: HydrationCapability, open: Node): string;
+	rebuiltSlot(h: HydrationCapability, end: Node): void;
+	isClose(node: Node | null): node is Comment;
+	stageEvent(h: HydrationCapability, target: Element, key: string, handler: unknown): boolean;
+	stageNativeEvent(h: HydrationCapability, target: Element, name: string, value: unknown): boolean;
+}
+
+export function createHydrationSuspense(): HydrationSuspense {
+	function armRange(
+		h: HydrationCapability,
+		open: Node,
+		first: Node | null,
+		end: Node,
+	): readonly [Node, Node] {
+		return (open as Comment).data.startsWith(BINDING_OPEN_PREFIX) && h.isOpen(first)
+			? [first, h.close(first)]
+			: [open, end];
+	}
+	function bindingTryState(open: Node): string | null {
+		if (!(open as Comment).data.startsWith(BINDING_OPEN_PREFIX)) return null;
+		const lead = getNextSibling(open);
+		if (lead?.nodeType === 1) {
+			const sentinel = lead as Element;
+			return isRendererStreamBoundaryTemplate(sentinel) && !isCatchGuardOpen(open)
+				? BOUNDARY_STREAMED + sentinel.getAttribute(STREAM_BOUNDARY_ATTR)
+				: HYDRATION_START;
+		}
+		const data = lead?.nodeType === 8 ? (lead as Comment).data : '';
+		if (data.startsWith(SUSPENSE_RESOLVED_COMMENT))
+			return BOUNDARY_CONTENT + data.slice(SUSPENSE_RESOLVED_COMMENT.length);
+		if (data.startsWith(STREAM_SEED_COMMENT))
+			return (
+				caughtGuardState(getNextSibling(lead!)) ??
+				BOUNDARY_STREAMED + data.slice(STREAM_SEED_COMMENT.length)
+			);
+		const caught = caughtGuardState(lead);
+		if (caught !== null) return caught;
+		if (data.startsWith(NATIVE_SIGNAL_FRESH_COMMENT))
+			return (
+				BOUNDARY_CLIENT + BOUNDARY_CLIENT_NATIVE + data.slice(NATIVE_SIGNAL_FRESH_COMMENT.length)
+			);
+		return HYDRATION_START;
+	}
+	return {
+		renderInitialSuspense: renderInitialSuspenseHydration,
+		acceptHostEvents: acceptHydrationHostEvents,
+		renderTryBody(h, block, catches) {
+			const mark = holdDiagnostics();
+			const texts = h.pendingTexts === null ? 0 : h.pendingTexts.size;
+			let caught = false;
+			try {
+				renderBlock(block);
+			} catch (error) {
+				caught =
+					catches &&
+					!isHostContextRequest(error) &&
+					!isSuspenseException(error) &&
+					!isAdoptionControl(error);
+				if (caught && h.deferred !== null) {
+					// A deferred mismatch's diagnostic is not the catch arm's to drop.
+					caught = false;
+					clearHydrationThrow();
+					throw hydrationFailure(h, error);
+				}
+				const failure = caught ? thrownWhileAdopting(h, error) : null;
+				if (failure !== null) throw failure;
+				throw error;
+			} finally {
+				releaseDiagnostics(mark, caught);
+				// The catch arm's commit discards the body's server texts: none compares.
+				const pending = h.pendingTexts;
+				if (caught && pending !== null && pending.size > texts) {
+					let i = 0;
+					for (const node of pending.keys()) if (i++ >= texts) pending.delete(node);
+				}
+			}
+		},
+		streamedArmMarker(open) {
+			let marker = getNextSibling(open);
+			if (marker?.nodeType === 1)
+				return isRendererStreamBoundaryTemplate(marker as Element) ? (marker as Element) : null;
+			// A binding view keeps the stream's seed-scope comment before its content.
+			if (marker?.nodeType === 8 && (marker as Comment).data.startsWith(STREAM_SEED_COMMENT))
+				marker = getNextSibling(marker);
+			return marker?.nodeType === 8 && (marker as Comment).data === STREAM_CATCH_COMMENT
+				? (marker as Comment)
+				: null;
+		},
+		clientRender(h, state, errored) {
+			if (!clientRenderDehydratedTry(state, h) && errored !== null)
+				noteRecoverableHydrationError(
+					() => new Error(errored ? formatClientError(347) : formatClientError(341)),
+					state.parentBlock,
+				);
+		},
+		armRange,
+		beginTryArm(h, open, end) {
+			let first = getNextSibling(open);
+			if (
+				first?.nodeType === 1 &&
+				isCatchGuardOpen(open) &&
+				isRendererStreamBoundaryTemplate(first as Element)
+			) {
+				const sentinel = first;
+				first = getNextSibling(sentinel);
+				// A discarded attempt leaves the server's ability to replace this arm.
+				atCommit(discardMarker, sentinel);
+			}
+			const range = armRange(h, open, first, end);
+			h.node = range[0] === open ? first : getNextSibling(range[0]);
+			return range;
+		},
+		bindingTryState,
+		clientTryState(h, open) {
+			const binding = bindingTryState(open);
+			const data = (open as Comment).data;
+			const state =
+				binding ??
+				(data.startsWith(BOUNDARY_CATCH_GUARD)
+					? (caughtGuardState(getNextSibling(open)) ?? data)
+					: data);
+			if (
+				state.startsWith(BOUNDARY_CLIENT) &&
+				state.charAt(BOUNDARY_CLIENT.length) === BOUNDARY_CLIENT_CAUGHT
+			) {
+				const separator = state.indexOf(':', BOUNDARY_CLIENT.length + 1);
+				if (separator !== -1) {
+					const ids = state.slice(0, separator);
+					const seeds = boundaryIdCount(BOUNDARY_CONTENT + state.slice(separator + 1));
+					if (boundaryIdCount(ids) >= 0 && seeds >= 0) {
+						// The replaced primary's positional seeds still precede the next
+						// sibling's in this hydration scope, but no client will consume them.
+						h.seedCursor += seeds;
+						return ids;
+					}
+				}
+			}
+			return state;
+		},
+		rebuiltSlot(h, end) {
+			h.node = getNextSibling(end);
+		},
+		isClose: isBlockClose,
+		stageEvent(h, target, key, handler) {
+			if (
+				h.recoverHostEvent === undefined ||
+				WIP_CAPTURE === null ||
+				ROOT_RENDER_TRANSACTION === null ||
+				!canPrepareEventCell(target, key) ||
+				(key !== '$$signalOwner' && !canPrepareEventCell(target, '$$signalOwner'))
+			)
+				return false;
+			const cell = prepareEventCell(target, key);
+			const version = cell.version;
+			(WIP_CAPTURE.hostEvents ??= []).push(() => {
+				if (cell.version !== version) return;
+				const previous = cell.value;
+				const activation = ++cell.activation;
+				cell.value = handler;
+				return () => {
+					if (cell.version !== version || cell.activation !== activation) return;
+					cell.value = previous;
+					cell.activation--;
+				};
+			});
+			return true;
+		},
+		stageNativeEvent(h, target, name, value) {
+			if (
+				h.recoverHostEvent === undefined ||
+				WIP_CAPTURE === null ||
+				ROOT_RENDER_TRANSACTION === null
+			)
+				return false;
+			let stages = h.nativeEventStages?.get(target);
+			const previous = stages?.get(name);
+			if (typeof value !== 'function' && previous === undefined) return false;
+			if (stages === undefined) {
+				stages = new Map();
+				(h.nativeEventStages ??= new WeakMap()).set(target, stages);
+			}
+			const pending = stages;
+			const stage: NativeEventStage = { previous, active: true };
+			pending.set(name, stage);
+			(WIP_CAPTURE.renderCleanups ??= []).push(() => {
+				stage.active = false;
+				if (pending.get(name) !== stage) return;
+				let prior = previous;
+				while (prior !== undefined && !prior.active) prior = prior.previous;
+				if (prior === undefined) pending.delete(name);
+				else pending.set(name, prior);
+			});
+			preserveRootCreatedDom(h.rootBlock);
+			// Preserve native listener identity by waiting to register until acceptance.
+			// This can reorder it relative to a third-party listener registered during render.
+			function activateHydrationNativeEvent(): void {
+				if (pending.get(name) === stage) setCustomElementListener(target, name, value);
+			}
+			activateHydrationNativeEvent.recover = h.recoverHostEvent;
+			(WIP_CAPTURE.hostEvents ??= []).push(activateHydrationNativeEvent);
+			return true;
+		},
+	};
 }
 
 /**
@@ -2264,29 +2191,28 @@ function showsContent(parent: Node): boolean {
  * unescapes prefix-leading user strings. Returns null on malformed input (the
  * caller re-suspends client-side).
  */
-function decodeSeedWire(value: unknown): unknown {
+export function parseSeedJson(raw: string): unknown[] | null {
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
-	if (typeof value === 'string') {
-		if (value === undefinedWire) return undefined;
-		if (value.startsWith(escapedStringWire)) return value.slice(escapedStringWire.length);
-		return value;
-	}
-	if (Array.isArray(value)) {
-		for (let i = 0; i < value.length; i++) value[i] = decodeSeedWire(value[i]);
-		return value;
-	}
-	if (value !== null && typeof value === 'object') {
-		for (const key of Object.keys(value)) {
-			(value as Record<string, unknown>)[key] = decodeSeedWire(
-				(value as Record<string, unknown>)[key],
-			);
+	function decodeSeedWire(value: unknown): unknown {
+		if (typeof value === 'string') {
+			if (value === undefinedWire) return undefined;
+			if (value.startsWith(escapedStringWire)) return value.slice(escapedStringWire.length);
+			return value;
 		}
+		if (Array.isArray(value)) {
+			for (let i = 0; i < value.length; i++) value[i] = decodeSeedWire(value[i]);
+			return value;
+		}
+		if (value !== null && typeof value === 'object') {
+			for (const key of Object.keys(value)) {
+				(value as Record<string, unknown>)[key] = decodeSeedWire(
+					(value as Record<string, unknown>)[key],
+				);
+			}
+		}
+		return value;
 	}
-	return value;
-}
-
-export function parseSeedJson(raw: string): unknown[] | null {
 	try {
 		const parsed = decodeSeedWire(JSON.parse(raw));
 		if (Array.isArray(parsed)) return parsed;
@@ -2435,11 +2361,3 @@ export class HydrationMismatch extends NativeAdoptionMiss {
 		this.message = message;
 	}
 }
-
-// Initialized by the hydration capability so client-only Suspense cannot make
-// the hydrator and its seed parser reachable in the shipped bundle. Keep this
-// indirection: calling renderInitialSuspenseHydration from tryBlock directly
-// made its hydration swaps reachable and stopped the hydration flag folding,
-// +14 kB gzip on a client-only Suspense app (2026-10), and routing those swaps
-// through the capability instead still cost +3.5 kB gzip.
-export let initialSuspenseHydrationRenderer: typeof renderInitialSuspenseHydration | null = null;

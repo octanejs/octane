@@ -4,7 +4,7 @@
 // and the text helpers compiled templates call.
 
 import { queueFrontier, usesFrontier, DETACHED_ROOT, BINDING_BAG_ARITY } from './commit.js';
-import { hydrating, hydrationStarted } from '../hydration-flag.js';
+import { hydrating } from '../hydration-flag.js';
 import { HYDRATION_END } from '../constants.js';
 import { describeTextareaChild, textareaChildText } from '../shared-value-helpers.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -22,7 +22,11 @@ import {
 	SIGNAL_BINDING_SUBSCRIBE,
 } from '../signals/types.js';
 import type { Block, Scope } from './types.js';
-import { type HydrationDriver, HYDRATION_DRIVER } from './drivers.js';
+import {
+	type PresentationHydrationDriver,
+	PRESENTATION_HYDRATION_DRIVER,
+	ensureHydrationOptionalDom,
+} from './drivers.js';
 import type { TrackedThenable } from './use.js';
 import { HYDRATION_PASS, CURSOR, type HydrationCapability } from './hydration.js';
 import { BlockImpl } from './block.js';
@@ -589,8 +593,8 @@ export function startsWithHost(template: Node): boolean {
  */
 export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {
 	if (hydrating && CURSOR !== null && (root as any).__oct_vfrag === true) return;
-	if (hydrationStarted && PRESENTATION_HYDRATION?.revision !== undefined)
-		HYDRATION_DRIVER!.presentationMiss(false);
+	if (PRESENTATION_HYDRATION_DRIVER && PRESENTATION_HYDRATION?.revision !== undefined)
+		PRESENTATION_HYDRATION_DRIVER.presentationMiss(false);
 	// A committed Block's first mount (a resumed body's) lands at commit, as
 	// commitBag's single root does.
 	const transaction = ROOT_RENDER_TRANSACTION;
@@ -761,7 +765,7 @@ export function htextSwap(posNode: Node | null, value: unknown): Text {
 	// Coerce here (see htext) so the call site stays a bare `htextSwap(pos, _v)`.
 	const text = typeof value === 'string' ? value : coerceText(value);
 	const hydration = hydrating ? CURSOR : null;
-	if (hydration !== null) return hydration.htextSwap(posNode, text);
+	if (hydration !== null) return ensureHydrationOptionalDom().htextSwap(hydration, posNode, text);
 	// Fresh mount: posNode is the `<!>` placeholder — replace it in place.
 	const t = document.createTextNode(text);
 	const parent = posNode!.parentNode!;
@@ -837,11 +841,11 @@ export function textareaText(parts: unknown[], textHoles?: string): unknown {
 export function bindingText(posNode: Node | null, value: unknown, marker: string): Text {
 	const text = coerceText(value);
 	const hydration = hydrating ? CURSOR : null;
-	const frame = hydrationStarted ? PRESENTATION_HYDRATION : null;
+	const frame = PRESENTATION_HYDRATION_DRIVER ? PRESENTATION_HYDRATION : null;
 	if (frame?.revision !== undefined) {
 		// Client signal bindings reach this text hole too: only the driver names
 		// the range validator, so that client-only bundles drop it.
-		const driver: HydrationDriver = HYDRATION_DRIVER!;
+		const driver: PresentationHydrationDriver = PRESENTATION_HYDRATION_DRIVER!;
 		const range = driver.presentationRange(frame, posNode, marker, 'text');
 		const existing = getNextSibling(posNode!);
 		if (existing === range.end) {
@@ -860,7 +864,10 @@ export function bindingText(posNode: Node | null, value: unknown, marker: string
 	}
 	// Only hydrateRoot constructs the capability, so client-only bundles drop the
 	// range-marker validator that adoption needs.
-	const adopted = hydration?.adoptBindingText(posNode, text);
+	const adopted =
+		hydration !== null
+			? ensureHydrationOptionalDom().adoptBindingText(hydration, posNode, text)
+			: null;
 	if (adopted) return adopted;
 	const parent = posNode!.parentNode!;
 	const close = document.createComment(HYDRATION_END);

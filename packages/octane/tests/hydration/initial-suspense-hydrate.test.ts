@@ -441,10 +441,10 @@ export function App(props) @{ <section><output>{props.sibling}</output><Gate {..
 		let installed = false;
 		let getterReads = 0;
 		const receivers: unknown[] = [];
-		const parse = JSON.parse;
-		const spy = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
-			const result = parse(text, reviver);
-			if (!installed && text.includes('optional-seed')) {
+		const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+		const spy = vi.spyOn(Object, 'getOwnPropertyDescriptor').mockImplementation((target, key) => {
+			const result = getOwnPropertyDescriptor(target, key);
+			if (!installed && target === Object.prototype && key === 'octaneOptionalTestReader') {
 				installed = true;
 				Object.defineProperty(Object.prototype, 'then', {
 					configurable: true,

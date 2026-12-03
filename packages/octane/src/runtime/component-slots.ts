@@ -46,6 +46,7 @@ import type {
 	ChildSlot,
 } from './types.js';
 import {
+	EFFECT_HOOKS,
 	NATIVE_READ_DRIVER,
 	DEOPT_REF_DETACH,
 	SIGNAL_BINDINGS_ENABLED,
@@ -1880,7 +1881,7 @@ export function ctxDirectChanged(block: Block): boolean {
 export function ctxBailDepsClean(block: Block): boolean {
 	if (block.$$ctxDepsEpoch !== EPOCH_CELL.value) {
 		if (ctxDirectChanged(block)) return false;
-		if (ctxDepsChanged(block)) refreshContextConsumers(block);
+		if (ctxDepsChanged(block)) refreshContext(block, false);
 		else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	}
 	return true;
@@ -1894,19 +1895,50 @@ export function ctxBailDepsClean(block: Block): boolean {
  * refresh ONLY the ones that actually consume the changed context. The boundary
  * itself never re-runs, matching React's `['App','Consumer']` (no 'Indirection').
  */
-function refreshContextConsumers(block: Block): void {
-	forEachSubtreeChild(block, refreshContextSubtree, false);
-}
-
-function refreshContextSubtree(scope: Scope): void {
-	if (scope.block === scope) {
-		refreshBlockForContext(scope as Block);
-		return;
+function refreshContext(root: Block, self: boolean): void {
+	function visit(block: Block): void {
+		// A block whose dep maps were verified at the current context epoch holds no
+		// stale entry: its own direct read cannot have changed, and for a memo/armed
+		// block no DESCENDANT dep changed either. Non-memo intermediates carry no
+		// $$ctxReads aggregate, so they still descend to find unstamped consumers.
+		const verified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
+		if (!verified && ctxDirectChanged(block)) {
+			// This child directly consumes the changed context (or shares its block
+			// with a lite descendant that does): re-run it. renderBlock re-renders its
+			// own subtree top-down, so nested consumers below it are reached normally.
+			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+				__profileSchedule(block, 'context');
+			renderBlock(block);
+		} else if ((block.body as any)?.__memo === true || block.$$implicitBail === true) {
+			// A memo'd (or implicit-bail-armed) pure indirection: its $$ctxReads is
+			// stamped, so prune to subtrees that actually hold a changed-context consumer.
+			// A clean scan re-stamps it — direct was already verified above — so a
+			// re-reach inside the same epoch prunes without rescanning.
+			if (!verified) {
+				if (ctxDepsChanged(block)) forEachSubtreeChild(block, visitScope, false);
+				else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+			}
+		} else {
+			// A non-memo intermediate (control-flow branch, plain wrapper) isn't stamped
+			// in $$ctxReads, so we can't prune — descend unconditionally to find any
+			// consumer it strands. Bounded by this bailed boundary's subtree. Its own
+			// direct map was verified above, so the stamp can only prune a re-check.
+			if (!verified) block.$$ctxDepsEpoch = EPOCH_CELL.value;
+			forEachSubtreeChild(block, visitScope, false);
+		}
 	}
-	// A lightweight component has no Block slot of its own. Its descendants still
-	// carry the memo ancestry and context dependencies, so cross the scope proxy and
-	// continue through the same live-child taxonomy used by other subtree walks.
-	forEachSubtreeChild(scope, refreshContextSubtree, false);
+	function visitScope(scope: Scope): void {
+		if (scope.block === scope) {
+			visit(scope as Block);
+			return;
+		}
+		// A lightweight component has no Block slot of its own. Its descendants still
+		// carry the memo ancestry and context dependencies, so cross the scope proxy and
+		// continue through the same live-child taxonomy used by other subtree walks.
+		forEachSubtreeChild(scope, visitScope, false);
+	}
+	if (self) visit(root);
+	else forEachSubtreeChild(root, visitScope, false);
 }
 
 // React.memo's bail, shared by BOTH same-component update paths (componentSlot for
@@ -1936,7 +1968,7 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	reconnectBailedEffects(block);
+	if (EFFECT_HOOKS) reconnectBailedEffects(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, comp, 'memo-bailout');
 	return true;
@@ -1961,7 +1993,7 @@ export function tryImplicitBail(block: Block): boolean {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	reconnectBailedEffects(block);
+	if (EFFECT_HOOKS) reconnectBailedEffects(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, block.body, 'implicit-bailout');
 	return true;
@@ -2020,18 +2052,21 @@ export function restampCtxDeps(block: Block): void {
 // Descend only until the first stamped boundary: its aggregate already covers
 // the entire live subtree. Lite child scopes are not Blocks, so continue
 // through them rather than mistaking their owning block for a fresh boundary.
-export function restampCachedContextScope(scope: Scope): void {
-	if (scope.block === scope) {
-		const block = scope as Block;
-		if ((block.body as any)?.__memo === true || block.$$implicitBail === true) {
-			restampCtxDeps(block);
-			return;
+export function restampCachedContextScope(root: Scope): void {
+	function walk(scope: Scope): void {
+		if (scope.block === scope) {
+			const block = scope as Block;
+			if ((block.body as any)?.__memo === true || block.$$implicitBail === true) {
+				restampCtxDeps(block);
+				return;
+			}
+			if (block.$$ctxDirect !== null) {
+				restampCtxDeps(block);
+			}
 		}
-		if (block.$$ctxDirect !== null) {
-			restampCtxDeps(block);
-		}
+		forEachSubtreeChild(scope, walk);
 	}
-	forEachSubtreeChild(scope, restampCachedContextScope);
+	walk(root);
 }
 
 export function restampCachedSlotContext(slot: any): void {
@@ -2059,35 +2094,7 @@ export function restampCachedSlotContext(slot: any): void {
 }
 
 export function refreshBlockForContext(block: Block): void {
-	// A block whose dep maps were verified at the current context epoch holds no
-	// stale entry: its own direct read cannot have changed, and for a memo/armed
-	// block no DESCENDANT dep changed either. Non-memo intermediates carry no
-	// $$ctxReads aggregate, so they still descend to find unstamped consumers.
-	const verified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
-	if (!verified && ctxDirectChanged(block)) {
-		// This child directly consumes the changed context (or shares its block
-		// with a lite descendant that does): re-run it. renderBlock re-renders its
-		// own subtree top-down, so nested consumers below it are reached normally.
-		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-			__profileSchedule(block, 'context');
-		renderBlock(block);
-	} else if ((block.body as any)?.__memo === true || block.$$implicitBail === true) {
-		// A memo'd (or implicit-bail-armed) pure indirection: its $$ctxReads is
-		// stamped, so prune to subtrees that actually hold a changed-context consumer.
-		// A clean scan re-stamps it — direct was already verified above — so a
-		// re-reach inside the same epoch prunes without rescanning.
-		if (!verified) {
-			if (ctxDepsChanged(block)) refreshContextConsumers(block);
-			else block.$$ctxDepsEpoch = EPOCH_CELL.value;
-		}
-	} else {
-		// A non-memo intermediate (control-flow branch, plain wrapper) isn't stamped
-		// in $$ctxReads, so we can't prune — descend unconditionally to find any
-		// consumer it strands. Bounded by this bailed boundary's subtree. Its own
-		// direct map was verified above, so the stamp can only prune a re-check.
-		if (!verified) block.$$ctxDepsEpoch = EPOCH_CELL.value;
-		refreshContextConsumers(block);
-	}
+	refreshContext(block, true);
 }
 
 /** Revisit incomplete work without refreshing unrelated, still-valid cached subtrees. */
@@ -2138,17 +2145,17 @@ export function compilerCacheContext(
 			// effects must reconnect in the live linked chain's source order.
 			for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 				refreshCachedBlock(item, contextChanged);
-				if (reconnect) reconnectBailedEffects(item);
+				if (EFFECT_HOOKS && reconnect) reconnectBailedEffects(item);
 			}
 			if (list.emptyBlock !== null) {
 				refreshCachedBlock(list.emptyBlock, contextChanged);
-				if (reconnect) reconnectBailedEffects(list.emptyBlock);
+				if (EFFECT_HOOKS && reconnect) reconnectBailedEffects(list.emptyBlock);
 			}
 		} else {
 			const block = slot.block ?? (slot.__kind === 'childSlot' ? slot.portal?.block : null);
 			if (block !== undefined && block !== null) {
 				refreshCachedBlock(block, contextChanged);
-				if (reconnect) reconnectBailedEffects(block);
+				if (EFFECT_HOOKS && reconnect) reconnectBailedEffects(block);
 			}
 		}
 		if (CONTEXT_DEPENDENCIES && restamp) CONTEXT_DEPENDENCIES.restampSlot(slot);
