@@ -322,12 +322,13 @@ export function App() @{ <input value={draft$.get()} /> }`,
 			}).code,
 		).toContain('ssrSignalValue');
 		// `$`-named handle syntax still binds without the import, on both sides,
-		// including inside object/conditional/logical spreads.
+		// including inside object, conditional, logical, and comma spreads.
 		const suffixed = `export function Field(props) @{
 			<label title={props.label$}>
 				{(props.fallback ?? props.count$) as string}
 				<input {...{ value: props.draft$ }} />
 				<div {...(props.alt ?? props.host$)} />
+				<span {...(0, { title: props.label$ })} />
 			</label>
 		}`;
 		const client = compile(suffixed, '/src/suffixed-holes.tsrx', { hmr: false }).code;

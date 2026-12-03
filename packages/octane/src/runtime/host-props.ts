@@ -43,8 +43,14 @@ import {
 	devWarnStyleCoercion,
 	mergeClass,
 } from '../css.js';
+import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { Scope, Block, SlotNext, HostPropSource } from './types.js';
-import { queueRefAttach, TRANSITION_JOURNAL, TRANSITION_JOURNAL_DEPTH } from './drivers.js';
+import {
+	queueRefAttach,
+	SIGNAL_BINDINGS_ENABLED,
+	TRANSITION_JOURNAL,
+	TRANSITION_JOURNAL_DEPTH,
+} from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
 import { HYDRATION_PASS, CURSOR } from './hydration.js';
@@ -2016,8 +2022,9 @@ export function bagRecordHost(
 	readStyle?: (value: unknown) => unknown,
 ): any[] {
 	setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
-	if (signals === true) resolveSignalHostPropSources(sources, readStyle);
-	if (readStyle !== undefined) {
+	const resolveSignals = signals === true && (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled);
+	if (resolveSignals) resolveSignalHostPropSources(sources, readStyle);
+	if (readStyle !== undefined || !resolveSignals) {
 		let style: unknown;
 		let found = false;
 		for (const source of sources) {
@@ -2031,7 +2038,14 @@ export function bagRecordHost(
 				found = true;
 			}
 		}
-		if (found) readStyle(style);
+		if (found) {
+			if (readStyle !== undefined) readStyle(style);
+			else if (style !== null && typeof style === 'object' && !Array.isArray(style)) {
+				// Observe style property getters during render so failures roll back
+				// the render instead of deferring to the commit-phase error path.
+				for (const key in style) (style as Record<string, unknown>)[key];
+			}
+		}
 	}
 	// Recorded every render: the bag is no committed value.
 	return bagRecord(s, next, cell, sources, s.slots[0])!;

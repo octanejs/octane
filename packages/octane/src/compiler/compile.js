@@ -772,6 +772,9 @@ function spreadContainsDirectSignalHandle(node) {
 			spreadContainsDirectSignalHandle(node.left) || spreadContainsDirectSignalHandle(node.right)
 		);
 	}
+	if (node?.type === 'SequenceExpression') {
+		return spreadContainsDirectSignalHandle(node.expressions.at(-1));
+	}
 	if (node?.type === 'ObjectExpression') {
 		return (node.properties ?? []).some((property) => {
 			if (property.type === 'SpreadElement' || property.type === 'SpreadProperty') {
