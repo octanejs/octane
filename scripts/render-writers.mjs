@@ -110,6 +110,7 @@ export const WRITERS = new Map(
 		validateDirectSignalControl: 'fresh',
 		expectedStyle: 'fresh',
 		headBlock: 'fresh',
+		installHydrationFallback: 'fresh',
 		prepareFragmentPortalInterleaving: 'commit',
 		evacuateInterleavedPortalRanges: 'fresh',
 		renderPortalStateImpl: 'fresh',
@@ -289,7 +290,15 @@ export const AUDITED_FRESH = new Map(
 			1,
 			'queueFrontier created the off-document root fragment',
 		],
-		'head.ts:headBlock:call:appendChild:ownerDocument.head.appendChild': [
+		'roots.ts:installHydrationFallback:call:before:doc.body?.before': [
+			1,
+			'the commit callback restores the server head after the replacement shell lands',
+		],
+		'head.ts:headBlock:call:replaceWith:previous.replaceWith': [
+			1,
+			'the commit callback replaces a claimed element only in the surviving head',
+		],
+		'head.ts:headBlock:call:appendChild:target.appendChild': [
 			1,
 			'runs from the transaction commit callback',
 		],
