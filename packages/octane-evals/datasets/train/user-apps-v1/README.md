@@ -56,9 +56,7 @@ Each task also records the workarounds agents reach for under
 `strong-repair-negatives.json` records whether each one is already
 `rejected-by-strong` or still `compiles-keeps-bug`. The second group is the
 compiler's backlog of missing checks, and each entry is a candidate compiler
-fixture unless Strong allows the pattern on purpose. For example, Strong treats
-a timer with a positive delay as event-driven, so only the grader can show that
-it paints a stale frame.
+fixture unless Strong allows the pattern on purpose.
 
 Valid answers that differ from the reference live under
 `alternatives/<name>/src/App.tsrx` and must pass, so a grader cannot quietly

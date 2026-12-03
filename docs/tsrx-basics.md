@@ -984,13 +984,13 @@ These patterns become compile errors:
 - Calling a `useState`, `useReducer`, or `useLinkedState` updater during render.
 - Calling one of those updaters synchronously while an effect is being set up
   (`OCTANE_STRONG_EFFECT_STATE_UPDATE`). This includes updaters returned by a
-  same-module custom hook, and callbacks that run before the next paint:
+  same-module custom hook, and callbacks that only defer setup:
   `startTransition`, a `useTransition` start function, `queueMicrotask`,
-  `Promise.resolve().then`, a `setTimeout` without a positive delay,
-  `requestAnimationFrame`, and code after an `await` that resumes without
-  waiting on any path, such as `await (flag ? load() : null)`. Move the update
-  into the event handler that causes the change, or into the reducer or
-  transition that handler starts.
+  `Promise.resolve().then`, `setTimeout` with any delay, `requestAnimationFrame`,
+  `requestIdleCallback`, and code after an `await` that resumes without waiting
+  on any path, such as `await (flag ? load() : null)`. Move the update into the
+  event handler that causes the change, or into the reducer or transition that
+  handler starts, and start any delay there.
 - Updating state after an `await` or in a promise callback started by an
   effect, unless the returned cleanup aborts the request's `AbortController` or
   sets a flag the update checks (`OCTANE_STRONG_EFFECT_DATA_FETCH`). Read

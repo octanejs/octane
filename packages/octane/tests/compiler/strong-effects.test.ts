@@ -524,7 +524,7 @@ describe('Strong effect chains', () => {
 		`useEffect(() => { function unused() { setFirst(1); } }); useEffect(() => { consume(first); });`,
 		`useEffect(() => { const first = 123; consume(first); }); ${guardedWrite('setFirst(1)')}`,
 		`const onClick = () => setFirst(1); useEffect(() => { consume(first); });`,
-		`useEffect(() => { const id = setTimeout(() => setFirst(1), 100); return () => clearTimeout(id); }); useEffect(() => { consume(first); });`,
+		`useEffect(() => { const id = setInterval(() => setFirst(1), 100); return () => clearInterval(id); }); useEffect(() => { consume(first); });`,
 		`const read = useEffectEvent(() => consume(first)); ${guardedWrite('setFirst(value)')} useEffect(() => { read(); });`,
 		`const value = first + 1; const read = useEffectEvent(() => consume(value)); ${guardedWrite('setFirst(value)')} useEffect(() => { let active = true; pending.then(() => { if (active) read(); }); return () => { active = false; }; });`,
 	])('preserves independent effects: %s', (setup) => {
@@ -1103,7 +1103,7 @@ export function App(props) @{
 	});
 });
 
-describe('Strong zero-delay effect updates', () => {
+describe('Strong deferred effect updates', () => {
 	const app = (setup: string) => `
 import * as Octane from 'octane';
 import { useState, useEffect, useLayoutEffect, useInsertionEffect, useTransition, startTransition, startTransition as beginTransition } from 'octane';
@@ -1194,6 +1194,30 @@ export function App(props) @{
 		[
 			'an animation frame loop cancelled by cleanup',
 			`useEffect(() => { let frame = 0; const tick = () => { ${write}; frame = requestAnimationFrame(tick); }; frame = requestAnimationFrame(tick); return () => cancelAnimationFrame(frame); });`,
+		],
+		[
+			'a timer with a positive delay',
+			`useEffect(() => { const timer = setTimeout(() => ${write}, 16); return () => clearTimeout(timer); });`,
+		],
+		[
+			'a timer with an unknown delay',
+			`useEffect(() => { setTimeout(() => ${write}, props.delay); });`,
+		],
+		[
+			'a bound timer with a positive delay',
+			`useEffect(() => { const later = setTimeout.bind(window); later(() => ${write}, 20); });`,
+		],
+		[
+			'a timeout loop cancelled by cleanup',
+			`useEffect(() => { let id = 0; const tick = () => { ${write}; id = setTimeout(tick, 1000); }; id = setTimeout(tick, 1000); return () => clearTimeout(id); });`,
+		],
+		[
+			'requestIdleCallback',
+			`useEffect(() => { const id = requestIdleCallback(() => ${write}); return () => cancelIdleCallback(id); });`,
+		],
+		[
+			'a bound idle callback scheduler',
+			`useEffect(() => { const idle = window.requestIdleCallback.bind(window); idle(() => ${write}, { timeout: 50 }); });`,
 		],
 		['Promise.resolve().then', `useEffect(() => { Promise.resolve().then(() => ${write}); });`],
 		[
@@ -1354,18 +1378,18 @@ export function App(props) @{
 		],
 		['a layout effect', `useLayoutEffect(() => { queueMicrotask(() => ${write}); });`],
 		['an insertion effect', `useInsertionEffect(() => { queueMicrotask(() => ${write}); });`],
-	])('treats %s as synchronous effect setup', (_label, setup) => {
+	])('treats %s as effect setup', (_label, setup) => {
 		rejects(app(setup), UPDATE);
 	});
 
 	it.each([
 		[
-			'a nonzero timer',
-			`useEffect(() => { const timer = setTimeout(() => ${write}, 16); return () => clearTimeout(timer); });`,
+			'an interval cleared by cleanup',
+			`useEffect(() => { const id = setInterval(() => ${write}, 1000); return () => clearInterval(id); });`,
 		],
 		[
-			'a timer with an unknown delay',
-			`useEffect(() => { setTimeout(() => ${write}, props.delay); });`,
+			'a delayed update an event handler starts',
+			`const onInput = () => { setTimeout(() => ${write}, 300); };`,
 		],
 		[
 			'an await that a literal operand always runs',
@@ -1408,10 +1432,6 @@ export function App(props) @{
 			`useEffect(() => { let active = true; (async () => { await (props.flag ? await props.load() : props.pending); if (active) ${write}; })(); return () => { active = false; }; });`,
 		],
 		['a string timer', `useEffect(() => { setTimeout('tick()', 0); });`],
-		[
-			'a bound timer with a positive or unknown delay',
-			`useEffect(() => { const later = setTimeout.bind(window); later(() => ${write}, 20); later(() => ${write}, props.delay); });`,
-		],
 		[
 			'a shadowed or reassigned bound scheduler',
 			`useEffect(() => { const queueMicrotask = props.schedule; queueMicrotask.bind(window)(() => ${write}); let later = setTimeout.bind(window); later = props.schedule; later(() => ${write}); });`,
@@ -2500,11 +2520,11 @@ export function App(props) @{
 		],
 		[
 			'a self-rescheduling timeout',
-			`useEffect(() => { const tick = () => { setWidth((value) => value + 1); setTimeout(tick, 1000); }; setTimeout(tick, 1000); });`,
+			`useEffect(() => { const tick = () => { props.onTick(); setTimeout(tick, 1000); }; setTimeout(tick, 1000); });`,
 		],
 		[
 			'a timeout loop that loses its ID',
-			`useEffect(() => { let id = 0; const tick = () => { setWidth((value) => value + 1); setTimeout(tick, 1000); }; id = setTimeout(tick, 1000); return () => clearTimeout(id); });`,
+			`useEffect(() => { let id = 0; const tick = () => { props.onTick(); setTimeout(tick, 1000); }; id = setTimeout(tick, 1000); return () => clearTimeout(id); });`,
 		],
 		[
 			'an animation frame loop',
@@ -2601,7 +2621,7 @@ export function App(props) @{
 		],
 		[
 			'a named function timer that reschedules itself',
-			`useEffect(() => { setTimeout(function tick() { setWidth(1); setTimeout(tick, 1000); }, 1000); });`,
+			`useEffect(() => { setTimeout(function tick() { props.onTick(); setTimeout(tick, 1000); }, 1000); });`,
 		],
 		[
 			'a conditionally created interval',
@@ -2662,7 +2682,7 @@ export function App(props) @{
 		],
 		[
 			'a named function timer that stores each reschedule',
-			`useEffect(() => { let id = setTimeout(function tick() { setWidth(1); id = setTimeout(tick, 1000); }, 1000); return () => clearTimeout(id); });`,
+			`useEffect(() => { let id = setTimeout(function tick() { props.onTick(); id = setTimeout(tick, 1000); }, 1000); return () => clearTimeout(id); });`,
 		],
 		[
 			'a cleared conditional interval',
@@ -2758,7 +2778,7 @@ export function App(props) @{
 		],
 		[
 			'a cancelled timeout loop',
-			`useEffect(() => { let id = 0; const tick = () => { setWidth((value) => value + 1); id = setTimeout(tick, 1000); }; id = setTimeout(tick, 1000); return () => clearTimeout(id); });`,
+			`useEffect(() => { let id = 0; const tick = () => { props.onTick(); id = setTimeout(tick, 1000); }; id = setTimeout(tick, 1000); return () => clearTimeout(id); });`,
 		],
 		[
 			'a cancelled animation loop',
@@ -2797,7 +2817,10 @@ export function App(props) @{
 			'a user EventTarget',
 			`useEffect(() => { props.emitter.addEventListener('change', () => setWidth(1)); });`,
 		],
-		['a one-shot timeout', `useEffect(() => { setTimeout(() => setWidth(1), 1000); });`],
+		[
+			'a one-shot timeout',
+			`useEffect(() => { setTimeout(() => element.current?.focus(), 1000); });`,
+		],
 		[
 			'a one-shot animation frame',
 			`useEffect(() => { requestAnimationFrame(() => element.current?.focus()); });`,

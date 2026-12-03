@@ -52,7 +52,7 @@ Vite, Rspack, and Rsbuild also accept `strong: true` in their plugin options.
 Opted-in modules reject statically provable updater calls during render or
 effect setup, along with render-time `ref.current` writes. The compiler also treats
 certain scheduled callbacks as effect setup, including `queueMicrotask`,
-zero-delay `setTimeout`, and `requestAnimationFrame`. The analysis follows synchronous calls
+`setTimeout`, `requestAnimationFrame`, and `requestIdleCallback`. The analysis follows synchronous calls
 through `useCallback`, `useEffectEvent`, and functions returned by analyzable
 `useMemo` factories. Statically known Effect
 Event calls during render (`OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL`) and Effect
