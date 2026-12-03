@@ -34,6 +34,7 @@ import {
 	type RenderingPhase,
 } from '../layout-phases.js';
 import { hasPendingHostBudget } from '../host-budget.js';
+import type { LayoutSnapshotTiming } from '../layout-snapshot-types.js';
 import {
 	__profileEffect,
 	__profileRootRolledBack,
@@ -415,8 +416,7 @@ interface LayoutFrameQueue {
 export let FRAME_SNAPSHOT_DRIVER: (LayoutFrameQueue & { pending: LayoutSnapshots | null }) | null =
 	null;
 
-/** When `useLayoutSnapshot` measures. */
-export type LayoutSnapshotTiming = 'commit' | 'frame';
+export type { LayoutSnapshotTiming };
 
 /**
  * Choose when every `useLayoutSnapshot` in the document measures.
@@ -2648,6 +2648,9 @@ function drainQueue(): { err: any } | null {
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
 		try {
+			// Entering the frame can land a held ViewTransition commit (beginRootRender),
+			// and that commit or its layout cascade can delete this block.
+			if (block.disposed) continue;
 			// A first render scheduled by startTransition runs after makeRoot's
 			// construction window. Its hooks and partial DOM still belong to this
 			// uncommitted attempt, and must be discarded if it suspends.

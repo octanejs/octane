@@ -84,6 +84,7 @@ import {
 	forEachRuntimeAstChild,
 	isIdentifierReference,
 	UNIVERSAL_COMPILER_RUNTIME_IMPORTS,
+	UNIVERSAL_LAYOUT_RUNTIME_IMPORTS,
 	UNIVERSAL_THREAD_RUNTIME_IMPORTS,
 } from './compile-universal.js';
 import {
@@ -2036,6 +2037,9 @@ function errorBoundaryFallback(node, fallbackAttribute) {
 					? [fallback.body]
 					: [b.jsx_expression_container(fallback.body)];
 			}
+		} else if (fallback?.type === 'JSXCodeBlock') {
+			if (hasOwnValueReturn({ body: fallback })) return null;
+			body = [...(fallback.body || []), ...(fallback.render ? [fallback.render] : [])];
 		} else if (fallback != null) {
 			if (!isJsxNode(fallback) && fallback.type !== 'Literal') return null;
 			body = isJsxNode(fallback) ? [fallback] : [b.jsx_expression_container(fallback)];
@@ -12739,6 +12743,8 @@ function compileInternal(
 								module: renderer.module,
 								imported: UNIVERSAL_COMPILER_RUNTIME_IMPORTS,
 							},
+							// Accepted only with the layout-snapshot capability.
+							{ module: renderer.module, imported: UNIVERSAL_LAYOUT_RUNTIME_IMPORTS },
 						],
 						__rendererBoundariesLowered: true,
 						__universal: universal,
@@ -21849,6 +21855,7 @@ function parallelUseWalkJsx(nodes, ctx, componentName, creations, warmChildren, 
 				const transparentBoundary =
 					isComponent &&
 					(ctx._octaneSuspenseNames?.has(nameNode.name) ||
+						ctx._octaneViewTransitionNames?.has(nameNode.name) ||
 						ctx.provenContextBindings?.has(nameNode.name)) &&
 					!ctx.currentComponentLocals?.has(nameNode.name) &&
 					!locals.has(nameNode.name);
@@ -32326,7 +32333,11 @@ function planJsx(
 	for (const pc of ctx._portalCalls) {
 		const slotIndex = pc.slotIndex;
 		const org = pc.origin ?? planOrigin;
-		ctx.runtimeNeeded.add('portal');
+		const portalHelper =
+			pc.voidBody && ctx.mode === 'client' && !ctx.hmr && ctx._universalRuntimeUnit == null
+				? 'portalVoid'
+				: 'portal';
+		ctx.runtimeNeeded.add(portalHelper);
 		const portalEnv = envNodeFor(pc);
 		const portalTrailing = portalEnv ? [portalEnv] : [];
 		if (pc.fragmentBindings !== undefined || pc.sourceAnchorOnly === true) {
@@ -32362,7 +32373,7 @@ function planJsx(
 			org,
 			b.stmt(
 				b.call(
-					'_$portal',
+					rtAlias(portalHelper),
 					b.id('__s'),
 					b.literal(slotIndex),
 					pc.targetExpr,
@@ -36950,8 +36961,10 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 	// printed verbatim into the emitted portal() call (invalid output).
 	let bodyExpr;
 	let envNames = null;
+	let voidBody = false;
 	if (isInlinePortalBody(bodyArg)) {
 		// Phase 2: hoisted portal body + env tuple (see hoistBodyHelper).
+		voidBody = true;
 		envNames = unionEnv(ctx, [{ stmts: [bodyArg], params: [] }]);
 		bodyExpr = inheritOriginLoc(
 			b.id(
@@ -36960,6 +36973,22 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 			bodyArg,
 		);
 	} else {
+		const unwrappedBody = unwrapTsExpr(bodyArg);
+		if (
+			(unwrappedBody?.type === 'ArrowFunctionExpression' ||
+				unwrappedBody?.type === 'FunctionExpression') &&
+			unwrappedBody.async !== true &&
+			unwrappedBody.generator !== true &&
+			unwrappedBody.body?.type === 'JSXCodeBlock' &&
+			!hasOwnValueReturn(unwrappedBody)
+		) {
+			voidBody = true;
+		} else if (
+			unwrappedBody?.type === 'JSXCodeBlock' &&
+			!hasOwnValueReturn({ body: unwrappedBody })
+		) {
+			voidBody = true;
+		}
 		bodyExpr = tsrxExprNode(rewriteJsxValues(bodyArg, ctx), ctx, componentName, inlinedSubs);
 	}
 	return {
@@ -36967,6 +36996,7 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 		loc: devLoc(ctx, callNode),
 		origin: callNode,
 		envNames,
+		voidBody,
 		bodyExpr,
 		targetExpr: targetArg,
 		propsExpr: propsArg ?? inheritOriginLoc(b.id('undefined'), callNode),
@@ -38032,6 +38062,63 @@ function collectWrappedComponentBindings(ctx, lexical) {
 	return names;
 }
 
+function collectLazyVoidBindings(ctx, lexical) {
+	const bindings = new Map();
+	for (const statement of ctx.activityModuleAst.body) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+		for (const item of declaration.declarations) {
+			if (item.id?.type !== 'Identifier') continue;
+			const call = unwrapTsExpr(item.init);
+			if (
+				call?.type !== 'CallExpression' ||
+				call.callee?.type !== 'Identifier' ||
+				call.arguments?.length !== 1 ||
+				ctx.octaneImportLocals?.get(call.callee.name) !== 'lazy'
+			) {
+				continue;
+			}
+			const binding = lexical.resolveBinding(lexical.nodeScopes.get(call.callee), call.callee.name);
+			if (binding?.scope !== lexical.rootScope || binding.importSource?.value !== 'octane') {
+				continue;
+			}
+			const loader = unwrapTsExpr(call.arguments[0]);
+			if (
+				!loader ||
+				(loader.type !== 'ArrowFunctionExpression' && loader.type !== 'FunctionExpression') ||
+				loader.async === true ||
+				loader.generator === true ||
+				(loader.params?.length ?? 0) !== 0
+			) {
+				continue;
+			}
+			let expr = null;
+			if (loader.body?.type === 'BlockStatement') {
+				if (
+					loader.body.body?.length === 1 &&
+					loader.body.body[0]?.type === 'ReturnStatement' &&
+					loader.body.body[0].argument != null
+				) {
+					expr = unwrapTsExpr(loader.body.body[0].argument);
+				}
+			} else {
+				expr = unwrapTsExpr(loader.body);
+			}
+			if (expr?.type !== 'ImportExpression') continue;
+			const source = unwrapTsExpr(expr.source);
+			if (
+				source?.type === 'Literal' &&
+				typeof source.value === 'string' &&
+				(source.value.startsWith('./') || source.value.startsWith('../'))
+			) {
+				bindings.set(item.id.name, source.value);
+			}
+		}
+	}
+	return bindings;
+}
+
 function isCompiledHydrateTemplate(node, ctx, attrs) {
 	if (!ctx.compiledHydrateTemplates || ctx._universalRuntimeUnit != null) return false;
 	const tag = node.openingElement?.name ?? node.id;
@@ -38133,12 +38220,61 @@ function makeCompCall(
 	const propNodes = [];
 	let hasSpreadProp = false;
 	let hasChildrenProp = false;
+	let hasExplicitChildrenAttr = false;
 	const renderBlockPropNodes = [];
 	const propDependencyNodes = [];
 	// Simple `key={expr}` sites pass the key separately to componentSlot. When
 	// explicit keys and spreads coexist, keep the complete config ordered and let
 	// createElement extract the effective key without passing it to the component.
 	let keyExpr = null;
+	const sourceChildren = node.children || [];
+	const renderPropChild = soleRenderPropChild(sourceChildren);
+	const isCompiledSuspenseCandidate =
+		ctx.mode === 'client' &&
+		!ctx.hmr &&
+		ctx._universalRuntimeUnit == null &&
+		!descriptorConfig &&
+		compName !== null &&
+		ctx._octaneSuspenseNames?.has(compName) &&
+		sourceChildren.length > 0 &&
+		!renderPropChild &&
+		!isDescriptorChildrenTag(node, ctx) &&
+		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
+	let compiledSuspenseOk = isCompiledSuspenseCandidate;
+	if (compiledSuspenseOk) {
+		for (const attr of attrs) {
+			if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') {
+				compiledSuspenseOk = false;
+				break;
+			}
+			const attrName = attr.name.name || attr.name;
+			if (attrName === 'key') continue;
+			if (attrName !== 'fallback' || attr.value == null) {
+				compiledSuspenseOk = false;
+				break;
+			}
+			const rawVal =
+				attr.value.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+			const fallbackVal = unwrapTsExpr(rawVal);
+			if (fallbackVal?.type === 'JSXCodeBlock') {
+				if (!ctx.strongRenderValues || hasOwnValueReturn({ body: fallbackVal })) {
+					compiledSuspenseOk = false;
+					break;
+				}
+			} else if (
+				fallbackVal?.type === 'Literal' &&
+				(fallbackVal.value === null ||
+					typeof fallbackVal.value === 'boolean' ||
+					fallbackVal.value === '')
+			) {
+				// Empty/null/boolean fallback serializes as `<!--[--><!--]-->` on SSR,
+				// matching `__Suspense`'s `componentSlotChildren(..., noop)`.
+			} else {
+				compiledSuspenseOk = false;
+				break;
+			}
+		}
+	}
 	for (const attr of attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
 			hasSpreadProp = true;
@@ -38151,6 +38287,7 @@ function makeCompCall(
 		}
 		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') continue;
 		const attrName = attr.name.name || attr.name;
+		if (attrName === 'children') hasExplicitChildrenAttr = true;
 		const val = attr.value;
 		if (attrName === 'key' && !descriptorConfig) {
 			// `<Foo key/>` (no value) is meaningless — skip silently.
@@ -38175,7 +38312,15 @@ function makeCompCall(
 		// `<Suspense fallback={<span/>}>` or a render-prop returning JSX — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX.
 		const renderBlock = unwrapTsExpr(inner);
-		if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
+		if (compiledSuspenseOk && attrName === 'fallback') {
+			if (renderBlock.type === 'JSXCodeBlock') {
+				renderBlockPropNodes.push(renderBlock);
+				inner = compileRenderBlockValue(renderBlock, ctx);
+			} else {
+				// Empty/null/boolean fallback: omit prop so __Suspense uses its shared noop body.
+				continue;
+			}
+		} else if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
 			renderBlockPropNodes.push(renderBlock);
 			inner = compileRenderBlockValue(renderBlock, ctx);
 		} else {
@@ -38200,9 +38345,19 @@ function makeCompCall(
 	// data would mis-bind `__s` and explode. `rewriteJsxValues` keeps the arrow an
 	// arrow while making its body printable. Whitespace-only JSXText around the
 	// arrow is ignored so source indentation doesn't defeat the detection.
-	const sourceChildren = node.children || [];
 	let compiledChildren = false;
-	const renderPropChild = soleRenderPropChild(sourceChildren);
+	const isCompiledViewTransition =
+		ctx.mode === 'client' &&
+		!ctx.hmr &&
+		ctx._universalRuntimeUnit == null &&
+		!descriptorConfig &&
+		compName !== null &&
+		ctx._octaneViewTransitionNames?.has(compName) &&
+		!hasSpreadProp &&
+		!hasExplicitChildrenAttr &&
+		!renderPropChild &&
+		!isDescriptorChildrenTag(node, ctx) &&
+		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
 	if (renderPropChild) {
 		hasChildrenProp = true;
 		propNodes.push(
@@ -38258,7 +38413,11 @@ function makeCompCall(
 			hasChildrenProp = true;
 			const childrenArgs = [b.id(childrenHelperName)];
 			const hydrateCaptures = hydrateChildrenCaptures(node, children, ctx);
-			if ((ctx.autoMemo && ctx.mode !== 'server') || hydrateCaptures !== undefined) {
+			if (
+				(ctx.autoMemo && ctx.mode !== 'server') ||
+				hydrateCaptures !== undefined ||
+				isCompiledViewTransition
+			) {
 				// These functions close over parent locals and are recreated on every
 				// render. A module-owned token distinguishes a real Provider body
 				// handoff from fresh captures without invalidating ordinary cache hits.
@@ -38352,6 +38511,14 @@ function makeCompCall(
 	) {
 		const tag = node.openingElement?.name ?? node.id;
 		compNode = inheritOriginLoc(b.id(requireCompiledHydrateAlias(ctx, tag)), tag);
+		voidComponent = true;
+	} else if (isCompiledViewTransition) {
+		const tag = node.openingElement?.name ?? node.id;
+		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__ViewTransition')), tag);
+		voidComponent = true;
+	} else if (compiledSuspenseOk) {
+		const tag = node.openingElement?.name ?? node.id;
+		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__Suspense')), tag);
 		voidComponent = true;
 	} else if (node.openingElement?.metadata?.staticFragmentRenderer) {
 		// Keep the renderer's existing memo policy: a new memo boundary could hide
@@ -38545,11 +38712,31 @@ function makeCompCall(
 			!ctx.hmr &&
 			!ctx.dev &&
 			!ctx.profile &&
-			importedBinding !== undefined &&
-			!ctx.currentComponentLocals?.has(compName) &&
-			ctx.isVoidComponentImport?.(importedBinding.request, importedBinding.imported) === true
+			!ctx.currentComponentLocals?.has(compName)
 		) {
-			voidComponent = true;
+			if (
+				importedBinding !== undefined &&
+				ctx.isVoidComponentImport?.(importedBinding.request, importedBinding.imported) === true
+			) {
+				voidComponent = true;
+			} else if (ctx.isVoidComponentImport !== null) {
+				const tag = node.openingElement?.name ?? node.id;
+				const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+				const scope = lexical.nodeScopes.get(tag);
+				if (
+					scope !== undefined &&
+					lexical.resolveBinding(scope, compName)?.scope === lexical.rootScope
+				) {
+					ctx.lazyVoidBindings ??= collectLazyVoidBindings(ctx, lexical);
+					const lazyRequest = ctx.lazyVoidBindings.get(compName);
+					if (
+						lazyRequest !== undefined &&
+						ctx.isVoidComponentImport(lazyRequest, 'default') === true
+					) {
+						voidComponent = true;
+					}
+				}
+			}
 		}
 	}
 	// A tag bound in this body names a component no proof covers, yet a cached

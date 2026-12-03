@@ -13,6 +13,7 @@ import {
 } from '../css.js';
 import type {
 	ComponentBody,
+	Scope,
 	Block,
 	RootRenderOwner,
 	RootRenderTransaction,
@@ -38,6 +39,7 @@ import { CURSOR } from './hydration.js';
 import { HIDDEN_DISPLAYS, hiddenDisplayNodes } from './suspense.js';
 import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { type RootErrorHandlers, rootErrorHandlersFor, invokeRootErrorHandler } from './roots.js';
+import { componentSlotChildren } from './component-slots.js';
 import { childSlot } from './child-slots.js';
 import { moveBlockBefore } from './lists.js';
 import { applySlotNext, atCommit, applyOutgoing, placeRoots, journalObjectOnce } from './commit.js';
@@ -1728,6 +1730,52 @@ export function vtPendingCaptureElements(
 	});
 }
 
+function renderViewTransitionBody(
+	props: ViewTransitionProps,
+	scope: Scope,
+	renderChildren: (scope: Scope, block: Block, children: unknown) => void,
+): void {
+	const block = scope.block;
+	ensureViewTransitionDriver().renderBoundary(block, props);
+	renderChildren(scope, block, props.children);
+	vtPrepareScopeBoundary(block);
+	if (props.ref != null) {
+		const target = vtScopeForBlock(block);
+		const instance =
+			props.scope === 'element' &&
+			(props.name == null || props.name === 'auto') &&
+			target?.nodeType === 1
+				? vtScopeRefInstance(block, target as Element)
+				: vtGetInstance(block, undefined, target);
+		const ref = props.ref;
+		// A boundary ref follows its layout lifetime, including retained
+		// Activity hiding and Suspense disconnect/reconnect. Conditional
+		// slot deactivation also detaches a ref removed from the props.
+		useLayoutEffect(
+			() => {
+				applyRefValue(ref, instance);
+				return () => applyRefValue(ref, null, instance);
+			},
+			[ref, instance],
+			VT_REF_SLOT,
+		);
+	}
+}
+
+function renderGenericViewTransitionChildren(scope: Scope, block: Block, children: unknown): void {
+	childSlot(scope, 0, block.parentNode, children, block.endMarker);
+}
+
+function renderCompiledViewTransitionChildren(scope: Scope, block: Block, children: unknown): void {
+	componentSlotChildren(
+		scope,
+		0,
+		block.parentNode,
+		children as ComponentBody | undefined,
+		block.endMarker,
+	);
+}
+
 /**
  * `<ViewTransition>` — a transparent boundary that opts its subtree into
  * browser View Transitions on transition-lane commits (enter on insert, exit
@@ -1740,31 +1788,21 @@ export function vtPendingCaptureElements(
 export function initializeViewTransitionComponent(): ComponentBody<ViewTransitionProps> {
 	return markComponentFlags<ComponentBody<ViewTransitionProps>>(
 		function ViewTransition(props, scope) {
-			const block = scope.block;
-			ensureViewTransitionDriver().renderBoundary(block, props);
-			childSlot(scope, 0, block.parentNode, props.children, block.endMarker);
-			vtPrepareScopeBoundary(block);
-			if (props.ref != null) {
-				const target = vtScopeForBlock(block);
-				const instance =
-					props.scope === 'element' &&
-					(props.name == null || props.name === 'auto') &&
-					target?.nodeType === 1
-						? vtScopeRefInstance(block, target as Element)
-						: vtGetInstance(block, undefined, target);
-				const ref = props.ref;
-				// A boundary ref follows its layout lifetime, including retained
-				// Activity hiding and Suspense disconnect/reconnect. Conditional
-				// slot deactivation also detaches a ref removed from the props.
-				useLayoutEffect(
-					() => {
-						applyRefValue(ref, instance);
-						return () => applyRefValue(ref, null, instance);
-					},
-					[ref, instance],
-					VT_REF_SLOT,
-				);
-			}
+			renderViewTransitionBody(props, scope, renderGenericViewTransitionChildren);
+		},
+		COMPONENT_FLAG_BOUNDARY,
+		'ViewTransition',
+	);
+}
+
+/**
+ * Compiler-lowered `<ViewTransition>` whose children are a compiled `@{}` body
+ * (or absent): avoids retaining `childSlot` and its descriptor/list machinery.
+ */
+export function initializeCompiledViewTransitionComponent(): ComponentBody<ViewTransitionProps> {
+	return markComponentFlags<ComponentBody<ViewTransitionProps>>(
+		function ViewTransition(props, scope) {
+			renderViewTransitionBody(props, scope, renderCompiledViewTransitionChildren);
 		},
 		COMPONENT_FLAG_BOUNDARY,
 		'ViewTransition',

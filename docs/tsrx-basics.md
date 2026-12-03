@@ -300,7 +300,9 @@ DOM write there makes every later measurement lay out again, and Strong mode
 rejects it. For
 changes such as resizing or scrolling between component commits, have an
 observer or event callback update state to request another commit and
-measurement. Use this hook in the DOM renderer.
+measurement. Use this hook in the DOM renderer, or in a universal renderer that
+declares the `layout-snapshot` capability; see
+[the universal renderer architecture](universal-renderer-architecture.md#layout-snapshots-and-layout-phases).
 
 By default a snapshot measures at the end of each commit, so its value has
 rendered when `flushSync` returns. Call `setLayoutSnapshotTiming('frame')` once,

@@ -663,7 +663,7 @@ export interface CompSlot {
 	// (a dynamic JSX tag that resolved to e.g. 'h1' — see the string-comp branch
 	// in componentSlot). Compared with `!==` either way, so 'h1'→'h1' updates in
 	// place while 'h1'→'h2' / string↔function flips tear down and remount.
-	currentComp: ComponentBody | string | null;
+	currentComp: ComponentBody | string | object | null;
 	// Last-render `key` value. Sentinel `NO_KEY` when the slot was created
 	// without a key arg, or when the prior render didn't supply one — so a
 	// first render with `key=undefined` followed by a subsequent render with
@@ -827,6 +827,39 @@ export function componentSlotVoid(
 	);
 }
 
+/**
+ * Compiler-proven children body (e.g. direct `<ViewTransition>…</ViewTransition>`):
+ * updates the block's body closure in place under its source-body token without
+ * retaining `childSlot` or `renderReturnedValue`.
+ */
+export function componentSlotChildren(
+	parentScope: Scope,
+	slotKey: number,
+	domParent: Node,
+	children: ComponentBody | undefined,
+	anchor?: Node | null,
+): void {
+	if (children === undefined) return;
+	const identity = ((children as any)[CHILDREN_BODY] as object | undefined) ?? children;
+	componentSlotImpl(
+		null,
+		parentScope,
+		slotKey,
+		domParent,
+		children,
+		identity,
+		undefined,
+		undefined,
+		anchor,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		tryImplicitBail,
+	);
+}
+
 function rejectCompiledReturn(_block: Block, _out: unknown, reset?: true): void {
 	if (reset !== true) {
 		throw new TypeError(formatClientError(346));
@@ -880,8 +913,9 @@ export function componentSlotImpl(
 	// maps a host string to hostStringTagBody before entering this shared core.
 	body: ComponentBody,
 	// Reconciliation identity. Generic dynamic tags retain their host string;
-	// ordinary and compiler-proven void calls pass the component function.
-	identity: ComponentBody | string,
+	// compiled children bodies pass their source-body token; ordinary and
+	// compiler-proven void calls pass the component function.
+	identity: ComponentBody | string | object,
 	props: any,
 	renderProps: any,
 	anchor?: Node | null,
@@ -904,6 +938,10 @@ export function componentSlotImpl(
 	// Compiler-stable component invocation identity. Unlike traversal order, this
 	// survives SSR fallback-only branches and out-of-order sibling completion.
 	invocationSite?: string,
+	// Present only from `componentSlotChildren`: updates the block body closure
+	// in place under its source-body token and bails on an identity-equal body
+	// without making ordinary component slots retain `tryImplicitBail`.
+	childrenBail?: (block: Block) => boolean,
 ): void {
 	// Attribute expressions can schedule a self-update after the compiled
 	// setup checkpoint. Skip their discarded child before it owns any state.
@@ -946,6 +984,7 @@ export function componentSlotImpl(
 					false,
 					hasKey,
 					invocationSite,
+					childrenBail,
 				);
 			} finally {
 				settleFreshSlot(parentScope, end, anchor);
@@ -1039,6 +1078,7 @@ export function componentSlotImpl(
 				inherit,
 				hasKey,
 				invocationSite,
+				childrenBail,
 			);
 			return;
 		}
@@ -1142,6 +1182,7 @@ export function componentSlotImpl(
 				outputHandler,
 				signalInstanceKey,
 				retryLocation,
+				childrenBail !== undefined,
 			);
 			return;
 		}
@@ -1250,6 +1291,10 @@ export function componentSlotImpl(
 			// Borrowed range (M3): teardown must sweep BETWEEN the parent's
 			// markers, never remove them (the branch-block precedent).
 			if (state.inherited) b.exclusiveMarkers = true;
+			if (childrenBail !== undefined) {
+				b.$$implicitBail = true;
+				b.memoInChain = true;
+			}
 			state.block = b;
 			// The server may have rendered more in the frame, for another component.
 			if (adoptedFrame) hydration!.renderClaimed(b, parentScope, slotKey);
@@ -1257,13 +1302,22 @@ export function componentSlotImpl(
 			else renderBlock(b);
 		}
 	} else if (state.block) {
-		// `memo(Component)` — skip the body when new props shallow-equal the
-		// committed props (React.memo's contract; see tryMemoBail). A string comp
-		// is never memo-wrapped, so it falls through to the re-render below.
-		if (MEMO_BAIL && MEMO_BAIL(state.block, identity, props)) return;
-		if (state.block.props !== renderProps)
-			journalRootProperty(state.block, 'props', state.block.props);
-		state.block.props = renderProps;
+		if (childrenBail !== undefined) {
+			if (state.block.body === body) {
+				if (state.block.$$implicitBail && childrenBail(state.block)) return;
+			} else {
+				journalRootProperty(state.block, 'body', state.block.body);
+				state.block.body = body;
+			}
+		} else {
+			// `memo(Component)` — skip the body when new props shallow-equal the
+			// committed props (React.memo's contract; see tryMemoBail). A string comp
+			// is never memo-wrapped, so it falls through to the re-render below.
+			if (MEMO_BAIL && MEMO_BAIL(state.block, identity, props)) return;
+			if (state.block.props !== renderProps)
+				journalRootProperty(state.block, 'props', state.block.props);
+			state.block.props = renderProps;
+		}
 		renderBlock(state.block);
 	}
 	// Hydration: advance the cursor PAST this component's adopted range so the next
@@ -1287,7 +1341,7 @@ function suspendFreshComponent(
 	slotKey: number,
 	domParent: Node,
 	body: ComponentBody,
-	identity: ComponentBody | string,
+	identity: ComponentBody | string | object,
 	props: any,
 	renderProps: any,
 	anchor: Node | null | undefined,
@@ -1296,6 +1350,7 @@ function suspendFreshComponent(
 	inherit: boolean | undefined,
 	hasKey: boolean | undefined,
 	invocationSite: string | undefined,
+	childrenBail: ((block: Block) => boolean) | undefined,
 ): void {
 	hydration.suspend(() =>
 		componentSlotImpl(
@@ -1313,6 +1368,7 @@ function suspendFreshComponent(
 			inherit,
 			hasKey,
 			invocationSite,
+			childrenBail,
 		),
 	);
 }
@@ -1394,11 +1450,12 @@ function swapComponentFrontier(
 	parentBlock: Block,
 	domParent: Node,
 	body: ComponentBody,
-	identity: ComponentBody | string,
+	identity: ComponentBody | string | object,
 	renderProps: any,
 	outputHandler: OutputHandler | null,
 	signalInstanceKey: SignalInstanceKey | undefined,
 	retryLocation: SignalRetryLocation | undefined,
+	implicitBail: boolean,
 ): void {
 	const old = state.block!;
 	// A fresh Block is an earlier replacement's in this render, in the fragment.
@@ -1432,7 +1489,7 @@ function swapComponentFrontier(
 		body,
 		renderProps,
 		outputHandler,
-		false,
+		implicitBail,
 		signalInstanceKey,
 		retryLocation,
 	);

@@ -439,6 +439,19 @@ const UNIVERSAL_RUNTIME_IMPORTS = new Set([
 	'useTransition',
 ]);
 
+// The layout phase API (#2309) needs a host that can read its committed layout
+// synchronously, so a renderer opts in with `capabilities: ['layout-snapshot']`.
+// Lynx's background thread cannot, and its renderer modules need not export these.
+export const UNIVERSAL_LAYOUT_RUNTIME_IMPORTS = new Set([
+	'RenderingPhase',
+	'flushLayoutSync',
+	'getPhase',
+	'readLayout',
+	'setLayoutSnapshotTiming',
+	'useLayoutSnapshot',
+	'writeLayout',
+]);
+
 // A renderer must opt in explicitly before main-thread metadata changes emitted
 // code. This keeps universalRuntime useful as cache/diagnostic identity for
 // ordinary renderers while allowing native first-screen programs to erase
@@ -724,6 +737,15 @@ function validateRuntimeImports(ast, state) {
 			}
 			const imported = specifier.imported?.name ?? specifier.imported?.value;
 			if (specifier.local?.name) state.runtimeImports.set(specifier.local.name, imported);
+			if (UNIVERSAL_LAYOUT_RUNTIME_IMPORTS.has(imported)) {
+				if (rendererHasCapability(state, 'layout-snapshot')) continue;
+				throw universalError(
+					'OCTANE_UNIVERSAL_UNSUPPORTED',
+					state.filename,
+					specifier,
+					`runtime import ${JSON.stringify(imported)} requires renderer capabilities: ["layout-snapshot"].`,
+				);
+			}
 			if (!UNIVERSAL_RUNTIME_IMPORTS.has(imported)) {
 				throw universalError(
 					'OCTANE_UNIVERSAL_UNSUPPORTED',

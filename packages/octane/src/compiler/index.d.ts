@@ -17,7 +17,11 @@ export interface CompileRenderer {
 	module: string;
 	target: 'dom' | 'universal' | 'valdi';
 	server?: string;
-	/** `scoped-styles` requires registerUniversalStyles and normalizeClass in module. */
+	/**
+	 * `scoped-styles` requires registerUniversalStyles and normalizeClass in module.
+	 * `layout-snapshot` accepts useLayoutSnapshot and the layout phase API, which
+	 * module re-exports from octane/universal/native.
+	 */
 	capabilities?: readonly string[];
 	/** Additional normalized renderer capabilities. */
 	[option: string]: unknown;

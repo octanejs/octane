@@ -14,7 +14,12 @@
  * belongs to a later kernel slice behind an explicit services interface.
  */
 
-export type EffectPhase = 'insertion' | 'layout' | 'passive';
+/**
+ * `snapshot` is a `useLayoutSnapshot` measurement. It runs in a read pass after
+ * the commit's layout effects, returns the snapshot update instead of a
+ * cleanup, and is never `mounted`.
+ */
+export type EffectPhase = 'insertion' | 'layout' | 'passive' | 'snapshot';
 
 export interface StateHook<T = unknown> {
 	kind: 'state';

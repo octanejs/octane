@@ -35,7 +35,7 @@ import { renderPackedExampleWorkspace } from './package-pack-canaries.mjs';
 // pushed commit, never a branch, so a run tests only the Octane change.
 const UPSTREAM = {
 	repository: 'jonkwheeler/ui',
-	revision: '99811fd7d39d6699642084bf3dd561d4270b36fa',
+	revision: '71df9155a7127768cebe7b7a7865e24e66cea2eb',
 };
 
 // The base spec of five components, the keyboard, pointer, focus and dismissal

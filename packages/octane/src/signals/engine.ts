@@ -294,7 +294,9 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 		signalBatch(() => {
 			this.stopEffectsAndRetire();
 			// Reads and writes from cancellation callbacks below take the general path, which throws.
-			for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+			if (this.resources || this.streams || this.derivedBindings || this.frames) {
+				for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+			}
 			// Optional capabilities keep their original order: producers stop before
 			// channels clear, and adoption leases release before the graph retires.
 			if (this.resources) {
@@ -694,12 +696,8 @@ function inspectScope(scope: ScopeImpl): ScopeInspection {
 	};
 }
 
-function ownScopeNode<T>(scope: ScopeImpl, handle$: SignalHandle<T>): ScopedNode<T> {
-	assertAlive(scope);
-	if (!(handle$ instanceof ScopedNode) || handle$.owner !== scope) {
-		throw new TypeError(formatClientError(138));
-	}
-	return handle$;
+function computePlainDerived<T>(target: ScopedNode<T>): NodeState<T> {
+	return derivedState(target, target.plain!);
 }
 
 let publicScope = false;
@@ -769,7 +767,7 @@ export function installPublicScope(): void {
 		node.compute = equals
 			? (target) =>
 					derivedState(target, target === node ? read : computeEqual(target, compute, equals))
-			: (target) => derivedState(target, read);
+			: computePlainDerived;
 		node.plain = read;
 		initializeScopeRetention(this, node);
 		// Live derived values always reflect live inputs, including edits made
@@ -780,20 +778,33 @@ export function installPublicScope(): void {
 		return node as DerivedSignal<T>;
 	};
 	prototype.get = function <T>(this: ScopeImpl, handle$: SignalHandle<T>): T {
+		if (handle$ instanceof ScopedNode) {
+			if (this.disposed) throw new ScopeDisposedError(this.key);
+			if (handle$.owner !== this) throw new TypeError(formatClientError(138));
+			return readValue(handle$);
+		}
 		if (
 			(handle$ instanceof PlainCell && handle$.owner === this) ||
 			handle$ instanceof PlainComputed
 		)
 			return handle$.get();
-		return readValue(ownScopeNode(this, handle$));
+		assertAlive(this);
+		throw new TypeError(formatClientError(138));
 	};
 	prototype.set = function <T>(
 		this: ScopeImpl,
 		handle$: WritableSignal<T>,
 		value: T | ((previous: T) => T),
 	): void {
+		if (handle$ instanceof ScopedNode) {
+			if (this.disposed) throw new ScopeDisposedError(this.key);
+			if (handle$.owner !== this) throw new TypeError(formatClientError(138));
+			handle$.set(value);
+			return;
+		}
 		if (handle$ instanceof PlainCell && handle$.owner === this) return handle$.set(value);
-		ownScopeNode(this, handle$).set(value);
+		assertAlive(this);
+		throw new TypeError(formatClientError(138));
 	};
 	prototype.isPending = function (this: ScopeImpl, read: () => unknown): boolean {
 		assertAlive(this);

@@ -64,6 +64,21 @@ import {
 	type SignalHandle,
 } from './signals/types.js';
 import { setHostTimeout } from './host-task.js';
+import {
+	flushLayoutSync,
+	queuePhase,
+	readLayout,
+	writeLayout,
+	type RenderingPhase,
+} from './layout-phases.js';
+import type {
+	LayoutSnapshotOptions,
+	LayoutSnapshotOptionsWithInitial,
+	LayoutSnapshotTiming,
+} from './layout-snapshot-types.js';
+
+// One layout queue per app: the DOM runtime and every universal renderer share it.
+export { RenderingPhase, flushLayoutSync, readLayout, writeLayout } from './layout-phases.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -1704,6 +1719,11 @@ const SCHEDULED_UNIVERSAL_ROOTS = new Set<UniversalRootImpl<any, any>>();
 const PENDING_UNIVERSAL_PASSIVE_ROOTS = new Set<UniversalRootImpl<any, any>>();
 let UNIVERSAL_SYNC_DEPTH = 0;
 let UNIVERSAL_COMMIT_TASK_DEPTH = 0;
+// The commit-task depths at which the innermost passive flush runs its effects
+// and the innermost layout snapshot read pass measures: `getPhase` reports other
+// commit work as WRITE. A commit either of them starts runs deeper.
+let UNIVERSAL_PASSIVE_LEVEL = 0;
+let UNIVERSAL_MEASURE_LEVEL = 0;
 let UNIVERSAL_TRANSITION_DEPTH = 0;
 let UNIVERSAL_ASYNC_TRANSITION_COUNT = 0;
 let UNIVERSAL_DISCRETE_EVENT_DEPTH = 0;
@@ -7590,6 +7610,171 @@ export function useEffect(
 	enqueueUniversalEffect('passive', create, deps, slot);
 }
 
+interface UniversalLayoutSnapshotBox<T> {
+	readonly value: T | undefined;
+	readonly effectSlot: symbol;
+}
+
+// The hook installs the read pass, so universal apps without snapshots omit it.
+let LAYOUT_SNAPSHOT_DRIVER: typeof stageLayoutSnapshots | null = null;
+// Set while snapshots measure in the layout queue's READ pass instead of after
+// each commit. Only `setLayoutSnapshotTiming` installs it, so apps that never
+// call it do not ship the queue.
+let FRAME_SNAPSHOT_DRIVER: {
+	read: typeof readLayout;
+	write: typeof writeLayout;
+	flush: typeof flushLayoutSync;
+	pending: Map<unknown, EffectHook> | null;
+} | null = null;
+
+/** Read a value from the committed host layout and render it when it changes. */
+export function useLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptionsWithInitial<T>,
+	slot?: unknown,
+): T;
+export function useLayoutSnapshot<T>(
+	measure: () => T,
+	options?: LayoutSnapshotOptions<T>,
+	slot?: unknown,
+): T | undefined;
+export function useLayoutSnapshot<T>(
+	measure: () => T,
+	options?: LayoutSnapshotOptions<any> | symbol,
+	slot?: unknown,
+): T | undefined {
+	// The compiler appends the slot where the optional options were omitted.
+	if (typeof options === 'symbol') {
+		if (slot === undefined) slot = options;
+		options = undefined;
+	}
+	// Boxing keeps a function-valued snapshot as data, and the box's own slot
+	// keys the measurement apart from the state cell.
+	const [box, setBox] = useState<UniversalLayoutSnapshotBox<T>>(
+		() => ({ value: options?.initial, effectSlot: Symbol('layout snapshot effect') }),
+		slot,
+	);
+	LAYOUT_SNAPSHOT_DRIVER ??= stageLayoutSnapshots;
+	enqueueUniversalEffect(
+		'snapshot',
+		() => {
+			const next = measure();
+			if ((options?.equal ?? Object.is)(box.value, next)) return;
+			// A changed measurement is urgent, even inside a transition.
+			return () =>
+				publishUrgentUniversalUpdate(setBox, { value: next, effectSlot: box.effectSlot });
+		},
+		null,
+		box.effectSlot,
+	);
+	return box.value;
+}
+
+function stageLayoutSnapshots(
+	changes: readonly { owner: DraftOwner; next: EffectHook; changed: boolean }[],
+): void {
+	const snapshots: EffectHook[] = [];
+	for (const { owner, next, changed } of changes) {
+		if (changed && next.phase === 'snapshot' && owner.visibility === 'visible') {
+			snapshots.push(next);
+		}
+	}
+	if (snapshots.length === 0) return;
+	const frame = FRAME_SNAPSHOT_DRIVER;
+	if (!frame) {
+		measureLayoutSnapshots(snapshots, null);
+		return;
+	}
+	if (frame.pending === null) {
+		frame.pending = new Map();
+		frame.read(() => {
+			const pending = frame.pending;
+			frame.pending = null;
+			if (pending !== null) measureLayoutSnapshots(pending.values(), frame);
+		});
+	}
+	// A later commit's measurement replaces the one it superseded.
+	for (const snapshot of snapshots) frame.pending.set(snapshot.slot, snapshot);
+}
+
+/**
+ * Measure `snapshots` together, then publish the changed ones. With `frame`,
+ * this runs in the layout queue's READ pass and the changes commit in its WRITE
+ * pass. That commit queues the next measurements for a later pass of the flush.
+ */
+function measureLayoutSnapshots(
+	snapshots: Iterable<EffectHook>,
+	frame: typeof FRAME_SNAPSHOT_DRIVER,
+): void {
+	const measurements: (() => void)[] = [];
+	const updates: (() => void)[] = [];
+	for (const snapshot of snapshots) {
+		const owner = snapshot.owner;
+		// Superseded by a later commit, unmounted, or hidden since it was staged.
+		if (
+			owner.hooks.get(snapshot.slot) !== snapshot ||
+			owner.disposed ||
+			owner.visibility !== 'visible'
+		)
+			continue;
+		measurements.push(() =>
+			runOwnedCommit(owner, () => {
+				const update = snapshot.create();
+				if (update) updates.push(update);
+			}),
+		);
+	}
+	const measureLevel = UNIVERSAL_MEASURE_LEVEL;
+	UNIVERSAL_MEASURE_LEVEL = UNIVERSAL_COMMIT_TASK_DEPTH + 1;
+	try {
+		runCommitTasks(measurements);
+	} finally {
+		UNIVERSAL_MEASURE_LEVEL = measureLevel;
+		// Publish only after the whole read batch.
+		if (updates.length !== 0) {
+			if (frame) frame.write(() => flushUniversalSync(() => runCommitTasks(updates)));
+			else runCommitTasks(updates);
+		}
+	}
+}
+
+/**
+ * Choose when every universal `useLayoutSnapshot` measures.
+ *
+ * - `'commit'` (the default) measures after each commit's layout effects, so a
+ *   changed snapshot has rendered when `flushUniversalSync` returns.
+ * - `'frame'` measures in the next frame's `readLayout` pass, together with any
+ *   other queued reads. Changed snapshots commit in the following `writeLayout`
+ *   pass, and the measurements that commit queues run in a later pass of the
+ *   same frame. Use it on hosts whose layout completes after the commit.
+ *
+ * Snapshots already waiting for a frame still measure in it.
+ */
+export function setLayoutSnapshotTiming(timing: LayoutSnapshotTiming): void {
+	FRAME_SNAPSHOT_DRIVER =
+		timing === 'frame'
+			? { read: readLayout, write: writeLayout, flush: flushLayoutSync, pending: null }
+			: null;
+}
+
+/**
+ * The layout phase the caller runs in (#2309).
+ *
+ * - READ: a `readLayout` task, or a `useLayoutSnapshot` measurement.
+ * - WRITE: a `writeLayout` task, or a universal commit: its host mutations,
+ *   refs, lifecycle callbacks, insertion and layout effects, and a root's
+ *   unmount.
+ * - IDLE: everything else, including renders, passive effects and event handlers.
+ */
+export function getPhase(): RenderingPhase {
+	// Literals, so a bundle without the queue keeps no RenderingPhase object.
+	if (queuePhase !== 0) return queuePhase;
+	const depth = UNIVERSAL_COMMIT_TASK_DEPTH;
+	if (depth === 0) return 0;
+	if (depth === UNIVERSAL_MEASURE_LEVEL) return 1;
+	return depth > UNIVERSAL_PASSIVE_LEVEL ? 2 : 0;
+}
+
 function memoHookValue<T>(
 	input: T | (() => T),
 	compute: boolean,
@@ -10640,7 +10825,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.passiveScheduled = false;
 		if (this.passiveTasks.length === 0) return;
 		const tasks = this.passiveTasks.splice(0);
-		runCommitTasks(tasks);
+		// Each task runs its effects in a nested batch, two levels below the caller.
+		const passiveLevel = UNIVERSAL_PASSIVE_LEVEL;
+		UNIVERSAL_PASSIVE_LEVEL = UNIVERSAL_COMMIT_TASK_DEPTH + 2;
+		try {
+			runCommitTasks(tasks);
+		} finally {
+			UNIVERSAL_PASSIVE_LEVEL = passiveLevel;
+		}
 	}
 
 	enqueuePassive(task: () => void): void {
@@ -13723,6 +13915,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						tasks.push(() => runOwnedEffectCreate(next));
 					}
 				}
+				// Snapshots measure after every layout effect of the commit.
+				const snapshots = LAYOUT_SNAPSHOT_DRIVER;
+				if (snapshots) tasks.push(() => snapshots(effectChanges));
 				runCommitTasks(tasks);
 			},
 			hasPassiveWork
@@ -15145,8 +15340,13 @@ function runUniversalSyncBoundary<T>(
 	includePassives: boolean,
 	label: string,
 ): T {
+	// A commit in a `readLayout` task would write between the queued reads, so its
+	// updates commit in the microtask after the queue. 1 is RenderingPhase.READ.
 	const canDrain =
-		UNIVERSAL_SYNC_DEPTH === 0 && CURRENT_ATTEMPT === null && UNIVERSAL_COMMIT_TASK_DEPTH === 0;
+		UNIVERSAL_SYNC_DEPTH === 0 &&
+		CURRENT_ATTEMPT === null &&
+		UNIVERSAL_COMMIT_TASK_DEPTH === 0 &&
+		queuePhase !== 1;
 	UNIVERSAL_SYNC_DEPTH++;
 	if (!canDrain) {
 		try {
@@ -15168,7 +15368,13 @@ function runUniversalSyncBoundary<T>(
 					result = run();
 				}
 				flushScheduledUniversalWave();
-				if (includePassives) flushUniversalPassiveWave();
+				if (includePassives) {
+					flushUniversalPassiveWave();
+					// act also settles snapshots waiting for the layout queue. A change
+					// they publish schedules a root, so the loop commits it next pass.
+					if (FRAME_SNAPSHOT_DRIVER && FRAME_SNAPSHOT_DRIVER.pending !== null)
+						FRAME_SNAPSHOT_DRIVER.flush();
+				}
 			});
 			if (
 				SCHEDULED_UNIVERSAL_ROOTS.size === 0 &&

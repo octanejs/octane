@@ -266,13 +266,22 @@ const byName = new Map(); // merge every app set's ops per framework name
 const ceilings = new Map();
 
 // The .tsrx app shell renders only compiled bodies, text and empties: no
-// element factory runs, so generic host props must not be retained.
-// componentSlotFunction (its lazy route) is the control that proves the ranges
-// resolve against this build.
+// element factory, child hole, return-value reconciliation, or keyed list
+// runs, so none of those paths or generic host props may be retained.
+// componentSlotVoid (its lazy route and compiled ViewTransition) is the
+// control that proves the ranges resolve against this build.
+const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
+	{ name: 'componentSlotFunction', source: 'runtime.ts' },
+	{ name: 'childSlot', source: 'runtime.ts' },
+	{ name: 'renderReturnedValue', source: 'runtime.ts' },
+	{ name: 'deoptItemBody', source: 'runtime.ts' },
+	{ name: 'reconcileKeyed', source: 'runtime.ts' },
+	...HOST_DESCRIPTOR_PROPS,
+];
 const shellHostRanges = resolveDeclarationRanges(
 	(source) => fs.readFileSync(path.resolve(__dirname, '../../packages/octane/src', source), 'utf8'),
 	(text, source) => parseAst(text, { lang: 'ts' }, source),
-	[{ name: 'componentSlotFunction', source: 'runtime.ts' }, ...HOST_DESCRIPTOR_PROPS],
+	[{ name: 'componentSlotVoid', source: 'runtime.ts' }, ...SHELL_DESCRIPTOR_FREE_EXCLUDED],
 );
 
 // js-framework and chat-stream use no effects, refs, Effect Events, Activity,
@@ -394,13 +403,15 @@ for (const set of SETS)
 		if (shellHostGate) {
 			const retained = retainedIn(outDir, shellHostRanges);
 			assert(
-				retained.has('componentSlotFunction'),
-				`${setLabel}${name}: lazy-route control is absent; update its reachability check`,
+				retained.has('componentSlotVoid'),
+				`${setLabel}${name}: compiled-slot control is absent; update its reachability check`,
 			);
 			assert.deepEqual(
-				HOST_DESCRIPTOR_PROPS.filter(({ name }) => retained.has(name)).map(({ name }) => name),
+				SHELL_DESCRIPTOR_FREE_EXCLUDED.filter(({ name }) => retained.has(name)).map(
+					({ name }) => name,
+				),
 				[],
-				`${setLabel}${name}: a body-only app retained generic host props`,
+				`${setLabel}${name}: a descriptor-free .tsrx app retained generic slot/list/host-prop machinery`,
 			);
 		}
 		if (leanApp && name === 'octane-tsrx')
