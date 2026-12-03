@@ -1241,12 +1241,13 @@ function reconcileDeoptChildren(
 			)
 				at++;
 			if (at < unstamped.length && unstamped[at].nodeType === 1) up = at;
-			else if (up < unstamped.length)
-				CURSOR!.fail(
-					process.env.NODE_ENV !== 'production' ? (el as any).__oct_loc : undefined,
-					() => `<${child.type as string}>`,
-					unstamped[up],
-				);
+			else if (up < unstamped.length) {
+				if (process.env.NODE_ENV !== 'production') {
+					CURSOR!.fail((el as any).__oct_loc, () => `<${child.type as string}>`, unstamped[up]);
+				} else {
+					CURSOR!.fail();
+				}
+			}
 		}
 		if (prev === null) {
 			if (up < unstamped.length) prev = unstamped[up++];
@@ -2008,15 +2009,17 @@ export function hostElementBody(d: ElementDescriptor, block: Block): void {
 		// STRUCTURAL mismatch: the server rendered something other than this host element at
 		// the cursor (different tag, a component's `<!--[-->…<!--]-->` range, text, …), or
 		// nothing at all.
-		hydration.fail(
-			process.env.NODE_ENV !== 'production'
-				? (hydration.node === null
-						? (block.parentNode as any).__oct_loc
-						: (hydration.node.parentNode as any)?.__oct_loc) || runtimeHostSiteLoc(block)
-				: undefined,
-			() => `<${String(d.type)}>`,
-			hydration.node,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			hydration.fail(
+				(hydration.node === null
+					? (block.parentNode as any).__oct_loc
+					: (hydration.node.parentNode as any)?.__oct_loc) || runtimeHostSiteLoc(block),
+				() => `<${String(d.type)}>`,
+				hydration.node,
+			);
+		} else {
+			hydration.fail();
+		}
 	}
 	if (
 		el === null ||
@@ -2133,15 +2136,17 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 		}
 		if (hydration !== null) {
 			// STRUCTURAL mismatch, as in hostElementBody.
-			hydration.fail(
-				process.env.NODE_ENV !== 'production'
-					? hydration.node === null
+			if (process.env.NODE_ENV !== 'production') {
+				hydration.fail(
+					hydration.node === null
 						? (block.parentNode as any).__oct_loc
-						: (hydration.node.parentNode as any)?.__oct_loc
-					: undefined,
-				() => `<${tag}>`,
-				hydration.node,
-			);
+						: (hydration.node.parentNode as any)?.__oct_loc,
+					() => `<${tag}>`,
+					hydration.node,
+				);
+			} else {
+				hydration.fail();
+			}
 		}
 		// Client mount. (The tag is FIXED for this block's life — componentSlot
 		// tears down + remounts on a tag change — so no localName re-check.)

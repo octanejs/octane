@@ -66,6 +66,7 @@ import {
 	holdsNativeRead,
 	drainQueuedRefAttaches,
 	drainRegisteredPassivePhase,
+	recordRealWarmMemo,
 } from './engine.js';
 import {
 	scheduleRegisteredPassiveFlush,
@@ -133,7 +134,12 @@ import {
 	detachDeoptTreeRefs,
 } from './activity.js';
 import { JOURNAL_OPS, withRefDetachSuppression } from './commit.js';
-import { publishRegisteredManualFormPending } from './actions.js';
+import {
+	snapshotSubmitDispatch,
+	publishRegisteredManualFormPending,
+	settleSubmitTransition,
+	flushFormResets,
+} from './actions.js';
 import { delegateEvents } from './events.js';
 import {
 	type tryMemoBail,
@@ -450,9 +456,32 @@ export let CONTROLLED_RESTORE_DRIVER: {
 // Install before queued work drains or a submit transition publishes pending status.
 // Keep the call targets stable after installation, including after rollback.
 export let drainControlledSyncs: typeof drainQueuedControlledSyncs = noop;
-export let publishManualFormPending: typeof publishRegisteredManualFormPending = noop;
-export function installManualFormPending(): void {
-	publishManualFormPending = publishRegisteredManualFormPending;
+export let SUBMIT_DISPATCH_DRIVER: {
+	snapshot: typeof snapshotSubmitDispatch;
+	publish: typeof publishRegisteredManualFormPending;
+	settle: typeof settleSubmitTransition;
+} | null = null;
+export function installSubmitDispatchDriver(): void {
+	SUBMIT_DISPATCH_DRIVER ??= {
+		snapshot: snapshotSubmitDispatch,
+		publish: publishRegisteredManualFormPending,
+		settle: settleSubmitTransition,
+	};
+}
+export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;
+export function installFormResetDriver(): void {
+	FORM_RESET_DRIVER = flushFormResets;
+}
+/** Flips true forever on first warm — gates useMemo's ancestor walk so apps
+ * that never warm never pay for it. */
+export let WARM_EVER = false;
+export function markWarmEver(): void {
+	WARM_EVER = true;
+}
+/** Installed when a warm plan registers so apps without warm plans drop recordRealWarmMemo. */
+export let WARM_RECORD: typeof recordRealWarmMemo | null = null;
+export function installWarmRecord(): void {
+	WARM_RECORD = recordRealWarmMemo;
 }
 /** Installed by mountFragmentRef when a Fragment ref is created. */
 export let FRAGMENT_REF_TRAMPOLINE: ((instance: any) => void) | null = null;

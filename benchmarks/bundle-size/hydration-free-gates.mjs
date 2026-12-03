@@ -57,7 +57,6 @@ export const HYDRATION_ONLY_DECLARATIONS = Object.freeze([
 	{ name: 'skipForeign', source: 'runtime.ts' },
 	{ name: 'claimRoots', source: 'runtime.ts' },
 	{ name: 'unclaimedText', source: 'runtime.ts' },
-	{ name: 'framedContent', source: 'runtime.ts' },
 	{ name: 'renderBeforeMismatch', source: 'runtime.ts' },
 	{ name: 'adoptText', source: 'runtime.ts' },
 	{ name: 'settleTexts', source: 'runtime.ts' },

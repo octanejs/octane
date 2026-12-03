@@ -264,8 +264,11 @@ export function forBlock<T>(
 		} else {
 			// The server frames every list, so a hydrating list without its range
 			// finds what the server rendered for something else.
-			if (hydration !== null)
-				hydration.failAt(parentScope, slotKey, 'a list range', anchor ?? hydration.node);
+			if (hydration !== null) {
+				if (process.env.NODE_ENV !== 'production')
+					hydration.failAt(parentScope, slotKey, 'a list range', anchor ?? hydration.node);
+				else hydration.fail();
+			}
 			start = document.createComment('for');
 			// insertBefore(_, null) === appendChild — covers both end-of-parent and
 			// mid-range insertion (when a static sibling follows this @for in mixed
@@ -315,8 +318,11 @@ export function forBlock<T>(
 	// The list's open says which arm the server rendered: items or @empty
 	// (hydration-protocol.ts). A plain range is not a list's.
 	const serverMarkerState = hydration?.markerState(state.start) ?? -1;
-	if (serverMarkerState === -1 && hydration !== null)
-		hydration.failAt(parentScope, slotKey, 'a list range', state.start);
+	if (serverMarkerState === -1 && hydration !== null) {
+		if (process.env.NODE_ENV !== 'production')
+			hydration.failAt(parentScope, slotKey, 'a list range', state.start);
+		else hydration.fail();
+	}
 	// The env tuple refreshes every parent render (the compiled call site
 	// re-evaluates the captured values); item/empty blocks pick it up at
 	// mount and at every survivor re-render below.
@@ -351,13 +357,18 @@ export function forBlock<T>(
 				// The server rendered a populated list where the client renders @empty:
 				// the content inside the @for range is item blocks (`<!--[-->`), not the
 				// @empty body.
-				if (serverMarkerState === 1)
-					hydration.failAt(
-						parentScope,
-						slotKey,
-						'an empty list (@empty)',
-						getNextSibling(state.start),
-					);
+				if (serverMarkerState === 1) {
+					if (process.env.NODE_ENV !== 'production') {
+						hydration.failAt(
+							parentScope,
+							slotKey,
+							'an empty list (@empty)',
+							getNextSibling(state.start),
+						);
+					} else {
+						hydration.fail();
+					}
+				}
 				// The server already rendered the @empty content directly inside the
 				// adopted outer range. The empty body borrows that range and adopts from
 				// its first child; no redundant inner pair is necessary.
@@ -431,7 +442,9 @@ export function forBlock<T>(
 	// Hydrating, the server rendered no items (its open marker says so) where the
 	// client has items.
 	if (!isEmpty && hydration !== null && serverMarkerState === 0) {
-		hydration.failAt(parentScope, slotKey, 'a populated list', getNextSibling(state.start));
+		if (process.env.NODE_ENV !== 'production')
+			hydration.failAt(parentScope, slotKey, 'a populated list', getNextSibling(state.start));
+		else hydration.fail();
 	}
 	const f = flags || 0;
 	let pure = (f & 1) !== 0;
@@ -1160,7 +1173,7 @@ export function mountItemsLinear<T>(
 			let adoptNode: Node | null = null;
 			let anchor: Node | null = state.end;
 			let into = parentNode;
-			if (adoptByKey !== null) {
+			if (HOST_BODY && adoptByKey !== null) {
 				const candidate = adoptByKey.get(key);
 				anchor = null;
 				if (candidate !== undefined && candidate >= 0) {
@@ -1203,7 +1216,7 @@ export function mountItemsLinear<T>(
 				if (ROOT_ROLLBACK && deferRowSuspension(error)) continue;
 				throw error;
 			}
-			if (adoptNode !== null && block.startMarker !== adoptNode)
+			if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
 				(wraps ??= []).push(block, adoptNode);
 			oldItems.set(key, block);
 			block.prevSibling = prev;
@@ -1232,9 +1245,10 @@ export function mountItemsLinear<T>(
 			const block = prev;
 			prev = block.prevSibling;
 			oldItems.delete(block.key);
-			const start = passthroughList ? block.startMarker : null;
-			const end = passthroughList ? block.endMarker : null;
+			const start = hydrating && passthroughList ? block.startMarker : null;
+			const end = hydrating && passthroughList ? block.endMarker : null;
 			const discardOwnedDom =
+				hydrating &&
 				passthroughList &&
 				!(ROOT_ROLLBACK && isSuspenseException(error)) &&
 				!isHostContextRequest(error) &&
@@ -1247,7 +1261,7 @@ export function mountItemsLinear<T>(
 			)
 				discardSignalRetryItem(block, error);
 			else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
-			if (start !== null && end !== null)
+			if (hydrating && start !== null && end !== null)
 				removePassthroughItemRange(parentNode, start, end, discardOwnedDom);
 		}
 		state.head = null;
@@ -2193,16 +2207,18 @@ function mountItem<T>(
 			// The server rendered fewer items than the client, or at the cursor an item
 			// that cannot be this one: a bare item where this one needs a range of its
 			// own, or an item of another tag.
-			hydration.fail(
-				process.env.NODE_ENV !== 'production'
-					? (forSlot.end.parentNode as any)?.__oct_loc
-					: undefined,
-				() =>
-					descriptor && HOST_BODY && isHostDescriptor(item) && !descNeedsBlocks(item)
-						? `<${item.type as string}>`
-						: 'another list item',
-				hydration.node,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				hydration.fail(
+					(forSlot.end.parentNode as any)?.__oct_loc,
+					() =>
+						descriptor && HOST_BODY && isHostDescriptor(item) && !descNeedsBlocks(item)
+							? `<${item.type as string}>`
+							: 'another list item',
+					hydration.node,
+				);
+			} else {
+				hydration.fail();
+			}
 		}
 		const block = hydration.suspend(() =>
 			mountItem(
@@ -2237,7 +2253,7 @@ function mountItem<T>(
 		// means 2000 fewer DOM nodes inside <tbody>, which the browser's
 		// layout/paint walks every time. Big paint win when the slowdown is
 		// "tbody has 3000 children" not "JS is slow".
-		if (adoptNode !== null) {
+		if (HOST_BODY && adoptNode !== null) {
 			// Upgrade adoption on the self-marked path: the adopted raw node IS
 			// the item's single element, already in position — no markers, no
 			// insert. Seed it as both markers AND the block's deoptNode so the
@@ -2304,7 +2320,7 @@ function mountItem<T>(
 	const end = document.createComment('/it');
 	// An adopted row keeps its raw node where it sits (identity, focus and input
 	// state survive): its pair wraps it at commit (placeUpgradedList).
-	if (adoptNode === null) {
+	if (!HOST_BODY || adoptNode === null) {
 		parentNode.insertBefore(start, anchor);
 		parentNode.insertBefore(end, anchor);
 	}
@@ -2321,7 +2337,7 @@ function mountItem<T>(
 	block.forSlot = forSlot;
 	block.key = key;
 	block.itemIndex = index;
-	if (adoptNode !== null) {
+	if (HOST_BODY && adoptNode !== null) {
 		block.deoptNode = adoptNode;
 		preserveRootCreatedDom(block);
 	}

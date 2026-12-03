@@ -40,72 +40,34 @@ export const EVENT_CUSTOM_NATIVE_ONLY = 256;
 // hear them, so listen in capture and emulate React's target→root propagation in
 // dispatchDelegated. This lets an ancestor onPlay/onToggle/onLoad observe an
 // event from its descendant without installing a direct listener on every host.
-const EMULATED_BUBBLING_EVENTS = [
-	'abort',
-	'beforetoggle',
-	'cancel',
-	'canplay',
-	'canplaythrough',
-	'close',
-	'durationchange',
-	'emptied',
-	'encrypted',
-	'ended',
-	'error',
-	'load',
-	'loadeddata',
-	'loadedmetadata',
-	'loadstart',
-	'pause',
-	'play',
-	'playing',
-	'progress',
-	'ratechange',
-	'resize',
-	'seeked',
-	'seeking',
-	'stalled',
-	'suspend',
-	'timeupdate',
-	'toggle',
-	'volumechange',
-	'waiting',
-];
+const wordSet = (words) => new Set(words.split(' '));
 
-const CAPTURE_DELEGATED = /* @__PURE__ */ new Set([
-	'focus',
-	'blur',
-	// `invalid` doesn't bubble either, but React's onInvalid propagates (a form's
-	// onInvalid observes its controls' invalid events) — so it gets the focus/blur
-	// walking treatment, NOT the enter/leave target-only one.
-	'invalid',
-	'pointerenter',
-	'pointerleave',
-	'mouseenter',
-	'mouseleave',
-	// Element `scroll`/`scrollend` don't bubble either. React 17+ made onScroll
-	// NON-bubbling (it fires only on the scrolled element), so they get the
-	// enter/leave target-only treatment below.
-	'scroll',
-	'scrollend',
-	...EMULATED_BUBBLING_EVENTS,
-]);
+const EMULATED_BUBBLING_STR =
+	'abort beforetoggle cancel canplay canplaythrough close durationchange emptied encrypted ended error load loadeddata loadedmetadata loadstart pause play playing progress ratechange resize seeked seeking stalled suspend timeupdate toggle volumechange waiting';
+
+const EMULATED_BUBBLING_EVENTS = /* @__PURE__ */ wordSet(EMULATED_BUBBLING_STR);
+
+// `invalid` doesn't bubble either, but React's onInvalid propagates (a form's
+// onInvalid observes its controls' invalid events) — so it gets the focus/blur
+// walking treatment, NOT the enter/leave target-only one.
+// Element `scroll`/`scrollend` don't bubble either. React 17+ made onScroll
+// NON-bubbling (it fires only on the scrolled element), so they get the
+// enter/leave target-only treatment below.
+const CAPTURE_DELEGATED = /* @__PURE__ */ wordSet(
+	'focus blur invalid pointerenter pointerleave mouseenter mouseleave scroll scrollend ' +
+		EMULATED_BUBBLING_STR,
+);
 // The enter/leave family is dispatched PER ELEMENT by the browser — each
 // entered/left element receives its OWN non-bubbling event — so the delegated
 // dispatcher must fire ONLY the target's handler. Ascending the ancestor chain
 // (the focus/blur treatment) would double-fire ancestors, which receive their own
 // enter/leave events natively. Matches React, where the enter/leave events do not
 // bubble either.
-const TARGET_ONLY_DELEGATED = /* @__PURE__ */ new Set([
-	'pointerenter',
-	'pointerleave',
-	'mouseenter',
-	'mouseleave',
-	// React 17+ parity: onScroll fires on the scrolled element only (no synthetic
-	// bubbling), and ancestors receive their own scroll events natively.
-	'scroll',
-	'scrollend',
-]);
+// React 17+ parity: onScroll fires on the scrolled element only (no synthetic
+// bubbling), and ancestors receive their own scroll events natively.
+const TARGET_ONLY_DELEGATED = /* @__PURE__ */ wordSet(
+	'pointerenter pointerleave mouseenter mouseleave scroll scrollend',
+);
 
 /**
  * Event types whose outermost delegated dispatch is a commit boundary. React's
@@ -127,60 +89,9 @@ const TARGET_ONLY_DELEGATED = /* @__PURE__ */ new Set([
  * ReactDOMEventListener.js — getEventPriority. React's priority classification
  * is separate from its sync-lane microtask flush boundary.
  */
-export const DISCRETE_EVENTS = /* @__PURE__ */ new Set([
-	'auxclick',
-	'beforeblur',
-	'beforeinput',
-	'blur',
-	'cancel',
-	'change',
-	'click',
-	'close',
-	'compositionend',
-	'compositionstart',
-	'compositionupdate',
-	'contextmenu',
-	'copy',
-	'cut',
-	'dblclick',
-	'dragend',
-	'dragstart',
-	'drop',
-	'focus',
-	'focusin',
-	'focusout',
-	'fullscreenchange',
-	'gotpointercapture',
-	'hashchange',
-	'input',
-	'invalid',
-	'keydown',
-	'keypress',
-	'keyup',
-	'lostpointercapture',
-	'mousedown',
-	'mouseup',
-	'paste',
-	'pause',
-	'play',
-	'pointercancel',
-	'pointerdown',
-	'pointerup',
-	'popstate',
-	'ratechange',
-	'reset',
-	'resize',
-	'seeked',
-	'select',
-	'selectionchange',
-	'selectstart',
-	'submit',
-	'textInput',
-	'touchcancel',
-	'touchend',
-	'touchstart',
-	'volumechange',
-]);
+export const DISCRETE_EVENTS = /* @__PURE__ */ wordSet(
+	'auxclick beforeblur beforeinput blur cancel change click close compositionend compositionstart compositionupdate contextmenu copy cut dblclick dragend dragstart drop focus focusin focusout fullscreenchange gotpointercapture hashchange input invalid keydown keypress keyup lostpointercapture mousedown mouseup paste pause play pointercancel pointerdown pointerup popstate ratechange reset resize seeked select selectionchange selectstart submit textInput touchcancel touchend touchstart volumechange',
+);
 
 /**
  * Events whose dispatch can carry a user edit to a form control — React's
@@ -214,6 +125,6 @@ export function delegatedEventFlags(name) {
 			? EVENT_DISABLED_MOUSE
 			: 0) |
 		(name === 'mouseenter' ? EVENT_DISABLED_ENTER : 0) |
-		(name === 'invalid' || EMULATED_BUBBLING_EVENTS.includes(name) ? EVENT_CUSTOM_NATIVE_ONLY : 0)
+		(name === 'invalid' || EMULATED_BUBBLING_EVENTS.has(name) ? EVENT_CUSTOM_NATIVE_ONLY : 0)
 	);
 }

@@ -764,17 +764,19 @@ export class HydrationCapability {
 		for (let node: Node | null = from; node !== end; node = getNextSibling(node)) {
 			if (node === null) return;
 		}
-		this.fail(
-			process.env.NODE_ENV !== 'production'
-				? // A return slot or a list item has no site of its own: name the
-					// returning component, else the list's host.
-					siteLoc(scope, slotKey) ||
-						componentSourceLoc(scope.block.body) ||
-						(end.parentNode as any).__oct_loc
-				: undefined,
-			() => END_OF_CONTENT,
-			from,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			this.fail(
+				// A return slot or a list item has no site of its own: name the
+				// returning component, else the list's host.
+				siteLoc(scope, slotKey) ||
+					componentSourceLoc(scope.block.body) ||
+					(end.parentNode as any).__oct_loc,
+				() => END_OF_CONTENT,
+				from,
+			);
+		} else {
+			this.fail();
+		}
 	}
 
 	/**
@@ -838,12 +840,30 @@ export class HydrationCapability {
 	callOpen(anchor: Node | null, domParent: Node, scope: Scope, slotKey: number): Comment | null {
 		const open = this.resolveOpen(anchor, domParent);
 		if (open !== null) return open;
-		const actual =
-			anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(this, domParent);
-		if (!this.defers) this.failAt(scope, slotKey, 'a component range', actual);
+		if (!this.defers) {
+			if (process.env.NODE_ENV !== 'production') {
+				this.failAt(
+					scope,
+					slotKey,
+					'a component range',
+					anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(this, domParent),
+				);
+			} else {
+				this.fail();
+			}
+		}
 		this.adopting = true;
 		try {
-			this.failAt(scope, slotKey, 'a component range', actual);
+			if (process.env.NODE_ENV !== 'production') {
+				this.failAt(
+					scope,
+					slotKey,
+					'a component range',
+					anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(this, domParent),
+				);
+			} else {
+				this.fail();
+			}
 		} catch (error) {
 			defer(this, error as HydrationMismatch, false);
 			return null;
@@ -863,12 +883,16 @@ export class HydrationCapability {
 	branchOpen(anchor: Node | null, domParent: Node, scope: Scope, slotKey: number): Comment {
 		const open = this.resolveOpen(anchor, domParent);
 		if (open !== null) return open;
-		this.failAt(
-			scope,
-			slotKey,
-			'a branch range',
-			anchor !== null && anchor !== scope.block.endMarker ? anchor : this.node,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			this.failAt(
+				scope,
+				slotKey,
+				'a branch range',
+				anchor !== null && anchor !== scope.block.endMarker ? anchor : this.node,
+			);
+		} else {
+			this.fail();
+		}
 	}
 
 	markerState(node: Node): -1 | 0 | 1 {
@@ -880,7 +904,7 @@ export class HydrationCapability {
 	 * repaired here: the nearest fallback owner discards its server DOM and
 	 * renders on the client (see HydrationMismatch), as React does.
 	 */
-	fail(loc: string | undefined, expected: () => string, actual: Node | null): never {
+	fail(loc?: string, expected?: () => string, actual?: Node | null): never {
 		// A deferred mismatch comes first in React's order: it is the one reported.
 		if (this.deferred !== null && !this.adopting) claimDeferred(this);
 		const error = new HydrationMismatch();
@@ -889,8 +913,8 @@ export class HydrationCapability {
 			// render reaches it (claimDeferred).
 			const message = warnHydrationStructuralMismatch(
 				loc || componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile,
-				expected(),
-				describeHydrationNode(actual),
+				expected!(),
+				describeHydrationNode(actual ?? null),
 				!this.adopting,
 			);
 			if (this.adopting) error.warning = message;
@@ -966,11 +990,15 @@ export class HydrationCapability {
 			return true;
 		}
 		if (equal) return true;
-		this.fail(
-			loc || (host as any)?.__oct_loc,
-			() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
-			node,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			this.fail(
+				loc || (host as any)?.__oct_loc,
+				() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
+				node,
+			);
+		} else {
+			this.fail();
+		}
 	}
 
 	/**
@@ -1106,7 +1134,10 @@ export class HydrationCapability {
 	 * one a binding writes: the server rendered fewer nodes there than the client.
 	 */
 	adopts(el: Element | null): void {
-		if (el === null) this.fail(undefined, () => 'an element', null);
+		if (el === null) {
+			if (process.env.NODE_ENV !== 'production') this.fail(undefined, () => 'an element', null);
+			else this.fail();
+		}
 	}
 }
 
@@ -1255,26 +1286,27 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 				h.node = end;
 				return true;
 			}
-			return h.fail(
-				process.env.NODE_ENV !== 'production'
-					? // A return slot or a list item has no site of its own: name the
-						// returning component, else the list's host.
-						siteLoc(scope, slotKey) ||
-							componentSourceLoc(scope.block.body) ||
-							(end.parentNode as any)?.__oct_loc
-					: undefined,
-				() =>
-					type !== null
-						? matches
-							? `the end of <${type}>`
-							: `<${type}>`
-						: list?.items.length === 0
-							? 'nothing'
-							: list !== null
-								? 'a renderable list range'
-								: 'a portal',
-				matches ? getNextSibling(first) : first === end ? null : first,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				return h.fail(
+					// A return slot or a list item has no site of its own: name the
+					// returning component, else the list's host.
+					siteLoc(scope, slotKey) ||
+						componentSourceLoc(scope.block.body) ||
+						(end.parentNode as any)?.__oct_loc,
+					() =>
+						type !== null
+							? matches
+								? `the end of <${type}>`
+								: `<${type}>`
+							: list?.items.length === 0
+								? 'nothing'
+								: list !== null
+									? 'a renderable list range'
+									: 'a portal',
+					matches ? getNextSibling(first) : first === end ? null : first,
+				);
+			}
+			return h.fail();
 		},
 		rejectServerText(h, scope, slotKey, parent, end, value, list) {
 			const text = h.node;
@@ -1290,20 +1322,22 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 				getNextSibling(text) !== end
 			)
 				return;
-			h.fail(
-				process.env.NODE_ENV !== 'production'
-					? siteLoc(scope, slotKey) ||
-							componentSourceLoc(scope.block.body) ||
-							(parent as any).__oct_loc
-					: undefined,
-				() =>
-					list
-						? 'a renderable list range'
-						: (value as any).$$kind === PORTAL_TAG
-							? 'a portal'
-							: `<${(value as ElementDescriptor).type as string}>`,
-				text,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				h.fail(
+					siteLoc(scope, slotKey) ||
+						componentSourceLoc(scope.block.body) ||
+						(parent as any).__oct_loc,
+					() =>
+						list
+							? 'a renderable list range'
+							: (value as any).$$kind === PORTAL_TAG
+								? 'a portal'
+								: `<${(value as ElementDescriptor).type as string}>`,
+					text,
+				);
+			} else {
+				h.fail();
+			}
 		},
 		buildsList(h, slot) {
 			const list = slot.forSlot!;
@@ -1315,12 +1349,17 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 			const first = getNextSibling(state.start!)!;
 			if (str !== '' && first.nodeType === 3)
 				h.settle(state.end!, scope, slotKey, getNextSibling(first));
-			else if (first !== state.end)
-				h.fail(
-					process.env.NODE_ENV !== 'production' ? siteLoc(scope, slotKey) : undefined,
-					() => (str === '' ? 'nothing' : `text ${JSON.stringify(str)}`),
-					first,
-				);
+			else if (first !== state.end) {
+				if (process.env.NODE_ENV !== 'production') {
+					h.fail(
+						siteLoc(scope, slotKey),
+						() => (str === '' ? 'nothing' : `text ${JSON.stringify(str)}`),
+						first,
+					);
+				} else {
+					h.fail();
+				}
+			}
 		},
 		rootSlot(h, anchor, value, list) {
 			const cursor = h.node;
@@ -1333,11 +1372,15 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 				(typeof value === 'string' && cursor?.nodeType === 3)
 			)
 				return;
-			h.fail(
-				process.env.NODE_ENV !== 'production' ? componentSourceLoc(h.rootBlock.body) : undefined,
-				() => (list ? 'a renderable list range' : 'a renderable root'),
-				cursor,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				h.fail(
+					componentSourceLoc(h.rootBlock.body),
+					() => (list ? 'a renderable list range' : 'a renderable root'),
+					cursor,
+				);
+			} else {
+				h.fail();
+			}
 		},
 		keepsServerContent(el) {
 			if (!isHydrationSuppressed(el) || (el as Element).localName === 'textarea') return false;
@@ -1377,7 +1420,8 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 			if (stale !== null && !textarea) {
 				if (ELEMENT_DESCRIPTORS && isElementDescriptor(value) && !isHostDescriptor(value))
 					renderBeforeMismatch(h, el, render);
-				h.fail(loc, () => 'a renderable range', stale);
+				if (process.env.NODE_ENV !== 'production') h.fail(loc, () => 'a renderable range', stale);
+				else h.fail();
 			}
 			// A textarea's text past its first node leaves at commit.
 			if (stale !== null && getNextSibling(stale) !== null)
@@ -1391,7 +1435,10 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 			let shows = built !== null && built.frag !== null && showsContent(built.frag);
 			for (let i = 0; runs !== undefined && i < runs.length && !shows; i += 3)
 				shows = runs[i] === placeRun && showsContent(runs[i + 1]);
-			if (shows || showsContent(el)) h.fail(loc, () => 'a renderable range', null);
+			if (shows || showsContent(el)) {
+				if (process.env.NODE_ENV !== 'production') h.fail(loc, () => 'a renderable range', null);
+				else h.fail();
+			}
 		},
 	};
 }
@@ -1426,16 +1473,20 @@ export function createHydrationOptionalDom(): HydrationOptionalDom {
 	return {
 		deoptMismatch(h, el, child, extra = null) {
 			if (h.depth !== 0 || el.localName === 'noscript') return;
-			h.fail(
-				process.env.NODE_ENV !== 'production' ? (el as any).__oct_loc : undefined,
-				() =>
-					extra !== null
-						? `the end of <${el.localName}>`
-						: isHostDescriptor(child)
-							? `<${String((child as ElementDescriptor).type)}>`
-							: `text ${JSON.stringify(String(child))}`,
-				extra,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				h.fail(
+					(el as any).__oct_loc,
+					() =>
+						extra !== null
+							? `the end of <${el.localName}>`
+							: isHostDescriptor(child)
+								? `<${String((child as ElementDescriptor).type)}>`
+								: `text ${JSON.stringify(String(child))}`,
+					extra,
+				);
+			} else {
+				h.fail();
+			}
 		},
 		htextSwap(h, posNode, text) {
 			// The server's stand-in for an empty sibling hole (ssrTextSlot). Swap it for
@@ -1450,12 +1501,17 @@ export function createHydrationOptionalDom(): HydrationOptionalDom {
 			}
 			// An element where the server's text belongs is a structural difference,
 			// which suppressHydrationWarning never keeps.
-			if (posNode !== null && posNode.nodeType === 1)
-				h.fail(
-					(host as any)?.__oct_loc,
-					() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
-					posNode,
-				);
+			if (posNode !== null && posNode.nodeType === 1) {
+				if (process.env.NODE_ENV !== 'production') {
+					h.fail(
+						(host as any)?.__oct_loc,
+						() => (text === '' ? 'nothing' : `text ${JSON.stringify(text)}`),
+						posNode,
+					);
+				} else {
+					h.fail();
+				}
+			}
 			if (posNode !== null && posNode.nodeType === 3) {
 				const server = (posNode as Text).nodeValue;
 				// A client-built template's `<!>` reads as the server's empty slot,
@@ -1924,7 +1980,8 @@ function adopt(
 	// child of a newly populated fragment. Build fresh descendants without
 	// consuming that boundary, so its owner can advance the outer cursor.
 	if (isFragment && isBlockClose(cursor)) {
-		h.fail(loc, () => 'a non-empty fragment', cursor);
+		if (process.env.NODE_ENV !== 'production') h.fail(loc, () => 'a non-empty fragment', cursor);
+		else h.fail();
 	}
 	// A synthetic fragment wrapper has no server counterpart. At a root, compare
 	// its logical static roots before returning the virtual adoption view; otherwise
@@ -1933,54 +1990,52 @@ function adopt(
 	if (isFragment && claimsRoot) {
 		if (template === null) template = resolveLazyTemplate(lazy!);
 		if (!fragmentRoots(h, template, cursor, loc, partialStyles)) {
-			const fragment = template;
-			h.fail(
-				process.env.NODE_ENV !== 'production' ? componentSourceLoc(h.rootBlock.body) : undefined,
-				() =>
-					process.env.NODE_ENV !== 'production'
-						? `a fragment starting with ${describeHydrationNode(getFirstChild(fragment))}`
-						: '',
-				cursor,
-			);
+			if (process.env.NODE_ENV !== 'production') {
+				const fragment = template;
+				h.fail(
+					componentSourceLoc(h.rootBlock.body),
+					() => `a fragment starting with ${describeHydrationNode(getFirstChild(fragment))}`,
+					cursor,
+				);
+			} else {
+				h.fail();
+			}
 		}
 	}
 	if (cursor === null) {
-		h.fail(
-			loc,
-			() =>
-				process.env.NODE_ENV !== 'production'
-					? describeHydrationNode(template ?? resolveLazyTemplate(lazy!))
-					: '',
-			null,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			h.fail(loc, () => describeHydrationNode(template ?? resolveLazyTemplate(lazy!)), null);
+		} else {
+			h.fail();
+		}
 	}
 	if (
 		!isFragment &&
 		(template !== null ? !hydrationNodeMatches(cursor, template) : !lazyRootMatches(cursor, lazy!))
 	) {
 		const match = skipForeign(h, cursor, template, lazy);
-		if (match === null)
-			h.fail(
-				loc,
-				() =>
-					process.env.NODE_ENV !== 'production'
-						? describeHydrationNode(template ?? resolveLazyTemplate(lazy!))
-						: '',
-				cursor,
-			);
+		if (match === null) {
+			if (process.env.NODE_ENV !== 'production') {
+				h.fail(loc, () => describeHydrationNode(template ?? resolveLazyTemplate(lazy!)), cursor);
+			} else {
+				h.fail();
+			}
+		}
 		h.node = cursor = match;
 	}
 	// The compiled walk descends into the root's children: where it would find
 	// no element, the server rendered fewer nodes than the template has.
-	if (!isFragment && rootWalkMisses(cursor, template, lazy))
-		h.fail(
-			loc,
-			() =>
-				process.env.NODE_ENV !== 'production'
-					? describeHydrationNode(firstElementChild(template ?? resolveLazyTemplate(lazy!)))
-					: '',
-			getFirstChild(cursor),
-		);
+	if (!isFragment && rootWalkMisses(cursor, template, lazy)) {
+		if (process.env.NODE_ENV !== 'production') {
+			h.fail(
+				loc,
+				() => describeHydrationNode(firstElementChild(template ?? resolveLazyTemplate(lazy!))),
+				getFirstChild(cursor),
+			);
+		} else {
+			h.fail();
+		}
+	}
 	if (isFragment) {
 		// A nested fragment has no server wrapper, so its first logical root must
 		// be the cursor itself, or follow the server forms of its leading holes.
@@ -1998,15 +2053,16 @@ function adopt(
 			if (cursor !== h.claimFrom || claimRoots(h, cursor, template ?? lazy!) || claimsRoot)
 				return { __oct_vfrag: true, firstChild: cursor } as unknown as Node;
 		}
-		const fragment = template ?? resolveLazyTemplate(lazy!);
-		h.fail(
-			loc,
-			() =>
-				process.env.NODE_ENV !== 'production'
-					? `a fragment starting with ${describeHydrationNode(getFirstChild(fragment))}`
-					: '',
-			cursor,
-		);
+		if (process.env.NODE_ENV !== 'production') {
+			const fragment = template ?? resolveLazyTemplate(lazy!);
+			h.fail(
+				loc,
+				() => `a fragment starting with ${describeHydrationNode(getFirstChild(fragment))}`,
+				cursor,
+			);
+		} else {
+			h.fail();
+		}
 	}
 	if (process.env.NODE_ENV !== 'production' && template !== null)
 		unpatchedStatics(h, cursor, template, loc, partialStyles, '');
@@ -2103,13 +2159,17 @@ function unclaimedText(
 	text: string | null,
 	loc?: string,
 ): never {
-	h.fail(
-		loc || (el as any).__oct_loc,
-		() =>
-			text === null ? END_OF_CONTENT : text === '' ? 'nothing' : `text ${JSON.stringify(text)}`,
-		// Name a server range by the content it frames: its first element.
-		isBlockOpen(from) ? framedContent(h, from) : from,
-	);
+	if (process.env.NODE_ENV !== 'production') {
+		h.fail(
+			loc || (el as any).__oct_loc,
+			() =>
+				text === null ? END_OF_CONTENT : text === '' ? 'nothing' : `text ${JSON.stringify(text)}`,
+			// Name a server range by the content it frames: its first element.
+			isBlockOpen(from) ? framedContent(h, from) : from,
+		);
+	} else {
+		h.fail();
+	}
 }
 
 /** The first element in the server range `open` starts, else its first node. */
@@ -2161,12 +2221,17 @@ export function settleTexts(h: HydrationCapability): void {
 	if (texts !== null) {
 		h.pendingTexts = null;
 		for (const [node, { server, loc, text }] of texts) {
-			if (text !== server && !matchesParsedText(node.parentNode, server, text))
-				h.fail(
-					loc || (node.parentNode as any)?.__oct_loc,
-					() => `text ${JSON.stringify(text)}`,
-					document.createTextNode(server ?? ''),
-				);
+			if (text !== server && !matchesParsedText(node.parentNode, server, text)) {
+				if (process.env.NODE_ENV !== 'production') {
+					h.fail(
+						loc || (node.parentNode as any)?.__oct_loc,
+						() => `text ${JSON.stringify(text)}`,
+						document.createTextNode(server ?? ''),
+					);
+				} else {
+					h.fail();
+				}
+			}
 		}
 	}
 	if (process.env.NODE_ENV !== 'production') {

@@ -28,7 +28,7 @@ import {
 	validateNativeReadWitness,
 } from '../signals/native-read-collector.js';
 import type { HookSlot, Scope, Block } from './types.js';
-import { resolveSlot, ensureHydrationUseSeeds } from './drivers.js';
+import { resolveSlot, ensureHydrationUseSeeds, WARM_EVER, installWarmRecord } from './drivers.js';
 import {
 	beginNativeReadWitness,
 	finishNativeReadWitness,
@@ -40,7 +40,6 @@ import {
 	getRootRenderRetryKey,
 	CURRENT_WARM,
 	CURRENT_WARM_CLAIMS,
-	WARM_EVER,
 	runActiveWarmPlans,
 	publishNativeMemoEntry,
 } from './engine.js';
@@ -364,7 +363,10 @@ function useBatchImpl(items: any[], warm?: () => void): void {
 	// the active render stack. It is intentionally lazy — a fully synchronous
 	// tree neither walks its children nor allocates a warm cache.
 	if (items.length === 0) {
-		if (warm !== undefined) ACTIVE_WARM_PLANS.push(CURRENT_BLOCK!, warm, undefined);
+		if (warm !== undefined) {
+			installWarmRecord();
+			ACTIVE_WARM_PLANS.push(CURRENT_BLOCK!, warm, undefined);
+		}
 		return;
 	}
 	// Hydrating: every use() adopts a server seed synchronously — nothing to
@@ -444,6 +446,7 @@ export function registerWarmPlan(fn: (props: any) => void, props: any): void {
 	// This must register before the first descendant suspends, even in an app
 	// that has never warmed. The enclosing render's checkpoint drops the registration
 	// on normal return, suspension, and rollback.
+	installWarmRecord();
 	ACTIVE_WARM_PLANS.push(CURRENT_BLOCK!, fn, props);
 }
 
