@@ -1,7 +1,5 @@
 import 'octane/signals';
-import { useLayoutEffect } from 'octane';
 import { answer$, answerActivity$, answerComplete$, retryResponse, selection$ } from './State.tsrx';
-import { recordActivation } from './measurements.ts';
 import type { AnswerFrame } from './types.ts';
 
 function Transcript({ frame }: { frame: AnswerFrame }) @{
@@ -54,9 +52,12 @@ function Transcript({ frame }: { frame: AnswerFrame }) @{
 
 export function Conversation() @{
 	'use dom bindings';
-	// SCOPED-EFFECTS-TRIAL: island-activation telemetry; binding views accept no primitive and binding islands never call Hydrate onHydrated.
-	useLayoutEffect(() => recordActivation('answer'), []);
-	<section class="conversation" aria-label="Conversation" data-complete={answerComplete$}>
+	<section
+		class="conversation"
+		data-region="answer"
+		aria-label="Conversation"
+		data-complete={answerComplete$}
+	>
 		<header class="panel-header">
 			<h2>Conversation</h2>
 			<button type="button">Activate conversation</button>

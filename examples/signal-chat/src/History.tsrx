@@ -1,13 +1,9 @@
 import 'octane/signals';
-import { useLayoutEffect } from 'octane';
-import { recordActivation } from './measurements.ts';
 import { history$ } from './State.tsrx';
 
 export function History() @{
 	'use dom bindings';
-	// SCOPED-EFFECTS-TRIAL: island-activation telemetry; binding views accept no primitive and binding islands never call Hydrate onHydrated.
-	useLayoutEffect(() => recordActivation('history'), []);
-	<section class="history" aria-label="Recent conversations">
+	<section class="history" data-region="history" aria-label="Recent conversations">
 		<header class="panel-header">
 			<h2>Recent chats</h2>
 			<button type="button">Activate history</button>

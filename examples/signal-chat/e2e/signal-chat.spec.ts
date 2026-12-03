@@ -568,6 +568,12 @@ test('configured deferred and eager runs download evidence for the selected work
 				generation: 0,
 			}),
 		);
+		// Each island's octane:hydrated event records its activation.
+		for (const region of ['answer', 'history', 'tools']) {
+			expect(capture.browser.observations).toContainEqual(
+				expect.objectContaining({ event: 'activated', region }),
+			);
+		}
 		for (const channel of ['answer', 'history', 'tools']) {
 			const events = capture.server.events.filter((event) => event.channel === channel);
 			expect(

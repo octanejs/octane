@@ -59,11 +59,20 @@ export function installCapture() {
 		}
 	};
 	document.addEventListener('input', input, true);
+	// Each independent island fires this once its first commit has run.
+	const hydrated = (event: Event) => {
+		const region = (event.target as Element)
+			.querySelector('[data-region]')
+			?.getAttribute('data-region');
+		if (region) recordActivation(region);
+	};
+	document.addEventListener('octane:hydrated', hydrated);
 	record({ at: performance.now(), event: 'observer-installed' });
 	inspect();
 	stopCapture = () => {
 		observer.disconnect();
 		document.removeEventListener('input', input, true);
+		document.removeEventListener('octane:hydrated', hydrated);
 		stopCapture = undefined;
 	};
 }
