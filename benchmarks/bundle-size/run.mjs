@@ -293,12 +293,23 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'PlainComputed', source: 'signals/graph.ts' },
 	{ name: 'EffectNode', source: 'signals/graph.ts' },
 	{ name: 'updatePlain', source: 'signals/graph.ts' },
+	{ name: 'encodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'PresentationAdoptionMiss', source: 'runtime.ts' },
+	{ name: 'claimBindingHandoff', source: 'dom-binding-handoff.ts' },
+	{ name: 'parseSeedJson', source: 'runtime.ts' },
+	{ name: 'createHydrationUseSeeds', source: 'runtime.ts' },
+	{ name: 'createHydrationChildSlots', source: 'runtime.ts' },
+	{ name: 'createHydrationOptionalDom', source: 'runtime.ts' },
+	{ name: 'restampCtxDeps', source: 'runtime.ts' },
+	{ name: 'ctxDirectChanged', source: 'runtime.ts' },
+	{ name: 'reconnectBailedEffects', source: 'runtime.ts' },
+	{ name: 'scopeSignalOwner', source: 'runtime.ts' },
 	...HOST_DESCRIPTOR_PROPS,
 ];
 const SHELL_CLIENT_ONLY_EXCLUDED = [
-	{ name: 'encodeSignalValue', source: 'data-encoding.ts' },
 	{ name: 'snapshotSignalValue', source: 'data-encoding.ts' },
 	{ name: 'decodeSignalValue', source: 'data-encoding.ts' },
+	{ name: 'renderPassthroughTry', source: 'runtime.ts' },
 ];
 const shellHostRanges = resolveDeclarationRanges(
 	(source) => fs.readFileSync(path.resolve(__dirname, '../../packages/octane/src', source), 'utf8'),
@@ -486,7 +497,8 @@ for (const set of SETS)
 				? 'no-runtime-module'
 				: (runtimeExports.includes('__createVoidRoot') ||
 							runtimeExports.includes('__createVoidRootDefaultOptions') ||
-							runtimeExports.includes('__hydrateVoidRoot')) &&
+							runtimeExports.includes('__hydrateVoidRoot') ||
+							runtimeExports.includes('__hydrateVoidRootDefaultOptions')) &&
 					  !runtimeExports.includes('createRoot') &&
 					  !runtimeExports.includes('hydrateRoot')
 					? 'specialized'
@@ -522,17 +534,6 @@ for (const set of SETS)
 		entry.meta.files.push(...files.map((f) => ({ ...f, set: px || 'js' })));
 	}
 
-if (selected('octane-tsrx')) {
-	const unseen = creatorInstalledRanges
-		.map(({ name }) => name)
-		.filter((name) => ![...creatorInstalledControls.values()].some((kept) => kept.has(name)));
-	assert.deepEqual(
-		unseen,
-		[],
-		'no Octane control build retains these creator-installed declarations; update their reachability check',
-	);
-}
-
 // The metaframework entry is absent from the SPA sets above. Keep this real
 // application's normal chunking, and count every emitted client JS asset,
 // including deferred chunks. Server output is excluded from these client totals.
@@ -562,6 +563,7 @@ if (selected('octane-tsrx')) {
 		build: { minify: VITE_MINIFY, target: 'esnext', sourcemap: 'hidden' },
 	});
 	const clientDir = path.join(appRoot, 'dist/client');
+	creatorInstalledControls.set('wayfinder', retainedIn(clientDir, creatorInstalledRanges));
 	const entry = byName.get('octane-tsrx');
 	const totals = { raw: 0, gzip: 0, brotli: 0 };
 	for (const file of walk(clientDir)) {
@@ -592,6 +594,14 @@ if (selected('octane-tsrx')) {
 		entry.ops['wayfinder_js_' + metric] = val(bytes);
 	}
 	console.log(`  wayfinder: total gz ${totals.gzip}`);
+	const unseen = creatorInstalledRanges
+		.map(({ name }) => name)
+		.filter((name) => ![...creatorInstalledControls.values()].some((kept) => kept.has(name)));
+	assert.deepEqual(
+		unseen,
+		[],
+		'no Octane control build retains these creator-installed declarations; update their reachability check',
+	);
 }
 
 // Real SPA consumers keep their normal chunking. The second minifier reports

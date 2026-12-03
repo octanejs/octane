@@ -58,7 +58,6 @@ import {
 	retireDetachedBindingLeases,
 	unmountPresentationRefs,
 	releaseRootLeases,
-	acceptHydrationHostEvents,
 	refAttachQueue,
 	upgradeTransitionBlock,
 	adoptTransitionQueue,
@@ -120,6 +119,7 @@ import {
 } from './roots.js';
 import {
 	PresentationAdoptionMiss,
+	retryPresentationMiss,
 	presentationMiss,
 	currentPresentations,
 	retryPresentations,
@@ -163,6 +163,16 @@ import {
 	restoreControlledStates,
 	maybeEnqueueRestore,
 } from './forms.js';
+import {
+	type HydrationUseSeeds,
+	type HydrationChildSlots,
+	type HydrationOptionalDom,
+	type HydrationSuspense,
+	createHydrationUseSeeds,
+	createHydrationChildSlots,
+	createHydrationOptionalDom,
+	createHydrationSuspense,
+} from './hydration.js';
 import { installRootRollback } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
@@ -525,10 +535,17 @@ export let SIGNAL_COMMIT_RETRY: typeof retryPendingCommit | null = null;
  * of the driver, so that hydrating bundles without binding views keep none.
  */
 export interface HydrationDriver {
-	/** Publish resumed-arm handlers before a root's mutation callbacks. */
-	acceptHostEvents: typeof acceptHydrationHostEvents;
 	/** A commit's accepted native-signal adoptions end after its layout phase. */
 	releaseNativeAdoptions(): void;
+}
+export let HYDRATION_DRIVER: HydrationDriver | null = null;
+
+/**
+ * Early-binding presentation handoff work. Installed only when a hydrateRoot
+ * call passes `bindingLeases` or `controlLeases`, so default-options hydrating
+ * apps drop the presentation-handoff and lease-teardown machinery.
+ */
+export interface PresentationHydrationDriver {
 	/** Whether every early presentation a capture prepared is still current. */
 	currentPresentations(capture: OffscreenCapture): boolean;
 	retryPresentations(capture: OffscreenCapture): void;
@@ -541,12 +558,73 @@ export interface HydrationDriver {
 	/** An unmounted root ends its control and binding leases. */
 	releaseRootLeases(owner: RootRenderOwner, root: Block | null): void;
 	isPresentationMiss(error: unknown): error is PresentationAdoptionMiss;
+	retryPresentationMiss: typeof retryPresentationMiss;
 	/** An early presentation refuses its takeover (PresentationAdoptionMiss). */
 	presentationMiss(retry?: boolean): never;
 	/** The lease's range a binding text or slot of an early presentation adopts. */
 	presentationRange: typeof presentationRange;
 }
-export let HYDRATION_DRIVER: HydrationDriver | null = null;
+export let PRESENTATION_HYDRATION_DRIVER: PresentationHydrationDriver | null = null;
+export function installPresentationHydrationDriver(): void {
+	PRESENTATION_HYDRATION_DRIVER ??= {
+		currentPresentations,
+		retryPresentations,
+		retireDetachedBindingLeases,
+		unmountPresentationRefs,
+		withRefDetachSuppression,
+		releaseRootLeases,
+		isPresentationMiss: (error): error is PresentationAdoptionMiss =>
+			error instanceof PresentationAdoptionMiss,
+		retryPresentationMiss,
+		presentationMiss,
+		presentationRange,
+	};
+}
+
+/** Set by `<Hydrate>` when discarded server nodes must be tracked for intent replay. */
+export let HYDRATE_DISCARD_TRACKING = false;
+export function enableHydrateDiscardTracking(): void {
+	HYDRATE_DISCARD_TRACKING = true;
+}
+
+// Double-keyed feature hydration sub-drivers. `installHydrationDriver()` (only
+// reachable from hydration entry points) supplies each factory, while each
+// feature module calls `ensureHydration*()` behind its hydration guard:
+// - Client-only bundles (Vite & esbuild) never reach `installHydrationDriver()`,
+//   so they drop every hydration factory body completely.
+// - Hydrating bundles without a feature (Vite/oxc) never call its `ensure*()`,
+//   so its `_USED` flag is never written and oxc folds its factory to `null`.
+let HYDRATION_USE_SEEDS_FACTORY: (() => HydrationUseSeeds) | null = null;
+let HYDRATION_USE_SEEDS_USED = false;
+export let HYDRATION_USE_SEEDS: HydrationUseSeeds | null = null;
+export function ensureHydrationUseSeeds(): HydrationUseSeeds {
+	HYDRATION_USE_SEEDS_USED = true;
+	return (HYDRATION_USE_SEEDS ??= HYDRATION_USE_SEEDS_FACTORY!());
+}
+
+let HYDRATION_CHILD_SLOTS_FACTORY: (() => HydrationChildSlots) | null = null;
+let HYDRATION_CHILD_SLOTS_USED = false;
+export let HYDRATION_CHILD_SLOTS: HydrationChildSlots | null = null;
+export function ensureHydrationChildSlots(): HydrationChildSlots {
+	HYDRATION_CHILD_SLOTS_USED = true;
+	return (HYDRATION_CHILD_SLOTS ??= HYDRATION_CHILD_SLOTS_FACTORY!());
+}
+
+let HYDRATION_OPTIONAL_DOM_FACTORY: (() => HydrationOptionalDom) | null = null;
+let HYDRATION_OPTIONAL_DOM_USED = false;
+export let HYDRATION_OPTIONAL_DOM: HydrationOptionalDom | null = null;
+export function ensureHydrationOptionalDom(): HydrationOptionalDom {
+	HYDRATION_OPTIONAL_DOM_USED = true;
+	return (HYDRATION_OPTIONAL_DOM ??= HYDRATION_OPTIONAL_DOM_FACTORY!());
+}
+
+let HYDRATION_SUSPENSE_FACTORY: (() => HydrationSuspense) | null = null;
+let HYDRATION_SUSPENSE_USED = false;
+export let HYDRATION_SUSPENSE: HydrationSuspense | null = null;
+export function ensureHydrationSuspense(): HydrationSuspense {
+	HYDRATION_SUSPENSE_USED = true;
+	return (HYDRATION_SUSPENSE ??= HYDRATION_SUSPENSE_FACTORY!());
+}
 
 // Only root entry points whose ABI permits options install this. Besides
 // registering callbacks, its presence means a root may have an explicit signal
@@ -814,19 +892,16 @@ export function installHydrationDriver(): void {
 	installCapture();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {
-		acceptHostEvents: acceptHydrationHostEvents,
 		releaseNativeAdoptions,
-		currentPresentations,
-		retryPresentations,
-		retireDetachedBindingLeases,
-		unmountPresentationRefs,
-		withRefDetachSuppression,
-		releaseRootLeases,
-		isPresentationMiss: (error): error is PresentationAdoptionMiss =>
-			error instanceof PresentationAdoptionMiss,
-		presentationMiss,
-		presentationRange,
 	};
+	HYDRATION_USE_SEEDS_FACTORY ??= () =>
+		HYDRATION_USE_SEEDS_USED ? createHydrationUseSeeds() : null!;
+	HYDRATION_CHILD_SLOTS_FACTORY ??= () =>
+		HYDRATION_CHILD_SLOTS_USED ? createHydrationChildSlots() : null!;
+	HYDRATION_OPTIONAL_DOM_FACTORY ??= () =>
+		HYDRATION_OPTIONAL_DOM_USED ? createHydrationOptionalDom() : null!;
+	HYDRATION_SUSPENSE_FACTORY ??= () =>
+		HYDRATION_SUSPENSE_USED ? createHydrationSuspense() : null!;
 }
 
 let activityRefCreated: ((block: Block, target: Element | FragmentInstance) => void) | null = null;

@@ -3591,7 +3591,8 @@ test('same-file root optimization proves complete lifetimes across bindings and 
 		);
 		const specialized =
 			imports.has(helper) ||
-			(helper === '__createVoidRoot' && imports.has('__createVoidRootDefaultOptions'));
+			(helper === '__createVoidRoot' && imports.has('__createVoidRootDefaultOptions')) ||
+			(helper === '__hydrateVoidRoot' && imports.has('__hydrateVoidRootDefaultOptions'));
 		assert.equal(specialized, selected, source + JSON.stringify(options));
 		checked++;
 	};

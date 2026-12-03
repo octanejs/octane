@@ -13479,10 +13479,9 @@ function compileInternal(
 		// a late COW rewrite must not replace nodes inside those bodies.
 		const skip = (node) => node.type === 'JSXCodeBlock' || components.has(node);
 		const callees = new Map(
-			findDefaultOptionsRootCalls(ast, { factories: rootFactories, skip }).map((callee) => [
-				callee,
-				'__createRootDefaultOptions',
-			]),
+			findDefaultOptionsRootCalls(ast, { factories: rootFactories, skip }).map(
+				({ callee, helper }) => [callee, helper],
+			),
 		);
 		let loweredElements = null;
 		if (

@@ -28,7 +28,7 @@ import {
 	validateNativeReadWitness,
 } from '../signals/native-read-collector.js';
 import type { HookSlot, Scope, Block } from './types.js';
-import { resolveSlot } from './drivers.js';
+import { resolveSlot, ensureHydrationUseSeeds } from './drivers.js';
 import {
 	beginNativeReadWitness,
 	finishNativeReadWitness,
@@ -130,14 +130,17 @@ function hasExternalHydrationOwner(thenable: PromiseLike<unknown>): boolean {
 
 /** Compiler-owned direct use() creations consult their server-proven site outcome first. */
 export function seedOrCreate<T>(site: string, factory: () => T): T {
-	const hydration = hydrating && HYDRATION_PASS!.consumesSeeds() ? HYDRATION_PASS : null;
-	const sites =
-		hydration === null || hydration.seeds === null
-			? undefined
-			: (hydration.seeds as HydrationSeedArray)[HYDRATION_SITE_EVENTS];
-	if (sites === undefined) return factory();
-	SEED_SITES = SEED_SITE_DRIVER;
-	return seedSite(sites, hydration!.seedCursor, site, factory);
+	const hydration = hydrating ? HYDRATION_PASS : null;
+	if (hydration !== null) {
+		const useSeeds = ensureHydrationUseSeeds();
+		const seeds = useSeeds.consumesSeeds(hydration) ? useSeeds.seeds(hydration) : null;
+		const sites = seeds === null ? undefined : (seeds as HydrationSeedArray)[HYDRATION_SITE_EVENTS];
+		if (sites !== undefined) {
+			SEED_SITES = SEED_SITE_DRIVER;
+			return seedSite(sites, hydration.seedCursor, site, factory);
+		}
+	}
+	return factory();
 }
 
 export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = false): T {
@@ -152,14 +155,19 @@ export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = f
 	// the same render order the server produced them in) and mark the thenable
 	// fulfilled, so this render and every later one return synchronously — no
 	// re-suspend, no client re-fetch. Folds out for client-only builds.
-	const hydration = hydrating && HYDRATION_PASS!.consumesSeeds() ? HYDRATION_PASS : null;
-	if (
-		hydration !== null &&
-		hydration.seeds !== null &&
-		hydration.seedCursor < hydration.seeds.length &&
-		!hasExternalHydrationOwner(thenable)
-	) {
-		return hydration.useSeed(thenable, state, idx, replaceOnResume);
+	const hydration = hydrating ? HYDRATION_PASS : null;
+	if (hydration !== null) {
+		const useSeeds = ensureHydrationUseSeeds();
+		if (useSeeds.consumesSeeds(hydration)) {
+			const seeds = useSeeds.seeds(hydration);
+			if (
+				seeds !== null &&
+				hydration.seedCursor < seeds.length &&
+				!hasExternalHydrationOwner(thenable)
+			) {
+				return useSeeds.useSeed(hydration, thenable, state, idx, replaceOnResume);
+			}
+		}
 	}
 
 	const stored = state[idx];
@@ -361,8 +369,11 @@ function useBatchImpl(items: any[], warm?: () => void): void {
 	}
 	// Hydrating: every use() adopts a server seed synchronously — nothing to
 	// batch, and warming would duplicate fetches the server already resolved.
-	const hydration = hydrating && HYDRATION_PASS!.consumesSeeds() ? HYDRATION_PASS : null;
-	if (hydration !== null && hydration.seeds !== null) return;
+	const hydration = hydrating ? HYDRATION_PASS : null;
+	if (hydration !== null) {
+		const useSeeds = ensureHydrationUseSeeds();
+		if (useSeeds.consumesSeeds(hydration) && useSeeds.seeds(hydration) !== null) return;
+	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.USE_STRATUM);
 	let pending: TrackedThenable<any>[] | null = null;

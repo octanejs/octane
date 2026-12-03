@@ -33,7 +33,7 @@ import {
 import { styleName } from '../css.js';
 import type { Scope, Block, RootRenderTransaction, HostPropSource, ChildSlot } from './types.js';
 import {
-	HYDRATION_DRIVER,
+	PRESENTATION_HYDRATION_DRIVER,
 	enableSignalBindings,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
@@ -426,9 +426,10 @@ const DIRECT_SIGNAL_CONTROL_POLICY: NonNullable<DirectSignalBindingPolicy['contr
 		if (
 			hydrationStarted &&
 			kind === 'value' &&
+			PRESENTATION_HYDRATION_DRIVER &&
 			scope.block.idState.renderOwner?.controlLeases?.has(target as Element)
 		)
-			HYDRATION_DRIVER!.presentationMiss(false);
+			PRESENTATION_HYDRATION_DRIVER.presentationMiss(false);
 	},
 	snapshot(target, site) {
 		const snapshot = snapshotHydrationControl(target as Element);
@@ -1360,9 +1361,10 @@ export function bindCompiledSignalHostPropSources(
 	if (
 		hydrationStarted &&
 		valueControl !== null &&
+		PRESENTATION_HYDRATION_DRIVER &&
 		scope.block.idState.renderOwner?.controlLeases?.has(element)
 	)
-		HYDRATION_DRIVER!.presentationMiss(false);
+		PRESENTATION_HYDRATION_DRIVER.presentationMiss(false);
 	const checkedControl = winningSignalHostControl(sources, 'checked');
 	const controlSnapshot =
 		isWritableSignal(valueControl) || isWritableSignal(checkedControl)
