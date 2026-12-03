@@ -45,12 +45,19 @@ describe('native text onChange compiler diagnostic', () => {
 			'<\\u0069nput onChange={() => {}} />',
 		]) {
 			const source = component(host);
+			// An escaped name is TS17021, as in TypeScript. The editor's collecting
+			// parse reports it and still reads the name the escape spells.
+			const errors: { code?: string }[] = [];
 			const result = analyzeNativeChangeDiagnostics(
-				parseModule(source, '/src/App.tsrx'),
+				parseModule(source, '/src/App.tsrx', { collect: true, errors } as any),
 				source,
 				'/src/App.tsrx',
 			);
 			expect(result.diagnostics, host).toHaveLength(1);
+			expect(
+				errors.map(({ code }) => code),
+				host,
+			).toEqual(host.includes('\\u') ? ['TS17021'] : []);
 		}
 	});
 

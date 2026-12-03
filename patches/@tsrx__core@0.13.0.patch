@@ -1,0 +1,57 @@
+diff --git a/src/transform/jsx/index.js b/src/transform/jsx/index.js
+index 3ac86d1..1bc59da 100644
+--- a/src/transform/jsx/index.js
++++ b/src/transform/jsx/index.js
+@@ -1083,14 +1083,21 @@ function lower_dynamic_jsx_element(node, transform_context) {
+ 	transform_context.needs_dynamic_element = true;
+ 	const name_loc = has_location(dynamic_name) ? dynamic_name : undefined;
+ 	return mark_dynamic_element(
+-		rebuild_element(b.jsx_id(DYNAMIC_IMPORT_LOCAL), [
+-			b.jsx_attribute(
+-				b.jsx_id('is'),
+-				b.jsx_expression_container(generated_expression, name_loc),
+-				false,
+-				name_loc,
++		rebuild_element(
++			b.jsx_id(
++				transform_context.typeOnly
++					? (transform_context.platform.imports.dynamicTypeLocal ?? DYNAMIC_IMPORT_LOCAL)
++					: DYNAMIC_IMPORT_LOCAL,
+ 			),
+-		]),
++			[
++				b.jsx_attribute(
++					b.jsx_id('is'),
++					b.jsx_expression_container(generated_expression, name_loc),
++					false,
++					name_loc,
++				),
++			],
++		),
+ 	);
+ }
+ 
+diff --git a/types/jsx-platform.d.ts b/types/jsx-platform.d.ts
+index e30f6b2..95f484f 100644
+--- a/types/jsx-platform.d.ts
++++ b/types/jsx-platform.d.ts
+@@ -437,6 +437,8 @@ export interface JsxPlatform {
+ 		 * it.
+ 		 */
+ 		dynamic?: string;
++		/** Local JSX name for dynamic tags in type-only output. */
++		dynamicTypeLocal?: string;
+ 		/**
+ 		 * Scoped-binding lowering for dynamic tags (`<{expr}>`) in production
+ 		 * output; each tag binds a scoped component const referenced like an
+@@ -452,7 +454,9 @@ export interface JsxPlatform {
+ 		 * relying on the host JSX compiler's reactive render block for
+ 		 * expression children (Vue Vapor, which never re-runs setup). In
+ 		 * type-only output, dynamic tags always lower to
+-		 * `<TsrxDynamic is={expr}>` imported from `imports.dynamic`.
++		 * `<TsrxDynamic is={expr}>` imported from `imports.dynamic`. A platform
++		 * may set `imports.dynamicTypeLocal` to use a locally declared, host-typed
++		 * alias for the generated JSX tag while retaining the dynamic helper import.
+ 		 */
+ 		dynamicFactory?: { name?: string; source?: string; renderBlock?: boolean };
+ 		/**
