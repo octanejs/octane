@@ -109,8 +109,10 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
+	REF_ATTACH_DRIVER,
+	CAPTURE_DRIVER,
+	installCapture,
 	drainRefAttaches,
-	withRefDetachSuppression,
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
@@ -331,18 +333,14 @@ import {
 	warnRootLifecycleUnmount,
 	validateRootHtmlNesting,
 } from './diagnostics.js';
-import {
-	spliceOffscreenCapture,
-	discardOffscreenCapture,
-	HMR,
-	type HmrMeta,
-} from './component-slots.js';
+import { discardOffscreenCapture, HMR, type HmrMeta } from './component-slots.js';
 import {
 	rehideActivityAfterDescendantRender,
 	forEachSubtreeChild,
 	collectVisibleSubtreeRefs,
 } from './activity.js';
 import {
+	withRefDetachSuppression,
 	JOURNAL_PROP,
 	JOURNAL_CREATED,
 	JOURNAL_UNDO,
@@ -1132,6 +1130,7 @@ export interface RootRenderFrame {
 	previous: RootRenderTransaction | null;
 	capture: OffscreenCapture | null;
 	discardStamp: number;
+	abortedUnmount: Scope | null;
 }
 export let ROOT_RENDER_TRANSACTIONS: RootRenderTransaction[] = [];
 
@@ -1352,7 +1351,7 @@ export function rollbackRootRender(transaction: RootRenderTransaction): void {
 		if (created !== null)
 			for (let i = created.length - 1; i >= 0; i--)
 				if (!created[i].disposed) undoCreatedInRootRender(created[i]);
-		discardOffscreenCapture(transaction.capture);
+		if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(transaction.capture);
 	} finally {
 		if (ROOT_ROLLBACK) markRootRenderRollback(previousRollback);
 		endRootRender(frame);
@@ -1426,8 +1425,8 @@ export function releaseRootLeases(owner: RootRenderOwner, root: Block | null): v
 
 /** Publish a resumed arm's handlers before commit callbacks can observe it. */
 export function acceptHydrationHostEvents(transaction: RootRenderTransaction): boolean {
-	const hostEvents = transaction.capture.hostEvents!;
-	transaction.capture.hostEvents = undefined;
+	const hostEvents = transaction.capture!.hostEvents!;
+	transaction.capture!.hostEvents = undefined;
 	const owner = transaction.owner;
 	const previousOwner = COMMITTING_OWNER;
 	const previousGeneration = COMMITTING_GENERATION;
@@ -1527,26 +1526,29 @@ export function commitRootRenders(): void {
 				// This is the native acceptance point. Validate before any deletion,
 				// ref, or effect callback can observe the render. A later callback
 				// write starts another transaction and does not revoke this snapshot.
+				const capture = transaction.capture;
 				if (
-					(hydrationStarted && !HYDRATION_DRIVER!.currentPresentations(transaction.capture)) ||
-					(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(transaction.capture))
+					capture !== null &&
+					((hydrationStarted && !HYDRATION_DRIVER!.currentPresentations(capture)) ||
+						(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(capture)))
 				) {
 					const presentationChanged = hydrationStarted
-						? !HYDRATION_DRIVER!.currentPresentations(transaction.capture)
+						? !HYDRATION_DRIVER!.currentPresentations(capture)
 						: false;
 					rollbackRootRender(transaction);
 					if (owner.transaction === transaction) owner.transaction = null;
 					if (!owner.disposed) {
 						owner.wakeable = null;
 						owner.generation++;
-						if (presentationChanged) HYDRATION_DRIVER!.retryPresentations(transaction.capture);
+						if (presentationChanged) HYDRATION_DRIVER!.retryPresentations(capture);
 						else owner.retry();
 					}
 					continue;
 				}
 				if (
 					hydrationStarted &&
-					transaction.capture.hostEvents !== undefined &&
+					capture !== null &&
+					capture.hostEvents !== undefined &&
 					!HYDRATION_DRIVER!.acceptHostEvents(transaction)
 				)
 					continue;
@@ -1569,7 +1571,8 @@ export function commitRootRenders(): void {
 					)
 						clearSignalRetryOwners(owner);
 				}
-				const deferredNativeAcceptance = acceptNativeCapture(transaction.capture, owner, true);
+				const deferredNativeAcceptance =
+					capture !== null && acceptNativeCapture(capture, owner, true);
 				if (transaction.cells !== null) commitHookCells(transaction.cells);
 				// Values dropped rounds created were for work that has now committed.
 				if (
@@ -1635,11 +1638,12 @@ export function commitRootRenders(): void {
 				}
 				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.pruneDeferredRefs(owner);
 				if (owner.disposed || owner.generation !== acceptedGeneration) {
-					discardOffscreenCapture(transaction.capture);
+					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
 				}
 				const split = refAttachQueue.length;
-				spliceOffscreenCapture(transaction.capture, deferredNativeAcceptance);
+				if (CAPTURE_DRIVER && capture !== null)
+					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
 				if (COMMIT_WORK && split > refsAt) placeCommitRefs(refsAt, split);
 				if (hydrationStarted && owner.bindingLeases !== undefined && owner.bindingLeases.size > 0) {
 					// A successful replacement may remove a still-dormant leased view.
@@ -1854,6 +1858,7 @@ export function scheduleRenderCleanup(
 	cleanup: () => void,
 	onDiscard?: () => void,
 ): void {
+	if (ROOT_RENDER_TRANSACTION !== null) installCapture();
 	if (WIP_CAPTURE === null) {
 		schedule.call(receiver, cleanup);
 	} else {
@@ -3146,16 +3151,18 @@ function releaseHeldRootRenders(held: RootRenderTransaction[]): RootRenderTransa
 		}
 		// An early presentation that changed while the commit waited prepares
 		// again before the update's own callbacks can join its render.
+		const capture = transaction.capture;
 		if (
 			hydrationStarted &&
-			transaction.capture.presentations !== undefined &&
-			(!HYDRATION_DRIVER!.currentPresentations(transaction.capture) ||
-				(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(transaction.capture)))
+			capture !== null &&
+			capture.presentations !== undefined &&
+			(!HYDRATION_DRIVER!.currentPresentations(capture) ||
+				(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.validateCapture(capture)))
 		) {
 			rollbackRootRender(transaction);
 			if (owner.transaction === transaction) owner.transaction = null;
 			owner.generation++;
-			HYDRATION_DRIVER!.retryPresentations(transaction.capture);
+			HYDRATION_DRIVER!.retryPresentations(capture);
 			// Rollback restored the preceding root props as well as child scopes.
 			// Reapply this still-current public request, including its gate.
 			if (transaction.rootRequest) owner.retry();
@@ -3966,7 +3973,8 @@ export function drainQueuedRefDetaches(): void {
 	if (refDetachQueue.length === 0) return;
 	const q = refDetachQueue.splice(0);
 	const skipped = HOSTED_REF_DRIVER ? HOSTED_REF_DRIVER.skipped : null;
-	if (refAttachQueue.length !== 0 || skipped !== null) dropUncommittedRefPairs(q, skipped);
+	if (REF_ATTACH_DRIVER && (refAttachQueue.length !== 0 || skipped !== null))
+		dropUncommittedRefPairs(q, skipped);
 	for (let i = 0; i < q.length; i += 4) {
 		try {
 			REF_CALLBACK_DEPTH++;
@@ -6219,7 +6227,9 @@ export function makeRoot(
 					// retires before any cleanup runs, even a presentation left in place:
 					// its handlers belong to this root.
 					retireHostRange(getFirstChild(container), null);
-					withRefDetachSuppression(presentationRefs, () => unmountBlock(rootBlock!, false));
+					if (hydrationStarted && presentationRefs !== null)
+						withRefDetachSuppression(presentationRefs, () => unmountBlock(rootBlock!, false));
+					else unmountBlock(rootBlock!, false);
 					// Root unmount runs outside any flush, so no commit follows — drain the
 					// teardown ref detaches queued above directly.
 					drainRefDetaches();

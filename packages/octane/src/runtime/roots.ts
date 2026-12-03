@@ -78,7 +78,6 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
-	withRefDetachSuppression,
 	ROOT_ERROR_HANDLERS,
 	registerRootOptions,
 	installRootOptions,
@@ -152,7 +151,7 @@ import {
 import { isElementDescriptor } from './elements.js';
 import { componentSlotVoid } from './component-slots.js';
 import { collectVisibleSubtreeRefs } from './activity.js';
-import { queueFrontier, noteFrontierMember } from './commit.js';
+import { withRefDetachSuppression, queueFrontier, noteFrontierMember } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { registerDelegationTarget } from './events.js';
 

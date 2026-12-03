@@ -68,6 +68,13 @@ const REF_DECLARATIONS = [
 	'detachRegisteredSubtreeRefs',
 	'withRegisteredRefDetachSuppression',
 ];
+const OFFSCREEN_CAPTURE_DECLARATIONS = [
+	'createRootOffscreenCapture',
+	'createOffscreenCapture',
+	'spliceOffscreenCapture',
+	'discardOffscreenCapture',
+	'recordCapturedRender',
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -79,6 +86,7 @@ const ranges = resolveDeclarationRanges(
 		...COMMIT_DECLARATIONS,
 		...FORM_COMMIT_DECLARATIONS,
 		...REF_DECLARATIONS,
+		...OFFSCREEN_CAPTURE_DECLARATIONS,
 	].map((name) => ({
 		name,
 		source: 'runtime.ts',
@@ -881,13 +889,14 @@ async function run(chunk: Rolldown.OutputChunk, scenario?: string) {
 }
 
 describe('optional capability drivers in production bundles', { timeout: 60_000 }, () => {
-	it('omits ref consumers when no ref queue or potential spread can use them', async () => {
+	it('omits ref consumers and offscreen capture when no ref queue, commit work, or boundary can use them', async () => {
 		const { retained, chunk } = await buildApp(NO_REFS_APP);
 		expect(await run(chunk)).toEqual({ before: '0', after: '1', empty: true });
 		expect(REF_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
+		expect(OFFSCREEN_CAPTURE_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
 	});
 
-	it('activates late ref attachments and releases every mounted ref at commit', async () => {
+	it('activates late ref attachments and releases every mounted ref at commit without retaining subtree-detach helpers', async () => {
 		const { retained, chunk } = await buildApp(LATE_REFS_APP);
 		expect(await run(chunk)).toEqual({
 			snapshots: ['plain', true, true, true],
@@ -896,7 +905,96 @@ describe('optional capability drivers in production bundles', { timeout: 60_000 
 			cleared: true,
 			empty: true,
 		});
-		expect(REF_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
+		expect(retained.has('drainQueuedRefAttaches')).toBe(true);
+		expect(retained.has('drainQueuedRefDetaches')).toBe(true);
+		expect(retained.has('detachRegisteredSubtreeRefs')).toBe(false);
+		expect(retained.has('withRegisteredRefDetachSuppression')).toBe(false);
+		expect(retained.has('createOffscreenCapture')).toBe(false);
+		expect(retained.has('recordCapturedRender')).toBe(false);
+	});
+
+	it('omits ref consumers in a ref-free Suspense app while resolving suspended content', async () => {
+		const { retained, chunk } = await buildApp(`import { createRoot, flushSync, use } from 'octane';
+function Wait(props) @{
+	const text = use(props.pending);
+	<span id="done">{text as string}</span>
+}
+function App(props) @{
+	@try { <Wait pending={props.pending} /> } @pending { <em id="loading">loading</em> }
+}
+export async function run(container) {
+	let release;
+	const pending = new Promise(resolve => { release = resolve; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { pending }));
+		const whilePending = container.textContent;
+		release('ready');
+		await pending;
+		for (let i = 0; i < 50 && container.querySelector('#loading') !== null; i++) {
+			await new Promise(resolve => setTimeout(resolve, 10));
+		}
+		return { whilePending, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}
+`);
+		expect(await run(chunk)).toEqual({ whilePending: 'loading', after: 'ready' });
+		expect(REF_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
+	});
+
+	it('suppresses aborted-mount ref detaches without breaking independent root unmounts or retaining subtree-detach helpers', async () => {
+		const { retained, chunk } = await buildApp(`import { createRoot, flushSync } from 'octane';
+function Other(props) @{
+	<span ref={props.onRef}>other</span>
+}
+function AbortedChild(props) @{
+	<div ref={props.onRef}>aborted</div>
+}
+function Thrower() @{
+	throw new Error('mount-boom');
+}
+function AbortingApp(props) @{
+	<div>
+		<AbortedChild onRef={props.onAbortedRef} />
+		<Thrower />
+	</div>
+}
+export function run(container) {
+	const otherContainer = document.createElement('div');
+	document.body.append(otherContainer);
+	const otherCalls = [], abortedCalls = [];
+	const otherRoot = createRoot(otherContainer);
+	const abortRoot = createRoot(container);
+	let caught = null;
+	try {
+		flushSync(() => otherRoot.render(Other, {
+			onRef: (node) => { otherCalls.push(node === null ? 'null' : 'attach'); },
+		}));
+		try {
+			flushSync(() => abortRoot.render(AbortingApp, {
+				onAbortedRef: (node) => { abortedCalls.push(node === null ? 'null' : 'attach'); },
+			}));
+		} catch (err) {
+			caught = err instanceof Error ? err.message : String(err);
+		}
+		otherRoot.unmount();
+		return { caught, abortedCalls, otherCalls };
+	} finally {
+		abortRoot.unmount();
+		otherRoot.unmount();
+		otherContainer.remove();
+	}
+}
+`);
+		expect(await run(chunk)).toEqual({
+			caught: 'mount-boom',
+			abortedCalls: [],
+			otherCalls: ['attach', 'null'],
+		});
+		expect(retained.has('detachRegisteredSubtreeRefs')).toBe(false);
+		expect(retained.has('withRegisteredRefDetachSuppression')).toBe(false);
 	});
 
 	it.each(['reveal', 'discard'])(

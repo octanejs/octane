@@ -51,6 +51,7 @@ import {
 	MEMO_BAIL,
 	installMemoBail,
 	COMMIT_WORK,
+	NON_ROOT_CAPTURE,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
@@ -1533,12 +1534,14 @@ export function spliceOffscreenCapture(
 	// there is no enclosing speculative capture to transfer it into here.
 	if (NATIVE_READ_DRIVER && (WIP_CAPTURE !== null || !deferredNativeAcceptance))
 		NATIVE_READ_DRIVER.spliceCapture(capture, WIP_CAPTURE);
-	const rendered = capture.renderedBlocks;
-	capture.renderedBlocks = null;
-	capture.renderRoot = null;
-	if (rendered !== null && WIP_CAPTURE !== null) {
-		// An inner success is still speculative until its enclosing capture commits.
-		for (const block of rendered) recordCapturedRender(WIP_CAPTURE, block);
+	if (NON_ROOT_CAPTURE) {
+		const rendered = capture.renderedBlocks;
+		capture.renderedBlocks = null;
+		capture.renderRoot = null;
+		if (rendered !== null && WIP_CAPTURE !== null) {
+			// An inner success is still speculative until its enclosing capture commits.
+			for (const block of rendered) recordCapturedRender(WIP_CAPTURE, block);
+		}
 	}
 	// Only the producers that install COMMIT_WORK fill these lists.
 	if (COMMIT_WORK) {
@@ -1675,15 +1678,17 @@ export function discardOffscreenCapture(capture: OffscreenCapture | null): void 
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCaptureDiscarded(capture);
 	if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.discardCapture(capture);
-	const rendered = capture.renderedBlocks;
-	const owner = capture.renderRoot;
-	capture.renderedBlocks = null;
-	capture.renderRoot = null;
-	if (rendered !== null) {
-		// A completed earlier sibling may have had its effects/bindings rolled
-		// back by a later suspension. Its preserved props are not a valid bailout.
-		// Dispose paths have already unmounted their blocks and are ignored.
-		for (const block of rendered) invalidateRender(block, owner);
+	if (NON_ROOT_CAPTURE) {
+		const rendered = capture.renderedBlocks;
+		const owner = capture.renderRoot;
+		capture.renderedBlocks = null;
+		capture.renderRoot = null;
+		if (rendered !== null) {
+			// A completed earlier sibling may have had its effects/bindings rolled
+			// back by a later suspension. Its preserved props are not a valid bailout.
+			// Dispose paths have already unmounted their blocks and are ignored.
+			for (const block of rendered) invalidateRender(block, owner);
+		}
 	}
 	if (COMMIT_WORK) for (let i = 0; i < capture.stores.length; i++) capture.stores[i].queued = false;
 	const cleanups = capture.renderCleanups;

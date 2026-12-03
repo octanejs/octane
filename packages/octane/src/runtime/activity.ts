@@ -14,9 +14,8 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	detachSubtreeRefs,
+	REF_ATTACH_DRIVER,
 	activityRefState,
-	queueRefAttach,
 	activityRefOwners,
 	retainActivityTracking,
 	releaseActivityTracking,
@@ -306,7 +305,7 @@ function releaseActivityRange(state: ActivitySlot, restore: boolean): void {
 
 /** Reconnect current visible manifests, not stale attaches from hidden renders. */
 function queueCurrentActivityRefs(activity: ActivitySlot): void {
-	if (!activity.hasRefs) return;
+	if (!REF_ATTACH_DRIVER || !activity.hasRefs) return;
 	const block = activity.block!;
 	if (inInactiveSubtree(block)) return;
 	discardSubtreeRefAttaches(block);
@@ -319,7 +318,7 @@ function queueCurrentActivityRefs(activity: ActivitySlot): void {
 		seen.add(entry.el);
 		const record = state.get(entry.el);
 		if (record !== undefined && !record.hidden && record.connected === entry.ref) continue;
-		queueRefAttach(
+		REF_ATTACH_DRIVER(
 			entry.scope,
 			activeFragments.has(entry.el as FragmentInstance) ? attachLiveFragmentRef : entry.ref, // instanceof would retain FragmentInstance in Activity-only bundles
 			entry.el,
@@ -664,71 +663,71 @@ export function detachRegisteredSubtreeRefs(
 	uncommitted: UncommittedRefAttaches | null = null,
 	activityRefs: WeakMap<Element | FragmentInstance, ActivityRefState> | null = null,
 ): void {
-	// A block managing a de-opt host subtree (deoptItemBody / pure-host items):
-	// every node the de-opt reconciler built carries its descriptor (DEOPT_DESC),
-	// whose props may hold a ref — walk the DOM subtree for them.
-	const deoptRoot = (scope as any).deoptNode as Node | null | undefined;
-	if (deoptRoot != null)
-		detachDeoptTreeRefs(deoptRoot, out, shouldDetach, scope, uncommitted, activityRefs);
-	const rm = scope.refFields;
-	if (rm !== null) {
-		const bag = scope.slots[0];
-		if (bag != null) {
-			for (let j = 0, n = rm.length; j < n; j += 3) {
-				const kind = rm[j];
-				let el;
-				let ref;
-				if (kind === 'r') {
-					// Element ref binding: field holds the ref, partner holds the element.
-					el = bag[rm[j + 2]];
-					ref = bag[rm[j + 1]];
-				} else if (kind === 's') {
-					// Spread binding: the committed spread object may carry a ref.
-					el = bag[rm[j + 2]];
-					if (el == null) continue;
-					const spread = bag[rm[j + 1]];
-					ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] === true ? spread.resolved : spread)?.ref;
-				} else {
-					// 'f' — <Fragment ref>: detach the FragmentInstance's current ref;
-					// reveal re-attaches the same instance.
-					el = bag[rm[j + 1]];
-					if (el == null) continue;
-					ref = el._currentRef;
-				}
-				ref ??= activityRefs?.get(el)?.connected;
-				if (ref == null) continue;
-				out.push({ ref, el, scope });
-				if (shouldDetach && !refAttachWasDiscarded(uncommitted, el, ref)) {
-					attachRef(ref, null, el);
-				}
-			}
-		}
-	}
-	const slots = scope.slots;
-	for (let i = 0, n = slots.length; i < n; i++) {
-		const s = slots[i];
-		if (s === null || typeof s !== 'object') continue;
-		// De-opt host element slot (value-position `<tag>` / motion-style): { el, anchor, ref }.
-		if (s.anchor !== undefined && s.el instanceof Element) {
-			const ref = s.ref ?? activityRefs?.get(s.el)?.connected;
-			if (ref != null) {
-				out.push({ ref, el: s.el, scope });
-				if (shouldDetach && !refAttachWasDiscarded(uncommitted, s.el, ref)) {
-					attachRef(ref, null, s.el);
+	// Keep recursion on a local helper so top-level `detachRegisteredSubtreeRefs`
+	// has zero self-references and oxc drops it whenever REF_ATTACH_DRIVER folds.
+	function walk(current: Scope): void {
+		// A block managing a de-opt host subtree (deoptItemBody / pure-host items):
+		// every node the de-opt reconciler built carries its descriptor (DEOPT_DESC),
+		// whose props may hold a ref — walk the DOM subtree for them.
+		const deoptRoot = (current as any).deoptNode as Node | null | undefined;
+		if (deoptRoot != null)
+			detachDeoptTreeRefs(deoptRoot, out, shouldDetach, current, uncommitted, activityRefs);
+		const rm = current.refFields;
+		if (rm !== null) {
+			const bag = current.slots[0];
+			if (bag != null) {
+				for (let j = 0, n = rm.length; j < n; j += 3) {
+					const kind = rm[j];
+					let el;
+					let ref;
+					if (kind === 'r') {
+						// Element ref binding: field holds the ref, partner holds the element.
+						el = bag[rm[j + 2]];
+						ref = bag[rm[j + 1]];
+					} else if (kind === 's') {
+						// Spread binding: the committed spread object may carry a ref.
+						el = bag[rm[j + 2]];
+						if (el == null) continue;
+						const spread = bag[rm[j + 1]];
+						ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] === true ? spread.resolved : spread)?.ref;
+					} else {
+						// 'f' — <Fragment ref>: detach the FragmentInstance's current ref;
+						// reveal re-attaches the same instance.
+						el = bag[rm[j + 1]];
+						if (el == null) continue;
+						ref = el._currentRef;
+					}
+					ref ??= activityRefs?.get(el)?.connected;
+					if (ref == null) continue;
+					out.push({ ref, el, scope: current });
+					if (shouldDetach && !refAttachWasDiscarded(uncommitted, el, ref)) {
+						attachRef(ref, null, el);
+					}
 				}
 			}
 		}
-		// childSlot managing a pure-host de-opt node — same DEOPT_DESC walk.
-		if (s.__kind === 'childSlot' && s.hostNode != null) {
-			detachDeoptTreeRefs(s.hostNode, out, shouldDetach, scope, uncommitted, activityRefs);
+		const slots = current.slots;
+		for (let i = 0, n = slots.length; i < n; i++) {
+			const s = slots[i];
+			if (s === null || typeof s !== 'object') continue;
+			// De-opt host element slot (value-position `<tag>` / motion-style): { el, anchor, ref }.
+			if (s.anchor !== undefined && s.el instanceof Element) {
+				const ref = s.ref ?? activityRefs?.get(s.el)?.connected;
+				if (ref != null) {
+					out.push({ ref, el: s.el, scope: current });
+					if (shouldDetach && !refAttachWasDiscarded(uncommitted, s.el, ref)) {
+						attachRef(ref, null, s.el);
+					}
+				}
+			}
+			// childSlot managing a pure-host de-opt node — same DEOPT_DESC walk.
+			if (s.__kind === 'childSlot' && s.hostNode != null) {
+				detachDeoptTreeRefs(s.hostNode, out, shouldDetach, current, uncommitted, activityRefs);
+			}
 		}
+		forEachSubtreeChild(current, walk, includeHiddenTry);
 	}
-	forEachSubtreeChild(
-		scope,
-		(child) =>
-			detachSubtreeRefs(child, out, shouldDetach, includeHiddenTry, uncommitted, activityRefs),
-		includeHiddenTry,
-	);
+	walk(scope);
 }
 
 /** Collect the refs that belong to the subtree's CURRENT visible branches. */
@@ -737,7 +736,7 @@ export function collectVisibleSubtreeRefs(
 	out: SuspenseRefEntry[],
 	activityRefs: WeakMap<Element | FragmentInstance, ActivityRefState> | null = null,
 ): void {
-	detachSubtreeRefs(scope, out, false, false, null, activityRefs);
+	if (REF_ATTACH_DRIVER) detachRegisteredSubtreeRefs(scope, out, false, false, null, activityRefs);
 }
 
 // Walk a de-opt-built DOM subtree detaching every stamped descriptor ref

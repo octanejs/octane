@@ -586,7 +586,7 @@ export interface RootRenderTransaction {
 	/** The undo journal, allocated by its first frame once installed (enterRootJournal). */
 	log: any[] | null;
 	bags: Map<object, number> | null;
-	capture: OffscreenCapture;
+	capture: OffscreenCapture | null;
 	created: Block[] | null;
 	createdStamp: number;
 	bagWindow: number;

@@ -20,9 +20,13 @@ import type {
 import {
 	activityRefState,
 	NATIVE_READ_DRIVER,
+	REF_ATTACH_DRIVER,
+	ABORTED_UNMOUNT_ROOT,
 	queueRefAttach,
 	noop,
 	installCommitWork,
+	installCapture,
+	markNonRootCapture,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
@@ -54,12 +58,6 @@ declare const process: { env: { NODE_ENV?: string } };
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 export let drainRefDetaches: typeof drainQueuedRefDetaches = noop;
-export function withoutRefDetachSuppression<T>(
-	_entries: SuspenseRefEntry[] | null,
-	fn: () => T,
-): T {
-	return fn();
-}
 
 // Pending store-syncs to reconcile at the next commit (drained in commitEffects
 // after runLayoutEffects). Populated at RENDER time, so — like effects — pushes
@@ -84,7 +82,7 @@ export function placeCommitRefs(from: number, split: number): void {
 	}
 }
 
-export function createOffscreenCapture(): OffscreenCapture {
+function createRawOffscreenCapture(): OffscreenCapture {
 	return {
 		rootTransaction: false,
 		renderRoot: null,
@@ -98,6 +96,18 @@ export function createOffscreenCapture(): OffscreenCapture {
 		suspenseCommits: undefined,
 		renderCleanups: undefined,
 	};
+}
+
+export function createRootOffscreenCapture(): OffscreenCapture {
+	const capture = createRawOffscreenCapture();
+	capture.rootTransaction = true;
+	return capture;
+}
+
+export function createOffscreenCapture(): OffscreenCapture {
+	markNonRootCapture();
+	installCapture();
+	return createRawOffscreenCapture();
 }
 
 // Bound render→layout-effect→render passes without mistaking a repeated block for a loop.
@@ -132,7 +142,12 @@ export function queueRefDetach(ref: any, el: Element | FragmentInstance | null):
 		drainRefDetaches = drainQueuedRefDetaches;
 	}
 
-	if (ref == null || isRefDetachSuppressed(el)) return;
+	if (
+		ref == null ||
+		(REF_ATTACH_DRIVER && ABORTED_UNMOUNT_ROOT !== null) ||
+		isRefDetachSuppressed(el)
+	)
+		return;
 	if (el !== null && NATIVE_READ_DRIVER && NATIVE_READ_DRIVER.unpublishedRef(el, ref)) {
 		NATIVE_READ_DRIVER.forgetUnpublishedRef(el);
 		return;
@@ -184,7 +199,7 @@ export interface RefDetachSuppression {
 }
 
 function isRefDetachSuppressed(el: Element | FragmentInstance | null): boolean {
-	if (el === null) return false;
+	if (el === null || !REF_ATTACH_DRIVER) return false;
 	for (let context = REF_DETACH_SUPPRESSION; context !== null; context = context.parent) {
 		if (context.elements.has(el)) return true;
 	}

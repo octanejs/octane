@@ -54,17 +54,16 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	detachSubtreeRefs,
-	withRefDetachSuppression,
+	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	ROOT_ERROR_HANDLERS,
 	reportCaughtError,
 	reportUncaughtError,
 	ensureScheduledVisibilityDriver,
-	queueRefAttach,
 	noop,
 	installCommitWork,
+	installCapture,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
@@ -170,9 +169,15 @@ import {
 } from './component-slots.js';
 import { childSlot } from './child-slots.js';
 import { freshSlotEnd, settleFreshSlot } from './branches.js';
-import { forEachSubtreeChild, collectVisibleSubtreeRefs, deactivateScope } from './activity.js';
+import {
+	forEachSubtreeChild,
+	collectVisibleSubtreeRefs,
+	detachRegisteredSubtreeRefs,
+	deactivateScope,
+} from './activity.js';
 import { removeRange } from './lists.js';
 import {
+	withRefDetachSuppression,
 	JOURNAL_BAG,
 	JOURNAL_PROP,
 	BAG_SIZE,
@@ -1082,6 +1087,7 @@ export function errorBlock(
 ): () => void {
 	// Wait for a queued parent self-update's replay, as tryBlock does.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
+	installCapture();
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
 	let state = parentScope.slots[slotKey] as ErrorSlot | undefined;
@@ -1300,6 +1306,7 @@ export function tryBlockImpl(
 	// that share its anchor, and could commit @catch or @pending, or suspend the
 	// parent, from state the replay discards. Compiled callers ignore the reset.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
+	installCapture();
 	// A catch arm handles application errors, not suspension. With no authored
 	// pending arm, leave the previous screen to an enclosing Suspense or root.
 	propagateSuspense ||= pendingBody === null;
@@ -2567,7 +2574,8 @@ function deactivateSuspensePrimary(
 		state.detachedRefs = [];
 		// Nested hidden primaries already own their detach. Current visible arms
 		// and the canceled-attach index prevent double detaches or phantom refs.
-		detachSubtreeRefs(persistent, state.detachedRefs, true, false, uncommittedRefs);
+		if (REF_ATTACH_DRIVER)
+			detachRegisteredSubtreeRefs(persistent, state.detachedRefs, true, false, uncommittedRefs);
 	}
 	if (
 		blockSubtreeDisposed(persistent) ||
@@ -2576,7 +2584,7 @@ function deactivateSuspensePrimary(
 	)
 		return;
 	// A ref callback may have synchronously rendered this hidden primary again.
-	discardSubtreeRefAttaches(persistent, uncommittedRefs);
+	if (REF_ATTACH_DRIVER) discardSubtreeRefAttaches(persistent, uncommittedRefs);
 }
 
 /** Mount the current @pending helper without changing the preserved try body. */
@@ -2937,13 +2945,13 @@ export function renderWithEffectReconnect(
  * and attach exactly the refs in the subtree's current visible branches.
  */
 export function queueCurrentHiddenRefs(state: TrySlot): void {
-	if (state.detachedRefs === null || state.tryBlock === null) return;
+	if (!REF_ATTACH_DRIVER || state.detachedRefs === null || state.tryBlock === null) return;
 	state.detachedRefs = null;
 	const refs: SuspenseRefEntry[] = [];
 	collectVisibleSubtreeRefs(state.tryBlock, refs);
 	for (let i = 0; i < refs.length; i++) {
 		const entry = refs[i];
-		queueRefAttach(entry.scope, entry.ref, entry.el);
+		REF_ATTACH_DRIVER(entry.scope, entry.ref, entry.el);
 	}
 }
 
