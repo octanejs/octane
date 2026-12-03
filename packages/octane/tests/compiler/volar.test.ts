@@ -2323,6 +2323,52 @@ export function First({ row }: { row?: Row }) @{
 		).toEqual({ Rows: [], Inspection: [], Invalid: [2339, 2339, 2339] });
 	});
 
+	it('types @empty and @try arm exits that compile, and reports the ones that do not', () => {
+		// An `@empty` arm, and a loop in an `@try` body, end their arm with
+		// `return;`. Compiling accepts both, so the editor reports neither, and the
+		// `@empty` exit narrows the rest of its arm.
+		const source = `export function Rows({ ids, fallback }: { ids: string[]; fallback?: { name: string } }) @{
+	<ul>
+		@for (const id of ids; key id) {
+			<li>{id}</li>
+		} @empty {
+			if (!fallback) return;
+			<li>{fallback.name.toUpperCase()}</li>
+		}
+		@try {
+			for (const id of ids) {
+				if (!id) return;
+			}
+			<li>{ids.length}</li>
+		} @pending {
+			<li />
+		}
+	</ul>
+}
+`;
+		const valid = compileToVolarMappings(source, '/src/Rows.tsrx');
+		const invalid = compileToVolarMappings(
+			source.replace('fallback.name.toUpperCase()', 'fallback.label.toUpperCase()'),
+			'/src/Invalid.tsrx',
+		);
+		expect(valid.errors).toEqual([]);
+		expect(invalid.errors).toEqual([]);
+		expect(virtualTsxDiagnostics({ Rows: valid.code, Invalid: invalid.code })).toEqual({
+			Rows: [],
+			Invalid: [2339],
+		});
+
+		// A `return` right in an `@try` body fails to compile, so the editor still
+		// reports it.
+		const tryReturn = compileToVolarMappings(
+			'export function Row({ id }: { id?: string }) @{\n' +
+				'\t<div>@try { if (!id) return; <b>{id}</b> } @pending { <i /> }</div>\n' +
+				'}\n',
+			'/src/TryReturn.tsrx',
+		);
+		expect(tryReturn.errors.map(({ code }) => code)).toEqual(['TSRX2001']);
+	});
+
 	it('checks props against explicit JSX element type arguments', () => {
 		// The editor parser read every token after the first in `<Select<…>` as
 		// template text, so a union, a second argument or an object type threw on

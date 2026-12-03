@@ -35,13 +35,14 @@ const RENDER_STATE_UPDATE =
 	'\t<main>{count as string}</main>\n' +
 	'}\n';
 
-// `@tsrx/core` rejects `override accessor`, which is valid TypeScript that
-// `@tsrx/oxc` parses, so the Vite preflight fails while authoritative
-// compilation succeeds. Replace it when `expectPreflightRejects` fails.
+// `@tsrx/core` 0.13 rejects a `/>` that starts text right after an element
+// that follows a directive, and `@tsrx/oxc` 0.24.0 still reads it as text, so
+// the Vite preflight fails while authoritative compilation succeeds. Core 0.13
+// parses every valid TypeScript input that used to split the two parsers, so
+// this one relies on the native parser trailing core. Replace it when
+// `expectPreflightRejects` fails, or when authoritative compilation rejects it.
 const PARSER_DISAGREEMENT_SOURCE = `
-	class Base { accessor label = 'base'; }
-	class Store extends Base { override accessor label = 'ready'; }
-	export function App() @{ <main>{new Store().label as string}</main> }`;
+	export function App({ ready }: { ready?: boolean }) @{ <main>@if (ready) {}<b />/></main> }`;
 
 function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
 	if (value === null || typeof value !== 'object' || seen.has(value)) return;
@@ -490,7 +491,8 @@ export function App(props: { label: Label }) @{ <p>{props.label}</p> }`;
 		const result = await transform(plugin, PARSER_DISAGREEMENT_SOURCE);
 
 		expect(result).not.toBeNull();
-		expect(result?.code).toContain("accessor label = 'ready'");
+		// The authoritative parser's reading: `/>` is the text after `<b />`.
+		expect(result?.code).toContain('<b></b>/&gt;');
 	});
 
 	it('keeps authoritative syntax diagnostics after preflight failure', async () => {
