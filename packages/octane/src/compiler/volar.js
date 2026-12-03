@@ -676,7 +676,7 @@ function markNativeTemplateBodies(root) {
  * The optional `intrinsics` selects the virtual TSX's JSX type namespace
  * independently of the runtime renderer and any authored pragma.
  * `defaultIntrinsics` supplies the project JSX source for files without an authored pragma.
- * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
+ * @param {{ loose?: boolean, renderers?: unknown, intrinsics?: string, defaultIntrinsics?: string, strong?: boolean, builtinHookImports?: readonly import('./index.js').BuiltinHookImport[], knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[] }} [options]
  * @returns {import('./index.js').VolarCompileResult}
  */
 export function compileToVolarMappings(source, filename, options) {

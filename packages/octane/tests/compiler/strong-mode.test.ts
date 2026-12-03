@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compile } from '../../src/compiler/compile.js';
+import { collectDiagnostics, compile } from '../../src/compiler/compile.js';
 import { slotHooks } from '../../src/compiler/slot-hooks.js';
 import { compileToVolarMappings } from '../../src/compiler/volar.js';
 
@@ -6284,6 +6284,99 @@ export function App(props) @{
 				start: expect.objectContaining({ offset: start, line: 6 }),
 				end: expect.objectContaining({ offset: start + 'alias'.length, line: 6 }),
 			}),
+		);
+	});
+});
+
+describe('Strong mode built-in hooks under another name', () => {
+	// What a bundler proves about `@kit/utils`: it re-exports or aliases these
+	// built-ins (see the bundler and analyze suites for the proof itself).
+	const builtinHookImports = [
+		{ source: '@kit/utils', imported: 'useIsoLayoutEffect', hook: 'useLayoutEffect' },
+		{ source: '@kit/utils', imported: 'useBox', hook: 'useRef' },
+	];
+	const component = (imports: string, effect: string, ref: string) => `${imports}
+import { useState } from 'octane';
+export function Panel(props: { a: number; b: number }) @{
+  const [x, setX] = useState(0);
+  const box = ${ref}(0);
+  ${effect}(() => { setX(props.a); }, [props.b]);
+  <div>{(x + box.current) as unknown as string}</div>
+}`;
+	const direct = component(
+		"import { useLayoutEffect, useRef } from 'octane';",
+		'useLayoutEffect',
+		'useRef',
+	);
+	const aliased = component(
+		"import { useIsoLayoutEffect, useBox } from '@kit/utils';",
+		'useIsoLayoutEffect',
+		'useBox',
+	);
+	// The alias names are longer, so only columns differ.
+	const findings = (
+		diagnostics: readonly { code: string; message: string; start: { line: number } }[],
+	) => diagnostics.map(({ code, message, start }) => ({ code, message, line: start.line }));
+
+	it('reports what a direct call reports, with the same codes, messages, and lines', () => {
+		const expected = findings(
+			collectDiagnostics(direct, '/src/Panel.tsrx', { strong: true }).diagnostics,
+		);
+		expect(new Set(expected.map(({ code }) => code))).toEqual(
+			new Set([RENDER_REF_READ, EFFECT_STATE_UPDATE, 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES']),
+		);
+		const options = { strong: true, builtinHookImports };
+		expect(findings(collectDiagnostics(aliased, '/src/Panel.tsrx', options).diagnostics)).toEqual(
+			expected,
+		);
+		expect(() => compile(aliased, '/src/Panel.tsrx', options)).toThrow(EFFECT_STATE_UPDATE);
+		// The editor reports the same findings from the same facts.
+		expect(
+			findings(compileToVolarMappings(aliased, '/src/Panel.tsrx', options).diagnostics),
+		).toEqual(
+			findings(compileToVolarMappings(direct, '/src/Panel.tsrx', { strong: true }).diagnostics),
+		);
+		// One module alone cannot see what `@kit/utils` exports, so it trusts the import.
+		expect(collectDiagnostics(aliased, '/src/Panel.tsrx', { strong: true }).diagnostics).toEqual(
+			[],
+		);
+	});
+
+	it('checks plain Strong hook modules through the alias', () => {
+		const hook = `"use strong";
+import { useState } from 'octane';
+import { useIsoLayoutEffect } from '@kit/utils';
+export function usePanel(a: number, b: number) {
+  const [x, setX] = useState(0);
+  useIsoLayoutEffect(() => { setX(a); }, [b]);
+  return x;
+}`;
+		expect(() => slotHooks(hook, '/src/usePanel.ts', { builtinHookImports })).toThrow(
+			EFFECT_STATE_UPDATE,
+		);
+		expect(() => slotHooks(hook, '/src/usePanel.ts')).not.toThrow();
+	});
+
+	it('leaves the compiled output of valid modules unchanged', () => {
+		const valid = `import { useIsoLayoutEffect, useBox } from '@kit/utils';
+export function Focus(props: { label: string }) @{
+  const box = useBox<HTMLButtonElement | null>(null);
+  useIsoLayoutEffect(() => { box.current?.focus(); });
+  <button ref={box}>{props.label}</button>
+}`;
+		for (const mode of ['client', 'server'] as const) {
+			const options = { strong: true, mode, dev: mode === 'client' };
+			expect(compile(valid, '/src/Focus.tsrx', { ...options, builtinHookImports }).code).toBe(
+				compile(valid, '/src/Focus.tsrx', options).code,
+			);
+		}
+		const hook = `"use strong";
+import { useIsoLayoutEffect } from '@kit/utils';
+export function useFocus(box: { current: HTMLElement | null }) {
+  useIsoLayoutEffect(() => { box.current?.focus(); });
+}`;
+		expect(slotHooks(hook, '/src/useFocus.ts', { builtinHookImports })?.code).toBe(
+			slotHooks(hook, '/src/useFocus.ts')?.code,
 		);
 	});
 });

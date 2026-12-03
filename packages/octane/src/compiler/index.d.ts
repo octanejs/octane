@@ -90,6 +90,18 @@ export interface KnownAttributeSpread {
 	jsxAttribute?: string;
 }
 
+/**
+ * An import that is one of Octane's built-in hooks under another name, as a
+ * bundler proves it by following re-exports and aliases into other modules.
+ */
+export interface BuiltinHookImport {
+	/** Exact module specifier and imported export. */
+	source: string;
+	imported: string;
+	/** The built-in hook the import is, such as `useLayoutEffect`. */
+	hook: string;
+}
+
 export interface CompileOptions {
 	/** Preserve TypeScript syntax and declaration comments for DOM/SSR and Valdi. */
 	output?: 'js' | 'ts';
@@ -98,6 +110,8 @@ export interface CompileOptions {
 	dev?: boolean;
 	/** Assert pure immutable-snapshot renders, enable bounded checks, and trust production call memoization. */
 	strong?: boolean;
+	/** Strong diagnostics check a call through one of these as a call to its built-in. Output does not change. */
+	builtinHookImports?: readonly BuiltinHookImport[];
 	profile?: boolean;
 	profileFilename?: string;
 	/** Include out-of-band source-origin inspection data. */
@@ -346,6 +360,7 @@ export function compileToVolarMappings(
 		renderers?: unknown;
 		intrinsics?: string;
 		strong?: boolean;
+		builtinHookImports?: readonly BuiltinHookImport[];
 		knownAttributeSpreads?: readonly KnownAttributeSpread[];
 	},
 ): VolarCompileResult;

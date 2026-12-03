@@ -1,9 +1,15 @@
-import type { CompilerProgram, CompileDiagnostic, CompileSourceMap } from './index.js';
+import type {
+	BuiltinHookImport,
+	CompilerProgram,
+	CompileDiagnostic,
+	CompileSourceMap,
+} from './index.js';
 
 /** Options for the plain-module hook transform used by compiler adapters. */
 export interface SlotHooksOptions {
 	environment?: 'client' | 'server';
 	strong?: boolean;
+	builtinHookImports?: readonly BuiltinHookImport[];
 	hmr?: boolean;
 	dev?: boolean;
 	profile?: boolean;

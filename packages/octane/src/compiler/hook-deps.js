@@ -123,23 +123,38 @@ function unwrapExport(node) {
 	return node;
 }
 
-function predeclareDirect(statements, scope, hookRuntimeModules, bindingsOnly = false) {
+function predeclareDirect(
+	statements,
+	scope,
+	hookRuntimeModules,
+	bindingsOnly = false,
+	builtinImports = null,
+) {
 	for (const original of statements || []) {
 		if (original.type === 'ImportDeclaration') {
 			if (bindingsOnly && original.importKind === 'type') continue;
-			const isHookRuntime = hookRuntimeModules.has(original.source?.value);
-			const isOctane = original.source?.value === 'octane';
+			const request = original.source?.value;
+			const isHookRuntime = hookRuntimeModules.has(request);
+			const isOctane = request === 'octane';
 			for (const specifier of original.specifiers || []) {
 				if (bindingsOnly && specifier.importKind === 'type') continue;
 				const imported = specifier.imported?.name;
+				// An import proven to be an Octane built-in under another name
+				// reads as that built-in imported from `octane`.
+				const builtin = isHookRuntime
+					? null
+					: (builtinImports?.find(
+							(entry) => entry.source === request && entry.imported === imported,
+						)?.hook ?? null);
 				declareName(scope, specifier.local.name, {
 					imported: true,
-					octaneImport: isOctane ? imported : null,
+					octaneImport: isOctane ? imported : builtin,
 					octaneNamespace: isOctane && specifier.type === 'ImportNamespaceSpecifier',
-					hookRuntimeImport: isHookRuntime ? imported : null,
+					hookRuntimeImport: isHookRuntime ? imported : builtin,
 					hookRuntimeNamespace: isHookRuntime && specifier.type === 'ImportNamespaceSpecifier',
 					customHookImport:
 						!isHookRuntime &&
+						builtin === null &&
 						original.importKind !== 'type' &&
 						specifier.importKind !== 'type' &&
 						(/^use[A-Z]/.test(imported ?? '') || /^use[A-Z]/.test(specifier.local.name))
@@ -398,7 +413,13 @@ function recordWrite(writes, binding, end, deferred) {
 	}
 }
 
-function buildScopes(ast, onlyImported, hookRuntimeModules, bindingsOnly = false) {
+function buildScopes(
+	ast,
+	onlyImported,
+	hookRuntimeModules,
+	bindingsOnly = false,
+	builtinImports = null,
+) {
 	nextBindingId = 0;
 	const moduleScope = createScope(null, 'module');
 	const nodeScopes = new WeakMap();
@@ -415,7 +436,7 @@ function buildScopes(ast, onlyImported, hookRuntimeModules, bindingsOnly = false
 	const declarationBindings = bindingsOnly ? new Map() : null;
 	const firstDefinitions = bindingsOnly ? new Map() : null;
 	const writes = new Map();
-	predeclareDirect(ast.body, moduleScope, hookRuntimeModules, bindingsOnly);
+	predeclareDirect(ast.body, moduleScope, hookRuntimeModules, bindingsOnly, builtinImports);
 	collectHoistedVars(ast, moduleScope, true, bindingsOnly);
 
 	function rememberBindings(bindings, definesValue = true) {
@@ -2237,8 +2258,18 @@ function strongHookNameResolver(analysis, onlyImported) {
 	return (call, scope) => resolve(call.callee, scope);
 }
 
-/** Shared authored hook identity and lexical proof for Strong analyses. */
-export function analyzeStrongHookBindings(ast, options = {}) {
+/**
+ * Shared authored hook identity and lexical proof for Strong analyses.
+ * `builtinImports` reads the imports a bundler proved to be Octane built-ins
+ * under another name as those built-ins. Only Strong diagnostics pass it, so
+ * compiled output keeps import provenance; a call without it reuses whichever
+ * analysis `options.strongHookAnalysis` carries.
+ *
+ * @param {any} ast
+ * @param {any} [options]
+ * @param {readonly { source: string, imported: string, hook: string }[] | null} [builtinImports]
+ */
+export function analyzeStrongHookBindings(ast, options = {}, builtinImports = null) {
 	const onlyImported = options.onlyImported === true;
 	const hookRuntimeModules = new Set([
 		'octane',
@@ -2251,17 +2282,18 @@ export function analyzeStrongHookBindings(ast, options = {}) {
 		shared?.ast === ast &&
 		shared.onlyImported === onlyImported &&
 		shared.hookRuntimeModules.size === hookRuntimeModules.size &&
-		[...hookRuntimeModules].every((request) => shared.hookRuntimeModules.has(request))
+		[...hookRuntimeModules].every((request) => shared.hookRuntimeModules.has(request)) &&
+		(builtinImports === null || shared.builtinImports === builtinImports)
 	)
 		return shared;
-	const analysis = buildScopes(ast, onlyImported, hookRuntimeModules);
+	const analysis = buildScopes(ast, onlyImported, hookRuntimeModules, false, builtinImports);
 	const nameFor = strongHookNameResolver(analysis, onlyImported);
 	const callNames = new Map();
 	for (const { call, scope } of analysis.calls) {
 		const name = nameFor(call, scope);
 		if (name !== null) callNames.set(call, name);
 	}
-	return { ast, analysis, callNames, onlyImported, hookRuntimeModules };
+	return { ast, analysis, callNames, onlyImported, hookRuntimeModules, builtinImports };
 }
 
 function dependencyExpressionKey(expression, analysis) {

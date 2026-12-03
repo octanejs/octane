@@ -216,6 +216,36 @@ describe('loader with the neutral compiler', () => {
 		).not.toThrow();
 	});
 
+	it('checks Strong calls through a module that aliases a built-in hook, and watches it', () => {
+		const alias = write(
+			root,
+			'src/useIsoLayoutEffect.ts',
+			"import * as React from 'octane';\nconst noop = () => {};\n" +
+				"export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;\n",
+		);
+		const panel = (effect: string) =>
+			"import { useState } from 'octane';\n" +
+			"import { useIsoLayoutEffect } from './useIsoLayoutEffect';\n" +
+			`export function Panel(props: { a: number }) @{ const [value, update] = useState(0); useIsoLayoutEffect(() => { ${effect} }); <p>{value as unknown as string}</p> }\n`;
+		const resourcePath = write(root, 'src/Panel.tsrx', panel('update(props.a);'));
+
+		expect(() =>
+			transform({
+				root,
+				resourcePath,
+				source: panel('update(props.a);'),
+				options: { strong: true },
+			}),
+		).toThrow(/OCTANE_STRONG_EFFECT_STATE_UPDATE/);
+		const valid = transform({
+			root,
+			resourcePath,
+			source: panel('console.log(props.a);'),
+			options: { strong: true },
+		});
+		expect(valid.dependencies).toContain(realpathSync(alias));
+	});
+
 	it('keeps dependency modules compatible unless they opt in themselves', () => {
 		const packageRoot = join(root, 'node_modules/@fixture/raw');
 		mkdirSync(packageRoot, { recursive: true });

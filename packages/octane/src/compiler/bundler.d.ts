@@ -215,6 +215,15 @@ export interface OctaneCompiler {
 		source?: string;
 	}): OctaneStrongDependencyReport;
 	/**
+	 * The module's imports that are Octane built-in hooks under another name,
+	 * which Strong diagnostics check as those built-ins.
+	 */
+	builtinHookImports(
+		code: string,
+		id: string,
+		files?: Set<string>,
+	): import('./index.js').BuiltinHookImport[];
+	/**
 	 * What `strongDependencies.require` rejects in one application module, each
 	 * located at the module's own import that leads there.
 	 */
