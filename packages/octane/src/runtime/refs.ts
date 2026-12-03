@@ -13,7 +13,6 @@ import type {
 	Block,
 	StoreInst,
 	RefAttach,
-	SuspenseRefEntry,
 	OffscreenCapture,
 	UncommittedRefAttaches,
 } from './types.js';
