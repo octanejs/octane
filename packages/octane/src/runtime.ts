@@ -232,7 +232,7 @@ export {
 	reportRendererOwnerError,
 } from './runtime/context.js';
 export type { Context, ForeignHostContext } from './runtime/context.js';
-export { portal, createPortal } from './runtime/portals.js';
+export { portal, portalVoid, createPortal } from './runtime/portals.js';
 export type { PortalDescriptor } from './runtime/portals.js';
 export {
 	Hydrate,
@@ -242,7 +242,9 @@ export {
 } from './runtime/hydrate-boundary.js';
 export {
 	Suspense,
+	__Suspense,
 	ViewTransition,
+	__ViewTransition,
 	ErrorBoundary,
 	__runOnCatch,
 	TsrxErrorBoundary,

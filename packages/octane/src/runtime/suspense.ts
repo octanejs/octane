@@ -103,7 +103,10 @@ import {
 	discardSubtreeRefAttaches,
 	blockIsAncestorOf,
 } from './effects.js';
-import { initializeViewTransitionComponent } from './view-transition.js';
+import {
+	initializeViewTransitionComponent,
+	initializeCompiledViewTransitionComponent,
+} from './view-transition.js';
 import { HIDDEN_REVEAL_ACTIONS, depsChanged } from './hooks.js';
 import {
 	type TrackedThenable,
@@ -159,7 +162,12 @@ import { registeredEnqueueInlineCaughtError, noteRecoverableHydrationError } fro
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
 import { applyStyleValue, applyStyleProperty } from './host-props.js';
 import type { OctaneNode } from './elements.js';
-import { childrenTryBlock, discardOffscreenCapture, isChildrenBlock } from './component-slots.js';
+import {
+	childrenTryBlock,
+	componentSlotChildren,
+	discardOffscreenCapture,
+	isChildrenBlock,
+} from './component-slots.js';
 import { childSlot } from './child-slots.js';
 import { freshSlotEnd, settleFreshSlot } from './branches.js';
 import { forEachSubtreeChild, collectVisibleSubtreeRefs, deactivateScope } from './activity.js';
@@ -218,8 +226,49 @@ export const Suspense: ComponentBody<{ fallback?: unknown; children: unknown }> 
 		),
 	);
 
+/**
+ * Compiler-lowered `<Suspense>` whose children and fallback are compiled `@{}`
+ * bodies (or empty): keeps the `'Suspense'` boundary identity while avoiding
+ * `childSlot`, `childrenTryBlock`, and descriptor/list machinery.
+ */
+export const __Suspense: ComponentBody<{ fallback?: ComponentBody; children?: ComponentBody }> =
+	/* @__PURE__ */ rollbackEntry(
+		/* @__PURE__ */ markComponentFlags<
+			ComponentBody<{ fallback?: ComponentBody; children?: ComponentBody }>
+		>(
+			function Suspense(props, scope) {
+				const block = scope.block;
+				const pendingBody: ComponentBody = (_p, s) => {
+					componentSlotChildren(
+						s,
+						1,
+						s.block.parentNode,
+						props.fallback ?? (noop as ComponentBody),
+						s.block.endMarker,
+					);
+				};
+				tryBlockImpl(
+					scope,
+					0,
+					block.parentNode,
+					props.children ?? (noop as ComponentBody),
+					null,
+					pendingBody,
+					block.endMarker,
+				);
+			},
+			COMPONENT_FLAG_BOUNDARY,
+			'Suspense',
+			SUSPENSE_TAG,
+		),
+	);
+
 export const ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__ */ rollbackEntry(
 	/* @__PURE__ */ initializeViewTransitionComponent(),
+);
+
+export const __ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__ */ rollbackEntry(
+	/* @__PURE__ */ initializeCompiledViewTransitionComponent(),
 );
 
 const CATCH_ENTRY = /* @__PURE__ */ Symbol('octane.catch-entry');

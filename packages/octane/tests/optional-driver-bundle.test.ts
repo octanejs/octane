@@ -662,6 +662,9 @@ const DESCRIPTOR_DECLARATIONS = [
 	'buildDeoptAdoptQueue',
 	'unchangedScopedHostDescriptor',
 	'updateDeoptComponent',
+	'promoteSelfMarkedItem',
+	'itemRange',
+	'landItemPair',
 ];
 const DESCRIPTOR_GUARDS = new Set([
 	'ELEMENT_DESCRIPTORS',
@@ -699,8 +702,12 @@ function descriptorBranchRanges(source: string) {
 	const visit = (node: any) => {
 		if (node === null || typeof node !== 'object') return;
 		if (Array.isArray(node)) return node.forEach(visit);
-		// A descriptor-only declaration is checked whole.
-		if (node.type === 'FunctionDeclaration' && DESCRIPTOR_DECLARATIONS.includes(node.id?.name))
+		// A descriptor-only declaration is checked whole; `mappedDeoptItemBody` is
+		// only retained when `mapSlot` itself is present in the bundle.
+		if (
+			node.type === 'FunctionDeclaration' &&
+			(DESCRIPTOR_DECLARATIONS.includes(node.id?.name) || node.id?.name === 'mappedDeoptItemBody')
+		)
 			return;
 		const branch =
 			(node.type === 'IfStatement' || node.type === 'ConditionalExpression') && enables(node.test)
@@ -1095,6 +1102,204 @@ describe('renderable holes in production bundles', { timeout: 60_000 }, () => {
 		expect(holeRanges.filter(({ name }) => !retained.has(name)).map(({ name }) => name)).toEqual(
 			[],
 		);
+		// `mappedDeoptItemBody` is only reachable via compiled `mapSlot`, not plain descriptors.
+		const mappedRange = resolveDeclarationRanges(
+			(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
+			parseSource,
+			[{ name: 'mappedDeoptItemBody', source: 'runtime.ts' }],
+		);
+		expect([...retainedDeclarations(chunk.map!, mappedRange)]).toEqual([]);
 		expect(await run(chunk)).toBe('b a c |bac');
+	});
+
+	it('ships no childSlot, return-reconciliation, or keyed-list code for compiled boundaries, void lazy routes, and void portals', async () => {
+		const boundaryShellRanges = resolveDeclarationRanges(
+			(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
+			parseSource,
+			[
+				'componentSlotVoid',
+				'portalVoid',
+				'componentSlotFunction',
+				'childSlot',
+				'renderReturnedValue',
+				'disposeReturnSlot',
+				'clearChildContent',
+				'deoptItemBody',
+				'mappedDeoptItemBody',
+				'reconcileKeyed',
+				'normalizePortalBody',
+				'genericPortalBody',
+			].map((name) => ({ name, source: 'runtime.ts' })),
+		);
+
+		const root = realpathSync(mkdtempSync(join(tmpdir(), 'octane-strong-boundaries-')));
+		roots.push(root);
+		mkdirSync(join(root, 'node_modules'));
+		symlinkSync(PACKAGE_ROOT, join(root, 'node_modules/octane'), 'dir');
+		writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+		writeFileSync(
+			join(root, 'LazyPage.tsrx'),
+			`"use strong";
+export default function LazyPage(props: { count: number }) @{
+	<p class="lazy">{'lazy:' + props.count as string}</p>
+}
+`,
+		);
+		writeFileSync(
+			join(root, 'App.tsrx'),
+			`"use strong";
+import { ErrorBoundary, Suspense, ViewTransition, createPortal, lazy, useState } from 'octane';
+
+const LazyPage = lazy(() => import('./LazyPage.tsrx'));
+
+function StatefulChild(props: { label: string }) @{
+	const [clicks, setClicks] = useState(0);
+	<button class="child-btn" onClick={() => setClicks((c) => c + 1)}>
+		{props.label + ':' + clicks as string}
+	</button>
+}
+
+export function App(props: { target: Element }) @{
+	const [count, setCount] = useState(0);
+	<main>
+		<button class="inc" onClick={() => setCount((c) => c + 1)}>{'inc:' + count as string}</button>
+		<ViewTransition>
+			<StatefulChild label={'v' + count} />
+		</ViewTransition>
+		<ViewTransition />
+		<ErrorBoundary fallback={@{ <em class="err">err</em> }}>
+			<Suspense fallback={@{ <span class="fb">loading</span> }}>
+				<LazyPage count={count} />
+			</Suspense>
+		</ErrorBoundary>
+		{createPortal(() => @{ <aside class="portal">{'p:' + count as string}</aside> }, props.target)}
+	</main>
+}
+`,
+		);
+		writeFileSync(
+			join(root, 'entry.ts'),
+			`import { createRoot, flushSync } from 'octane';
+import { App } from './App.tsrx';
+
+export async function run(container: Element) {
+	const target = document.createElement('div');
+	document.body.append(target);
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { target }));
+		const loading = container.querySelector('.fb')?.textContent ?? null;
+		const childBtn = container.querySelector('.child-btn') as HTMLButtonElement;
+		flushSync(() => childBtn.click());
+		for (let i = 0; i < 20 && !container.querySelector('.lazy'); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		const beforeLazy = container.querySelector('.lazy')?.textContent ?? null;
+		const beforeChild = childBtn.textContent;
+		const beforePortal = target.querySelector('.portal')?.textContent ?? null;
+		flushSync(() => (container.querySelector('.inc') as HTMLButtonElement).click());
+		const afterChildBtn = container.querySelector('.child-btn');
+		return {
+			loading,
+			beforeLazy,
+			beforeChild,
+			beforePortal,
+			sameChildNode: afterChildBtn === childBtn,
+			afterChild: afterChildBtn?.textContent ?? null,
+			afterLazy: container.querySelector('.lazy')?.textContent ?? null,
+			afterPortal: target.querySelector('.portal')?.textContent ?? null,
+		};
+	} finally {
+		root.unmount();
+		target.remove();
+	}
+}
+`,
+		);
+		const result = await build({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			mode: 'production',
+			plugins: [octane({ hmr: false })],
+			define: {
+				__OCTANE_PROFILE_ENABLED__: 'false',
+				'process.env.NODE_ENV': JSON.stringify('production'),
+			},
+			build: {
+				write: false,
+				sourcemap: true,
+				target: 'esnext',
+				lib: { entry: join(root, 'entry.ts'), formats: ['es'] },
+			},
+		});
+		const output = (Array.isArray(result) ? result : [result]).flatMap((item) => {
+			if (!('output' in item)) throw new Error('Expected a one-shot Vite build.');
+			return item.output;
+		});
+		const chunks = output.filter((item): item is Rolldown.OutputChunk => item.type === 'chunk');
+		// LazyPage must remain a separate code-split chunk.
+		expect(chunks.length).toBeGreaterThanOrEqual(2);
+		const retained = new Set<string>();
+		for (const chunk of chunks) {
+			if (chunk.map) {
+				for (const name of retainedDeclarations(chunk.map, boundaryShellRanges)) retained.add(name);
+			}
+		}
+		expect(retained.has('componentSlotVoid')).toBe(true);
+		expect(retained.has('portalVoid')).toBe(true);
+		expect(
+			[
+				'componentSlotFunction',
+				'childSlot',
+				'renderReturnedValue',
+				'disposeReturnSlot',
+				'clearChildContent',
+				'deoptItemBody',
+				'mappedDeoptItemBody',
+				'reconcileKeyed',
+				'normalizePortalBody',
+				'genericPortalBody',
+			].filter((name) => retained.has(name)),
+		).toEqual([]);
+
+		// Evaluate the emitted chunks in dependency order (static imports first,
+		// then dynamic lazy chunks, then the entry chunk).
+		const chunkByFile = new Map(chunks.map((c) => [c.fileName, c]));
+		const evaluated = new Map<string, Record<string, any>>();
+		const evalChunk = (fileName: string): Record<string, any> => {
+			const cached = evaluated.get(fileName);
+			if (cached !== undefined) return cached;
+			const ch = chunkByFile.get(fileName)!;
+			const deps: Record<string, Record<string, any>> = {};
+			for (const imp of ch.imports) deps[`./${imp}`] = evalChunk(imp);
+			const code = ch.code.replace(
+				/import\((['"])(\.\/[^'"]+)\1\)/g,
+				(_m, _q, spec: string) => `Promise.resolve(__runtimeModules[${JSON.stringify(spec)}])`,
+			);
+			for (const imp of ch.dynamicImports) deps[`./${imp}`] = evalChunk(imp);
+			const exports = evaluateCompiledFixtureCode(code, ch.fileName, 'client', deps);
+			evaluated.set(fileName, exports);
+			return exports;
+		};
+		const entryChunk = chunks.find((c) => c.isEntry)!;
+		const mod = evalChunk(entryChunk.fileName);
+		const container = document.createElement('div');
+		document.body.append(container);
+		try {
+			expect(await mod['run'](container)).toEqual({
+				loading: 'loading',
+				beforeLazy: 'lazy:0',
+				beforeChild: 'v0:1',
+				beforePortal: 'p:0',
+				sameChildNode: true,
+				afterChild: 'v1:1',
+				afterLazy: 'lazy:1',
+				afterPortal: 'p:1',
+			});
+			expect(container.childNodes.length).toBe(0);
+		} finally {
+			container.remove();
+		}
 	});
 });

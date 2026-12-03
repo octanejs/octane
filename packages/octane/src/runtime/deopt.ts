@@ -1549,8 +1549,16 @@ export function deoptItemBody(item: any, scope: Scope): void {
 			existingChild.currentComp === (hostBody as unknown as ComponentBody)) ||
 		typeof itemType === 'function' ||
 		descNeedsBlocks(item);
-	if (needsBlocks || hostBody === null) promoteSelfMarkedItem(block);
-	const [itemStart, itemEnd] = itemRange(block);
+	// Only a host descriptor item can self-mark or await a pending pair.
+	let itemStart: Node | null;
+	let itemEnd: Node | null;
+	if (HOST_BODY) {
+		if (needsBlocks || hostBody === null) promoteSelfMarkedItem(block);
+		[itemStart, itemEnd] = itemRange(block);
+	} else {
+		itemStart = block.startMarker;
+		itemEnd = block.endMarker;
+	}
 	// An item whose subtree contains a COMPONENT descriptor (a bare `<Comp/>`, or a
 	// host element with component children like `<li><Comp/></li>`) needs real Blocks
 	// for hooks/reconciliation, which the raw host reconciler can't give it. Delegate to a
@@ -1734,7 +1742,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 // body. Keep that same slot ownership when a custom map returns the matching
 // component descriptors, so switching dispatch modes preserves the component
 // Block, its hooks/effects, and its DOM without aliasing it as a ChildSlot.
-function mappedDeoptItemBody(item: any, scope: Scope): void {
+export function mappedDeoptItemBody(item: any, scope: Scope): void {
 	const state = scope.slots[0] as CompSlot | ChildSlot | undefined;
 	const block = scope.block;
 	if (ELEMENT_DESCRIPTORS && isElementDescriptor(item) && typeof item.type === 'function') {
@@ -2427,7 +2435,7 @@ export function renderPreparedChildList(
 	compiledMapKey?: (item: any, index: number) => any,
 	compiledMapFlags?: number,
 	compiledMapDeps?: any[],
-	mappedFallback?: boolean,
+	mappedFallbackBody?: (item: any, scope: Scope) => void,
 ): void {
 	const passthroughList = hydrating
 		? hydration?.passthroughRanges === true && state.borrowed
@@ -2547,8 +2555,7 @@ export function renderPreparedChildList(
 	// Compiled positional keys share the fallback's numeric array indices.
 	const normalizeKey = !!compiledMapKey && (fastFlags & 256) === 0;
 	const wasMappedNative = state.forSlot.mappedNative === true;
-	const body =
-		compiledMapBody || (mappedFallback === true ? mappedDeoptItemBody : (deoptItemBody as any));
+	const body = compiledMapBody || mappedFallbackBody || (deoptItemBody as any);
 	// Only a host descriptor row can take over a compiled row's element.
 	if (HOST_BODY && compiledMapBody === undefined && wasMappedNative && state.forSlot.size > 0) {
 		for (let index = 0; index < items.length; index++) {
@@ -2597,7 +2604,7 @@ export function renderPreparedChildList(
 	// `body` is `deoptItemBody` exactly when the compiler supplied no map body
 	// and this is not the mapped fallback. Record it on the slot rather than
 	// re-deriving it by identity in mountItem (see ForSlot.plainDeopt).
-	const plainDeopt = compiledMapBody === undefined && mappedFallback !== true;
+	const plainDeopt = compiledMapBody === undefined && mappedFallbackBody === undefined;
 	state.forSlot.plainDeopt = ELEMENT_DESCRIPTORS && plainDeopt ? updateDeoptComponent : null;
 	const ssrMarkerless = compiledMapBody !== undefined && (fastFlags & 16) !== 0;
 	let pure = (fastFlags & 1) !== 0;
