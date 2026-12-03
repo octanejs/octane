@@ -1,5 +1,50 @@
 # octane
 
+## 0.29.0
+
+### Minor Changes
+
+- 609e0cf: Independent `<Hydrate>` widgets now dispatch a bubbling `octane:hydrated` event on their wrapper, once, after their first commit has run their mount effects and before captured input replays. An independent boundary never calls `onHydrated`, since its parent may never run on the client, so this event is how a page observes when each widget activates. Both activation paths fire it, the renderer and a `'use dom bindings'` program. A widget whose first render suspends fires it when that render commits, and one removed before it commits never fires it.
+- 8c9aca3: Universal renderers can opt into `useLayoutSnapshot` and the layout phase API (`RenderingPhase`, `getPhase`, `readLayout`, `writeLayout`, `flushLayoutSync` and `setLayoutSnapshotTiming`) with `capabilities: ['layout-snapshot']`. Measurements run in one read pass after a commit's layout effects, or in the layout queue's next frame with `setLayoutSnapshotTiming('frame')`, and a changed snapshot schedules an urgent update. `getPhase` reports universal commits as WRITE, measurements and `readLayout` tasks as READ, and everything else as IDLE. `octane/universal` and `octane/universal/native` export the layout queue the DOM runtime uses, so an app has one queue. Renderers without the capability, Lynx included, still reject these imports, now with a message that names the capability.
+- 3f00b9f: Valdi adapters can reject unsupported imports with `validation.forbiddenRuntimeImports` and opt into their own `SuspenseProps` type with the `suspense-props` capability. Numeric CSS `readingOrder` values now serialize without a unit.
+- b5f4c04: Accept the layout phase API (`RenderingPhase`, `getPhase`, `readLayout`, `writeLayout` and `flushLayoutSync`) in Valdi component-runtime modules. Like the other ABI 4 imports, these calls go to the adapter, which owns the queue.
+
+### Patch Changes
+
+- abcc48e: Skip a queued render whose block is deleted while its root render begins.
+
+  Entering a root's render frame can land a ViewTransition commit that was held
+  while the transition prepared (`beginRootRender` interrupts it). That commit,
+  or the layout cascade it runs, can unmount the block the drain is about to
+  render. The drain checked `block.disposed` only before entering the frame, so
+  it rendered the retired block anyway; a `useSignal$` in it then threw
+  `ScopeDisposedError` because its hook cleanup had already disposed the scope.
+  The drain now checks again after the frame opens and skips the block.
+- d943556: Keep the URL and the screen in step when `octane/router` blocks a Back to the
+  entry the page loaded on.
+
+  `createBrowserHistory` now stamps that entry with its key and index when it is
+  created, using `replaceState` so the URL and the app's own history state are
+  kept and no entry is added. Before, the entry carried no index, so a Back to it
+  read the index of the entry being left; a blocker that cancelled that Back then
+  undid nothing, and the address bar showed the first page while the router kept
+  rendering the second.
+- 4756ada: `octane/router`: a shallow navigation now supersedes a navigation that is still
+  waiting. Before, a navigation held by an `onNavigate` listener, an async
+  `beforeLoad`, or a loading loader could finish after a newer
+  `navigate(href, { shallow: true })` and commit its page. The browser URL stayed
+  on the shallow entry while `location$` and the rendered page switched to the
+  older target.
+
+  The shallow navigation, with push or replace, now retires the waiting attempt.
+  It sets `navigation$` back to idle, and the page and its loaders stay where they
+  are. An `invalidate()` or `refreshAll()` afterwards reloads the page's own
+  loaders, not the retired ones. If the retired navigation's loader later
+  redirects, the router does not follow it.
+- 7878a61: Reduce the cost of committing signal transactions by reusing the write journal for undo and redo.
+- 54776b8: Optimize Octane Signals runtime hot paths for V8 (zero-allocation propagation/check stacks, single-pass dirty propagation, Smi flag dispatch, aligned hidden classes, and fast scope disposal).
+- 4004b66: Development builds now throw when a custom hook from a module Octane did not compile calls a second base hook that would share the first one's state. Such a module gives its hooks no slots of their own, so each one takes the custom hook's call site as its slot. That slot holds the state of one hook, plus one `useSyncExternalStore`, whose state sits under keys derived from it; a second hook of either kind used to share it silently, breaking both. The new error names the second hook and how to compile the module: rename it to `.tsrx`, declare `octane` in its package.json, or pass each hook a stable symbol.
+
 ## 0.28.0
 
 ### Minor Changes

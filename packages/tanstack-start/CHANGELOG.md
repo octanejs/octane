@@ -1,5 +1,23 @@
 # @octanejs/tanstack-start
 
+## 0.2.28
+
+### Patch Changes
+
+- Updated dependencies [abcc48e]
+- Updated dependencies [609e0cf]
+- Updated dependencies [d943556]
+- Updated dependencies [4756ada]
+- Updated dependencies [7878a61]
+- Updated dependencies [54776b8]
+- Updated dependencies [8c9aca3]
+- Updated dependencies [4004b66]
+- Updated dependencies [3f00b9f]
+- Updated dependencies [b5f4c04]
+  - octane@0.29.0
+  - @octanejs/rspack-plugin@0.3.4
+  - @octanejs/tanstack-router@0.3.15
+
 ## 0.2.27
 
 ### Patch Changes
