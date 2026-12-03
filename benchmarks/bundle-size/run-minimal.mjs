@@ -338,6 +338,14 @@ const orderedInputDeclarations = ['setInputProps', 'setInputConstraints'];
 // The layout queue ships only to apps that call it or setLayoutSnapshotTiming,
 // although the engine imports it to read its phase.
 const layoutQueueDeclarations = ['readLayout', 'writeLayout', 'flushLayoutSync'];
+const optionalSignalGraphDeclarations = [
+	'AdoptionFrameImpl',
+	'decodeSeed',
+	'PlainCell',
+	'PlainComputed',
+	'EffectNode',
+	'updatePlain',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -387,7 +395,12 @@ const featureControls = {
 		kept: [...contextDependencyDeclarations, ...memoBailDeclarations],
 	},
 	'host-spread': {
-		dropped: orderedInputDeclarations,
+		dropped: [
+			...orderedInputDeclarations,
+			...signalOwnerDeclarations,
+			'bindCompiledSignalHostPropSources',
+			'bindImplicitSignalChild',
+		],
 		kept: ['setHostProps'],
 	},
 	// Only a controlled select value installs the select projection.
@@ -395,7 +408,10 @@ const featureControls = {
 		dropped: ['projectSelectValue', 'restoreCheckedState', ...orderedInputDeclarations],
 		kept: ['restoreControlledElement'],
 	},
-	'signal-counter': { dropped: ['childSlot', 'bindSignalChild'], kept: ['enableSignalBindings'] },
+	'signal-counter': {
+		dropped: ['childSlot', 'bindSignalChild', ...optionalSignalGraphDeclarations],
+		kept: ['enableSignalBindings'],
+	},
 	'hooks-state': { dropped: layoutQueueDeclarations, kept: [] },
 	// Only an entry that can drop a render installs its rollback; an error
 	// boundary, an uncaught error and a failed root replacement need none. A
@@ -452,6 +468,12 @@ const splitControls = {
 const declarationSources = {
 	presentDerivedView: 'signals/computations.ts',
 	promoteDeclarationView: 'signals/graph.ts',
+	AdoptionFrameImpl: 'signals/engine.ts',
+	decodeSeed: 'signals/engine.ts',
+	PlainCell: 'signals/graph.ts',
+	PlainComputed: 'signals/graph.ts',
+	EffectNode: 'signals/graph.ts',
+	updatePlain: 'signals/graph.ts',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
 	...Object.fromEntries(RENDER_ROLLBACK_DECLARATIONS.map(({ name, source }) => [name, source])),
 };

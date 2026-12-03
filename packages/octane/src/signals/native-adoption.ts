@@ -1,6 +1,6 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import type { AdoptionFrame, ScopeSeed, SignalSeedEntry } from './types.js';
-import type { NativeAdoptionOwner } from './read-protocol.js';
+import { enableNativeAdoption, type NativeAdoptionOwner } from './read-protocol.js';
 import {
 	captureInitialDocumentSignals,
 	getInitialDocumentCapture,
@@ -60,6 +60,7 @@ export function createNativeAdoptionState(
 	initialDocumentSignals?: ScopeSeed,
 	initialScopeKey?: string,
 ) {
+	enableNativeAdoption();
 	if (initialDocumentSignals !== undefined && initialScopeKey !== undefined)
 		initialDocumentSignals = captureInitialDocumentSignals(initialDocumentSignals, initialScopeKey);
 	const materialized = materializeNativeSignalManifest(manifest, initialDocumentSignals);

@@ -285,6 +285,8 @@ export function App() @{ <input value={draft$.get()} /> }`,
 			<label title={label} class={props.tone}>
 				{label as string}
 				<input value={props.draft} />
+				<input {...props.control} />
+				<div {...props.host} />
 				<textarea>{props.note as string}</textarea>
 			</label>
 		}`;
@@ -319,13 +321,21 @@ export function App() @{ <input value={draft$.get()} /> }`,
 				opaqueSignalHandles: true,
 			}).code,
 		).toContain('ssrSignalValue');
-		// `$`-named handle syntax still binds without the import, on both sides.
+		// `$`-named handle syntax still binds without the import, on both sides,
+		// including inside object, conditional, logical, and comma spreads.
 		const suffixed = `export function Field(props) @{
-			<label title={props.label$}>{(props.fallback ?? props.count$) as string}</label>
+			<label title={props.label$}>
+				{(props.fallback ?? props.count$) as string}
+				<input {...{ value: props.draft$ }} />
+				<div {...(props.alt ?? props.host$)} />
+				<span {...(0, { title: props.label$ })} />
+			</label>
 		}`;
 		const client = compile(suffixed, '/src/suffixed-holes.tsrx', { hmr: false }).code;
 		expect(client).toContain('bindSignalAttribute');
 		expect(client).toContain('bindSignalText');
+		expect(client).toContain('bindCompiledSignalHostPropSources');
+		expect(client).toContain('data-octane-input');
 		// Any type-only wrapper around nested `$` syntax keeps the binding.
 		for (const wrapped of ['satisfies string', 'as string']) {
 			const code = compile(
@@ -340,6 +350,7 @@ export function App() @{ <input value={draft$.get()} /> }`,
 			mode: 'server',
 		}).code;
 		expect(server).toContain('ssrSignalValue');
+		expect(server).toContain('data-octane-input');
 	});
 
 	it('keeps Strong render calculations in signal-free modules on plain writers', () => {
@@ -420,10 +431,14 @@ export function App() @{ <input value={draft$.get()} /> }`,
 			<section style={{ ...props.style, left: props.left$, opacity: props.opacity }} />
 		</>
 	}`;
-		const client = compile(source, '/src/signal-spread.tsrx', { hmr: false }).code;
+		const client = compile(source, '/src/signal-spread.tsrx', {
+			hmr: false,
+			opaqueSignalHandles: true,
+		}).code;
 		const server = compile(source, '/src/signal-spread.tsrx', {
 			mode: 'server',
 			hmr: false,
+			opaqueSignalHandles: true,
 		}).code;
 		expect(client).toContain('bindCompiledSignalHostPropSources');
 		expect(callArguments(client, '_$enableOrderedInputSources')).toHaveLength(1);

@@ -76,22 +76,39 @@ const OFFSCREEN_CAPTURE_DECLARATIONS = [
 	'discardOffscreenCapture',
 	'recordCapturedRender',
 ];
+const HOST_SPREAD_SIGNAL_DECLARATIONS = [
+	'enableSignalBindings',
+	'bindCompiledSignalHostPropSources',
+	'deferScopeSignalOwner',
+];
+const OPTIONAL_SIGNAL_GRAPH_DECLARATIONS = [
+	{ name: 'AdoptionFrameImpl', source: 'signals/engine.ts' },
+	{ name: 'decodeSeed', source: 'signals/engine.ts' },
+	{ name: 'PlainCell', source: 'signals/graph.ts' },
+	{ name: 'PlainComputed', source: 'signals/graph.ts' },
+	{ name: 'EffectNode', source: 'signals/graph.ts' },
+	{ name: 'updatePlain', source: 'signals/graph.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
 	[
-		...OPTIONAL_DECLARATIONS,
-		...ROOT_ERROR_DECLARATIONS,
-		...CAPTURE_DECLARATIONS,
-		...TRANSITION_HOOK_DECLARATIONS,
-		...COMMIT_DECLARATIONS,
-		...FORM_COMMIT_DECLARATIONS,
-		...REF_DECLARATIONS,
-		...OFFSCREEN_CAPTURE_DECLARATIONS,
-	].map((name) => ({
-		name,
-		source: 'runtime.ts',
-	})),
+		...[
+			...OPTIONAL_DECLARATIONS,
+			...ROOT_ERROR_DECLARATIONS,
+			...CAPTURE_DECLARATIONS,
+			...TRANSITION_HOOK_DECLARATIONS,
+			...COMMIT_DECLARATIONS,
+			...FORM_COMMIT_DECLARATIONS,
+			...REF_DECLARATIONS,
+			...OFFSCREEN_CAPTURE_DECLARATIONS,
+			...HOST_SPREAD_SIGNAL_DECLARATIONS,
+		].map((name) => ({
+			name,
+			source: 'runtime.ts',
+		})),
+		...OPTIONAL_SIGNAL_GRAPH_DECLARATIONS,
+	],
 );
 
 const PLAIN_APP = `import { createRoot, flushSync, useState } from 'octane';
@@ -1428,6 +1445,135 @@ export async function run(container: Element) {
 			expect(container.childNodes.length).toBe(0);
 		} finally {
 			container.remove();
+		}
+	});
+
+	it('drops signal-binding host machinery for signal-free spreads while keeping signal-document spreads reactive', async () => {
+		const { retained: plainRetained, chunk: plainChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Field(props) @{
+	<div {...props.host}>
+		<input {...props.control} />
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Field, {
+			host: { 'data-tone': 'warm' },
+			control: { value: 'a', onInput: () => {} },
+		}));
+		const first = [container.firstElementChild.getAttribute('data-tone'), container.querySelector('input').value];
+		flushSync(() => root.render(Field, {
+			host: { 'data-tone': 'cool' },
+			control: { value: 'b', onInput: () => {} },
+		}));
+		const second = [container.firstElementChild.getAttribute('data-tone'), container.querySelector('input').value];
+		return { first, second };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(plainChunk)).toEqual({
+			first: ['warm', 'a'],
+			second: ['cool', 'b'],
+		});
+		expect(HOST_SPREAD_SIGNAL_DECLARATIONS.filter((name) => plainRetained.has(name))).toEqual([]);
+
+		// A module that enables the signal document (via octane/signals/client) without
+		// enableSignalBindings must still route host spreads through signal binding.
+		const { retained: signalRetained, chunk: signalChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { useSignal$ } from 'octane/signals/client';
+function Field(props) @{
+	const draft$ = useSignal$('start');
+	props.expose(draft$);
+	<input {...{ value: draft$ }} />
+}
+export function run(container) {
+	const root = createRoot(container);
+	let handle;
+	try {
+		flushSync(() => root.render(Field, { expose: (s) => { handle = s; } }));
+		const input = container.querySelector('input');
+		const before = input.value;
+		flushSync(() => handle.set('updated'));
+		const after = input.value;
+		return { before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(signalChunk)).toEqual({ before: 'start', after: 'updated' });
+		expect(signalRetained.has('bindCompiledSignalHostPropSources')).toBe(true);
+	});
+
+	it('omits optional signal graph capabilities in a useSignal$-only bundle and activates them when created', async () => {
+		const { retained: minimalRetained, chunk: minimalChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { useSignal$ } from 'octane/signals/client';
+function Counter() @{
+	const count$ = useSignal$(1);
+	<button onClick={() => count$.set(count$.get() + 1)}>{count$.get() as string}</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Counter));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.textContent;
+		return { before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(minimalChunk)).toEqual({ before: '1', after: '2' });
+		expect(
+			OPTIONAL_SIGNAL_GRAPH_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				minimalRetained.has(name),
+			),
+		).toEqual([]);
+
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { createScope, useSignal$ } from 'octane/signals/client';
+function Counter() @{
+	const count$ = useSignal$(1);
+	<button onClick={() => count$.set(count$.get() + 1)}>{count$.get() as string}</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	const scope = createScope({ scopeKey: 'late-capabilities' });
+	try {
+		flushSync(() => root.render(Counter));
+		const before = container.textContent;
+		const cell$ = scope.signal$(null, 2);
+		const lean$ = scope.derived$(null, () => cell$.get() * 10);
+		const keyed$ = scope.signal$('k', 3);
+		const plain$ = scope.derived$('d', () => keyed$.get() + lean$.get());
+		const seen = [];
+		const stop = scope.effect(() => { seen.push(plain$.get()); });
+		cell$.set(4);
+		keyed$.set(5);
+		const seed = scope.serialize();
+		const frame = scope.beginAdoption(seed);
+		const adopted = frame.run(() => keyed$.get());
+		frame.release();
+		stop();
+		return { before, seen, adopted };
+	} finally {
+		scope.dispose();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(fullChunk)).toEqual({ before: '1', seen: [23, 43, 45], adopted: 5 });
+		for (const { name } of OPTIONAL_SIGNAL_GRAPH_DECLARATIONS) {
+			expect(fullRetained.has(name), name).toBe(true);
 		}
 	});
 });
