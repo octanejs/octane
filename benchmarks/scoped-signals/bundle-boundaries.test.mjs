@@ -613,6 +613,43 @@ test('the octane-islands condition moves signal Actions from signal bundles into
 			t.diagnostic(`${label}: signals staged and published once`);
 		}
 	}
+
+	// A writable-only island bundle never installs the derived graph, even though
+	// the islands renderer installs full pending signal actions.
+	const writableOnlyIslands = `export async function writableOnlyIslandsAction() {
+ const { startTransition } = await import('octane');
+ const { createScope } = await import('octane/signals');
+ const scope = createScope({ scopeKey: 'writable-only-islands' });
+ const count = scope.signal$('count', 0);
+ const notifications = [];
+ const stop = count.subscribe(() => notifications.push(count.get()));
+ let release;
+ const gate = new Promise((resolve) => { release = resolve; });
+ let staged;
+ startTransition(async () => {
+  count.set(5);
+  staged = count.get();
+  await gate;
+ });
+ const during = count.get();
+ release();
+ const deadline = performance.now() + 2_000;
+ while (notifications.length === 0 && performance.now() < deadline)
+  await new Promise((resolve) => setTimeout(resolve, 1));
+ const after = count.get();
+ stop();
+ scope.dispose();
+ return { staged, during, after, notifications };
+}`;
+	const { code: writableCode } = await bundle(writableOnlyIslands, ['octane-islands']);
+	const writableApi = await import(
+		'data:text/javascript;base64,' + Buffer.from(writableCode).toString('base64')
+	);
+	assert.deepEqual(
+		await writableApi.writableOnlyIslandsAction(),
+		{ staged: 5, during: 0, after: 5, notifications: [5] },
+		'octane-islands writable-only transition must commit and notify subscribers without installDerivedGraph',
+	);
 });
 
 for (const id of ['ordinary-client', 'ordinary-server']) {

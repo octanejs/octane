@@ -217,7 +217,7 @@ function fork(slot: PendingSlot): ScopedNode {
 	const node = slot.node;
 	const owner = node.owner as ScopeImpl;
 	const registered = owner.nodes.get(node.key) === node;
-	const view = !registered && pendingForkDerived ? graph.declarationViewFork!(node) : undefined;
+	const view = !registered && pendingForkDerived ? graph.declarationViewFork?.(node) : undefined;
 	if ((!registered && view === undefined) || owner.readBarrier)
 		throw new CandidateUnsupportedError(formatClientError(364));
 	const shadow = new graph.ScopedNode(owner, node.key, node.kind);
@@ -404,7 +404,7 @@ function enterDerived(node: ScopedNode): unknown {
 	world =
 		slot !== undefined && slot.shadow === node
 			? slot.batch
-			: graph.isDeclarationView!(node)
+			: graph.isDeclarationView?.(node)
 				? previous
 				: null;
 	return previous;
@@ -644,17 +644,23 @@ function afterDerivedCommit(node: ScopedNode, shadow: ScopedNode, state: NodeSta
 		node.wakeup = wakeup;
 		wakeup.node = node;
 	}
-	if (node.lastState?.owners !== shadow.lastState?.owners) graph.releaseRetainedOwners!(node);
+	if (node.lastState?.owners !== shadow.lastState?.owners) graph.releaseRetainedOwners?.(node);
 }
 
 function propagateDerived(changed: readonly ScopedNode[]): void {
+	const propagate = graph.propagate;
+	if (propagate === undefined) {
+		for (const node of changed) if (node.subs) graph.propagateWritable(node.subs);
+		return;
+	}
+	const shallow = graph.shallowPropagate!;
 	const deferred = candidateHooks.defer;
 	candidateHooks.defer = true;
 	try {
 		for (const node of changed) {
 			if (node.subs) {
-				graph.propagate!(node.subs, false);
-				graph.shallowPropagate!(node.subs);
+				propagate(node.subs, false);
+				shallow(node.subs);
 			}
 		}
 	} finally {
@@ -717,7 +723,7 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 		node.last = last;
 		node.lastState = lastState;
 		node.hasLast = hasLast;
-		if (pendingAfterCommit && state.snapshot.status !== 'ready') graph.retainOwners!(node);
+		if (pendingAfterCommit && state.snapshot.status !== 'ready') graph.retainOwners?.(node);
 		// An unchanged error/idle snapshot can still expose a new latest
 		// value. Native witnesses and latest-derived consumers must advance.
 		if (!currentChanged && retainedChanged) node.revision++;
