@@ -32431,7 +32431,8 @@ function planJsx(
 			tc.pendingHelper === 'null' &&
 			tc.catchHelper !== 'null' &&
 			(tc.propagateSuspense || tc.bindingSite === undefined);
-		const boundaryHelper = catchOnly ? 'errorBlock' : 'tryBlock';
+		const pendingOnly = !catchOnly && tc.catchHelper === 'null';
+		const boundaryHelper = catchOnly ? 'errorBlock' : pendingOnly ? 'suspenseBlock' : 'tryBlock';
 		ctx.runtimeNeeded.add(boundaryHelper);
 		registerDirectiveOrigin(ctx, org, [rtAlias(boundaryHelper), tc.tryHelper]);
 		registerClauseOrigin(ctx, tc.handlerKeyword, [tc.catchHelper]);
@@ -32466,7 +32467,7 @@ function planJsx(
 			b.literal(slotIndex),
 			hostNodeFor(`_tryHost$${tc.id}`),
 			helperRefNode(tc.tryHelper),
-			inheritOriginLoc(helperRefNode(tc.catchHelper), tc.handlerKeyword),
+			...(pendingOnly ? [] : [inheritOriginLoc(helperRefNode(tc.catchHelper), tc.handlerKeyword)]),
 		];
 		if (!catchOnly) {
 			boundaryArgs.push(inheritOriginLoc(helperRefNode(tc.pendingHelper), tc.pendingKeyword));
@@ -38263,6 +38264,7 @@ function makeCompCall(
 	let hasSpreadProp = false;
 	let hasChildrenProp = false;
 	let hasExplicitChildrenAttr = false;
+	let hasExplicitRefAttr = false;
 	const renderBlockPropNodes = [];
 	const propDependencyNodes = [];
 	// Simple `key={expr}` sites pass the key separately to componentSlot. When
@@ -38330,6 +38332,7 @@ function makeCompCall(
 		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') continue;
 		const attrName = attr.name.name || attr.name;
 		if (attrName === 'children') hasExplicitChildrenAttr = true;
+		if (attrName === 'ref') hasExplicitRefAttr = true;
 		const val = attr.value;
 		if (attrName === 'key' && !descriptorConfig) {
 			// `<Foo key/>` (no value) is meaningless — skip silently.
@@ -38397,6 +38400,7 @@ function makeCompCall(
 		ctx._octaneViewTransitionNames?.has(compName) &&
 		!hasSpreadProp &&
 		!hasExplicitChildrenAttr &&
+		!hasExplicitRefAttr &&
 		!renderPropChild &&
 		!isDescriptorChildrenTag(node, ctx) &&
 		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);

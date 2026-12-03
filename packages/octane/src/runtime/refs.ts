@@ -20,6 +20,8 @@ import {
 	activityRefState,
 	NATIVE_READ_DRIVER,
 	REF_ATTACH_DRIVER,
+	FRAGMENT_REF_TRAMPOLINE,
+	installFragmentRefTrampoline,
 	ABORTED_UNMOUNT_ROOT,
 	queueRefAttach,
 	noop,
@@ -244,7 +246,7 @@ export function discardSubtreeRefAttachesFrom(
 		if (owner === root || (owner !== null && blockIsAncestorOf(root, owner))) {
 			uncommitted.set(
 				entry.el,
-				entry.ref === attachLiveFragmentRef
+				FRAGMENT_REF_TRAMPOLINE !== null && entry.ref === FRAGMENT_REF_TRAMPOLINE
 					? (entry.el as FragmentInstance)._currentRef
 					: entry.ref,
 			);
@@ -1175,6 +1177,7 @@ export function mountFragmentRef(
 	// Fragment before this mount commit drains, so the shared trampoline resolves
 	// `_currentRef` at drain/cancellation time. The structured target still lets a
 	// Suspense hide distinguish this uncommitted attach from an older committed ref.
+	if (FRAGMENT_REF_TRAMPOLINE === null) installFragmentRefTrampoline(attachLiveFragmentRef);
 	queueRefAttach(scope, attachLiveFragmentRef, fi);
 	(scope.cleanups ??= []).push(() => {
 		// Detach at commit, not inline (queueRefDetach) — unmount cleanups run

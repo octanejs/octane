@@ -56,15 +56,13 @@ Each task also records the workarounds agents reach for under
 `strong-repair-negatives.json` records whether each one is already
 `rejected-by-strong` or still `compiles-keeps-bug`. The second group is the
 compiler's backlog of missing checks, and each entry is a candidate compiler
-fixture unless Strong allows the pattern on purpose. For example, Strong treats
-a timer with a positive delay as event-driven, so only the grader can show that
-it paints a stale frame.
+fixture unless Strong allows the pattern on purpose.
 
 Valid answers that differ from the reference live under
 `alternatives/<name>/src/App.tsrx` and must pass, so a grader cannot quietly
 reject a correct fix. An alternative can be legal without being the preferred
-repair, such as measuring in an animation frame instead of with
-`useLayoutSnapshot`. Such an alternative's header comment says why it passes
+repair, such as observing the element with a `ResizeObserver` instead of
+measuring with `useLayoutSnapshot`. Such an alternative's header comment says why it passes
 and which repair is preferred. Server checks run the server build in a separate realm that has
 Node's server globals and no browser bindings. As on a real server, `window` is
 undeclared and `globalThis.window` is `undefined`.

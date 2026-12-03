@@ -1,8 +1,8 @@
 'use strong';
-// Alternative: measure in an animation frame. Frame callbacks run before the
-// browser paints, and Strong treats them as event-driven, so the update is
-// legal. Reading `text` makes the effect run again when the text changes.
-// useLayoutSnapshot is preferred: it needs no second state value or frame.
+// Workaround: defer the update to an animation frame. The frame callback runs
+// before the next paint, so Strong treats an update in it as effect setup and
+// rejects it. useLayoutSnapshot measures before paint without a second state
+// value or an extra frame.
 import { useLayoutEffect, useRef, useState } from 'octane';
 
 export function App({ text }: { text: string }) @{

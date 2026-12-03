@@ -278,6 +278,12 @@ export const __ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__
 
 const CATCH_ENTRY = /* @__PURE__ */ Symbol('octane.catch-entry');
 
+// Set by ErrorBoundary, errorBlock, and tryBlock (when given a catch arm).
+// Pending-only suspenseBlock / Suspense never write it, so production minifiers
+// fold every catch-arm branch away and drop mountCatchArm / catchProps from
+// catch-free bundles.
+let CATCH_ARM_ENABLED = false;
+
 function catchProps(error: unknown, reset: () => void, entered: boolean) {
 	return { err: error, reset, [CATCH_ENTRY]: entered };
 }
@@ -314,6 +320,7 @@ export const ErrorBoundary: ComponentBody<{
 	}>
 >(
 	function ErrorBoundary(props, scope) {
+		CATCH_ARM_ENABLED = true;
 		const catchBody: ComponentBody<{ err: unknown; reset: () => void }> = (catchProps, s) => {
 			// A `fallback={@{ … }}` render body is a renderable, not a render prop.
 			const fb =
@@ -981,7 +988,7 @@ function mountPassthroughCatch(
 	state.pendingThenable = null;
 	setTryBranch(state, 0);
 	state.err = error;
-	if (state.catchBody === null) throw error;
+	if (!CATCH_ARM_ENABLED || state.catchBody === null) throw error;
 	// A fallback for server content lands after that content has left
 	// (removeOwnedContent).
 	const hydration = freshFallback && hydrating ? CURSOR : null;
@@ -1087,6 +1094,7 @@ export function errorBlock(
 ): () => void {
 	// Wait for a queued parent self-update's replay, as tryBlock does.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
+	CATCH_ARM_ENABLED = true;
 	installCapture();
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
@@ -1339,7 +1347,7 @@ export function tryBlockImpl(
 		const end = freshSlotEnd(parentBlock, domParent, anchor);
 		if (end !== null) {
 			try {
-				return tryBlock(
+				return tryBlockImpl(
 					parentScope,
 					slotKey,
 					end.parentNode!,
@@ -1507,7 +1515,7 @@ export function tryBlockImpl(
 	} else if (s.passthrough) {
 		renderPassthroughTry(s);
 		return s.reset;
-	} else if (s.branch === 0) {
+	} else if (CATCH_ARM_ENABLED && s.branch === 0) {
 		// Already showing catch — re-render with current err (props identity unchanged).
 		s.block!.body = s.catchBody!;
 		s.block!.props = catchProps(s.err, s.reset, false);
@@ -1537,8 +1545,67 @@ export function tryBlockImpl(
 	hydration?.parkPast(s.end, parentScope);
 	return s.reset;
 }
-/** The compiler's @try entry; internal boundaries call tryBlockImpl. */
-export const tryBlock: typeof tryBlockImpl = /* @__PURE__ */ rollbackEntry(tryBlockImpl);
+function tryCatchBlockImpl(
+	parentScope: Scope,
+	slotKey: number,
+	domParent: Node,
+	tryBody: ComponentBody,
+	catchBody: ComponentBody | null,
+	pendingBody: ComponentBody | null,
+	anchor?: Node | null,
+	env?: any[],
+	propagateSuspense = false,
+	hydrationInputsEqual?: (previous: any[], next: any[]) => boolean | 2,
+	preserveHydrationCapture?: 1 | 2 | InitialHydrationQueryCapture,
+): () => void {
+	if (catchBody !== null) CATCH_ARM_ENABLED = true;
+	return tryBlockImpl(
+		parentScope,
+		slotKey,
+		domParent,
+		tryBody,
+		catchBody,
+		pendingBody,
+		anchor,
+		env,
+		propagateSuspense,
+		hydrationInputsEqual,
+		preserveHydrationCapture,
+	);
+}
+
+function suspenseBlockImpl(
+	parentScope: Scope,
+	slotKey: number,
+	domParent: Node,
+	tryBody: ComponentBody,
+	pendingBody: ComponentBody | null,
+	anchor?: Node | null,
+	env?: any[],
+	propagateSuspense = false,
+	hydrationInputsEqual?: (previous: any[], next: any[]) => boolean | 2,
+	preserveHydrationCapture?: 1 | 2 | InitialHydrationQueryCapture,
+): () => void {
+	return tryBlockImpl(
+		parentScope,
+		slotKey,
+		domParent,
+		tryBody,
+		null,
+		pendingBody,
+		anchor,
+		env,
+		propagateSuspense,
+		hydrationInputsEqual,
+		preserveHydrationCapture,
+	);
+}
+
+/** The compiler's @try entry with @catch; internal boundaries call tryBlockImpl. */
+export const tryBlock: typeof tryBlockImpl = /* @__PURE__ */ rollbackEntry(tryCatchBlockImpl);
+/** The compiler's pending-only @try/@pending entry: omits catch-arm machinery. */
+export const suspenseBlock: typeof suspenseBlockImpl =
+	/* @__PURE__ */ rollbackEntry(suspenseBlockImpl);
 
 function createTryBody(
 	state: TrySlot,
@@ -3309,7 +3376,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	// Errored out of the held group — drop it so staged siblings aren't stranded.
 	abandonHeldTransition(state);
 	// No catch arm — bubble to the next enclosing tryBlock (or surface).
-	if (state.catchBody === null) {
+	if (!CATCH_ARM_ENABLED || state.catchBody === null) {
 		// Mid-render (a component render stack is live): RETHROW instead of
 		// delegating synchronously. The outer boundary's switch sweeps the DOM
 		// of every frame between the throw site and itself — if we called its

@@ -110,6 +110,7 @@ import type {
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
+	FRAGMENT_REF_TRAMPOLINE,
 	CAPTURE_DRIVER,
 	installCapture,
 	drainRefAttaches,
@@ -3513,7 +3514,7 @@ function vtFlush(
 	const releasePassives = (): void => {
 		if (passivesReleased) return;
 		passivesReleased = true;
-		if (layoutCapture !== null) releaseDeferredPassives(layoutCapture);
+		if (EFFECT_HOOKS && layoutCapture !== null) releaseDeferredPassives(layoutCapture);
 	};
 	const update = (): void => {
 		if (updateDone) return;
@@ -3947,7 +3948,8 @@ function pairRefAttaches(detaches: any[], attaches: RefAttach[]): void {
 		const queued = byTarget.get(entry.el);
 		if (queued !== undefined) {
 			const live =
-				entry.ref === attachLiveFragmentRef &&
+				FRAGMENT_REF_TRAMPOLINE !== null &&
+				entry.ref === FRAGMENT_REF_TRAMPOLINE &&
 				(activityRefState ? activityRefState.get(entry.el)?.connected : null) == null;
 			if (typeof queued === 'number') {
 				if (live || detaches[queued] === entry.ref) {
@@ -4029,7 +4031,9 @@ export function drainQueuedRefAttaches(): void {
 			NATIVE_READ_DRIVER.deferRef(
 				r,
 				r.el,
-				r.ref === attachLiveFragmentRef ? (r.el as FragmentInstance)._currentRef : r.ref,
+				FRAGMENT_REF_TRAMPOLINE !== null && r.ref === FRAGMENT_REF_TRAMPOLINE
+					? (r.el as FragmentInstance)._currentRef
+					: r.ref,
 			);
 			continue;
 		}
@@ -4132,12 +4136,13 @@ function ensureDeferredLayoutDriver(): void {
 			},
 			discardRefs(root, uncommitted) {
 				const capture = PENDING_DEFERRED_LAYOUT;
-				if (capture !== null) discardSubtreeRefAttachesFrom(capture.refs, root, uncommitted);
+				if (REF_ATTACH_DRIVER && capture !== null)
+					discardSubtreeRefAttachesFrom(capture.refs, root, uncommitted);
 			},
 			holdPassivesBeforeRender() {
 				const capture = COMPLETING_DEFERRED_LAYOUT;
 				if (capture === null) return false;
-				captureDeferredPassives(capture);
+				if (EFFECT_HOOKS) captureDeferredPassives(capture);
 				return true;
 			},
 			holdsPendingQueue() {
@@ -4225,7 +4230,7 @@ function deferCommitLayout(
 			for (const adoption of NATIVE_ADOPTION_RELEASES) capture.adoptions.push(adoption);
 			NATIVE_ADOPTION_RELEASES = null;
 		}
-		captureDeferredPassives(capture);
+		if (EFFECT_HOOKS) captureDeferredPassives(capture);
 	}
 }
 
@@ -4261,7 +4266,7 @@ function acceptDeferredRootTransactions(capture: DeferredLayoutCapture): void {
 /** Complete at most once, either after readiness or before interrupting work. */
 function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = false): void {
 	if (capture.completed) {
-		if (interrupted) releaseDeferredPassives(capture);
+		if (EFFECT_HOOKS && interrupted) releaseDeferredPassives(capture);
 		return;
 	}
 	try {
@@ -4333,7 +4338,7 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 			} finally {
 				for (const store of laterStores) storeSyncQueue.push(store);
 			}
-			if (interrupted) restoreDeferredPassives(capture);
+			if (EFFECT_HOOKS && interrupted) restoreDeferredPassives(capture);
 			if (
 				QUEUE.length > 0 ||
 				ROOT_RENDER_TRANSACTIONS.length > 0 ||
@@ -4355,8 +4360,10 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 			}
 			for (const store of capture.stores) storeSyncQueue.push(store);
 			capture.stores.length = 0;
-			if (capture.retainPassives) captureDeferredPassives(capture);
-			else restoreDeferredPassives(capture);
+			if (EFFECT_HOOKS) {
+				if (capture.retainPassives) captureDeferredPassives(capture);
+				else restoreDeferredPassives(capture);
+			}
 			if (!interrupted) {
 				for (const block of heldWork) {
 					if (DEFERRED_LAYOUT_HELD_WORK!.has(block) && block.pending && !block.disposed)

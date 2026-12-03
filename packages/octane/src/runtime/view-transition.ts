@@ -41,7 +41,6 @@ import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { type RootErrorHandlers, rootErrorHandlersFor, invokeRootErrorHandler } from './roots.js';
 import { componentSlotChildren } from './component-slots.js';
 import { childSlot } from './child-slots.js';
-import { moveBlockBefore } from './lists.js';
 import { applySlotNext, atCommit, applyOutgoing, placeRoots, journalObjectOnce } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 
@@ -1674,7 +1673,8 @@ export function vtPreview(held: RootRenderTransaction[]): VtPreview {
 				else if (entry === placeRoots)
 					for (const row of out[j + 1] as Block[])
 						arrivals.push({ parent: next.parent!, anchor: out[j + 2], nodes: row.startMarker! });
-				else if (entry !== moveBlockBefore) range(out[j + 1], out[j + 2]);
+				else if (!(typeof entry === 'function' && entry.length === 2))
+					range(out[j + 1], out[j + 2]);
 			}
 			const nodes = next.root ?? (next.members !== null ? next.frag : null);
 			if (nodes !== null && next.parent !== null)
@@ -1734,32 +1734,35 @@ function renderViewTransitionBody(
 	props: ViewTransitionProps,
 	scope: Scope,
 	renderChildren: (scope: Scope, block: Block, children: unknown) => void,
-): void {
+): Block {
 	const block = scope.block;
 	ensureViewTransitionDriver().renderBoundary(block, props);
 	renderChildren(scope, block, props.children);
 	vtPrepareScopeBoundary(block);
-	if (props.ref != null) {
-		const target = vtScopeForBlock(block);
-		const instance =
-			props.scope === 'element' &&
-			(props.name == null || props.name === 'auto') &&
-			target?.nodeType === 1
-				? vtScopeRefInstance(block, target as Element)
-				: vtGetInstance(block, undefined, target);
-		const ref = props.ref;
-		// A boundary ref follows its layout lifetime, including retained
-		// Activity hiding and Suspense disconnect/reconnect. Conditional
-		// slot deactivation also detaches a ref removed from the props.
-		useLayoutEffect(
-			() => {
-				applyRefValue(ref, instance);
-				return () => applyRefValue(ref, null, instance);
-			},
-			[ref, instance],
-			VT_REF_SLOT,
-		);
-	}
+	return block;
+}
+
+function attachViewTransitionRef(block: Block, props: ViewTransitionProps): void {
+	if (props.ref == null) return;
+	const target = vtScopeForBlock(block);
+	const instance =
+		props.scope === 'element' &&
+		(props.name == null || props.name === 'auto') &&
+		target?.nodeType === 1
+			? vtScopeRefInstance(block, target as Element)
+			: vtGetInstance(block, undefined, target);
+	const ref = props.ref;
+	// A boundary ref follows its layout lifetime, including retained
+	// Activity hiding and Suspense disconnect/reconnect. Conditional
+	// slot deactivation also detaches a ref removed from the props.
+	useLayoutEffect(
+		() => {
+			applyRefValue(ref, instance);
+			return () => applyRefValue(ref, null, instance);
+		},
+		[ref, instance],
+		VT_REF_SLOT,
+	);
 }
 
 function renderGenericViewTransitionChildren(scope: Scope, block: Block, children: unknown): void {
@@ -1788,7 +1791,8 @@ function renderCompiledViewTransitionChildren(scope: Scope, block: Block, childr
 export function initializeViewTransitionComponent(): ComponentBody<ViewTransitionProps> {
 	return markComponentFlags<ComponentBody<ViewTransitionProps>>(
 		function ViewTransition(props, scope) {
-			renderViewTransitionBody(props, scope, renderGenericViewTransitionChildren);
+			const block = renderViewTransitionBody(props, scope, renderGenericViewTransitionChildren);
+			attachViewTransitionRef(block, props);
 		},
 		COMPONENT_FLAG_BOUNDARY,
 		'ViewTransition',

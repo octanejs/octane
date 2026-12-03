@@ -142,9 +142,17 @@ export function Label({ box }: { box: { offsetWidth: number } }) {
 		['startTransition', '(el) => { startTransition(() => setNode(el)); }'],
 		['queueMicrotask', '(el) => { queueMicrotask(() => setNode(el)); }'],
 		['a zero-delay timer', '(el) => { setTimeout(() => setNode(el), 0); }'],
+		[
+			'a timer with a positive delay',
+			'(el) => { if (!el) return; const timer = setTimeout(() => setNode(el), 16); return () => clearTimeout(timer); }',
+		],
+		[
+			'requestAnimationFrame',
+			'(el) => { if (!el) return; const frame = requestAnimationFrame(() => setNode(el)); return () => cancelAnimationFrame(frame); }',
+		],
 		['a settled promise', '(el) => { Promise.resolve().then(() => setNode(el)); }'],
 		['an await that does not wait', 'async (el) => { await null; setNode(el); }'],
-	])('rejects an update that %s runs before paint', (_, ref) => {
+	])('rejects an update that %s defers', (_, ref) => {
 		expect(codes(label('', ref))).toEqual([REF]);
 	});
 
@@ -159,14 +167,6 @@ export function Label({ text }: { text: string }) @{
 	});
 
 	it.each([
-		[
-			'requestAnimationFrame',
-			'(el) => { if (!el) return; const frame = requestAnimationFrame(() => setWidth(el.offsetWidth)); return () => cancelAnimationFrame(frame); }',
-		],
-		[
-			'a timer with a positive delay',
-			'(el) => { if (!el) return; const timer = setTimeout(() => setWidth(el.offsetWidth), 16); return () => clearTimeout(timer); }',
-		],
 		[
 			'a ResizeObserver',
 			'(el) => { if (!el) return; const observer = new ResizeObserver(() => setWidth(el.offsetWidth)); observer.observe(el); return () => observer.disconnect(); }',
@@ -216,7 +216,7 @@ export function Form() {
 		const source = `import { useState } from 'octane';
 export function Label({ text }: { text: string }) {
 	const [width, setWidth, getWidth] = useState(0);
-	return <span ref={(el) => { if (el && getWidth() === 0) requestAnimationFrame(() => setWidth(el.offsetWidth)); }}>{text + ' ' + width}</span>;
+	return <span ref={(el) => { if (!el || getWidth() !== 0) return; const observer = new ResizeObserver(() => setWidth(el.offsetWidth)); observer.observe(el); return () => observer.disconnect(); }}>{text + ' ' + width}</span>;
 }
 `;
 		expect(codes(source)).toEqual([]);

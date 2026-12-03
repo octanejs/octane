@@ -39,7 +39,12 @@ import {
 	isRangeOpen,
 	RANGE_OPEN_SOURCE,
 } from '../src/hydration-protocol.js';
-import { bindingRootMarker, BINDING_OPEN_PREFIX } from '../src/dom-binding-protocol.js';
+import {
+	bindingRootMarker,
+	BINDING_OPEN_PREFIX,
+	isBindingTryPrimaryMarker,
+	parseBindingMarker,
+} from '../src/dom-binding-protocol.js';
 import { VIEW_TRANSITION_SCOPE_CSS, VIEW_TRANSITION_SCOPE_STYLE_ID } from '../src/css.js';
 import * as tags from '../src/runtime-tags.js';
 
@@ -174,6 +179,34 @@ describe('presentation binding markers', () => {
 
 	it('is derived, so no module can spell the open prefix again', () => {
 		expect(spelledIn('[b;')).toEqual([]);
+	});
+
+	it('isBindingTryPrimaryMarker agrees with parseBindingMarker on every marker form', () => {
+		const samples = [
+			'[b;v1;s0;y0',
+			'[b;id-with-dash;nested/site;y0',
+			'[b;v1;s0;y',
+			'[b;v1;s0;y1',
+			'[b;v1;s0;y2',
+			'[b;v1;s0;y00',
+			'[b;v1;root',
+			'[b;v1;s0;t',
+			'[b;v1;s0;0',
+			'[b;v1;s0;k;s:"a"',
+			'[b;;s0;y0',
+			'[b;v1;;y0',
+			'[b;v1;y0',
+			'[b;v1;s0;',
+			'[f0;b;v1;s0',
+			'[c;v1',
+			'[',
+			'',
+		];
+		for (const sample of samples) {
+			const parsed = parseBindingMarker(sample);
+			const expected = parsed?.kind === 'try' && parsed.arm === 0;
+			expect(isBindingTryPrimaryMarker(sample), sample).toBe(expected);
+		}
 	});
 });
 
