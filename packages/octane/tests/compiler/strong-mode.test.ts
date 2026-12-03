@@ -3226,12 +3226,14 @@ export function App(props) @{
 		expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
 	});
 
-	it('allows cleanup callbacks and deferred state updates from effects', () => {
+	it('allows cleanup callbacks and interval state updates from effects', () => {
 		const source = `"use strong";\n${stateComponent(
 			`useEffect(() => {
-      setTimeout(() => setCount((current) => current + 1), 100);
-      requestAnimationFrame(() => setCount((current) => current + 1));
-      return () => setCount(count + 1);
+      const id = setInterval(() => setCount((current) => current + 1), 100);
+      return () => {
+        clearInterval(id);
+        setCount(count + 1);
+      };
     });`,
 			'useState, useEffect',
 		)}`;
@@ -3239,7 +3241,7 @@ export function App(props) @{
 		expect(() => compile(source, '/src/Counter.tsrx')).not.toThrow();
 	});
 
-	it('treats zero-delay effect callbacks as setup', () => {
+	it('treats deferred effect callbacks as setup', () => {
 		const source = `"use strong";\n${stateComponent(
 			`useEffect(() => {
       setTimeout(() => setCount((current) => current + 1), 0);
@@ -5757,7 +5759,7 @@ export function App(props) @{
 		expect(() => compile(source, '/src/App.tsrx')).toThrow(EFFECT_EVENT_DEPENDENCY);
 	});
 
-	it('keeps callback creation, event handlers, cleanup, and deferred invocation legal', () => {
+	it('keeps callback creation, event handlers, cleanup, and subscription invocation legal', () => {
 		const source = `"use strong";
 import { ${imports} } from 'octane';
 export function App(props) @{
@@ -5768,8 +5770,8 @@ export function App(props) @{
   const memoized = () => setCount((current) => current + 1);
   useEffect(() => {
     props.subscribe(update);
-    setTimeout(event, 100);
-    requestAnimationFrame(memoized);
+    props.subscribe(event);
+    props.subscribe(memoized);
     return () => { update(); event(); memoized(); };
   });
   useEffect(() => { ref.current = count; });

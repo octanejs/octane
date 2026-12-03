@@ -1772,13 +1772,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				report(
 					STRONG_REF_STATE_UPDATE,
 					node,
-					'Strong mode does not allow synchronous signal writes in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so startTransition, queueMicrotask, Promise.resolve().then, and a zero-delay setTimeout count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
+					'Strong mode does not allow synchronous signal writes in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
 				);
 			} else {
 				report(
 					STRONG_EFFECT_STATE_UPDATE,
 					node,
-					'Strong mode does not allow synchronous signal writes inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, a zero-delay setTimeout, and awaiting a value that is not a pending promise all run before the next paint, so they count as setup too. Compute the value with derived$, load it with query$, or render from a DOM measurement with useLayoutSnapshot. Writes from external subscription callbacks stay valid.',
+					'Strong mode does not allow synchronous signal writes inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the write, so they count as setup too. Write the signal from the event handler that causes the change, starting any delay there, compute the value with derived$, load it with query$, or render from a DOM measurement with useLayoutSnapshot. Writes from external subscription and interval callbacks stay valid.',
 				);
 			}
 			return;
@@ -1810,7 +1810,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				node,
 				measures
 					? 'Strong mode does not allow synchronous state updates in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, and this one copies a DOM measurement into state. Pass a ref object and render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes.'
-					: 'Strong mode does not allow synchronous state updates in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so startTransition, queueMicrotask, Promise.resolve().then, and a zero-delay setTimeout count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
+					: 'Strong mode does not allow synchronous state updates in a callback ref. Octane calls it while the element commits, before paint, like layout effect setup, so callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too. Pass a ref object to keep the element, and read it from effects and event handlers. Render from a DOM measurement with useLayoutSnapshot.',
 				[
 					measures
 						? {
@@ -1847,7 +1847,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		report(
 			STRONG_EFFECT_STATE_UPDATE,
 			node,
-			'Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, a zero-delay setTimeout, and awaiting a value that is not a pending promise all run before the next paint, so they count as setup too. Derive the value during render or use useLinkedState when state follows another value. Render from a DOM measurement with useLayoutSnapshot.',
+			'Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. Derive the value during render or use useLinkedState when state follows another value. Render from a DOM measurement with useLayoutSnapshot.',
 			[{ hook: 'useLinkedState', message: 'Derive the value, or follow it with useLinkedState.' }],
 		);
 	}
@@ -5844,11 +5844,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (currentEffect !== null && hook === null) {
 					const callback = callableValue(callee, scope);
 					if (callback === null) {
-						// Transitions, microtasks, zero-delay timers, and settled promises
-						// run their callbacks before the next paint: that is still setup.
+						// Transitions, microtasks, timers, frames, idle callbacks, and
+						// settled promises only defer their callbacks: that is still setup.
 						const immediate = transitionStart(callee, scope)
 							? 'sync'
-							: effectPolicy.runsBeforePaint(node);
+							: effectPolicy.defersSetup(node);
 						const promiseContinuation =
 							!immediate &&
 							callee?.type === 'MemberExpression' &&

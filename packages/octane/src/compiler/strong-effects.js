@@ -40,6 +40,14 @@ const SKIP_KEYS = new Set([
 	'typeParameters',
 ]);
 const CONTINUATIONS = new Set(['then', 'catch', 'finally']);
+// Schedulers whose callback runs once, at a time setup chose, with no event of
+// its own.
+const DEFERRALS = new Set([
+	'queueMicrotask',
+	'setTimeout',
+	'requestAnimationFrame',
+	'requestIdleCallback',
+]);
 // `window`, `self` and `globalThis` name one object in a browser.
 const GLOBAL_OBJECTS = new Set(['window', 'self', 'globalThis']);
 const EVENT_TARGET_GLOBALS = new Set([
@@ -461,17 +469,10 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 					? target.name
 					: null;
 		if (args[0]?.type === 'SpreadElement') return null;
-		if (name === 'queueMicrotask' && args.length === 1) return name;
-		if (name === 'setTimeout' && args.length <= 2) return name;
+		if ((name === 'queueMicrotask' || name === 'requestAnimationFrame') && args.length === 1)
+			return name;
+		if ((name === 'setTimeout' || name === 'requestIdleCallback') && args.length <= 2) return name;
 		return null;
-	}
-
-	function zeroDelay(expression) {
-		if (expression == null) return true;
-		const value = staticValue(expression);
-		if (value === UNKNOWN || (value !== null && typeof value === 'object')) return false;
-		const delay = typeof value === 'bigint' || typeof value === 'symbol' ? NaN : Number(value);
-		return !(delay > 0);
 	}
 
 	function signalController(expression, depth = 0) {
@@ -1624,24 +1625,17 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 				);
 			}
 		},
-		// Callbacks of these calls run before the browser paints, so an update
-		// inside them is as synchronous as one in effect setup. 'sync' runs the
-		// callback immediately; 'yield' runs it after pending microtasks.
-		runsBeforePaint(node) {
+		// Callbacks of these calls only defer setup: setup alone decides when they
+		// run, so an update inside them is a setup update, however long the delay.
+		// 'sync' runs the callback immediately; 'yield' runs it after pending
+		// microtasks.
+		defersSetup(node) {
 			if (callNames.get(node) === 'startTransition') return 'sync';
 			const callee = unwrap(node.callee);
 			const name = globalFunction(callee) ?? boundScheduler(callee, node.arguments);
-			if (name === 'queueMicrotask') return 'yield';
-			if (name === 'setTimeout') {
-				const handler = unwrap(node.arguments?.[0]);
-				return handler != null &&
-					handler.type !== 'SpreadElement' &&
-					node.arguments?.[1]?.type !== 'SpreadElement' &&
-					typeof staticValue(handler) !== 'string' &&
-					zeroDelay(node.arguments?.[1])
-					? 'yield'
-					: false;
-			}
+			// A string handler is code the compiler cannot see.
+			if (DEFERRALS.has(name))
+				return typeof staticValue(node.arguments?.[0]) === 'string' ? false : 'yield';
 			return callee?.type === 'MemberExpression' &&
 				CONTINUATIONS.has(memberName(callee)) &&
 				maySettlePromise(callee.object)

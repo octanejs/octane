@@ -780,14 +780,18 @@ describe('Strong stale deferred state updates', () => {
   useEffect(() => {
     let active = true;
     const id = setInterval(tick, 1000);
+    load().then(() => { if (active) tick(); });
+    return () => { active = false; clearInterval(id); };
+  });
+  return <b onClick={() => {
+    apply(n + 1);
+    set(n + 1);
+    setTimeout(() => tick(), 100);
     setTimeout(step, 500);
     setTimeout(viaHelper, 500);
     setTimeout(viaCapturedArgument, 500);
     setTimeout(viaImmediateCall, 500);
-    load().then(() => { if (active) tick(); });
-    return () => { active = false; clearInterval(id); };
-  });
-  return <b onClick={() => { apply(n + 1); set(n + 1); setTimeout(() => tick(), 100); }}>{n}</b>;
+  }}>{n}</b>;
 }`),
 			),
 		).toBeNull();

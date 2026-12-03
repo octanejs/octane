@@ -67,6 +67,14 @@ describe('Strong signal writes', () => {
 	it.each([
 		['directly', `useEffect(() => { count$.set(props.n); });`],
 		['in a microtask', `useEffect(() => { queueMicrotask(() => count$.set(props.n)); });`],
+		[
+			'in an animation frame',
+			`useEffect(() => { const id = requestAnimationFrame(() => count$.set(props.n)); return () => cancelAnimationFrame(id); });`,
+		],
+		[
+			'in a delayed timer',
+			`useEffect(() => { const id = setTimeout(() => count$.set(props.n), 100); return () => clearTimeout(id); });`,
+		],
 		['in a transition', `useEffect(() => { startTransition(() => count$.set(props.n)); });`],
 		[
 			'through a helper',
@@ -138,8 +146,12 @@ describe('Strong signal writes', () => {
 			`export function A() @{ useEffect(() => store.subscribe(() => count$.set(store.get()))); ${show} }`,
 		],
 		[
-			'a delayed timer',
-			`export function A(props) @{ useEffect(() => { const id = setTimeout(() => count$.set(props.n), 100); return () => clearTimeout(id); }); ${show} }`,
+			'an interval',
+			`export function A(props) @{ useEffect(() => { const id = setInterval(() => count$.set(props.n), 100); return () => clearInterval(id); }); ${show} }`,
+		],
+		[
+			'a delayed timer an event handler starts',
+			`export function A(props) @{ <button onClick={() => setTimeout(() => count$.set(props.n), 100)}>{'later'}</button> }`,
 		],
 		['effect cleanup', `export function A() @{ useEffect(() => () => count$.set(0)); ${show} }`],
 		[

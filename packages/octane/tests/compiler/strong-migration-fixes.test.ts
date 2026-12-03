@@ -255,6 +255,10 @@ export function Label() {
 			'setTimeout(() => {\n\t\t\tconst rect = el.current?.getBoundingClientRect();\n\t\t\tsetWidth(rect?.width ?? 0);\n\t\t});',
 		],
 		['startTransition', 'startTransition(() => setWidth(el.current?.offsetWidth ?? 0));'],
+		[
+			'an animation frame',
+			'const frame = requestAnimationFrame(() => setWidth(el.current?.offsetWidth ?? 0));\n\t\treturn () => cancelAnimationFrame(frame);',
+		],
 	])('names useLayoutSnapshot when a measurement is stored from %s', (_, body) => {
 		const source = `import { startTransition, useLayoutEffect, useRef, useState } from 'octane';
 export function Label() {

@@ -6,7 +6,8 @@
 // navigation between hosts that share an id cannot briefly light the new list.
 'use strong';
 
-import { useEffect, useEffectEvent, useLayoutEffect, useLinkedState, useRef } from 'octane';
+import { useRouter } from '@octanejs/tanstack-router/compiled';
+import { useEffectEvent, useLayoutEffect, useLinkedState, useRef } from 'octane';
 
 export interface TocSection {
 	id: string;
@@ -66,6 +67,7 @@ export function OnThisPage(props: {
 }) @{
 	const sections = props.sections;
 	const resetKey = props.resetKey ?? '';
+	const router = useRouter({ warn: false });
 
 	// A new page discards its predecessor's clicked/scroll-tracked selection,
 	// including a return to a page identity that was visited earlier.
@@ -126,12 +128,19 @@ export function OnThisPage(props: {
 	});
 
 	// Scroll-spy: the active section is the last heading whose top has crossed a
-	// line just below the sticky header. Reads are coalesced into one rAF so
-	// scrolling stays cheap, and on a scrollable page the final section is forced
+	// line just below the sticky header. It is measured after each settled
+	// navigation and on scroll and resize, whose reads are coalesced into one rAF
+	// so scrolling stays cheap. On a scrollable page the final section is forced
 	// active at the very bottom so a short trailing heading still lights up. There
 	// is always exactly one active id, so the highlight never flickers through an
 	// empty gap.
-	useEffect(() => {
+	//
+	// A navigation commits the new page at the previous page's scroll position,
+	// and the router restores its scroll in onRendered, once the render is
+	// acknowledged. Measuring there, not in the committed layout, keeps a stale row
+	// from lighting up. Subscribing as the page commits runs before that
+	// acknowledgement.
+	useLayoutEffect(() => {
 		if (sections.length === 0) return;
 		const headings = sections
 			.map((section) => document.getElementById(section.id))
@@ -172,12 +181,11 @@ export function OnThisPage(props: {
 		};
 
 		measureRef.current = measure;
-		// Router restoration follows its render acknowledgement. Use the same
-		// coalesced frame for the first measurement so it sees the restored scroll.
-		onScroll();
 		window.addEventListener('scroll', onScroll, { passive: true });
 		window.addEventListener('resize', onScroll, { passive: true });
+		const unsubscribe = router?.subscribe('onRendered', measure);
 		return () => {
+			unsubscribe?.();
 			measureRef.current = null;
 			window.removeEventListener('scroll', onScroll);
 			window.removeEventListener('resize', onScroll);
