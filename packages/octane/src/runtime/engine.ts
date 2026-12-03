@@ -2648,6 +2648,9 @@ function drainQueue(): { err: any } | null {
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
 		try {
+			// Entering the frame can land a held ViewTransition commit (beginRootRender),
+			// and that commit or its layout cascade can delete this block.
+			if (block.disposed) continue;
 			// A first render scheduled by startTransition runs after makeRoot's
 			// construction window. Its hooks and partial DOM still belong to this
 			// uncommitted attempt, and must be discarded if it suspends.
