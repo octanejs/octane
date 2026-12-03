@@ -478,9 +478,9 @@ for (const set of SETS)
 			);
 			// The verdict is a gate for the compiled apps, not just a report:
 			// losing __createVoidRoot specialization is the regression this
-			// check exists to catch. octane-jsx hand-writes a user-level
-			// createRoot call, so 'generic-root' is its expected verdict and
-			// stays informational.
+			// check exists to catch. Outside the app-shell set, octane-jsx
+			// hand-writes a user-level createRoot call, so 'generic-root' is its
+			// expected verdict and stays informational.
 			if (name === 'octane-tsrx')
 				assert.equal(
 					verdict,
