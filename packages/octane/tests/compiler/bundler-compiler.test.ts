@@ -2233,7 +2233,7 @@ export function App() @{ <Boundary fallback={@{ <em>failed</em> }}><span>ok</spa
 		expect(blockFallback?.code).not.toContain('ErrorBoundary');
 	});
 
-	it('lowers template-position Suspense with static fallback without retaining the Suspense builtin', () => {
+	it('lowers compiled Suspense with block/literal/empty fallback to __Suspense without retaining generic Suspense', () => {
 		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
 		const source = `
 import { Suspense as S } from 'octane';
@@ -2247,16 +2247,10 @@ export function App() @{
 	</div>
 }`;
 		const client = compiler.transform(source, '/project/src/App.tsrx', { hmr: false, dev: false });
-		expect(client?.code).toContain('_$tryBlock(');
-		expect(client?.code).not.toContain('Suspense');
-
-		const server = compiler.transform(source, '/project/src/App.tsrx', {
-			environment: 'server',
-			dev: false,
-		});
-		expect(server?.code).toContain('_$ssrTry(');
-		expect(server?.code).toContain(', false)');
-		expect(server?.code).not.toContain('Suspense');
+		expect(client?.code).toContain('_$__Suspense');
+		expect(client?.code).toContain('_$componentSlotVoid(');
+		expect(client?.code).not.toContain('_$componentSlot(');
+		expect(client?.code).not.toContain('_$componentSlotFunction(');
 
 		// Dynamic fallback and value-position JSX stay on the generic Suspense builtin.
 		const dynamic = compiler.transform(
@@ -2265,8 +2259,7 @@ export function App(p) @{ <Suspense fallback={p.fallback}><span>ok</span></Suspe
 			'/project/src/DynamicSuspense.tsrx',
 			{ hmr: false, dev: false },
 		);
-		expect(dynamic?.code).toContain('Suspense');
-		expect(dynamic?.code).not.toContain('_$tryBlock(');
+		expect(dynamic?.code).not.toContain('_$__Suspense');
 
 		const valuePos = compiler.transform(
 			`import { Suspense } from 'octane';
@@ -2274,8 +2267,7 @@ export function makeEl() { return <Suspense fallback={<span>wait</span>}><span>o
 			'/project/src/ValueSuspense.tsrx',
 			{ hmr: false, dev: false },
 		);
-		expect(valuePos?.code).toContain('Suspense');
-		expect(valuePos?.code).not.toContain('_$tryBlock(');
+		expect(valuePos?.code).not.toContain('_$__Suspense');
 	});
 
 	it('lowers direct ViewTransition, void lazy imports, and compiled portals to descriptor-free slots', () => {

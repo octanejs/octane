@@ -242,6 +242,7 @@ export {
 } from './runtime/hydrate-boundary.js';
 export {
 	Suspense,
+	__Suspense,
 	ViewTransition,
 	__ViewTransition,
 	ErrorBoundary,

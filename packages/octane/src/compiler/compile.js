@@ -2048,36 +2048,6 @@ function errorBoundaryFallback(node, fallbackAttribute) {
 	return { errorName, resetName, body };
 }
 
-function suspenseFallback(fallbackAttribute) {
-	if (!fallbackAttribute) return [];
-	if (fallbackAttribute.value == null) return null;
-	const authored =
-		fallbackAttribute.value.type === 'JSXExpressionContainer'
-			? fallbackAttribute.value.expression
-			: fallbackAttribute.value;
-	const fallback = unwrapTsExpr(authored);
-	if (fallback == null) return null;
-	if (fallback.type === 'JSXCodeBlock') {
-		if (hasOwnValueReturn({ body: fallback })) return null;
-		return [...(fallback.body || []), ...(fallback.render ? [fallback.render] : [])];
-	}
-	if (isJsxNode(fallback)) return [fallback];
-	if (fallback.type === 'Literal') {
-		if (fallback.value === null || typeof fallback.value === 'boolean') return [];
-		if (typeof fallback.value === 'string' || typeof fallback.value === 'number') {
-			return [
-				b.jsx_expression_container(
-					typeof fallback.value === 'string'
-						? fallback
-						: inheritOriginLoc(b.literal(String(fallback.value)), fallback),
-				),
-			];
-		}
-		return null;
-	}
-	return null;
-}
-
 /**
  * Annotate direct calls to octane's side-effect-free factories with
  * `@__PURE__` so bundlers can tree-shake unused declarations (see
@@ -2106,42 +2076,39 @@ function annotatePureFactoryCalls(ast, names) {
 }
 
 /**
- * Lower exact imported `<ErrorBoundary>` and template-position `<Suspense>`
- * builtins to `JSXTryExpression` when their fallback is statically compilable.
- * Client output uses `errorBlock` / `tryBlock`; server output keeps the
- * existing `ssrTry` wire contract (including Fizz server error recovery for
- * `<Suspense>`). Dynamic props, spreads, keys, value-position JSX, and shadowed
- * imports stay on the generic runtime path.
+ * Lower the exact imported `<ErrorBoundary>` builtin to catch-only boundary IR
+ * when its fallback is statically compilable. Client output uses errorBlock;
+ * server output keeps the existing ssrTry wire contract. Dynamic props,
+ * spreads, keys, and shadowed imports stay on the generic runtime path.
  */
 function lowerImportedErrorBoundaries(ast) {
-	const errorBoundaryLocals = new Set();
-	const suspenseLocals = new Set();
+	const boundaryLocals = new Set();
 	for (const node of ast.body || []) {
 		if (node.type !== 'ImportDeclaration' || node.source?.value !== 'octane') continue;
 		for (const specifier of node.specifiers || []) {
-			if (specifier.type !== 'ImportSpecifier' || !specifier.local?.name) continue;
-			const imported = specifier.imported?.name ?? specifier.imported?.value;
-			if (imported === 'ErrorBoundary') errorBoundaryLocals.add(specifier.local.name);
-			else if (imported === 'Suspense') suspenseLocals.add(specifier.local.name);
+			if (
+				specifier.type === 'ImportSpecifier' &&
+				(specifier.imported?.name ?? specifier.imported?.value) === 'ErrorBoundary' &&
+				specifier.local?.name
+			) {
+				boundaryLocals.add(specifier.local.name);
+			}
 		}
 	}
-	if (errorBoundaryLocals.size === 0 && suspenseLocals.size === 0)
-		return { ast, consumed: new Set() };
+	if (boundaryLocals.size === 0) return { ast, consumed: new Set() };
 	const shadowed = collectNestedBindingNames(ast.body);
-	for (const name of shadowed) {
-		errorBoundaryLocals.delete(name);
-		suspenseLocals.delete(name);
-	}
-	if (errorBoundaryLocals.size === 0 && suspenseLocals.size === 0)
-		return { ast, consumed: new Set() };
+	for (const name of shadowed) boundaryLocals.delete(name);
+	if (boundaryLocals.size === 0) return { ast, consumed: new Set() };
 
 	let lowered = false;
-	const tryLowerBoundary = (node) => {
+	const body = mapAst(ast.body, (node) => {
+		if (node.type !== 'JSXElement') return null;
 		const tag = node.openingElement?.name;
-		if (tag?.type !== 'Identifier' && tag?.type !== 'JSXIdentifier') return null;
-		const isErrorBoundary = errorBoundaryLocals.has(tag.name);
-		const isSuspense = !isErrorBoundary && suspenseLocals.has(tag.name);
-		if (!isErrorBoundary && !isSuspense) return null;
+		if (
+			(tag?.type !== 'Identifier' && tag?.type !== 'JSXIdentifier') ||
+			!boundaryLocals.has(tag.name)
+		)
+			return null;
 		const attributes = node.openingElement?.attributes || [];
 		if (
 			attributes.some(
@@ -2154,36 +2121,12 @@ function lowerImportedErrorBoundaries(ast) {
 		const fallbackAttribute = attributes.find(
 			(attribute) => (attribute.name?.name ?? attribute.name) === 'fallback',
 		);
-		if (isErrorBoundary) {
-			const fallback = errorBoundaryFallback(node, fallbackAttribute);
-			if (fallback === null) return null;
-			lowered = true;
-			// Lowered scaffolding (handler clause, block shells, params) maps to the
-			// authored <ErrorBoundary> element; children and fallback bodies keep
-			// their exact authored positions.
-			return inheritOriginLoc(
-				{
-					type: 'JSXTryExpression',
-					start: node.start,
-					end: node.end,
-					loc: node.loc,
-					block: b.block(node.children || []),
-					handler: b.catch_clause(
-						b.id(fallback.errorName),
-						fallback.resetName == null ? null : b.id(fallback.resetName),
-						b.block(fallback.body),
-						node,
-					),
-					pending: null,
-					finalizer: null,
-					propagateSuspense: true,
-				},
-				node,
-			);
-		}
-		const pendingBody = suspenseFallback(fallbackAttribute);
-		if (pendingBody === null) return null;
+		const fallback = errorBoundaryFallback(node, fallbackAttribute);
+		if (fallback === null) return null;
 		lowered = true;
+		// Lowered scaffolding (handler clause, block shells, params) maps to the
+		// authored <ErrorBoundary> element; children and fallback bodies keep
+		// their exact authored positions.
 		return inheritOriginLoc(
 			{
 				type: 'JSXTryExpression',
@@ -2191,86 +2134,22 @@ function lowerImportedErrorBoundaries(ast) {
 				end: node.end,
 				loc: node.loc,
 				block: b.block(node.children || []),
-				handler: null,
-				pending: b.block(pendingBody),
+				handler: b.catch_clause(
+					b.id(fallback.errorName),
+					fallback.resetName == null ? null : b.id(fallback.resetName),
+					b.block(fallback.body),
+					node,
+				),
+				pending: null,
 				finalizer: null,
-				propagateSuspense: false,
-				recoverSsrErrors: true,
+				propagateSuspense: true,
 			},
 			node,
 		);
-	};
-
-	const walkList = (list, inTemplate) => {
-		let next = null;
-		for (let i = 0; i < list.length; i++) {
-			const prev = list[i];
-			const mapped = walkNode(prev, inTemplate);
-			if (mapped !== prev) {
-				if (next === null) next = list.slice();
-				next[i] = mapped;
-			}
-		}
-		return next ?? list;
-	};
-
-	const childInTemplate = (parent, key, inTemplate) => {
-		switch (parent.type) {
-			case 'JSXCodeBlock':
-				return key === 'body' || key === 'render';
-			case 'JSXElement':
-			case 'Element':
-			case 'JSXFragment':
-			case 'Fragment':
-				return inTemplate && key === 'children';
-			case 'JSXIfExpression':
-				return inTemplate && (key === 'consequent' || key === 'alternate');
-			case 'JSXForExpression':
-				return inTemplate && (key === 'body' || key === 'empty');
-			case 'JSXSwitchExpression':
-				return inTemplate && key === 'cases';
-			case 'SwitchCase':
-				return inTemplate && key === 'consequent';
-			case 'JSXTryExpression':
-				return inTemplate && (key === 'block' || key === 'pending' || key === 'handler');
-			case 'CatchClause':
-				return inTemplate && key === 'body';
-			case 'BlockStatement':
-				return inTemplate && key === 'body';
-			default:
-				return false;
-		}
-	};
-
-	const walkNode = (node, inTemplate) => {
-		if (!node || typeof node !== 'object') return node;
-		if (Array.isArray(node)) return walkList(node, inTemplate);
-		let current = node;
-		if (inTemplate && current.type === 'JSXElement') {
-			const replaced = tryLowerBoundary(current);
-			if (replaced !== null) current = replaced;
-		}
-		let copy = null;
-		for (const key of Object.keys(current)) {
-			if (AST_WALK_SKIP_KEYS.has(key)) continue;
-			const value = current[key];
-			if (!value || typeof value !== 'object') continue;
-			const mapped = walkNode(value, childInTemplate(current, key, inTemplate));
-			if (mapped !== value) {
-				if (copy === null) copy = { ...current };
-				copy[key] = mapped;
-			}
-		}
-		return copy ?? current;
-	};
-
-	const body = walkList(ast.body || [], false);
+	});
 	if (!lowered) return { ast, consumed: new Set() };
 	const consumed = new Set();
-	for (const name of errorBoundaryLocals) {
-		if (!hasIdentifierReference(body, name)) consumed.add(name);
-	}
-	for (const name of suspenseLocals) {
+	for (const name of boundaryLocals) {
 		if (!hasIdentifierReference(body, name)) consumed.add(name);
 	}
 	return { ast: { ...ast, body }, consumed };
@@ -18489,9 +18368,9 @@ function ssrEmitTry(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	// ssrTry renders the boundary as one range whose open records which arm the
 	// server rendered (hydration-protocol.ts).
 	let pendFn = inheritOriginLoc(b.literal(null), node); // no @pending → empty slot
-	if (node.pending && (node.pending.body?.length > 0 || node.recoverSsrErrors === true)) {
+	if (node.pending && node.pending.body && node.pending.body.length > 0) {
 		const pendSub = ssrCompileSub(
-			node.pending.body || [],
+			node.pending.body,
 			ctx,
 			'__spend',
 			[],
@@ -18556,10 +18435,8 @@ function ssrEmitTry(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	if (bindingSite !== null) {
 		trailing.push(inheritOriginLoc(b.literal(node.propagateSuspense === true), node), bindingSite);
 	}
-	const catchArg =
-		catchFn ?? (node.recoverSsrErrors === true ? inheritOriginLoc(b.literal(false), node) : null);
-	if (catchArg !== null || trailing.length !== 0) {
-		trailing.unshift(catchArg ?? inheritOriginLoc(b.literal(null), node));
+	if (catchFn !== null || trailing.length !== 0) {
+		trailing.unshift(catchFn ?? inheritOriginLoc(b.literal(null), node));
 	}
 	return ssrCall(
 		'ssrTry',
@@ -25860,8 +25737,6 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 								child,
 							),
 							{
-								propagateSuspense: child.propagateSuspense === true,
-								recoverSsrErrors: child.recoverSsrErrors === true,
 								pendingKeyword: child.pendingKeyword ?? null,
 								handlerKeyword: child.handlerKeyword ?? null,
 							},
@@ -29095,7 +28970,6 @@ function normalizeChildren(
 					),
 					{
 						propagateSuspense: n.propagateSuspense === true,
-						recoverSsrErrors: n.recoverSsrErrors === true,
 						pendingKeyword: n.pendingKeyword ?? null,
 						handlerKeyword: n.handlerKeyword ?? null,
 						...(n._octaneBindingSite === undefined
@@ -38353,6 +38227,53 @@ function makeCompCall(
 	// explicit keys and spreads coexist, keep the complete config ordered and let
 	// createElement extract the effective key without passing it to the component.
 	let keyExpr = null;
+	const sourceChildren = node.children || [];
+	const renderPropChild = soleRenderPropChild(sourceChildren);
+	const isCompiledSuspenseCandidate =
+		ctx.mode === 'client' &&
+		!ctx.hmr &&
+		ctx._universalRuntimeUnit == null &&
+		!descriptorConfig &&
+		compName !== null &&
+		ctx._octaneSuspenseNames?.has(compName) &&
+		!renderPropChild &&
+		!isDescriptorChildrenTag(node, ctx) &&
+		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
+	let compiledSuspenseOk = isCompiledSuspenseCandidate;
+	if (compiledSuspenseOk) {
+		for (const attr of attrs) {
+			if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') {
+				compiledSuspenseOk = false;
+				break;
+			}
+			const attrName = attr.name.name || attr.name;
+			if (attrName === 'key') continue;
+			if (attrName !== 'fallback' || attr.value == null) {
+				compiledSuspenseOk = false;
+				break;
+			}
+			const rawVal =
+				attr.value.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+			const fallbackVal = unwrapTsExpr(rawVal);
+			if (fallbackVal?.type === 'JSXCodeBlock') {
+				if (hasOwnValueReturn({ body: fallbackVal })) {
+					compiledSuspenseOk = false;
+					break;
+				}
+			} else if (
+				fallbackVal?.type === 'Literal' &&
+				(fallbackVal.value === null ||
+					typeof fallbackVal.value === 'boolean' ||
+					typeof fallbackVal.value === 'string' ||
+					typeof fallbackVal.value === 'number')
+			) {
+				// Static primitive or null/boolean fallback compiles to a void body or absent prop.
+			} else {
+				compiledSuspenseOk = false;
+				break;
+			}
+		}
+	}
 	for (const attr of attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
 			hasSpreadProp = true;
@@ -38390,7 +38311,38 @@ function makeCompCall(
 		// `<Suspense fallback={<span/>}>` or a render-prop returning JSX — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX.
 		const renderBlock = unwrapTsExpr(inner);
-		if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
+		if (compiledSuspenseOk && attrName === 'fallback') {
+			if (renderBlock.type === 'JSXCodeBlock') {
+				renderBlockPropNodes.push(renderBlock);
+				inner = compileRenderBlockValue(renderBlock, ctx);
+			} else if (renderBlock.value === null || typeof renderBlock.value === 'boolean') {
+				// Empty/null/boolean fallback: omit prop so __Suspense uses its shared noop body.
+				continue;
+			} else {
+				const textNode = b.jsx_expression_container(
+					typeof renderBlock.value === 'string'
+						? renderBlock
+						: inheritOriginLoc(b.literal(String(renderBlock.value)), renderBlock),
+				);
+				const fbHelper = hoistBodyHelper(
+					ctx,
+					inlinedSubs,
+					'__fallback',
+					[textNode],
+					[],
+					parentNs,
+					cssHash,
+					null,
+				);
+				ctx.runtimeNeeded.add('markChildrenBlock');
+				const fbIdentity = allocCompilerName(ctx, '__renderBody');
+				ctx.hoistedHelpers.push(inheritOriginLoc(b.const(fbIdentity, b.object([])), renderBlock));
+				inner = inheritOriginLoc(
+					b.call('_$markChildrenBlock', b.id(fbHelper), b.id(fbIdentity)),
+					renderBlock,
+				);
+			}
+		} else if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
 			renderBlockPropNodes.push(renderBlock);
 			inner = compileRenderBlockValue(renderBlock, ctx);
 		} else {
@@ -38415,9 +38367,7 @@ function makeCompCall(
 	// data would mis-bind `__s` and explode. `rewriteJsxValues` keeps the arrow an
 	// arrow while making its body printable. Whitespace-only JSXText around the
 	// arrow is ignored so source indentation doesn't defeat the detection.
-	const sourceChildren = node.children || [];
 	let compiledChildren = false;
-	const renderPropChild = soleRenderPropChild(sourceChildren);
 	const isCompiledViewTransition =
 		ctx.mode === 'client' &&
 		!ctx.hmr &&
@@ -38587,6 +38537,10 @@ function makeCompCall(
 	} else if (isCompiledViewTransition) {
 		const tag = node.openingElement?.name ?? node.id;
 		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__ViewTransition')), tag);
+		voidComponent = true;
+	} else if (compiledSuspenseOk) {
+		const tag = node.openingElement?.name ?? node.id;
+		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__Suspense')), tag);
 		voidComponent = true;
 	} else if (node.openingElement?.metadata?.staticFragmentRenderer) {
 		// Keep the renderer's existing memo policy: a new memo boundary could hide
@@ -39075,9 +39029,7 @@ function tryBodies(node, ctx) {
 	// locals, not captures.
 	const tryStmts = node.block.body;
 	const pendingStmts =
-		node.pending && (node.pending.body?.length > 0 || node.recoverSsrErrors === true)
-			? node.pending.body || []
-			: null;
+		node.pending && node.pending.body && node.pending.body.length > 0 ? node.pending.body : null;
 
 	let catchBodyStmts = null;
 	if (node.handler) {
@@ -39147,11 +39099,7 @@ function makeTryCall(
 	const pendingStmts = bodies[1]?.stmts;
 	const catchBodyStmts = bodies[2]?.stmts;
 	const catchParams = bodies[2]?.params;
-	// Lowered JSX `<Suspense>` keeps fresh child-body identity per parent render
-	// (matching React 19: a parent re-render reaching a suspended hydrating
-	// boundary supersedes its server content with the fallback).
-	const envNames =
-		node.recoverSsrErrors === true ? null : unionEnv(ctx, bodies, ctx.mayHaveHoistedVars);
+	const envNames = unionEnv(ctx, bodies, ctx.mayHaveHoistedVars);
 	const hydrationInputsEqual =
 		pendingStmts && hoistHydrationInputsEqual(ctx, bodies, envNames, node, componentName);
 	if (hydrationInputsEqual?.optional) {
