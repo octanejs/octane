@@ -357,8 +357,6 @@ const optionalSignalGraphDeclarations = [
 	'reprepareSlots',
 	'filterDerivedInstalls',
 	'presentedShadows',
-	'createNativeRefDriver',
-	'replayNativeUnpublishedRefs',
 ];
 const featureControls = {
 	'descriptor-children': {
@@ -500,8 +498,6 @@ const declarationSources = {
 	reprepareSlots: 'signals/pending.ts',
 	filterDerivedInstalls: 'signals/pending.ts',
 	presentedShadows: 'signals/pending.ts',
-	createNativeRefDriver: 'signals/native-read-client.ts',
-	replayNativeUnpublishedRefs: 'runtime/signal-owners.ts',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
 	...Object.fromEntries(RENDER_ROLLBACK_DECLARATIONS.map(({ name, source }) => [name, source])),
 };

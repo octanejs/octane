@@ -12,12 +12,7 @@ import { startHydration } from '../hydration-flag.js';
 import { RESTORE_EVENT_LIST } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import {
-	type NativeReadDriver,
-	type NativeRefDriver,
-	createNativeReadDriver,
-	createNativeRefDriver,
-} from '../signals/native-read-client.js';
+import { type NativeReadDriver, createNativeReadDriver } from '../signals/native-read-client.js';
 import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
@@ -446,7 +441,6 @@ export function installEffectDrivers(): void {
 // Alien graph, consumer maps, callbacks, or per-Scope fields are allocated by
 // the default runtime.
 export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
-export let NATIVE_REF_DRIVER: NativeRefDriver | null = null;
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
@@ -767,19 +761,13 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		cleanup: registerHookCleanup,
 		schedule: scheduleNativeRead,
 		suspended: retainNativeRetryReads,
+		replayRefs: (capture, owner) =>
+			replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
+		refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
 	});
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__devtoolsSetNativeReadInspector(inspectNativeReadScope);
 	return NATIVE_READ_DRIVER;
-}
-
-export function ensureNativeRefDriver(): NativeRefDriver {
-	return (NATIVE_REF_DRIVER ??= createNativeRefDriver({
-		publicationOf: (entry) => NATIVE_READ_DRIVER?.publicationOf(entry),
-		replayRefs: (capture, owner) =>
-			replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
-		refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
-	}));
 }
 
 export function ensureTransitionDrivers(): void {

@@ -7,7 +7,6 @@
 import {
 	TRANSITION_ROOT_DRIVER,
 	NATIVE_READ_DRIVER,
-	NATIVE_REF_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
@@ -1289,10 +1288,7 @@ export function acceptNativeCapture(
 	const driver = NATIVE_READ_DRIVER;
 	const native = driver.acceptCapture(capture);
 	if (owner === undefined) return false;
-	const replays =
-		replayRootRefs &&
-		NATIVE_REF_DRIVER !== null &&
-		NATIVE_REF_DRIVER.replayDeferredRefs(capture, owner);
+	const replays = replayRootRefs && driver.replayDeferredRefs(capture, owner);
 	if (native || replays || driver.hasPublication(owner)) {
 		driver.stampPublication(owner, [
 			capture.effects[INSERTION],
@@ -1310,7 +1306,7 @@ export function replayNativeUnpublishedRefs(
 	capture: OffscreenCapture,
 	owner: RootRenderOwner,
 ): boolean {
-	const driver = NATIVE_REF_DRIVER!;
+	const driver = NATIVE_READ_DRIVER!;
 	const pending = driver.deferredRefEntries(owner);
 	if (pending === undefined || owner.current === null || owner.disposed) return false;
 	const queued = new Set(capture.refs.map((entry) => entry.el));

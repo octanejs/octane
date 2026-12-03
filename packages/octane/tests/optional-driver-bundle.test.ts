@@ -150,8 +150,6 @@ const PHASE2B_OPTIONAL_DECLARATIONS = [
 	{ name: 'reprepareSlots', source: 'signals/pending.ts' },
 	{ name: 'filterDerivedInstalls', source: 'signals/pending.ts' },
 	{ name: 'presentedShadows', source: 'signals/pending.ts' },
-	{ name: 'createNativeRefDriver', source: 'signals/native-read-client.ts' },
-	{ name: 'replayNativeUnpublishedRefs', source: 'runtime/signal-owners.ts' },
 ];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
@@ -2092,7 +2090,7 @@ export function run(container) {
 		).toEqual([]);
 	});
 
-	it('omits derived signal graph, derived pending, and native ref-deferral machinery in writable-only signal bundles', async () => {
+	it('omits derived signal graph and derived pending machinery in writable-only signal bundles', async () => {
 		const { retained: writableRetained, chunk: writableChunk } = await buildApp(
 			`import { createRoot, flushSync, startTransition } from 'octane';
 import { signal$ } from 'octane/signals';
