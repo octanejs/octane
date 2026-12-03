@@ -1,14 +1,12 @@
-import { lazy, startTransition, useCallback, ViewTransition } from 'octane';
+'use strong';
+import { lazy, startTransition, ViewTransition } from 'octane';
 import { useSignal$ } from 'octane/signals/client';
 
 const Page = lazy(() => import('./page.tsrx'));
 
 export function App() @{
 	const count$ = useSignal$(0);
-	const increment = useCallback(
-		() => startTransition(() => count$.set(count$.get() + 1)),
-		[count$],
-	);
+	const increment = () => startTransition(() => count$.set(count$.get() + 1));
 	<>
 		@try {
 			<>
