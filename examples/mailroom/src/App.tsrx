@@ -107,17 +107,22 @@ function NavItem(props: { folder: FolderId; search: string; count: number; activ
 	);
 }
 
-function OutboxSync(props: { workspace: WorkspaceSnapshot; online: boolean; search: string }) {
-	const fetcher = useFetcher({ key: 'mailroom-outbox-sync' });
-	const queued = props.workspace.outbox[0];
+const OUTBOX_FETCHER = 'mailroom-outbox-sync';
+
+function OutboxSync(props: { online: boolean; search: string }) {
+	const fetcher = useFetcher({ key: OUTBOX_FETCHER });
 
 	// Flush the oldest queued message while online once the last flush settles:
 	// checked on mount and after the commit that follows each router change or
-	// reconnect, never inside the router's own notification.
+	// reconnect, never inside the router's own notification. The router applies
+	// its state in a transition, which can commit after this check, so the check
+	// reads the fetcher and the outbox from the router rather than from render.
 	useSubscribe(
 		subscribeOutboxTriggers,
 		() => {
-			if (!props.online || queued === undefined || fetcher.state !== 'idle') return;
+			if (!props.online || router.getFetcher(OUTBOX_FETCHER).state !== 'idle') return;
+			const queued = (router.state.loaderData.root as WorkspaceSnapshot).outbox[0];
+			if (queued === undefined) return;
 			fetcher.submit(
 				{ intent: 'flush-outbox', outboxId: queued.id },
 				{
@@ -223,7 +228,7 @@ function Shell() {
 						} @else {
 							<span>Mailbox ready</span>
 						}
-						<OutboxSync workspace={workspace} online={online} search={location.search} />
+						<OutboxSync online={online} search={location.search} />
 					</div>
 					<Outlet />
 				</section>
