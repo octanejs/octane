@@ -34,6 +34,9 @@ import { isSignalHandle, isWritableSignal } from '../signals/handle-protocol.js'
 import { normalizeClass } from '../css.js';
 import type { Scope, Block, RootRenderOwner, OffscreenCapture, HostPropSource } from './types.js';
 import {
+	HYDRATE_DISCARD_TRACKING,
+	HYDRATION_SUSPENSE,
+	PRESENTATION_HYDRATION_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
@@ -325,9 +328,12 @@ export function markHydrationDiscard(
 	first: Node | null,
 	end: Node | null,
 ): void {
-	const nodes = (DISCARDED_HYDRATION_NODES ??= new WeakSet());
-	for (let node = first; node !== null && node !== end; node = getNextSibling(node))
-		nodes.add(node);
+	if (HYDRATE_DISCARD_TRACKING) {
+		const nodes = (DISCARDED_HYDRATION_NODES ??= new WeakSet());
+		for (let node = first; node !== null && node !== end; node = getNextSibling(node))
+			nodes.add(node);
+	}
+	if (!PRESENTATION_HYDRATION_DRIVER) return;
 	const capture = WIP_CAPTURE ?? ROOT_RENDER_TRANSACTION?.capture ?? null;
 	if (!owner?.bindingLeases?.size || capture === null) return;
 	const moved: BindingHandoff[] = [];
@@ -1285,11 +1291,13 @@ export let SIGNAL_EVENT_OWNERS_RECORDED = false;
 
 /** Publish a native handler; compiled bundle updates omit the key to refresh only authority. */
 export function setEventHandler(el: Element, key?: string, handler?: any, foreign?: boolean): void {
-	const staged = hydrating
-		? key !== undefined &&
-			PRESENTATION_HYDRATION === null &&
-			CURSOR?.stageEvent(el, key, handler) === true
-		: false;
+	const staged =
+		hydrating && HYDRATION_SUSPENSE
+			? key !== undefined &&
+				PRESENTATION_HYDRATION === null &&
+				CURSOR !== null &&
+				HYDRATION_SUSPENSE.stageEvent(CURSOR, el, key, handler)
+			: false;
 	if (key !== undefined && !staged) {
 		// A handler on a host of a Block the root attempt discards (ROOT_DISCARD_STAMP)
 		// needs no undo: compiled bindings write their own cloned hosts. `foreign`
@@ -1346,9 +1354,11 @@ export function setEventHandler(el: Element, key?: string, handler?: any, foreig
 				const transaction = ROOT_RENDER_TRANSACTION;
 				if (
 					hydrating &&
+					HYDRATION_SUSPENSE &&
 					PRESENTATION_HYDRATION === null &&
 					(staged || key === undefined) &&
-					CURSOR?.stageEvent(el, '$$signalOwner', owner) === true
+					CURSOR !== null &&
+					HYDRATION_SUSPENSE.stageEvent(CURSOR, el, '$$signalOwner', owner)
 				)
 					return;
 				if (

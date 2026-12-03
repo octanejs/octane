@@ -24,6 +24,7 @@ import {
 	queueRefAttach,
 	DEOPT_REF_DETACH,
 	installDeoptRefDetach,
+	ensureHydrationOptionalDom,
 	HOST_BODY,
 	HOST_RECONCILE,
 	HOST_ADOPT_QUEUE,
@@ -971,7 +972,7 @@ export function reconcileDeoptNode(prev: Node | null, value: any, ownerBlock: Bl
 		if (prev !== null && prev.nodeType === 3 /* Text */) {
 			const hydration = hydrating ? CURSOR : null;
 			if (hydration !== null) {
-				return hydration.htextSwap(prev, s);
+				return ensureHydrationOptionalDom().htextSwap(hydration, prev, s);
 			}
 			if (usesFrontier(ownerBlock, prev)) queueDeoptText(prev as Text, s);
 			else updateTextValue(prev as Text, s);
@@ -1094,7 +1095,7 @@ function reconcileDeoptChildren(
 		) {
 			const hydration = hydrating ? CURSOR : null;
 			if (hydration !== null) {
-				hydration.htextSwap(firstChild, String(children));
+				ensureHydrationOptionalDom().htextSwap(hydration, firstChild, String(children));
 			} else if (defer) {
 				queueDeoptText(firstChild as Text, String(children));
 			} else {
@@ -1129,7 +1130,8 @@ function reconcileDeoptChildren(
 	// bookkeeping below, which is the hot path for large initial mounts.
 	if (pending === null && firstChild === null) {
 		// Hydrating, an adopted host with no server children cannot hold these.
-		if (next.length !== 0 && hydrating) HYDRATION_PASS!.deoptMismatch(el, next[0]);
+		if (next.length !== 0 && hydrating)
+			ensureHydrationOptionalDom().deoptMismatch(HYDRATION_PASS!, el, next[0]);
 		const built: Node[] = [];
 		for (let i = 0; i < next.length; i++) {
 			const child = next[i];
@@ -1250,7 +1252,7 @@ function reconcileDeoptChildren(
 			if (up < unstamped.length) prev = unstamped[up++];
 			// The server rendered fewer children than the client.
 			else if (hydrating && hydrationOwnsUnstamped === true && !singleton)
-				HYDRATION_PASS!.deoptMismatch(el, child);
+				ensureHydrationOptionalDom().deoptMismatch(HYDRATION_PASS!, el, child);
 		}
 		const node =
 			typeof child === 'object' && isHostDescriptor(child)
@@ -1271,7 +1273,7 @@ function reconcileDeoptChildren(
 			// A server node that no client child adopted is content the client
 			// renders nothing for.
 			if (hydration !== null && (n as any).$$deoptKey === undefined)
-				hydration.deoptMismatch(el, null, n);
+				ensureHydrationOptionalDom().deoptMismatch(hydration, el, null, n);
 			if (defer || journal) {
 				queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
 			} else {

@@ -141,7 +141,9 @@ import View from './View.tsrx';
 createRoot(document.body).render(View);
 createRoot(document.body,undefined).render(View);
 hydrateRoot(document.body,View);
-export const root=createRoot(document.body);`;
+hydrateRoot(document.body,View,undefined,{});
+export const root=createRoot(document.body);
+export const hydrated=hydrateRoot(document.body,View);`;
 		const code = slotHooks(source, '/src/entry.ts', {
 			dev: false,
 			hmr: false,
@@ -158,7 +160,9 @@ export const root=createRoot(document.body);`;
 			'__createRootDefaultOptions',
 			'__createVoidRoot',
 			'__createVoidRootDefaultOptions',
+			'__hydrateRootDefaultOptions',
 			'__hydrateVoidRoot',
+			'__hydrateVoidRootDefaultOptions',
 		]);
 		expect(helpers('octane').sort()).toEqual(['createRoot', 'hydrateRoot']);
 	});

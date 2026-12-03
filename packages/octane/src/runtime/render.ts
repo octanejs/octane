@@ -123,6 +123,8 @@ import {
 	MEMO_BAIL,
 	SIGNAL_BINDINGS_ENABLED,
 	EFFECT_HOOKS,
+	PRESENTATION_HYDRATION_DRIVER,
+	ensureHydrationSuspense,
 	registerRootOptions,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -224,7 +226,6 @@ import {
 	hydrationFailure,
 	hydrationHostFailure,
 	settleTexts,
-	parseSeedJson,
 	isBlockClose,
 	HydrationMismatch,
 } from './hydration.js';
@@ -251,12 +252,7 @@ import {
 	fallBackOffDocument,
 } from './hydrate-boundary.js';
 import { noteRecoverableHydrationError } from './roots.js';
-import {
-	PresentationAdoptionMiss,
-	retryPresentationMiss,
-	isAdoptionControl,
-	markHydrationDiscard,
-} from './hydration-presentation.js';
+import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
 import { bindCompiledSignalHostPropSources } from './signal-bindings.js';
 import { enableHostFormSources, setCompiledHostPropSources } from './host-props.js';
 import {
@@ -1320,7 +1316,7 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 		renderBlock(block);
 		return;
 	}
-	const hydration = new HydrationCapability(block, getNextSibling(state.start), null);
+	const hydration = new HydrationCapability(block, getNextSibling(state.start), state.seedRaw);
 	// Captures that changed before the island activated: the server HTML is the
 	// output of the ones it was claimed with, so the attempt hydrates those, and
 	// the newer ones apply once it commits (applyHydrateCaptures).
@@ -1331,13 +1327,12 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 	const serverContexts = initial === null ? null : serverHydrateContexts(state, initial);
 	if (serverProps !== null) state.props = serverProps;
 	if (serverContexts !== null) block.$$ctxValues = serverContexts;
-	if (state.seedRaw !== null) hydration.seeds = parseSeedJson(state.seedRaw);
 	hydration.defers = true;
 	hydration.idStart = block.idState.next;
 	const previousHydration = HYDRATION_PASS;
 	const capture = createOffscreenCapture();
 	const previousCapture = WIP_CAPTURE;
-	if (block.idState.renderOwner?.bindingLeases?.size) {
+	if (PRESENTATION_HYDRATION_DRIVER && block.idState.renderOwner?.bindingLeases?.size) {
 		hydration.retryPresentation = () => {
 			if (block.disposed) return;
 			discardHydratePresentation(state, capture);
@@ -1382,19 +1377,21 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 		const error = hydrationFailure(hydration, thrown);
 		// A suspended or presentation-missed attempt is retried, and the retry
 		// repeats what it queued. A mismatch's fallback keeps its diagnostics.
+		const isPresentationMiss =
+			PRESENTATION_HYDRATION_DRIVER && PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(error);
 		if (
 			transaction !== null &&
-			(error instanceof DeferredHydrationSuspension || error instanceof PresentationAdoptionMiss)
+			(error instanceof DeferredHydrationSuspension || isPresentationMiss)
 		)
 			dropRootOps(transaction, opsMark, retiredMark);
 		// Discard the attempt's uncommitted work before the enclosing error
 		// boundary tears down its partially mounted children.
 		discardOffscreenCapture(capture);
 		state.block.mounted = false;
-		if (error instanceof PresentationAdoptionMiss) {
+		if (isPresentationMiss) {
 			discardHydratePresentation(state, capture);
 			if (error.retry && error.lease?.active()) {
-				retryPresentationMiss(error, () => {
+				PRESENTATION_HYDRATION_DRIVER!.retryPresentationMiss(error, () => {
 					if (!block.disposed) scheduleRender(state.parentBlock);
 				});
 				return;
@@ -1839,7 +1836,8 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	const retiredFrom = transaction?.retired?.size ?? 0;
 	if (capture !== null) WIP_CAPTURE = capture;
 	try {
-		if (hydration !== null) hydration.renderTryBody(block, state.catchBody !== null);
+		if (hydration !== null)
+			ensureHydrationSuspense().renderTryBody(hydration, block, state.catchBody !== null);
 		else renderBlock(block);
 	} catch (error) {
 		didThrow = true;
@@ -1947,9 +1945,8 @@ export function renderInitialSuspenseHydration(
 	const block = TRY_OPS!.createBody(state, initial.start, initial.end);
 	state.block = block;
 	TRY_OPS!.setBranch(state, 1);
-	const hydration = new HydrationCapability(block, initial.first, null);
+	const hydration = new HydrationCapability(block, initial.first, initial.seedRaw);
 	hydration.defers = true;
-	if (initial.seedRaw !== null) hydration.seeds = parseSeedJson(initial.seedRaw);
 	// This capability owns one exact arm, never the surrounding root siblings.
 	hydration.rootClaimed = true;
 	const previousHydration = HYDRATION_PASS;

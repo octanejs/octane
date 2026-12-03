@@ -111,7 +111,7 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import { eventPathNode } from './events.js';
-import { ROOT_RENDER_ROLLBACK } from './drivers.js';
+import { enableHydrateDiscardTracking, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { rollbackEntry } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
@@ -1055,6 +1055,7 @@ function createHydrateSlot(
 	const parentBlock = scope.block;
 	const parentNode = parentBlock.parentNode;
 	const hydration = CURSOR;
+	if (hydration !== null) enableHydrateDiscardTracking();
 	// The client render replacing a failed root hydration adopts an independent
 	// island's server wrapper as hydration would have: the island's own root
 	// still owns it, whether or not it has activated.

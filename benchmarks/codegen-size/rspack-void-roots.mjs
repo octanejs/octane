@@ -23,7 +23,7 @@ const hash = (value) => createHash('sha256').update(value).digest('hex');
 const val = (bytes) => ({ median: bytes, min: bytes, samples: 1 });
 const VOID_ROOT_HELPERS = {
 	createRoot: '__createVoidRootDefaultOptions',
-	hydrateRoot: '__hydrateVoidRoot',
+	hydrateRoot: '__hydrateVoidRootDefaultOptions',
 };
 const REEXPORT = './root-reexport.js';
 
@@ -257,7 +257,7 @@ async function buildFixture(fixture, variant) {
 		assert.doesNotMatch(entrySource, new RegExp(`\\b${generic}\\b`));
 	} else {
 		// The prefix excludes both the options-capable and default-options void roots.
-		const voidPrefix = factory === 'createRoot' ? '__createVoidRoot' : helper;
+		const voidPrefix = factory === 'createRoot' ? '__createVoidRoot' : '__hydrateVoidRoot';
 		assert.ok(
 			!entrySource.includes(voidPrefix),
 			`${fixture.name}: control entry was void-specialized`,

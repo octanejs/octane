@@ -11,7 +11,7 @@ import {
 	_delegatedCapture,
 	_dispatchDepth,
 } from './events.js';
-import { hydrating, hydrationStarted } from '../hydration-flag.js';
+import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout, clearHostTimeout } from '../host-task.js';
 import { EVENT_DISCRETE, EVENT_CAPTURE, EVENT_RESTORE } from '../event-names.js';
 import { formAuthoringDiagnostics } from '../form-diagnostics.js';
@@ -20,7 +20,7 @@ import { hasHydrationControlSignalWriter } from '../signals/early-values.js';
 import type { Scope } from './types.js';
 import {
 	TRANSITION_TASK_DRIVER,
-	HYDRATION_DRIVER,
+	PRESENTATION_HYDRATION_DRIVER,
 	noop,
 	queueControlledCommit,
 	queueDevFormCheck,
@@ -554,8 +554,11 @@ export function setNativeChangeDiagnosticMetadata(el: Element, value: unknown): 
  */
 export function setValue(el: Element, value: unknown): void {
 	// An unmatched scalar or spread is not permission to steal an offered control.
-	if (hydrationStarted && CURRENT_SCOPE?.block.idState.renderOwner?.controlLeases?.has(el))
-		HYDRATION_DRIVER!.presentationMiss(false);
+	if (
+		PRESENTATION_HYDRATION_DRIVER &&
+		CURRENT_SCOPE?.block.idState.renderOwner?.controlLeases?.has(el)
+	)
+		PRESENTATION_HYDRATION_DRIVER.presentationMiss(false);
 	const input = el as HTMLInputElement | HTMLTextAreaElement;
 	const ctrl = armControlled(el);
 	const first = !ctrl.sawV;

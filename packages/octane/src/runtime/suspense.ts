@@ -69,6 +69,8 @@ import {
 	TRANSITION_JOURNAL_BAGS,
 	RENDERER_REGION_OWNER_COUNT,
 	HOSTED_REF_DRIVER,
+	HYDRATION_SUSPENSE,
+	ensureHydrationSuspense,
 } from './drivers.js';
 import {
 	handOverSignalRetryScope,
@@ -132,7 +134,6 @@ import {
 	CURSOR,
 	swapHydration,
 	type HydrationCapability,
-	initialSuspenseHydrationRenderer,
 } from './hydration.js';
 import {
 	takeClientRootId,
@@ -152,7 +153,6 @@ import {
 	effectEventCommitActions,
 	WIP_CAPTURE,
 	renderVisibleTry,
-	renderInitialSuspenseHydration,
 	commitResumeInner,
 	attemptHiddenReveal,
 	rebaseOffscreenEffectSeq,
@@ -1063,7 +1063,8 @@ function renderPassthroughTry(state: TrySlot): void {
 	const hydration = hydrating ? CURSOR : null;
 	const beforeOwner = hydration?.passthroughRanges === true;
 	try {
-		if (hydration !== null) hydration.renderTryBody(block, state.catchBody !== null);
+		if (hydration !== null)
+			ensureHydrationSuspense().renderTryBody(hydration, block, state.catchBody !== null);
 		else renderBlock(block);
 		state.hasResolved = true;
 	} catch (error) {
@@ -1181,7 +1182,7 @@ export function errorBlock(
 		current.body = state.tryBody;
 		current.extra = state.env;
 		try {
-			if (hydration !== null) hydration.renderTryBody(current, true);
+			if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, current, true);
 			else renderBlock(current);
 		} catch (error) {
 			if (isHostContextRequest(error) || isSuspenseException(error) || isAdoptionControl(error))
@@ -1217,7 +1218,7 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 			freshBoundary = true;
 		}
 		if (adopting && !freshBoundary) {
-			[start, end] = hydration!.beginTryArm(state.start, state.end);
+			[start, end] = ensureHydrationSuspense().beginTryArm(hydration!, state.start, state.end);
 		} else {
 			start = document.createComment('try-b');
 			end = document.createComment('/try-b');
@@ -1253,7 +1254,7 @@ function renderErrorBody(
 	hydration: HydrationCapability | null,
 ): void {
 	try {
-		if (hydration !== null) hydration.renderTryBody(body, true);
+		if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, body, true);
 		else renderBlock(body);
 		state.hasResolved = true;
 	} catch (error) {
@@ -1500,19 +1501,25 @@ export function tryBlockImpl(
 		claimClientArm(hydration, s)
 	)
 		return s.reset;
-	if (initial === undefined && hydration !== null && s.branch === -1 && !s.propagateSuspense) {
+	if (
+		hydrationStarted &&
+		initial === undefined &&
+		hydration !== null &&
+		s.branch === -1 &&
+		!s.propagateSuspense
+	) {
 		initial = takeInitialSuspenseHydration(s, hydration) ?? undefined;
 		if (initial !== undefined) registerInitialSuspenseHydration(s, initial);
 	}
-	if (initial !== undefined) {
-		initialSuspenseHydrationRenderer!(
+	if (hydrationStarted && initial !== undefined) {
+		ensureHydrationSuspense().renderInitialSuspense(
 			s,
 			initial,
 			updated,
 			typeof preserveHydrationCapture === 'function' ? preserveHydrationCapture : undefined,
 			refineQuery,
 		);
-	} else if (s.passthrough) {
+	} else if (hydrationStarted && s.passthrough) {
 		renderPassthroughTry(s);
 		return s.reset;
 	} else if (CATCH_ARM_ENABLED && s.branch === 0) {
@@ -1766,7 +1773,8 @@ function takeInitialSuspenseHydration(
 ): InitialSuspenseHydration | null {
 	// The boundary's open says what its server range holds (hydration-protocol.ts).
 	const open = state.start as Comment;
-	const binding = hydration.bindingTryState(open);
+	const suspenseHydration = ensureHydrationSuspense();
+	const binding = suspenseHydration.bindingTryState(open);
 	const text = binding ?? open.data;
 	let cursor = getNextSibling(open);
 	const metadata: ChildNode[] = [];
@@ -1808,7 +1816,7 @@ function takeInitialSuspenseHydration(
 			}
 		}
 		claimStreamedIds(state, boundaryId);
-		const [start, end] = hydration.armRange(open, cursor, state.end);
+		const [start, end] = suspenseHydration.armRange(hydration, open, cursor, state.end);
 		return {
 			metadata,
 			start,
@@ -1839,7 +1847,7 @@ function takeInitialSuspenseHydration(
 		metadata.push(script);
 		cursor = getNextSibling(script);
 	}
-	const [start, end] = hydration.armRange(open, cursor, state.end);
+	const [start, end] = suspenseHydration.armRange(hydration, open, cursor, state.end);
 	const rootIds = state.idState;
 	const idStart = rootIds.next;
 	reserveHydrationIds(rootIds, count);
@@ -1911,7 +1919,7 @@ export function waitForStreamedArm(
 	let taken: InitialSuspenseHydration | null;
 	try {
 		caught = revealed
-			? initial.reader!.streamedArmMarker(open)?.nodeType === 8
+			? HYDRATION_SUSPENSE!.streamedArmMarker(open)?.nodeType === 8
 			: sentinel.getAttribute(HYDRATE_STREAM_ERROR_ATTR) === BOUNDARY_CLIENT_CAUGHT;
 		taken = revealed && !caught ? TRY_OPS!.take(state, initial.reader!) : null;
 		if (taken !== null) registerInitialSuspenseHydration(state, taken);
@@ -1992,7 +2000,8 @@ function renderDehydratedTry(state: TrySlot, claimsRetryOwners = false): boolean
  * which swaps the hydration flags, stays on the capability (clientRender).
  */
 function claimClientArm(hydration: HydrationCapability, state: TrySlot): boolean {
-	const open = hydration.clientTryState(state.start);
+	const suspenseHydration = ensureHydrationSuspense();
+	const open = suspenseHydration.clientTryState(hydration, state.start);
 	// Whether the server's render threw rather than suspended; null reports nothing.
 	let errored: boolean | null = null;
 	if (open.startsWith(BOUNDARY_CLIENT)) {
@@ -2009,7 +2018,7 @@ function claimClientArm(hydration: HydrationCapability, state: TrySlot): boolean
 			errored = reason === BOUNDARY_CLIENT_ERROR;
 	} else if (open.startsWith(BOUNDARY_STREAMED)) {
 		// A pending boundary waits for its content instead (waitForStreamedArm).
-		const marker = hydration.streamedArmMarker(state.start);
+		const marker = suspenseHydration.streamedArmMarker(state.start);
 		if (marker === null) return false;
 		if (marker.nodeType === 1) {
 			const reason = (marker as Element).getAttribute(HYDRATE_STREAM_ERROR_ATTR);
@@ -2018,7 +2027,7 @@ function claimClientArm(hydration: HydrationCapability, state: TrySlot): boolean
 		}
 		claimStreamedIds(state, open.slice(BOUNDARY_STREAMED.length));
 	} else return false;
-	hydration.clientRender(state, errored);
+	suspenseHydration.clientRender(hydration, state, errored);
 	return true;
 }
 
@@ -2079,7 +2088,7 @@ export function retryInitialSuspenseHydration(
 		const updated =
 			query?.refined === true && state.pendingThenable === query.waiting && !query.retains();
 		if (updated) supersedeSignalRetryOwners(state);
-		renderInitialSuspenseHydration(state, initial, updated);
+		HYDRATION_SUSPENSE!.renderInitialSuspense(state, initial, updated);
 	} catch (error) {
 		TRY_OPS!.resumeError(state.parentBlock, error);
 	} finally {
@@ -2126,7 +2135,7 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	if (adopting) {
 		// ADOPT the server's content, which the seeded use() values let the try
 		// body render its success arm over.
-		[bStart, bEnd] = hydration!.beginTryArm(state.start, state.end);
+		[bStart, bEnd] = ensureHydrationSuspense().beginTryArm(hydration!, state.start, state.end);
 	} else {
 		bStart = document.createComment('try-b');
 		bEnd = document.createComment('/try-b');
@@ -2135,7 +2144,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	const b = createTryBody(state, bStart, bEnd, armParent);
 	state.block = b;
 	try {
-		if (hydration !== null) hydration.renderTryBody(b, state.catchBody !== null);
+		if (hydration !== null)
+			ensureHydrationSuspense().renderTryBody(hydration, b, state.catchBody !== null);
 		else renderBlock(b);
 		state.hasResolved = true;
 		if (wasPending) recordSuspenseCommit(state);
@@ -3411,7 +3421,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 	if (!state.passthrough) {
 		start = document.createComment('catch-b');
 		end = document.createComment('/catch-b');
-		if (hydration !== null && hydration.isClose(state.end)) {
+		if (hydration !== null && ensureHydrationSuspense().isClose(state.end)) {
 			// Hydrating, but the server rendered a DIFFERENT arm in this slot (the
 			// try body threw on the CLIENT), so the catch arm is a client-fresh
 			// build. The aborted try adoption kept the server range: the catch arm's
@@ -3419,7 +3429,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 			// siblings keep adopting from an aligned position. Only an adopted slot
 			// pair bounds server DOM.
 			discardServerArm(state);
-			hydration.rebuiltSlot(state.end);
+			ensureHydrationSuspense().rebuiltSlot(hydration, state.end);
 		}
 		armParent = insertArmPair(state, start, end, state.end);
 	}

@@ -266,7 +266,9 @@ export {
 	__createVoidRootDefaultOptions,
 	__voidRootProps,
 	hydrateRoot,
+	__hydrateRootDefaultOptions,
 	__hydrateVoidRoot,
+	__hydrateVoidRootDefaultOptions,
 	createIndependentHydrateActivator,
 } from './runtime/roots.js';
 export type { Root, RootOptions } from './runtime/roots.js';

@@ -48,6 +48,7 @@ import type { Scope, Block, SlotNext, HostPropSource } from './types.js';
 import {
 	queueRefAttach,
 	SIGNAL_BINDINGS_ENABLED,
+	HYDRATION_SUSPENSE,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 } from './drivers.js';
@@ -762,7 +763,12 @@ export function setAttribute(el: Element, name: string, value: any): void {
 		name.charCodeAt(1) === 110 /* n */ &&
 		isHtmlCustomElement(el)
 	) {
-		if (hydrating && CURSOR?.stageNativeEvent(el, name, value) === true) {
+		if (
+			hydrating &&
+			HYDRATION_SUSPENSE &&
+			CURSOR !== null &&
+			HYDRATION_SUSPENSE.stageNativeEvent(CURSOR, el, name, value)
+		) {
 			if (typeof value === 'function') return;
 		} else if (setCustomElementListener(el, name, value)) return;
 		// Non-function values retain plain attribute semantics.

@@ -11,7 +11,7 @@ import {
 	clearChildContent,
 	tryImplicitBail,
 } from './component-slots.js';
-import { hydrationStarted, hydrating } from '../hydration-flag.js';
+import { hydrating } from '../hydration-flag.js';
 import {
 	// Read only on setAttribute's cold dangerouslySetInnerHTML arm.
 	VOID_ELEMENTS,
@@ -30,8 +30,9 @@ import type { ComponentBody, Scope, Block, ElementDescriptor, ChildSlot } from '
 import {
 	SIGNAL_CHILD,
 	DEOPT_REF_DETACH,
-	type HydrationDriver,
-	HYDRATION_DRIVER,
+	type PresentationHydrationDriver,
+	PRESENTATION_HYDRATION_DRIVER,
+	ensureHydrationChildSlots,
 	SIGNAL_BINDINGS_ENABLED,
 	MEMO_BAIL,
 	HOST_BODY,
@@ -485,11 +486,11 @@ export function bindingChildSlot(
 	anchor?: Node | null,
 	ownEnd?: boolean,
 ): void {
-	const frame = hydrationStarted ? PRESENTATION_HYDRATION : null;
+	const frame = PRESENTATION_HYDRATION_DRIVER ? PRESENTATION_HYDRATION : null;
 	if (frame?.revision !== undefined) {
 		// Signal children reach this slot too (bindSignalChild): only the driver
 		// names the range validator, so that client-only bundles drop it.
-		const driver: HydrationDriver = HYDRATION_DRIVER!;
+		const driver: PresentationHydrationDriver = PRESENTATION_HYDRATION_DRIVER!;
 		const start = (hydrating ? CURSOR?.resolveOpen(anchor ?? null, domParent) : null) ?? null;
 		const range = driver.presentationRange(frame, start, marker, 'slot');
 		if (
@@ -763,7 +764,7 @@ export function childSlot(
 		!hydrationTransparent &&
 		parentBlock === hydration.rootBlock
 	)
-		hydration.rootSlot(anchor ?? null, value, preparedList !== null);
+		ensureHydrationChildSlots().rootSlot(hydration, anchor ?? null, value, preparedList !== null);
 	// This call adopted the server's `<!--[-->…<!--]-->` pair as the slot's range,
 	// or is the first render of a slot lent its list item's or returning
 	// component's range.
@@ -869,7 +870,8 @@ export function childSlot(
 			// back restores. A compiled map's rows are the compiler's to frame.
 			if (hydration !== null) {
 				if (ownsHost === undefined)
-					hydration.rejectServerText(
+					ensureHydrationChildSlots().rejectServerText(
+						hydration,
 						parentScope,
 						slotKey,
 						domParent,
@@ -920,7 +922,8 @@ export function childSlot(
 		} else hydratingUpdate = true;
 	}
 	if (adoptedRange)
-		rebuild = hydration!.claimRange(
+		rebuild = ensureHydrationChildSlots().claimRange(
+			hydration!,
 			parentScope,
 			slotKey,
 			state.start!,
@@ -1012,7 +1015,11 @@ export function childSlot(
 	if (preparedList !== null) {
 		// A hydrating update builds a list that replaces other content, or one an
 		// earlier hydrating update built, on the client.
-		if (rebuild || (hydratingUpdate && (state.forSlot === null || hydration!.buildsList(state)))) {
+		if (
+			rebuild ||
+			(hydratingUpdate &&
+				(state.forSlot === null || ensureHydrationChildSlots().buildsList(hydration!, state)))
+		) {
 			// Mount each item rather than look for server items that are not there.
 			const slot = state;
 			hydration!.suspend(() =>
@@ -1518,7 +1525,8 @@ export function childSlot(
 	// Swapped away from a component OR a pure-host de-opt node → tear it down first.
 	if (state.block !== null || state.hostNode !== null) clearChildContent(state);
 	const str = coerceChildText(value);
-	if (adoptedRange) hydration!.settleTextRange(parentScope, slotKey, state, str);
+	if (adoptedRange)
+		ensureHydrationChildSlots().settleTextRange(hydration!, parentScope, slotKey, state, str);
 	if (str === '') {
 		// `null` / `undefined` / `false` / `true` / `''` render NOTHING — not even
 		// an empty text node — matching React/Octane. The server emits an empty
@@ -1929,9 +1937,15 @@ export function childTextHole(
 					return null;
 				}
 				// React treats a host whose child is a string or number as text content.
-				if ((vt === 'string' || vt === 'number') && hydration.keepsServerContent(domParent))
+				const childHydration = ensureHydrationChildSlots();
+				if ((vt === 'string' || vt === 'number') && childHydration.keepsServerContent(domParent))
 					return null;
-				return hydration.hempty(domParent, vt === 'string', siteLoc(parentScope, slotKey));
+				return childHydration.hempty(
+					hydration,
+					domParent,
+					vt === 'string',
+					siteLoc(parentScope, slotKey),
+				);
 			}
 			removeOnlyChildText(parentScope.block, domParent, cachedNode);
 			return null;
@@ -1957,7 +1971,7 @@ export function childTextHole(
 			parent.appendChild(tn);
 			return tn;
 		}
-		if (hydration.keepsServerContent(domParent)) return null;
+		if (ensureHydrationChildSlots().keepsServerContent(domParent)) return null;
 		return hydration.htext(domParent, str, siteLoc(parentScope, slotKey));
 	}
 	// Object/function value (or already in slot mode, or text the server framed
@@ -1974,8 +1988,13 @@ export function childTextHole(
 		removeOnlyChildText(parentScope.block, domParent, cachedNode);
 	const hydration = hydrating ? CURSOR : null;
 	if (hydration !== null && state === undefined)
-		hydration.hydrateOnlyChild(parentScope, slotKey, domParent, value, (parent) =>
-			childSlot(parentScope, slotKey, parent, value, null, false, parent as Element),
+		ensureHydrationChildSlots().hydrateOnlyChild(
+			hydration,
+			parentScope,
+			slotKey,
+			domParent,
+			value,
+			(parent) => childSlot(parentScope, slotKey, parent, value, null, false, parent as Element),
 		);
 	else childSlot(parentScope, slotKey, domParent, value, null, false, domParent as Element);
 	const s = parentScope.slots[slotKey] as ChildSlot;
