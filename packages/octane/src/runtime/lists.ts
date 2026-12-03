@@ -35,7 +35,7 @@ import {
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
 } from './use.js';
-import { installMoveBlockDriver, MOVE_BLOCK_DRIVER, registerRootOptions } from './drivers.js';
+import { registerRootOptions } from './drivers.js';
 import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {
@@ -1890,7 +1890,7 @@ export function reconcileKeyed<T>(
 					const anchor: Node =
 						i + 1 < newMidLen ? oldItems.get(newKeys[i + 1])!.startMarker! : endAnchor;
 					if (next === null) moveBlockBefore(block, anchor);
-					else queueBlockMove(next, block, anchor);
+					else next.out.push(moveBlockBefore, block, anchor);
 				}
 				// Relink prev/next around each displaced position. Non-displaced
 				// neighbours of displaced blocks get their boundary pointers updated
@@ -1939,7 +1939,7 @@ export function reconcileKeyed<T>(
 				if (seqIdx < 0 || i !== seq[seqIdx]) {
 					const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
 					if (next === null) moveBlockBefore(block, anchor);
-					else queueBlockMove(next, block, anchor);
+					else next.out.push(moveBlockBefore, block, anchor);
 				} else seqIdx--;
 				block.nextSibling = nextBlock;
 				if (nextBlock) nextBlock.prevSibling = block;
@@ -1961,7 +1961,7 @@ export function reconcileKeyed<T>(
 				if (seqIdx < 0 || i !== seq[seqIdx]) {
 					const anchor = nextBlock ? nextBlock.startMarker! : middleEndAnchor;
 					if (next === null) moveBlockBefore(block, anchor);
-					else queueBlockMove(next, block, anchor);
+					else next.out.push(moveBlockBefore, block, anchor);
 				} else seqIdx--;
 				block.nextSibling = nextBlock;
 				if (nextBlock) nextBlock.prevSibling = block;
@@ -2363,11 +2363,6 @@ function discardThrownItem(
 /** The node before `anchor` in `parent`, or its last child for a null anchor. */
 function lastBefore(parent: Node, anchor: Node | null): ChildNode | null {
 	return anchor === null ? parent.lastChild : anchor.previousSibling;
-}
-
-function queueBlockMove(next: SlotNext, block: Block, anchor: Node): void {
-	if (MOVE_BLOCK_DRIVER === null) installMoveBlockDriver(moveBlockBefore);
-	next.out.push(moveBlockBefore, block, anchor);
 }
 
 export function moveBlockBefore(block: Block, anchor: Node): void {

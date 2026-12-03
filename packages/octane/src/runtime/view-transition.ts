@@ -20,7 +20,7 @@ import type {
 	SlotNext,
 	ViewTransitionProps,
 } from './types.js';
-import { MOVE_BLOCK_DRIVER, TRANSITION_ROOT_DRIVER, TRANSITION_JOURNAL } from './drivers.js';
+import { TRANSITION_ROOT_DRIVER, TRANSITION_JOURNAL } from './drivers.js';
 import { LAYOUT_CASCADE_LIMIT, applyRefValue } from './refs.js';
 import {
 	DEFERRED_LAYOUT_DRIVER,
@@ -1673,7 +1673,7 @@ export function vtPreview(held: RootRenderTransaction[]): VtPreview {
 				else if (entry === placeRoots)
 					for (const row of out[j + 1] as Block[])
 						arrivals.push({ parent: next.parent!, anchor: out[j + 2], nodes: row.startMarker! });
-				else if (MOVE_BLOCK_DRIVER === null || entry !== MOVE_BLOCK_DRIVER)
+				else if (!(typeof entry === 'function' && entry.length === 2))
 					range(out[j + 1], out[j + 2]);
 			}
 			const nodes = next.root ?? (next.members !== null ? next.frag : null);
