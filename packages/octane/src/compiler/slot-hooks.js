@@ -215,19 +215,91 @@ export function findVoidRootImports(source, id) {
 	return [...unique.values()];
 }
 
+function unwrapTsNode(node) {
+	while (
+		node &&
+		(node.type === 'TSAsExpression' ||
+			node.type === 'TSSatisfiesExpression' ||
+			node.type === 'TSTypeAssertion' ||
+			node.type === 'TSNonNullExpression' ||
+			node.type === 'ParenthesizedExpression')
+	) {
+		node = node.expression;
+	}
+	return node;
+}
+
+function extractStaticLazyImportRequest(init, lazyLocals) {
+	const call = unwrapTsNode(init);
+	if (
+		call?.type !== 'CallExpression' ||
+		call.callee?.type !== 'Identifier' ||
+		!lazyLocals.has(call.callee.name) ||
+		call.arguments?.length !== 1
+	) {
+		return null;
+	}
+	const loader = unwrapTsNode(call.arguments[0]);
+	if (
+		!loader ||
+		(loader.type !== 'ArrowFunctionExpression' && loader.type !== 'FunctionExpression') ||
+		loader.async === true ||
+		loader.generator === true ||
+		(loader.params?.length ?? 0) !== 0
+	) {
+		return null;
+	}
+	let expr = null;
+	if (loader.body?.type === 'BlockStatement') {
+		if (
+			loader.body.body?.length === 1 &&
+			loader.body.body[0]?.type === 'ReturnStatement' &&
+			loader.body.body[0].argument != null
+		) {
+			expr = unwrapTsNode(loader.body.body[0].argument);
+		}
+	} else {
+		expr = unwrapTsNode(loader.body);
+	}
+	if (expr?.type !== 'ImportExpression') return null;
+	const source = unwrapTsNode(expr.source);
+	if (
+		source?.type === 'Literal' &&
+		typeof source.value === 'string' &&
+		(source.value.startsWith('./') || source.value.startsWith('../'))
+	) {
+		return source.value;
+	}
+	return null;
+}
+
 // Cross-module component calls need the same definition-site proof as a
 // disposable plain-JS root. Discover only bare JSX tags backed by relative
-// default/named imports; member/dynamic tags and package/virtual resolution stay
+// default/named imports (or top-level `const X = lazy(() => import('./...'))`
+// bindings); member/dynamic tags and package/virtual resolution stay
 // conservative. The full compiler validates the local binding again before it
 // consumes the proof, so a nested lexical shadow cannot change the call ABI.
 function collectVoidJsxImportCandidates(ast) {
 	const imports = new Map();
+	const lazyLocals = new Set();
 	for (const node of ast.body || []) {
+		if (node.type !== 'ImportDeclaration' || node.importKind === 'type') continue;
+		if (node.source?.value === 'octane') {
+			for (const specifier of node.specifiers || []) {
+				if (
+					specifier.importKind !== 'type' &&
+					specifier.type === 'ImportSpecifier' &&
+					(specifier.imported?.name ?? specifier.imported?.value) === 'lazy' &&
+					specifier.local?.name
+				) {
+					lazyLocals.add(specifier.local.name);
+				}
+			}
+			continue;
+		}
 		if (
-			node.type !== 'ImportDeclaration' ||
 			typeof node.source?.value !== 'string' ||
-			(!node.source.value.startsWith('./') && !node.source.value.startsWith('../')) ||
-			node.importKind === 'type'
+			(!node.source.value.startsWith('./') && !node.source.value.startsWith('../'))
 		)
 			continue;
 		for (const specifier of node.specifiers || []) {
@@ -241,6 +313,20 @@ function collectVoidJsxImportCandidates(ast) {
 				const imported = specifier.imported?.name ?? specifier.imported?.value;
 				if (typeof imported === 'string') {
 					imports.set(specifier.local.name, { request: node.source.value, imported });
+				}
+			}
+		}
+	}
+	if (lazyLocals.size > 0) {
+		for (const statement of ast.body || []) {
+			const declaration =
+				statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+			if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+			for (const item of declaration.declarations || []) {
+				if (item.id?.type !== 'Identifier') continue;
+				const request = extractStaticLazyImportRequest(item.init, lazyLocals);
+				if (request !== null) {
+					imports.set(item.id.name, { request, imported: 'default' });
 				}
 			}
 		}

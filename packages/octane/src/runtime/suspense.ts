@@ -103,7 +103,10 @@ import {
 	discardSubtreeRefAttaches,
 	blockIsAncestorOf,
 } from './effects.js';
-import { initializeViewTransitionComponent } from './view-transition.js';
+import {
+	initializeViewTransitionComponent,
+	initializeCompiledViewTransitionComponent,
+} from './view-transition.js';
 import { HIDDEN_REVEAL_ACTIONS, depsChanged } from './hooks.js';
 import {
 	type TrackedThenable,
@@ -220,6 +223,10 @@ export const Suspense: ComponentBody<{ fallback?: unknown; children: unknown }> 
 
 export const ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__ */ rollbackEntry(
 	/* @__PURE__ */ initializeViewTransitionComponent(),
+);
+
+export const __ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__ */ rollbackEntry(
+	/* @__PURE__ */ initializeCompiledViewTransitionComponent(),
 );
 
 const CATCH_ENTRY = /* @__PURE__ */ Symbol('octane.catch-entry');

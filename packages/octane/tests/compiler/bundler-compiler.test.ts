@@ -2222,6 +2222,132 @@ export function App() @{ <Boundary fallback={async (error) => String(error)}><sp
 		expect(asyncFallback?.code).toContain('_$componentSlot(');
 		expect(asyncFallback?.code).not.toContain('_$errorBlock(');
 		expect(asyncFallback?.code).not.toContain('_$tryBlock(');
+
+		const blockFallback = compiler.transform(
+			`import { ErrorBoundary as Boundary } from 'octane';
+export function App() @{ <Boundary fallback={@{ <em>failed</em> }}><span>ok</span></Boundary> }`,
+			'/project/src/BlockFallback.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(blockFallback?.code).toContain('_$errorBlock(');
+		expect(blockFallback?.code).not.toContain('ErrorBoundary');
+	});
+
+	it('lowers template-position Suspense with static fallback without retaining the Suspense builtin', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const source = `
+import { Suspense as S } from 'octane';
+function Content() @{ <span>ready</span> }
+export function App() @{
+	<div>
+		<S fallback={@{ <em>loading</em> }}><Content /></S>
+		<S fallback="wait"><Content /></S>
+		<S fallback={null}><Content /></S>
+		<S><Content /></S>
+	</div>
+}`;
+		const client = compiler.transform(source, '/project/src/App.tsrx', { hmr: false, dev: false });
+		expect(client?.code).toContain('_$tryBlock(');
+		expect(client?.code).not.toContain('Suspense');
+
+		const server = compiler.transform(source, '/project/src/App.tsrx', {
+			environment: 'server',
+			dev: false,
+		});
+		expect(server?.code).toContain('_$ssrTry(');
+		expect(server?.code).toContain(', false)');
+		expect(server?.code).not.toContain('Suspense');
+
+		// Dynamic fallback and value-position JSX stay on the generic Suspense builtin.
+		const dynamic = compiler.transform(
+			`import { Suspense } from 'octane';
+export function App(p) @{ <Suspense fallback={p.fallback}><span>ok</span></Suspense> }`,
+			'/project/src/DynamicSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(dynamic?.code).toContain('Suspense');
+		expect(dynamic?.code).not.toContain('_$tryBlock(');
+
+		const valuePos = compiler.transform(
+			`import { Suspense } from 'octane';
+export function makeEl() { return <Suspense fallback={<span>wait</span>}><span>ok</span></Suspense>; }`,
+			'/project/src/ValueSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(valuePos?.code).toContain('Suspense');
+		expect(valuePos?.code).not.toContain('_$tryBlock(');
+	});
+
+	it('lowers direct ViewTransition, void lazy imports, and compiled portals to descriptor-free slots', () => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
+		const vtDirect = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { label: string }) @{ <ViewTransition><span>{p.label}</span></ViewTransition> }`,
+			'/project/src/Vt.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtDirect?.code).toContain('_$__ViewTransition');
+		expect(vtDirect?.code).toContain('_$componentSlotVoid(');
+		expect(vtDirect?.code).toContain('__childrenBody');
+
+		const vtDev = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { label: string }) @{ <ViewTransition><span>{p.label}</span></ViewTransition> }`,
+			'/project/src/VtDev.tsrx',
+			{ hmr: false, dev: true },
+		);
+		expect(vtDev?.code).toContain('_$__ViewTransition');
+		expect(vtDev?.code).toContain('__childrenBody');
+
+		const vtSpread = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { props: Record<string, unknown> }) @{ <ViewTransition {...p.props}><span>hi</span></ViewTransition> }`,
+			'/project/src/VtSpread.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtSpread?.code).not.toContain('_$__ViewTransition');
+
+		const vtExplicitChildren = compiler.transform(
+			`import { ViewTransition } from 'octane';
+export function App(p: { body: unknown }) @{ <ViewTransition children={p.body} /> }`,
+			'/project/src/VtChildren.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(vtExplicitChildren?.code).not.toContain('_$__ViewTransition');
+
+		const lazySource = `import { lazy } from 'octane';
+const VoidPage = lazy(() => import('./VoidPage.tsrx'));
+const ValuePage = lazy(() => import('./ValuePage.tsx'));
+export function App() @{ <div><VoidPage /><ValuePage /></div> }`;
+		expect(findVoidComponentImports(lazySource, '/project/src/Lazy.tsrx')).toEqual([
+			{ request: './VoidPage.tsrx', imported: 'default' },
+			{ request: './ValuePage.tsx', imported: 'default' },
+		]);
+		const lazyOut = compiler.transform(lazySource, '/project/src/Lazy.tsrx', {
+			hmr: false,
+			dev: false,
+			isVoidComponentImport: (request, imported) =>
+				request === './VoidPage.tsrx' && imported === 'default',
+		});
+		expect(lazyOut?.code).toContain('_$componentSlotVoid(');
+		expect(lazyOut?.code).toContain('VoidPage');
+		expect(lazyOut?.code).toContain('_$componentSlotFunction(');
+		expect(lazyOut?.code).toContain('ValuePage');
+
+		const portalOut = compiler.transform(
+			`import { createPortal } from 'octane';
+export function App(p: { target: Element; dynamic: unknown }) @{
+	<div>
+		{createPortal(() => @{ <span>compiled</span> }, p.target)}
+		{createPortal(<span>inline</span>, p.target)}
+		{createPortal(p.dynamic, p.target)}
+	</div>
+}`,
+			'/project/src/Portal.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(portalOut?.code).toContain('_$portalVoid(');
+		expect(portalOut?.code).toContain('_$portal(');
 	});
 
 	// A @try without @pending passes suspension on, so it is the same catch-only

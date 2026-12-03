@@ -7,7 +7,7 @@ import { hydrating } from '../hydration-flag.js';
 import { __profileTrackComponent } from '../profiling.js';
 import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import { profilePortalComponent } from './profile-probes.js';
-import type { ComponentBody, Scope, Block, ElementDescriptor } from './types.js';
+import type { ComponentBody, Scope, Block, ElementDescriptor, OutputHandler } from './types.js';
 import { noop, activityPortalCreated, MEMO_BAIL, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import { type FragmentInstance, FRAGMENT_REFS, fragmentDirectNodes } from './refs.js';
@@ -112,25 +112,26 @@ function registerPortalTarget(portal: PortalSlot): void {
 	portal.registered = true;
 }
 
-/**
- * Mount `body` into `target` (a foreign DOM element), as a child of the
- * current Block in the Block tree. Re-rendering the enclosing Block re-runs
- * the portal body in place. Unmounting the enclosing Block tears the portal
- * down and removes its DOM from `target`.
- */
-export function portal(
+function portalImpl(
 	parentScope: Scope,
 	slotKey: number,
 	target: Element | DocumentFragment | 'body',
 	body: ComponentBody,
 	props: any,
-	host?: Node,
-	// Hoisted-helper env tuple (compiled-output Phase 2): the `__portal$N`
-	// body's captured parent locals — stamped as block.extra below.
-	env?: any[],
-	// Present only when this portal is a direct logical child of Fragment refs.
-	fragmentOwners?: FragmentInstance | readonly FragmentInstance[],
-	fragmentAnchor?: Node,
+	host: Node | undefined,
+	env: any[] | undefined,
+	fragmentOwners: FragmentInstance | readonly FragmentInstance[] | undefined,
+	fragmentAnchor: Node | undefined,
+	renderState: (
+		prev: PortalSlot | null,
+		parentBlock: Block,
+		target: Element | DocumentFragment,
+		rawBody: ComponentBody | unknown,
+		rawProps: any,
+		host: Node,
+		env: any[] | undefined,
+		key: string | null,
+	) => PortalSlot,
 ): void {
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
 	if (target === 'body') target = document.body;
@@ -147,7 +148,7 @@ export function portal(
 		// what this render's commit then inserts there.
 		atCommit(prepareFragmentPortalInterleaving, prev);
 	}
-	const state = renderPortalState(
+	const state = renderState(
 		prev ?? null,
 		parentScope.block,
 		target,
@@ -188,6 +189,70 @@ export function portal(
 			child = getNextSibling(child);
 		}
 	}
+}
+
+/**
+ * Mount `body` into `target` (a foreign DOM element), as a child of the
+ * current Block in the Block tree. Re-rendering the enclosing Block re-runs
+ * the portal body in place. Unmounting the enclosing Block tears the portal
+ * down and removes its DOM from `target`.
+ */
+export function portal(
+	parentScope: Scope,
+	slotKey: number,
+	target: Element | DocumentFragment | 'body',
+	body: ComponentBody,
+	props: any,
+	host?: Node,
+	// Hoisted-helper env tuple (compiled-output Phase 2): the `__portal$N`
+	// body's captured parent locals — stamped as block.extra below.
+	env?: any[],
+	// Present only when this portal is a direct logical child of Fragment refs.
+	fragmentOwners?: FragmentInstance | readonly FragmentInstance[],
+	fragmentAnchor?: Node,
+): void {
+	portalImpl(
+		parentScope,
+		slotKey,
+		target,
+		body,
+		props,
+		host,
+		env,
+		fragmentOwners,
+		fragmentAnchor,
+		renderPortalState,
+	);
+}
+
+/**
+ * Compiler-proven void `@{}` portal call site: the body is already a compiled
+ * ComponentBody with no value return, so it needs neither `normalizePortalBody`,
+ * `childSlot`, nor `renderReturnedValue`.
+ */
+export function portalVoid(
+	parentScope: Scope,
+	slotKey: number,
+	target: Element | DocumentFragment | 'body',
+	body: ComponentBody,
+	props: any,
+	host?: Node,
+	env?: any[],
+	fragmentOwners?: FragmentInstance | readonly FragmentInstance[],
+	fragmentAnchor?: Node,
+): void {
+	portalImpl(
+		parentScope,
+		slotKey,
+		target,
+		body,
+		props,
+		host,
+		env,
+		fragmentOwners,
+		fragmentAnchor,
+		renderVoidPortalState,
+	);
 }
 
 /**
@@ -406,7 +471,77 @@ export function renderPortalState(
 		);
 	}
 	const norm = normalizePortalBody(rawBody, rawProps);
-	const childType = portalChildType(rawBody, norm.body);
+	return renderPortalStateImpl(
+		prev,
+		parentBlock,
+		target,
+		norm.body,
+		norm.props,
+		portalChildType(rawBody, norm.body),
+		rawBody,
+		host,
+		env,
+		key,
+		renderReturnedValue,
+	);
+}
+
+function renderVoidPortalState(
+	prev: PortalSlot | null,
+	parentBlock: Block,
+	target: Element | DocumentFragment,
+	rawBody: ComponentBody | unknown,
+	rawProps: any,
+	host: Node,
+	env?: any[],
+	key: string | null = null,
+): PortalSlot {
+	return renderPortalStateImpl(
+		prev,
+		parentBlock,
+		target,
+		rawBody as ComponentBody,
+		rawProps,
+		null,
+		rawBody,
+		host,
+		env,
+		key,
+		null,
+	);
+}
+
+function renderPortalStateImpl(
+	prev: PortalSlot | null,
+	parentBlock: Block,
+	target: Element | DocumentFragment,
+	body: ComponentBody,
+	props: any,
+	childType: unknown,
+	rawBody: ComponentBody | unknown,
+	host: Node,
+	env: any[] | undefined,
+	key: string | null,
+	outputHandler: OutputHandler | null,
+): PortalSlot {
+	const hydration = hydrating ? CURSOR : null;
+	if (hydration !== null) {
+		return hydration.suspend(() =>
+			renderPortalStateImpl(
+				prev,
+				parentBlock,
+				target,
+				body,
+				props,
+				childType,
+				rawBody,
+				host,
+				env,
+				key,
+				outputHandler,
+			),
+		);
+	}
 	let state = prev;
 	if (
 		state === null ||
@@ -445,13 +580,13 @@ export function renderPortalState(
 			into,
 			start,
 			end,
-			norm.body,
-			norm.props,
+			body,
+			props,
 			env,
-			renderReturnedValue,
+			outputHandler,
 		);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-			__profileTrackComponent(block, profilePortalComponent(rawBody, norm.body));
+			__profileTrackComponent(block, profilePortalComponent(rawBody, body));
 		}
 		state = {
 			__kind: 'portalSlotSlot',
@@ -488,15 +623,15 @@ export function renderPortalState(
 		const block = state.block!;
 		// `memo(Component)` as the portal's child: a re-created element with equal
 		// props skips the body, as componentSlot and childSlot honor React.memo.
-		if (!(MEMO_BAIL && block.body === norm.body && MEMO_BAIL(block, norm.body, norm.props))) {
-			if (block.body !== norm.body) journalRootProperty(block, 'body', block.body);
-			if (block.props !== norm.props) journalRootProperty(block, 'props', block.props);
+		if (!(MEMO_BAIL && block.body === body && MEMO_BAIL(block, body, props))) {
+			if (block.body !== body) journalRootProperty(block, 'body', block.body);
+			if (block.props !== props) journalRootProperty(block, 'props', block.props);
 			if (block.extra !== env) journalRootProperty(block, 'extra', block.extra);
-			block.body = norm.body;
-			block.props = norm.props;
+			block.body = body;
+			block.props = props;
 			block.extra = env;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-				__profileTrackComponent(block, profilePortalComponent(rawBody, norm.body));
+				__profileTrackComponent(block, profilePortalComponent(rawBody, body));
 			}
 			renderBlock(block);
 		}

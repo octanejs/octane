@@ -101,6 +101,7 @@ import {
 	descNeedsBlocks,
 	teardownChildForSlot,
 	journalRootChildShape,
+	mappedDeoptItemBody,
 	renderPreparedChildList,
 } from './deopt.js';
 import { detachDeoptTreeRefs } from './activity.js';
@@ -402,7 +403,7 @@ export function mapSlot(
 				undefined,
 				undefined,
 				undefined,
-				true,
+				mappedDeoptItemBody,
 			);
 			return;
 		}
@@ -437,7 +438,7 @@ export function mapSlot(
 			undefined,
 			undefined,
 			undefined,
-			true,
+			mappedDeoptItemBody,
 		);
 		const state = (scopeOrItems as Scope).slots[slotOrMethod] as ChildSlot | undefined;
 		if (state?.forSlot !== null && state?.forSlot !== undefined) {
@@ -547,7 +548,7 @@ export function childSlot(
 	compiledMapKey?: (item: any, index: number) => any,
 	compiledMapFlags?: number,
 	compiledMapDeps?: any[],
-	mappedFallback?: boolean,
+	mappedFallbackBody?: (item: any, scope: Scope) => void,
 	bindingMarker?: string,
 ): void {
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
@@ -586,7 +587,7 @@ export function childSlot(
 					compiledMapKey,
 					compiledMapFlags,
 					compiledMapDeps,
-					mappedFallback,
+					mappedFallbackBody,
 					bindingMarker,
 				);
 			} finally {
@@ -874,7 +875,9 @@ export function childSlot(
 						domParent,
 						anchor ?? null,
 						value,
-						preparedList !== null && compiledMapBody === undefined && mappedFallback !== true,
+						preparedList !== null &&
+							compiledMapBody === undefined &&
+							mappedFallbackBody === undefined,
 					);
 			}
 			end = document.createComment('');
@@ -923,7 +926,7 @@ export function childSlot(
 			state.start!,
 			state.end!,
 			value,
-			compiledMapBody === undefined && mappedFallback !== true ? preparedList : null,
+			compiledMapBody === undefined && mappedFallbackBody === undefined ? preparedList : null,
 		);
 	if (compactable === true) state.compactable = true;
 
@@ -1037,7 +1040,7 @@ export function childSlot(
 			compiledMapKey,
 			compiledMapFlags,
 			compiledMapDeps,
-			mappedFallback,
+			mappedFallbackBody,
 		);
 		// Past the list's adopted range, as after a component's (below).
 		if (hydration !== null && !state.borrowed && state.end !== null)

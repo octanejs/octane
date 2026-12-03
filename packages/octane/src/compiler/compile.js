@@ -2037,12 +2037,45 @@ function errorBoundaryFallback(node, fallbackAttribute) {
 					? [fallback.body]
 					: [b.jsx_expression_container(fallback.body)];
 			}
+		} else if (fallback?.type === 'JSXCodeBlock') {
+			if (hasOwnValueReturn({ body: fallback })) return null;
+			body = [...(fallback.body || []), ...(fallback.render ? [fallback.render] : [])];
 		} else if (fallback != null) {
 			if (!isJsxNode(fallback) && fallback.type !== 'Literal') return null;
 			body = isJsxNode(fallback) ? [fallback] : [b.jsx_expression_container(fallback)];
 		}
 	}
 	return { errorName, resetName, body };
+}
+
+function suspenseFallback(fallbackAttribute) {
+	if (!fallbackAttribute) return [];
+	if (fallbackAttribute.value == null) return null;
+	const authored =
+		fallbackAttribute.value.type === 'JSXExpressionContainer'
+			? fallbackAttribute.value.expression
+			: fallbackAttribute.value;
+	const fallback = unwrapTsExpr(authored);
+	if (fallback == null) return null;
+	if (fallback.type === 'JSXCodeBlock') {
+		if (hasOwnValueReturn({ body: fallback })) return null;
+		return [...(fallback.body || []), ...(fallback.render ? [fallback.render] : [])];
+	}
+	if (isJsxNode(fallback)) return [fallback];
+	if (fallback.type === 'Literal') {
+		if (fallback.value === null || typeof fallback.value === 'boolean') return [];
+		if (typeof fallback.value === 'string' || typeof fallback.value === 'number') {
+			return [
+				b.jsx_expression_container(
+					typeof fallback.value === 'string'
+						? fallback
+						: inheritOriginLoc(b.literal(String(fallback.value)), fallback),
+				),
+			];
+		}
+		return null;
+	}
+	return null;
 }
 
 /**
@@ -2073,39 +2106,42 @@ function annotatePureFactoryCalls(ast, names) {
 }
 
 /**
- * Lower the exact imported `<ErrorBoundary>` builtin to catch-only boundary IR
- * when its fallback is statically compilable. Client output uses errorBlock;
- * server output keeps the existing ssrTry wire contract. Dynamic props,
- * spreads, keys, and shadowed imports stay on the generic runtime path.
+ * Lower exact imported `<ErrorBoundary>` and template-position `<Suspense>`
+ * builtins to `JSXTryExpression` when their fallback is statically compilable.
+ * Client output uses `errorBlock` / `tryBlock`; server output keeps the
+ * existing `ssrTry` wire contract (including Fizz server error recovery for
+ * `<Suspense>`). Dynamic props, spreads, keys, value-position JSX, and shadowed
+ * imports stay on the generic runtime path.
  */
 function lowerImportedErrorBoundaries(ast) {
-	const boundaryLocals = new Set();
+	const errorBoundaryLocals = new Set();
+	const suspenseLocals = new Set();
 	for (const node of ast.body || []) {
 		if (node.type !== 'ImportDeclaration' || node.source?.value !== 'octane') continue;
 		for (const specifier of node.specifiers || []) {
-			if (
-				specifier.type === 'ImportSpecifier' &&
-				(specifier.imported?.name ?? specifier.imported?.value) === 'ErrorBoundary' &&
-				specifier.local?.name
-			) {
-				boundaryLocals.add(specifier.local.name);
-			}
+			if (specifier.type !== 'ImportSpecifier' || !specifier.local?.name) continue;
+			const imported = specifier.imported?.name ?? specifier.imported?.value;
+			if (imported === 'ErrorBoundary') errorBoundaryLocals.add(specifier.local.name);
+			else if (imported === 'Suspense') suspenseLocals.add(specifier.local.name);
 		}
 	}
-	if (boundaryLocals.size === 0) return { ast, consumed: new Set() };
+	if (errorBoundaryLocals.size === 0 && suspenseLocals.size === 0)
+		return { ast, consumed: new Set() };
 	const shadowed = collectNestedBindingNames(ast.body);
-	for (const name of shadowed) boundaryLocals.delete(name);
-	if (boundaryLocals.size === 0) return { ast, consumed: new Set() };
+	for (const name of shadowed) {
+		errorBoundaryLocals.delete(name);
+		suspenseLocals.delete(name);
+	}
+	if (errorBoundaryLocals.size === 0 && suspenseLocals.size === 0)
+		return { ast, consumed: new Set() };
 
 	let lowered = false;
-	const body = mapAst(ast.body, (node) => {
-		if (node.type !== 'JSXElement') return null;
+	const tryLowerBoundary = (node) => {
 		const tag = node.openingElement?.name;
-		if (
-			(tag?.type !== 'Identifier' && tag?.type !== 'JSXIdentifier') ||
-			!boundaryLocals.has(tag.name)
-		)
-			return null;
+		if (tag?.type !== 'Identifier' && tag?.type !== 'JSXIdentifier') return null;
+		const isErrorBoundary = errorBoundaryLocals.has(tag.name);
+		const isSuspense = !isErrorBoundary && suspenseLocals.has(tag.name);
+		if (!isErrorBoundary && !isSuspense) return null;
 		const attributes = node.openingElement?.attributes || [];
 		if (
 			attributes.some(
@@ -2118,12 +2154,36 @@ function lowerImportedErrorBoundaries(ast) {
 		const fallbackAttribute = attributes.find(
 			(attribute) => (attribute.name?.name ?? attribute.name) === 'fallback',
 		);
-		const fallback = errorBoundaryFallback(node, fallbackAttribute);
-		if (fallback === null) return null;
+		if (isErrorBoundary) {
+			const fallback = errorBoundaryFallback(node, fallbackAttribute);
+			if (fallback === null) return null;
+			lowered = true;
+			// Lowered scaffolding (handler clause, block shells, params) maps to the
+			// authored <ErrorBoundary> element; children and fallback bodies keep
+			// their exact authored positions.
+			return inheritOriginLoc(
+				{
+					type: 'JSXTryExpression',
+					start: node.start,
+					end: node.end,
+					loc: node.loc,
+					block: b.block(node.children || []),
+					handler: b.catch_clause(
+						b.id(fallback.errorName),
+						fallback.resetName == null ? null : b.id(fallback.resetName),
+						b.block(fallback.body),
+						node,
+					),
+					pending: null,
+					finalizer: null,
+					propagateSuspense: true,
+				},
+				node,
+			);
+		}
+		const pendingBody = suspenseFallback(fallbackAttribute);
+		if (pendingBody === null) return null;
 		lowered = true;
-		// Lowered scaffolding (handler clause, block shells, params) maps to the
-		// authored <ErrorBoundary> element; children and fallback bodies keep
-		// their exact authored positions.
 		return inheritOriginLoc(
 			{
 				type: 'JSXTryExpression',
@@ -2131,22 +2191,86 @@ function lowerImportedErrorBoundaries(ast) {
 				end: node.end,
 				loc: node.loc,
 				block: b.block(node.children || []),
-				handler: b.catch_clause(
-					b.id(fallback.errorName),
-					fallback.resetName == null ? null : b.id(fallback.resetName),
-					b.block(fallback.body),
-					node,
-				),
-				pending: null,
+				handler: null,
+				pending: b.block(pendingBody),
 				finalizer: null,
-				propagateSuspense: true,
+				propagateSuspense: false,
+				recoverSsrErrors: true,
 			},
 			node,
 		);
-	});
+	};
+
+	const walkList = (list, inTemplate) => {
+		let next = null;
+		for (let i = 0; i < list.length; i++) {
+			const prev = list[i];
+			const mapped = walkNode(prev, inTemplate);
+			if (mapped !== prev) {
+				if (next === null) next = list.slice();
+				next[i] = mapped;
+			}
+		}
+		return next ?? list;
+	};
+
+	const childInTemplate = (parent, key, inTemplate) => {
+		switch (parent.type) {
+			case 'JSXCodeBlock':
+				return key === 'body' || key === 'render';
+			case 'JSXElement':
+			case 'Element':
+			case 'JSXFragment':
+			case 'Fragment':
+				return inTemplate && key === 'children';
+			case 'JSXIfExpression':
+				return inTemplate && (key === 'consequent' || key === 'alternate');
+			case 'JSXForExpression':
+				return inTemplate && (key === 'body' || key === 'empty');
+			case 'JSXSwitchExpression':
+				return inTemplate && key === 'cases';
+			case 'SwitchCase':
+				return inTemplate && key === 'consequent';
+			case 'JSXTryExpression':
+				return inTemplate && (key === 'block' || key === 'pending' || key === 'handler');
+			case 'CatchClause':
+				return inTemplate && key === 'body';
+			case 'BlockStatement':
+				return inTemplate && key === 'body';
+			default:
+				return false;
+		}
+	};
+
+	const walkNode = (node, inTemplate) => {
+		if (!node || typeof node !== 'object') return node;
+		if (Array.isArray(node)) return walkList(node, inTemplate);
+		let current = node;
+		if (inTemplate && current.type === 'JSXElement') {
+			const replaced = tryLowerBoundary(current);
+			if (replaced !== null) current = replaced;
+		}
+		let copy = null;
+		for (const key of Object.keys(current)) {
+			if (AST_WALK_SKIP_KEYS.has(key)) continue;
+			const value = current[key];
+			if (!value || typeof value !== 'object') continue;
+			const mapped = walkNode(value, childInTemplate(current, key, inTemplate));
+			if (mapped !== value) {
+				if (copy === null) copy = { ...current };
+				copy[key] = mapped;
+			}
+		}
+		return copy ?? current;
+	};
+
+	const body = walkList(ast.body || [], false);
 	if (!lowered) return { ast, consumed: new Set() };
 	const consumed = new Set();
-	for (const name of boundaryLocals) {
+	for (const name of errorBoundaryLocals) {
+		if (!hasIdentifierReference(body, name)) consumed.add(name);
+	}
+	for (const name of suspenseLocals) {
 		if (!hasIdentifierReference(body, name)) consumed.add(name);
 	}
 	return { ast: { ...ast, body }, consumed };
@@ -18365,9 +18489,9 @@ function ssrEmitTry(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	// ssrTry renders the boundary as one range whose open records which arm the
 	// server rendered (hydration-protocol.ts).
 	let pendFn = inheritOriginLoc(b.literal(null), node); // no @pending → empty slot
-	if (node.pending && node.pending.body && node.pending.body.length > 0) {
+	if (node.pending && (node.pending.body?.length > 0 || node.recoverSsrErrors === true)) {
 		const pendSub = ssrCompileSub(
-			node.pending.body,
+			node.pending.body || [],
 			ctx,
 			'__spend',
 			[],
@@ -18432,8 +18556,10 @@ function ssrEmitTry(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	if (bindingSite !== null) {
 		trailing.push(inheritOriginLoc(b.literal(node.propagateSuspense === true), node), bindingSite);
 	}
-	if (catchFn !== null || trailing.length !== 0) {
-		trailing.unshift(catchFn ?? inheritOriginLoc(b.literal(null), node));
+	const catchArg =
+		catchFn ?? (node.recoverSsrErrors === true ? inheritOriginLoc(b.literal(false), node) : null);
+	if (catchArg !== null || trailing.length !== 0) {
+		trailing.unshift(catchArg ?? inheritOriginLoc(b.literal(null), node));
 	}
 	return ssrCall(
 		'ssrTry',
@@ -21852,6 +21978,7 @@ function parallelUseWalkJsx(nodes, ctx, componentName, creations, warmChildren, 
 				const transparentBoundary =
 					isComponent &&
 					(ctx._octaneSuspenseNames?.has(nameNode.name) ||
+						ctx._octaneViewTransitionNames?.has(nameNode.name) ||
 						ctx.provenContextBindings?.has(nameNode.name)) &&
 					!ctx.currentComponentLocals?.has(nameNode.name) &&
 					!locals.has(nameNode.name);
@@ -25733,6 +25860,8 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 								child,
 							),
 							{
+								propagateSuspense: child.propagateSuspense === true,
+								recoverSsrErrors: child.recoverSsrErrors === true,
 								pendingKeyword: child.pendingKeyword ?? null,
 								handlerKeyword: child.handlerKeyword ?? null,
 							},
@@ -28966,6 +29095,7 @@ function normalizeChildren(
 					),
 					{
 						propagateSuspense: n.propagateSuspense === true,
+						recoverSsrErrors: n.recoverSsrErrors === true,
 						pendingKeyword: n.pendingKeyword ?? null,
 						handlerKeyword: n.handlerKeyword ?? null,
 						...(n._octaneBindingSite === undefined
@@ -32329,7 +32459,11 @@ function planJsx(
 	for (const pc of ctx._portalCalls) {
 		const slotIndex = pc.slotIndex;
 		const org = pc.origin ?? planOrigin;
-		ctx.runtimeNeeded.add('portal');
+		const portalHelper =
+			pc.voidBody && ctx.mode === 'client' && !ctx.hmr && ctx._universalRuntimeUnit == null
+				? 'portalVoid'
+				: 'portal';
+		ctx.runtimeNeeded.add(portalHelper);
 		const portalEnv = envNodeFor(pc);
 		const portalTrailing = portalEnv ? [portalEnv] : [];
 		if (pc.fragmentBindings !== undefined || pc.sourceAnchorOnly === true) {
@@ -32365,7 +32499,7 @@ function planJsx(
 			org,
 			b.stmt(
 				b.call(
-					'_$portal',
+					rtAlias(portalHelper),
 					b.id('__s'),
 					b.literal(slotIndex),
 					pc.targetExpr,
@@ -36953,8 +37087,10 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 	// printed verbatim into the emitted portal() call (invalid output).
 	let bodyExpr;
 	let envNames = null;
+	let voidBody = false;
 	if (isInlinePortalBody(bodyArg)) {
 		// Phase 2: hoisted portal body + env tuple (see hoistBodyHelper).
+		voidBody = true;
 		envNames = unionEnv(ctx, [{ stmts: [bodyArg], params: [] }]);
 		bodyExpr = inheritOriginLoc(
 			b.id(
@@ -36963,6 +37099,22 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 			bodyArg,
 		);
 	} else {
+		const unwrappedBody = unwrapTsExpr(bodyArg);
+		if (
+			(unwrappedBody?.type === 'ArrowFunctionExpression' ||
+				unwrappedBody?.type === 'FunctionExpression') &&
+			unwrappedBody.async !== true &&
+			unwrappedBody.generator !== true &&
+			unwrappedBody.body?.type === 'JSXCodeBlock' &&
+			!hasOwnValueReturn(unwrappedBody)
+		) {
+			voidBody = true;
+		} else if (
+			unwrappedBody?.type === 'JSXCodeBlock' &&
+			!hasOwnValueReturn({ body: unwrappedBody })
+		) {
+			voidBody = true;
+		}
 		bodyExpr = tsrxExprNode(rewriteJsxValues(bodyArg, ctx), ctx, componentName, inlinedSubs);
 	}
 	return {
@@ -36970,6 +37122,7 @@ function makePortalCall(callNode, ctx, componentName, inlinedSubs, parentNs, css
 		loc: devLoc(ctx, callNode),
 		origin: callNode,
 		envNames,
+		voidBody,
 		bodyExpr,
 		targetExpr: targetArg,
 		propsExpr: propsArg ?? inheritOriginLoc(b.id('undefined'), callNode),
@@ -38035,6 +38188,63 @@ function collectWrappedComponentBindings(ctx, lexical) {
 	return names;
 }
 
+function collectLazyVoidBindings(ctx, lexical) {
+	const bindings = new Map();
+	for (const statement of ctx.activityModuleAst.body) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+		for (const item of declaration.declarations) {
+			if (item.id?.type !== 'Identifier') continue;
+			const call = unwrapTsExpr(item.init);
+			if (
+				call?.type !== 'CallExpression' ||
+				call.callee?.type !== 'Identifier' ||
+				call.arguments?.length !== 1 ||
+				ctx.octaneImportLocals?.get(call.callee.name) !== 'lazy'
+			) {
+				continue;
+			}
+			const binding = lexical.resolveBinding(lexical.nodeScopes.get(call.callee), call.callee.name);
+			if (binding?.scope !== lexical.rootScope || binding.importSource?.value !== 'octane') {
+				continue;
+			}
+			const loader = unwrapTsExpr(call.arguments[0]);
+			if (
+				!loader ||
+				(loader.type !== 'ArrowFunctionExpression' && loader.type !== 'FunctionExpression') ||
+				loader.async === true ||
+				loader.generator === true ||
+				(loader.params?.length ?? 0) !== 0
+			) {
+				continue;
+			}
+			let expr = null;
+			if (loader.body?.type === 'BlockStatement') {
+				if (
+					loader.body.body?.length === 1 &&
+					loader.body.body[0]?.type === 'ReturnStatement' &&
+					loader.body.body[0].argument != null
+				) {
+					expr = unwrapTsExpr(loader.body.body[0].argument);
+				}
+			} else {
+				expr = unwrapTsExpr(loader.body);
+			}
+			if (expr?.type !== 'ImportExpression') continue;
+			const source = unwrapTsExpr(expr.source);
+			if (
+				source?.type === 'Literal' &&
+				typeof source.value === 'string' &&
+				(source.value.startsWith('./') || source.value.startsWith('../'))
+			) {
+				bindings.set(item.id.name, source.value);
+			}
+		}
+	}
+	return bindings;
+}
+
 function isCompiledHydrateTemplate(node, ctx, attrs) {
 	if (!ctx.compiledHydrateTemplates || ctx._universalRuntimeUnit != null) return false;
 	const tag = node.openingElement?.name ?? node.id;
@@ -38136,6 +38346,7 @@ function makeCompCall(
 	const propNodes = [];
 	let hasSpreadProp = false;
 	let hasChildrenProp = false;
+	let hasExplicitChildrenAttr = false;
 	const renderBlockPropNodes = [];
 	const propDependencyNodes = [];
 	// Simple `key={expr}` sites pass the key separately to componentSlot. When
@@ -38154,6 +38365,7 @@ function makeCompCall(
 		}
 		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') continue;
 		const attrName = attr.name.name || attr.name;
+		if (attrName === 'children') hasExplicitChildrenAttr = true;
 		const val = attr.value;
 		if (attrName === 'key' && !descriptorConfig) {
 			// `<Foo key/>` (no value) is meaningless — skip silently.
@@ -38206,6 +38418,18 @@ function makeCompCall(
 	const sourceChildren = node.children || [];
 	let compiledChildren = false;
 	const renderPropChild = soleRenderPropChild(sourceChildren);
+	const isCompiledViewTransition =
+		ctx.mode === 'client' &&
+		!ctx.hmr &&
+		ctx._universalRuntimeUnit == null &&
+		!descriptorConfig &&
+		compName !== null &&
+		ctx._octaneViewTransitionNames?.has(compName) &&
+		!hasSpreadProp &&
+		!hasExplicitChildrenAttr &&
+		!renderPropChild &&
+		!isDescriptorChildrenTag(node, ctx) &&
+		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
 	if (renderPropChild) {
 		hasChildrenProp = true;
 		propNodes.push(
@@ -38261,7 +38485,11 @@ function makeCompCall(
 			hasChildrenProp = true;
 			const childrenArgs = [b.id(childrenHelperName)];
 			const hydrateCaptures = hydrateChildrenCaptures(node, children, ctx);
-			if ((ctx.autoMemo && ctx.mode !== 'server') || hydrateCaptures !== undefined) {
+			if (
+				(ctx.autoMemo && ctx.mode !== 'server') ||
+				hydrateCaptures !== undefined ||
+				isCompiledViewTransition
+			) {
 				// These functions close over parent locals and are recreated on every
 				// render. A module-owned token distinguishes a real Provider body
 				// handoff from fresh captures without invalidating ordinary cache hits.
@@ -38355,6 +38583,10 @@ function makeCompCall(
 	) {
 		const tag = node.openingElement?.name ?? node.id;
 		compNode = inheritOriginLoc(b.id(requireCompiledHydrateAlias(ctx, tag)), tag);
+		voidComponent = true;
+	} else if (isCompiledViewTransition) {
+		const tag = node.openingElement?.name ?? node.id;
+		compNode = inheritOriginLoc(b.id(requireRuntimeForContext(ctx, '__ViewTransition')), tag);
 		voidComponent = true;
 	} else if (node.openingElement?.metadata?.staticFragmentRenderer) {
 		// Keep the renderer's existing memo policy: a new memo boundary could hide
@@ -38548,11 +38780,31 @@ function makeCompCall(
 			!ctx.hmr &&
 			!ctx.dev &&
 			!ctx.profile &&
-			importedBinding !== undefined &&
-			!ctx.currentComponentLocals?.has(compName) &&
-			ctx.isVoidComponentImport?.(importedBinding.request, importedBinding.imported) === true
+			!ctx.currentComponentLocals?.has(compName)
 		) {
-			voidComponent = true;
+			if (
+				importedBinding !== undefined &&
+				ctx.isVoidComponentImport?.(importedBinding.request, importedBinding.imported) === true
+			) {
+				voidComponent = true;
+			} else if (ctx.isVoidComponentImport !== null) {
+				const tag = node.openingElement?.name ?? node.id;
+				const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+				const scope = lexical.nodeScopes.get(tag);
+				if (
+					scope !== undefined &&
+					lexical.resolveBinding(scope, compName)?.scope === lexical.rootScope
+				) {
+					ctx.lazyVoidBindings ??= collectLazyVoidBindings(ctx, lexical);
+					const lazyRequest = ctx.lazyVoidBindings.get(compName);
+					if (
+						lazyRequest !== undefined &&
+						ctx.isVoidComponentImport(lazyRequest, 'default') === true
+					) {
+						voidComponent = true;
+					}
+				}
+			}
 		}
 	}
 	// A tag bound in this body names a component no proof covers, yet a cached
@@ -38823,7 +39075,9 @@ function tryBodies(node, ctx) {
 	// locals, not captures.
 	const tryStmts = node.block.body;
 	const pendingStmts =
-		node.pending && node.pending.body && node.pending.body.length > 0 ? node.pending.body : null;
+		node.pending && (node.pending.body?.length > 0 || node.recoverSsrErrors === true)
+			? node.pending.body || []
+			: null;
 
 	let catchBodyStmts = null;
 	if (node.handler) {
@@ -38893,7 +39147,11 @@ function makeTryCall(
 	const pendingStmts = bodies[1]?.stmts;
 	const catchBodyStmts = bodies[2]?.stmts;
 	const catchParams = bodies[2]?.params;
-	const envNames = unionEnv(ctx, bodies, ctx.mayHaveHoistedVars);
+	// Lowered JSX `<Suspense>` keeps fresh child-body identity per parent render
+	// (matching React 19: a parent re-render reaching a suspended hydrating
+	// boundary supersedes its server content with the fallback).
+	const envNames =
+		node.recoverSsrErrors === true ? null : unionEnv(ctx, bodies, ctx.mayHaveHoistedVars);
 	const hydrationInputsEqual =
 		pendingStmts && hoistHydrationInputsEqual(ctx, bodies, envNames, node, componentName);
 	if (hydrationInputsEqual?.optional) {

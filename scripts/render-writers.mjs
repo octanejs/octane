@@ -112,7 +112,7 @@ export const WRITERS = new Map(
 		headBlock: 'fresh',
 		prepareFragmentPortalInterleaving: 'commit',
 		evacuateInterleavedPortalRanges: 'fresh',
-		renderPortalState: 'fresh',
+		renderPortalStateImpl: 'fresh',
 		componentSlotImpl: 'fresh',
 		renderFrontierBlock: 'fresh',
 		clearChildContent: 'fresh',
