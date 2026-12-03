@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
 	ISSUE_MARKER,
-	buildPrompt,
 	entrySha,
 	findGrowth,
 	issueBody,
@@ -89,10 +88,10 @@ const commits = [
 		},
 	},
 ];
-const entryFor = (sha, analysis = '**Verdict:** earned — needed for the thing.') =>
-	renderEntry({ baseSha: 'b'.repeat(40), headSha: sha, commits, growth, analysis });
+const entryFor = (sha, runUrl = 'https://example.test/runs/1') =>
+	renderEntry({ baseSha: 'b'.repeat(40), headSha: sha, commits, growth, runUrl });
 
-test('an entry names the pull request, the largest growth, the table, and the review', () => {
+test('an entry names the pull request, the largest growth, the table, and the run', () => {
 	const entry = entryFor('a'.repeat(40));
 	assert.match(entry, /^### #12 feat: add a thing$/m);
 	assert.match(entry, /\[#12\]\(https:\/\/example\.test\/12\) feat: add a thing \(@someone\)/);
@@ -101,8 +100,7 @@ test('an entry names the pull request, the largest growth, the table, and the re
 		/\*\*Largest growth:\*\* \+40 gzip bytes in bundle-size `octane-tsrx` \(todo_app\)/,
 	);
 	assert.match(entry, /\| bundle-size \| octane-tsrx \| todo_app \| 400 → 440 \| \+40 \| \+100 \|/);
-	assert.match(entry, /\*\*Verdict:\*\* earned/);
-	assert.match(entryFor('a'.repeat(40), ''), /add an `ANTHROPIC_API_KEY` repository secret/);
+	assert.match(entry, /<sub>\[Workflow run\]\(https:\/\/example\.test\/runs\/1\)<\/sub>$/);
 });
 
 test('the rolling issue body explains its entries, which are comments', () => {
@@ -154,9 +152,9 @@ function fakeIssues() {
 			.get(number)
 			.comments.map(({ body }) => entrySha(body)?.[0])
 			.filter(Boolean);
-	const publishAs = (sha, analysis) =>
+	const publishAs = (sha, runUrl) =>
 		publishEntry(github, {
-			entry: entryFor(sha, analysis),
+			entry: entryFor(sha, runUrl),
 			headSha: sha,
 			repository: 'octanejs/octane',
 			minGzip: 32,
@@ -169,9 +167,9 @@ test('each push adds one entry comment, and a rerun edits its own', () => {
 	assert.equal(publishAs('1'.repeat(40)), 1);
 	assert.match(issues.get(1).body, /at least 32 gzip bytes/);
 	assert.equal(publishAs('2'.repeat(40)), 1);
-	assert.equal(publishAs('1'.repeat(40), '**Verdict:** slop — rerun.'), 1);
+	assert.equal(publishAs('1'.repeat(40), 'https://example.test/runs/2'), 1);
 	assert.deepEqual(entries(1), ['1', '2']);
-	assert.match(issues.get(1).comments[0].body, /rerun/);
+	assert.match(issues.get(1).comments[0].body, /runs\/2/);
 	assert.equal(issues.size, 1);
 });
 
@@ -199,15 +197,7 @@ test('two publishes that each open an issue converge on the oldest one', () => {
 	assert.deepEqual(entries(1), ['c', 'a', 'd']);
 });
 
-test('the prompt gives Claude the range, the landed pull requests, and the growth', () => {
-	const prompt = buildPrompt({ baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), commits, growth });
-	assert.ok(prompt.includes(`git diff ${'b'.repeat(40)} ${'a'.repeat(40)}`));
-	assert.match(prompt, /#12\]\(https:\/\/example\.test\/12\) feat: add a thing/);
-	assert.match(prompt, /\| bundle-size \| octane-tsrx \| todo_app \|/);
-	assert.match(prompt, /Do not edit any file/);
-});
-
-test('the workflow reviews main after the push and keeps Claude read-only', () => {
+test('the workflow reviews main after the push without secrets', () => {
 	const workflow = readFileSync(
 		new URL('../.github/workflows/size-review.yml', import.meta.url),
 		'utf8',
@@ -216,6 +206,7 @@ test('the workflow reviews main after the push and keeps Claude read-only', () =
 	assert.doesNotMatch(workflow, /pull_request/);
 	assert.match(workflow, /^permissions:\n  contents: read$/m);
 	assert.match(workflow, /persist-credentials: false/);
+	assert.doesNotMatch(workflow, /secrets\.|ANTHROPIC|claude-code/);
 	for (const uses of workflow.match(/uses: \S+/g)) assert.match(uses, /@[0-9a-f]{40}$/, uses);
 	const step = (name) => {
 		const start = workflow.indexOf(`      - name: ${name}\n`);
@@ -223,26 +214,6 @@ test('the workflow reviews main after the push and keeps Claude read-only', () =
 		const next = workflow.indexOf('\n      - name:', start + 1);
 		return workflow.slice(start, next === -1 ? undefined : next);
 	};
-	const claude = step('Review the growth with Claude');
-	assert.match(
-		claude,
-		/if: steps\.growth\.outputs\.grew == 'true' && env\.HAS_ANTHROPIC_KEY == 'true'/,
-	);
-	assert.match(
-		claude,
-		/--allowedTools "Read,Grep,Glob,Bash\(git diff:\*\),Bash\(git log:\*\),Bash\(git show:\*\)"/,
-	);
-	assert.match(claude, /@anthropic-ai\/claude-code@\d+\.\d+\.\d+ /);
-	assert.doesNotMatch(claude, /GH_TOKEN|github\.token/);
-	// A failed or timed-out review still lets the growth be recorded, and only
-	// a finished review becomes analysis.md.
-	assert.match(claude, /continue-on-error: true/);
-	assert.doesNotMatch(claude, />\s*"\$RESULTS\/review\/analysis\.md"/);
-	assert.match(
-		claude,
-		/\n\s+mv "\$RESULTS\/review\/analysis\.partial\.md" "\$RESULTS\/review\/analysis\.md"\n/,
-	);
 	const record = step('Record the review in the size issue');
 	assert.match(record, /if: steps\.growth\.outputs\.grew == 'true'\n/);
-	assert.doesNotMatch(record, /ANTHROPIC/);
 });
