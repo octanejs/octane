@@ -2233,15 +2233,15 @@ export function App() @{ <Boundary fallback={@{ <em>failed</em> }}><span>ok</spa
 		expect(blockFallback?.code).not.toContain('ErrorBoundary');
 	});
 
-	it('lowers compiled Suspense with block/literal/empty fallback to __Suspense without retaining generic Suspense', () => {
+	it('lowers compiled Suspense with block or empty fallback to __Suspense without retaining generic Suspense', () => {
 		const compiler = createOctaneCompiler({ root: '/project', hmr: false, dev: false });
-		const source = `
+		const source = `"use strong";
 import { Suspense as S } from 'octane';
 function Content() @{ <span>ready</span> }
 export function App() @{
 	<div>
 		<S fallback={@{ <em>loading</em> }}><Content /></S>
-		<S fallback="wait"><Content /></S>
+		<S fallback=""><Content /></S>
 		<S fallback={null}><Content /></S>
 		<S><Content /></S>
 	</div>
@@ -2252,7 +2252,16 @@ export function App() @{
 		expect(client?.code).not.toContain('_$componentSlot(');
 		expect(client?.code).not.toContain('_$componentSlotFunction(');
 
-		// Dynamic fallback and value-position JSX stay on the generic Suspense builtin.
+		// Non-empty string, dynamic fallback, and value-position JSX stay on generic Suspense.
+		const stringFallback = compiler.transform(
+			`"use strong";
+import { Suspense } from 'octane';
+export function App() @{ <Suspense fallback="wait"><span>ok</span></Suspense> }`,
+			'/project/src/StringSuspense.tsrx',
+			{ hmr: false, dev: false },
+		);
+		expect(stringFallback?.code).not.toContain('_$__Suspense');
+
 		const dynamic = compiler.transform(
 			`import { Suspense } from 'octane';
 export function App(p) @{ <Suspense fallback={p.fallback}><span>ok</span></Suspense> }`,

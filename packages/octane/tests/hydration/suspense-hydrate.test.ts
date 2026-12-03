@@ -1626,4 +1626,87 @@ describe.each([true, false])('a Suspense boundary in each server state (dev=%s)'
 		]);
 		root.unmount();
 	});
+
+	it('hydrates compiled __Suspense boundaries with block, empty-string, null, and omitted fallbacks without mismatch', async () => {
+		const source = `"use strong";
+import { Suspense, use } from 'octane';
+
+function Leaf(props: { value: Promise<string>; id: string }) @{
+	const text = use(props.value);
+	<span id={props.id}>{text}</span>
+}
+
+export function CompiledSuspenseApp(props: { value: Promise<string> }) @{
+	<div>
+		<Suspense fallback={@{ <em id="fb-block">loading</em> }}>
+			<Leaf id="c-block" value={props.value} />
+		</Suspense>
+		<Suspense fallback={null}>
+			<Leaf id="c-null" value={props.value} />
+		</Suspense>
+		<Suspense fallback="">
+			<Leaf id="c-str" value={props.value} />
+		</Suspense>
+		<Suspense>
+			<Leaf id="c-empty" value={props.value} />
+		</Suspense>
+		<span id="after-compiled">tail</span>
+	</div>
+}
+`;
+		const compileOptions = { dev, hmr: false };
+		const serverMod = loadCompiledFixtureSource(source, {
+			id: '/src/compiled-suspense.tsrx',
+			mode: 'server',
+			compileOptions,
+		});
+		const clientMod = loadCompiledFixtureSource(source, {
+			id: '/src/compiled-suspense.tsrx',
+			mode: 'client',
+			compileOptions,
+		});
+		const serverDeferred = deferred<string>();
+		const collector = createPipeableCollector();
+		ServerRT.renderToPipeableStream(
+			serverMod.CompiledSuspenseApp,
+			{ value: serverDeferred.promise },
+			{ onError: () => {} },
+		).pipe(collector.destination);
+		container.innerHTML = collector.chunks[0]!;
+		activateStreamedMarkup(container);
+		const serverFallback = container.querySelector('#fb-block');
+		const serverTail = container.querySelector('#after-compiled');
+		expect(serverFallback?.textContent).toBe('loading');
+		expect(serverTail?.textContent).toBe('tail');
+
+		const clientPending = deferred<string>();
+		const recoverable: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			clientMod.CompiledSuspenseApp,
+			{ value: clientPending.promise },
+			{ onRecoverableError: (error) => recoverable.push(error) },
+		);
+		await act(async () => {});
+		expect(container.querySelector('#fb-block')).toBe(serverFallback);
+		expect(container.querySelector('#after-compiled')).toBe(serverTail);
+		expect(recoverable).toEqual([]);
+
+		serverDeferred.resolve('server-done');
+		await collector.ended;
+		const late = document.createElement('div');
+		late.innerHTML = collector.chunks.slice(1).join('');
+		container.append(...late.childNodes);
+		activateStreamedMarkup(container);
+		await vi.waitFor(async () => {
+			await act(async () => {});
+			expect(container.querySelector('#c-block')?.textContent).toBe('server-done');
+		});
+		expect(container.querySelector('#c-null')?.textContent).toBe('server-done');
+		expect(container.querySelector('#c-str')?.textContent).toBe('server-done');
+		expect(container.querySelector('#c-empty')?.textContent).toBe('server-done');
+		expect(container.querySelector('#after-compiled')).toBe(serverTail);
+		expect(recoverable).toEqual([]);
+		root.unmount();
+	});
 });

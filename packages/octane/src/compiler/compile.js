@@ -38236,6 +38236,7 @@ function makeCompCall(
 		!descriptorConfig &&
 		compName !== null &&
 		ctx._octaneSuspenseNames?.has(compName) &&
+		sourceChildren.length > 0 &&
 		!renderPropChild &&
 		!isDescriptorChildrenTag(node, ctx) &&
 		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
@@ -38256,7 +38257,7 @@ function makeCompCall(
 				attr.value.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
 			const fallbackVal = unwrapTsExpr(rawVal);
 			if (fallbackVal?.type === 'JSXCodeBlock') {
-				if (hasOwnValueReturn({ body: fallbackVal })) {
+				if (!ctx.strongRenderValues || hasOwnValueReturn({ body: fallbackVal })) {
 					compiledSuspenseOk = false;
 					break;
 				}
@@ -38264,10 +38265,10 @@ function makeCompCall(
 				fallbackVal?.type === 'Literal' &&
 				(fallbackVal.value === null ||
 					typeof fallbackVal.value === 'boolean' ||
-					typeof fallbackVal.value === 'string' ||
-					typeof fallbackVal.value === 'number')
+					fallbackVal.value === '')
 			) {
-				// Static primitive or null/boolean fallback compiles to a void body or absent prop.
+				// Empty/null/boolean fallback serializes as `<!--[--><!--]-->` on SSR,
+				// matching `__Suspense`'s `componentSlotChildren(..., noop)`.
 			} else {
 				compiledSuspenseOk = false;
 				break;
@@ -38315,32 +38316,9 @@ function makeCompCall(
 			if (renderBlock.type === 'JSXCodeBlock') {
 				renderBlockPropNodes.push(renderBlock);
 				inner = compileRenderBlockValue(renderBlock, ctx);
-			} else if (renderBlock.value === null || typeof renderBlock.value === 'boolean') {
+			} else {
 				// Empty/null/boolean fallback: omit prop so __Suspense uses its shared noop body.
 				continue;
-			} else {
-				const textNode = b.jsx_expression_container(
-					typeof renderBlock.value === 'string'
-						? renderBlock
-						: inheritOriginLoc(b.literal(String(renderBlock.value)), renderBlock),
-				);
-				const fbHelper = hoistBodyHelper(
-					ctx,
-					inlinedSubs,
-					'__fallback',
-					[textNode],
-					[],
-					parentNs,
-					cssHash,
-					null,
-				);
-				ctx.runtimeNeeded.add('markChildrenBlock');
-				const fbIdentity = allocCompilerName(ctx, '__renderBody');
-				ctx.hoistedHelpers.push(inheritOriginLoc(b.const(fbIdentity, b.object([])), renderBlock));
-				inner = inheritOriginLoc(
-					b.call('_$markChildrenBlock', b.id(fbHelper), b.id(fbIdentity)),
-					renderBlock,
-				);
 			}
 		} else if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
 			renderBlockPropNodes.push(renderBlock);
