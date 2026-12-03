@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/base-ui-utils",
-  "version": "0.1.30",
+  "version": "0.1.31",
   "description": "Shared Base UI utilities and stores for Octane.",
   "license": "MIT",
   "type": "module",
@@ -260,7 +260,7 @@
     "reselect": "^5.2.0"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.28.0"
+    "octane": "workspace:^0.29.0"
   },
   "devDependencies": {
     "octane": "workspace:*",
