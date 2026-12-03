@@ -29,6 +29,7 @@ import { withProfileComponentOverride } from './profile-probes.js';
 import type { ComponentBody, Scope, Block, ElementDescriptor, ChildSlot } from './types.js';
 import {
 	SIGNAL_CHILD,
+	DEOPT_REF_DETACH,
 	type HydrationDriver,
 	HYDRATION_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
@@ -104,7 +105,6 @@ import {
 	mappedDeoptItemBody,
 	renderPreparedChildList,
 } from './deopt.js';
-import { detachDeoptTreeRefs } from './activity.js';
 import {
 	BAG_SIZE,
 	bagRecord,
@@ -974,7 +974,7 @@ export function childSlot(
 			const frag = slotFrontier(state, parentBlock, p, null);
 			frag.append(start, end);
 			const pending = state.next!;
-			pending.out.push(() => detachDeoptTreeRefs(host!, null), host, host);
+			pending.out.push(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(host!, null) : null, host, host);
 			pending.follows = true;
 			if (sharesBlockBoundary(parentBlock, host, host))
 				pending.bound = [parentBlock, host, host, start, end];
@@ -1072,9 +1072,13 @@ export function childSlot(
 				const next: Node | null = getNextSibling(n);
 				if (ROOT_RENDER_TRANSACTION !== null) {
 					const outgoing = n;
-					queueRootDeletion(() => detachDeoptTreeRefs(outgoing, null), outgoing, outgoing);
+					queueRootDeletion(
+						DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(outgoing, null) : null,
+						outgoing,
+						outgoing,
+					);
 				} else {
-					detachDeoptTreeRefs(n, null);
+					if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 					domParent.removeChild(n);
 				}
 				n = next;
@@ -1126,7 +1130,11 @@ export function childSlot(
 						if (parent !== null) {
 							journalRootChildShape(state);
 							const pending = slotNext(state);
-							pending.out.push(() => detachDeoptTreeRefs(prev!, null), prev, prev);
+							pending.out.push(
+								DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(prev!, null) : null,
+								prev,
+								prev,
+							);
 							pending.follows = true;
 						}
 						if (node !== null) {
@@ -1136,11 +1144,15 @@ export function childSlot(
 					} else if (parent !== null) {
 						if (ROOT_RENDER_TRANSACTION !== null) {
 							journalRootChildShape(state);
-							queueRootDeletion(() => detachDeoptTreeRefs(prev!, null), prev, prev);
+							queueRootDeletion(
+								DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(prev!, null) : null,
+								prev,
+								prev,
+							);
 							if (node !== null) parent.insertBefore(node, prev);
 						} else {
 							if (node !== null) parent.insertBefore(node, prev);
-							detachDeoptTreeRefs(prev!, null);
+							if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(prev!, null);
 							parent.removeChild(prev!);
 						}
 					} else if (node !== null) {
@@ -1169,9 +1181,13 @@ export function childSlot(
 					if (ROOT_RENDER_TRANSACTION !== null) {
 						journalRootChildShape(state);
 						const outgoing = prev;
-						queueRootDeletion(() => detachDeoptTreeRefs(outgoing, null), prev, prev);
+						queueRootDeletion(
+							DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(outgoing, null) : null,
+							prev,
+							prev,
+						);
 					} else {
-						detachDeoptTreeRefs(prev, null);
+						if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(prev, null);
 						prev.parentNode!.removeChild(prev);
 					}
 				}

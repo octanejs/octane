@@ -107,7 +107,11 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	withRefDetachSuppression,
+	CAPTURE_DRIVER,
+	NON_ROOT_CAPTURE,
+	REF_ATTACH_DRIVER,
+	ABORTED_UNMOUNT_ROOT,
+	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	runLayoutEffects,
@@ -273,6 +277,7 @@ import {
 } from './activity.js';
 import type { ForSlot } from './lists.js';
 import {
+	withRefDetachSuppression,
 	JOURNAL_RENDER,
 	JOURNAL_INPUTS,
 	noteFrontierMember,
@@ -383,8 +388,7 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 	}
 	if (transaction === null) {
 		owner.nativeRetry?.clear();
-		const capture = createOffscreenCapture();
-		capture.rootTransaction = true;
+		const capture = CAPTURE_DRIVER ? CAPTURE_DRIVER.createRoot() : null;
 		transaction = {
 			owner,
 			log: null,
@@ -417,7 +421,9 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 		previous: ROOT_RENDER_TRANSACTION,
 		capture: WIP_CAPTURE,
 		discardStamp: ROOT_DISCARD_STAMP,
+		abortedUnmount: REF_ATTACH_DRIVER ? ABORTED_UNMOUNT_ROOT : null,
 	};
+	if (REF_ATTACH_DRIVER && frame.abortedUnmount !== null) setAbortedUnmountRoot(null);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.recordRootTransaction(transaction);
 	ROOT_RENDER_TRANSACTION = transaction;
 	ROOT_DISCARD_STAMP =
@@ -449,6 +455,8 @@ export function endRootRender(frame: RootRenderFrame | null): void {
 	ROOT_DISCARD_STAMP = frame.discardStamp;
 	if (ROOT_ROLLBACK) exitRootJournal();
 	WIP_CAPTURE = frame.capture;
+	if (REF_ATTACH_DRIVER && frame.abortedUnmount !== null)
+		setAbortedUnmountRoot(frame.abortedUnmount);
 	if (renderSlice && frame.previous === null) {
 		renderSlice.open = false;
 		// The drains the slice deferred land after the commit that follows it
@@ -601,6 +609,9 @@ export function requeuePassiveEffect(scope: Scope, effect: EffectSlot): void {
 	if (!passiveScheduled) schedulePassiveFlush();
 }
 export let WIP_CAPTURE: OffscreenCapture | null = null;
+export function setWipCapture(capture: OffscreenCapture | null): void {
+	WIP_CAPTURE = capture;
+}
 
 // Active append targets for Effect Event render output. renderBlockInner takes
 // length checkpoints and truncates on throw, so a later sibling suspension rolls
@@ -655,7 +666,7 @@ export function renderBlockInner(block: Block): true | undefined {
 	// predicate, so skip the call outright on the dominant scheduled-update path.
 	// `rootTransaction` is write-once at capture creation (beginRootRender), so a
 	// non-root capture armed mid-render still takes the full path on entry.
-	if (WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
+	if (NON_ROOT_CAPTURE && WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
 		recordCapturedRender(WIP_CAPTURE, block);
 	// A held in-place attempt has no capture. Its completed bodies must lose
 	// bailout validity with their rolled-back DOM. Record both owners: a nested
@@ -677,8 +688,9 @@ export function renderBlockInner(block: Block): true | undefined {
 	const warmPlanCheckpoint = ACTIVE_WARM_PLANS.length;
 	const prevEffectEventTarget = EFFECT_EVENT_RENDER_TARGET;
 	const prevEffectEventActionTarget = EFFECT_EVENT_ACTION_TARGET;
-	const effectEventTarget = WIP_CAPTURE?.events ?? prevEffectEventTarget;
-	const effectEventActionTarget = WIP_CAPTURE?.eventActions ?? prevEffectEventActionTarget;
+	const entryCapture = WIP_CAPTURE;
+	const effectEventTarget = entryCapture?.events ?? prevEffectEventTarget;
+	const effectEventActionTarget = entryCapture?.eventActions ?? prevEffectEventActionTarget;
 	const effectEventCheckpoint = effectEventTarget.length;
 	const effectEventActionCheckpoint = effectEventActionTarget.length;
 	CURRENT_SCOPE = block;
@@ -904,6 +916,10 @@ export function renderBlockInner(block: Block): true | undefined {
 					}
 				}
 				invalidateRender(block, owner);
+			}
+			if (CAPTURE_DRIVER && entryCapture === null && WIP_CAPTURE !== null) {
+				WIP_CAPTURE.events.length = 0;
+				WIP_CAPTURE.eventActions.length = 0;
 			}
 			effectEventTarget.length = effectEventCheckpoint;
 			effectEventActionTarget.length = effectEventActionCheckpoint;
@@ -1319,8 +1335,8 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 	hydration.defers = true;
 	hydration.idStart = block.idState.next;
 	const previousHydration = HYDRATION_PASS;
-	const previousCapture = WIP_CAPTURE;
 	const capture = createOffscreenCapture();
+	const previousCapture = WIP_CAPTURE;
 	if (block.idState.renderOwner?.bindingLeases?.size) {
 		hydration.retryPresentation = () => {
 			if (block.disposed) return;
@@ -1939,8 +1955,8 @@ export function renderInitialSuspenseHydration(
 	const previousHydration = HYDRATION_PASS;
 	if (previousHydration?.retryPresentation !== undefined)
 		hydration.retryPresentation = previousHydration.retryPresentation;
-	const previousCapture = WIP_CAPTURE;
 	const capture = createOffscreenCapture();
+	const previousCapture = WIP_CAPTURE;
 	// What the attempt queued for its root's commit goes with a discarded one.
 	const transaction = ROOT_RENDER_TRANSACTION;
 	if (transaction !== null && previousCapture !== null)

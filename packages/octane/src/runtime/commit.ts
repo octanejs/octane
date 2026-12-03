@@ -37,6 +37,7 @@ import { type ForSlot, moveBlockBefore } from './lists.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { type HandlerBundle, EMPTY_ARGS, _dispatchDepth, CAPTURE_SLOTS } from './events.js';
 import {
+	REF_ATTACH_DRIVER,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
@@ -1580,6 +1581,10 @@ export function restoreFocusedMovements(): void {
 // detached their refs. Host-scoped suppression is crucial: user cleanup can synchronously
 // unmount an independent root, whose unrelated refs must still detach normally.
 export let REF_DETACH_SUPPRESSION: RefDetachSuppression | null = null;
+
+export function withRefDetachSuppression<T>(entries: SuspenseRefEntry[] | null, fn: () => T): T {
+	return REF_ATTACH_DRIVER ? withRegisteredRefDetachSuppression(entries, fn) : fn();
+}
 
 export function withRegisteredRefDetachSuppression<T>(
 	entries: SuspenseRefEntry[] | null,

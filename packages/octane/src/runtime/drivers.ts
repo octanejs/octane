@@ -39,7 +39,7 @@ import {
 	retainNativeRetryReads,
 } from './signal-owners.js';
 import {
-	withoutRefDetachSuppression,
+	createRootOffscreenCapture,
 	blockSubtreeDisposed,
 	type ActivityRefState,
 	type FragmentInstance,
@@ -107,6 +107,7 @@ import {
 	CURRENT_BLOCK,
 	ROOT_RENDER_TRANSACTION,
 	WIP_CAPTURE,
+	setWipCapture,
 	renderVisibleTry,
 	attemptHiddenReveal,
 } from './render.js';
@@ -129,12 +130,16 @@ import {
 	registerActivityRef,
 	registerActivityInsertionEffect,
 	registerActivityPortal,
-	detachRegisteredSubtreeRefs,
+	detachDeoptTreeRefs,
 } from './activity.js';
-import { withRegisteredRefDetachSuppression, JOURNAL_OPS } from './commit.js';
+import { JOURNAL_OPS, withRefDetachSuppression } from './commit.js';
 import { publishRegisteredManualFormPending } from './actions.js';
 import { delegateEvents } from './events.js';
-import type { tryMemoBail } from './component-slots.js';
+import {
+	type tryMemoBail,
+	spliceOffscreenCapture,
+	discardOffscreenCapture,
+} from './component-slots.js';
 import {
 	reconcileDeoptHost,
 	hostElementBody,
@@ -186,14 +191,69 @@ export function updateRendererRegionOwnerCount(delta: 1 | -1): void {
 export let COMMIT_WORK = false;
 export function installCommitWork(): void {
 	COMMIT_WORK = true;
+	installCapture();
+}
+
+// Creator-installed offscreen-capture driver. A bundle with no commit work,
+// boundaries, hydration, or signals never assigns it, so beginRootRender,
+// commitRootTransactions, and rollbackRootRender fold out capture allocation,
+// splicing, and discard completely.
+export interface CaptureDriver {
+	createRoot(): OffscreenCapture;
+	splice(capture: OffscreenCapture, deferredNativeAcceptance?: boolean): void;
+	discard(capture: OffscreenCapture | null): void;
+}
+export let CAPTURE_DRIVER: CaptureDriver | null = null;
+// Only non-root offscreen captures (Suspense/ErrorBoundary/Hydrate) populate
+// `capture.renderedBlocks`. Root-transaction captures learn rendered blocks
+// from JOURNAL_RENDER instead, so apps without boundaries fold out
+// `recordCapturedRender` and `invalidateRender`.
+export let NON_ROOT_CAPTURE = false;
+
+export function markNonRootCapture(): void {
+	NON_ROOT_CAPTURE = true;
+}
+
+export function installCapture(): void {
+	if (!CAPTURE_DRIVER) {
+		CAPTURE_DRIVER = {
+			createRoot: createRootOffscreenCapture,
+			splice: spliceOffscreenCapture,
+			discard: discardOffscreenCapture,
+		};
+	}
+	if (
+		WIP_CAPTURE === null &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		ROOT_RENDER_TRANSACTION.capture === null
+	) {
+		const capture = createRootOffscreenCapture();
+		ROOT_RENDER_TRANSACTION.capture = capture;
+		setWipCapture(capture);
+	}
 }
 
 // Ref queues own commit and subtree visibility work. Install before either
 // queue publishes its first entry, including deferred or unpublished refs.
+// Suspense/Activity reveal walks call REF_ATTACH_DRIVER instead of
+// queueRefAttach directly so ref-free apps never retain the ref runtime.
+export let REF_ATTACH_DRIVER: typeof queueRefAttach | null = null;
 export let drainRefAttaches: typeof drainQueuedRefAttaches = noop;
-export let detachSubtreeRefs: typeof detachRegisteredSubtreeRefs = noop;
-export let withRefDetachSuppression: typeof withRegisteredRefDetachSuppression =
-	withoutRefDetachSuppression;
+// Creator-installed de-opt host ref teardown walker. Only `noteDeoptRef`
+// (when a de-opt descriptor actually carries a ref) installs it, so compiled
+// apps and ref-free de-opt apps skip per-DOM-node teardown walks and drop the
+// walker completely.
+export let DEOPT_REF_DETACH: typeof detachDeoptTreeRefs | null = null;
+export function installDeoptRefDetach(): void {
+	DEOPT_REF_DETACH = detachDeoptTreeRefs;
+}
+// Root scope of an aborted mount currently being torn down. Guards against
+// firing ref detaches for uncommitted work without retaining subtree ref walks.
+export let ABORTED_UNMOUNT_ROOT: Scope | null = null;
+
+export function setAbortedUnmountRoot(root: Scope | null): void {
+	ABORTED_UNMOUNT_ROOT = root;
+}
 
 // Optional capabilities install these drivers and stages. An application that
 // never uses one never assigns its variable, so its minifier can drop the code
@@ -345,7 +405,7 @@ export let schedulePassiveFlush: typeof scheduleRegisteredPassiveFlush = noop;
 export let EFFECT_HOOKS = false;
 export function installEffectDrivers(): void {
 	EFFECT_HOOKS = true;
-	COMMIT_WORK = true;
+	installCommitWork();
 	drainMutationEffects = drainRegisteredMutationEffects;
 	runLayoutEffects = runRegisteredLayoutEffects;
 	drainPassivePhase = drainRegisteredPassivePhase;
@@ -471,6 +531,8 @@ export interface HydrationDriver {
 	retireDetachedBindingLeases(owner: RootRenderOwner): void;
 	/** An unmounting root's prepared presentations' refs, or null. */
 	unmountPresentationRefs(owner: RootRenderOwner): SuspenseRefEntry[] | null;
+	/** Suppress teardown detaches for refs that never published (unmountPresentationRefs). */
+	withRefDetachSuppression: typeof withRefDetachSuppression;
 	/** An unmounted root ends its control and binding leases. */
 	releaseRootLeases(owner: RootRenderOwner, root: Block | null): void;
 	isPresentationMiss(error: unknown): error is PresentationAdoptionMiss;
@@ -502,6 +564,7 @@ export let SIGNAL_BINDINGS_ENABLED = false;
 export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (abi !== 1) throw new TypeError(formatClientError(74));
 	SIGNAL_BINDINGS_ENABLED = true;
+	installCapture();
 	signalOwnerUse.active = true;
 	SIGNAL_CHILD = bindImplicitSignalChild;
 	SIGNAL_COMMIT_RETRY = retryPendingCommit;
@@ -512,6 +575,7 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
 	// A render whose native reads changed before its commit is dropped.
 	installRootRollback();
+	installCapture();
 	// Native producers share the landed host-task queue without installing
 	// the transition root or offscreen-rendering capabilities.
 	TRANSITION_TASK_DRIVER ??= {
@@ -586,11 +650,10 @@ export function ensureScheduledVisibilityDriver(): void {
  * hopping between elements never ends null, whichever binding updates first.
  */
 export function queueRefAttach(scope: Scope, ref: any, el: Element | FragmentInstance): void {
-	if (drainRefAttaches === noop) {
-		COMMIT_WORK = true;
+	if (!REF_ATTACH_DRIVER) {
+		REF_ATTACH_DRIVER = queueRefAttach;
 		drainRefAttaches = drainQueuedRefAttaches;
-		detachSubtreeRefs = detachRegisteredSubtreeRefs;
-		withRefDetachSuppression = withRegisteredRefDetachSuppression;
+		installCommitWork();
 	}
 
 	activityRefCreated?.(scope.block, el);
@@ -702,7 +765,7 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
 	if (rare.eventRender === 0) rare.eventRender = 1;
 	let s = scope.hooks?.get(slot) as EffectEventCell | undefined;
 	if (s === undefined) {
-		COMMIT_WORK = true;
+		installCommitWork();
 		drainEffectEventUpdates = drainQueuedEffectEventUpdates;
 		s = { impl: fn, active: true };
 		ensureHooks(scope).set(slot, s);
@@ -743,6 +806,7 @@ export function installHydrationDriver(): void {
 	startHydration();
 	// A hydration attempt that misses or suspends is dropped and retried.
 	installRootRollback();
+	installCapture();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {
 		acceptHostEvents: acceptHydrationHostEvents,
@@ -751,6 +815,7 @@ export function installHydrationDriver(): void {
 		retryPresentations,
 		retireDetachedBindingLeases,
 		unmountPresentationRefs,
+		withRefDetachSuppression,
 		releaseRootLeases,
 		isPresentationMiss: (error): error is PresentationAdoptionMiss =>
 			error instanceof PresentationAdoptionMiss,

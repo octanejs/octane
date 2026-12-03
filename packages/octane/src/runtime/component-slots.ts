@@ -47,10 +47,12 @@ import type {
 } from './types.js';
 import {
 	NATIVE_READ_DRIVER,
+	DEOPT_REF_DETACH,
 	SIGNAL_BINDINGS_ENABLED,
 	MEMO_BAIL,
 	installMemoBail,
 	COMMIT_WORK,
+	NON_ROOT_CAPTURE,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
@@ -120,7 +122,7 @@ import {
 import { childSlot } from './child-slots.js';
 import { sharesBlockBoundary, freshSlotEnd, settleFreshSlot, removeAfter } from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
-import { forEachSubtreeChild, detachDeoptTreeRefs } from './activity.js';
+import { forEachSubtreeChild } from './activity.js';
 import { type ForSlot, removeRange } from './lists.js';
 import {
 	slotNext,
@@ -1533,12 +1535,14 @@ export function spliceOffscreenCapture(
 	// there is no enclosing speculative capture to transfer it into here.
 	if (NATIVE_READ_DRIVER && (WIP_CAPTURE !== null || !deferredNativeAcceptance))
 		NATIVE_READ_DRIVER.spliceCapture(capture, WIP_CAPTURE);
-	const rendered = capture.renderedBlocks;
-	capture.renderedBlocks = null;
-	capture.renderRoot = null;
-	if (rendered !== null && WIP_CAPTURE !== null) {
-		// An inner success is still speculative until its enclosing capture commits.
-		for (const block of rendered) recordCapturedRender(WIP_CAPTURE, block);
+	if (NON_ROOT_CAPTURE) {
+		const rendered = capture.renderedBlocks;
+		capture.renderedBlocks = null;
+		capture.renderRoot = null;
+		if (rendered !== null && WIP_CAPTURE !== null) {
+			// An inner success is still speculative until its enclosing capture commits.
+			for (const block of rendered) recordCapturedRender(WIP_CAPTURE, block);
+		}
 	}
 	// Only the producers that install COMMIT_WORK fill these lists.
 	if (COMMIT_WORK) {
@@ -1675,15 +1679,17 @@ export function discardOffscreenCapture(capture: OffscreenCapture | null): void 
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCaptureDiscarded(capture);
 	if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.discardCapture(capture);
-	const rendered = capture.renderedBlocks;
-	const owner = capture.renderRoot;
-	capture.renderedBlocks = null;
-	capture.renderRoot = null;
-	if (rendered !== null) {
-		// A completed earlier sibling may have had its effects/bindings rolled
-		// back by a later suspension. Its preserved props are not a valid bailout.
-		// Dispose paths have already unmounted their blocks and are ignored.
-		for (const block of rendered) invalidateRender(block, owner);
+	if (NON_ROOT_CAPTURE) {
+		const rendered = capture.renderedBlocks;
+		const owner = capture.renderRoot;
+		capture.renderedBlocks = null;
+		capture.renderRoot = null;
+		if (rendered !== null) {
+			// A completed earlier sibling may have had its effects/bindings rolled
+			// back by a later suspension. Its preserved props are not a valid bailout.
+			// Dispose paths have already unmounted their blocks and are ignored.
+			for (const block of rendered) invalidateRender(block, owner);
+		}
 	}
 	if (COMMIT_WORK) for (let i = 0; i < capture.stores.length; i++) capture.stores[i].queued = false;
 	const cleanups = capture.renderCleanups;
@@ -1745,7 +1751,7 @@ export function clearChildContent(state: ChildSlot): void {
 				slotNext(state).out.push(oldList, first, last);
 			} else
 				slotNext(state).out.push(
-					oldHost === null ? null : () => detachDeoptTreeRefs(oldHost, null),
+					oldHost === null || !DEOPT_REF_DETACH ? null : () => DEOPT_REF_DETACH!(oldHost, null),
 					first,
 					last,
 				);
@@ -1778,7 +1784,7 @@ export function clearChildContent(state: ChildSlot): void {
 		let n: Node | null = getFirstChild(host);
 		while (n !== null) {
 			const next: Node | null = getNextSibling(n);
-			if (!hadBlock) detachDeoptTreeRefs(n, null);
+			if (!hadBlock && DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 			host.removeChild(n);
 			n = next;
 		}
@@ -1802,7 +1808,7 @@ export function clearChildContent(state: ChildSlot): void {
 			let n: Node | null = getNextSibling(state.start);
 			while (n !== null && n !== state.end) {
 				const next: Node | null = getNextSibling(n);
-				if (!hadBlock) detachDeoptTreeRefs(n, null);
+				if (!hadBlock && DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 				parent.removeChild(n);
 				n = next;
 			}
@@ -1818,7 +1824,7 @@ export function clearChildContent(state: ChildSlot): void {
 		// self-delimiting node directly — the marker sweep above has nothing to
 		// anchor on. Reached via disposeReturnSlot's kind-flip teardown; childSlot's
 		// own mode flips promote to markers before ever clearing.
-		detachDeoptTreeRefs(state.hostNode, null);
+		if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(state.hostNode, null);
 		state.hostNode.parentNode!.removeChild(state.hostNode);
 	}
 	state.text = null;

@@ -22,6 +22,8 @@ import type {
 } from './types.js';
 import {
 	queueRefAttach,
+	DEOPT_REF_DETACH,
+	installDeoptRefDetach,
 	HOST_BODY,
 	HOST_RECONCILE,
 	HOST_ADOPT_QUEUE,
@@ -108,7 +110,6 @@ import {
 	clearChildContent,
 } from './component-slots.js';
 import { childSlot, childTextHole } from './child-slots.js';
-import { detachDeoptTreeRefs } from './activity.js';
 import {
 	type ForSlot,
 	depsEqual,
@@ -238,17 +239,12 @@ export function positionalChildren(children: any[]): any[] {
 	return children;
 }
 
-// Whether ANY de-opt descriptor carrying a `ref` was ever stamped (monotone).
-// Gates every detachDeoptTreeRefs walk: an app that never puts a ref on a
-// de-opt element never pays the per-DOM-node descriptor scan on teardown.
-export let DEOPT_REFS_STAMPED = false;
-
 // Record a stamped de-opt ref on its owner block and every ancestor, so the
-// teardown walk over any enclosing `deoptNode` region knows refs may be below.
-// The early exit bounds repeat stamping: the chain above the first flagged
-// block is already flagged.
+// teardown walk over any enclosing `deoptNode` region knows refs may be below,
+// and install the de-opt ref teardown walker. The early exit bounds repeat
+// stamping: the chain above the first flagged block is already flagged.
 export function noteDeoptRef(block: Block): void {
-	DEOPT_REFS_STAMPED = true;
+	installDeoptRefDetach();
 	let b: Block | null = block;
 	while (b !== null && !b.deoptRefs) {
 		b.deoptRefs = true;
@@ -1277,9 +1273,9 @@ function reconcileDeoptChildren(
 			if (hydration !== null && (n as any).$$deoptKey === undefined)
 				hydration.deoptMismatch(el, null, n);
 			if (defer || journal) {
-				queueRootDeletion(() => detachDeoptTreeRefs(n, null), n, n);
+				queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
 			} else {
-				detachDeoptTreeRefs(n, null);
+				if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 				el.removeChild(n);
 			}
 		}
@@ -1592,9 +1588,13 @@ export function deoptItemBody(item: any, scope: Scope): void {
 				transfer = stale;
 			} else if (stale.parentNode === block.parentNode) {
 				if (ROOT_RENDER_TRANSACTION !== null) {
-					queueRootDeletion(() => detachDeoptTreeRefs(stale, null), stale, stale);
+					queueRootDeletion(
+						DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(stale, null) : null,
+						stale,
+						stale,
+					);
 				} else {
-					detachDeoptTreeRefs(stale, null);
+					if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(stale, null);
 					const parent = block.parentNode;
 					parent.removeChild(stale);
 				}
@@ -1647,7 +1647,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		} else if (transfer !== null && transfer.parentNode !== null) {
 			// The borrowed-slot preconditions didn't hold (no marker pair) — the
 			// transfer has no receiving slot; fall back to the old teardown.
-			detachDeoptTreeRefs(transfer, null);
+			if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(transfer, null);
 			const parent = transfer.parentNode!;
 			parent.removeChild(transfer);
 		}
@@ -1692,7 +1692,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 			const retired = prev!;
 			if (node !== null) host.replaceChild(node, retired);
 			else host.removeChild(retired);
-			queueRootDeletion(() => detachDeoptTreeRefs(retired, null), null, null);
+			if (DEOPT_REF_DETACH) queueRootDeletion(() => DEOPT_REF_DETACH!(retired, null), null, null);
 			const bound = ((host as any).$$next as SlotNext).bound;
 			if (bound !== null) bound[3] = bound[4] = node;
 		} else {
@@ -1714,9 +1714,13 @@ export function deoptItemBody(item: any, scope: Scope): void {
 			if (attached) {
 				const retired = prev!;
 				if (ROOT_RENDER_TRANSACTION !== null)
-					queueRootDeletion(() => detachDeoptTreeRefs(retired, null), retired, retired);
+					queueRootDeletion(
+						DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(retired, null) : null,
+						retired,
+						retired,
+					);
 				else {
-					detachDeoptTreeRefs(retired, null);
+					if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(retired, null);
 					parent.removeChild(retired);
 				}
 			}
@@ -1768,9 +1772,13 @@ export function mappedDeoptItemBody(item: any, scope: Scope): void {
 					// the component renders into before that node is retired.
 					promoteSelfMarkedItem(block);
 					if (attached && ROOT_RENDER_TRANSACTION !== null) {
-						queueRootDeletion(() => detachDeoptTreeRefs(stale, null), stale, stale);
+						queueRootDeletion(
+							DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(stale, null) : null,
+							stale,
+							stale,
+						);
 					} else {
-						detachDeoptTreeRefs(stale, null);
+						if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(stale, null);
 						if (attached) parent.removeChild(stale);
 					}
 				}
@@ -1821,7 +1829,7 @@ function itemComponentFrontier(block: Block, stale: Node): DocumentFragment {
 	frag.appendChild(start);
 	frag.appendChild(end);
 	next.follows = true;
-	next.out.push(() => detachDeoptTreeRefs(stale, null), stale, stale);
+	next.out.push(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(stale, null) : null, stale, stale);
 	next.bound = [block, stale, stale, start, end];
 	block.startMarker = start;
 	block.endMarker = end;
@@ -2702,9 +2710,9 @@ export function renderPreparedChildList(
 			const n = leftovers[i].node;
 			if (n.parentNode !== null) {
 				if (ROOT_RENDER_TRANSACTION !== null) {
-					queueRootDeletion(() => detachDeoptTreeRefs(n, null), n, n);
+					queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
 				} else {
-					detachDeoptTreeRefs(n, null);
+					if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
 					n.parentNode!.removeChild(n);
 				}
 			}

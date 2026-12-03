@@ -276,6 +276,9 @@ const SHELL_DESCRIPTOR_FREE_EXCLUDED = [
 	{ name: 'renderReturnedValue', source: 'runtime.ts' },
 	{ name: 'deoptItemBody', source: 'runtime.ts' },
 	{ name: 'reconcileKeyed', source: 'runtime.ts' },
+	{ name: 'drainQueuedRefAttaches', source: 'runtime.ts' },
+	{ name: 'detachRegisteredSubtreeRefs', source: 'runtime.ts' },
+	{ name: 'withRegisteredRefDetachSuppression', source: 'runtime.ts' },
 	...HOST_DESCRIPTOR_PROPS,
 ];
 const shellHostRanges = resolveDeclarationRanges(
@@ -302,10 +305,14 @@ const creatorInstalledRanges = resolveDeclarationRanges(
 		'drainEffectEventCommitActions',
 		'drainCommitRefs',
 		'finishEffectCommit',
-		// Ref attaches, and the refs an aborted mount suppresses.
+		// Ref attaches and offscreen capture work installed by their creators.
 		'applyRefValue',
 		'placeCommitRefs',
-		'collectVisibleSubtreeRefs',
+		'createRootOffscreenCapture',
+		'createOffscreenCapture',
+		'spliceOffscreenCapture',
+		'discardOffscreenCapture',
+		'recordCapturedRender',
 		// Renderer signal owners, event authority and native-read batches.
 		'signalRetryBoundary',
 		'takeSignalRetryVisit',

@@ -35,7 +35,6 @@ import type {
 	QueuedCell,
 	SlotNext,
 	ViewTransitionProps,
-	SuspenseRefEntry,
 	OffscreenCapture,
 	ElementDescriptor,
 	TrySlot,
@@ -43,7 +42,10 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	withRefDetachSuppression,
+	REF_ATTACH_DRIVER,
+	DEOPT_REF_DETACH,
+	ABORTED_UNMOUNT_ROOT,
+	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
 	schedulePassiveFlush,
 	NATIVE_READ_DRIVER,
@@ -52,7 +54,6 @@ import {
 	registerRootOptions,
 	SIGNAL_BINDINGS_ENABLED,
 	EFFECT_HOOKS,
-	COMMIT_WORK,
 	installCommitWork,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
@@ -95,6 +96,7 @@ import { findTryHandler } from './suspense.js';
 import {
 	RETAINED_SIGNAL_OWNERS,
 	ROOT_RENDER_TRANSACTION,
+	WIP_CAPTURE,
 	EFFECT_EVENT_RENDER_TARGET,
 	EFFECT_EVENT_ACTION_TARGET,
 } from './render.js';
@@ -108,7 +110,6 @@ import {
 	replaceSharedBlockBoundary,
 	sharesBlockBoundary,
 } from './branches.js';
-import { collectVisibleSubtreeRefs, detachDeoptTreeRefs } from './activity.js';
 import { type ForSlot, removeRange, RANGE_CLEAR_MIN_ITEMS } from './lists.js';
 import {
 	JOURNAL_PROP,
@@ -544,14 +545,14 @@ export function restoreRenderPhaseUpdate(cell: QueuedCell, snapshot: RenderPhase
 }
 
 export function enqueueEffectEventUpdate(entry: PendingEffectEvent): void {
-	EFFECT_EVENT_RENDER_TARGET.push(entry);
+	(WIP_CAPTURE !== null ? WIP_CAPTURE.events : EFFECT_EVENT_RENDER_TARGET).push(entry);
 }
 
 export function enqueueEffectEventCommitAction(action: EffectEventCommitAction): void {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileQueueWork(action);
 	installCommitWork();
-	EFFECT_EVENT_ACTION_TARGET.push(action);
+	(WIP_CAPTURE !== null ? WIP_CAPTURE.eventActions : EFFECT_EVENT_ACTION_TARGET).push(action);
 }
 
 /**
@@ -1084,76 +1085,88 @@ export function unmountBlock(block: Block, detachDom: boolean = true): void {
 }
 
 function unmountBlockInner(block: Block, detachDom: boolean): void {
-	block.disposed = true;
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-		__profileBlockUnmounted();
-		if (block.kind === 'root') __devtoolsUnregisterRoot(block);
-	}
-	const owner = block.idState.renderOwner;
-	if (owner?.current === block) {
-		owner.generation++;
-		owner.wakeable = null;
-		owner.request = null;
-		if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(owner);
-	}
-	// An installed ViewTransition driver unregisters eagerly (its wrapped flush
-	// also prunes lazily; the disposed stamp above drives exit detection).
-	if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.unregister(block);
-	// De-opt-managed host subtree (deoptItemBody item / hostElementBody element):
-	// detach its stamped refs so a `ref={obj}` / callback ref doesn't keep pointing
-	// at the removed node. Runs even when detachDom is false — those callers
-	// (batchClearItems, clearChildContent) remove the DOM themselves, but the
-	// teardown is just as permanent. Before unmountScope: a deleted host's ref
-	// detaches before its component descendants' cleanups (React's pre-order
-	// deletion walk). `deoptRefs` gates the walk: it is set (and propagated up
-	// the parentBlock chain) whenever a descriptor carrying a ref is stamped
-	// anywhere in this block's subtree, so a ref-free region skips the
-	// whole-DOM descriptor scan.
-	if (block.deoptNode !== null && block.deoptRefs)
-		detachDeoptTreeRefs(block.deoptNode, null, true, block);
-	// When THIS call removes the block's entire DOM range below, descendants must
-	// not detach their own ranges first: every non-portal descendant's DOM lies
-	// inside this range (portals always self-detach — unmountScopeChildrenAndSlotsOnly
-	// forces their flag), so one wholesale removal replaces O(nodes) removeChild
-	// calls, and every deletion cleanup observes the subtree still attached —
-	// React's commitDeletionEffects order, which runs all destroys before it
-	// detaches the single host. A cleanup that itself moves or removes the
-	// block's markers forfeits the removal (the loop below guards on the live
-	// parent), exactly as it would have forfeited its own range before.
-	const removesOwnDom =
-		detachDom &&
-		(block.kind === 'root' ||
-			(block.startMarker !== null &&
-				block.endMarker !== null &&
-				block.startMarker.parentNode !== null));
-	// Depth-first cleanup of all scopes reachable from this block.
-	unmountScope(block, detachDom && !removesOwnDom);
-	if (NATIVE_READ_DRIVER && owner?.current === block) NATIVE_READ_DRIVER.clearDeferredRefs(owner);
-	if (!detachDom) return;
-	// Remove DOM range.
-	if (block.startMarker && block.endMarker) {
-		const parent = block.startMarker.parentNode;
-		if (parent) {
-			// Borrowed (slot) markers stay put — remove only the content between
-			// them. Owned markers are removed inclusively with the content.
-			const excl = block.exclusiveMarkers;
-			let n: Node | null = excl ? getNextSibling(block.startMarker) : block.startMarker;
-			const stop = excl ? block.endMarker : getNextSibling(block.endMarker);
-			while (n && n !== stop) {
-				const next: Node | null = getNextSibling(n);
-				parent.removeChild(n);
-				n = next;
+	const previousAborted =
+		REF_ATTACH_DRIVER &&
+		block.kind === 'root' &&
+		ABORTED_UNMOUNT_ROOT !== null &&
+		block !== ABORTED_UNMOUNT_ROOT
+			? ABORTED_UNMOUNT_ROOT
+			: null;
+	if (previousAborted !== null) setAbortedUnmountRoot(null);
+	try {
+		block.disposed = true;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			__profileBlockUnmounted();
+			if (block.kind === 'root') __devtoolsUnregisterRoot(block);
+		}
+		const owner = block.idState.renderOwner;
+		if (owner?.current === block) {
+			owner.generation++;
+			owner.wakeable = null;
+			owner.request = null;
+			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(owner);
+		}
+		// An installed ViewTransition driver unregisters eagerly (its wrapped flush
+		// also prunes lazily; the disposed stamp above drives exit detection).
+		if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.unregister(block);
+		// De-opt-managed host subtree (deoptItemBody item / hostElementBody element):
+		// detach its stamped refs so a `ref={obj}` / callback ref doesn't keep pointing
+		// at the removed node. Runs even when detachDom is false — those callers
+		// (batchClearItems, clearChildContent) remove the DOM themselves, but the
+		// teardown is just as permanent. Before unmountScope: a deleted host's ref
+		// detaches before its component descendants' cleanups (React's pre-order
+		// deletion walk). `deoptRefs` gates the walk: it is set (and propagated up
+		// the parentBlock chain) whenever a descriptor carrying a ref is stamped
+		// anywhere in this block's subtree, so a ref-free region skips the
+		// whole-DOM descriptor scan.
+		if (DEOPT_REF_DETACH && block.deoptNode !== null && block.deoptRefs)
+			DEOPT_REF_DETACH(block.deoptNode, null, true, block);
+		// When THIS call removes the block's entire DOM range below, descendants must
+		// not detach their own ranges first: every non-portal descendant's DOM lies
+		// inside this range (portals always self-detach — unmountScopeChildrenAndSlotsOnly
+		// forces their flag), so one wholesale removal replaces O(nodes) removeChild
+		// calls, and every deletion cleanup observes the subtree still attached —
+		// React's commitDeletionEffects order, which runs all destroys before it
+		// detaches the single host. A cleanup that itself moves or removes the
+		// block's markers forfeits the removal (the loop below guards on the live
+		// parent), exactly as it would have forfeited its own range before.
+		const removesOwnDom =
+			detachDom &&
+			(block.kind === 'root' ||
+				(block.startMarker !== null &&
+					block.endMarker !== null &&
+					block.startMarker.parentNode !== null));
+		// Depth-first cleanup of all scopes reachable from this block.
+		unmountScope(block, detachDom && !removesOwnDom);
+		if (NATIVE_READ_DRIVER && owner?.current === block) NATIVE_READ_DRIVER.clearDeferredRefs(owner);
+		if (!detachDom) return;
+		// Remove DOM range.
+		if (block.startMarker && block.endMarker) {
+			const parent = block.startMarker.parentNode;
+			if (parent) {
+				// Borrowed (slot) markers stay put — remove only the content between
+				// them. Owned markers are removed inclusively with the content.
+				const excl = block.exclusiveMarkers;
+				let n: Node | null = excl ? getNextSibling(block.startMarker) : block.startMarker;
+				const stop = excl ? block.endMarker : getNextSibling(block.endMarker);
+				while (n && n !== stop) {
+					const next: Node | null = getNextSibling(n);
+					parent.removeChild(n);
+					n = next;
+				}
+			}
+		} else if (block.kind === 'root') {
+			// Root block — clear the whole container.
+			let c: Node | null;
+			while ((c = getFirstChild(block.parentNode)) !== null) {
+				block.parentNode.removeChild(c);
 			}
 		}
-	} else if (block.kind === 'root') {
-		// Root block — clear the whole container.
-		let c: Node | null;
-		while ((c = getFirstChild(block.parentNode)) !== null) {
-			block.parentNode.removeChild(c);
-		}
+		// else: a non-root block with no markers produced no DOM (e.g. a singleRoot
+		// component that suspended/threw before inserting) — nothing to remove.
+	} finally {
+		if (previousAborted !== null) setAbortedUnmountRoot(previousAborted);
 	}
-	// else: a non-root block with no markers produced no DOM (e.g. a singleRoot
-	// component that suspended/threw before inserting) — nothing to remove.
 }
 
 /**
@@ -1248,16 +1261,18 @@ function unmountScope(scope: Scope, detachDom: boolean = true): void {
 	// `ref(null)` would invoke a callback ref for work that never existed
 	// (React never invokes refs for uncommitted work; ReactErrorBoundaries:1158).
 	// De-opt refs are unaffected: their detaches queue from detachDeoptTreeRefs
-	// walks outside this cleanups loop.
-	let abortedRefs: SuspenseRefEntry[] | null = null;
-	// Only a producer of commit-phase refs gives an aborted mount refs to suppress.
-	if (COMMIT_WORK && (scope as any).mounted !== true) {
-		abortedRefs = [];
-		collectVisibleSubtreeRefs(scope, abortedRefs);
+	// walks outside this cleanups loop. Independent root unmounts/renders clear
+	// ABORTED_UNMOUNT_ROOT around their own work so unrelated refs still detach.
+	if (REF_ATTACH_DRIVER && ABORTED_UNMOUNT_ROOT === null && (scope as any).mounted !== true) {
+		setAbortedUnmountRoot(scope);
+		try {
+			unmountScopeChildrenAndSlots(scope, detachDom);
+		} finally {
+			setAbortedUnmountRoot(null);
+		}
+		return;
 	}
-	withRefDetachSuppression(abortedRefs, () => {
-		unmountScopeChildrenAndSlots(scope, detachDom);
-	});
+	unmountScopeChildrenAndSlots(scope, detachDom);
 }
 
 // Keep an aborted mount's exact-host ref suppression active for the complete
@@ -1362,7 +1377,7 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		// this wholesale unmount is the only teardown it gets, so detach its
 		// stamped refs here (the Block/forSlot cases above handle theirs via
 		// unmountBlock's deoptNode hook).
-		if (val.hostNode != null) detachDeoptTreeRefs(val.hostNode, null);
+		if (DEOPT_REF_DETACH && val.hostNode != null) DEOPT_REF_DETACH(val.hostNode, null);
 	} else {
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
@@ -1397,43 +1412,38 @@ export function resetHmrBlock(block: Block): void {
 		TEARDOWN_BLOCK = block;
 	}
 	TEARDOWN_DEPTH++;
-	let abortedRefs: SuspenseRefEntry[] | null = null;
-	if (!block.mounted) {
-		abortedRefs = [];
-		collectVisibleSubtreeRefs(block, abortedRefs);
-	}
+	const setAborted = REF_ATTACH_DRIVER && ABORTED_UNMOUNT_ROOT === null && !block.mounted;
+	if (setAborted) setAbortedUnmountRoot(block);
 	try {
-		withRefDetachSuppression(abortedRefs, () => {
-			if (block.deoptNode !== null) detachDeoptTreeRefs(block.deoptNode, null);
-			const cleanups = block.cleanups;
-			let preserved: Cleanup[] | null = null;
-			if (cleanups !== null) {
-				for (let i = cleanups.length - 1; i >= 0; i--) {
-					const cleanup = cleanups[i] as Cleanup & { [HMR]?: true };
-					if (cleanup[HMR] === true) continue;
-					try {
-						runEffectLifecycleCallback(cleanup, block);
-					} catch (err) {
-						reportTeardownError(err);
-					}
-				}
-				for (let i = 0; i < cleanups.length; i++) {
-					const cleanup = cleanups[i] as Cleanup & { [HMR]?: true };
-					if (cleanup[HMR] === true) (preserved ??= []).push(cleanup);
+		if (DEOPT_REF_DETACH && block.deoptNode !== null) DEOPT_REF_DETACH(block.deoptNode, null);
+		const cleanups = block.cleanups;
+		let preserved: Cleanup[] | null = null;
+		if (cleanups !== null) {
+			for (let i = cleanups.length - 1; i >= 0; i--) {
+				const cleanup = cleanups[i] as Cleanup & { [HMR]?: true };
+				if (cleanup[HMR] === true) continue;
+				try {
+					runEffectLifecycleCallback(cleanup, block);
+				} catch (err) {
+					reportTeardownError(err);
 				}
 			}
+			for (let i = 0; i < cleanups.length; i++) {
+				const cleanup = cleanups[i] as Cleanup & { [HMR]?: true };
+				if (cleanup[HMR] === true) (preserved ??= []).push(cleanup);
+			}
+		}
 
-			// The outgoing DOM stays until the re-render's commit (clearHmrRange).
-			unmountScopeChildrenAndSlotsOnly(block, false);
+		// The outgoing DOM stays until the re-render's commit (clearHmrRange).
+		unmountScopeChildrenAndSlotsOnly(block, false);
 
-			block.children = null;
-			block.cleanups = preserved;
-			block._slots = null;
-			block.refFields = null;
-			block.slots = [];
-			block.compilerMemo = null;
-			block.deoptNode = null;
-		});
+		block.children = null;
+		block.cleanups = preserved;
+		block._slots = null;
+		block.refFields = null;
+		block.slots = [];
+		block.compilerMemo = null;
+		block.deoptNode = null;
 
 		const hooks = block.hooks;
 		if (hooks !== null) {
@@ -1444,6 +1454,7 @@ export function resetHmrBlock(block: Block): void {
 			}
 		}
 	} finally {
+		if (setAborted) setAbortedUnmountRoot(null);
 		if (--TEARDOWN_DEPTH === 0) dispatchTeardownErrors();
 	}
 }
@@ -1577,7 +1588,8 @@ export function clearItems(first: Block | null, start: Comment, end: Comment, si
 				// that must not keep pointing at the batch-removed DOM. Guarded so the
 				// common template-row clear stays a single null check; `deoptRefs`
 				// additionally skips the subtree scan for ref-free items.
-				if (b.deoptNode !== null && b.deoptRefs) detachDeoptTreeRefs(b.deoptNode, null);
+				if (DEOPT_REF_DETACH && b.deoptNode !== null && b.deoptRefs)
+					DEOPT_REF_DETACH(b.deoptNode, null);
 				b.disposed = true;
 			}
 		}
