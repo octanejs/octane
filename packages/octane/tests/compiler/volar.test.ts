@@ -2192,6 +2192,21 @@ export function Invalid(value: SignalHandle<string>) @{ <p>{value as string}</p>
 		expect(result.code).toContain('x.label');
 	});
 
+	it('projects a nested loop and the following JSX in an attribute expression', () => {
+		const result = compileToVolarMappings(
+			`export function List(items: string[]) @{
+	<>{wrap(<Card slots={{
+		content: (<section><ul>@for (const item of items; key item) { <li>{item.toUpperCase()}</li> }</ul></section>),
+		footer: (<Footer />),
+	}} />)}</>
+}`,
+			'List.tsrx',
+		);
+		expect(result.errors).toEqual([]);
+		expect(result.code).toContain('item.toUpperCase');
+		expect(result.code).toContain('Footer');
+	});
+
 	it('types directive arm early exits as the exits they compile to', () => {
 		// An arm ends early with `return;`, `return null;`, or a `continue;` that no
 		// inner loop owns. Each is a return from the function the arm becomes in the

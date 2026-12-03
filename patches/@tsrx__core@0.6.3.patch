@@ -1,3 +1,35 @@
+diff --git a/src/plugin.js b/src/plugin.js
+index e3cc6bb8eeeadec06d041f6d3486ac8a12a16133..7245634f0cc3afaeb6345ba50a538dc9ff4a8394 100644
+--- a/src/plugin.js
++++ b/src/plugin.js
+@@ -4006,22 +4006,13 @@
+ 				return /** @type {AST.JSXTemplateDirective} */ (directive);
+ 			}
+ 
+-			/**
+-			 * Drop the JSX tokenizer contexts (`tc_expr`/`tc_oTag`/`tc_cTag`) so the
+-			 * directive header/body tokenizes as JavaScript, while preserving every
+-			 * context below the innermost open `{ … }` expression container. Those lower
+-			 * contexts belong to the enclosing markup (the container brace, the element
+-			 * that holds the `{ … }`, any outer fragment); a plain filter would drop them
+-			 * too and underflow the context stack when that markup later closes. Outside
+-			 * any expression container the baseline is 0, so this matches the original
+-			 * "strip everything" behavior the bare-template path relies on.
+-			 */
+ 			#filterTemplateScriptContexts() {
+-				const baseline = this.#expressionContainerContextBaselines.at(-1) ?? 0;
++				// In an expression container the directive pushes a statement context.
++				// Keep the nested elements' contexts for their closing tags.
++				if (this.#expressionContainerContextBaselines.length > 0) return;
+ 				this.context = this.context.filter(
+-					(context, index) =>
+-						index < baseline ||
+-						(context !== tstc.tc_expr && context !== tstc.tc_oTag && context !== tstc.tc_cTag),
++					(context) =>
++						context !== tstc.tc_expr && context !== tstc.tc_oTag && context !== tstc.tc_cTag,
+ 				);
+ 			}
+ 
 diff --git a/src/transform/jsx/helpers.js b/src/transform/jsx/helpers.js
 index 95b06bd21a0be85c5ff9131701ac8a8ea55a3115..bda6a8316838504b7d882a3869786c177d28a0e7 100644
 --- a/src/transform/jsx/helpers.js
