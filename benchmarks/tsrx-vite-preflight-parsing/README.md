@@ -114,12 +114,15 @@ for `main` and the candidate.
 The parser-disagreement rows need syntax the adapter parser rejects and the
 authoritative compiler accepts. They first used `using` declarations, which
 `@tsrx/core` 0.4 parses, and then a source-phase import, which 0.5.5 parses.
-Each time, the rows stopped measuring a failed preflight. They now use
-`override accessor` on a subclass field: valid TypeScript that `@tsrx/core`
-0.5.5 rejects. With each fixture change the integrated semantic manifest was
-refreshed from `main`, whose compiler output had changed since the manifest was
-recorded. The second refresh changed only the client entries' output, map, and
-metadata checksums; the classification checksums did not change.
+Each time, the rows stopped measuring a failed preflight. They then used
+`override accessor` on a subclass field, valid TypeScript that `@tsrx/core`
+0.5.5 rejects and 0.13 parses. They now use a `/>` that starts text right after
+an element that follows a directive: `@tsrx/core` 0.13 rejects it, and
+`@tsrx/oxc` 0.24.0 still reads it as text. With the first two fixture changes
+the integrated semantic manifest was refreshed from `main`, whose compiler
+output had changed since the manifest was recorded. The second refresh changed
+only the client entries' output, map, and metadata checksums; the
+classification checksums did not change.
 
 The wall-clock targets and local baseline are machine-specific evidence, not
 portable budgets. CI enforces the same-run, checksum-backed classification

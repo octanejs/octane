@@ -450,10 +450,13 @@ function projectServerContextCalls(ast, filename) {
 		: ast;
 }
 
-// What the shared transform reports for a return in an `@for` or `@if` arm.
+// What the shared transform reports for a return in a directive arm: an `@for`,
+// `@if` or `@switch` one, or an `@try`, `@pending`, `@catch` or `@empty` one.
 const ARM_EXIT_REPORTS = new Set([
 	TSRX_ERRORS.FOR_RETURN_STATEMENT.code,
 	TSRX_ERRORS.IF_RETURN_STATEMENT.code,
+	TSRX_ERRORS.SWITCH_CASE_RETURN_STATEMENT.code,
+	TSRX_ERRORS.TEMPLATE_RETURN_STATEMENT.code,
 ]);
 
 /**
@@ -465,9 +468,11 @@ const ARM_EXIT_REPORTS = new Set([
  * that function, and in a template in expression position, such as a
  * component's children, the transform reads `return null;` as that template's
  * own value. The transform checks arms against TSRX's own rules, which have no
- * exits, so `exits` collects their starts for the caller to drop those
- * ARM_EXIT_REPORTS. A value return, or a `break` that leaves the directive, is
- * still reported: compiling rejects both.
+ * exits, so `exits` collects their starts for the caller to drop the
+ * ARM_EXIT_REPORTS the transform makes there. A value return, or a `break` that
+ * leaves the directive, is still reported: compiling rejects both. So is what
+ * the parser reports from the authored source, such as a `return` right in an
+ * `@try` body, which compiling rejects too.
  */
 function projectArmExits(ast, exits) {
 	return mapArmExits(ast, (node) => {
@@ -805,6 +810,7 @@ export function compileToVolarMappings(source, filename, options) {
 	const typePragmaModule = jsxImportSourcePragmaModule(
 		(typePragma ?? rendererPragma ?? authoredPragma)?.value ?? '',
 	);
+	const authoredErrors = errors.length;
 	const transformed = transform(
 		typePragmaModule === 'octane/strong'
 			? importStrongTypes(projected)
@@ -852,7 +858,8 @@ export function compileToVolarMappings(source, filename, options) {
 		generated_code: transformed.code,
 		source_map: transformed.map,
 		errors: errors.filter(
-			(error) => !(armExits.has(error.pos) && ARM_EXIT_REPORTS.has(error.code)),
+			(error, i) =>
+				!(i >= authoredErrors && armExits.has(error.pos) && ARM_EXIT_REPORTS.has(error.code)),
 		),
 	});
 	const mappings = dedupeMappings(result.mappings);
