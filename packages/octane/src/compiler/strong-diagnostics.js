@@ -58,9 +58,9 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
+			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that run before the next paint: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` without a positive delay, `requestAnimationFrame`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
 		replacement:
-			'Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and external subscription callbacks remain event-driven.',
+			'Move the update into the event handler that causes the change, or into the reducer or transition that handler starts. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. Timers with a positive delay and external subscription callbacks remain event-driven.',
 		primitives: ['useLinkedState', 'useLayoutSnapshot', 'derived$', 'query$'],
 	},
 	{
@@ -68,9 +68,9 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			"A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.",
+			"A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks that run before the next paint, such as `startTransition`, `queueMicrotask`, `requestAnimationFrame`, and `setTimeout` without a positive delay, count too. A component's `ref` prop is not checked, because the component decides when to call it.",
 		replacement:
-			'Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. `requestAnimationFrame`, timers with a positive delay, and observer or listener callbacks the ref attaches remain event-driven.',
+			'Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. Timers with a positive delay and observer or listener callbacks the ref attaches remain event-driven.',
 		primitives: ['useRef', 'useLayoutSnapshot'],
 	},
 	{

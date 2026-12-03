@@ -67,6 +67,10 @@ describe('Strong signal writes', () => {
 	it.each([
 		['directly', `useEffect(() => { count$.set(props.n); });`],
 		['in a microtask', `useEffect(() => { queueMicrotask(() => count$.set(props.n)); });`],
+		[
+			'in an animation frame',
+			`useEffect(() => { const id = requestAnimationFrame(() => count$.set(props.n)); return () => cancelAnimationFrame(id); });`,
+		],
 		['in a transition', `useEffect(() => { startTransition(() => count$.set(props.n)); });`],
 		[
 			'through a helper',

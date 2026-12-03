@@ -461,7 +461,8 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 					? target.name
 					: null;
 		if (args[0]?.type === 'SpreadElement') return null;
-		if (name === 'queueMicrotask' && args.length === 1) return name;
+		if ((name === 'queueMicrotask' || name === 'requestAnimationFrame') && args.length === 1)
+			return name;
 		if (name === 'setTimeout' && args.length <= 2) return name;
 		return null;
 	}
@@ -1631,7 +1632,7 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 			if (callNames.get(node) === 'startTransition') return 'sync';
 			const callee = unwrap(node.callee);
 			const name = globalFunction(callee) ?? boundScheduler(callee, node.arguments);
-			if (name === 'queueMicrotask') return 'yield';
+			if (name === 'queueMicrotask' || name === 'requestAnimationFrame') return 'yield';
 			if (name === 'setTimeout') {
 				const handler = unwrap(node.arguments?.[0]);
 				return handler != null &&

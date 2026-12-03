@@ -63,8 +63,8 @@ it paints a stale frame.
 Valid answers that differ from the reference live under
 `alternatives/<name>/src/App.tsrx` and must pass, so a grader cannot quietly
 reject a correct fix. An alternative can be legal without being the preferred
-repair, such as measuring in an animation frame instead of with
-`useLayoutSnapshot`. Such an alternative's header comment says why it passes
+repair, such as observing the element with a `ResizeObserver` instead of
+measuring with `useLayoutSnapshot`. Such an alternative's header comment says why it passes
 and which repair is preferred. Server checks run the server build in a separate realm that has
 Node's server globals and no browser bindings. As on a real server, `window` is
 undeclared and `globalThis.window` is `undefined`.

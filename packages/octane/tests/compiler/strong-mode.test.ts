@@ -3230,7 +3230,6 @@ export function App(props) @{
 		const source = `"use strong";\n${stateComponent(
 			`useEffect(() => {
       setTimeout(() => setCount((current) => current + 1), 100);
-      requestAnimationFrame(() => setCount((current) => current + 1));
       return () => setCount(count + 1);
     });`,
 			'useState, useEffect',
@@ -5769,7 +5768,7 @@ export function App(props) @{
   useEffect(() => {
     props.subscribe(update);
     setTimeout(event, 100);
-    requestAnimationFrame(memoized);
+    setTimeout(memoized, 16);
     return () => { update(); event(); memoized(); };
   });
   useEffect(() => { ref.current = count; });

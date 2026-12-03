@@ -1171,6 +1171,30 @@ export function App(props) @{
 			'a zero-delay bound timer alias',
 			`useEffect(() => { const later = self.setTimeout.bind(self); const schedule = later; schedule(() => ${write}, 0); });`,
 		],
+		[
+			'requestAnimationFrame',
+			`useEffect(() => { const frame = requestAnimationFrame(() => ${write}); return () => cancelAnimationFrame(frame); });`,
+		],
+		[
+			'window.requestAnimationFrame',
+			`useEffect(() => { window.requestAnimationFrame(() => ${write}); });`,
+		],
+		[
+			'a requestAnimationFrame destructured from window',
+			`useEffect(() => { const { requestAnimationFrame: frame } = window; const id = frame(() => ${write}); return () => cancelAnimationFrame(id); });`,
+		],
+		[
+			'a bound animation frame scheduler',
+			`useEffect(() => { const frame = requestAnimationFrame.bind(window); frame(() => ${write}); });`,
+		],
+		[
+			'an animation frame nested in another',
+			`useEffect(() => { requestAnimationFrame(() => requestAnimationFrame(() => ${write})); });`,
+		],
+		[
+			'an animation frame loop cancelled by cleanup',
+			`useEffect(() => { let frame = 0; const tick = () => { ${write}; frame = requestAnimationFrame(tick); }; frame = requestAnimationFrame(tick); return () => cancelAnimationFrame(frame); });`,
+		],
 		['Promise.resolve().then', `useEffect(() => { Promise.resolve().then(() => ${write}); });`],
 		[
 			'Promise.resolve of a string',
@@ -1336,10 +1360,6 @@ export function App(props) @{
 
 	it.each([
 		[
-			'requestAnimationFrame',
-			`useEffect(() => { const frame = requestAnimationFrame(() => ${write}); return () => cancelAnimationFrame(frame); });`,
-		],
-		[
 			'a nonzero timer',
 			`useEffect(() => { const timer = setTimeout(() => ${write}, 16); return () => clearTimeout(timer); });`,
 		],
@@ -1388,10 +1408,6 @@ export function App(props) @{
 			`useEffect(() => { let active = true; (async () => { await (props.flag ? await props.load() : props.pending); if (active) ${write}; })(); return () => { active = false; }; });`,
 		],
 		['a string timer', `useEffect(() => { setTimeout('tick()', 0); });`],
-		[
-			'a requestAnimationFrame destructured from window',
-			`useEffect(() => { const { requestAnimationFrame: frame } = window; const id = frame(() => ${write}); return () => cancelAnimationFrame(id); });`,
-		],
 		[
 			'a bound timer with a positive or unknown delay',
 			`useEffect(() => { const later = setTimeout.bind(window); later(() => ${write}, 20); later(() => ${write}, props.delay); });`,
@@ -2492,7 +2508,7 @@ export function App(props) @{
 		],
 		[
 			'an animation frame loop',
-			`useEffect(() => { function loop() { setWidth((value) => value + 1); requestAnimationFrame(loop); } requestAnimationFrame(loop); });`,
+			`useEffect(() => { function loop() { props.onFrame(); requestAnimationFrame(loop); } requestAnimationFrame(loop); });`,
 		],
 		[
 			'a chained ResizeObserver',
@@ -2746,7 +2762,7 @@ export function App(props) @{
 		],
 		[
 			'a cancelled animation loop',
-			`useEffect(() => { let frame = 0; function loop() { setWidth((value) => value + 1); frame = requestAnimationFrame(loop); } frame = requestAnimationFrame(loop); return () => cancelAnimationFrame(frame); });`,
+			`useEffect(() => { let frame = 0; function loop() { props.onFrame(); frame = requestAnimationFrame(loop); } frame = requestAnimationFrame(loop); return () => cancelAnimationFrame(frame); });`,
 		],
 		[
 			'a disconnected observer',
@@ -2784,7 +2800,7 @@ export function App(props) @{
 		['a one-shot timeout', `useEffect(() => { setTimeout(() => setWidth(1), 1000); });`],
 		[
 			'a one-shot animation frame',
-			`useEffect(() => { requestAnimationFrame(() => setWidth(1)); });`,
+			`useEffect(() => { requestAnimationFrame(() => element.current?.focus()); });`,
 		],
 		[
 			'a listener added by an event handler',

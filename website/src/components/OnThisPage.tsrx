@@ -6,7 +6,7 @@
 // navigation between hosts that share an id cannot briefly light the new list.
 'use strong';
 
-import { useEffect, useEffectEvent, useLayoutEffect, useLinkedState, useRef } from 'octane';
+import { useEffectEvent, useLayoutEffect, useLayoutSnapshot, useLinkedState, useRef } from 'octane';
 
 export interface TocSection {
 	id: string;
@@ -59,6 +59,29 @@ function isAtPageBottom(): boolean {
 	);
 }
 
+function headingsOf(sections: readonly TocSection[]): HTMLElement[] {
+	return sections
+		.map((section) => document.getElementById(section.id))
+		.filter((el) => el !== null) as HTMLElement[];
+}
+
+// The active section is the last heading whose top has crossed a line just below
+// the sticky header. On a scrollable page the final section is forced active at
+// the very bottom so a short trailing heading still lights up. There is always
+// exactly one active id, so the highlight never flickers through an empty gap.
+function activeHeading(headings: readonly HTMLElement[], track: Element | null): string {
+	if (headings.length === 0) return '';
+	const activationLine = activationLineFor(track, headings[0]);
+	let current = headings[0].id;
+	for (const heading of headings) {
+		if (heading.getBoundingClientRect().top <= activationLine) current = heading.id;
+		else break;
+	}
+	// A short trailing section may never reach the activation line.
+	if (isAtPageBottom()) current = headings[headings.length - 1].id;
+	return current;
+}
+
 export function OnThisPage(props: {
 	sections: readonly TocSection[];
 	resetKey?: string;
@@ -67,13 +90,31 @@ export function OnThisPage(props: {
 	const sections = props.sections;
 	const resetKey = props.resetKey ?? '';
 
+	const tocTrack = useRef<HTMLDivElement | null>(null);
 	// A new page discards its predecessor's clicked/scroll-tracked selection,
 	// including a return to a page identity that was visited earlier.
-	const [activeId, setActive] = useLinkedState(resetKey, () => '');
+	const [trackedId, setActive] = useLinkedState(resetKey, () => '');
 	const setActiveId = useEffectEvent((id: string, key = resetKey) => {
 		if (key === resetKey) setActive(id);
 	});
-	const tocTrack = useRef<HTMLDivElement | null>(null);
+	// Until a scroll, resize, or click picks a section, show the one under the
+	// activation line in the committed layout, measured before paint. The page
+	// key keeps the previous page's measurement off a list that shares its ids.
+	// Once an event tracks the section, commits skip the measurement (null) and
+	// keep the last one, so a scroll-driven change never renders twice.
+	const committed = useLayoutSnapshot(
+		() => ({
+			key: resetKey,
+			id: trackedId === '' ? activeHeading(headingsOf(sections), tocTrack.current) : null,
+		}),
+		{
+			initial: { key: '', id: null as string | null },
+			equal: (previous, next) =>
+				previous.key === next.key && (next.id === null || previous.id === next.id),
+		},
+	);
+	const activeId =
+		trackedId !== '' ? trackedId : committed.key === resetKey ? (committed.id ?? '') : '';
 	// A TOC click claims its target here so the scroll-spy can hold that row lit
 	// through the smooth scroll instead of walking the highlight through every
 	// section the animation sweeps past. The lock is held for the WHOLE flight —
@@ -125,17 +166,11 @@ export function OnThisPage(props: {
 		}, CLICK_SETTLE_MS);
 	});
 
-	// Scroll-spy: the active section is the last heading whose top has crossed a
-	// line just below the sticky header. Reads are coalesced into one rAF so
-	// scrolling stays cheap, and on a scrollable page the final section is forced
-	// active at the very bottom so a short trailing heading still lights up. There
-	// is always exactly one active id, so the highlight never flickers through an
-	// empty gap.
-	useEffect(() => {
-		if (sections.length === 0) return;
-		const headings = sections
-			.map((section) => document.getElementById(section.id))
-			.filter((el) => el !== null) as HTMLElement[];
+	// Scroll-spy: scroll and resize reads are coalesced into one rAF so scrolling
+	// stays cheap. The listeners attach as the page commits, so the router's scroll
+	// restoration, which runs once the render is acknowledged, reaches them.
+	useLayoutEffect(() => {
+		const headings = headingsOf(sections);
 		if (headings.length === 0) return;
 
 		let frame = 0;
@@ -148,15 +183,7 @@ export function OnThisPage(props: {
 				armClickRelease();
 				return;
 			}
-			const activationLine = activationLineFor(tocTrack.current, headings[0]);
-			let current = headings[0].id;
-			for (const heading of headings) {
-				if (heading.getBoundingClientRect().top <= activationLine) current = heading.id;
-				else break;
-			}
-			// A short trailing section may never reach the activation line.
-			if (isAtPageBottom()) current = headings[headings.length - 1].id;
-			setActiveId(current, resetKey);
+			setActiveId(activeHeading(headings, tocTrack.current), resetKey);
 		};
 		// The rAF wrapper owns the frame bookkeeping — measure() itself must not
 		// touch it, because the click-lock fallback also calls measure() directly
@@ -172,9 +199,6 @@ export function OnThisPage(props: {
 		};
 
 		measureRef.current = measure;
-		// Router restoration follows its render acknowledgement. Use the same
-		// coalesced frame for the first measurement so it sees the restored scroll.
-		onScroll();
 		window.addEventListener('scroll', onScroll, { passive: true });
 		window.addEventListener('resize', onScroll, { passive: true });
 		return () => {
