@@ -151,3 +151,145 @@ it('a stopped last subscriber does not retire a scope-owned producer', () => {
 	expect(old).toEqual([]);
 	expect(next).toEqual([7]);
 });
+
+it('single-pass dirty propagation handles triangles and direct-after-indirect batches', () => {
+	const scope = owner();
+	const a$ = scope.signal$('a', 1);
+	const b$ = scope.signal$('b', 10);
+	const parity$ = scope.derived$('parity', () => a$.get() % 2);
+	const combined$ = scope.derived$('combined', () => parity$.get() + b$.get());
+	const triA$ = scope.derived$('triA', () => a$.get() * 2);
+	const triB$ = scope.derived$('triB', () => a$.get() + triA$.get());
+	const seenCombined: number[] = [];
+	const seenTri: number[] = [];
+	combined$.subscribe(() => seenCombined.push(combined$.get()));
+	triB$.subscribe(() => seenTri.push(triB$.get()));
+	expect(combined$.get()).toBe(11);
+	expect(triB$.get()).toBe(3);
+
+	// a$ marks combined$ PENDING via parity$ (which stays 1), then b$ directly marks combined$ DIRTY.
+	scope.batch(() => {
+		a$.set(3);
+		b$.set(20);
+	});
+	expect(seenCombined).toEqual([21]);
+	expect(seenTri).toEqual([9]);
+	expect(combined$.get()).toBe(21);
+	expect(triB$.get()).toBe(9);
+});
+
+it('recovers deep dependency checks after a throwing computation mid-chain', () => {
+	const scope = owner();
+	const toggle$ = scope.signal$(null, false);
+	const input$ = scope.signal$(null, 1);
+	let chain$: ReturnType<typeof scope.derived$<number>> = scope.derived$(null, () => {
+		if (toggle$.get()) throw new Error('boom');
+		return input$.get();
+	});
+	for (let i = 0; i < 12; i++) {
+		const prev$ = chain$;
+		chain$ = scope.derived$(null, () => prev$.get() + 1);
+	}
+	const observed: Array<number | string> = [];
+	chain$.subscribe(() => {
+		try {
+			observed.push(chain$.get());
+		} catch (error) {
+			observed.push((error as Error).message);
+		}
+	});
+	expect(chain$.get()).toBe(13);
+
+	// Ready -> error -> recovery back to the same value must notify both transitions.
+	toggle$.set(true);
+	expect(() => chain$.get()).toThrow('boom');
+	toggle$.set(false);
+	expect(chain$.get()).toBe(13);
+	input$.set(5);
+	expect(chain$.get()).toBe(17);
+	expect(observed).toEqual(['boom', 13, 17]);
+});
+
+it('keyless computed subscriptions honor Object.is for -0/+0 and NaN', () => {
+	const scope = owner();
+	const raw$ = scope.signal$(null, 0);
+	const mirror$ = scope.derived$(null, () => raw$.get());
+	const seen: number[] = [];
+	const stop = mirror$.subscribe(() => seen.push(mirror$.get()));
+	try {
+		raw$.set(-0);
+		raw$.set(-0);
+		raw$.set(Number.NaN);
+		raw$.set(Number.NaN);
+		raw$.set(0);
+		expect(seen.length).toBe(3);
+		expect(Object.is(seen[0], -0)).toBe(true);
+		expect(Number.isNaN(seen[1])).toBe(true);
+		expect(Object.is(seen[2], 0)).toBe(true);
+	} finally {
+		stop();
+	}
+});
+
+it('cached single-owner provenance does not leak across multi-owner derived signals', () => {
+	const scopeA = owner();
+	const scopeB = owner();
+	const scopeC = owner();
+	const a$ = scopeA.signal$('a', 1);
+	const b$ = scopeB.signal$('b', 2);
+	const failA$ = scopeC.signal$('failA', false);
+	const failBoth$ = scopeC.signal$('failBoth', false);
+	const onlyA$ = scopeC.derived$('onlyA', () => {
+		if (failA$.get()) throw new Error('onlyA-fail');
+		return a$.get();
+	});
+	const both$ = scopeC.derived$('both', () => {
+		if (failBoth$.get()) throw new Error('both-fail');
+		return a$.get() + b$.get();
+	});
+	expect(onlyA$.get()).toBe(1);
+	expect(both$.get()).toBe(3);
+
+	// Enter failure state so both nodes retain their last ready provenance.
+	failA$.set(true);
+	failBoth$.set(true);
+	expect(onlyA$.latest(-1)).toBe(1);
+	expect(both$.latest(-1)).toBe(3);
+
+	// Retiring scopeB must revoke both$'s retained value without affecting onlyA$.
+	scopeB.dispose();
+	expect(onlyA$.latest(-1)).toBe(1);
+	expect(() => both$.latest(-1)).toThrow();
+});
+
+it('fast scope retirement notifies foreign subscribers on deep internal chains and preserves snapshots', () => {
+	const scopeA = owner();
+	const scopeB = owner();
+	const a0$ = scopeA.signal$('a0', 1);
+	const a1$ = scopeA.derived$('a1', () => a0$.get() + 1);
+	const a2$ = scopeA.derived$('a2', () => a1$.get() + 1);
+	expect(a2$.get()).toBe(3);
+	// Snapshot builds storedState; a subsequent fast-path write must drop it.
+	expect(a0$.snapshot()).toMatchObject({ status: 'ready', value: 1 });
+	a0$.set(10);
+	expect(a0$.snapshot()).toMatchObject({ status: 'ready', value: 12 - 2 });
+
+	const foreign$ = scopeB.derived$('foreign', () => a2$.get() + 100);
+	let notified = 0;
+	foreign$.subscribe(() => {
+		notified++;
+	});
+	expect(foreign$.get()).toBe(112);
+
+	scopeA.dispose();
+	expect(notified).toBe(1);
+	expect(() => foreign$.get()).toThrow();
+});
+
+it('rejects Unicode whitespace keys while accepting non-ASCII keys', () => {
+	const scope = owner();
+	expect(() => scope.signal$('\u00a0', 1)).toThrow(TypeError);
+	expect(() => scope.signal$('   \t\n', 1)).toThrow(TypeError);
+	const alpha$ = scope.signal$('α', 42);
+	expect(alpha$.get()).toBe(42);
+});

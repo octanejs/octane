@@ -141,22 +141,26 @@ let nativeReadObserver: NativeReadObserver | null = null;
 let nativeDomBoundary = 0;
 let nativeWriteGuarded = false;
 
-/**
- * The states that change how a read or write behaves, one bit each, so the
- * engine's hot paths test them together. Zero is the common case: reads see
- * live nodes as they are, nothing collects them, and writes are allowed.
- */
-export const READ_OBSERVED = 1;
-export const READ_ADOPTING = 2;
-export const READ_HISTORICAL = 4;
-export const READ_PENDING = 8;
-export const WRITE_GUARDED = 16;
-/** A transaction is open: each write records what it replaced (graph.ts signalTransaction). */
-export const WRITE_JOURNALED = 32;
-/** Metadata-only signal diagnostics are active. Ordinary writes retain the zero-mode fast path. */
-export const CHANGE_OBSERVED = 64;
-/** Any state in which a read is not a plain read of a live node. */
-export const READS_SPECIAL = READ_OBSERVED | READ_ADOPTING | READ_HISTORICAL | READ_PENDING;
+import {
+	CHANGE_OBSERVED,
+	READ_ADOPTING,
+	READ_HISTORICAL,
+	READ_OBSERVED,
+	READ_PENDING,
+	READS_SPECIAL,
+	WRITE_GUARDED,
+	WRITE_JOURNALED,
+} from './graph-flags.js';
+export {
+	CHANGE_OBSERVED,
+	READ_ADOPTING,
+	READ_HISTORICAL,
+	READ_OBSERVED,
+	READ_PENDING,
+	READS_SPECIAL,
+	WRITE_GUARDED,
+	WRITE_JOURNALED,
+};
 export let signalMode = 0;
 
 export function setSignalMode(bit: number, on: boolean): void {
