@@ -1190,7 +1190,7 @@ export function createIndependentHydrateActivator(
 	body: ComponentBody,
 ): IndependentHydrateActivator {
 	return (context: IndependentHydrateActivationContext) => {
-		const { captures, element, manifest, signalOwner, initialDocumentSignals } = context;
+		const { captures, element, manifest, hydrated, signalOwner, initialDocumentSignals } = context;
 		// The island appends later intent here until this replay takes it or the
 		// root unmounts. Suspended retries replace the root block, not its owner.
 		let intents: HydrationReplayIntent[] | null =
@@ -1198,48 +1198,51 @@ export function createIndependentHydrateActivator(
 		let rootOwner: RootRenderOwner | undefined;
 		const hold: HydrationReplayHold = () =>
 			intents !== null && rootOwner !== undefined && !rootOwner.disposed ? intents : null;
-		const notify =
-			intents === null
-				? null
-				: (scope: Scope): void => {
-						if (intents === null || scope.block.disposed) return;
-						const retryBatch = suspenseRetryBatchForSubtree(scope.block);
-						if (retryBatch !== null) {
-							// A pending arm can commit before the adopted primary. Keep captured
-							// commands with the reveal, after its controls, refs and effects publish.
-							const effect = scope.effectSlots!.find((entry) => entry.connectedFn === notify)!;
-							(retryBatch.afterCommit ??= []).push(() => {
-								if (intents === null || scope.block.disposed || !effect.active) return;
-								requeuePassiveEffect(scope, effect);
-							});
-							return;
-						}
-						const replays = intents;
-						intents = null;
-						for (const replay of replays) {
-							if (replay.earlyBinding) continue;
-							// A preceding replay may have changed this control's selection meaning.
-							if (!isHydrationSelectionIntentCurrent(replay)) continue;
-							const originalTarget = replay.event.target;
-							// A matching DOM path is not matching intent: a replaced button may
-							// represent a different action even when its markup is identical.
-							if (
-								originalTarget === null ||
-								(originalTarget as Node).nodeType !== 1 ||
-								!element.contains(originalTarget as Node)
-							)
-								continue;
-							const target = originalTarget as Element;
-							target.dispatchEvent(cloneHydrationReplayEvent(replay.event, target));
-						}
-					};
+		// The first commit announces the island, then replays the intent it owes.
+		let notified = false;
+		const notify = (scope: Scope): void => {
+			if (notified || scope.block.disposed) return;
+			const retryBatch = suspenseRetryBatchForSubtree(scope.block);
+			if (retryBatch !== null) {
+				// A pending arm can commit before the adopted primary. Keep the
+				// announcement and captured commands with the reveal, after its
+				// controls, refs and effects publish.
+				const effect = scope.effectSlots!.find((entry) => entry.connectedFn === notify)!;
+				(retryBatch.afterCommit ??= []).push(() => {
+					if (notified || scope.block.disposed || !effect.active) return;
+					requeuePassiveEffect(scope, effect);
+				});
+				return;
+			}
+			notified = true;
+			hydrated();
+			const replays = intents;
+			intents = null;
+			if (replays === null) return;
+			for (const replay of replays) {
+				if (replay.earlyBinding) continue;
+				// A preceding replay may have changed this control's selection meaning.
+				if (!isHydrationSelectionIntentCurrent(replay)) continue;
+				const originalTarget = replay.event.target;
+				// A matching DOM path is not matching intent: a replaced button may
+				// represent a different action even when its markup is identical.
+				if (
+					originalTarget === null ||
+					(originalTarget as Node).nodeType !== 1 ||
+					!element.contains(originalTarget as Node)
+				)
+					continue;
+				const target = originalTarget as Element;
+				target.dispatchEvent(cloneHydrationReplayEvent(replay.event, target));
+			}
+		};
 		// SSR Hydrate owns an outer frame and a try/content pair. Recreate those
 		// owners before the extracted body adopts its own host or authored ranges.
 		const content: ComponentBody = (_props, scope, extra) => {
 			body(captures, scope, extra);
 			// Control adoption runs in the commit queue. Replaying here immediately
 			// after hydrateRoot could let that adoption undo a command's clear.
-			if (notify !== null) useEffect(notify as EffectFn, [scope], HYDRATE_NOTIFY_SLOT);
+			useEffect(notify as EffectFn, [scope], HYDRATE_NOTIFY_SLOT);
 		};
 		const framed: ComponentBody = (_props, scope) => {
 			// This frame stands in for the server's Hydrate instance, whose children
@@ -1267,7 +1270,7 @@ export function createIndependentHydrateActivator(
 			...(signalOwner === undefined ? {} : { signalOwner }),
 			...(initialDocumentSignals === undefined ? {} : { initialDocumentSignals }),
 		});
-		if (notify !== null) {
+		if (intents !== null) {
 			// A root that failed during hydrateRoot owes nothing; never capture for it.
 			if (hold() !== null) holdHydrationReplays(element, hold);
 			const unmount = root.unmount;

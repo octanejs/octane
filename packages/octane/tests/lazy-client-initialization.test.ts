@@ -25,7 +25,10 @@ describe('lazy client initialization', () => {
 		}
 	});
 
-	it('creates one post-paint channel only when passive work is scheduled', () => {
+	// The channel carries the post-paint task after an animation frame. A host
+	// that draws no frames drains passive work on its timer instead and never
+	// opens a port, which in Node would keep the process alive.
+	it('creates one post-paint channel only when a frame delivers passive work', () => {
 		let constructions = 0;
 		const frames: FrameRequestCallback[] = [];
 		class TestMessageChannel {
@@ -39,10 +42,7 @@ describe('lazy client initialization', () => {
 		}
 
 		vi.stubGlobal('MessageChannel', TestMessageChannel);
-		vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-			frames.push(callback);
-			return frames.length;
-		});
+		vi.stubGlobal('requestAnimationFrame', undefined);
 
 		const container = document.createElement('div');
 		document.body.appendChild(container);
@@ -61,15 +61,29 @@ describe('lazy client initialization', () => {
 			flushSync(() => {});
 			expect(constructions).toBe(0);
 
+			// No frames: the passive work drains without a channel.
 			root.render(WithPassiveEffect);
 			flushSync(() => {});
-			expect(constructions).toBe(1);
 			drainPassiveEffects();
+			expect(constructions).toBe(0);
+
+			vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+				frames.push(callback);
+				return frames.length;
+			});
+			root.render(WithoutPassiveEffect);
+			flushSync(() => {});
+			root.render(WithPassiveEffect);
+			flushSync(() => {});
+			expect(constructions).toBe(0);
+			frames.shift()!(performance.now());
+			expect(constructions).toBe(1);
 
 			root.render(WithoutPassiveEffect);
 			flushSync(() => {});
 			root.render(WithPassiveEffect);
 			flushSync(() => {});
+			frames.shift()!(performance.now());
 			expect(constructions).toBe(1);
 		} finally {
 			root.unmount();

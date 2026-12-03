@@ -52,7 +52,7 @@ The complete component surface is:
 | `independent` | `boolean` | Require a compiler-proven standalone widget. Unsupported ownership, captures, or `when` forms (`condition()`, function-form) fail compilation instead of falling back. |
 | `prefetch` | `HydrationPrefetchStrategy \| HydrationPrefetchFunction` | Start loading the split chunk or run custom preparation before hydration. |
 | `fallback` | renderable | Client-only loading UI for a later client mount or suspension. |
-| `onHydrated` | `() => void` | Called once after the child successfully commits on the client. |
+| `onHydrated` | `() => void` | Called once after the child successfully commits on the client. An `independent` boundary dispatches [`octane:hydrated`](#independent) instead. |
 | `children` | renderable | The subtree rendered on the server and deferred on the client. |
 
 `HydrateOptions` is exported from `octane/hydration` for reusable option objects:
@@ -299,6 +299,20 @@ the view's own module, which forwards to the ordinary renderer activator for any
 other component. Captured interactions replay once the program has adopted the
 server DOM. Delegated handlers run without restoring a custom signal owner, so
 keep the view's state in module or document signals.
+
+An independent boundary never calls `onHydrated`, because its parent may never
+run on the client. Instead, the widget dispatches a bubbling `octane:hydrated`
+event on its wrapper. It fires once, after the first commit has run the widget's
+mount effects and before captured input replays. A widget whose first render
+suspends fires it when that render commits; one removed before it commits never
+fires it. Both activation paths fire it, the renderer and a binding program, so
+one document listener observes every widget:
+
+```ts
+document.addEventListener('octane:hydrated', (event) => {
+	recordActivation(event.target as Element, performance.now());
+});
+```
 
 #### Activation pacing
 
@@ -641,7 +655,9 @@ A view's setup may also declare mount-only effects:
 after the commit that adopts or inserts the view and installs its handlers, under
 the program's signal owner. A returned function runs when the view leaves, for
 example when its branch is no longer selected, or when the program is disposed.
-Other hooks remain diagnostics; keep instance state in signals.
+Other hooks remain diagnostics; keep instance state in signals. To observe an
+island's activation from outside the view, listen for
+[`octane:hydrated`](#independent).
 
 Pure projections also accept the canonical `isSignalHandle` import from `octane/signals` and unshadowed `String` and `Math.min` calls. Local `const` event and ref callbacks may be named or aliased in setup; their bodies execute as native adapters, not while preparing presentation values. They cannot be used as eager projections. Named refs preserve dependency-based attachment, but a ref that captures another local callback is unsupported. An explicit component `ref` may forward a ref supplied through props; this does not authorize arbitrary component-prop spreads.
 

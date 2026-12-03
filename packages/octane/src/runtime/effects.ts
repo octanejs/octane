@@ -728,7 +728,6 @@ function initPostAfterPaint(): (generation: number) => void {
 function schedulePostPaint(cb: () => void): void {
 	_postPaintCbs.push(cb);
 	if (_postPaintCbs.length !== 1) return;
-	const postAfterPaint = initPostAfterPaint();
 	const generation = ++_postPaintGeneration;
 	const framesRun = hostFramesRun();
 	// Background tabs and occluded WebViews may never receive an animation
@@ -738,8 +737,10 @@ function schedulePostPaint(cb: () => void): void {
 	if (framesRun) {
 		requestHostFrame(() => {
 			// The installed test clock orders the post-paint task with every other one.
+			// Only a host that draws frames opens the channel: in Node an open port
+			// keeps the process alive, and the timer above already drains there.
 			if (HOST_CLOCK) HOST_CLOCK.schedule(() => drainPostPaint(generation), 0, false);
-			else postAfterPaint(generation);
+			else initPostAfterPaint()(generation);
 		});
 	}
 }

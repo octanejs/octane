@@ -1551,7 +1551,14 @@ export { activations, count$ } from './island-state.tsrx';`,
 		sidecar.remove();
 		const button = host.querySelector('button');
 		assert.equal(button.textContent, '1');
-		const root = await island.api.default({ element, manifest, captures: [], intents: [] });
+		let hydrated = 0;
+		const root = await island.api.default({
+			element,
+			manifest,
+			captures: [],
+			intents: [],
+			hydrated: () => hydrated++,
+		});
 		try {
 			assert.equal(island.api.activations, 1);
 			assert.ok(host.querySelector('button') === button);
@@ -1560,6 +1567,8 @@ export { activations, count$ } from './island-state.tsrx';`,
 			assert.equal(island.api.count$.get(), 3);
 			// The renderer control only proves activation; its commits are scheduled.
 			if (bindings) {
+				// A binding view commits during activation and announces it once.
+				assert.equal(hydrated, 1);
 				assert.equal(button.textContent, '3');
 				assert.equal(host.querySelector('p')?.textContent, 'many');
 			}

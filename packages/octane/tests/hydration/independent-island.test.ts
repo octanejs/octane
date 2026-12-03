@@ -1065,6 +1065,17 @@ export function Counter() @{
 			}).html;
 			document.body.append(host);
 			const serverButton = host.querySelector('button')!;
+			const island = host.querySelector('[data-octane-hydrate-id]')!;
+			// The island announces its first commit once its mount effects have run,
+			// before captured input replays into it.
+			const hydrated: Array<{ target: EventTarget | null; mounted: number; count: number }> = [];
+			host.addEventListener('octane:hydrated', (event) =>
+				hydrated.push({
+					target: event.target,
+					mounted: mounted.mock.calls.length,
+					count: scope.get(count$),
+				}),
+			);
 			const errors: unknown[] = [];
 			const cleanup = bootstrapIndependentHydration(host, {
 				buildId: 'binding-island-build',
@@ -1082,6 +1093,7 @@ export function Counter() @{
 				serverButton.click();
 				await vi.waitFor(() => expect(host.querySelector('p')?.textContent).toBe('many'));
 				expect(serverButton.textContent).toBe('3');
+				expect(hydrated).toEqual([{ target: island, mounted: 1, count: 1 }]);
 				expect(errors).toEqual([]);
 			} finally {
 				cleanup();
@@ -1223,6 +1235,9 @@ export function Answer() @{
 			const first = host.querySelector<HTMLButtonElement>('[data-first]')!;
 			const second = host.querySelector<HTMLButtonElement>('[data-second]')!;
 			expect(host.querySelector('p')!.textContent).toBe('server');
+			// The island announces only the commit that makes it live.
+			let hydrated = 0;
+			host.addEventListener('octane:hydrated', () => hydrated++);
 			const errors: unknown[] = [];
 			let loaded = 0;
 			const cleanup = bootstrapIndependentHydration(host, {
@@ -1243,12 +1258,14 @@ export function Answer() @{
 				second.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 				await settle();
 				expect(events).toEqual([]);
+				expect(hydrated).toBe(0);
 				if (disposed) {
 					cleanup();
 					resolveClient(data);
 					await settle();
 					await settle();
 					expect(events).toEqual([]);
+					expect(hydrated).toBe(0);
 					expect(errors).toEqual([]);
 					return;
 				}
@@ -1259,11 +1276,13 @@ export function Answer() @{
 					expect(host.querySelector('p')!.textContent).toBe('client');
 					expect(first.isConnected).toBe(false);
 					expect(events).toEqual([]);
+					expect(hydrated).toBe(1);
 					host.querySelector<HTMLButtonElement>('[data-first]')!.click();
 					expect(events).toEqual(['first']);
 					return;
 				}
 				await vi.waitFor(() => expect(events).toEqual(['first', 'second']));
+				expect(hydrated).toBe(1);
 				expect(host.querySelector('p')!.textContent).toBe(data);
 				expect(host.querySelector('[data-first]')).toBe(first);
 				first.click();

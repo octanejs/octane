@@ -75,7 +75,7 @@ export function __createBindingIslandActivator(
 	program: CompiledBindingProgram<undefined>,
 ): IndependentHydrateActivator {
 	return (context: IndependentHydrateActivationContext) => {
-		const { element, signalOwner } = context;
+		const { element, hydrated, signalOwner } = context;
 		const root = islandRoot(element, program);
 		// Module signals belong to the document; an island root identity only
 		// wraps that owner for renderer-created instance scopes.
@@ -95,12 +95,15 @@ export function __createBindingIslandActivator(
 		let intents: HydrationReplayIntent[] | null = null;
 		const pending = handle[BINDING_FIRST_COMMIT]?.((activated) => {
 			if (!activated) intents = null;
-			// Replay after the commit that installed the listeners has finished.
+			// Announce and replay after the commit that installed the listeners has
+			// finished, unless the island has unmounted since.
 			else
 				queueMicrotask(() => {
 					const replays = intents;
 					intents = null;
-					if (replays !== null) replay(replays);
+					if (replays === null) return;
+					hydrated();
+					replay(replays);
 				});
 		});
 		// A first preparation that suspended keeps the server DOM without
@@ -108,7 +111,10 @@ export function __createBindingIslandActivator(
 		if (pending) {
 			intents = context.intents.slice();
 			holdHydrationReplays(element, () => intents);
-		} else replay(context.intents);
+		} else {
+			hydrated();
+			replay(context.intents);
+		}
 		return {
 			unmount: () => {
 				intents = null;
