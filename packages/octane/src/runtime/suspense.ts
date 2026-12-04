@@ -57,6 +57,7 @@ import {
 	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
 	SCHEDULED_VISIBILITY_DRIVER,
 	ROOT_ERROR_HANDLERS,
 	reportCaughtError,
@@ -2170,6 +2171,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	}
 	const b = createTryBody(state, bStart, bEnd, armParent);
 	state.block = b;
+	const inhibited = TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+	if (TRANSITION_ROOT_DRIVER && inhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 	try {
 		if (hydration !== null)
 			ensureHydrationSuspense().renderTryBody(hydration, b, state.catchBody !== null);
@@ -2193,6 +2196,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 			}
 			switchToCatch(state, err, true);
 		}
+	} finally {
+		if (TRANSITION_ROOT_DRIVER && inhibited) TRANSITION_ROOT_DRIVER.inhibit(-1);
 	}
 }
 

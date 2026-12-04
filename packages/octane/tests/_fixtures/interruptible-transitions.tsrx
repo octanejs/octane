@@ -1,0 +1,258 @@
+import {
+	memo,
+	startTransition,
+	useDeferredValue,
+	useEffect,
+	useLayoutEffect,
+	useState,
+	useTransition,
+} from 'octane';
+
+function burn(ms: number): void {
+	if (ms <= 0) return;
+	const end = performance.now() + ms;
+	while (performance.now() < end) {
+		// Deterministic CPU work to cross the 5 ms cooperative slice budget.
+	}
+}
+
+export interface SlicedListControls {
+	setUrgent: (value: string) => void;
+	startQuery: (query: string) => void;
+	setItems: (items: Array<{ id: number; label: string }>, transition?: boolean) => void;
+}
+
+interface SlowRowProps {
+	id: number;
+	label: string;
+	workMs: number;
+	failAt?: number | undefined;
+	onRender?: ((id: number, label: string) => void) | undefined;
+}
+
+function SlowRow(props: SlowRowProps) @{
+	if (props.failAt !== undefined && props.id === props.failAt) {
+		throw new Error(`row ${props.id} boom`);
+	}
+	burn(props.workMs);
+	props.onRender?.(props.id, props.label);
+	<li data-id={String(props.id)}>{`${props.label}:${props.id}`}</li>
+}
+
+interface SlowForListProps {
+	items: Array<{ id: number; label: string }>;
+	workMs: number;
+	failAt?: number | undefined;
+	onRender?: ((id: number, label: string) => void) | undefined;
+}
+
+const SlowForList = memo(function SlowForList(props: SlowForListProps) @{
+	<ul data-list="rows">
+		@for (const item of props.items; key item.id) {
+			<SlowRow
+				id={item.id}
+				label={item.label}
+				workMs={props.workMs}
+				failAt={props.failAt}
+				onRender={props.onRender}
+			/>
+		}
+	</ul>
+});
+
+interface SlicedTransitionAppProps {
+	count: number;
+	workMs: number;
+	initialItems?: Array<{ id: number; label: string }>;
+	expose?: (controls: SlicedListControls) => void;
+	onRowRender?: (id: number, label: string) => void;
+	onCommit?: (snapshot: { input: string; query: string; pending: boolean; rows: number }) => void;
+	onEffect?: (query: string) => void;
+}
+
+export function SlicedTransitionApp(props: SlicedTransitionAppProps) @{
+	const [isPending, start] = useTransition();
+	const [input, setInput] = useState('');
+	const [query, setQuery] = useState('');
+	const [items, setItems] = useState<Array<{ id: number; label: string }>>(
+		() => props.initialItems ?? [],
+	);
+
+	props.expose?.({
+		setUrgent: (value: string) => setInput(value),
+		startQuery: (next: string) => {
+			start(() => {
+				setQuery(next);
+				setItems(
+					Array.from({ length: props.count }, (_, id) => ({
+						id,
+						label: next,
+					})),
+				);
+			});
+		},
+		setItems: (nextItems, transition = true) => {
+			if (transition) {
+				start(() => {
+					setQuery(nextItems[0]?.label ?? '');
+					setItems(nextItems);
+				});
+			} else {
+				setQuery(nextItems[0]?.label ?? '');
+				setItems(nextItems);
+			}
+		},
+	});
+
+	useLayoutEffect(() => {
+		props.onCommit?.({ input, query, pending: isPending, rows: items.length });
+	}, null);
+
+	useEffect(() => {
+		props.onEffect?.(query);
+	}, [query]);
+
+	<section>
+		<input
+			id="search"
+			value={input}
+			onInput={(event: Event) => {
+				const next = (event.currentTarget as HTMLInputElement).value;
+				setInput(next);
+				start(() => {
+					setQuery(next);
+					setItems(
+						Array.from({ length: props.count }, (_, id) => ({
+							id,
+							label: next,
+						})),
+					);
+				});
+			}}
+		/>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="query">{query as string}</span>
+		<SlowForList items={items} workMs={props.workMs} onRender={props.onRowRender} />
+	</section>
+}
+
+interface DeferredListAppProps {
+	count: number;
+	workMs: number;
+	expose?: (controls: { setUrgent: (v: string) => void }) => void;
+	onRowRender?: (id: number, label: string) => void;
+	onCommit?: (snapshot: { input: string; deferred: number }) => void;
+}
+
+export function DeferredListApp(props: DeferredListAppProps) @{
+	const [input, setInput] = useState('');
+	const deferredCount = useDeferredValue(props.count, 0);
+	const items = Array.from({ length: deferredCount }, (_, id) => ({ id, label: 'def' }));
+
+	props.expose?.({ setUrgent: setInput });
+
+	useLayoutEffect(() => {
+		props.onCommit?.({ input, deferred: deferredCount });
+	}, null);
+
+	<section>
+		<input
+			id="deferred-input"
+			value={input}
+			onInput={(event: Event) => setInput((event.currentTarget as HTMLInputElement).value)}
+		/>
+		<span id="deferred-count">{String(deferredCount)}</span>
+		<SlowForList items={items} workMs={props.workMs} onRender={props.onRowRender} />
+	</section>
+}
+
+interface SlowCardProps {
+	id: number;
+	label: string;
+	workMs: number;
+	onRender?: ((id: number) => void) | undefined;
+}
+
+function SlowCard(props: SlowCardProps) @{
+	burn(props.workMs);
+	props.onRender?.(props.id);
+	<div data-card={String(props.id)}>{`${props.label}#${props.id}`}</div>
+}
+
+interface ComponentTreeAppProps {
+	workMs: number;
+	expose?: (setLabel: (next: string) => void) => void;
+	onCardRender?: (id: number) => void;
+	onCommit?: (label: string) => void;
+}
+
+export function ComponentTreeApp(props: ComponentTreeAppProps) @{
+	const [label, setLabel] = useState('init');
+	props.expose?.((next: string) => startTransition(() => setLabel(next)));
+
+	useLayoutEffect(() => {
+		props.onCommit?.(label);
+	}, null);
+
+	<section>
+		<span id="tree-label">{label as string}</span>
+		@if (label !== 'init') {
+			<div id="cards">
+				<SlowCard id={0} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={1} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={2} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={3} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={4} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={5} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={6} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+				<SlowCard id={7} label={label} workMs={props.workMs} onRender={props.onCardRender} />
+			</div>
+		}
+	</section>
+}
+
+interface GuardedSlicedListProps {
+	count: number;
+	workMs: number;
+	failAt: number;
+	expose?: ((trigger: (label: string) => void) => void) | undefined;
+	onRowRender?: ((id: number) => void) | undefined;
+}
+
+function GuardedListInner(props: GuardedSlicedListProps) @{
+	const [label, setLabel] = useState('');
+	props.expose?.((next: string) => startTransition(() => setLabel(next)));
+	const items = label === '' ? [] : Array.from({ length: props.count }, (_, id) => ({ id, label }));
+	<SlowForList
+		items={items}
+		workMs={props.workMs}
+		failAt={props.failAt}
+		onRender={(id) => props.onRowRender?.(id)}
+	/>
+}
+
+export function GuardedSlicedListApp(props: GuardedSlicedListProps) @{
+	@try {
+		<GuardedListInner
+			count={props.count}
+			workMs={props.workMs}
+			failAt={props.failAt}
+			expose={props.expose}
+			onRowRender={props.onRowRender}
+		/>
+	} @catch (error) {
+		<p id="caught">{(error as Error).message}</p>
+	}
+}
+
+export function UrgentPeerApp(props: {
+	expose: (setCount: (n: number) => void) => void;
+	onCommit: (n: number) => void;
+}) @{
+	const [count, setCount] = useState(0);
+	props.expose(setCount);
+	useLayoutEffect(() => {
+		props.onCommit(count);
+	}, null);
+	<output id="peer">{String(count)}</output>
+}

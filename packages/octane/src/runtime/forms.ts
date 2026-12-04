@@ -10,6 +10,7 @@ import {
 	_delegated,
 	_delegatedCapture,
 	_dispatchDepth,
+	runInDispatch,
 } from './events.js';
 import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout, clearHostTimeout } from '../host-task.js';
@@ -19,9 +20,7 @@ import { nativeBatchHooks } from '../signals/read-protocol.js';
 import { hasHydrationControlSignalWriter } from '../signals/early-values.js';
 import type { Scope } from './types.js';
 import {
-	TRANSITION_TASK_DRIVER,
 	PRESENTATION_HYDRATION_DRIVER,
-	noop,
 	queueControlledCommit,
 	queueDevFormCheck,
 	armControlledBase,
@@ -29,15 +28,13 @@ import {
 	TRANSITION_JOURNAL,
 } from './drivers.js';
 import {
-	VIEW_TRANSITION_DRIVER,
 	DEFERRED_LAYOUT_DRIVER,
 	QUEUE,
 	inFlush,
 	ROOT_RENDER_TRANSACTIONS,
-	flush,
-	flushSync,
+	flushDiscrete,
 } from './engine.js';
-import { hasPendingWork } from './effects.js';
+import { hasScheduledWork } from './effects.js';
 import { CURSOR } from './hydration.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { DIRECT_SIGNAL_BINDING, type DirectSignalBinding } from './signal-bindings.js';
@@ -68,20 +65,15 @@ export function maybeFlushDiscrete(type: DelegatedEventType): void {
 		// compares the DOM against the values the handlers just rendered. Signal
 		// writes from an event a graph subscriber dispatched still wait in the
 		// graph's queue; admit their renders first.
-		if (nativeBatchHooks) nativeBatchHooks.present();
-		if (!inFlush && hasPendingWork()) {
+		if (nativeBatchHooks) runInDispatch(nativeBatchHooks.present);
+		if (!inFlush && hasScheduledWork()) {
 			// Native events can fire from commit-phase DOM mutations or effects.
 			// The ambient flush already owns their updates; calling public flushSync
 			// here would only hit its reentrancy backstop and emit a spurious warning.
-			// A transition-only queue in an app armed for ViewTransition must reach the
-			// regular flush controller. flushSync deliberately skips animations; using
-			// it here meant the canonical onInput={() => startTransition(...)} pattern
-			// could never call document.startViewTransition. flush() also knows how to
-			// leave a second transition queued while an earlier one is still in flight.
-			// Transitions waiting for their task commit here too, before the restore.
-			if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.adopt(true);
-			if (VIEW_TRANSITION_DRIVER && VIEW_TRANSITION_DRIVER.queueAllTransition()) flush();
-			else flushSync(noop);
+			// Flush urgent/scheduled work synchronously before controlled restoration
+			// while keeping waiting or paused transitions on their async host task so
+			// controlled inputs stay responsive during long transitions.
+			flushDiscrete();
 		}
 		// The restore runs even when NO work was scheduled — a rejected/unheard
 		// edit (no onInput, or an Object.is-equal setState) schedules nothing and

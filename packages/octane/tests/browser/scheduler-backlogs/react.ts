@@ -2,6 +2,7 @@ import {
 	createElement as h,
 	startTransition,
 	useActionState,
+	useTransition,
 	useLayoutEffect,
 	useState,
 	useEffect,
@@ -11,6 +12,7 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+	EXPECTED_INPUT,
 	burn,
 	commit,
 	completeSource,
@@ -75,6 +77,34 @@ const Slow = memo(function Slow({ value }: { value: number }) {
 	useEffect(effect);
 	return h('output', { id: 'result' }, String(value));
 });
+function SlowRow({ index, label }: { index: number; label: string }) {
+	burn(workMs);
+	return h('li', null, `${label}:${index}`);
+}
+const SlowDeferredList = memo(function SlowDeferredList({ value }: { value: number }) {
+	useLayoutEffect(() => {
+		if (value) {
+			observe(value);
+			completeSource();
+		}
+		commit(value);
+	});
+	useEffect(effect);
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, String(value)),
+		h(
+			'ul',
+			{ id: 'rows' },
+			value
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: String(value) }),
+					)
+				: null,
+		),
+	);
+});
 function Deferred() {
 	const [value, setValue] = useState(0);
 	const deferred = useDeferredValue(value);
@@ -86,10 +116,73 @@ function Deferred() {
 				void (cold ? task() : Promise.resolve()).then(() => setValue(count));
 			},
 		}),
-		h(Slow, { value: deferred }),
+		scenario === 'deferred-list'
+			? h(SlowDeferredList, { value: deferred })
+			: h(Slow, { value: deferred }),
+	);
+}
+const SlowQueryList = memo(function SlowQueryList({ query }: { query: string }) {
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, query ? String(count) : '0'),
+		h('output', { id: 'query-output' }, query),
+		h(
+			'ul',
+			{ id: 'rows' },
+			query
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: query }),
+					)
+				: null,
+		),
+	);
+});
+let observedTransitionFinal = false;
+function TransitionList() {
+	const [draft, setDraft] = useState('');
+	const [query, setQuery] = useState('');
+	const [isPending, start] = useTransition();
+	useLayoutEffect(() => {
+		const complete = query === EXPECTED_INPUT && !isPending;
+		if (complete && !observedTransitionFinal) {
+			observedTransitionFinal = true;
+			observe(count);
+			completeSource();
+		}
+		commit(query ? count : 0, isPending, complete);
+	});
+	useEffect(effect);
+	return h(
+		'main',
+		null,
+		h(
+			'section',
+			null,
+			h('input', {
+				id: 'draft',
+				value: draft,
+				onInput: (event: FormEvent<HTMLInputElement>) => {
+					const next = input(event.nativeEvent, () => {});
+					setDraft(next);
+					start(() => setQuery(next));
+				},
+			}),
+			h('output', { id: 'draft-output' }, draft),
+		),
+		h('span', { id: 'pending' }, String(isPending)),
+		h(SlowQueryList, { query }),
 	);
 }
 const root = createRoot(document.querySelector('#root')!);
-root.render(h(scenario === 'deferred' ? Deferred : App));
+root.render(
+	h(
+		scenario === 'deferred' || scenario === 'deferred-list'
+			? Deferred
+			: scenario === 'transition-list'
+				? TransitionList
+				: App,
+	),
+);
 window.__schedulerDispose = () => root.unmount();
 state.readyAt = performance.now();
