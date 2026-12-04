@@ -1064,6 +1064,16 @@ function emitInferredDependencies(dependencies, st) {
 		.join(', ');
 }
 
+// An inferred memo in a native-read module also tracks the signals it reads.
+function emitNativeInferredMemo(node, st) {
+	if (node._octaneNativeInferredMemo !== true) return;
+	st.edits.push({
+		pos: node.callee.start,
+		end: node.callee.end,
+		text: requireParallelHelper(st, 'nativePuMemo'),
+	});
+}
+
 // A null inference runs the hook on every render.
 function inferredDependencyText(inferred, st) {
 	return inferred.dependencies === null
@@ -1158,6 +1168,7 @@ function walk(node, owner, st) {
 		if (st.manualSlots && inferred !== undefined) {
 			// A Strong hand-slotted call keeps its authored slot arguments and
 			// receives only the list its omitted or `undefined` argument stands for.
+			emitNativeInferredMemo(node, st);
 			const deps = inferredDependencyText(inferred, st);
 			const argument = node.arguments[inferred.depsIndex];
 			st.edits.push(
@@ -1176,13 +1187,7 @@ function walk(node, owner, st) {
 					? node.callee.name
 					: `${node.callee?.object?.name || 'octane'}.${imported}`;
 			const sym = allocHookSymbol(st, owner, local, imported, node);
-			if (node._octaneNativeInferredMemo === true) {
-				st.edits.push({
-					pos: node.callee.start,
-					end: node.callee.end,
-					text: requireParallelHelper(st, 'nativePuMemo'),
-				});
-			}
+			emitNativeInferredMemo(node, st);
 			if (
 				SPREAD_PATH_SLOT_HOOKS.has(imported) &&
 				node.arguments.some((arg) => arg.type === 'SpreadElement')
