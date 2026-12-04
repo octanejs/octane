@@ -803,7 +803,7 @@
     {
       "path": "src/autocomplete/root/AutocompleteRoot.tsrx",
       "origin": "adapted",
-      "sha256": "feaba1ae1d099df190c4ad7e727622031273f983bd17fc3c3526634662d2104a",
+      "sha256": "1a3c5ce2dfa0ed640ab79209d69d6b0c1d0916ea078f0acac4dd9635b3c3026f",
       "packageName": "@base-ui/react"
     },
     {
@@ -1055,7 +1055,7 @@
     {
       "path": "src/combobox/chips/ComboboxChips.tsrx",
       "origin": "adapted",
-      "sha256": "2afd93cb03ebf218c05f1622a5fe145031a13dadf802627f5f55349247418fa6",
+      "sha256": "5ca5b0522611149a23b1a762f72ae7506e13b769082fa8759dd8268f57201ed5",
       "packageName": "@base-ui/react"
     },
     {
@@ -1091,7 +1091,7 @@
     {
       "path": "src/combobox/group-label/ComboboxGroupLabel.tsrx",
       "origin": "adapted",
-      "sha256": "755554f0a4a985f5afa81b3fcb31b1f44e4da8cf80274b4cd246289468bf5845",
+      "sha256": "dec8f9a374b8b4e25ffcbe03e0d32d4bf8e43fce2b95cd08f61c6bfd3d0335f0",
       "packageName": "@base-ui/react"
     },
     {
@@ -1151,7 +1151,7 @@
     {
       "path": "src/combobox/item/ComboboxItem.tsrx",
       "origin": "adapted",
-      "sha256": "1d70364599ba00b96fd2f29e9317471843bc78b1b19cf4b40c38e2cd2d6e80e1",
+      "sha256": "c4e6374a43ce7497a970814aa974848a3fce01be6adffb285a7e59b21d57ebe2",
       "packageName": "@base-ui/react"
     },
     {
@@ -1187,7 +1187,7 @@
     {
       "path": "src/combobox/popup/ComboboxPopup.tsrx",
       "origin": "adapted",
-      "sha256": "6f0fe59317931ffdba0f85c88ce120289c2c2092eb2d77d317fd94f64d111c73",
+      "sha256": "6d7931fa7cfc842863946813343bd9b68a44cf7238aad66dcd07c716a451b6fd",
       "packageName": "@base-ui/react"
     },
     {
@@ -1205,7 +1205,7 @@
     {
       "path": "src/combobox/positioner/ComboboxPositioner.tsrx",
       "origin": "adapted",
-      "sha256": "03467eda82aa638ed1cdaf4ae14aa5ba8111b190ade1d82289b3af904c061d6f",
+      "sha256": "8f43d178b9189e36f07edd625fd66b067691657f7e426bfe4096e1fea80454ac",
       "packageName": "@base-ui/react"
     },
     {
@@ -1217,7 +1217,7 @@
     {
       "path": "src/combobox/root/AriaCombobox.tsrx",
       "origin": "adapted",
-      "sha256": "7b2130233471e9dab0023236d580e195f153e61d971caee04f3c530e38397e4f",
+      "sha256": "bf1905fbbc0a8130caa021eb404d3f1472e5c6b20f74f70c64d2dc10d90a8d00",
       "packageName": "@base-ui/react"
     },
     {
@@ -1319,7 +1319,7 @@
     {
       "path": "src/combobox/utils/useInitialLiveRegionTextMutation.ts",
       "origin": "adapted",
-      "sha256": "a16dccd23b97ee85512f6065d7a67cfb34bb86ba9d0835e124f972a44450b57d",
+      "sha256": "5a016f2f235ef230b3e1825c31733277e22b4e8cea36b496f16c33d4a4a1ee46",
       "packageName": "@base-ui/react"
     },
     {

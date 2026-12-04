@@ -37,6 +37,11 @@
       "reason": "Exercises Octane diagnostics and is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/combobox.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Pins the multiple Combobox hidden form inputs through Octane's Strong rewrite to a keyed list and is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/context-menu.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises Octane component integration and is not counted as React parity."

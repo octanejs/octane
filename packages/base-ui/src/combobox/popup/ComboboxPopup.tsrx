@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import type { InteractionType } from '@octanejs/base-ui-utils/useEnhancedClickHandler';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { FloatingFocusManager } from '../../floating-ui-react';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -58,13 +57,13 @@ export const ComboboxPopup = function ComboboxPopup(
 	const empty = useListEmpty();
 	const popupId = elementProps.id ?? (inputInsidePopup ? getComboboxPopupId(rootId) : undefined);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Prefer the rendered DOM id, which a `render` prop element or function may override.
 		store.set('popupId', store.context.popupRef.current?.id || popupId);
 		return () => {
 			store.set('popupId', undefined);
 		};
-	}, [store, popupId]);
+	});
 
 	useOpenChangeComplete({
 		open,

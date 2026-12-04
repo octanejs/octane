@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
 import {
@@ -108,9 +107,9 @@ export const ComboboxPositioner = function ComboboxPositioner(
 		empty,
 	};
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		store.set('popupSide', positioning.side);
-	}, [store, positioning.side]);
+	});
 
 	const setPositionerElement = useStableCallback((element) => {
 		store.set('positionerElement', element);

@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useOnFirstRender } from '@octanejs/base-ui-utils/useOnFirstRender';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
@@ -991,63 +990,54 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 		},
 	});
 
-	React.useImperativeHandle(props.actionsRef, () => ({ unmount: handleUnmount }), [handleUnmount]);
+	React.useImperativeHandle(props.actionsRef, () => ({ unmount: handleUnmount }));
 
-	useIsoLayoutEffect(
-		function syncSelectedIndex() {
-			const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
-			previousCloseQueryRef.current = closeQuery;
+	React.useLayoutEffect(function syncSelectedIndex() {
+		const closeQueryReleased = previousCloseQueryRef.current !== null && closeQuery === null;
+		previousCloseQueryRef.current = closeQuery;
 
-			// Closing indexes against the frozen filtered list. Reopening releases that query, so its
-			// rendered coordinates must be synchronized again even though the popup is already open.
-			if (open && (!closeQueryReleased || !hasItems)) {
-				return;
-			}
+		// Closing indexes against the frozen filtered list. Reopening releases that query, so its
+		// rendered coordinates must be synchronized again even though the popup is already open.
+		if (open && (!closeQueryReleased || !hasItems)) {
+			return;
+		}
 
-			// State-driven (not tied to the internal event path) so controlled closes
-			// also clear a pointerdown that never received a matching item mouseup.
-			if (!open) {
-				pointerDownItemRef.current = null;
-			}
+		// State-driven (not tied to the internal event path) so controlled closes
+		// also clear a pointerdown that never received a matching item mouseup.
+		if (!open) {
+			pointerDownItemRef.current = null;
+		}
 
-			if (selectionMode === 'none') {
-				return;
-			}
+		if (selectionMode === 'none') {
+			return;
+		}
 
-			// Without `items`, look the selection up in the live registry of mounted item
-			// values (the list stays mounted while closed when closed-state features need
-			// it — trigger interaction and rendered-label autofill force-mount it). Mounted
-			// items re-assert the index themselves when their registration moves; when
-			// nothing is mounted the lookup resolves to `null` and each item re-registers
-			// the index on the next open.
-			// Keep the selected index in the coordinates of the list that is actually rendered.
-			const registry: readonly any[] = hasItems ? flatFilteredValues : valuesRef.current;
+		// Without `items`, look the selection up in the live registry of mounted item
+		// values (the list stays mounted while closed when closed-state features need
+		// it — trigger interaction and rendered-label autofill force-mount it). Mounted
+		// items re-assert the index themselves when their registration moves; when
+		// nothing is mounted the lookup resolves to `null` and each item re-registers
+		// the index on the next open.
+		// Keep the selected index in the coordinates of the list that is actually rendered.
+		const registry: readonly any[] = hasItems ? flatFilteredValues : valuesRef.current;
 
-			setIndices({
-				selectedIndex: findSelectionIndex(registry, selectedValue, isItemEqualToValue, multiple),
-			});
-		},
-		[
-			open,
-			closeQuery,
-			selectedValue,
-			selectionMode,
-			multiple,
-			hasItems,
-			flatFilteredValues,
-			isItemEqualToValue,
-			setIndices,
-		],
-	);
+		setIndices({
+			selectedIndex: findSelectionIndex(registry, selectedValue, isItemEqualToValue, multiple),
+		});
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (items) {
 			valuesRef.current = flatFilteredValues;
 			listRef.current.length = flatFilteredValues.length;
 		}
-	}, [items, flatFilteredValues]);
+	});
 
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the highlight sync
+	// reads the store when it runs, which inference would make an input, and its array lists the
+	// active index and the query as trigger-only values. The body runs as an Effect Event, and the
+	// effect re-runs on the values upstream's array lists.
+	const syncHighlight = React.useEffectEvent(() => {
 		const pendingHighlight = pendingQueryHighlightRef.current;
 		if (pendingHighlight) {
 			// A directly rendered list remains visible when the popup state is closed, while a
@@ -1165,22 +1155,25 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 		if (lastHighlightRef.current.index !== storeActiveIndex || !isSameItem) {
 			emitHighlight(itemValue, storeActiveIndex, REASONS.none);
 		}
-	}, [
-		activeIndex,
-		autoHighlightMode,
-		emitHighlight,
-		hasFilteredItemsProp,
-		hasItems,
-		flatFilteredValues,
-		inline,
-		open,
-		store,
-		// Reruns the effect when the query changes without affecting the deps above, such as
-		// clearing the input when no items are filtered out (individually rendered items).
-		inputValue,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		void activeIndex;
+		void autoHighlightMode;
+		void emitHighlight;
+		void hasFilteredItemsProp;
+		void hasItems;
+		void flatFilteredValues;
+		void inline;
+		void open;
+		void store;
+		// Reruns the effect when the query changes without affecting the reads above, such as
+		// clearing the input when no items are filtered out (individually rendered items).
+		void inputValue;
+		syncHighlight();
+	});
+
+	React.useLayoutEffect(() => {
 		if (selectionMode === 'none') {
 			setFilled(String(inputValue) !== '');
 			return;
@@ -1188,7 +1181,7 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 		setFilled(
 			multiple ? Array.isArray(selectedValue) && selectedValue.length > 0 : selectedValue != null,
 		);
-	}, [setFilled, selectionMode, inputValue, selectedValue, multiple]);
+	});
 
 	// Ensures that the active index is not set to 0 when the list is empty.
 	// This avoids needing to press ArrowDown twice under certain conditions.
@@ -1196,7 +1189,7 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 		if (hasItems && autoHighlightMode && flatFilteredValues.length === 0) {
 			setIndices({ activeIndex: null });
 		}
-	}, [hasItems, autoHighlightMode, flatFilteredValues.length, setIndices]);
+	});
 
 	function handleQueryChanged() {
 		if (
@@ -1487,18 +1480,22 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 		hasInputValue,
 	};
 
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the synced values
+	// are memoized on their values, which is what upstream's spread array compared, and the effect
+	// reads that memo and `inputInsidePopup` through `store.select`.
+	const syncedStoreValues = React.useMemo(() => syncedValues, Object.values(syncedValues));
+	React.useLayoutEffect(() => {
 		// `inputOwnsFormValue` is derived here rather than during render because `ComboboxInput`
 		// writes it from a ref callback earlier in the same commit, and it has to land in this same
 		// `update` so subscribers never observe an intermediate snapshot. That is also why
 		// `store.useSyncedValues` can't be used yet: it would need a second write. The dependencies
 		// are derived from `syncedValues` so a newly synchronized field can't be forgotten here.
 		store.update({
-			...syncedValues,
-			inputOwnsFormValue: selectionMode === 'none' && (inlineProp || !store.state.inputInsidePopup),
+			...syncedStoreValues,
+			inputOwnsFormValue:
+				selectionMode === 'none' && (inlineProp || !store.select('inputInsidePopup')),
 		});
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [store, ...Object.values(syncedValues)]);
+	});
 
 	const hiddenInputRef = useMergedRefs(inputRefProp, validation.inputRef);
 
@@ -1523,25 +1520,19 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 	const hiddenInputName =
 		multiple || (selectionMode === 'none' && inputOwnsFormValue) ? undefined : name;
 
-	const hiddenInputs = React.useMemo(() => {
-		if (!multiple || !Array.isArray(selectedValue) || !name) {
-			return null;
-		}
-
-		return selectedValue.map((value: Value) => {
-			const currentSerializedValue = stringifyAsValue(value, itemToStringValue);
-			return (
-				<input
-					key={currentSerializedValue}
-					type="hidden"
-					form={form}
-					name={name}
-					value={currentSerializedValue}
-					disabled={disabled}
-				/>
-			);
-		});
-	}, [multiple, selectedValue, form, name, itemToStringValue, disabled]);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the hidden inputs of a
+	// multiple combobox render as a keyed list. Strong rejects mapping an array to JSX.
+	const hiddenValues =
+		multiple && Array.isArray(selectedValue) && name
+			? selectedValue.map((value: Value) => stringifyAsValue(value, itemToStringValue))
+			: null;
+	const hiddenInputs = hiddenValues && (
+		<>
+			@for (const serialized of hiddenValues; key serialized) {
+				<input type="hidden" form={form} name={name} value={serialized} disabled={disabled} />
+			}
+		</>
+	);
 
 	const children = (
 		<React.Fragment>
@@ -1634,7 +1625,6 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 				style={hiddenInputName ? visuallyHiddenInput : visuallyHidden}
 				tabIndex={-1}
 				aria-hidden
-				suppressHydrationWarning
 			/>
 			{hiddenInputs}
 		</React.Fragment>

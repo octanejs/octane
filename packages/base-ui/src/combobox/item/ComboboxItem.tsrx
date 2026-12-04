@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import * as ReactDOM from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import {
 	useComboboxRootContext,
 	useComboboxHasItemsContext,
@@ -79,7 +78,7 @@ function ComboboxItemInner(props: ComboboxItemInnerProps) {
 	const id = rootId != null && hasRegistered ? `${rootId}-${index}` : undefined;
 	const selected = matchesSelectedValue && selectable;
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const shouldRun = hasRegistered && (virtualized || indexProp != null);
 		if (!shouldRun) {
 			return undefined;
@@ -91,9 +90,9 @@ function ComboboxItemInner(props: ComboboxItemInnerProps) {
 		return () => {
 			delete list[index];
 		};
-	}, [hasRegistered, virtualized, index, indexProp, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!hasRegistered || hasItems) {
 			return undefined;
 		}
@@ -104,9 +103,9 @@ function ComboboxItemInner(props: ComboboxItemInnerProps) {
 		return () => {
 			delete visibleValues[index];
 		};
-	}, [hasRegistered, hasItems, index, itemValue, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!hasRegistered || hasItems) {
 			return;
 		}
@@ -114,10 +113,10 @@ function ComboboxItemInner(props: ComboboxItemInnerProps) {
 		// Runs while closed as well (the list can stay mounted via `keepMounted` or a
 		// force-mount) so the index tracks the item's composite position, keeping features
 		// like closed-trigger typeahead in sync when the rendered order changes.
-		const selectedValue = store.state.selectedValue;
+		const selectedValue = store.select('selectedValue');
 
-		let nextIndex = store.state.selectedIndex;
-		if (store.state.selectionMode === 'multiple' && Array.isArray(selectedValue)) {
+		let nextIndex = store.select('selectedIndex');
+		if (store.select('selectionMode') === 'multiple' && Array.isArray(selectedValue)) {
 			nextIndex = resolveSelectedIndex(
 				index,
 				itemValue,
@@ -130,7 +129,7 @@ function ComboboxItemInner(props: ComboboxItemInnerProps) {
 			nextIndex = index;
 		}
 		store.set('selectedIndex', nextIndex);
-	}, [hasRegistered, hasItems, store, index, itemValue, isItemEqualToValue]);
+	});
 
 	const { getButtonProps, buttonRef } = useButton({
 		disabled,

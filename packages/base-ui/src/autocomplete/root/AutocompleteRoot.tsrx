@@ -52,14 +52,26 @@ export function AutocompleteRoot<ItemValue>(
 	// Mirror the typed value for uncontrolled usage so we can compose the temporary
 	// inline input value.
 	const isControlled = value !== undefined;
-	const [internalValue, setInternalValue] = React.useState(defaultValue ?? '');
-	const [inlineInputValue, setInlineInputValue] = React.useState('');
-
+	const [internalValue, setInternalValue] = React.useState(() => defaultValue ?? '');
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the inline value
+	// clears when `value`, `isControlled`, or `enableInline` changes while it shouldn't apply,
+	// through linked state instead of an effect. Upstream's effect also cleared the inline value
+	// that the commit's own automatic highlight set, so the inputs that effect last ran with are
+	// recorded where it ran, and `handleItemHighlighted` skips an automatic highlight until they
+	// catch up.
+	const committedInlineInputsRef = React.useRef<readonly [unknown, boolean] | null>(null);
 	React.useEffect(() => {
-		if (isControlled || !enableInline) {
-			setInlineInputValue('');
-		}
-	}, [value, isControlled, enableInline]);
+		committedInlineInputsRef.current = [value, enableInline];
+	});
+	const [inlineInputValue, setInlineInputValue] = React.useLinkedState(
+		[value, isControlled, enableInline] as const,
+		(source, previous: { value: string } | undefined) =>
+			source[1] || !source[2] || previous === undefined ? '' : previous.value,
+		{
+			sourceEqual: (previous, next) =>
+				previous[0] === next[0] && previous[1] === next[1] && previous[2] === next[2],
+		},
+	);
 
 	// Compose the input value shown to the user: inline value takes precedence when present.
 	let resolvedInputValue: typeof value;
@@ -92,6 +104,18 @@ export function AutocompleteRoot<ItemValue>(
 		props.onItemHighlighted?.(highlightedValue, eventDetails);
 
 		if (eventDetails.reason === REASONS.pointer) {
+			return;
+		}
+
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: an automatic
+		// highlight in the commit that changes these inputs is the one upstream's reset effect cleared.
+		const committed = committedInlineInputsRef.current;
+		if (
+			isControlled &&
+			eventDetails.reason === REASONS.none &&
+			(committed === null || committed[0] !== value || committed[1] !== enableInline)
+		) {
+			setInlineInputValue('');
 			return;
 		}
 
