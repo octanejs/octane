@@ -1,5 +1,5 @@
 import type * as React from 'octane';
-import type { FloatingNodeType, FloatingEvents } from '../types';
+import type { FloatingContext, FloatingNodeType, FloatingEvents } from '../types';
 import { createEventEmitter } from '../utils/createEventEmitter';
 
 /**
@@ -11,8 +11,28 @@ export class FloatingTreeStore {
 
 	public readonly events: FloatingEvents = createEventEmitter();
 
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-floating-tree]: each node's
+	// floating context, by node id. `useFloating` sets it when its context changes, and a node that
+	// registers later picks it up here instead of waiting for upstream's every-commit write.
+	private readonly contexts = new Map<string, FloatingContext>();
+
 	public addNode(node: FloatingNodeType) {
+		const context = node.id === undefined ? undefined : this.contexts.get(node.id);
+		if (context) {
+			node.context = context;
+		}
 		this.nodesRef.current.push(node);
+	}
+
+	public setNodeContext(id: string, context: FloatingContext) {
+		this.contexts.set(id, context);
+		const node = this.nodesRef.current.find((n) => n.id === id);
+		if (node) {
+			node.context = context;
+		}
+		return () => {
+			this.contexts.delete(id);
+		};
 	}
 
 	public removeNode(node: FloatingNodeType) {

@@ -46,4 +46,22 @@ describe('@octanejs/base-ui — Tooltip delay grouping', () => {
 
 		m.unmount();
 	});
+
+	// @parity-case ordinary:base-ui-strong-floating-portal-delay
+	it('opens the tooltip that takes over from an open one in the instant phase', async () => {
+		const m = mount(TooltipsWithoutProvider);
+		await settle();
+
+		hover(m, '.tip-a');
+		await settle();
+		expect(m.container.querySelector('.pop-a')?.hasAttribute('data-instant')).toBe(false);
+
+		// Taking over from an open tooltip skips the open animation: the group puts B in its
+		// instant phase, which the popup exposes as `data-instant`.
+		hover(m, '.tip-b');
+		await settle();
+		expect(m.container.querySelector('.pop-b')?.getAttribute('data-instant')).toBe('delay');
+
+		m.unmount();
+	});
 });
