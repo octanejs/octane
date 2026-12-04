@@ -256,23 +256,27 @@
   },
   {
     "id": "react-case-v1:d3d083554679655efe28",
-    "classification": "conformance",
-    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx"
+    "classification": "unsupported",
+    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx",
+    "rationale": "getReactElementRef is not exported: Base UI's render takes only a function, so nothing reads a ref off an element."
   },
   {
     "id": "react-case-v1:055f2f861c8cceb4184c",
-    "classification": "conformance",
-    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx"
+    "classification": "unsupported",
+    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx",
+    "rationale": "getReactElementRef is not exported: Base UI's render takes only a function, so nothing reads a ref off an element."
   },
   {
     "id": "react-case-v1:21e745d8c1ab26104148",
-    "classification": "conformance",
-    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx"
+    "classification": "unsupported",
+    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx",
+    "rationale": "getReactElementRef is not exported: Base UI's render takes only a function, so nothing reads a ref off an element."
   },
   {
     "id": "react-case-v1:c3046211e28a5be134ec",
-    "classification": "conformance",
-    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx"
+    "classification": "unsupported",
+    "localEvidence": "tests/upstream/src/getReactElementRef.test.tsx",
+    "rationale": "getReactElementRef is not exported: Base UI's render takes only a function, so nothing reads a ref off an element."
   },
   {
     "id": "react-case-v1:c93d00b89bcd52bfc991",

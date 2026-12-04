@@ -15,7 +15,6 @@
         "src/formatNumber.ts",
         "src/generateId.ts",
         "src/getDefaultFormSubmitter.ts",
-        "src/getReactElementRef.ts",
         "src/inertValue.ts",
         "src/isElementDisabled.ts",
         "src/isMouseWithinBounds.ts",
@@ -129,12 +128,6 @@
       "path": "src/getDefaultFormSubmitter.ts",
       "origin": "adapted",
       "sha256": "ee452e8c7861c87a51358a7bf4cff21b759dd41e2ddac09cc9e8e54bd97ac667",
-      "packageName": "@base-ui/utils"
-    },
-    {
-      "path": "src/getReactElementRef.ts",
-      "origin": "adapted",
-      "sha256": "f9870d241183aee1c7ec203a16c558b75f9dc6faf4cb2285ba4d0c5ba5d34e08",
       "packageName": "@base-ui/utils"
     },
     {

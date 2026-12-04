@@ -1,7 +1,6 @@
 {
   "version": 1,
   "exceptions": [
-    "src/getReactElementRef.ts",
     "src/store/StoreInspector.tsrx",
     "tests/fixtures/id.tsrx",
     "tests/fixtures/stable-callback.tsrx",

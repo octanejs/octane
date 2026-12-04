@@ -179,7 +179,7 @@ The redesign patterns, and the Strong form of each:
 | JSX as configuration, read by walking `children` | remix-router `<Routes>`, wouter `<Switch>`, aria collection builders, visx xychart, recharts children walk, i18next `<Trans>` | Data APIs (route objects, an `items` prop with a row render function), or children that register through context when they mount |
 | Element-valued options (`tick={<Tick />}`) | recharts tick/label/dot/shape, streamdown overrides, html-react-parser `replace`, testing-library `render(ui)` | The function form only. recharts already accepts a function for each option, and testing-library can take a component and props, as `root.render(App, props)` does |
 | Per-child portals | zag `Portal` | One portal around all children |
-| Renderability guards only | sonner, drei, puck, base-ui-utils, content-loader, react-map-gl | A type-level split or `children != null`. These are small |
+| Renderability guards only | sonner, drei, puck, base-ui-utils, content-loader, react-map-gl | A type-level split or `children != null`. These are small. base-ui-utils removed its one guard, `getReactElementRef`, whose only caller was the element form of base-ui's `render` |
 
 Radix's `asChild` is the case most applications meet. `Slot` clones its single
 child with merged props and a composed ref (`packages/radix/src/Slot.ts`).
