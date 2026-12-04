@@ -206,6 +206,9 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 					document.querySelector('.result')?.textContent,
 				outputs: Array.from(document.querySelectorAll('.result'), (node) => node.textContent),
 				pending: document.querySelector('#pending')?.textContent,
+				queryOutput: document.querySelector('#query-output')?.textContent,
+				rowCount: document.querySelectorAll('#rows li').length,
+				lastRow: document.querySelector('#rows li:last-child')?.textContent,
 			};
 		});
 		assert.deepEqual(failures, []);
@@ -216,10 +219,12 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 		assert.ok(
 			result.inputs.length === result.value.length && result.inputs.every((entry) => entry.trusted),
 		);
+		const singlePublication =
+			scenario === 'deferred' || scenario === 'deferred-list' || scenario === 'transition-list';
 		for (const publications of result.publications)
 			assert.deepEqual(
 				publications,
-				scenario === 'deferred'
+				singlePublication
 					? [result.count]
 					: Array.from({ length: result.count }, (_, index) => index + 1),
 			);
@@ -234,7 +239,16 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			);
 		} else {
 			assert.equal(result.output, String(result.count));
-			if (scenario === 'actions') assert.equal(result.pending, 'false');
+			if (scenario === 'actions' || scenario === 'transition-list')
+				assert.equal(result.pending, 'false');
+			if (scenario === 'deferred-list') {
+				assert.equal(result.rowCount, result.count);
+				assert.equal(result.lastRow, `${result.count}:${result.count - 1}`);
+			} else if (scenario === 'transition-list') {
+				assert.equal(result.queryOutput, 'responsive input');
+				assert.equal(result.rowCount, result.count);
+				assert.equal(result.lastRow, `responsive input:${result.count - 1}`);
+			}
 		}
 
 		let memory = null;
@@ -282,6 +296,10 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			mkdirSync(path.dirname(options.tracePath), { recursive: true });
 			writeFileSync(options.tracePath, JSON.stringify({ traceEvents: trace }));
 		}
+		let maxInputGapMs = 0;
+		for (let i = 1; i < result.inputs.length; i++) {
+			maxInputGapMs = Math.max(maxInputGapMs, result.inputs[i].at - result.inputs[i - 1].at);
+		}
 		return {
 			target,
 			scenario,
@@ -318,8 +336,10 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			inputsDuringWork: result.inputs.filter(
 				(entry) =>
 					entry.progress > 0 &&
-					entry.progress < (scenario === 'deferred' ? 1 : result.count * result.producers),
+					entry.progress < (singlePublication ? 1 : result.count * result.producers),
 			).length,
+			inputsBeforeCompletion: result.inputs.filter((entry) => entry.at < result.completedAt).length,
+			maxInputGapMs,
 			trustedInputCount: result.inputs.length,
 			interactionCount: durations.length,
 			// Missing observations are censored by Chromium's 16 ms floor, not 0 ms.
@@ -361,8 +381,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 			'rpc',
 			'renderer',
 			'deferred',
+			'deferred-list',
+			'transition-list',
 		]) {
-			for (const target of ['actions', 'deferred'].includes(scenario)
+			for (const target of ['actions', 'deferred', 'deferred-list', 'transition-list'].includes(
+				scenario,
+			)
 				? ['octane', 'react']
 				: ['octane']) {
 				for (const mode of matrix ? ['ready', 'cold'] : ['ready']) {

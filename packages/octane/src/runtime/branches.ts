@@ -10,7 +10,13 @@ import { __profileCount, ProfileCounter, __profileArm } from '../profiling.js';
 import { BINDING_OPEN_PREFIX } from '../dom-binding-protocol.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { ComponentBody, Scope, SignalRetryLocation, Block, SlotNext } from './types.js';
-import { NATIVE_READ_DRIVER, ROOT_RENDER_ROLLBACK, ensureHydrationSlots } from './drivers.js';
+import {
+	NATIVE_READ_DRIVER,
+	ROOT_RENDER_ROLLBACK,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+	ensureHydrationSlots,
+} from './drivers.js';
 import { SIGNAL_RETRY_LOCATIONS, renderBlock } from './signal-owners.js';
 import { journalRootProperty, journalRootSlot, isCreatedInRootRender } from './engine.js';
 import { isSuspenseException } from './use.js';
@@ -771,6 +777,7 @@ export function freshSlotEnd(
 	anchor: Node | null | undefined,
 ): Comment | null {
 	if (hydrating || !usesFrontier(parentBlock, domParent)) return null;
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(1);
 	return frontierSentinel(queueFrontier(parentBlock, domParent, anchor ?? null), '');
 }
 
@@ -780,6 +787,7 @@ export function settleFreshSlot(
 	end: Comment,
 	anchor: Node | null | undefined,
 ): void {
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
 	const frag = end.parentNode;
 	if (frag !== null)
 		releaseFrontierSentinel(parentScope, frag as DocumentFragment, end, anchor ?? null);
