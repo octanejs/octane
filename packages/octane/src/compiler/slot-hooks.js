@@ -1064,6 +1064,13 @@ function emitInferredDependencies(dependencies, st) {
 		.join(', ');
 }
 
+// A null inference runs the hook on every render.
+function inferredDependencyText(inferred, st) {
+	return inferred.dependencies === null
+		? 'null'
+		: `[${emitInferredDependencies(inferred.dependencies, st)}]`;
+}
+
 function emitStrongMemo(node, owner, st) {
 	if (node.type !== 'VariableDeclarator') return;
 	const memo = st.strongMemos?.get(node.start);
@@ -1147,6 +1154,18 @@ function walk(node, owner, st) {
 			node._octaneImportedHook ??
 			(st.nativeReads ? node._octaneHookRuntimeImportedHook : undefined);
 		collectStateGetterEdit(node, imported, st);
+		const inferred = st.inferred.get(node);
+		if (st.manualSlots && inferred !== undefined) {
+			// A Strong hand-slotted call keeps its authored slot arguments and
+			// receives only the list its omitted or `undefined` argument stands for.
+			const deps = inferredDependencyText(inferred, st);
+			const argument = node.arguments[inferred.depsIndex];
+			st.edits.push(
+				inferred.replaceDependency
+					? { pos: argument.start, end: argument.end, text: deps }
+					: { pos: node.end - 1, text: `${strongCallSeparator(node, st)}${deps}` },
+			);
+		}
 		if (
 			!st.manualSlots &&
 			imported &&
@@ -1157,7 +1176,6 @@ function walk(node, owner, st) {
 					? node.callee.name
 					: `${node.callee?.object?.name || 'octane'}.${imported}`;
 			const sym = allocHookSymbol(st, owner, local, imported, node);
-			const inferred = st.inferred.get(node);
 			if (node._octaneNativeInferredMemo === true) {
 				st.edits.push({
 					pos: node.callee.start,
@@ -1182,12 +1200,8 @@ function walk(node, owner, st) {
 				// offsets, preserving arbitrary TS syntax byte-for-byte. Method-call
 				// dependencies are the one synthesized form: the helper call's root is
 				// a bare identifier and its name a JSON string, so no arbitrary TS
-				// syntax needs reprinting there either. A null inference runs the hook
-				// on every render.
-				const deps =
-					inferred.dependencies === null
-						? 'null'
-						: `[${emitInferredDependencies(inferred.dependencies, st)}]`;
+				// syntax needs reprinting there either.
+				const deps = inferredDependencyText(inferred, st);
 				if (inferred.replaceDependency) {
 					const argument = node.arguments[inferred.depsIndex];
 					st.edits.push({ pos: argument.start, end: argument.end, text: deps });
@@ -1424,7 +1438,11 @@ export function slotHooks(source, id, options) {
 			...(options?.nativeReads === true
 				? { hookRuntimeModules: ['octane/signals/client', 'octane/signals/server'] }
 				: null),
-			...(options?.manualSlots === true ? { inferDependencies: false } : null),
+			// Strong's model is that an omitted list is inferred, so a Strong
+			// hand-slotted module keeps that model; any other one owns its lists.
+			...(options?.manualSlots === true && !strongAnalysis?.enabled
+				? { inferDependencies: false }
+				: null),
 		});
 		ast = annotated.ast;
 		inferred = annotated.inferred;
