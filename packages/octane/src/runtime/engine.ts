@@ -3249,12 +3249,11 @@ function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | n
 		// Layout-driven updates belong to the same commit, including when the
 		// scheduler started it. Publish their final DOM before observer delivery.
 		drainPassivesBeforeRender();
+		if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.hasPaused())
+			TRANSITION_ROOT_DRIVER.preemptQueued(false);
 		const focused = FOCUS_ENABLED && QUEUE.length !== 0 ? captureQueuedFocusSelection() : null;
 		const pausedTransitionTask = TRANSITION_ROOT_DRIVER ? TRANSITION_TASK_ACTIVE : false;
-		if (pausedTransitionTask) {
-			TRANSITION_TASK_ACTIVE = false;
-			if (TRANSITION_ROOT_DRIVER!.hasPaused()) TRANSITION_ROOT_DRIVER!.preemptQueued(false);
-		}
+		if (pausedTransitionTask) TRANSITION_TASK_ACTIVE = false;
 		let error: { err: any } | null;
 		try {
 			error = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
