@@ -226,7 +226,32 @@ const RULE = {
 	strong: 'strong',
 	bindings: 'bindings',
 	reactCompat: 'react-compat',
+	baseUiRender: 'base-ui-render',
 };
+
+/** Base UI's packages: the upstream one and Octane's binding. */
+const BASE_UI_MODULE = /^@(?:base-ui\/react|octanejs\/base-ui)(?:\/|$)/;
+
+/**
+ * Whether an element passed as Base UI's `render` sets a prop that
+ * `mergeProps` combines with Base UI's own: a handler, `className`, or
+ * `style`, or a spread that can hold one.
+ */
+function mergesProps(element: ts.JsxOpeningLikeElement) {
+	return element.attributes.properties.some(
+		(a) =>
+			ts.isJsxSpreadAttribute(a) ||
+			(ts.isIdentifier(a.name) && /^(?:on[A-Z].*|className|style)$/.test(a.name.text)),
+	);
+}
+
+/** Whether a JSX attribute can be spelled as an object property: `a: '1'` for `a="1"`. */
+function hasPropEntry(node: ts.JsxAttribute) {
+	const value = node.initializer;
+	if (!value) return true;
+	if (ts.isStringLiteral(value)) return !quotedPropWithReference(node);
+	return ts.isJsxExpression(value) && !!value.expression;
+}
 
 /**
  * Rewrite one React module as Octane.
@@ -850,6 +875,10 @@ class ModuleTransform {
 	readonly restChange = new Set<ts.BindingElement>();
 	/** Spreads of those rest props, which pass it as `onInput`. */
 	readonly changeSpreads = new Set<ts.JsxSpreadAttribute>();
+	/** Elements passed as Base UI's `render`, by the parameter their function names its props. */
+	readonly renderElements = new Map<ts.JsxOpeningLikeElement, string>();
+	/** The `render` element being emitted as its function's body. */
+	private renderBody?: ts.Node;
 	/** Proven element slots on converted top-level declarations, for the project caller pass. */
 	readonly elementChildren: NonNullable<ModuleExports['elementChildren']> = [];
 	private ordinaryElementMetadata: boolean | undefined;
@@ -1329,6 +1358,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 				node.initializer.expression
 			) {
 				elements.push(node.initializer.expression);
+				this.planRender(node, node.initializer.expression);
 			}
 			if (ts.isCallExpression(node) && node.arguments[0] && this.readsElement(node.expression)) {
 				elements.push(node.arguments[0]);
@@ -3030,13 +3060,117 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 	 * such as Base UI's `Input`, imported by name or through a namespace.
 	 */
 	isTextFieldComponent(element: ts.JsxOpeningLikeElement) {
-		let root: ts.Node = element.tagName;
-		while (ts.isPropertyAccessExpression(root)) root = root.expression;
-		const entry = this.importOf(root);
+		const entry = this.tagImport(element);
 		if (!entry) return false;
 		const [, ...members] = element.tagName.getText(this.sf).split('.');
 		const name = (entry.namespace ? members : [entry.imported, ...members]).join('.');
 		return TEXT_FIELD_COMPONENTS[entry.module]?.includes(name) ?? false;
+	}
+
+	/** The import a tag's root name refers to: `Menu` in `<Menu.Trigger>`. */
+	tagImport(element: ts.JsxOpeningLikeElement) {
+		let root: ts.Node = element.tagName;
+		while (ts.isPropertyAccessExpression(root)) root = root.expression;
+		return this.importOf(root);
+	}
+
+	/**
+	 * Octane's Base UI takes only a function as `render`. Each element passed
+	 * to a Base UI component's `render` becomes one that spreads the props
+	 * Base UI passes under the element's own, as the element form's
+	 * `mergeProps(props, element.props)` did: the element's props win, and a
+	 * handler, `className`, or `style` still merges with Base UI's through
+	 * `mergeProps`. An element with its own `ref`, and a value the codemod
+	 * cannot see, are reported instead.
+	 */
+	private planRender(attribute: ts.JsxAttribute, value: ts.Expression) {
+		const component = this.tagImport(attribute.parent.parent);
+		if (!component || component.typeOnly || !BASE_UI_MODULE.test(component.module)) return;
+		const elements: ts.JsxOpeningLikeElement[] = [];
+		const visit = (node: ts.Expression) => {
+			node = skipParens(node);
+			if (ts.isConditionalExpression(node)) {
+				visit(node.whenTrue);
+				visit(node.whenFalse);
+			} else if (ts.isJsxElement(node)) elements.push(node.openingElement);
+			else if (ts.isJsxSelfClosingElement(node)) elements.push(node);
+			else if (!isNullish(node)) {
+				const type = this.typeOf(node);
+				const parts = type.isUnion() ? type.types : [type];
+				const nullish = ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+				if (!parts.every((part) => part.getCallSignatures().length > 0 || part.flags & nullish))
+					this.note(
+						RULE.baseUiRender,
+						'warning',
+						node,
+						"Octane's Base UI `render` takes only a function. If this value can be an element, pass a function that spreads the props it receives instead, such as `(props) => <Button {...props} />`.",
+					);
+			}
+		};
+		visit(value);
+		const blocked = elements.filter((element) => {
+			const message = attributeOf(element, 'ref')
+				? "Octane's Base UI `render` takes only a function, and this element's own `ref` cannot move into one: a `ref={[props.ref, ref]}` array there is new on every render, so both refs detach and reattach each time. Pass the ref to the Base UI component's `ref` instead, or merge it in the rendered component with `useMergedRefs` from `@octanejs/base-ui-utils/useMergedRefs`. See `@octanejs/base-ui`'s MIGRATION.md."
+				: mergesProps(element) &&
+					  !element.attributes.properties.every(
+							(a) => ts.isJsxSpreadAttribute(a) || hasPropEntry(a),
+					  )
+					? "Octane's Base UI `render` takes only a function, and an attribute of this element has no object spelling for `mergeProps`. Rewrite it by hand as `(props) => <X {...mergeProps(props, { … })} />`. See `@octanejs/base-ui`'s MIGRATION.md."
+					: null;
+			if (message) this.note(RULE.baseUiRender, 'error', element, message);
+			return message !== null;
+		});
+		if (blocked.length > 0) return;
+		for (const element of elements) {
+			// The element's own reads of an outer `props` keep their meaning.
+			let param = 'props';
+			const owner = ts.isJsxOpeningElement(element) ? element.parent : element;
+			while (reads(owner, (name) => name.text === param && !isPropertyName(name)))
+				param = param === 'props' ? 'renderProps' : param + '_';
+			this.renderElements.set(element, param);
+		}
+	}
+
+	/**
+	 * A `render` element as a function of the props Base UI passes, and its
+	 * opening tag, which spreads those props under its own: `<X {...props}
+	 * a="1">`, or `<X {...mergeProps(props, { onClick })}>` where they merge.
+	 */
+	private renderFunction(
+		node: ts.JsxElement | ts.JsxSelfClosingElement | ts.JsxOpeningElement,
+		ctx: Context,
+	) {
+		const element = ts.isJsxElement(node) ? node.openingElement : node;
+		const param = this.renderElements.get(element);
+		if (param === undefined) return null;
+		if (!ts.isJsxOpeningElement(node) && node !== this.renderBody) {
+			const outer = this.renderBody;
+			this.renderBody = node;
+			const fn = `(${param}) => ${this.emit(node, ctx)}`;
+			this.renderBody = outer;
+			return ts.isConditionalExpression(node.parent) ? `(${fn})` : fn;
+		}
+		if (ts.isJsxElement(node)) return null;
+		this.count(RULE.baseUiRender);
+		const { attributes } = element;
+		const head = this.span(element, element.getStart(this.sf), attributes.pos, PLAIN);
+		if (!mergesProps(element))
+			return `${head} {...${param}}${this.span(element, attributes.pos, element.end, PLAIN)}`;
+		let key = '';
+		const entries: string[] = [];
+		for (const property of attributes.properties) {
+			if (this.removed.has(property)) continue;
+			if (ts.isJsxSpreadAttribute(property))
+				entries.push('...' + this.emit(property.expression, PLAIN));
+			else if (property.name.getText(this.sf) === 'key') key = ' ' + this.emit(property, PLAIN);
+			else entries.push(this.propEntry(property, this.changeName(property)));
+		}
+		let merge = [...this.imports.values()].find(
+			(entry) =>
+				entry.imported === 'mergeProps' && !entry.typeOnly && BASE_UI_MODULE.test(entry.module),
+		)?.local;
+		merge ??= this.require('@octanejs/base-ui/merge-props', 'mergeProps', false);
+		return `${head}${key} {...${merge}(${param}, { ${entries.join(', ')} })}${this.source.slice(attributes.end, element.end)}`;
 	}
 
 	/**
@@ -3499,6 +3633,10 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const reactArgs = this.reactRendererBodies.get(node);
 		if (reactArgs !== undefined)
 			return this.require('react/jsx-runtime', 'jsx', false) + '(' + reactArgs + ')';
+		if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
+			const render = this.renderFunction(node, ctx);
+			if (render !== null) return render;
+		}
 		if (ts.isJsxAttributes(node)) return this.rewriteAttributes(node, ctx);
 		if ((ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) && this.islands.has(node)) {
 			this.count(RULE.reactCompat);
@@ -6635,18 +6773,8 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			const props: string[] = [];
 			for (const property of attributes) {
 				const name = property.name.getText(this.sf);
-				if (name === 'key' || name === 'ref') return null;
-				const key = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
-				const value = property.initializer;
-				if (!value) props.push(`${key}: true`);
-				else if (ts.isStringLiteral(value)) {
-					const text = /[\\\r\n]/.test(value.text)
-						? JSON.stringify(value.text)
-						: value.getText(this.sf);
-					props.push(`${key}: ${text}`);
-				} else if (ts.isJsxExpression(value) && value.expression)
-					props.push(`${key}: ${this.emit(value.expression, PLAIN)}`);
-				else return null;
+				if (name === 'key' || name === 'ref' || !hasPropEntry(property)) return null;
+				props.push(this.propEntry(property, name));
 			}
 			const type = this.emit(tag, PLAIN);
 			return props.length === 0 ? type : `${type}, { ${props.join(', ')} }`;
@@ -6662,6 +6790,16 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			return this.emit(type, PLAIN);
 		}
 		return null;
+	}
+
+	/** An attribute `hasPropEntry` accepts as an object property: `a: '1'` for `a="1"`. */
+	propEntry(property: ts.JsxAttribute, name: string) {
+		const key = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
+		const value = property.initializer;
+		if (!value) return `${key}: true`;
+		if (!ts.isStringLiteral(value))
+			return `${key}: ${this.emit((value as ts.JsxExpression).expression!, PLAIN)}`;
+		return `${key}: ${/[\\\r\n]/.test(value.text) ? JSON.stringify(value.text) : value.getText(this.sf)}`;
 	}
 
 	private rewriteFreshHandle(statement: ts.ExpressionStatement, call: ts.CallExpression) {
@@ -7212,53 +7350,66 @@ type ${handler}<T = unknown> = { listener(event: ${event}<T>): void }['listener'
 			) {
 				this.count(RULE.className);
 				out += 'class' + this.emitInitializer(attribute);
-			} else if (
-				(name === 'onChange' || name === 'onChangeCapture') &&
-				this.isTextEntry(element, name === 'onChange')
-			) {
-				const input = name === 'onChange' ? 'onInput' : 'onInputCapture';
-				const existing = attributeOf(element, input);
-				const changesOrder =
-					!spread &&
-					name === 'onChangeCapture' &&
-					(tag === 'input' || tag === 'textarea') &&
-					!attributes.some(
-						(peer) =>
-							peer !== attribute &&
-							ts.isJsxAttribute(peer) &&
-							ts.isIdentifier(peer.name) &&
-							peer.name.text === name,
-					) &&
-					this.mayHaveJsxHandler(attribute) &&
-					this.mayHaveJsxHandler(
-						attributes.findLast(
-							(peer): peer is ts.JsxAttribute =>
-								ts.isJsxAttribute(peer) &&
-								ts.isIdentifier(peer.name) &&
-								peer.name.text === 'onInput',
-						),
-					);
-				if (existing || changesOrder) {
-					this.note(
-						RULE.nativeChange,
-						'warning',
-						attribute,
-						existing
-							? `\`${name}\` beside \`${input}\` now fires on commit (blur), not per edit.`
-							: 'Renaming `onChangeCapture` beside `onInput` can change callback order. Review the event scheduling. The retained `onChangeCapture` runs on native change.',
-					);
-					out += this.emit(attribute, PLAIN);
-				} else {
-					this.count(RULE.nativeChange);
-					out += input + this.emitInitializer(attribute);
-				}
 			} else {
-				out += this.emit(attribute, PLAIN);
+				const renamed = this.changeName(attribute);
+				out +=
+					renamed === name
+						? this.emit(attribute, PLAIN)
+						: renamed + this.emitInitializer(attribute);
 			}
 		}
 		if (ts.isJsxSelfClosingElement(element) && this.inlineIntlMessages.has(element))
 			out += ` inlineHost={${this.require('octane/react', 'ReactCompatInline', false)}}`;
 		return out + this.source.slice(cursor, node.end);
+	}
+
+	/**
+	 * The name an attribute takes: `onInput` for the `onChange` of a text-entry
+	 * control, which React fires per edit and the native `change` on commit.
+	 */
+	private changeName(attribute: ts.JsxAttribute) {
+		const name = attribute.name.getText(this.sf);
+		const element = attribute.parent.parent;
+		if (
+			(name !== 'onChange' && name !== 'onChangeCapture') ||
+			!this.isTextEntry(element, name === 'onChange')
+		)
+			return name;
+		const tag = element.tagName.getText(this.sf);
+		const attributes = element.attributes.properties;
+		const input = name === 'onChange' ? 'onInput' : 'onInputCapture';
+		const existing = attributeOf(element, input);
+		const changesOrder =
+			!attributes.some(ts.isJsxSpreadAttribute) &&
+			name === 'onChangeCapture' &&
+			(tag === 'input' || tag === 'textarea') &&
+			!attributes.some(
+				(peer) =>
+					peer !== attribute &&
+					ts.isJsxAttribute(peer) &&
+					ts.isIdentifier(peer.name) &&
+					peer.name.text === name,
+			) &&
+			this.mayHaveJsxHandler(attribute) &&
+			this.mayHaveJsxHandler(
+				attributes.findLast(
+					(peer): peer is ts.JsxAttribute =>
+						ts.isJsxAttribute(peer) && ts.isIdentifier(peer.name) && peer.name.text === 'onInput',
+				),
+			);
+		if (existing || changesOrder) {
+			this.note(
+				RULE.nativeChange,
+				'warning',
+				attribute,
+				existing
+					? `\`${name}\` beside \`${input}\` now fires on commit (blur), not per edit.`
+					: 'Renaming `onChangeCapture` beside `onInput` can change callback order. Review the event scheduling. The retained `onChangeCapture` runs on native change.',
+			);
+			return name;
+		}
+		this.count(RULE.nativeChange);
+		return input;
 	}
 
 	private mayHaveJsxHandler(attribute: ts.JsxAttribute | undefined) {
