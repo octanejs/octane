@@ -10,45 +10,44 @@ import type * as Native2 from '@octanejs/base-ui-utils/clamp';
 import type * as Native3 from '@octanejs/base-ui-utils/createLogOnce';
 import type * as Native4 from '@octanejs/base-ui-utils/empty';
 import type * as Native5 from '@octanejs/base-ui-utils/error';
-import type * as Native6 from '@octanejs/base-ui-utils/fastHooks';
-import type * as Native7 from '@octanejs/base-ui-utils/fastObjectShallowCompare';
-import type * as Native8 from '@octanejs/base-ui-utils/formatErrorMessage';
-import type * as Native9 from '@octanejs/base-ui-utils/formatNumber';
-import type * as Native10 from '@octanejs/base-ui-utils/generateId';
-import type * as Native11 from '@octanejs/base-ui-utils/getDefaultFormSubmitter';
-import type * as Native12 from '@octanejs/base-ui-utils/getReactElementRef';
-import type * as Native13 from '@octanejs/base-ui-utils/inertValue';
-import type * as Native14 from '@octanejs/base-ui-utils/isElementDisabled';
-import type * as Native15 from '@octanejs/base-ui-utils/isMouseWithinBounds';
-import type * as Native16 from '@octanejs/base-ui-utils/mergeCleanups';
-import type * as Native17 from '@octanejs/base-ui-utils/mergeObjects';
-import type * as Native18 from '@octanejs/base-ui-utils/owner';
-import type * as Native19 from '@octanejs/base-ui-utils/platform';
-import type * as Native20 from '@octanejs/base-ui-utils/reactVersion';
-import type * as Native21 from '@octanejs/base-ui-utils/safeReact';
-import type * as Native22 from '@octanejs/base-ui-utils/shadowDom';
-import type * as Native23 from '@octanejs/base-ui-utils/store';
-import type * as Native24 from '@octanejs/base-ui-utils/stringifyLocale';
-import type * as Native25 from '@octanejs/base-ui-utils/testUtils';
-import type * as Native26 from '@octanejs/base-ui-utils/useAnimationFrame';
-import type * as Native27 from '@octanejs/base-ui-utils/useControlled';
-import type * as Native28 from '@octanejs/base-ui-utils/useEnhancedClickHandler';
-import type * as Native29 from '@octanejs/base-ui-utils/useForcedRerendering';
-import type * as Native30 from '@octanejs/base-ui-utils/useId';
-import type * as Native31 from '@octanejs/base-ui-utils/useIdleCallback';
-import type * as Native32 from '@octanejs/base-ui-utils/useInterval';
-import type * as Native33 from '@octanejs/base-ui-utils/useIsoLayoutEffect';
-import type * as Native34 from '@octanejs/base-ui-utils/useMergedRefs';
-import type * as Native35 from '@octanejs/base-ui-utils/useOnFirstRender';
-import type * as Native36 from '@octanejs/base-ui-utils/useOnMount';
-import type * as Native37 from '@octanejs/base-ui-utils/usePreviousValue';
-import type * as Native38 from '@octanejs/base-ui-utils/useRefWithInit';
-import type * as Native39 from '@octanejs/base-ui-utils/useScrollLock';
-import type * as Native40 from '@octanejs/base-ui-utils/useStableCallback';
-import type * as Native41 from '@octanejs/base-ui-utils/useTimeout';
-import type * as Native42 from '@octanejs/base-ui-utils/useValueAsRef';
-import type * as Native43 from '@octanejs/base-ui-utils/visuallyHidden';
-import type * as Native44 from '@octanejs/base-ui-utils/warn';
+import type * as Native6 from '@octanejs/base-ui-utils/fastObjectShallowCompare';
+import type * as Native7 from '@octanejs/base-ui-utils/formatErrorMessage';
+import type * as Native8 from '@octanejs/base-ui-utils/formatNumber';
+import type * as Native9 from '@octanejs/base-ui-utils/generateId';
+import type * as Native10 from '@octanejs/base-ui-utils/getDefaultFormSubmitter';
+import type * as Native11 from '@octanejs/base-ui-utils/getReactElementRef';
+import type * as Native12 from '@octanejs/base-ui-utils/inertValue';
+import type * as Native13 from '@octanejs/base-ui-utils/isElementDisabled';
+import type * as Native14 from '@octanejs/base-ui-utils/isMouseWithinBounds';
+import type * as Native15 from '@octanejs/base-ui-utils/mergeCleanups';
+import type * as Native16 from '@octanejs/base-ui-utils/mergeObjects';
+import type * as Native17 from '@octanejs/base-ui-utils/owner';
+import type * as Native18 from '@octanejs/base-ui-utils/platform';
+import type * as Native19 from '@octanejs/base-ui-utils/reactVersion';
+import type * as Native20 from '@octanejs/base-ui-utils/safeReact';
+import type * as Native21 from '@octanejs/base-ui-utils/shadowDom';
+import type * as Native22 from '@octanejs/base-ui-utils/store';
+import type * as Native23 from '@octanejs/base-ui-utils/stringifyLocale';
+import type * as Native24 from '@octanejs/base-ui-utils/testUtils';
+import type * as Native25 from '@octanejs/base-ui-utils/useAnimationFrame';
+import type * as Native26 from '@octanejs/base-ui-utils/useControlled';
+import type * as Native27 from '@octanejs/base-ui-utils/useEnhancedClickHandler';
+import type * as Native28 from '@octanejs/base-ui-utils/useForcedRerendering';
+import type * as Native29 from '@octanejs/base-ui-utils/useId';
+import type * as Native30 from '@octanejs/base-ui-utils/useIdleCallback';
+import type * as Native31 from '@octanejs/base-ui-utils/useInterval';
+import type * as Native32 from '@octanejs/base-ui-utils/useIsoLayoutEffect';
+import type * as Native33 from '@octanejs/base-ui-utils/useMergedRefs';
+import type * as Native34 from '@octanejs/base-ui-utils/useOnFirstRender';
+import type * as Native35 from '@octanejs/base-ui-utils/useOnMount';
+import type * as Native36 from '@octanejs/base-ui-utils/usePreviousValue';
+import type * as Native37 from '@octanejs/base-ui-utils/useRefWithInit';
+import type * as Native38 from '@octanejs/base-ui-utils/useScrollLock';
+import type * as Native39 from '@octanejs/base-ui-utils/useStableCallback';
+import type * as Native40 from '@octanejs/base-ui-utils/useTimeout';
+import type * as Native41 from '@octanejs/base-ui-utils/useValueAsRef';
+import type * as Native42 from '@octanejs/base-ui-utils/visuallyHidden';
+import type * as Native43 from '@octanejs/base-ui-utils/warn';
 
 type SharedKeys0 =
 	| 'at'
@@ -480,11 +479,10 @@ type SharedKeys5 =
 	| 'version';
 type SharedKeys6 = 'create' | 'prototype';
 type SharedKeys7 = 'getSnapshot' | 'subscribe';
-type SharedKeys8 = 'didChangeStore' | 'syncHooks' | 'syncIndex' | 'syncTick';
-type SharedKeys9 = 'additionalData' | 'defaultOpen' | 'handle';
-type SharedKeys10 = 'cancel' | 'request';
-type SharedKeys11 = 'controlled' | 'default';
-type SharedKeys12 =
+type SharedKeys8 = 'additionalData' | 'defaultOpen' | 'handle';
+type SharedKeys9 = 'cancel' | 'request';
+type SharedKeys10 = 'controlled' | 'default';
+type SharedKeys11 =
 	| 'anchor'
 	| 'big'
 	| 'blink'
@@ -526,7 +524,7 @@ type SharedKeys12 =
 	| 'trimLeft'
 	| 'trimRight'
 	| 'trimStart';
-type SharedKeys13 =
+type SharedKeys12 =
 	| 'KhtmlBoxAlign'
 	| 'KhtmlBoxDirection'
 	| 'KhtmlBoxFlex'
@@ -1382,20 +1380,18 @@ type SharedKeys13 =
 	| 'zIndex'
 	| 'zoom';
 type PublishedKeys0 = SharedKeys0 | SharedKeys1 | SharedKeys2;
-type PublishedKeys1 = 'didInitialize';
-type PublishedKeys2 = SharedKeys3 | 'name' | 'normalize' | 'title' | 'translate';
-type PublishedKeys3 = SharedKeys4;
-type PublishedKeys4 = SharedKeys5;
-type PublishedKeys5 = SharedKeys6;
-type PublishedKeys6 = SharedKeys7 | 'state';
-type PublishedKeys7 = 'didInitialize' | SharedKeys7 | SharedKeys8;
-type PublishedKeys8 = 'store' | 'subscribeStore';
-type PublishedKeys9 = 'title' | 'store' | SharedKeys9;
-type PublishedKeys10 = 'valueOf';
-type PublishedKeys11 = SharedKeys6 | SharedKeys10;
-type PublishedKeys12 = 'name' | 'state' | SharedKeys11;
-type PublishedKeys13 = SharedKeys0 | 'normalize' | 'valueOf' | SharedKeys12;
-type PublishedKeys14 = SharedKeys2 | 'translate' | SharedKeys13;
+type PublishedKeys1 = SharedKeys3 | 'name' | 'normalize' | 'title' | 'translate';
+type PublishedKeys2 = SharedKeys4;
+type PublishedKeys3 = SharedKeys5;
+type PublishedKeys4 = SharedKeys6;
+type PublishedKeys5 = SharedKeys7 | 'state';
+type PublishedKeys6 = 'store' | 'subscribeStore';
+type PublishedKeys7 = 'title' | 'store' | SharedKeys8;
+type PublishedKeys8 = 'valueOf';
+type PublishedKeys9 = SharedKeys6 | SharedKeys9;
+type PublishedKeys10 = 'name' | 'state' | SharedKeys10;
+type PublishedKeys11 = SharedKeys0 | 'normalize' | 'valueOf' | SharedKeys11;
+type PublishedKeys12 = SharedKeys2 | 'translate' | SharedKeys12;
 
 type Contract0 = Assert<Equal<Parameters<typeof Native0.addEventListener>['length'], 3 | 4>>;
 type Contract1 = Assert<Equal<Parameters<typeof Native1.areArraysEqual>['length'], 2 | 3>>;
@@ -1409,118 +1405,111 @@ type Contract6 = Assert<
 type Contract7 = Assert<Equal<keyof typeof Native4.EMPTY_OBJECT, never>>;
 type Contract8 = Assert<Equal<Parameters<typeof Native5.error>['length'], number>>;
 type Contract9 = Assert<Equal<Parameters<typeof Native5.reset>['length'], 0>>;
-type Contract10 = Assert<Equal<keyof Pick<Native6.Instance, PublishedKeys1>, PublishedKeys1>>;
-type Contract11 = Assert<Equal<Parameters<typeof Native6.getInstance>['length'], 0>>;
-type Contract12 = Assert<Equal<Parameters<typeof Native6.setInstance>['length'], 1>>;
-type Contract13 = Assert<Equal<Parameters<typeof Native6.register>['length'], 1>>;
-type Contract14 = Assert<Equal<Parameters<typeof Native6.fastComponent>['length'], 1>>;
-type Contract15 = Assert<Equal<Parameters<typeof Native6.fastComponentRef>['length'], 1>>;
-type Contract16 = Assert<Equal<Parameters<typeof Native7.fastObjectShallowCompare>['length'], 2>>;
-type Contract17 = Assert<Equal<Parameters<typeof Native8.createFormatErrorMessage>['length'], 2>>;
-type Contract18 = Assert<Equal<Parameters<typeof Native8.default>['length'], number>>;
-type Contract19 = Assert<Equal<Parameters<typeof Native9.getFormatter>['length'], 0 | 1 | 2>>;
-type Contract20 = Assert<Equal<Parameters<typeof Native9.formatNumber>['length'], 1 | 2 | 3>>;
-type Contract21 = Assert<Equal<Parameters<typeof Native10.generateId>['length'], 1>>;
-type Contract22 = Assert<
-	Equal<keyof Pick<Native11.DefaultFormSubmitter, PublishedKeys2>, PublishedKeys2>
+type Contract10 = Assert<Equal<Parameters<typeof Native6.fastObjectShallowCompare>['length'], 2>>;
+type Contract11 = Assert<Equal<Parameters<typeof Native7.createFormatErrorMessage>['length'], 2>>;
+type Contract12 = Assert<Equal<Parameters<typeof Native7.default>['length'], number>>;
+type Contract13 = Assert<Equal<Parameters<typeof Native8.getFormatter>['length'], 0 | 1 | 2>>;
+type Contract14 = Assert<Equal<Parameters<typeof Native8.formatNumber>['length'], 1 | 2 | 3>>;
+type Contract15 = Assert<Equal<Parameters<typeof Native9.generateId>['length'], 1>>;
+type Contract16 = Assert<
+	Equal<keyof Pick<Native10.DefaultFormSubmitter, PublishedKeys1>, PublishedKeys1>
 >;
-type Contract23 = Assert<Equal<Parameters<typeof Native11.getDefaultFormSubmitter>['length'], 1>>;
-type Contract24 = Assert<Equal<Parameters<typeof Native12.getReactElementRef>['length'], 1>>;
-type Contract25 = Assert<Equal<Parameters<typeof Native13.inertValue>['length'], 0 | 1>>;
-type Contract26 = Assert<Equal<Parameters<typeof Native14.isElementDisabled>['length'], 1>>;
-type Contract27 = Assert<Equal<Parameters<typeof Native15.isMouseWithinBounds>['length'], 1>>;
-type Contract28 = Assert<Equal<Parameters<typeof Native16.mergeCleanups>['length'], number>>;
-type Contract29 = Assert<Equal<Parameters<typeof Native17.mergeObjects>['length'], 2>>;
-type Contract30 = Assert<Equal<Parameters<typeof Native18.ownerWindow>['length'], 1>>;
-type Contract31 = Assert<Equal<Parameters<typeof Native18.ownerDocument>['length'], 1>>;
-type Contract32 = Assert<
-	Equal<keyof Pick<typeof Native19.platform, PublishedKeys3>, PublishedKeys3>
+type Contract17 = Assert<Equal<Parameters<typeof Native10.getDefaultFormSubmitter>['length'], 1>>;
+type Contract18 = Assert<Equal<Parameters<typeof Native11.getReactElementRef>['length'], 1>>;
+type Contract19 = Assert<Equal<Parameters<typeof Native12.inertValue>['length'], 0 | 1>>;
+type Contract20 = Assert<Equal<Parameters<typeof Native13.isElementDisabled>['length'], 1>>;
+type Contract21 = Assert<Equal<Parameters<typeof Native14.isMouseWithinBounds>['length'], 1>>;
+type Contract22 = Assert<Equal<Parameters<typeof Native15.mergeCleanups>['length'], number>>;
+type Contract23 = Assert<Equal<Parameters<typeof Native16.mergeObjects>['length'], 2>>;
+type Contract24 = Assert<Equal<Parameters<typeof Native17.ownerWindow>['length'], 1>>;
+type Contract25 = Assert<Equal<Parameters<typeof Native17.ownerDocument>['length'], 1>>;
+type Contract26 = Assert<
+	Equal<keyof Pick<typeof Native18.platform, PublishedKeys2>, PublishedKeys2>
 >;
-type Contract33 = Assert<Equal<Parameters<typeof Native20.isReactVersionAtLeast>['length'], 1>>;
-type Contract34 = Assert<Equal<typeof Native21.SafeReact, typeof import('octane')>>;
-type Contract35 = Assert<Equal<Parameters<typeof Native22.activeElement>['length'], 1>>;
-type Contract36 = Assert<Equal<Parameters<typeof Native22.contains>['length'], 0 | 1 | 2>>;
-type Contract37 = Assert<Equal<Parameters<typeof Native22.getTarget>['length'], 1>>;
-type Contract38 = Assert<Equal<Parameters<Native23.CreateSelectorFunction>['length'], number>>;
-type Contract39 = Assert<
-	Equal<Parameters<Native23.CreateSelectorMemoizedFunction>['length'], number>
+type Contract27 = Assert<Equal<Parameters<typeof Native19.isReactVersionAtLeast>['length'], 1>>;
+type Contract28 = Assert<Equal<typeof Native20.SafeReact, typeof import('octane')>>;
+type Contract29 = Assert<Equal<Parameters<typeof Native21.activeElement>['length'], 1>>;
+type Contract30 = Assert<Equal<Parameters<typeof Native21.contains>['length'], 0 | 1 | 2>>;
+type Contract31 = Assert<Equal<Parameters<typeof Native21.getTarget>['length'], 1>>;
+type Contract32 = Assert<Equal<Parameters<Native22.CreateSelectorFunction>['length'], number>>;
+type Contract33 = Assert<
+	Equal<Parameters<Native22.CreateSelectorMemoizedFunction>['length'], number>
 >;
-type Contract40 = Assert<Equal<Parameters<typeof Native23.createSelector>['length'], number>>;
-type Contract41 = Assert<
-	Equal<Parameters<typeof Native23.createSelectorMemoizedWithOptions>['length'], 0 | 1>
+type Contract34 = Assert<Equal<Parameters<typeof Native22.createSelector>['length'], number>>;
+type Contract35 = Assert<
+	Equal<Parameters<typeof Native22.createSelectorMemoizedWithOptions>['length'], 0 | 1>
 >;
+type Contract36 = Assert<
+	Equal<Parameters<typeof Native22.createSelectorMemoized>['length'], number>
+>;
+type Contract37 = Assert<Equal<keyof Pick<typeof Native22.Store, PublishedKeys4>, PublishedKeys4>>;
+type Contract38 = Assert<
+	Equal<keyof Pick<Native22.ReadonlyStore<{ sample: string }>, PublishedKeys5>, PublishedKeys5>
+>;
+type Contract39 = Assert<Equal<Parameters<typeof Native22.useStore>['length'], 5>>;
+type Contract40 = Assert<
+	Equal<keyof Pick<typeof Native22.ReactStore, PublishedKeys4>, PublishedKeys4>
+>;
+type Contract41 = Assert<Equal<keyof Pick<Native22.StoreOwner, PublishedKeys6>, PublishedKeys6>>;
 type Contract42 = Assert<
-	Equal<Parameters<typeof Native23.createSelectorMemoized>['length'], number>
+	Equal<keyof Pick<Native22.StoreInspectorProps, PublishedKeys7>, PublishedKeys7>
 >;
-type Contract43 = Assert<Equal<keyof Pick<typeof Native23.Store, PublishedKeys5>, PublishedKeys5>>;
-type Contract44 = Assert<
-	Equal<keyof Pick<Native23.ReadonlyStore<{ sample: string }>, PublishedKeys6>, PublishedKeys6>
+type Contract43 = Assert<Equal<Parameters<typeof Native22.StoreInspector>['length'], 1>>;
+type Contract44 = Assert<Equal<Parameters<typeof Native22.StoreInspectorPanel>['length'], 1>>;
+type Contract45 = Assert<Equal<Parameters<typeof Native23.stringifyLocale>['length'], 0 | 1>>;
+type Contract46 = Assert<
+	Equal<keyof Pick<typeof Native24.isJSDOM, PublishedKeys8>, PublishedKeys8>
 >;
-type Contract45 = Assert<Equal<Parameters<typeof Native23.useStore>['length'], 5>>;
-type Contract46 = Assert<Equal<keyof Pick<Native23.StoreInstance, PublishedKeys7>, PublishedKeys7>>;
 type Contract47 = Assert<
-	Equal<keyof Pick<typeof Native23.ReactStore, PublishedKeys5>, PublishedKeys5>
+	Equal<keyof Native24.IfEquals<{ sample: string }, { sample: string }>, never>
 >;
-type Contract48 = Assert<Equal<keyof Pick<Native23.StoreOwner, PublishedKeys8>, PublishedKeys8>>;
+type Contract48 = Assert<Equal<Parameters<typeof Native24.expectType>['length'], 1>>;
 type Contract49 = Assert<
-	Equal<keyof Pick<Native23.StoreInspectorProps, PublishedKeys9>, PublishedKeys9>
+	Equal<Parameters<typeof Native25.resetAnimationFrameScheduler>['length'], 0>
 >;
-type Contract50 = Assert<Equal<Parameters<typeof Native23.StoreInspector>['length'], 1>>;
-type Contract51 = Assert<Equal<Parameters<typeof Native23.StoreInspectorPanel>['length'], 1>>;
-type Contract52 = Assert<Equal<Parameters<typeof Native24.stringifyLocale>['length'], 0 | 1>>;
-type Contract53 = Assert<
-	Equal<keyof Pick<typeof Native25.isJSDOM, PublishedKeys10>, PublishedKeys10>
+type Contract50 = Assert<
+	Equal<keyof Pick<typeof Native25.AnimationFrame, PublishedKeys9>, PublishedKeys9>
 >;
+type Contract51 = Assert<Equal<Parameters<typeof Native25.useAnimationFrame>['length'], 0>>;
+type Contract52 = Assert<
+	Equal<keyof Pick<Native26.UseControlledProps, PublishedKeys10>, PublishedKeys10>
+>;
+type Contract53 = Assert<Equal<Parameters<typeof Native26.useControlled>['length'], 1>>;
 type Contract54 = Assert<
-	Equal<keyof Native25.IfEquals<{ sample: string }, { sample: string }>, never>
+	Equal<keyof Pick<Native27.InteractionType, PublishedKeys11>, PublishedKeys11>
 >;
-type Contract55 = Assert<Equal<Parameters<typeof Native25.expectType>['length'], 1>>;
-type Contract56 = Assert<
-	Equal<Parameters<typeof Native26.resetAnimationFrameScheduler>['length'], 0>
+type Contract55 = Assert<Equal<Parameters<typeof Native27.useEnhancedClickHandler>['length'], 1>>;
+type Contract56 = Assert<Equal<Parameters<typeof Native28.useForcedRerendering>['length'], 0>>;
+type Contract57 = Assert<Equal<Parameters<typeof Native29.useId>['length'], 0 | 1 | 2>>;
+type Contract58 = Assert<
+	Equal<keyof Pick<typeof Native30.IdleCallback, PublishedKeys4>, PublishedKeys4>
 >;
-type Contract57 = Assert<
-	Equal<keyof Pick<typeof Native26.AnimationFrame, PublishedKeys11>, PublishedKeys11>
+type Contract59 = Assert<Equal<Parameters<typeof Native30.useIdleCallback>['length'], 0>>;
+type Contract60 = Assert<
+	Equal<keyof Pick<typeof Native31.Interval, PublishedKeys4>, PublishedKeys4>
 >;
-type Contract58 = Assert<Equal<Parameters<typeof Native26.useAnimationFrame>['length'], 0>>;
-type Contract59 = Assert<
-	Equal<keyof Pick<Native27.UseControlledProps, PublishedKeys12>, PublishedKeys12>
+type Contract61 = Assert<Equal<Parameters<typeof Native31.useInterval>['length'], 0>>;
+type Contract62 = Assert<
+	Equal<typeof Native32.useIsoLayoutEffect, typeof import('octane').useLayoutEffect>
 >;
-type Contract60 = Assert<Equal<Parameters<typeof Native27.useControlled>['length'], 1>>;
-type Contract61 = Assert<
-	Equal<keyof Pick<Native28.InteractionType, PublishedKeys13>, PublishedKeys13>
+type Contract63 = Assert<Equal<Parameters<typeof Native33.useMergedRefs>['length'], 4>>;
+type Contract64 = Assert<Equal<Parameters<typeof Native33.useMergedRefsN>['length'], 1>>;
+type Contract65 = Assert<Equal<Parameters<typeof Native34.useOnFirstRender>['length'], 1>>;
+type Contract66 = Assert<Equal<Parameters<typeof Native35.useOnMount>['length'], 1>>;
+type Contract67 = Assert<Equal<Parameters<typeof Native36.usePreviousValue>['length'], 1>>;
+type Contract68 = Assert<Equal<Parameters<typeof Native37.useRefWithInit>['length'], 2>>;
+type Contract69 = Assert<Equal<Parameters<typeof Native38.useScrollLock>['length'], 0 | 1 | 2>>;
+type Contract70 = Assert<Equal<Parameters<typeof Native39.useStableCallback>['length'], 1>>;
+type Contract71 = Assert<
+	Equal<keyof Pick<typeof Native40.Timeout, PublishedKeys4>, PublishedKeys4>
 >;
-type Contract62 = Assert<Equal<Parameters<typeof Native28.useEnhancedClickHandler>['length'], 1>>;
-type Contract63 = Assert<Equal<Parameters<typeof Native29.useForcedRerendering>['length'], 0>>;
-type Contract64 = Assert<Equal<Parameters<typeof Native30.useId>['length'], 0 | 1 | 2>>;
-type Contract65 = Assert<
-	Equal<keyof Pick<typeof Native31.IdleCallback, PublishedKeys5>, PublishedKeys5>
+type Contract72 = Assert<Equal<Parameters<typeof Native40.useTimeout>['length'], 0>>;
+type Contract73 = Assert<Equal<Parameters<typeof Native41.useValueAsRef>['length'], 1>>;
+type Contract74 = Assert<
+	Equal<keyof Pick<typeof Native42.visuallyHidden, PublishedKeys12>, PublishedKeys12>
 >;
-type Contract66 = Assert<Equal<Parameters<typeof Native31.useIdleCallback>['length'], 0>>;
-type Contract67 = Assert<
-	Equal<keyof Pick<typeof Native32.Interval, PublishedKeys5>, PublishedKeys5>
+type Contract75 = Assert<
+	Equal<keyof Pick<typeof Native42.visuallyHiddenInput, PublishedKeys12>, PublishedKeys12>
 >;
-type Contract68 = Assert<Equal<Parameters<typeof Native32.useInterval>['length'], 0>>;
-type Contract69 = Assert<
-	Equal<typeof Native33.useIsoLayoutEffect, typeof import('octane').useLayoutEffect>
->;
-type Contract70 = Assert<Equal<Parameters<typeof Native34.useMergedRefs>['length'], 4>>;
-type Contract71 = Assert<Equal<Parameters<typeof Native34.useMergedRefsN>['length'], 1>>;
-type Contract72 = Assert<Equal<Parameters<typeof Native35.useOnFirstRender>['length'], 1>>;
-type Contract73 = Assert<Equal<Parameters<typeof Native36.useOnMount>['length'], 1>>;
-type Contract74 = Assert<Equal<Parameters<typeof Native37.usePreviousValue>['length'], 1>>;
-type Contract75 = Assert<Equal<Parameters<typeof Native38.useRefWithInit>['length'], 2>>;
-type Contract76 = Assert<Equal<Parameters<typeof Native39.useScrollLock>['length'], 0 | 1 | 2>>;
-type Contract77 = Assert<Equal<Parameters<typeof Native40.useStableCallback>['length'], 1>>;
-type Contract78 = Assert<
-	Equal<keyof Pick<typeof Native41.Timeout, PublishedKeys5>, PublishedKeys5>
->;
-type Contract79 = Assert<Equal<Parameters<typeof Native41.useTimeout>['length'], 0>>;
-type Contract80 = Assert<Equal<Parameters<typeof Native42.useValueAsRef>['length'], 1>>;
-type Contract81 = Assert<
-	Equal<keyof Pick<typeof Native43.visuallyHidden, PublishedKeys14>, PublishedKeys14>
->;
-type Contract82 = Assert<
-	Equal<keyof Pick<typeof Native43.visuallyHiddenInput, PublishedKeys14>, PublishedKeys14>
->;
-type Contract83 = Assert<Equal<Parameters<typeof Native44.warn>['length'], number>>;
-type Contract84 = Assert<Equal<Parameters<typeof Native44.reset>['length'], 0>>;
+type Contract76 = Assert<Equal<Parameters<typeof Native43.warn>['length'], number>>;
+type Contract77 = Assert<Equal<Parameters<typeof Native43.reset>['length'], 0>>;

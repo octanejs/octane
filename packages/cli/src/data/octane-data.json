@@ -210,7 +210,6 @@
         "./createLogOnce",
         "./empty",
         "./error",
-        "./fastHooks",
         "./fastObjectShallowCompare",
         "./formatErrorMessage",
         "./formatNumber",

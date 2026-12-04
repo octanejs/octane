@@ -1,6 +1,5 @@
 'use client';
-import * as React from 'octane';
-
-const noop = () => {};
-
-export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-helpers]: Octane's server
+// `useLayoutEffect` is already a no-op, so the isomorphic alias is the hook itself.
+// Strong modules import `useLayoutEffect` from octane directly, where the compiler checks it.
+export { useLayoutEffect as useIsoLayoutEffect } from 'octane';

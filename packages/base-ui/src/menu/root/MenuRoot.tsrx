@@ -6,7 +6,6 @@ import { useId } from '@octanejs/base-ui-utils/useId';
 import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
-import { fastComponent } from '@octanejs/base-ui-utils/fastHooks';
 import {
 	FloatingTree,
 	useDismiss,
@@ -52,7 +51,9 @@ import { useMenuSubmenuRootContext } from '../submenu-root/MenuSubmenuRootContex
  *
  * Documentation: [Base UI Menu](https://base-ui.com/react/components/menu)
  */
-export const MenuRoot = fastComponent(function MenuRoot<Payload>(props: MenuRoot.Props<Payload>) {
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload>) {
 	const {
 		children,
 		open: openProp,
@@ -646,7 +647,7 @@ export const MenuRoot = fastComponent(function MenuRoot<Payload>(props: MenuRoot
 	}
 
 	return content;
-});
+};
 
 function useMenuRootStore<Payload>(
 	initialState: Partial<MenuStoreState<Payload>>,

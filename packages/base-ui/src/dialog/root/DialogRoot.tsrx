@@ -1,6 +1,5 @@
 'use client';
 import type * as React from 'octane';
-import { fastComponent } from '@octanejs/base-ui-utils/fastHooks';
 import type { BaseUIChangeEventDetails } from '../../internals/createBaseUIEventDetails';
 import type { REASONS } from '../../internals/reasons';
 import type { DialogHandle } from '../store/DialogHandle';
@@ -13,11 +12,11 @@ import { useRenderDialogRoot } from './useRenderDialogRoot.tsrx';
  *
  * Documentation: [Base UI Dialog](https://base-ui.com/react/components/dialog)
  */
-export const DialogRoot = fastComponent(function DialogRoot<Payload>(
-	props: DialogRoot.Props<Payload>,
-) {
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const DialogRoot = function DialogRoot<Payload>(props: DialogRoot.Props<Payload>) {
 	return useRenderDialogRoot('dialog', props);
-});
+};
 
 export interface DialogRootState {}
 
