@@ -110,6 +110,7 @@ These modules, and every module that imports one of them, stay out of the declar
 | `src/internals/useRenderElement.tsrx` | It supports element-form `render`, which needs `isValidElement` and `cloneElement`. Function-form `render` replaces it in a later phase. |
 | `src/internals/useAnimationsFinished.ts` | Each finished callback commits on its own through `flushSync`, so a later callback observes the earlier one's update. The upstream test "commits each callback separately by default so later callbacks observe earlier updates" pins it. Strong has no synchronous commit: octanejs/octane#3268. |
 | `src/utils/popups/popupStoreUtils.ts` | Hover open changes commit through `flushSync`, and a nested preview card's synchronized close relies on that commit. The upstream test "parent popup closes as soon as the child popup closes" pins it. Strong has no synchronous commit: octanejs/octane#3268. |
+| `src/number-field/scrub-area/NumberFieldScrubArea.tsrx` | Pointer down commits the scrubbing state through `flushSync`, so the window `pointermove` listener is attached before the next event in the same script. The upstream test "calls onValueChange while scrubbing and onValueCommitted on pointerup" pins it. Strong has no synchronous commit: octanejs/octane#3268. |
 
 `src/utils/usePopupViewport.tsrx` and `src/floating-ui-react/hooks/useFloating.ts` also keep
 upstream's `useIsoLayoutEffect`. Each has an effect that must run after every commit, which has

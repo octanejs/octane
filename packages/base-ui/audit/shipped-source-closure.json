@@ -2963,25 +2963,25 @@
     {
       "path": "src/number-field/input/NumberFieldInput.tsrx",
       "origin": "adapted",
-      "sha256": "7d93a19f8dec534d778224f7fa48f63763bc8ef45c0f772baaf7102d924e55ae",
+      "sha256": "a958c25a4d163ad543b2a45f71b072ebcaaa773823bb6780481b203e40e54b6e",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/number-field/root/NumberFieldRoot.tsrx",
       "origin": "adapted",
-      "sha256": "79cca10717e650f577c692064c0871c3ccf545127b294fc8faedf068b6f9c4f0",
+      "sha256": "ebc7f911eae804b3d3d9054eb5eadb414548457e373a7a59fca5bc22019dc2d8",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/number-field/root/NumberFieldRootContext.ts",
       "origin": "adapted",
-      "sha256": "e32f2d4b982e2ff9fd1f8190a1f0a550a0a557b3dd7f041c582a9dcbf478b302",
+      "sha256": "c38b9860673f6d3bbb2235860c5e2a9f5b9a187b3d5833760fcfa44de886bbe0",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/number-field/root/useNumberFieldStepperButton.ts",
       "origin": "adapted",
-      "sha256": "a6593d93ae9bdc9cf02c1e3a7d06b6d95ea3acc3871e83b7f38b009b3639ed94",
+      "sha256": "5be0486488db2553c62cc31b067a6447c17a95da9406aa90648dc080056b04ff",
       "packageName": "@base-ui/react"
     },
     {
@@ -2993,7 +2993,7 @@
     {
       "path": "src/number-field/scrub-area/NumberFieldScrubArea.tsrx",
       "origin": "adapted",
-      "sha256": "016d74442b37144d748e257da4e27b39210c291906d1a96cdc652d947be82803",
+      "sha256": "5340d521dc90455160ff04f208115c7065602fff6b51aa1b5fd2a147245c7bb6",
       "packageName": "@base-ui/react"
     },
     {

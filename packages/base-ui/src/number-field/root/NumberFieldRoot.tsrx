@@ -3,9 +3,7 @@ import * as React from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
-import { useForcedRerendering } from '@octanejs/base-ui-utils/useForcedRerendering';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
 import { visuallyHidden, visuallyHiddenInput } from '@octanejs/base-ui-utils/visuallyHidden';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
@@ -41,6 +39,18 @@ import {
 	type ReasonToEvent,
 } from '../../internals/createBaseUIEventDetails';
 import { REASONS } from '../../internals/reasons';
+
+function subscribeToNothing() {
+	return () => {};
+}
+
+function getIsIOS() {
+	return platform.os.ios;
+}
+
+function getIsIOSOnServer() {
+	return false;
+}
 
 /**
  * Groups all parts of the number field and manages its state.
@@ -118,11 +128,9 @@ export const NumberFieldRoot = function NumberFieldRoot(
 
 	const valueRef = useValueAsRef(value);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setFilled(value !== null);
-	}, [setFilled, value]);
-
-	const forceRender = useForcedRerendering();
+	});
 
 	const formatOptionsRef = useValueAsRef(format);
 
@@ -135,15 +143,31 @@ export const NumberFieldRoot = function NumberFieldRoot(
 		},
 	);
 
-	const allowInputSyncRef = React.useRef(true);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: whether typing owns
+	// the text is state, which handlers read through its getter, and the text is linked to the
+	// formatted value: a new formatted value replaces the text unless typing owns it. Upstream keeps
+	// the flag in a ref and re-syncs the text from a layout effect after every commit.
+	const [allowInputSync, setAllowInputSync, getAllowInputSync] = React.useState(true);
 	const lastChangedValueRef = React.useRef<number | null>(null);
 
 	// During SSR, the value is formatted on the server, whose locale may differ from the client's
 	// locale. This causes a hydration mismatch, which we manually suppress. This is preferable to
 	// rendering an empty input field and then updating it with the formatted value, as the user
 	// can still see the value prior to hydration, even if it's not formatted correctly.
-	const [inputValue, setInputValue] = React.useState(() => formatNumber(value, locale, format));
-	const [inputMode, setInputMode] = React.useState<InputMode>('numeric');
+	const [inputValue, setInputValue] = React.useLinkedState<string, string>(
+		formatNumber(value, locale, format),
+		(formattedValue, previous) =>
+			allowInputSync || previous === undefined ? formattedValue : previous.value,
+	);
+
+	// iOS numeric software keyboard has neither a minus key nor, in "numeric" mode, a decimal key.
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: the platform is read
+	// through an external store with a server snapshot, instead of a layout effect that sets state.
+	const isIOS = React.useSyncExternalStore(subscribeToNothing, getIsIOS, getIsIOSOnServer);
+	let inputMode: InputMode = 'numeric';
+	if (isIOS) {
+		inputMode = minWithDefault >= 0 ? 'decimal' : 'text';
+	}
 
 	const getAllowedNonNumericKeys = useStableCallback(() => {
 		const parts = getFormatParts(locale, format);
@@ -242,7 +266,7 @@ export const NumberFieldRoot = function NumberFieldRoot(
 			// it back to the existing value.
 			const shouldFireChange =
 				validatedValue !== value ||
-				(isInputReason && (unvalidatedValue !== value || allowInputSyncRef.current === false));
+				(isInputReason && (unvalidatedValue !== value || !getAllowInputSync()));
 
 			if (shouldFireChange) {
 				onValueChangeProp?.(validatedValue, details);
@@ -262,13 +286,14 @@ export const NumberFieldRoot = function NumberFieldRoot(
 			// Keep the visible input in sync immediately when programmatic changes occur
 			// (increment/decrement, wheel, etc). During direct typing we don't want
 			// to overwrite the user-provided text until blur, so we gate on
-			// `allowInputSyncRef`.
-			if (allowInputSyncRef.current) {
-				setInputValue(formatNumber(validatedValue, locale, format));
+			// `allowInputSync`.
+			// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: this re-syncs
+			// the text to the current value, and the linked state moves it to the new value once that
+			// renders. Upstream's every-commit effect gave the same result when a controlled `value`
+			// ignored the change, which writing the validated value here would not.
+			if (getAllowInputSync()) {
+				setInputValue(formatNumber(value, locale, format));
 			}
-
-			// Formatting can change even if the numeric value hasn't, so ensure a re-render when needed.
-			forceRender();
 
 			return shouldFireChange;
 		},
@@ -295,51 +320,6 @@ export const NumberFieldRoot = function NumberFieldRoot(
 		},
 	);
 
-	// We need to update the input value when the external `value` prop changes. This ends up acting
-	// as a single source of truth to update the input value, bypassing the need to manually set it in
-	// each event handler.
-	// This is done inside a layout effect as an alternative to the technique to set state during
-	// render as we're accessing a ref, which must be inside an effect.
-	// https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-	//
-	// ESLint is disabled because it needs to run even if the parsed value hasn't changed, since the
-	// value still can be formatted differently.
-	// eslint-disable-next-line react-hooks/exhaustive-deps
-	useIsoLayoutEffect(function syncFormattedInputValueOnValueChange() {
-		// This ensures the value is only updated on blur rather than every keystroke, but still
-		// allows the input value to be updated when the value is changed externally.
-		if (!allowInputSyncRef.current) {
-			return;
-		}
-
-		const nextInputValue = formatNumber(value, locale, format);
-
-		if (nextInputValue !== inputValue) {
-			setInputValue(nextInputValue);
-		}
-	});
-
-	useIsoLayoutEffect(
-		function setDynamicInputModeForIOS() {
-			if (!platform.os.ios) {
-				return;
-			}
-
-			// iOS numeric software keyboard doesn't have a minus key, so we need to use the default
-			// keyboard to let the user input a negative number.
-			let computedInputMode: typeof inputMode = 'text';
-
-			if (minWithDefault >= 0) {
-				// iOS numeric software keyboard doesn't have a decimal key for "numeric" input mode, but
-				// this is better than the "text" input if possible to use.
-				computedInputMode = 'decimal';
-			}
-
-			setInputMode(computedInputMode);
-		},
-		[minWithDefault],
-	);
-
 	// Programmatic focus leaves the caret at the start (Chrome/Firefox) or selects the whole value
 	// (Safari). Store the caret at the end before focusing: every engine restores the stored
 	// selection on `focus()`, and a selection the consumer sets in `onFocus` still wins. Keyboard
@@ -356,68 +336,56 @@ export const NumberFieldRoot = function NumberFieldRoot(
 
 	// React attaches `onWheel` as a passive listener, so calling `preventDefault` there is ignored.
 	// Attach a native (non-passive) `wheel` listener to the input instead to prevent page scrolling.
-	React.useEffect(
-		function registerElementWheelListener() {
-			const element = inputRef.current;
-			if (disabled || readOnly || !allowWheelScrub || !element) {
-				return undefined;
+	React.useEffect(function registerElementWheelListener() {
+		const element = inputRef.current;
+		if (disabled || readOnly || !allowWheelScrub || !element) {
+			return undefined;
+		}
+
+		function handleWheel(event: WheelEvent) {
+			if (
+				// Allow pinch-zooming.
+				event.ctrlKey ||
+				activeElement(ownerDocument(inputRef.current)) !== inputRef.current
+			) {
+				return;
 			}
 
-			function handleWheel(event: WheelEvent) {
-				if (
-					// Allow pinch-zooming.
-					event.ctrlKey ||
-					activeElement(ownerDocument(inputRef.current)) !== inputRef.current
-				) {
-					return;
-				}
+			// Some browsers deliver shift + wheel on the horizontal axis, so there the horizontal
+			// delta is the intended vertical one. Touchpads emit sub-pixel noise on the cross axis,
+			// so compare the axes rather than requiring an exact zero.
+			const isHorizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+			const delta = event.shiftKey && isHorizontal ? event.deltaX : event.deltaY;
 
-				// Some browsers deliver shift + wheel on the horizontal axis, so there the horizontal
-				// delta is the intended vertical one. Touchpads emit sub-pixel noise on the cross axis,
-				// so compare the axes rather than requiring an exact zero.
-				const isHorizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-				const delta = event.shiftKey && isHorizontal ? event.deltaX : event.deltaY;
-
-				// Ignore horizontal gestures so the page can scroll instead of scrubbing. Shift is exempt:
-				// its gesture is horizontal wherever the browser swaps the axis.
-				if (delta === 0 || (!event.shiftKey && isHorizontal)) {
-					return;
-				}
-
-				// Prevent the default behavior to avoid scrolling the page.
-				event.preventDefault();
-				allowInputSyncRef.current = true;
-
-				const amount = getStepAmount(event);
-
-				// Each wheel turn is a discrete, final change, so commit it immediately like keyboard
-				// steps (gated on an actual change so boundary no-ops don't commit).
-				const changed = incrementValue(amount, {
-					direction: delta > 0 ? -1 : 1,
-					event,
-					reason: REASONS.wheel,
-				});
-				if (changed) {
-					onValueCommitted(
-						lastChangedValueRef.current,
-						createGenericEventDetails(REASONS.wheel, event),
-					);
-				}
+			// Ignore horizontal gestures so the page can scroll instead of scrubbing. Shift is exempt:
+			// its gesture is horizontal wherever the browser swaps the axis.
+			if (delta === 0 || (!event.shiftKey && isHorizontal)) {
+				return;
 			}
 
-			return addEventListener(element, 'wheel', handleWheel);
-		},
-		[
-			allowWheelScrub,
-			incrementValue,
-			disabled,
-			readOnly,
-			getStepAmount,
-			onValueCommitted,
-			lastChangedValueRef,
-			valueRef,
-		],
-	);
+			// Prevent the default behavior to avoid scrolling the page.
+			event.preventDefault();
+			setAllowInputSync(true);
+
+			const amount = getStepAmount(event);
+
+			// Each wheel turn is a discrete, final change, so commit it immediately like keyboard
+			// steps (gated on an actual change so boundary no-ops don't commit).
+			const changed = incrementValue(amount, {
+				direction: delta > 0 ? -1 : 1,
+				event,
+				reason: REASONS.wheel,
+			});
+			if (changed) {
+				onValueCommitted(
+					lastChangedValueRef.current,
+					createGenericEventDetails(REASONS.wheel, event),
+				);
+			}
+		}
+
+		return addEventListener(element, 'wheel', handleWheel);
+	});
 
 	const state: NumberFieldRootState = React.useMemo(
 		() => ({
@@ -442,7 +410,8 @@ export const NumberFieldRoot = function NumberFieldRoot(
 			setValue,
 			incrementValue,
 			getStepAmount,
-			allowInputSyncRef,
+			getAllowInputSync,
+			setAllowInputSync,
 			formatOptionsRef,
 			valueRef,
 			lastChangedValueRef,
@@ -532,7 +501,6 @@ export const NumberFieldRoot = function NumberFieldRoot(
 				aria-hidden
 				tabIndex={-1}
 				style={name ? visuallyHiddenInput : visuallyHidden}
-				suppressHydrationWarning
 			/>
 		</NumberFieldRootContext>
 	);

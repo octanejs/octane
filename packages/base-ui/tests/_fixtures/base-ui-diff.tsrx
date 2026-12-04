@@ -186,6 +186,14 @@ export function NumberFieldHiddenNativeCommit() @{
 	</NumberField.Root>
 }
 
+// A controlled NumberField whose owner ignores every change, so the visible text has to fall back
+// to the controlled value whenever typing stops owning it.
+export function NumberFieldIgnoredControlledValue() @{
+	<NumberField.Root value={5} onValueChange={() => {}}>
+		<NumberField.Input className="nf-input" />
+	</NumberField.Root>
+}
+
 // Dialog (CLOSED) — Root + Trigger only. The popup/interactions are unmounted while closed, so
 // this renders just the trigger button. Proves the whole Store-based popup foundation (DialogStore
 // on ReactStore, the popups engine's trigger registration + open-change sync, useClick) produces a
