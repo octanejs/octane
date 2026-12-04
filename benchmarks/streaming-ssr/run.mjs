@@ -188,14 +188,17 @@ async function buildSsr(root, outDir) {
 				? { target: 'esnext', minify: 'esbuild' }
 				: {}),
 		},
-		// The React target's compiled output imports @tsrx/react runtime helpers
-		// (e.g. `@tsrx/react/runtime/iterable`), which are only installed under
-		// the react fixture — bundle them IN so the built entry runs from dist/.
+		// The React and Solid targets' compiled output imports @tsrx/react and
+		// @tsrx/solid runtime helpers (e.g. `@tsrx/react/runtime/iterable`,
+		// `@tsrx/solid/iterable`), which are only installed under those fixtures —
+		// bundle them IN so the built entry runs from dist/.
 		// react / react-dom / solid-js / @solidjs/web stay external (resolvable
 		// from this suite package's own deps); octane and ripple are noExternal'd
 		// by their fixtures' vite configs. Merges with each fixture's config;
 		// harmless where unused.
-		ssr: { noExternal: ['@tsrx/react', ...(octaneSource ? [/^octane($|\/)/] : [])] },
+		ssr: {
+			noExternal: ['@tsrx/react', '@tsrx/solid', ...(octaneSource ? [/^octane($|\/)/] : [])],
+		},
 	});
 }
 

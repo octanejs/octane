@@ -123,15 +123,16 @@ async function buildSsr(root, outDir, minify) {
 			emptyOutDir: true,
 			...(minify === undefined ? {} : { minify }),
 		},
-		// The React target compiles `.tsrx` via @tsrx/react, whose output imports
-		// the @tsrx/react runtime helpers (e.g. `@tsrx/react/runtime/iterable`).
-		// By default vite externalizes node_modules in an SSR build, but @tsrx/react
-		// is only installed under the news/react app — NOT resolvable from this
-		// suite's dist/ at runtime — so bundle its runtime IN. (react / react-dom /
+		// The React and Solid targets compile `.tsrx` via @tsrx/react and
+		// @tsrx/solid, whose output imports their runtime helpers (e.g.
+		// `@tsrx/react/runtime/iterable`, `@tsrx/solid/iterable`). By default vite
+		// externalizes node_modules in an SSR build, but these packages are only
+		// installed under the news/react and news/solid apps — NOT resolvable from
+		// this suite's dist/ at runtime — so bundle their runtimes IN. (react / react-dom /
 		// solid-js / @solidjs/web / octane stay external or are handled by each
 		// app's own config; those ARE resolvable from this package's deps.) Merges
 		// (concatenates) with each app's own ssr.noExternal; harmless where unused.
-		ssr: { noExternal: ['@tsrx/react'] },
+		ssr: { noExternal: ['@tsrx/react', '@tsrx/solid'] },
 	});
 }
 
