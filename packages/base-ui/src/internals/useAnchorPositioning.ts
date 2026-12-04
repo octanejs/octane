@@ -131,6 +131,14 @@ export function useAnchorPositioning(
 	return useAnchorPositioningWithHook(params, useBaseUIFloating as UseFloatingHook);
 }
 
+// `undefined` keeps the current lock while the popup is mounted but not yet positioned.
+function keepLockedSide(
+	previous: PhysicalSide | null | undefined,
+	next: PhysicalSide | null | undefined,
+) {
+	return next === undefined || previous === next;
+}
+
 export function useAnchorPositioningWithHook(
 	params: UseAnchorPositioningParameters,
 	useFloatingHook: UseFloatingHook,
@@ -161,13 +169,24 @@ export function useAnchorPositioningWithHook(
 		externalTree,
 	} = params;
 
+	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
+	// and flips back lazily, not eagerly. Ideal for filtered lists that change
+	// the size of the popup dynamically to avoid unwanted flipping when typing.
 	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-anchor-positioning]: the
-	// lazily flipped side resets in the render that unmounts, instead of a render-phase setter.
-	const [mountSide, setMountSide] = React.useLinkedState(
-		mounted,
-		(isMounted, previous: { value: PhysicalSide | null } | undefined) =>
-			isMounted && previous !== undefined ? previous.value : null,
+	// locked side is read from the committed position with `useLayoutSnapshot`, instead of copied
+	// into state from a layout effect. Like the effect, it locks only when the rendered side differs
+	// from the current one, and it reads the committed position, so a superseded positioning pass
+	// never locks a side. The lock clears in the render that unmounts and after that commit.
+	const lockedSide = React.useLayoutSnapshot(
+		(): PhysicalSide | null | undefined => {
+			if (!mounted) {
+				return null;
+			}
+			return lazyFlip && isPositioned && renderedSide !== side ? renderedSide : undefined;
+		},
+		{ initial: null, equal: keepLockedSide },
 	);
+	const mountSide = mounted ? lockedSide : null;
 
 	const collisionAvoidanceSide = collisionAvoidance.side || 'flip';
 	const collisionAvoidanceAlign = collisionAvoidance.align || 'flip';
@@ -581,20 +600,6 @@ export function useAnchorPositioningWithHook(
 	const logicalRenderedSide = getLogicalSide(sideParam, renderedSide, isRtl);
 	const renderedAlign = getAlignment(renderedPlacement) || 'center';
 	const anchorHidden = Boolean(middlewareData.hide?.referenceHidden);
-
-	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
-	// and flips back lazily, not eagerly. Ideal for filtered lists that change
-	// the size of the popup dynamically to avoid unwanted flipping when typing.
-
-	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
-	// and flips back lazily, not eagerly. Ideal for filtered lists that change
-	// the size of the popup dynamically to avoid unwanted flipping when typing.
-	// This reads the committed position, so a superseded positioning pass never locks a side.
-	React.useLayoutEffect(() => {
-		if (lazyFlip && mounted && isPositioned && renderedSide !== side) {
-			setMountSide(renderedSide);
-		}
-	}, [lazyFlip, mounted, isPositioned, renderedSide, side]);
 
 	const arrowStyles = React.useMemo(
 		() => ({

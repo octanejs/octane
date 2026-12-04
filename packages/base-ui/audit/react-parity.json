@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "78d19f6b13aeaf2cef992cde03e7f33912fbca4df50edb484f66c65147ae7ddc"
+          "sha256": "252dda7acd22ceae94ccb82ded1949e41a86cb789c14220ebe2a2c03341328a1"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "78d19f6b13aeaf2cef992cde03e7f33912fbca4df50edb484f66c65147ae7ddc"
+          "sha256": "252dda7acd22ceae94ccb82ded1949e41a86cb789c14220ebe2a2c03341328a1"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "78d19f6b13aeaf2cef992cde03e7f33912fbca4df50edb484f66c65147ae7ddc"
+          "sha256": "252dda7acd22ceae94ccb82ded1949e41a86cb789c14220ebe2a2c03341328a1"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "78d19f6b13aeaf2cef992cde03e7f33912fbca4df50edb484f66c65147ae7ddc"
+          "sha256": "252dda7acd22ceae94ccb82ded1949e41a86cb789c14220ebe2a2c03341328a1"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -595,7 +595,7 @@
         "ordinary:base-ui-strong-transition-status",
         "ordinary:base-ui-strong-anchor-positioning"
       ],
-      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements and platform checks into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
+      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements, platform checks, and the committed position into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
       "octaneResult": "The declared shared modules use linked state, layout snapshots, external stores with server snapshots, initial values, and Octane's useLayoutEffect, which the Strong compiler checks.",
       "rationale": "Base UI's shared layers become Strong so components can follow (octanejs/octane#3259).",
       "classification": "rendering",
@@ -620,10 +620,10 @@
         },
         {
           "id": "ordinary:base-ui-strong-anchor-positioning",
-          "path": "packages/base-ui/tests/popover.test.ts",
-          "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
-          "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
-          "sha256": "a4d1c8d71616bbd5c22cb83ef6f918faf34da037eab96eac5032b29dd851deba"
+          "path": "packages/base-ui/tests/browser/lazy-flip/lazy-flip.test.ts",
+          "testName": "keeps the flipped side when the filtered list would fit on the preferred side",
+          "fullName": "dev: combobox lazy flip keeps the flipped side when the filtered list would fit on the preferred side",
+          "sha256": "cd2f79af36f6eb79c2ccfc412ff9e398801eee055cc7a2518281a810f735f1b5"
         }
       ]
     },

@@ -43,7 +43,7 @@
         "ordinary:base-ui-strong-transition-status",
         "ordinary:base-ui-strong-anchor-positioning"
       ],
-      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements and platform checks into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
+      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements, platform checks, and the committed position into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
       "octaneResult": "The declared shared modules use linked state, layout snapshots, external stores with server snapshots, initial values, and Octane's useLayoutEffect, which the Strong compiler checks.",
       "rationale": "Base UI's shared layers become Strong so components can follow (octanejs/octane#3259).",
       "classification": "rendering",
@@ -66,9 +66,9 @@
         },
         {
           "id": "ordinary:base-ui-strong-anchor-positioning",
-          "path": "packages/base-ui/tests/popover.test.ts",
-          "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
-          "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it"
+          "path": "packages/base-ui/tests/browser/lazy-flip/lazy-flip.test.ts",
+          "testName": "keeps the flipped side when the filtered list would fit on the preferred side",
+          "fullName": "dev: combobox lazy flip keeps the flipped side when the filtered list would fit on the preferred side"
         }
       ]
     },
