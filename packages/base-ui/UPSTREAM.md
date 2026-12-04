@@ -69,6 +69,9 @@ hydration, focus, keyboard, portal, and identity regressions also pass.
 
 - Host callbacks receive native DOM events; text edits use `onInput`.
 - Refs are ordinary props, including callback cleanup and composed refs.
+- `render` takes only a function. An element throws an error that names the function form,
+  because cloning it needs `isValidElement` and `cloneElement`, which Strong mode rejects.
+  `mergeProps(props, { ... })` gives a render function the element form's merge.
 - Octane does not replay mount effects or render functions in Strict Mode.
 - React Server Components and the private Flight format are unsupported.
 - Object styles are preserved through Base UI composition; CSS text is rejected.
@@ -103,11 +106,11 @@ modules declared so far under `"octane": { "strong": [...] }`. Every declared mo
 under Strong in consumer builds. The list is import-closed: no declared module imports a
 non-Strong module of this package.
 
-These modules, and every module that imports one of them, stay out of the declaration for now:
+The component families that still have Strong errors stay out of the declaration until their
+own PRs fix them. These modules, and every module that imports one of them, also stay out for now:
 
 | Module | Why it is not Strong yet |
 | --- | --- |
-| `src/internals/useRenderElement.tsrx` | It supports element-form `render`, which needs `isValidElement` and `cloneElement`. Function-form `render` replaces it in a later phase. |
 | `src/internals/useAnimationsFinished.ts` | Each finished callback commits on its own through `flushSync`, so a later callback observes the earlier one's update. The upstream test "commits each callback separately by default so later callbacks observe earlier updates" pins it. Strong has no synchronous commit: octanejs/octane#3268. |
 | `src/utils/popups/popupStoreUtils.ts` | Hover open changes commit through `flushSync`, and a nested preview card's synchronized close relies on that commit. The upstream test "parent popup closes as soon as the child popup closes" pins it. Strong has no synchronous commit: octanejs/octane#3268. |
 | `src/number-field/scrub-area/NumberFieldScrubArea.tsrx` | Pointer down commits the scrubbing state through `flushSync`, so the window `pointermove` listener is attached before the next event in the same script. The upstream test "calls onValueChange while scrubbing and onValueCommitted on pointerup" pins it. Strong has no synchronous commit: octanejs/octane#3268. |

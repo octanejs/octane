@@ -1,7 +1,6 @@
 import * as React from 'octane';
 import * as ReactInternal from 'octane/internal/client';
 import { useMergedRefs, useMergedRefsN } from '@octanejs/base-ui-utils/useMergedRefs';
-import { getReactElementRef } from '@octanejs/base-ui-utils/getReactElementRef';
 import { mergeObjects } from '@octanejs/base-ui-utils/mergeObjects';
 import { warn } from '@octanejs/base-ui-utils/warn';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
@@ -33,7 +32,7 @@ export function useRenderElement<
 ): Enabled extends false ? null : React.ReactElement {
 	const renderProp = componentProps.render;
 
-	const outProps = useRenderElementProps(componentProps, params, renderProp);
+	const outProps = useRenderElementProps(componentProps, params);
 
 	if (params.enabled === false) {
 		return null as Enabled extends false ? null : React.ReactElement;
@@ -56,7 +55,6 @@ function useRenderElementProps<
 >(
 	componentProps: UseRenderElementComponentProps<State>,
 	params: UseRenderElementParameters<State, RenderedElementType, TagName, Enabled>,
-	renderProp: UseRenderElementComponentProps<State>['render'],
 ): HTMLProps {
 	// OCTANE DIVERGENCE[ref-as-prop-class-composition][differential:base-ui-render-element]: compose native element props and refs.
 	const { className: classNameProp, style: styleProp } = componentProps;
@@ -85,21 +83,14 @@ function useRenderElementProps<
 		? (mergeObjects(stateProps, resolvedProps) ?? {})
 		: EMPTY_OBJECT;
 
-	// SAFETY: The `useMergedRefs` functions use a single hook to store the same value,
-	// switching between them at runtime is safe. If this assertion fails, React will
-	// throw at runtime anyway.
-	// This also skips the `useMergedRefs` call on the server, which is fine because
-	// refs are not used on the server side.
-	/* eslint-disable react-hooks/rules-of-hooks */
-	if (typeof document !== 'undefined') {
-		if (!enabled) {
-			// Called only to keep the hook order stable when disabled; the merged ref is unused.
-			void useMergedRefs(null, null);
-		} else if (Array.isArray(ref)) {
-			outProps.ref = useMergedRefsN([outProps.ref, getReactElementRef(renderProp), ...ref]);
-		} else {
-			outProps.ref = useMergedRefs(outProps.ref, getReactElementRef(renderProp), ref);
-		}
+	// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: `render` is
+	// always a function, so there is no element ref to merge, and the merged-ref hook runs on the
+	// server too instead of behind a `typeof document` check. Hooks are keyed by call site, so each
+	// branch keeps its own merged ref.
+	if (enabled) {
+		outProps.ref = Array.isArray(ref)
+			? useMergedRefsN([outProps.ref, ...ref])
+			: useMergedRefs(outProps.ref, ref);
 	}
 
 	if (!enabled) {
@@ -140,38 +131,21 @@ function evaluateRenderProp<T extends React.ElementType, S>(
 	state: S,
 ): React.ReactElement {
 	if (render) {
-		if (typeof render === 'function') {
-			if (process.env.NODE_ENV !== 'production') {
-				warnIfRenderPropLooksLikeComponent(render);
-			}
-			return render(props, state);
+		// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: `render`
+		// takes only a function. An element would need `isValidElement` and `cloneElement`, which
+		// Strong mode rejects, so it throws in every build and names the function form.
+		if (typeof render !== 'function') {
+			throw new Error(
+				[
+					'Base UI: The `render` prop takes a function. Pass `render={(props) => <a {...props} />}` instead of `render={<a />}`.',
+					'Merge props the element sets with `mergeProps(props, { ... })` from `@octanejs/base-ui/merge-props`.',
+				].join('\n'),
+			);
 		}
-
-		const mergedProps = mergeProps(props, render.props);
-
-		mergedProps.ref = props.ref;
-
-		// There is a high number of indirections, the error message thrown by React.cloneElement() is
-		// hard to use for developers, this logic provides a better context.
-		//
-		// Our general guideline is to never change the control flow depending on the environment.
-		// However, React.cloneElement() throws if React.isValidElement() is false,
-		// so we can throw before with custom message.
 		if (process.env.NODE_ENV !== 'production') {
-			if (!React.isValidElement(render)) {
-				// TODO: fix mui/no-guarded-throw
-				// eslint-disable-next-line mui/no-guarded-throw
-				throw new Error(
-					[
-						'Base UI: The `render` prop was provided an invalid React element as `React.isValidElement(render)` is `false`.',
-						'A valid React element must be provided to the `render` prop because it is cloned with props to replace the default element.',
-						'https://base-ui.com/r/invalid-render-prop',
-					].join('\n'),
-				);
-			}
+			warnIfRenderPropLooksLikeComponent(render);
 		}
-
-		return React.cloneElement(render, mergedProps);
+		return render(props, state);
 	}
 	if (element) {
 		if (typeof element === 'string') {
@@ -202,7 +176,7 @@ function warnIfRenderPropLooksLikeComponent(renderFn: { name: string }) {
 		'This usually means a React component was passed directly as `render={Component}`.',
 		'Base UI calls `render` as a plain function, which can break the Rules of Hooks during reconciliation.',
 		'If this is an intentional render callback, rename it to start with a lowercase letter.',
-		'Use `render={<Component />}` or `render={(props) => <Component {...props} />}` instead.',
+		'Use `render={(props) => <Component {...props} />}` instead.',
 		'https://base-ui.com/r/invalid-render-prop',
 	);
 }
@@ -214,7 +188,10 @@ function renderTag(Tag: string, props: Record<string, any>) {
 	if (Tag === 'img') {
 		return <img alt="" {...props} key={props.key} />;
 	}
-	return React.createElement(Tag, props);
+	// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: template JSX
+	// replaces `createElement`, which Strong mode rejects. A direct call defers it through a scoped
+	// value, which costs more than `createElement` did: octanejs/octane#3283.
+	return <Tag {...props} key={props.key} />;
 }
 
 type RenderFunctionProps<TagName> = TagName extends keyof React.JSX.IntrinsicElements
@@ -272,9 +249,9 @@ export interface UseRenderElementComponentProps<State> {
 	 */
 	className?: string | ((state: State) => string | undefined) | undefined;
 	/**
-	 * The render prop or React element to override the default element.
+	 * The render function that replaces the default element.
 	 */
-	render?: undefined | React.ReactElement | ComponentRenderFn<Omit<HTMLProps, 'ref'>, State>;
+	render?: undefined | ComponentRenderFn<Omit<HTMLProps, 'ref'>, State>;
 	/**
 	 * The style to apply to the rendered element.
 	 * Can be a style object or a function that accepts the state and returns a style object.

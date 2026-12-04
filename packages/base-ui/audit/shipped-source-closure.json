@@ -2399,7 +2399,7 @@
     {
       "path": "src/internals/types.ts",
       "origin": "adapted",
-      "sha256": "3040f61176c8fc3120328a6e9ec7551ddfe07e047d568af58a899bb6dd69376a",
+      "sha256": "1e6342859125964a2f0687944045437d6444f10a6dd9bdd1272ab253dc303c45",
       "packageName": "@base-ui/react"
     },
     {
@@ -2447,7 +2447,7 @@
     {
       "path": "src/internals/useRenderElement.tsrx",
       "origin": "adapted",
-      "sha256": "5ac29fc08c786848af4adbf689f8e9552ff79e16515cc57aa3eb3bd3bf709085",
+      "sha256": "554efcbb7f77529436c00117d6156b695921dd0f37244baf7596fda0e1fa65de",
       "packageName": "@base-ui/react"
     },
     {
@@ -4331,7 +4331,7 @@
     {
       "path": "src/use-render/useRender.ts",
       "origin": "adapted",
-      "sha256": "b03908569128b2548f032c4dc479565e1cbaee994b291165582ea2e8961d4f12",
+      "sha256": "148118303a9558e9157105458620b579897ab92dff1204ed45e6b2e9a3312b81",
       "packageName": "@base-ui/react"
     },
     {

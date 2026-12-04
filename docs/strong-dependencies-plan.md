@@ -174,7 +174,7 @@ The redesign patterns, and the Strong form of each:
 
 | Pattern | Bindings | Strong form |
 | --- | --- | --- |
-| Merge props into the caller's element (`asChild`, `render={<a />}`) | radix `Slot`, base-ui `render`, aria `FocusRing`/`Pressable`, draggable, waypoint, wouter `<Link asChild>`, calendar `Flex` | A function form, `render={(props) => @{ <a {...props} /> }}`, which base-ui's `useRenderElement` already accepts, or a hook that returns props to spread |
+| Merge props into the caller's element (`asChild`, `render={<a />}`) | radix `Slot`, base-ui `render`, aria `FocusRing`/`Pressable`, draggable, waypoint, wouter `<Link asChild>`, calendar `Flex` | A function form, `render={(props) => @{ <a {...props} /> }}`, which is the only form base-ui's `render` accepts, or a hook that returns props to spread |
 | Clone children to inject transition state | transition-group (`Transition`, `SwitchTransition`, `ChildMapping`), select `animated` | A function child that receives the state, or a context the child reads |
 | JSX as configuration, read by walking `children` | remix-router `<Routes>`, wouter `<Switch>`, aria collection builders, visx xychart, recharts children walk, i18next `<Trans>` | Data APIs (route objects, an `items` prop with a row render function), or children that register through context when they mount |
 | Element-valued options (`tick={<Tick />}`) | recharts tick/label/dot/shape, streamdown overrides, html-react-parser `replace`, testing-library `render(ui)` | The function form only. recharts already accepts a function for each option, and testing-library can take a component and props, as `root.render(App, props)` does |

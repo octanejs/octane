@@ -42,7 +42,19 @@ diff --git a/tests/upstream/src/combobox/item/ComboboxItem.test.tsx b/tests/upst
          const { state, ...other } = props;
          renderSpy();
          return <div {...other} ref={ref} />;
-@@ -663,7 +663,7 @@ describe('<Combobox.Item />', () => {
+@@ -636,7 +636,10 @@ describe('<Combobox.Item />', () => {
+       // Stable `render` element per item so `React.memo` can bail: a fresh element each render
+       // would change the `render` prop identity and force a re-render regardless of the
+       // optimization under test (`value` and the string children are already stable).
+-      const renderByItem = new Map(items.map((item) => [item, <LoggingItem />] as const));
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: a stable render function per item.
++      const renderByItem = new Map(
++        items.map((item) => [item, (props: any) => <LoggingItem {...props} />] as const),
++      );
+ 
+       await render(
+         <Combobox.Root items={items} defaultOpen>
+@@ -663,7 +666,7 @@ describe('<Combobox.Item />', () => {
        renderSpy.mockClear();
  
        // "a" matches all three items, so the filtered set is unchanged and every item stays mounted.

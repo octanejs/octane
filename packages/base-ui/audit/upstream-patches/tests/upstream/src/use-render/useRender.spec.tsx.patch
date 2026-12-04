@@ -30,3 +30,12 @@ diff --git a/tests/upstream/src/use-render/useRender.spec.tsx b/tests/upstream/s
    props: {
      className: 'btn-primary',
      onClick: () => console.log('clicked'),
+@@ -56,5 +56,8 @@ expectType<React.ReactElement, typeof element7>(element7);
+ 
+ function App() {
+   const element = useRender({ defaultTagName: 'div' });
++  // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: `render` takes
++  // only a function, so an element is a type error.
++  // @ts-expect-error
+   return <Button render={element} />;
+ }

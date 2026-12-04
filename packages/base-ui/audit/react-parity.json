@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "a6e1276b773c2991c54eb8d36d528f85ff0c6e762c2d7f21391c683a264c3c85"
+          "sha256": "0b39b7ebe107cd89b86e3ddb2ffd1f81926cc8b508e5658928d422778270b965"
         }
       ]
     },
@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
+          "sha256": "325e5fc6e8b654ab338673660d534c87995f1296f5cec20024e90addd7697aa0"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
+          "sha256": "325e5fc6e8b654ab338673660d534c87995f1296f5cec20024e90addd7697aa0"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
+          "sha256": "325e5fc6e8b654ab338673660d534c87995f1296f5cec20024e90addd7697aa0"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
+          "sha256": "325e5fc6e8b654ab338673660d534c87995f1296f5cec20024e90addd7697aa0"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -673,6 +673,27 @@
           "testName": "opens and closes through the handle, and through a trigger rendered outside Menu.Root",
           "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root",
           "sha256": "bddf70ada4e34f96df4ff260c3da9f379075e044cdd9a1d76da71302558ab800"
+        }
+      ]
+    },
+    {
+      "id": "render-function-only",
+      "caseIds": ["ordinary:base-ui-render-function-only"],
+      "upstreamResult": "`render` accepts a React element, which Base UI clones with `mergeProps(props, element.props)` and the element's own ref merged in, or a function that receives the props and state.",
+      "octaneResult": "`render` accepts only the function. An element throws in every build with an error that names the function form, and the render prop types exclude elements.",
+      "rationale": "Cloning an element needs `isValidElement` and `cloneElement`, which Strong mode rejects, and every component renders through `useRenderElement` (octanejs/octane#3259, decision D1).",
+      "classification": "rendering",
+      "consumerImpact": "`render={<a href=\"/x\" />}` throws. `render={(props) => <a {...props} href=\"/x\" />}` renders the same element, and `mergeProps(props, { ... })` keeps the element's handler, `className`, and `style` merging. An element's own ref is merged by the rendered component with `useMergedRefs`, or passed to the Base UI component's `ref`.",
+      "migrationGuidance": "Rewrite `render={<X a=\"1\" />}` as `render={(props) => <X {...props} a=\"1\" />}`, and use `mergeProps(props, { ... })` when the element sets event handlers, `className`, or `style`.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode admits merging props into a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-render-function-only",
+          "path": "packages/base-ui/tests/render-prop.test.ts",
+          "testName": "throws for an element and names the function form",
+          "fullName": "@octanejs/base-ui — render prop throws for an element and names the function form",
+          "sha256": "1dd69c17e2a869b8d44b2abb36f9b87e0fcee4dd768946bb360f61aaf3a7a9d9"
         }
       ]
     }
