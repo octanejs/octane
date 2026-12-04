@@ -228,7 +228,7 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 	])('allows native event semantics for %s', (host) => {
 		expect(() => compile(strong(`export function App() @{ ${host} }`), 'App.tsrx')).not.toThrow();
 	});
-	it.each(['flushSync', 'unstable_batchedUpdates', 'StrictMode'])(
+	it.each(['unstable_batchedUpdates', 'StrictMode'])(
 		'rejects compatibility import %s even when aliased or unused',
 		(name) => {
 			const source = `import { ${name} as compat } from 'octane'; export function App() @{ <div /> }`;
@@ -238,14 +238,14 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 		},
 	);
 	it('rejects namespace compatibility access and preserves unrelated names', () => {
-		const bad = `import * as Octane from 'octane'; const batch = Octane['flushSync']; export function App() @{ <div /> }`;
+		const bad = `import * as Octane from 'octane'; const batch = Octane['unstable_batchedUpdates']; export function App() @{ <div /> }`;
 		expect(() => compile(strong(bad), 'App.tsrx')).toThrow('OCTANE_STRONG_COMPAT_IMPORT');
-		const good = `import { flushSync } from './adapter'; import * as Octane from 'octane'; function helper(Octane) { return Octane.flushSync; } export function App() @{ <div /> }`;
+		const good = `import { unstable_batchedUpdates } from './adapter'; import * as Octane from 'octane'; function helper(Octane) { return Octane.unstable_batchedUpdates; } export function App() @{ <div /> }`;
 		expect(() => compile(strong(good), 'App.tsrx')).not.toThrow();
 	});
 	it.each([
-		`import { flushSync as sync } from 'octane/server';`,
-		`import * as Octane from 'octane/server'; const sync = Octane.flushSync;`,
+		`import { unstable_batchedUpdates as batch } from 'octane/server';`,
+		`import * as Octane from 'octane/server'; const batch = Octane.unstable_batchedUpdates;`,
 		`import * as Octane from 'octane/server'; const { StrictMode } = Octane;`,
 	])('recognizes compatibility APIs from the server entrypoint', (imports) => {
 		const source = `${imports} export function App() { return <div />; }`;
@@ -364,7 +364,7 @@ export function App() @{ <main>@{
 describe('Strong template policy lexical boundaries', () => {
 	it.each([
 		`import * as Octane from 'octane'; export function App() { return <Octane.StrictMode><div /></Octane.StrictMode>; }`,
-		`import * as Octane from 'octane'; const { flushSync: batch } = Octane; export function App() { return <div />; }`,
+		`import * as Octane from 'octane'; const { unstable_batchedUpdates: batch } = Octane; export function App() { return <div />; }`,
 		`import * as Octane from 'octane'; export function App() { const { ['StrictMode']: Boundary } = Octane; return <Boundary><div /></Boundary>; }`,
 	])('rejects namespace compatibility JSX and destructuring', (source) => {
 		expect(() => compile(source, 'App.tsrx')).not.toThrow();

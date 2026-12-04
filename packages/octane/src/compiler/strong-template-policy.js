@@ -1,7 +1,7 @@
 import { createLexicalAnalysis } from './compile-universal.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 
-const COMPAT_EXPORTS = new Set(['flushSync', 'unstable_batchedUpdates', 'StrictMode']);
+const COMPAT_EXPORTS = new Set(['unstable_batchedUpdates', 'StrictMode']);
 // APIs that build or inspect element descriptors, by import source.
 const ELEMENT_EXPORTS = new Set([
 	'createElement',
