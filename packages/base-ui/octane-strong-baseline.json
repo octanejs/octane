@@ -131,7 +131,6 @@
     "src/floating-ui-react/hooks/useClientPoint.ts",
     "src/floating-ui-react/hooks/useDismiss.ts",
     "src/floating-ui-react/hooks/useFloating.ts",
-    "src/floating-ui-react/hooks/useFloatingRootContext.ts",
     "src/floating-ui-react/hooks/useFocus.ts",
     "src/floating-ui-react/hooks/useHover.ts",
     "src/floating-ui-react/hooks/useHoverFloatingInteraction.ts",

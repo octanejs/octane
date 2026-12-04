@@ -1877,7 +1877,7 @@
     {
       "path": "src/floating-ui-react/hooks/useFloatingRootContext.ts",
       "origin": "adapted",
-      "sha256": "57e012a8f66492b406f351a203bd61c5ac8ce0409bdc1dc4bb7bbc628976f9d3",
+      "sha256": "1e281c4736a545c3c312e18e7803eed29c160505ff842f564115a3524a22a53f",
       "packageName": "@base-ui/react"
     },
     {
