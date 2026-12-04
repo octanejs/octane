@@ -151,12 +151,12 @@ describe('Strong render-phase array callbacks', () => {
 	it('still checks a generator passed to an array method, whose body runs later', () => {
 		const source = `import * as Octane from 'octane';
 export function App({ items }) {
-  const steps = items.map(function* () { Octane.flushSync(() => {}); });
+  const steps = items.map(function* () { Octane.unstable_batchedUpdates(() => {}); });
   return <p>{steps.length}</p>;
 }`;
 		expectStrongError(source, '/src/App.tsrx', 'OCTANE_STRONG_COMPAT_IMPORT');
 		expectStrongValid(
-			source.replace('Octane.flushSync(() => {});', 'yield Math.random();'),
+			source.replace('Octane.unstable_batchedUpdates(() => {});', 'yield Math.random();'),
 			'/src/App.tsrx',
 		);
 	});

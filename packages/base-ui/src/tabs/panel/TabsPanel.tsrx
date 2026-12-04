@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useBaseUiId } from '../../internals/useBaseUiId';
 import type { StateAttributesMapping } from '../../internals/getStateAttributesProps';
 import { transitionStatusMapping } from '../../internals/stateAttributesMapping';
@@ -91,7 +90,7 @@ export const TabsPanel = function TabsPanel(
 		},
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// On React 17 `useId` resolves in a passive effect, so `id` is still
 		// undefined during this layout effect on the first commit. Skip the
 		// registration until the effect re-runs with the resolved id.
@@ -100,7 +99,7 @@ export const TabsPanel = function TabsPanel(
 		}
 
 		return registerMountedTabPanel(value, id);
-	}, [hidden, keepMounted, value, id, registerMountedTabPanel]);
+	});
 
 	const shouldRender = keepMounted || mounted;
 	if (!shouldRender) {

@@ -8,6 +8,7 @@ import {
 	receive,
 	view,
 	write,
+	type PersistentStorage,
 	type ReadHandle,
 	type Transport,
 } from '../src/data/index.js';
@@ -499,7 +500,8 @@ describe('octane/data views with relations', () => {
 		const server = chatServer();
 		const first = createDataStore({ transport: server.transport, persist });
 		await ready(first.read(inbox, undefined));
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		// Ending the session saves what is waiting for quiet.
+		await first.dispose();
 
 		const offline = createDataStore({ transport: () => new Promise(() => {}), persist });
 		const list = offline.read(inbox, undefined);
@@ -509,17 +511,23 @@ describe('octane/data views with relations', () => {
 
 	it('saves a change to a related record with the view, for the next session', async () => {
 		const storage = memoryStorage();
+		const saved = Promise.withResolvers<void>();
 		const persist = {
-			storage,
+			storage: {
+				...storage,
+				commit: (...args: Parameters<PersistentStorage['commit']>) =>
+					storage.commit(...args).then(saved.resolve),
+			},
 			partition: 'ada',
 			key: 'a session secret of at least sixteen bytes',
 		};
 		const server = chatServer();
 		const first = createDataStore({ transport: server.transport, persist });
 		await ready(first.read(inbox, undefined));
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The view is saved before its related record changes, so the change must save it again.
+		await saved.promise;
 		receive(first, [{ put: User, value: { id: 'u0', name: 'Adah' } }]);
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await first.dispose();
 
 		const offline = createDataStore({ transport: () => new Promise(() => {}), persist });
 		const list = offline.read(inbox, undefined);

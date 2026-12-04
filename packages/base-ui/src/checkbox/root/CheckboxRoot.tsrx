@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
 import { visuallyHidden, visuallyHiddenInput } from '@octanejs/base-ui-utils/visuallyHidden';
 import { ownerWindow } from '@octanejs/base-ui-utils/owner';
@@ -172,7 +171,7 @@ export const CheckboxRoot = function CheckboxRoot(
 		controlId,
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (inputRef.current) {
 			// Re-assert on `checked` changes too: clicking the input natively resets `indeterminate`.
 			inputRef.current.indeterminate = computedIndeterminate;
@@ -181,7 +180,7 @@ export const CheckboxRoot = function CheckboxRoot(
 		if (!groupContext) {
 			setFilled(checked);
 		}
-	}, [checked, computedIndeterminate, groupContext, setFilled]);
+	});
 
 	useValueChanged(checked, () => {
 		if (groupContext) {
@@ -275,7 +274,7 @@ export const CheckboxRoot = function CheckboxRoot(
 		return () => {
 			disabledStates.delete(value);
 		};
-	}, [parentContext, disabled, value]);
+	});
 
 	const state: CheckboxRootState = React.useMemo(
 		() => ({
@@ -382,13 +381,13 @@ export const CheckboxRoot = function CheckboxRoot(
 
 	// `useRenderElement` always returns an element here, so the cast only narrows `props`.
 	const renderedId = (element as React.ReactElement<{ id?: string | undefined }>).props.id;
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!registerChildId || parent || value === undefined || renderedId === undefined) {
 			return undefined;
 		}
 
 		return registerChildId(value, renderedId);
-	}, [registerChildId, parent, value, renderedId]);
+	});
 
 	return (
 		<CheckboxRootContext value={state}>
@@ -396,7 +395,7 @@ export const CheckboxRoot = function CheckboxRoot(
 			{!checked && !groupContext && name && !parent && uncheckedValue !== undefined && (
 				<input type="hidden" form={form} name={name} value={uncheckedValue} disabled={disabled} />
 			)}
-			<input {...inputProps} suppressHydrationWarning />
+			<input {...inputProps} />
 		</CheckboxRootContext>
 	);
 };

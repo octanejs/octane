@@ -1,0 +1,30 @@
+diff --git a/tests/upstream/src/radio/root/RadioRoot.test.tsx b/tests/upstream/src/radio/root/RadioRoot.test.tsx
+--- a/tests/upstream/src/radio/root/RadioRoot.test.tsx
++++ b/tests/upstream/src/radio/root/RadioRoot.test.tsx
+@@ -64,7 +64,7 @@ describe('<Radio.Root />', () => {
+         </label>
+ 
+         <RadioGroup defaultValue="b">
+-          <Radio.Root value="a" id="myRadio" nativeButton render={<button />} data-testid="a" />
++          <Radio.Root value="a" id="myRadio" nativeButton render={(props) => <button {...props} />} data-testid="a" />
+           <Radio.Root value="b" data-testid="b" />
+         </RadioGroup>
+       </div>,
+@@ -176,7 +176,7 @@ describe('<Radio.Root />', () => {
+       await render(
+         <RadioGroup>
+           <div onClick={handleParentClick}>
+-            <Radio.Root value="a" nativeButton render={<button />} data-testid="radio" />
++            <Radio.Root value="a" nativeButton render={(props) => <button {...props} />} data-testid="radio" />
+           </div>
+         </RadioGroup>,
+       );
+@@ -195,7 +195,7 @@ describe('<Radio.Root />', () => {
+             <Radio.Root
+               value="a"
+               nativeButton
+-              render={<button />}
++              render={(props) => <button {...props} />}
+               data-testid="radio"
+               onClick={(event) => event.stopPropagation()}
+             />

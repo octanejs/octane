@@ -2,8 +2,6 @@
 import * as React from 'octane';
 
 import { useId } from '@octanejs/base-ui-utils/useId';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
-import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import type { FloatingNodeType, FloatingTreeType } from '../types';
 import { FloatingTreeStore } from './FloatingTreeStore';
 
@@ -34,7 +32,7 @@ export function useFloatingNodeId(externalTree?: FloatingTreeStore): string | un
 	const tree = useFloatingTree(externalTree);
 	const parentId = useFloatingParentNodeId();
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!id) {
 			return undefined;
 		}
@@ -44,7 +42,7 @@ export function useFloatingNodeId(externalTree?: FloatingTreeStore): string | un
 		return () => {
 			tree?.removeNode(node);
 		};
-	}, [tree, id, parentId]);
+	});
 
 	return id;
 }
@@ -90,6 +88,6 @@ export interface FloatingTreeProps {
 export function FloatingTree(props: FloatingTreeProps): React.ReactElement {
 	const { children, externalTree } = props;
 
-	const tree = useRefWithInit(() => externalTree ?? new FloatingTreeStore()).current;
+	const tree = React.useInitialValue(() => externalTree ?? new FloatingTreeStore());
 	return <FloatingTreeContext value={tree}>{children}</FloatingTreeContext>;
 }

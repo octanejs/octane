@@ -4,7 +4,6 @@ import * as React from 'octane';
 import { isHTMLElement } from '@floating-ui/utils/dom';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { error } from '@octanejs/base-ui-utils/error';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { makeEventPreventable, mergeProps } from '../../merge-props';
 import { useCompositeRootContext } from '../composite/root/CompositeRootContext';
 import type { BaseUIEvent, HTMLProps } from '../types';
@@ -62,7 +61,7 @@ export function useButton(parameters: UseButtonParameters = {}): UseButtonReturn
 					'`nativeButton` to `true`.';
 				error(`${message}${ownerStackMessage}`);
 			}
-		}, [isNativeButton]);
+		});
 	}
 
 	// handles a disabled composite button rendering another button, e.g.
@@ -86,7 +85,7 @@ export function useButton(parameters: UseButtonParameters = {}): UseButtonReturn
 		}
 	}, [disabled, focusableWhenDisabledProps.disabled, isCompositeItem]);
 
-	useIsoLayoutEffect(updateDisabled, [updateDisabled]);
+	React.useLayoutEffect(updateDisabled);
 
 	const getButtonProps = React.useCallback(
 		(externalProps: GenericButtonProps = {}) => {

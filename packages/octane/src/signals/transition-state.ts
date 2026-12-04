@@ -122,32 +122,40 @@ export interface PendingSignals {
 }
 
 /** Installed once both the renderer's transitions and the pending code are present. */
-export let pendingSignals: PendingSignals | undefined;
+export let pendingSignals: PendingSignals | null = null;
 /** pendingSignals while any node is pending: reads consult it only then. */
-export let pendingWorld: PendingSignals | undefined;
-let implementation: PendingSignals | undefined;
-let host: PendingHost | undefined;
+export let pendingWorld: PendingSignals | null = null;
+/** Set by registerPendingHost so bundles without transitions fold createPendingSignals away. */
+export let pendingHostRegistered = false;
+let implementationFactory: (() => PendingSignals) | null = null;
+let implementation: PendingSignals | null = null;
+let host: PendingHost | null = null;
 
-// Signals can load before or after the renderer's first transition.
+// Signals can load before or after the renderer's first transition. Deferring
+// `createPendingSignals()` behind a factory guarded by `pendingHostRegistered`
+// lets single-bundle builds without transitions drop pending.ts completely,
+// while multi-chunk and esbuild builds still activate whichever side loads second.
 function activate(): void {
-	if (implementation === undefined || host === undefined) return;
-	implementation.host = host;
-	pendingSignals = implementation;
+	if (!implementationFactory || !host) return;
+	const impl = (implementation ??= implementationFactory());
+	impl.host = host;
+	pendingSignals = impl;
 }
 
-export function registerPendingSignals(value: PendingSignals): void {
-	implementation ??= value;
-	activate();
+export function registerPendingSignals(create: () => PendingSignals): void {
+	implementationFactory ??= create;
+	if (host) activate();
 }
 
 export function registerPendingHost(value: PendingHost): void {
+	pendingHostRegistered = true;
 	host = value;
-	activate();
+	if (implementationFactory) activate();
 }
 
 export function setPendingWorld(live: boolean): void {
-	pendingWorld = live ? pendingSignals : undefined;
-	setSignalMode(READ_PENDING, pendingWorld !== undefined);
+	pendingWorld = live ? pendingSignals : null;
+	setSignalMode(READ_PENDING, pendingWorld !== null);
 }
 
 /** Writes and reads inside are urgent and committed, whatever transition is active. */

@@ -1,7 +1,15 @@
 diff --git a/tests/upstream/src/toolbar/button/ToolbarButton.test.tsx b/tests/upstream/src/toolbar/button/ToolbarButton.test.tsx
 --- a/tests/upstream/src/toolbar/button/ToolbarButton.test.tsx
 +++ b/tests/upstream/src/toolbar/button/ToolbarButton.test.tsx
-@@ -37,11 +37,11 @@ describe('<Toolbar.Button />', () => {
+@@ -15,6 +15,7 @@ import { createRenderer, describeConformance, isJSDOM } from '#test-utils';
+ import { NOOP } from '../../internals/noop';
+ import { ToolbarRootContext } from '../root/ToolbarRootContext';
+ import { CompositeRootContext } from '../../internals/composite/root/CompositeRootContext';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ 
+ const testCompositeContext: CompositeRootContext = {
+   highlightedIndex: 0,
+@@ -37,11 +38,11 @@ describe('<Toolbar.Button />', () => {
      button: true,
      render: (node) => {
        return render(
@@ -17,3 +25,251 @@ diff --git a/tests/upstream/src/toolbar/button/ToolbarButton.test.tsx b/tests/up
        );
      },
    }));
+@@ -70,7 +71,7 @@ describe('<Toolbar.Button />', () => {
+           <Toolbar.Root>
+             <Toolbar.Button
+               nativeButton={false}
+-              render={<span onClick={handleRenderClick} onClickCapture={handleCaptureClick} />}
++              render={(props) => <span {...mergeProps(props, { onClick: handleRenderClick, onClickCapture: handleCaptureClick })} />}
+               onClick={handleClick}
+             >
+               Save
+@@ -103,7 +104,7 @@ describe('<Toolbar.Button />', () => {
+           <Toolbar.Root>
+             <Toolbar.Button
+               nativeButton={false}
+-              render={<span onClick={handleRenderClick} onClickCapture={handleCaptureClick} />}
++              render={(props) => <span {...mergeProps(props, { onClick: handleRenderClick, onClickCapture: handleCaptureClick })} />}
+               onClick={handleClick}
+             >
+               Save
+@@ -209,7 +210,7 @@ describe('<Toolbar.Button />', () => {
+ 
+         await render(
+           <Toolbar.Root>
+-            <Toolbar.Button data-testid="button" render={<Switch.Root />} />
++            <Toolbar.Button data-testid="button" render={(props) => <Switch.Root {...props} />} />
+           </Toolbar.Root>,
+         );
+ 
+@@ -237,7 +238,7 @@ describe('<Toolbar.Button />', () => {
+           <Toolbar.Root>
+             <Toolbar.Button
+               onClick={handleClick}
+-              render={<Switch.Root defaultChecked={false} onCheckedChange={handleCheckedChange} />}
++              render={(props) => <Switch.Root {...mergeProps(props, { defaultChecked: false, onCheckedChange: handleCheckedChange })} />}
+             />
+           </Toolbar.Root>,
+         );
+@@ -286,7 +287,7 @@ describe('<Toolbar.Button />', () => {
+             <Toolbar.Button
+               disabled
+               onClick={handleClick}
+-              render={<Switch.Root onCheckedChange={handleCheckedChange} />}
++              render={(props) => <Switch.Root {...mergeProps(props, { onCheckedChange: handleCheckedChange })} />}
+             />
+           </Toolbar.Root>,
+         );
+@@ -329,7 +330,7 @@ describe('<Toolbar.Button />', () => {
+         await render(
+           <Toolbar.Root>
+             <Menu.Root>
+-              <Toolbar.Button data-testid="button" render={<Menu.Trigger>Toggle</Menu.Trigger>} />
++              <Toolbar.Button data-testid="button" render={(props) => <Menu.Trigger {...props}>Toggle</Menu.Trigger>} />
+               <Menu.Portal>
+                 <Menu.Positioner>
+                   <Menu.Popup>
+@@ -355,7 +356,7 @@ describe('<Toolbar.Button />', () => {
+               <Toolbar.Button
+                 data-testid="button"
+                 onClick={handleClick}
+-                render={<Menu.Trigger>Toggle</Menu.Trigger>}
++                render={(props) => <Menu.Trigger {...props}>Toggle</Menu.Trigger>}
+               />
+               <Menu.Portal>
+                 <Menu.Positioner>
+@@ -423,7 +424,7 @@ describe('<Toolbar.Button />', () => {
+                 data-testid="button"
+                 disabled
+                 onClick={handleClick}
+-                render={<Menu.Trigger>Toggle</Menu.Trigger>}
++                render={(props) => <Menu.Trigger {...props}>Toggle</Menu.Trigger>}
+               />
+               <Menu.Portal>
+                 <Menu.Positioner>
+@@ -464,7 +465,7 @@ describe('<Toolbar.Button />', () => {
+         await render(
+           <Toolbar.Root>
+             <Select.Root defaultValue="a">
+-              <Toolbar.Button data-testid="button" render={<Select.Trigger />} />
++              <Toolbar.Button data-testid="button" render={(props) => <Select.Trigger {...props} />} />
+               <Select.Portal>
+                 <Select.Positioner>
+                   <Select.Popup>
+@@ -487,7 +488,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Select.Root defaultValue="a" onValueChange={handleValueChange}>
+-              <Toolbar.Button data-testid="button" render={<Select.Trigger />} />
++              <Toolbar.Button data-testid="button" render={(props) => <Select.Trigger {...props} />} />
+               <Select.Portal>
+                 <Select.Positioner>
+                   <Select.Popup data-testid="popup">
+@@ -545,7 +546,7 @@ describe('<Toolbar.Button />', () => {
+                 onValueChange={onValueChange}
+                 onOpenChange={onOpenChange}
+               >
+-                <Toolbar.Button disabled render={<Select.Trigger nativeButton={false} />} />
++                <Toolbar.Button disabled render={(props) => <Select.Trigger {...props} nativeButton={false} />} />
+                 <Select.Portal>
+                   <Select.Positioner>
+                     <Select.Popup>
+@@ -593,7 +594,7 @@ describe('<Toolbar.Button />', () => {
+         await render(
+           <Toolbar.Root>
+             <Dialog.Root modal={false}>
+-              <Toolbar.Button render={<Dialog.Trigger data-testid="trigger" />} />
++              <Toolbar.Button render={(props) => <Dialog.Trigger {...props} data-testid="trigger" />} />
+               <Dialog.Portal>
+                 <Dialog.Backdrop />
+                 <Dialog.Popup>
+@@ -612,7 +613,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Dialog.Root modal={false} onOpenChange={onOpenChange}>
+-              <Toolbar.Button render={<Dialog.Trigger />} />
++              <Toolbar.Button render={(props) => <Dialog.Trigger {...props} />} />
+               <Dialog.Portal>
+                 <Dialog.Backdrop />
+                 <Dialog.Popup>
+@@ -650,7 +651,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Dialog.Root modal={false} onOpenChange={onOpenChange}>
+-              <Toolbar.Button disabled render={<Dialog.Trigger />} />
++              <Toolbar.Button disabled render={(props) => <Dialog.Trigger {...props} />} />
+               <Dialog.Portal>
+                 <Dialog.Backdrop />
+                 <Dialog.Popup>
+@@ -684,7 +685,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Dialog.Root modal={false} onOpenChange={onOpenChange}>
+-              <Toolbar.Button render={<Dialog.Trigger />}>dialog</Toolbar.Button>
++              <Toolbar.Button render={(props) => <Dialog.Trigger {...props} />}>dialog</Toolbar.Button>
+               <Dialog.Portal>
+                 <Dialog.Popup />
+               </Dialog.Portal>
+@@ -714,7 +715,7 @@ describe('<Toolbar.Button />', () => {
+         await render(
+           <Toolbar.Root>
+             <AlertDialog.Root>
+-              <Toolbar.Button render={<AlertDialog.Trigger data-testid="trigger" />} />
++              <Toolbar.Button render={(props) => <AlertDialog.Trigger {...props} data-testid="trigger" />} />
+               <AlertDialog.Portal>
+                 <AlertDialog.Backdrop />
+                 <AlertDialog.Popup>
+@@ -733,7 +734,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <AlertDialog.Root onOpenChange={onOpenChange}>
+-              <Toolbar.Button render={<AlertDialog.Trigger />} />
++              <Toolbar.Button render={(props) => <AlertDialog.Trigger {...props} />} />
+               <AlertDialog.Portal>
+                 <AlertDialog.Backdrop />
+                 <AlertDialog.Popup>
+@@ -771,7 +772,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <AlertDialog.Root onOpenChange={onOpenChange}>
+-              <Toolbar.Button disabled render={<AlertDialog.Trigger />} />
++              <Toolbar.Button disabled render={(props) => <AlertDialog.Trigger {...props} />} />
+               <AlertDialog.Portal>
+                 <AlertDialog.Backdrop />
+                 <AlertDialog.Popup>
+@@ -805,7 +806,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <AlertDialog.Root onOpenChange={onOpenChange}>
+-              <Toolbar.Button render={<AlertDialog.Trigger />}>dialog</Toolbar.Button>
++              <Toolbar.Button render={(props) => <AlertDialog.Trigger {...props} />}>dialog</Toolbar.Button>
+               <AlertDialog.Portal>
+                 <AlertDialog.Popup />
+               </AlertDialog.Portal>
+@@ -835,7 +836,7 @@ describe('<Toolbar.Button />', () => {
+         await render(
+           <Toolbar.Root>
+             <Popover.Root>
+-              <Toolbar.Button render={<Popover.Trigger data-testid="trigger" />} />
++              <Toolbar.Button render={(props) => <Popover.Trigger {...props} data-testid="trigger" />} />
+               <Popover.Portal>
+                 <Popover.Positioner>
+                   <Popover.Popup>Content</Popover.Popup>
+@@ -854,7 +855,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Popover.Root onOpenChange={onOpenChange}>
+-              <Toolbar.Button render={<Popover.Trigger />} />
++              <Toolbar.Button render={(props) => <Popover.Trigger {...props} />} />
+               <Popover.Portal>
+                 <Popover.Positioner>
+                   <Popover.Popup>Content</Popover.Popup>
+@@ -889,7 +890,7 @@ describe('<Toolbar.Button />', () => {
+         const { user } = await render(
+           <Toolbar.Root>
+             <Popover.Root onOpenChange={onOpenChange}>
+-              <Toolbar.Button disabled render={<Popover.Trigger />} />
++              <Toolbar.Button disabled render={(props) => <Popover.Trigger {...props} />} />
+               <Popover.Portal>
+                 <Popover.Positioner>
+                   <Popover.Popup>Content</Popover.Popup>
+@@ -922,10 +923,10 @@ describe('<Toolbar.Button />', () => {
+       it('renders toggle and toggle group', async () => {
+         await render(
+           <Toolbar.Root>
+-            <Toolbar.Button render={<Toggle />} value="apple" />
++            <Toolbar.Button render={(props) => <Toggle {...props} />} value="apple" />
+             <ToggleGroup>
+-              <Toolbar.Button render={<Toggle />} value="one" />
+-              <Toolbar.Button render={<Toggle />} value="two" />
++              <Toolbar.Button render={(props) => <Toggle {...props} />} value="one" />
++              <Toolbar.Button render={(props) => <Toggle {...props} />} value="two" />
+             </ToggleGroup>
+           </Toolbar.Root>,
+         );
+@@ -940,10 +941,10 @@ describe('<Toolbar.Button />', () => {
+         const onPressedChange = vi.fn();
+         const { user } = await render(
+           <Toolbar.Root>
+-            <Toolbar.Button render={<Toggle onPressedChange={onPressedChange} />} value="apple" />
++            <Toolbar.Button render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />} value="apple" />
+             <ToggleGroup>
+-              <Toolbar.Button render={<Toggle onPressedChange={onPressedChange} />} value="one" />
+-              <Toolbar.Button render={<Toggle onPressedChange={onPressedChange} />} value="two" />
++              <Toolbar.Button render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />} value="one" />
++              <Toolbar.Button render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />} value="two" />
+             </ToggleGroup>
+           </Toolbar.Root>,
+         );
+@@ -989,18 +990,18 @@ describe('<Toolbar.Button />', () => {
+           <Toolbar.Root>
+             <Toolbar.Button
+               disabled
+-              render={<Toggle onPressedChange={onPressedChange} />}
++              render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />}
+               value="apple"
+             />
+             <ToggleGroup>
+               <Toolbar.Button
+                 disabled
+-                render={<Toggle onPressedChange={onPressedChange} />}
++                render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />}
+                 value="one"
+               />
+               <Toolbar.Button
+                 disabled
+-                render={<Toggle onPressedChange={onPressedChange} />}
++                render={(props) => <Toggle {...mergeProps(props, { onPressedChange: onPressedChange })} />}
+                 value="two"
+               />
+             </ToggleGroup>

@@ -3,7 +3,6 @@
 import * as React from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { mergeCleanups } from '@octanejs/base-ui-utils/mergeCleanups';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
@@ -351,7 +350,7 @@ export function useHover(
 	// while the floating element is open and has a `handleClose` handler. Also
 	// handles nested floating elements.
 	// https://github.com/floating-ui/floating-ui/issues/1722
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// eslint-disable-next-line no-underscore-dangle
 		if (open && handleCloseRef.current?.__options?.blockPointerEvents && isHoverOpen()) {
 			performedPointerEventsMutationRef.current = true;
@@ -384,7 +383,7 @@ export function useHover(
 		return undefined;
 	}, [open, parentId, tree, handleCloseRef, isHoverOpen, domReferenceElement, floatingElement]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open) {
 			pointerTypeRef.current = undefined;
 			restTimeoutPendingRef.current = false;

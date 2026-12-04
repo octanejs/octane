@@ -6,6 +6,7 @@ diff --git a/tests/upstream/src/input/Input.spec.tsx b/tests/upstream/src/input/
  
  function App() {
 -  const ref = React.useRef<HTMLTextAreaElement>(null);
+-  return <Input ref={ref} render={<textarea />} />;
 +  const ref = React.useRef<HTMLTextAreaElement | null>(null);
-   return <Input ref={ref} render={<textarea />} />;
++  return <Input ref={ref} render={(props) => <textarea {...props} />} />;
  }

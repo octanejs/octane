@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useBaseUiId } from '../useBaseUiId';
 
 export function useAriaLabelledBy(
@@ -11,27 +10,19 @@ export function useAriaLabelledBy(
 	enableFallback = true,
 	labelSourceId?: string,
 ) {
-	const [fallbackAriaLabelledBy, setFallbackAriaLabelledBy] = React.useState<string | undefined>();
-
 	const generatedLabelId = useBaseUiId(labelSourceId ? `${labelSourceId}-label` : undefined);
-	const ariaLabelledBy = explicitAriaLabelledBy ?? labelId ?? fallbackAriaLabelledBy;
-
 	// Fallback for <span> controls labelled by wrapping/sibling native <label>.
-	// Run after every commit so DOM association changes (e.g. label mount/unmount)
+	// Measured after every commit so DOM association changes (e.g. label mount/unmount)
 	// are reflected even when props/state deps are unchanged.
-	// eslint-disable-next-line react-hooks/exhaustive-deps
-	useIsoLayoutEffect(() => {
-		const nextAriaLabelledBy =
-			explicitAriaLabelledBy || labelId || !enableFallback
-				? undefined
-				: getAriaLabelledBy(labelSourceRef.current, generatedLabelId);
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: a layout
+	// snapshot publishes the measured association instead of a layout effect copying it into state.
+	const fallbackAriaLabelledBy = React.useLayoutSnapshot(() =>
+		explicitAriaLabelledBy || labelId || !enableFallback
+			? undefined
+			: getAriaLabelledBy(labelSourceRef.current, generatedLabelId),
+	);
 
-		if (fallbackAriaLabelledBy !== nextAriaLabelledBy) {
-			setFallbackAriaLabelledBy(nextAriaLabelledBy);
-		}
-	});
-
-	return ariaLabelledBy;
+	return explicitAriaLabelledBy ?? labelId ?? fallbackAriaLabelledBy;
 }
 
 function getAriaLabelledBy(labelSource?: LabelSource | null, generatedLabelId?: string) {

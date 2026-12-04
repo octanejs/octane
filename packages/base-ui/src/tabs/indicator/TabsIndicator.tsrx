@@ -55,7 +55,7 @@ export const TabsIndicator = function TabsIndicator(
 
 	React.useEffect(() => {
 		return registerIndicatorUpdateListener(rerender);
-	}, [registerIndicatorUpdateListener, rerender]);
+	});
 
 	let left = 0;
 	let right = 0;

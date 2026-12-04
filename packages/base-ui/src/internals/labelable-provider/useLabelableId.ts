@@ -1,9 +1,7 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { NOOP } from '../noop';
 import { useBaseUiId } from '../useBaseUiId';
 import { useLabelableContext } from './LabelableContext';
@@ -17,7 +15,7 @@ export function useLabelableId(params: UseLabelableIdParameters = {}) {
 	// `id` prop is removed, leaving the control on a stale id forever.
 	const defaultId = useBaseUiId();
 
-	const controlSourceRef = useRefWithInit(() => Symbol());
+	const controlSource = React.useInitialValue(() => Symbol());
 	const hasRegisteredRef = React.useRef(false);
 	const hadExplicitIdRef = React.useRef(false);
 
@@ -27,10 +25,10 @@ export function useLabelableId(params: UseLabelableIdParameters = {}) {
 		}
 
 		hasRegisteredRef.current = false;
-		registerControlId(controlSourceRef.current, undefined);
+		registerControlId(controlSource, undefined);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!enabled || registerControlId === NOOP) {
 			unregisterControlId();
 			return undefined;
@@ -58,24 +56,16 @@ export function useLabelableId(params: UseLabelableIdParameters = {}) {
 		}
 
 		hasRegisteredRef.current = true;
-		registerControlId(controlSourceRef.current, nextId);
+		registerControlId(controlSource, nextId);
 
 		return undefined;
-	}, [
-		id,
-		enabled,
-		registerControlId,
-		resetControlId,
-		defaultId,
-		controlSourceRef,
-		unregisterControlId,
-	]);
+	});
 
 	// Unregistering in the layout phase, not a passive effect: a replacement control's layout
 	// effect would otherwise run first and still see the outgoing control's registration.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return unregisterControlId;
-	}, [unregisterControlId]);
+	});
 
 	// The provider's id wins until registration runs: the label renders `htmlFor` from the
 	// provider's pre-registration state, so preempting it with an explicit `id` here would

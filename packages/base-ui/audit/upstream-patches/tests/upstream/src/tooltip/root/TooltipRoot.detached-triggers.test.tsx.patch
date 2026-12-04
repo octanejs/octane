@@ -121,3 +121,21 @@ diff --git a/tests/upstream/src/tooltip/root/TooltipRoot.detached-triggers.test.
          });
  
          await waitFor(() => {
+@@ -678,7 +627,7 @@ describe('<Tooltip.Root />', () => {
+                 delay={0}
+                 closeDelay={0}
+                 style={{ pointerEvents: 'none' }}
+-                render={<button id="custom-button" type="button" />}
++                render={(props) => <button {...props} id="custom-button" type="button" />}
+               >
+                 Trigger 2
+               </Tooltip.Trigger>
+@@ -1286,7 +1235,7 @@ describe('<Tooltip.Root />', () => {
+             delay={0}
+             style={{ pointerEvents: 'none' }}
+             render={
+-              <button type="button" disabled>
++              (props) => <button {...props} type="button" disabled>
+                 Trigger 2
+               </button>
+             }

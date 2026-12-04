@@ -2,7 +2,6 @@
 'use client';
 import * as React from 'octane';
 import { useAnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
@@ -358,13 +357,13 @@ export function useListNavigation(
 		});
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		dataRef.current.orientation = orientation;
 	}, [dataRef, orientation]);
 
 	// Sync `selectedIndex` to be the `activeIndex` upon opening the floating
 	// element. Also, reset `activeIndex` upon closing the floating element.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!enabled) {
 			return;
 		}
@@ -388,7 +387,7 @@ export function useListNavigation(
 
 	// Sync `activeIndex` to be the focused item while the floating element is
 	// open.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!enabled) {
 			return;
 		}
@@ -472,7 +471,7 @@ export function useListNavigation(
 
 	// Ensure the parent floating element has focus when a nested child closes
 	// to allow arrow key navigation to work after the pointer leaves the child.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!enabled || floatingElement || !tree || virtual || !previousMountedRef.current) {
 			return;
 		}
@@ -492,12 +491,12 @@ export function useListNavigation(
 		}
 	}, [enabled, floatingElement, domReferenceElement, tree, parentId, virtual]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		previousOpenRef.current = open;
 		previousMountedRef.current = !!floatingElement;
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open) {
 			keyRef.current = null;
 			focusItemOnOpenRef.current = focusItemOnOpen;

@@ -22,19 +22,23 @@ export const AvatarFallback = function AvatarFallback(
 	const { className, render, delay = 0, style, ...elementProps } = componentProps;
 
 	const { imageLoadingStatus } = useAvatarRootContext();
-	const [delayPassed, setDelayPassed] = React.useState(delay === 0);
+	// Once the fallback is shown without a delay, keep it visible. Otherwise a later
+	// change from no delay to a number would re-hide an already-visible fallback.
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-form-controls]: linked state shows
+	// the fallback in the render that drops the delay, instead of an effect setting state.
+	const [delayPassed, setDelayPassed] = React.useLinkedState(
+		delay,
+		(nextDelay, previous: { value: boolean } | undefined) =>
+			previous?.value === true || !(nextDelay > 0),
+	);
 	const timeout = useTimeout();
 
 	React.useEffect(() => {
 		if (delay > 0) {
 			timeout.start(delay, () => setDelayPassed(true));
-		} else {
-			// Once the fallback is shown without a delay, keep it visible. Otherwise a later
-			// change from no delay to a number would re-hide an already-visible fallback.
-			setDelayPassed(true);
 		}
 		return timeout.clear;
-	}, [timeout, delay]);
+	});
 
 	const state: AvatarFallbackState = {
 		imageLoadingStatus,

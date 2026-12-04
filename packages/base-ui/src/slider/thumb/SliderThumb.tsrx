@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
 import { visuallyHidden } from '@octanejs/base-ui-utils/visuallyHidden';
 import { ownerWindow } from '@octanejs/base-ui-utils/owner';
@@ -230,19 +229,21 @@ export const SliderThumb = function SliderThumb(
 		}
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (inset) {
 			queueMicrotask(getInsetPosition);
 		}
-	}, [getInsetPosition, inset]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		// The thumb's value is this effect's input: each move re-measures the inset position.
+		void thumbValuePercent;
 		if (inset) {
 			getInsetPosition();
 		}
-	}, [getInsetPosition, inset, thumbValuePercent]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!inset) {
 			return undefined;
 		}
@@ -267,7 +268,7 @@ export const SliderThumb = function SliderThumb(
 		return () => {
 			resizeObserver.disconnect();
 		};
-	}, [controlRef, getInsetPosition, inset]);
+	});
 
 	const startEdge = vertical ? 'bottom' : 'insetInlineStart';
 	const crossOffsetProperty = vertical ? 'left' : 'top';
@@ -465,7 +466,7 @@ export const SliderThumb = function SliderThumb(
 				children: (
 					<React.Fragment>
 						{childrenProp}
-						<input ref={mergedInputRef} {...inputProps} suppressHydrationWarning />
+						<input ref={mergedInputRef} {...inputProps} />
 						{/* Rendered with the last thumb to ensure all preceding thumbs are already in the DOM. */}
 						{inset && last && renderBeforeHydration && (
 							<PrehydrationScript script={prehydrationScript} />

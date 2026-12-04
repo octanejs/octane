@@ -10,7 +10,6 @@ import { REASONS } from '../internals/reasons';
 import type { BaseUIComponentProps } from '../internals/types';
 import { FormContext } from '../internals/form-context/FormContext';
 import { useRenderElement } from '../internals/useRenderElement.tsrx';
-import { useValueChanged } from '../internals/useValueChanged';
 
 /**
  * A native form element with consolidated error handling.
@@ -73,38 +72,35 @@ export const Form = function Form<FormValues extends Record<string, any> = Recor
 		return hasInvalid;
 	});
 
-	const [errors, setErrors] = React.useState(externalErrors);
-
-	useValueChanged(externalErrors, () => {
-		setErrors(externalErrors);
-	});
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-form-controls]: errors follow the
+	// prop through linked state in the same render, instead of a layout effect that copies it.
+	const [errors, setErrors] = React.useLinkedState(externalErrors, (next) => next);
 
 	React.useEffect(() => {
+		// `errors` is this effect's input: focus the first invalid field once a submission's errors
+		// arrive.
+		void errors;
 		if (!submittedRef.current) {
 			return;
 		}
 
 		submittedRef.current = false;
 		focusFirstInvalid();
-	}, [errors, focusFirstInvalid]);
+	});
 
-	React.useImperativeHandle(
-		actionsRef,
-		() => ({
-			validate(fieldName?: string) {
-				if (fieldName) {
-					Array.from(formRef.current.fields.values())
-						.find((field) => field.name === fieldName)
-						?.validate();
-				} else {
-					formRef.current.fields.forEach((field) => {
-						field.validate();
-					});
-				}
-			},
-		}),
-		[],
-	);
+	React.useImperativeHandle(actionsRef, () => ({
+		validate(fieldName?: string) {
+			if (fieldName) {
+				Array.from(formRef.current.fields.values())
+					.find((field) => field.name === fieldName)
+					?.validate();
+			} else {
+				formRef.current.fields.forEach((field) => {
+					field.validate();
+				});
+			}
+		},
+	}));
 
 	const element = useRenderElement('form', componentProps, {
 		ref: [forwardedRef, elementRef],

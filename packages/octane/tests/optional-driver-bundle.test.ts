@@ -151,6 +151,68 @@ const PHASE2B_OPTIONAL_DECLARATIONS = [
 	{ name: 'filterDerivedInstalls', source: 'signals/pending.ts' },
 	{ name: 'presentedShadows', source: 'signals/pending.ts' },
 ];
+const PHASE3A_OPTIONAL_DECLARATIONS = [
+	{ name: 'attachArrayRefLeaf', source: 'runtime/refs.ts' },
+	{ name: 'attachHostedArrayRefLeaf', source: 'runtime/refs.ts' },
+	{ name: 'placeMarker', source: 'runtime/commit.ts' },
+	{ name: 'retainDiscardedWarmMemos', source: 'runtime/use.ts' },
+	{ name: 'displacedWithin', source: 'runtime/hydration-presentation.ts' },
+	{ name: 'noteRecoverableHydrationError', source: 'runtime/roots.ts' },
+	{ name: 'deactivateScope', source: 'runtime/activity.ts' },
+	{ name: 'snapshotSubtreeEffectDeps', source: 'runtime/suspense.ts' },
+	{ name: 'restoreSubtreeEffectDeps', source: 'runtime/suspense.ts' },
+	{ name: 'discardSubtreeRefAttachesFrom', source: 'runtime/refs.ts' },
+	{ name: 'placeCommitRefs', source: 'runtime/refs.ts' },
+	{ name: 'createNativeReadRefTracker', source: 'signals/native-read-client.ts' },
+	{ name: 'replayNativeUnpublishedRefs', source: 'runtime/signal-owners.ts' },
+	{ name: 'retryWokenTransitions', source: 'runtime/engine.ts' },
+	{ name: 'sameOwners', source: 'signals/graph.ts' },
+	{ name: 'addOwner', source: 'signals/graph.ts' },
+];
+const PHASE3B_OPTIONAL_DECLARATIONS = [
+	{ name: 'createPendingSignals', source: 'signals/pending.ts' },
+	{ name: 'promoteSlots', source: 'signals/pending.ts' },
+	{ name: 'PendingSlot', source: 'signals/pending.ts' },
+	{ name: 'readEarlySignalValue', source: 'signals/early-values.ts' },
+	{ name: 'associateSignalOwnerDocument', source: 'signals/early-values.ts' },
+	{ name: 'initialScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'retainedScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'consumeScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'suspendRootRender', source: 'runtime/render.ts' },
+	{ name: 'discardSignalRetryItem', source: 'runtime/render.ts' },
+	{ name: 'retainSignalRetryScope', source: 'runtime/signal-owners.ts' },
+	{ name: 'pruneSignalRetryVisit', source: 'runtime/signal-owners.ts' },
+	{ name: 'takeSignalRetryVisit', source: 'runtime/signal-owners.ts' },
+	{ name: 'retainNativeRetryReads', source: 'runtime/signal-owners.ts' },
+	{ name: 'clearSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalRetryBoundary', source: 'runtime/signal-owners.ts' },
+	{ name: 'forEachSubtreeChild', source: 'runtime/activity.ts' },
+	{ name: 'SuspenseException', source: 'runtime/use.ts' },
+	{ name: 'useThenable', source: 'runtime/use.ts' },
+	{ name: 'openRows', source: 'runtime/lists.ts' },
+	{ name: 'closeRows', source: 'runtime/lists.ts' },
+	{ name: 'collectRows', source: 'runtime/lists.ts' },
+];
+const PHASE4A_OPTIONAL_DECLARATIONS = [
+	{ name: 'dispatchDelegated', source: 'runtime/events.ts' },
+	{ name: 'dispatchDelegatedCapture', source: 'runtime/events.ts' },
+	{ name: 'buildDelegatedPath', source: 'runtime/events.ts' },
+	{ name: 'prepareDelegatedEvent', source: 'runtime/events.ts' },
+	{ name: 'invokeEventSlot', source: 'runtime/events.ts' },
+	{ name: 'DISCRETE_EVENTS', source: 'event-names.js' },
+	{ name: 'captureFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'restoreFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'captureContentEditableSelection', source: 'runtime/commit.ts' },
+	{ name: 'contentEditablePosition', source: 'runtime/commit.ts' },
+	{ name: 'activeElementForDocument', source: 'runtime/commit.ts' },
+	{ name: 'restoreFocusedMovements', source: 'runtime/commit.ts' },
+	{ name: 'captureQueuedFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'restoreQueuedFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'placeRoots', source: 'runtime/commit.ts' },
+	{ name: 'placeRun', source: 'runtime/engine.ts' },
+	{ name: 'unmountSlot', source: 'runtime/block.ts' },
+	{ name: 'releaseLiteArm', source: 'runtime/block.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -175,6 +237,9 @@ const ranges = resolveDeclarationRanges(
 		...PHASE1_OPTIONAL_DECLARATIONS,
 		...PHASE2A_OPTIONAL_DECLARATIONS,
 		...PHASE2B_OPTIONAL_DECLARATIONS,
+		...PHASE3A_OPTIONAL_DECLARATIONS,
+		...PHASE3B_OPTIONAL_DECLARATIONS,
+		...PHASE4A_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -233,12 +298,13 @@ export function run(container) {
 }
 `;
 
-const CAPABILITIES_APP = `import { Activity, Suspense, ViewTransition, createRoot, flushSync } from 'octane';
+const CAPABILITIES_APP = `import { Activity, Suspense, ViewTransition, createRoot, flushSync, useEffect } from 'octane';
 import { signal$ } from 'octane/signals';
 
 const count$ = signal$(0);
 
 function Counter() @{
+	useEffect(() => {}, []);
 	<button onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
 }
 
@@ -2185,5 +2251,402 @@ export async function run(container) {
 		for (const { name } of PHASE2B_OPTIONAL_DECLARATIONS) {
 			expect(fullRetained.has(name), name).toBe(true);
 		}
+	});
+
+	it('drops dead recursive helpers, ref/effect Suspense walks, and unused tracking/ref-replay code until needed', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(0);
+function App() @{
+	@try {
+		<button type="button" onClick={() => count$.set((v) => v + 1)}>{String(count$.get()) as string}</button>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ before: '0', after: '1' });
+		expect(
+			['EFFECT_RECONNECT_CONTEXT', ...PHASE3A_OPTIONAL_DECLARATIONS.map(({ name }) => name)].filter(
+				(name) => leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		// Signals rendered BEFORE the first ref attaches must still activate lazy
+		// native-read ref tracking and Suspense hide/reveal effect+ref lifecycles.
+		const { retained: activeRetained, chunk: activeChunk } = await buildApp(
+			`import { createRoot, flushSync, use, useLayoutEffect } from 'octane';
+import { createScope } from 'octane/signals';
+
+const foreignScope = createScope({ scopeKey: 'phase3a-foreign' });
+const localScope = createScope({ scopeKey: 'phase3a-local' });
+const foreign$ = foreignScope.signal$('v', 10);
+const derived$ = localScope.derived$('d', () => foreign$.get() * 2);
+
+let resumePromise = null;
+function Inner(props) @{
+	if (resumePromise !== null) use(resumePromise);
+	useLayoutEffect(() => {
+		props.log.push('layout:' + derived$.get());
+		return () => props.log.push('cleanup');
+	}, [derived$.get()]);
+	<span ref={props.onRef}>{String(derived$.get()) as string}</span>
+}
+function App(props) @{
+	// Read signal BEFORE any element ref is created so ensureNativeReadDriver()
+	// executes while REF_ATTACH_DRIVER is still null.
+	const seen = derived$.get();
+	<div>
+		<em>{String(seen) as string}</em>
+		@try {
+			<Inner log={props.log} onRef={props.onRef} />
+		} @pending {
+			<p>{'pending'}</p>
+		}
+	</div>
+}
+export async function run(container) {
+	const log = [];
+	const onRef = (el) => {
+		log.push(el ? 'ref:' + el.textContent : 'ref:null');
+	};
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { log, onRef }));
+		const span = container.querySelector('span');
+		let resolve;
+		resumePromise = new Promise((r) => { resolve = r; });
+		flushSync(() => foreign$.set((v) => v + 10));
+		const suspendedHidden = span.style.display === 'none' && container.querySelector('p')?.textContent === 'pending';
+		resumePromise = null;
+		resolve();
+		await new Promise((r) => setTimeout(r, 150));
+		flushSync(() => {});
+		return {
+			suspendedHidden,
+			revealedVisible: span.style.display === '' && container.querySelector('p') === null,
+			revealed: container.textContent,
+			log: [...log],
+		};
+	} finally {
+		root.unmount();
+		localScope.dispose();
+		foreignScope.dispose();
+	}
+}`,
+		);
+		expect(await run(activeChunk)).toEqual({
+			suspendedHidden: true,
+			revealedVisible: true,
+			revealed: '4040',
+			log: ['ref:20', 'layout:20', 'cleanup', 'ref:null', 'ref:40', 'layout:40'],
+		});
+		for (const name of [
+			'EFFECT_RECONNECT_CONTEXT',
+			'deactivateScope',
+			'snapshotSubtreeEffectDeps',
+			'restoreSubtreeEffectDeps',
+			'discardSubtreeRefAttachesFrom',
+			'placeCommitRefs',
+			'createNativeReadRefTracker',
+			'replayNativeUnpublishedRefs',
+			'sameOwners',
+			'addOwner',
+		]) {
+			expect(activeRetained.has(name), name).toBe(true);
+		}
+	});
+
+	it('drops pending-world, early-values, seed, and suspension machinery in writable-only signal apps while preserving rollback and derived suspense', async () => {
+		// 1. Lean writable-only signal app: no transitions, hydration, seeds, or suspense.
+		// Still exercises stale-write rollback via ROOT_ROLLBACK without ROOT_SUSPENSE.
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(0);
+let renders = 0;
+function Counter() @{
+	renders++;
+	const current = count$.get();
+	<div>
+		<span>{String(current) as string}</span>
+		<button type="button" onClick={() => count$.set((v) => v + 1)}>{'inc'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Counter));
+		const before = container.querySelector('span').textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.querySelector('span').textContent;
+		return { before, after, renders };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ before: '0', after: '1', renders: 2 });
+		expect(
+			PHASE3B_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 2. Derived signal that suspends and retries in a createRoot app WITHOUT <Suspense>
+		// or startTransition: must activate ROOT_SUSPENSE via installDerivedGraph while still
+		// dropping pending.ts and early-values.ts.
+		const { retained: derivedRetained, chunk: derivedChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const step$ = signal$(0);
+let release = () => {};
+const asyncValue$ = derived$(() => {
+	const step = step$.get();
+	if (step === 0) return 'initial';
+	return new Promise((resolve) => {
+		release = () => resolve('resolved:' + step);
+	});
+});
+function View() @{
+	<p>{String(asyncValue$.get()) as string}</p>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(View));
+		const initial = container.textContent;
+		flushSync(() => step$.set(1));
+		const whilePending = container.textContent;
+		release();
+		await new Promise((r) => setTimeout(r, 100));
+		flushSync(() => {});
+		return { initial, whilePending, afterResolve: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(derivedChunk)).toEqual({
+			initial: 'initial',
+			whilePending: 'initial',
+			afterResolve: 'resolved:1',
+		});
+		expect(derivedRetained.has('suspendRootRender')).toBe(true);
+		expect(derivedRetained.has('retainSignalRetryScope')).toBe(true);
+		for (const name of [
+			'createPendingSignals',
+			'promoteSlots',
+			'PendingSlot',
+			'readEarlySignalValue',
+			'associateSignalOwnerDocument',
+			'initialScopeSeed',
+			'retainedScopeSeed',
+			'consumeScopeSeed',
+		]) {
+			expect(derivedRetained.has(name), name).toBe(false);
+		}
+
+		// 3. Writable signal + startTransition where signal$ renders BEFORE startTransition runs:
+		// must lazily activate pending.ts via pendingHostRegistered + factory.
+		const { retained: transitionRetained, chunk: transitionChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function View() @{
+	<span>{String(count$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	let release = () => {};
+	const gate = new Promise((r) => { release = r; });
+	try {
+		flushSync(() => root.render(View));
+		const before = container.textContent;
+		startTransition(async () => {
+			count$.set(2);
+			await gate;
+		});
+		const during = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return { before, during, after: container.textContent };
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(transitionChunk)).toEqual({
+			before: '1',
+			during: '1',
+			after: '2',
+		});
+		expect(transitionRetained.has('createPendingSignals')).toBe(true);
+		expect(transitionRetained.has('promoteSlots')).toBe(true);
+	});
+
+	it('drops event delegation, focus restoration, discrete-event tables, and unused list/slot teardown until needed', async () => {
+		// 1. Static event-free, slot-free, list-free app drops all 18 Phase 4A declarations.
+		const { retained: staticRetained, chunk: staticChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Hello(props) @{
+	<main><h1>{props.title as string}</h1></main>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Hello, { title: 'a' }));
+		const before = container.textContent;
+		flushSync(() => root.render(Hello, { title: 'b' }));
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(staticChunk)).toEqual({ before: 'a', after: 'b' });
+		expect(
+			PHASE4A_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				staticRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 2. Late delegated event registration (root mounts BEFORE a component with onClick renders)
+		// must attach listeners to already-registered roots via _delegationTargets.
+		const { retained: lateEventRetained, chunk: lateEventChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function Clicker() @{
+	const [n, setN] = useState(0);
+	<button type="button" onClick={() => setN((v) => v + 1)}>{String(n) as string}</button>
+}
+function Shell(props) @{
+	<div>
+		@if (props.ready) {
+			<Clicker />
+		} @else {
+			<span>{'idle'}</span>
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Shell, { ready: false }));
+		const before = container.textContent;
+		flushSync(() => root.render(Shell, { ready: true }));
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(lateEventChunk)).toEqual({ before: 'idle', after: '1' });
+		expect(lateEventRetained.has('dispatchDelegated')).toBe(true);
+		expect(lateEventRetained.has('buildDelegatedPath')).toBe(true);
+		expect(lateEventRetained.has('captureFocusSelection')).toBe(false);
+		expect(lateEventRetained.has('DISCRETE_EVENTS')).toBe(false);
+
+		// 3. Keyed @for reorder installs FOCUS_ENABLED and preserves input focus + selection.
+		const { retained: focusRetained, chunk: focusChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function List() @{
+	const [rows, setRows] = useState(['alpha', 'beta']);
+	<div>
+		<button type="button" onClick={() => setRows((r) => [...r].reverse())}>{'flip'}</button>
+		@for (const id of rows; key id) {
+			<input data-id={id} defaultValue={id} />
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(List));
+		const input = container.querySelector('input[data-id="beta"]');
+		input.focus();
+		input.setSelectionRange(1, 3);
+		flushSync(() => container.querySelector('button').click());
+		const order = [...container.querySelectorAll('input')].map((el) => el.getAttribute('data-id'));
+		return {
+			order,
+			keptFocus: document.activeElement === input,
+			selection: [input.selectionStart, input.selectionEnd],
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(focusChunk)).toEqual({
+			order: ['beta', 'alpha'],
+			keptFocus: true,
+			selection: [1, 3],
+		});
+		expect(focusRetained.has('captureFocusSelection')).toBe(true);
+		expect(focusRetained.has('restoreFocusSelection')).toBe(true);
+		expect(focusRetained.has('DISCRETE_EVENTS')).toBe(false);
+
+		// 4. useSyncExternalStore installs STORE_SYNC_ENABLED and retains DISCRETE_EVENTS.
+		const { retained: storeRetained, chunk: storeChunk } = await buildApp(
+			`import { createRoot, flushSync, useState, useSyncExternalStore } from 'octane';
+let value = 0;
+const listeners = new Set();
+const subscribe = (fn) => {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+};
+const setStore = (next) => {
+	value = next;
+	for (const fn of listeners) fn();
+};
+function StoreView() @{
+	const v = useSyncExternalStore(subscribe, () => value);
+	<span>{String(v) as string}</span>
+}
+function Host() @{
+	const [show, setShow] = useState(false);
+	<div>
+		<button type="button" onClick={() => setShow(true)}>{'mount'}</button>
+		@if (show) {
+			<StoreView />
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Host));
+		// Discrete click mounts StoreView: commit-time store sync subscribes before passive flush.
+		flushSync(() => container.querySelector('button').click());
+		const mounted = container.querySelector('span').textContent;
+		const subscribedImmediately = listeners.size === 1;
+		flushSync(() => setStore(1));
+		return { mounted, subscribedImmediately, after: container.querySelector('span').textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(storeChunk)).toEqual({
+			mounted: '0',
+			subscribedImmediately: true,
+			after: '1',
+		});
+		expect(storeRetained.has('DISCRETE_EVENTS')).toBe(true);
 	});
 });

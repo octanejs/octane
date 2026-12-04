@@ -10,7 +10,7 @@ export function useOpenChangeComplete(parameters: UseOpenChangeCompleteParameter
 	const { enabled = true, open, ref, batch = false, onComplete: onCompleteParam } = parameters;
 
 	const onComplete = useStableCallback(onCompleteParam);
-	const runOnceAnimationsFinish = useAnimationsFinished(ref, open, batch);
+	const runOnceAnimationsFinish = useAnimationsFinished(ref, false, batch);
 
 	React.useEffect(() => {
 		if (!enabled) {
@@ -19,12 +19,13 @@ export function useOpenChangeComplete(parameters: UseOpenChangeCompleteParameter
 
 		const abortController = new AbortController();
 
-		runOnceAnimationsFinish(onComplete, abortController.signal);
+		// Opening waits for `[data-starting-style]` to be removed; each open change watches anew.
+		runOnceAnimationsFinish(onComplete, abortController.signal, open);
 
 		return () => {
 			abortController.abort();
 		};
-	}, [enabled, open, onComplete, runOnceAnimationsFinish]);
+	});
 }
 
 export interface UseOpenChangeCompleteParameters {

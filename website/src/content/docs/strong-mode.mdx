@@ -966,9 +966,17 @@ A native text `onChange` handler, which fires on blur rather than per edit. The 
 	<code>OCTANE_STRONG_COMPAT_IMPORT</code>
 </h4>
 
-Imports or known namespace accesses for `flushSync`, `unstable_batchedUpdates`, or `StrictMode` from `octane`.
+Imports or known namespace accesses for `unstable_batchedUpdates` or `StrictMode` from `octane`.
 
 **Replacement.** Use normal Octane scheduling and component semantics.
+
+<h4 id="octane-strong-flush-sync">
+	<code>OCTANE_STRONG_FLUSH_SYNC</code>
+</h4>
+
+A `flushSync` call that runs during render, including in render callbacks, updaters, and reducers, or in effect setup or cleanup or a callback ref. These run as part of a render or commit, where the runtime also reports `flushSync` in development. Callbacks that setup defers count as setup, as they do for `OCTANE_STRONG_EFFECT_STATE_UPDATE`.
+
+**Replacement.** Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.
 
 <h4 id="octane-strong-element-api">
 	<code>OCTANE_STRONG_ELEMENT_API</code>

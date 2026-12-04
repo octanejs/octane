@@ -99,6 +99,15 @@ diff --git a/tests/upstream/src/field/control/FieldControl.test.tsx b/tests/upst
      fireEvent.blur(control);
  
      await flushMicrotasks();
+@@ -348,7 +352,7 @@ describe('<Field.Control />', () => {
+   it('sets filled state from a controlled value on a custom element', async () => {
+     await render(
+       <Field.Root data-testid="root">
+-        <Field.Control value="value" onValueChange={() => {}} render={<div />} />
++        <Field.Control value="value" onValueChange={() => {}} render={(props) => <div {...props} />} />
+       </Field.Root>,
+     );
+ 
 @@ -364,7 +368,7 @@ describe('<Field.Control />', () => {
        </Field.Root>,
      );

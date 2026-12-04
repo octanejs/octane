@@ -4,11 +4,11 @@
 // the browser, while declaration keys also identify seeds, streamed results and
 // early values. Compiled custom-hook call sites therefore carry a separate
 // position-hashed site, and a declaration folds the enclosing ones into its key.
-let readPath: (() => string) | undefined;
+let readPath: (() => string) | null = null;
 
 /** @internal The enclosing custom-hook call sites, or '' outside a custom hook. */
 export function currentSignalDeclarationPath(): string {
-	return readPath === undefined ? '' : readPath();
+	return readPath ? readPath() : '';
 }
 
 /**
@@ -45,7 +45,7 @@ export function createSignalHookSites(stack: readonly unknown[]): <S>(slot: S, s
 			// Client and server renderers can share one engine instance. Only the
 			// renderer currently inside a custom hook has a nonempty path.
 			const previous = readPath;
-			readPath = previous === undefined ? read : () => read() || previous();
+			readPath = previous === null ? read : () => read() || previous();
 		}
 		sites.set(slot, site);
 		// A module re-evaluated by HMR may register a slot with a new site.

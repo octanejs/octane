@@ -1,9 +1,7 @@
 /* eslint-disable no-bitwise */
 'use client';
 import * as React from 'octane';
-import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { CompositeListContext, type CompositeListRegistration } from './CompositeListContext';
 
 export type CompositeMetadata<CustomMetadata> = {
@@ -24,10 +22,13 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 
 	const onMapChange = useStableCallback(onMapChangeProp);
 
-	const [, setMapTick] = React.useState(false);
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: the props and the
+	// map tick are the flush effect's inputs, rather than write-only state behind an effect that runs
+	// after every render, and the listener set and map are captured once with `useInitialValue`.
+	const [mapTick, setMapTick] = React.useState(0);
 
-	const listeners = useRefWithInit(createListeners).current;
-	const map = useRefWithInit(createMap<Metadata>).current;
+	const listeners = React.useInitialValue(createListeners);
+	const map = React.useInitialValue(createMap<Metadata>);
 	const nextIndexRef = React.useRef(0);
 	const isDirtyRef = React.useRef(true);
 	const itemsRef = React.useRef<readonly CompositeListItem<Metadata>[] | null>(null);
@@ -42,7 +43,7 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 		}
 
 		isDirtyRef.current = true;
-		setMapTick((tick) => !tick);
+		setMapTick((tick) => tick + 1);
 	});
 
 	const register = useStableCallback(
@@ -169,7 +170,7 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 		onMapChange(nextMap);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Re-copy the last committed snapshot when the ref objects change or Strict Mode replays
 		// effects without reattaching callback refs.
 		if (!isDirtyRef.current && itemsRef.current) {
@@ -182,22 +183,27 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 				labelsRef.current = [];
 			}
 		};
-	}, [elementsRef, labelsRef, syncRefs]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		// The list renders when its owner passes new props or a registration advances the tick, and
+		// each of those renders flushes a dirty map in its own commit, as upstream's every-render
+		// effect does. Items that mount or unmount in that commit must not wait for the next one.
+		void props;
+		void mapTick;
 		if (isDirtyRef.current) {
 			flush();
 		}
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return () => {
 			mutationObserverRef.current?.disconnect();
 			// React 18 Strict Mode replays effects without replaying callback refs.
 			// Mark the retained map dirty so the replay rebuilds refs and observation.
 			isDirtyRef.current = true;
 		};
-	}, []);
+	});
 
 	const subscribeMapChange = useStableCallback((fn) => {
 		listeners.add(fn);

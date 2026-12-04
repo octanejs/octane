@@ -18,7 +18,7 @@ export function CheckboxRootHydrationFixture1(props: {
 				key={checkboxKey}
 				id={checkboxId}
 				nativeButton={nativeButton}
-				render={nativeButton ? <button /> : undefined}
+				render={nativeButton ? (props) => <button {...props} /> : undefined}
 			/>
 		</Field.Root>
 	);

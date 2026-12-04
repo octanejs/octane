@@ -250,6 +250,7 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 			return m;
 		}
 
+		// @parity-case ordinary:base-ui-strong-shared-layers
 		it('arrow keys rove data-highlighted between items, skipping the roving-focus tabindex', async () => {
 			const m = await openWithItems();
 

@@ -1,5 +1,6 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import { associateSignalOwnerDocument } from './early-values.js';
+import { earlySignalValuesEnabled } from './read-protocol.js';
 import {
 	enterDeferredSignalOwner,
 	enterSynchronousSignalOwner,
@@ -13,19 +14,17 @@ const documentOwners = /* @__PURE__ */ new WeakMap<Document, SignalOwnerIdentity
 let defaultInstalled = false;
 /** @internal Actual document capability, shared with an optional renderer. */
 export let signalDocumentEnabled = false;
-export let streamedSignalOwnerActivator: ((owner: SignalOwner) => void) | undefined;
+export let streamedSignalOwnerActivator: ((owner: SignalOwner) => void) | null = null;
 /**
  * @internal Lets a renderer enter each Block's owner in place rather than
  * through a callback frame. The document capability installs it, so renderers
  * that never enable signals do not retain it.
  */
-export let signalOwnerFrame:
-	| {
-			enter: typeof enterSynchronousSignalOwner;
-			defer: typeof enterDeferredSignalOwner;
-			restore: typeof restoreSynchronousSignalOwner;
-	  }
-	| undefined;
+export let signalOwnerFrame: {
+	enter: typeof enterSynchronousSignalOwner;
+	defer: typeof enterDeferredSignalOwner;
+	restore: typeof restoreSynchronousSignalOwner;
+} | null = null;
 
 /** @internal Shared document identity for state-only and component consumers. */
 export function documentSignalOwner(container: Node): SignalOwnerIdentity {
@@ -37,7 +36,7 @@ export function documentSignalOwner(container: Node): SignalOwnerIdentity {
 		owner = Object.freeze({ scopeKey: 'octane:document' });
 		documentOwners.set(ownerDocument, owner);
 	}
-	associateSignalOwnerDocument(owner, ownerDocument);
+	if (earlySignalValuesEnabled) associateSignalOwnerDocument(owner, ownerDocument);
 	return owner;
 }
 
@@ -77,11 +76,11 @@ export function enableSignalDocument(abi = 1, host = false): void {
 export function installStreamedSignalOwnerActivator(
 	activate: (owner: SignalOwner) => void,
 ): () => void {
-	if (streamedSignalOwnerActivator !== undefined) {
+	if (streamedSignalOwnerActivator !== null) {
 		throw new Error(formatClientError(124));
 	}
 	streamedSignalOwnerActivator = activate;
 	return () => {
-		if (streamedSignalOwnerActivator === activate) streamedSignalOwnerActivator = undefined;
+		if (streamedSignalOwnerActivator === activate) streamedSignalOwnerActivator = null;
 	};
 }

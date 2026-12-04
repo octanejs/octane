@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { getCombinedFieldValidityData } from '../../field/utils/getCombinedFieldValidityData';
 import { useFormContext } from '../form-context/FormContext';
@@ -103,7 +102,7 @@ export function useFieldControlRegistration(params: UseFieldControlRegistrationP
 		);
 	}
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const registration = registrationRef.current;
 		if (!registration || !registration.id) {
 			return;
@@ -118,9 +117,9 @@ export function useFieldControlRegistration(params: UseFieldControlRegistrationP
 			validityData: getCombinedFieldValidityData(validityData, invalid),
 			validate,
 		});
-	}, [formRef, getValueForForm, invalid, name, setRegisteredFieldName, validate, validityData]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const fields = formRef.current.fields;
 
 		return () => {
@@ -129,7 +128,7 @@ export function useFieldControlRegistration(params: UseFieldControlRegistrationP
 				fields.delete(id);
 			}
 		};
-	}, [formRef]);
+	});
 
 	const register = useStableCallback(
 		(source: symbol, registration: FieldControlRegistration | undefined) => {

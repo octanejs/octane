@@ -286,7 +286,7 @@ import {
 import { getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import type { SubmitDispatchRec } from './actions.js';
 import { type EventSlot, invokeEventSlot, reportListenerError } from './events.js';
-import { ROOT_ROLLBACK } from '../rollback-flag.js';
+import { ROOT_ROLLBACK, ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -302,7 +302,7 @@ export let RETAINED_SIGNAL_OWNERS: SignalRetryOwners | undefined;
 
 export function discardSignalRetryItem(block: Block, error: unknown): void {
 	const previous = RETAINED_SIGNAL_OWNERS;
-	if (ROOT_ROLLBACK && isSuspenseException(error)) {
+	if (ROOT_SUSPENSE && isSuspenseException(error)) {
 		const owner = block.idState.renderOwner;
 		const boundary = signalRetryBoundary(block);
 		const root = boundary?.tryBlock ?? owner?.current;
@@ -870,7 +870,7 @@ export function renderBlockInner(block: Block): true | undefined {
 		// is still an application error, not a request to suspend that commit.
 		// A bundle without an entry that can suspend cannot hold its screen while
 		// it waits, so there a thrown wakeable is an ordinary render error.
-		if (ROOT_ROLLBACK && error !== null && typeof error === 'object') {
+		if (ROOT_SUSPENSE && error !== null && typeof error === 'object') {
 			try {
 				if (typeof (error as any).then === 'function') {
 					error = new SuspenseException(error as TrackedThenable);
@@ -896,7 +896,7 @@ export function renderBlockInner(block: Block): true | undefined {
 			// to the actual Suspense owner, passing through catch-only boundaries.
 			if (block.renderStatus !== RENDER_INVALID) {
 				let owner: Block | null = null;
-				const suspension = ROOT_ROLLBACK ? isSuspenseException(profileThrown) : false;
+				const suspension = ROOT_SUSPENSE ? isSuspenseException(profileThrown) : false;
 				if (suspension || !isHostContextRequest(profileThrown)) {
 					for (let current: Block | null = block; current !== null; current = current.parentBlock) {
 						const claims = suspension
@@ -931,7 +931,11 @@ export function renderBlockInner(block: Block): true | undefined {
 		if (replayUpdate) RESUME_REPLAY = true;
 		try {
 			if (NATIVE_READ_DRIVER)
-				NATIVE_READ_DRIVER.endRender(block, renderCompleted, isSuspenseException(profileThrown));
+				NATIVE_READ_DRIVER.endRender(
+					block,
+					renderCompleted,
+					ROOT_SUSPENSE && isSuspenseException(profileThrown),
+				);
 		} finally {
 			if (keepsTransition !== null) {
 				CUE_RENDERS.pop();
@@ -1083,29 +1087,30 @@ export function componentSlotLite<P>(
 		) {
 			// Same owner-resolution order as runWithBlockSignalOwner.
 			const owner = scopeSignalOwner(scope);
-			if (owner !== undefined) STREAMED_SIGNAL_OWNER_ACTIVATOR?.(owner);
+			if (STREAMED_SIGNAL_OWNER_ACTIVATOR && owner !== undefined)
+				STREAMED_SIGNAL_OWNER_ACTIVATOR(owner);
 			// A lite body renders in place, so its first render prunes here.
-			retryVisit = takeSignalRetryVisit(scope);
+			retryVisit = ROOT_SUSPENSE ? takeSignalRetryVisit(scope) : null;
 			// A host carrier, or a root given an owner without the signal document,
 			// has no in-place frame and keeps the callback frame.
 			if (
 				owner === undefined ||
 				currentSignalOwner() === owner ||
-				(signalOwnerFrame !== undefined &&
-					(previousSignalOwner = signalOwnerFrame.enter(owner)) !== undefined)
+				(signalOwnerFrame && (previousSignalOwner = signalOwnerFrame.enter(owner)) !== undefined)
 			)
 				comp(props, scope, undefined);
 			else runWithSignalOwner(owner, () => comp(props, scope, undefined));
 		} else comp(props, scope, undefined);
 		if (previousSignalOwner !== undefined)
 			restoreScopeSignalOwner(previousSignalOwner, previousOwnerScope);
-		if (retryVisit !== null) pruneSignalRetryVisit(retryVisit, false);
+		if (ROOT_SUSPENSE && retryVisit !== null) pruneSignalRetryVisit(retryVisit, false);
 		if (EFFECT_HOOKS && scope.effectSlots !== null) finishEffectRender(scope);
 		if (!scope.mounted) scope.mounted = true;
 	} catch (error) {
 		if (previousSignalOwner !== undefined)
 			restoreScopeSignalOwner(previousSignalOwner, previousOwnerScope);
-		if (retryVisit !== null && isSuspenseException(error)) pruneSignalRetryVisit(retryVisit, true);
+		if (ROOT_SUSPENSE && retryVisit !== null && isSuspenseException(error))
+			pruneSignalRetryVisit(retryVisit, true);
 		profileDidThrow = true;
 		profileThrown = error;
 		throw error;
@@ -1660,7 +1665,7 @@ export function discardFrontierBlock(
 	retryLocation: SignalRetryLocation | undefined,
 ): void {
 	const previousRetained = RETAINED_SIGNAL_OWNERS;
-	if (ROOT_ROLLBACK && retryLocation !== undefined && isSuspenseException(error)) {
+	if (ROOT_SUSPENSE && retryLocation !== undefined && isSuspenseException(error)) {
 		const owner = parentBlock.idState.renderOwner;
 		const boundary = signalRetryBoundary(parentBlock);
 		const retryRoot = boundary?.tryBlock ?? owner?.current;
@@ -1810,6 +1815,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	// urgent too (renderBlockInner overrides its pendingMode). Keep the old
 	// snapshot for these cold paths and detached renders without a root transaction.
 	const effectDeps =
+		EFFECT_HOOKS &&
 		(capture !== null || window !== null) &&
 		(ROOT_RENDER_TRANSACTION === null ||
 			state.propagateSuspense ||
@@ -1846,7 +1852,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		if (didThrow) {
 			if (capture !== null || window !== null) {
 				refDetachQueue.splice(refDetachCheckpoint);
-				if (effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
 				if (window !== null) dropCaptureWindow(window);
 				else discardOffscreenCapture(capture);
 			}
@@ -2230,7 +2236,7 @@ export function commitResumeInner(state: TrySlot): void {
 						? null
 						: openCaptureWindow(previousCapture);
 				const resumeCapture = window === null ? createOffscreenCapture() : previousCapture!;
-				const effectDeps = snapshotSubtreeEffectDeps(tryBlock);
+				const effectDeps = EFFECT_HOOKS ? snapshotSubtreeEffectDeps(tryBlock) : null;
 				const refDetachCheckpoint = refDetachQueue.length;
 				const prevReplay = RESUME_REPLAY;
 				RESUME_REPLAY = true;
@@ -2267,7 +2273,7 @@ export function commitResumeInner(state: TrySlot): void {
 					try {
 						rollbackTransitionJournal(journalCheckpoint, tryBlock);
 						refDetachQueue.splice(refDetachCheckpoint);
-						restoreSubtreeEffectDeps(tryBlock, effectDeps);
+						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 						discardOffscreenCapture(resumeCapture);
 						if (wasHeld) {
 							state.transitionHeld = true;
@@ -2296,7 +2302,7 @@ export function commitResumeInner(state: TrySlot): void {
 					// next boundary undo more than its own writes.
 					try {
 						refDetachQueue.splice(refDetachCheckpoint);
-						restoreSubtreeEffectDeps(tryBlock, effectDeps);
+						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 						if (window !== null) dropCaptureWindow(window);
 						else discardOffscreenCapture(resumeCapture);
 						if (isSuspenseException(renderError)) {
@@ -2464,33 +2470,35 @@ function attemptHiddenRevealInner(
 		const supersededEffectDeps = state.stagedEffectDeps;
 		state.stagedCapture = null;
 		state.stagedEffectDeps = null;
-		if (supersededEffectDeps !== null) {
+		if (EFFECT_HOOKS && supersededEffectDeps !== null) {
 			restoreSubtreeEffectDeps(tryBlock, supersededEffectDeps);
 		}
 		discardOffscreenCapture(supersededCapture);
-		deactivateScope(tryBlock, false);
+		if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
 	}
 	if (ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK) journalRootReveal(state);
-	const effectDeps = snapshotSubtreeEffectDeps(tryBlock);
+	const effectDeps = EFFECT_HOOKS ? snapshotSubtreeEffectDeps(tryBlock) : null;
 	if (reason === 'parent' && !RESUME_REPLAY && !state.hasResolved) {
 		// A completed speculative retry still is not a mount. New props must
 		// initialize state/ref/memo/reducer hooks from the current inputs. Keep
 		// promise replays and updates from inside the primary intact: discarding
 		// a spawned deferred-value task would restart its initial preview forever.
 		let uncommitted = true;
-		for (const effect of effectDeps.keys()) {
-			// Insertion lifetimes can already own an external renderer root while
-			// its DOM primary is pending. Such a lifetime has actually committed
-			// and must survive retries just like other preserved mounted content.
-			if (effect.phase === INSERTION && effect.connectedFn !== null) {
-				uncommitted = false;
-				break;
+		if (EFFECT_HOOKS && effectDeps !== null) {
+			for (const effect of effectDeps.keys()) {
+				// Insertion lifetimes can already own an external renderer root while
+				// its DOM primary is pending. Such a lifetime has actually committed
+				// and must survive retries just like other preserved mounted content.
+				if (effect.phase === INSERTION && effect.connectedFn !== null) {
+					uncommitted = false;
+					break;
+				}
 			}
 		}
 		if (uncommitted) {
 			tryBlock = restartUncommittedTry(state);
 			if (tryBlock === null) return;
-			effectDeps.clear();
+			effectDeps?.clear();
 		}
 	}
 	showTryBlock(state);
@@ -2532,10 +2540,10 @@ function attemptHiddenRevealInner(
 		// A suspended/errored retry did not commit. Its captured effect/ref/store
 		// work and ref-identity detaches belong to that abandoned attempt, so none
 		// may escape into the parent commit while the fallback remains visible.
-		restoreSubtreeEffectDeps(tryBlock, effectDeps);
+		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 		discardOffscreenCapture(hiddenCapture);
 		if (isSuspenseException(thrown)) {
-			deactivateScope(tryBlock, false);
+			if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
 			// Still suspended — hide the try DOM again (the pending arm never moved)
 			// and keep/refresh the resume wiring for the (possibly new) thenable.
 			hideTryBlock(state);
@@ -2583,7 +2591,7 @@ function attemptHiddenRevealInner(
 	}
 	if (NATIVE_READ_DRIVER) {
 		if (!NATIVE_READ_DRIVER.validateCapture(hiddenCapture)) {
-			restoreSubtreeEffectDeps(tryBlock, effectDeps);
+			if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 			discardOffscreenCapture(hiddenCapture);
 			hideTryBlock(state);
 			tryBlock.inactive = true;
@@ -2675,9 +2683,8 @@ export function renderHiddenActivity(
 	if (replay) RESUME_REPLAY = true;
 	const insertionQueue = (WIP_CAPTURE === null ? effectQueues : WIP_CAPTURE.effects)[INSERTION];
 	const insertionCheckpoint = insertionQueue.length;
-	const insertionDeps = state.hasInsertionEffects
-		? snapshotSubtreeEffectDeps(block, INSERTION)
-		: null;
+	const insertionDeps =
+		EFFECT_HOOKS && state.hasInsertionEffects ? snapshotSubtreeEffectDeps(block, INSERTION) : null;
 	try {
 		if (state.pendingInsertions === null) renderBlock(block);
 		else renderWithEffectReconnect(block, WIP_CAPTURE, state.pendingInsertions);
@@ -2718,7 +2725,7 @@ export function renderHiddenActivity(
 			if (state.pendingInsertions === null) state.pendingInsertions = next.size === 0 ? null : next;
 			else for (const [effect, entries] of next) state.pendingInsertions.set(effect, entries);
 		}
-		if (insertionDeps !== null || state.pendingInsertions !== null) {
+		if (EFFECT_HOOKS && (insertionDeps !== null || state.pendingInsertions !== null)) {
 			restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
 		}
 		if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
@@ -2822,7 +2829,7 @@ export function mountFastHostItems<T>(
 		CURRENT_BLOCK = previousBlock;
 		if (current !== null) {
 			if (NATIVE_READ_DRIVER)
-				NATIVE_READ_DRIVER.endRender(current, false, isSuspenseException(error));
+				NATIVE_READ_DRIVER.endRender(current, false, ROOT_SUSPENSE && isSuspenseException(error));
 			// A value-position child can throw or suspend after commitBag inserted
 			// its host. The still-unregistered row owns that host and any nested
 			// child scopes, so dispose it before unwinding the completed prefix.

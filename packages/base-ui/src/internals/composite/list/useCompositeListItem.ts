@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useCompositeListContext } from './CompositeListContext';
 
 export interface UseCompositeListItemParameters<Metadata> {
@@ -40,18 +39,10 @@ export function useCompositeListItem<Metadata>(
 	// Guess the index from the render order. This avoids a re-render after mount for
 	// flat lists rendered in DOM order; when the guess is wrong (grouped or out-of-order
 	// rendering), the commit flush corrects it before paint.
-	const indexRef = React.useRef(-1);
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: Octane never
+	// runs an initializer twice, so the guess claims the list's next index without a guard ref.
 	const [internalIndex, setInternalIndex] = React.useState<number>(
-		externalIndex == null && guess
-			? () => {
-					if (indexRef.current === -1) {
-						const newIndex = nextIndexRef.current;
-						nextIndexRef.current += 1;
-						indexRef.current = newIndex;
-					}
-					return indexRef.current;
-				}
-			: -1,
+		externalIndex == null && guess ? () => nextIndexRef.current++ : -1,
 	);
 	const index = externalIndex ?? internalIndex;
 
@@ -82,7 +73,7 @@ export function useCompositeListItem<Metadata>(
 		[externalIndex, register, unregister, metadata, label, textRef],
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (externalIndex != null) {
 			return undefined;
 		}
@@ -94,7 +85,7 @@ export function useCompositeListItem<Metadata>(
 				setInternalIndex(i);
 			}
 		});
-	}, [externalIndex, subscribeMapChange]);
+	});
 
 	return { ref, index };
 }

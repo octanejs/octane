@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { FieldRootContext } from '../../internals/field-root-context/FieldRootContext';
 import {
@@ -62,11 +61,11 @@ const FieldRootInner = function FieldRootInner(
 	const [registeredFieldName, setRegisteredFieldName] = React.useState<string>();
 	const effectiveName = name ?? registeredFieldName;
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (dirtyProp !== undefined) {
 			markedDirtyRef.current = dirtyProp;
 		}
-	}, [dirtyProp]);
+	});
 
 	const setDirty: typeof setDirtyUnwrapped = useStableCallback((value) => {
 		if (dirtyProp !== undefined) {
@@ -147,9 +146,7 @@ const FieldRootInner = function FieldRootInner(
 		validityData,
 	});
 
-	React.useImperativeHandle(actionsRef, () => ({ validate: validateFieldControl }), [
-		validateFieldControl,
-	]);
+	React.useImperativeHandle(actionsRef, () => ({ validate: validateFieldControl }));
 
 	const contextValue: FieldRootContext = React.useMemo(
 		() => ({

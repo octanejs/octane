@@ -27,6 +27,24 @@ diff --git a/tests/upstream/src/slider/thumb/SliderThumb.test.tsx b/tests/upstre
    const internalRef = React.useRef<HTMLDivElement>(null);
  
    // Deliberately recreate the merged host ref on every render.
+@@ -46,7 +53,7 @@ describe('<Slider.Thumb />', () => {
+     await render(
+       <Slider.Root defaultValue={50}>
+         <Slider.Control>
+-          <Slider.Thumb render={<UnstableRefThumb />} />
++          <Slider.Thumb render={(props) => <UnstableRefThumb {...props} />} />
+         </Slider.Control>
+       </Slider.Root>,
+     );
+@@ -518,7 +525,7 @@ describe('<Slider.Thumb />', () => {
+       await render(
+         <Slider.Root defaultValue={50}>
+           <Slider.Control>
+-            <Slider.Thumb render={<div data-testid="thumb" />}>
++            <Slider.Thumb render={(props) => <div {...props} data-testid="thumb" />}>
+               <span data-testid="child" />
+             </Slider.Thumb>
+           </Slider.Control>
 @@ -1172,20 +1179,7 @@ describe('<Slider.Thumb />', () => {
    describe.skipIf(isJSDOM)('server-side rendering', () => {
      it('single thumb', async () => {

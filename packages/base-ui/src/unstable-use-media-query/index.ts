@@ -4,48 +4,55 @@ import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { useSyncExternalStore } from 'octane';
 
 export function useMediaQuery(query: string, options: useMediaQuery.Options = {}): boolean {
-	// Wait for jsdom to support the match media feature.
-	// All the browsers Base UI support have this built-in.
-	// This defensive check is here for simplicity.
-	// Most of the time, the match media logic isn't central to people's tests.
-	const supportMatchMedia =
-		typeof window !== 'undefined' && typeof window.matchMedia !== 'undefined';
-
 	query = query.replace(/^@media( ?)/m, '');
 
 	const {
 		defaultMatches = false,
-		matchMedia = supportMatchMedia ? window.matchMedia : null,
+		matchMedia: matchMediaOption,
 		ssrMatchMedia = null,
 		noSsr = false,
 	} = options;
 
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-tabs-scroll-area]: the store's
+	// snapshot and subscribe functions look up the browser's `matchMedia` when they first run, rather
+	// than render reading `window`, and the media query list is created on first use.
 	const getDefaultSnapshot = React.useCallback(() => defaultMatches, [defaultMatches]);
 
 	const getServerSnapshot = React.useMemo(() => {
-		if (noSsr && matchMedia) {
-			return () => matchMedia(query).matches;
-		}
-
+		let getSsrSnapshot = getDefaultSnapshot;
 		if (ssrMatchMedia !== null) {
 			const { matches } = ssrMatchMedia(query);
-			return () => matches;
+			getSsrSnapshot = () => matches;
 		}
-		return getDefaultSnapshot;
-	}, [getDefaultSnapshot, query, ssrMatchMedia, noSsr, matchMedia]);
+
+		if (!noSsr) {
+			return getSsrSnapshot;
+		}
+
+		return () => {
+			const matchMedia = resolveMatchMedia(matchMediaOption);
+			return matchMedia ? matchMedia(query).matches : getSsrSnapshot();
+		};
+	}, [getDefaultSnapshot, query, ssrMatchMedia, noSsr, matchMediaOption]);
 
 	const [getSnapshot, subscribe] = React.useMemo(() => {
-		if (matchMedia === null) {
-			return [getDefaultSnapshot, () => () => {}];
+		let mediaQueryList: MediaQueryList | null | undefined;
+		function getMediaQueryList() {
+			if (mediaQueryList === undefined) {
+				const matchMedia = resolveMatchMedia(matchMediaOption);
+				mediaQueryList = matchMedia ? matchMedia(query) : null;
+			}
+			return mediaQueryList;
 		}
 
-		const mediaQueryList = matchMedia(query);
-
 		return [
-			() => mediaQueryList.matches,
-			(notify: () => void) => addEventListener(mediaQueryList, 'change', notify),
+			() => getMediaQueryList()?.matches ?? defaultMatches,
+			(notify: () => void) => {
+				const mediaQueryList = getMediaQueryList();
+				return mediaQueryList ? addEventListener(mediaQueryList, 'change', notify) : () => {};
+			},
 		];
-	}, [getDefaultSnapshot, matchMedia, query]);
+	}, [defaultMatches, matchMediaOption, query]);
 
 	const match = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
@@ -55,6 +62,19 @@ export function useMediaQuery(query: string, options: useMediaQuery.Options = {}
 	}
 
 	return match;
+}
+
+// Wait for jsdom to support the match media feature.
+// All the browsers Base UI support have this built-in.
+// This defensive check is here for simplicity.
+// Most of the time, the match media logic isn't central to people's tests.
+function resolveMatchMedia(matchMedia: typeof window.matchMedia | undefined) {
+	if (matchMedia !== undefined) {
+		return matchMedia;
+	}
+	return typeof window !== 'undefined' && typeof window.matchMedia !== 'undefined'
+		? window.matchMedia
+		: null;
 }
 
 export interface UseMediaQueryOptions {

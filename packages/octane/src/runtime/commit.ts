@@ -28,10 +28,11 @@ import {
 	LiteBlockImpl,
 	unmountBlock,
 	unmountSlot,
+	SLOTS_REGISTERED,
 	releaseLiteArm,
 } from './block.js';
 import { CURRENT_SCOPE, ROOT_RENDER_TRANSACTION, ROOT_DISCARD_STAMP } from './render.js';
-import { owningBlock, replaceSharedBlockBoundary } from './branches.js';
+import { owningBlock, replaceSharedBlockBoundary, UNMOUNT_LITE_ARM } from './branches.js';
 import { forEachSubtreeChild } from './activity.js';
 import type { ForSlot } from './lists.js';
 import { getFirstChild, getNextSibling } from './templates.js';
@@ -548,7 +549,9 @@ export function placeAtCommit(parent: Node, node: Node, before: Node | null): vo
 	if (!queued) ROOT_RENDER_TRANSACTION.ops.push(placeMarker, node);
 }
 
-function placeMarker(node: Node): void {
+// Named function expression so self-recursion alone cannot keep it in
+// client-only bundles where placeAtCommit folds away.
+const placeMarker = function placeMarker(node: Node): void {
 	const placement = PENDING_MARKERS?.get(node);
 	if (placement === undefined) return;
 	const [parent, before] = placement;
@@ -556,7 +559,7 @@ function placeMarker(node: Node): void {
 	// A marker it goes before that is still to be placed lands first.
 	if (before !== null && PENDING_MARKERS!.has(before)) placeMarker(before);
 	parent.insertBefore(node, before);
-}
+};
 
 /** Whether `node` is a marker still to be placed (placeAtCommit). */
 export function markerPending(node: Node): boolean {
@@ -629,18 +632,14 @@ export function queueRootDeletion(owner: unknown, first: Node | null, last: Node
 export function applyOutgoing(out: any[], parent?: Node): void {
 	for (let i = 0; i < out.length; i += 3) {
 		const kind = out[i];
-		// Move entries carry the two-arg `moveBlockBefore(block, anchor)` directly so
-		// commit.ts does not import lists.ts; deletion callbacks take zero arguments.
-		if (
-			kind === placeRoots ||
-			kind === placeRun ||
-			(typeof kind === 'function' && kind.length === 2)
-		) {
+		// Move entries carry the two-arg `moveBlockBefore(block, anchor)` and list
+		// placement entries carry the three-arg `placeRoots`/`placeRun(parent, data, anchor)`,
+		// while deletion callbacks take zero arguments, so commit.ts retains none of them.
+		if (typeof kind === 'function' && kind.length >= 2) {
 			// A deletion cleanup can unmount the list before the rest of its log.
 			const anchor: Node = out[i + 2];
 			if (anchor.parentNode === parent) {
-				if (kind === placeRoots) placeRoots(parent!, out[i + 1], anchor);
-				else if (kind === placeRun) placeRun(parent!, out[i + 1], anchor);
+				if (kind.length === 3) kind(parent!, out[i + 1], anchor);
 				else if (!out[i + 1].disposed) kind(out[i + 1], anchor);
 			}
 			continue;
@@ -674,9 +673,9 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 /** Run an outgoing owner's deletion cleanups: a Block's, a lite arm's, a slot's, or a callback. */
 function releaseOutgoing(owner: any): void {
 	if (typeof owner === 'function') owner();
-	else if (owner.__kind !== undefined) unmountSlot(owner, false);
+	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false);
 	else if (owner.block === owner) unmountBlock(owner, false);
-	else releaseLiteArm(owner);
+	else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
 }
 
 /**
@@ -1420,30 +1419,18 @@ export function captureFocusSelection(doc: Document): FocusSelectionSnapshot | n
 		) {
 			const anchorNode = selection.anchorNode;
 			const focusNode = selection.focusNode;
-			if (anchorNode === focusNode && anchorNode.nodeType === 3) {
+			if (
+				anchorNode === focusNode &&
+				anchorNode.nodeType === 3 &&
+				anchorNode === getFirstChild(focused)
+			) {
 				// A direct first text child has no preceding text to count.
-				if (anchorNode === getFirstChild(focused)) {
-					return {
-						focused,
-						start: selection.anchorOffset,
-						end: selection.focusOffset,
-						contentEditable: true,
-					};
-				}
-				// Below 256 UTF-16 code units, one native prefix walk beats JS traversal;
-				// shared-node offset arithmetic also preserves selection direction.
-				if (anchorNode.nodeValue!.length < 256) {
-					const range = focused.ownerDocument.createRange();
-					range.selectNodeContents(focused);
-					range.setEnd(anchorNode, selection.anchorOffset);
-					const start = range.toString().length;
-					return {
-						focused,
-						start,
-						end: start + selection.focusOffset - selection.anchorOffset,
-						contentEditable: true,
-					};
-				}
+				return {
+					focused,
+					start: selection.anchorOffset,
+					end: selection.focusOffset,
+					contentEditable: true,
+				};
 			}
 			const snapshot = captureContentEditableSelection(
 				focused,
@@ -1473,6 +1460,43 @@ function contentEditablePosition(element: HTMLElement, offset: number): [Node, n
 	return last === null ? [element, 0] : [last, last.textContent?.length ?? 0];
 }
 
+function restoreContentEditableRange(
+	doc: Document,
+	focused: HTMLElement,
+	start: number,
+	end: number,
+	onlyIfChanged: boolean,
+): void {
+	const selection = doc.getSelection();
+	if (selection === null) return;
+	const [anchorNode, anchorOffset] = contentEditablePosition(focused, start);
+	const [focusNode, focusOffset] = contentEditablePosition(focused, end);
+	if (
+		onlyIfChanged &&
+		selection.anchorNode === anchorNode &&
+		selection.anchorOffset === anchorOffset &&
+		selection.focusNode === focusNode &&
+		selection.focusOffset === focusOffset
+	)
+		return;
+	const range = doc.createRange();
+	range.setStart(anchorNode, anchorOffset);
+	range.collapse(true);
+	selection.removeAllRanges();
+	selection.addRange(range);
+	selection.extend(focusNode, focusOffset);
+}
+
+function restoreScrollAncestors(
+	ancestors: Array<{ element: HTMLElement; left: number; top: number }>,
+): void {
+	for (let i = 0; i < ancestors.length; i++) {
+		const ancestor = ancestors[i];
+		ancestor.element.scrollLeft = ancestor.left;
+		ancestor.element.scrollTop = ancestor.top;
+	}
+}
+
 function restoreFocusSelection(snapshot: FocusSelectionSnapshot | null): void {
 	if (snapshot === null) return;
 	const { focused } = snapshot;
@@ -1480,17 +1504,7 @@ function restoreFocusSelection(snapshot: FocusSelectionSnapshot | null): void {
 	if (activeElementForDocument(doc) === focused || !focused.isConnected) return;
 	if (snapshot.start !== -1) {
 		if (snapshot.contentEditable) {
-			const selection = doc.getSelection();
-			if (selection !== null) {
-				const [anchorNode, anchorOffset] = contentEditablePosition(focused, snapshot.start);
-				const [focusNode, focusOffset] = contentEditablePosition(focused, snapshot.end);
-				const range = doc.createRange();
-				range.setStart(anchorNode, anchorOffset);
-				range.collapse(true);
-				selection.removeAllRanges();
-				selection.addRange(range);
-				selection.extend(focusNode, focusOffset);
-			}
+			restoreContentEditableRange(doc, focused, snapshot.start, snapshot.end, false);
 		} else {
 			const input = focused as HTMLInputElement | HTMLTextAreaElement;
 			input.setSelectionRange(snapshot.start, Math.min(snapshot.end, input.value.length));
@@ -1509,11 +1523,7 @@ function restoreFocusSelection(snapshot: FocusSelectionSnapshot | null): void {
 		parent = parent.parentElement;
 	}
 	focused.focus();
-	for (let i = 0; i < ancestors.length; i++) {
-		const ancestor = ancestors[i];
-		ancestor.element.scrollLeft = ancestor.left;
-		ancestor.element.scrollTop = ancestor.top;
-	}
+	restoreScrollAncestors(ancestors);
 }
 
 export type FocusSelectionBatch = FocusSelectionSnapshot | FocusSelectionSnapshot[] | null;
@@ -1553,33 +1563,11 @@ export function restoreFocusedMovements(): void {
 		const snapshot = movement.snapshot;
 		if (snapshot.contentEditable) {
 			const doc = snapshot.focused.ownerDocument;
-			const selection = doc.getSelection();
-			if (selection !== null && activeElementForDocument(doc) === snapshot.focused) {
-				const [anchorNode, anchorOffset] = contentEditablePosition(
-					snapshot.focused,
-					snapshot.start,
-				);
-				const [focusNode, focusOffset] = contentEditablePosition(snapshot.focused, snapshot.end);
-				if (
-					selection.anchorNode !== anchorNode ||
-					selection.anchorOffset !== anchorOffset ||
-					selection.focusNode !== focusNode ||
-					selection.focusOffset !== focusOffset
-				) {
-					const range = doc.createRange();
-					range.setStart(anchorNode, anchorOffset);
-					range.collapse(true);
-					selection.removeAllRanges();
-					selection.addRange(range);
-					selection.extend(focusNode, focusOffset);
-				}
+			if (activeElementForDocument(doc) === snapshot.focused) {
+				restoreContentEditableRange(doc, snapshot.focused, snapshot.start, snapshot.end, true);
 			}
 		}
-		for (let j = 0; j < movement.ancestors.length; j++) {
-			const ancestor = movement.ancestors[j];
-			ancestor.element.scrollLeft = ancestor.left;
-			ancestor.element.scrollTop = ancestor.top;
-		}
+		restoreScrollAncestors(movement.ancestors);
 	}
 }
 

@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { type FieldRootState } from '../root/FieldRoot.tsrx';
 import { useFieldRootContext } from '../../internals/field-root-context/FieldRootContext';
 import { useLabelableContext } from '../../internals/labelable-provider/LabelableContext';
@@ -25,6 +24,8 @@ const stateAttributesMapping: StateAttributesMapping<FieldErrorState> = {
  *
  * Documentation: [Base UI Field](https://base-ui.com/react/components/field)
  */
+const NOT_RENDERED = {};
+
 export const FieldError = function FieldError(
 	componentPropsWithRef: React.PropsWithoutRef<FieldError.Props> & {
 		ref?: React.Ref<HTMLDivElement>;
@@ -57,7 +58,7 @@ export const FieldError = function FieldError(
 
 	const { mounted, transitionStatus, setMounted } = useTransitionStatus(rendered);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!rendered || !id) {
 			return undefined;
 		}
@@ -67,11 +68,9 @@ export const FieldError = function FieldError(
 		return () => {
 			setMessageIds((v) => v.filter((item) => item !== id));
 		};
-	}, [rendered, id, setMessageIds]);
+	});
 
 	const errorRef = React.useRef<HTMLDivElement | null>(null);
-	const [lastRenderedMessage, setLastRenderedMessage] = React.useState<React.OctaneNode>(null);
-	const [lastRenderedMessageKey, setLastRenderedMessageKey] = React.useState<string | null>(null);
 
 	let error: string | string[] | null | undefined = validityData.error;
 	if (!hasSpecificMatch && hasFormError) {
@@ -85,9 +84,9 @@ export const FieldError = function FieldError(
 		errorMessage =
 			error.length > 1 ? (
 				<ul>
-					{error.map((message) => (
-						<li key={message}>{message}</li>
-					))}
+					@for (const message of error; key message) {
+						<li>{message as string}</li>
+					}
 				</ul>
 			) : (
 				error[0]
@@ -96,10 +95,20 @@ export const FieldError = function FieldError(
 
 	const errorKey = Array.isArray(error) ? JSON.stringify(error) : error;
 
-	if (rendered && errorKey !== lastRenderedMessageKey) {
-		setLastRenderedMessageKey(errorKey);
-		setLastRenderedMessage(errorMessage);
-	}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-form-controls]: the last rendered
+	// message, kept while the error animates out, follows the rendered error through linked state
+	// instead of render-phase setters.
+	const [lastRendered] = React.useLinkedState(
+		rendered ? errorKey : NOT_RENDERED,
+		(
+			key,
+			previous: { value: { key: unknown; message: React.OctaneNode } } | undefined,
+		): { key: unknown; message: React.OctaneNode } =>
+			previous !== undefined && (key === NOT_RENDERED || previous.value.key === key)
+				? previous.value
+				: { key, message: key === NOT_RENDERED ? null : errorMessage },
+	);
+	const lastRenderedMessage = lastRendered.message;
 
 	useOpenChangeComplete({
 		open: rendered,

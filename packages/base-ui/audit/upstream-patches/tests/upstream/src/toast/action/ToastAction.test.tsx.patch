@@ -1,0 +1,30 @@
+diff --git a/tests/upstream/src/toast/action/ToastAction.test.tsx b/tests/upstream/src/toast/action/ToastAction.test.tsx
+--- a/tests/upstream/src/toast/action/ToastAction.test.tsx
++++ b/tests/upstream/src/toast/action/ToastAction.test.tsx
+@@ -85,7 +85,7 @@ describe('<Toast.Action />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={toast}>
+-            <Toast.Action render={<button type="button">render prop action</button>} />
++            <Toast.Action render={(props) => <button {...props} type="button">render prop action</button>} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,
+@@ -99,7 +99,7 @@ describe('<Toast.Action />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={toast}>
+-            <Toast.Action render={<button type="button" data-testid="action-render" />} />
++            <Toast.Action render={(props) => <button {...props} type="button" data-testid="action-render" />} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,
+@@ -113,7 +113,7 @@ describe('<Toast.Action />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={{ id: 'test', actionProps: { children: 'Undo' } }}>
+-            <Toast.Action render={<button type="button" />} />
++            <Toast.Action render={(props) => <button {...props} type="button" />} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,

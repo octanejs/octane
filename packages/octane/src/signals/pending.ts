@@ -59,16 +59,17 @@ let live = 0;
 // committed depth; nested cancellation callbacks still see committed state.
 let reprepareCommittedDepth = 0;
 let reprepareBatch: object | undefined;
+let pending: PendingSignals | null = null;
 
-let pendingForkDerived: typeof forkDerived | undefined;
-let pendingEnlistDerived: typeof enlistDerived | undefined;
-let pendingEnterDerived: typeof enterDerived | undefined;
-let pendingLeaveDerived: typeof leaveDerived | undefined;
-let pendingReprepareSlots: typeof reprepareSlots | undefined;
-let pendingFilterInstalls: typeof filterDerivedInstalls | undefined;
-let pendingBeforeCommit: typeof beforeDerivedCommit | undefined;
-let pendingAfterCommit: typeof afterDerivedCommit | undefined;
-let pendingPropagateDerived: typeof propagateDerived | undefined;
+let pendingForkDerived: typeof forkDerived | null = null;
+let pendingEnlistDerived: typeof enlistDerived | null = null;
+let pendingEnterDerived: typeof enterDerived | null = null;
+let pendingLeaveDerived: typeof leaveDerived | null = null;
+let pendingReprepareSlots: typeof reprepareSlots | null = null;
+let pendingFilterInstalls: typeof filterDerivedInstalls | null = null;
+let pendingBeforeCommit: typeof beforeDerivedCommit | null = null;
+let pendingAfterCommit: typeof afterDerivedCommit | null = null;
+let pendingPropagateDerived: typeof propagateDerived | null = null;
 
 /**
  * Installed when derived or resource cells exist (or in `octane-islands`
@@ -77,7 +78,7 @@ let pendingPropagateDerived: typeof propagateDerived | undefined;
  * promotion.
  */
 export function installPendingDerived(): void {
-	if (pendingForkDerived !== undefined) return;
+	if (pendingForkDerived !== null) return;
 	pendingForkDerived = forkDerived;
 	pendingEnlistDerived = enlistDerived;
 	pendingEnterDerived = enterDerived;
@@ -148,7 +149,8 @@ class PendingSource implements NativeReadSource {
 
 	getVersion(): number {
 		const slot = this.slot;
-		if (!slot.dead) return pending.host!.visible(slot.batch) === false ? NaN : this.shadow.revision;
+		if (!slot.dead)
+			return pending!.host!.visible(slot.batch) === false ? NaN : this.shadow.revision;
 		return slot.node.revision === this.committed ? this.presented : NaN;
 	}
 
@@ -183,14 +185,14 @@ function canonical<T>(node: ScopedNode<T>): ScopedNode<T> {
 }
 
 function sees(slot: PendingSlot): boolean | 'action' {
-	const host = pending.host!;
+	const host = pending!.host!;
 	if (world !== undefined && world !== null && host.root(world) === host.root(slot.batch))
 		return true;
 	return host.visible(slot.batch) ?? false;
 }
 
 function sameRoot(a: object, b: object): boolean {
-	const host = pending.host!;
+	const host = pending!.host!;
 	return host.root(a) === host.root(b);
 }
 
@@ -208,7 +210,7 @@ function createSlot(node: ScopedNode, batch: object): PendingSlot {
 	const slot = new PendingSlot(node, batch);
 	node.pending = slot;
 	if (live++ === 0) setPendingWorld(true);
-	pending.host!.hold(batch, slot);
+	pending!.host!.hold(batch, slot);
 	return slot;
 }
 
@@ -267,7 +269,7 @@ function enlist(start: ScopedNode, batch: object): void {
 		pendingEnlistDerived(start, batch);
 		return;
 	}
-	const host = pending.host!;
+	const host = pending!.host!;
 	const consumeReader = (notify: () => void): void => {
 		const block = (notify as NativeTransitionNotify)[NATIVE_TRANSITION_CONSUMER];
 		if (block !== undefined) host.consume(batch, block);
@@ -285,7 +287,7 @@ function enlist(start: ScopedNode, batch: object): void {
  * same batch, or entangle it with theirs, and a rendered reader renders with it.
  */
 function enlistDerived(start: ScopedNode, batch: object): void {
-	const host = pending.host!;
+	const host = pending!.host!;
 	const visited = new Set<ScopedNode>([start]);
 	const stack = [start];
 	const visit = (node: ScopedNode): void => {
@@ -352,7 +354,7 @@ function write(node: ScopedNode, value: unknown, batch: object): void {
 			slot = createSlot(node, batch);
 			fork(slot);
 			enlist(node, batch);
-		} else if (!sameRoot(slot.batch, batch)) pending.host!.entangle(slot.batch, batch);
+		} else if (!sameRoot(slot.batch, batch)) pending!.host!.entangle(slot.batch, batch);
 		// An equal value keeps the pending value's reference.
 		graph.publishNode(slot.shadow!, graph.readyState(equal ? previous : next));
 	});
@@ -386,7 +388,7 @@ function resolve<T>(node: ScopedNode<T>): ScopedNode<T> {
 	if (!visible) return node;
 	// A shadow that reads another batch's pending state commits with it.
 	if (world !== undefined && !sameRoot(world, slot.batch))
-		pending.host!.entangle(world, slot.batch);
+		pending!.host!.entangle(world, slot.batch);
 	const shadow = slot.shadow ?? fork(slot);
 	if (world === undefined && visible === 'action') slot.actionRead = true;
 	return shadow as ScopedNode<T>;
@@ -424,7 +426,7 @@ function leaveDerived(previous: unknown, node: ScopedNode): void {
 		if (slot === undefined || slot.shadow === dependency) continue;
 		const own = node.pending as PendingSlot | undefined;
 		if (own === undefined) createSlot(node, slot.batch);
-		else if (!sameRoot(own.batch, slot.batch)) pending.host!.entangle(own.batch, slot.batch);
+		else if (!sameRoot(own.batch, slot.batch)) pending!.host!.entangle(own.batch, slot.batch);
 	}
 }
 
@@ -749,20 +751,18 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 	}
 }
 
-const pending: PendingSignals = {
-	host: undefined,
-	batch: () => (committedSignals !== 0 ? null : pending.host!.batch()),
-	write,
-	rebase,
-	resolve,
-	enter,
-	leave,
-	hides,
-	source: (shadow) => new PendingSource(shadow.pending as PendingSlot, shadow),
-	drop,
-	promote,
-};
-
 export function createPendingSignals(): PendingSignals {
-	return pending;
+	return (pending ??= {
+		host: undefined,
+		batch: () => (committedSignals !== 0 ? null : pending!.host!.batch()),
+		write,
+		rebase,
+		resolve,
+		enter,
+		leave,
+		hides,
+		source: (shadow) => new PendingSource(shadow.pending as PendingSlot, shadow),
+		drop,
+		promote,
+	});
 }

@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/scroll-area/content/ScrollAreaContent.test.tsx b/tests/upstream/src/scroll-area/content/ScrollAreaContent.test.tsx
 --- a/tests/upstream/src/scroll-area/content/ScrollAreaContent.test.tsx
 +++ b/tests/upstream/src/scroll-area/content/ScrollAreaContent.test.tsx
-@@ -58,10 +58,8 @@ describe('<ScrollArea.Content />', () => {
+@@ -58,17 +58,15 @@ describe('<ScrollArea.Content />', () => {
    });
  
    it('supports a custom content renderer that does not forward its ref', async () => {
@@ -14,3 +14,11 @@ diff --git a/tests/upstream/src/scroll-area/content/ScrollAreaContent.test.tsx b
        return <div {...props} />;
      });
  
+     await render(
+       <ScrollArea.Root>
+         <ScrollArea.Viewport>
+-          <ScrollArea.Content data-testid="content" render={<ContentWithoutRef />} />
++          <ScrollArea.Content data-testid="content" render={(props) => <ContentWithoutRef {...props} />} />
+         </ScrollArea.Viewport>
+       </ScrollArea.Root>,
+     );

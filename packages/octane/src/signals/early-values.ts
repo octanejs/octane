@@ -1,4 +1,5 @@
 import { SIGNAL_CONTROL_ATTR } from '../hydration-protocol.js';
+import { enableEarlySignalValues } from './read-protocol.js';
 import type { SignalBindingIdentity, SignalOwner, SignalRendererOwnerIdentity } from './types.js';
 
 type ControlChannel = 'value' | 'checked';
@@ -49,6 +50,7 @@ export function associateSignalOwnerDocument(owner: SignalOwner, ownerDocument: 
  * claim the edits the inline writer queued, before any of its cells exists.
  */
 export function registerSignalOwnerDocument(owner: SignalOwner, ownerDocument: Document): void {
+	enableEarlySignalValues();
 	associateSignalOwnerDocument(owner, ownerDocument);
 	installEarlyControlBridge();
 }
@@ -113,6 +115,7 @@ function controlValue(control: Element, channel: ControlChannel): unknown {
 
 /** @internal Publish a native edit into both the pre-module buffer and any live binding. */
 export function publishHydrationControlSignalValues(control: Element, revision: number): void {
+	enableEarlySignalValues();
 	const metadata = parseControlBindings(control);
 	if (metadata !== null) {
 		let values = DOCUMENT_VALUES.get(control.ownerDocument);
@@ -200,6 +203,7 @@ function publishEarlyHydrationControlSignalValues(control: Element, revision: nu
  * Idempotent: a repeat installs the same writer and finds the queue empty.
  */
 export function installEarlyControlBridge(): void {
+	enableEarlySignalValues();
 	if (typeof globalThis === 'undefined') return;
 	const host = globalThis as typeof globalThis & {
 		__octaneEarlySignalControls?: EarlyControlMailbox;

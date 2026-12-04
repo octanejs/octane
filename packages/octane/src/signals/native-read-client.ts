@@ -17,13 +17,74 @@ import { inspectNativeReadWitness } from './native-read-inspection.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
+interface NativeReadRefHost {
+	/** Reuse current ref manifests after a superseding root commits. */
+	replayRefs(capture: object, owner: PublicationOwner): boolean;
+	refDisposed(entry: object): boolean;
+}
+
+export interface NativeReadRefTracker {
+	deferRef(owner: PublicationOwner, entry: object, target: object, ref: unknown): void;
+	unpublishedRef(target: object, ref: unknown): boolean;
+	forgetUnpublishedRef(target: object): void;
+	deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined;
+	clear(owner: PublicationOwner): void;
+	prune(owner: PublicationOwner): void;
+	replay(capture: object, owner: PublicationOwner): boolean;
+}
+
+export function createNativeReadRefTracker(host: NativeReadRefHost): NativeReadRefTracker {
+	let unpublishedRefs: WeakMap<object, UnpublishedRef> | null = null;
+	let deferredRefs: WeakMap<PublicationOwner, Map<object, object>> | null = null;
+
+	function forgetUnpublishedRef(target: object): void {
+		const unpublished = unpublishedRefs?.get(target);
+		if (unpublished === undefined) return;
+		unpublishedRefs!.delete(target);
+		const pending = deferredRefs?.get(unpublished.owner);
+		pending?.delete(target);
+		if (pending?.size === 0) deferredRefs!.delete(unpublished.owner);
+	}
+
+	return {
+		deferRef(owner: PublicationOwner, entry: object, target: object, ref: unknown): void {
+			forgetUnpublishedRef(target);
+			(unpublishedRefs ??= new WeakMap()).set(target, { owner, entry, ref });
+			const owners = (deferredRefs ??= new WeakMap());
+			let pending = owners.get(owner);
+			if (pending === undefined) owners.set(owner, (pending = new Map()));
+			pending.set(target, entry);
+		},
+		unpublishedRef(target: object, ref: unknown): boolean {
+			const unpublished = unpublishedRefs?.get(target);
+			return unpublished !== undefined && unpublished.ref === ref;
+		},
+		forgetUnpublishedRef,
+		deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined {
+			return deferredRefs?.get(owner);
+		},
+		clear(owner: PublicationOwner): void {
+			const pending = deferredRefs?.get(owner);
+			if (pending === undefined) return;
+			for (const target of pending.keys()) forgetUnpublishedRef(target);
+		},
+		prune(owner: PublicationOwner): void {
+			const pending = deferredRefs?.get(owner);
+			if (pending === undefined) return;
+			for (const [target, entry] of pending) {
+				if (host.refDisposed(entry)) forgetUnpublishedRef(target);
+			}
+		},
+		replay: host.replayRefs,
+	};
+}
+
 interface NativeReadHost {
 	capture(): object | null;
 	cleanup(scope: Scope, dispose: () => void): void;
 	schedule(block: Block): void;
-	/** Reuse current ref manifests after a superseding root commits. */
-	replayRefs(capture: object, owner: PublicationOwner): boolean;
-	refDisposed(entry: object): boolean;
+	/** Lazily resolved ref tracker; omitted or null in ref-free apps. */
+	refs?(create: boolean): NativeReadRefTracker | null;
 	/** Failed reads may outlive a discarded mount while its existing owner retries. */
 	suspended(block: Block, reads: NativeReadWitness): void;
 }
@@ -190,17 +251,6 @@ export function createNativeReadDriver(host: NativeReadHost) {
 	let invocations = 0;
 	let publications: WeakMap<object, Publication> | null = null;
 	let ownerPublications: WeakMap<PublicationOwner, Publication> | null = null;
-	let unpublishedRefs: WeakMap<object, UnpublishedRef> | null = null;
-	let deferredRefs: WeakMap<PublicationOwner, Map<object, object>> | null = null;
-
-	function forgetUnpublishedRef(target: object): void {
-		const unpublished = unpublishedRefs?.get(target);
-		if (unpublished === undefined) return;
-		unpublishedRefs!.delete(target);
-		const pending = deferredRefs?.get(unpublished.owner);
-		pending?.delete(target);
-		if (pending?.size === 0) deferredRefs!.delete(unpublished.owner);
-	}
 
 	function release(candidate: Candidate): void {
 		if (!candidate.active) return;
@@ -442,36 +492,29 @@ export function createNativeReadDriver(host: NativeReadHost) {
 		deferRef(entry: object, target: object, ref: unknown): void {
 			const publication = publications?.get(entry);
 			if (publication === undefined || publication.owner.disposed) return;
-			forgetUnpublishedRef(target);
-			const owner = publication.owner;
-			(unpublishedRefs ??= new WeakMap()).set(target, { owner, entry, ref });
-			const owners = (deferredRefs ??= new WeakMap());
-			let pending = owners.get(owner);
-			if (pending === undefined) owners.set(owner, (pending = new Map()));
-			pending.set(target, entry);
+			host.refs?.(true)?.deferRef(publication.owner, entry, target, ref);
 		},
 		unpublishedRef(target: object, ref: unknown): boolean {
-			const unpublished = unpublishedRefs?.get(target);
-			return unpublished !== undefined && unpublished.ref === ref;
+			const tracker = host.refs?.(false);
+			return tracker != null && tracker.unpublishedRef(target, ref);
 		},
-		forgetUnpublishedRef,
+		forgetUnpublishedRef(target: object): void {
+			host.refs?.(false)?.forgetUnpublishedRef(target);
+		},
 		deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined {
-			return deferredRefs?.get(owner);
+			return host.refs?.(false)?.deferredRefEntries(owner);
 		},
 		clearDeferredRefs(owner: PublicationOwner): void {
 			ownerPublications?.delete(owner);
-			const pending = deferredRefs?.get(owner);
-			if (pending === undefined) return;
-			for (const target of pending.keys()) forgetUnpublishedRef(target);
+			host.refs?.(false)?.clear(owner);
 		},
 		pruneDeferredRefs(owner: PublicationOwner): void {
-			const pending = deferredRefs?.get(owner);
-			if (pending === undefined) return;
-			for (const [target, entry] of pending) {
-				if (host.refDisposed(entry)) forgetUnpublishedRef(target);
-			}
+			host.refs?.(false)?.prune(owner);
 		},
-		replayDeferredRefs: host.replayRefs,
+		replayDeferredRefs(capture: object, owner: PublicationOwner): boolean {
+			const tracker = host.refs?.(false);
+			return tracker != null && tracker.replay(capture, owner);
+		},
 		beginRender(block: Block): void {
 			// Any call here can exhaust the native stack, and the renderer then ends
 			// whatever was published. Publish only state endRender can restore: the

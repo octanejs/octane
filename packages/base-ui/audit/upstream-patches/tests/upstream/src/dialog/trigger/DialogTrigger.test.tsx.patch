@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/dialog/trigger/DialogTrigger.test.tsx b/tests/upstream/src/dialog/trigger/DialogTrigger.test.tsx
+--- a/tests/upstream/src/dialog/trigger/DialogTrigger.test.tsx
++++ b/tests/upstream/src/dialog/trigger/DialogTrigger.test.tsx
+@@ -60,7 +60,7 @@ describe('<Dialog.Trigger />', () => {
+     it('custom element', async () => {
+       const { user } = await render(
+         <Dialog.Root modal={false}>
+-          <Dialog.Trigger disabled render={<span />} nativeButton={false} />
++          <Dialog.Trigger disabled render={(props) => <span {...props} />} nativeButton={false} />
+           <Dialog.Portal>
+             <Dialog.Backdrop />
+             <Dialog.Popup>
