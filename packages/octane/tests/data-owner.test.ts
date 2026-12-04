@@ -1426,6 +1426,144 @@ describe('octane/data in a SharedWorker', () => {
 		vi.unstubAllGlobals();
 	});
 
+	/** A synchronous adapter lets the tab act during a reply. */
+	function bufferedTab(owner: DataOwner, account = 'ada') {
+		let onDelivery: (() => void) | undefined;
+		let receive!: (event: { data: unknown }) => void;
+		let deliver!: typeof receive;
+		let fail = false;
+		let held: unknown[] | undefined = [];
+		const host: OwnerPort = {
+			addEventListener: (_, listener) => {
+				receive = listener;
+			},
+			postMessage(data) {
+				if (fail) {
+					fail = false;
+					throw new Error('delivery failed');
+				}
+				const after = onDelivery;
+				onDelivery = undefined;
+				deliver({ data });
+				after?.();
+			},
+		};
+		owner.connect(host);
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: OwnerPort = {
+					addEventListener: (_, listener) => {
+						deliver = listener;
+					},
+					postMessage(data) {
+						if (held) held.push(data);
+						else receive({ data });
+					},
+				};
+			},
+		);
+		const store = createReplica(sharedOwner(account), replicaOptions);
+		closers.push(() => void store.dispose());
+		function release() {
+			const messages = held;
+			held = undefined;
+			for (const data of messages ?? []) receive({ data });
+		}
+		return {
+			store,
+			release,
+			failNextDelivery() {
+				fail = true;
+			},
+			afterNextDelivery(callback: () => void) {
+				onDelivery = callback;
+			},
+			hold() {
+				held = [];
+			},
+		};
+	}
+
+	function closingTab(owner: DataOwner, account = 'ada') {
+		const tab = bufferedTab(owner, account);
+		tab.release();
+		return tab;
+	}
+
+	it('announces nested writes to observing tabs in the same order', async () => {
+		const server = createServer();
+		const owner = createDataOwner({
+			async transport(request, signal) {
+				const reply = await server.transport(request, signal);
+				if (request.kind === 'write') throw new Error('reply lost');
+				return reply;
+			},
+		});
+		const first = closingTab(owner);
+		const second = closingTab(owner);
+		const one = await observed(first.store.read(todos));
+		const two = await observed(second.store.read(todos));
+		const writer = closingTab(owner);
+		const other = closingTab(owner);
+		await observed(writer.store.read(todos));
+		await observed(other.store.read(todos));
+		other.hold();
+		const later = other.store.write(setDone, { id: 'a', done: true });
+		await new Promise((resolve) => setImmediate(resolve));
+		first.afterNextDelivery(other.release);
+		const earlier = writer.store.write(setDone, { id: 'a', done: false });
+		await Promise.all([
+			expect(earlier).rejects.toBeInstanceOf(DataUncertainError),
+			expect(later).rejects.toBeInstanceOf(DataUncertainError),
+		]);
+		await vi.waitFor(() =>
+			expect([done(one), done(two), server.rows[0]!.done]).toEqual([true, true, true]),
+		);
+	});
+
+	it('reports a queued delivery failure to the writer whose edit failed', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport });
+		const first = closingTab(owner);
+		const second = closingTab(owner);
+		const peer = closingTab(owner);
+		await observed(peer.store.read(todos));
+		second.hold();
+		const buffered = second.store.write(addTodo, { title: 'Second' });
+		await new Promise((resolve) => setImmediate(resolve));
+		peer.afterNextDelivery(() => {
+			peer.failNextDelivery();
+			second.release();
+		});
+		await Promise.all([
+			first.store.write(addTodo, { title: 'First' }),
+			expect(buffered).rejects.toBeInstanceOf(DataUncertainError),
+		]);
+		expect(server.rows.map((todo) => todo.title)).toEqual(['Tides', 'First']);
+	});
+
+	it('drops unsent edits if a port changes accounts during delivery', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ fence: true, transport: server.transport });
+		const first = closingTab(owner);
+		const second = closingTab(owner);
+		const peer = closingTab(owner);
+		await observed(peer.store.read(todos));
+		const replacement = bufferedTab(owner, 'grace');
+		second.hold();
+		const buffered = second.store.write(addTodo, { title: 'Second' });
+		await new Promise((resolve) => setImmediate(resolve));
+		peer.afterNextDelivery(() => {
+			second.release();
+			replacement.release();
+		});
+		const edits = [first.store.write(addTodo, { title: 'First' }), buffered];
+		await Promise.all(edits.map((edit) => expect(edit).rejects.toBeInstanceOf(DataRetiredError)));
+		const list = await observed(replacement.store.read(todos));
+		expect(list().map((todo) => todo.title)).toEqual(['Tides']);
+	});
+
 	it('serves each tab that connects to the worker', async () => {
 		const server = createServer();
 		serveDataOwner({ transport: server.transport });

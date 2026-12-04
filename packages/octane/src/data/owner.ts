@@ -91,6 +91,12 @@ export interface OwnerPort {
 	close?(): void;
 }
 
+/** Each admission belongs to one lifetime of the account, even if its recorded generation is reused. */
+interface Grant {
+	readonly account: string | null;
+	readonly ready: Promise<number>;
+}
+
 /** What a replica sends its owner. */
 type ToOwner =
 	/**
@@ -464,10 +470,33 @@ export function createDataOwner(options: {
 					message,
 			);
 	};
-	const others = (from: OwnerPort, message: ToReplica) => {
+	function notifyPeers(from: OwnerPort, message: ToReplica): void {
 		const send = sender(message);
 		for (const port of replicas) if (port !== from) send(port);
-	};
+	}
+	// A synchronous port can deliver another change during a broadcast. Finish telling
+	// every peer and starting the write before processing changes received in reply.
+	const broadcasts: Array<{ grant: Grant | null; send(): void }> = [];
+	function inOrder(send: () => void): void {
+		broadcasts.push({ grant: serving, send });
+		if (broadcasts.length > 1) return;
+		let failures: unknown[] | undefined;
+		for (const next of broadcasts) {
+			if (next.grant !== serving) continue;
+			try {
+				next.send();
+			} catch (error) {
+				// A failed delivery must not discard another tab's queued write.
+				(failures ??= []).push(error);
+			}
+		}
+		broadcasts.length = 0;
+		if (failures?.length === 1) throw failures[0];
+		if (failures) throw new AggregateError(failures, 'octane/data: delivery failed');
+	}
+	function others(from: OwnerPort, message: ToReplica): void {
+		inOrder(() => notifyPeers(from, message));
+	}
 	/** Answer a replica, unless its account was retired since it asked. */
 	const post = (port: OwnerPort, message: ToReplica) => {
 		if (replicas.has(port)) sender(message)(port);
@@ -521,9 +550,7 @@ export function createDataOwner(options: {
 	}
 
 	/** The account being served, once its generation is recorded; `null` once retired. */
-	let serving: { readonly account: string | null; readonly ready: Promise<number> } | null = fence
-		? null
-		: { account: null, ready: Promise.resolve(0) };
+	let serving: Grant | null = fence ? null : { account: null, ready: Promise.resolve(0) };
 	/** The generation this owner serves, and the newest any owner has announced. */
 	let generation = 0;
 	let announced = 0;
@@ -802,20 +829,33 @@ export function createDataOwner(options: {
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
+			// A departed writer’s outcome still belongs to the replicas of its original account.
+			const grant = serving;
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
-			transport(payload, new AbortController().signal).then(
-				async (raw) => {
-					const reply = await checkWrite(payload.name, raw);
-					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
-				},
-				(error) => {
-					fail(error);
-					others(from, { t: 'outcome', op, reply: null });
-				},
-			);
+			inOrder(() => {
+				let sent: Promise<DataReply>;
+				try {
+					notifyPeers(from, { t: 'write', op, name: payload.name, raw: payload.input });
+					// A port can sign in another account during delivery.
+					if (serving !== grant) return;
+					sent = transport(payload, new AbortController().signal);
+				} catch (error) {
+					// A queued write must report failure to its own tab.
+					sent = Promise.reject(error);
+				}
+				sent.then(
+					async (raw) => {
+						const reply = await checkWrite(payload.name, raw);
+						const checked = validated.has(reply);
+						post(from, { t: 'reply', id, reply, validated: checked });
+						if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
+					},
+					(error) => {
+						fail(error);
+						if (serving === grant) others(from, { t: 'outcome', op, reply: null });
+					},
+				);
+			});
 			return;
 		}
 		/** The key a tab saves the read under. */
