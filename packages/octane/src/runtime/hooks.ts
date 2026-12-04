@@ -37,6 +37,8 @@ import {
 	TRANSITION_JOURNAL,
 	WARM_EVER,
 	WARM_RECORD,
+	HOOK_CELLS_USED,
+	enableHookCells,
 } from './drivers.js';
 import { compilerMemoPass, captureRenderPhaseUpdate } from './signal-owners.js';
 import { storeSyncQueue } from './refs.js';
@@ -323,6 +325,7 @@ export function foldHookQueue(cell: QueuedCell, reducer: HookReducer): any {
 		cells[prior + 3] = skipped;
 		cells[prior + 4] = seen;
 	} else {
+		if (!HOOK_CELLS_USED) enableHookCells();
 		const cells = (transaction.cells ??= []);
 		cell.stamp = transaction.createdStamp;
 		cell.at = cells.length;

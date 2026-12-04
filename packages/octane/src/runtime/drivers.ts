@@ -8,7 +8,7 @@
 // slot. ESM lets only the declaring module assign a binding, so each installer
 // lives here too.
 
-import { startHydration } from '../hydration-flag.js';
+import { hydrating, startHydration } from '../hydration-flag.js';
 import { RESTORE_EVENT_LIST } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -117,6 +117,7 @@ import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
 	ROOT_RENDER_TRANSACTION,
+	ROOT_DISCARD_STAMP,
 	WIP_CAPTURE,
 	setWipCapture,
 	renderVisibleTry,
@@ -145,14 +146,23 @@ import {
 	registerActivityPortal,
 	detachDeoptTreeRefs,
 } from './activity.js';
-import { JOURNAL_OPS, withRefDetachSuppression } from './commit.js';
+import {
+	BAG_SIZE,
+	BAG_STAGED,
+	BAG_QUEUED,
+	BAG_POOL,
+	bagResume,
+	commitQueuedBag,
+	JOURNAL_OPS,
+	withRefDetachSuppression,
+} from './commit.js';
 import {
 	snapshotSubmitDispatch,
 	publishRegisteredManualFormPending,
 	settleSubmitTransition,
 	flushFormResets,
 } from './actions.js';
-import { delegateEvents } from './events.js';
+import { type HandlerBundle, EMPTY_ARGS, delegateEvents } from './events.js';
 import {
 	type tryMemoBail,
 	spliceOffscreenCapture,
@@ -208,6 +218,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 export let RENDERER_REGION_OWNER_COUNT = 0;
 export function updateRendererRegionOwnerCount(delta: 1 | -1): void {
 	RENDERER_REGION_OWNER_COUNT += delta;
+	if (delta > 0) CATCH_ARM_ENABLED = true;
 }
 
 // Every producer of commit-phase callbacks installs this before its first
@@ -306,6 +317,27 @@ export let HOSTED_REF_DRIVER: HostedRefDriver | null = null;
 
 export function installHostedRefDriver(driver: HostedRefDriver): void {
 	HOSTED_REF_DRIVER ??= driver;
+}
+
+/** Set by ErrorBoundary, errorBlock, and tryBlock when given a catch arm. */
+export let CATCH_ARM_ENABLED = false;
+export function enableCatchArm(): void {
+	CATCH_ARM_ENABLED = true;
+}
+
+/** Set on first hook-queue fold so hook-free apps drop commitHookCells. */
+export let HOOK_CELLS_USED = false;
+export function enableHookCells(): void {
+	HOOK_CELLS_USED = true;
+}
+
+/** Set on first staged binding bag so static-template apps drop commitQueuedBag. */
+export let BAGS_STAGED = false;
+
+/** Set by non-effect, non-bag commit error producers (styles, presentation writes). */
+export let COMMIT_ERROR_REPORTED = false;
+export function markCommitErrorReported(): void {
+	COMMIT_ERROR_REPORTED = true;
 }
 
 // The root render journal. A root render updates its scopes' records in place
@@ -1159,4 +1191,81 @@ function registerEnabledRootErrorHandlers(root: Block, options: RootOptions | un
 		onUncaughtError,
 		onRecoverableError,
 	});
+}
+
+/**
+ * Record one binding the compiled template found changed, or any binding of a
+ * resumed bag (the bag itself when it equals the committed value, so a later
+ * render can revert a cell).
+ *
+ * A compiled handler bundle compares itself in the template and, when it changed
+ * or its bag resumed, passes its callback against the bag as its committed
+ * value, then itself and its captures (or, for arity N, its argument array): it
+ * records the whole pending bundle, so the commit function tests its first cell
+ * alone. A resumed bundle that did not change commits its own values back. A
+ * handler's signal authority refreshes in the template, through
+ * setEventHandler, which this recorder never names: a template without
+ * handlers does not retain it.
+ *
+ * Lives below `TRANSITION_JOURNAL` alongside `BAGS_STAGED` so oxc folds the
+ * journal check when absent and assigning `BAGS_STAGED` needs no helper call
+ * on the first staged update.
+ */
+export function bagRecord(
+	s: Scope,
+	next: any[] | null,
+	cell: number,
+	value: unknown,
+	committed: unknown,
+	bundle?: HandlerBundle,
+	a0?: unknown,
+	a1?: unknown,
+): any[] | null {
+	const bag = s.slots[0] as any;
+	const changed = value !== committed;
+	if (next === null) {
+		// The render's first record stages the bag, inline: a changed row costs
+		// its recorders and `C` alone.
+		let state = bag.$;
+		if (!changed && state <= BAG_SIZE) return null;
+		const size = state & BAG_SIZE;
+		if (state > BAG_SIZE) next = bagResume(bag);
+		else {
+			next = bag.next;
+			if (typeof next === 'function') {
+				// Kept packed: the commit function reads every cell. A longer pooled
+				// array's extra cells go unread.
+				const commit = next;
+				next = bag.next = BAG_POOL.pop() ?? [];
+				while (next.length < size + 3) next.push(bag);
+				next[size + 2] = commit;
+			}
+			// A loop, not fill(): a builtin call costs more than a few cells.
+			for (let i = size - 1; i >= 0; i--) next![i] = bag;
+			bag.$ = state |= BAG_STAGED;
+		}
+		// A render that may be dropped queues `C` now, a resumed bag included;
+		// one that cannot commits it from the template's trailing bagDone.
+		const transaction = ROOT_RENDER_TRANSACTION;
+		if (
+			(state & BAG_QUEUED) === 0 &&
+			transaction !== null &&
+			!hydrating &&
+			((TRANSITION_JOURNAL && TRANSITION_JOURNAL_DEPTH !== 1) ||
+				s.block.createdStamp !== ROOT_DISCARD_STAMP)
+		) {
+			next![size] = s;
+			next![size + 1] = transaction.ops.length;
+			bag.$ = state | BAG_QUEUED;
+			BAGS_STAGED = true;
+			transaction.ops.push(commitQueuedBag, bag);
+		}
+	}
+	next![cell] = changed ? value : bag;
+	if (bundle !== undefined) {
+		const args = bundle.args;
+		if (args !== EMPTY_ARGS) next![cell + 1] = changed ? a0 : bag;
+		if (args === 2 || args === -2) next![cell + 2] = changed ? a1 : bag;
+	}
+	return next;
 }
