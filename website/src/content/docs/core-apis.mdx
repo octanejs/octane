@@ -1547,7 +1547,10 @@ Other rendering tools are intentionally less common:
 
 - `flushSync(callback)` forces pending work to finish before the next line, including
   layout snapshots from the commits it flushes. Reserve it for browser or third-party
-  integrations that require the DOM immediately.
+  integrations that require the DOM immediately. Strong mode accepts it in event
+  handlers, intervals, external subscriptions, and pending promise callbacks, and rejects
+  it during render, effect setup or cleanup, and callback refs, which run as part of a
+  render or commit.
 - `act(callback)` flushes renders and effects in tests. Application code should not call it.
 
 <h2 id="server-rendering">Server and static rendering</h2>

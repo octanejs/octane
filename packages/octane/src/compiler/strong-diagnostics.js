@@ -444,8 +444,17 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'templates',
 		severity: 'error',
 		detects:
-			'Imports or known namespace accesses for `flushSync`, `unstable_batchedUpdates`, or `StrictMode` from `octane`.',
+			'Imports or known namespace accesses for `unstable_batchedUpdates` or `StrictMode` from `octane`.',
 		replacement: 'Use normal Octane scheduling and component semantics.',
+	},
+	{
+		code: 'OCTANE_STRONG_FLUSH_SYNC',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'A `flushSync` call that runs during render, including in render callbacks, updaters, and reducers, or in effect setup or cleanup or a callback ref. These run as part of a render or commit, where the runtime also reports `flushSync` in development. Callbacks that setup defers count as setup, as they do for `OCTANE_STRONG_EFFECT_STATE_UPDATE`.',
+		replacement:
+			'Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.',
 	},
 	{
 		code: 'OCTANE_STRONG_ELEMENT_API',

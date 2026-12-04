@@ -1155,7 +1155,8 @@ If you're looking up a name in the [package inventory](https://github.com/octane
 | Behavior roots | `attachBehaviorRoot`, `captureFormSubmissions` | Advanced usage in [Core APIs](https://octanejs.dev/docs/core-apis#behavior-only-roots) |
 | Compiled context | `createCompiledContext`, `CompiledContext`, `CompiledOutlet` | Advanced APIs for routing and binding infrastructure |
 | Descriptor elements | `createElement`, `cloneElement`, `isValidElement`, `Children`, `descriptorChildren` | Advanced APIs for interop, rejected in Strong |
-| React compatibility | `flushSync`, `StrictMode`, `unstable_batchedUpdates` | For compatibility with existing code, rejected in Strong |
+| React compatibility | `StrictMode`, `unstable_batchedUpdates` | For compatibility with existing code, rejected in Strong |
+| Synchronous commit | `flushSync` | [Core APIs](https://octanejs.dev/docs/core-apis#create-portal), for integrations that must observe a commit before the next line |
 | Compiler ABI | Tier 2 of `packages/octane/src/index.ts`, such as `template` and `bag0` | For compiler output only |
 | Test hooks | Tier 3 of `packages/octane/src/index.ts`, such as `drainPassiveEffects` | For repository tests only |
 
