@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import * as ReactDOM from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
@@ -64,7 +63,6 @@ export const NavigationMenuContent = function NavigationMenuContent(
 
 	const ref = React.useRef<HTMLDivElement | null>(null);
 
-	const [hasMountedInPortal, setHasMountedInPortal] = React.useState(false);
 	const [focusInside, setFocusInside] = React.useState(false);
 
 	const { mounted, setMounted, transitionStatus } = useTransitionStatus(open);
@@ -89,11 +87,11 @@ export const NavigationMenuContent = function NavigationMenuContent(
 	// back before the exit animation completes), the DOM element hasn't changed so the
 	// callback ref won't fire again. Ensure the shared ref is updated so the
 	// MutationObserver in the trigger watches the correct content element.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (open && ref.current) {
 			currentContentRef.current = ref.current;
 		}
-	}, [open, currentContentRef]);
+	});
 
 	const state: NavigationMenuContentState = {
 		open,
@@ -135,11 +133,15 @@ export const NavigationMenuContent = function NavigationMenuContent(
 
 	const portalContainer = viewportTargetElement || viewportElement;
 	const hidden = keepMounted && !mounted;
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-navigation-menu]: the latch that
+	// keeps `keepMounted` content in the portal once it has a container is linked state, instead of
+	// a render-phase setter.
+	const [hasMountedInPortal] = React.useLinkedState(
+		keepMounted && portalContainer != null,
+		(inPortal, previous: { value: boolean } | undefined): boolean =>
+			inPortal || (previous?.value ?? false),
+	);
 	const shouldRenderInline = keepMounted && !portalContainer && !hasMountedInPortal;
-
-	if (keepMounted && portalContainer && !hasMountedInPortal) {
-		setHasMountedInPortal(true);
-	}
 
 	if (shouldRenderInline) {
 		return (

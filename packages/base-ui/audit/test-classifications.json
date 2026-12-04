@@ -102,6 +102,11 @@
       "reason": "Checks Octane namespace assembly and is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/navigation-menu.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Pins the inline viewport's inert reset through Octane's Strong rewrite to linked state and is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/number-field.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Pins Octane native-event integration and is not counted as React parity."
