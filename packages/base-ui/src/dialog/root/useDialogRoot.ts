@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useScrollLock } from '@octanejs/base-ui-utils/useScrollLock';
 import { useDismiss } from '../../floating-ui-react';
 import { contains, getTarget } from '../../floating-ui-react/utils';
@@ -94,7 +93,7 @@ export function DialogInteractions({
 	});
 
 	// Notify parent of our open/close state using parent callbacks, if any
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (parentContext?.onNestedDialogOpen) {
 			if (open) {
 				parentContext.onNestedDialogOpen(
@@ -110,7 +109,7 @@ export function DialogInteractions({
 				parentContext.onNestedDialogOpen(0, 0);
 			}
 		};
-	}, [isDrawer, open, ownNestedOpenDialogs, ownNestedOpenDrawers, parentContext]);
+	});
 
 	usePopupInteractionProps(store, {
 		// `enabled` is not passed to `useDismiss`, so its props are always defined,

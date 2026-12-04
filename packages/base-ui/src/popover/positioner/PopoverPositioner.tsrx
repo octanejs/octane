@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { FloatingNode, useFloatingNodeId } from '../../floating-ui-react';
 import { usePopoverRootContext } from '../root/PopoverRootContext';
 import { PopoverPositionerContext } from './PopoverPositionerContext';
@@ -97,7 +96,7 @@ export const PopoverPositioner = function PopoverPositioner(
 
 	// When the current trigger element changes, enable transitions on the
 	// positioner temporarily
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const currentTriggerElement = domReference;
 		const prevTriggerElement = prevTriggerElementRef.current;
 
@@ -122,7 +121,7 @@ export const PopoverPositioner = function PopoverPositioner(
 		}
 
 		return undefined;
-	}, [domReference, runOnceAnimationsFinish, store]);
+	});
 
 	const trueModalNonHover = modal === true && openReason !== REASONS.triggerHover;
 

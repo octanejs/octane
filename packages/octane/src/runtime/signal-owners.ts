@@ -84,7 +84,7 @@ import {
 	discardHookFolds,
 	restoreRenderPhaseUpdate,
 	BlockImpl,
-	LiteBlockImpl,
+	type LiteBlockImpl,
 	ScopeImpl,
 	unmountBlock,
 	registerSlot,
@@ -211,7 +211,7 @@ const signalRetryPath = function signalRetryPath(scope: Scope, root: Scope): unk
 	// A lite body's DOM context is not a Scope. Start at its real ancestor;
 	// signalRetrySlot descends the registered children and retains each lite
 	// call-site segment on the way to this target.
-	if (parent instanceof LiteBlockImpl) parent = parent.ownerBlock;
+	if (parent !== null && !parent.block) parent = (parent as unknown as LiteBlockImpl).ownerBlock;
 	if (parent === null) return null;
 	const segment =
 		location === undefined
@@ -341,7 +341,7 @@ const signalRetryListPath = function signalRetryListPath(
 ): unknown[] | null {
 	// Lists can inherit a lite DOM proxy as parentBlock. Its owning Scope is
 	// already registered below the real ancestor and found by this same walk.
-	if (scope instanceof LiteBlockImpl) scope = scope.ownerBlock;
+	if (!scope.block) scope = (scope as unknown as LiteBlockImpl).ownerBlock;
 	for (let index = 0; index < scope.slots.length; index++) {
 		const slot = scope.slots[index];
 		if (slot === state || slot?.forSlot === state) {
@@ -708,7 +708,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		// the row's cells, and a retired fragment must never reacquire them.
 		let parent = scope.parent ?? scope.block.parentBlock;
 		while (parent !== null) {
-			if (parent instanceof LiteBlockImpl) break;
+			if (!parent.block) break;
 			if (parent.signalInstanceParent !== null || parent.signalInstanceResolved !== undefined)
 				break;
 			if (parent.block.forSlot?.signalSite !== undefined) {
@@ -790,10 +790,11 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 				parent =
 					scope.signalInstanceSite === TEMPLATE_INVOCATION_SITE ? scope.signalInstanceParent : null;
 			// A stand-in records the scope its component is registered on.
-			if (parent instanceof LiteBlockImpl)
+			if (parent !== null && !parent.block)
 				parent =
-					parent.signalInstanceParent?.children?.find((child) => child.scope.block === parent)
-						?.scope ?? null;
+					(parent as unknown as LiteBlockImpl).signalInstanceParent?.children?.find(
+						(child) => child.scope.block === parent,
+					)?.scope ?? null;
 			// Compiled children instead link to the owner of the template that authored
 			// them (see markChildrenBlock), whichever component renders them. A context
 			// provider renders them inline in its own block and declares nothing
@@ -1457,6 +1458,7 @@ export function takeNativeFreshArm(
 	};
 }
 let renderPhaseOwner: Block | null = null;
+let RENDER_PHASE_UPDATES_USED = false;
 let renderPhaseUpdates: Map<QueuedCell, RenderPhaseSnapshot> | null = null;
 // Advances when an outermost render starts. Only render code runs within one
 // pass, and render code cannot move a live import, so compilerMemoWitness reads
@@ -1464,6 +1466,7 @@ let renderPhaseUpdates: Map<QueuedCell, RenderPhaseSnapshot> | null = null;
 export let compilerMemoPass = 0;
 
 export function captureRenderPhaseUpdate(cell: QueuedCell): void {
+	RENDER_PHASE_UPDATES_USED = true;
 	const updates = (renderPhaseUpdates ??= new Map());
 	if (!updates.has(cell))
 		updates.set(cell, { value: cell.value, base: cell.base, last: cell.last });
@@ -1516,10 +1519,10 @@ export function renderBlock(block: Block): void {
 		return;
 	}
 	const previousOwner = renderPhaseOwner;
-	let previousUpdates = renderPhaseUpdates;
+	let previousUpdates = RENDER_PHASE_UPDATES_USED ? renderPhaseUpdates : null;
 	if (previousOwner === null) compilerMemoPass++;
 	renderPhaseOwner = block;
-	renderPhaseUpdates = null;
+	if (RENDER_PHASE_UPDATES_USED) renderPhaseUpdates = null;
 	try {
 		let retries = 0;
 		while (renderBlockInner(block)) {
@@ -1541,7 +1544,9 @@ export function renderBlock(block: Block): void {
 			clearSignalRetryOwners(block.rare.trySlot);
 		// Completed descendants still belong to their enclosing render attempt.
 		// A nested independent root commits separately and does not transfer state.
-		const updates = renderPhaseUpdates as Map<QueuedCell, RenderPhaseSnapshot> | null;
+		const updates = RENDER_PHASE_UPDATES_USED
+			? (renderPhaseUpdates as Map<QueuedCell, RenderPhaseSnapshot> | null)
+			: null;
 		if (updates !== null && previousOwner !== null && blockIsAncestorOf(previousOwner, block)) {
 			previousUpdates ??= new Map();
 			for (const [cell, snapshot] of updates) {
@@ -1552,7 +1557,9 @@ export function renderBlock(block: Block): void {
 		// The innermost block an error unwinds through while hydrating records
 		// whether it was thrown while adopting server DOM (HYDRATION_THROWN).
 		if (hydrating && HYDRATION_THROWN !== error) noteHydrationThrow(error, hydration);
-		const updates = renderPhaseUpdates as Map<QueuedCell, RenderPhaseSnapshot> | null;
+		const updates = RENDER_PHASE_UPDATES_USED
+			? (renderPhaseUpdates as Map<QueuedCell, RenderPhaseSnapshot> | null)
+			: null;
 		if (updates !== null) {
 			for (const [cell, snapshot] of updates) restoreRenderPhaseUpdate(cell, snapshot);
 			discardHookFolds(updates);
@@ -1578,7 +1585,7 @@ export function renderBlock(block: Block): void {
 		throw error;
 	} finally {
 		renderPhaseOwner = previousOwner;
-		renderPhaseUpdates = previousUpdates;
+		if (RENDER_PHASE_UPDATES_USED) renderPhaseUpdates = previousUpdates;
 		if (previousSignalOwner !== undefined)
 			restoreScopeSignalOwner(previousSignalOwner, previousOwnerScope);
 	}

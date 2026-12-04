@@ -132,6 +132,7 @@ import {
 	markerParent,
 	discardMarker,
 	queueRootDeletion,
+	setSlotBound,
 	journalBag,
 	journalObjectOnce,
 } from './commit.js';
@@ -1738,7 +1739,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		// removes the item by the node it shows now. (A non-host new value never
 		// reaches here self-marked — the promotion above minted a pair first.)
 		if (landing !== null && itemStart === prev) {
-			landing.bound = [block, prev, prev, node, node];
+			setSlotBound(landing, block, prev, prev, node, node);
 		} else if (prev !== null && itemStart === prev) {
 			journalRootProperty(block, 'startMarker', block.startMarker);
 			journalRootProperty(block, 'endMarker', block.endMarker);
@@ -1837,7 +1838,7 @@ function itemComponentFrontier(block: Block, stale: Node): DocumentFragment {
 	frag.appendChild(end);
 	next.follows = true;
 	next.out.push(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(stale, null) : null, stale, stale);
-	next.bound = [block, stale, stale, start, end];
+	setSlotBound(next, block, stale, stale, start, end);
 	block.startMarker = start;
 	block.endMarker = end;
 	return frag;

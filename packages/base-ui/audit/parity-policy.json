@@ -77,13 +77,15 @@
       "caseIds": [
         "ordinary:base-ui-strong-form-controls",
         "ordinary:base-ui-strong-number-field",
-        "ordinary:base-ui-strong-tabs-scroll-area"
+        "ordinary:base-ui-strong-tabs-scroll-area",
+        "ordinary:base-ui-strong-popup-hooks",
+        "ordinary:base-ui-strong-popup-interactions"
       ],
-      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render.",
-      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs.",
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render. Popup roots, the popup store utilities, and the menubar and context-menu listeners list dependency arrays that read refs, store state, or event-time values the effect does not use directly. The hover and list-navigation hooks list arrays that leave out the refs and instance fields their listeners read when they fire.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs. Popup roots and hooks read event-time values through Effect Events, keep trigger-only inputs as explicit reads, and memoize forwarded store updates on their values. The hover and list-navigation hooks run their listener bodies as Effect Events that re-run on the values upstream's arrays list.",
       "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
       "classification": "rendering",
-      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount.",
+      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount. Popup hover and list navigation attach and re-attach their listeners on the same changes as upstream.",
       "migrationGuidance": "No change for consumers.",
       "owner": "@octanejs/base-ui",
       "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
@@ -105,6 +107,18 @@
           "path": "packages/base-ui/tests/tabs.test.ts",
           "testName": "falls back when a reselected explicit default becomes disabled again",
           "fullName": "@octanejs/base-ui — Tabs falls back when a reselected explicit default becomes disabled again"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-hooks",
+          "path": "packages/base-ui/tests/context-menu.test.ts",
+          "testName": "lets the browser context menu through once the menu is disabled",
+          "fullName": "@octanejs/base-ui — ContextMenu behavior lets the browser context menu through once the menu is disabled"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-interactions",
+          "path": "packages/base-ui/tests/popover-hover.test.ts",
+          "testName": "opens on hover once openOnHover is turned on after mount",
+          "fullName": "@octanejs/base-ui — Popover open-on-hover opens on hover once openOnHover is turned on after mount"
         }
       ]
     },

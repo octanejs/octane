@@ -434,7 +434,8 @@ export {
 	resetFloatResourceState,
 	scriptResource,
 } from './runtime/head.js';
-export { bagRecord, bagDone } from './runtime/commit.js';
+export { bagRecord } from './runtime/drivers.js';
+export { bagDone } from './runtime/commit.js';
 export {
 	template,
 	scriptTemplate,

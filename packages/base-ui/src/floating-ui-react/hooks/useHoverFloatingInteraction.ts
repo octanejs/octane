@@ -87,13 +87,18 @@ export function useHoverFloatingInteraction(
 			instance.interactedInside = false;
 			clearPointerEvents();
 		}
-	}, [open, instance, clearPointerEvents]);
+	});
 
 	React.useEffect(() => {
 		return clearPointerEvents;
-	}, [clearPointerEvents]);
+	});
 
-	React.useLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-interactions]: the safe
+	// polygon's options, its cached scope, and the tree's nodes are read when the effect runs, and
+	// the floating listeners read refs and instance fields when they fire. Inference would make
+	// those reads inputs, so both bodies run as Effect Events, and each effect re-runs on the values
+	// upstream's array lists that can change.
+	const blockOutsidePointerEvents = React.useEffectEvent(() => {
 		if (!enabled) {
 			return undefined;
 		}
@@ -143,19 +148,20 @@ export function useHoverFloatingInteraction(
 		}
 
 		return undefined;
-	}, [
-		enabled,
-		open,
-		domReferenceElement,
-		floatingElement,
-		instance,
-		isHoverOpen,
-		tree,
-		parentId,
-		clearPointerEvents,
-	]);
+	});
 
-	React.useEffect(() => {
+	React.useLayoutEffect(() => {
+		void enabled;
+		void open;
+		void domReferenceElement;
+		void floatingElement;
+		void instance;
+		void tree;
+		void parentId;
+		return blockOutsidePointerEvents();
+	});
+
+	const attachFloatingListeners = React.useEffectEvent(() => {
 		if (!enabled) {
 			return undefined;
 		}
@@ -255,19 +261,17 @@ export function useHoverFloatingInteraction(
 				tree?.events.off('floating.closed', onNodeClosed);
 			},
 		);
-	}, [
-		enabled,
-		floatingElement,
-		store,
-		dataRef,
-		closeDelayProp,
-		nodeIdProp,
-		isHoverOpen,
-		isClickLikeOpenEvent,
-		clearPointerEvents,
-		instance,
-		tree,
-		parentId,
-		childClosedTimeout,
-	]);
+	});
+
+	React.useEffect(() => {
+		void enabled;
+		void floatingElement;
+		void store;
+		void closeDelayProp;
+		void nodeIdProp;
+		void instance;
+		void tree;
+		void parentId;
+		return attachFloatingListeners();
+	});
 }

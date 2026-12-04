@@ -132,6 +132,7 @@ import {
 	queueSlotDeletion,
 	placeAtCommit,
 	queueRootDeletion,
+	setSlotBound,
 } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { installRootSuspense } from '../rollback-flag.js';
@@ -1509,7 +1510,7 @@ function swapComponentFrontier(
 	if (!fresh && !inherited && first !== null) {
 		pending.follows = true;
 		if (sharesBlockBoundary(parentBlock, oldStart, oldEnd))
-			pending.bound = [parentBlock, oldStart, oldEnd, null, null];
+			setSlotBound(pending, parentBlock, oldStart, oldEnd, null, null);
 	}
 	if (pending.bound !== null) {
 		pending.bound[3] = state.start;

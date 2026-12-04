@@ -213,6 +213,25 @@ const PHASE4A_OPTIONAL_DECLARATIONS = [
 	{ name: 'unmountSlot', source: 'runtime/block.ts' },
 	{ name: 'releaseLiteArm', source: 'runtime/block.ts' },
 ];
+const PHASE4B_OPTIONAL_DECLARATIONS = [
+	{ name: 'stopDelegatedPropagation', source: 'runtime/events.ts' },
+	{ name: 'stopImmediateNativePropagation', source: 'runtime/events.ts' },
+	{ name: 'delegatedFrameFor', source: 'runtime/events.ts' },
+	{ name: 'LiteBlockImpl', source: 'runtime/block.ts' },
+	{ name: 'findTryHandler', source: 'runtime/suspense.ts' },
+	{ name: 'resolveTeardownHandler', source: 'runtime/block.ts' },
+	{ name: 'discardHookFolds', source: 'runtime/block.ts' },
+	{ name: 'restoreRenderPhaseUpdate', source: 'runtime/block.ts' },
+	{ name: 'commitHookCells', source: 'runtime/hooks.ts' },
+	{ name: 'publishHookCell', source: 'runtime/hooks.ts' },
+	{ name: 'rehomeSlot', source: 'runtime/commit.ts' },
+	{ name: 'replaceSharedBlockBoundary', source: 'runtime/branches.ts' },
+	{ name: 'commitQueuedBag', source: 'runtime/commit.ts' },
+	{ name: 'reportEffectError', source: 'runtime/engine.ts' },
+	{ name: 'drainEffectEventCommitActions', source: 'runtime/effects.ts' },
+	{ name: 'drainCommitRefs', source: 'runtime/engine.ts' },
+	{ name: 'finishEffectCommit', source: 'runtime/engine.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -240,6 +259,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE3A_OPTIONAL_DECLARATIONS,
 		...PHASE3B_OPTIONAL_DECLARATIONS,
 		...PHASE4A_OPTIONAL_DECLARATIONS,
+		...PHASE4B_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -2648,5 +2668,162 @@ export function run(container) {
 			after: '1',
 		});
 		expect(storeRetained.has('DISCRETE_EVENTS')).toBe(true);
+	});
+
+	it('drops event propagation helpers, LiteBlockImpl, catch/teardown handlers, hook-cell rollback, slot rehoming, staged bags, and commit-work slow paths until needed', async () => {
+		// 1. Static client app drops all 17 Phase 4B declarations.
+		const { retained: staticRetained, chunk: staticChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Hello() @{
+	<main><h1>{'hello'}</h1></main>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Hello));
+		return container.textContent;
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(staticChunk)).toBe('hello');
+		expect(
+			PHASE4B_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				staticRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 2. Static hydrateRoot app also drops all 17 Phase 4B declarations (including commitEffects slow path).
+		const { retained: hydrateRetained, chunk: hydrateChunk } = await buildApp(
+			`import { hydrateRoot, flushSync } from 'octane';
+function Hello() @{
+	<main><h1>{'hydrated'}</h1></main>
+}
+export function run(container) {
+	container.innerHTML = '<main><h1>hydrated</h1></main>';
+	const root = hydrateRoot(container, Hello);
+	try {
+		flushSync(() => {});
+		return container.textContent;
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(hydrateChunk)).toBe('hydrated');
+		expect(
+			PHASE4B_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				hydrateRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 3. @try/@catch catches both render errors and unmount/teardown cleanup throws,
+		// and rolls back render-phase useState updates on throw.
+		const { retained: catchRetained, chunk: catchChunk } = await buildApp(
+			`import { createRoot, flushSync, useState, useLayoutEffect } from 'octane';
+function Bomb(props) @{
+	const [n, setN] = useState(0);
+	useLayoutEffect(() => {
+		return () => {
+			if (props.throwCleanup) throw new Error('cleanup-boom');
+		};
+	}, [props.throwCleanup]);
+	if (props.throwRender) {
+		setN(99);
+		throw new Error('render-boom');
+	}
+	<span>{String(n) as string}</span>
+}
+function App(props) @{
+	<div>
+		@try {
+			@if (props.show) {
+				<Bomb throwRender={props.throwRender} throwCleanup={props.throwCleanup} />
+			} @else {
+				<em>{'gone'}</em>
+			}
+		} @catch (err) {
+			<p>{(err as Error).message}</p>
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { show: true, throwRender: false, throwCleanup: true }));
+		const mounted = container.textContent;
+		// Hide Bomb: its cleanup throws and must be caught by @catch via resolveTeardownHandler.
+		flushSync(() => root.render(App, { show: false, throwRender: false, throwCleanup: true }));
+		const afterCleanup = container.textContent;
+		// Fresh root exercising render-phase setState rollback + @catch.
+		const r2 = createRoot(document.createElement('div'));
+		const c2 = document.createElement('div');
+		const r3 = createRoot(c2);
+		try {
+			flushSync(() => r3.render(App, { show: true, throwRender: true, throwCleanup: false }));
+			return { mounted, afterCleanup, afterRenderError: c2.textContent };
+		} finally {
+			r2.unmount();
+			r3.unmount();
+		}
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(catchChunk)).toEqual({
+			mounted: '0',
+			afterCleanup: 'cleanup-boom',
+			afterRenderError: 'render-boom',
+		});
+		expect(catchRetained.has('findTryHandler')).toBe(true);
+		expect(catchRetained.has('resolveTeardownHandler')).toBe(true);
+		expect(catchRetained.has('discardHookFolds')).toBe(true);
+		expect(catchRetained.has('commitHookCells')).toBe(true);
+
+		// 4. Delegated stopPropagation, lite @if branches, and dynamic binding bags work end-to-end.
+		const { retained: interactiveRetained, chunk: interactiveChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function App() @{
+	const [label, setLabel] = useState('a');
+	const [alt, setAlt] = useState(false);
+	const [outerClicks, setOuterClicks] = useState(0);
+	<div onClick={() => setOuterClicks((n) => n + 1)}>
+		<button
+			type="button"
+			onClick={(e) => {
+				e.stopPropagation();
+				setLabel('b');
+				setAlt((v) => !v);
+			}}
+		>
+			{label as string}
+		</button>
+		@if (alt) {
+			<strong>{'alt'}</strong>
+		} @else {
+			<span>{'base'}</span>
+		}
+		<i>{String(outerClicks) as string}</i>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(interactiveChunk)).toEqual({ before: 'abase0', after: 'balt0' });
+		expect(interactiveRetained.has('stopDelegatedPropagation')).toBe(true);
+		expect(interactiveRetained.has('commitQueuedBag')).toBe(true);
+		expect(interactiveRetained.has('findTryHandler')).toBe(false);
+		expect(interactiveRetained.has('resolveTeardownHandler')).toBe(false);
 	});
 });

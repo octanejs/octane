@@ -161,7 +161,7 @@ export function useHoverReferenceInteraction(
 		instance.handleCloseOptions = handleClose?.__options;
 	}
 
-	React.useEffect(() => cleanupMouseMoveHandler, [cleanupMouseMoveHandler]);
+	React.useEffect(() => cleanupMouseMoveHandler);
 
 	// When closing before opening, clear the delay timeouts to cancel it
 	// from showing.
@@ -187,9 +187,13 @@ export function useHoverReferenceInteraction(
 		return () => {
 			events.off('openchange', onOpenChangeLocal);
 		};
-	}, [enabled, events, instance, cleanupMouseMoveHandler]);
+	});
 
-	React.useEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-interactions]: the trigger
+	// listeners read refs and instance fields when they fire, and inference would make those reads
+	// inputs that re-attach the listeners after every render. The body runs as an Effect Event, and
+	// the effect re-runs on the values upstream's array lists that can change.
+	const attachTriggerListeners = React.useEffectEvent(() => {
 		if (!enabled) {
 			return undefined;
 		}
@@ -390,29 +394,21 @@ export function useHoverReferenceInteraction(
 			addEventListener(trigger, 'mouseleave', onMouseLeave),
 			staleOpenGuard,
 		);
-	}, [
-		cleanupMouseMoveHandler,
-		clearPointerEvents,
-		dataRef,
-		delayRef,
-		store,
-		enabled,
-		handleCloseRef,
-		instance,
-		isActiveTrigger,
-		isOverInactiveTrigger,
-		isClickLikeOpenEvent,
-		mouseOnly,
-		move,
-		restMsRef,
-		triggerElementRef,
-		tree,
-		enabledRef,
-		getHandleCloseContext,
-		isClosingRef,
-		checkShouldOpen,
-		guardStaleOpen,
-	]);
+	});
+
+	React.useEffect(() => {
+		void enabled;
+		void store;
+		void instance;
+		void isActiveTrigger;
+		void mouseOnly;
+		void move;
+		void triggerElementRef;
+		void tree;
+		void getHandleCloseContext;
+		void guardStaleOpen;
+		return attachTriggerListeners();
+	});
 
 	return React.useMemo<HTMLProps | undefined>(() => {
 		if (!enabled) {

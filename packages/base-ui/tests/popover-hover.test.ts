@@ -1,7 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { mount, flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { PopoverHover, PopoverHoverCloseDelay } from './_fixtures/base-ui-diff.tsrx';
+import {
+	PopoverHover,
+	PopoverHoverCloseDelay,
+	PopoverHoverToggle,
+} from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for `openOnHover`. Hover open/close is pointer- and timer-driven, so none of it is
 // visible in a single innerHTML snapshot — the differential rig cannot observe it. These assert the
@@ -67,6 +71,26 @@ describe('@octanejs/base-ui — Popover open-on-hover', () => {
 		// this is the keep-open path owned by the floating-side hover interaction.
 		hover(trigger(m), 'mouseleave', popup);
 		hover(popup, 'mouseenter');
+		await settle();
+		expect(m.container.querySelector('[role="dialog"]')).not.toBe(null);
+
+		m.unmount();
+	});
+
+	// @parity-case ordinary:base-ui-strong-popup-interactions
+	it('opens on hover once openOnHover is turned on after mount', async () => {
+		const m = mount(PopoverHoverToggle, { openOnHover: false });
+		await settle();
+
+		hover(trigger(m), 'mouseenter');
+		await settle();
+		expect(m.container.querySelector('[role="dialog"]')).toBe(null);
+		hover(trigger(m), 'mouseleave');
+		await settle();
+
+		m.root.render(PopoverHoverToggle, { openOnHover: true });
+		await settle();
+		hover(trigger(m), 'mouseenter');
 		await settle();
 		expect(m.container.querySelector('[role="dialog"]')).not.toBe(null);
 

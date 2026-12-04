@@ -100,30 +100,37 @@ function MenubarContent(props: React.PropsWithChildren<{}>) {
 	const { events: menuEvents } = useFloatingTree()!;
 	const rootContext = useMenubarContext();
 
-	React.useEffect(() => {
-		function onSubmenuOpenChange(details: MenuOpenEventDetails) {
-			if (!details.nodeId || details.parentNodeId !== nodeId) {
-				return;
-			}
-
-			if (details.open) {
-				if (!rootContext.hasSubmenuOpen) {
-					rootContext.setHasSubmenuOpen(true);
-				}
-			} else if (
-				details.reason !== REASONS.siblingOpen &&
-				details.reason !== REASONS.listNavigation
-			) {
-				rootContext.setHasSubmenuOpen(false);
-			}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the subscriber is an Effect Event, so
+	// it reads the node id and the menubar's submenu state when the event fires, instead of
+	// resubscribing whenever they change.
+	const onSubmenuOpenChange = React.useEffectEvent((details: MenuOpenEventDetails) => {
+		if (!details.nodeId || details.parentNodeId !== nodeId) {
+			return;
 		}
 
-		menuEvents.on('menuopenchange', onSubmenuOpenChange);
+		if (details.open) {
+			if (!rootContext.hasSubmenuOpen) {
+				rootContext.setHasSubmenuOpen(true);
+			}
+		} else if (
+			details.reason !== REASONS.siblingOpen &&
+			details.reason !== REASONS.listNavigation
+		) {
+			rootContext.setHasSubmenuOpen(false);
+		}
+	});
+
+	React.useEffect(() => {
+		function handleMenuOpenChange(details: MenuOpenEventDetails) {
+			onSubmenuOpenChange(details);
+		}
+
+		menuEvents.on('menuopenchange', handleMenuOpenChange);
 
 		return () => {
-			menuEvents.off('menuopenchange', onSubmenuOpenChange);
+			menuEvents.off('menuopenchange', handleMenuOpenChange);
 		};
-	}, [menuEvents, nodeId, rootContext]);
+	});
 
 	return <FloatingNode id={nodeId}>{props.children}</FloatingNode>;
 }

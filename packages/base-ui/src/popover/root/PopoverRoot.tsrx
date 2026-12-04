@@ -70,16 +70,12 @@ const PopoverRootComponent = function PopoverRootComponent<Payload>({
 		if (!open) {
 			store.context.stickIfOpenTimeout.clear();
 		}
-	}, [store, open]);
+	});
 
-	React.useImperativeHandle(
-		props.actionsRef,
-		() => ({
-			unmount: forceUnmount,
-			close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
-		}),
-		[forceUnmount, store],
-	);
+	React.useImperativeHandle(props.actionsRef, () => ({
+		unmount: forceUnmount,
+		close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
+	}));
 
 	const shouldRenderInteractions = open || mounted;
 
@@ -124,7 +120,7 @@ function usePopoverRootStore<Payload>(
 	);
 
 	// Popover-specific: dispose the patient-click timeout held in the store's context on unmount.
-	React.useEffect(() => store.context.stickIfOpenTimeout.disposeEffect(), [store]);
+	React.useEffect(() => store.context.stickIfOpenTimeout.disposeEffect());
 
 	return store;
 }
