@@ -108,15 +108,12 @@ async function compilerFor(target) {
 		};
 	}
 	if (target === 'solid') {
-		const babel = await loadFromTarget(target, '@babel/core');
-		const plugin = await loadFromTarget(target, '@solidjs/babel-plugin');
+		// @solidjs/vite-plugin 3 compiles JSX with the native @solidjs/compiler by
+		// default; @solidjs/babel-plugin is now an optional peer it no longer installs.
+		const compiler = await loadFromTarget(target, '@solidjs/compiler');
+		const { transform } = compiler.default ?? compiler;
 		return (source, filename) =>
-			babel.transformSync(source, {
-				babelrc: false,
-				configFile: false,
-				filename,
-				plugins: [[plugin.default ?? plugin, { generate: 'dom', hydratable: true }]],
-			}).code;
+			transform(source, { filename, generate: 'dom', hydratable: true }).code;
 	}
 	if (target === 'svelte') {
 		const compiler = await loadFromTarget(target, 'svelte/compiler');
