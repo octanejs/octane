@@ -50,6 +50,7 @@ import {
 	ELEMENT_DESCRIPTORS,
 	installHydrationDriver,
 	ROOT_RENDER_ROLLBACK,
+	FOR_SLOTS_USED,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import {
@@ -560,7 +561,7 @@ export class HydrationCapability {
 	 * owns the root's content, so no later clone compares the root's roots.
 	 */
 	rootClaimed = false;
-	readonly deferredActivities: Array<() => void> = [];
+	deferredActivities: Array<() => void> | null = null;
 	/** Server texts compared once the pass's render-phase updates settle (keepsText). */
 	pendingTexts: Map<Text, PendingHydrationText> | null = null;
 	/**
@@ -655,16 +656,6 @@ export class HydrationCapability {
 	}
 
 	/**
-	 * Render `block`, which an update created in place of content its slot had
-	 * already rendered. The server never rendered it, and the cursor belongs to
-	 * other slots' server nodes, so it builds on the client without moving the
-	 * cursor. A method, so that the callback stays out of callers' frames.
-	 */
-	renderUpdate(block: Block): void {
-		this.suspend(() => renderBlock(block));
-	}
-
-	/**
 	 * Hold a diagnostic's `publish` when a try body holds diagnostics. A method,
 	 * so that bundles which never hydrate do not retain the hold.
 	 */
@@ -672,129 +663,6 @@ export class HydrationCapability {
 		if (HYDRATION_DIAGNOSTIC_HOLDS === 0) return false;
 		(HELD_HYDRATION_DIAGNOSTICS ??= []).push(publish);
 		return true;
-	}
-
-	/**
-	 * Open a claim on the server range a slot adopted, whose content starts at
-	 * `first`, for the first render of that content. Returns what endClaim
-	 * restores. Claims nest: a range's content adopts its template before the
-	 * slots inside it render, so an enclosing claim is settled by then, or no
-	 * template will settle it, and only its record needs restoring.
-	 */
-	beginClaim(first: Node | null, owner: Scope): Node | null | undefined {
-		const outer = this.claimEnd;
-		this.claimFrom = first;
-		this.claimOwner = owner;
-		this.claimEnd = undefined;
-		return outer;
-	}
-
-	/**
-	 * Close the open claim, restoring `outer` from beginClaim. Returns the first
-	 * node after the roots of the template that adopted the range's first node,
-	 * or undefined when no template did (claimRoots).
-	 */
-	endClaim(outer: Node | null | undefined): Node | null | undefined {
-		const from = this.claimEnd;
-		this.claimFrom = null;
-		this.claimEnd = outer;
-		return from;
-	}
-
-	/**
-	 * First render of a component into the server range it adopted, `block`'s
-	 * own: its component frame, or the range of a renderable hole or list item
-	 * whose value it is. The server may have rendered another component there,
-	 * or more from this one, whose content starts with what the client renders:
-	 * anything left after the client's content is a mismatch (settleClaim).
-	 */
-	renderClaimed(block: Block, scope: Scope, slotKey: number): void {
-		const outer = this.beginClaim(getNextSibling(block.startMarker!), block);
-		let from: Node | null | undefined;
-		try {
-			renderBlock(block);
-		} finally {
-			from = this.endClaim(outer);
-		}
-		if (!block.disposed) this.settleClaim(block, block.endMarker!, from, scope, slotKey);
-	}
-
-	/**
-	 * After `owner` first rendered its content into an adopted server range
-	 * that ends at `end`, server content left after it, from `from` (endClaim),
-	 * is content the client renders nothing for: a mismatch. When no template
-	 * adopted the range's first node, the content is the owner's slots, and the
-	 * last one left the cursor past its range. A cursor on `end` means nothing
-	 * is left, and anything less certain is left in place. The slot at `scope`'s `slotKey` owns the
-	 * range.
-	 */
-	settleClaim(
-		owner: Scope,
-		end: Node,
-		from: Node | null | undefined,
-		scope: Scope,
-		slotKey: number,
-	): void {
-		const cursor = this.node;
-		if (cursor === end) return;
-		if (from === undefined) {
-			// The cursor must follow the last slot's own range: an adopted lite
-			// call's stand-in ends at its close. After any other slot, the cursor
-			// proves nothing.
-			const slots = owner.slots;
-			const last = slots[slots.length - 1];
-			const lastEnd: Node | null | undefined =
-				last?.borrowed || last?.inherited ? null : (last?.end ?? last?.block?.endMarker);
-			if (lastEnd == null || getNextSibling(lastEnd) !== cursor) return;
-			from = cursor;
-		}
-		this.settle(end, scope, slotKey, from);
-	}
-
-	/**
-	 * After the owner of an adopted server range that ends at `end` first
-	 * rendered its content, which ends at `from` (the cursor, by default),
-	 * server content left before `end` is content the client renders nothing
-	 * for: a mismatch. A `from` outside the range, in content the client built
-	 * or a tail past `end`, proves nothing and is left in place. The slot at
-	 * `scope`'s `slotKey` owns the range.
-	 */
-	settle(end: Node, scope: Scope, slotKey = -1, from: Node | null | undefined = this.node): void {
-		if (from == null || from === end) return;
-		for (let node: Node | null = from; node !== end; node = getNextSibling(node)) {
-			if (node === null) return;
-		}
-		if (process.env.NODE_ENV !== 'production') {
-			this.fail(
-				// A return slot or a list item has no site of its own: name the
-				// returning component, else the list's host.
-				siteLoc(scope, slotKey) ||
-					componentSourceLoc(scope.block.body) ||
-					(end.parentNode as any).__oct_loc,
-				() => END_OF_CONTENT,
-				from,
-			);
-		} else {
-			this.fail();
-		}
-	}
-
-	/**
-	 * A slot of `scope` at `slotKey` found no server range of its own where it
-	 * hydrates, but `actual`, which the server rendered for something else.
-	 */
-	failAt(scope: Scope, slotKey: number, expected: string, actual: Node | null): never {
-		this.fail(
-			process.env.NODE_ENV !== 'production' ? siteLoc(scope, slotKey) || undefined : undefined,
-			() => expected,
-			actual,
-		);
-	}
-
-	isOpen(node: Node | null): node is Comment {
-		const open = isBlockOpen(node);
-		if (process.env.NODE_ENV !== 'production') auditHydrationProbe('isOpen', open);
-		return open;
 	}
 
 	close(open: Node): Comment {
@@ -812,91 +680,6 @@ export class HydrationCapability {
 		const created = document.createTextNode('');
 		if (!this.keepsText(host, created, '', text, loc)) created.nodeValue = text;
 		return created;
-	}
-
-	/**
-	 * The open marker of the server range a slot adopts on its first render: at
-	 * `anchor`, where its compiled walk found the slot's placeholder, or, for an
-	 * appended slot or the sole slot of a range, at the cursor in `domParent`.
-	 * The server frames every slot (protocol 3), so null is a structural
-	 * mismatch unless the slot renders in a range the client built.
-	 */
-	resolveOpen(anchor: Node | null | undefined, domParent: Node): Comment | null {
-		if (isBlockOpen(anchor ?? null)) return anchor as Comment;
-		const cursor = cursorIn(this, domParent);
-		return isBlockOpen(cursor) ? cursor : null;
-	}
-
-	/**
-	 * The open marker of the server range that a component call of `scope` at
-	 * `slotKey` adopts as its frame on its first render: at `anchor`, or, for an
-	 * appended call or the sole hole of an arm, at the cursor. The server frames
-	 * every call that does not inherit its parent's range (protocol 3), so
-	 * anything else is a structural mismatch. React runs the call's body before
-	 * it hydrates the host that body renders, so where a template's mismatch
-	 * would defer (adoptOrDefer), this one does too: null, and the call renders
-	 * on the client, into detached DOM.
-	 */
-	callOpen(anchor: Node | null, domParent: Node, scope: Scope, slotKey: number): Comment | null {
-		const open = this.resolveOpen(anchor, domParent);
-		if (open !== null) return open;
-		if (!this.defers) {
-			if (process.env.NODE_ENV !== 'production') {
-				this.failAt(
-					scope,
-					slotKey,
-					'a component range',
-					anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(this, domParent),
-				);
-			} else {
-				this.fail();
-			}
-		}
-		this.adopting = true;
-		try {
-			if (process.env.NODE_ENV !== 'production') {
-				this.failAt(
-					scope,
-					slotKey,
-					'a component range',
-					anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(this, domParent),
-				);
-			} else {
-				this.fail();
-			}
-		} catch (error) {
-			defer(this, error as HydrationMismatch, false);
-			return null;
-		} finally {
-			this.adopting = false;
-		}
-	}
-
-	/**
-	 * The open marker of the server range that an `@if`/`@switch` slot or a
-	 * `@try`/ErrorBoundary boundary of `scope` adopts on its first render at
-	 * `anchor`, as resolveOpen finds it. The server frames every such slot, so
-	 * a missing range means the server rendered something else there, such as
-	 * another arm of an enclosing `@if`. A range the client builds renders with
-	 * hydration suspended, and asks nothing.
-	 */
-	branchOpen(anchor: Node | null, domParent: Node, scope: Scope, slotKey: number): Comment {
-		const open = this.resolveOpen(anchor, domParent);
-		if (open !== null) return open;
-		if (process.env.NODE_ENV !== 'production') {
-			this.failAt(
-				scope,
-				slotKey,
-				'a branch range',
-				anchor !== null && anchor !== scope.block.endMarker ? anchor : this.node,
-			);
-		} else {
-			this.fail();
-		}
-	}
-
-	markerState(node: Node): -1 | 0 | 1 {
-		return ssrForMarkerState(node);
 	}
 
 	/**
@@ -923,33 +706,6 @@ export class HydrationCapability {
 			if (inRootHydrationAttempt()) error.diagnostic = message;
 		}
 		throw error;
-	}
-
-	/**
-	 * A slot of `parent` claimed the server range that `close` ends. Step the
-	 * cursor past it to the next sibling's server content. A parent that the
-	 * slot's render disposed, as a cleanup error an ancestor boundary caught
-	 * does, owns no server content any more: the cursor stays where that
-	 * boundary left it.
-	 */
-	parkPast(close: Node, parent: Scope): void {
-		if (!parent.block.disposed) this.node = nodeAfter(close);
-	}
-
-	/**
-	 * First render of an @if or @switch arm into the server range it adopted,
-	 * `block`'s own. The cursor ends after what the arm adopted: past the roots
-	 * of its own template (claimRoots), or past the range its last slot claimed.
-	 */
-	renderAdoptedArm(block: Block): void {
-		const outerClaim = this.beginClaim(getNextSibling(block.startMarker!), block);
-		let claimed: Node | null | undefined;
-		try {
-			renderBlock(block);
-		} finally {
-			claimed = this.endClaim(outerClaim);
-		}
-		if (claimed != null) this.node = claimed;
 	}
 
 	/**
@@ -1139,6 +895,249 @@ export class HydrationCapability {
 			else this.fail();
 		}
 	}
+}
+
+export interface HydrationSlots {
+	renderUpdate(h: HydrationCapability, block: Block): void;
+	beginClaim(h: HydrationCapability, first: Node | null, owner: Scope): Node | null | undefined;
+	endClaim(h: HydrationCapability, outer: Node | null | undefined): Node | null | undefined;
+	renderClaimed(h: HydrationCapability, block: Block, scope: Scope, slotKey: number): void;
+	settleClaim(
+		h: HydrationCapability,
+		owner: Scope,
+		end: Node,
+		from: Node | null | undefined,
+		scope: Scope,
+		slotKey: number,
+	): void;
+	settle(
+		h: HydrationCapability,
+		end: Node,
+		scope: Scope,
+		slotKey?: number,
+		from?: Node | null | undefined,
+	): void;
+	failAt(
+		h: HydrationCapability,
+		scope: Scope,
+		slotKey: number,
+		expected: string,
+		actual: Node | null,
+	): never;
+	isOpen(node: Node | null): node is Comment;
+	resolveOpen(
+		h: HydrationCapability,
+		anchor: Node | null | undefined,
+		domParent: Node,
+	): Comment | null;
+	callOpen(
+		h: HydrationCapability,
+		anchor: Node | null,
+		domParent: Node,
+		scope: Scope,
+		slotKey: number,
+	): Comment | null;
+	branchOpen(
+		h: HydrationCapability,
+		anchor: Node | null,
+		domParent: Node,
+		scope: Scope,
+		slotKey: number,
+	): Comment;
+	markerState(node: Node): -1 | 0 | 1;
+	parkPast(h: HydrationCapability, close: Node, parent: Scope): void;
+	renderAdoptedArm(h: HydrationCapability, block: Block): void;
+}
+
+function isHydrationOpen(node: Node | null): node is Comment {
+	const open = isBlockOpen(node);
+	if (process.env.NODE_ENV !== 'production') auditHydrationProbe('isOpen', open);
+	return open;
+}
+
+function hydrateBeginClaim(
+	h: HydrationCapability,
+	first: Node | null,
+	owner: Scope,
+): Node | null | undefined {
+	const outer = h.claimEnd;
+	h.claimFrom = first;
+	h.claimOwner = owner;
+	h.claimEnd = undefined;
+	return outer;
+}
+
+function hydrateEndClaim(
+	h: HydrationCapability,
+	outer: Node | null | undefined,
+): Node | null | undefined {
+	const from = h.claimEnd;
+	h.claimFrom = null;
+	h.claimEnd = outer;
+	return from;
+}
+
+function hydrateSettle(
+	h: HydrationCapability,
+	end: Node,
+	scope: Scope,
+	slotKey = -1,
+	from: Node | null | undefined = h.node,
+): void {
+	if (from == null || from === end) return;
+	for (let node: Node | null = from; node !== end; node = getNextSibling(node)) {
+		if (node === null) return;
+	}
+	if (process.env.NODE_ENV !== 'production') {
+		h.fail(
+			// A return slot or a list item has no site of its own: name the
+			// returning component, else the list's host.
+			siteLoc(scope, slotKey) ||
+				componentSourceLoc(scope.block.body) ||
+				(end.parentNode as any).__oct_loc,
+			() => END_OF_CONTENT,
+			from,
+		);
+	} else {
+		h.fail();
+	}
+}
+
+function hydrateSettleClaim(
+	h: HydrationCapability,
+	owner: Scope,
+	end: Node,
+	from: Node | null | undefined,
+	scope: Scope,
+	slotKey: number,
+): void {
+	const cursor = h.node;
+	if (cursor === end) return;
+	if (from === undefined) {
+		// The cursor must follow the last slot's own range: an adopted lite
+		// call's stand-in ends at its close. After any other slot, the cursor
+		// proves nothing.
+		const slots = owner.slots;
+		const last = slots[slots.length - 1];
+		const lastEnd: Node | null | undefined =
+			last?.borrowed || last?.inherited ? null : (last?.end ?? last?.block?.endMarker);
+		if (lastEnd == null || getNextSibling(lastEnd) !== cursor) return;
+		from = cursor;
+	}
+	hydrateSettle(h, end, scope, slotKey, from);
+}
+
+function hydrateFailAt(
+	h: HydrationCapability,
+	scope: Scope,
+	slotKey: number,
+	expected: string,
+	actual: Node | null,
+): never {
+	h.fail(
+		process.env.NODE_ENV !== 'production' ? siteLoc(scope, slotKey) || undefined : undefined,
+		() => expected,
+		actual,
+	);
+}
+
+function hydrateResolveOpen(
+	h: HydrationCapability,
+	anchor: Node | null | undefined,
+	domParent: Node,
+): Comment | null {
+	if (isBlockOpen(anchor ?? null)) return anchor as Comment;
+	const cursor = cursorIn(h, domParent);
+	return isBlockOpen(cursor) ? cursor : null;
+}
+
+export function createHydrationSlots(): HydrationSlots {
+	return {
+		renderUpdate(h, block) {
+			h.suspend(() => renderBlock(block));
+		},
+		beginClaim: hydrateBeginClaim,
+		endClaim: hydrateEndClaim,
+		renderClaimed(h, block, scope, slotKey) {
+			const outer = hydrateBeginClaim(h, getNextSibling(block.startMarker!), block);
+			let from: Node | null | undefined;
+			try {
+				renderBlock(block);
+			} finally {
+				from = hydrateEndClaim(h, outer);
+			}
+			if (!block.disposed) hydrateSettleClaim(h, block, block.endMarker!, from, scope, slotKey);
+		},
+		settleClaim: hydrateSettleClaim,
+		settle: hydrateSettle,
+		failAt: hydrateFailAt,
+		isOpen: isHydrationOpen,
+		resolveOpen: hydrateResolveOpen,
+		callOpen(h, anchor, domParent, scope, slotKey) {
+			const open = hydrateResolveOpen(h, anchor, domParent);
+			if (open !== null) return open;
+			if (!h.defers) {
+				if (process.env.NODE_ENV !== 'production') {
+					return hydrateFailAt(
+						h,
+						scope,
+						slotKey,
+						'a component range',
+						anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(h, domParent),
+					);
+				}
+				return h.fail();
+			}
+			h.adopting = true;
+			try {
+				if (process.env.NODE_ENV !== 'production') {
+					return hydrateFailAt(
+						h,
+						scope,
+						slotKey,
+						'a component range',
+						anchor !== null && anchor !== scope.block.endMarker ? anchor : cursorIn(h, domParent),
+					);
+				}
+				return h.fail();
+			} catch (error) {
+				defer(h, error as HydrationMismatch, false);
+				return null;
+			} finally {
+				h.adopting = false;
+			}
+		},
+		branchOpen(h, anchor, domParent, scope, slotKey) {
+			const open = hydrateResolveOpen(h, anchor, domParent);
+			if (open !== null) return open;
+			if (process.env.NODE_ENV !== 'production') {
+				return hydrateFailAt(
+					h,
+					scope,
+					slotKey,
+					'a branch range',
+					anchor !== null && anchor !== scope.block.endMarker ? anchor : h.node,
+				);
+			}
+			return h.fail();
+		},
+		markerState(node) {
+			return FOR_SLOTS_USED ? ssrForMarkerState(node) : -1;
+		},
+		parkPast(h, close, parent) {
+			if (!parent.block.disposed) h.node = nodeAfter(close);
+		},
+		renderAdoptedArm(h, block) {
+			const outerClaim = hydrateBeginClaim(h, getNextSibling(block.startMarker!), block);
+			let claimed: Node | null | undefined;
+			try {
+				renderBlock(block);
+			} finally {
+				claimed = hydrateEndClaim(h, outerClaim);
+			}
+			if (claimed != null) h.node = claimed;
+		},
+	};
 }
 
 export interface HydrationUseSeeds {
@@ -1341,14 +1340,14 @@ export function createHydrationChildSlots(): HydrationChildSlots {
 		},
 		buildsList(h, slot) {
 			const list = slot.forSlot!;
-			if (list.size === 0 && !(h.passthroughRanges && slot.borrowed) && h.isOpen(list.start))
+			if (list.size === 0 && !(h.passthroughRanges && slot.borrowed) && isHydrationOpen(list.start))
 				h.node = getNextSibling(list.start);
 			return false;
 		},
 		settleTextRange(h, scope, slotKey, state, str) {
 			const first = getNextSibling(state.start!)!;
 			if (str !== '' && first.nodeType === 3)
-				h.settle(state.end!, scope, slotKey, getNextSibling(first));
+				hydrateSettle(h, state.end!, scope, slotKey, getNextSibling(first));
 			else if (first !== state.end) {
 				if (process.env.NODE_ENV !== 'production') {
 					h.fail(
@@ -1560,7 +1559,7 @@ export function createHydrationSuspense(): HydrationSuspense {
 		first: Node | null,
 		end: Node,
 	): readonly [Node, Node] {
-		return (open as Comment).data.startsWith(BINDING_OPEN_PREFIX) && h.isOpen(first)
+		return (open as Comment).data.startsWith(BINDING_OPEN_PREFIX) && isHydrationOpen(first)
 			? [first, h.close(first)]
 			: [open, end];
 	}

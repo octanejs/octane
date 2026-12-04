@@ -4,6 +4,7 @@
 
 import { getDeoptDesc, nodeAfterPortalRange, isHostBlock } from './deopt.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import type {
 	ComponentBody,
@@ -23,6 +24,10 @@ import {
 	retainActivityTracking,
 	releaseActivityTracking,
 	ROOT_RENDER_ROLLBACK,
+	ensureHydrationSlots,
+	FOR_SLOTS_USED,
+	CHILD_SLOTS_USED,
+	PORTAL_EVENTS_USED,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -441,7 +446,9 @@ function activityBlockImpl(
 		// Hydration: visible Activities carry their server-rendered body inside one
 		// generic block range; hidden Activities carry the same EMPTY range because
 		// their body was intentionally skipped on the server. Adopt either shape.
-		const open = hydration?.resolveOpen(anchor ?? null, domParent) ?? null;
+		const open = hydration
+			? ensureHydrationSlots().resolveOpen(hydration, anchor ?? null, domParent)
+			: null;
 		if (open !== null) {
 			bStart = open;
 			bEnd = hydration!.close(open);
@@ -494,7 +501,7 @@ function activityBlockImpl(
 			b.inactive = wantHidden;
 			state.hidden = wantHidden;
 			if (wantHidden) setActivitySuspenseHandler(state, true);
-			hydration.deferredActivities.push(() => {
+			(hydration.deferredActivities ??= []).push(() => {
 				if (b.disposed) return;
 				// The client tree builds off-document and lands between the adopted
 				// markers at commit, which hides it there.
@@ -508,7 +515,7 @@ function activityBlockImpl(
 				hydration.suspend(() => (state!.hidden ? renderHiddenActivity(state!) : renderBlock(b)));
 				if (state!.hidden) atCommit(hideActivityRange, state!);
 			});
-			hydration.parkPast(bEnd, parentScope);
+			ensureHydrationSlots().parkPast(hydration, bEnd, parentScope);
 			return;
 		}
 		if (wantHidden) {
@@ -524,7 +531,7 @@ function activityBlockImpl(
 		} else {
 			renderBlock(b);
 		}
-		if (adopted) hydration!.parkPast(bEnd, parentScope);
+		if (adopted) ensureHydrationSlots().parkPast(hydration!, bEnd, parentScope);
 		return;
 	}
 
@@ -625,10 +632,10 @@ export function forEachSubtreeChild(
 			if (children !== null)
 				for (; c < children.length && children[c].at <= i; c++) visit(children[c].scope);
 			const val = slots[i];
-			if (val.__kind === 'forBlockSlot') {
+			if (FOR_SLOTS_USED && val.__kind === 'forBlockSlot') {
 				for (let b: Block | null = val.head; b !== null; b = b.nextSibling) visit(b);
 				if (val.emptyBlock) visit(val.emptyBlock);
-			} else if (val.__kind === 'childSlot') {
+			} else if (CHILD_SLOTS_USED && val.__kind === 'childSlot') {
 				if (val.block) visit(val.block);
 				if (val.forSlot) {
 					for (let b: Block | null = val.forSlot.head; b !== null; b = b.nextSibling) visit(b);
@@ -636,10 +643,11 @@ export function forEachSubtreeChild(
 				}
 				// Value-position portals keep their Block inside `portal`, not `block`.
 				// They remain logical descendants for Suspense effect/ref visibility.
-				if (val.portal?.block) visit(val.portal.block);
+				if (PORTAL_EVENTS_USED && val.portal?.block) visit(val.portal.block);
 			} else if (val.block) {
 				visit(val.block);
 				if (
+					ROOT_SUSPENSE &&
 					includeHiddenTry &&
 					val.__kind === 'trySlotSlot' &&
 					val.tryBlock &&

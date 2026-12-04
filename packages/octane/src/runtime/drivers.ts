@@ -196,10 +196,12 @@ import {
 	type HydrationChildSlots,
 	type HydrationOptionalDom,
 	type HydrationSuspense,
+	type HydrationSlots,
 	createHydrationUseSeeds,
 	createHydrationChildSlots,
 	createHydrationOptionalDom,
 	createHydrationSuspense,
+	createHydrationSlots,
 } from './hydration.js';
 import { ROOT_SUSPENSE, installRootRollback, installRootSuspense } from '../rollback-flag.js';
 
@@ -781,13 +783,40 @@ export function ensureHydrationSuspense(): HydrationSuspense {
 	return (HYDRATION_SUSPENSE ??= HYDRATION_SUSPENSE_FACTORY!());
 }
 
-// Only root entry points whose ABI permits options install this. Besides
-// registering callbacks, its presence means a root may have an explicit signal
-// owner; default-options-only applications cannot have one.
+let HYDRATION_SLOTS_FACTORY: (() => HydrationSlots) | null = null;
+let HYDRATION_SLOTS_USED = false;
+export let HYDRATION_SLOTS: HydrationSlots | null = null;
+export function ensureHydrationSlots(): HydrationSlots {
+	HYDRATION_SLOTS_USED = true;
+	return (HYDRATION_SLOTS ??= HYDRATION_SLOTS_FACTORY!());
+}
+
+// Slot-kind presence flags written once when each slot kind is first created
+// (or installed for Activity), so teardown, subtree walks, and hydration drop
+// unused slot-kind branches. Portals reuse PORTAL_EVENTS_USED.
+export let FOR_SLOTS_USED = false;
+export function enableForSlots(): void {
+	FOR_SLOTS_USED = true;
+}
+export let CHILD_SLOTS_USED = false;
+export function enableChildSlots(): void {
+	CHILD_SLOTS_USED = true;
+}
+export let ACTIVITY_SLOTS_USED = false;
+
+// Only root entry points whose ABI permits options install these. Plain-option
+// entries (error callbacks / identifierPrefix only) install error handlers
+// without setting ROOT_SIGNAL_OPTIONS, so signal-free apps drop signal-owner
+// and presentation-lease machinery even when passing onUncaughtError/etc.
 export let ROOT_ERROR_HANDLERS: WeakMap<Block, RootErrorHandlers> | null = null;
 export let registerRootOptions: typeof registerEnabledRootErrorHandlers | null = null;
+export let ROOT_SIGNAL_OPTIONS = false;
+export function installRootErrorOptions(): void {
+	registerRootOptions = registerEnabledRootErrorHandlers;
+}
 export function installRootOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
+	ROOT_SIGNAL_OPTIONS = true;
 }
 export let reportCaughtError: typeof registeredReportCaughtError = noop;
 export let reportUncaughtError: typeof registeredReportUncaughtError = () => false;
@@ -1067,6 +1096,7 @@ export function installHydrationDriver(): void {
 		HYDRATION_OPTIONAL_DOM_USED ? createHydrationOptionalDom() : null!;
 	HYDRATION_SUSPENSE_FACTORY ??= () =>
 		HYDRATION_SUSPENSE_USED ? createHydrationSuspense() : null!;
+	HYDRATION_SLOTS_FACTORY ??= () => (HYDRATION_SLOTS_USED ? createHydrationSlots() : null!);
 }
 
 let activityRefCreated: ((block: Block, target: Element | FragmentInstance) => void) | null = null;
@@ -1178,6 +1208,7 @@ export function armControlledBase(el: Element): ControlledState {
 export let activityPortalCreated: ((block: Block) => void) | null = null;
 
 export function retainActivityTracking(): void {
+	ACTIVITY_SLOTS_USED = true;
 	liveActivityCount++;
 	activityPortalCreated ??= registerActivityPortal;
 	activityRefCreated ??= registerActivityRef;

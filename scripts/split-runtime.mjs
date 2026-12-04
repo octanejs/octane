@@ -536,10 +536,16 @@ const isTypeOnly = (u) => u.kind === 'type' || u.kind === 'ambient' || u.kind ==
 export const ROOT_ENTRIES = [
 	'createRoot',
 	'__createRootDefaultOptions',
+	'__createRootPlainOptions',
 	'__createVoidRoot',
 	'__createVoidRootDefaultOptions',
+	'__createVoidRootPlainOptions',
 	'hydrateRoot',
+	'__hydrateRootDefaultOptions',
+	'__hydrateRootPlainOptions',
 	'__hydrateVoidRoot',
+	'__hydrateVoidRootDefaultOptions',
+	'__hydrateVoidRootPlainOptions',
 	'createIndependentHydrateActivator',
 ];
 // Modules that load only where profile-guarded code imports them.
