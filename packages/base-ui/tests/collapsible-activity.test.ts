@@ -97,6 +97,7 @@ describe('Collapsible.Panel inside <Activity>', () => {
 		}
 	});
 
+	// @parity-case ordinary:base-ui-strong-transition-status
 	it('lets the animation run on an ordinary reopen that no activity hid', async () => {
 		// Guards the other direction: suppression must be one-shot, not permanent. Without this,
 		// an implementation that simply never animates would pass the test above.

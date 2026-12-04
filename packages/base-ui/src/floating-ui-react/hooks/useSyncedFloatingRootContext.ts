@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { ReactStore } from '@octanejs/base-ui-utils/store';
 import { isElement } from '@floating-ui/utils/dom';
 import type { BaseUIChangeEventDetails } from '../../types';
@@ -80,7 +79,7 @@ export function useSyncedFloatingRootContext<
 
 	popupStore.useSyncedValue('floatingId', floatingId as State['floatingId']);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const valuesToSync = {
 			open,
 			floatingId,

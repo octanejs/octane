@@ -4,7 +4,6 @@ import * as React from 'octane';
 import { isElementDisabled } from '@octanejs/base-ui-utils/isElementDisabled';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { EMPTY_ARRAY } from '@octanejs/base-ui-utils/empty';
 import type { TextDirection } from '../../direction-context/DirectionContext.tsrx';
 import {
@@ -164,7 +163,7 @@ export function useCompositeRoot(params: UseCompositeRootParameters) {
 		scrollIntoViewIfNeeded(rootRef.current, activeItem, direction, orientation);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// `disabledIndices` can resolve a render after the initial map population
 		// (e.g. Toolbar derives it from item metadata through a state update), so the
 		// default tab stop at index 0 may now point at a disabled item, leaving the

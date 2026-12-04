@@ -1811,19 +1811,19 @@
     {
       "path": "src/floating-ui-react/components/FloatingDelayGroup.tsrx",
       "origin": "adapted",
-      "sha256": "acd049cec5d13ffdf495d64bd2529b416306c7af7f16cd3c10112d06c699a675",
+      "sha256": "72b03facc8d06079d3c43758094537f0aa072d7b3b60ae7c22b8c24a53a2a356",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/components/FloatingFocusManager.tsrx",
       "origin": "adapted",
-      "sha256": "4c181164d237920a0c675ecd29f7d5b6e0ce3bb988aaecbdd19581bff9e9629f",
+      "sha256": "f3a59dfd9becf60afe84b6ab8b0ed92075e1adb3e19c274d9ae00f01aaea754f",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/components/FloatingPortal.tsrx",
       "origin": "adapted",
-      "sha256": "725c21ccc7ca2459aeb3e895b1d9c49a584629b46bf1e499f6e54cff7bd532d9",
+      "sha256": "ac49c65afa469518ac87b113ca27804bf004c275b233f9edcadcf17b5a8a4a54",
       "packageName": "@base-ui/react"
     },
     {
@@ -1835,7 +1835,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingTree.tsrx",
       "origin": "adapted",
-      "sha256": "20aa8a2e0fc7a8b146f88af9f1052d33ec43de8730b2907ae5a8bbbda2c7ddde",
+      "sha256": "41b1ef26f76acec3c945925aab77b0723fd323d49f361e9ec54d029e46ec31ef",
       "packageName": "@base-ui/react"
     },
     {
@@ -1889,13 +1889,13 @@
     {
       "path": "src/floating-ui-react/hooks/useHover.ts",
       "origin": "adapted",
-      "sha256": "21403cd6974838a8979c880c8d265bdd2007ceda4ebbb027ae832756856677ea",
+      "sha256": "baca51ee9ffae7d0bc27355748f3bfc9a20475f7846d9a1b524354395437d3d7",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/hooks/useHoverFloatingInteraction.ts",
       "origin": "adapted",
-      "sha256": "11543b53db2df5877df63a7c10ea44f372469b2c0fb2f08c13f0986754e73907",
+      "sha256": "6283e697ded5b898e9f69558d89f3d23413f73f16538bcf4d2e12719934ab99f",
       "packageName": "@base-ui/react"
     },
     {
@@ -1919,19 +1919,19 @@
     {
       "path": "src/floating-ui-react/hooks/useListNavigation.ts",
       "origin": "adapted",
-      "sha256": "d3d480b275bcfb1ce472361c28faf23724a92913dad01d98fe6e540f222b0929",
+      "sha256": "4d24e06b4386683515d24d4b6038eeebfc859341602b723f05455ddceb417643",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/hooks/useSyncedFloatingRootContext.ts",
       "origin": "adapted",
-      "sha256": "7b58862b27d4c57b3925745a2f64d7ffe4fa52783874fa8ef7e99d2831a2660c",
+      "sha256": "4c884e88eae9e6cbf170a1901fdd6081ffefc42fd7bff885985433f040f6c8bc",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/hooks/useTypeahead.ts",
       "origin": "adapted",
-      "sha256": "4b0d3dd8159bb47f78aeef7beb1ec280a67d1518a314e9abeef8d3e2b119f15e",
+      "sha256": "622ec1f7655846265f9da5d68eded603642c454ad5814c1d5a81c945ea2a0c0a",
       "packageName": "@base-ui/react"
     },
     {
@@ -2123,7 +2123,7 @@
     {
       "path": "src/internals/composite/list/CompositeList.tsrx",
       "origin": "adapted",
-      "sha256": "ddac00702186a67bb921547a5ecb8259a9c47f0268eecdd8ce006d9fbe6daef1",
+      "sha256": "6d62fe3bfd120595e745391fa25366931384ee557af959b3278ecb3ab8d742a1",
       "packageName": "@base-ui/react"
     },
     {
@@ -2135,7 +2135,7 @@
     {
       "path": "src/internals/composite/list/useCompositeListItem.ts",
       "origin": "adapted",
-      "sha256": "41ccab0e52b8fead42075dcff72091100dac04aa28fcc10ed52fbf6d99e20266",
+      "sha256": "873e7945ac62079a6d3808ed52706ced6b368e2cdaad4ff177d84e6fd81ceaf4",
       "packageName": "@base-ui/react"
     },
     {
@@ -2159,7 +2159,7 @@
     {
       "path": "src/internals/composite/root/useCompositeRoot.ts",
       "origin": "adapted",
-      "sha256": "575f2c543a254da2ebe3d5633cb5eae3341b37c62a23e33fd586568d4e75b32e",
+      "sha256": "468a876a16bd33c010d23d247c08d4e51bddb6756c8c5319ded2c58cc45d7eb9",
       "packageName": "@base-ui/react"
     },
     {
@@ -2219,13 +2219,13 @@
     {
       "path": "src/internals/field-register-control/useFieldControlRegistration.ts",
       "origin": "adapted",
-      "sha256": "d2d79a1e1390b26d62966f4d8f269b6c45a51976d5e9f915ff8a635a87778d0a",
+      "sha256": "3804af463106fc83e296a9d5011f7e5472fd0b28f30f47bfc1f816ac939ad631",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/internals/field-register-control/useRegisterFieldControl.ts",
       "origin": "adapted",
-      "sha256": "3b3bec04b5dfa2a6fec9f396bab52fc00a96cee38591ca2ded44a41c93409042",
+      "sha256": "b5b692aa642d40b2da8a72619b2b538d84caceba9517bfa1fc9f4e4028950d8d",
       "packageName": "@base-ui/react"
     },
     {
@@ -2285,7 +2285,7 @@
     {
       "path": "src/internals/labelable-provider/LabelableProvider.tsrx",
       "origin": "adapted",
-      "sha256": "1cde96db8988bcf6601118982f3e9cc42a2c9326fb9abfc5c70c55da729b02f6",
+      "sha256": "3b319d45df8760e859e8124b9c3d3a45076928c86d62c90cab81c7bcb09ddaa5",
       "packageName": "@base-ui/react"
     },
     {
@@ -2297,7 +2297,7 @@
     {
       "path": "src/internals/labelable-provider/useAriaLabelledBy.ts",
       "origin": "adapted",
-      "sha256": "70a7d8e48cdf2dc0853ed5aa48f7539309f09d1df4a58f253ee388b9f94305a6",
+      "sha256": "2a2554beef2e0e4d18fb3284c7a7a2ad3389ef4497db4f19a8786e9d2d418a74",
       "packageName": "@base-ui/react"
     },
     {
@@ -2309,7 +2309,7 @@
     {
       "path": "src/internals/labelable-provider/useLabelableId.ts",
       "origin": "adapted",
-      "sha256": "8cad99343cae89f922d7849dcccc2b76aaf505042127faed8456f7fcd3d1cebf",
+      "sha256": "5db967dde46a0593385997940428fa4e2cc97fb559a9b73b5ab1bb55ba0a1f0f",
       "packageName": "@base-ui/react"
     },
     {
@@ -2411,19 +2411,19 @@
     {
       "path": "src/internals/use-button/useButton.ts",
       "origin": "adapted",
-      "sha256": "cd5191255aca5e18fe5436e9b319cf60b11c3fa36b9a2ea1aeddc9a7a696dd46",
+      "sha256": "42dd782eb5873cabb0254dd4ed3abc8fd3cc94977165aeed551e499e54c991f3",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/internals/useAnchorPositioning.ts",
       "origin": "adapted",
-      "sha256": "685a2b3aeaf9b9f9eaa1428bea2a06b1edfc7ecdaf94c2460064296ee1689978",
+      "sha256": "bbace5fdd16f80d8a156e37127a5afc4c10dfc608c34c4ede64e0b88b6a6d895",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/internals/useAnimationsFinished.ts",
       "origin": "adapted",
-      "sha256": "55f38737fc1bf0cc76140ca72c872e71f324446728d6c746167ef17e070639af",
+      "sha256": "6c059d3be685b190baced919bc3cc67cf1bb8da7bf617452447bcad6673e35e7",
       "packageName": "@base-ui/react"
     },
     {
@@ -2435,13 +2435,13 @@
     {
       "path": "src/internals/useOpenChangeComplete.tsrx",
       "origin": "adapted",
-      "sha256": "529e9109aa32686eda999c4ba8a07c2ddd8b0c1f984e5df432e7509a71534689",
+      "sha256": "9a3d54df15efdba64c5b77624b6d12fa73cfce95df15c7c788c882d22f341663",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/internals/usePressAndHold.ts",
       "origin": "adapted",
-      "sha256": "a8825d6d29a7dfe001ff351df232fb17cf89607be2d51400133772a299ddab70",
+      "sha256": "6206c44faad25a1ec20a62799243fbd9f40bef7b313cdae24f26b6af4a87a9d4",
       "packageName": "@base-ui/react"
     },
     {
@@ -2453,13 +2453,13 @@
     {
       "path": "src/internals/useTransitionStatus.ts",
       "origin": "adapted",
-      "sha256": "ff1e295f90514c72b0713ed740ba515b6b109ae49e5f77b35c869b067c3c88bd",
+      "sha256": "e713e51258f0f502ae2980374c75506a8982525c347481349f5af78e21adfdb3",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/internals/useValueChanged.ts",
       "origin": "adapted",
-      "sha256": "3569ef9bf6bc5c85f4179786fa5a4354fd6984c9d5421137e7c52ab8c7c3dc4e",
+      "sha256": "6c72aec7edab0f46d7fe7b6f0448a006a0b73d7ccef2701aa96c23e36aa0849e",
       "packageName": "@base-ui/react"
     },
     {
@@ -4373,7 +4373,7 @@
     {
       "path": "src/utils/FocusGuard.tsrx",
       "origin": "adapted",
-      "sha256": "eee3ecbc4edf68e5044aa4bbcc2b51ecd44a4dd19be7ceefd12bc2e3edb981e1",
+      "sha256": "8c9a19759df20896f947efe0ecd45148d237899c9759667815e71880c410982e",
       "packageName": "@base-ui/react"
     },
     {
@@ -4403,7 +4403,7 @@
     {
       "path": "src/utils/closePart.tsrx",
       "origin": "adapted",
-      "sha256": "30579a213d88f7a7602739854b03c43fb5636d09253925ef5c6718af6b4244c2",
+      "sha256": "4b1be1f443e1513311a365e7881def4e9ff31312f6dab124e54d3e23adbd1f26",
       "packageName": "@base-ui/react"
     },
     {
@@ -4487,7 +4487,7 @@
     {
       "path": "src/utils/popups/popupStoreUtils.ts",
       "origin": "adapted",
-      "sha256": "d8a812c8078bf7bcccdcb064c1c248407fa426e84c411eb872cc34c4c8111003",
+      "sha256": "632dd80967dd84e5bf17cd26f010ec742eb2eabdb27d19e11606750156c785d6",
       "packageName": "@base-ui/react"
     },
     {
@@ -4559,7 +4559,7 @@
     {
       "path": "src/utils/useAnchoredPopupScrollLock.ts",
       "origin": "adapted",
-      "sha256": "ff5755cba0f2adbdf50485badfd249b02f8fa51434373ee1b30f71ed89e2289a",
+      "sha256": "d88d7acb5373aad863d1ffb7a046c9920a8528f9c937030c5b739212a836571f",
       "packageName": "@base-ui/react"
     },
     {
@@ -4589,7 +4589,7 @@
     {
       "path": "src/utils/usePopupAutoResize.ts",
       "origin": "adapted",
-      "sha256": "9f068e75437b16028902ae7a989dc387a4233d9246f57a86718dc2da25b5cedb",
+      "sha256": "2348b519f17b2dd302f60986137257d161b8946c7eeb75dc491511713625c702",
       "packageName": "@base-ui/react"
     },
     {
@@ -4607,7 +4607,7 @@
     {
       "path": "src/utils/useRegisteredLabelId.ts",
       "origin": "adapted",
-      "sha256": "f601b96548dc9d55e0dccf463671f4bd463d9f718e839d013bf362aa03451a50",
+      "sha256": "c11984205a3156280c4fc959ddd7991230f676e5787d02bdffb864a580fedc4d",
       "packageName": "@base-ui/react"
     },
     {

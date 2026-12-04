@@ -7,7 +7,6 @@ import { isNode } from '@floating-ui/utils/dom';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { mergeCleanups } from '@octanejs/base-ui-utils/mergeCleanups';
 import { useId } from '@octanejs/base-ui-utils/useId';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { FocusGuard } from '../../utils/FocusGuard.tsrx';
@@ -85,7 +84,7 @@ export function useFloatingPortalNode(
 	const [portalNode, setPortalNode] = React.useState<HTMLElement | null>(null);
 	const setPortalNodeRef = useStableCallback((node: HTMLElement | null) => {
 		if (node !== null) {
-			// the useIsoLayoutEffect below watching containerProp / parentPortalNode
+			// the useLayoutEffect below watching containerProp / parentPortalNode
 			// sets setPortalNode(null) when the container becomes null or changes.
 			// So even though the ref callback now ignores null, the portal node still gets cleared.
 			setPortalNode(node);
@@ -94,7 +93,7 @@ export function useFloatingPortalNode(
 
 	const containerRef = React.useRef<HTMLElement | ShadowRoot | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Wait for the container to be resolved if explicitly `null`.
 		if (containerProp === null) {
 			if (containerRef.current) {
@@ -229,7 +228,7 @@ export const FloatingPortal = function FloatingPortal(
 		);
 	}, [portalNode, modal]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!portalNode || open !== true || !focusInsideDisabledRef.current) {
 			return;
 		}

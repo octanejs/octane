@@ -62,6 +62,10 @@ export function useAnimationsFinished(
 			 * @default null
 			 */
 			signal: AbortSignal | null = null,
+			/**
+			 * Overrides the hook's `waitForStartingStyleRemoved` for this call.
+			 */
+			waitForStartingStyle: boolean = waitForStartingStyleRemoved,
 		) => {
 			frame.cancel();
 
@@ -128,7 +132,7 @@ export function useAnimationsFinished(
 				);
 			}
 
-			if (waitForStartingStyleRemoved) {
+			if (waitForStartingStyle) {
 				const startingStyleAttribute = TransitionStatusDataAttributes.startingStyle;
 
 				// If `[data-starting-style]` isn't present, fall back to waiting one more frame

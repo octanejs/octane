@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { AnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
 
 export type TransitionStatus = 'starting' | 'ending' | 'idle' | undefined;
@@ -21,28 +20,60 @@ export function useTransitionStatus(
 	deferEndingState: boolean = false,
 	animateInitialOpen: boolean = false,
 ) {
-	const [transitionStatus, setTransitionStatus] = React.useState<TransitionStatus>(
-		open && enableIdleState ? 'idle' : undefined,
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-transition-status]: upstream advances
+	// `mounted` and the status with render-phase setters and a synchronous effect update. Linked
+	// state applies the same transitions in the render that sees `open` change. Queued
+	// `setMounted` calls fold in first, so a caller that mounts in the same batch skips
+	// `'starting'` as upstream does.
+	const [state, setState] = React.useLinkedState(
+		(open ? 1 : 0) | (deferEndingState ? 2 : 0),
+		(_flags, previous: { value: TransitionState } | undefined): TransitionState => {
+			let mounted = previous === undefined ? open && !animateInitialOpen : previous.value.mounted;
+			let status: TransitionStatus =
+				previous === undefined
+					? open && enableIdleState
+						? 'idle'
+						: undefined
+					: previous.value.status;
+			if (open && !mounted) {
+				mounted = true;
+				status = 'starting';
+			} else if (open && enableIdleState && previous !== undefined && status !== 'idle') {
+				status = 'starting';
+			}
+			if (!open && mounted && status !== 'ending' && !deferEndingState) {
+				status = 'ending';
+			}
+			return previous !== undefined &&
+				mounted === previous.value.mounted &&
+				status === previous.value.status
+				? previous.value
+				: { mounted, status };
+		},
 	);
-	// Starting at `false` while open lets the `open && !mounted` branch below run on the first
-	// render, which is what produces the `'starting'` phase. React re-renders before committing, so
-	// the element is still mounted in the same pass.
-	const [mounted, setMounted] = React.useState(open && !animateInitialOpen);
+	const { mounted } = state;
+	// Upstream resets an ending status once the closed element unmounts.
+	const transitionStatus =
+		!open && !mounted && state.status === 'ending' ? undefined : state.status;
+	const setTransitionStatus = React.useCallback(
+		(status: TransitionStatus) =>
+			setState((previous) =>
+				previous.status === status ? previous : { mounted: previous.mounted, status },
+			),
+		[],
+	);
+	const setMounted = React.useCallback<React.Dispatch<React.SetStateAction<boolean>>>(
+		(next) =>
+			setState((previous) => {
+				const nextMounted = typeof next === 'function' ? next(previous.mounted) : next;
+				return nextMounted === previous.mounted
+					? previous
+					: { mounted: nextMounted, status: previous.status };
+			}),
+		[],
+	);
 
-	if (open && !mounted) {
-		setMounted(true);
-		setTransitionStatus('starting');
-	}
-
-	if (!open && mounted && transitionStatus !== 'ending' && !deferEndingState) {
-		setTransitionStatus('ending');
-	}
-
-	if (!open && !mounted && transitionStatus === 'ending') {
-		setTransitionStatus(undefined);
-	}
-
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open && mounted && transitionStatus !== 'ending' && deferEndingState) {
 			const frame = AnimationFrame.request(() => {
 				setTransitionStatus('ending');
@@ -54,9 +85,9 @@ export function useTransitionStatus(
 		}
 
 		return undefined;
-	}, [open, mounted, transitionStatus, deferEndingState]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open || enableIdleState) {
 			return undefined;
 		}
@@ -70,15 +101,11 @@ export function useTransitionStatus(
 		return () => {
 			AnimationFrame.cancel(frame);
 		};
-	}, [enableIdleState, open]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open || !enableIdleState) {
 			return undefined;
-		}
-
-		if (open && mounted && transitionStatus !== 'idle') {
-			setTransitionStatus('starting');
 		}
 
 		const frame = AnimationFrame.request(() => {
@@ -88,11 +115,16 @@ export function useTransitionStatus(
 		return () => {
 			AnimationFrame.cancel(frame);
 		};
-	}, [enableIdleState, open, mounted, transitionStatus]);
+	});
 
 	return {
 		mounted,
 		setMounted,
 		transitionStatus,
 	};
+}
+
+interface TransitionState {
+	mounted: boolean;
+	status: TransitionStatus;
 }

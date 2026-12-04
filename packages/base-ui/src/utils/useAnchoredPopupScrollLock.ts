@@ -3,7 +3,6 @@
 import * as React from 'octane';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useScrollLock } from '@octanejs/base-ui-utils/useScrollLock';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 
 // Touch-opened popups normally avoid scroll locking so users can still swipe outside to dismiss.
 // This hook re-enables scroll lock only when the popup is effectively full-width.
@@ -22,23 +21,26 @@ export function useAnchoredPopupScrollLock(
 	positionerElement: HTMLElement | null,
 	referenceElement: Element | null,
 ) {
-	const [touchOpenShouldLockScroll, setTouchOpenShouldLockScroll] = React.useState(false);
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: a layout
+	// snapshot measures the committed positioner instead of a layout effect copying the measurement
+	// into state. It also re-measures after a commit that resizes the popup.
+	const touchOpenShouldLockScroll = React.useLayoutSnapshot(
+		() => {
+			if (!enabled || !touchOpen || positionerElement == null) {
+				return false;
+			}
 
-	useIsoLayoutEffect(() => {
-		if (!enabled || !touchOpen || positionerElement == null) {
-			setTouchOpenShouldLockScroll(false);
-			return;
-		}
+			const viewportWidth = ownerDocument(positionerElement).documentElement.clientWidth;
+			const popupWidth = positionerElement.offsetWidth;
 
-		const viewportWidth = ownerDocument(positionerElement).documentElement.clientWidth;
-		const popupWidth = positionerElement.offsetWidth;
-
-		setTouchOpenShouldLockScroll(
-			viewportWidth > 0 &&
+			return (
+				viewportWidth > 0 &&
 				popupWidth > 0 &&
-				popupWidth >= viewportWidth - VIEWPORT_WIDTH_TOLERANCE_PX,
-		);
-	}, [enabled, touchOpen, positionerElement]);
+				popupWidth >= viewportWidth - VIEWPORT_WIDTH_TOLERANCE_PX
+			);
+		},
+		{ initial: false },
+	);
 
 	useScrollLock(enabled && (!touchOpen || touchOpenShouldLockScroll), referenceElement);
 }
