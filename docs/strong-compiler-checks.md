@@ -41,6 +41,8 @@ stable hook values and Effect Event exclusions. When dependency values are also
 observable callback arguments, their order and duplicates matter. A dynamic
 array is not an equivalent-list proof. An unshadowed `undefined` dependency
 argument counts as omission in Strong mode and receives inferred tracking.
+Hand-slotted (`hookSlots.manual`) modules follow the same rule: the compiler
+supplies only the dependency list and keeps their authored slot arguments.
 `octane analyze` reports equivalent-list
 hints without failing `--strict`.
 

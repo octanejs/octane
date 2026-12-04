@@ -224,5 +224,38 @@ export function App(props) {
 				scope.dispose();
 			}
 		});
+
+		it(`tracks inferred memos in Strong hand-slotted modules (inline=${inlineHookMemo})`, () => {
+			const probe = loadPlainHookFixtureSource(
+				`"use strong";
+import { createSubSlot, useMemo } from 'octane';
+import 'octane/signals';
+const child = createSubSlot({ global: false });
+export function useValue(read$: () => string, slot?: symbol) {
+  return useMemo(() => read$(), undefined, child(slot, 'value'));
+}`,
+				{ id: 'native-memo-manual.ts', inlineHookMemo, manualSlots: true },
+			);
+			const { App } = loadPlainHookFixtureSource(
+				`import { createElement } from 'octane';
+import { useValue } from './probe';
+export function App(props) {
+  return createElement('output', null, useValue(props.read$));
+}`,
+				{ id: 'native-memo-manual-user.ts', inlineHookMemo, runtimeModules: { './probe': probe } },
+			);
+			const scope = createScope({ scopeKey: 'memo-manual-' + inlineHookMemo });
+			const value$ = scope.signal$('value', 'first');
+			const props = { read$: () => value$.get() };
+			const root = mount(App, props);
+			try {
+				root.update(App, props);
+				flushSync(() => value$.set('second'));
+				expect(root.find('output').textContent).toBe('second');
+			} finally {
+				root.unmount();
+				scope.dispose();
+			}
+		});
 	}
 });
