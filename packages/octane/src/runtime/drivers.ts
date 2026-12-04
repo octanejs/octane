@@ -534,8 +534,8 @@ export let CONTROLLED_RESTORE_DRIVER: {
 	finish: typeof maybeFlushDiscrete;
 	restore: typeof restoreControlledStates;
 } | null = null;
-// Dynamic host prop paths (setHostProps / setAttribute) can arm the first
-// controlled input inside a native listener after root capture has already run.
+// Dynamic host prop paths (setHostProps / setAttribute / applyHostProps) can
+// arm the first controlled input inside a native listener after root capture.
 export let DYNAMIC_HOST_PROPS_USED = false;
 export function markDynamicHostPropsUsed(): void {
 	DYNAMIC_HOST_PROPS_USED = true;
