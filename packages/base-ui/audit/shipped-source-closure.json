@@ -2417,7 +2417,7 @@
     {
       "path": "src/internals/useAnchorPositioning.ts",
       "origin": "adapted",
-      "sha256": "410c4d81310d648c1f2ad1cb172720ce46a84bf787930a7ba12eef4a712efac8",
+      "sha256": "bbace5fdd16f80d8a156e37127a5afc4c10dfc608c34c4ede64e0b88b6a6d895",
       "packageName": "@base-ui/react"
     },
     {

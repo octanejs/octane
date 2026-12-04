@@ -162,9 +162,7 @@ export function useAnchorPositioningWithHook(
 	} = params;
 
 	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-anchor-positioning]: the
-	// lazily flipped side resets in the render that unmounts, instead of a render-phase setter, and
-	// the positioning computation that flips records it, instead of a layout effect copying the
-	// rendered side into state.
+	// lazily flipped side resets in the render that unmounts, instead of a render-phase setter.
 	const [mountSide, setMountSide] = React.useLinkedState(
 		mounted,
 		(isMounted, previous: { value: PhysicalSide | null } | undefined) =>
@@ -199,11 +197,6 @@ export function useAnchorPositioningWithHook(
 		)[sideParam];
 
 	const placement = align === 'center' ? side : (`${side}-${align}` as Placement);
-	const recordRenderedSide = React.useEffectEvent((renderedSide: PhysicalSide) => {
-		if (lazyFlip && mountedRef.current && renderedSide !== side) {
-			setMountSide(renderedSide);
-		}
-	});
 
 	let collisionPadding = collisionPaddingParam as {
 		top: number;
@@ -404,7 +397,6 @@ export function useAnchorPositioningWithHook(
 				const renderedAlign = getAlignment(renderedPlacement);
 				const isVertical = getSideAxis(renderedSide) === 'y';
 				const arrowEl = arrowRef.current;
-				recordRenderedSide(renderedSide);
 
 				const sideOffsetValue =
 					typeof sideOffset === 'function'
@@ -593,6 +585,16 @@ export function useAnchorPositioningWithHook(
 	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
 	// and flips back lazily, not eagerly. Ideal for filtered lists that change
 	// the size of the popup dynamically to avoid unwanted flipping when typing.
+
+	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
+	// and flips back lazily, not eagerly. Ideal for filtered lists that change
+	// the size of the popup dynamically to avoid unwanted flipping when typing.
+	// This reads the committed position, so a superseded positioning pass never locks a side.
+	React.useLayoutEffect(() => {
+		if (lazyFlip && mounted && isPositioned && renderedSide !== side) {
+			setMountSide(renderedSide);
+		}
+	}, [lazyFlip, mounted, isPositioned, renderedSide, side]);
 
 	const arrowStyles = React.useMemo(
 		() => ({
