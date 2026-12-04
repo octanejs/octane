@@ -314,7 +314,7 @@ export interface StoreInternals {
 	/** A suspended reader can use a saved value. */
 	loading(handle: ReadHandle<unknown>): Promise<void>;
 	/** Check this tab's value again without replacing the shared copy. */
-	recheck(entry: Entry): AbortSignal | undefined;
+	recheck(entry: Entry, started: (signal: AbortSignal) => void): void;
 	/**
 	 * Reload `reload`, then notify the readers of `changed` and of every read a changed record
 	 * reached. A reply that predates this change to `names` is treated as overtaken.
@@ -3027,7 +3027,6 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				entry.stale = stale;
 			} else {
 				const work = at === undefined ? null : entry.inflight?.work;
-				const bundle = validatingWrite(work) ? work : null;
 				try {
 					// Expiry drops the value, but other views can still show a later edit.
 					// Keep the validation interval across expiry and successive peer replies.
@@ -3046,16 +3045,16 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 						time.fetchedAt = at;
 						time.localBundle = true;
 					} else if (at !== undefined && validationDelay) time.fetchedAt = at - validationDelay;
-					// A peer only replaces a validating write once we can use its value.
-					if (!bundle) supersede(entry);
+					// Keep the pending answer until we know we can use the peer's value.
+					if (!work) supersede(entry);
 					const startedSeq = ++sequence;
 					adopt(entry, value, startedSeq, time, reload, undefined, selected);
-					if (bundle && entry.inflight?.work === bundle) supersede(entry, false, startedSeq);
+					if (work && entry.inflight?.work === work) supersede(entry, false, startedSeq);
 					if (overlaps) entry.peerAt = peerAt;
 				} catch (error) {
-					if (!bundle) throw error;
-					// Neither answer is safe now. Keep the callers for the write's reload.
-					bundle.recheck = true;
+					if (!work) throw error;
+					// A saved fallback can still answer. A validating write needs a fresh load.
+					if (validatingWrite(work)) work.recheck = true;
 					return false;
 				}
 				idle(entry);
@@ -3119,13 +3118,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			}
 			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
 		},
-		recheck(entry) {
+		recheck(entry, started) {
 			invalidateEntry(entry, 'recheck');
-			// Identify this request before a subscriber can start a separate refresh.
+			// Identify this request before a subscriber can throw or start a separate refresh.
 			if (entry.inflight?.work === 'queued') startLoad(entry, entry.inflight);
-			const signal = entry.abort?.signal;
+			if (entry.abort) started(entry.abort.signal);
 			commitReached([entry]);
-			return signal;
 		},
 		finish(reload, changed, names) {
 			reloadAll(reload);

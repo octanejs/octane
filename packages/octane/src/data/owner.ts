@@ -1704,9 +1704,8 @@ export function createReplica(
 					const entry = inner.entries.get(message.key);
 					if (entry?.hasBase && !entry.inflight && !entry.stale && entry.peerAt === message.at) {
 						askedFor.add(`read\n${message.key}`);
-						const signal = inner.recheck(entry);
 						// Older owners forward the check unchanged. Ask them for a fresh read.
-						if (signal) rechecks.set(signal, message);
+						inner.recheck(entry, (signal) => rechecks.set(signal, message));
 					}
 					break;
 				}

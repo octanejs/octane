@@ -536,7 +536,7 @@ describe('octane/data owner and replicas', () => {
 			}
 		});
 
-		it('takes a peer reply after a live failure while the saved fallback is still validating', async () => {
+		it.each(['usable', 'rejected'])('handles a %s peer reply during fallback', async (peer) => {
 			const persist = {
 				storage: memoryStorage(),
 				partition: 'ada',
@@ -560,12 +560,23 @@ describe('octane/data owner and replicas', () => {
 			const { output, checking, release } = holdReef();
 			try {
 				const first = connect(owner, undefined, persist);
-				const handle = first.read({ ...list, output, restore: 'concurrent' });
+				const slow = {
+					...list,
+					output,
+					restore: 'concurrent' as const,
+					entities(rows: TodoItem[]) {
+						if (peer === 'rejected' && rows[0]?.title === 'Lagoon')
+							throw new Error('cannot select the peer value');
+						return Todo.from(rows);
+					},
+				};
+				const handle = first.read(slow);
 				closers.push(handle.subscribe(() => {}));
 				await checking;
 				await vi.waitFor(() =>
 					expect(handle.getSnapshot().error).toMatchObject({ code: 'offline' }),
 				);
+				const waiting = first.prefetch(slow, undefined);
 				const marker = first.read(delivered);
 				offline = false;
 				const second = connect(owner);
@@ -575,9 +586,17 @@ describe('octane/data owner and replicas', () => {
 				const before = handle.getSnapshot();
 				release();
 				await new Promise<void>((resolve) => postHostTask(resolve));
-				const expected = { status: 'ready', value: titled('Lagoon'), error: undefined };
-				expect(before).toMatchObject(expected);
-				expect(handle.getSnapshot()).toMatchObject(expected);
+				if (peer === 'rejected') {
+					expect(handle.getSnapshot()).toMatchObject({
+						value: titled('Reef'),
+						error: { code: 'offline' },
+					});
+				} else {
+					const expected = { status: 'ready', value: titled('Lagoon'), error: undefined };
+					expect(before).toMatchObject(expected);
+					expect(handle.getSnapshot()).toMatchObject(expected);
+				}
+				await waiting;
 			} finally {
 				release();
 			}
@@ -1018,9 +1037,42 @@ describe('octane/data owner and replicas', () => {
 				await checking;
 				clock.mockReturnValue(start + 10_000);
 				const seed = seedOf('Lagoon', 30_000);
-				const peers = [connect(owner, seed), connect(owner, seed)];
+				const errors: unknown[] = [];
+				const peers = [1, 2].map(() => {
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					// Capture errors that the host would report from the port's message handler.
+					const port: OwnerPort = {
+						postMessage: (message) => port2.postMessage(message),
+						start: () => port2.start(),
+						addEventListener(type, listener) {
+							port2.addEventListener(type, (event) => {
+								try {
+									listener(event);
+								} catch (error) {
+									errors.push(error);
+								}
+							});
+						},
+					};
+					const peer = createReplica(port, { ...options, seed });
+					closers.push(() => {
+						void peer.retire();
+						port1.close();
+						port2.close();
+					});
+					return peer;
+				});
 				const lists = peers.map((peer) => peer.read(list));
 				const shown = await Promise.all(lists.map((handle) => observed(handle)));
+				const failure = new Error('refresh notification');
+				for (const peerList of lists) {
+					const leave = peerList.subscribe(() => {
+						if (!peerList.getSnapshot().refreshing) return;
+						leave();
+						throw failure;
+					});
+				}
 				// A later read on each port tells us the owner received both offers or requests.
 				const deliveredBoth = () =>
 					Promise.all(peers.map((peer) => peer.read(delivered).refresh()));
@@ -1039,6 +1091,8 @@ describe('octane/data owner and replicas', () => {
 					expect(lists.every((handle) => handle.getSnapshot().refreshing)).toBe(true),
 				);
 				await deliveredBoth();
+				expect(errors).toEqual([failure, failure]);
+				expect(reads).toBe(2);
 				current.resolve();
 				await vi.waitFor(() => expect(shown.map((value) => value())).toEqual([[], []]));
 				older.resolve();
