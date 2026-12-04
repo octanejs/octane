@@ -2326,10 +2326,31 @@ worker's position. If they differ, it reloads the reads that feed covers to
 account for any events it might have missed.
 
 In a test, or when several roots share an owner on one page, you can run the
-owner without a worker. Call `createDataOwner({ transport, listen })` and pass
-a `MessagePort` to the owner's `connect(port)` method. One end of a
-`MessageChannel` works, for example. The owner serves the replica over that
-port.
+owner without a worker. Give the owner one end of a `MessageChannel` and the
+replica the other.
+
+```ts
+import { createDataOwner } from 'octane/data';
+
+const owner = createDataOwner({ transport, listen });
+
+function connectReplica(port: MessagePort) {
+	owner.connect(port);
+	return () => owner.disconnect(port);
+}
+```
+
+The owner does not detect a closed port automatically. Call the returned
+function only when the host knows the replica can never use this port again.
+A frozen tab can miss heartbeats and resume on the same port. Calling
+`disconnect` again has no effect. To reconnect, use a fresh port.
+
+When you can shut down the replica normally, call `store.dispose()`. This
+tells the owner to detach the replica. In either case, the owner releases
+that replica's reads and feed subscriptions.
+It aborts a read when the last replica stops waiting and closes a feed when its
+last listener leaves. The owner still processes writes, saves and sign-out
+requests it already received if they pass the usual account checks.
 
 <h3 id="own-worker">Write your own data worker</h3>
 
@@ -2436,16 +2457,17 @@ won't serve the new tabs. Once all the old tabs
 close, the old worker exits and the next tab starts the new worker.
 
 A worker can crash, and a tab can close before it has a chance to disconnect.
-The tabs and the owner check on each other every five seconds so they can
-recover in either case.
+The tabs and the owner check on each other every five seconds.
 
 - **If the owner stops answering,** the tab hides its values, marks its reads
   pending and reconnects to a new worker. It asks again for any reads still
   waiting for an answer. A write may already have reached the server, so the
   tab marks it uncertain and leaves it for you to settle from its receipt,
   just as you would after a lost reply. This avoids sending the write twice.
-- **If a tab stops answering,** the owner releases the feed connections it
-  held for that tab. Any writes the tab already sent can finish.
+- **If a tab stops answering,** the owner drops that tab's feed subscriptions.
+  Its writes and pending reads can still finish. If the tab resumes in time,
+  it can get the read reply. If it stays silent, it can miss the reply and
+  keep waiting. Without a disconnect, an unfinished read can stay open.
 
 <h3 id="cross-tab-cache">One cache for every tab</h3>
 

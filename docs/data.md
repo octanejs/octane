@@ -461,8 +461,26 @@ dependency that shows every edit at once is not built in.
 
 ## Cross-tab owner
 
-- `createDataOwner({ transport, listen?, contracts? })` makes every request and
-  holds every feed connection for its replicas; `connect(port)` serves one.
+`createDataOwner({ transport, listen?, contracts? })` makes every request and
+holds every feed connection for its replicas. Pass the owner's end of each
+`MessageChannel` to `connect(port)`.
+
+```ts
+import { createDataOwner } from 'octane/data';
+
+const owner = createDataOwner({ transport, listen });
+
+function connectReplica(port: MessagePort) {
+	owner.connect(port);
+	return () => owner.disconnect(port);
+}
+```
+
+The owner does not detect a closed port automatically. Call the returned
+function only when the host knows the replica can never use this port again.
+A frozen tab can miss heartbeats and resume on the same port. Calling
+`disconnect` again has no effect. To reconnect, use a fresh port.
+
 - With `contracts`, every read, write and feed the app uses (the data worker
   imports them from `octane/data/manifest`), the owner validates what the
   server sends with the build's schemas when its contracts' identity is the
@@ -487,15 +505,14 @@ dependency that shows every edit at once is not built in.
   `persist`, when `owner` is `null`, its worker fails to load, the owner refuses its build, cannot record
   the account, or is lost and cannot be reopened.
 - The owner sends each write once. Other replicas show it from the moment it is
-  sent and settle it the same way. Equal reads in flight are one request,
-  except a replica's reload never joins a request that may predate it. One
-  upstream connection serves every replica listening to a feed with the same
-  parameters.
-- A read's request runs while a replica waits on it. A replica lets go when
-  its store aborts the request's signal, and the owner aborts its transport's
-  signal once the last replica waiting has let go. Each preview reaches every
-  replica waiting on the request, and one that joins it starts from the
-  newest.
+  sent and settle it the same way. After a disconnect, the owner still
+  processes writes, saves and sign-out requests it already received if they
+  pass the usual account checks.
+- Equal reads in flight share one request, except that a reload never joins
+  a request that may predate it. Each active replica waiting on a read gets
+  its previews. A replica that joins later gets the newest preview first.
+  A replica stops waiting when its store aborts the request's signal.
+- Replicas that listen to a feed with the same parameters share one connection.
 - `serveDataOwner(options)` is the data worker module's entry. The `dataWorker`
   option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`,
   and of `OctaneRspackPlugin`, emits it at `/_octane/data-worker.js`. Their
@@ -519,7 +536,12 @@ dependency that shows every edit at once is not built in.
   `hello` naming the account. A different account signing in retires every
   replica of the old one: values clear, pending requests reject with
   `DataRetiredError`, feeds end, and nothing in flight reaches a replica.
-- `dispose()` on a replica detaches only that window, stops its heartbeat and preserves its peers and owner persistence.
+- `dispose()` on a replica stops its heartbeat and tells the owner to detach
+  that replica. This keeps other replicas and the account's saved data intact.
+  Whether the owner receives that message or the host calls
+  `owner.disconnect(port)`, the owner releases the replica's reads and feed
+  subscriptions. It aborts a read when the last replica stops waiting and
+  closes a feed when the last listener leaves.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
   request every 5 seconds until the owner confirms. A sign-out records only if
   its generation is still current, so it never undoes a newer sign-in.
@@ -531,11 +553,15 @@ dependency that shows every edit at once is not built in.
   each write has an output schema and its shape, and each feed's event schema
   shape. The first build served sets the owner's;
   a tab of another build is refused and carries on as a local store.
-- Tabs and owners check on each other every 5 seconds; three silent intervals
-  mean gone. A tab whose owner is gone fences its reads, reopens the worker,
-  asks the new owner every read the old one never answered, and rejects writes
-  that were in flight as uncertain, never resending them. An owner drops a
-  silent tab's feed subscriptions; its writes keep going.
+- Tabs and owners check on each other every 5 seconds. After three unanswered
+  pings, a tab fences its reads and tries to reopen the worker. It asks again
+  for each unanswered read. It marks pending writes as uncertain and never
+  resends them.
+- When a tab stays silent for more than three intervals, the owner drops its
+  feed subscriptions and stops sending it read replies. Pending reads keep
+  running. A tab that resumes before a read finishes can still get the reply.
+  If the read finishes while the tab is silent, the tab can miss the reply
+  and keep waiting. Without a disconnect, an unfinished read can stay open.
 - While a replica is fenced, `prefetch` waits for the fence to lift, so a
   suspended reader shows the confirmed value rather than none.
 - The owner protocol version (5) is part of the worker's name, so tabs on
