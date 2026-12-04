@@ -1157,6 +1157,7 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 						'.': './src/index.ts',
 						'./iso': './src/iso.ts',
 						'./ambiguous': './src/ambiguous.ts',
+						'./mixed': './src/mixed.ts',
 					},
 					peerDependencies: { octane: '*' },
 				}),
@@ -1182,7 +1183,12 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				join(utils, 'src/index.ts'),
 				"export * from './renamed';\nexport { useIsoLayoutEffect } from './iso';\nexport { useCustomEffect } from './custom';\n",
 			);
-			// Two `export *`s that both provide a name leave it ambiguous.
+			// Stars the walk cannot read do not hide a proven alias, but two that
+			// both provide a name leave it ambiguous.
+			write(
+				join(utils, 'src/mixed.ts'),
+				"export * from 'octane';\nexport * from 'not-installed';\nexport * from './iso';\n",
+			);
 			write(
 				join(utils, 'src/ambiguous.ts'),
 				"export * from './renamed';\nexport * from './shadow';\n",
@@ -1227,6 +1233,9 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				EFFECT_STATE_UPDATE,
 			);
 			expect(failure(component('./hooks', 'useLocalEffect'))).toBe(EFFECT_STATE_UPDATE);
+			expect(failure(component('@example/utils/mixed', 'useIsoLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
 			// A plain Strong hook module is checked the same way.
 			expect(
 				failure(

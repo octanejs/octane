@@ -686,9 +686,9 @@ export function findBuiltinHookImports({ root, source, read, parse, cache = new 
 		return entry.summary;
 	};
 	/**
-	 * The built-in that `name` read from `request` is, `null` when it is
-	 * something else or cannot be proven, or `undefined` when the module does
-	 * not export `name` at all.
+	 * The built-in that `name` read from `request` is, `null` when the module
+	 * exports it as something else, or `undefined` when it does not export it
+	 * or cannot be read.
 	 *
 	 * @param {[string, string]} passed
 	 * @param {string} importer
@@ -696,21 +696,21 @@ export function findBuiltinHookImports({ root, source, read, parse, cache = new 
 	 * @returns {string | null | undefined}
 	 */
 	const builtin = ([request, name], importer, seen) => {
-		if (request === 'octane') return HOOK_NAMES.has(name) ? name : null;
+		if (request === 'octane') return HOOK_NAMES.has(name) ? name : undefined;
 		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
-		if (absolute === null) return null;
 		const key = `${absolute}\0${name}`;
-		if (seen.has(key)) return undefined;
+		if (absolute === null || seen.has(key)) return undefined;
 		seen.add(key);
 		const summary = exportsAt(absolute);
-		if (summary === null) return null;
-		const own = summary.exports.get(name);
+		const own = summary?.exports.get(name);
 		if (own !== undefined) return own === null ? null : (builtin(own, absolute, seen) ?? null);
+		// Two `export *`s that provide a name as different bindings make
+		// importing it a link error, so only a star known to export it as
+		// something else voids another's proof, never one the walk cannot read.
 		let provided;
-		for (const star of summary.stars) {
+		for (const star of summary?.stars ?? []) {
 			const hook = builtin([star, name], absolute, seen);
 			if (hook === undefined) continue;
-			// A name two `export *`s provide differently is ambiguous.
 			if (provided !== undefined && provided !== hook) return null;
 			provided = hook;
 		}
