@@ -15,7 +15,9 @@
     },
     "strong": [
       "src/autoUpdate.ts",
-      "src/useFloating.ts"
+      "src/internal.ts",
+      "src/useFloating.ts",
+      "src/utils/position.ts"
     ]
   },
   "description": "Floating UI bindings for the octane renderer — a port of @floating-ui/react (positioning + interactions + focus management) on top of the framework-agnostic @floating-ui/dom.",

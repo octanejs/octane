@@ -102,6 +102,7 @@
     "strong:diagnostics": "node scripts/generate-strong-diagnostics.mjs",
     "strong:diagnostics:check": "node scripts/generate-strong-diagnostics.mjs --check",
     "strong:baselines:check": "node scripts/check-strong-baselines.mjs",
+    "strong:closure:check": "node --test scripts/check-strong-closure.test.mjs && node scripts/check-strong-closure.mjs",
     "website:ecosystem-data": "node scripts/generate-website-ecosystem-data.mjs",
     "website:ecosystem-data:check": "node scripts/generate-website-ecosystem-data.mjs --check && node --test scripts/website-ecosystem-data.test.mjs",
     "scaffold:manifest": "node scripts/generate-scaffold-manifest.mjs",

@@ -68,7 +68,7 @@ complete native browser, SSR, hydration, and interaction suites.
   `useValueAsRef` through a layout effect, and `usePreviousValue` uses linked state. The store
   publishes context callbacks at commit, each `useState` subscribes on its own, and
   `fastComponent` is not exported. The development-only `StoreInspector` stays outside
-  the declaration.
+  the declaration, and so does `src/store/index.ts`, the `./store` entry, which re-exports it.
 - `getReactElementRef` is not exported. Base UI's `render` takes only a function, so
   nothing reads a ref off an element, and reading one needs `isValidElement`, which
   Strong mode rejects. Its upstream cases are retained, skipped.

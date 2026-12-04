@@ -104,7 +104,7 @@ abandoned derived state live in `packages/base-ui/tests/react-controls/`.
 The package is becoming Strong in phases (octanejs/octane#3259). `package.json` lists the
 modules declared so far under `"octane": { "strong": [...] }`. Every declared module compiles
 under Strong in consumer builds. The list is import-closed: no declared module imports a
-non-Strong module of this package.
+non-Strong module of this package. `pnpm strong:closure:check` enforces this in CI.
 
 Every module with no Strong errors whose imports are all Strong is declared, whichever family
 it belongs to. The modules that still have Strong errors stay out until their own PRs fix them,

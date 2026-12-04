@@ -22,7 +22,7 @@ import {
 
 import type { UseFloatingOptions, UseFloatingReturn } from './react-dom';
 import { splitSlot, subSlot } from './internal';
-import { deepEqual, getDPR, roundByDPR } from './utils';
+import { deepEqual, getDPR, roundByDPR } from './utils/position';
 import type {
 	ArrowOptions,
 	FloatingStyles,
