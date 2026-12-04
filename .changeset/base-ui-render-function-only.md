@@ -6,4 +6,4 @@
 
 To migrate, rewrite `render={<Button variant="outline" />}` as `render={(props) => <Button {...props} variant="outline" />}`. When the element sets event handlers, `className`, or `style`, merge them with `mergeProps(props, { ... })` from `@octanejs/base-ui/merge-props`, which is how the element form merged them. Pass an element's own `ref` to the Base UI component's `ref`, or merge it inside the rendered component with `useMergedRefs`. `MIGRATION.md` has examples.
 
-The default element now renders through JSX, and the merged ref is built on the server too. The shared render hook and the components of every family that is now Strong-clean join the Strong declaration, which grows from 198 to 354 modules.
+The default element now renders through JSX, and the merged ref is built on the server too. The shared render hook and the components of every family that is now Strong-clean join the Strong declaration, which grows from 200 to 373 modules.

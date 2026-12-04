@@ -112,6 +112,28 @@ export function ReassignedValue() {
 	return <span data-returned="reassigned" data-count={count}>{use(ValueContext) as string}</span>;
 }
 
+export function SpreadValue(props: Record<string, unknown>) {
+	return <span {...props}>{use(ValueContext) as string}</span>;
+}
+
+export function SpreadTagValue(Tag: string, props: Record<string, unknown>) {
+	return <Tag {...props} />;
+}
+
+let replaceSpreadProps = () => {};
+
+export function replaceSpread() {
+	replaceSpreadProps();
+}
+
+export function ReassignedSpreadValue() {
+	let props: Record<string, unknown> = { 'data-returned': 'reassigned-spread', 'data-count': 1 };
+	replaceSpreadProps = () => {
+		props = { ...props, 'data-count': 2 };
+	};
+	return <span {...props} />;
+}
+
 export function SetupValue() {
 	setupCalls.push('setup');
 	const built = use(ValueContext);
@@ -242,6 +264,12 @@ const scenarios: Scenario[] = [
 		name: 'renderable parameter',
 		selector: '[data-returned="framed"]',
 		build: (fixture) => fixture.framedValue(),
+	},
+	{
+		name: 'spread parameter with a context read',
+		selector: '[data-returned="spread"]',
+		build: (fixture) => fixture.SpreadValue({ 'data-returned': 'spread', 'data-kind': 'spread' }),
+		fixedAttribute: ['data-kind', 'spread'],
 	},
 	{
 		name: 'several parameters',
@@ -421,6 +449,55 @@ for (const fixture of fixtures) {
 				['first', '2'],
 				['second', '2'],
 			]);
+		});
+
+		// A spread of a parameter the function never reassigns reads the object when
+		// the call runs, as createElement does. Native mode keeps deferring every
+		// read, so its signals are sampled where the element renders.
+		it('reads a spread of an unreassigned parameter when the call runs', () => {
+			const props: Record<string, unknown> = {
+				'data-returned': 'spread-tag',
+				'data-label': 'call',
+			};
+			const value = fixture.client.SpreadTagValue('span', props);
+			props['data-label'] = 'render';
+			const result = mount(fixture.client.ProvidedValue, { build: () => value });
+			expect(result.find('[data-returned="spread-tag"]').getAttribute('data-label')).toBe(
+				fixture.name === 'native TSRX' ? 'render' : 'call',
+			);
+			result.unmount();
+		});
+
+		it('hydrates an element built from a spread of an unreassigned parameter', () => {
+			const build = (side: Fixture) => () =>
+				side.SpreadTagValue('span', { 'data-returned': 'spread-tag', 'data-label': 'call' });
+			const { html } = ServerRuntime.renderToString(fixture.server.ProvidedValue, {
+				build: build(fixture.server),
+			});
+			const container = serveDocument(html);
+			const existing = container.querySelector('[data-returned="spread-tag"]');
+			expect(existing?.getAttribute('data-label')).toBe('call');
+
+			const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const root = hydrateRoot(container, fixture.client.ProvidedValue, {
+				build: build(fixture.client),
+			});
+			flushSync(() => {});
+			expect(container.querySelectorAll('[data-returned="spread-tag"]')).toHaveLength(1);
+			expect(container.querySelector('[data-returned="spread-tag"]')).toBe(existing);
+			expect(errors).not.toHaveBeenCalled();
+			root.unmount();
+			container.remove();
+		});
+
+		it('reads a spread of a reassigned local when the element renders', () => {
+			const value = fixture.client.ReassignedSpreadValue();
+			fixture.client.replaceSpread();
+			const result = mount(fixture.client.ProvidedValue, { build: () => value });
+			expect(result.find('[data-returned="reassigned-spread"]').getAttribute('data-count')).toBe(
+				'2',
+			);
+			result.unmount();
 		});
 
 		it('returns an element built outside rendering that each provider resolves', () => {
