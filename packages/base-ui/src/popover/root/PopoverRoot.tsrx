@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponent } from '@octanejs/base-ui-utils/fastHooks';
 import { useDismiss, FloatingTree } from '../../floating-ui-react';
 import { PopoverRootContext, usePopoverRootContext } from './PopoverRootContext';
 import { PopoverStore, type State as PopoverStoreState } from '../store/PopoverStore';
@@ -20,7 +19,9 @@ import {
 	type PayloadChildRenderFunction,
 } from '../../utils/popups';
 
-const PopoverRootComponent = fastComponent(function PopoverRootComponent<Payload>({
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+const PopoverRootComponent = function PopoverRootComponent<Payload>({
 	props,
 }: {
 	props: PopoverRoot.Props<Payload>;
@@ -91,7 +92,7 @@ const PopoverRootComponent = fastComponent(function PopoverRootComponent<Payload
 				: children}
 		</PopoverRootContext>
 	);
-});
+};
 
 /**
  * Groups all parts of the popover.

@@ -185,6 +185,7 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 	// from `createInitialPopupStoreState`, every assertion below would fail: the emit would reach a
 	// bus with no listener and nothing would open.
 	describe('detached triggers and the imperative handle', () => {
+		// @parity-case ordinary:base-ui-strong-popup-roots
 		it('opens and closes through the handle, and through a trigger rendered outside Menu.Root', async () => {
 			const handle = Menu.createHandle();
 			const m = mount(MenuWithHandle, { handle });

@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponent } from '@octanejs/base-ui-utils/fastHooks';
 import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useDismiss, FloatingTree } from '../../floating-ui-react';
 import { PreviewCardRootContext, usePreviewCardRootContext } from './PreviewCardContext';
@@ -115,7 +114,9 @@ function PreviewCardInteractions<Payload>({ store }: { store: PreviewCardStore<P
  *
  * Documentation: [Base UI Preview Card](https://base-ui.com/react/components/preview-card)
  */
-export const PreviewCardRoot = fastComponent(function PreviewCardRoot<Payload>(
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const PreviewCardRoot = function PreviewCardRoot<Payload>(
 	props: PreviewCardRoot.Props<Payload>,
 ) {
 	if (usePreviewCardRootContext(true)) {
@@ -127,7 +128,7 @@ export const PreviewCardRoot = fastComponent(function PreviewCardRoot<Payload>(
 			<PreviewCardRootComponent {...props} />
 		</FloatingTree>
 	);
-});
+};
 
 export interface PreviewCardRootState {}
 

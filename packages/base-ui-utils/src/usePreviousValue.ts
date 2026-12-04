@@ -1,6 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
-import * as React from 'octane';
+import { useLinkedState } from 'octane';
 
 /**
  * Returns a previous value of its argument.
@@ -8,14 +8,10 @@ import * as React from 'octane';
  * @returns Previous value, or null if there is no previous value.
  */
 export function usePreviousValue<T>(value: T): T | null {
-	const [state, setState] = React.useState<{ current: T; previous: T | null }>({
-		current: value,
-		previous: null,
-	});
-
-	if (!Object.is(value, state.current)) {
-		setState({ current: value, previous: state.current });
-	}
-
-	return state.previous;
+	// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-helpers]: linked state
+	// reconciles a changed value in the same render instead of a render-phase setter.
+	const [previous] = useLinkedState(value, (_value, linked): T | null =>
+		linked === undefined ? null : linked.source,
+	);
+	return previous;
 }

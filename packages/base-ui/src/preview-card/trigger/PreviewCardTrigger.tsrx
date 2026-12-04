@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponentRef } from '@octanejs/base-ui-utils/fastHooks';
 import { usePreviewCardRootContext } from '../root/PreviewCardContext';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { triggerOpenStateMapping } from '../../utils/popupStateMapping';
@@ -21,10 +20,12 @@ import { safePolygon, useFocus, useHoverReferenceInteraction } from '../../float
  *
  * Documentation: [Base UI Preview Card](https://base-ui.com/react/components/preview-card)
  */
-export const PreviewCardTrigger = fastComponentRef(function PreviewCardTrigger(
-	componentProps: PreviewCardTrigger.Props,
-	forwardedRef: React.Ref<HTMLAnchorElement>,
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const PreviewCardTrigger = function PreviewCardTrigger(
+	componentPropsWithRef: PreviewCardTrigger.Props & { ref?: React.Ref<HTMLAnchorElement> },
 ) {
+	const { ref: forwardedRef = null, ...componentProps } = componentPropsWithRef;
 	const {
 		render,
 		className,
@@ -102,7 +103,7 @@ export const PreviewCardTrigger = fastComponentRef(function PreviewCardTrigger(
 	});
 
 	return element;
-}) as PreviewCardTrigger;
+} as PreviewCardTrigger;
 
 export interface PreviewCardTrigger {
 	<Payload>(

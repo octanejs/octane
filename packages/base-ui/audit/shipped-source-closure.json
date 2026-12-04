@@ -1445,7 +1445,7 @@
     {
       "path": "src/dialog/root/DialogRoot.tsrx",
       "origin": "adapted",
-      "sha256": "765248fad6226fb8f9896bd7ed4ee2fc9d5995a6fec52676d35cc0c2b770a361",
+      "sha256": "a8c7961550636c3a9c73f252c33ad86ef8883c26550e43adf1eb47db0280e185",
       "packageName": "@base-ui/react"
     },
     {
@@ -1487,7 +1487,7 @@
     {
       "path": "src/dialog/trigger/DialogTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "ec064123c0b397c4325fdaf375f2b06e74a3eebe62739980ace7edc8cf709ad8",
+      "sha256": "c2c170effb33fadb0a955b2178e7bb15a953c8436c0613801a7355719d172910",
       "packageName": "@base-ui/react"
     },
     {
@@ -2615,7 +2615,7 @@
     {
       "path": "src/menu/root/MenuRoot.tsrx",
       "origin": "adapted",
-      "sha256": "a9021aed6a1d57b08ab88767e23852927979fec6408b513c6f26ae1f23a61c05",
+      "sha256": "f2779996a676c5e57244b51e8b141e08e09b341d7f0667cd5c36a63654bccdca",
       "packageName": "@base-ui/react"
     },
     {
@@ -2657,7 +2657,7 @@
     {
       "path": "src/menu/trigger/MenuTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "5754f9cb6125a6c239555166b4d620c0cdb4b83178c0809a82994d66c7c81279",
+      "sha256": "33078b09cc540cdd3b599ced10df4d038d5f91e59cd431f4aded936210a04794",
       "packageName": "@base-ui/react"
     },
     {
@@ -3143,7 +3143,7 @@
     {
       "path": "src/popover/root/PopoverRoot.tsrx",
       "origin": "adapted",
-      "sha256": "745feb7b1181733ef629d8a8056204566582050e9edaf988215c5371a52235cf",
+      "sha256": "82a41c7d2512233cfa618fd34391fe2020664d640fce59b9b4b3cde3659aa3e6",
       "packageName": "@base-ui/react"
     },
     {
@@ -3173,7 +3173,7 @@
     {
       "path": "src/popover/trigger/PopoverTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "57902f5646c908fc0bdc6c2ba760d9cb24379df6f83511180de43c0622b92f9a",
+      "sha256": "ba6f8a2e15d1890d493943369b751ebd4d8c1765763ec4b3261620387a293f07",
       "packageName": "@base-ui/react"
     },
     {
@@ -3251,7 +3251,7 @@
     {
       "path": "src/preview-card/root/PreviewCardRoot.tsrx",
       "origin": "adapted",
-      "sha256": "712c3befac6524dbe7c4cf5910fc5300465b41c91d7672f9a0d739b56d46f378",
+      "sha256": "37115e43d52d9260a50adae23af1324e3480616b54a1aac070b3ccda54e15daf",
       "packageName": "@base-ui/react"
     },
     {
@@ -3269,7 +3269,7 @@
     {
       "path": "src/preview-card/trigger/PreviewCardTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "d101ef29a30a291adaf42cc71a7b072f7a21dbcd3e7a98f49851dc25681a3520",
+      "sha256": "f1577ba2bfcf047e2da299c215aa548643465c1d4af700e39cee1c2c6a69215d",
       "packageName": "@base-ui/react"
     },
     {
@@ -4265,7 +4265,7 @@
     {
       "path": "src/tooltip/root/TooltipRoot.tsrx",
       "origin": "adapted",
-      "sha256": "1e273c53f45b9d174f6c72db956095d2fc8fafc0be46596c5fc041ee46cacfd0",
+      "sha256": "1cc90c55d1c301ce14176a90561ea438924cc09f25e7b6377c6e0e6d20594a77",
       "packageName": "@base-ui/react"
     },
     {
@@ -4289,7 +4289,7 @@
     {
       "path": "src/tooltip/trigger/TooltipTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "f4d5c8879fddb49004f581ea2d460ba57d72a7471acaae6f3ed094b620aa0f82",
+      "sha256": "668a4e7ce3b1a39f82cf8a19c2791e2760914f4862ad34e011eaf843ae204289",
       "packageName": "@base-ui/react"
     },
     {

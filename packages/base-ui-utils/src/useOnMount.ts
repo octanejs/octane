@@ -1,14 +1,13 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { EMPTY_ARRAY } from './empty';
 
 /**
  * A React.useEffect equivalent that runs once, when the component is mounted.
  */
 export function useOnMount(fn: React.EffectCallback) {
-	// TODO: uncomment once we enable eslint-plugin-react-compiler // eslint-disable-next-line react-compiler/react-compiler -- no need to put `fn` in the dependency array
-	/* eslint-disable react-hooks/exhaustive-deps */
-	React.useEffect(fn, EMPTY_ARRAY);
-	/* eslint-enable react-hooks/exhaustive-deps */
+	// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-helpers]: the callback is an
+	// effect event, so the inferred dependencies are empty instead of an explicit `[]`.
+	const onMount = React.useEffectEvent(fn);
+	React.useEffect(() => onMount());
 }

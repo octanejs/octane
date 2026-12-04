@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponentRef } from '@octanejs/base-ui-utils/fastHooks';
 import { usePopoverRootContext } from '../root/PopoverRootContext';
 import { useButton } from '../../internals/use-button/useButton';
 import type { BaseUIComponentProps, NativeButtonProps } from '../../internals/types';
@@ -27,10 +26,12 @@ import { useOpenMethodTriggerProps } from '../../utils/useOpenInteractionType';
  *
  * Documentation: [Base UI Popover](https://base-ui.com/react/components/popover)
  */
-export const PopoverTrigger = fastComponentRef(function PopoverTrigger(
-	componentProps: PopoverTrigger.Props,
-	forwardedRef: React.Ref<HTMLElement>,
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const PopoverTrigger = function PopoverTrigger(
+	componentPropsWithRef: PopoverTrigger.Props & { ref?: React.Ref<HTMLElement> },
 ) {
+	const { ref: forwardedRef = null, ...componentProps } = componentPropsWithRef;
 	const {
 		render,
 		className,
@@ -164,7 +165,7 @@ export const PopoverTrigger = fastComponentRef(function PopoverTrigger(
 	}
 
 	return keyedElement;
-}) as PopoverTrigger;
+} as PopoverTrigger;
 
 export interface PopoverTrigger {
 	<Payload>(

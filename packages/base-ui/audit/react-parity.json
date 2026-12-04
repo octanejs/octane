@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "936eb09344ec6f3d69ca2739973549f064e21b400188e857575206c9a2aa275c"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "936eb09344ec6f3d69ca2739973549f064e21b400188e857575206c9a2aa275c"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "936eb09344ec6f3d69ca2739973549f064e21b400188e857575206c9a2aa275c"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "936eb09344ec6f3d69ca2739973549f064e21b400188e857575206c9a2aa275c"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -609,7 +609,7 @@
           "path": "packages/base-ui/tests/menu.test.ts",
           "testName": "arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
           "fullName": "@octanejs/base-ui — Menu behavior items: roving focus, typeahead and activation arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
-          "sha256": "3ca50b9e8199736fb7de76af7c67a3c568bcfc78751cf51c5a914a80d8880881"
+          "sha256": "bddf70ada4e34f96df4ff260c3da9f379075e044cdd9a1d76da71302558ab800"
         },
         {
           "id": "ordinary:base-ui-strong-transition-status",
@@ -624,6 +624,27 @@
           "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
           "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
           "sha256": "f6adaf016e8d5e2f2aa7863da3f05cf7d07b738d981effc5a8547288bf11a47f"
+        }
+      ]
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-strong-popup-roots"],
+      "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",
+      "octaneResult": "Popup roots and triggers render directly, and each store selector subscribes through Octane's native useSyncExternalStore.",
+      "rationale": "The package is becoming a Strong package, so its modules must compile under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Roots and triggers render the same output and state; store subscriptions are per selector.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-popup-roots",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root",
+          "sha256": "bddf70ada4e34f96df4ff260c3da9f379075e044cdd9a1d76da71302558ab800"
         }
       ]
     }

@@ -38,16 +38,18 @@ export function useControlled<T = unknown>({
 	name,
 	state = 'value',
 }: UseControlledProps<T>): [T | undefined, React.Dispatch<React.SetStateAction<T | undefined>>] {
-	// isControlled is ignored in the hook dependency lists as it should never change.
-	const { current: isControlled } = React.useRef(controlled !== undefined);
+	// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-helpers]: the mount's mode and
+	// default are captured with `useInitialValue`, and the warnings read the inputs they do not
+	// re-run for through effect events instead of explicit dependency arrays.
+	const isControlled = React.useInitialValue(controlled !== undefined);
 	const [valueState, setValue] = React.useState(defaultProp);
 	// Keep the initial mode, but use the initial default if a controlled value disappears.
 	// This preserves the defined-default overload while the mode-switch warning is emitted below.
 	const value = isControlled && controlled !== undefined ? controlled : valueState;
 
 	if (process.env.NODE_ENV !== 'production') {
-		React.useEffect(() => {
-			if (isControlled !== (controlled !== undefined)) {
+		const reportModeChange = React.useEffectEvent((nextControlled: T | undefined) => {
+			if (isControlled !== (nextControlled !== undefined)) {
 				error(
 					[
 						`A component is changing the ${
@@ -61,14 +63,15 @@ export function useControlled<T = unknown>({
 					].join('\n'),
 				);
 			}
-		}, [state, name, controlled]);
+		});
+		React.useEffect(() => reportModeChange(controlled));
 
-		const { current: defaultValue } = React.useRef(defaultProp);
+		const defaultValue = React.useInitialValue(() => defaultProp);
 
-		React.useEffect(() => {
+		const reportDefaultChange = React.useEffectEvent((nextDefault: T | undefined) => {
 			if (
 				!isControlled &&
-				serializeToDevModeString(defaultValue) !== serializeToDevModeString(defaultProp)
+				serializeToDevModeString(defaultValue) !== serializeToDevModeString(nextDefault)
 			) {
 				error(
 					[
@@ -77,7 +80,8 @@ export function useControlled<T = unknown>({
 					].join('\n'),
 				);
 			}
-		}, [defaultProp]);
+		});
+		React.useEffect(() => reportDefaultChange(defaultProp));
 	}
 
 	const setValueIfUncontrolled = React.useCallback(
