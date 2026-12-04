@@ -4,6 +4,8 @@ import { flushSync } from '../../octane/src/index.js';
 import {
 	manager,
 	ToastAutoDismiss,
+	ToastCustomParts,
+	ToastIndexKeyed,
 	ToastLimitOne,
 	ToastManaged,
 } from './_fixtures/toast-behavior.tsrx';
@@ -330,6 +332,54 @@ describe('@octanejs/base-ui — Toast behavior', () => {
 		await settleUntil(() => toastCount(m) === 0);
 		expect(toastCount(m)).toBe(0);
 
+		m.unmount();
+	});
+
+	// @parity-case ordinary:base-ui-strong-toast
+	it('clears the swipe state when a root is handed a different toast', async () => {
+		const m = mount(ToastIndexKeyed);
+		await settle();
+
+		manager.add({ id: 'first', title: 'First' });
+		manager.add({ id: 'second', title: 'Second' });
+		await settle();
+		expect(toastCount(m)).toBe(2);
+
+		// Swipe the front toast away; the toast behind it moves into the front root.
+		await drag(m.find('.toast-root'), 100, 100, 200, 100);
+		await settleUntil(() => toastCount(m) === 1);
+		expect(toastCount(m)).toBe(1);
+		expect(m.find('.toast-root').getAttribute('data-swipe-direction')).toBe(null);
+
+		manager.close();
+		await settleUntil(() => toastCount(m) === 0);
+		m.unmount();
+	});
+
+	// @parity-case ordinary:base-ui-toast-content-renderability
+	it('renders a label or action part only for renderable content, whatever its render function supplies', async () => {
+		const m = mount(ToastCustomParts);
+		await settle();
+
+		manager.add({ id: 'bare' });
+		await settle();
+		expect(toastCount(m)).toBe(1);
+		expect(m.container.querySelector('.toast-title')).toBe(null);
+		expect(m.container.querySelector('.toast-description')).toBe(null);
+		expect(m.container.querySelector('.toast-action')).toBe(null);
+
+		manager.update('bare', {
+			title: 'Saved',
+			description: 'All good.',
+			actionProps: { children: 'Undo' },
+		});
+		await settle();
+		expect(m.find('.toast-title').textContent).toBe('Custom title');
+		expect(m.find('.toast-description').textContent).toBe('Custom description');
+		expect(m.find('.toast-action').textContent).toBe('Custom action');
+
+		manager.close('bare');
+		await settleUntil(() => toastCount(m) === 0);
 		m.unmount();
 	});
 });

@@ -1,0 +1,28 @@
+diff --git a/tests/upstream/src/toast/utils/isRenderableNode.test.ts b/tests/upstream/src/toast/utils/isRenderableNode.test.ts
+--- a/tests/upstream/src/toast/utils/isRenderableNode.test.ts
++++ b/tests/upstream/src/toast/utils/isRenderableNode.test.ts
+@@ -1,6 +1,5 @@
+-import * as React from 'octane';
+ import { expect, describe, it } from 'vitest';
+-import { hasRenderableChildren, isRenderableNode } from './isRenderableNode';
++import { isRenderableNode } from './isRenderableNode';
+ 
+ describe('isRenderableNode', () => {
+   it('treats renderable primitives as content', () => {
+@@ -27,13 +26,6 @@ describe('isRenderableNode', () => {
+   });
+ });
+ 
+-describe('hasRenderableChildren', () => {
+-  it('requires an element whose children are renderable', () => {
+-    expect(hasRenderableChildren(React.createElement('div', null, 'text'))).toBe(true);
+-    expect(hasRenderableChildren(React.createElement('div', null, 0))).toBe(true);
+-    expect(hasRenderableChildren(React.createElement('div'))).toBe(false);
+-    expect(hasRenderableChildren(React.createElement('div', null, []))).toBe(false);
+-    expect(hasRenderableChildren(null)).toBe(false);
+-    expect(hasRenderableChildren('text')).toBe(false);
+-  });
+-});
++// OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]:
++// `hasRenderableChildren` inspected an element with `isValidElement`, which Strong mode rejects.
++// The Toast parts decide from their resolved content with `isRenderableNode`, so it is removed.

@@ -48,7 +48,9 @@ export const ToastViewport = function ToastViewport(
 		// `store.state.viewport` isn't available on the first render, since the portal node hasn't yet
 		// been created. Depending on `isEmpty` ensures the listeners are attached once toasts exist and
 		// the viewport ref is available.
-		const viewport = store.state.viewport;
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-toast]: read through
+		// `store.select`, so the whole store state isn't an inferred input.
+		const viewport = store.select('viewport');
 		if (!viewport || isEmpty) {
 			return undefined;
 		}
@@ -101,7 +103,7 @@ export const ToastViewport = function ToastViewport(
 			addEventListener(win, 'focus', handleWindowFocus, true),
 			addEventListener(doc, 'pointerdown', store.handleDocumentPointerDown, true),
 		);
-	}, [store, windowFocusTimeout, isEmpty]);
+	});
 
 	function handleFocusGuard(event: React.FocusEvent) {
 		handlingFocusGuardRef.current = true;
@@ -148,7 +150,14 @@ export const ToastViewport = function ToastViewport(
 		markedReadyForMouseLeaveRef.current = false;
 	}
 
-	React.useEffect(flushMouseLeave, [hasTransitioningToasts, store]);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-toast]: the flush reads the
+	// store when it runs, through an Effect Event, and the effect reads upstream's array.
+	const flushMouseLeaveAfterTransitions = React.useEffectEvent(flushMouseLeave);
+	React.useEffect(() => {
+		void hasTransitioningToasts;
+		void store;
+		flushMouseLeaveAfterTransitions();
+	});
 
 	function handleMouseEnter() {
 		store.pauseTimers();
@@ -266,12 +275,12 @@ export const ToastViewport = function ToastViewport(
 			{element}
 			{!focused && highPriorityToasts.length > 0 && (
 				<div style={visuallyHidden}>
-					{highPriorityToasts.map((toast) => (
-						<div key={toast.id} role="alert" aria-atomic>
+					@for (const toast of highPriorityToasts; key toast.id) {
+						<div role="alert" aria-atomic>
 							<div>{toast.title}</div>
 							<div>{toast.description}</div>
 						</div>
-					))}
+					}
 				</div>
 			)}
 		</React.Fragment>

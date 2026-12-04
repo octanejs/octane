@@ -27,13 +27,16 @@ export function Button() {
 /**
  * @internal
  */
-export function List() {
-	return Toast.useToastManager().toasts.map((toastItem) => (
-		<Toast.Root key={toastItem.id} toast={toastItem} data-testid="root">
-			<Toast.Title data-testid="title" />
-			<Toast.Description data-testid="description" />
-			<Toast.Close aria-label="close-press" />
-			<Toast.Action data-testid="action" />
-		</Toast.Root>
-	));
+export function List() @{
+	const toasts = Toast.useToastManager().toasts;
+	<>
+		@for (const toastItem of toasts; key toastItem.id) {
+			<Toast.Root toast={toastItem} data-testid="root">
+				<Toast.Title data-testid="title" />
+				<Toast.Description data-testid="description" />
+				<Toast.Close aria-label="close-press" />
+				<Toast.Action data-testid="action" />
+			</Toast.Root>
+		}
+	</>
 }

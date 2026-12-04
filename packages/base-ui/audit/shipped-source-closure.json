@@ -3959,7 +3959,7 @@
     {
       "path": "src/toast/action/ToastAction.tsrx",
       "origin": "adapted",
-      "sha256": "09e2e89df9c8eb176af24b5e53458f7fc3f2e0b1b865ad0b978f4abc3129a40f",
+      "sha256": "e7410f1144868cb603840fc234b6f771ab66c0f189259dd1537ced3d1612ac8d",
       "packageName": "@base-ui/react"
     },
     {
@@ -3977,7 +3977,7 @@
     {
       "path": "src/toast/content/ToastContent.tsrx",
       "origin": "adapted",
-      "sha256": "292c9d77c7b9e5d468b15c207b713fdb6e8d62bed5f3f1dd0db419673e47c812",
+      "sha256": "9e689bf2c7a663bce35595453d184287f185cf15da4347f0868880e898064d1a",
       "packageName": "@base-ui/react"
     },
     {
@@ -3989,7 +3989,7 @@
     {
       "path": "src/toast/description/ToastDescription.tsrx",
       "origin": "adapted",
-      "sha256": "db84b967ed937add23292a2e92198643a30b16cb0ced624969f1f24604ad300c",
+      "sha256": "a089373e8360914c20f98ff7795e7b15b81e40e2220cf16ab6b64381212082a3",
       "packageName": "@base-ui/react"
     },
     {
@@ -4025,7 +4025,7 @@
     {
       "path": "src/toast/provider/ToastProvider.tsrx",
       "origin": "adapted",
-      "sha256": "645775b26124bed58dd5f7775993a5105a035d0d3fd4026679a08eca0acf0e5c",
+      "sha256": "e4083481c36af8fc4115878542b7a8b7089fd4139e4541dd4fb2e1e5050656e1",
       "packageName": "@base-ui/react"
     },
     {
@@ -4037,7 +4037,7 @@
     {
       "path": "src/toast/root/ToastRoot.tsrx",
       "origin": "adapted",
-      "sha256": "28de7dec187ee683d0bfdecd43e0025d43f49e98c01b3fc45df4d517e40536ad",
+      "sha256": "a02bad5bfdda54a893e2a8ec889a5c3fb72ee469b39bd275855649e9733ae7a6",
       "packageName": "@base-ui/react"
     },
     {
@@ -4061,13 +4061,13 @@
     {
       "path": "src/toast/store.ts",
       "origin": "adapted",
-      "sha256": "1aaf12a2920926936f6b10fb2acf0673f927cbcbac9920712fee5e8f1dc770c8",
+      "sha256": "4eb086c2f48386c441ff8288282306023f61a26c6bdc2f407a3b9eff9eee86f1",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/toast/title/ToastTitle.tsrx",
       "origin": "adapted",
-      "sha256": "765c9be82ef1cffb3d463006c80da575068cb4a137b67367f504f88722860e95",
+      "sha256": "3894359c47e35004000d1fb955c4023441f722e164549bde171e54abb91f2eb8",
       "packageName": "@base-ui/react"
     },
     {
@@ -4085,7 +4085,7 @@
     {
       "path": "src/toast/utils/isRenderableNode.ts",
       "origin": "adapted",
-      "sha256": "b0dc9871a103d5ef57c3ec2fb31c8a0e96726a22481f2b790029d787c780e26c",
+      "sha256": "bd3db1651236b052f17ca954f95ea5faf2604fbd225f9beb96da11bbe781b607",
       "packageName": "@base-ui/react"
     },
     {
@@ -4097,13 +4097,13 @@
     {
       "path": "src/toast/utils/useToastLabelPart.ts",
       "origin": "adapted",
-      "sha256": "432199afe599c00c3cfc21484fc4418ccc1dd1a0f4f557f288c20ff9fe87fe7a",
+      "sha256": "78120643336e2189683eba9622e2fd4379e9fb11e2b4ec1fc63029cbb2e68cd6",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/toast/viewport/ToastViewport.tsrx",
       "origin": "adapted",
-      "sha256": "0459383b030a009e91e914fa90d8868d6f0c902ab616ec11d0d24b806a7226d7",
+      "sha256": "a6d178dc61c158ee036ef1226af3c8802804b99f750fc32a8cd587ef1d520c89",
       "packageName": "@base-ui/react"
     },
     {

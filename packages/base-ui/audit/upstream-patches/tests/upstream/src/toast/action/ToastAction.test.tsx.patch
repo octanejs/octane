@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/toast/action/ToastAction.test.tsx b/tests/upstream/src/toast/action/ToastAction.test.tsx
 --- a/tests/upstream/src/toast/action/ToastAction.test.tsx
 +++ b/tests/upstream/src/toast/action/ToastAction.test.tsx
-@@ -85,7 +85,7 @@ describe('<Toast.Action />', () => {
+@@ -85,13 +85,15 @@ describe('<Toast.Action />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={toast}>
@@ -10,7 +10,16 @@ diff --git a/tests/upstream/src/toast/action/ToastAction.test.tsx b/tests/upstre
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -99,7 +99,7 @@ describe('<Toast.Action />', () => {
+     );
+ 
+-    expect(screen.getByText('render prop action')).not.toBe(null);
++    // OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: a render
++    // function's own children are not content, so a toast without action content renders none.
++    expect(screen.queryByText('render prop action')).toBe(null);
+   });
+ 
+   it('does not render a childless render prop when there is no action content', async () => {
+@@ -99,7 +101,7 @@ describe('<Toast.Action />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={toast}>
@@ -19,7 +28,7 @@ diff --git a/tests/upstream/src/toast/action/ToastAction.test.tsx b/tests/upstre
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -113,7 +113,7 @@ describe('<Toast.Action />', () => {
+@@ -113,7 +115,7 @@ describe('<Toast.Action />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={{ id: 'test', actionProps: { children: 'Undo' } }}>

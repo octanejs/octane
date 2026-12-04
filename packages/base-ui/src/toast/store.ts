@@ -94,6 +94,7 @@ export const selectors = {
 	expanded: (state: State) => state.hovering || state.focused,
 	expandedOrOutOfFocus: (state: State) => state.hovering || state.focused || !state.isWindowFocused,
 	prevFocusElement: (state: State) => state.prevFocusElement,
+	viewport: (state: State) => state.viewport,
 };
 
 export class ToastStore extends ReactStore<State, {}, typeof selectors> {

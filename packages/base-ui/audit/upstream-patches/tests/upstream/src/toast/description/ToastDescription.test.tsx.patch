@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/toast/description/ToastDescription.test.tsx b/tests/upstream/src/toast/description/ToastDescription.test.tsx
 --- a/tests/upstream/src/toast/description/ToastDescription.test.tsx
 +++ b/tests/upstream/src/toast/description/ToastDescription.test.tsx
-@@ -96,7 +96,7 @@ describe('<Toast.Description />', () => {
+@@ -96,21 +96,25 @@ describe('<Toast.Description />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={toast}>
@@ -10,16 +10,28 @@ diff --git a/tests/upstream/src/toast/description/ToastDescription.test.tsx b/te
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -110,7 +110,7 @@ describe('<Toast.Description />', () => {
+     );
+ 
+-    expect(screen.getByText('render prop description')).not.toBe(null);
++    // OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: a render
++    // function's own children are not content, so a toast without a description renders none.
++    expect(screen.queryByText('render prop description')).toBe(null);
+   });
+ 
+   it('wires aria-describedby to a description rendered through the render prop', async () => {
+     await render(
        <Toast.Provider>
          <Toast.Viewport>
-           <Toast.Root toast={{ id: 'test' }} data-testid="root">
+-          <Toast.Root toast={{ id: 'test' }} data-testid="root">
 -            <Toast.Description render={<div>render prop description</div>} />
++          {/* OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: the
++          description renders once the toast has one. */}
++          <Toast.Root toast={{ id: 'test', description: 'toast description' }} data-testid="root">
 +            <Toast.Description render={(props) => <div {...props}>render prop description</div>} />
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -126,7 +126,7 @@ describe('<Toast.Description />', () => {
+@@ -126,7 +130,7 @@ describe('<Toast.Description />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={{ id: 'test', description: 'Toast description' }}>
