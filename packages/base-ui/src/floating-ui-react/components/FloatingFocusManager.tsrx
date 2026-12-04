@@ -69,12 +69,19 @@ function getEventType(event: Event, lastInteractionType?: InteractionType): Inte
 }
 
 const LIST_LIMIT = 20;
-let previouslyFocusedElements: WeakRef<Element>[] = [];
+// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-floating-tree]: one list pruned in
+// place. Strong rejects effects that read a reassigned module variable.
+const previouslyFocusedElements: WeakRef<Element>[] = [];
 
 function clearDisconnectedPreviouslyFocusedElements() {
-	previouslyFocusedElements = previouslyFocusedElements.filter((entry) => {
-		return entry.deref()?.isConnected;
-	});
+	let kept = 0;
+	for (const entry of previouslyFocusedElements) {
+		if (entry.deref()?.isConnected) {
+			previouslyFocusedElements[kept] = entry;
+			kept += 1;
+		}
+	}
+	previouslyFocusedElements.length = kept;
 }
 
 function addPreviouslyFocusedElement(element: Element | null | undefined) {
@@ -82,7 +89,7 @@ function addPreviouslyFocusedElement(element: Element | null | undefined) {
 	if (element && getNodeName(element) !== 'body') {
 		previouslyFocusedElements.push(new WeakRef(element));
 		if (previouslyFocusedElements.length > LIST_LIMIT) {
-			previouslyFocusedElements = previouslyFocusedElements.slice(-LIST_LIMIT);
+			previouslyFocusedElements.splice(0, previouslyFocusedElements.length - LIST_LIMIT);
 		}
 	}
 }
@@ -344,7 +351,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 
 		const doc = ownerDocument(floatingFocusElement);
 		return addEventListener(doc, 'keydown', onKeyDown);
-	}, [disabled, floatingFocusElement, modal, isUntrappedTypeableCombobox, getTabbableContent]);
+	});
 
 	// Track pointer/keyboard interactions to disambiguate focus and outside presses.
 	React.useEffect(() => {
@@ -392,16 +399,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 			// if the popup dismissed between pointerdown and pointerup.
 			clearPointerDownOutside,
 		);
-	}, [
-		disabled,
-		floating,
-		domReference,
-		floatingFocusElement,
-		open,
-		portalContext,
-		pointerDownTimeout,
-		getResolvedInsideElements,
-	]);
+	});
 
 	// Close on focus out and restore focus within the floating tree when needed.
 	React.useEffect(() => {
@@ -576,28 +574,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 				portalContext &&
 				addEventListener(floating, 'focusout', markInsideReactTree, true),
 		);
-	}, [
-		disabled,
-		domReference,
-		floating,
-		floatingFocusElement,
-		modal,
-		tree,
-		portalContext,
-		store,
-		closeOnFocusOut,
-		restoreFocus,
-		getTabbableContent,
-		isUntrappedTypeableCombobox,
-		getNodeId,
-		dataRef,
-		blurTimeout,
-		pointerDownTimeout,
-		restoreFocusFrame,
-		nextFocusableElement,
-		previousFocusableElement,
-		getResolvedInsideElements,
-	]);
+	});
 
 	// Hide everything outside the floating tree from assistive tech while open.
 	React.useEffect(() => {
@@ -644,23 +621,14 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 			markerCleanup();
 			ariaHiddenCleanup();
 		};
-	}, [
-		open,
-		disabled,
-		domReference,
-		floating,
-		modal,
-		portalContext,
-		isUntrappedTypeableCombobox,
-		tree,
-		getNodeId,
-		nextFocusableElement,
-		previousFocusableElement,
-		getResolvedInsideElements,
-	]);
+	});
 
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-floating-tree]: the initial-focus
+	// and return-focus effects read `initialFocus`, `returnFocus`, and the open interaction type
+	// through refs when they run. Inference would make those reads inputs, so both bodies run as
+	// Effect Events, and each effect re-runs on the values upstream's array lists that can change.
 	// Focus the initial element when the floating element opens.
-	React.useLayoutEffect(() => {
+	const focusInitialElement = React.useEffectEvent(() => {
 		if (!open || disabled || !isHTMLElement(floatingFocusElement)) {
 			return;
 		}
@@ -733,18 +701,17 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 				},
 			});
 		});
-	}, [
-		disabled,
-		open,
-		floatingFocusElement,
-		getTabbableContent,
-		initialFocusRef,
-		openInteractionTypeRef,
-		openRef,
-	]);
+	});
+
+	React.useLayoutEffect(() => {
+		void disabled;
+		void open;
+		void floatingFocusElement;
+		focusInitialElement();
+	});
 
 	// Track return focus targets and restore focus on unmount/close.
-	React.useLayoutEffect(() => {
+	const trackReturnFocus = React.useEffectEvent(() => {
 		if (disabled || !floatingFocusElement) {
 			return undefined;
 		}
@@ -886,18 +853,17 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 				preventReturnFocusRef.current = false;
 			});
 		};
-	}, [
-		disabled,
-		floating,
-		floatingFocusElement,
-		returnFocusRef,
-		openInteractionTypeRef,
-		events,
-		tree,
-		domReference,
-		getNodeId,
-		getResolvedInsideElements,
-	]);
+	});
+
+	React.useLayoutEffect(() => {
+		void disabled;
+		void floating;
+		void floatingFocusElement;
+		void events;
+		void tree;
+		void domReference;
+		return trackReturnFocus();
+	});
 
 	// Safari may randomly scroll to the bottom of the page if an input inside a popup has focus
 	// when the popup unmounts from the DOM.
@@ -915,7 +881,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 		if (contains(floating, activeEl)) {
 			activeEl.blur();
 		}
-	}, [open, floating]);
+	});
 
 	// Synchronize the focus manager state (modal, closeOnFocusOut, open, etc.) to the
 	// FloatingPortal context, which uses it to decide whether to render its own guards.
@@ -935,7 +901,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 		return () => {
 			portalContext.setFocusManagerState(null);
 		};
-	}, [disabled, portalContext, modal, open, store, closeOnFocusOut, domReference]);
+	});
 
 	// Keep the floating element tabIndex in sync and clear stale focus records.
 	React.useLayoutEffect(() => {
@@ -946,7 +912,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 		return () => {
 			queueMicrotask(clearDisconnectedPreviouslyFocusedElements);
 		};
-	}, [disabled, floatingFocusElement]);
+	});
 
 	const shouldRenderGuards =
 		!disabled && (modal ? !isUntrappedTypeableCombobox : true) && (isInsidePortal || modal);

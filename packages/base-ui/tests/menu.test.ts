@@ -8,6 +8,7 @@ import {
 	MenuItemsInteractive,
 	MenuOpenWithSubmenuOpen,
 	MenuSubmenuInteractive,
+	MenuSubmenuKeyboard,
 	MenuWithHandle,
 } from './_fixtures/base-ui-diff.tsrx';
 
@@ -421,6 +422,31 @@ describe('@octanejs/base-ui — Menu behavior', () => {
 			key(m.find('.submenu-popup'), 'Escape');
 			await settle();
 			expect(m.container.querySelector('.submenu-popup')).toBe(null);
+			expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+			m.unmount();
+		});
+
+		// @parity-case ordinary:base-ui-strong-floating-tree
+		it('moves focus through a submenu opened from the keyboard', async () => {
+			const m = mount(MenuSubmenuKeyboard);
+			await settle();
+			m.click('.menu-trigger');
+			await settle();
+
+			const subtrigger = m.find('.menu-subtrigger') as HTMLElement;
+			flushSync(() => subtrigger.focus());
+			key(subtrigger, 'ArrowRight');
+			await settleUntil(() => document.activeElement?.classList.contains('submenu-email') === true);
+			expect(document.activeElement?.classList.contains('submenu-email')).toBe(true);
+
+			// The menus find each other through the floating tree, which carries each open menu's
+			// floating context. ArrowDown inside the submenu moves to its next item.
+			key(document.activeElement!, 'ArrowDown');
+			await settleUntil(
+				() => document.activeElement?.classList.contains('submenu-message') === true,
+			);
+			expect(document.activeElement?.classList.contains('submenu-message')).toBe(true);
 			expect(m.container.querySelector('.menu-popup')).not.toBe(null);
 
 			m.unmount();

@@ -833,6 +833,40 @@ export function PopoverHoverToggle(props: { openOnHover: boolean }) @{
 	</div>
 }
 
+// An open Popover whose portal container switches between two hosts.
+export function PopoverContainerSwitch(props: { second: boolean }) @{
+	const firstRef = useRef(null);
+	const secondRef = useRef(null);
+	<div>
+		<div ref={firstRef} class="host-first" />
+		<div ref={secondRef} class="host-second" />
+		<Popover.Root defaultOpen>
+			<Popover.Trigger className="pop-trigger">Open</Popover.Trigger>
+			<Popover.Portal container={props.second ? secondRef : firstRef}>
+				<Popover.Positioner className="pop-positioner">
+					<Popover.Popup className="pop-popup">Content</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	</div>
+}
+
+// An open, non-modal Popover whose portal node takes its `id` from a prop.
+export function PopoverPortalId(props: { portalId: string }) @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="pop-host" />
+		<Popover.Root defaultOpen>
+			<Popover.Trigger className="pop-trigger">Open</Popover.Trigger>
+			<Popover.Portal container={hostRef} id={props.portalId}>
+				<Popover.Positioner className="pop-positioner">
+					<Popover.Popup className="pop-popup">Content</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	</div>
+}
+
 // Dialog.Viewport — the scrollable positioning container between the portal and the popup.
 // It carries role="presentation", `hidden` while unmounted, and the nested/open state attributes.
 export function DialogViewportOpen() @{
@@ -1457,6 +1491,37 @@ export function MenuSubmenuInteractive() @{
 								<Menu.Positioner className="submenu-positioner">
 									<Menu.Popup className="submenu-popup">
 										<Menu.Item className="submenu-item">Email</Menu.Item>
+									</Menu.Popup>
+								</Menu.Positioner>
+							</Menu.Portal>
+						</Menu.SubmenuRoot>
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
+	</div>
+}
+
+// Menu with a two-item submenu, for keyboard navigation inside the submenu.
+export function MenuSubmenuKeyboard() @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="menu-host" />
+		<Menu.Root modal={false}>
+			<Menu.Trigger className="menu-trigger">Open menu</Menu.Trigger>
+			<Menu.Portal container={hostRef}>
+				<Menu.Positioner className="menu-positioner">
+					<Menu.Popup className="menu-popup">
+						<Menu.Item className="menu-item">Cut</Menu.Item>
+						<Menu.SubmenuRoot>
+							<Menu.SubmenuTrigger className="menu-subtrigger" openOnHover={false}>
+								Share
+							</Menu.SubmenuTrigger>
+							<Menu.Portal container={hostRef}>
+								<Menu.Positioner className="submenu-positioner">
+									<Menu.Popup className="submenu-popup">
+										<Menu.Item className="submenu-item submenu-email">Email</Menu.Item>
+										<Menu.Item className="submenu-item submenu-message">Message</Menu.Item>
 									</Menu.Popup>
 								</Menu.Positioner>
 							</Menu.Portal>
