@@ -211,6 +211,7 @@ export const STRONG_RENDER_MODULE_STATE_READ = 'OCTANE_STRONG_RENDER_MODULE_STAT
 export const STRONG_RENDER_AMBIENT_READ = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
 export const STRONG_EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
 export const STRONG_REF_STATE_UPDATE = 'OCTANE_STRONG_REF_STATE_UPDATE';
+export const STRONG_FLUSH_SYNC = 'OCTANE_STRONG_FLUSH_SYNC';
 export const STRONG_RENDER_REF_WRITE = 'OCTANE_STRONG_RENDER_REF_WRITE';
 export const STRONG_RENDER_REF_READ = 'OCTANE_STRONG_RENDER_REF_READ';
 export const STRONG_RENDER_SNAPSHOT_MUTATION = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
@@ -1854,6 +1855,23 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			node,
 			'Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. Derive the value during render or use useLinkedState when state follows another value. Render from a DOM measurement with useLayoutSnapshot.',
 			[{ hook: 'useLinkedState', message: 'Derive the value, or follow it with useLinkedState.' }],
+		);
+	}
+
+	// flushSync commits so that later code in the same task observes an update.
+	// Render and the lifecycle callbacks of a commit are not such code: the
+	// runtime reports the call there in development too.
+	function reportFlushSync(node, phase) {
+		const where =
+			phase === 'render'
+				? 'during render: Octane cannot commit while a component renders'
+				: phase === 'cleanup'
+					? 'in effect cleanup, a lifecycle callback of the commit'
+					: `in ${currentEffect.ref ? 'a callback ref' : 'effect setup'}, a lifecycle callback of the commit. Callbacks it defers with startTransition, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, or requestIdleCallback count too`;
+		report(
+			STRONG_FLUSH_SYNC,
+			node,
+			`Strong mode does not allow flushSync ${where}. Call flushSync from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit.`,
 		);
 	}
 
@@ -4786,9 +4804,20 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			return;
 		}
-		effectPolicy.cleanup(currentEffect, cleanupFunctions(callback, []));
+		const functions = cleanupFunctions(callback, []);
+		effectPolicy.cleanup(currentEffect, functions);
 		if (callback.kind === 'callback-choice' && !callback.complete) {
 			effectPolicy.cleanup(currentEffect, null);
+		}
+		// Cleanup is a lifecycle callback of the commit, so flushSync is checked
+		// there. Its state updates stay valid, as in an event handler, so it gets
+		// its own phase rather than setup's.
+		const effect = currentEffect;
+		currentEffect = null;
+		try {
+			for (const cleanup of functions) visitCallable(cleanup, value, 'cleanup');
+		} finally {
+			currentEffect = effect;
 		}
 	}
 
@@ -4833,7 +4862,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			for (const callback of value.values) visitCallable(callback, origin, phase, args);
 		} else if (value?.kind === 'effect-event') {
 			if (phase === 'render') reportEffectEventCall(origin);
-			else if (phase === 'effect' || currentEffect !== null) {
+			else if (phase === 'effect' || phase === 'cleanup' || currentEffect !== null) {
 				const enclosingCollectEffectReads = collectEffectReads;
 				// Effect Events observe current values without subscribing the calling effect.
 				// Their writes still participate in fetch and cross-effect state flow checks.
@@ -5824,6 +5853,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					}
 					return;
 				}
+				if (
+					strongHookAnalysis.callNames.get(node) === 'flushSync' &&
+					(executionPhase === 'effect' ||
+						executionPhase === 'cleanup' ||
+						(executionPhase === 'render' && currentFunctionChecksRenderReads))
+				)
+					reportFlushSync(callee, executionPhase);
 				if (executionPhase === 'render' && currentFunctionChecksImpureCalls) {
 					if (impureStandardCall(callee, scope)) reportImpureCall(callee);
 					renderPolicy.call(node, callee, scope, !insidePureCallback);
@@ -5880,6 +5916,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (
 					executionPhase === 'render' ||
 					executionPhase === 'effect' ||
+					executionPhase === 'cleanup' ||
 					currentEffect !== null ||
 					FUNCTION_TYPES.has(callee?.type)
 				) {

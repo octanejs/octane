@@ -1536,6 +1536,172 @@ export function useFullName(first, last) {
 	});
 });
 
+describe('Strong synchronous commits', () => {
+	const FLUSH = 'OCTANE_STRONG_FLUSH_SYNC';
+	const app = (setup: string, output = '<p data-open={open} />') => `
+import * as Octane from 'octane';
+import { useState, useMemo, useEffect, useLayoutEffect, useEffectEvent, flushSync, flushSync as commitNow } from 'octane';
+export function App(props) @{
+  const [open, setOpen] = useState(false);
+  ${setup}
+  ${output}
+}`;
+
+	it.each([
+		['render', `flushSync(() => props.onRender());`],
+		['render through the namespace', `Octane.flushSync();`],
+		['render through an aliased import', `commitNow();`],
+		['render through a local alias', `const sync = flushSync; sync();`],
+		['render through a destructured namespace', `const { flushSync: sync } = Octane; sync();`],
+		['render through a local helper', `const commit = () => flushSync(); commit();`],
+		['a render callback', `const value = useMemo(() => flushSync(() => props.value));`],
+		['an updater', `const toggle = () => setOpen((value) => flushSync(() => !value));`],
+		['effect setup', `useEffect(() => { flushSync(() => props.onOpen()); });`],
+		['layout effect setup', `useLayoutEffect(() => { Octane?.flushSync(); });`],
+		[
+			'a helper called from setup',
+			`const commit = () => flushSync(); useEffect(() => { commit(); });`,
+		],
+		[
+			'an Effect Event called from setup',
+			`const commit = useEffectEvent(() => flushSync()); useEffect(() => { commit(); });`,
+		],
+		[
+			'a timer that setup starts',
+			`useEffect(() => { const timer = setTimeout(() => flushSync(), 16); return () => clearTimeout(timer); });`,
+		],
+		['a microtask that setup queues', `useEffect(() => { queueMicrotask(() => flushSync()); });`],
+		[
+			'a settled promise callback in setup',
+			`useEffect(() => { Promise.resolve().then(() => flushSync()); });`,
+		],
+		['effect cleanup', `useEffect(() => () => flushSync(() => props.onClose()));`],
+		[
+			'a cleanup helper',
+			`const commit = () => flushSync(); useEffect(() => { return () => { commit(); }; });`,
+		],
+		[
+			'an Effect Event called from cleanup',
+			`const commit = useEffectEvent(() => flushSync()); useEffect(() => () => commit());`,
+		],
+		[
+			'a callback ref',
+			`const ref = (node) => { flushSync(); };`,
+			'<p ref={ref} data-open={open} />',
+		],
+	])('rejects flushSync in %s', (_label, setup, output?: string) => {
+		const source = app(setup, output);
+		rejects(source, FLUSH);
+		expect(errors(source)).toContain(FLUSH);
+	});
+
+	it.each([
+		[
+			'an event handler',
+			'',
+			'<button onClick={() => flushSync(() => setOpen(true))} data-open={open} />',
+		],
+		[
+			'a timer an event handler starts',
+			'',
+			'<button onClick={() => { setTimeout(() => commitNow(() => setOpen(false)), 100); }} data-open={open} />',
+		],
+		[
+			'a pending promise callback an event handler starts',
+			'',
+			'<button onClick={() => { props.animation.finished.then(() => Octane.flushSync(() => setOpen(false))); }} data-open={open} />',
+		],
+		[
+			'an external subscription that setup attaches',
+			`useEffect(() => props.store.subscribe(() => flushSync(() => props.onChange())));`,
+		],
+		[
+			'an interval that setup starts',
+			`useEffect(() => { const id = setInterval(() => flushSync(() => props.onTick()), 100); return () => clearInterval(id); });`,
+		],
+		[
+			'a pending promise callback in setup',
+			`useEffect(() => { let active = true; props.animation.finished.then(() => { if (active) flushSync(() => props.onDone()); }); return () => { active = false; }; });`,
+		],
+		[
+			'a listener that setup attaches and cleanup removes',
+			`useEffect(() => { const close = () => flushSync(() => setOpen(false)); window.addEventListener('blur', close); return () => window.removeEventListener('blur', close); });`,
+		],
+	])('allows flushSync in %s', (_label, setup, output?: string) => {
+		const source = app(setup, output || undefined);
+		accepts(source);
+		expect(errors(source)).toEqual([]);
+	});
+
+	it('checks the updates inside flushSync where its call runs', () => {
+		expect(errors(app(`useEffect(() => { flushSync(() => setOpen(true)); });`))).toEqual([
+			FLUSH,
+			UPDATE,
+		]);
+		// A continuation of pending work needs the same cleanup proof with or without flushSync.
+		expect(
+			errors(
+				app(`useEffect(() => { fetch('/api').then(() => flushSync(() => setOpen(true))); });`),
+			),
+		).toEqual([FETCH]);
+		accepts(
+			app(
+				`useEffect(() => { let active = true; fetch('/api').then(() => { if (active) flushSync(() => setOpen(true)); }); return () => { active = false; }; });`,
+			),
+		);
+	});
+
+	it('keeps state updates in cleanup valid', () => {
+		accepts(app(`useEffect(() => () => setOpen(false));`));
+	});
+
+	it.each([
+		[
+			'commits each finished animation before the next callback runs',
+			`import { flushSync } from 'octane';
+export function useAnimationsFinished(element) {
+  return (fn, signal = null) => {
+    Promise.all(element.getAnimations().map((animation) => animation.finished)).then(() => {
+      if (!signal?.aborted) flushSync(fn);
+    });
+  };
+}`,
+		],
+		[
+			'commits a hover change before the caller continues',
+			`import * as ReactDOM from 'octane';
+export function applyPopupOpenChange(store, nextOpen, isHover) {
+  const changeState = () => store.update({ open: nextOpen });
+  if (isHover) ReactDOM.flushSync(changeState);
+  else changeState();
+}`,
+		],
+	])('allows a module helper that %s', (_label, source) => {
+		expect(() => slotHooks(`"use strong";\n${source}`, '/src/popup.ts')).not.toThrow();
+	});
+
+	it('enforces plain TypeScript custom hooks', () => {
+		const source = `"use strong";
+import { flushSync } from 'octane';
+export function useCommit() {
+  flushSync();
+}`;
+		expect(() => slotHooks(source, '/src/use-commit.ts')).toThrow(FLUSH);
+	});
+
+	it('names where flushSync may run', () => {
+		const { diagnostics } = compileToVolarMappings(
+			app(`useEffect(() => () => flushSync());`),
+			'/src/App.tsrx',
+			{ strong: true },
+		);
+		const error = diagnostics.find((diagnostic) => diagnostic.code === FLUSH);
+		expect(error?.message).toContain('cleanup');
+		expect(error?.message).toContain('event handler');
+		expect(error?.start.line).toBe(6);
+	});
+});
+
 describe('Strong custom-hook state tuples', () => {
 	const app = (hooks: string, setup: string) => `
 import * as Octane from 'octane';

@@ -1625,12 +1625,13 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 				);
 			}
 		},
-		// Callbacks of these calls only defer setup: setup alone decides when they
-		// run, so an update inside them is a setup update, however long the delay.
-		// 'sync' runs the callback immediately; 'yield' runs it after pending
-		// microtasks.
+		// Callbacks of these calls run as part of setup: setup alone decides when
+		// they run, so an update inside them is a setup update, however long the
+		// delay. 'sync' runs the callback immediately; 'yield' runs it after
+		// pending microtasks.
 		defersSetup(node) {
-			if (callNames.get(node) === 'startTransition') return 'sync';
+			const octane = callNames.get(node);
+			if (octane === 'startTransition' || octane === 'flushSync') return 'sync';
 			const callee = unwrap(node.callee);
 			const name = globalFunction(callee) ?? boundScheduler(callee, node.arguments);
 			// A string handler is code the compiler cannot see.
