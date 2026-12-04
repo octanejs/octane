@@ -189,9 +189,10 @@ function renderTag(Tag: string, props: Record<string, any>) {
 		return <img alt="" {...props} key={props.key} />;
 	}
 	// OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: template JSX
-	// replaces `createElement`, which Strong mode rejects. A direct call defers it through a scoped
-	// value, which costs more than `createElement` did: octanejs/octane#3283.
-	return <Tag {...props} key={props.key} />;
+	// replaces `createElement`, which Strong mode rejects. The spread carries `key`, and a direct
+	// call whose JSX spreads only an unreassigned parameter builds the element during the call, as
+	// `createElement` did (octanejs/octane#3283).
+	return <Tag {...props} />;
 }
 
 type RenderFunctionProps<TagName> = TagName extends keyof React.JSX.IntrinsicElements
