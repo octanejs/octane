@@ -2,7 +2,6 @@
 'use client';
 import * as React from 'octane';
 import { useAnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { NOOP, EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { useAnimationsFinished } from '../internals/useAnimationsFinished';
@@ -44,7 +43,7 @@ export function usePopupAutoResize(parameters: UsePopupAutoResizeParameters) {
 		[side, direction],
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Reset the state when the popup is closed.
 		if (!mounted) {
 			restoreAnchoringStylesRef.current = NOOP;

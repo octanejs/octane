@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "9a71a4cf4d10dbc049b4f908871f8e45c1eef9afc7ffca7f76eb1a4172f25b00"
+          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -587,6 +587,45 @@
       "migrationGuidance": "Use effect dependencies and cleanup; depend on visible state and unrelated-consumer isolation instead of absolute active commit counts.",
       "owner": "octane",
       "reviewCondition": "Review if Octane changes layout cascade scheduling or commits updates to unrelated delay-group consumers."
+    },
+    {
+      "id": "strong-shared-layers",
+      "caseIds": [
+        "ordinary:base-ui-strong-shared-layers",
+        "ordinary:base-ui-strong-transition-status",
+        "ordinary:base-ui-strong-anchor-positioning"
+      ],
+      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements and platform checks into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
+      "octaneResult": "The declared shared modules use linked state, layout snapshots, external stores with server snapshots, initial values, and Octane's useLayoutEffect, which the Strong compiler checks.",
+      "rationale": "Base UI's shared layers become Strong so components can follow (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Transitions, positioning, list registration, and labelling keep their upstream results; state that followed a prop now changes in the same render instead of one commit later.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream shared hooks change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-shared-layers",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
+          "fullName": "@octanejs/base-ui — Menu behavior items: roving focus, typeahead and activation arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
+          "sha256": "3ca50b9e8199736fb7de76af7c67a3c568bcfc78751cf51c5a914a80d8880881"
+        },
+        {
+          "id": "ordinary:base-ui-strong-transition-status",
+          "path": "packages/base-ui/tests/collapsible-activity.test.ts",
+          "testName": "lets the animation run on an ordinary reopen that no activity hid",
+          "fullName": "Collapsible.Panel inside <Activity> lets the animation run on an ordinary reopen that no activity hid",
+          "sha256": "3af6ff84bf16a10528be9a0d59b42a56867e3ec3b049c75245a98b559e2844ca"
+        },
+        {
+          "id": "ordinary:base-ui-strong-anchor-positioning",
+          "path": "packages/base-ui/tests/popover.test.ts",
+          "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
+          "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
+          "sha256": "f6adaf016e8d5e2f2aa7863da3f05cf7d07b738d981effc5a8547288bf11a47f"
+        }
+      ]
     }
   ]
 }

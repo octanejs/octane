@@ -1,8 +1,8 @@
 /** @jsxImportSource octane */
 'use client';
+import { useLayoutEffect } from 'octane';
 import { isElement } from '@floating-ui/utils/dom';
 import { useId } from '@octanejs/base-ui-utils/useId';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { PopupTriggerMap } from '../../utils/popups';
 import type { BaseUIChangeEventDetails } from '../../internals/createBaseUIEventDetails';
@@ -56,7 +56,7 @@ export function useFloatingRootContext(options: UseFloatingRootContextOptions): 
 			}),
 	).current;
 
-	useIsoLayoutEffect(() => {
+	useLayoutEffect(() => {
 		const valuesToSync = { open, floatingId } as Pick<
 			State,
 			'open' | 'floatingId' | 'referenceElement' | 'domReferenceElement' | 'floatingElement'

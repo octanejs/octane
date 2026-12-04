@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 
 interface ClosePartContextValue {
@@ -31,7 +30,7 @@ export function useClosePartCount() {
 export function useClosePartRegistration() {
 	const context = React.useContext(ClosePartContext);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return context?.register();
-	}, [context]);
+	});
 }

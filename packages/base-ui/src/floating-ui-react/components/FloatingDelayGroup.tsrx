@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useTimeout, Timeout } from '@octanejs/base-ui-utils/useTimeout';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 
 import { getDelay } from '../hooks/useHoverShared';
 import type { FloatingRootContext, Delay, FloatingContext } from '../types';
@@ -72,7 +71,7 @@ export function FloatingDelayGroup(props: FloatingDelayGroupProps): React.ReactE
 	const currentContextRef = React.useRef(null);
 	const timeout = useTimeout();
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		initialDelayRef.current = delay;
 
 		if (!currentIdRef.current) {
@@ -161,11 +160,11 @@ export function useDelayGroup(
 	const [isInstantPhase, setIsInstantPhase] = React.useState(false);
 	const openRef = React.useRef(open);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		openRef.current = open;
 	}, [open]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		function unset() {
 			currentContextRef.current?.setIsInstantPhase(false);
 			currentIdRef.current = null;
@@ -216,7 +215,7 @@ export function useDelayGroup(
 		store,
 	]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open) {
 			return;
 		}
@@ -253,7 +252,7 @@ export function useDelayGroup(
 		timeout,
 	]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return () => {
 			if (currentIdRef.current === floatingId) {
 				currentContextRef.current = null;

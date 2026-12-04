@@ -3,7 +3,6 @@
 import * as React from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { mergeCleanups } from '@octanejs/base-ui-utils/mergeCleanups';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
@@ -81,7 +80,7 @@ export function useHoverFloatingInteraction(
 		clearSafePolygonPointerEventsMutation(instance);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open) {
 			instance.pointerType = undefined;
 			instance.restTimeoutPending = false;
@@ -94,7 +93,7 @@ export function useHoverFloatingInteraction(
 		return clearPointerEvents;
 	}, [clearPointerEvents]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!enabled) {
 			return undefined;
 		}
