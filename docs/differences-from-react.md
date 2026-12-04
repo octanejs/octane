@@ -778,6 +778,21 @@ element record waits for its render scope. Rendering the function as a
 component, `<Label />`, evaluates its output as part of that component's own
 render.
 
+One exception keeps cheap element helpers as fast as `createElement`. When the
+returned JSX spreads a parameter or local of the function that nothing
+reassigns, and reads nothing else that could run user code, the call builds the
+element instead of deferring it:
+
+```tsx
+function renderTag(Tag: string, props: Record<string, unknown>) {
+  return <Tag {...props} />; // Copies props during the call, as createElement does.
+}
+```
+
+A getter or Proxy trap on the spread object can then run before the element's
+represented provider renders, as it does in React. Context reads in the JSX
+itself, such as `{use(Theme)}`, still defer the whole record.
+
 JSX values remain inspectable element descriptors: `isValidElement`,
 `Children.only`, `cloneElement`, and ordinary `type`/`props`/`children`
 inspection keep their existing contracts. Inspecting a deferred element record

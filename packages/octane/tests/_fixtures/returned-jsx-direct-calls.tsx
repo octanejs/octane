@@ -115,6 +115,28 @@ export function ReassignedValue() {
 	);
 }
 
+export function SpreadValue(props: Record<string, unknown>) {
+	return <span {...props}>{use(ValueContext)}</span>;
+}
+
+export function SpreadTagValue(Tag: string, props: Record<string, unknown>) {
+	return <Tag {...props} />;
+}
+
+let replaceSpreadProps = () => {};
+
+export function replaceSpread() {
+	replaceSpreadProps();
+}
+
+export function ReassignedSpreadValue() {
+	let props: Record<string, unknown> = { 'data-returned': 'reassigned-spread', 'data-count': 1 };
+	replaceSpreadProps = () => {
+		props = { ...props, 'data-count': 2 };
+	};
+	return <span {...props} />;
+}
+
 export function SetupValue() {
 	setupCalls.push('setup');
 	const built = use(ValueContext);
