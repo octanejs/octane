@@ -21,7 +21,8 @@ retained adapted tests are in `tests/upstream/`. The published package contains
 native source, documentation and both MIT notices.
 
 The registration crosswalk accounts for all 235 immutable source registrations:
-146 runtime registrations and 89 type assertions. Execution is verified separately.
+146 runtime registrations and 89 type assertions. The 4 `getReactElementRef`
+runtime registrations are explicit exclusions. Execution is verified separately.
 
 ## Verification
 
@@ -38,7 +39,7 @@ runs the repository's only TypeScript 7, the 7.1 nightly in the `native` catalog
 Pristine and adapted type suites use separate programs.
 
 Native source and adapted type tests pass strict `tsrx-tsc` checks with declaration
-checking enabled. The formal public type gate also passes. All 44 published utility entries and 78 entry/export pairs have consumer assertions.
+checking enabled. The formal public type gate also passes. All 43 published utility entries and 77 entry/export pairs have consumer assertions.
 The export map follows the npm package, so private store/platform files are not public subpaths.
 The gate verifies the npm tarball integrity and installed declaration bytes before
 using them as witnesses for intentional opaque types. New erasure in callbacks,
@@ -49,9 +50,9 @@ The full workspace pack check passes with the current public type and export-map
 changes: 124 tarballs, 1,174 raw TSRX files, and 51 strict installed binding
 consumers, each checked with and without Node ambient types.
 
-The complete pristine and adapted runtime and type lanes pass, including all
-146 runtime cases in each renderer. The complete registration crosswalk and
-installed-package type checks pass. The utilities also run through Base UI's
+The complete pristine and adapted runtime and type lanes pass: all 146 runtime
+cases under React and 142 under Octane, which skips the 4 `getReactElementRef`
+cases. The complete registration crosswalk and installed-package type checks pass. The utilities also run through Base UI's
 complete native browser, SSR, hydration, and interaction suites.
 
 ## Native adaptations
@@ -66,8 +67,11 @@ complete native browser, SSR, hydration, and interaction suites.
   Strong compiler checks: `useStableCallback` publishes through an insertion effect,
   `useValueAsRef` through a layout effect, and `usePreviousValue` uses linked state. The store
   publishes context callbacks at commit, each `useState` subscribes on its own, and
-  `fastComponent` is not exported. `getReactElementRef` and the development-only
-  `StoreInspector` stay outside the declaration until the element-form `render` change.
+  `fastComponent` is not exported. The development-only `StoreInspector` stays outside
+  the declaration.
+- `getReactElementRef` is not exported. Base UI's `render` takes only a function, so
+  nothing reads a ref off an element, and reading one needs `isValidElement`, which
+  Strong mode rejects. Its upstream cases are retained, skipped.
 
 Runtime comparisons for changed menu defaults, Strict Mode callback counts, and
 abandoned derived state live in `packages/base-ui/tests/react-controls/`.
@@ -89,7 +93,6 @@ abandoned derived state live in `packages/base-ui/tests/react-controls/`.
 | `./formatNumber` | `./src/formatNumber.ts` |
 | `./generateId` | `./src/generateId.ts` |
 | `./getDefaultFormSubmitter` | `./src/getDefaultFormSubmitter.ts` |
-| `./getReactElementRef` | `./src/getReactElementRef.ts` |
 | `./inertValue` | `./src/inertValue.ts` |
 | `./isElementDisabled` | `./src/isElementDisabled.ts` |
 | `./isMouseWithinBounds` | `./src/isMouseWithinBounds.ts` |

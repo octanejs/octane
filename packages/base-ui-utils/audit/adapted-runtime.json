@@ -204,26 +204,6 @@
       "fullName": "getDefaultFormSubmitter supports input submitters from form.elements and ignores non-submit controls"
     },
     {
-      "id": "runtime:079b5d31ea883db1",
-      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
-      "fullName": "getReactElementRef returns null for a fragment"
-    },
-    {
-      "id": "runtime:aee75cda4992f202",
-      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
-      "fullName": "getReactElementRef returns null for an element without a ref"
-    },
-    {
-      "id": "runtime:66b1ceeef0029044",
-      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
-      "fullName": "getReactElementRef returns null when not provided a React element"
-    },
-    {
-      "id": "runtime:8e79457a6289140d",
-      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
-      "fullName": "getReactElementRef returns the ref of a React element"
-    },
-    {
       "id": "runtime:712874b7f1f70913",
       "file": "packages/base-ui-utils/tests/upstream/src/mergeCleanups.test.ts",
       "fullName": "mergeCleanups calls each cleanup in order and skips empty values"
@@ -759,5 +739,34 @@
       "fullName": "usePrevious should work with primitive values"
     }
   ],
-  "skippedTests": []
+  "skippedTests": [
+    {
+      "id": "runtime:079b5d31ea883db1",
+      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
+      "fullName": "getReactElementRef returns null for a fragment",
+      "mode": "skip",
+      "rationale": "The pinned suite registers this case as skip during collection."
+    },
+    {
+      "id": "runtime:aee75cda4992f202",
+      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
+      "fullName": "getReactElementRef returns null for an element without a ref",
+      "mode": "skip",
+      "rationale": "The pinned suite registers this case as skip during collection."
+    },
+    {
+      "id": "runtime:66b1ceeef0029044",
+      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
+      "fullName": "getReactElementRef returns null when not provided a React element",
+      "mode": "skip",
+      "rationale": "The pinned suite registers this case as skip during collection."
+    },
+    {
+      "id": "runtime:8e79457a6289140d",
+      "file": "packages/base-ui-utils/tests/upstream/src/getReactElementRef.test.tsx",
+      "fullName": "getReactElementRef returns the ref of a React element",
+      "mode": "skip",
+      "rationale": "The pinned suite registers this case as skip during collection."
+    }
+  ]
 }

@@ -1,7 +1,23 @@
 diff --git a/tests/upstream/src/getReactElementRef.test.tsx b/tests/upstream/src/getReactElementRef.test.tsx
 --- a/tests/upstream/src/getReactElementRef.test.tsx
 +++ b/tests/upstream/src/getReactElementRef.test.tsx
-@@ -14,7 +14,7 @@ describe('getReactElementRef', () => {
+@@ -1,9 +1,13 @@
+ /** @jsxImportSource octane */
+ import { expect, describe, it } from 'vitest';
+ import * as React from 'octane';
+-import { getReactElementRef } from './getReactElementRef';
+ 
+-describe('getReactElementRef', () => {
++// OCTANE DIVERGENCE[element-ref-helper][ordinary:base-ui-utils-element-ref-helper]: the package does not export
++// getReactElementRef. Base UI's `render` takes only a function, so nothing reads a ref off an element.
++// The upstream cases are retained, skipped, as an attributed disposition.
++declare function getReactElementRef(element: unknown): unknown;
++
++describe.skip('getReactElementRef', () => {
+   it('returns null when not provided a React element', () => {
+     expect(getReactElementRef(false)).toBe(null);
+     expect(getReactElementRef(undefined)).toBe(null);
+@@ -14,7 +18,7 @@ describe('getReactElementRef', () => {
    });
  
    it('returns the ref of a React element', () => {

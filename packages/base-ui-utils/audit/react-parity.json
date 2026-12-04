@@ -25,8 +25,8 @@
     }
   },
   "adaptedRuntimeSummary": {
-    "inventoryEntries": 146,
-    "uniqueIdentities": 146,
+    "inventoryEntries": 142,
+    "uniqueIdentities": 142,
     "duplicateEntriesWithinLanes": 0,
     "identitiesSharedAcrossLanes": 0
   },
@@ -72,7 +72,7 @@
         {
           "path": "packages/base-ui-utils/audit/parity-policy.json",
           "role": "support",
-          "sha256": "320f3f8b20d1b578698a2f9bac5bf6b113e5211fb5a1459ccbe77a63d868139a"
+          "sha256": "066d1d406e4bc6f655967640087731782f1d2b8384eb92c4b6c3b229dfe599a4"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -118,7 +118,7 @@
       "environment": "workspace-node",
       "project": "base-ui-utils-adapted",
       "evidenceOrigin": "upstream-suite",
-      "notes": "Requires 146 passes in the adapted Octane unit environment. The same report must contain exactly 0 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "notes": "Requires 142 passes in the adapted Octane unit environment. The same report must contain exactly 4 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/base-ui-utils/audit/adapted-runtime.json"
@@ -127,7 +127,7 @@
         {
           "path": "packages/base-ui-utils/audit/adapted-runtime.json",
           "role": "support",
-          "sha256": "bb14bce0058caa06cf4cb32c0e21c8843759c3e0ca3d82614f6af403e256dd60"
+          "sha256": "72d9a74202a0ef8f958ba734ee48d3878370014235cddc2d545363a7fd88bd5a"
         },
         {
           "path": "packages/base-ui-utils/audit/upstream.lock.json",
@@ -142,7 +142,7 @@
         {
           "path": "packages/base-ui-utils/audit/parity-policy.json",
           "role": "support",
-          "sha256": "320f3f8b20d1b578698a2f9bac5bf6b113e5211fb5a1459ccbe77a63d868139a"
+          "sha256": "066d1d406e4bc6f655967640087731782f1d2b8384eb92c4b6c3b229dfe599a4"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -277,7 +277,7 @@
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
           "testName": "attaches and cleans up recursive refs passed as a component prop",
           "fullName": "attaches and cleans up recursive refs passed as a component prop",
-          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
+          "sha256": "e8218caad90fdcf8312d640183a8b4516d52ac3d4c9fccc45ea8982ea2f87228"
         }
       ]
     },
@@ -298,7 +298,7 @@
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
           "testName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code",
           "fullName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code",
-          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
+          "sha256": "e8218caad90fdcf8312d640183a8b4516d52ac3d4c9fccc45ea8982ea2f87228"
         }
       ]
     },
@@ -340,7 +340,7 @@
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
           "testName": "keeps helper callbacks stable while they read the latest committed values",
           "fullName": "keeps helper callbacks stable while they read the latest committed values",
-          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
+          "sha256": "e8218caad90fdcf8312d640183a8b4516d52ac3d4c9fccc45ea8982ea2f87228"
         },
         {
           "id": "ordinary:base-ui-utils-strong-store",
@@ -348,6 +348,27 @@
           "testName": "syncs props and publishes context callbacks before descendants commit",
           "fullName": "syncs props and publishes context callbacks before descendants commit",
           "sha256": "6f9dc82d4e56e8d8fd135ce29e2b96774dbcdc529c7972547b8fef2142ba69eb"
+        }
+      ]
+    },
+    {
+      "id": "element-ref-helper",
+      "caseIds": ["ordinary:base-ui-utils-element-ref-helper"],
+      "upstreamResult": "`getReactElementRef` returns a React element's ref, read from `element.props.ref` in React 19 and `element.ref` before it, and `null` for anything that is not an element.",
+      "octaneResult": "The package does not export `getReactElementRef`. Base UI's `render` takes only a function, so no Base UI code reads a ref off an element.",
+      "rationale": "Reading a ref off an element needs `isValidElement`, which Strong mode rejects, and the helper's only caller, the element form of Base UI's `render`, was removed (octanejs/octane#3259, decision D1).",
+      "classification": "api-surface",
+      "consumerImpact": "Importing `@octanejs/base-ui-utils/getReactElementRef` fails to resolve.",
+      "migrationGuidance": "Pass a ref as a prop instead of reading it off an element. Code that still inspects an element reads `element.props.ref`, where Octane keeps an element's ref.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode admits inspecting a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-element-ref-helper",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "publishes no element ref helper",
+          "fullName": "publishes no element ref helper",
+          "sha256": "e8218caad90fdcf8312d640183a8b4516d52ac3d4c9fccc45ea8982ea2f87228"
         }
       ]
     }
