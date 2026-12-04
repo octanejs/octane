@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/popover/popup/PopoverPopup.test.tsx b/tests/upstream/src/popover/popup/PopoverPopup.test.tsx
 --- a/tests/upstream/src/popover/popup/PopoverPopup.test.tsx
 +++ b/tests/upstream/src/popover/popup/PopoverPopup.test.tsx
-@@ -656,7 +656,7 @@ describe('<Popover.Popup />', () => {
+@@ -656,12 +656,12 @@ describe('<Popover.Popup />', () => {
    });
  
    describe('inside a toolbar', () => {
@@ -10,3 +10,9 @@ diff --git a/tests/upstream/src/popover/popup/PopoverPopup.test.tsx b/tests/upst
        return (
          <Toolbar.Root>
            <Toolbar.Button>First</Toolbar.Button>
+           <Popover.Root>
+-            <Toolbar.Button render={<Popover.Trigger />}>Open</Toolbar.Button>
++            <Toolbar.Button render={(props) => <Popover.Trigger {...props} />}>Open</Toolbar.Button>
+             <Popover.Portal>
+               <Popover.Positioner>
+                 <Popover.Popup>{children}</Popover.Popup>

@@ -10,6 +10,15 @@ diff --git a/tests/upstream/src/navigation-menu/root/NavigationMenuRoot.test.tsx
    const { children } = props;
    return (
      <NavigationMenu.Root>
+@@ -1176,7 +1176,7 @@ describe('<NavigationMenu.Root />', () => {
+     it('scopes safePolygon pointer events to the document for a custom list element', async () => {
+       await render(
+         <NavigationMenu.Root>
+-          <NavigationMenu.List render={<div data-testid="custom-list" />}>
++          <NavigationMenu.List render={(props) => <div {...props} data-testid="custom-list" />}>
+             <NavigationMenu.Item value="item">
+               <NavigationMenu.Trigger>Trigger 1</NavigationMenu.Trigger>
+               <NavigationMenu.Content>Content 1</NavigationMenu.Content>
 @@ -2015,7 +2015,7 @@ describe('<NavigationMenu.Root />', () => {
  
    describe('prop: actionsRef', () => {

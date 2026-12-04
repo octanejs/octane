@@ -1,6 +1,33 @@
 diff --git a/tests/upstream/src/combobox/item/ComboboxItem.test.tsx b/tests/upstream/src/combobox/item/ComboboxItem.test.tsx
 --- a/tests/upstream/src/combobox/item/ComboboxItem.test.tsx
 +++ b/tests/upstream/src/combobox/item/ComboboxItem.test.tsx
+@@ -346,7 +346,7 @@ describe('<Combobox.Item />', () => {
+                 <Combobox.List>
+                   <Combobox.Item
+                     value="one"
+-                    render={<a href="/somewhere" />}
++                    render={(props) => <a {...props} href="/somewhere" />}
+                     data-testid="link-one"
+                   >
+                     one
+@@ -376,7 +376,7 @@ describe('<Combobox.Item />', () => {
+             <Combobox.Positioner>
+               <Combobox.Popup>
+                 <Combobox.List>
+-                  <Combobox.Item value="one" render={<a href="#section" />} data-testid="link-hash">
++                  <Combobox.Item value="one" render={(props) => <a {...props} href="#section" />} data-testid="link-hash">
+                     one
+                   </Combobox.Item>
+                   <Combobox.Item value="two">two</Combobox.Item>
+@@ -404,7 +404,7 @@ describe('<Combobox.Item />', () => {
+             <Combobox.Positioner>
+               <Combobox.Popup>
+                 <Combobox.List>
+-                  <Combobox.Item value="one" render={<a />} data-testid="anchor-no-href">
++                  <Combobox.Item value="one" render={(props) => <a {...props} />} data-testid="anchor-no-href">
+                     one
+                   </Combobox.Item>
+                   <Combobox.Item value="two">two</Combobox.Item>
 @@ -624,10 +624,10 @@ describe('<Combobox.Item />', () => {
        const items = ['apple', 'apricot', 'avocado'];
        const renderSpy = vi.fn();

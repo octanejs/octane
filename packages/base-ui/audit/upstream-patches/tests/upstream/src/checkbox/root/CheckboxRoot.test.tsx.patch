@@ -80,6 +80,24 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.test.tsx b/tests/upst
          );
  
          const control = getLabelControl(nativeButton);
+@@ -164,7 +150,7 @@ describe('<Checkbox.Root />', () => {
+       const handleParentClick = vi.fn();
+       await render(
+         <div onClick={handleParentClick}>
+-          <Checkbox.Root nativeButton render={<button />} data-testid="checkbox" />
++          <Checkbox.Root nativeButton render={(props) => <button {...props} />} data-testid="checkbox" />
+         </div>,
+       );
+ 
+@@ -180,7 +166,7 @@ describe('<Checkbox.Root />', () => {
+         <div onClick={handleParentClick}>
+           <Checkbox.Root
+             nativeButton
+-            render={<button />}
++            render={(props) => <button {...props} />}
+             data-testid="checkbox"
+             onClick={(event) => event.stopPropagation()}
+           />
 @@ -308,7 +294,10 @@ describe('<Checkbox.Root />', () => {
        await user.keyboard('{/Shift}');
  
@@ -92,6 +110,24 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.test.tsx b/tests/upst
      });
  
      it('should update its state if the underlying input is toggled', async () => {
+@@ -627,7 +616,7 @@ describe('<Checkbox.Root />', () => {
+             Toggle
+           </label>
+ 
+-          <Checkbox.Root id="myCheckbox" nativeButton render={<button />} />
++          <Checkbox.Root id="myCheckbox" nativeButton render={(props) => <button {...props} />} />
+         </div>,
+       );
+ 
+@@ -677,7 +666,7 @@ describe('<Checkbox.Root />', () => {
+     it('assigns a root id to a valueless native button in a parent checkbox group', async () => {
+       await render(
+         <CheckboxGroup allValues={['one']}>
+-          <Checkbox.Root nativeButton render={<button />} />
++          <Checkbox.Root nativeButton render={(props) => <button {...props} />} />
+         </CheckboxGroup>,
+       );
+ 
 @@ -781,7 +770,7 @@ describe('<Checkbox.Root />', () => {
          const formData = new FormData(event.currentTarget);
          return {
@@ -121,7 +157,7 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.test.tsx b/tests/upst
        });
  
        const { user } = await render(
-@@ -909,7 +900,7 @@ describe('<Checkbox.Root />', () => {
+@@ -909,14 +900,14 @@ describe('<Checkbox.Root />', () => {
        async () => {
          const submitSpy = vi.fn((event) => {
            event.preventDefault();
@@ -130,6 +166,14 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.test.tsx b/tests/upst
          });
          const submitClickSpy = vi.fn();
  
+         const { user } = await render(
+           <Form onSubmit={submitSpy}>
+             <Field.Root name="test-checkbox">
+-              <Checkbox.Root render={<button />} nativeButton />
++              <Checkbox.Root render={(props) => <button {...props} />} nativeButton />
+             </Field.Root>
+             <button type="submit" onClick={submitClickSpy}>
+               Submit
 @@ -1028,7 +1019,7 @@ describe('<Checkbox.Root />', () => {
        async () => {
          const submitSpy = vi.fn((event) => {
@@ -139,3 +183,12 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.test.tsx b/tests/upst
          });
  
          const { user } = await render(
+@@ -1772,7 +1763,7 @@ describe('<Checkbox.Root />', () => {
+   });
+ 
+   it('can render a native button', async () => {
+-    const { container, user } = await render(<Checkbox.Root render={<button />} nativeButton />);
++    const { container, user } = await render(<Checkbox.Root render={(props) => <button {...props} />} nativeButton />);
+ 
+     const checkbox = screen.getByRole('checkbox');
+     expect(checkbox).toHaveAttribute('aria-checked', 'false');

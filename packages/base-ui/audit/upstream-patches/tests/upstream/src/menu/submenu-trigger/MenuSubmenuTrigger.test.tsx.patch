@@ -1,0 +1,30 @@
+diff --git a/tests/upstream/src/menu/submenu-trigger/MenuSubmenuTrigger.test.tsx b/tests/upstream/src/menu/submenu-trigger/MenuSubmenuTrigger.test.tsx
+--- a/tests/upstream/src/menu/submenu-trigger/MenuSubmenuTrigger.test.tsx
++++ b/tests/upstream/src/menu/submenu-trigger/MenuSubmenuTrigger.test.tsx
+@@ -291,7 +291,7 @@ describe('<Menu.SubmenuTrigger />', () => {
+                 <Menu.SubmenuRoot>
+                   <Menu.SubmenuTrigger
+                     nativeButton
+-                    render={<button type="button" disabled={true} />}
++                    render={(props) => <button {...props} type="button" disabled={true} />}
+                   >
+                     Open submenu
+                   </Menu.SubmenuTrigger>
+@@ -326,7 +326,7 @@ describe('<Menu.SubmenuTrigger />', () => {
+                     <Menu.SubmenuRoot>
+                       <Menu.SubmenuTrigger
+                         nativeButton
+-                        render={<button type="button" disabled={true} />}
++                        render={(props) => <button {...props} type="button" disabled={true} />}
+                       >
+                         Open submenu
+                       </Menu.SubmenuTrigger>
+@@ -362,7 +362,7 @@ describe('<Menu.SubmenuTrigger />', () => {
+                   <Menu.SubmenuRoot>
+                     <Menu.SubmenuTrigger
+                       nativeButton
+-                      render={<button type="button" disabled={true} />}
++                      render={(props) => <button {...props} type="button" disabled={true} />}
+                     >
+                       Open submenu
+                     </Menu.SubmenuTrigger>

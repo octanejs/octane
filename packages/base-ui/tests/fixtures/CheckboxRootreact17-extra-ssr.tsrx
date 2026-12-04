@@ -13,7 +13,7 @@ export function CheckboxRootreact17ExtraFixture1({ nativeButton }: { nativeButto
 						value="fuji"
 						data-testid="fuji"
 						nativeButton={nativeButton}
-						render={nativeButton ? <button /> : undefined}
+						render={nativeButton ? (props) => <button {...props} /> : undefined}
 					/>
 				</Field.Item>
 			</CheckboxGroup>

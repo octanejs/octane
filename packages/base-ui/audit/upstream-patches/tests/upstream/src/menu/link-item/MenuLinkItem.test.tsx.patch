@@ -1,0 +1,25 @@
+diff --git a/tests/upstream/src/menu/link-item/MenuLinkItem.test.tsx b/tests/upstream/src/menu/link-item/MenuLinkItem.test.tsx
+--- a/tests/upstream/src/menu/link-item/MenuLinkItem.test.tsx
++++ b/tests/upstream/src/menu/link-item/MenuLinkItem.test.tsx
+@@ -42,8 +42,8 @@ describe('<Menu.LinkItem />', () => {
+             <Menu.Portal>
+               <Menu.Positioner>
+                 <Menu.Popup>
+-                  <Menu.LinkItem render={<Link to="/" />}>link 1</Menu.LinkItem>
+-                  <Menu.LinkItem render={<Link to="/two" />}>link 2</Menu.LinkItem>
++                  <Menu.LinkItem render={(props) => <Link {...props} to="/" />}>link 1</Menu.LinkItem>
++                  <Menu.LinkItem render={(props) => <Link {...props} to="/two" />}>link 2</Menu.LinkItem>
+                 </Menu.Popup>
+               </Menu.Positioner>
+             </Menu.Portal>
+@@ -132,8 +132,8 @@ describe('<Menu.LinkItem />', () => {
+               <Menu.Portal>
+                 <Menu.Positioner>
+                   <Menu.Popup>
+-                    <Menu.LinkItem render={<Link to="/" />}>Item One</Menu.LinkItem>
+-                    <Menu.LinkItem render={<Link to="/two" />}>Item Two</Menu.LinkItem>
++                    <Menu.LinkItem render={(props) => <Link {...props} to="/" />}>Item One</Menu.LinkItem>
++                    <Menu.LinkItem render={(props) => <Link {...props} to="/two" />}>Item Two</Menu.LinkItem>
+                   </Menu.Popup>
+                 </Menu.Positioner>
+               </Menu.Portal>

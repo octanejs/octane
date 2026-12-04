@@ -76,3 +76,21 @@ diff --git a/tests/upstream/src/radio-group/RadioGroup.test.tsx b/tests/upstream
  
        function App() {
          const [disabled, setDisabled] = React.useState(true);
+@@ -1253,7 +1256,7 @@ describe('<RadioGroup />', () => {
+     it('labels the radio group from the fieldset legend', async () => {
+       await render(
+         <Field.Root name="test">
+-          <Fieldset.Root render={<RadioGroup />}>
++          <Fieldset.Root render={(props) => <RadioGroup {...props} />}>
+             <Fieldset.Legend>Legend</Fieldset.Legend>
+             <Field.Item>
+               <Radio.Root value="a" />
+@@ -1285,7 +1288,7 @@ describe('<RadioGroup />', () => {
+             <span id="explicit-label">Explicit label</span>
+             <Field.Root name="choice">
+               {showFieldLabel && (
+-                <Field.Label key={fieldLabel} id={fieldLabel} render={<span />} nativeLabel={false}>
++                <Field.Label key={fieldLabel} id={fieldLabel} render={(props) => <span {...props} />} nativeLabel={false}>
+                   Field label
+                 </Field.Label>
+               )}

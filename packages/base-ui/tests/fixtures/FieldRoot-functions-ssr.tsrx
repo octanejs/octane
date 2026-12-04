@@ -16,7 +16,7 @@ export function FieldRootHydrationFixture1() {
 	return (
 		<React.Fragment>
 			<Field.Root>
-				<Field.Label nativeLabel={false} render={<div />} data-testid="label">
+				<Field.Label nativeLabel={false} render={(props) => <div {...props} />} data-testid="label">
 					Label
 				</Field.Label>
 				{showSelect ? (
@@ -43,7 +43,11 @@ export function FieldRootHydrationFixture2() {
 		<React.Fragment>
 			<Field.Root>
 				{showLabel ? (
-					<Field.Label nativeLabel={false} render={<div />} data-testid="label">
+					<Field.Label
+						nativeLabel={false}
+						render={(props) => <div {...props} />}
+						data-testid="label"
+					>
 						Label
 					</Field.Label>
 				) : null}

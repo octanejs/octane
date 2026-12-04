@@ -17,3 +17,30 @@ diff --git a/tests/upstream/src/toolbar/input/ToolbarInput.test.tsx b/tests/upst
        );
      },
    }));
+@@ -262,7 +262,7 @@ describe('<Toolbar.Input />', () => {
+         <Toolbar.Root>
+           <NumberField.Root>
+             <NumberField.Group>
+-              <Toolbar.Input render={<NumberField.Input />} />
++              <Toolbar.Input render={(props) => <NumberField.Input {...props} />} />
+             </NumberField.Group>
+           </NumberField.Root>
+         </Toolbar.Root>,
+@@ -278,7 +278,7 @@ describe('<Toolbar.Input />', () => {
+           <NumberField.Root min={1} max={10} defaultValue={5} onValueChange={onValueChange}>
+             <NumberField.Group>
+               <NumberField.Decrement />
+-              <Toolbar.Input render={<NumberField.Input />} />
++              <Toolbar.Input render={(props) => <NumberField.Input {...props} />} />
+               <NumberField.Increment />
+             </NumberField.Group>
+           </NumberField.Root>
+@@ -307,7 +307,7 @@ describe('<Toolbar.Input />', () => {
+           <NumberField.Root min={1} max={10} defaultValue={5} onValueChange={onValueChange}>
+             <NumberField.Group>
+               <NumberField.Decrement />
+-              <Toolbar.Input disabled render={<NumberField.Input />} />
++              <Toolbar.Input disabled render={(props) => <NumberField.Input {...props} />} />
+               <NumberField.Increment />
+             </NumberField.Group>
+           </NumberField.Root>

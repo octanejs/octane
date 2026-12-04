@@ -6,6 +6,7 @@ diff --git a/tests/upstream/src/field/control/FieldControl.spec.tsx b/tests/upst
  
  function App() {
 -  const ref = React.useRef<HTMLTextAreaElement>(null);
+-  return <Field.Control ref={ref} render={<textarea />} />;
 +  const ref = React.useRef<HTMLTextAreaElement | null>(null);
-   return <Field.Control ref={ref} render={<textarea />} />;
++  return <Field.Control ref={ref} render={(props) => <textarea {...props} />} />;
  }

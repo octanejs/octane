@@ -15,6 +15,27 @@ diff --git a/tests/upstream/src/menu/item/MenuItem.test.tsx b/tests/upstream/src
        const { renderSpy, state, ...other } = props;
        renderSpy();
        return <li {...other} ref={ref} />;
+@@ -123,16 +123,16 @@ describe('<Menu.Item />', () => {
+         <Menu.Portal>
+           <Menu.Positioner>
+             <Menu.Popup>
+-              <Menu.Item render={<LoggingRoot renderSpy={renderItem1Spy} />} id="item-1">
++              <Menu.Item render={(props) => <LoggingRoot {...props} renderSpy={renderItem1Spy} />} id="item-1">
+                 1
+               </Menu.Item>
+-              <Menu.Item render={<LoggingRoot renderSpy={renderItem2Spy} />} id="item-2">
++              <Menu.Item render={(props) => <LoggingRoot {...props} renderSpy={renderItem2Spy} />} id="item-2">
+                 2
+               </Menu.Item>
+-              <Menu.Item render={<LoggingRoot renderSpy={renderItem3Spy} />} id="item-3">
++              <Menu.Item render={(props) => <LoggingRoot {...props} renderSpy={renderItem3Spy} />} id="item-3">
+                 3
+               </Menu.Item>
+-              <Menu.Item render={<LoggingRoot renderSpy={renderItem4Spy} />} id="item-4">
++              <Menu.Item render={(props) => <LoggingRoot {...props} renderSpy={renderItem4Spy} />} id="item-4">
+                 4
+               </Menu.Item>
+             </Menu.Popup>
 @@ -155,17 +155,17 @@ describe('<Menu.Item />', () => {
  
      await user.keyboard('{ArrowDown}'); // highlights '2'
@@ -36,3 +57,12 @@ diff --git a/tests/upstream/src/menu/item/MenuItem.test.tsx b/tests/upstream/src
        },
        { timeout: 1000 },
      );
+@@ -274,7 +274,7 @@ describe('<Menu.Item />', () => {
+             <Menu.Positioner>
+               <Menu.Popup>
+                 <Menu.Item>1</Menu.Item>
+-                <Menu.Item nativeButton render={<button type="button" disabled />}>
++                <Menu.Item nativeButton render={(props) => <button {...props} type="button" disabled />}>
+                   2
+                 </Menu.Item>
+                 <Menu.Item>3</Menu.Item>

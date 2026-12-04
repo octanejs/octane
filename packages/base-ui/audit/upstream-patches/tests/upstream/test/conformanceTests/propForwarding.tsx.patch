@@ -1,0 +1,29 @@
+diff --git a/tests/upstream/test/conformanceTests/propForwarding.tsx b/tests/upstream/test/conformanceTests/propForwarding.tsx
+--- a/tests/upstream/test/conformanceTests/propForwarding.tsx
++++ b/tests/upstream/test/conformanceTests/propForwarding.tsx
+@@ -7,6 +7,7 @@ import type {
+   ConformantComponentProps,
+   BaseUiConformanceTestsOptions,
+ } from '../describeConformance';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ 
+ export function testPropForwarding(
+   element: React.ReactElement<ConformantComponentProps>,
+@@ -68,7 +69,7 @@ export function testPropForwarding(
+ 
+       await render(
+         React.cloneElement(element, {
+-          render: <Element data-testid="custom-root" />,
++          render: (props) => <Element {...props} data-testid="custom-root" />,
+           ...otherProps,
+         }),
+       );
+@@ -115,7 +116,7 @@ export function testPropForwarding(
+     it('forwards the custom `style` attribute defined on the render function', async () => {
+       await render(
+         React.cloneElement(element, {
+-          render: <Element style={{ color: 'green' }} data-testid="custom-root" />,
++          render: (props) => <Element {...mergeProps(props, { style: { color: 'green' }, "data-testid": "custom-root" })} />,
+           ...(button && { nativeButton }),
+         }),
+       );

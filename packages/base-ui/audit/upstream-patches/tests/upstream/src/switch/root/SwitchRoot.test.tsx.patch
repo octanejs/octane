@@ -13,6 +13,24 @@ diff --git a/tests/upstream/src/switch/root/SwitchRoot.test.tsx b/tests/upstream
      });
  
      it('does not change state when canceled via a root click', async () => {
+@@ -289,7 +292,7 @@ describe('<Switch.Root />', () => {
+       const handleParentClick = vi.fn();
+       await render(
+         <div onClick={handleParentClick}>
+-          <Switch.Root nativeButton render={<button />} />
++          <Switch.Root nativeButton render={(props) => <button {...props} />} />
+         </div>,
+       );
+ 
+@@ -305,7 +308,7 @@ describe('<Switch.Root />', () => {
+         <div onClick={handleParentClick}>
+           <Switch.Root
+             nativeButton
+-            render={<button />}
++            render={(props) => <button {...props} />}
+             onClick={(event) => event.stopPropagation()}
+           />
+         </div>,
 @@ -402,7 +405,7 @@ describe('<Switch.Root />', () => {
  
    describe('prop: inputRef', () => {
@@ -22,3 +40,39 @@ diff --git a/tests/upstream/src/switch/root/SwitchRoot.test.tsx b/tests/upstream
        await render(<Switch.Root inputRef={inputRef} />);
        const internalInput = screen.getByRole('checkbox', { hidden: true });
  
+@@ -509,7 +512,7 @@ describe('<Switch.Root />', () => {
+             Toggle
+           </label>
+ 
+-          <Switch.Root id="mySwitch" nativeButton render={<button />} />
++          <Switch.Root id="mySwitch" nativeButton render={(props) => <button {...props} />} />
+         </div>,
+       );
+ 
+@@ -1232,7 +1235,7 @@ describe('<Switch.Root />', () => {
+           await render(
+             <Field.Root>
+               <Field.Label data-testid="label">OK</Field.Label>
+-              <Switch.Root render={<span />} nativeButton={false} />
++              <Switch.Root render={(props) => <span {...props} />} nativeButton={false} />
+             </Field.Root>,
+           );
+ 
+@@ -1247,7 +1250,7 @@ describe('<Switch.Root />', () => {
+         it('when rendering a non-native label', async () => {
+           await render(
+             <Field.Root>
+-              <Field.Label data-testid="label" render={<span />} nativeLabel={false}>
++              <Field.Label data-testid="label" render={(props) => <span {...props} />} nativeLabel={false}>
+                 <Switch.Root data-testid="button" />
+               </Field.Label>
+             </Field.Root>,
+@@ -1289,7 +1292,7 @@ describe('<Switch.Root />', () => {
+   });
+ 
+   it('can render a native button', async () => {
+-    const { container, user } = await render(<Switch.Root render={<button />} nativeButton />);
++    const { container, user } = await render(<Switch.Root render={(props) => <button {...props} />} nativeButton />);
+ 
+     const switchEl = screen.getByRole('switch');
+     expect(switchEl).toHaveAttribute('aria-checked', 'false');

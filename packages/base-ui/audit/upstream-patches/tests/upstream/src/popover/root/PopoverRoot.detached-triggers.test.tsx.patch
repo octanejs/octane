@@ -15,3 +15,21 @@ diff --git a/tests/upstream/src/popover/root/PopoverRoot.detached-triggers.test.
      const staleRef = React.useRef(forwardedRef).current;
      return <button key={nodeKey} {...props} ref={staleRef} />;
    });
+@@ -73,7 +72,7 @@ describe('<Popover.Root />', () => {
+             // Forces the handoff path: without a close delay the popup just closes and reopens,
+             // which works even when the trigger is registered on the wrong store.
+             closeDelay={100}
+-            render={<StaleRefButton />}
++            render={(props) => <StaleRefButton {...props} />}
+           >
+             Trigger {payload}
+           </Popover.Trigger>
+@@ -119,7 +118,7 @@ describe('<Popover.Root />', () => {
+             handle={handle}
+             id="trigger"
+             payload={1}
+-            render={<StaleRefButton nodeKey={nodeKey} />}
++            render={(props) => <StaleRefButton {...props} nodeKey={nodeKey} />}
+           >
+             Trigger
+           </Popover.Trigger>

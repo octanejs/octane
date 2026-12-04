@@ -488,6 +488,7 @@
       "type": "registry:ui",
       "title": "Pagination",
       "dependencies": [
+        "@octanejs/base-ui@0.1.83",
         "@octanejs/lucide@0.1.75",
         "cn"
       ],
@@ -625,6 +626,7 @@
       "type": "registry:ui",
       "title": "Sidebar",
       "dependencies": [
+        "@octanejs/base-ui@0.1.83",
         "@octanejs/lucide@0.1.75",
         "class-variance-authority",
         "cn"

@@ -1,6 +1,51 @@
 diff --git a/tests/upstream/src/menu/root/MenuRoot.test.tsx b/tests/upstream/src/menu/root/MenuRoot.test.tsx
 --- a/tests/upstream/src/menu/root/MenuRoot.test.tsx
 +++ b/tests/upstream/src/menu/root/MenuRoot.test.tsx
+@@ -417,7 +417,7 @@ describe('<Menu.Root />', () => {
+               key="banana"
+               data-testid="item-banana"
+               nativeButton
+-              render={<button type="button" disabled />}
++              render={(props) => <button {...props} type="button" disabled />}
+             >
+               Banana
+             </Menu.Item>,
+@@ -873,7 +873,7 @@ describe('<Menu.Root />', () => {
+         const { user } = await render(
+           <TestMenu
+             rootProps={{ onOpenChange }}
+-            triggerProps={{ render: <button id="custom-trigger" /> }}
++            triggerProps={{ render: (props) => <button {...props} id="custom-trigger" /> }}
+             submenuTriggerProps={{ openOnHover: false }}
+           />,
+         );
+@@ -1129,7 +1129,7 @@ describe('<Menu.Root />', () => {
+                     <Menu.Item>Item 1</Menu.Item>
+                     <Dialog.Root>
+                       <Menu.Item
+-                        render={<Dialog.Trigger />}
++                        render={(props) => <Dialog.Trigger {...props} />}
+                         closeOnClick={false}
+                         nativeButton
+                         data-testid="dialog-trigger"
+@@ -1200,7 +1200,7 @@ describe('<Menu.Root />', () => {
+                       <Menu.Item>Item 1</Menu.Item>
+                       <AlertDialog.Root>
+                         <Menu.Item
+-                          render={<AlertDialog.Trigger />}
++                          render={(props) => <AlertDialog.Trigger {...props} />}
+                           closeOnClick={false}
+                           nativeButton
+                           data-testid="alert-dialog-trigger"
+@@ -1263,7 +1263,7 @@ describe('<Menu.Root />', () => {
+                       <Menu.Item>Item 1</Menu.Item>
+                       <Dialog.Root>
+                         <Menu.Item
+-                          render={<Dialog.Trigger render={<div />} nativeButton={false} />}
++                          render={(props) => <Dialog.Trigger {...props} render={(props) => <div {...props} />} nativeButton={false} />}
+                           closeOnClick={false}
+                           data-testid="dialog-trigger"
+                         >
 @@ -2016,7 +2016,8 @@ describe('<Menu.Root />', () => {
            expect(screen.queryByTestId('menu')).not.toBe(null);
          });

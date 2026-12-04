@@ -15,3 +15,42 @@ diff --git a/tests/upstream/src/tabs/tab/TabsTab.test.tsx b/tests/upstream/src/t
    const internalRef = React.useRef<HTMLAnchorElement>(null);
  
    // Deliberately recreate the merged host ref on every render.
+@@ -36,10 +36,10 @@ describe('<Tabs.Tab />', () => {
+       const { user } = await render(
+         <Tabs.Root defaultValue="overview">
+           <Tabs.List>
+-            <Tabs.Tab nativeButton={false} render={<a href="#overview" />} value="overview">
++            <Tabs.Tab nativeButton={false} render={(props) => <a {...props} href="#overview" />} value="overview">
+               Overview
+             </Tabs.Tab>
+-            <Tabs.Tab nativeButton={false} render={<a href="#details" />} value="details">
++            <Tabs.Tab nativeButton={false} render={(props) => <a {...props} href="#details" />} value="details">
+               Details
+             </Tabs.Tab>
+           </Tabs.List>
+@@ -62,7 +62,7 @@ describe('<Tabs.Tab />', () => {
+         <MemoryRouter>
+           <Tabs.Root defaultValue="overview">
+             <Tabs.List>
+-              <Tabs.Tab nativeButton={false} render={<Link to="/overview" />} value="overview">
++              <Tabs.Tab nativeButton={false} render={(props) => <Link {...props} to="/overview" />} value="overview">
+                 Overview
+               </Tabs.Tab>
+             </Tabs.List>
+@@ -79,14 +79,14 @@ describe('<Tabs.Tab />', () => {
+           <Tabs.List>
+             <Tabs.Tab
+               nativeButton={false}
+-              render={<UnstableRefTab href="#overview" />}
++              render={(props) => <UnstableRefTab {...props} href="#overview" />}
+               value="overview"
+             >
+               Overview
+             </Tabs.Tab>
+             <Tabs.Tab
+               nativeButton={false}
+-              render={<UnstableRefTab href="#details" />}
++              render={(props) => <UnstableRefTab {...props} href="#details" />}
+               value="details"
+             >
+               Details

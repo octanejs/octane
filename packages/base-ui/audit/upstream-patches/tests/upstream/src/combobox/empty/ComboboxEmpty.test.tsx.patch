@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/combobox/empty/ComboboxEmpty.test.tsx b/tests/upstream/src/combobox/empty/ComboboxEmpty.test.tsx
+--- a/tests/upstream/src/combobox/empty/ComboboxEmpty.test.tsx
++++ b/tests/upstream/src/combobox/empty/ComboboxEmpty.test.tsx
+@@ -193,7 +193,7 @@ describe('<Combobox.Empty />', () => {
+           <Combobox.Portal>
+             <Combobox.Positioner>
+               <Combobox.Popup>
+-                <Combobox.Empty render={<p data-testid="custom-empty" />}>
++                <Combobox.Empty render={(props) => <p {...props} data-testid="custom-empty" />}>
+                   No results
+                 </Combobox.Empty>
+                 <Combobox.List />

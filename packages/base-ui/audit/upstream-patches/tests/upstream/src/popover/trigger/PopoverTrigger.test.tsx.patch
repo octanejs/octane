@@ -1,0 +1,30 @@
+diff --git a/tests/upstream/src/popover/trigger/PopoverTrigger.test.tsx b/tests/upstream/src/popover/trigger/PopoverTrigger.test.tsx
+--- a/tests/upstream/src/popover/trigger/PopoverTrigger.test.tsx
++++ b/tests/upstream/src/popover/trigger/PopoverTrigger.test.tsx
+@@ -72,7 +72,7 @@ describe('<Popover.Trigger />', () => {
+     it('custom element', async () => {
+       const { user } = await render(
+         <Popover.Root>
+-          <Popover.Trigger disabled render={<span />} nativeButton={false} />
++          <Popover.Trigger disabled render={(props) => <span {...props} />} nativeButton={false} />
+           <Popover.Portal>
+             <Popover.Positioner>
+               <Popover.Popup>Content</Popover.Popup>
+@@ -96,7 +96,7 @@ describe('<Popover.Trigger />', () => {
+     it('does not open on hover when disabled', async () => {
+       const { user } = await render(
+         <Popover.Root>
+-          <Popover.Trigger disabled openOnHover delay={0} render={<span />} nativeButton={false} />
++          <Popover.Trigger disabled openOnHover delay={0} render={(props) => <span {...props} />} nativeButton={false} />
+           <Popover.Portal>
+             <Popover.Positioner>
+               <Popover.Popup>Content</Popover.Popup>
+@@ -471,7 +471,7 @@ describe('<Popover.Trigger />', () => {
+         await vbrRender(
+           <div>
+             <Popover.Root>
+-              <Popover.Trigger render={<div />} nativeButton={false} data-testid="div-trigger">
++              <Popover.Trigger render={(props) => <div {...props} />} nativeButton={false} data-testid="div-trigger">
+                 Toggle
+               </Popover.Trigger>
+               <Popover.Portal>

@@ -372,7 +372,7 @@ export function ShadcnBaseUIDemo() @{
 			note="Transcribed from upstream. Portals to document.body — open it, then dismiss with Cancel or Escape."
 		>
 			<AlertDialog>
-				<AlertDialogTrigger render={<Button variant="outline" />}>
+				<AlertDialogTrigger render={(props) => <Button {...props} variant="outline" />}>
 					Delete account
 				</AlertDialogTrigger>
 				<AlertDialogContent>
@@ -455,7 +455,9 @@ export function ShadcnBaseUIDemo() @{
 		>
 			<div class="flex flex-wrap items-center gap-3">
 				<Dialog>
-					<DialogTrigger render={<Button variant="outline" />}>Open dialog</DialogTrigger>
+					<DialogTrigger render={(props) => <Button {...props} variant="outline" />}>
+						Open dialog
+					</DialogTrigger>
 					<DialogContent>
 						<DialogHeader>
 							<DialogTitle>Edit profile</DialogTitle>
@@ -468,14 +470,18 @@ export function ShadcnBaseUIDemo() @{
 							<Input placeholder="Your name" />
 						</div>
 						<DialogFooter>
-							<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+							<DialogClose render={(props) => <Button {...props} variant="outline" />}>
+								Cancel
+							</DialogClose>
 							<Button>Save changes</Button>
 						</DialogFooter>
 					</DialogContent>
 				</Dialog>
 
 				<Popover>
-					<PopoverTrigger render={<Button variant="outline" />}>Open popover</PopoverTrigger>
+					<PopoverTrigger render={(props) => <Button {...props} variant="outline" />}>
+						Open popover
+					</PopoverTrigger>
 					<PopoverContent>
 						<PopoverHeader>
 							<PopoverTitle>Dimensions</PopoverTitle>
@@ -486,7 +492,9 @@ export function ShadcnBaseUIDemo() @{
 
 				<TooltipProvider>
 					<Tooltip>
-						<TooltipTrigger render={<Button variant="outline" />}>Hover me</TooltipTrigger>
+						<TooltipTrigger render={(props) => <Button {...props} variant="outline" />}>
+							Hover me
+						</TooltipTrigger>
 						<TooltipContent>Add to library</TooltipContent>
 					</Tooltip>
 				</TooltipProvider>
@@ -498,7 +506,7 @@ export function ShadcnBaseUIDemo() @{
 			note="Unstyled in every base — layout is the consumer's. Click to toggle; the trigger's aria-controls points at the panel."
 		>
 			<Collapsible class="w-full max-w-sm space-y-2">
-				<CollapsibleTrigger render={<Button variant="outline" />}>
+				<CollapsibleTrigger render={(props) => <Button {...props} variant="outline" />}>
 					Toggle details
 				</CollapsibleTrigger>
 				<CollapsibleContent class="rounded-lg border p-3 text-sm text-muted-foreground">
@@ -514,7 +522,9 @@ export function ShadcnBaseUIDemo() @{
 		>
 			<div class="flex flex-wrap items-center gap-2">
 				<Sheet>
-					<SheetTrigger render={<Button variant="outline" />}>Right</SheetTrigger>
+					<SheetTrigger render={(props) => <Button {...props} variant="outline" />}>
+						Right
+					</SheetTrigger>
 					<SheetContent>
 						<SheetHeader>
 							<SheetTitle>Edit profile</SheetTitle>
@@ -527,7 +537,9 @@ export function ShadcnBaseUIDemo() @{
 				</Sheet>
 
 				<Sheet>
-					<SheetTrigger render={<Button variant="outline" />}>Left</SheetTrigger>
+					<SheetTrigger render={(props) => <Button {...props} variant="outline" />}>
+						Left
+					</SheetTrigger>
 					<SheetContent side="left">
 						<SheetHeader>
 							<SheetTitle>Navigation</SheetTitle>
@@ -537,7 +549,9 @@ export function ShadcnBaseUIDemo() @{
 				</Sheet>
 
 				<Sheet>
-					<SheetTrigger render={<Button variant="outline" />}>Bottom</SheetTrigger>
+					<SheetTrigger render={(props) => <Button {...props} variant="outline" />}>
+						Bottom
+					</SheetTrigger>
 					<SheetContent side="bottom">
 						<SheetHeader>
 							<SheetTitle>Details</SheetTitle>
@@ -827,7 +841,9 @@ export function ShadcnBaseUIDemo() @{
 			note="Runs on the Base UI Menu primitive: Portal > Positioner > Popup. Open it and check the submenu — hovering 'More' must keep that row highlighted (it uses data-popup-open, not data-open), the checkbox and radio ticks must appear, and arrow keys must move the highlight."
 		>
 			<DropdownMenu>
-				<DropdownMenuTrigger render={<Button variant="outline" />}>Open menu</DropdownMenuTrigger>
+				<DropdownMenuTrigger render={(props) => <Button {...props} variant="outline" />}>
+					Open menu
+				</DropdownMenuTrigger>
 				<DropdownMenuContent>
 					<DropdownMenuLabel>My account</DropdownMenuLabel>
 					<DropdownMenuSeparator />
