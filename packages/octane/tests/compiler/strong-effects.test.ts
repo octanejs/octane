@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compile } from '../../src/compiler/compile.js';
+import { collectDiagnostics, compile } from '../../src/compiler/compile.js';
 import { slotHooks } from '../../src/compiler/slot-hooks.js';
 import { compileToVolarMappings } from '../../src/compiler/volar.js';
 
@@ -561,6 +561,27 @@ export function App(props) @{
 });
 
 describe('Strong prop state intent', () => {
+	it.each([
+		[PROPS, 'const [title, setTitle] = useState(item.title);'],
+		[UPDATE, 'const [title, setTitle] = useState(""); useEffect(() => setTitle(item.title));'],
+	])('shows a working identity-keyed draft in %s', (code, setup) => {
+		const file = 'Editor.tsrx';
+		const options = { strong: true };
+		const editor = (body: string) =>
+			component(
+				body,
+				'{ item }',
+				'<input value={title} onInput={e => setTitle(e.currentTarget.value)} />',
+			);
+		const source = editor(setup);
+		const example = 'useLinkedState(item.id, () => item.title)';
+		const diagnostic = expect.objectContaining({ code, message: expect.stringContaining(example) });
+		expect(() => compile(source, file, options)).toThrow(example);
+		expect(collectDiagnostics(source, file, options).diagnostics).toContainEqual(diagnostic);
+		expect(compileToVolarMappings(source, file, options).diagnostics).toContainEqual(diagnostic);
+		accepts(editor('const [title, setTitle] = ' + example));
+	});
+
 	it.each([
 		['props', `const [value, _setValue] = useState(props.value);`],
 		['{ value }', `const [state, _setState] = useState(value);`],

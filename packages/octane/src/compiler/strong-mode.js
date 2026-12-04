@@ -34,6 +34,8 @@ export {
 	STRONG_EFFECT_RESOURCE_LEAK,
 } from './strong-effects.js';
 
+const LINKED_STATE_EXAMPLE =
+	'For an editable title, useLinkedState(item.id, () => item.title) keeps edits for the same id and resets to the new title when the id changes.';
 const STATE_HOOKS = new Set(['useState', 'useReducer', 'useLinkedState']);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
 const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'any', 'race']);
@@ -1853,7 +1855,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		report(
 			STRONG_EFFECT_STATE_UPDATE,
 			node,
-			'Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. Derive the value during render or use useLinkedState when state follows another value. Render from a DOM measurement with useLayoutSnapshot.',
+			`Strong mode does not allow synchronous state updates inside effect setup. startTransition, a useTransition start function, queueMicrotask, Promise.resolve().then, setTimeout, requestAnimationFrame, requestIdleCallback, and awaiting a value that is not a pending promise only defer the update, so they count as setup too. Update state from the event handler that causes the change, or from the reducer or transition that handler starts, and start any delay there. Derive computed values during render. ${LINKED_STATE_EXAMPLE} Render from a DOM measurement with useLayoutSnapshot.`,
 			[{ hook: 'useLinkedState', message: 'Derive the value, or follow it with useLinkedState.' }],
 		);
 	}
@@ -6392,7 +6394,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		report(
 			STRONG_UNLINKED_PROP_STATE,
 			initial,
-			'Strong mode requires explicit intent for prop-derived state. Use useLinkedState(value, () => value) to follow the prop, or a lazy useState initializer (or useReducer third initializer) to capture only its initial value.',
+			`Strong mode requires explicit intent for prop-derived state. Use useLinkedState(value, () => value) to follow the prop. ${LINKED_STATE_EXAMPLE} Use a lazy useState initializer (or useReducer third initializer) to capture only the initial value.`,
 		);
 	}
 	// Match state identity, not its local spelling. The graph is local to one
