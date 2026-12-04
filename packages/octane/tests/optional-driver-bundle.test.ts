@@ -248,6 +248,17 @@ const PHASE5A_OPTIONAL_DECLARATIONS = [
 	{ name: '_delegatedCapture', source: 'runtime/events.ts' },
 	{ name: 'finishCaptureDispatch', source: 'runtime/events.ts' },
 ];
+const PHASE5B_OPTIONAL_DECLARATIONS = [
+	{ name: 'delegatedEventFlags', source: 'event-names.js' },
+	{ name: 'delegateEvents', source: 'runtime/events.ts' },
+	{ name: 'clearFlushedTransitions', source: 'runtime/transitions.ts' },
+	{ name: 'canInheritAsyncAction', source: 'runtime/transitions.ts' },
+	{ name: 'reapplyFragmentBindings', source: 'runtime/engine.ts' },
+	{ name: 'settleNestedUpdateChain', source: 'runtime/engine.ts' },
+	{ name: 'countPassiveUpdate', source: 'runtime/engine.ts' },
+	{ name: 'rethrowAfterControlledRestore', source: 'runtime/engine.ts' },
+	{ name: 'projectSelectValue', source: 'runtime/forms.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -277,6 +288,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE4A_OPTIONAL_DECLARATIONS,
 		...PHASE4B_OPTIONAL_DECLARATIONS,
 		...PHASE5A_OPTIONAL_DECLARATIONS,
+		...PHASE5B_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -3020,5 +3032,141 @@ export function run(container) {
 		expect(fullRetained.has('prepareRegisteredPortalEventOwners')).toBe(true);
 		expect(fullRetained.has('isHandlerBundle')).toBe(true);
 		expect(fullRetained.has('drainQueuedEffectEventUpdates')).toBe(true);
+	});
+
+	it('uses static restore/submit event flags and drops unused form syncs, transition helpers, and fragment/passive bookkeeping until needed', async () => {
+		// 1. Controlled text input drops dynamic event-names tables, capture/select/sync
+		// machinery, transition helpers, fragment reapply, and passive bookkeeping while
+		// still clamping rejected user edits back to the controlled value.
+		const { retained: textRetained, chunk: textChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function App() @{
+	const [val, setVal] = useState('fixed');
+	<input
+		type="text"
+		value={val}
+		onInput={(e) => {
+			if (e.currentTarget.value.startsWith('ok:')) setVal(e.currentTarget.value);
+		}}
+	/>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const input = container.querySelector('input');
+		input.value = 'rejected';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const clamped = input.value;
+		input.value = 'ok:yes';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		return { clamped, accepted: input.value };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(textChunk)).toEqual({ clamped: 'fixed', accepted: 'ok:yes' });
+		for (const name of [
+			'delegatedEventFlags',
+			'DISCRETE_EVENTS',
+			'delegateEvents',
+			'_delegatedCapture',
+			'drainQueuedControlledSyncs',
+			'projectSelectValue',
+			'clearFlushedTransitions',
+			'canInheritAsyncAction',
+			'reapplyFragmentBindings',
+			'settleNestedUpdateChain',
+			'countPassiveUpdate',
+		]) {
+			expect(textRetained.has(name), `controlled text input should drop ${name}`).toBe(false);
+		}
+
+		// 2. autoFocus-only app focuses on mount via drainQueuedControlledSyncs while
+		// dropping select projection (projectSelectValue) and controlled restore rethrow.
+		const { retained: afRetained, chunk: afChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function App() @{
+	<button id="af" type="button" autoFocus>{'focus'}</button>
+}
+export function run(container) {
+	document.body.appendChild(container);
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		return document.activeElement === container.querySelector('#af');
+	} finally {
+		root.unmount();
+		container.remove();
+	}
+}`,
+		);
+		expect(await run(afChunk)).toBe(true);
+		expect(afRetained.has('drainQueuedControlledSyncs')).toBe(true);
+		expect(afRetained.has('projectSelectValue')).toBe(false);
+		expect(afRetained.has('rethrowAfterControlledRestore')).toBe(false);
+
+		// 3. Function form action uses static submit flags (drops delegatedEventFlags &
+		// DISCRETE_EVENTS), and checkbox + select + Fragment ref + startTransition work end-to-end.
+		const { retained: formRetained, chunk: formChunk } = await buildApp(
+			`import { Fragment, createRoot, flushSync, startTransition, useState } from 'octane';
+let submitted = null;
+function App() @{
+	const [checked, setChecked] = useState(false);
+	const [choice, setChoice] = useState('b');
+	const [label, setLabel] = useState('initial');
+	const fragRef = { current: null };
+	<form action={(fd) => { submitted = fd.get('choice'); }}>
+		<Fragment ref={fragRef}>
+			<input id="cb" type="checkbox" checked={checked} onChange={(e) => setChecked(e.currentTarget.checked)} />
+			<select id="sel" name="choice" value={choice} onChange={(e) => setChoice(e.currentTarget.value)}>
+				<option value="a">{'A'}</option>
+				<option value="b">{'B'}</option>
+			</select>
+			<button id="tr" type="button" onClick={() => startTransition(() => setLabel('transitioned'))}>
+				{label as string}
+			</button>
+		</Fragment>
+	</form>
+}
+export async function run(container) {
+	submitted = null;
+	document.body.appendChild(container);
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const sel = container.querySelector('#sel');
+		const cb = container.querySelector('#cb');
+		const initialSel = sel.value;
+		cb.click();
+		flushSync(() => {});
+		container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+		flushSync(() => container.querySelector('#tr').click());
+		for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+		flushSync(() => {});
+		return {
+			initialSel,
+			checked: cb.checked,
+			submitted,
+			label: container.querySelector('#tr').textContent,
+		};
+	} finally {
+		root.unmount();
+		container.remove();
+	}
+}`,
+		);
+		expect(await run(formChunk)).toEqual({
+			initialSel: 'b',
+			checked: true,
+			submitted: 'b',
+			label: 'transitioned',
+		});
+		expect(formRetained.has('delegatedEventFlags')).toBe(false);
+		expect(formRetained.has('DISCRETE_EVENTS')).toBe(false);
+		expect(formRetained.has('projectSelectValue')).toBe(true);
+		expect(formRetained.has('reapplyFragmentBindings')).toBe(true);
+		expect(formRetained.has('clearFlushedTransitions')).toBe(true);
 	});
 });

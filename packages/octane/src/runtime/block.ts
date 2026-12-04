@@ -612,7 +612,11 @@ export function keepTransitionWork(
 	if (queueEpoch !== QUEUE_REINDEX_EPOCH && !QUEUE.includes(block)) QUEUE.push(block);
 	// This render published the pending cue of a block whose transition waits for
 	// the task, so the block's own queue entry in this drain need not render it again.
-	if (TRANSITION_QUEUE.length !== 0 && TRANSITION_QUEUE.indexOf(block) !== -1) {
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		TRANSITION_QUEUE.length !== 0 &&
+		TRANSITION_QUEUE.indexOf(block) !== -1
+	) {
 		if (RENDERED_CUE_DRAIN !== DRAIN_ID) {
 			RENDERED_CUE_DRAIN = DRAIN_ID;
 			RENDERED_CUES.length = 0;

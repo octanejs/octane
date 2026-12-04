@@ -9,7 +9,7 @@
 // lives here too.
 
 import { hydrating, startHydration } from '../hydration-flag.js';
-import { RESTORE_EVENT_LIST } from '../event-names.js';
+import { RESTORE_EVENT_LIST, RESTORE_EVENT_FLAGS } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
@@ -162,7 +162,7 @@ import {
 	settleSubmitTransition,
 	flushFormResets,
 } from './actions.js';
-import { type HandlerBundle, EMPTY_ARGS, delegateEvents } from './events.js';
+import { type HandlerBundle, EMPTY_ARGS, __delegateEvents } from './events.js';
 import {
 	type tryMemoBail,
 	spliceOffscreenCapture,
@@ -464,6 +464,15 @@ export let PORTAL_EVENTS_USED = false;
 export function enablePortalEvents(): void {
 	PORTAL_EVENTS_USED = true;
 }
+// Installed once when the first capture handler is registered, so capture-free
+// form bundles drop _delegatedCapture and capture-delivery ownership checks.
+export let CAPTURE_EVENTS_USED = false;
+export function enableCaptureEvents(): void {
+	CAPTURE_EVENTS_USED = true;
+}
+// Installed once when autofocus, select syncs, or dev form checks are queued,
+// so text-input-only bundles drop hasControlledSyncs and drainControlledSyncs.
+export let CONTROLLED_SYNCS_USED = false;
 export let drainEffectEventUpdates: typeof drainQueuedEffectEventUpdates = noop;
 // Only effect hooks publish effect slots, so each phase family installs only
 // its own commit drains, keeping layout-only and passive-only apps separate.
@@ -1070,6 +1079,7 @@ export function noop(): void {}
 export function queueControlledCommit<T>(queue: T[], item: T): void {
 	if (drainControlledSyncs === noop) {
 		COMMIT_WORK = true;
+		CONTROLLED_SYNCS_USED = true;
 		drainControlledSyncs = drainQueuedControlledSyncs;
 	}
 	queue.push(item);
@@ -1112,6 +1122,7 @@ function devFormLifetime(owner: Scope): { active: boolean } {
 export function queueDevFormCheck(queue: DevFormCheck[], el: Element, owner: Scope | null): void {
 	if (drainControlledSyncs === noop) {
 		COMMIT_WORK = true;
+		CONTROLLED_SYNCS_USED = true;
 		drainControlledSyncs = drainQueuedControlledSyncs;
 	}
 	const check = { element: el, lifetime: owner === null ? null : devFormLifetime(owner) };
@@ -1158,7 +1169,7 @@ export function armControlledBase(el: Element): ControlledState {
 		// The restore pass rides the delegated dispatchers — an armed control
 		// must hear its native edit events even when NO component listens
 		// (React attaches root listeners eagerly; octane delegates lazily).
-		delegateEvents(RESTORE_EVENT_LIST);
+		__delegateEvents(RESTORE_EVENT_LIST, RESTORE_EVENT_FLAGS);
 	}
 	return ctrl;
 }
