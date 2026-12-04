@@ -31,7 +31,7 @@ function object(value: unknown): value is object {
 
 function nativeSource(value: unknown): value is ScopedNode {
 	if (
-		pendingWorld !== undefined ||
+		pendingWorld ||
 		!object(value) ||
 		!hasScopedNodeBrand(value) ||
 		Object.getPrototypeOf(value) !== ScopedNode.prototype ||

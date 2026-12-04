@@ -169,6 +169,30 @@ const PHASE3A_OPTIONAL_DECLARATIONS = [
 	{ name: 'sameOwners', source: 'signals/graph.ts' },
 	{ name: 'addOwner', source: 'signals/graph.ts' },
 ];
+const PHASE3B_OPTIONAL_DECLARATIONS = [
+	{ name: 'createPendingSignals', source: 'signals/pending.ts' },
+	{ name: 'promoteSlots', source: 'signals/pending.ts' },
+	{ name: 'PendingSlot', source: 'signals/pending.ts' },
+	{ name: 'readEarlySignalValue', source: 'signals/early-values.ts' },
+	{ name: 'associateSignalOwnerDocument', source: 'signals/early-values.ts' },
+	{ name: 'initialScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'retainedScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'consumeScopeSeed', source: 'signals/engine.ts' },
+	{ name: 'suspendRootRender', source: 'runtime/render.ts' },
+	{ name: 'discardSignalRetryItem', source: 'runtime/render.ts' },
+	{ name: 'retainSignalRetryScope', source: 'runtime/signal-owners.ts' },
+	{ name: 'pruneSignalRetryVisit', source: 'runtime/signal-owners.ts' },
+	{ name: 'takeSignalRetryVisit', source: 'runtime/signal-owners.ts' },
+	{ name: 'retainNativeRetryReads', source: 'runtime/signal-owners.ts' },
+	{ name: 'clearSignalRetryOwners', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalRetryBoundary', source: 'runtime/signal-owners.ts' },
+	{ name: 'forEachSubtreeChild', source: 'runtime/activity.ts' },
+	{ name: 'SuspenseException', source: 'runtime/use.ts' },
+	{ name: 'useThenable', source: 'runtime/use.ts' },
+	{ name: 'openRows', source: 'runtime/lists.ts' },
+	{ name: 'closeRows', source: 'runtime/lists.ts' },
+	{ name: 'collectRows', source: 'runtime/lists.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -194,6 +218,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE2A_OPTIONAL_DECLARATIONS,
 		...PHASE2B_OPTIONAL_DECLARATIONS,
 		...PHASE3A_OPTIONAL_DECLARATIONS,
+		...PHASE3B_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -2321,5 +2346,135 @@ export async function run(container) {
 		]) {
 			expect(activeRetained.has(name), name).toBe(true);
 		}
+	});
+
+	it('drops pending-world, early-values, seed, and suspension machinery in writable-only signal apps while preserving rollback and derived suspense', async () => {
+		// 1. Lean writable-only signal app: no transitions, hydration, seeds, or suspense.
+		// Still exercises stale-write rollback via ROOT_ROLLBACK without ROOT_SUSPENSE.
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(0);
+let renders = 0;
+function Counter() @{
+	renders++;
+	const current = count$.get();
+	<div>
+		<span>{String(current) as string}</span>
+		<button type="button" onClick={() => count$.set((v) => v + 1)}>{'inc'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Counter));
+		const before = container.querySelector('span').textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.querySelector('span').textContent;
+		return { before, after, renders };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ before: '0', after: '1', renders: 2 });
+		expect(
+			PHASE3B_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 2. Derived signal that suspends and retries in a createRoot app WITHOUT <Suspense>
+		// or startTransition: must activate ROOT_SUSPENSE via installDerivedGraph while still
+		// dropping pending.ts and early-values.ts.
+		const { retained: derivedRetained, chunk: derivedChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const step$ = signal$(0);
+let release = () => {};
+const asyncValue$ = derived$(() => {
+	const step = step$.get();
+	if (step === 0) return 'initial';
+	return new Promise((resolve) => {
+		release = () => resolve('resolved:' + step);
+	});
+});
+function View() @{
+	<p>{String(asyncValue$.get()) as string}</p>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(View));
+		const initial = container.textContent;
+		flushSync(() => step$.set(1));
+		const whilePending = container.textContent;
+		release();
+		await new Promise((r) => setTimeout(r, 100));
+		flushSync(() => {});
+		return { initial, whilePending, afterResolve: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(derivedChunk)).toEqual({
+			initial: 'initial',
+			whilePending: 'initial',
+			afterResolve: 'resolved:1',
+		});
+		expect(derivedRetained.has('suspendRootRender')).toBe(true);
+		expect(derivedRetained.has('retainSignalRetryScope')).toBe(true);
+		for (const name of [
+			'createPendingSignals',
+			'promoteSlots',
+			'PendingSlot',
+			'readEarlySignalValue',
+			'associateSignalOwnerDocument',
+			'initialScopeSeed',
+			'retainedScopeSeed',
+			'consumeScopeSeed',
+		]) {
+			expect(derivedRetained.has(name), name).toBe(false);
+		}
+
+		// 3. Writable signal + startTransition where signal$ renders BEFORE startTransition runs:
+		// must lazily activate pending.ts via pendingHostRegistered + factory.
+		const { retained: transitionRetained, chunk: transitionChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function View() @{
+	<span>{String(count$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	let release = () => {};
+	const gate = new Promise((r) => { release = r; });
+	try {
+		flushSync(() => root.render(View));
+		const before = container.textContent;
+		startTransition(async () => {
+			count$.set(2);
+			await gate;
+		});
+		const during = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return { before, during, after: container.textContent };
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(transitionChunk)).toEqual({
+			before: '1',
+			during: '1',
+			after: '2',
+		});
+		expect(transitionRetained.has('createPendingSignals')).toBe(true);
+		expect(transitionRetained.has('promoteSlots')).toBe(true);
 	});
 });

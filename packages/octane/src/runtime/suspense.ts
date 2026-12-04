@@ -194,7 +194,7 @@ import {
 	rollbackTransitionJournal,
 } from './commit.js';
 import { getNextSibling } from './templates.js';
-import { ROOT_ROLLBACK, rollbackEntry } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, rollbackEntry } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -3525,7 +3525,7 @@ export function handleRenderError(block: Block, err: any): void {
 	}
 	// Only an entry that can suspend creates a SuspenseException, and each
 	// installs the rollback a suspended render needs (rollbackEntry).
-	if (ROOT_ROLLBACK && isSuspenseException(err)) {
+	if (ROOT_SUSPENSE && isSuspenseException(err)) {
 		let b: Block | null = block;
 		while (b) {
 			const h = b.rare?.suspenseHandler;

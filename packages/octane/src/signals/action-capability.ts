@@ -1,5 +1,5 @@
 import { createPendingSignals, installPendingDerived } from './pending.js';
-import { registerPendingSignals } from './transition-state.js';
+import { pendingHostRegistered, registerPendingSignals } from './transition-state.js';
 
 /**
  * Pending signal state (pending.ts) runs only when both the renderer's
@@ -25,7 +25,7 @@ import { registerPendingSignals } from './transition-state.js';
  * a transition's writes pending as soon as the graph writes.
  */
 export function installSignalActions(): void {
-	registerPendingSignals(createPendingSignals());
+	registerPendingSignals(() => (pendingHostRegistered ? createPendingSignals() : null!));
 }
 
 export function installDerivedSignalActions(): void {

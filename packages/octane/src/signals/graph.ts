@@ -1,4 +1,5 @@
 import { formatClientError } from '../error-codes.client.generated.js';
+import { installRootSuspense } from '../rollback-flag.js';
 import {
 	candidateHooks,
 	graphBridge,
@@ -333,6 +334,7 @@ let untrackActive: typeof runWithoutActive | null = null;
 
 export function installDerivedGraph(): void {
 	if (derivedRefresh !== null) return;
+	installRootSuspense();
 	propagateSubs = propagate;
 	derivedNotify = notifyScoped;
 	derivedRefresh = refreshDerived;
@@ -1296,20 +1298,22 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	retireCold(): void {
 		const cold = this.#cold;
 		if (cold === undefined) return;
-		if (cold.pending !== undefined) pendingSignals!.drop(cold.pending);
-		if (cold.queuedAt !== 0) dequeue(this);
-		const wakeup = cold.wakeup;
-		if (wakeup !== undefined) {
-			wakeup.resolve();
-			cold.wakeup = undefined;
+		if (pendingSignals && cold.pending !== undefined) pendingSignals.drop(cold.pending);
+		if (derivedRefresh) {
+			if (cold.queuedAt !== 0) dequeue(this);
+			const wakeup = cold.wakeup;
+			if (wakeup !== undefined) {
+				wakeup.resolve();
+				cold.wakeup = undefined;
+			}
+			cold.storedState?.resolveWaiting?.();
+			if (derivedReleaseRetainedOwners && cold.storedLastState?.owners)
+				derivedReleaseRetainedOwners(this);
+			cold.invalidateAttempt = undefined;
+			cold.retryRequest = undefined;
 		}
-		cold.storedState?.resolveWaiting?.();
-		if (derivedReleaseRetainedOwners && cold.storedLastState?.owners)
-			derivedReleaseRetainedOwners(this);
 		cold.storedState = undefined;
 		cold.storedLastState = undefined;
-		cold.invalidateAttempt = undefined;
-		cold.retryRequest = undefined;
 	}
 
 	/** Whether the node is being computed; RECURSED_CHECK marks exactly that span. */
@@ -1517,7 +1521,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 					REACTIVE_HAS_PENDING)) ===
 				(REACTIVE_SIGNAL | REACTIVE_VALUE_ONLY) &&
 			typeof value !== 'function' &&
-			(pendingSignals === undefined || pendingSignals.batch() === null)
+			(!pendingSignals || pendingSignals.batch() === null)
 		) {
 			if (
 				!(this.last === value
@@ -1646,7 +1650,8 @@ export function inspectNativeNode(node: ScopedNode, read: SignalReadMode): Nativ
 
 function createNativeSource(node: ScopedNode, read: SignalReadMode): NativeReadSource {
 	const pending = node.pending;
-	if (pending !== undefined && pending.shadow === node) return pendingSignals!.source(node, read);
+	if (pendingSignals && pending !== undefined && pending.shadow === node)
+		return pendingSignals.source(node, read);
 	return new GraphReadSource(node, read, declarationViews ? declarationViews.get(node) : undefined);
 }
 
@@ -1678,13 +1683,14 @@ class GraphReadSource implements NativeReadSource {
 
 	/** The promoted view's canonical channel, or undefined while this one is live. */
 	canonicalSource(): NativeReadSource | undefined {
+		if (!declarationViews) return undefined;
 		const view = this.view;
 		return view?.promoted ? view.canonical.nativeReadSource(this.read) : undefined;
 	}
 
 	getVersion(): number {
 		const view = this.view;
-		if (view !== undefined) {
+		if (declarationViews && view !== undefined) {
 			const canonical = this.canonicalSource();
 			if (canonical)
 				return canonical.getVersion() === view.canonicalRevision ? view.viewRevision : NaN;
@@ -1700,20 +1706,21 @@ class GraphReadSource implements NativeReadSource {
 	}
 
 	subscribe(notify: () => void, speculative?: boolean): NativeReadSubscription {
-		const canonical = this.canonicalSource();
+		const canonical = declarationViews ? this.canonicalSource() : undefined;
 		if (canonical) return canonical.subscribe(notify, speculative);
 		assertAlive(this.node.owner);
 		return attachObserver(this.node, notify, true, speculative);
 	}
 
 	serialize(revision: number): readonly NativeSerializedScope[] | undefined {
+		if (!nativeReadSerializer) return undefined;
 		const canonical = this.canonicalSource();
 		if (canonical)
 			return revision === this.view!.viewRevision
 				? canonical.serialize?.(this.view!.canonicalRevision)
 				: undefined;
 		const node = this.node;
-		return node.revision === revision ? nativeReadSerializer!(node, this.read) : undefined;
+		return node.revision === revision ? nativeReadSerializer(node, this.read) : undefined;
 	}
 
 	retired(): boolean {
@@ -4063,7 +4070,7 @@ export function isRetiredDeclarationView(node: unknown): boolean {
 
 function retireDeclarationView(view: ScopedNode, record: DeclarationView): void {
 	record.retired = true;
-	if (view.pending !== undefined) pendingSignals!.drop(view.pending);
+	if (pendingSignals && view.pending !== undefined) pendingSignals.drop(view.pending);
 	dequeue(view);
 	// A retired view never evaluates again. Its readers still wake when the
 	// thenable it threw settles, without that thenable retaining the view.

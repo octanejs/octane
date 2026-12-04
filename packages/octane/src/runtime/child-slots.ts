@@ -120,7 +120,7 @@ import {
 	journalBag,
 } from './commit.js';
 import { getFirstChild, getNextSibling, rejectTextareaChild } from './templates.js';
-import { ROOT_ROLLBACK } from '../rollback-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -665,7 +665,7 @@ export function childSlot(
 		if (typeof (value as any).then === 'function') {
 			// Without an entry that can suspend, a wakeable is a render error, as a
 			// thrown one is (renderBlockInner): nothing could hold the screen.
-			if (ROOT_ROLLBACK) value = useThenable(value as TrackedThenable<unknown>);
+			if (ROOT_SUSPENSE) value = useThenable(value as TrackedThenable<unknown>);
 			else throw value;
 			continue;
 		}

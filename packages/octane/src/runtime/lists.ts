@@ -97,7 +97,7 @@ import {
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
 } from './drivers.js';
-import { ROOT_ROLLBACK } from '../rollback-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -974,7 +974,7 @@ function updateSurvivor<T>(
 			// Lite survivors bypass renderBlock — pass the tuple directly as the
 			// body's third arg (the same slot renderBlock forwards block.extra to).
 			renderLiteListItem(block, itemBody as ComponentBody, env);
-		} else if (ROOT_ROLLBACK) {
+		} else if (ROOT_SUSPENSE) {
 			try {
 				renderBlock(block);
 			} catch (error) {
@@ -1163,8 +1163,8 @@ export function mountItemsLinear<T>(
 	let wraps: any[] | null = null;
 	let prev: Block | null = null;
 	// A bundle that cannot suspend never collects (rollback-flag.ts).
-	const outer = ROOT_ROLLBACK ? openRows() : -1;
-	const from = ROOT_ROLLBACK ? ROWS_FROM : -1;
+	const outer = ROOT_SUSPENSE ? openRows() : -1;
+	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	try {
 		for (let i = 0; i < newLen; i++) {
 			const item = items[i];
@@ -1213,7 +1213,7 @@ export function mountItemsLinear<T>(
 			} catch (error) {
 				// mountItem discarded the row. The fill cannot complete, and its catch
 				// below discards the rows after it too.
-				if (ROOT_ROLLBACK && deferRowSuspension(error)) continue;
+				if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
 				throw error;
 			}
 			if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
@@ -1225,14 +1225,14 @@ export function mountItemsLinear<T>(
 			else state.head = block;
 			prev = block;
 		}
-		if (ROOT_ROLLBACK) {
+		if (ROOT_SUSPENSE) {
 			const suspended = closeRows(outer, from, null);
 			if (suspended !== null) throw suspended;
 		}
 		state.tail = prev;
 		state.size = newLen;
 	} catch (thrown) {
-		const error = ROOT_ROLLBACK ? closeRows(outer, from, thrown) : thrown;
+		const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
 		// Adopted nodes still belong to the committed raw host tree and the cleanup
 		// below deliberately leaves them connected. Keep the full queue so the root
 		// rollback/retry can adopt the same prefix instead of mounting duplicates.
@@ -1250,12 +1250,13 @@ export function mountItemsLinear<T>(
 			const discardOwnedDom =
 				hydrating &&
 				passthroughList &&
-				!(ROOT_ROLLBACK && isSuspenseException(error)) &&
+				!(ROOT_SUSPENSE && isSuspenseException(error)) &&
 				!isHostContextRequest(error) &&
 				!isAdoptionControl(error);
-			if (ROOT_ROLLBACK && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+			if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
 			// A hydrating item adopted server DOM, which a failed attempt leaves.
 			if (
+				ROOT_SUSPENSE &&
 				(signalDocumentEnabled || registerRootOptions) &&
 				block.idState.renderOwner?.signalOwner !== undefined
 			)
@@ -1320,11 +1321,11 @@ function mountPassthroughListItem<T>(
 		if (fresh) hydration.suspend(() => renderBlock(block));
 		else renderBlock(block);
 	} catch (error) {
-		if (ROOT_ROLLBACK && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+		if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
 		const discardOwnedDom =
 			previousPassthrough &&
 			!hydration.passthroughRanges &&
-			!(ROOT_ROLLBACK && isSuspenseException(error)) &&
+			!(ROOT_SUSPENSE && isSuspenseException(error)) &&
 			!isHostContextRequest(error) &&
 			!isAdoptionControl(error);
 		unmountBlock(block, false);
@@ -1402,7 +1403,7 @@ export function reconcileKeyed<T>(
 	ssrMarkerless: boolean | 2 = false,
 	normalizeKey: boolean = false,
 ): void {
-	if (ROOT_ROLLBACK) {
+	if (ROOT_SUSPENSE) {
 		// Enter through collectRows, which calls back in to reconcile.
 		if (ROWS_ENTRY !== state) {
 			collectRows(
@@ -2372,7 +2373,7 @@ function discardThrownItem(
 		block.startMarker = root;
 		block.endMarker = root;
 	}
-	if (ROOT_ROLLBACK && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+	if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
 	unmountBlock(block, !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
 }
 
