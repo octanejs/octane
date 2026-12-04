@@ -5,6 +5,8 @@
 
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { unwrapTsExpr } from './descriptor-lowering.js';
+import { HOOK_NAMES } from './hook-names.js';
 
 /**
  * Comments and template literals, whose text is not code, and quoted strings,
@@ -503,4 +505,225 @@ export function findStrongDependencies({
 			}))
 			.sort((a, b) => a.package.localeCompare(b.package) || a.module.localeCompare(b.module)),
 	};
+}
+
+/** An export or import name, which may be a string literal. */
+const nameOf = (node) => node.name ?? node.value;
+
+/**
+ * A function that provably does nothing: an empty body over plain parameters,
+ * written inline or bound to a module `const`.
+ *
+ * @param {any} node
+ * @param {Map<string, any>} consts
+ */
+function isNoop(node, consts, seen = new Set()) {
+	const value = unwrapTsExpr(node);
+	if (value?.type === 'Identifier') {
+		if (seen.has(value.name)) return false;
+		seen.add(value.name);
+		return isNoop(consts.get(value.name), consts, seen);
+	}
+	return (
+		(value?.type === 'ArrowFunctionExpression' || value?.type === 'FunctionExpression') &&
+		value.body.type === 'BlockStatement' &&
+		value.body.body.length === 0 &&
+		value.params.every((param) => param.type === 'Identifier')
+	);
+}
+
+/**
+ * What each export of a parsed module passes on unchanged from an import, as
+ * `[request, name]`, or `null` for an export it defines some other way. An
+ * export passes an import on when it re-exports it, renames it, or binds it to
+ * a module `const`: directly, as a namespace member, or as one branch of a
+ * conditional whose other branch does nothing, like an SSR guard. `stars` are
+ * the module's `export *` requests, which only names it does not export
+ * itself reach.
+ *
+ * @param {any} ast
+ */
+function passedExports(ast) {
+	/** @type {Map<string, [string, string]>} `*` names a namespace */
+	const imports = new Map();
+	/** @type {Map<string, any>} */
+	const consts = new Map();
+	for (const statement of ast.body) {
+		const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		if (node?.type === 'ImportDeclaration' && node.importKind !== 'type') {
+			for (const specifier of node.specifiers) {
+				if (specifier.importKind === 'type') continue;
+				const name =
+					specifier.type === 'ImportSpecifier'
+						? nameOf(specifier.imported)
+						: specifier.type === 'ImportNamespaceSpecifier'
+							? '*'
+							: 'default';
+				imports.set(specifier.local.name, [node.source.value, name]);
+			}
+		} else if (node?.type === 'VariableDeclaration' && node.kind === 'const') {
+			for (const { id, init } of node.declarations) {
+				if (id.type === 'Identifier' && init) consts.set(id.name, init);
+			}
+		}
+	}
+	/** @returns {[string, string] | null} */
+	const local = (name, seen) => {
+		const imported = imports.get(name);
+		if (imported !== undefined) return imported[1] === '*' ? null : imported;
+		if (seen.has(name) || !consts.has(name)) return null;
+		seen.add(name);
+		return passed(consts.get(name), seen);
+	};
+	/** @returns {[string, string] | null} */
+	const passed = (node, seen) => {
+		const value = unwrapTsExpr(node);
+		if (value?.type === 'Identifier') return local(value.name, seen);
+		if (value?.type === 'MemberExpression' && value.object.type === 'Identifier') {
+			const namespace = imports.get(value.object.name);
+			const member = value.computed ? value.property.value : value.property.name;
+			return namespace?.[1] === '*' && typeof member === 'string' ? [namespace[0], member] : null;
+		}
+		if (value?.type === 'ConditionalExpression') {
+			// Either branch may be the export, so the other one must do nothing.
+			const consequent = passed(value.consequent, new Set(seen));
+			if (consequent !== null && isNoop(value.alternate, consts)) return consequent;
+			const alternate = passed(value.alternate, new Set(seen));
+			if (alternate !== null && isNoop(value.consequent, consts)) return alternate;
+		}
+		return null;
+	};
+	/** @type {Map<string, [string, string] | null>} */
+	const exports = new Map();
+	/** @type {string[]} */
+	const stars = [];
+	let opaque = false;
+	for (const statement of ast.body) {
+		if (statement.exportKind === 'type') continue;
+		if (statement.type === 'ExportAllDeclaration') {
+			if (statement.exported == null) stars.push(statement.source.value);
+			else exports.set(nameOf(statement.exported), null);
+		} else if (statement.type === 'ExportNamedDeclaration') {
+			for (const specifier of statement.specifiers) {
+				if (specifier.exportKind === 'type') continue;
+				const name = nameOf(specifier.local);
+				exports.set(
+					nameOf(specifier.exported),
+					statement.source ? [statement.source.value, name] : local(name, new Set()),
+				);
+			}
+			const { declaration } = statement;
+			if (declaration?.type === 'VariableDeclaration') {
+				for (const { id, init } of declaration.declarations) {
+					// A destructured export could shadow any name `export *` passes on.
+					if (id.type !== 'Identifier') opaque = true;
+					else
+						exports.set(
+							id.name,
+							declaration.kind === 'const' && init ? passed(init, new Set()) : null,
+						);
+				}
+			} else if (declaration?.id) {
+				exports.set(declaration.id.name, null);
+			}
+		}
+	}
+	return { exports, stars: opaque ? [] : stars };
+}
+
+/**
+ * The `use*` imports of a module that are Octane's built-in hooks under another
+ * name, as `{ source, imported, hook }`. Strong diagnostics check a call
+ * through one as a call to `hook`.
+ *
+ * The walk follows each such import into the module it names, and from there
+ * only exports that pass the name on unchanged (see passedExports), across any
+ * number of modules and packages, until it reaches `octane` itself. An export
+ * with a body of its own ends the walk, so a custom hook stays trusted. Like
+ * the dependency walk it resolves requests as a client build does and does
+ * not follow bundler aliases, so an alias it cannot prove is only unchecked.
+ *
+ * Pass the same `cache` to repeated walks. Each entry is checked against its
+ * file's current text, because a transform that fails registers no watch
+ * files, so an edit to a module it read may never reach `invalidate`. `files`
+ * collects every module the walk read.
+ *
+ * @param {{
+ *   root: string,
+ *   source: string,
+ *   read: (absolute: string) => string,
+ *   parse: (source: string, absolute: string) => any,
+ *   cache?: Map<string, { text: string | null, summary: ReturnType<typeof passedExports> | null }>,
+ *   files?: Set<string>,
+ * }} input
+ * @returns {{ source: string, imported: string, hook: string }[]}
+ */
+export function findBuiltinHookImports({ root, source, read, parse, cache = new Map(), files }) {
+	try {
+		root = realpathSync(root);
+	} catch {
+		// Not on disk yet: its requests still resolve from where it will be.
+	}
+	/** @param {string} absolute */
+	const exportsAt = (absolute) => {
+		files?.add(absolute);
+		let text = null;
+		try {
+			text = read(absolute);
+		} catch {
+			// Unreadable: it proves nothing, and its own build reports it.
+		}
+		let entry = cache.get(absolute);
+		if (entry?.text !== text) {
+			let summary = null;
+			try {
+				if (text !== null) summary = passedExports(parse(text, absolute));
+			} catch {
+				// Unparseable: likewise.
+			}
+			cache.set(absolute, (entry = { text, summary }));
+		}
+		return entry.summary;
+	};
+	/**
+	 * The built-in that `name` read from `request` is, `null` when the module
+	 * exports it as something else, or `undefined` when it does not export it
+	 * or cannot be read.
+	 *
+	 * @param {[string, string]} passed
+	 * @param {string} importer
+	 * @param {Set<string>} seen
+	 * @returns {string | null | undefined}
+	 */
+	const builtin = ([request, name], importer, seen) => {
+		if (request === 'octane') return HOOK_NAMES.has(name) ? name : undefined;
+		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
+		const key = `${absolute}\0${name}`;
+		if (absolute === null || seen.has(key)) return undefined;
+		seen.add(key);
+		const summary = exportsAt(absolute);
+		const own = summary?.exports.get(name);
+		if (own !== undefined) return own === null ? null : (builtin(own, absolute, seen) ?? null);
+		// Two `export *`s that provide a name as different bindings make
+		// importing it a link error, so only a star known to export it as
+		// something else voids another's proof, never one the walk cannot read.
+		let provided;
+		for (const star of summary?.stars ?? []) {
+			const hook = builtin([star, name], absolute, seen);
+			if (hook === undefined) continue;
+			if (provided !== undefined && provided !== hook) return null;
+			provided = hook;
+		}
+		return provided;
+	};
+	const found = [];
+	for (const { request, reexport, bindings } of runtimeRequests(source)) {
+		if (reexport) continue;
+		for (const [imported] of bindings) {
+			if (!/^use[A-Z]/.test(imported) || /^octane(?:\/|$)/.test(request)) continue;
+			const hook = builtin([request, imported], root, new Set());
+			if (typeof hook === 'string') found.push({ source: request, imported, hook });
+		}
+	}
+	return found;
 }

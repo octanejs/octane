@@ -1467,7 +1467,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			),
 		);
 	}
-	const strongHookAnalysis = analyzeStrongHookBindings(ast, options);
+	// Compiled output keeps import provenance. Diagnostics also check calls
+	// through imports a bundler proved to be built-ins under another name.
+	const emittedHookAnalysis = analyzeStrongHookBindings(ast, options);
+	const strongHookAnalysis = options.builtinHookImports?.length
+		? analyzeStrongHookBindings(ast, options, options.builtinHookImports)
+		: emittedHookAnalysis;
 	const hookNames = new WeakMap();
 	for (const [call, name] of strongHookAnalysis.callNames) {
 		if (
@@ -6388,7 +6393,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		strong: true,
 	});
 	diagnostics.push(...nativeChangeAnalysis.diagnostics);
-	return { enabled, diagnostics, nativeChangeAnalysis, strongHookAnalysis };
+	return { enabled, diagnostics, nativeChangeAnalysis, strongHookAnalysis: emittedHookAnalysis };
 }
 
 /**

@@ -1137,6 +1137,150 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 		}
 	});
 
+	it('checks Strong calls through modules that only re-export or alias a built-in hook', () => {
+		const root = mkdtempSync(join(tmpdir(), 'octane-strong-builtin-aliases-'));
+		try {
+			const write = (file: string, text: string) => {
+				mkdirSync(dirname(file), { recursive: true });
+				writeFileSync(file, text);
+			};
+			write(
+				join(root, 'package.json'),
+				JSON.stringify({ name: 'app', dependencies: { octane: '*' } }),
+			);
+			const utils = join(root, 'node_modules', '@example', 'utils');
+			write(
+				join(utils, 'package.json'),
+				JSON.stringify({
+					name: '@example/utils',
+					exports: {
+						'.': './src/index.ts',
+						'./iso': './src/iso.ts',
+						'./ambiguous': './src/ambiguous.ts',
+						'./mixed': './src/mixed.ts',
+					},
+					peerDependencies: { octane: '*' },
+				}),
+			);
+			// The SSR guard: the server takes a function that does nothing.
+			const iso = join(utils, 'src/iso.ts');
+			write(
+				iso,
+				"import * as React from 'octane';\nconst noop = () => {};\n" +
+					"export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;\n" +
+					"export const useTrackedEffect = typeof document !== 'undefined' ? React.useEffect : (fn: () => void) => { fn(); };\n",
+			);
+			write(
+				join(utils, 'src/renamed.ts'),
+				"export { useLayoutEffect as useRenamedLayoutEffect } from 'octane';\n",
+			);
+			write(
+				join(utils, 'src/custom.ts'),
+				"import { useEffect } from 'octane';\n" +
+					'export function useCustomEffect(fn: () => void, deps: unknown[]) { useEffect(fn, deps); }\n',
+			);
+			write(
+				join(utils, 'src/index.ts'),
+				"export * from './renamed';\nexport { useIsoLayoutEffect } from './iso';\nexport { useCustomEffect } from './custom';\n",
+			);
+			// Stars the walk cannot read do not hide a proven alias, but two that
+			// both provide a name leave it ambiguous.
+			write(
+				join(utils, 'src/mixed.ts'),
+				"export * from 'octane';\nexport * from 'not-installed';\nexport * from './iso';\n",
+			);
+			write(
+				join(utils, 'src/ambiguous.ts'),
+				"export * from './renamed';\nexport * from './shadow';\n",
+			);
+			write(
+				join(utils, 'src/shadow.ts'),
+				"import { useEffect } from 'octane';\n" +
+					'export function useRenamedLayoutEffect(fn: () => void) { useEffect(fn); }\n',
+			);
+			write(
+				join(root, 'src/hooks.ts'),
+				"import { useEffect } from 'octane';\nexport const useLocalEffect = useEffect;\n",
+			);
+
+			const compiler = createOctaneCompiler({ root, strong: true });
+			const app = join(root, 'src/App.tsrx');
+			const component = (request: string, name: string) =>
+				`import { ${name} } from '${request}';\n` +
+				"import { useState } from 'octane';\n" +
+				'export function App(props: { a: number; b: number }) @{\n' +
+				'  const [x, setX] = useState(0);\n' +
+				`  ${name}(() => { setX(props.a); }, [props.b]);\n` +
+				'  <div>{x as unknown as string}</div>\n' +
+				'}\n';
+			const failure = (source: string, file = app) => {
+				try {
+					compiler.transform(source, file);
+					return null;
+				} catch (error) {
+					return (error as Error & { code?: string }).code;
+				}
+			};
+			const EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
+			expect(failure(component('octane', 'useLayoutEffect'))).toBe(EFFECT_STATE_UPDATE);
+			// A package subpath, a package index through `export *` and a named
+			// re-export, and a const alias in the application itself.
+			expect(failure(component('@example/utils/iso', 'useIsoLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			expect(failure(component('@example/utils', 'useIsoLayoutEffect'))).toBe(EFFECT_STATE_UPDATE);
+			expect(failure(component('@example/utils', 'useRenamedLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			expect(failure(component('./hooks', 'useLocalEffect'))).toBe(EFFECT_STATE_UPDATE);
+			expect(failure(component('@example/utils/mixed', 'useIsoLayoutEffect'))).toBe(
+				EFFECT_STATE_UPDATE,
+			);
+			// A plain Strong hook module is checked the same way.
+			expect(
+				failure(
+					"import { useIsoLayoutEffect } from '@example/utils/iso';\n" +
+						"import { useState } from 'octane';\n" +
+						'export function usePanel(a: number, b: number) {\n' +
+						'  const [x, setX] = useState(0);\n' +
+						'  useIsoLayoutEffect(() => { setX(a); }, [b]);\n' +
+						'  return x;\n' +
+						'}\n',
+					join(root, 'src/usePanel.ts'),
+				),
+			).toBe(EFFECT_STATE_UPDATE);
+			// A hook with a body of its own stays trusted, and so does a branch
+			// that does something.
+			expect(failure(component('@example/utils', 'useCustomEffect'))).toBe(null);
+			expect(failure(component('@example/utils/iso', 'useTrackedEffect'))).toBe(null);
+			expect(failure(component('@example/utils/ambiguous', 'useRenamedLayoutEffect'))).toBe(null);
+			// Outside Strong mode nothing is checked.
+			expect(() =>
+				createOctaneCompiler({ root }).transform(
+					component('@example/utils/iso', 'useIsoLayoutEffect'),
+					app,
+				),
+			).not.toThrow();
+
+			// The walk's modules are watched, so an edit there re-runs the check. A
+			// failed transform registers none, so the walk reads each module's
+			// current text rather than waiting for `invalidate`.
+			const valid = component('@example/utils/iso', 'useIsoLayoutEffect').replace(
+				'setX(props.a); }, [props.b]',
+				'console.log(props.a); }',
+			);
+			expect(compiler.transform(valid, app)?.dependencies).toContain(realpathSync(iso));
+			write(
+				iso,
+				"import * as React from 'octane';\n" +
+					'export function useIsoLayoutEffect(fn: () => void) { React.useLayoutEffect(fn); }\n',
+			);
+			expect(failure(component('@example/utils/iso', 'useIsoLayoutEffect'))).toBe(null);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	it('validates strongDependencies', () => {
 		expect(() => createOctaneCompiler({ strongDependencies: { require: true } })).toThrow(
 			/needs `strong: true`/,

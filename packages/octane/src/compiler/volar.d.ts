@@ -9,6 +9,7 @@ export function compileToVolarMappings(
 		intrinsics?: string;
 		defaultIntrinsics?: string;
 		strong?: boolean;
+		builtinHookImports?: readonly import('./index.js').BuiltinHookImport[];
 		knownAttributeSpreads?: readonly import('./index.js').KnownAttributeSpread[];
 	},
 ): import('./index.js').VolarCompileResult;

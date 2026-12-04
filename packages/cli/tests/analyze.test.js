@@ -918,6 +918,49 @@ describe('octane analyze Strong migration', () => {
 		);
 	});
 
+	it('checks built-in hooks that another package re-exports under another name', async () => {
+		/** @param {string} imports @param {string} name */
+		const panel = (imports, name) =>
+			'"use strong";\n' +
+			imports +
+			"import { useState } from 'octane';\n" +
+			'export function Panel(props: { a: number; b: number }) @{\n' +
+			'\tconst [x, setX] = useState(0);\n' +
+			`\t${name}(() => { setX(props.a); }, [props.b]);\n` +
+			'\t<div>{x as unknown as string}</div>\n' +
+			'}\n';
+		const { root } = app({
+			'node_modules/@kit/utils/package.json': { name: '@kit/utils', exports: './index.ts' },
+			'node_modules/@kit/utils/index.ts':
+				"import * as React from 'octane';\n" +
+				'const noop = () => {};\n' +
+				"export const useIsoLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : noop;\n",
+			'src/Direct.tsrx': panel("import { useLayoutEffect } from 'octane';\n", 'useLayoutEffect'),
+			'src/Aliased.tsrx': panel(
+				"import { useIsoLayoutEffect } from '@kit/utils';\n",
+				'useIsoLayoutEffect',
+			),
+		});
+
+		const { findings } = (await run(root)).json();
+		/**
+		 * @param {string} file
+		 * @returns {{ code: string, line: number, message: string }[]}
+		 */
+		const reported = (file) =>
+			findings
+				.filter((/** @type {{ file: string }} */ finding) => finding.file === file)
+				.map((/** @type {{ code: string, line: number, message: string }} */ finding) => ({
+					code: finding.code,
+					line: finding.line,
+					message: finding.message,
+				}));
+		expect(new Set(reported('src/Aliased.tsrx').map(({ code }) => code))).toEqual(
+			new Set(['OCTANE_STRONG_EFFECT_STATE_UPDATE', 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES']),
+		);
+		expect(reported('src/Aliased.tsrx')).toEqual(reported('src/Direct.tsrx'));
+	});
+
 	it('previews what Strong would reject without failing the run', async () => {
 		const { root } = app({ 'src/Cart.tsx': CART });
 

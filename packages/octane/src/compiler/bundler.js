@@ -50,7 +50,7 @@ import {
 } from './slot-hooks.js';
 import { parseModule as parseAuthoredModule } from '#octane/compiler-parser';
 import { declaresStrongMode } from './strong-mode.js';
-import { findStrongDependencies } from './strong-dependencies.js';
+import { findBuiltinHookImports, findStrongDependencies } from './strong-dependencies.js';
 import { lexStaticImportRequests, rewriteServerRuntimeRequests } from './runtime-requests.js';
 import { SERVER_RUNTIME_REQUESTS } from './server-runtime-requests.js';
 import { assertNativeReadOptions } from './native-read-diagnostics.js';
@@ -332,6 +332,13 @@ const OCTANE_NO_SLOT = /\/\/\s*octane-no-slot\b/;
 
 function isPlainHelperSource(file) {
 	return (file.endsWith('.ts') || file.endsWith('.js')) && !file.endsWith('.d.ts');
+}
+
+/** A module's authored AST, read with the parser its extension takes. */
+function parseAnyModule(code, file) {
+	return /\.(?:tsrx|tsx|jsx)$/.test(file)
+		? parseAuthoredModule(code, file)
+		: parseHookSource(code, file).ast;
 }
 
 function importsHookRuntime(code) {
@@ -1005,6 +1012,8 @@ class OctaneBundlerCompiler {
 		// walk passed, both reset by `invalidate`.
 		this.strongDependencyModules = new Map();
 		this.strongDependencyPassed = new Map();
+		// What each module the built-in hook walk parsed passes on, by its text.
+		this.builtinHookModules = new Map();
 	}
 
 	/** Clear cached manifest/discovery decisions after a watched path changes. */
@@ -1186,13 +1195,7 @@ class OctaneBundlerCompiler {
 		const collected = { dependencies: new Set(), missingDependencies: new Set() };
 		const config = this.defaults.strong === true && this._isApplicationSource(file, collected);
 		const declared = this._packageDeclaresStrong(file, collected);
-		const directive =
-			code.includes('use strong') &&
-			declaresStrongMode(
-				/\.(?:tsrx|tsx|jsx)$/.test(file)
-					? parseAuthoredModule(code, file)
-					: parseHookSource(code, file).ast,
-			);
+		const directive = code.includes('use strong') && declaresStrongMode(parseAnyModule(code, file));
 		return { strong: config || declared || directive, directive, config, package: declared };
 	}
 
@@ -1215,6 +1218,26 @@ class OctaneBundlerCompiler {
 			files,
 			trace,
 			source,
+		});
+	}
+
+	/**
+	 * The module's imports that are Octane built-in hooks under another name,
+	 * which Strong diagnostics check as those built-ins (see
+	 * findBuiltinHookImports). `files` collects every module the walk read.
+	 *
+	 * @param {string} code
+	 * @param {string} id
+	 * @param {Set<string>} [files]
+	 */
+	builtinHookImports(code, id, files) {
+		return findBuiltinHookImports({
+			root: nodePath.resolve(this.root, cleanModuleId(id)),
+			source: code,
+			read: (absolute) => nodeFs.readFileSync(absolute, 'utf8'),
+			parse: parseAnyModule,
+			cache: this.builtinHookModules,
+			files,
 		});
 	}
 
@@ -1269,6 +1292,18 @@ class OctaneBundlerCompiler {
 		);
 	}
 
+	/**
+	 * Every module a cross-module walk read, and its package manifest, decides
+	 * the walk's answer, so each one is watched.
+	 */
+	_watchWalk(files, file, collected) {
+		for (const dependency of files) {
+			if (dependency === file) continue;
+			collected.dependencies.add(dependency);
+			addMetadata(collected, this._nearestOctanePackageRule(nodePath.dirname(dependency)));
+		}
+	}
+
 	/** Throws the first of `strongDependencyViolations`, and watches what the walk read. */
 	_assertStrongDependencies(code, file, collected) {
 		if (this.strongDependencyPassed.get(file) === code) return;
@@ -1283,13 +1318,7 @@ class OctaneBundlerCompiler {
 			files = new Set();
 			violations = this.strongDependencyViolations(code, file, files);
 		}
-		// Every module the walk read, and its package manifest, decides the
-		// answer, so each one is watched.
-		for (const dependency of files) {
-			if (dependency === file) continue;
-			collected.dependencies.add(dependency);
-			addMetadata(collected, this._nearestOctanePackageRule(nodePath.dirname(dependency)));
-		}
+		this._watchWalk(files, file, collected);
 		if (violations.length === 0) {
 			this.strongDependencyPassed.set(file, code);
 			return;
@@ -1856,6 +1885,16 @@ class OctaneBundlerCompiler {
 		if (strong && this.strongDependencies.require && this._isApplicationSource(file, collected)) {
 			this._assertStrongDependencies(code, nodePath.resolve(this.root, file), collected);
 		}
+		// Strong diagnostics check a call through an import that only renames a
+		// built-in hook as that built-in. Compiled output does not change.
+		const builtinHookImports = () => {
+			if (!strong && !code.includes('use strong')) return null;
+			const absolute = nodePath.resolve(this.root, file);
+			const files = new Set();
+			const found = this.builtinHookImports(code, absolute, files);
+			this._watchWalk(files, absolute, collected);
+			return found.length === 0 ? null : { builtinHookImports: found };
+		};
 		const universalRuntime = normalizeUniversalRuntime(
 			options.universalRuntime ?? this.defaults.universalRuntime,
 		);
@@ -1989,6 +2028,7 @@ class OctaneBundlerCompiler {
 				profileFilename,
 				...(inlineHookMemo ? null : { inlineHookMemo: false }),
 				...(strong ? { strong: true } : null),
+				...builtinHookImports(),
 				...(universalRuntime === undefined ? null : { universalRuntime }),
 				// Keep the established DOM compiler call byte-for-byte equivalent. A
 				// renderer descriptor is an orthogonal compiler input only for the
@@ -2179,6 +2219,7 @@ class OctaneBundlerCompiler {
 				inlineHookMemo: inlinePlainMemo,
 				...(manualSlots ? { manualSlots: true } : owned ? { owned: true } : null),
 				...(strong ? { strong: true } : null),
+				...builtinHookImports(),
 				renderer,
 				...(specializeVoidRoot
 					? {

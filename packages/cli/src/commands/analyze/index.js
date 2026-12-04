@@ -94,6 +94,27 @@ async function loadDataProgram(root, files) {
 }
 
 /**
+ * The project compiler's answer to which imports of a module are Octane
+ * built-in hooks under another name, which Strong diagnostics check as those
+ * built-ins, as the build does. Null when the installed octane predates it.
+ *
+ * @param {string} root
+ * @returns {Promise<((source: string, absolute: string) => object[]) | null>}
+ */
+async function loadBuiltinHookImports(root) {
+	try {
+		const require = createRequire(path.join(root, 'noop.js'));
+		const bundler = await import(pathToFileURL(require.resolve('octane/compiler/bundler')).href);
+		const compiler = bundler.createOctaneCompiler?.({ root });
+		return typeof compiler?.builtinHookImports === 'function'
+			? (source, absolute) => compiler.builtinHookImports(source, absolute)
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Strong codes and the native text `onChange` error Strong promotes, keyed to
  * their documentation.
  *
@@ -411,6 +432,7 @@ export default defineCommand({
 
 		ctx.ui.intro('octane analyze');
 		for (const note of notes) ctx.ui.log(ctx.ui.colors.yellow(`${SYMBOLS.warn} ${note}`));
+		const builtinHookImports = await loadBuiltinHookImports(project.root);
 		const spinner = ctx.ui.spinner(`Compiling ${targets.length} file(s)`);
 
 		/** @type {Map<string, import('./strong-coverage.js').StrongStatus>} */
@@ -444,7 +466,10 @@ export default defineCommand({
 			} catch {
 				// Unparseable; the compile below reports it in its own terms.
 			}
-			const options = strong || preview ? { strong: true } : {};
+			const options =
+				strong || preview
+					? { strong: true, builtinHookImports: builtinHookImports?.(source, absolute) ?? [] }
+					: {};
 			/** @type {Finding[]} */
 			const found = [];
 			if (compiler.collectDiagnostics !== null) {

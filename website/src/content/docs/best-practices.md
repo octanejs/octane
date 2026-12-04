@@ -791,6 +791,8 @@ If you hit a Strong error, there's a link at the end of the message that takes y
 
 Strong works from the source it can see. It can follow a function in the same module, a local alias, or a state tuple, and it recognizes certain platform APIs. When render calls an imported helper or a method on an arbitrary object, Strong assumes the call is pure. Reviewing what actually happens inside that call is up to you, particularly with third-party libraries and compatibility code such as `octane/react`.
 
+The exception is an imported hook that is only one of Octane's built-ins under another name, such as `export { useLayoutEffect as useIsoLayoutEffect } from 'octane'` or an SSR guard that falls back to a function doing nothing. Builds and `octane analyze` follow the import to that module and check each call as the built-in. A hook with a body of its own stays trusted. A single file compiled alone, or an import that goes through a bundler alias, is not followed.
+
 Run `tsrx-tsc --noEmit` too. The type checker can answer questions that syntax alone leaves open, such as whether an imported value carries the `TrustedHTML` brand.
 
 You can still choose dependencies by hand for `useMemo` and `useCallback`. The Strong checks on effect arrays are specific to effects.
