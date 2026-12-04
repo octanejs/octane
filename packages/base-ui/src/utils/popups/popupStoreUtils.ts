@@ -7,8 +7,6 @@ import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import type { InteractionType } from '@octanejs/base-ui-utils/useEnhancedClickHandler';
 import { useId } from '@octanejs/base-ui-utils/useId';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
-import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { FOCUSABLE_ATTRIBUTE } from '../../floating-ui-react/utils/constants';
 import { useFloatingParentNodeId } from '../../floating-ui-react/components/FloatingTree.tsrx';
 import {
@@ -82,7 +80,7 @@ export function usePopupRootStore<
 	const floatingId = useId();
 	const nested = useFloatingParentNodeId() != null;
 
-	const store = useRefWithInit(() => createStore(floatingId, nested)).current;
+	const store = React.useInitialValue(() => createStore(floatingId, nested));
 
 	useSyncedFloatingRootContext({
 		popupStore: store,
@@ -113,9 +111,9 @@ export function PopupHandleAttachment<Store>({
 	handle: PopupRootStoreHandle<Store>;
 	store: Store;
 }) {
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return handle.attachStore(store);
-	}, [handle, store]);
+	});
 
 	return null;
 }
@@ -369,12 +367,12 @@ export function useTriggerDataForwarding<
 
 	// A stable ref does not re-fire on a store or id change, so migrate here instead: unregister from
 	// the previous store, then register the element the trigger still renders into the current one.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		registerTrigger(triggerElementRef.current);
 		return () => registerTrigger(null);
 	}, [registerTrigger, triggerElementRef, store, triggerId]);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (isMountedByThisTrigger) {
 			const changes = {
 				activeTriggerElement: triggerElementRef.current,
@@ -435,7 +433,7 @@ export function useImplicitActiveTrigger<State extends PopupStoreState<unknown>>
 	// misclassified as pending, disabling `closeOnActiveTriggerUnmount`.
 	const reactiveActiveTriggerElement = store.useState('activeTriggerElement');
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open) {
 			resolvedActiveTriggerIdRef.current = null;
 			if (store.state.triggerCount !== 0) {
@@ -612,16 +610,13 @@ export function usePopupInteractionProps<
 ) {
 	store.useSyncedValues(statePart);
 
-	useIsoLayoutEffect(
-		() => () => {
-			store.update({
-				activeTriggerProps: EMPTY_OBJECT,
-				inactiveTriggerProps: EMPTY_OBJECT,
-				popupProps: EMPTY_OBJECT,
-			});
-		},
-		[store],
-	);
+	React.useLayoutEffect(() => () => {
+		store.update({
+			activeTriggerProps: EMPTY_OBJECT,
+			inactiveTriggerProps: EMPTY_OBJECT,
+			popupProps: EMPTY_OBJECT,
+		});
+	});
 }
 
 export function usePopupRootSync<
@@ -629,18 +624,14 @@ export function usePopupRootSync<
 		openMethod: InteractionType | null;
 	},
 >(store: ReactStore<State, PopupStoreContext<never>, typeof popupStoreSelectors>, open: boolean) {
-	useIsoLayoutEffect(() => {
-		if (!open && store.state.openMethod !== null) {
+	// `set` skips an unchanged value; reading `store.state` here would re-run these on every update.
+	React.useLayoutEffect(() => {
+		if (!open) {
 			store.set('openMethod', null);
 		}
-	}, [open, store]);
+	});
 
-	useIsoLayoutEffect(
-		() => () => {
-			if (store.state.openMethod !== null) {
-				store.set('openMethod', null);
-			}
-		},
-		[store],
-	);
+	React.useLayoutEffect(() => () => {
+		store.set('openMethod', null);
+	});
 }

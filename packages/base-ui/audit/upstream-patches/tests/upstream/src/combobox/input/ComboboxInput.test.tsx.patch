@@ -1,6 +1,42 @@
 diff --git a/tests/upstream/src/combobox/input/ComboboxInput.test.tsx b/tests/upstream/src/combobox/input/ComboboxInput.test.tsx
 --- a/tests/upstream/src/combobox/input/ComboboxInput.test.tsx
 +++ b/tests/upstream/src/combobox/input/ComboboxInput.test.tsx
+@@ -94,7 +94,7 @@ describe('<Combobox.Input />', () => {
+     it('renders as a <textarea> without an invalid `type` attribute and stays editable', async () => {
+       const { user } = await render(
+         <Combobox.Root items={['apple', 'banana']}>
+-          <Combobox.Input data-testid="input" render={<textarea />} />
++          <Combobox.Input data-testid="input" render={(props) => <textarea {...props} />} />
+           <Combobox.Portal>
+             <Combobox.Positioner>
+               <Combobox.Popup>
+@@ -124,7 +124,7 @@ describe('<Combobox.Input />', () => {
+     it('applies combobox aria attributes to a <textarea> only while the popup is open', async () => {
+       const { user } = await render(
+         <Combobox.Root items={['apple', 'banana']}>
+-          <Combobox.Input data-testid="input" render={<textarea />} />
++          <Combobox.Input data-testid="input" render={(props) => <textarea {...props} />} />
+           <Combobox.Portal>
+             <Combobox.Positioner>
+               <Combobox.Popup>
+@@ -162,7 +162,7 @@ describe('<Combobox.Input />', () => {
+     it('applies combobox aria attributes to an inline <textarea> before it is interacted with', async () => {
+       await render(
+         <Combobox.Root inline items={['apple', 'banana']}>
+-          <Combobox.Input data-testid="input" render={<textarea />} />
++          <Combobox.Input data-testid="input" render={(props) => <textarea {...props} />} />
+           <Combobox.List>
+             {(item: string) => (
+               <Combobox.Item key={item} value={item}>
+@@ -690,7 +690,7 @@ describe('<Combobox.Input />', () => {
+         <Combobox.Root multiple defaultValue={['apple']}>
+           <Combobox.Chips>
+             <Combobox.Chip data-testid="chip">apple</Combobox.Chip>
+-            <Combobox.Input render={<input type="number" />} />
++            <Combobox.Input render={(props) => <input {...props} type="number" />} />
+           </Combobox.Chips>
+         </Combobox.Root>,
+       );
 @@ -861,7 +861,7 @@ describe('<Combobox.Input />', () => {
  
        const input = screen.getByRole('combobox');

@@ -14,6 +14,15 @@ diff --git a/tests/upstream/src/scroll-area/scrollbar/ScrollAreaScrollbar.test.t
        return <div {...props} />;
      });
  
+@@ -61,7 +59,7 @@ describe('<ScrollArea.Scrollbar />', () => {
+         <ScrollArea.Scrollbar
+           data-testid="scrollbar"
+           keepMounted
+-          render={<ScrollbarWithoutRef />}
++          render={(props) => <ScrollbarWithoutRef {...props} />}
+         />
+       </ScrollArea.Root>,
+     );
 @@ -177,7 +175,7 @@ describe('<ScrollArea.Scrollbar />', () => {
        expect(scrollbar).not.toHaveAttribute('data-hovering');
      });

@@ -16,6 +16,7 @@ import {
 	TRANSITION_JOURNAL,
 } from './drivers.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __normalizeBindingStyle } from '../dom-binding-styles.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -24,6 +25,7 @@ import { CONTEXT_TAG } from '../runtime-tags.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
 import { type NativeReadRetry, createNativeReadRetry } from '../signals/native-read-retry.js';
 import {
+	earlySignalValuesEnabled,
 	readNativeDomStyle,
 	setNativeAdoptionResolver,
 	type SignalDeclarationStage,
@@ -243,7 +245,9 @@ function signalRetryNode(
 	return node;
 }
 
-export function retainSignalRetryScope(
+// Named function expressions so self-recursion alone cannot keep them when
+// ROOT_SUSPENSE folds away.
+export const retainSignalRetryScope = function retainSignalRetryScope(
 	scope: Scope,
 	root: Scope,
 	holder: { retrySignalOwners?: SignalRetryOwners | undefined },
@@ -271,14 +275,18 @@ export function retainSignalRetryScope(
 		forEachSubtreeChild(scope, (child) => retainSignalRetryScope(child, root, holder, true));
 	else if (scope.children !== null)
 		for (const child of scope.children) retainSignalRetryScope(child.scope, root, holder);
-}
+};
 
 // Move a restarted primary's owners to its boundary's retry cache, where the
 // replacement claims them by path. A root render defers this tree's teardown to
 // its commit, after that claim, so leave each scope ownerless; it still records
 // retirement when deleted. A nested boundary's primary claims only from its own
 // cache, so its owners stay with it and retire with this tree.
-export function handOverSignalRetryScope(scope: Scope, root: Scope, state: TrySlot): void {
+export const handOverSignalRetryScope = function handOverSignalRetryScope(
+	scope: Scope,
+	root: Scope,
+	state: TrySlot,
+): void {
 	if (!signalDocumentEnabled && !registerRootOptions) return;
 	const owner = scope.signalOwner;
 	const path = owner ? signalRetryPath(scope, root) : null;
@@ -299,7 +307,7 @@ export function handOverSignalRetryScope(scope: Scope, root: Scope, state: TrySl
 		if (nested === undefined || nested.propagateSuspense)
 			handOverSignalRetryScope(child, root, state);
 	});
-}
+};
 
 export function clearSignalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
@@ -322,7 +330,7 @@ export function supersedeSignalRetryOwners(holder: {
 	const cache = holder.retrySignalOwners;
 	if (cache === undefined) return;
 	const retired: SignalRendererOwnerIdentity[] = [];
-	collectRetiredSignalRetryOwners(cache.paths, cache, retired, supersedeSignalOwner);
+	collectRetiredSignalRetryOwners(cache.paths, cache, retired, supersedeSignalOwner ?? undefined);
 	for (const owner of retired) retireRendererSignalOwner(owner);
 }
 
@@ -714,13 +722,27 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 	if (!owner || owner.documentOwner !== documentOwner) {
 		const ids = scope.block.idState;
 		owner = undefined;
-		const boundary = SIGNAL_RETRY_OWNERS_RETAINED ? signalRetryBoundary(scope.block) : undefined;
-		const cache = boundary?.retrySignalOwners ?? root?.retrySignalOwners;
-		const retryRoot = boundary?.retrySignalOwners !== undefined ? boundary.tryBlock : root?.current;
+		const boundary =
+			ROOT_SUSPENSE && SIGNAL_RETRY_OWNERS_RETAINED ? signalRetryBoundary(scope.block) : undefined;
+		const cache = ROOT_SUSPENSE
+			? (boundary?.retrySignalOwners ?? root?.retrySignalOwners)
+			: undefined;
+		const retryRoot = ROOT_SUSPENSE
+			? boundary?.retrySignalOwners !== undefined
+				? boundary.tryBlock
+				: root?.current
+			: undefined;
 		let visit: SignalRetryVisit | null = null;
 		// A deferred frame resolves here (retry false) only where no cache existed
 		// when its render began, so it has no earlier attempt's owner to claim.
-		if (retry && cache !== undefined && !retired && !scope.block.disposed && retryRoot != null) {
+		if (
+			ROOT_SUSPENSE &&
+			retry &&
+			cache !== undefined &&
+			!retired &&
+			!scope.block.disposed &&
+			retryRoot != null
+		) {
 			const path = signalRetryPath(scope, retryRoot);
 			const node = path === null ? undefined : signalRetryNode(cache, path, false);
 			if (node?.owner !== undefined) {
@@ -798,7 +820,8 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		// signals afterwards. Its invocation must remain retired, not fall back
 		// to a document owner or create fresh instance state.
 		if (retired) retireRendererSignalOwner(owner);
-		associateSignalOwnerDocument(owner, scope.block.parentNode.ownerDocument!);
+		if (earlySignalValuesEnabled)
+			associateSignalOwnerDocument(owner, scope.block.parentNode.ownerDocument!);
 	}
 	return owner;
 }
@@ -808,7 +831,7 @@ export let deferredOwnerScope: Scope | null = null;
 
 function resolveDeferredOwner(): SignalOwner {
 	const owner = scopeSignalOwner(deferredOwnerScope, false)!;
-	STREAMED_SIGNAL_OWNER_ACTIVATOR?.(owner);
+	if (STREAMED_SIGNAL_OWNER_ACTIVATOR) STREAMED_SIGNAL_OWNER_ACTIVATOR(owner);
 	return owner;
 }
 
@@ -827,6 +850,7 @@ function resolveDeferredOwner(): SignalOwner {
 export function deferScopeSignalOwner(scope: Scope): SignalOwner | null | undefined {
 	const root = scope.block.idState.renderOwner;
 	if (
+		ROOT_SUSPENSE &&
 		SIGNAL_RETRY_OWNERS_RETAINED &&
 		(root?.retrySignalOwners !== undefined ||
 			signalRetryBoundary(scope.block)?.retrySignalOwners !== undefined)
@@ -1467,7 +1491,7 @@ export function renderBlock(block: Block): void {
 	) {
 		const owner = scopeSignalOwner(block);
 		if (owner !== undefined) {
-			STREAMED_SIGNAL_OWNER_ACTIVATOR?.(owner);
+			if (STREAMED_SIGNAL_OWNER_ACTIVATOR) STREAMED_SIGNAL_OWNER_ACTIVATOR(owner);
 			// Every block has an owner of its own, so nearly every render changes
 			// owner. Enter it in place: a callback frame would allocate a closure and
 			// resolve the same owner a second time on re-entry. A host carrier owns
@@ -1477,14 +1501,13 @@ export function renderBlock(block: Block): void {
 			if (
 				!rebuild &&
 				currentSignalOwner() !== owner &&
-				(signalOwnerFrame === undefined ||
-					(previousSignalOwner = signalOwnerFrame.enter(owner)) === undefined)
+				(!signalOwnerFrame || (previousSignalOwner = signalOwnerFrame.enter(owner)) === undefined)
 			) {
 				runWithSignalOwner(owner, () => renderBlock(block));
 				return;
 			}
 		}
-		retryVisit = takeSignalRetryVisit(block);
+		retryVisit = ROOT_SUSPENSE ? takeSignalRetryVisit(block) : null;
 	}
 	if (rebuild) {
 		// The nested client build renders this block, so it takes the retry visit.
@@ -1508,8 +1531,9 @@ export function renderBlock(block: Block): void {
 			}
 			if (++retries > RENDER_PHASE_UPDATE_LIMIT) throw new Error(formatClientError(9));
 		}
-		if (retryVisit !== null) pruneSignalRetryVisit(retryVisit, false);
+		if (ROOT_SUSPENSE && retryVisit !== null) pruneSignalRetryVisit(retryVisit, false);
 		if (
+			ROOT_SUSPENSE &&
 			signalDocumentEnabled &&
 			block.rare?.trySlot?.tryBlock === block &&
 			block.rare.trySlot.retrySignalOwners !== undefined
@@ -1535,7 +1559,8 @@ export function renderBlock(block: Block): void {
 			if (!block.crossRenderUpdate) block.pending = false;
 		}
 		// Prune before a discarded item retains this attempt's owners.
-		if (retryVisit !== null && isSuspenseException(error)) pruneSignalRetryVisit(retryVisit, true);
+		if (ROOT_SUSPENSE && retryVisit !== null && isSuspenseException(error))
+			pruneSignalRetryVisit(retryVisit, true);
 		// A fresh item is linked only after its body succeeds. A boundary can
 		// catch this throw and commit fallback without rolling back the root, so
 		// the creation journal alone cannot clean up this otherwise-orphaned item.
@@ -1546,8 +1571,10 @@ export function renderBlock(block: Block): void {
 			!block.mounted &&
 			block.forSlot !== null &&
 			block.forSlot.items.get(block.key) !== block
-		)
-			discardSignalRetryItem(block, error);
+		) {
+			if (ROOT_SUSPENSE) discardSignalRetryItem(block, error);
+			else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
+		}
 		throw error;
 	} finally {
 		renderPhaseOwner = previousOwner;

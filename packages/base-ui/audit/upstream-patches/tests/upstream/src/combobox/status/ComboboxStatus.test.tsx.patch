@@ -10,3 +10,12 @@ diff --git a/tests/upstream/src/combobox/status/ComboboxStatus.test.tsx b/tests/
        return (
          <Combobox.Root defaultOpen>
            <Combobox.Input />
+@@ -90,7 +90,7 @@ describe('<Combobox.Status />', () => {
+           <Combobox.Portal>
+             <Combobox.Positioner>
+               <Combobox.Popup>
+-                <Combobox.Status render={<p data-testid="custom-status" />}>
++                <Combobox.Status render={(props) => <p {...props} data-testid="custom-status" />}>
+                   Searching…
+                 </Combobox.Status>
+                 <Combobox.List>

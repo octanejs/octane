@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/field/root/FieldRoot.react17.test.tsx b/tests/upstream/src/field/root/FieldRoot.react17.test.tsx
+--- a/tests/upstream/src/field/root/FieldRoot.react17.test.tsx
++++ b/tests/upstream/src/field/root/FieldRoot.react17.test.tsx
+@@ -83,7 +83,7 @@ describe('<Field.Root /> with the React 17 id fallback', () => {
+     try {
+       await render(
+         <Field.Root>
+-          <Field.Label render={<div />}>Label</Field.Label>
++          <Field.Label render={(props) => <div {...props} />}>Label</Field.Label>
+         </Field.Root>,
+       );
+ 

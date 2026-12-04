@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/preview-card/positioner/PreviewCardPositioner.test.tsx b/tests/upstream/src/preview-card/positioner/PreviewCardPositioner.test.tsx
 --- a/tests/upstream/src/preview-card/positioner/PreviewCardPositioner.test.tsx
 +++ b/tests/upstream/src/preview-card/positioner/PreviewCardPositioner.test.tsx
-@@ -5,10 +5,10 @@ import { PreviewCard } from '@octanejs/base-ui/preview-card';
+@@ -5,11 +5,11 @@ import { PreviewCard } from '@octanejs/base-ui/preview-card';
  import { fireEvent, screen, waitFor } from '@mui/internal-test-utils';
  import { createRenderer, describeConformance, isJSDOM, waitForPositioned } from '#test-utils';
  
@@ -11,7 +11,9 @@ diff --git a/tests/upstream/src/preview-card/positioner/PreviewCardPositioner.te
 +const Trigger = (function Trigger(
 +  propsWithRef: (PreviewCard.Trigger.Props) & { ref?: React.Ref<HTMLAnchorElement> },
  ) {
+-  return <PreviewCard.Trigger {...props} ref={ref} render={<div />} />;
 +  const { ref: ref = null, ...props } = propsWithRef;
-   return <PreviewCard.Trigger {...props} ref={ref} render={<div />} />;
++  return <PreviewCard.Trigger {...props} ref={ref} render={(props) => <div {...props} />} />;
  });
  
+ type RectLike = {

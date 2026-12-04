@@ -1,6 +1,33 @@
 diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream/src/toast/title/ToastTitle.test.tsx
 --- a/tests/upstream/src/toast/title/ToastTitle.test.tsx
 +++ b/tests/upstream/src/toast/title/ToastTitle.test.tsx
+@@ -117,7 +117,7 @@ describe('<Toast.Title />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={{ id: 'test' }}>
+-            <Toast.Title render={<div>render prop title</div>} />
++            <Toast.Title render={(props) => <div {...props}>render prop title</div>} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,
+@@ -145,7 +145,7 @@ describe('<Toast.Title />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={{ id: 'test' }} data-testid="root">
+-            <Toast.Title render={<div>render prop title</div>} />
++            <Toast.Title render={(props) => <div {...props}>render prop title</div>} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,
+@@ -161,7 +161,7 @@ describe('<Toast.Title />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={{ id: 'test' }}>
+-            <Toast.Title render={<div data-testid="title-render" />} />
++            <Toast.Title render={(props) => <div {...props} data-testid="title-render" />} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,
 @@ -201,7 +201,7 @@ describe('<Toast.Title />', () => {
  
    it('clears aria-labelledby from the root when the title content is removed', async () => {
@@ -10,3 +37,12 @@ diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream
        return (
          <Toast.Provider>
            <Toast.Viewport>
+@@ -266,7 +266,7 @@ describe('<Toast.Title />', () => {
+       <Toast.Provider>
+         <Toast.Viewport>
+           <Toast.Root toast={toast}>
+-            <Toast.Title render={<div />} />
++            <Toast.Title render={(props) => <div {...props} />} />
+           </Toast.Root>
+         </Toast.Viewport>
+       </Toast.Provider>,

@@ -15,6 +15,27 @@ diff --git a/tests/upstream/src/menu/checkbox-item/MenuCheckboxItem.test.tsx b/t
        const { renderSpy, state, ...other } = props;
        renderSpy();
        return <li {...other} ref={ref} />;
+@@ -45,16 +45,16 @@ describe('<Menu.CheckboxItem />', () => {
+         <Menu.Portal>
+           <Menu.Positioner>
+             <Menu.Popup>
+-              <Menu.CheckboxItem render={<LoggingRoot renderSpy={renderItem1Spy} />} id="item-1">
++              <Menu.CheckboxItem render={(props) => <LoggingRoot {...props} renderSpy={renderItem1Spy} />} id="item-1">
+                 1
+               </Menu.CheckboxItem>
+-              <Menu.CheckboxItem render={<LoggingRoot renderSpy={renderItem2Spy} />} id="item-2">
++              <Menu.CheckboxItem render={(props) => <LoggingRoot {...props} renderSpy={renderItem2Spy} />} id="item-2">
+                 2
+               </Menu.CheckboxItem>
+-              <Menu.CheckboxItem render={<LoggingRoot renderSpy={renderItem3Spy} />} id="item-3">
++              <Menu.CheckboxItem render={(props) => <LoggingRoot {...props} renderSpy={renderItem3Spy} />} id="item-3">
+                 3
+               </Menu.CheckboxItem>
+-              <Menu.CheckboxItem render={<LoggingRoot renderSpy={renderItem4Spy} />} id="item-4">
++              <Menu.CheckboxItem render={(props) => <LoggingRoot {...props} renderSpy={renderItem4Spy} />} id="item-4">
+                 4
+               </Menu.CheckboxItem>
+             </Menu.Popup>
 @@ -77,18 +77,18 @@ describe('<Menu.CheckboxItem />', () => {
  
      fireEvent.keyDown(menuItems[0], { key: 'ArrowDown' }); // highlights '2'

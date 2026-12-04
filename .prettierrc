@@ -24,7 +24,10 @@
 			}
 		},
 		{
-			"files": ["packages/base-ui/src/utils/styles.tsrx"],
+			"files": [
+				"packages/base-ui/src/utils/styles.tsrx",
+				"packages/base-ui/src/field/error/FieldError.tsrx"
+			],
 			"options": {
 				"parser": "tsrx"
 			}

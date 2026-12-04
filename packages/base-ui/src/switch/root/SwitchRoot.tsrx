@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { visuallyHidden, visuallyHiddenInput } from '@octanejs/base-ui-utils/visuallyHidden';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -92,9 +91,9 @@ export const SwitchRoot = function SwitchRoot(
 
 	useRegisterFieldControl(switchRef, id, checked, undefined, !disabled, nameProp);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setFilled(checked);
-	}, [checked, setFilled]);
+	});
 
 	useValueChanged(checked, () => {
 		clearErrors(name);
@@ -234,7 +233,7 @@ export const SwitchRoot = function SwitchRoot(
 			{!checked && name && uncheckedValue !== undefined && (
 				<input type="hidden" form={form} name={name} value={uncheckedValue} disabled={disabled} />
 			)}
-			<input {...inputProps} suppressHydrationWarning />
+			<input {...inputProps} />
 		</SwitchRootContext>
 	);
 };

@@ -4,8 +4,9 @@
 //
 // THE TOOLTIP TRIGGER USES `render`, WHICH IS THE WHOLE REASON THIS FAMILY IS PORTABLE. Radix wraps
 // the menu button with `<TooltipTrigger asChild>{button}</TooltipTrigger>`; Base UI has no Slot, but
-// `Tooltip.Trigger` accepts a `render` prop taking an element, which is the same composition —
-// `render={button}`. That is a real primitive with a documented prop, not a guess.
+// `Tooltip.Trigger` accepts a `render` function that renders the button with the trigger's props
+// merged in, which is the same composition. That is a real primitive with a documented prop, not a
+// guess.
 //
 // `asChild` IS ABSENT FROM THIS BASE'S OWN PARTS, matching badge, breadcrumb and item. Five of them
 // take it in the radix source — GroupLabel, GroupAction, MenuButton, MenuAction, MenuSubButton — and
@@ -35,6 +36,7 @@ import {
 import { cva, type VariantProps } from 'class-variance-authority';
 import { PanelLeftIcon } from '@octanejs/lucide';
 
+import { mergeProps } from '@octanejs/base-ui/merge-props';
 import { cn } from 'cn';
 import { useIsMobile } from '../../../hooks/use-mobile';
 import { Button } from './button.tsrx';
@@ -509,21 +511,17 @@ export function SidebarMenuButton(
 	} = props;
 	const { isMobile, state } = useSidebar();
 
-	const button = createElement(
-		'button',
-		{
-			'data-slot': 'sidebar-menu-button',
-			'data-sidebar': 'menu-button',
-			'data-size': size,
-			'data-active': isActive,
-			className: cn(sidebarMenuButtonVariants({ variant, size }), className),
-			...rest,
-		},
-		props.children,
-	);
+	const buttonProps = {
+		'data-slot': 'sidebar-menu-button',
+		'data-sidebar': 'menu-button',
+		'data-size': size,
+		'data-active': isActive,
+		className: cn(sidebarMenuButtonVariants({ variant, size }), className),
+		...rest,
+	};
 
 	if (!tooltip) {
-		return button;
+		return createElement('button', buttonProps, props.children);
 	}
 
 	const tooltipProps = typeof tooltip === 'string' ? { children: tooltip } : tooltip;
@@ -531,7 +529,11 @@ export function SidebarMenuButton(
 	return createElement(
 		Tooltip,
 		{},
-		createElement(TooltipTrigger, { key: 'trigger', render: button }),
+		createElement(TooltipTrigger, {
+			key: 'trigger',
+			render: (triggerProps: Record<string, any>) =>
+				createElement('button', mergeProps(triggerProps, buttonProps), props.children),
+		}),
 		createElement(TooltipContent, {
 			key: 'content',
 			side: 'right',

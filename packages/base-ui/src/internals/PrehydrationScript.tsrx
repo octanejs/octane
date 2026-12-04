@@ -1,4 +1,5 @@
 'use client';
+import { trustHTML } from 'octane';
 import { useIsHydrating } from '../utils/useIsHydrating';
 import { useCSPContext } from './csp-context/CSPContext.tsrx';
 
@@ -15,9 +16,8 @@ import { useCSPContext } from './csp-context/CSPContext.tsrx';
  * Render this only when the script should be emitted (i.e. gate `renderBeforeHydration`
  * and any structural conditions at the call site). The element is still rendered (with
  * empty content) on the client during the hydration pass so the React tree matches the
- * server markup; `suppressHydrationWarning` bridges the content difference and React keeps
- * the already-executed server script. Once `isHydrating` flips to `false` the element
- * unmounts.
+ * server markup. Hydration keeps the already-executed server script without comparing it to
+ * the empty client content. Once `isHydrating` flips to `false` the element unmounts.
  *
  * The component must stay in client bundles: returning `null` on the client (e.g. by
  * stubbing the whole component) would drop an element the server emitted and trigger a
@@ -37,14 +37,10 @@ export function PrehydrationScript(props: PrehydrationScript.Props) {
 		return null;
 	}
 
-	return (
-		<script
-			nonce={nonce}
-			// eslint-disable-next-line react/no-danger
-			dangerouslySetInnerHTML={{ __html: script }}
-			suppressHydrationWarning
-		/>
-	);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-form-controls]: the script is a
+	// bundled constant, so it is trusted where it is rendered. Hydration keeps the server's script
+	// without comparing it to the empty client stub, so no suppression is needed.
+	return <script nonce={nonce} dangerouslySetInnerHTML={trustHTML(script)} />;
 }
 
 export namespace PrehydrationScript {

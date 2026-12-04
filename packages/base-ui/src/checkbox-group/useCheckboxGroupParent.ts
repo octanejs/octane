@@ -17,10 +17,11 @@ export function useCheckboxGroupParent(
 	const [status, setStatus] = React.useState<'on' | 'off' | 'mixed'>('mixed');
 	// A `Map` rather than an object: checkbox values are consumer data, and a value like
 	// `constructor` would otherwise read straight off `Object.prototype`.
-	// Replace only the wrapper to rerender without cloning the growing registry.
-	const [childIdsState, setChildIdsState] = React.useState(() => ({
-		registry: new Map<string, readonly string[]>(),
-	}));
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-form-controls]: the registry is
+	// copied on each change instead of mutating the Map held in state and replacing its wrapper.
+	const [childIds, setChildIds] = React.useState<ReadonlyMap<string, readonly string[]>>(
+		() => new Map(),
+	);
 
 	const checked = value.length === allValues.length;
 	const indeterminate = value.length !== allValues.length && value.length > 0;
@@ -28,26 +29,32 @@ export function useCheckboxGroupParent(
 	const onValueChange = useStableCallback(onValueChangeProp);
 
 	const registerChildId = useStableCallback((childValue: string, childId: string) => {
-		const childIds = childIdsState.registry;
-		const ids = childIds.get(childValue);
-		if (!ids?.includes(childId)) {
-			childIds.set(childValue, ids ? ids.concat(childId) : [childId]);
-			setChildIdsState({ registry: childIds });
-		}
+		setChildIds((registry) => {
+			const ids = registry.get(childValue);
+			if (ids?.includes(childId)) {
+				return registry;
+			}
+			const next = new Map(registry);
+			next.set(childValue, ids ? ids.concat(childId) : [childId]);
+			return next;
+		});
 
 		return () => {
-			const registeredIds = childIds.get(childValue);
-			if (!registeredIds?.includes(childId)) {
-				return;
-			}
+			setChildIds((registry) => {
+				const registeredIds = registry.get(childValue);
+				if (!registeredIds?.includes(childId)) {
+					return registry;
+				}
 
-			const nextIds = registeredIds.filter((id) => id !== childId);
-			if (nextIds.length === 0) {
-				childIds.delete(childValue);
-			} else {
-				childIds.set(childValue, nextIds);
-			}
-			setChildIdsState({ registry: childIds });
+				const next = new Map(registry);
+				const nextIds = registeredIds.filter((id) => id !== childId);
+				if (nextIds.length === 0) {
+					next.delete(childValue);
+				} else {
+					next.set(childValue, nextIds);
+				}
+				return next;
+			});
 		};
 	});
 
@@ -58,8 +65,7 @@ export function useCheckboxGroupParent(
 			// Children report their own rendered id, so a custom `id` survives and no unmounted
 			// element is named.
 			'aria-controls':
-				allValues.flatMap((v) => childIdsState.registry.get(v) ?? EMPTY_ARRAY).join(' ') ||
-				undefined,
+				allValues.flatMap((v) => childIds.get(v) ?? EMPTY_ARRAY).join(' ') || undefined,
 			onCheckedChange(_, eventDetails) {
 				const uncontrolledState = uncontrolledStateRef.current;
 
@@ -104,7 +110,7 @@ export function useCheckboxGroupParent(
 				}
 			},
 		}),
-		[allValues, checked, childIdsState, indeterminate, onValueChange, status, value.length],
+		[allValues, checked, childIds, indeterminate, onValueChange, status, value.length],
 	);
 
 	const getChildProps: UseCheckboxGroupParentReturnValue['getChildProps'] = React.useCallback(

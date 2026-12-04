@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { useBaseUiId } from '../useBaseUiId';
 import { LabelableContext, useLabelableContext } from './LabelableContext';
 
@@ -18,7 +17,7 @@ export const LabelableProvider: React.FC<LabelableProvider.Props> = function Lab
 	// `null` deliberately suppresses `htmlFor`.
 	const controlId = controlIdState === undefined ? defaultId : controlIdState;
 
-	const registrationsRef = useRefWithInit(() => new Map<symbol, string | null>());
+	const registrationsRef = React.useLazyRef(() => new Map<symbol, string | null>());
 
 	const { messageIds: parentMessageIds } = useLabelableContext();
 

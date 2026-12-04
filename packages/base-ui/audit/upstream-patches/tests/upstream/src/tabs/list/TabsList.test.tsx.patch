@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/tabs/list/TabsList.test.tsx b/tests/upstream/src/tabs/list/TabsList.test.tsx
+--- a/tests/upstream/src/tabs/list/TabsList.test.tsx
++++ b/tests/upstream/src/tabs/list/TabsList.test.tsx
+@@ -135,7 +135,7 @@ describe('<Tabs.List />', () => {
+         <Tabs.Root value={0}>
+           <Tabs.List>
+             <Tabs.Tab value={0} />
+-            <Tabs.Tab value={1} render={<button type="button" disabled />} />
++            <Tabs.Tab value={1} render={(props) => <button {...props} type="button" disabled />} />
+             <Tabs.Tab value={2} />
+           </Tabs.List>
+         </Tabs.Root>,

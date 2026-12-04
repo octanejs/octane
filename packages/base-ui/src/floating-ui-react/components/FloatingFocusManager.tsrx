@@ -6,7 +6,6 @@ import { mergeCleanups } from '@octanejs/base-ui-utils/mergeCleanups';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { platform } from '@octanejs/base-ui-utils/platform';
 import type { InteractionType } from '@octanejs/base-ui-utils/useEnhancedClickHandler';
@@ -661,7 +660,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 	]);
 
 	// Focus the initial element when the floating element opens.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open || disabled || !isHTMLElement(floatingFocusElement)) {
 			return;
 		}
@@ -745,7 +744,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 	]);
 
 	// Track return focus targets and restore focus on unmount/close.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (disabled || !floatingFocusElement) {
 			return undefined;
 		}
@@ -903,7 +902,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 	// Safari may randomly scroll to the bottom of the page if an input inside a popup has focus
 	// when the popup unmounts from the DOM.
 	// By blurring it before the popup unmounts, we can prevent this behavior.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!platform.engine.webkit || open || !floating) {
 			return;
 		}
@@ -920,7 +919,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 
 	// Synchronize the focus manager state (modal, closeOnFocusOut, open, etc.) to the
 	// FloatingPortal context, which uses it to decide whether to render its own guards.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (disabled || !portalContext) {
 			return undefined;
 		}
@@ -939,7 +938,7 @@ export function FloatingFocusManager(props: FloatingFocusManagerProps): React.Re
 	}, [disabled, portalContext, modal, open, store, closeOnFocusOut, domReference]);
 
 	// Keep the floating element tabIndex in sync and clear stale focus records.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (disabled || !floatingFocusElement) {
 			return undefined;
 		}

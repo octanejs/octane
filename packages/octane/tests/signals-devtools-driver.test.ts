@@ -24,8 +24,6 @@ function harness() {
 			scheduled++;
 		},
 		suspended: () => {},
-		replayRefs: () => false,
-		refDisposed: () => false,
 	});
 	/** One completed render of the scope into `capture`. */
 	const render = (capture: object, read: () => void) => {

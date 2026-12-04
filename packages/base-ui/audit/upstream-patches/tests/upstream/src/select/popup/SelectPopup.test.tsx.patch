@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/select/popup/SelectPopup.test.tsx b/tests/upstream/src/select/popup/SelectPopup.test.tsx
+--- a/tests/upstream/src/select/popup/SelectPopup.test.tsx
++++ b/tests/upstream/src/select/popup/SelectPopup.test.tsx
+@@ -49,7 +49,7 @@ describe('<Select.Popup />', () => {
+     const { user } = await render(
+       <Toolbar.Root onKeyDown={onToolbarKeyDown}>
+         <Select.Root defaultValue="a">
+-          <Toolbar.Button render={<Select.Trigger data-testid="trigger" />}>
++          <Toolbar.Button render={(props) => <Select.Trigger {...props} data-testid="trigger" />}>
+             <Select.Value />
+           </Toolbar.Button>
+           {/* Rendered inline rather than portaled, so the popup sits inside the toolbar's own

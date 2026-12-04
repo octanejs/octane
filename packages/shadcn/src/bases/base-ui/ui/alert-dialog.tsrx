@@ -128,13 +128,13 @@ export function AlertDialogAction({
 	<AlertDialogPrimitive.Close
 		data-slot="alert-dialog-action"
 		className={cn(className)}
-		render={<Button variant={variant} size={size} />}
+		render={(buttonProps) => <Button {...buttonProps} variant={variant} size={size} />}
 		{...props}
 	/>
 }
 
-// `render` takes an ELEMENT here, not a function — that is Base UI's render-prop contract, and
-// it is what lets each action keep Close's dismiss behavior while looking like a Button.
+// `render` returns a Button that receives Close's props, which is what lets each action keep
+// Close's dismiss behavior while looking like a Button.
 export function AlertDialogCancel({
 	className,
 	variant = 'outline',
@@ -144,7 +144,7 @@ export function AlertDialogCancel({
 	<AlertDialogPrimitive.Close
 		data-slot="alert-dialog-cancel"
 		className={cn(className)}
-		render={<Button variant={variant} size={size} />}
+		render={(buttonProps) => <Button {...buttonProps} variant={variant} size={size} />}
 		{...props}
 	/>
 }

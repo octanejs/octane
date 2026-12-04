@@ -1,0 +1,18 @@
+diff --git a/tests/upstream/src/fieldset/root/FieldsetRoot.test.tsx b/tests/upstream/src/fieldset/root/FieldsetRoot.test.tsx
+--- a/tests/upstream/src/fieldset/root/FieldsetRoot.test.tsx
++++ b/tests/upstream/src/fieldset/root/FieldsetRoot.test.tsx
+@@ -87,11 +87,11 @@ describe('<Fieldset.Root />', () => {
+   it('passes disabled to rendered Base UI roots', async () => {
+     await render(
+       <div>
+-        <Fieldset.Root disabled render={<RadioGroup data-testid="radio-group" />} />
+-        <Fieldset.Root disabled render={<CheckboxGroup />}>
++        <Fieldset.Root disabled render={(props) => <RadioGroup {...props} data-testid="radio-group" />} />
++        <Fieldset.Root disabled render={(props) => <CheckboxGroup {...props} />}>
+           <Checkbox.Root name="apple" data-testid="checkbox" />
+         </Fieldset.Root>
+-        <Fieldset.Root disabled render={<Slider.Root defaultValue={50} />}>
++        <Fieldset.Root disabled render={(props) => <Slider.Root {...props} defaultValue={50} />}>
+           <Slider.Control data-testid="slider-control">
+             <Slider.Track>
+               <Slider.Thumb />

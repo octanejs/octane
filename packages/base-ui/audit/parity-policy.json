@@ -37,6 +37,78 @@
       "reviewCondition": "Review if Octane changes layout cascade scheduling or commits updates to unrelated delay-group consumers."
     },
     {
+      "id": "strong-shared-layers",
+      "caseIds": [
+        "ordinary:base-ui-strong-shared-layers",
+        "ordinary:base-ui-strong-transition-status",
+        "ordinary:base-ui-strong-anchor-positioning"
+      ],
+      "upstreamResult": "Shared hooks advance state with render-phase setters, copy DOM measurements and platform checks into state from layout effects, read refs created during render, and reach layout effects through the useIsoLayoutEffect alias.",
+      "octaneResult": "The declared shared modules use linked state, layout snapshots, external stores with server snapshots, initial values, and Octane's useLayoutEffect, which the Strong compiler checks.",
+      "rationale": "Base UI's shared layers become Strong so components can follow (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Transitions, positioning, list registration, and labelling keep their upstream results; state that followed a prop now changes in the same render instead of one commit later.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream shared hooks change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-shared-layers",
+          "path": "packages/base-ui/tests/menu.test.ts",
+          "testName": "arrow keys rove data-highlighted between items, skipping the roving-focus tabindex",
+          "fullName": "@octanejs/base-ui — Menu behavior items: roving focus, typeahead and activation arrow keys rove data-highlighted between items, skipping the roving-focus tabindex"
+        },
+        {
+          "id": "ordinary:base-ui-strong-transition-status",
+          "path": "packages/base-ui/tests/collapsible-activity.test.ts",
+          "testName": "lets the animation run on an ordinary reopen that no activity hid",
+          "fullName": "Collapsible.Panel inside <Activity> lets the animation run on an ordinary reopen that no activity hid"
+        },
+        {
+          "id": "ordinary:base-ui-strong-anchor-positioning",
+          "path": "packages/base-ui/tests/popover.test.ts",
+          "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
+          "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it"
+        }
+      ]
+    },
+    {
+      "id": "strong-components",
+      "caseIds": [
+        "ordinary:base-ui-strong-form-controls",
+        "ordinary:base-ui-strong-number-field",
+        "ordinary:base-ui-strong-tabs-scroll-area"
+      ],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs.",
+      "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-form-controls",
+          "path": "packages/base-ui/tests/hydration.test.ts",
+          "testName": "hydrates native form inputs whose checked state the browser restored",
+          "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored"
+        },
+        {
+          "id": "ordinary:base-ui-strong-number-field",
+          "path": "packages/base-ui/tests/number-field.test.ts",
+          "testName": "shows the controlled value again when a step after typing is ignored",
+          "fullName": "@octanejs/base-ui — NumberField native events shows the controlled value again when a step after typing is ignored"
+        },
+        {
+          "id": "ordinary:base-ui-strong-tabs-scroll-area",
+          "path": "packages/base-ui/tests/tabs.test.ts",
+          "testName": "falls back when a reselected explicit default becomes disabled again",
+          "fullName": "@octanejs/base-ui — Tabs falls back when a reselected explicit default becomes disabled again"
+        }
+      ]
+    },
+    {
       "id": "strong-mode",
       "caseIds": ["ordinary:base-ui-strong-popup-roots"],
       "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",

@@ -1,0 +1,14 @@
+diff --git a/tests/upstream/src/button/Button.spec.tsx b/tests/upstream/src/button/Button.spec.tsx
+--- a/tests/upstream/src/button/Button.spec.tsx
++++ b/tests/upstream/src/button/Button.spec.tsx
+@@ -4,8 +4,8 @@ import { Button } from '@octanejs/base-ui/button';
+ <Button />;
+ <Button type="submit" form="form-id" name="action" />;
+ 
+-<Button nativeButton={false} render={<span />} />;
++<Button nativeButton={false} render={(props) => <span {...props} />} />;
+ <Button nativeButton={false} render={(props) => <div {...props} />} />;
+-<Button nativeButton={false} disabled render={<span />} />;
++<Button nativeButton={false} disabled render={(props) => <span {...props} />} />;
+ 
+ <Button nativeButton={false} type="submit" />;

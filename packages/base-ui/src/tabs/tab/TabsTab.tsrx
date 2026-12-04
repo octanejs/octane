@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useBaseUiId } from '../../internals/useBaseUiId';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -80,7 +79,7 @@ export const TabsTab = function TabsTab(
 
 	// Keep the highlighted item in sync with the currently active tab
 	// when the value prop changes externally (controlled mode)
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (isNavigatingRef.current) {
 			isNavigatingRef.current = false;
 			return;
@@ -106,7 +105,7 @@ export const TabsTab = function TabsTab(
 		if (!disabled) {
 			onHighlightedIndexChange(index);
 		}
-	}, [active, index, highlightedIndex, onHighlightedIndexChange, disabled, tabsListElement]);
+	});
 
 	const { getButtonProps, buttonRef } = useButton({
 		disabled,

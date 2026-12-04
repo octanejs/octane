@@ -57,8 +57,9 @@ use a lazy `useState` initializer or an explicit third `useReducer` initializer
 for deliberate initial capture. Strong compiles `.tsrx`, `.ts`, and `.js` only
 (a `.tsx` or `.jsx` module reports `OCTANE_STRONG_TSX_MODULE`); render lists
 with keyed `@for` and stable item IDs, never position keys. DOM suppression props
-and Octane compatibility imports (`flushSync`, `unstable_batchedUpdates`,
-`StrictMode`) are errors. Native text `onChange` warnings become errors.
+and Octane compatibility imports (`unstable_batchedUpdates`, `StrictMode`) are
+errors. `flushSync` is an error during render, in effect setup or cleanup, and in
+callback refs (`OCTANE_STRONG_FLUSH_SYNC`); call it from an event handler. Native text `onChange` warnings become errors.
 Strong DOM JSX requires `dangerouslySetInnerHTML={trustHTML(trustedString)}`;
 `trustHTML` marks trust and does not sanitize. Strong `.tsrx` selects branded JSX
 types automatically.

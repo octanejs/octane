@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/combobox/trigger/ComboboxTrigger.test.tsx b/tests/upstream/src/combobox/trigger/ComboboxTrigger.test.tsx
+--- a/tests/upstream/src/combobox/trigger/ComboboxTrigger.test.tsx
++++ b/tests/upstream/src/combobox/trigger/ComboboxTrigger.test.tsx
+@@ -108,7 +108,7 @@ describe('<Combobox.Trigger />', () => {
+       const onOpenChange = vi.fn();
+       await render(
+         <Combobox.Root onOpenChange={onOpenChange}>
+-          <Combobox.Trigger disabled nativeButton={false} render={<div />} data-testid="trigger" />
++          <Combobox.Trigger disabled nativeButton={false} render={(props) => <div {...props} />} data-testid="trigger" />
+         </Combobox.Root>,
+       );
+ 

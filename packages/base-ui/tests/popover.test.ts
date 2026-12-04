@@ -17,6 +17,7 @@ async function settle(): Promise<void> {
 }
 
 describe('@octanejs/base-ui — Popover behavior', () => {
+	// @parity-case ordinary:base-ui-strong-anchor-positioning
 	it('trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it', async () => {
 		const m = mount(PopoverInteractive);
 		await settle();

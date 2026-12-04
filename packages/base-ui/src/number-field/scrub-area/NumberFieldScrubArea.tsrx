@@ -52,7 +52,7 @@ export const NumberFieldScrubArea = function NumberFieldScrubArea(
 		inputRef,
 		focusInput,
 		incrementValue,
-		allowInputSyncRef,
+		setAllowInputSync,
 		getStepAmount,
 		onValueCommitted,
 		lastChangedValueRef,
@@ -222,7 +222,7 @@ export const NumberFieldScrubArea = function NumberFieldScrubArea(
 					const rawAmount = dValue * stepAmount;
 
 					if (rawAmount !== 0) {
-						allowInputSyncRef.current = true;
+						setAllowInputSync(true);
 						incrementValue(Math.abs(rawAmount), {
 							direction: rawAmount >= 0 ? 1 : -1,
 							event,
@@ -246,7 +246,7 @@ export const NumberFieldScrubArea = function NumberFieldScrubArea(
 		[
 			disabled,
 			readOnly,
-			allowInputSyncRef,
+			setAllowInputSync,
 			incrementValue,
 			isScrubbing,
 			getStepAmount,

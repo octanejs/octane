@@ -5,6 +5,7 @@ import { Fieldset } from '@octanejs/base-ui/fieldset';
 import { Meter } from '@octanejs/base-ui/meter';
 import { NumberField } from '@octanejs/base-ui/number-field';
 import { Progress } from '@octanejs/base-ui/progress';
+import { Tabs } from '@octanejs/base-ui/tabs';
 import { Toggle } from '@octanejs/base-ui/toggle';
 import { ToggleGroup } from '@octanejs/base-ui/toggle-group';
 import { Avatar } from '@octanejs/base-ui/avatar';
@@ -72,7 +73,7 @@ export function SeparatorVertical() @{
 // render-prop ELEMENT form — the separator's props (role/aria/data-*) are cloned onto
 // a user-supplied <hr/>, external className concatenates.
 export function SeparatorRenderElement() @{
-	<Separator className="sep" render={<hr data-user="1" />} />
+	<Separator className="sep" render={(props) => <hr {...props} data-user="1" />} />
 }
 
 // render-prop FUNCTION form — the callback receives merged props and returns JSX.
@@ -184,6 +185,30 @@ export function NumberFieldHiddenNativeCommit() @{
 	<NumberField.Root defaultValue={5} name="quantity">
 		<NumberField.Input className="nf-input" />
 	</NumberField.Root>
+}
+
+// A controlled NumberField whose owner ignores every change, so the visible text has to fall back
+// to the controlled value whenever typing stops owning it.
+export function NumberFieldIgnoredControlledValue() @{
+	<NumberField.Root value={5} onValueChange={() => {}}>
+		<NumberField.Input className="nf-input" />
+	</NumberField.Root>
+}
+
+export function TabsDisabledDefault(props: {
+	disableFirst: boolean;
+	onValueChange: (value: unknown, eventDetails: { reason: string }) => void;
+}) @{
+	<Tabs.Root defaultValue={0} onValueChange={props.onValueChange}>
+		<Tabs.List>
+			<Tabs.Tab value={0} disabled={props.disableFirst} className="tab-0">
+				{'Tab 0'}
+			</Tabs.Tab>
+			<Tabs.Tab value={1} className="tab-1">
+				{'Tab 1'}
+			</Tabs.Tab>
+		</Tabs.List>
+	</Tabs.Root>
 }
 
 // Dialog (CLOSED) — Root + Trigger only. The popup/interactions are unmounted while closed, so

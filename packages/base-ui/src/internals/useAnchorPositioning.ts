@@ -3,7 +3,6 @@
 import * as React from 'octane';
 import { getSide, getAlignment, type Rect, getSideAxis } from '@floating-ui/utils';
 import { ownerDocument, ownerWindow } from '@octanejs/base-ui-utils/owner';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import {
@@ -162,11 +161,13 @@ export function useAnchorPositioningWithHook(
 		externalTree,
 	} = params;
 
-	const [mountSide, setMountSide] = React.useState<PhysicalSide | null>(null);
-
-	if (!mounted && mountSide !== null) {
-		setMountSide(null);
-	}
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-anchor-positioning]: the
+	// lazily flipped side resets in the render that unmounts, instead of a render-phase setter.
+	const [mountSide, setMountSide] = React.useLinkedState(
+		mounted,
+		(isMounted, previous: { value: PhysicalSide | null } | undefined) =>
+			isMounted && previous !== undefined ? previous.value : null,
+	);
 
 	const collisionAvoidanceSide = collisionAvoidance.side || 'flip';
 	const collisionAvoidanceAlign = collisionAvoidance.align || 'flip';
@@ -177,7 +178,6 @@ export function useAnchorPositioningWithHook(
 	const anchorFn = typeof anchor === 'function' ? anchor : undefined;
 	const anchorFnCallback = useStableCallback(anchorFn);
 	const anchorDep = anchorFn ? anchorFnCallback : anchor;
-	const anchorValueRef = useValueAsRef(anchor);
 	const mountedRef = useValueAsRef(mounted);
 
 	const direction = useDirection();
@@ -449,7 +449,7 @@ export function useAnchorPositioningWithHook(
 		adaptiveOrigin,
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Ensure positioning doesn't run initially for `keepMounted` elements that
 		// aren't initially open.
 		if (!mounted && floatingRootContext) {
@@ -460,7 +460,7 @@ export function useAnchorPositioningWithHook(
 				positionReference: null,
 			});
 		}
-	}, [mounted, floatingRootContext]);
+	});
 
 	const autoUpdateOptions: AutoUpdateOptions = React.useMemo(
 		() => ({
@@ -535,13 +535,14 @@ export function useAnchorPositioningWithHook(
 
 	const registeredPositionReferenceRef = React.useRef<Element | VirtualElement | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!mounted) {
 			return;
 		}
 
-		const anchorValue = anchorValueRef.current;
-		const resolvedAnchor = typeof anchorValue === 'function' ? anchorValue() : anchorValue;
+		// `anchorDep` is the stable callback for a function anchor, so it always resolves the
+		// latest anchor.
+		const resolvedAnchor = typeof anchorDep === 'function' ? anchorDep() : anchorDep;
 		const unwrappedElement =
 			(isRef(resolvedAnchor) ? resolvedAnchor.current : resolvedAnchor) || null;
 		const finalAnchor = unwrappedElement || null;
@@ -550,33 +551,31 @@ export function useAnchorPositioningWithHook(
 			refs.setPositionReference(finalAnchor);
 			registeredPositionReferenceRef.current = finalAnchor;
 		}
-	}, [mounted, refs, anchorDep, anchorValueRef]);
+	});
 
 	React.useEffect(() => {
 		if (!mounted) {
 			return;
 		}
 
-		const anchorValue = anchorValueRef.current;
-
 		// Refs from parent components are set after useLayoutEffect runs and are available in useEffect.
 		// Therefore, if the anchor is a ref, we need to update the position reference in useEffect.
-		if (typeof anchorValue === 'function') {
+		if (typeof anchorDep === 'function') {
 			return;
 		}
 
-		if (isRef(anchorValue) && anchorValue.current !== registeredPositionReferenceRef.current) {
-			refs.setPositionReference(anchorValue.current);
-			registeredPositionReferenceRef.current = anchorValue.current;
+		if (isRef(anchorDep) && anchorDep.current !== registeredPositionReferenceRef.current) {
+			refs.setPositionReference(anchorDep.current);
+			registeredPositionReferenceRef.current = anchorDep.current;
 		}
-	}, [mounted, refs, anchorDep, anchorValueRef]);
+	});
 
 	React.useEffect(() => {
 		if (keepMounted && mounted && elements.reference && elements.floating) {
 			return autoUpdate(elements.reference, elements.floating, update, autoUpdateOptions);
 		}
 		return undefined;
-	}, [keepMounted, mounted, elements, update, autoUpdateOptions]);
+	});
 
 	const renderedSide = getSide(renderedPlacement);
 	const logicalRenderedSide = getLogicalSide(sideParam, renderedSide, isRtl);
@@ -586,7 +585,12 @@ export function useAnchorPositioningWithHook(
 	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
 	// and flips back lazily, not eagerly. Ideal for filtered lists that change
 	// the size of the popup dynamically to avoid unwanted flipping when typing.
-	useIsoLayoutEffect(() => {
+
+	// Locks the flip (makes it "sticky") so it doesn't prefer a given placement
+	// and flips back lazily, not eagerly. Ideal for filtered lists that change
+	// the size of the popup dynamically to avoid unwanted flipping when typing.
+	// This reads the committed position, so a superseded positioning pass never locks a side.
+	React.useLayoutEffect(() => {
 		if (lazyFlip && mounted && isPositioned && renderedSide !== side) {
 			setMountSide(renderedSide);
 		}

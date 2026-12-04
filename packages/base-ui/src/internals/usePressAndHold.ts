@@ -162,13 +162,10 @@ export function usePressAndHold(params: UsePressAndHoldParameters): UsePressAndH
 		});
 	}
 
-	React.useEffect(
-		() => () => {
-			stopAutoChange();
-			unsubscribeFromGlobalPointerUpRef.current();
-		},
-		[stopAutoChange],
-	);
+	React.useEffect(() => () => {
+		stopAutoChange();
+		unsubscribeFromGlobalPointerUpRef.current();
+	});
 
 	React.useEffect(() => {
 		if (disabled) {
@@ -177,7 +174,7 @@ export function usePressAndHold(params: UsePressAndHoldParameters): UsePressAndH
 			pointerTypeRef.current = '';
 			stopAutoChange();
 		}
-	}, [disabled, stopAutoChange]);
+	});
 
 	const pointerHandlers: UsePressAndHoldReturnValue['pointerHandlers'] = {
 		onTouchStart() {

@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { EMPTY_ARRAY } from '@octanejs/base-ui-utils/empty';
@@ -226,7 +225,7 @@ export function useTypeahead(
 		onTyping?.(false);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open && selectedIndex !== null) {
 			return;
 		}

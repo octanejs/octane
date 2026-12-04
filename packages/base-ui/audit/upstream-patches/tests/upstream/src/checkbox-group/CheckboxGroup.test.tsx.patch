@@ -55,6 +55,15 @@ diff --git a/tests/upstream/src/checkbox-group/CheckboxGroup.test.tsx b/tests/up
          expectUniqueIds(nativeButton ? 4 : 7);
        },
      );
+@@ -926,7 +920,7 @@ describe('<CheckboxGroup />', () => {
+     it.each([false, true])(
+       'keeps ids unique without allValues in a shared Field.Root (nativeButton=%s)',
+       async (nativeButton) => {
+-        const checkboxProps = { nativeButton, render: nativeButton ? <button /> : undefined };
++        const checkboxProps = { nativeButton, render: nativeButton ? ((props) => <button {...props} />) : undefined };
+ 
+         await render(
+           <Field.Root name="apples">
 @@ -945,7 +939,7 @@ describe('<CheckboxGroup />', () => {
      // The suppression runs in a layout effect, so server markup still carries the `htmlFor`
      // the provider resolved before the group registered.

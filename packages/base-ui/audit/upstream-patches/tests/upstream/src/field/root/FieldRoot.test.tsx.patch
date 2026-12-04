@@ -55,7 +55,8 @@ diff --git a/tests/upstream/src/field/root/FieldRoot.test.tsx b/tests/upstream/s
      async () => {
 -      function TestCase() {
 -        const [showSelect, setShowSelect] = React.useState(false);
--
++      
+ 
 -        return (
 -          <React.Fragment>
 -            <Field.Root>
@@ -78,8 +79,7 @@ diff --git a/tests/upstream/src/field/root/FieldRoot.test.tsx b/tests/upstream/s
 -          </React.Fragment>
 -        );
 -      }
-+      
- 
+-
 -      const { hydrate } = renderToString(<TestCase />);
 +      const { hydrate } = renderToString(<FieldRootHydrationFixture1 />);
        const label = screen.getByTestId('label');
@@ -119,6 +119,15 @@ diff --git a/tests/upstream/src/field/root/FieldRoot.test.tsx b/tests/upstream/s
        const label = screen.getByTestId('label');
        const trigger = screen.getByTestId('trigger');
  
+@@ -398,7 +354,7 @@ describe('<Field.Root />', () => {
+         return (
+           <React.Fragment>
+             <Field.Root>
+-              <Field.Label nativeLabel={false} render={<div />} data-testid="label">
++              <Field.Label nativeLabel={false} render={(props) => <div {...props} />} data-testid="label">
+                 Label
+               </Field.Label>
+               <Activity mode={showSelect ? 'visible' : 'hidden'}>
 @@ -587,7 +543,7 @@ describe('<Field.Root />', () => {
        expect(message).toBe(null);
  

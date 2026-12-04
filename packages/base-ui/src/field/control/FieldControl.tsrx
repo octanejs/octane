@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
@@ -99,12 +98,12 @@ export const FieldControl = function FieldControl(
 		nameProp,
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const currentValue = serializedValue ?? validation.inputRef.current?.value;
 		if (currentValue !== undefined) {
 			setFilled(currentValue !== '');
 		}
-	}, [serializedValue, validation.inputRef, setFilled]);
+	});
 
 	useValueChanged(serializedValue, () => {
 		if (serializedValue === undefined) {
@@ -120,11 +119,11 @@ export const FieldControl = function FieldControl(
 	const inputRef = React.useRef<HTMLElement | null>(null);
 	const enterValidationTimeout = useTimeout();
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (autoFocus && inputRef.current === activeElement(ownerDocument(inputRef.current))) {
 			setFocused(true);
 		}
-	}, [autoFocus, setFocused]);
+	});
 
 	const element = useRenderElement('input', componentProps, {
 		ref: [forwardedRef, inputRef],

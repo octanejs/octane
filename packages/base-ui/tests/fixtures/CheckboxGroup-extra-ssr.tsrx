@@ -22,7 +22,7 @@ export function CheckboxGroupExtraFixture1({
 						parent={parent}
 						value={parent ? undefined : 'fuji'}
 						nativeButton={nativeButton}
-						render={nativeButton ? <button /> : undefined}
+						render={nativeButton ? (props) => <button {...props} /> : undefined}
 					/>
 				</Field.Item>
 			</CheckboxGroup>
@@ -46,7 +46,7 @@ export function CheckboxGroupExtraFixture2({
 						parent
 						data-testid="parent"
 						nativeButton={nativeButton}
-						render={nativeButton ? <button /> : undefined}
+						render={nativeButton ? (props) => <button {...props} /> : undefined}
 					/>
 				</Field.Item>
 				<Field.Item>
@@ -55,7 +55,7 @@ export function CheckboxGroupExtraFixture2({
 						value="fuji"
 						data-testid="fuji"
 						nativeButton={nativeButton}
-						render={nativeButton ? <button /> : undefined}
+						render={nativeButton ? (props) => <button {...props} /> : undefined}
 					/>
 				</Field.Item>
 			</CheckboxGroup>

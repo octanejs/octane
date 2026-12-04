@@ -68,6 +68,10 @@ export const ScrollAreaScrollbar = function ScrollAreaScrollbar(
 	const isHidden = vertical ? hiddenState.y : hiddenState.x;
 	const shouldRender = keepMounted || !isHidden;
 
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-tabs-scroll-area]: the refs come
+	// from context, so the inferred inputs are the scrollbar and viewport elements rather than the
+	// ref objects. The listener is attached again on the first update after mount, when the elements
+	// replace the first render's `null`.
 	React.useEffect(() => {
 		if (!shouldRender) {
 			return undefined;
@@ -117,7 +121,7 @@ export const ScrollAreaScrollbar = function ScrollAreaScrollbar(
 		}
 
 		return addEventListener(scrollbarEl, 'wheel', handleWheel, { passive: false });
-	}, [direction, handleScroll, vertical, scrollbarXRef, scrollbarYRef, shouldRender, viewportRef]);
+	});
 
 	const props: HTMLProps = {
 		...(rootId && { 'data-id': `${rootId}-scrollbar` }),

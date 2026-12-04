@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { platform } from '@octanejs/base-ui-utils/platform';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { clamp } from '@octanejs/base-ui-utils/clamp';
@@ -280,33 +279,37 @@ export const ScrollAreaViewport = function ScrollAreaViewport(
 		setOverflowEdges((prev) => pickState(prev, nextOverflowEdges));
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		removeCSSVariableInheritance();
-	}, []);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		// Wait for scrollbar and thumb refs after hidden-state toggles, refresh math on direction
 		// flips, and re-evaluate overflow edges when the threshold changes.
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-tabs-scroll-area]: the triggers
+		// are read here, so the inferred inputs keep them.
+		void hiddenState;
+		void direction;
+		void overflowEdgeThreshold.xStart;
+		void overflowEdgeThreshold.xEnd;
+		void overflowEdgeThreshold.yStart;
+		void overflowEdgeThreshold.yEnd;
 		queueMicrotask(computeThumbPosition);
-	}, [
-		computeThumbPosition,
-		hiddenState,
-		direction,
-		overflowEdgeThreshold.xStart,
-		overflowEdgeThreshold.xEnd,
-		overflowEdgeThreshold.yStart,
-		overflowEdgeThreshold.yEnd,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-tabs-scroll-area]: the viewport
+	// ref comes from context, so this effect and the next take the viewport element as an input
+	// instead of the ref object. Each runs again on the first update after mount, when the element
+	// replaces the first render's `null`, and again if a `render` prop replaces the element.
+	React.useLayoutEffect(() => {
 		// `onMouseEnter` doesn't fire upon load, so we need to check if the viewport is already
 		// being hovered.
 		if (viewportRef.current?.matches(':hover')) {
 			setHovering(true);
 		}
-	}, [viewportRef, setHovering]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const viewport = viewportRef.current;
 		if (typeof ResizeObserver === 'undefined' || !viewport) {
 			return undefined;
@@ -355,7 +358,7 @@ export const ScrollAreaViewport = function ScrollAreaViewport(
 			resizeObserver.disconnect();
 			waitForAnimationsTimeout.clear();
 		};
-	}, [computeThumbPosition, viewportRef, waitForAnimationsTimeout]);
+	});
 
 	function handleUserInteraction() {
 		programmaticScrollRef.current = false;

@@ -54,6 +54,7 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
+	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
@@ -72,6 +73,7 @@ import {
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
 } from './drivers.js';
+import { focusEntry } from '../focus-flag.js';
 import {
 	handOverSignalRetryScope,
 	clearSignalRetryOwners,
@@ -193,7 +195,7 @@ import {
 	rollbackTransitionJournal,
 } from './commit.js';
 import { getNextSibling } from './templates.js';
-import { ROOT_ROLLBACK, rollbackEntry } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, rollbackEntry } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -1292,7 +1294,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	mountCatchArm(state, error, reportInline);
 }
 
-export function tryBlockImpl(
+function tryBlockCore(
 	parentScope: Scope,
 	slotKey: number,
 	domParent: Node,
@@ -1348,7 +1350,7 @@ export function tryBlockImpl(
 		const end = freshSlotEnd(parentBlock, domParent, anchor);
 		if (end !== null) {
 			try {
-				return tryBlockImpl(
+				return tryBlockCore(
 					parentScope,
 					slotKey,
 					end.parentNode!,
@@ -1552,6 +1554,8 @@ export function tryBlockImpl(
 	hydration?.parkPast(s.end, parentScope);
 	return s.reset;
 }
+
+export const tryBlockImpl: typeof tryBlockCore = /* @__PURE__ */ focusEntry(tryBlockCore);
 function tryCatchBlockImpl(
 	parentScope: Scope,
 	slotKey: number,
@@ -2634,7 +2638,7 @@ function deactivateSuspensePrimary(
 		return;
 	const owner = state.parentBlock.idState.renderOwner;
 	const generation = owner?.generation;
-	deactivateScope(persistent, false);
+	if (EFFECT_HOOKS) deactivateScope(persistent, false);
 	// Cleanup/ref callbacks can replace the root without synchronously disposing
 	// this Block. A public replacement cancels the remainder of this publication.
 	if (
@@ -2873,7 +2877,8 @@ export function findHiddenActivity(block: Block | null): ActivitySlot | null {
  * the reveal (drop the pending arm, reactivate effects + refs — the
  * commitResume choreography) or hide it again and stay on the fallback.
  */
-export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDepsSnapshot {
+export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDepsSnapshot | null {
+	if (!EFFECT_HOOKS) return null;
 	const snapshot: EffectDepsSnapshot = new Map();
 	const visit = (current: Scope): void => {
 		const effects = current.effectSlots;
@@ -2898,9 +2903,10 @@ export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDe
 /** Roll hook-cell deps back after a speculative render whose captured commit was discarded. */
 export function restoreSubtreeEffectDeps(
 	scope: Scope,
-	snapshot: EffectDepsSnapshot,
+	snapshot: EffectDepsSnapshot | null,
 	phase?: Phase,
 ): void {
+	if (!EFFECT_HOOKS || snapshot === null) return;
 	const visit = (current: Scope): void => {
 		const effects = current.effectSlots;
 		if (effects !== null) {
@@ -2996,6 +3002,10 @@ export function renderWithEffectReconnect(
 	capture: OffscreenCapture | null,
 	insertionReplays: InsertionEffectReplays | null = null,
 ): void {
+	if (!EFFECT_HOOKS) {
+		renderBlock(block);
+		return;
+	}
 	const queues = capture === null ? effectQueues : capture.effects;
 	const queuedSlots = new Set<EffectSlot>();
 	for (let phase = 0; phase < queues.length; phase++) {
@@ -3518,7 +3528,7 @@ export function handleRenderError(block: Block, err: any): void {
 	}
 	// Only an entry that can suspend creates a SuspenseException, and each
 	// installs the rollback a suspended render needs (rollbackEntry).
-	if (ROOT_ROLLBACK && isSuspenseException(err)) {
+	if (ROOT_SUSPENSE && isSuspenseException(err)) {
 		let b: Block | null = block;
 		while (b) {
 			const h = b.rare?.suspenseHandler;

@@ -1,7 +1,15 @@
 diff --git a/tests/upstream/test/conformanceTests/renderProp.tsx b/tests/upstream/test/conformanceTests/renderProp.tsx
 --- a/tests/upstream/test/conformanceTests/renderProp.tsx
 +++ b/tests/upstream/test/conformanceTests/renderProp.tsx
-@@ -25,8 +25,8 @@ export function testRenderProp(
+@@ -7,6 +7,7 @@ import type {
+   BaseUiConformanceTestsOptions,
+ } from '../describeConformance';
+ import { throwMissingPropError } from './utils';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ 
+ export function testRenderProp(
+   element: React.ReactElement<ConformantComponentProps>,
+@@ -25,8 +26,8 @@ export function testRenderProp(
  
    const nativeButton = Element === 'button';
  
@@ -12,7 +20,7 @@ diff --git a/tests/upstream/test/conformanceTests/renderProp.tsx b/tests/upstrea
        return wrappingAllowed ? (
          <div data-testid="base-ui-wrapper">
            <Element ref={forwardedRef} {...props} data-testid="wrapped" />
-@@ -35,8 +35,7 @@ export function testRenderProp(
+@@ -35,8 +36,7 @@ export function testRenderProp(
          /* @ts-expect-error complex type */
          <Element ref={forwardedRef} {...props} data-testid="wrapped" />
        );
@@ -22,3 +30,39 @@ diff --git a/tests/upstream/test/conformanceTests/renderProp.tsx b/tests/upstrea
  
    describe('prop: render', () => {
      it('renders a customized root element with a function', async () => {
+@@ -64,7 +64,7 @@ export function testRenderProp(
+ 
+       await render(
+         React.cloneElement(element, {
+-          render: <Wrapper data-test-value={testValue} />,
++          render: (props) => <Wrapper {...props} data-test-value={testValue} />,
+           ...(button && { nativeButton }),
+         }),
+       );
+@@ -79,7 +79,7 @@ export function testRenderProp(
+     it('renders a customized root element with an element', async () => {
+       await render(
+         React.cloneElement(element, {
+-          render: <Wrapper />,
++          render: (props) => <Wrapper {...props} />,
+           ...(button && { nativeButton: Element === 'button' }),
+         }),
+       );
+@@ -148,7 +148,7 @@ export function testRenderProp(
+       function Test() {
+         return React.cloneElement(element, {
+           className: 'component-classname',
+-          render: <Element className="render-prop-classname" />,
++          render: (props) => <Element {...mergeProps(props, { className: "render-prop-classname" })} />,
+           'data-testid': 'test-component',
+           ...(button && { nativeButton }),
+         });
+@@ -165,7 +165,7 @@ export function testRenderProp(
+       function Test() {
+         return React.cloneElement(element, {
+           className: () => 'conditional-component-classname',
+-          render: <Element className="render-prop-classname" />,
++          render: (props) => <Element {...mergeProps(props, { className: "render-prop-classname" })} />,
+           'data-testid': 'test-component',
+           ...(button && { nativeButton }),
+         });

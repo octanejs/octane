@@ -293,7 +293,13 @@ interface ArrayRefState {
 // occurrence's teardown in the order it was attached.
 let arrayRefStates: WeakMap<readonly unknown[], ArrayRefState> | undefined;
 
-function attachArrayRefLeaf(ref: any, target: object, attachment: ArrayRefAttachment): void {
+// Named function expressions, as applyRefValue is: self-recursion alone
+// cannot keep them in a bundle that never attaches a ref.
+const attachArrayRefLeaf = function attachArrayRefLeaf(
+	ref: any,
+	target: object,
+	attachment: ArrayRefAttachment,
+): void {
 	if (ref == null || attachment.detached) return;
 	if (Array.isArray(ref)) {
 		for (let i = 0; !attachment.detached && i < ref.length; i++)
@@ -327,9 +333,9 @@ function attachArrayRefLeaf(ref: any, target: object, attachment: ArrayRefAttach
 	// A callback may synchronously unmount its own root before returning.
 	if (attachment.detached) detach();
 	else attachment.cleanups.push(detach);
-}
+};
 
-function attachHostedArrayRefLeaf(
+const attachHostedArrayRefLeaf = function attachHostedArrayRefLeaf(
 	ref: any,
 	target: object,
 	attachment: ArrayRefAttachment,
@@ -345,7 +351,7 @@ function attachHostedArrayRefLeaf(
 		if (attachment.detached || root.inactive) return;
 		attachHostedArrayRefLeaf(ref[i], target, attachment, root);
 	}
-}
+};
 
 export interface ActivityRefState {
 	connected: any;

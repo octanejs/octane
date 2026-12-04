@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/tooltip/positioner/TooltipPositioner.test.tsx b/tests/upstream/src/tooltip/positioner/TooltipPositioner.test.tsx
 --- a/tests/upstream/src/tooltip/positioner/TooltipPositioner.test.tsx
 +++ b/tests/upstream/src/tooltip/positioner/TooltipPositioner.test.tsx
-@@ -5,10 +5,10 @@ import { Tooltip } from '@octanejs/base-ui/tooltip';
+@@ -5,11 +5,11 @@ import { Tooltip } from '@octanejs/base-ui/tooltip';
  import { screen, waitFor } from '@mui/internal-test-utils';
  import { createRenderer, describeConformance, isJSDOM, waitForPositioned } from '#test-utils';
  
@@ -11,7 +11,9 @@ diff --git a/tests/upstream/src/tooltip/positioner/TooltipPositioner.test.tsx b/
 +const Trigger = (function Trigger(
 +  propsWithRef: (Tooltip.Trigger.Props) & { ref?: React.Ref<any> },
  ) {
+-  return <Tooltip.Trigger {...props} ref={ref} render={<div />} />;
 +  const { ref: ref = null, ...props } = propsWithRef;
-   return <Tooltip.Trigger {...props} ref={ref} render={<div />} />;
++  return <Tooltip.Trigger {...props} ref={ref} render={(props) => <div {...props} />} />;
  });
  
+ describe('<Tooltip.Positioner />', () => {
