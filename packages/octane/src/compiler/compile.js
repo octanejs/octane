@@ -27138,6 +27138,16 @@ function isStaticJsxValueExpression(expression, stableNames = null) {
 	);
 }
 
+// A spread runs no user code of its own until it copies properties, so a
+// direct call's record can copy an unreassigned local's properties during the
+// call, as createElement does. Without stable names (the server, value-position
+// JSX) every spread stays in its represented render scope.
+function isStableJsxSpread(attr, stableNames) {
+	if (stableNames === null) return false;
+	const value = unwrapTsExpr(attr.argument);
+	return value?.type === 'Identifier' && stableNames.has(value.name);
+}
+
 // A root member tag, spread, or dynamic prop can invoke user code before its
 // descriptor exists. Defer the complete record rather than just its children.
 function jsxValueRootNeedsRenderScope(node, stableNames = null, before = null) {
@@ -27151,7 +27161,10 @@ function jsxValueRootNeedsRenderScope(node, stableNames = null, before = null) {
 	}
 	for (const attr of node.attributes || node.openingElement?.attributes || []) {
 		if (attr === before) break;
-		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') return true;
+		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
+			if (isStableJsxSpread(attr, stableNames)) continue;
+			return true;
+		}
 		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') continue;
 		if (attr.value?.type !== 'JSXExpressionContainer') continue;
 		if (!isStaticJsxValueExpression(attr.value.expression, stableNames)) return true;
@@ -27189,7 +27202,10 @@ function jsxValueChildrenNeedRenderScope(
 		if (child.type !== 'Element' && child.type !== 'JSXElement') return true;
 		if (isComponentTag(child)) return true;
 		for (const attr of child.attributes || child.openingElement?.attributes || []) {
-			if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') return true;
+			if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
+				if (isStableJsxSpread(attr, stableNames)) continue;
+				return true;
+			}
 			if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') return true;
 			if (attr.value?.type !== 'JSXExpressionContainer') continue;
 			if (!isStaticJsxValueExpression(attr.value.expression, stableNames)) return true;
