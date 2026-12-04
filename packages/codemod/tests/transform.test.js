@@ -1745,6 +1745,158 @@ declare module 'react' {
 		expect(named.code).not.toContain('onInput');
 	});
 
+	// Octane's Base UI takes only a function as `render`; an element throws.
+	it("passes an element in Base UI's `render` as a function that spreads Base UI's props first", () => {
+		const migrate = (/** @type {string} */ source) =>
+			transformModule(
+				`import { Menu } from '@base-ui/react/menu';\nimport * as Dialog from '@octanejs/base-ui/dialog';\nimport { Button } from './button';\nimport { createRoot } from 'react-dom/client';\n${source}`,
+				'menu.tsx',
+			);
+		const { code, notes, rules } = migrate(
+			[
+				'export function Bar({ open, props }: { open: boolean; props: { label: string } }) {',
+				'\treturn (',
+				'\t\t<div>',
+				'\t\t\t<Menu.Trigger render={<Button variant="outline">Open</Button>} />',
+				'\t\t\t<Dialog.Close render={open ? <button type="button" /> : undefined} />',
+				'\t\t\t<Menu.Item render={<a href="/">{props.label as string}</a>} />',
+				'\t\t</div>',
+				'\t);',
+				'}',
+				'createRoot(document.body).render(<Menu.Trigger render={<b />} />);',
+				'',
+			].join('\n'),
+		);
+		expect(notes).toEqual([]);
+		expect(rules['base-ui-render']).toBe(4);
+		// The element's own props come after Base UI's, so they win, as `mergeProps` let them.
+		expect(code).toContain(
+			'<Menu.Trigger render={(props) => <Button {...props} variant="outline">Open</Button>} />',
+		);
+		// A conditional's elements each become a function; its other values stay.
+		expect(code).toContain(
+			'<Dialog.Close render={open ? ((props) => <button {...props} type="button" />) : undefined} />',
+		);
+		// The element still reads the component's own `props`.
+		expect(code).toContain(
+			'<Menu.Item render={(renderProps) => <a {...renderProps} href="/">{props.label as string}</a>} />',
+		);
+		// Wherever the element is emitted, including as a root's props.
+		expect(code).toContain('render(Menu.Trigger, { render: (props) => <b {...props} /> });');
+		expect(code).not.toContain('mergeProps');
+		expect(compileErrors(code, 'menu.tsrx')).toEqual([]);
+		// Only Base UI's components take a render function.
+		for (const tag of ['Button', 'Tooltip.Trigger']) {
+			const other = transformModule(
+				`import { Tooltip } from 'tooltip-kit';\nimport { Button } from './button';\nexport const t = <${tag} render={<b />} />;\n`,
+				'other.tsx',
+			);
+			expect([other.code, other.notes]).toEqual([
+				expect.stringContaining(`<${tag} render={<b />} />`),
+				[],
+			]);
+		}
+	});
+
+	it("merges a Base UI `render` element's handlers, `className`, `style`, and spreads through `mergeProps`", () => {
+		const migrate = (/** @type {string} */ source) =>
+			transformModule(
+				`import { Select } from '@base-ui/react/select';\nimport { Field } from '@base-ui/react/field';\n${source}`,
+				'select.tsx',
+			);
+		const { code, notes } = migrate(
+			[
+				'export function Icon({ rest, set }: { rest: object; set(v: string): void }) {',
+				'\treturn (',
+				'\t\t<Select.Root>',
+				'\t\t\t<Select.Icon render={<Chevron className="size-4" />} />',
+				'\t\t\t<Select.Value render={<span key="v" {...rest} aria-label="Value" hidden style={{ color: "red" }} />} />',
+				'\t\t\t<Field.Control render={<input onChange={(e) => set(e.currentTarget.value)} />} />',
+				'\t\t</Select.Root>',
+				'\t);',
+				'}',
+				'function Chevron(_: object) {',
+				'\treturn null;',
+				'}',
+				'',
+			].join('\n'),
+		);
+		expect(notes).toEqual([]);
+		expect(code).toContain("import { mergeProps } from '@octanejs/base-ui/merge-props';");
+		expect(code).toContain(
+			'<Select.Icon render={(props) => <Chevron {...mergeProps(props, { className: "size-4" })} />} />',
+		);
+		// Props keep their order, so a spread still yields to what follows it; the key stays apart.
+		expect(code).toContain(
+			'<Select.Value render={(props) => <span key="v" {...mergeProps(props, { ...rest, "aria-label": "Value", hidden: true, style: { color: "red" } })} />} />',
+		);
+		// A text field's `onChange` still becomes `onInput`, which fires per edit.
+		expect(code).toContain(
+			'<Field.Control render={(props) => <input {...mergeProps(props, { onInput: (e) => set(e.currentTarget.value) })} />} />',
+		);
+		expect(compileErrors(code, 'select.tsrx')).toEqual([]);
+		// The module's own import of Base UI's `mergeProps` serves, under its name.
+		const own = migrate(
+			'import { mergeProps as merge } from \'@base-ui/react/merge-props\';\nexport const icon = <Select.Icon render={<b className="x" />} />;\n',
+		);
+		expect(own.code).toContain('render={(props) => <b {...merge(props, { className: "x" })} />}');
+		expect(own.code).not.toContain('@octanejs/base-ui/merge-props');
+		// Not where a closer binding of that name would take the call.
+		const shadowed = migrate(
+			"import { mergeProps } from '@base-ui/react/merge-props';\nexport function Icon({ f }: { f(): void }) {\n\tconst mergeProps = (_: object, b: object) => b;\n\treturn <Select.Icon render={<b onClick={f} />} />;\n}\nexport const merged = mergeProps({}, {});\n",
+		);
+		expect(shadowed.code).toContain(
+			"import { mergeProps as OctaneMergeProps } from '@octanejs/base-ui/merge-props';",
+		);
+		expect(shadowed.code).toContain(
+			'render={(props) => <b {...OctaneMergeProps(props, { onClick: f })} />}',
+		);
+		// A text field's rest still passes the `onChange` taken out of it, as `onInput`.
+		const rest = migrate(
+			'export function F({ ...rest }: React.ComponentProps<\'input\'>) {\n\treturn <Field.Control render={<input {...rest} className="c" />} />;\n}\n',
+		);
+		expect(rest.code).toContain('export function F({ onChange, ...rest }');
+		expect(rest.code).toContain(
+			'render={(props) => <input {...mergeProps(props, { onInput: onChange, ...rest, className: "c" })} />}',
+		);
+		expect(compileErrors(rest.code, 'rest.tsrx')).toEqual([]);
+	});
+
+	it('reports a Base UI `render` value the codemod cannot rewrite as a function', () => {
+		const migrate = (/** @type {string} */ source) =>
+			transformModule(`import { Menu } from '@base-ui/react/menu';\n${source}`, 'menu.tsx');
+		const header =
+			'export function M({ el, ref, render }: { el: React.ReactElement; ref: React.Ref<HTMLAnchorElement>; render: (props: object) => React.ReactElement }) {\n\treturn <div>';
+		const site = (/** @type {string} */ value) =>
+			migrate(`${header}<Menu.Item render={${value}} /></div>;\n}\n`);
+		// A ref array in the function would be new on every render.
+		const ref = site('<a ref={ref} href="/" />');
+		expect(ref.code).toContain('<Menu.Item render={<a ref={ref} href="/" />} />');
+		expect(ref.notes).toEqual([
+			expect.objectContaining({
+				rule: 'base-ui-render',
+				severity: 'error',
+				message: expect.stringContaining('`useMergedRefs`'),
+			}),
+		]);
+		// Every element of the value stays, so the site is rewritten as one.
+		expect(site('el ? <b /> : <a ref={ref} />').code).toContain(
+			'render={el ? <b /> : <a ref={ref} />}',
+		);
+		// An HTML character reference has no JavaScript string spelling.
+		const entity = site('<b title="a &amp; b" className="c" />');
+		expect(entity.code).toContain('render={<b title="a &amp; b" className="c" />}');
+		expect(entity.notes).toEqual([expect.objectContaining({ severity: 'error' })]);
+		// A value that can hold an element is reported; a function is not.
+		expect(site('el').notes).toEqual([
+			expect.objectContaining({ rule: 'base-ui-render', severity: 'warning', line: 3 }),
+		]);
+		for (const value of ['render', '(props) => <a {...props} />', 'undefined'])
+			expect(site(value)).toEqual(
+				expect.objectContaining({ notes: [], code: expect.stringContaining(`render={${value}}`) }),
+			);
+	});
+
 	it('reads `target` as `currentTarget` on a handler typed for any form control', () => {
 		const source =
 			'export function F({ set }: { set(v: string): void }) {\n\tconst on = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(e.target.value);\n\treturn <textarea onInput={on} />;\n}\n';
