@@ -72,7 +72,7 @@
         {
           "path": "packages/base-ui-utils/audit/parity-policy.json",
           "role": "support",
-          "sha256": "0fb28566da591f12b0b9a08243e5ff46c91f356a3f60a8e2161965473f6079f3"
+          "sha256": "320f3f8b20d1b578698a2f9bac5bf6b113e5211fb5a1459ccbe77a63d868139a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -142,7 +142,7 @@
         {
           "path": "packages/base-ui-utils/audit/parity-policy.json",
           "role": "support",
-          "sha256": "0fb28566da591f12b0b9a08243e5ff46c91f356a3f60a8e2161965473f6079f3"
+          "sha256": "320f3f8b20d1b578698a2f9bac5bf6b113e5211fb5a1459ccbe77a63d868139a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -275,9 +275,9 @@
         {
           "id": "ordinary:base-ui-utils-native-refs",
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
-          "testName": "attaches and cleans up recursive refs passed through a fast component",
-          "fullName": "attaches and cleans up recursive refs passed through a fast component",
-          "sha256": "2d6bd607b48bdfad48f104836f7514f6f906daa407f3d7a3eea8354e02c2ce98"
+          "testName": "attaches and cleans up recursive refs passed as a component prop",
+          "fullName": "attaches and cleans up recursive refs passed as a component prop",
+          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
         }
       ]
     },
@@ -298,7 +298,7 @@
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
           "testName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code",
           "fullName": "supports the inert, stable ID, and ref cleanup capabilities advertised to upstream code",
-          "sha256": "2d6bd607b48bdfad48f104836f7514f6f906daa407f3d7a3eea8354e02c2ce98"
+          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
         }
       ]
     },
@@ -316,10 +316,38 @@
       "ordinaryEvidence": [
         {
           "id": "ordinary:base-ui-utils-native-store",
-          "path": "packages/base-ui-utils/tests/fast-store.test.tsrx",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
           "testName": "renders the latest values of every selector after consecutive updates",
-          "fullName": "fast store subscriptions renders the latest values of every selector after consecutive updates",
-          "sha256": "5152da3fb8977ea25a98fea131a86c43502452fd9e551011016e7afa3b48b0f9"
+          "fullName": "store subscriptions renders the latest values of every selector after consecutive updates",
+          "sha256": "6f9dc82d4e56e8d8fd135ce29e2b96774dbcdc529c7972547b8fef2142ba69eb"
+        }
+      ]
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-utils-strong-helpers", "ordinary:base-ui-utils-strong-store"],
+      "upstreamResult": "The helpers read and write refs during render, hide hooks behind aliases, and pass explicit dependency arrays; the store writes context callbacks during render and batches subscriptions through fastComponent.",
+      "octaneResult": "The helpers and store use Octane hooks the Strong compiler checks: effect-published refs, linked state, effect events, inferred dependencies, insertion-effect context callbacks, and one native subscription per selector.",
+      "rationale": "The package is a Strong package, so every module compiles under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Callbacks, value refs, previous values, and synced store values keep their upstream results; context callbacks are available from commit instead of during the first render, and fastComponent is no longer exported.",
+      "migrationGuidance": "Render components directly instead of wrapping them in fastComponent, and read store context callbacks from events and effects.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode's rules or the upstream helpers change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-strong-helpers",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "keeps helper callbacks stable while they read the latest committed values",
+          "fullName": "keeps helper callbacks stable while they read the latest committed values",
+          "sha256": "260559ca03578cff8c0813111e75ee40b578bcc029f03ad17992a11b6a7ea097"
+        },
+        {
+          "id": "ordinary:base-ui-utils-strong-store",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
+          "testName": "syncs props and publishes context callbacks before descendants commit",
+          "fullName": "syncs props and publishes context callbacks before descendants commit",
+          "sha256": "6f9dc82d4e56e8d8fd135ce29e2b96774dbcdc529c7972547b8fef2142ba69eb"
         }
       ]
     }

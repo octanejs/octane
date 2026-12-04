@@ -4,10 +4,14 @@
 'use client';
 import * as React from 'octane';
 import { Store } from './Store';
-import { useStore } from './useStore';
 import { useStableCallback } from '../useStableCallback';
-import { useIsoLayoutEffect } from '../useIsoLayoutEffect';
 import { NOOP } from '../empty';
+
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-store]: the synced-value hooks call
+// `useLayoutEffect` directly and let the compiler infer their dependencies, context callbacks are
+// published from an insertion effect, and setters are created once with `useInitialValue`, so no
+// store write happens during render. Copying props into the store from a layout effect stays: the
+// store is the external system its selectors subscribe to.
 
 /**
  * A Store that supports controlled state keys, non-reactive values and provides utility methods for React.
@@ -47,11 +51,11 @@ export class ReactStore<
 		React.useDebugValue(key);
 		// eslint-disable-next-line consistent-this
 		const store = this;
-		useIsoLayoutEffect(() => {
-			if (store.state[key] !== value) {
-				store.set(key, value);
-			}
-		}, [store, key, value]);
+		// `set` skips an equal value; reading `store.state` here would make the store's own
+		// updates re-run the sync.
+		React.useLayoutEffect(() => {
+			store.set(key, value);
+		});
 	}
 
 	/**
@@ -67,15 +71,13 @@ export class ReactStore<
 	) {
 		// eslint-disable-next-line consistent-this
 		const store = this;
-		useIsoLayoutEffect(() => {
-			if (store.state[key] !== value) {
-				store.set(key, value);
-			}
+		React.useLayoutEffect(() => {
+			store.set(key, value);
 
 			return () => {
 				store.set(key, undefined as State[Key]);
 			};
-		}, [store, key, value]);
+		});
 	}
 
 	/**
@@ -94,9 +96,7 @@ export class ReactStore<
 		if (process.env.NODE_ENV !== 'production') {
 			// Check that an object with the same shape is passed on every render
 			React.useDebugValue(statePart, (p: Pick<State, Key>) => Object.keys(p));
-			const keys = React.useRef<Array<keyof State>>(
-				Object.keys(statePart) as Array<keyof State>,
-			).current;
+			const keys = React.useInitialValue(() => Object.keys(statePart) as Array<keyof State>);
 
 			const nextKeys = Object.keys(statePart);
 			if (keys.length !== nextKeys.length || keys.some((key, index) => key !== nextKeys[index])) {
@@ -106,12 +106,13 @@ export class ReactStore<
 			}
 		}
 
-		const dependencies = Object.values(statePart);
+		// The object is new on every render; its values decide when the store needs an update.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		const synced = React.useMemo(() => statePart, Object.values(statePart));
 
-		useIsoLayoutEffect(() => {
-			store.update(statePart);
-			// eslint-disable-next-line react-hooks/exhaustive-deps
-		}, [store, ...dependencies]);
+		React.useLayoutEffect(() => {
+			store.update(synced);
+		});
 	}
 
 	/**
@@ -124,12 +125,12 @@ export class ReactStore<
 		const store = this;
 		const isControlled = controlled !== undefined;
 
-		useIsoLayoutEffect(() => {
-			if (isControlled && !Object.is(store.state[key], controlled)) {
+		React.useLayoutEffect(() => {
+			if (isControlled) {
 				// Set the internal state to match the controlled value.
-				store.setState({ ...store.state, [key]: controlled });
+				store.set(key, controlled as State[Key]);
 			}
-		}, [store, key, controlled, isControlled]);
+		});
 
 		if (process.env.NODE_ENV !== 'production') {
 			// eslint-disable-next-line
@@ -176,7 +177,11 @@ export class ReactStore<
 
 	useState(key: keyof Selectors, a1?: unknown, a2?: unknown, a3?: unknown) {
 		React.useDebugValue(key);
-		return useStore(this, this.selectors![key], a1, a2, a3);
+		// The subscription is inlined rather than delegated to `useStore`, which would add a
+		// second custom-hook frame to every selector read.
+		const selector = this.selectors![key];
+		const getSelection = () => selector(this.state, a1, a2, a3);
+		return React.useSyncExternalStore(this.subscribe, getSelection, getSelection);
 	}
 
 	/**
@@ -192,7 +197,10 @@ export class ReactStore<
 	) {
 		React.useDebugValue(key);
 		const stableFunction = useStableCallback(fn ?? (NOOP as ContextFunction<Context, Key>));
-		(this.context as Record<Key, ContextFunction<Context, Key>>)[key] = stableFunction;
+		const context = this.context as Record<Key, ContextFunction<Context, Key>>;
+		React.useInsertionEffect(() => {
+			context[key] = stableFunction;
+		});
 	}
 
 	/**
@@ -202,13 +210,9 @@ export class ReactStore<
 	 * @param key Key of the state to set.
 	 */
 	useStateSetter<const Key extends keyof State>(key: Key) {
-		const ref = React.useRef<(value: State[Key]) => void>(undefined as any);
-		if (ref.current === undefined) {
-			ref.current = (value: State[Key]) => {
-				this.set(key, value);
-			};
-		}
-		return ref.current;
+		return React.useInitialValue(() => (value: State[Key]) => {
+			this.set(key, value);
+		});
 	}
 
 	/**

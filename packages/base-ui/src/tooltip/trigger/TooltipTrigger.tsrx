@@ -2,7 +2,6 @@
 import type { HTMLProps } from '../../types';
 import * as React from 'octane';
 import { isElement } from '@floating-ui/utils/dom';
-import { fastComponentRef } from '@octanejs/base-ui-utils/fastHooks';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
 import { useTooltipRootContext } from '../root/TooltipRootContext';
@@ -71,10 +70,12 @@ function closestEnabledTooltipTrigger(element: Element | null): Element | null {
  *
  * Documentation: [Base UI Tooltip](https://base-ui.com/react/components/tooltip)
  */
-export const TooltipTrigger = fastComponentRef(function TooltipTrigger(
-	componentProps: TooltipTrigger.Props,
-	forwardedRef: React.Ref<Element>,
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const TooltipTrigger = function TooltipTrigger(
+	componentPropsWithRef: TooltipTrigger.Props & { ref?: React.Ref<Element> },
 ) {
+	const { ref: forwardedRef = null, ...componentProps } = componentPropsWithRef;
 	const {
 		render,
 		className,
@@ -294,7 +295,7 @@ export const TooltipTrigger = fastComponentRef(function TooltipTrigger(
 	});
 
 	return element;
-}) as TooltipTrigger;
+} as TooltipTrigger;
 
 export interface TooltipTrigger {
 	<Payload>(

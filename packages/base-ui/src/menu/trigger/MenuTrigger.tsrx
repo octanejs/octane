@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
-import { fastComponentRef } from '@octanejs/base-ui-utils/fastHooks';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
@@ -44,10 +43,12 @@ import { mergeProps } from '../../merge-props';
  *
  * Documentation: [Base UI Menu](https://base-ui.com/react/components/menu)
  */
-export const MenuTrigger = fastComponentRef(function MenuTrigger(
-	componentProps: MenuTrigger.Props,
-	forwardedRef: React.Ref<HTMLElement>,
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const MenuTrigger = function MenuTrigger(
+	componentPropsWithRef: MenuTrigger.Props & { ref?: React.Ref<HTMLElement> },
 ) {
+	const { ref: forwardedRef = null, ...componentProps } = componentPropsWithRef;
 	const {
 		render,
 		className,
@@ -291,7 +292,7 @@ export const MenuTrigger = fastComponentRef(function MenuTrigger(
 	}
 
 	return <React.Fragment key={thisTriggerId}>{element}</React.Fragment>;
-}) as MenuTrigger;
+} as MenuTrigger;
 
 export interface MenuTrigger {
 	<Payload>(

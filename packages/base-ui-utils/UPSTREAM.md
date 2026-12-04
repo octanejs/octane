@@ -38,7 +38,7 @@ runs the repository's only TypeScript 7, the 7.1 nightly in the `native` catalog
 Pristine and adapted type suites use separate programs.
 
 Native source and adapted type tests pass strict `tsrx-tsc` checks with declaration
-checking enabled. The formal public type gate also passes. All 45 published utility entries and 85 entry/export pairs have consumer assertions.
+checking enabled. The formal public type gate also passes. All 44 published utility entries and 78 entry/export pairs have consumer assertions.
 The export map follows the npm package, so private store/platform files are not public subpaths.
 The gate verifies the npm tarball integrity and installed declaration bytes before
 using them as witnesses for intentional opaque types. New erasure in callbacks,
@@ -62,6 +62,12 @@ complete native browser, SSR, hydration, and interaction suites.
 - React Server Components and the private Flight format are unsupported.
 - Object styles are preserved through Base UI composition; CSS text is rejected.
 - The compiler assigns native hook slots to components and shared helpers.
+- The package is a Strong package (octanejs/octane#3259). Its helpers use Octane hooks the
+  Strong compiler checks: `useStableCallback` publishes through an insertion effect,
+  `useValueAsRef` through a layout effect, and `usePreviousValue` uses linked state. The store
+  publishes context callbacks at commit, each `useState` subscribes on its own, and
+  `fastComponent` is not exported. `getReactElementRef` and the development-only
+  `StoreInspector` stay outside the declaration until the element-form `render` change.
 
 Runtime comparisons for changed menu defaults, Strict Mode callback counts, and
 abandoned derived state live in `packages/base-ui/tests/react-controls/`.
@@ -78,7 +84,6 @@ abandoned derived state live in `packages/base-ui/tests/react-controls/`.
 | `./createLogOnce` | `./src/createLogOnce.ts` |
 | `./empty` | `./src/empty.ts` |
 | `./error` | `./src/error.ts` |
-| `./fastHooks` | `./src/fastHooks.ts` |
 | `./fastObjectShallowCompare` | `./src/fastObjectShallowCompare.ts` |
 | `./formatErrorMessage` | `./src/formatErrorMessage.ts` |
 | `./formatNumber` | `./src/formatNumber.ts` |
