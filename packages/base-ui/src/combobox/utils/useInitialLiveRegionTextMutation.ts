@@ -60,7 +60,7 @@ export function useInitialLiveRegionTextMutation<T extends HTMLElement>() {
 				textNode.nodeValue = originalValue;
 			}
 		};
-	}, [rootRef, timeout]);
+	});
 
 	return rootRef;
 }

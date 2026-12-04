@@ -1,6 +1,5 @@
 'use client';
-import type * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
+import * as React from 'octane';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { useBaseUiId } from '../../internals/useBaseUiId';
 import { useComboboxGroupContext } from '../group/ComboboxGroupContext';
@@ -24,12 +23,12 @@ export const ComboboxGroupLabel = function ComboboxGroupLabel(
 
 	const id = useBaseUiId(idProp);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setLabelId(id);
 		return () => {
 			setLabelId((currentId) => (currentId === id ? undefined : currentId));
 		};
-	}, [id, setLabelId]);
+	});
 
 	const element = useRenderElement('div', componentProps, {
 		ref: forwardedRef,

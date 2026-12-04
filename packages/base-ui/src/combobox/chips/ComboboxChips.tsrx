@@ -27,13 +27,15 @@ export const ComboboxChips = function ComboboxChips(
 	const open = store.useState('open');
 	const hasSelectionChips = store.useState('hasSelectionChips');
 
-	const [highlightedChipIndex, setHighlightedChipIndex] = React.useState<number | undefined>(
-		undefined,
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the highlighted chip
+	// clears while the popup is open, through linked state that resets whenever `open` changes,
+	// instead of a render-phase setter.
+	const [chipIndex, setHighlightedChipIndex] = React.useLinkedState(
+		open,
+		(isOpen: boolean, previous: { source: boolean; value: number | undefined } | undefined) =>
+			isOpen || previous === undefined || previous.source ? undefined : previous.value,
 	);
-
-	if (open && highlightedChipIndex !== undefined) {
-		setHighlightedChipIndex(undefined);
-	}
+	const highlightedChipIndex = open ? undefined : chipIndex;
 
 	const chipsRef = React.useRef<Array<HTMLButtonElement | null>>([]);
 

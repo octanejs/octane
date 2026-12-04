@@ -114,7 +114,7 @@ and so does every module that imports one of them:
 | --- | --- | --- |
 | Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
 | Toast | `toast/root/ToastRoot.tsrx`, `ToastViewport.tsrx`, `ToastProvider.tsrx`, `toast/utils/*` | The height recalculation commits through `flushSync` from observer callbacks, and the viewport maps JSX. |
-| Popup families | Combobox, Autocomplete, Navigation Menu, and Drawer components | Explicit arrays, effect state updates, and keyed lists. |
+| Popup families | Navigation Menu and Drawer components | Explicit arrays, effect state updates, and render-time ref writes. |
 | Popup viewports | The Popover, Preview Card, and Tooltip viewports, which import `utils/usePopupViewport.tsrx` | The every-commit effect described below. The three families' index modules import their viewport, so they wait too. |
 
 Every-commit effects have no Strong form, because Strong rejects `null` dependencies. The two
