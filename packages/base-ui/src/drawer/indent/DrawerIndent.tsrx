@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { BaseUIComponentProps } from '../../internals/types';
 import type { StateAttributesMapping } from '../../internals/getStateAttributesProps';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -39,7 +38,7 @@ export const DrawerIndent = function DrawerIndent(
 
 	const indentRef = React.useRef<HTMLDivElement | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const element = indentRef.current;
 		if (!element || !visualStateStore) {
 			return undefined;
@@ -68,7 +67,7 @@ export const DrawerIndent = function DrawerIndent(
 			element.style.setProperty(DrawerBackdropCssVars.swipeProgress, '0');
 			element.style.removeProperty(DrawerPopupCssVars.height);
 		};
-	}, [visualStateStore]);
+	});
 
 	const state: DrawerIndentState = {
 		active,

@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useDialogRootContext } from '../../dialog/root/DialogRootContext';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -94,7 +93,13 @@ export const DrawerSwipeArea = function DrawerSwipeArea(
 	const { swipeDirection, frontmostHeight, swipeAreaActiveRef } = useDrawerRootContext();
 	const providerContext = useDrawerProviderContext();
 
-	const [swipeActive, setSwipeActive] = React.useState(false);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-drawer]: an active swipe ends
+	// through linked state when the area is disabled, instead of from the reset effect below.
+	const [swipeActive, setSwipeActive] = React.useLinkedState(
+		disabled,
+		(isDisabled, previous: { value: boolean } | undefined): boolean =>
+			isDisabled ? false : (previous?.value ?? false),
+	);
 
 	const swipeAreaRef = React.useRef<HTMLDivElement | null>(null);
 	const swipeStartEventRef = React.useRef<PointerEvent | TouchEvent | null>(null);
@@ -113,10 +118,12 @@ export const DrawerSwipeArea = function DrawerSwipeArea(
 	// `registerTrigger` is stable, so the ref does not re-fire when the id changes: re-register the
 	// rendered element here instead. On React 17 the id also starts out `undefined`, so this is what
 	// registers the swipe area at all.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		void swipeAreaId;
+		void store;
 		registerTrigger(swipeAreaRef.current);
 		return () => registerTrigger(null);
-	}, [registerTrigger, swipeAreaId, store]);
+	});
 
 	const open = store.useState('open');
 
@@ -402,37 +409,35 @@ export const DrawerSwipeArea = function DrawerSwipeArea(
 	// The commit that opens the drawer re-renders the popup, resetting `--swipe-movement-*` to `0px`
 	// (the viewport isn't swiping). Re-assert after the DOM mutation but before paint. No deps: must
 	// run on every commit the swipe area participates in.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (swipeActive && appliedSwipeStylesRef.current) {
 			applySwipeMovement();
 		}
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		void swipeActive;
 		if (!enabled) {
-			if (swipeActive) {
+			// The linked state has already ended the swipe, so the swipe start event says whether
+			// one was in progress.
+			if (swipeStartEventRef.current) {
 				enableDismissAfterRelease();
 			}
 			resetSwipe();
 			resetDragDelta();
 			clearSwipeStyles();
-			resetSwipeInteractionState();
+			swipeStartEventRef.current = null;
+			openedBySwipeRef.current = false;
+			closedOffsetRef.current = null;
 		}
-	}, [
-		clearSwipeStyles,
-		enableDismissAfterRelease,
-		enabled,
-		resetDragDelta,
-		resetSwipe,
-		swipeActive,
-	]);
+	});
 
 	React.useEffect(() => {
 		return () => {
 			releaseGuardCleanupRef.current();
 			store.context.outsidePressEnabledRef.current = true;
 		};
-	}, [store]);
+	});
 
 	const state: DrawerSwipeAreaState = {
 		open,

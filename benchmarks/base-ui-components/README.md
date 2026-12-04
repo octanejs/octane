@@ -9,6 +9,7 @@ one component family into a fresh root:
 | `menu` | `Menu.Root` with a trigger and an eight-item popup |
 | `combobox` | `Combobox.Root` with an input and an eight-item list |
 | `dialog` | non-modal `Dialog.Root` with a trigger, title, description, and close button |
+| `drawer` | non-modal `Drawer.Root` with a trigger, title, description, and close button |
 | `navigation-menu` | `NavigationMenu.Root` with one trigger whose content holds eight links |
 | `toast` | one `Toast.Provider` and viewport holding 24 toasts |
 

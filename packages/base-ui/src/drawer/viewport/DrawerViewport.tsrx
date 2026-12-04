@@ -5,7 +5,6 @@ import { isElement } from '@floating-ui/utils/dom';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { ownerDocument, ownerWindow } from '@octanejs/base-ui-utils/owner';
 import { useAnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { clamp } from '@octanejs/base-ui-utils/clamp';
 import { useDialogRootContext } from '../../dialog/root/DialogRootContext';
@@ -683,7 +682,11 @@ export const DrawerViewport = function DrawerViewport(
 	const swipeTouchProps = swipe.getTouchProps();
 	const { moveNative: moveSwipeNative, reset: resetSwipe } = swipe;
 
-	resetSwipeRef.current = resetSwipe;
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-drawer]: the swipe callbacks
+	// above read the reset function from a ref that a layout effect writes, instead of render.
+	React.useLayoutEffect(() => {
+		resetSwipeRef.current = resetSwipe;
+	});
 
 	React.useEffect(() => {
 		const rootElement = viewportElement ?? popupElementState;
@@ -787,39 +790,21 @@ export const DrawerViewport = function DrawerViewport(
 			passive: false,
 			capture: true,
 		});
-	}, [
-		mounted,
-		nestedDrawerOpen,
-		open,
-		popupElementState,
-		isVerticalScrollAxis,
-		scrollAxis,
-		swipeDirection,
-		moveSwipeNative,
-		viewportElement,
-		virtualKeyboard,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		void frontmostHeight;
+		void notifyParentSwipeProgressChange;
+		void store;
+		void visualStateStore;
 		if (!snapPointRange || swipe.swiping) {
 			return;
 		}
 
 		applySwipeProgress(!open || nested ? 0 : (snapPointProgress ?? 0), true, false);
-	}, [
-		applySwipeProgress,
-		frontmostHeight,
-		nested,
-		notifyParentSwipeProgressChange,
-		open,
-		snapPointProgress,
-		snapPointRange,
-		swipe.swiping,
-		store,
-		visualStateStore,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!notifyParentSwipeProgressChange) {
 			return undefined;
 		}
@@ -831,23 +816,29 @@ export const DrawerViewport = function DrawerViewport(
 		return () => {
 			notifyParentSwipeProgressChange(0);
 		};
-	}, [notifyParentSwipeProgressChange, open]);
+	});
 
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-drawer]: the two effects below
+	// read the swipe area's flag and the store's backdrop ref through Effect Events, so their
+	// current values are read when the effects run rather than tracked as inputs.
+	const isSwipeAreaActive = React.useEffectEvent(() => swipeAreaActiveRef.current);
+	const getBackdropElement = React.useEffectEvent(() => backdropRef.current);
+
+	React.useLayoutEffect(() => {
 		if (open) {
 			// Skip `resetSwipe` while `Drawer.SwipeArea` is driving the open: it zeroes the popup's
 			// `--swipe-movement-*` (via `syncDragStyles(false)`), flashing it fully open for a frame.
 			// `clearSwipeRelease` doesn't touch those vars, so always run it to clear any leftover
 			// release state from a prior dismiss (e.g. when the popup is kept mounted).
-			if (!swipeAreaActiveRef.current) {
+			if (!isSwipeAreaActive()) {
 				resetSwipe();
 			}
 			clearSwipeRelease();
 		}
-	}, [clearSwipeRelease, open, resetSwipe, swipeAreaActiveRef]);
+	});
 
-	useIsoLayoutEffect(() => {
-		const backdropElement = backdropRef.current;
+	React.useLayoutEffect(() => {
+		const backdropElement = getBackdropElement();
 
 		return () => {
 			visualStateStore?.set({ swipeProgress: 0, frontmostHeight: 0 });
@@ -856,13 +847,13 @@ export const DrawerViewport = function DrawerViewport(
 			// differ from the captured element if the backdrop mounted late or changed identity.
 			// Reading the live ref here is intentional so the current backdrop is cleared too.
 			// eslint-disable-next-line react-hooks/exhaustive-deps
-			const currentBackdrop = backdropRef.current;
+			const currentBackdrop = getBackdropElement();
 			if (currentBackdrop !== backdropElement) {
 				setBackdropSwipingAttribute(currentBackdrop, false);
 			}
 			finishNestedSwipe();
 		};
-	}, [backdropRef, finishNestedSwipe, visualStateStore]);
+	});
 
 	const swipeProviderValue = React.useMemo(
 		() => ({

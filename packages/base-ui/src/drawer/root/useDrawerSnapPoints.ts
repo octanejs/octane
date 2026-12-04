@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { clamp } from '@octanejs/base-ui-utils/clamp';
@@ -102,7 +101,7 @@ export function useDrawerSnapPoints() {
 		}
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		measureViewportHeight();
 
 		if (!viewportElement || typeof ResizeObserver !== 'function') {
@@ -114,7 +113,7 @@ export function useDrawerSnapPoints() {
 		return () => {
 			resizeObserver.disconnect();
 		};
-	}, [measureViewportHeight, viewportElement]);
+	});
 
 	const resolvedSnapPoints = React.useMemo<ResolvedDrawerSnapPoint[]>(() => {
 		if (!snapPoints || snapPoints.length === 0 || viewportHeight <= 0 || popupHeight <= 0) {

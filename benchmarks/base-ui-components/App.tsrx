@@ -1,6 +1,7 @@
-import { Combobox, Dialog, Menu, NavigationMenu, Select, Toast } from '@octanejs/base-ui';
+import { Combobox, Dialog, Drawer, Menu, NavigationMenu, Select, Toast } from '@octanejs/base-ui';
 
-export type Lane = 'select' | 'menu' | 'combobox' | 'dialog' | 'navigation-menu' | 'toast';
+export type Lane =
+	'select' | 'menu' | 'combobox' | 'dialog' | 'drawer' | 'navigation-menu' | 'toast';
 export type ToastManager = ReturnType<typeof Toast.createToastManager>;
 
 export interface AppProps {
@@ -89,6 +90,23 @@ function DialogRow({ index, generation, open }: RowProps) @{
 	</Dialog.Root>
 }
 
+function DrawerRow({ index, generation, open }: RowProps) @{
+	<Drawer.Root open={open} modal={false}>
+		<Drawer.Trigger data-row={index} data-generation={generation}>
+			{'Details ' + index}
+		</Drawer.Trigger>
+		<Drawer.Portal>
+			<Drawer.Viewport>
+				<Drawer.Popup data-popup={index}>
+					<Drawer.Title>{'Item ' + index}</Drawer.Title>
+					<Drawer.Description>{'Details for item ' + index}</Drawer.Description>
+					<Drawer.Close>{'Close'}</Drawer.Close>
+				</Drawer.Popup>
+			</Drawer.Viewport>
+		</Drawer.Portal>
+	</Drawer.Root>
+}
+
 function NavigationMenuRow({ index, generation, open }: RowProps) @{
 	<NavigationMenu.Root value={open ? 'links' : null}>
 		<NavigationMenu.List>
@@ -149,6 +167,11 @@ export function App({ lane, indices, generation, open, manager }: AppProps) @{
 			@case 'dialog': {
 				@for (const index of indices; key index) {
 					<DialogRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'drawer': {
+				@for (const index of indices; key index) {
+					<DrawerRow index={index} generation={generation} open={open} />
 				}
 			}
 			@case 'navigation-menu': {
