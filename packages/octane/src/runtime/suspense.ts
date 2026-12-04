@@ -194,7 +194,7 @@ import {
 	rollbackTransitionJournal,
 } from './commit.js';
 import { getNextSibling } from './templates.js';
-import { ROOT_ROLLBACK, ROOT_SUSPENSE, rollbackEntry } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, rollbackEntry } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
