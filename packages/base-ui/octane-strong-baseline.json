@@ -348,7 +348,6 @@
     "tests/upstream/src/toast/title/ToastTitle.test.tsx",
     "tests/upstream/src/toast/useToastManager.spec.tsx",
     "tests/upstream/src/toast/useToastManager.test.tsx",
-    "tests/upstream/src/toast/utils/isRenderableNode.test.ts",
     "tests/upstream/src/toast/viewport/ToastViewport.test.tsx",
     "tests/upstream/src/toggle-group/ToggleGroup.spec.tsx",
     "tests/upstream/src/toggle-group/ToggleGroup.test.tsx",
