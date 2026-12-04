@@ -4470,15 +4470,25 @@ export function commitEffects(): void {
 			refAttachQueue.length === 0 &&
 			storeSyncQueue.length === 0 &&
 			activeFragments.size === 0 &&
-			!hasControlledSyncs())
+			!hasControlledSyncs() &&
+			(!hydrationStarted || NATIVE_ADOPTION_RELEASES === null))
 	) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.defer(null, null)) return;
-		if (hydrationStarted && NATIVE_ADOPTION_RELEASES !== null) {
+		if (!COMMIT_WORK && hydrationStarted && NATIVE_ADOPTION_RELEASES !== null) {
+			if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.beforeCommit();
 			const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
+			const transitionDepth = TRANSITION_DEPTH;
+			const actionBatch = ACTIVE_TRANSITION_ACTION_BATCH;
+			TRANSITION_DEPTH = 0;
+			ACTIVE_TRANSITION_ACTION_BATCH = null;
+			EFFECT_COMMIT_DEPTH++;
 			try {
 				HYDRATION_DRIVER!.releaseNativeAdoptions();
 			} finally {
+				TRANSITION_DEPTH = transitionDepth;
+				ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 				if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
+				EFFECT_COMMIT_DEPTH--;
 			}
 		}
 		if (
