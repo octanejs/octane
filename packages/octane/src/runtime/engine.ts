@@ -4776,10 +4776,10 @@ export function reportEffectError(
 	const handler =
 		capturedHandler !== undefined
 			? capturedHandler
-			: CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
+			: CATCH_ARM_ENABLED
 				? findTryHandler(block)
 				: null;
-	if ((CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT) && handler !== null) {
+	if (CATCH_ARM_ENABLED && handler !== null) {
 		reportCaughtError(block, error, handler(error));
 		return;
 	}

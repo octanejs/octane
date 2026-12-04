@@ -218,6 +218,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 export let RENDERER_REGION_OWNER_COUNT = 0;
 export function updateRendererRegionOwnerCount(delta: 1 | -1): void {
 	RENDERER_REGION_OWNER_COUNT += delta;
+	if (delta > 0) CATCH_ARM_ENABLED = true;
 }
 
 // Every producer of commit-phase callbacks installs this before its first

@@ -1051,13 +1051,12 @@ function resolveTeardownHandler(parent: Block | null, target: Block): TryHandler
 }
 
 function reportTeardownError(err: any): void {
-	if ((CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT) && TEARDOWN_HANDLER !== null)
-		(TEARDOWN_ERRORS ??= []).push(err);
+	if (CATCH_ARM_ENABLED && TEARDOWN_HANDLER !== null) (TEARDOWN_ERRORS ??= []).push(err);
 	else if (!reportUncaughtError(TEARDOWN_BLOCK, err)) console.error(err);
 }
 
 function dispatchTeardownErrors(): void {
-	if (!CATCH_ARM_ENABLED && !RENDERER_REGION_OWNER_COUNT) {
+	if (!CATCH_ARM_ENABLED) {
 		TEARDOWN_BLOCK = null;
 		return;
 	}
@@ -1091,10 +1090,7 @@ export function unmountBlock(block: Block, detachDom: boolean = true): void {
 		return;
 	}
 	if (TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER =
-			CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
-				? resolveTeardownHandler(block.parentBlock, block)
-				: null;
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(block.parentBlock, block) : null;
 		TEARDOWN_BLOCK = block;
 	}
 	TEARDOWN_DEPTH++;
@@ -1430,10 +1426,7 @@ export function unmountSlot(val: any, detachDom: boolean): void {
  */
 export function resetHmrBlock(block: Block): void {
 	if (TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER =
-			CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
-				? resolveTeardownHandler(block.parentBlock, block)
-				: null;
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(block.parentBlock, block) : null;
 		TEARDOWN_BLOCK = block;
 	}
 	TEARDOWN_DEPTH++;
@@ -1499,10 +1492,7 @@ export function resetScopeChildren(scope: Scope, detachDom = true): void {
 	// and be logged instead of reaching the boundary enclosing the deletion.
 	const block = scope.block;
 	if (TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER =
-			CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
-				? resolveTeardownHandler(block.parentBlock, block)
-				: null;
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(block.parentBlock, block) : null;
 		TEARDOWN_BLOCK = block;
 	}
 	TEARDOWN_DEPTH++;
@@ -1554,10 +1544,7 @@ export function releaseLiteArm(scope: Scope): void {
 	// A lite arm's stand-in always has its owner's Block above it.
 	const parent = scope.block.parentBlock!;
 	if (TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER =
-			CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
-				? resolveTeardownHandler(parent, parent)
-				: null;
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(parent, parent) : null;
 		TEARDOWN_BLOCK = owningBlock(parent);
 	}
 	TEARDOWN_DEPTH++;
@@ -1577,10 +1564,7 @@ export function clearItems(first: Block | null, start: Comment, end: Comment, si
 	// cleanup error dispatches to its boundary only after the list is cleared, so a
 	// boundary re-render cannot dispose the list while this still writes through it.
 	if (first !== null && TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER =
-			CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
-				? resolveTeardownHandler(first.parentBlock, first)
-				: null;
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(first.parentBlock, first) : null;
 		TEARDOWN_BLOCK = first;
 	}
 	TEARDOWN_DEPTH++;

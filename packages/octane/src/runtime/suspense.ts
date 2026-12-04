@@ -3495,7 +3495,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 
 /** Walk Block.parentBlock chain looking for a `rare.tryHandler` registration. */
 export function findTryHandler(block: Block | null): TryHandler | null {
-	if (!CATCH_ARM_ENABLED && !RENDERER_REGION_OWNER_COUNT) return null;
+	if (!CATCH_ARM_ENABLED) return null;
 	const origin = block;
 	let b: Block | null = block;
 	while (b) {
@@ -3546,7 +3546,7 @@ export function handleRenderError(block: Block, err: any): void {
 		if (suspendRootRender(block, err.thenable)) return;
 		throw err;
 	}
-	if (CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT) {
+	if (CATCH_ARM_ENABLED) {
 		const h = findTryHandler(block);
 		if (h) {
 			reportCaughtError(block, err, h(err));
