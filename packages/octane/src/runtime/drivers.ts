@@ -308,13 +308,6 @@ export function installHostedRefDriver(driver: HostedRefDriver): void {
 	HOSTED_REF_DRIVER ??= driver;
 }
 
-/** Set only by capabilities that can move, reparent, or hide/reveal live DOM. */
-export let FOCUS_ENABLED = false;
-
-export function installFocusPreservation(): void {
-	FOCUS_ENABLED = true;
-}
-
 // The root render journal. A root render updates its scopes' records in place
 // while its DOM writes wait for the commit (#2043), so only a feature that can
 // drop a render needs those updates undone: Suspense and use(), lazy,

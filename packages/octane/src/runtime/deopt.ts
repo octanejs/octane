@@ -33,8 +33,8 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
-	installFocusPreservation,
 } from './drivers.js';
+import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import { queueRefDetach, type FragmentInstance, mountFragmentRef } from './refs.js';
 import {
@@ -990,7 +990,7 @@ export function reconcileDeoptNode(prev: Node | null, value: any, ownerBlock: Bl
 	return null;
 }
 
-export function reconcileDeoptHost(
+function reconcileDeoptHostImpl(
 	prev: Node | null,
 	value: ElementDescriptor & { type: string },
 	ownerBlock: Block,
@@ -1038,7 +1038,7 @@ export function reconcileDeoptHost(
 		// is text, is client DOM: it builds with adoption suspended.
 		const hydration = hydrating ? CURSOR : null;
 		if (hydration !== null)
-			return hydration.suspend(() => reconcileDeoptHost(null, value, ownerBlock, ns));
+			return hydration.suspend(() => reconcileDeoptHostImpl(null, value, ownerBlock, ns));
 		el =
 			elNs !== undefined
 				? document.createElementNS(elNs, value.type)
@@ -1062,6 +1062,9 @@ export function reconcileDeoptHost(
 	return el;
 }
 
+export const reconcileDeoptHost: typeof reconcileDeoptHostImpl =
+	/* @__PURE__ */ focusEntry(reconcileDeoptHostImpl);
+
 // Reconcile a host element's children in place, reusing existing child nodes: keyed
 // children match by `key`, unkeyed children match positionally (React-shape). Nodes
 // not reused are removed; survivors are reordered to match the descriptor. No markers
@@ -1078,7 +1081,6 @@ function reconcileDeoptChildren(
 	defer: boolean,
 	pendingOrder: DeoptOrder | null,
 ): Node[] | null {
-	installFocusPreservation();
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BLOCK_DEOPT);
 	const pending = pendingOrder === null ? null : pendingOrder.nodes;
@@ -1139,7 +1141,7 @@ function reconcileDeoptChildren(
 			const child = next[i];
 			const node =
 				typeof child === 'object' && isHostDescriptor(child)
-					? reconcileDeoptHost(null, child, ownerBlock, childNs)
+					? reconcileDeoptHostImpl(null, child, ownerBlock, childNs)
 					: reconcileDeoptNode(null, child, ownerBlock);
 			if (node !== null) {
 				(node as any).$$deoptKey = nextKeys[i];
@@ -1259,7 +1261,7 @@ function reconcileDeoptChildren(
 		}
 		const node =
 			typeof child === 'object' && isHostDescriptor(child)
-				? reconcileDeoptHost(prev, child, ownerBlock, childNs)
+				? reconcileDeoptHostImpl(prev, child, ownerBlock, childNs)
 				: reconcileDeoptNode(prev, child, ownerBlock);
 		if (node !== null) {
 			(node as any).$$deoptKey = key;

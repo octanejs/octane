@@ -96,9 +96,9 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
-	installFocusPreservation,
 } from './drivers.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
+import { focusEntry } from '../focus-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -186,7 +186,7 @@ export interface ForSlot {
 	next: SlotNext | null;
 }
 
-export function forBlock<T>(
+function forBlockImpl<T>(
 	parentScope: Scope,
 	slotKey: number,
 	domParent: Node,
@@ -230,7 +230,7 @@ export function forBlock<T>(
 		const fresh = freshSlotEnd(parentBlock, domParent, anchor);
 		if (fresh !== null) {
 			try {
-				forBlock(
+				forBlockImpl(
 					parentScope,
 					slotKey,
 					fresh.parentNode!,
@@ -285,7 +285,6 @@ export function forBlock<T>(
 				domParent.insertBefore(end, anchor ?? null);
 			}
 		}
-		installFocusPreservation();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -341,7 +340,7 @@ export function forBlock<T>(
 	if (isEmpty && emptyBody) {
 		if (state.size > 0) {
 			// had items last render, now we're empty — tear down the chain.
-			reconcileKeyed(parentBlock, state, items, getKey, itemBody as any, false, false);
+			reconcileKeyedImpl(parentBlock, state, items, getKey, itemBody as any, false, false);
 		}
 		if (state.emptyBlock) {
 			// keep the existing empty branch mounted, but re-render in case the
@@ -494,7 +493,7 @@ export function forBlock<T>(
 		// is no server item left over when a pending child replays hydration.
 		if (hydration !== null) hydration.settle(state.end, parentScope, slotKey);
 	} else {
-		reconcileKeyed(
+		reconcileKeyedImpl(
 			parentBlock,
 			state,
 			items,
@@ -514,6 +513,8 @@ export function forBlock<T>(
 	// inner close marker.
 	hydration?.parkPast(state.end, parentScope);
 }
+
+export const forBlock: typeof forBlockImpl = /* @__PURE__ */ focusEntry(forBlockImpl);
 
 // A pure row skip bypasses the row's render, and with it the context work its
 // slots would do: a value hole can still mount a consumer, as an armed
@@ -1029,7 +1030,7 @@ function collectRows<T>(
 	const from = ROWS_FROM;
 	ROWS_ENTRY = state;
 	try {
-		reconcileKeyed(
+		reconcileKeyedImpl(
 			parentBlock,
 			state,
 			items,
@@ -1386,7 +1387,7 @@ function refreshMatchingRowBindings(env: ForEnvironment, block: Block, index: nu
 	return true;
 }
 
-export function reconcileKeyed<T>(
+function reconcileKeyedImpl<T>(
 	parentBlock: Block,
 	state: ForSlot,
 	items: ArrayLike<T>,
@@ -1405,7 +1406,6 @@ export function reconcileKeyed<T>(
 	ssrMarkerless: boolean | 2 = false,
 	normalizeKey: boolean = false,
 ): void {
-	installFocusPreservation();
 	if (ROOT_SUSPENSE) {
 		// Enter through collectRows, which calls back in to reconcile.
 		if (ROWS_ENTRY !== state) {
@@ -2039,6 +2039,9 @@ export function reconcileKeyed<T>(
 		}
 	}
 }
+
+export const reconcileKeyed: typeof reconcileKeyedImpl =
+	/* @__PURE__ */ focusEntry(reconcileKeyedImpl);
 
 /**
  * How many items a SHARED-parent clear needs before the scoped Range beats

@@ -154,8 +154,6 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
-	FOCUS_ENABLED,
-	installFocusPreservation,
 } from './drivers.js';
 import {
 	clearSignalRetryOwners,
@@ -379,6 +377,7 @@ import {
 } from './events.js';
 import { hasControlledSyncs } from './forms.js';
 import { ROOT_ROLLBACK, ROOT_SUSPENSE, installRootSuspense } from '../rollback-flag.js';
+import { FOCUS_ENABLED, installFocusPreservation } from '../focus-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never

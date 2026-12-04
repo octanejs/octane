@@ -8,13 +8,8 @@ import { __profileTrackComponent } from '../profiling.js';
 import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import { profilePortalComponent } from './profile-probes.js';
 import type { ComponentBody, Scope, Block, ElementDescriptor, OutputHandler } from './types.js';
-import {
-	noop,
-	activityPortalCreated,
-	MEMO_BAIL,
-	ROOT_RENDER_ROLLBACK,
-	installFocusPreservation,
-} from './drivers.js';
+import { noop, activityPortalCreated, MEMO_BAIL, ROOT_RENDER_ROLLBACK } from './drivers.js';
+import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import { type FragmentInstance, FRAGMENT_REFS, fragmentDirectNodes } from './refs.js';
 import {
@@ -517,7 +512,7 @@ function renderVoidPortalState(
 	);
 }
 
-function renderPortalStateImpl(
+function renderPortalStateCore(
 	prev: PortalSlot | null,
 	parentBlock: Block,
 	target: Element | DocumentFragment,
@@ -533,7 +528,7 @@ function renderPortalStateImpl(
 	const hydration = hydrating ? CURSOR : null;
 	if (hydration !== null) {
 		return hydration.suspend(() =>
-			renderPortalStateImpl(
+			renderPortalStateCore(
 				prev,
 				parentBlock,
 				target,
@@ -557,7 +552,6 @@ function renderPortalStateImpl(
 	) {
 		// First mount, changed key, a different child element type, or the portal
 		// moved to a different target → (re)build.
-		installFocusPreservation();
 		if (state !== null) teardownPortalState(state);
 		const start = document.createComment('portal');
 		const end = document.createComment('/portal');
@@ -669,6 +663,9 @@ function renderPortalStateImpl(
 	}
 	return state;
 }
+
+const renderPortalStateImpl: typeof renderPortalStateCore =
+	/* @__PURE__ */ focusEntry(renderPortalStateCore);
 
 // Tear a portal down: fire its body's cleanups, remove its DOM (incl. the owned
 // markers) from the target, and release the target's delegated listeners. Idempotent

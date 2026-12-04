@@ -72,8 +72,8 @@ import {
 	HOSTED_REF_DRIVER,
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
-	installFocusPreservation,
 } from './drivers.js';
+import { focusEntry } from '../focus-flag.js';
 import {
 	handOverSignalRetryScope,
 	clearSignalRetryOwners,
@@ -1294,7 +1294,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	mountCatchArm(state, error, reportInline);
 }
 
-export function tryBlockImpl(
+function tryBlockCore(
 	parentScope: Scope,
 	slotKey: number,
 	domParent: Node,
@@ -1318,7 +1318,6 @@ export function tryBlockImpl(
 	// parent, from state the replay discards. Compiled callers ignore the reset.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
 	installCapture();
-	installFocusPreservation();
 	// A catch arm handles application errors, not suspension. With no authored
 	// pending arm, leave the previous screen to an enclosing Suspense or root.
 	propagateSuspense ||= pendingBody === null;
@@ -1351,7 +1350,7 @@ export function tryBlockImpl(
 		const end = freshSlotEnd(parentBlock, domParent, anchor);
 		if (end !== null) {
 			try {
-				return tryBlockImpl(
+				return tryBlockCore(
 					parentScope,
 					slotKey,
 					end.parentNode!,
@@ -1555,6 +1554,8 @@ export function tryBlockImpl(
 	hydration?.parkPast(s.end, parentScope);
 	return s.reset;
 }
+
+export const tryBlockImpl: typeof tryBlockCore = /* @__PURE__ */ focusEntry(tryBlockCore);
 function tryCatchBlockImpl(
 	parentScope: Scope,
 	slotKey: number,
