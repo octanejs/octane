@@ -1817,7 +1817,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingFocusManager.tsrx",
       "origin": "adapted",
-      "sha256": "f3a59dfd9becf60afe84b6ab8b0ed92075e1adb3e19c274d9ae00f01aaea754f",
+      "sha256": "8283abc21a747e5b4e1f7b2ee9108baf1da651fc5ae0b6a07fd3f746ab1e549c",
       "packageName": "@base-ui/react"
     },
     {
@@ -1841,7 +1841,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingTreeStore.ts",
       "origin": "adapted",
-      "sha256": "92a059013d73c44d34e839a13e907cd2a09a65d7ca5eb6f663e1917e3335274f",
+      "sha256": "2a0179760d286830c1508f62fd2ee3b270b79bacaae3ae7e03da1c5e87454b26",
       "packageName": "@base-ui/react"
     },
     {
@@ -1871,7 +1871,7 @@
     {
       "path": "src/floating-ui-react/hooks/useFloating.ts",
       "origin": "adapted",
-      "sha256": "6fcefd49d083342f628137c7b26b7e34f8b3483c2a32371a4fd1aca437b29bbe",
+      "sha256": "5e7ebc568c4683b794e10bb8e11463e009669357df78e8379fca9867f1567e9e",
       "packageName": "@base-ui/react"
     },
     {

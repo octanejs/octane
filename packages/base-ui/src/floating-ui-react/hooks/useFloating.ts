@@ -1,7 +1,6 @@
 /** @jsxImportSource octane */
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { usePositionFloating, type VirtualElement } from '@octanejs/floating-ui';
 import { isElement } from '@floating-ui/utils/dom';
 import type { FloatingRootStore } from '../components/FloatingRootStore';
@@ -77,7 +76,7 @@ function useFloatingWithStore(
 				...(positionReference && { reference: positionReference }),
 			},
 		},
-		React.useRef(Symbol('base-ui:position')).current,
+		React.useInitialValue(() => Symbol('base-ui:position')),
 	]);
 
 	const localDomReferenceElement = isElement(localDomReference)
@@ -177,19 +176,19 @@ function useFloatingWithStore(
 		[position, refs, elements, nodeId, store, open, floatingId],
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (domReferenceElement) {
 			domReferenceRef.current = domReferenceElement as NarrowedElement<ReferenceType> | null;
 		}
-	}, [domReferenceElement]);
+	});
 
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-floating-tree]: upstream writes
+	// the context after every commit, so a tree node that registers after this effect, as a menu
+	// root's does, gets it on a later commit. The tree keeps each node's context by id and hands it
+	// to the node when it registers, so the effect only re-runs when the context changes.
+	React.useLayoutEffect(() => {
 		store.context.dataRef.current.floatingContext = context;
-
-		const node = tree?.nodesRef.current.find((n) => n.id === nodeId);
-		if (node) {
-			node.context = context;
-		}
+		return nodeId === undefined ? undefined : tree?.setNodeContext(nodeId, context);
 	});
 
 	return React.useMemo(

@@ -1468,6 +1468,37 @@ export function MenuSubmenuInteractive() @{
 	</div>
 }
 
+// Menu with a two-item submenu, for keyboard navigation inside the submenu.
+export function MenuSubmenuKeyboard() @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="menu-host" />
+		<Menu.Root modal={false}>
+			<Menu.Trigger className="menu-trigger">Open menu</Menu.Trigger>
+			<Menu.Portal container={hostRef}>
+				<Menu.Positioner className="menu-positioner">
+					<Menu.Popup className="menu-popup">
+						<Menu.Item className="menu-item">Cut</Menu.Item>
+						<Menu.SubmenuRoot>
+							<Menu.SubmenuTrigger className="menu-subtrigger" openOnHover={false}>
+								Share
+							</Menu.SubmenuTrigger>
+							<Menu.Portal container={hostRef}>
+								<Menu.Positioner className="submenu-positioner">
+									<Menu.Popup className="submenu-popup">
+										<Menu.Item className="submenu-item submenu-email">Email</Menu.Item>
+										<Menu.Item className="submenu-item submenu-message">Message</Menu.Item>
+									</Menu.Popup>
+								</Menu.Positioner>
+							</Menu.Portal>
+						</Menu.SubmenuRoot>
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
+	</div>
+}
+
 // Menubar (CLOSED) — a CompositeRoot of Menu.Triggers sharing one FloatingTree. The `menubar` arm
 // of Menu's parent union, transcribed in stage 1 and inert until now, makes each trigger render as
 // a CompositeItem with `role="menuitem"` instead of a standalone button.
