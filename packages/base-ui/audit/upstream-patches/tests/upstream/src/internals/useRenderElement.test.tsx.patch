@@ -1,7 +1,15 @@
 diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upstream/src/internals/useRenderElement.test.tsx
 --- a/tests/upstream/src/internals/useRenderElement.test.tsx
 +++ b/tests/upstream/src/internals/useRenderElement.test.tsx
-@@ -11,10 +11,10 @@ import { useRenderElement } from './useRenderElement';
+@@ -5,16 +5,18 @@ import * as React from 'octane';
+ import { createRenderer } from '#test-utils';
+ import { reactMajor } from '@mui/internal-test-utils';
+ import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
++import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ import type { BaseUIComponentProps, ComponentRenderFn, HTMLProps } from './types';
+ import { useRenderElement } from './useRenderElement';
+ 
  describe('useRenderElement', () => {
    const { render } = createRenderer();
  
@@ -15,7 +23,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
      const { className, render: renderProp, active, style, ...elementProps } = componentProps;
  
      const state = { active };
-@@ -26,12 +26,12 @@ describe('useRenderElement', () => {
+@@ -26,12 +28,12 @@ describe('useRenderElement', () => {
      });
  
      return element;
@@ -32,7 +40,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
      const { className, render: renderProp, active, style, ...elementProps } = componentProps;
  
      return useRenderElement('div', componentProps, {
-@@ -39,12 +39,12 @@ describe('useRenderElement', () => {
+@@ -39,12 +41,12 @@ describe('useRenderElement', () => {
        ref: forwardedRef,
        props: elementProps,
      });
@@ -49,7 +57,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
      const { className, render: renderProp, active, style, ...elementProps } = componentProps;
  
      return useRenderElement('div', componentProps, {
-@@ -52,7 +52,7 @@ describe('useRenderElement', () => {
+@@ -52,7 +54,7 @@ describe('useRenderElement', () => {
        ref: forwardedRef,
        props: [elementProps, { className: 'test-component' }],
      });
@@ -58,7 +66,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
  
    function DisabledPropsTestComponent(props: {
      propsGetter: () => React.ComponentPropsWithRef<'div'>;
-@@ -210,7 +210,7 @@ describe('useRenderElement', () => {
+@@ -210,7 +212,7 @@ describe('useRenderElement', () => {
    });
  
    it('handles enabled toggles across rerenders', async () => {
@@ -67,7 +75,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
      const handleClick = vi.fn();
      const { rerender } = await render(
        <RerenderTestComponent enabled={false} refs={ref} onClick={handleClick} />,
-@@ -236,8 +236,8 @@ describe('useRenderElement', () => {
+@@ -236,8 +238,8 @@ describe('useRenderElement', () => {
    });
  
    it('updates merged refs and event handlers when ref shape changes across rerenders', async () => {
@@ -78,7 +86,29 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
      const firstHandleClick = vi.fn();
      const secondHandleClick = vi.fn();
      const { rerender } = await render(
-@@ -398,11 +398,10 @@ describe('useRenderElement', () => {
+@@ -311,8 +313,9 @@ describe('useRenderElement', () => {
+       expect(warnSpy.mock.calls[0][0]).toContain(
+         'Base UI: The `render` prop received a function named `UppercaseRenderPropWarningTestComponent` that starts with an uppercase letter.',
+       );
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the suggestion names only the function form.
+       expect(warnSpy.mock.calls[0][0]).toContain(
+-        'Use `render={<Component />}` or `render={(props) => <Component {...props} />}` instead.',
++        'Use `render={(props) => <Component {...props} />}` instead.',
+       );
+       warnSpy.mockRestore();
+     });
+@@ -391,21 +394,28 @@ describe('useRenderElement', () => {
+         return <span {...props} />;
+       }
+ 
+-      await render(<TestComponent render={<UppercaseRenderElement />} />);
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: an element throws instead of rendering.
++      await expect(render(<TestComponent render={<UppercaseRenderElement /> as any} />)).rejects.toThrow(
++        /Base UI: The `render` prop takes a function/,
++      );
+ 
+       expect(warnSpy.mock.calls.length).toBe(0);
+       warnSpy.mockRestore();
      });
  
      it('accepts render as a React element and clones it with merged props', async () => {
@@ -92,8 +122,17 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
 +        };
  
        const { container } = await render(
-         <TestComponent active render={<CustomElement data-active="true" />} data-testid="custom" />,
-@@ -416,13 +415,12 @@ describe('useRenderElement', () => {
+-        <TestComponent active render={<CustomElement data-active="true" />} data-testid="custom" />,
++        // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the element's props reach it through a render function.
++        <TestComponent
++          active
++          render={(props) => <CustomElement {...props} data-active="true" />}
++          data-testid="custom"
++        />,
+       );
+ 
+       const element = container.firstElementChild;
+@@ -416,14 +426,15 @@ describe('useRenderElement', () => {
      });
  
      it('forwards ref to render element', async () => {
@@ -107,11 +146,51 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
 +        };
  
 -      const ref = React.createRef<HTMLDivElement>();
+-      const { container } = await render(<TestComponent ref={ref} render={<CustomElement />} />);
 +      const ref = ({current:null} as React.RefObject<HTMLDivElement | null>);
-       const { container } = await render(<TestComponent ref={ref} render={<CustomElement />} />);
++      const { container } = await render(
++        <TestComponent ref={ref} render={(props) => <CustomElement {...props} />} />,
++      );
        const element = container.firstElementChild;
        expect(ref.current).toBe(element);
-@@ -493,11 +491,10 @@ describe('useRenderElement', () => {
+     });
+@@ -433,7 +444,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           className="component-class"
+-          render={<div className="render-class" />}
++          render={(props) => <div {...mergeProps(props, { className: 'render-class' })} />}
+         />,
+       );
+ 
+@@ -449,7 +460,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           className={(state) => (state.active ? 'active-class' : '')}
+-          render={<div className="render-class" />}
++          render={(props) => <div {...mergeProps(props, { className: 'render-class' })} />}
+         />,
+       );
+ 
+@@ -465,7 +476,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           style={{ color: 'rgb(255, 0, 0)' }}
+-          render={<div style={{ fontSize: '16px' }} />}
++          render={(props) => <div {...mergeProps(props, { style: { fontSize: '16px' } })} />}
+         />,
+       );
+ 
+@@ -480,7 +491,7 @@ describe('useRenderElement', () => {
+         <TestComponent
+           active
+           style={(state) => ({ color: state.active ? 'rgb(255, 0, 0)' : 'rgb(0, 0, 0)' })}
+-          render={<div style={{ fontSize: '16px' }} />}
++          render={(props) => <div {...mergeProps(props, { style: { fontSize: '16px' } })} />}
+         />,
+       );
+ 
+@@ -493,17 +504,16 @@ describe('useRenderElement', () => {
      it('handles lazy elements', async () => {
        const LazyComponent = React.lazy(() =>
          Promise.resolve({
@@ -125,7 +204,14 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
          }),
        );
  
-@@ -517,7 +514,9 @@ describe('useRenderElement', () => {
+       const { container } = await render(
+         <React.Suspense fallback={<div>Loading…</div>}>
+-          <TestComponent active render={<LazyComponent data-testid="lazy" />} />
++          <TestComponent active render={(props) => <LazyComponent {...props} data-testid="lazy" />} />
+         </React.Suspense>,
+       );
+ 
+@@ -517,7 +527,9 @@ describe('useRenderElement', () => {
      // The Flight client hands a Client Component a `react.lazy` wrapper in place of a
      // render element created in a Server Component. Skipped below React 19, whose
      // Children.toArray() is the first to unwrap lazy elements.
@@ -136,7 +222,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
        function wrapLazy(
          element: React.ReactElement,
          init: (payload: unknown) => unknown = (payload) => payload,
-@@ -549,8 +548,8 @@ describe('useRenderElement', () => {
+@@ -549,8 +561,8 @@ describe('useRenderElement', () => {
        });
  
        it('attaches the render element ref', async () => {
@@ -147,7 +233,16 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
  
          const { container } = await render(
            <TestComponent ref={componentRef} render={wrapLazy(<div ref={renderRef} />)} />,
-@@ -633,14 +632,13 @@ describe('useRenderElement', () => {
+@@ -626,23 +638,30 @@ describe('useRenderElement', () => {
+         }
+ 
+         expect(error).not.toBe(null);
+-        expect(error?.message).toMatch(
+-          /Base UI: The `render` prop was provided an invalid React element/,
+-        );
++        // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: a value that isn't a function throws in every build.
++        expect(error?.message).toMatch(/Base UI: The `render` prop takes a function/);
+       },
      );
  
      it('handles render element with existing ref', async () => {
@@ -165,9 +260,21 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
 +      const renderRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
 +      const componentRef = ({current:null} as React.RefObject<HTMLDivElement | null>);
  
-       await render(<TestComponent ref={componentRef} render={<CustomElement ref={renderRef} />} />);
+-      await render(<TestComponent ref={componentRef} render={<CustomElement ref={renderRef} />} />);
++      // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]: the rendered component merges its own ref
++      // with the one Base UI passes, so the merged ref stays stable across renders.
++      function OwnRefElement(props: React.ComponentPropsWithRef<'div'>) {
++        const ref = useMergedRefs(props.ref, renderRef);
++        return <CustomElement {...props} ref={ref} />;
++      }
++
++      await render(
++        <TestComponent ref={componentRef} render={(props) => <OwnRefElement {...props} />} />,
++      );
  
-@@ -653,10 +651,10 @@ describe('useRenderElement', () => {
+       expect(renderRef.current).toBeInstanceOf(HTMLDivElement);
+       expect(componentRef.current).toBeInstanceOf(HTMLDivElement);
+@@ -653,10 +672,10 @@ describe('useRenderElement', () => {
    describe('EMPTY_OBJECT mutation safety', () => {
      // This test verifies that the hook doesn't attempt to mutate EMPTY_OBJECT
      // which would throw a TypeError in strict mode since it's frozen.
@@ -181,7 +288,7 @@ diff --git a/tests/upstream/src/internals/useRenderElement.test.tsx b/tests/upst
        // Using EMPTY_OBJECT as state and no additional props simulates the edge case
        // where mergeObjects might return undefined and fall back to EMPTY_OBJECT
        const element = useRenderElement('div', componentProps, {
-@@ -666,7 +664,7 @@ describe('useRenderElement', () => {
+@@ -666,7 +685,7 @@ describe('useRenderElement', () => {
        });
  
        return element;
