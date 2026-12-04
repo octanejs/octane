@@ -565,7 +565,7 @@ const ORDER_BASELINE = new Set([
 	'setHostProps > DESCRIPTOR_FORM_ACTION',
 	'unmountSlot > UNMOUNT_LITE_ARM',
 	'useBatchImpl > HYDRATION_PASS',
-	'useSyncExternalStore > CURSOR',
+	'useSyncExternalStoreImpl > CURSOR',
 	'useThenable > HYDRATION_PASS',
 	'vtHostVisible > hiddenDisplayNodes',
 	'vtWouldWrap > CURSOR',

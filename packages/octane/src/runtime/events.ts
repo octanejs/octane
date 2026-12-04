@@ -490,7 +490,7 @@ export interface DelegatedEventType {
 	captureKey: string;
 	flags: number;
 }
-export const _delegated = new Map<string, DelegatedEventType>();
+export const _delegated: Map<string, DelegatedEventType> = /* @__PURE__ */ new Map();
 
 // Active delegation targets (createRoot containers + portal targets). A
 // portal target may host multiple portals; the refcount tracks how many
@@ -500,7 +500,7 @@ const _delegationTargets = new Map<Node, number>();
 // Portal descendants can add their first host during a later local update,
 // without rerendering the portal itself. Resolve those hosts from the portal's
 // live owned range, paying this bookkeeping only for applications using portals.
-export const _portalEventRanges = new WeakMap<Node, Set<PortalSlot>>();
+export const _portalEventRanges: WeakMap<Node, Set<PortalSlot>> = /* @__PURE__ */ new WeakMap();
 const PORTAL_EVENT_PATH_LENGTH = /* @__PURE__ */ Symbol('octane.portalPathLength');
 // Public roots end a logical event branch; portal targets do not. Keep this
 // production ownership separate from the development-only duplicate-root guard.
@@ -509,7 +509,7 @@ interface EventRootMembership {
 	since: number;
 	previous: EventRootMembership | undefined;
 }
-export const _eventRoots = new WeakMap<Node, EventRootMembership>();
+export const _eventRoots: WeakMap<Node, EventRootMembership> = /* @__PURE__ */ new WeakMap();
 const EVENT_ROOT_EPOCH = /* @__PURE__ */ Symbol('octane.rootEpoch');
 
 function isEventRoot(node: Node, epoch: number): boolean {
@@ -574,9 +574,12 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 // bubbling types always have a capture observer to snapshot root membership;
 // only these names also run a logical capture queue. Non-bubbling families share
 // one native capture callback for their capture and emulated bubble queues.
-export const _delegatedCapture = new Map<string, DelegatedEventType>();
+export const _delegatedCapture: Map<string, DelegatedEventType> = /* @__PURE__ */ new Map();
 // Capture registration installs this target before publishing its capture flag.
 let CAPTURE_DISPATCH: typeof runCaptureDispatch | null = null;
+// Set only when a delegated bubble or capture event is registered, so
+// event-free bundles drop listener attachment, dispatch, and event-name tables.
+let DELEGATION_INSTALLED = false;
 
 const ACTIVE_TOUCH_BUBBLE: AddEventListenerOptions = { passive: false };
 const ACTIVE_TOUCH_CAPTURE: AddEventListenerOptions = { capture: true, passive: false };
@@ -622,6 +625,7 @@ export function __delegateEvents(eventNames: string[], eventFlags: number[]): vo
 // Registries and listener attachment are infrastructure, not visual writes.
 // Both installers publish them together even if the first render rolls back.
 function registerDelegatedBubble(type: DelegatedEventType, canSeed: boolean): void {
+	DELEGATION_INSTALLED = true;
 	const name = type.name;
 	type.flags |= EVENT_BUBBLE;
 	_delegated.set(name, type);
@@ -663,6 +667,7 @@ export function __delegateCaptureEvents(eventNames: string[], eventFlags: number
 }
 
 function registerDelegatedCapture(type: DelegatedEventType, canSeed: boolean): void {
+	DELEGATION_INSTALLED = true;
 	const name = type.name;
 	CAPTURE_DISPATCH = runCaptureDispatch;
 	type.flags |= EVENT_CAPTURE;
@@ -697,29 +702,31 @@ export function registerDelegationTarget(target: Node, root = false): void {
 		if ((target as any).onclick == null && (target as any).nodeType === 1) {
 			(target as any).onclick = noop;
 		}
-		for (const type of _delegated.values()) {
-			const name = type.name;
-			target.addEventListener(
-				name,
-				dispatchDelegated,
-				delegatedListenerOptions(name, (type.flags & EVENT_NATIVE_CAPTURE) !== 0),
-			);
-			if ((type.flags & EVENT_NATIVE_CAPTURE) === 0) {
+		if (DELEGATION_INSTALLED) {
+			for (const type of _delegated.values()) {
+				const name = type.name;
 				target.addEventListener(
 					name,
-					dispatchDelegatedCapture,
+					dispatchDelegated,
+					delegatedListenerOptions(name, (type.flags & EVENT_NATIVE_CAPTURE) !== 0),
+				);
+				if ((type.flags & EVENT_NATIVE_CAPTURE) === 0) {
+					target.addEventListener(
+						name,
+						dispatchDelegatedCapture,
+						delegatedListenerOptions(name, true),
+					);
+				}
+			}
+			for (const type of _delegatedCapture.values()) {
+				const name = type.name;
+				if (_delegated.has(name)) continue;
+				target.addEventListener(
+					name,
+					(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
 					delegatedListenerOptions(name, true),
 				);
 			}
-		}
-		for (const type of _delegatedCapture.values()) {
-			const name = type.name;
-			if (_delegated.has(name)) continue;
-			target.addEventListener(
-				name,
-				(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
-				delegatedListenerOptions(name, true),
-			);
 		}
 	}
 }
@@ -733,23 +740,25 @@ export function unregisterDelegationTarget(target: Node, root = false): void {
 	if (!prev) return;
 	if (prev === 1) {
 		_delegationTargets.delete(target);
-		for (const type of _delegated.values()) {
-			const name = type.name;
-			target.removeEventListener(
-				name,
-				dispatchDelegated,
-				(type.flags & EVENT_NATIVE_CAPTURE) !== 0,
-			);
-			if ((type.flags & EVENT_NATIVE_CAPTURE) === 0)
-				target.removeEventListener(name, dispatchDelegatedCapture, true);
-		}
-		for (const type of _delegatedCapture.values()) {
-			const name = type.name;
-			target.removeEventListener(
-				name,
-				(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
-				true,
-			);
+		if (DELEGATION_INSTALLED) {
+			for (const type of _delegated.values()) {
+				const name = type.name;
+				target.removeEventListener(
+					name,
+					dispatchDelegated,
+					(type.flags & EVENT_NATIVE_CAPTURE) !== 0,
+				);
+				if ((type.flags & EVENT_NATIVE_CAPTURE) === 0)
+					target.removeEventListener(name, dispatchDelegatedCapture, true);
+			}
+			for (const type of _delegatedCapture.values()) {
+				const name = type.name;
+				target.removeEventListener(
+					name,
+					(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
+					true,
+				);
+			}
 		}
 	} else {
 		_delegationTargets.set(target, prev - 1);

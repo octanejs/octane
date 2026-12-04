@@ -73,6 +73,7 @@ import {
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
 } from './drivers.js';
+import { focusEntry } from '../focus-flag.js';
 import {
 	handOverSignalRetryScope,
 	clearSignalRetryOwners,
@@ -1293,7 +1294,7 @@ function switchErrorToCatchInner(state: ErrorSlot, error: any, reportInline: boo
 	mountCatchArm(state, error, reportInline);
 }
 
-export function tryBlockImpl(
+function tryBlockCore(
 	parentScope: Scope,
 	slotKey: number,
 	domParent: Node,
@@ -1349,7 +1350,7 @@ export function tryBlockImpl(
 		const end = freshSlotEnd(parentBlock, domParent, anchor);
 		if (end !== null) {
 			try {
-				return tryBlockImpl(
+				return tryBlockCore(
 					parentScope,
 					slotKey,
 					end.parentNode!,
@@ -1553,6 +1554,8 @@ export function tryBlockImpl(
 	hydration?.parkPast(s.end, parentScope);
 	return s.reset;
 }
+
+export const tryBlockImpl: typeof tryBlockCore = /* @__PURE__ */ focusEntry(tryBlockCore);
 function tryCatchBlockImpl(
 	parentScope: Scope,
 	slotKey: number,
