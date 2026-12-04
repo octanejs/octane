@@ -361,7 +361,7 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 		spaNavigation,
 		'spa-navigation',
 		'spa-navigation',
-		'Full-page client navigation — routed-subtree teardown and mount while the app shell survives, including nested-layout reuse and a 6× CPU-throttled route swap.',
+		'Full-page client navigation — routed-subtree teardown and mount while the app shell survives, including nested-layout reuse and a 6× CPU-throttled route swap. The DOM-census counters in the baseline are diagnostics and stay out of the chart.',
 		{
 			nav_deep: 'deep route swap',
 			nav_teardown: 'deep → nested',
@@ -369,6 +369,9 @@ export const FRAMEWORK_CARDS: BenchCard[] = [
 			nav_nested: 'nested route swap',
 			nav_deep_6x: 'deep route swap (6× CPU)',
 		},
+		// The baseline's census ops (nodes/elements/text/comments) are DOM counts,
+		// not timings; averaging them into the geomean scored marker comments as slowdowns.
+		['nav_deep', 'nav_teardown', 'nav_mount', 'nav_nested', 'nav_deep_6x'],
 	),
 	frameworkCard(
 		signalFavoring,
