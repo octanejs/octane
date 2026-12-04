@@ -121,7 +121,7 @@ interface FrameData {
 	references: number;
 }
 
-let activeFrames: Map<ScopeImpl, AdoptionFrameImpl> | undefined;
+let activeFrames: Map<ScopeImpl, AdoptionFrameImpl> | null = null;
 let scopeAdoption = false;
 let seededOwnerCreated = false;
 
@@ -269,9 +269,11 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 
 	private keyedSignal<T>(key: string, initial: T): WritableSignal<T> {
 		const node = createScopeNode<T>(this, key, 'signal');
-		const seed = initialScopeSeed(this, key) ?? retainedScopeSeed(this, key);
+		const seed = scopeAdoption
+			? (initialScopeSeed(this, key) ?? retainedScopeSeed(this, key))
+			: undefined;
 		initializeValue(node, seed ? (seed.value as T) : initial);
-		consumeScopeSeed(this, key);
+		if (scopeAdoption) consumeScopeSeed(this, key);
 		return node as WritableSignal<T>;
 	}
 
@@ -402,11 +404,13 @@ function declaredScopeNode<T>(
 }
 
 function initialScopeSeed(owner: ScopeImpl, key: string): DecodedSeedEntry | undefined {
+	if (!scopeAdoption) return undefined;
 	const seeds = owner.seedEntries;
 	return seeds && (seeds.get(seedKey(key)) ?? seeds.get(seedKey(key, 'snapshot')));
 }
 
 function retainedScopeSeed(owner: ScopeImpl, key: string): DecodedSeedEntry | undefined {
+	if (!scopeAdoption) return undefined;
 	const seeds = owner.seedEntries;
 	if (!seeds) return undefined;
 	const seed = seeds.get(seedKey(key, 'latest')) ?? initialScopeSeed(owner, key);
@@ -414,6 +418,7 @@ function retainedScopeSeed(owner: ScopeImpl, key: string): DecodedSeedEntry | un
 }
 
 function initializeScopeRetention(owner: ScopeImpl, node: ScopedNode): void {
+	if (!scopeAdoption) return;
 	const seed = retainedScopeSeed(owner, node.key);
 	if (!seed) return;
 	node.lastState = seedState(seed);
@@ -422,6 +427,7 @@ function initializeScopeRetention(owner: ScopeImpl, node: ScopedNode): void {
 }
 
 function consumeScopeSeed(owner: ScopeImpl, key: string): void {
+	if (!scopeAdoption) return;
 	const seeds = owner.seedEntries;
 	if (seeds)
 		for (const read of ['value', 'latest', 'snapshot'] as const) {
@@ -488,7 +494,7 @@ class AdoptionFrameImpl implements AdoptionFrame {
 	run<T>(read: () => T): T {
 		this.assertActive();
 		const previousFrames = activeFrames;
-		activeFrames = new Map(previousFrames);
+		activeFrames = new Map(previousFrames ?? undefined);
 		activeFrames.set(this.data.owner, this);
 		const previousReader = setHistoricalReader(readHistoricalNode);
 		const previousGuard = beginNativeWriteGuard();
@@ -627,7 +633,7 @@ class AdoptionFrameImpl implements AdoptionFrame {
 function readHistoricalNode(node: ScopedNode, read: SignalReadMode): NodeState | undefined {
 	const owner = node.owner as ScopeImpl;
 	if (!owner.seedable) return undefined;
-	const frame = activeFrames?.get(owner);
+	const frame = activeFrames ? activeFrames.get(owner) : undefined;
 	if (!frame) {
 		const resolved = getNativeAdoptionResolver()?.(owner);
 		if (resolved) return resolved.run(() => readNode(node, read));
@@ -905,9 +911,11 @@ export function createDeclaredSignalCell<T>(
 	const [node, created] = declaredScopeNode<T>(owner, key, 'signal');
 	if (!created) return node as WritableSignal<T>;
 	configure?.(node);
-	const seed = initialScopeSeed(owner, key) ?? retainedScopeSeed(owner, key);
+	const seed = scopeAdoption
+		? (initialScopeSeed(owner, key) ?? retainedScopeSeed(owner, key))
+		: undefined;
 	initializeValue(node, seed && !preferInitial ? (seed.value as T) : initial);
-	consumeScopeSeed(owner, key);
+	if (scopeAdoption) consumeScopeSeed(owner, key);
 	return node as WritableSignal<T>;
 }
 
