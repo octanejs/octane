@@ -804,7 +804,6 @@ export function ensureTransitionDrivers(): void {
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
 		};
-		installRootSuspense();
 		installPendingSignalHost();
 	}
 	TRANSITION_TASK_DRIVER ??= {
