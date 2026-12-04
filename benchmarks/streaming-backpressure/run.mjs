@@ -34,7 +34,8 @@ async function loadTarget(target) {
 		root: path.join(FIXTURES, target.directory),
 		logLevel: 'warn',
 		build: { ssr: 'src/entry-server.ts', outDir: directory, emptyOutDir: true },
-		ssr: { noExternal: ['@tsrx/react'] },
+		// @tsrx/* runtime helpers are installed only under their fixtures, so bundle them in.
+		ssr: { noExternal: ['@tsrx/react', '@tsrx/solid'] },
 	});
 	return import(pathToFileURL(path.join(directory, 'entry-server.js')).href);
 }

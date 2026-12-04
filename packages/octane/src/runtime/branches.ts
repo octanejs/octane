@@ -44,6 +44,7 @@ import {
 	usesFrontier,
 	queueSlotDeletion,
 	queueRootUnmount,
+	setSlotBound,
 	DETACHED_ROOT,
 	newDetachedRoot,
 	journalObjectOnce,
@@ -385,7 +386,7 @@ function delimitMarkerlessBranch(
 
 /** The nearest real Block that owns a Scope's output; lite stand-ins are not Blocks. */
 export function owningBlock(block: Block): Block {
-	return block instanceof LiteBlockImpl ? block.ownerBlock : block;
+	return !block.block ? (block as unknown as LiteBlockImpl).ownerBlock : block;
 }
 
 /**
@@ -696,7 +697,7 @@ function swapBranchFrontier(
 		const pending = slotNext(state);
 		pending.follows = true;
 		if (sharesBlockBoundary(parentBlock, oldStart, oldEnd))
-			bound = pending.bound = [parentBlock, oldStart, oldEnd, null, null];
+			bound = setSlotBound(pending, parentBlock, oldStart, oldEnd, null, null);
 	}
 	if (pending) {
 		state.end = null;
