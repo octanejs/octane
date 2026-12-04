@@ -44,6 +44,9 @@ export function usePopupAutoResize(parameters: UsePopupAutoResizeParameters) {
 	);
 
 	React.useLayoutEffect(() => {
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the popup is
+		// measured again when its `content` changes, which this body does not read.
+		void content;
 		// Reset the state when the popup is closed.
 		if (!mounted) {
 			restoreAnchoringStylesRef.current = NOOP;
@@ -137,17 +140,7 @@ export function usePopupAutoResize(parameters: UsePopupAutoResizeParameters) {
 			restoreAnchoringStylesRef.current();
 			restoreAnchoringStylesRef.current = NOOP;
 		};
-	}, [
-		content,
-		popupElement,
-		positionerElement,
-		runOnceAnimationsFinish,
-		animationFrame,
-		mounted,
-		onMeasureLayout,
-		onMeasureLayoutComplete,
-		anchoringStyles,
-	]);
+	});
 }
 
 interface UsePopupAutoResizeParameters {

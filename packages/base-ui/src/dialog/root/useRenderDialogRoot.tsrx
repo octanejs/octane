@@ -77,14 +77,10 @@ export function useRenderDialogRoot<Payload>(
 	useImplicitActiveTrigger(store);
 	const { forceUnmount } = useOpenStateTransitions(open, store);
 
-	React.useImperativeHandle(
-		actionsRef,
-		() => ({
-			unmount: forceUnmount,
-			close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
-		}),
-		[forceUnmount, store],
-	);
+	React.useImperativeHandle(actionsRef, () => ({
+		unmount: forceUnmount,
+		close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
+	}));
 
 	const shouldRenderInteractions = open || mounted;
 

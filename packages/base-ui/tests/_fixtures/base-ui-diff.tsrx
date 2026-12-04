@@ -1541,6 +1541,13 @@ export function ContextMenuInteractive() @{
 	</div>
 }
 
+// ContextMenu that can be disabled after mount (Octane only).
+export function ContextMenuToggleDisabled(props: { disabled: boolean }) @{
+	<ContextMenu.Root disabled={props.disabled}>
+		<ContextMenu.Trigger className="ctx-trigger">Right click me</ContextMenu.Trigger>
+	</ContextMenu.Root>
+}
+
 // Menubar (interactive) — for behavior tests: pressing a trigger opens its menu, and the sibling
 // trigger opens on hover once one menu is open.
 export function MenubarInteractive() @{
