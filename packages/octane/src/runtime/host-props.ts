@@ -51,6 +51,7 @@ import {
 	HYDRATION_SUSPENSE,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	markCommitErrorReported,
 } from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
@@ -1388,6 +1389,7 @@ function commitStyle([el, value, previous, scope, name, staticCss]: [
 		if (name === undefined) setStyle(el, value, previous);
 		else setStyleProperty(el, name, value, staticCss!, previous, scope);
 	} catch (error) {
+		markCommitErrorReported();
 		reportEffectError(scope.block, error);
 	}
 }

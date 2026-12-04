@@ -157,6 +157,7 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	BAGS_STAGED,
+	COMMIT_ERROR_REPORTED,
 } from './drivers.js';
 import {
 	clearSignalRetryOwners,
@@ -4488,7 +4489,8 @@ export function commitEffects(): void {
 				TRANSITION_DEPTH = transitionDepth;
 				ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 				if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
-				EFFECT_COMMIT_DEPTH--;
+				if (BAGS_STAGED || COMMIT_ERROR_REPORTED) finishEffectCommit();
+				else EFFECT_COMMIT_DEPTH--;
 			}
 		}
 		if (

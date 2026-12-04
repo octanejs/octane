@@ -75,6 +75,7 @@ import {
 	CATCH_ARM_ENABLED,
 	enableCatchArm,
 	BAGS_STAGED,
+	markCommitErrorReported,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import {
@@ -717,6 +718,7 @@ function commitHiddenStyle([el, value, previous, property, scope]: [
 		else applyStyleProperty(el, el.style, property, value);
 	} catch (error) {
 		if (scope === null) throw error;
+		markCommitErrorReported();
 		reportEffectError(scope.block, error);
 	} finally {
 		if (hidden !== undefined) {

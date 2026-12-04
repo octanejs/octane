@@ -333,6 +333,12 @@ export function enableHookCells(): void {
 /** Set on first staged binding bag so static-template apps drop commitQueuedBag. */
 export let BAGS_STAGED = false;
 
+/** Set by non-effect, non-bag commit error producers (styles, presentation writes). */
+export let COMMIT_ERROR_REPORTED = false;
+export function markCommitErrorReported(): void {
+	COMMIT_ERROR_REPORTED = true;
+}
+
 // The root render journal. A root render updates its scopes' records in place
 // while its DOM writes wait for the commit (#2043), so only a feature that can
 // drop a render needs those updates undone: Suspense and use(), lazy,

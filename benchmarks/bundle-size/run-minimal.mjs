@@ -403,11 +403,7 @@ const hookCellDeclarations = [
 	'commitHookCells',
 	'publishHookCell',
 ];
-const commitWorkSlowPathDeclarations = [
-	'drainEffectEventCommitActions',
-	'drainCommitRefs',
-	'finishEffectCommit',
-];
+const commitWorkSlowPathDeclarations = ['drainEffectEventCommitActions', 'drainCommitRefs'];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -517,6 +513,7 @@ const featureControls = {
 			...catchHandlerDeclarations,
 			...hookCellDeclarations,
 			...commitWorkSlowPathDeclarations,
+			'finishEffectCommit',
 			'LiteBlockImpl',
 			'commitQueuedBag',
 			'reportEffectError',
