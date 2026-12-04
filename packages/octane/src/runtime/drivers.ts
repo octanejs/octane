@@ -12,7 +12,12 @@ import { startHydration } from '../hydration-flag.js';
 import { RESTORE_EVENT_LIST } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import { type NativeReadDriver, createNativeReadDriver } from '../signals/native-read-client.js';
+import {
+	type NativeReadDriver,
+	type NativeReadRefTracker,
+	createNativeReadDriver,
+	createNativeReadRefTracker,
+} from '../signals/native-read-client.js';
 import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
@@ -743,6 +748,8 @@ export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (!potentialOnly) enableSignalDocument(abi);
 }
 
+let nativeReadRefTracker: NativeReadRefTracker | null = null;
+
 export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
 	// A render whose native reads changed before its commit is dropped.
@@ -761,9 +768,16 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		cleanup: registerHookCleanup,
 		schedule: scheduleNativeRead,
 		suspended: retainNativeRetryReads,
-		replayRefs: (capture, owner) =>
-			replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
-		refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
+		refs: (create) =>
+			REF_ATTACH_DRIVER
+				? create
+					? (nativeReadRefTracker ??= createNativeReadRefTracker({
+							replayRefs: (capture, owner) =>
+								replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
+							refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
+						}))
+					: nativeReadRefTracker
+				: null,
 	});
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__devtoolsSetNativeReadInspector(inspectNativeReadScope);

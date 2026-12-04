@@ -54,6 +54,7 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
+	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
@@ -2634,7 +2635,7 @@ function deactivateSuspensePrimary(
 		return;
 	const owner = state.parentBlock.idState.renderOwner;
 	const generation = owner?.generation;
-	deactivateScope(persistent, false);
+	if (EFFECT_HOOKS) deactivateScope(persistent, false);
 	// Cleanup/ref callbacks can replace the root without synchronously disposing
 	// this Block. A public replacement cancels the remainder of this publication.
 	if (
@@ -2873,7 +2874,8 @@ export function findHiddenActivity(block: Block | null): ActivitySlot | null {
  * the reveal (drop the pending arm, reactivate effects + refs — the
  * commitResume choreography) or hide it again and stay on the fallback.
  */
-export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDepsSnapshot {
+export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDepsSnapshot | null {
+	if (!EFFECT_HOOKS) return null;
 	const snapshot: EffectDepsSnapshot = new Map();
 	const visit = (current: Scope): void => {
 		const effects = current.effectSlots;
@@ -2898,9 +2900,10 @@ export function snapshotSubtreeEffectDeps(scope: Scope, phase?: Phase): EffectDe
 /** Roll hook-cell deps back after a speculative render whose captured commit was discarded. */
 export function restoreSubtreeEffectDeps(
 	scope: Scope,
-	snapshot: EffectDepsSnapshot,
+	snapshot: EffectDepsSnapshot | null,
 	phase?: Phase,
 ): void {
+	if (!EFFECT_HOOKS || snapshot === null) return;
 	const visit = (current: Scope): void => {
 		const effects = current.effectSlots;
 		if (effects !== null) {
@@ -2996,6 +2999,10 @@ export function renderWithEffectReconnect(
 	capture: OffscreenCapture | null,
 	insertionReplays: InsertionEffectReplays | null = null,
 ): void {
+	if (!EFFECT_HOOKS) {
+		renderBlock(block);
+		return;
+	}
 	const queues = capture === null ? effectQueues : capture.effects;
 	const queuedSlots = new Set<EffectSlot>();
 	for (let phase = 0; phase < queues.length; phase++) {
