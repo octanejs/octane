@@ -9,13 +9,15 @@ one component family into a fresh root:
 | `menu` | `Menu.Root` with a trigger and an eight-item popup |
 | `combobox` | `Combobox.Root` with an input and an eight-item list |
 | `dialog` | non-modal `Dialog.Root` with a trigger, title, description, and close button |
+| `navigation-menu` | `NavigationMenu.Root` with one trigger whose content holds eight links |
 | `toast` | one `Toast.Provider` and viewport holding 24 toasts |
 
 Operations:
 
 - `mount`: render all 24 closed instances (for `toast`, add 24 toasts to a mounted provider).
 - `rerender`: ten parent re-renders whose `generation` prop reaches every Root and Trigger.
-- `open`: open every popup through its controlled `open` prop (not `toast`).
+- `open`: open every popup through its controlled `open` prop, or `value` for `navigation-menu`
+  (not `toast`).
 
 Each sample runs in one browser task and is verified there before the task ends: every row
 shows the latest `generation`, and `open` finds all 24 popups in the document. Work a

@@ -16,7 +16,7 @@ const manifest = JSON.parse(
 );
 
 test('Base UI classifies every port-authored test exactly once', () => {
-	assert.deepEqual(verifyPortTestClassifications(root, 'base-ui'), { tests: 36 });
+	assert.deepEqual(verifyPortTestClassifications(root, 'base-ui'), { tests: 37 });
 });
 
 test('Base UI differential lane rejects a renamed declared case', () => {

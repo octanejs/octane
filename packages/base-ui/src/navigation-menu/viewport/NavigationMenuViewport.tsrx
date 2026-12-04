@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useId } from '@octanejs/base-ui-utils/useId';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
 import type { BaseUIComponentProps } from '../../internals/types';
@@ -92,11 +91,11 @@ export const NavigationMenuViewport = function NavigationMenuViewport(
 	const hasPositioner = Boolean(positioning);
 	const domReference = (floatingRootContext || EMPTY_ROOT_CONTEXT).useState('domReferenceElement');
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (domReference) {
 			prevTriggerElementRef.current = domReference;
 		}
-	}, [domReference, prevTriggerElementRef]);
+	});
 
 	const element = useRenderElement('div', componentProps, {
 		ref: [forwardedRef, setViewportElement],

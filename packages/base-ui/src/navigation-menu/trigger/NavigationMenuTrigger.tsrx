@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import * as ReactDOM from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerWindow } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
@@ -118,7 +117,15 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 
 	const [triggerElement, setTriggerElement] = React.useState<HTMLElement | null>(null);
 	const [stickIfOpen, setStickIfOpen] = React.useState(true);
-	const [pointerType, setPointerType] = React.useState<'mouse' | 'touch' | 'pen' | ''>('');
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-navigation-menu]: the pointer
+	// type clears through linked state when the menu closes, instead of from the close effect.
+	const [pointerType, setPointerType] = React.useLinkedState(
+		open,
+		(
+			isOpen,
+			previous: { value: 'mouse' | 'touch' | 'pen' | '' } | undefined,
+		): 'mouse' | 'touch' | 'pen' | '' => (isOpen ? (previous?.value ?? '') : ''),
+	);
 
 	const triggerElementRef = React.useRef<HTMLElement | null>(null);
 	const prevSizeRef = React.useRef(DEFAULT_SIZE);
@@ -147,7 +154,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		popupAutoSizeResetRef.current.owner = null;
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (isActiveItem) {
 			return;
 		}
@@ -155,7 +162,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		mutationFrame.cancel();
 		sizeFrame.cancel();
 		cancelAutoSizeReset();
-	}, [isActiveItem, mutationFrame, sizeFrame, cancelAutoSizeReset]);
+	});
 
 	function setAutoSizes(element: HTMLElement) {
 		element.style.setProperty(NavigationMenuPopupCssVars.popupWidth, 'auto');
@@ -302,17 +309,16 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 			sizeFrame.cancel();
 			cancelAutoSizeReset(true);
 			skipAutoSizeSyncRef.current = false;
-			setPointerType('');
 		}
-	}, [stickIfOpenTimeout, open, mutationFrame, resizeFrame, sizeFrame, cancelAutoSizeReset]);
+	});
 
 	React.useEffect(() => {
 		if (!mounted) {
 			prevSizeRef.current = DEFAULT_SIZE;
 		}
-	}, [mounted]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!popupElement || typeof ResizeObserver !== 'function') {
 			return undefined;
 		}
@@ -329,7 +335,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		return () => {
 			resizeObserver.disconnect();
 		};
-	}, [popupElement]);
+	});
 
 	React.useEffect(() => {
 		if (!open || !isActiveItem || !popupElement || !positionerElement) {
@@ -350,10 +356,16 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 			resizeFrame.cancel();
 			unsubscribe();
 		};
-	}, [open, isActiveItem, popupElement, positionerElement, resizeFrame, syncCurrentSize]);
+	});
+
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-navigation-menu]: the content
+	// observer reads the shared content ref through an Effect Event, and the size sync below runs
+	// as one, so both read their refs when they run. The size sync's effect reads every value
+	// from upstream's array.
+	const getObservedContent = React.useEffectEvent(() => currentContentRef.current);
 
 	React.useEffect(() => {
-		const observedElement = currentContentRef.current;
+		const observedElement = getObservedContent();
 
 		if (
 			!observedElement ||
@@ -397,38 +409,27 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		return () => {
 			mutationObserver.disconnect();
 		};
-	}, [
-		currentContentRef,
-		popupElement,
-		positionerElement,
-		isActiveItem,
-		transitionStatus,
-		getMutationBaseline,
-		handleInterruptedMutationResize,
-		handleValueChange,
-		syncCurrentSize,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	const syncSizeToContent = React.useEffectEvent(() => {
 		if (isActiveItemRef.current && open && popupElement && positionerElement) {
 			if (skipAutoSizeSyncRef.current) {
 				skipAutoSizeSyncRef.current = false;
-				return undefined;
+				return;
 			}
 
 			const { width, height } = getCssDimensions(popupElement);
 			handleValueChange(popupElement, positionerElement, width, height);
 		}
-		return undefined;
-	}, [
-		currentContentRef,
-		handleValueChange,
-		isActiveItemRef,
-		open,
-		popupElement,
-		positionerElement,
-		transitionStatus,
-	]);
+	});
+
+	React.useLayoutEffect(() => {
+		void open;
+		void popupElement;
+		void positionerElement;
+		void transitionStatus;
+		syncSizeToContent();
+	});
 
 	function handleOpenChange(
 		nextOpen: boolean,
@@ -499,7 +500,7 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		return () => {
 			clearSafePolygonPointerEventsMutation(hoverInteractionState);
 		};
-	}, [context, hoverInteractionState, open]);
+	});
 
 	const getInlineHandleCloseContext = useStableCallback(() => {
 		if (!nested || positionerElement || !triggerElementRef.current || !hoverFloatingElement) {
@@ -545,12 +546,12 @@ export const NavigationMenuTrigger = function NavigationMenuTrigger(
 		[click.reference, hover],
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (isActiveItem) {
 			setFloatingRootContext(context);
 			prevTriggerElementRef.current = triggerElement;
 		}
-	}, [isActiveItem, context, setFloatingRootContext, prevTriggerElementRef, triggerElement]);
+	});
 
 	function handleActivation(event: React.MouseEvent | React.KeyboardEvent) {
 		ReactDOM.flushSync(() => {

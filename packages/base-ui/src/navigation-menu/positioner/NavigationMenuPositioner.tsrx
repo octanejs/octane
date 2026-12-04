@@ -105,7 +105,7 @@ export const NavigationMenuPositioner = function NavigationMenuPositioner(
 			addEventListener(positionerElement, 'focusin', onFocus, true),
 			addEventListener(positionerElement, 'focusout', onFocus, true),
 		);
-	}, [positionerElement]);
+	});
 
 	const domReference = (floatingRootContext || EMPTY_ROOT_CONTEXT).useState('domReferenceElement');
 
@@ -167,7 +167,7 @@ export const NavigationMenuPositioner = function NavigationMenuPositioner(
 
 		const win = ownerWindow(positionerElement);
 		return addEventListener(win, 'resize', handleResize);
-	}, [open, initialInstantTimeout, resizeTimeout, positionerElement]);
+	});
 
 	const element = usePositioner(componentProps, state, {
 		styles: positioning.positionerStyles,

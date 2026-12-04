@@ -3,7 +3,6 @@ import * as React from 'octane';
 import { isHTMLElement } from '@floating-ui/utils/dom';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import {
 	FloatingNode,
@@ -104,7 +103,10 @@ export const NavigationMenuRoot = function NavigationMenuRoot<Value = any>(
 	const [floatingRootContext, setFloatingRootContext] = React.useState<
 		FloatingRootContext | undefined
 	>(undefined);
-	const [viewportInert, setViewportInert] = React.useState(false);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-navigation-menu]: the viewport's
+	// inert flag resets through linked state on `value` in the same render, instead of from an
+	// effect after the commit.
+	const [viewportInert, setViewportInert] = React.useLinkedState(value, () => false);
 
 	const prevTriggerElementRef = React.useRef<Element | null | undefined>(null);
 	const currentContentRef = React.useRef<HTMLDivElement | null>(null);
@@ -121,7 +123,7 @@ export const NavigationMenuRoot = function NavigationMenuRoot<Value = any>(
 
 	const { mounted, setMounted, transitionStatus } = useTransitionStatus(open);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (open) {
 			return;
 		}
@@ -145,11 +147,7 @@ export const NavigationMenuRoot = function NavigationMenuRoot<Value = any>(
 			closeTransitionSize.width,
 			closeTransitionSize.height,
 		);
-	}, [open, popupElement, positionerElement]);
-
-	React.useEffect(() => {
-		setViewportInert(false);
-	}, [value]);
+	});
 
 	const setValue = useStableCallback(
 		(

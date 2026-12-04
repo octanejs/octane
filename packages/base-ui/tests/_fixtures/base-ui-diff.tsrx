@@ -24,6 +24,7 @@ import { Popover } from '@octanejs/base-ui/popover';
 import { Menu } from '@octanejs/base-ui/menu';
 import { Toast } from '@octanejs/base-ui/toast';
 import { Menubar } from '@octanejs/base-ui/menubar';
+import { NavigationMenu } from '@octanejs/base-ui/navigation-menu';
 import { ContextMenu } from '@octanejs/base-ui/context-menu';
 import { Tooltip } from '@octanejs/base-ui/tooltip';
 import { PreviewCard } from '@octanejs/base-ui/preview-card';
@@ -1799,4 +1800,32 @@ export function ToastHighPriority() @{
 		<ToastAddHighPriority />
 		<ToastList />
 	</Toast.Provider>
+}
+
+// Navigation menu whose viewport renders inline, without a positioner, beside a control outside it.
+export function NavigationMenuInlineViewport() @{
+	<div>
+		<NavigationMenu.Root>
+			<NavigationMenu.List>
+				<NavigationMenu.Item value="one">
+					<NavigationMenu.Trigger className="nav-one">One</NavigationMenu.Trigger>
+					<NavigationMenu.Content>
+						<a class="nav-one-link" href="#one">
+							One link
+						</a>
+					</NavigationMenu.Content>
+				</NavigationMenu.Item>
+				<NavigationMenu.Item value="two">
+					<NavigationMenu.Trigger className="nav-two">Two</NavigationMenu.Trigger>
+					<NavigationMenu.Content>
+						<a class="nav-two-link" href="#two">
+							Two link
+						</a>
+					</NavigationMenu.Content>
+				</NavigationMenu.Item>
+			</NavigationMenu.List>
+			<NavigationMenu.Viewport className="nav-viewport" />
+		</NavigationMenu.Root>
+		<button class="nav-outside">Outside</button>
+	</div>
 }
