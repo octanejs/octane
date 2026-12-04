@@ -131,7 +131,7 @@ export function render(caption: string) {
 		expect(render('second')).toContain('<strong>second</strong>');
 	});
 
-	it('loads and builds raw SSR dependencies from a parent package', async () => {
+	it('discovers a parent package and routes raw dependency imports to the SSR runtime', async () => {
 		fixtureRoot = mkdtempSync(join(tmpdir(), 'octane-vite-zero-shim-'));
 		const viteRoot = join(fixtureRoot, 'nested-app');
 		const dependencyRoot = join(fixtureRoot, 'node_modules/raw-octane-source');

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { resolveConfig } from 'vite';
 import {
 	mkdtempSync,
 	mkdirSync,
@@ -262,7 +263,7 @@ describe('vite plugin gate routing', () => {
 		expect(run(HOOK, zustand)).toBeNull();
 	});
 
-	it('configures installed Octane source packages for Vite transformation', () => {
+	it('configures installed Octane source packages for Vite transformation', async () => {
 		const websiteRoot = join(process.cwd(), 'website');
 		const discovered = discoverOctaneSourceDependencies(websiteRoot);
 		expect(discovered).toContain('octane');
@@ -275,13 +276,16 @@ describe('vite plugin gate routing', () => {
 		expect(discovered).toContain('@octanejs/tanstack-start');
 		expect(discovered).not.toContain('@octanejs/adapter-vercel');
 
-		const config = (octane().config as any)({ root: websiteRoot });
+		const config = await resolveConfig(
+			{ root: websiteRoot, configFile: false, plugins: [octane()] },
+			'serve',
+		);
 		expect(config.optimizeDeps.exclude).toEqual(discovered);
-		expect(config.ssr.noExternal).toEqual(discovered);
+		expect(config.environments['ssr'].resolve.noExternal).toEqual(discovered);
 		expect(config.resolve.dedupe).toContain('octane');
 	});
 
-	it('honors source-package Vite family exclusions without rebasing dependency resolution', () => {
+	it('honors source-package Vite family exclusions without rebasing dependency resolution', async () => {
 		const fixtureRoot = mkdtempSync(join(tmpdir(), 'octane-vite-exclusions-'));
 		try {
 			writeFileSync(
@@ -299,7 +303,10 @@ describe('vite plugin gate routing', () => {
 			mkdirSync(scope, { recursive: true });
 			symlinkSync(join(process.cwd(), 'packages/lexical'), join(scope, 'lexical'), 'dir');
 
-			const config = (octane().config as any)({ root: fixtureRoot });
+			const config = await resolveConfig(
+				{ root: fixtureRoot, configFile: false, plugins: [octane()] },
+				'serve',
+			);
 			expect(config.optimizeDeps.exclude).toEqual(
 				expect.arrayContaining([
 					'@lexical/list',
@@ -315,9 +322,9 @@ describe('vite plugin gate routing', () => {
 			expect(config.resolve.dedupe).toContain('octane');
 			expect(config.resolve.dedupe).not.toContain('lexical');
 			expect(config.resolve.dedupe).not.toContain('@lexical/selection');
-			expect(config.ssr.noExternal).toContain('@octanejs/lexical');
-			expect(config.ssr.noExternal).not.toContain('lexical');
-			expect(config.ssr.noExternal).not.toContain('@lexical/selection');
+			expect(config.environments['ssr'].resolve.noExternal).toContain('@octanejs/lexical');
+			expect(config.environments['ssr'].resolve.noExternal).not.toContain('lexical');
+			expect(config.environments['ssr'].resolve.noExternal).not.toContain('@lexical/selection');
 		} finally {
 			rmSync(fixtureRoot, { recursive: true, force: true });
 		}
