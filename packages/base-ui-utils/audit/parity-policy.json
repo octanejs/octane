@@ -15,8 +15,8 @@
         {
           "id": "ordinary:base-ui-utils-native-refs",
           "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
-          "testName": "attaches and cleans up recursive refs passed through a fast component",
-          "fullName": "attaches and cleans up recursive refs passed through a fast component"
+          "testName": "attaches and cleans up recursive refs passed as a component prop",
+          "fullName": "attaches and cleans up recursive refs passed as a component prop"
         }
       ]
     },
@@ -54,9 +54,35 @@
       "ordinaryEvidence": [
         {
           "id": "ordinary:base-ui-utils-native-store",
-          "path": "packages/base-ui-utils/tests/fast-store.test.tsrx",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
           "testName": "renders the latest values of every selector after consecutive updates",
-          "fullName": "fast store subscriptions renders the latest values of every selector after consecutive updates"
+          "fullName": "store subscriptions renders the latest values of every selector after consecutive updates"
+        }
+      ]
+    },
+    {
+      "id": "strong-mode",
+      "caseIds": ["ordinary:base-ui-utils-strong-helpers", "ordinary:base-ui-utils-strong-store"],
+      "upstreamResult": "The helpers read and write refs during render, hide hooks behind aliases, and pass explicit dependency arrays; the store writes context callbacks during render and batches subscriptions through fastComponent.",
+      "octaneResult": "The helpers and store use Octane hooks the Strong compiler checks: effect-published refs, linked state, effect events, inferred dependencies, insertion-effect context callbacks, and one native subscription per selector.",
+      "rationale": "The package is a Strong package, so every module compiles under Strong mode in the consuming application (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Callbacks, value refs, previous values, and synced store values keep their upstream results; context callbacks are available from commit instead of during the first render, and fastComponent is no longer exported.",
+      "migrationGuidance": "Render components directly instead of wrapping them in fastComponent, and read store context callbacks from events and effects.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode's rules or the upstream helpers change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-strong-helpers",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "keeps helper callbacks stable while they read the latest committed values",
+          "fullName": "keeps helper callbacks stable while they read the latest committed values"
+        },
+        {
+          "id": "ordinary:base-ui-utils-strong-store",
+          "path": "packages/base-ui-utils/tests/store-subscriptions.test.tsrx",
+          "testName": "syncs props and publishes context callbacks before descendants commit",
+          "fullName": "syncs props and publishes context callbacks before descendants commit"
         }
       ]
     }

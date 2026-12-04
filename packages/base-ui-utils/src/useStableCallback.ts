@@ -1,18 +1,8 @@
 /** @jsxImportSource octane */
 'use client';
-import { useInsertionEffect } from 'octane';
-import { useRefWithInit } from './useRefWithInit';
+import { useInitialValue, useInsertionEffect, useRef } from 'octane';
 
 type Callback = (...args: any[]) => any;
-
-type Stable<T extends Callback> = {
-	/** The next value for callback */
-	next: T | undefined;
-	/** The function to be called by trampoline. This must fail during the initial render phase. */
-	callback: T | undefined;
-	trampoline: T;
-	effect: () => void;
-};
 
 /**
  * Stabilizes the function passed so it's always the same between renders.
@@ -25,22 +15,14 @@ type Stable<T extends Callback> = {
  * This hook is a more permissive version of React 19.2's `React.useEffectEvent` in that it can be passed through contexts and called in event handler props, not just effects.
  */
 export function useStableCallback<T extends Callback>(callback: T | undefined): T {
-	const stable = useRefWithInit(createStableCallback).current;
-	stable.next = callback;
-	useInsertionEffect(stable.effect, null);
-	return stable.trampoline;
-}
-
-function createStableCallback() {
-	const stable: Stable<any> = {
-		next: undefined,
-		callback: assertNotCalled,
-		trampoline: (...args: []) => stable.callback?.(...args),
-		effect: () => {
-			stable.callback = stable.next;
-		},
-	};
-	return stable;
+	// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-utils-strong-helpers]: a ref holds the
+	// latest callback and an insertion effect publishes it, so render reads no ref. Octane's
+	// `useEffectEvent` returns a new wrapper each render, and this identity must stay stable.
+	const latest = useRef<Callback | undefined>(assertNotCalled);
+	useInsertionEffect(() => {
+		latest.current = callback;
+	});
+	return useInitialValue<T>(() => ((...args) => latest.current?.(...args)) as T);
 }
 
 function assertNotCalled() {

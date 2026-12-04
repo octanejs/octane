@@ -1,24 +1,27 @@
 import { expect, it, vi } from 'vitest';
-import { useId, type Ref } from 'octane';
-import { render, screen } from '@octanejs/testing-library';
-import { fastComponentRef } from '../src/fastHooks';
+import { useEffect, useId, type Ref } from 'octane';
+import { act, render, screen } from '@octanejs/testing-library';
 import { useMergedRefs } from '../src/useMergedRefs';
 import { isReactVersionAtLeast } from '../src/reactVersion';
+import { useStableCallback } from '../src/useStableCallback';
+import { useValueAsRef } from '../src/useValueAsRef';
+import { usePreviousValue } from '../src/usePreviousValue';
+import { useOnMount } from '../src/useOnMount';
+import { useForcedRerendering } from '../src/useForcedRerendering';
 
-const Input = fastComponentRef(function Input(
-	{
-		secondaryRef,
-	}: {
-		secondaryRef?: Ref<HTMLInputElement>;
-	},
-	forwardedRef: Ref<HTMLInputElement>,
-) {
+function Input({
+	ref: forwardedRef = null,
+	secondaryRef,
+}: {
+	ref?: Ref<HTMLInputElement>;
+	secondaryRef?: Ref<HTMLInputElement>;
+}) {
 	const ref = useMergedRefs(forwardedRef, secondaryRef);
 	return <input aria-label="Merged input" ref={ref} />;
-});
+}
 
 // @parity-case ordinary:base-ui-utils-native-refs
-it('attaches and cleans up recursive refs passed through a fast component', () => {
+it('attaches and cleans up recursive refs passed as a component prop', () => {
 	const objectRef = { current: null as HTMLInputElement | null };
 	const cleanup = vi.fn();
 	const callback = vi.fn(() => cleanup);
@@ -62,4 +65,64 @@ it('supports the inert, stable ID, and ref cleanup capabilities advertised to up
 	onCleanup.mockClear();
 	unmount();
 	expect(onCleanup).toHaveBeenCalledOnce();
+});
+
+let externalLabel = 'first';
+function Helpers({
+	value,
+	onPress,
+	log,
+}: {
+	value: number;
+	onPress: (value: number) => void;
+	log: (entry: string) => void;
+}) {
+	const press = useStableCallback(onPress);
+	const latest = useValueAsRef(value);
+	const previous = usePreviousValue(value);
+	const rerender = useForcedRerendering();
+	useOnMount(() => {
+		log('mount');
+		return () => {
+			log('unmount');
+		};
+	});
+	// A stable callback can be a dependency without re-running the effect.
+	useEffect(() => {
+		log('press changed');
+	}, [press]);
+	useEffect(() => {
+		log(`latest ${latest.current}`);
+	}, [value]);
+	return (
+		<button
+			onClick={() => {
+				press(latest.current);
+				rerender();
+			}}
+		>
+			{`${value}:${previous}:${externalLabel}` as string}
+		</button>
+	);
+}
+
+// @parity-case ordinary:base-ui-utils-strong-helpers
+it('keeps helper callbacks stable while they read the latest committed values', async () => {
+	const log: string[] = [];
+	const first = vi.fn();
+	const second = vi.fn();
+	const { rerender, unmount } = render(
+		<Helpers value={1} onPress={first} log={(entry) => log.push(entry)} />,
+	);
+	const button = screen.getByRole('button');
+	expect(button.textContent).toBe('1:null:first');
+	rerender(<Helpers value={2} onPress={second} log={(entry) => log.push(entry)} />);
+	expect(button.textContent).toBe('2:1:first');
+	externalLabel = 'second';
+	await act(() => button.click());
+	expect(first).not.toHaveBeenCalled();
+	expect(second).toHaveBeenCalledExactlyOnceWith(2);
+	expect(button.textContent).toBe('2:1:second');
+	unmount();
+	expect(log).toEqual(['mount', 'press changed', 'latest 1', 'latest 2', 'unmount']);
 });

@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { fastComponent } from '@octanejs/base-ui-utils/fastHooks';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { TooltipRootContext } from './TooltipRootContext';
@@ -28,9 +27,9 @@ import { REASONS } from '../../internals/reasons';
  *
  * Documentation: [Base UI Tooltip](https://base-ui.com/react/components/tooltip)
  */
-export const TooltipRoot = fastComponent(function TooltipRoot<Payload>(
-	props: TooltipRoot.Props<Payload>,
-) {
+// OCTANE DIVERGENCE[strong-mode][ordinary:base-ui-strong-popup-roots]: rendered directly. Upstream's
+// fastComponent wrapper sets a module-level instance during render to batch store subscriptions.
+export const TooltipRoot = function TooltipRoot<Payload>(props: TooltipRoot.Props<Payload>) {
 	const {
 		disabled = false,
 		defaultOpen = false,
@@ -148,7 +147,7 @@ export const TooltipRoot = fastComponent(function TooltipRoot<Payload>(
 				: children}
 		</TooltipRootContext>
 	);
-});
+};
 
 export interface TooltipRootState {}
 
