@@ -1897,6 +1897,70 @@ declare module 'react' {
 			);
 	});
 
+	it("passes an element in Base UI's `useRender` options as a function", () => {
+		const { code, notes, rules } = transformModule(
+			[
+				"import { useRender } from '@base-ui/react/use-render';",
+				"import * as BaseUI from '@base-ui/react';",
+				'export function Text({ active, props }: { active: boolean; props: object }) {',
+				'\tconst link = useRender({ render: <a className="link" href="/" />, props });',
+				'\treturn BaseUI.useRender({ render: active ? <b>{link}</b> : <i />, state: { active } });',
+				'}',
+				'',
+			].join('\n'),
+			'text.tsx',
+		);
+		expect(notes).toEqual([]);
+		expect(rules['base-ui-render']).toBe(3);
+		expect(code).toContain(
+			'useRender({ render: (props) => <a {...mergeProps(props, { className: "link", href: "/" })} />, props });',
+		);
+		expect(code).toContain("import { mergeProps } from '@octanejs/base-ui/merge-props';");
+		expect(code).toContain(
+			'BaseUI.useRender({ render: active ? ((props) => <b {...props}>{link}</b>) : ((props) => <i {...props} />), state: { active } });',
+		);
+		expect(compileErrors(code, 'text.tsrx')).toEqual([]);
+		const site = (/** @type {string} */ module, /** @type {string} */ options) =>
+			transformModule(
+				`import { useRender } from '${module}';\nexport function T({ render, fn }: { render: React.ReactElement | ((props: object) => React.ReactElement); fn: (props: object) => React.ReactElement }) {\n\treturn useRender(${options});\n}\n`,
+				't.tsx',
+			);
+		// A forwarded value that can hold an element is reported; a function is not.
+		expect(site('@base-ui/react/use-render', '{ render }').notes).toEqual([
+			expect.objectContaining({ rule: 'base-ui-render', severity: 'warning', line: 3 }),
+		]);
+		expect(site('@base-ui/react/use-render', '{ render: fn }').notes).toEqual([]);
+		// Through a type wrapper, and under a quoted key.
+		for (const [options, rewritten] of [
+			['{ "render": <b /> } as const', '{ "render": (props) => <b {...props} /> } as const'],
+			[
+				"({ ['render']: <b /> }) satisfies object",
+				"({ ['render']: (props) => <b {...props} /> }) satisfies object",
+			],
+		])
+			expect(site('@base-ui/react/use-render', options)).toEqual(
+				expect.objectContaining({
+					notes: [],
+					code: expect.stringContaining(`useRender(${rewritten})`),
+				}),
+			);
+		// A computed `[render]` names whatever key the variable holds.
+		const computed = transformModule(
+			"import { useRender } from '@base-ui/react/use-render';\nconst render = 'title';\nexport const T = () => useRender({ [render]: <b /> });\n",
+			't.tsx',
+		);
+		expect([computed.code, computed.notes]).toEqual([
+			expect.stringContaining('useRender({ [render]: <b /> })'),
+			[],
+		]);
+		// Only Base UI's `useRender` takes a render function.
+		const other = site('./use-render', '{ render: <b /> }');
+		expect([other.code, other.notes]).toEqual([
+			expect.stringContaining('useRender({ render: <b /> })'),
+			[],
+		]);
+	});
+
 	it('reads `target` as `currentTarget` on a handler typed for any form control', () => {
 		const source =
 			'export function F({ set }: { set(v: string): void }) {\n\tconst on = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => set(e.target.value);\n\treturn <textarea onInput={on} />;\n}\n';
