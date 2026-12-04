@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/combobox/chip-remove/ComboboxChipRemove.test.tsx b/tests/upstream/src/combobox/chip-remove/ComboboxChipRemove.test.tsx
+--- a/tests/upstream/src/combobox/chip-remove/ComboboxChipRemove.test.tsx
++++ b/tests/upstream/src/combobox/chip-remove/ComboboxChipRemove.test.tsx
+@@ -349,7 +349,7 @@ describe('<Combobox.ChipRemove />', () => {
+             <Combobox.Chips>
+               <Combobox.Chip>
+                 apple
+-                <Combobox.ChipRemove data-testid="remove" nativeButton={false} render={<div />} />
++                <Combobox.ChipRemove data-testid="remove" nativeButton={false} render={(props) => <div {...props} />} />
+               </Combobox.Chip>
+             </Combobox.Chips>
+           </Combobox.Root>,

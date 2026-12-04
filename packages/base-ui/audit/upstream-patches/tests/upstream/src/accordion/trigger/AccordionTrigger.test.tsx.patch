@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/accordion/trigger/AccordionTrigger.test.tsx b/tests/upstream/src/accordion/trigger/AccordionTrigger.test.tsx
+--- a/tests/upstream/src/accordion/trigger/AccordionTrigger.test.tsx
++++ b/tests/upstream/src/accordion/trigger/AccordionTrigger.test.tsx
+@@ -24,7 +24,7 @@ describe('<Accordion.Trigger />', () => {
+       <Accordion.Root>
+         <Accordion.Item>
+           <Accordion.Header>
+-            <Accordion.Trigger nativeButton={false} render={<span />}>
++            <Accordion.Trigger nativeButton={false} render={(props) => <span {...props} />}>
+               Trigger
+             </Accordion.Trigger>
+           </Accordion.Header>

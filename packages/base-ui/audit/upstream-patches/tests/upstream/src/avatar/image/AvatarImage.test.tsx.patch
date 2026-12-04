@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/avatar/image/AvatarImage.test.tsx b/tests/upstream/src/avatar/image/AvatarImage.test.tsx
 --- a/tests/upstream/src/avatar/image/AvatarImage.test.tsx
 +++ b/tests/upstream/src/avatar/image/AvatarImage.test.tsx
-@@ -1,4 +1,10 @@
+@@ -1,9 +1,16 @@
  /** @jsxImportSource octane */
 +import { AvatarImageServerCase1, AvatarImageServerCase2, AvatarImageServerCase3 } from './../../../../fixtures/AvatarImage-ssr.tsrx';
 +import { AvatarImageServerCase1 as ServerAvatarImageServerCase1, AvatarImageServerCase2 as ServerAvatarImageServerCase2, AvatarImageServerCase3 as ServerAvatarImageServerCase3 } from './../../../../fixtures/AvatarImage-ssr.tsrx?octane-ssr';
@@ -12,7 +12,22 @@ diff --git a/tests/upstream/src/avatar/image/AvatarImage.test.tsx b/tests/upstre
  import { expect, vi, describe, beforeEach, afterEach, it } from 'vitest';
  import * as React from 'octane';
  import { Avatar } from '@octanejs/base-ui/avatar';
-@@ -443,15 +449,7 @@ describe('<Avatar.Image />', () => {
+ import { act, fireEvent, screen, waitFor } from '@mui/internal-test-utils';
+ import { describeConformance, createRenderer, isJSDOM } from '#test-utils';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ 
+ type MockImage = {
+   complete: boolean;
+@@ -358,7 +365,7 @@ describe('<Avatar.Image />', () => {
+             <Avatar.Image
+               keepMounted
+               onLoadingStatusChange={onLoadingStatusChange}
+-              render={<img alt="" data-testid="image" src={src} />}
++              render={(props) => <img {...props} alt="" data-testid="image" src={src} />}
+             />
+             <Avatar.Fallback>JD</Avatar.Fallback>
+           </Avatar.Root>
+@@ -443,15 +450,7 @@ describe('<Avatar.Image />', () => {
          });
  
          const { hydrate } = renderToString(
@@ -29,7 +44,21 @@ diff --git a/tests/upstream/src/avatar/image/AvatarImage.test.tsx b/tests/upstre
          );
  
          // Unlike the default mode, the image is part of the server HTML, so the
-@@ -752,11 +750,10 @@ describe('<Avatar.Image />', () => {
+@@ -547,12 +546,7 @@ describe('<Avatar.Image />', () => {
+               keepMounted
+               onLoadingStatusChange={onLoadingStatusChange}
+               render={
+-                <img
+-                  alt=""
+-                  className={className}
+-                  data-testid="image"
+-                  src={TRANSPARENT_IMAGE_DATA_URI}
+-                />
++                (props) => <img {...mergeProps(props, { alt: "", className: className, "data-testid": "image", src: TRANSPARENT_IMAGE_DATA_URI })} />
+               }
+             />
+             <Avatar.Fallback>JD</Avatar.Fallback>
+@@ -752,11 +746,10 @@ describe('<Avatar.Image />', () => {
          restoreImage = () => {};
          const onLoadingStatusChange = vi.fn();
  
@@ -44,7 +73,20 @@ diff --git a/tests/upstream/src/avatar/image/AvatarImage.test.tsx b/tests/upstre
            return <img alt="" {...props} />;
          });
  
-@@ -1076,10 +1073,7 @@ describe('<Avatar.Image />', () => {
+@@ -767,11 +760,7 @@ describe('<Avatar.Image />', () => {
+                 keepMounted
+                 onLoadingStatusChange={onLoadingStatusChange}
+                 render={
+-                  <DetachedRefImage
+-                    className={className}
+-                    data-testid="image"
+-                    src={TRANSPARENT_IMAGE_DATA_URI}
+-                  />
++                  (props) => <DetachedRefImage {...mergeProps(props, { className: className, "data-testid": "image", src: TRANSPARENT_IMAGE_DATA_URI })} />
+                 }
+               />
+               <Avatar.Fallback>JD</Avatar.Fallback>
+@@ -1076,10 +1065,7 @@ describe('<Avatar.Image />', () => {
        });
  
        const { hydrate } = renderToString(
@@ -56,7 +98,7 @@ diff --git a/tests/upstream/src/avatar/image/AvatarImage.test.tsx b/tests/upstre
        );
  
        await waitFor(() => {
-@@ -1112,10 +1106,7 @@ describe('<Avatar.Image />', () => {
+@@ -1112,10 +1098,7 @@ describe('<Avatar.Image />', () => {
  
        // Server render: layout effects don't run, so fallback is in the HTML
        const { hydrate } = renderToString(

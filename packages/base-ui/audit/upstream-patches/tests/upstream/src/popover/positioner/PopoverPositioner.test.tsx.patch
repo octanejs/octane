@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/popover/positioner/PopoverPositioner.test.tsx b/tests/upstream/src/popover/positioner/PopoverPositioner.test.tsx
 --- a/tests/upstream/src/popover/positioner/PopoverPositioner.test.tsx
 +++ b/tests/upstream/src/popover/positioner/PopoverPositioner.test.tsx
-@@ -13,10 +13,10 @@ import {
+@@ -13,11 +13,11 @@ import {
    waitSingleFrame,
  } from '#test-utils';
  
@@ -11,7 +11,9 @@ diff --git a/tests/upstream/src/popover/positioner/PopoverPositioner.test.tsx b/
 +const Trigger = (function Trigger(
 +  propsWithRef: (Popover.Trigger.Props) & { ref?: React.Ref<any> },
  ) {
+-  return <Popover.Trigger {...props} ref={ref} render={<div />} nativeButton={false} />;
 +  const { ref: ref = null, ...props } = propsWithRef;
-   return <Popover.Trigger {...props} ref={ref} render={<div />} nativeButton={false} />;
++  return <Popover.Trigger {...props} ref={ref} render={(props) => <div {...props} />} nativeButton={false} />;
  });
  
+ describe('<Popover.Positioner />', () => {

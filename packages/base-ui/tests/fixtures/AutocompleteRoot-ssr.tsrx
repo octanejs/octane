@@ -65,7 +65,7 @@ export function AutocompleteRootServerCase3() {
 					<Autocomplete.Portal>
 						<Autocomplete.Positioner>
 							<Autocomplete.Popup>
-								<Autocomplete.Input render={<Input data-testid="input" />} />
+								<Autocomplete.Input render={(props) => <Input {...props} data-testid="input" />} />
 								<Autocomplete.List>
 									{(item) => (
 										<Autocomplete.Item key={item} value={item}>

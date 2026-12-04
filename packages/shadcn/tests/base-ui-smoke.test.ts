@@ -166,7 +166,7 @@ describe('@octanejs/shadcn — Base UI accordion interleaves children with its o
 	});
 });
 
-// AlertDialog actions use Base UI's render-as-ELEMENT contract (`render={<Button/>}`), which lets
+// AlertDialog actions render a Button through Base UI's `render` function, which lets
 // Close keep its dismiss behavior while looking like a Button. Rendering a plain Button preserves
 // the label and styles but silently drops dismissal, so exercise both parts of the contract.
 describe('@octanejs/shadcn — Base UI alert-dialog actions compose Close with Button', () => {
@@ -850,11 +850,11 @@ describe('@octanejs/shadcn — Base UI pagination composes its link through Butt
 	});
 
 	it('takes the nativeButton={false} trade rather than emitting type="button"', () => {
-		// THE TWO BASES DIVERGE HERE, and upstream chose it. Base UI has no Slot, so its source
-		// composes `<Button nativeButton={false} render={<a/>}>`; that is what keeps keyboard
-		// activation working on a non-button element, at the cost of `role="button"` and a
-		// tabindex the radix base's plain anchor does not carry. `type="button"` on an anchor —
-		// what `render` alone would produce — is the thing being avoided.
+		// THE TWO BASES DIVERGE HERE, and upstream chose it. Base UI has no Slot, so its source composes
+		// `<Button nativeButton={false} render={<a/>}>`, which this port writes as a `render` function
+		// returning the anchor; that is what keeps keyboard activation working on a non-button element, at
+		// the cost of `role="button"` and a tabindex the radix base's plain anchor does not carry.
+		// `type="button"` on an anchor — what `render` alone would produce — is the thing being avoided.
 		const m = mount(F.PaginationCase as never);
 		try {
 			for (const link of links(m.container)) {

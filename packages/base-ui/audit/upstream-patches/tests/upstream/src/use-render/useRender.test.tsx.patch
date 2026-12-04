@@ -1,0 +1,93 @@
+diff --git a/tests/upstream/src/use-render/useRender.test.tsx b/tests/upstream/src/use-render/useRender.test.tsx
+--- a/tests/upstream/src/use-render/useRender.test.tsx
++++ b/tests/upstream/src/use-render/useRender.test.tsx
+@@ -110,7 +110,7 @@ describe('useRender', () => {
+       }
+ 
+       const { container, setProps } = await render(
+-        <TestComponent defaultTagName="div" render={<span />} />,
++        <TestComponent defaultTagName="div" render={(props) => <span {...props} />} />,
+       );
+       expect(container.firstElementChild).toHaveProperty('tagName', 'SPAN');
+ 
+@@ -123,7 +123,7 @@ describe('useRender', () => {
+     it('converts state to data attributes automatically', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <button type="button" />,
++          render: (props) => <button {...props} type="button" />,
+           state: {
+             active: true,
+             index: 42,
+@@ -142,7 +142,7 @@ describe('useRender', () => {
+     it('handles undefined values in state', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <div />,
++          render: (props) => <div {...props} />,
+           state: {
+             defined: 'value',
+             notDefined: undefined,
+@@ -161,7 +161,7 @@ describe('useRender', () => {
+     it('merges state-based data attributes with existing props', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <button type="button" />,
++          render: (props) => <button {...props} type="button" />,
+           state: {
+             form: 'login',
+           },
+@@ -188,7 +188,7 @@ describe('useRender', () => {
+     it('props override state-based data attributes', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <button type="button" />,
++          render: (props) => <button {...props} type="button" />,
+           state: {
+             active: true,
+           },
+@@ -208,7 +208,7 @@ describe('useRender', () => {
+     it('handles empty state', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <span />,
++          render: (props) => <span {...props} />,
+           state: {},
+           props: {
+             className: 'test-class',
+@@ -229,7 +229,7 @@ describe('useRender', () => {
+     it('handles undefined state', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <div />,
++          render: (props) => <div {...props} />,
+           state: undefined,
+           props: {
+             className: 'test-class',
+@@ -249,7 +249,7 @@ describe('useRender', () => {
+     it('converts boolean values in state to data attributes', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <button type="button" />,
++          render: (props) => <button {...props} type="button" />,
+           state: {
+             active: true,
+             disabled: false,
+@@ -268,7 +268,7 @@ describe('useRender', () => {
+     it('converts number values in state to data attributes', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <div />,
++          render: (props) => <div {...props} />,
+           state: {
+             count: 0,
+             index: 42,
+@@ -289,7 +289,7 @@ describe('useRender', () => {
+     it('supports custom stateAttributesMapping for kebab-case conversion', async () => {
+       function TestComponent() {
+         const element = useRender({
+-          render: <button type="button" />,
++          render: (props) => <button {...props} type="button" />,
+           state: {
+             isActive: true,
+             itemCount: 5,

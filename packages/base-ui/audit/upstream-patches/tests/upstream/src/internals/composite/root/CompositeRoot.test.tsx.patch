@@ -36,6 +36,27 @@ diff --git a/tests/upstream/src/internals/composite/root/CompositeRoot.test.tsx 
        await flushMicrotasks();
  
        expect(item1).toHaveFocus();
+@@ -1013,17 +1005,17 @@ describe('Composite', () => {
+               // TS doesn't like the disabled attribute on non-interactive elements
+               // but testing library refuses to focus disabled interactive elements
+               // @ts-ignore
+-              render={<span data-disabled aria-disabled="true" disabled />}
++              render={(props) => <span {...props} data-disabled aria-disabled="true" disabled />}
+             />
+             <CompositeItem
+               data-testid="2"
+               // @ts-ignore
+-              render={<span data-disabled aria-disabled="true" disabled />}
++              render={(props) => <span {...props} data-disabled aria-disabled="true" disabled />}
+             />
+             <CompositeItem
+               data-testid="3"
+               // @ts-ignore
+-              render={<span data-disabled aria-disabled="true" disabled />}
++              render={(props) => <span {...props} data-disabled aria-disabled="true" disabled />}
+             />
+           </CompositeRoot>
+         );
 @@ -1299,10 +1291,10 @@ const UNFOCUSABLE_DISABLED: NestedItemMetadata = {
    focusableWhenDisabled: false,
  };
@@ -50,7 +71,21 @@ diff --git a/tests/upstream/src/internals/composite/root/CompositeRoot.test.tsx 
    return (
      <CompositeItem tag="button" metadata={UNFOCUSABLE_DISABLED} refs={[forwardedRef]} {...props} />
    );
-@@ -1345,10 +1337,10 @@ function NestedItemsRoot() {
+@@ -1333,22 +1325,22 @@ function NestedItemsRoot() {
+       <CompositeItem tag="button" metadata={FOCUSABLE_DISABLED} data-testid="first" />
+       <CompositeItem
+         tag="button"
+-        render={<NestedItem data-testid="second" />}
++        render={(props) => <NestedItem {...props} data-testid="second" />}
+         metadata={FOCUSABLE_DISABLED}
+       />
+       <CompositeItem
+         tag="button"
+-        render={<NestedItem data-testid="third" />}
++        render={(props) => <NestedItem {...props} data-testid="third" />}
+         metadata={FOCUSABLE_DISABLED}
+       />
+     </CompositeRoot>
    );
  }
  
@@ -64,3 +99,12 @@ diff --git a/tests/upstream/src/internals/composite/root/CompositeRoot.test.tsx 
    const { revision, ...other } = props;
    // Only the inner registration data changes; the outer item's stays put.
    const metadata = React.useMemo(() => ({ ...UNFOCUSABLE_DISABLED, revision }), [revision]);
+@@ -1367,7 +1359,7 @@ function DynamicNestedRoot(props: { onMapChange: (map: Map<Node, any>) => void }
+       <CompositeRoot orientation="horizontal" onMapChange={props.onMapChange}>
+         <CompositeItem
+           tag="button"
+-          render={<DynamicNestedItem data-testid="shared" revision={revision} />}
++          render={(props) => <DynamicNestedItem {...props} data-testid="shared" revision={revision} />}
+           metadata={FOCUSABLE_DISABLED}
+         />
+       </CompositeRoot>

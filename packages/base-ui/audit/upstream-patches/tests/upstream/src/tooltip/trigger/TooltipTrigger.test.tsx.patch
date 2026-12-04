@@ -1,0 +1,21 @@
+diff --git a/tests/upstream/src/tooltip/trigger/TooltipTrigger.test.tsx b/tests/upstream/src/tooltip/trigger/TooltipTrigger.test.tsx
+--- a/tests/upstream/src/tooltip/trigger/TooltipTrigger.test.tsx
++++ b/tests/upstream/src/tooltip/trigger/TooltipTrigger.test.tsx
+@@ -84,7 +84,7 @@ describe('<Tooltip.Trigger />', () => {
+         <Tooltip.Trigger
+           delay={0}
+           closeDelay={0}
+-          render={<button id="custom-button" data-testid="trigger" type="button" />}
++          render={(props) => <button {...props} id="custom-button" data-testid="trigger" type="button" />}
+         >
+           Trigger
+         </Tooltip.Trigger>
+@@ -114,7 +114,7 @@ describe('<Tooltip.Trigger />', () => {
+       const { user } = await render(
+         <Toolbar.Root>
+           <Tooltip.Root>
+-            <Tooltip.Trigger delay={20} render={<Toolbar.Button disabled data-testid="trigger" />}>
++            <Tooltip.Trigger delay={20} render={(props) => <Toolbar.Button {...props} disabled data-testid="trigger" />}>
+               Push
+             </Tooltip.Trigger>
+             <Tooltip.Portal>

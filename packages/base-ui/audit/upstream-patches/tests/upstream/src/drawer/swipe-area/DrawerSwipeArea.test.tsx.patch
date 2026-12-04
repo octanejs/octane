@@ -14,3 +14,12 @@ diff --git a/tests/upstream/src/drawer/swipe-area/DrawerSwipeArea.test.tsx b/tes
        useIsoLayoutEffect(() => {
          disabledPassiveEffectFlushed = false;
        });
+@@ -610,7 +608,7 @@ describe('<Drawer.SwipeArea />', () => {
+             <Drawer.SwipeArea
+               data-testid="swipe-area"
+               disabled={disabled}
+-              render={<SwipeAreaPhaseBoundary />}
++              render={(props) => <SwipeAreaPhaseBoundary {...props} />}
+               ref={(element) => {
+                 if (element) {
+                   Object.defineProperty(element, 'offsetHeight', {

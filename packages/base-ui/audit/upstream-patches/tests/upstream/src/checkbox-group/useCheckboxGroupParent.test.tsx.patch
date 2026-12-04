@@ -1,0 +1,29 @@
+diff --git a/tests/upstream/src/checkbox-group/useCheckboxGroupParent.test.tsx b/tests/upstream/src/checkbox-group/useCheckboxGroupParent.test.tsx
+--- a/tests/upstream/src/checkbox-group/useCheckboxGroupParent.test.tsx
++++ b/tests/upstream/src/checkbox-group/useCheckboxGroupParent.test.tsx
+@@ -206,8 +206,8 @@ describe('useCheckboxGroupParent', () => {
+   it('keeps a custom child id in aria-controls', () => {
+     render(
+       <CheckboxGroup allValues={['a']}>
+-        <Checkbox.Root parent data-testid="parent" nativeButton render={<button />} />
+-        <Checkbox.Root id="custom" value="a" data-testid="a" nativeButton render={<button />} />
++        <Checkbox.Root parent data-testid="parent" nativeButton render={(props) => <button {...props} />} />
++        <Checkbox.Root id="custom" value="a" data-testid="a" nativeButton render={(props) => <button {...props} />} />
+       </CheckboxGroup>,
+     );
+ 
+@@ -224,12 +224,12 @@ describe('useCheckboxGroupParent', () => {
+             parent
+             data-testid="parent"
+             nativeButton={nativeButton}
+-            render={nativeButton ? <button /> : undefined}
++            render={nativeButton ? ((props) => <button {...props} />) : undefined}
+           />
+           <Checkbox.Root
+             value="a"
+             nativeButton={nativeButton}
+-            render={nativeButton ? <button id="rendered" /> : <span id="rendered" />}
++            render={nativeButton ? ((props) => <button {...props} id="rendered" />) : ((props) => <span {...props} id="rendered" />)}
+           />
+         </CheckboxGroup>,
+       );

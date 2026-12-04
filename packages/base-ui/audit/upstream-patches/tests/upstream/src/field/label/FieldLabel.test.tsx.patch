@@ -1,7 +1,16 @@
 diff --git a/tests/upstream/src/field/label/FieldLabel.test.tsx b/tests/upstream/src/field/label/FieldLabel.test.tsx
 --- a/tests/upstream/src/field/label/FieldLabel.test.tsx
 +++ b/tests/upstream/src/field/label/FieldLabel.test.tsx
-@@ -116,7 +116,7 @@ describe('<Field.Label />', () => {
+@@ -32,7 +32,7 @@ describe('<Field.Label />', () => {
+     const { user } = await render(
+       <Field.Root>
+         <Field.Control data-testid="control" />
+-        <Field.Label nativeLabel={false} render={<div />} data-testid="label">
++        <Field.Label nativeLabel={false} render={(props) => <div {...props} />} data-testid="label">
+           Label
+         </Field.Label>
+       </Field.Root>,
+@@ -116,13 +116,13 @@ describe('<Field.Label />', () => {
          .mockName('console.error')
          .mockImplementation(() => {});
  
@@ -10,3 +19,19 @@ diff --git a/tests/upstream/src/field/label/FieldLabel.test.tsx b/tests/upstream
          return null;
        });
  
+       await render(
+         <Field.Root>
+-          <Field.Label render={<EmptyLabel />}>Label</Field.Label>
++          <Field.Label render={(props) => <EmptyLabel {...props} />}>Label</Field.Label>
+         </Field.Root>,
+       );
+ 
+@@ -140,7 +140,7 @@ describe('<Field.Label />', () => {
+         await render(
+           <Field.Root>
+             <Field.Control />
+-            <Field.Label nativeLabel render={<div />}>
++            <Field.Label nativeLabel render={(props) => <div {...props} />}>
+               Label
+             </Field.Label>
+           </Field.Root>,

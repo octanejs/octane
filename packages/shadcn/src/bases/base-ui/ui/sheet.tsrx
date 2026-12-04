@@ -25,6 +25,7 @@
 // Octane adaptations: no `"use client"`; refs are props.
 import { type OctaneNode } from 'octane';
 import { Dialog as SheetPrimitive } from '@octanejs/base-ui/dialog';
+import { mergeProps } from '@octanejs/base-ui/merge-props';
 import { XIcon } from '@octanejs/lucide';
 
 import { cn } from 'cn';
@@ -82,12 +83,18 @@ export function SheetContent(props: SheetContentProps) @{
 			@if (showCloseButton) {
 				<SheetPrimitive.Close
 					data-slot="sheet-close"
-					render={
-						<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm">
+					render={(buttonProps) => (
+						<Button
+							{...mergeProps(buttonProps, {
+								variant: 'ghost',
+								className: 'absolute top-3 right-3',
+								size: 'icon-sm',
+							})}
+						>
 							<XIcon />
 							<span className="sr-only">Close</span>
 						</Button>
-					}
+					)}
 				/>
 			}
 		</SheetPrimitive.Popup>

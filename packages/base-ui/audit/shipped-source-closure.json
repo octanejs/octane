@@ -3467,7 +3467,7 @@
     {
       "path": "src/scroll-area/scrollbar/ScrollAreaScrollbar.tsrx",
       "origin": "adapted",
-      "sha256": "89ba2a736739eeee854a1161142be736f21a2be95a2d2cc86cd667a4eb777134",
+      "sha256": "59b2503d2b78ce387004c453fde96620b729f4c3ef34819ec4d8ea6c3060a61c",
       "packageName": "@base-ui/react"
     },
     {
@@ -3929,7 +3929,7 @@
     {
       "path": "src/tabs/root/TabsRoot.tsrx",
       "origin": "adapted",
-      "sha256": "5bad794b843cd453ca4168590f3c2ccc86d7d79bef94569fc72dca24bcbbe76b",
+      "sha256": "fefeb45aeb7e08c03b19966d48e426701c586db6d2485d72762c0d027befd96a",
       "packageName": "@base-ui/react"
     },
     {

@@ -22,6 +22,15 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.react17.test.tsx b/te
    const { render, renderToString } = createRenderer();
    const { render: renderNonStrict } = createRenderer({ strict: false });
  
+@@ -37,7 +44,7 @@ describe('<Checkbox.Root /> with the React 17 id fallback', () => {
+           key={checkboxKey}
+           id={checkboxId}
+           nativeButton={nativeButton}
+-          render={nativeButton ? <button /> : undefined}
++          render={nativeButton ? ((props) => <button {...props} />) : undefined}
+         />
+       </Field.Root>
+     );
 @@ -85,19 +92,7 @@ describe('<Checkbox.Root /> with the React 17 id fallback', () => {
      'assigns the label association once the fallback ids arrive (nativeButton=%s)',
      async (nativeButton) => {
@@ -43,3 +52,26 @@ diff --git a/tests/upstream/src/checkbox/root/CheckboxRoot.react17.test.tsx b/te
        );
  
        // No id is assigned yet, so nothing may render a partially built one.
+@@ -123,19 +118,19 @@ describe('<Checkbox.Root /> with the React 17 id fallback', () => {
+               parent
+               data-testid="parent"
+               nativeButton={nativeButton}
+-              render={nativeButton ? <button /> : undefined}
++              render={nativeButton ? ((props) => <button {...props} />) : undefined}
+             />
+             <Checkbox.Root
+               value="fuji"
+               data-testid="fuji"
+               nativeButton={nativeButton}
+-              render={nativeButton ? <button /> : undefined}
++              render={nativeButton ? ((props) => <button {...props} />) : undefined}
+             />
+             <Checkbox.Root
+               value="gala"
+               data-testid="gala"
+               nativeButton={nativeButton}
+-              render={nativeButton ? <button /> : undefined}
++              render={nativeButton ? ((props) => <button {...props} />) : undefined}
+             />
+           </CheckboxGroup>
+         </Field.Root>,

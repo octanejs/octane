@@ -368,6 +368,24 @@ const writableOnlySignalDeclarations = [
 	'collectRows',
 	'retainDiscardedWarmMemos',
 ];
+const eventDelegationDeclarations = [
+	'dispatchDelegated',
+	'dispatchDelegatedCapture',
+	'buildDelegatedPath',
+	'prepareDelegatedEvent',
+	'invokeEventSlot',
+];
+const focusPreservationDeclarations = [
+	'captureFocusSelection',
+	'restoreFocusSelection',
+	'captureContentEditableSelection',
+	'contentEditablePosition',
+	'activeElementForDocument',
+	'restoreFocusedMovements',
+	'captureQueuedFocusSelection',
+	'restoreQueuedFocusSelection',
+];
+const listAndSlotTeardownDeclarations = ['placeRoots', 'placeRun', 'unmountSlot', 'releaseLiteArm'];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -469,7 +487,37 @@ const featureControls = {
 		],
 		kept: ['enableSignalBindings'],
 	},
-	'hooks-state': { dropped: layoutQueueDeclarations, kept: [] },
+	'root-static-specialized': {
+		dropped: [
+			...eventDelegationDeclarations,
+			...focusPreservationDeclarations,
+			...listAndSlotTeardownDeclarations,
+			'DISCRETE_EVENTS',
+		],
+		kept: ['renderBlockInner'],
+	},
+	'cli-spa-starter': {
+		dropped: [...eventDelegationDeclarations, 'DISCRETE_EVENTS'],
+		kept: ['captureFocusSelection', 'restoreFocusSelection'],
+	},
+	'hydrate-root': {
+		dropped: [
+			...eventDelegationDeclarations,
+			...focusPreservationDeclarations,
+			...listAndSlotTeardownDeclarations,
+			'DISCRETE_EVENTS',
+		],
+		kept: ['renderBlockInner'],
+	},
+	'hooks-state': {
+		dropped: [
+			...layoutQueueDeclarations,
+			...focusPreservationDeclarations,
+			...listAndSlotTeardownDeclarations,
+			'DISCRETE_EVENTS',
+		],
+		kept: ['dispatchDelegated', 'buildDelegatedPath'],
+	},
 	// Only an entry that can drop a render installs its rollback; an error
 	// boundary, an uncaught error and a failed root replacement need none. A
 	// catch-only @try is an error boundary, so it ships no tryBlock either.
@@ -574,6 +622,24 @@ const declarationSources = {
 	closeRows: 'runtime/lists.ts',
 	collectRows: 'runtime/lists.ts',
 	retainDiscardedWarmMemos: 'runtime/use.ts',
+	dispatchDelegated: 'runtime/events.ts',
+	dispatchDelegatedCapture: 'runtime/events.ts',
+	buildDelegatedPath: 'runtime/events.ts',
+	prepareDelegatedEvent: 'runtime/events.ts',
+	invokeEventSlot: 'runtime/events.ts',
+	captureFocusSelection: 'runtime/commit.ts',
+	restoreFocusSelection: 'runtime/commit.ts',
+	captureContentEditableSelection: 'runtime/commit.ts',
+	contentEditablePosition: 'runtime/commit.ts',
+	activeElementForDocument: 'runtime/commit.ts',
+	restoreFocusedMovements: 'runtime/commit.ts',
+	captureQueuedFocusSelection: 'runtime/commit.ts',
+	restoreQueuedFocusSelection: 'runtime/commit.ts',
+	placeRoots: 'runtime/commit.ts',
+	placeRun: 'runtime/engine.ts',
+	unmountSlot: 'runtime/block.ts',
+	releaseLiteArm: 'runtime/block.ts',
+	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
 	...Object.fromEntries(RENDER_ROLLBACK_DECLARATIONS.map(({ name, source }) => [name, source])),
 };

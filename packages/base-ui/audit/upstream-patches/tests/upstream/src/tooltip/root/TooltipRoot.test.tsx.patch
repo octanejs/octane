@@ -11,6 +11,257 @@ diff --git a/tests/upstream/src/tooltip/root/TooltipRoot.test.tsx b/tests/upstre
          expect(onOpenChangeComplete.mock.calls[0][0]).toBe(true);
        });
  
+@@ -1563,7 +1564,7 @@ describe('nested tooltips', () => {
+   it('should not open the outer tooltip when hovering over a nested tooltip trigger', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           Outer
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -1603,7 +1604,7 @@ describe('nested tooltips', () => {
+   it('should not open the outer tooltip when moving between sibling nested triggers', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           Outer
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-a-trigger">Inner A</Tooltip.Trigger>
+@@ -1665,10 +1666,10 @@ describe('nested tooltips', () => {
+   it('should not open ancestor tooltips when hovering over a third-level nested trigger', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="grandparent-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="grandparent-trigger" render={(props) => <span {...props} />}>
+           Grandparent
+           <Tooltip.Root>
+-            <Tooltip.Trigger data-testid="parent-trigger" render={<span />}>
++            <Tooltip.Trigger data-testid="parent-trigger" render={(props) => <span {...props} />}>
+               Parent
+               <Tooltip.Root>
+                 <Tooltip.Trigger data-testid="child-trigger">Child</Tooltip.Trigger>
+@@ -1722,7 +1723,7 @@ describe('nested tooltips', () => {
+   it('should open the outer tooltip when moving from a nested trigger to the parent area with zero delay', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={0}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={0}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -1764,7 +1765,7 @@ describe('nested tooltips', () => {
+   it('should not open a disabled outer tooltip when moving from a nested trigger to the parent area with zero delay', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={0} disabled>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={0} disabled>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -1809,7 +1810,7 @@ describe('nested tooltips', () => {
+     await render(
+       <Tooltip.Provider delay={delay}>
+         <Tooltip.Root>
+-          <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++          <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+             <span data-testid="outer-area">Outer</span>
+             <Tooltip.Root>
+               <Tooltip.Trigger data-testid="inner-trigger" delay={delay * 10}>
+@@ -1874,7 +1875,7 @@ describe('nested tooltips', () => {
+                 setOpen(nextOpen);
+               }}
+             >
+-              <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++              <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+                 <span data-testid="outer-area">Outer</span>
+                 <Tooltip.Root>
+                   <Tooltip.Trigger data-testid="inner-trigger" delay={delay * 10}>
+@@ -1938,7 +1939,7 @@ describe('nested tooltips', () => {
+           handle={rowHandle}
+           payload="Row"
+           data-testid="outer-trigger"
+-          render={<div />}
++          render={(props) => <div {...props} />}
+         >
+           <span data-testid="outer-area">Row</span>
+           <Tooltip.Root>
+@@ -1996,7 +1997,7 @@ describe('nested tooltips', () => {
+ 
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={delay}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={delay}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2048,7 +2049,7 @@ describe('nested tooltips', () => {
+ 
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={delay}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={delay}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={0}>
+@@ -2098,7 +2099,7 @@ describe('nested tooltips', () => {
+ 
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={delay}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={delay}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2147,7 +2148,7 @@ describe('nested tooltips', () => {
+   it('should not open the outer tooltip when the pointer moves onto a nested trigger before the delay expires', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2193,7 +2194,7 @@ describe('nested tooltips', () => {
+ 
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={delay}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={delay}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={delay * 10}>
+@@ -2248,7 +2249,7 @@ describe('nested tooltips', () => {
+   it('should close the outer tooltip when the pointer moves from outer area onto a nested trigger', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2296,7 +2297,7 @@ describe('nested tooltips', () => {
+   it('should keep a focus-opened outer tooltip open when hovering over a nested trigger', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span tabIndex={0} />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} tabIndex={0} />}>
+           <span>Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={OPEN_DELAY * 10}>
+@@ -2343,7 +2344,7 @@ describe('nested tooltips', () => {
+ 
+     await render(
+       <Tooltip.Root open onOpenChange={onOpenChange}>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span>Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={OPEN_DELAY * 10}>
+@@ -2384,7 +2385,7 @@ describe('nested tooltips', () => {
+     await render(
+       <Tooltip.Provider delay={0}>
+         <Tooltip.Root>
+-          <Tooltip.Trigger data-testid="outer-trigger" render={<div />}>
++          <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <div {...props} />}>
+             row label
+             <Tooltip.Root>
+               <Tooltip.Trigger data-testid="inner-trigger">button with tooltip</Tooltip.Trigger>
+@@ -2419,7 +2420,7 @@ describe('nested tooltips', () => {
+     await render(
+       <Tooltip.Provider delay={0}>
+         <Tooltip.Root open={false}>
+-          <Tooltip.Trigger data-testid="outer-trigger" render={<div />}>
++          <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <div {...props} />}>
+             row label
+             <Tooltip.Root>
+               <Tooltip.Trigger data-testid="inner-trigger">button with tooltip</Tooltip.Trigger>
+@@ -2462,7 +2463,7 @@ describe('nested tooltips', () => {
+   it('should allow the parent tooltip to open when a nested trigger is disabled', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           Outer
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" disabled>
+@@ -2511,10 +2512,10 @@ describe('nested tooltips', () => {
+     try {
+       await render(
+         <Tooltip.Root>
+-          <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++          <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+             Outer
+             <Tooltip.Root>
+-              <Tooltip.Trigger data-testid="inner-trigger" render={<div />}>
++              <Tooltip.Trigger data-testid="inner-trigger" render={(props) => <div {...props} />}>
+                 Inner
+               </Tooltip.Trigger>
+               <Tooltip.Portal>
+@@ -2590,7 +2591,7 @@ describe('nested tooltips', () => {
+   ])('handles a composed path that $name', async ({ getPath }) => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           Outer
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2625,7 +2626,7 @@ describe('nested tooltips', () => {
+   it('should open the outer tooltip when hovering over the non-nested area', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2661,7 +2662,7 @@ describe('nested tooltips', () => {
+   it('should not reopen the outer tooltip via the local reopen path for touch pointers', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={0}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={0}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2705,7 +2706,7 @@ describe('nested tooltips', () => {
+   it('should allow mouse hover after leaving a touch interaction', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />} delay={0}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />} delay={0}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
+@@ -2745,7 +2746,7 @@ describe('nested tooltips', () => {
+   it('should not open the outer tooltip when moving from the outer popup to a nested trigger', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={OPEN_DELAY * 10}>
+@@ -2801,7 +2802,7 @@ describe('nested tooltips', () => {
+   it('should suppress the safePolygon-driven open while a nested trigger is hovered', async () => {
+     await render(
+       <Tooltip.Root>
+-        <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++        <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+           <span data-testid="outer-area">Outer</span>
+           <Tooltip.Root>
+             <Tooltip.Trigger data-testid="inner-trigger" delay={OPEN_DELAY * 10}>
+@@ -2848,7 +2849,7 @@ describe('nested tooltips', () => {
+     await render(
+       <Tooltip.Provider delay={0}>
+         <Tooltip.Root>
+-          <Tooltip.Trigger data-testid="outer-trigger" render={<span />}>
++          <Tooltip.Trigger data-testid="outer-trigger" render={(props) => <span {...props} />}>
+             <span data-testid="outer-area">Outer</span>
+             <Tooltip.Root>
+               <Tooltip.Trigger data-testid="inner-trigger">Inner</Tooltip.Trigger>
 @@ -2898,10 +2899,10 @@ type TestTooltipProps = {
    portalProps?: Tooltip.Portal.Props;
    positionerProps?: Tooltip.Positioner.Props;

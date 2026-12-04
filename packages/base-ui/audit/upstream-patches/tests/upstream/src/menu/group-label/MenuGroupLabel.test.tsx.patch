@@ -10,3 +10,12 @@ diff --git a/tests/upstream/src/menu/group-label/MenuGroupLabel.test.tsx b/tests
        );
      },
      refInstanceof: window.HTMLDivElement,
+@@ -166,7 +166,7 @@ describe('<Menu.GroupLabel />', () => {
+           <Menu.Portal>
+             <Menu.Positioner>
+               <Menu.Popup>
+-                <Menu.Group render={<Menu.RadioGroup />}>
++                <Menu.Group render={(props) => <Menu.RadioGroup {...props} />}>
+                   <Menu.GroupLabel>Test group</Menu.GroupLabel>
+                 </Menu.Group>
+               </Menu.Popup>

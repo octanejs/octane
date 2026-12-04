@@ -136,8 +136,6 @@
     "src/internals/composite/root/CompositeRoot.tsrx",
     "src/internals/composite/root/useCompositeRoot.ts",
     "src/internals/useAnchorPositioning.ts",
-    "src/internals/useAnimationsFinished.ts",
-    "src/internals/useOpenChangeComplete.tsrx",
     "src/internals/useRenderElement.tsrx",
     "src/menu/arrow/MenuArrow.tsrx",
     "src/menu/backdrop/MenuBackdrop.tsrx",
