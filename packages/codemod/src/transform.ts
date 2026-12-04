@@ -3144,7 +3144,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const name = entry?.namespace
 			? ts.isPropertyAccessExpression(callee) && callee.name.text
 			: entry?.imported;
-		const options = call.arguments[0] && skipParens(call.arguments[0]);
+		const options = call.arguments[0] && skipWrappers(call.arguments[0]);
 		if (
 			!isBaseUi(entry) ||
 			name !== 'useRender' ||
@@ -3152,7 +3152,16 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			!ts.isObjectLiteralExpression(options)
 		)
 			return null;
-		const render = options.properties.find((p) => p.name?.getText(this.sf) === 'render');
+		// `render`, `'render'`, or `['render']`, but not a computed `[render]`.
+		const render = options.properties.find((p) => {
+			const key =
+				p.name && ts.isComputedPropertyName(p.name) ? skipWrappers(p.name.expression) : p.name;
+			return (
+				!!key &&
+				(ts.isStringLiteralLike(key) || (key === p.name && ts.isIdentifier(key))) &&
+				key.text === 'render'
+			);
+		});
 		if (render && ts.isPropertyAssignment(render)) return render.initializer;
 		return render && ts.isShorthandPropertyAssignment(render) ? render.name : null;
 	}

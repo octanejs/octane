@@ -1930,6 +1930,29 @@ declare module 'react' {
 			expect.objectContaining({ rule: 'base-ui-render', severity: 'warning', line: 3 }),
 		]);
 		expect(site('@base-ui/react/use-render', '{ render: fn }').notes).toEqual([]);
+		// Through a type wrapper, and under a quoted key.
+		for (const [options, rewritten] of [
+			['{ "render": <b /> } as const', '{ "render": (props) => <b {...props} /> } as const'],
+			[
+				"({ ['render']: <b /> }) satisfies object",
+				"({ ['render']: (props) => <b {...props} /> }) satisfies object",
+			],
+		])
+			expect(site('@base-ui/react/use-render', options)).toEqual(
+				expect.objectContaining({
+					notes: [],
+					code: expect.stringContaining(`useRender(${rewritten})`),
+				}),
+			);
+		// A computed `[render]` names whatever key the variable holds.
+		const computed = transformModule(
+			"import { useRender } from '@base-ui/react/use-render';\nconst render = 'title';\nexport const T = () => useRender({ [render]: <b /> });\n",
+			't.tsx',
+		);
+		expect([computed.code, computed.notes]).toEqual([
+			expect.stringContaining('useRender({ [render]: <b /> })'),
+			[],
+		]);
 		// Only Base UI's `useRender` takes a render function.
 		const other = site('./use-render', '{ render: <b /> }');
 		expect([other.code, other.notes]).toEqual([
