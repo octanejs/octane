@@ -980,6 +980,8 @@ export function octane(options = {}) {
 	// immediately; `'auto'` stays off until the serve command is observed.
 	let profileEnabled = resolveProfileEnabled(undefined);
 	let projectRoot = nodePath.resolve(process.cwd());
+	/** @type {string[]} */
+	let sourceDependencies = [];
 	// The mixed-toolchain ownership gate: with `requireDirective: true`, a
 	// project `.tsrx` is Octane's by extension, and Octane compiles a project
 	// `.tsx` (full compile) or plain `.ts`/`.js` (hook slotting) only when it
@@ -1281,7 +1283,7 @@ export function octane(options = {}) {
 			assertProfilingDefineAvailable(config.define, profileEnabled);
 			resetCompiler(config.root ?? process.cwd());
 			const discovery = compiler.discoverSourceDependencies();
-			const sourceDependencies = discovery.packages;
+			sourceDependencies = discovery.packages;
 			const optimizeDepsExclusions = [
 				...new Set([...sourceDependencies, ...discovery.viteOptimizeDepsExclusions]),
 			].sort();
@@ -1324,7 +1326,6 @@ export function octane(options = {}) {
 					// specifier shape for its deferred client-module mocking).
 					extensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.tsrx'],
 				},
-				ssr: { noExternal: sourceDependencies },
 				// Vite's preload helper inserts <link> elements, and a worker has no document.
 				...((options.dataWorker || options.dataClient) && config.build?.modulePreload !== false
 					? {
@@ -1340,6 +1341,12 @@ export function octane(options = {}) {
 						}
 					: null),
 			};
+		},
+		configEnvironment(name) {
+			// Top-level SSR options would register an SSR build for client-only apps.
+			if (name === 'ssr') {
+				return { resolve: { noExternal: sourceDependencies } };
+			}
 		},
 		configureServer(server) {
 			if (dataProgram !== null) {

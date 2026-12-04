@@ -598,11 +598,6 @@ export function octane(inlineOptions = {}) {
 						...new Set([...exclude, 'octane', 'octane/compiler', ...SERVER_ONLY_ADAPTER_IDS]),
 					],
 				},
-				// Raw binding packages are supplied recursively by the compiler plugin;
-				// these core entrypoints remain explicit metaframework dependencies.
-				ssr: {
-					noExternal: ['octane', 'octane/compiler'],
-				},
 			};
 
 			// Production CLIENT build (the SSR sub-build closeBundle launches passes
@@ -694,6 +689,13 @@ export function octane(inlineOptions = {}) {
 			}
 
 			return base;
+		},
+
+		configEnvironment(name) {
+			// The compiler plugin adds raw bindings. The app plugin adds core entrypoints.
+			if (name === 'ssr') {
+				return { resolve: { noExternal: ['octane', 'octane/compiler'] } };
+			}
 		},
 
 		/**

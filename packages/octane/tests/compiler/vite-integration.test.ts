@@ -7,7 +7,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { build, createServer, parseAst, type InlineConfig, type ViteDevServer } from 'vite';
+import {
+	build,
+	createServer,
+	parseAst,
+	resolveConfig,
+	type InlineConfig,
+	type ViteDevServer,
+} from 'vite';
 import { octane } from '../../src/compiler/vite.js';
 
 const OCTANE_PACKAGE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -164,20 +171,31 @@ export function render(caption: string) {
 		writeFileSync(join(viteRoot, 'entry.ts'), "export { render } from 'raw-octane-source';\n");
 		symlinkSync(OCTANE_PACKAGE_ROOT, join(fixtureRoot, 'node_modules/octane'), 'dir');
 
-		server = await createServer({
+		const config: InlineConfig = {
 			root: viteRoot,
 			configFile: false,
 			logLevel: 'silent',
 			appType: 'custom',
 			plugins: [octane({ hmr: false })],
-			server: { middlewareMode: true },
-		});
+		};
 
+		const workerBuild = await resolveConfig(
+			{ ...config, environments: { worker: { consumer: 'server' } }, builder: {} },
+			'build',
+		);
+		expect(Object.keys(workerBuild.environments).sort()).toEqual(['client', 'worker']);
+
+		server = await createServer({ ...config, server: { middlewareMode: true } });
 		expect(server.config.optimizeDeps.exclude).toContain('raw-octane-source');
-		expect(server.config.ssr.noExternal).toContain('raw-octane-source');
 
-		const loaded = (await server.ssrLoadModule('/entry.ts')) as { render(action?: string): string };
+		const loaded = (await server.ssrLoadModule('/entry.ts')) as { render(): string };
 		expect(loaded.render()).toBe('<p>zero shim</p>');
+		await server.close();
+		server = null;
+
+		await build({ ...config, build: { ssr: 'entry.ts', outDir: 'server' } });
+		const bundled = await import(pathToFileURL(join(viteRoot, 'server/entry.js')).href);
+		expect(bundled.render()).toBe('<p>zero shim</p>');
 	});
 
 	it('resolves tsconfig paths from the .tsrx files a tsconfig include owns', async () => {
