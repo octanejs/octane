@@ -96,6 +96,7 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
+	installFocusPreservation,
 } from './drivers.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 
@@ -284,6 +285,7 @@ export function forBlock<T>(
 				domParent.insertBefore(end, anchor ?? null);
 			}
 		}
+		installFocusPreservation();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -1403,6 +1405,7 @@ export function reconcileKeyed<T>(
 	ssrMarkerless: boolean | 2 = false,
 	normalizeKey: boolean = false,
 ): void {
+	installFocusPreservation();
 	if (ROOT_SUSPENSE) {
 		// Enter through collectRows, which calls back in to reconcile.
 		if (ROWS_ENTRY !== state) {

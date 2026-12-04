@@ -23,6 +23,7 @@ import {
 	retainActivityTracking,
 	releaseActivityTracking,
 	ROOT_RENDER_ROLLBACK,
+	installFocusPreservation,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import {
@@ -400,6 +401,7 @@ export function activityBlock(
 	env?: any[],
 ): void {
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
+	installFocusPreservation();
 	if (slotKey === 0 && parentScope !== RETURNED_OUTPUT_SCOPE) {
 		const state = parentScope.slots[0] as any;
 		if (state?.returnedOutput === true) {

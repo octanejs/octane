@@ -167,7 +167,7 @@ export const WRITERS = new Map(
 		vtApplyStyles: 'native',
 		vtRevertNames: 'native',
 		restoreFocusSelection: 'native',
-		restoreFocusedMovements: 'native',
+		restoreScrollAncestors: 'native',
 		vtFinalizeGroup: 'native',
 		clearHmrRange: 'fresh',
 		'FragmentInstance.blur': 'native',

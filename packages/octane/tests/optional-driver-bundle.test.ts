@@ -193,6 +193,26 @@ const PHASE3B_OPTIONAL_DECLARATIONS = [
 	{ name: 'closeRows', source: 'runtime/lists.ts' },
 	{ name: 'collectRows', source: 'runtime/lists.ts' },
 ];
+const PHASE4A_OPTIONAL_DECLARATIONS = [
+	{ name: 'dispatchDelegated', source: 'runtime/events.ts' },
+	{ name: 'dispatchDelegatedCapture', source: 'runtime/events.ts' },
+	{ name: 'buildDelegatedPath', source: 'runtime/events.ts' },
+	{ name: 'prepareDelegatedEvent', source: 'runtime/events.ts' },
+	{ name: 'invokeEventSlot', source: 'runtime/events.ts' },
+	{ name: 'DISCRETE_EVENTS', source: 'event-names.js' },
+	{ name: 'captureFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'restoreFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'captureContentEditableSelection', source: 'runtime/commit.ts' },
+	{ name: 'contentEditablePosition', source: 'runtime/commit.ts' },
+	{ name: 'activeElementForDocument', source: 'runtime/commit.ts' },
+	{ name: 'restoreFocusedMovements', source: 'runtime/commit.ts' },
+	{ name: 'captureQueuedFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'restoreQueuedFocusSelection', source: 'runtime/commit.ts' },
+	{ name: 'placeRoots', source: 'runtime/commit.ts' },
+	{ name: 'placeRun', source: 'runtime/engine.ts' },
+	{ name: 'unmountSlot', source: 'runtime/block.ts' },
+	{ name: 'releaseLiteArm', source: 'runtime/block.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -219,6 +239,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE2B_OPTIONAL_DECLARATIONS,
 		...PHASE3A_OPTIONAL_DECLARATIONS,
 		...PHASE3B_OPTIONAL_DECLARATIONS,
+		...PHASE4A_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -2476,5 +2497,156 @@ export async function run(container) {
 		});
 		expect(transitionRetained.has('createPendingSignals')).toBe(true);
 		expect(transitionRetained.has('promoteSlots')).toBe(true);
+	});
+
+	it('drops event delegation, focus restoration, discrete-event tables, and unused list/slot teardown until needed', async () => {
+		// 1. Static event-free, slot-free, list-free app drops all 18 Phase 4A declarations.
+		const { retained: staticRetained, chunk: staticChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Hello(props) @{
+	<main><h1>{props.title as string}</h1></main>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Hello, { title: 'a' }));
+		const before = container.textContent;
+		flushSync(() => root.render(Hello, { title: 'b' }));
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(staticChunk)).toEqual({ before: 'a', after: 'b' });
+		expect(
+			PHASE4A_OPTIONAL_DECLARATIONS.map(({ name }) => name).filter((name) =>
+				staticRetained.has(name),
+			),
+		).toEqual([]);
+
+		// 2. Late delegated event registration (root mounts BEFORE a component with onClick renders)
+		// must attach listeners to already-registered roots via _delegationTargets.
+		const { retained: lateEventRetained, chunk: lateEventChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function Clicker() @{
+	const [n, setN] = useState(0);
+	<button type="button" onClick={() => setN((v) => v + 1)}>{String(n) as string}</button>
+}
+function Shell(props) @{
+	<div>
+		@if (props.ready) {
+			<Clicker />
+		} @else {
+			<span>{'idle'}</span>
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Shell, { ready: false }));
+		const before = container.textContent;
+		flushSync(() => root.render(Shell, { ready: true }));
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(lateEventChunk)).toEqual({ before: 'idle', after: '1' });
+		expect(lateEventRetained.has('dispatchDelegated')).toBe(true);
+		expect(lateEventRetained.has('buildDelegatedPath')).toBe(true);
+		expect(lateEventRetained.has('captureFocusSelection')).toBe(false);
+		expect(lateEventRetained.has('DISCRETE_EVENTS')).toBe(false);
+
+		// 3. Keyed @for reorder installs FOCUS_ENABLED and preserves input focus + selection.
+		const { retained: focusRetained, chunk: focusChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function List() @{
+	const [rows, setRows] = useState(['alpha', 'beta']);
+	<div>
+		<button type="button" onClick={() => setRows((r) => [...r].reverse())}>{'flip'}</button>
+		@for (const id of rows; key id) {
+			<input data-id={id} defaultValue={id} />
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(List));
+		const input = container.querySelector('input[data-id="beta"]');
+		input.focus();
+		input.setSelectionRange(1, 3);
+		flushSync(() => container.querySelector('button').click());
+		const order = [...container.querySelectorAll('input')].map((el) => el.getAttribute('data-id'));
+		return {
+			order,
+			keptFocus: document.activeElement === input,
+			selection: [input.selectionStart, input.selectionEnd],
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(focusChunk)).toEqual({
+			order: ['beta', 'alpha'],
+			keptFocus: true,
+			selection: [1, 3],
+		});
+		expect(focusRetained.has('captureFocusSelection')).toBe(true);
+		expect(focusRetained.has('restoreFocusSelection')).toBe(true);
+		expect(focusRetained.has('DISCRETE_EVENTS')).toBe(false);
+
+		// 4. useSyncExternalStore installs STORE_SYNC_ENABLED and retains DISCRETE_EVENTS.
+		const { retained: storeRetained, chunk: storeChunk } = await buildApp(
+			`import { createRoot, flushSync, useState, useSyncExternalStore } from 'octane';
+let value = 0;
+const listeners = new Set();
+const subscribe = (fn) => {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+};
+const setStore = (next) => {
+	value = next;
+	for (const fn of listeners) fn();
+};
+function StoreView() @{
+	const v = useSyncExternalStore(subscribe, () => value);
+	<span>{String(v) as string}</span>
+}
+function Host() @{
+	const [show, setShow] = useState(false);
+	<div>
+		<button type="button" onClick={() => setShow(true)}>{'mount'}</button>
+		@if (show) {
+			<StoreView />
+		}
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Host));
+		// Discrete click mounts StoreView: commit-time store sync subscribes before passive flush.
+		flushSync(() => container.querySelector('button').click());
+		const mounted = container.querySelector('span').textContent;
+		const subscribedImmediately = listeners.size === 1;
+		flushSync(() => setStore(1));
+		return { mounted, subscribedImmediately, after: container.querySelector('span').textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(storeChunk)).toEqual({
+			mounted: '0',
+			subscribedImmediately: true,
+			after: '1',
+		});
+		expect(storeRetained.has('DISCRETE_EVENTS')).toBe(true);
 	});
 });

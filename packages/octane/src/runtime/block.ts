@@ -1181,7 +1181,10 @@ function unmountBlockInner(block: Block, detachDom: boolean): void {
  * MUST be registered here (one creation site per slot kind); the
  * octane/compiler compiler never creates slot objects directly.
  */
+export let SLOTS_REGISTERED = false;
+
 export function registerSlot(scope: Scope, slot: any): void {
+	SLOTS_REGISTERED = true;
 	const slots = scope._slots;
 	const transaction = ROOT_RENDER_TRANSACTION;
 	// Every new slot under a preexisting owner must be removed on rollback,
@@ -1333,7 +1336,7 @@ function unmountScopeChildrenAndSlotsOnly(scope: Scope, detachDom: boolean): voi
 	const children = scope.children;
 	const slots = scope._slots;
 	let c = 0;
-	if (slots !== null) {
+	if (SLOTS_REGISTERED && slots !== null) {
 		for (let i = 0, n = slots.length; i < n; i++) {
 			if (children !== null)
 				for (; c < children.length && children[c].at <= i; c++)

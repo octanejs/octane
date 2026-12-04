@@ -33,6 +33,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	installFocusPreservation,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import { queueRefDetach, type FragmentInstance, mountFragmentRef } from './refs.js';
@@ -1077,6 +1078,7 @@ function reconcileDeoptChildren(
 	defer: boolean,
 	pendingOrder: DeoptOrder | null,
 ): Node[] | null {
+	installFocusPreservation();
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BLOCK_DEOPT);
 	const pending = pendingOrder === null ? null : pendingOrder.nodes;

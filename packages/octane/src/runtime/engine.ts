@@ -154,6 +154,8 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
+	FOCUS_ENABLED,
+	installFocusPreservation,
 } from './drivers.js';
 import {
 	clearSignalRetryOwners,
@@ -448,6 +450,14 @@ export function setLayoutSnapshotTiming(timing: LayoutSnapshotTiming): void {
 // commit inside the native update callback (vtFlush).
 let HOLDING_ROOT_COMMITS = false;
 let drainStoreSyncs: typeof drainQueuedStoreSyncs = noop;
+// Set at module load when `useSyncExternalStore` is retained, so bundles
+// without it drop DISCRETE_EVENTS and window.event discrete-flush checks.
+let STORE_SYNC_ENABLED = false;
+
+function storeSyncEntry<T>(entry: T): T {
+	STORE_SYNC_ENABLED = true;
+	return entry;
+}
 // Hydration-only state: client paths read it behind `hydrationStarted`.
 export let NATIVE_ADOPTION_RELEASES: NativeAdoptionState[] | null = null;
 
@@ -664,6 +674,7 @@ export let syncFlush = false; // flushSync sets this to drain the queue synchron
 export let DISCRETE_FLUSH = false;
 let SEEN_DISCRETE_DISPATCHES = 0;
 function markDiscreteFlush(): void {
+	if (!STORE_SYNC_ENABLED) return;
 	const event = typeof window === 'undefined' ? undefined : window.event;
 	if (event !== undefined && DISCRETE_EVENTS.has(event.type)) DISCRETE_FLUSH = true;
 }
@@ -1698,6 +1709,7 @@ export function ensureViewTransitionDriver(): ViewTransitionDriver {
 	if (VIEW_TRANSITION_DRIVER) return VIEW_TRANSITION_DRIVER;
 	// A held commit drops when its root is replaced or unmounted meanwhile.
 	installRootSuspense();
+	installFocusPreservation();
 	const driver: ViewTransitionDriver = {
 		addType(type) {
 			if (VT_PENDING_TYPES.indexOf(type) === -1) VT_PENDING_TYPES.push(type);
@@ -2247,8 +2259,10 @@ export function scheduleRender(
 	if (!scheduled) {
 		scheduled = true;
 		queueMicrotask(flush);
-		const event = typeof window === 'undefined' ? undefined : window.event;
-		if (event !== undefined && DISCRETE_EVENTS.has(event.type)) DISCRETE_FLUSH = true;
+		if (STORE_SYNC_ENABLED) {
+			const event = typeof window === 'undefined' ? undefined : window.event;
+			if (event !== undefined && DISCRETE_EVENTS.has(event.type)) DISCRETE_FLUSH = true;
+		}
 	}
 }
 
@@ -3063,9 +3077,9 @@ function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | n
 		// Layout-driven updates belong to the same commit, including when the
 		// scheduler started it. Publish their final DOM before observer delivery.
 		drainPassivesBeforeRender();
-		const focused = QUEUE.length === 0 ? null : captureQueuedFocusSelection();
-		const error = drainQueueWithFocus(focused);
-		if (focused !== null) restoreQueuedFocusSelection(focused);
+		const focused = FOCUS_ENABLED && QUEUE.length !== 0 ? captureQueuedFocusSelection() : null;
+		const error = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
+		if (FOCUS_ENABLED && focused !== null) restoreQueuedFocusSelection(focused);
 		if (error !== null && pendingError === null) pendingError = error;
 		commitEffects();
 	}
@@ -3113,9 +3127,9 @@ function flushWork(): void {
 			// drain as the new children's listener-attach effects — re-ordering them child-first
 			// and letting a child observe an event announcing its own mount.
 			if (QUEUE.length > 0) drainPassivesBeforeRender();
-			const focused = QUEUE.length === 0 ? null : captureQueuedFocusSelection();
-			let pendingError = drainQueueWithFocus(focused);
-			if (focused !== null) restoreQueuedFocusSelection(focused);
+			const focused = FOCUS_ENABLED && QUEUE.length !== 0 ? captureQueuedFocusSelection() : null;
+			let pendingError = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
+			if (FOCUS_ENABLED && focused !== null) restoreQueuedFocusSelection(focused);
 			commitEffects();
 			if (
 				!HOLDING_ROOT_COMMITS &&
@@ -3885,9 +3899,9 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 				// Octane drains insertion + layout synchronously. Newly queued passive
 				// effects retain the documented post-paint policy in commitEffects.
 				if (QUEUE.length > 0) drainPassivesBeforeRender();
-				const focused = QUEUE.length === 0 ? null : captureQueuedFocusSelection();
-				pendingError = drainQueueWithFocus(focused);
-				if (focused !== null) restoreQueuedFocusSelection(focused);
+				const focused = FOCUS_ENABLED && QUEUE.length !== 0 ? captureQueuedFocusSelection() : null;
+				pendingError = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
+				if (FOCUS_ENABLED && focused !== null) restoreQueuedFocusSelection(focused);
 				commitEffects();
 				// A sync-committed effect (a LAYOUT effect calling setState) can schedule MORE
 				// renders. While `syncFlush` is set, scheduleRender pushes to QUEUE without arming a
@@ -5110,13 +5124,13 @@ export function countLayoutSnapshotChange(cell: object, block: Block): void {
  */
 let DID_WARN_UNCACHED_SNAPSHOT = false;
 
-export function useSyncExternalStore<T>(
+function useSyncExternalStoreImpl<T>(
 	subscribe: (onStoreChange: () => void) => () => void,
 	getSnapshot: () => T,
 	getServerSnapshot?: () => T,
 	slot?: HookSlot,
 ): T;
-export function useSyncExternalStore<T>(
+function useSyncExternalStoreImpl<T>(
 	subscribe: (onStoreChange: () => void) => () => void,
 	getSnapshot: () => T,
 	serverSnapshotOrSlot: (() => T) | HookSlot | undefined = undefined,
@@ -5262,6 +5276,9 @@ export function useSyncExternalStore<T>(
 
 	return value;
 }
+
+export const useSyncExternalStore: typeof useSyncExternalStoreImpl =
+	/* @__PURE__ */ storeSyncEntry(useSyncExternalStoreImpl);
 
 /**
  * The speculative renderer owns scopes only until the early lease is accepted.

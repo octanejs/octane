@@ -72,6 +72,7 @@ import {
 	HOSTED_REF_DRIVER,
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
+	installFocusPreservation,
 } from './drivers.js';
 import {
 	handOverSignalRetryScope,
@@ -1317,6 +1318,7 @@ export function tryBlockImpl(
 	// parent, from state the replay discards. Compiled callers ignore the reset.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
 	installCapture();
+	installFocusPreservation();
 	// A catch arm handles application errors, not suspension. With no authored
 	// pending arm, leave the previous screen to an enclosing Suspense or root.
 	propagateSuspense ||= pendingBody === null;
