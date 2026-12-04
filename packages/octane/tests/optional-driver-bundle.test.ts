@@ -3504,5 +3504,48 @@ export function run(container) {
 				false,
 			);
 		}
+
+		// 4. Non-suspending component whose child props trigger compiler-emitted
+		// registerWarmPlan must neither push into ACTIVE_WARM_PLANS nor retain it.
+		const { retained: warmFreeRetained, chunk: warmFreeChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function makeItems(n) { return ['item-' + n]; }
+function Child(props) @{
+	<span>{props.items[0] as string}</span>
+}
+function Wrapper(props) @{
+	<Child items={makeItems(props.n)} />
+}
+function App() @{
+	const [n, setN] = useState(1);
+	const [open, setOpen] = useState(true);
+	<div>
+		<button id="toggle" onClick={() => setOpen((v) => !v)}>{'toggle'}</button>
+		<button id="inc" onClick={() => setN((v) => v + 1)}>{'inc'}</button>
+		@if (open) { <Wrapper n={n} /> }
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const first = container.querySelector('span')?.textContent;
+		flushSync(() => container.querySelector('#toggle').click());
+		const closed = container.querySelector('span');
+		flushSync(() => container.querySelector('#inc').click());
+		flushSync(() => container.querySelector('#toggle').click());
+		return { first, closed: closed === null, reopened: container.querySelector('span')?.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(warmFreeChunk)).toEqual({
+			first: 'item-1',
+			closed: true,
+			reopened: 'item-2',
+		});
+		expect(warmFreeRetained.has('ACTIVE_WARM_PLANS')).toBe(false);
+		expect(warmFreeRetained.has('recordRealWarmMemo')).toBe(false);
 	});
 });

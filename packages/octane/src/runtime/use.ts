@@ -48,7 +48,7 @@ import { HYDRATION_PASS } from './hydration.js';
 import { blockRare } from './block.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, CURRENT_WARM_EPISODE, RESUME_REPLAY } from './render.js';
 import { forEachSubtreeChild } from './activity.js';
-import { rollbackEntry } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, rollbackEntry } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -443,6 +443,11 @@ function heldBatchThenable(
 
 /** @internal Compiler-owned registration for a component warm plan. */
 export function registerWarmPlan(fn: (props: any) => void, props: any): void {
+	// Only bundles that can suspend ever consume warm plans (runActiveWarmPlans);
+	// skipping registration when ROOT_SUSPENSE is false avoids pushing blocks into
+	// ACTIVE_WARM_PLANS without a matching render-exit checkpoint and drops the
+	// warm-plan machinery from non-suspending bundles.
+	if (!ROOT_SUSPENSE) return;
 	// This must register before the first descendant suspends, even in an app
 	// that has never warmed. The enclosing render's checkpoint drops the registration
 	// on normal return, suspension, and rollback.
