@@ -55,6 +55,7 @@ import {
 	PASSIVE_EFFECTS,
 	EFFECT_EVENT_UPDATES_USED,
 	EFFECT_EVENT_ACTIONS_USED,
+	CONTROLLED_SYNCS_USED,
 	NATIVE_READ_DRIVER,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
@@ -243,7 +244,10 @@ export function drainPassiveEffects(): void {
  * "pending" by this definition — they need `waitFor`/async `act`.
  */
 export function hasPendingWork(): boolean {
-	return TRANSITION_QUEUE.length > 0 || TRANSITION_FALLS.length > 0 || hasScheduledWork();
+	return (
+		(TRANSITION_ROOT_DRIVER && (TRANSITION_QUEUE.length > 0 || TRANSITION_FALLS.length > 0)) ||
+		hasScheduledWork()
+	);
 }
 
 /** hasPendingWork() without the transition renders waiting for their task. */
@@ -260,7 +264,7 @@ export function hasScheduledWork(): boolean {
 		(PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) ||
 		(STORE_SYNC_ENABLED && storeSyncQueue.length > 0) ||
 		(hydrationStarted ? NATIVE_ADOPTION_RELEASES !== null : false) ||
-		hasControlledSyncs()
+		(CONTROLLED_SYNCS_USED && hasControlledSyncs())
 	);
 }
 

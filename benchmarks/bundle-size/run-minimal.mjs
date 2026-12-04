@@ -423,6 +423,15 @@ const captureAndPortalEventDeclarations = [
 	'runCaptureDispatch',
 	'finishCaptureDispatch',
 ];
+const phase5bUnusedDeclarations = [
+	'delegatedEventFlags',
+	'delegateEvents',
+	'clearFlushedTransitions',
+	'canInheritAsyncAction',
+	'reapplyFragmentBindings',
+	'settleNestedUpdateChain',
+	'countPassiveUpdate',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -510,9 +519,18 @@ const featureControls = {
 		],
 		kept: ['setHostProps'],
 	},
-	// Only a controlled select value installs the select projection.
+	// Only a controlled select value installs the select projection, and static
+	// restore flags keep dynamic event classification out of text-input bundles.
 	'controlled-input': {
-		dropped: ['projectSelectValue', 'restoreCheckedState', ...orderedInputDeclarations],
+		dropped: [
+			'projectSelectValue',
+			'restoreCheckedState',
+			...orderedInputDeclarations,
+			...phase5bUnusedDeclarations,
+			'DISCRETE_EVENTS',
+			'_delegatedCapture',
+			'drainQueuedControlledSyncs',
+		],
 		kept: ['restoreControlledElement'],
 	},
 	'signal-counter': {
@@ -532,6 +550,8 @@ const featureControls = {
 			...catchHandlerDeclarations,
 			...hookCellDeclarations,
 			...commitWorkSlowPathDeclarations,
+			...phase5bUnusedDeclarations,
+			'rethrowAfterControlledRestore',
 			'finishEffectCommit',
 			'LiteBlockImpl',
 			'commitQueuedBag',
@@ -565,6 +585,8 @@ const featureControls = {
 			...catchHandlerDeclarations,
 			...passiveEffectDeclarations,
 			...captureAndPortalEventDeclarations,
+			...phase5bUnusedDeclarations,
+			'rethrowAfterControlledRestore',
 			'drainEffectEventCommitActions',
 			'drainQueuedEffectEventUpdates',
 			'drainQueuedStoreSyncs',
@@ -725,6 +747,7 @@ const declarationSources = {
 	runCaptureDispatch: 'runtime/events.ts',
 	finishCaptureDispatch: 'runtime/events.ts',
 	isHandlerBundle: 'runtime/events.ts',
+	delegateEvents: 'runtime/events.ts',
 	delegatedFrameFor: 'runtime/events.ts',
 	captureFocusSelection: 'runtime/commit.ts',
 	restoreFocusSelection: 'runtime/commit.ts',
@@ -764,6 +787,14 @@ const declarationSources = {
 	LiteBlockImpl: 'runtime/block.ts',
 	commitQueuedBag: 'runtime/commit.ts',
 	reportEffectError: 'runtime/engine.ts',
+	reapplyFragmentBindings: 'runtime/engine.ts',
+	settleNestedUpdateChain: 'runtime/engine.ts',
+	countPassiveUpdate: 'runtime/engine.ts',
+	rethrowAfterControlledRestore: 'runtime/engine.ts',
+	clearFlushedTransitions: 'runtime/transitions.ts',
+	canInheritAsyncAction: 'runtime/transitions.ts',
+	drainQueuedControlledSyncs: 'runtime/forms.ts',
+	delegatedEventFlags: 'event-names.js',
 	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
 	...Object.fromEntries(RENDER_ROLLBACK_DECLARATIONS.map(({ name, source }) => [name, source])),

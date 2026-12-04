@@ -128,6 +128,7 @@ import {
 	NATIVE_READ_DRIVER,
 	resolveSlot,
 	CONTROLLED_RESTORE_DRIVER,
+	CONTROLLED_SYNCS_USED,
 	drainControlledSyncs,
 	SUBMIT_DISPATCH_DRIVER,
 	FORM_RESET_DRIVER,
@@ -489,7 +490,9 @@ export function scheduleNativeRead(target: Block): void {
 	// the user's transition like an urgent hook/store update.
 	// `X && X.y` rather than `X?.y`: a minifier folds the guard when the driver is unused.
 	const retainPriority =
-		SCHEDULED_VISIBILITY_DRIVER && SCHEDULED_VISIBILITY_DRIVER.holdsNativeRead(target)
+		SCHEDULED_VISIBILITY_DRIVER &&
+		TRANSITION_ROOT_DRIVER &&
+		SCHEDULED_VISIBILITY_DRIVER.holdsNativeRead(target)
 			? true
 			: false;
 	if (retainPriority) TRANSITION_DEPTH++;
@@ -760,7 +763,9 @@ export let ASYNC_TRANSITION_COUNT = 0;
 
 /** Whether the current update has transition priority. */
 export function isTransitionUpdateContext(): boolean {
-	return TRANSITION_DEPTH > 0 || (ASYNC_TRANSITION_COUNT > 0 && canInheritAsyncAction());
+	return TRANSITION_ROOT_DRIVER
+		? TRANSITION_DEPTH > 0 || (ASYNC_TRANSITION_COUNT > 0 && canInheritAsyncAction())
+		: false;
 }
 
 /**
@@ -1577,7 +1582,10 @@ export function commitRootRenders(): void {
 					__profileRootCommitted(transaction);
 				if (owner.transaction === transaction) owner.transaction = null;
 				// The root request committed, unless a held transition keeps it waiting.
-				if (transaction.rootRequest && TRANSITION_HOLDERS?.has(owner) !== true) {
+				if (
+					transaction.rootRequest &&
+					(!TRANSITION_ROOT_DRIVER || TRANSITION_HOLDERS?.has(owner) !== true)
+				) {
 					owner.wakeable = null;
 					owner.generation++;
 				}
@@ -1598,6 +1606,7 @@ export function commitRootRenders(): void {
 				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
 				// Values dropped rounds created were for work that has now committed.
 				if (
+					TRANSITION_ROOT_DRIVER &&
 					transaction.batches !== null &&
 					(TRANSITION_HOLDERS === null || TRANSITION_HOLDERS.size === 0)
 				)
@@ -2208,14 +2217,16 @@ export function scheduleRender(
 	}
 	// Ordinary updates should not pay for Action caller classification.
 	const mode: 'urgent' | 'transition' =
-		((TRANSITION_DEPTH > 0 || ASYNC_TRANSITION_COUNT > 0) && isTransitionUpdateContext()) ||
+		(TRANSITION_ROOT_DRIVER &&
+			(TRANSITION_DEPTH > 0 || ASYNC_TRANSITION_COUNT > 0) &&
+			isTransitionUpdateContext()) ||
 		(renderPhaseSelf && block.currentRenderMode === 'transition')
 			? 'transition'
 			: 'urgent';
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
-		if (!background && TRANSITION_QUEUE.length !== 0)
+		if (TRANSITION_ROOT_DRIVER && !background && TRANSITION_QUEUE.length !== 0)
 			TRANSITION_TASK_DRIVER!.upgrade(block, mode, cue);
 		if (mode === 'urgent') {
 			block.pendingMode = 'urgent';
@@ -2223,7 +2234,7 @@ export function scheduleRender(
 		}
 		return;
 	}
-	if (CURRENT_EFFECT_PHASE === PASSIVE && (!syncFlush || inFlush)) {
+	if (PASSIVE_EFFECTS && CURRENT_EFFECT_PHASE === PASSIVE && (!syncFlush || inFlush)) {
 		// Passive cascades yield between commits. Warn in development, but let a
 		// finite chain converge; synchronous callbacks retain the hard loop guard.
 		// A flushSync drain that runs pending passives before its render (inFlush)
@@ -2849,7 +2860,7 @@ export function flush(): void {
 			!scheduled &&
 			(QUEUE.length > 0 ||
 				ROOT_RENDER_TRANSACTIONS.length > 0 ||
-				(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null))
+				(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false))
 		) {
 			scheduled = true;
 			queueMicrotask(flush);
@@ -2864,10 +2875,9 @@ export function flush(): void {
 	// waiting for their task are not this flush's work.
 	if (
 		!hasScheduledWork() &&
-		refDetachQueue.length === 0 &&
-		refAttachQueue.length === 0 &&
-		activeFragments.size === 0 &&
-		FLUSHED_TRANSITION_BATCHES.length === 0 &&
+		(!REF_ATTACH_DRIVER || (refDetachQueue.length === 0 && refAttachQueue.length === 0)) &&
+		(!FRAGMENT_REF_TRAMPOLINE || activeFragments.size === 0) &&
+		(!TRANSITION_ROOT_DRIVER || FLUSHED_TRANSITION_BATCHES.length === 0) &&
 		!VIEW_TRANSITION_DRIVER
 	) {
 		DISCRETE_FLUSH = false;
@@ -3066,11 +3076,10 @@ function publishLayoutSnapshots(updates: LayoutSnapshotUpdate[]): void {
 function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | null {
 	for (let guard = 0; ; guard++) {
 		if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
-			const driver = LAYOUT_SNAPSHOT_DRIVER;
-			if (driver === null || driver.pending === null) break;
-			driver.measure(driver.pending);
+			if (!LAYOUT_SNAPSHOT_DRIVER || LAYOUT_SNAPSHOT_DRIVER.pending === null) break;
+			LAYOUT_SNAPSHOT_DRIVER.measure(LAYOUT_SNAPSHOT_DRIVER.pending);
 			if (QUEUE.length === 0 && ROOT_RENDER_TRANSACTIONS.length === 0) {
-				driver.pending = null;
+				LAYOUT_SNAPSHOT_DRIVER.pending = null;
 				if (EFFECT_COMMIT_DEPTH === 0) settleNestedUpdateChain();
 				break;
 			}
@@ -3117,7 +3126,9 @@ function flushWork(): void {
 			__profileFlush();
 		// Batches flushed so far belong to the drain below, unless their renders
 		// still wait for the transition task (FLUSHED_TRANSITION_BATCHES).
-		const flushedTransitions = FLUSHED_TRANSITION_BATCHES.length > 0;
+		const flushedTransitions = TRANSITION_ROOT_DRIVER
+			? FLUSHED_TRANSITION_BATCHES.length > 0
+			: false;
 		// addTransitionType types belong to the transition batch this drain commits:
 		// an UNWRAPPED drain (no boundary, no startViewTransition, flushSync) that
 		// contains transition work consumes them too — they must not leak into a
@@ -3142,7 +3153,7 @@ function flushWork(): void {
 				(!DEFERRED_LAYOUT_DRIVER || !DEFERRED_LAYOUT_DRIVER.capturing()) &&
 				(QUEUE.length > 0 ||
 					ROOT_RENDER_TRANSACTIONS.length > 0 ||
-					(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null))
+					(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false))
 			)
 				pendingError = drainLayoutUpdates(pendingError);
 			if (pendingError !== null) throw pendingError.err;
@@ -3150,6 +3161,7 @@ function flushWork(): void {
 			inFlush = false;
 			DISCRETE_FLUSH = false;
 			if (
+				TRANSITION_ROOT_DRIVER &&
 				(flushedTransitions || FLUSHED_TRANSITION_BATCHES.length > 0) &&
 				TRANSITION_QUEUE.length === 0
 			)
@@ -3159,7 +3171,8 @@ function flushWork(): void {
 			if (clearViewTransitionTypes) VIEW_TRANSITION_DRIVER!.clearTypes();
 		}
 	} catch (error) {
-		rethrowAfterControlledRestore(error);
+		if (CONTROLLED_RESTORE_DRIVER) rethrowAfterControlledRestore(error);
+		throw error;
 	}
 	if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.restore();
 }
@@ -3922,13 +3935,16 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 				if (
 					QUEUE.length > 0 ||
 					ROOT_RENDER_TRANSACTIONS.length > 0 ||
-					(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null)
+					(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false)
 				)
 					pendingError = drainLayoutUpdates(pendingError);
 			} finally {
 				inFlush = false;
 				if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.endCue();
-				if (FLUSHED_TRANSITION_BATCHES.length !== 0 || CONSUMED_TRANSITION_BLOCKS !== null)
+				if (
+					TRANSITION_ROOT_DRIVER &&
+					(FLUSHED_TRANSITION_BATCHES.length !== 0 || CONSUMED_TRANSITION_BLOCKS !== null)
+				)
 					clearFlushedTransitions();
 				CURRENT_EFFECT_PHASE = effectPhase;
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -3938,7 +3954,7 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 				!scheduled &&
 				(QUEUE.length > 0 ||
 					ROOT_RENDER_TRANSACTIONS.length > 0 ||
-					(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null))
+					(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false))
 			) {
 				scheduled = true;
 				queueMicrotask(flush);
@@ -3949,7 +3965,8 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 			DISCRETE_FLUSH = prevDiscrete;
 		}
 	} catch (error) {
-		rethrowAfterControlledRestore(error);
+		if (CONTROLLED_RESTORE_DRIVER) rethrowAfterControlledRestore(error);
+		throw error;
 	}
 	if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.restore();
 	return result;
@@ -4325,8 +4342,8 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 		const previousCompleting = COMPLETING_DEFERRED_LAYOUT;
 		const previousHeldWork = DEFERRED_LAYOUT_HELD_WORK;
 		// This capture must settle only its own reads and corrective writes.
-		const previousSnapshots = LAYOUT_SNAPSHOT_DRIVER?.pending ?? null;
-		if (LAYOUT_SNAPSHOT_DRIVER !== null) LAYOUT_SNAPSHOT_DRIVER.pending = null;
+		const previousSnapshots = LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending : null;
+		if (LAYOUT_SNAPSHOT_DRIVER) LAYOUT_SNAPSHOT_DRIVER.pending = null;
 		const heldWork: Block[] = [];
 		if (!interrupted) {
 			const queued = QUEUE.splice(0);
@@ -4369,7 +4386,7 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 				capture.refUpdates = null;
 				for (const ref of laterRefs) refAttachQueue.push(ref);
 			}
-			reapplyFragmentBindings();
+			if (FRAGMENT_REF_TRAMPOLINE) reapplyFragmentBindings();
 			for (const commit of capture.commits) {
 				if (commit.mutationBatch !== null) runLayoutEffects(commit.mutationBatch);
 				if (commit.caughtReports !== null) publishInlineCaughtErrorReports(commit.caughtReports);
@@ -4391,7 +4408,7 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 			if (
 				QUEUE.length > 0 ||
 				ROOT_RENDER_TRANSACTIONS.length > 0 ||
-				(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null)
+				(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false)
 			) {
 				const error = drainLayoutUpdates(null);
 				if (error !== null) throw error.err;
@@ -4423,7 +4440,7 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 				ROOT_RENDER_TRANSACTIONS = heldTransactions.concat(ROOT_RENDER_TRANSACTIONS);
 				QUEUE_REINDEX_EPOCH++;
 			}
-			if (LAYOUT_SNAPSHOT_DRIVER !== null && previousSnapshots !== null) {
+			if (LAYOUT_SNAPSHOT_DRIVER && previousSnapshots !== null) {
 				const remaining = LAYOUT_SNAPSHOT_DRIVER.pending;
 				if (remaining !== null) {
 					for (const [slot, effect] of remaining) previousSnapshots.set(slot, effect);
@@ -4478,8 +4495,8 @@ export function commitEffects(): void {
 				(effectQueues[INSERTION].length === 0 && effectQueues[LAYOUT].length === 0)) &&
 			(!REF_ATTACH_DRIVER || (refDetachQueue.length === 0 && refAttachQueue.length === 0)) &&
 			(!STORE_SYNC_ENABLED || storeSyncQueue.length === 0) &&
-			activeFragments.size === 0 &&
-			!hasControlledSyncs() &&
+			(!FRAGMENT_REF_TRAMPOLINE || activeFragments.size === 0) &&
+			(!CONTROLLED_SYNCS_USED || !hasControlledSyncs()) &&
 			(!hydrationStarted || NATIVE_ADOPTION_RELEASES === null))
 	) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.defer(null, null)) return;
@@ -4518,8 +4535,9 @@ export function commitEffects(): void {
 		// are hot, and only a settled hold needs the out-of-line path.
 		if (EFFECT_COMMIT_DEPTH === 0) {
 			if (NESTED_UPDATE_SCHEDULED) NESTED_UPDATE_SCHEDULED = false;
-			else if (LAYOUT_SNAPSHOT_DRIVER === null || LAYOUT_SNAPSHOT_DRIVER.pending === null) {
-				if (HELD_PASSIVE_CHAIN === NESTED_UPDATE_CHAIN_ID) settleNestedUpdateChain();
+			else if (!LAYOUT_SNAPSHOT_DRIVER || LAYOUT_SNAPSHOT_DRIVER.pending === null) {
+				if (PASSIVE_EFFECTS && HELD_PASSIVE_CHAIN === NESTED_UPDATE_CHAIN_ID)
+					settleNestedUpdateChain();
 				else NESTED_UPDATE_CHAIN_ID++;
 			}
 		}
@@ -4547,7 +4565,7 @@ export function commitEffects(): void {
 		// Controlled-form commit work FIRST: select projections must see the
 		// options this render just built, and the dev missing-onInput check must
 		// see the element's full listener set (see drainControlledSyncs).
-		drainControlledSyncs();
+		if (CONTROLLED_SYNCS_USED) drainControlledSyncs();
 		// Mutation phase (React's commitMutationEffects): a per-scope walk over the
 		// merged insertion+layout queues — each scope's insertion destroys, insertion
 		// bodies, then its layout DESTROYS. Layout bodies wait for the layout phase
@@ -4558,7 +4576,7 @@ export function commitEffects(): void {
 		// Teardown ref detaches fire before this commit's attaches (mutation → layout),
 		// so a ref moving between elements cycles null → new-node in one commit.
 		drainCommitRefs();
-		reapplyFragmentBindings();
+		if (FRAGMENT_REF_TRAMPOLINE) reapplyFragmentBindings();
 		// Layout phase (React's commitLayoutEffects): bodies only — every layout
 		// cleanup already fired in the mutation walk, ref attaches just landed, so a
 		// layout body sees populated refs and connected DOM.
@@ -4582,8 +4600,9 @@ export function commitEffects(): void {
 		// commit or in a passive drain (flushSync from a passive effect) never reset it.
 		if (EFFECT_COMMIT_DEPTH === 1) {
 			if (NESTED_UPDATE_SCHEDULED) NESTED_UPDATE_SCHEDULED = false;
-			else if (LAYOUT_SNAPSHOT_DRIVER === null || LAYOUT_SNAPSHOT_DRIVER.pending === null) {
-				if (HELD_PASSIVE_CHAIN === NESTED_UPDATE_CHAIN_ID) settleNestedUpdateChain();
+			else if (!LAYOUT_SNAPSHOT_DRIVER || LAYOUT_SNAPSHOT_DRIVER.pending === null) {
+				if (PASSIVE_EFFECTS && HELD_PASSIVE_CHAIN === NESTED_UPDATE_CHAIN_ID)
+					settleNestedUpdateChain();
 				else NESTED_UPDATE_CHAIN_ID++;
 			}
 		}
@@ -4978,7 +4997,12 @@ export function __useCommittedState<T>(
 				// The setter suppressed scheduling while it forced urgent priority.
 				// If this owner was already waiting for a transition task, perform the
 				// same per-owner upgrade an ordinary urgent setter would have made.
-				if (block.pending && block.pendingMode === 'urgent' && TRANSITION_QUEUE.length !== 0)
+				if (
+					TRANSITION_ROOT_DRIVER &&
+					block.pending &&
+					block.pendingMode === 'urgent' &&
+					TRANSITION_QUEUE.length !== 0
+				)
 					TRANSITION_TASK_DRIVER!.upgrade(block, 'urgent');
 				flush();
 			} finally {
@@ -5927,6 +5951,7 @@ export function makeRoot(
 			return;
 		}
 		if (
+			TRANSITION_ROOT_DRIVER &&
 			mode === undefined &&
 			rootBlock !== null &&
 			!rootBlock.disposed &&
@@ -6033,12 +6058,14 @@ export function makeRoot(
 			// — schedule at transition priority so the commit is view-transition-
 			// wrappable (boundaries mounting WITH the initial content enter-animate,
 			// e.g. a Suspense fallback appearing under a <ViewTransition>).
-			const transitionMount = mode === undefined && isTransitionUpdateContext();
+			const transitionMount =
+				TRANSITION_ROOT_DRIVER && mode === undefined && isTransitionUpdateContext();
 			// A renderer-owned discrete listener still commits an urgent mount at
 			// its listener boundary while an Action is pending.
 			if (
-				transitionMount ||
-				(mode === undefined && ASYNC_TRANSITION_COUNT > 0 && RENDERER_DISCRETE_EVENT_DEPTH > 0)
+				TRANSITION_ROOT_DRIVER &&
+				(transitionMount ||
+					(mode === undefined && ASYNC_TRANSITION_COUNT > 0 && RENDERER_DISCRETE_EVENT_DEPTH > 0))
 			) {
 				rootBlock.pending = true;
 				rootBlock.pendingMode = transitionMount ? 'transition' : 'urgent';
@@ -6195,12 +6222,13 @@ export function makeRoot(
 			// A same-component props refresh can update the retained screen while
 			// its state transition still waits. Keep that wakeup, but retry it using
 			// the new props below. Identity changes discard the old held state.
-			const keepTransition =
-				TRANSITION_HOLDERS?.has(renderOwner) === true &&
-				rootBlock !== null &&
-				!rootBlock.disposed &&
-				currentBody === body &&
-				Object.is(currentKey, nextKey);
+			const keepTransition = TRANSITION_ROOT_DRIVER
+				? TRANSITION_HOLDERS?.has(renderOwner) === true &&
+					rootBlock !== null &&
+					!rootBlock.disposed &&
+					currentBody === body &&
+					Object.is(currentKey, nextKey)
+				: false;
 			if (!keepTransition) {
 				if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(renderOwner);
 				renderOwner.generation++;
