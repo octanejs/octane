@@ -23,6 +23,7 @@ import type {
 import {
 	TRANSITION_HOOK_DRIVER,
 	TRANSITION_JOURNAL,
+	PASSIVE_EFFECTS,
 	VT_SCOPE_DRIVER,
 	setVtScopeDriver,
 	VT_CALLBACK_DRIVER,
@@ -1542,6 +1543,7 @@ export function vtWouldWrap(): boolean {
 
 /** Settle passives from nested sync commits before choosing capture priority and owners. */
 export function vtDrainPassivesBeforeCapture(): boolean {
+	if (!PASSIVE_EFFECTS) return true;
 	let passes = 0;
 	while (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.holdPassivesBeforeRender()) return true;

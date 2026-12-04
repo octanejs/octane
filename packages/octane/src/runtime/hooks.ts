@@ -39,6 +39,10 @@ import {
 	WARM_RECORD,
 	HOOK_CELLS_USED,
 	enableHookCells,
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	installMutationEffectDrivers,
+	installPassiveEffectDrivers,
 } from './drivers.js';
 import { compilerMemoPass, captureRenderPhaseUpdate } from './signal-owners.js';
 import { storeSyncQueue } from './refs.js';
@@ -959,6 +963,7 @@ export function resolveHookArgs(
 export function useEffect(fn: EffectFn, deps?: readonly unknown[] | null, slot?: HookSlot): void;
 export function useEffect(fn: EffectFn, deps?: readonly unknown[] | null, slot?: HookSlot): void {
 	const [d, s] = resolveHookArgs('useEffect', deps, slot);
+	if (!PASSIVE_EFFECTS) installPassiveEffectDrivers();
 	enqueueEffect(s, fn, d, PASSIVE);
 }
 export function useLayoutEffect(
@@ -972,6 +977,7 @@ export function useLayoutEffect(
 	slot?: HookSlot,
 ): void {
 	const [d, s] = resolveHookArgs('useLayoutEffect', deps, slot);
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(s, fn, d, LAYOUT);
 }
 
@@ -1021,6 +1027,7 @@ export function useLayoutSnapshot<T>(
 		value: options?.initial as T | undefined,
 		effectSlot: Symbol('layout snapshot effect'),
 	});
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(
 		box.effectSlot,
 		markLayoutSnapshotEffect(() => {
@@ -1050,6 +1057,7 @@ export function useInsertionEffect(
 	slot?: HookSlot,
 ): void {
 	const [d, s] = resolveHookArgs('useInsertionEffect', deps, slot);
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(s, fn, d, INSERTION);
 }
 
@@ -1524,6 +1532,7 @@ export function useImperativeHandle<T>(
 	// over the old ref) fires before the new run sets the new ref. No-deps (`undefined` →
 	// run every render) already re-attaches each render, so it's left as-is.
 	const effectDeps = deps === undefined ? undefined : [...deps, ref];
+	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
 	enqueueEffect(
 		slot,
 		() => {
