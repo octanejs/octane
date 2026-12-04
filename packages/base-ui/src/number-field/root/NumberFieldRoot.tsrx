@@ -146,7 +146,11 @@ export const NumberFieldRoot = function NumberFieldRoot(
 	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: whether typing owns
 	// the text is state, which handlers read through its getter, and the text is linked to the
 	// formatted value: a new formatted value replaces the text unless typing owns it. Upstream keeps
-	// the flag in a ref and re-syncs the text from a layout effect after every commit.
+	// the flag in a ref and re-syncs the text from a layout effect after every commit. A blur or step
+	// that commits nothing (canceled, or text that doesn't parse) therefore keeps the typed text here
+	// until the value changes or the user edits, as the upstream tests "should not commit a canceled
+	// blur change" and "should not commit values that overflow while parsing on blur" expect; upstream
+	// would also restore it on the next unrelated render, such as `Field.Root` marking the field touched.
 	const [allowInputSync, setAllowInputSync, getAllowInputSync] = React.useState(true);
 	const lastChangedValueRef = React.useRef<number | null>(null);
 

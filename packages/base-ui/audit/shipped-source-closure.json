@@ -2969,7 +2969,7 @@
     {
       "path": "src/number-field/root/NumberFieldRoot.tsrx",
       "origin": "adapted",
-      "sha256": "ebc7f911eae804b3d3d9054eb5eadb414548457e373a7a59fca5bc22019dc2d8",
+      "sha256": "8d5601cb2ab99517f805a64eaadfe8d2950ba59441d4cb8c632ae3ba075fbd6e",
       "packageName": "@base-ui/react"
     },
     {
