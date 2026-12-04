@@ -55,6 +55,13 @@ export function BaseNativeInputsFixture() {
 				<Radio.Root id="base-ui-radio-m" value="m" />
 			</RadioGroup>
 			<Switch.Root id="base-ui-switch" name="notify" defaultChecked />
+			<Slider.Root name="volume" defaultValue={40}>
+				<Slider.Control>
+					<Slider.Track>
+						<Slider.Thumb id="base-ui-native-thumb" />
+					</Slider.Track>
+				</Slider.Control>
+			</Slider.Root>
 		</form>
 	);
 }

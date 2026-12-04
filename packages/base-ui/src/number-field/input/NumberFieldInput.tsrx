@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { warn } from '@octanejs/base-ui-utils/warn';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { formatNumber } from '@octanejs/base-ui-utils/formatNumber';
 import { useNumberFieldRootContext } from '../root/NumberFieldRootContext';
 import type { BaseUIComponentProps } from '../../internals/types';
@@ -55,7 +54,8 @@ export const NumberFieldInput = function NumberFieldInput(
 	const { render, className, style, ...elementProps } = componentProps;
 
 	const {
-		allowInputSyncRef,
+		getAllowInputSync,
+		setAllowInputSync,
 		formatOptionsRef,
 		getAllowedNonNumericKeys,
 		getStepAmount,
@@ -90,7 +90,10 @@ export const NumberFieldInput = function NumberFieldInput(
 
 	// After a paste splices text into the controlled value, the browser would otherwise drop the
 	// caret at the end of the new value. Restore it just after the inserted text.
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: the input text is
+	// this effect's input, rather than running the check after every commit.
+	React.useLayoutEffect(() => {
+		void inputValue;
 		if (pendingCaretRef.current != null) {
 			const caret = pendingCaretRef.current;
 			pendingCaretRef.current = null;
@@ -146,10 +149,10 @@ export const NumberFieldInput = function NumberFieldInput(
 				return;
 			}
 
-			const hadManualInput = !allowInputSyncRef.current;
+			const hadManualInput = !getAllowInputSync();
 			const hadPendingProgrammaticChange = hasPendingCommitRef.current;
 
-			allowInputSyncRef.current = true;
+			setAllowInputSync(true);
 
 			if (inputValue.trim() === '') {
 				const clearDetails = createChangeEventDetails(REASONS.inputClear, event);
@@ -221,7 +224,10 @@ export const NumberFieldInput = function NumberFieldInput(
 			}
 
 			// Normalize only the displayed text
-			const canonicalText = formatNumber(committedValue, locale, formatOptions);
+			// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-number-field]: normalize to
+			// the current value; a committed change replaces it once the new value renders, and a
+			// controlled `value` that ignored the change keeps it, as upstream's re-sync effect did.
+			const canonicalText = formatNumber(value, locale, formatOptions);
 			if (inputValue !== canonicalText) {
 				setInputValue(canonicalText);
 			}
@@ -232,7 +238,7 @@ export const NumberFieldInput = function NumberFieldInput(
 				return;
 			}
 
-			allowInputSyncRef.current = false;
+			setAllowInputSync(false);
 			const targetValue = event.currentTarget.value;
 
 			if (targetValue.trim() === '') {
@@ -278,7 +284,7 @@ export const NumberFieldInput = function NumberFieldInput(
 			// Enter, Escape, …) return early without changing the value, so marking the input synced
 			// here would wrongly discard dirty-input authority. Only the value-changing branches below
 			// mark it synced.
-			const hadManualInput = !allowInputSyncRef.current;
+			const hadManualInput = !getAllowInputSync();
 
 			const allowedNonNumericKeys = getAllowedNonNumericKeys();
 
@@ -380,7 +386,7 @@ export const NumberFieldInput = function NumberFieldInput(
 
 			let changed = false;
 			if (isStepKey || boundaryValue !== null) {
-				allowInputSyncRef.current = true;
+				setAllowInputSync(true);
 			}
 			if (isStepKey) {
 				// When stepping from the synced numeric state, refresh the commit ref to the current
@@ -445,7 +451,7 @@ export const NumberFieldInput = function NumberFieldInput(
 			const parsedValue = parseNumber(nextText, locale, formatOptionsRef.current);
 
 			if (parsedValue !== null) {
-				allowInputSyncRef.current = false;
+				setAllowInputSync(false);
 				pendingCaretRef.current = selectionStart + pastedData.length;
 				setValue(parsedValue, createChangeEventDetails(REASONS.inputPaste, event));
 				setInputValue(nextText);

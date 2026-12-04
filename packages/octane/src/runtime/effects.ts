@@ -51,6 +51,7 @@ import {
 	drainPassivePhase,
 	schedulePassiveFlush,
 	NATIVE_READ_DRIVER,
+	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
@@ -117,9 +118,11 @@ export function discardSubtreeRefAttaches(
 	root: Block,
 	uncommitted: UncommittedRefAttaches = new Map(),
 ): UncommittedRefAttaches {
-	discardSubtreeRefAttachesFrom(refAttachQueue, root, uncommitted);
-	if (WIP_CAPTURE !== null) discardSubtreeRefAttachesFrom(WIP_CAPTURE.refs, root, uncommitted);
-	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.discardRefs(root, uncommitted);
+	if (REF_ATTACH_DRIVER) {
+		discardSubtreeRefAttachesFrom(refAttachQueue, root, uncommitted);
+		if (WIP_CAPTURE !== null) discardSubtreeRefAttachesFrom(WIP_CAPTURE.refs, root, uncommitted);
+		if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.discardRefs(root, uncommitted);
+	}
 	return uncommitted;
 }
 

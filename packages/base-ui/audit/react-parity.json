@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "8e0ff119a430397ab0d915b49a217e7647416471821ca0d7deb9526ee74cb4a6"
+          "sha256": "c83b2a031ab573f548f530fb203733dc5c1cb5f22c870c3076028596caa1a067"
         }
       ]
     },
@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "e2d701b67e7f7dcf8863205aae872675eacb4b360efe813fde4017e6e7fb8a7e"
+          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "e2d701b67e7f7dcf8863205aae872675eacb4b360efe813fde4017e6e7fb8a7e"
+          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "e2d701b67e7f7dcf8863205aae872675eacb4b360efe813fde4017e6e7fb8a7e"
+          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "e2d701b67e7f7dcf8863205aae872675eacb4b360efe813fde4017e6e7fb8a7e"
+          "sha256": "665f3e75077f1b0a25a9d6a9a2b5c07c1b4162b847fb2eeaa62cb0cd539e4787"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -629,12 +629,12 @@
     },
     {
       "id": "strong-components",
-      "caseIds": ["ordinary:base-ui-strong-form-controls"],
-      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, and mutate registries held in state.",
-      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, and Octane's useLayoutEffect.",
+      "caseIds": ["ordinary:base-ui-strong-form-controls", "ordinary:base-ui-strong-number-field"],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect.",
       "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
       "classification": "rendering",
-      "consumerImpact": "Form controls render the same output. Errors and the avatar fallback follow their props in the same render, and native inputs hydrate without suppressed diagnostics.",
+      "consumerImpact": "Form controls render the same output. Errors, the avatar fallback, and NumberField's text follow their sources in the same render, and native inputs hydrate without suppressed diagnostics.",
       "migrationGuidance": "No change for consumers.",
       "owner": "@octanejs/base-ui",
       "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
@@ -644,7 +644,14 @@
           "path": "packages/base-ui/tests/hydration.test.ts",
           "testName": "hydrates native form inputs whose checked state the browser restored",
           "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored",
-          "sha256": "7eb97e1e4cbadea73938787735a525e8a627ebe2f9b509eb541c67e0e01545aa"
+          "sha256": "e655dd2958eb0a39288624959a884304a17a78d81b735c67d7c67d94418fb413"
+        },
+        {
+          "id": "ordinary:base-ui-strong-number-field",
+          "path": "packages/base-ui/tests/number-field.test.ts",
+          "testName": "shows the controlled value again when a step after typing is ignored",
+          "fullName": "@octanejs/base-ui — NumberField native events shows the controlled value again when a step after typing is ignored",
+          "sha256": "0df47831af5e3dfc71331e4d271eb3e1c46b73e7cd8c4fbcc4a933bdf53c3ed7"
         }
       ]
     },

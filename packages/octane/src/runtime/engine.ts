@@ -1647,7 +1647,7 @@ export function commitRootRenders(): void {
 				const split = refAttachQueue.length;
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
-				if (COMMIT_WORK && split > refsAt) placeCommitRefs(refsAt, split);
+				if (REF_ATTACH_DRIVER && split > refsAt) placeCommitRefs(refsAt, split);
 				if (
 					PRESENTATION_HYDRATION_DRIVER &&
 					owner.bindingLeases !== undefined &&
@@ -2326,7 +2326,10 @@ export function scheduleTransitionTask(): void {
 		if (transitionTask !== id) return;
 		TRANSITION_TASK_ACTIVE = true;
 		try {
-			if (WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
+			)
 				retryWokenTransitions();
 			adoptTransitionQueue(true);
 			flush();
@@ -2349,12 +2352,15 @@ export function adoptTransitionQueue(drain?: boolean): void {
 	TRANSITION_QUEUE.length = 0;
 	// Rendered-cue marks only matter while their blocks wait; release the blocks.
 	RENDERED_CUES.length = 0;
-	if (TRANSITION_FALLS.length !== 0) {
-		if (drain === true) TRANSITION_ROOT_DRIVER!.armFalls();
+	if (TRANSITION_ROOT_DRIVER && TRANSITION_FALLS.length !== 0) {
+		if (drain === true) TRANSITION_ROOT_DRIVER.armFalls();
 		else scheduleTransitionTask();
 	}
 	// Woken holds retry in a task of their own, after this drain's commit.
-	if (WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
+	)
 		scheduleTransitionTask();
 }
 

@@ -60,15 +60,15 @@ let live = 0;
 let reprepareCommittedDepth = 0;
 let reprepareBatch: object | undefined;
 
-let pendingForkDerived: typeof forkDerived | undefined;
-let pendingEnlistDerived: typeof enlistDerived | undefined;
-let pendingEnterDerived: typeof enterDerived | undefined;
-let pendingLeaveDerived: typeof leaveDerived | undefined;
-let pendingReprepareSlots: typeof reprepareSlots | undefined;
-let pendingFilterInstalls: typeof filterDerivedInstalls | undefined;
-let pendingBeforeCommit: typeof beforeDerivedCommit | undefined;
-let pendingAfterCommit: typeof afterDerivedCommit | undefined;
-let pendingPropagateDerived: typeof propagateDerived | undefined;
+let pendingForkDerived: typeof forkDerived | null = null;
+let pendingEnlistDerived: typeof enlistDerived | null = null;
+let pendingEnterDerived: typeof enterDerived | null = null;
+let pendingLeaveDerived: typeof leaveDerived | null = null;
+let pendingReprepareSlots: typeof reprepareSlots | null = null;
+let pendingFilterInstalls: typeof filterDerivedInstalls | null = null;
+let pendingBeforeCommit: typeof beforeDerivedCommit | null = null;
+let pendingAfterCommit: typeof afterDerivedCommit | null = null;
+let pendingPropagateDerived: typeof propagateDerived | null = null;
 
 /**
  * Installed when derived or resource cells exist (or in `octane-islands`
@@ -77,7 +77,7 @@ let pendingPropagateDerived: typeof propagateDerived | undefined;
  * promotion.
  */
 export function installPendingDerived(): void {
-	if (pendingForkDerived !== undefined) return;
+	if (pendingForkDerived !== null) return;
 	pendingForkDerived = forkDerived;
 	pendingEnlistDerived = enlistDerived;
 	pendingEnterDerived = enterDerived;

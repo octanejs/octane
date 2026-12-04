@@ -536,7 +536,9 @@ export function claimWarmMemoRecord(
  * Return only those concrete occurrences to their existing warm queue. Live
  * siblings retain consumed records; ordinary unmount never calls this helper.
  */
-export function retainDiscardedWarmMemos(scope: Scope): void {
+// Named function expression so self-recursion alone cannot keep it when
+// WARM_EVER folds away.
+export const retainDiscardedWarmMemos = function retainDiscardedWarmMemos(scope: Scope): void {
 	if (!WARM_EVER) return;
 	if (scope.hooks !== null) {
 		for (const candidate of scope.hooks.values()) {
@@ -551,7 +553,7 @@ export function retainDiscardedWarmMemos(scope: Scope): void {
 		}
 	}
 	forEachSubtreeChild(scope, retainDiscardedWarmMemos);
-}
+};
 
 export function blockIsAncestor(ancestor: Block, block: Block): boolean {
 	for (let current: Block | null = block; current !== null; current = current.parentBlock) {
