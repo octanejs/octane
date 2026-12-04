@@ -42,7 +42,8 @@ export function useNumberFieldStepperButton(
 	} = componentProps;
 
 	const {
-		allowInputSyncRef,
+		getAllowInputSync,
+		setAllowInputSync,
 		formatOptionsRef,
 		getStepAmount,
 		id,
@@ -69,8 +70,8 @@ export function useNumberFieldStepperButton(
 		: REASONS.decrementPress;
 
 	function commitValue(nativeEvent: MouseEvent) {
-		const shouldCommitInputValue = !allowInputSyncRef.current;
-		allowInputSyncRef.current = true;
+		const shouldCommitInputValue = !getAllowInputSync();
+		setAllowInputSync(true);
 
 		if (!shouldCommitInputValue) {
 			// The input is already synced, so step from the authoritative numeric value rather than

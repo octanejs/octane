@@ -402,7 +402,11 @@ export function publishTransitionHookBatch(batch: TransitionActionBatch): void {
 	}
 }
 
-export function finishTransitionHookBatch(batch: TransitionActionBatch): void {
+// Named function expression so self-recursion alone cannot keep it when
+// TRANSITION_ROOT_DRIVER folds away.
+export const finishTransitionHookBatch = function finishTransitionHookBatch(
+	batch: TransitionActionBatch,
+): void {
 	if (!batch.workComplete || batch.pendingActions !== 0 || (batch.pendingHolds ?? 0) !== 0) return;
 	// An entangled batch finishes with the batch it joined.
 	if (batch.merged !== null && !rootTransitionBatch(batch).finished) return;
@@ -413,7 +417,7 @@ export function finishTransitionHookBatch(batch: TransitionActionBatch): void {
 	if (members !== null)
 		for (let i = 0; i < members.length; i++) finishTransitionHookBatch(members[i]);
 	settleTransitionSignals(batch);
-}
+};
 
 /**
  * A hold keeps its batches' hooks pending. While it `suspends`, it also keeps

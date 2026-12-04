@@ -14,6 +14,7 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
+	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	DEOPT_REF_DETACH,
@@ -812,7 +813,13 @@ export function detachDeoptTreeRefs(
  * blocks stay alive in either case. Both boundaries cycle refs separately from
  * their effect cleanup walk.
  */
-export function deactivateScope(scope: Scope, disconnectPassive: boolean = true): void {
+// Named function expression so self-recursion alone cannot keep it when
+// EFFECT_HOOKS folds away.
+export const deactivateScope = function deactivateScope(
+	scope: Scope,
+	disconnectPassive: boolean = true,
+): void {
+	if (!EFFECT_HOOKS) return;
 	const effects = scope.effectSlots;
 	if (effects !== null) {
 		for (let index = 0; index < effects.length; index++) {
@@ -862,4 +869,4 @@ export function deactivateScope(scope: Scope, disconnectPassive: boolean = true)
 		}
 	}
 	forEachSubtreeChild(scope, (child) => deactivateScope(child, disconnectPassive));
-}
+};
