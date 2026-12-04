@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { createServer, resolveConfig } from 'vite';
-import type { RenderBuiltAssetUrl, UserConfig } from 'vite';
+import type { InlineConfig, RenderBuiltAssetUrl, UserConfig } from 'vite';
 import { octane, isViteOwnedUrl, resolveOctaneConfig, RenderRoute } from '../src/index.js';
 import { RESOLVED_ADAPTER_BROWSER_STUB_ID } from '../src/project-codegen.js';
 import { createClientAssetMap } from '../src/client-assets.js';
@@ -696,6 +696,25 @@ export default { compiler: { renderers } };
 		expect(
 			(await config({}, { command: 'serve', mode: 'production', isPreview: true })).appType,
 		).toBe(undefined);
+	});
+
+	it('configures SSR dependencies only when the Vite build has an SSR environment', async () => {
+		const config: InlineConfig = {
+			root: PKG_ROOT,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: octane(),
+		};
+		const workerBuild = await resolveConfig(
+			{ ...config, environments: { worker: { consumer: 'server' } }, builder: {} },
+			'build',
+		);
+		expect(Object.keys(workerBuild.environments).sort()).toEqual(['client', 'worker']);
+
+		const ssrBuild = await resolveConfig({ ...config, build: { ssr: 'entry.ts' } }, 'build');
+		expect(ssrBuild.environments.ssr.resolve.noExternal).toEqual(
+			expect.arrayContaining(['octane', 'octane/compiler']),
+		);
 	});
 
 	it('keeps routed production chunk URLs independent of the document base', async () => {
