@@ -35,6 +35,7 @@ import {
 	error as collectCompileError,
 	TSRX_ERRORS,
 } from '@tsrx/core';
+import { assertNoBareHoles } from './bare-holes.js';
 import { mapArmExits } from './arm-exits.js';
 import { collectDescriptorChildrenBindings, soleRenderPropChild } from './descriptor-lowering.js';
 import { buildFatSegments, decodeSourceMappings } from './fat-segments.js';
@@ -699,6 +700,7 @@ export function compileToVolarMappings(source, filename, options) {
 		errors,
 		comments,
 	});
+	assertNoBareHoles(ast, source, filename, errors);
 	const rendererConfig = normalizeRendererConfig(options?.renderers);
 	const renderer = resolveRendererForFile(rendererConfig, filename ?? 'untitled.tsrx');
 	const strongAnalysis =
