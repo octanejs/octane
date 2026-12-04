@@ -1302,6 +1302,7 @@ export function reportListenerError(err: unknown): void {
 }
 
 function finishCaptureDispatch(event: Event, type: DelegatedEventType): void {
+	if (!CONTROLLED_RESTORE_DRIVER) return;
 	if (!event.bubbles || event.cancelBubble || (type.flags & EVENT_BUBBLE) === 0) {
 		if (event.bubbles && (type.flags & EVENT_BUBBLE) !== 0 && CONTROLLED_RESTORE_DRIVER)
 			CONTROLLED_RESTORE_DRIVER.enqueue(event, type);

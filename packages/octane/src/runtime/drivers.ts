@@ -14,10 +14,13 @@ import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	type NativeReadDriver,
-	type NativeReadRefTracker,
+	type NativeReadPublications,
+	attachClientNativeReadWitnesses,
 	createNativeReadDriver,
+	createNativeReadPublications,
 	createNativeReadRefTracker,
 } from '../signals/native-read-client.js';
+import type { NativeReadWitnessController } from '../signals/native-read-collector.js';
 import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
@@ -509,6 +512,9 @@ export function installPassiveEffectDrivers(): void {
 // Alien graph, consumer maps, callbacks, or per-Scope fields are allocated by
 // the default runtime.
 export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
+let NATIVE_READ_PUBLICATIONS_FACTORY: (() => NativeReadPublications) | null = null;
+export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
+export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
@@ -847,7 +853,13 @@ export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (!potentialOnly) enableSignalDocument(abi);
 }
 
-let nativeReadRefTracker: NativeReadRefTracker | null = null;
+export function ensureNativeReadPublications(): NativeReadPublications {
+	return (NATIVE_READ_PUBLICATIONS ??= NATIVE_READ_PUBLICATIONS_FACTORY!());
+}
+
+export function ensureNativeReadWitnesses(): NativeReadWitnessController {
+	return (NATIVE_READ_WITNESSES ??= attachClientNativeReadWitnesses(ensureNativeReadDriver()));
+}
 
 export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
@@ -862,6 +874,23 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		upgrade: upgradeTransitionBlock,
 	};
 	registerSignalDeclarationStage(currentSignalDeclarationStage);
+	// Installed through this factory so signal-free esbuild bundles never pull
+	// publication or deferred-ref helpers from acceptNativeCapture/drainRefAttaches.
+	NATIVE_READ_PUBLICATIONS_FACTORY ??= () =>
+		COMMIT_WORK
+			? createNativeReadPublications(() =>
+					REF_ATTACH_DRIVER
+						? createNativeReadRefTracker({
+								replayRefs: (capture, owner) =>
+									replayNativeUnpublishedRefs(
+										capture as OffscreenCapture,
+										owner as RootRenderOwner,
+									),
+								refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
+							})
+						: null,
+				)
+			: null!;
 	NATIVE_READ_DRIVER = createNativeReadDriver({
 		capture: () => WIP_CAPTURE,
 		cleanup: registerHookCleanup,
@@ -869,16 +898,6 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		suspended: (block, reads) => {
 			if (ROOT_SUSPENSE) retainNativeRetryReads(block, reads);
 		},
-		refs: (create) =>
-			REF_ATTACH_DRIVER
-				? create
-					? (nativeReadRefTracker ??= createNativeReadRefTracker({
-							replayRefs: (capture, owner) =>
-								replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
-							refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
-						}))
-					: nativeReadRefTracker
-				: null,
 	});
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__devtoolsSetNativeReadInspector(inspectNativeReadScope);
@@ -950,9 +969,9 @@ export function queueRefAttach(scope: Scope, ref: any, el: Element | FragmentIns
 		op: transaction !== null ? transaction.ops.length : COMMIT_OP,
 	};
 	(WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue).push(entry);
-	if (WIP_CAPTURE === null && NATIVE_READ_DRIVER) {
+	if (WIP_CAPTURE === null && NATIVE_READ_PUBLICATIONS) {
 		const owner = scope.block.idState.renderOwner;
-		if (owner !== undefined) NATIVE_READ_DRIVER.stampQueuedPublication(owner, entry);
+		if (owner !== undefined) NATIVE_READ_PUBLICATIONS.stampQueuedPublication(owner, entry);
 	}
 }
 // Only manual-slot provider invocations install this capability. Ordinary custom

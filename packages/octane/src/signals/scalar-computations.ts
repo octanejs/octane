@@ -15,9 +15,9 @@ import {
 	reevaluateNode,
 	refreshNode,
 	releaseDeclarationView,
+	ScopedNode,
 	signalBatch,
 	untrack,
-	type ScopedNode,
 } from './graph.js';
 import { isThenable } from './handle-protocol.js';
 import { REACTIVE_SLOW } from './graph-flags.js';
@@ -102,7 +102,7 @@ class ScalarBinding<T>
 		// The render already evaluated this computation against the same inputs.
 		const unchanged = probed?.compute === compute && readsMatch(this.node, probed.reads);
 		// A pending shadow may still cache the superseded declaration's result.
-		const shadow = this.node.pending?.shadow;
+		const shadow = ScopedNode.pendingSlotOf(this.node)?.shadow;
 		if (unchanged && shadow === undefined) return;
 		signalBatch(() => {
 			if (shadow !== undefined) invalidateNode(shadow);
@@ -222,7 +222,7 @@ function acceptScalarView<T>(this: ScalarBinding<T>, node: ScopedNode, sequence:
 	this.compute = view.binding.compute;
 	this.sequence = sequence;
 	signalBatch(() => {
-		const shadow = this.node.pending?.shadow;
+		const shadow = ScopedNode.pendingSlotOf(this.node)?.shadow;
 		if (shadow !== undefined) invalidateNode(shadow);
 		promoteDeclarationView(node, this.node);
 	});

@@ -23,6 +23,7 @@ import {
 	refreshNode,
 	releaseDeclarationView,
 	releaseRetention,
+	setNodeRetryRequest,
 	signalBatch,
 	untrack,
 	untrackCommitted,
@@ -584,7 +585,7 @@ export class ResourceBinding<T = any> extends RedeclarableBinding<Describe<T>> {
 				? this.compute()
 				: pending(() => this.compute());
 		};
-		node.retryRequest = (options) => this.retry(options);
+		setNodeRetryRequest(node, (options) => this.retry(options));
 	}
 
 	request(describe = this.describe!): Request<T> | typeof skip {

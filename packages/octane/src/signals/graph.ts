@@ -261,19 +261,6 @@ let effectIndex = 0;
 let effectLength = 0;
 /** The notices of retiring owners still in the queue, so observers that share one queue it once. */
 const queuedNotices = new Set<() => void>();
-
-function enqueue(work: ScopedNode | SignalObserver): void {
-	if (work.queuedAt !== 0) return;
-	queue[queueLength] = work;
-	work.queuedAt = ++queueLength;
-}
-
-function dequeue(work: ScopedNode | SignalObserver): void {
-	const at = work.queuedAt;
-	if (at === 0) return;
-	queue[at - 1] = undefined;
-	work.queuedAt = 0;
-}
 const settledThrown = new WeakSet<object>();
 const noActivity = {};
 const retainedOwners = new WeakMap<ScopedNode, ReadonlySet<GraphOwner>>();
@@ -360,6 +347,37 @@ export function stopScopeEffects(ring: EffectNode): void {
 	if (effectDriver) effectDriver.stopRing(ring);
 }
 
+// Below `derivedRefresh` so writable-only bundles fold ScopedNode queue access.
+function enqueue(work: ScopedNode | SignalObserver): void {
+	if (derivedRefresh && !(work.flags & REACTIVE_OBSERVER)) {
+		const node = work as ScopedNode;
+		if (getNodeQueuedAt(node) !== 0) return;
+		queue[queueLength] = node;
+		setNodeQueuedAt(node, ++queueLength);
+		return;
+	}
+	const observer = work as SignalObserver;
+	if (observer.queuedAt !== 0) return;
+	queue[queueLength] = observer;
+	observer.queuedAt = ++queueLength;
+}
+
+function dequeue(work: ScopedNode | SignalObserver): void {
+	if (derivedRefresh && !(work.flags & REACTIVE_OBSERVER)) {
+		const node = work as ScopedNode;
+		const at = getNodeQueuedAt(node);
+		if (at === 0) return;
+		queue[at - 1] = undefined;
+		setNodeQueuedAt(node, 0);
+		return;
+	}
+	const observer = work as SignalObserver;
+	const at = observer.queuedAt;
+	if (at === 0) return;
+	queue[at - 1] = undefined;
+	observer.queuedAt = 0;
+}
+
 // Small enough that propagate, which calls it per watched node, still inlines into a write.
 function notifyNode(node: ReactiveNode, flags: ReactiveFlags): void {
 	if (effectDriver && flags & REACTIVE_EFFECT) effectDriver.queue(node as EffectNode);
@@ -369,21 +387,21 @@ function notifyNode(node: ReactiveNode, flags: ReactiveFlags): void {
 
 function notifyScoped(node: ScopedNode): void {
 	node.revision++;
-	const wakeup = node.wakeup;
+	const wakeup = getNodeWakeup(node);
 	if (wakeup !== undefined) {
 		wakeup.resolve();
-		node.wakeup = undefined;
+		setNodeWakeup(node, undefined);
 	}
 	if (retirement) retireState(node);
 	node.owner.trace('invalidate', node);
-	if (node.invalidateAttempt) {
+	const attempt = getNodeInvalidateAttempt(node);
+	if (attempt) {
 		if (candidateHooks.defer) {
-			const invalidate = node.invalidateAttempt;
 			queue[queueLength++] = () => {
 				// An accepted read can already have replaced this producer.
-				if (node.invalidateAttempt === invalidate) invalidate();
+				if (getNodeInvalidateAttempt(node) === attempt) attempt();
 			};
-		} else node.invalidateAttempt();
+		} else attempt();
 		enqueue(node);
 	} else if (node.kind === 'async') enqueue(node);
 }
@@ -487,7 +505,7 @@ function attachLink(newLink: Link, prevSub: Link | undefined): void {
 	const { dep, sub } = newLink;
 	dep.subsTail = newLink;
 	newLink.prevSub = prevSub;
-	if (!prevSub && dep.flags & REACTIVE_KEYLESS_CELL) {
+	if (plainCellReady && !prevSub && dep.flags & REACTIVE_KEYLESS_CELL) {
 		const cell = dep as PlainCell;
 		(cell.owner.heldCells ??= new Set()).add(cell);
 	}
@@ -530,7 +548,7 @@ function detachLink(link: Link, sub: ReactiveNode): void {
 	} else {
 		// Scopes retain their producers independently of subscriber count.
 		dep.subs = nextSub;
-		if (nextSub === undefined && dep.flags & REACTIVE_KEYLESS_CELL) {
+		if (plainCellReady && nextSub === undefined && dep.flags & REACTIVE_KEYLESS_CELL) {
 			const cell = dep as PlainCell;
 			cell.owner.heldCells?.delete(cell);
 		}
@@ -917,7 +935,7 @@ function drain(): void {
 				(work as SignalObserver).queuedAt = 0;
 				runObserver(work as SignalObserver);
 			} else if (derivedRefresh) {
-				(work as ScopedNode).queuedAt = 0;
+				setNodeQueuedAt(work as ScopedNode, 0);
 				if (!(work as ScopedNode).owner.retired) derivedRefresh(work as ScopedNode);
 			}
 		}
@@ -1123,10 +1141,10 @@ export function releaseRetention(node: ScopedNode): void {
  * and ready, with no waiter and no owners.
  */
 function retireState(node: ScopedNode): void {
-	node.storedState?.resolveWaiting?.();
+	getStoredState(node)?.resolveWaiting?.();
 	node.valueOnly = false;
 	node.flags = (node.flags & ~REACTIVE_VALUE_ONLY) | REACTIVE_DIRTY;
-	node.storedState = retirement;
+	setStoredState(node, retirement);
 	releaseRetention(node);
 }
 
@@ -1282,16 +1300,14 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	 */
 	#cold: ColdState<T> | undefined;
 
-	/** Allocate cold storage on demand without installing a private-method brand on instances. */
-	private static warmCold<T>(node: ScopedNode<T>): ColdState<T> {
-		return node.#cold ?? (node.#cold = new ColdState<T>());
+	/** Read cold storage without allocating or installing a private-method brand on instances. */
+	static coldOf<T>(node: ScopedNode<T>): ColdState<T> | undefined {
+		return node.#cold;
 	}
 
-	/** Forget the stored states, which a plain node has none of. */
-	dropStoredStates(): void {
-		const cold = this.#cold;
-		if (cold !== undefined) cold.storedState = cold.storedLastState = undefined;
-		this.flags &= ~REACTIVE_STORED_STATE;
+	/** Allocate cold storage on demand without installing a private-method brand on instances. */
+	static warmCold<T>(node: ScopedNode<T>): ColdState<T> {
+		return node.#cold ?? (node.#cold = new ColdState<T>());
 	}
 
 	/** Tear down cold state during owner retirement without allocating one for plain nodes. */
@@ -1321,100 +1337,9 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 		return (this.flags & REACTIVE_RECURSED_CHECK) !== 0;
 	}
 
-	get storedState(): NodeState<T> | undefined {
-		return this.#cold?.storedState;
-	}
-	set storedState(state: NodeState<T> | undefined) {
-		if (state !== undefined) {
-			ScopedNode.warmCold(this).storedState = state;
-			this.flags |= REACTIVE_STORED_STATE;
-		} else {
-			const cold = this.#cold;
-			if (cold !== undefined) {
-				cold.storedState = undefined;
-				if (cold.storedLastState === undefined) this.flags &= ~REACTIVE_STORED_STATE;
-			}
-		}
-	}
-
-	get storedLastState(): NodeState<T> | undefined {
-		return this.#cold?.storedLastState;
-	}
-	set storedLastState(state: NodeState<T> | undefined) {
-		if (state !== undefined) {
-			ScopedNode.warmCold(this).storedLastState = state;
-			this.flags |= REACTIVE_STORED_STATE;
-		} else {
-			const cold = this.#cold;
-			if (cold !== undefined) {
-				cold.storedLastState = undefined;
-				if (cold.storedState === undefined) this.flags &= ~REACTIVE_STORED_STATE;
-			}
-		}
-	}
-
-	/** This node's place in the batch's queue, counted from one; zero when it is not queued. */
-	get queuedAt(): number {
-		return this.#cold?.queuedAt ?? 0;
-	}
-	set queuedAt(at: number) {
-		if (at !== 0) ScopedNode.warmCold(this).queuedAt = at;
-		else if (this.#cold !== undefined) this.#cold.queuedAt = 0;
-	}
-
-	get invalidateAttempt(): (() => void) | undefined {
-		return this.#cold?.invalidateAttempt;
-	}
-	set invalidateAttempt(invalidate: (() => void) | undefined) {
-		if (invalidate !== undefined) ScopedNode.warmCold(this).invalidateAttempt = invalidate;
-		else if (this.#cold !== undefined) this.#cold.invalidateAttempt = undefined;
-	}
-
-	get wakeup(): Wakeup | undefined {
-		return this.#cold?.wakeup;
-	}
-	set wakeup(wakeup: Wakeup | undefined) {
-		if (wakeup !== undefined) ScopedNode.warmCold(this).wakeup = wakeup;
-		else if (this.#cold !== undefined) this.#cold.wakeup = undefined;
-	}
-
-	get nativeSource(): NativeReadSource | undefined {
-		return this.#cold?.nativeSource;
-	}
-
-	get nativeLatestSource(): NativeReadSource | undefined {
-		return this.#cold?.nativeLatestSource;
-	}
-
-	/** A resource's retry. */
-	get retryRequest(): ((options?: { pending?: boolean }) => void) | undefined {
-		return this.#cold?.retryRequest;
-	}
-	set retryRequest(retry: ((options?: { pending?: boolean }) => void) | undefined) {
-		if (retry !== undefined) ScopedNode.warmCold(this).retryRequest = retry;
-		else if (this.#cold !== undefined) this.#cold.retryRequest = undefined;
-	}
-
-	/**
-	 * The node's state inside a transition that has not committed (pending.ts),
-	 * or, on that slot's private shadow node, the slot it presents.
-	 */
-	get pending(): PendingSlotLike | undefined {
-		return this.#cold?.pending;
-	}
-	set pending(slot: PendingSlotLike | undefined) {
-		if (slot !== undefined) {
-			ScopedNode.warmCold(this).pending = slot;
-			this.flags |= REACTIVE_HAS_PENDING;
-		} else {
-			if (this.#cold !== undefined) this.#cold.pending = undefined;
-			this.flags &= ~REACTIVE_HAS_PENDING;
-		}
-	}
-
 	get state(): NodeState<T> | undefined {
-		if (this.valueOnly && this.storedState === undefined) this.buildState();
-		const stored = this.storedState;
+		if (this.valueOnly && this.#cold?.storedState === undefined) this.buildState();
+		const stored = this.#cold?.storedState;
 		if (stored !== undefined) return stored;
 		return this.owner.retired
 			? ({ snapshot: new RetiredSnapshot(this.owner.scopeKey) } as unknown as NodeState<T>)
@@ -1423,16 +1348,16 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 
 	set state(state: NodeState<T> | undefined) {
 		if (this.valueOnly) this.storeStates();
-		this.storedState = state;
+		setStoredState(this, state);
 	}
 
 	get lastState(): NodeState<T> | undefined {
-		return this.valueOnly ? this.state : this.storedLastState;
+		return this.valueOnly ? this.state : this.#cold?.storedLastState;
 	}
 
 	set lastState(state: NodeState<T> | undefined) {
 		if (this.valueOnly) this.storeStates();
-		this.storedLastState = state;
+		setStoredLastState(this, state);
 	}
 
 	private buildState(): void {
@@ -1443,15 +1368,16 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 
 	/** Leave value-only: the built states become ordinary stored states. */
 	private storeStates(): void {
-		if (this.storedState === undefined) this.buildState();
+		if (this.#cold?.storedState === undefined) this.buildState();
 		this.valueOnly = false;
 		this.flags &= ~REACTIVE_VALUE_ONLY;
 	}
 
 	retry(options?: { pending?: boolean }): void {
 		assertAlive(this.owner);
-		if (this.retryRequest === undefined) throw new TypeError(formatClientError(163));
-		this.retryRequest(options);
+		const retryRequest = this.#cold?.retryRequest;
+		if (retryRequest === undefined) throw new TypeError(formatClientError(163));
+		retryRequest(options);
 	}
 
 	/** This node's native read channel for `read`, created on first use. */
@@ -1460,11 +1386,6 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 		if (read === 'value') return (cold.nativeSource ??= createNativeSource(this, read));
 		if (read === 'latest') return (cold.nativeLatestSource ??= createNativeSource(this, read));
 		return (cold.nativeSnapshotSource ??= createNativeSource(this, read));
-	}
-
-	/** The existing snapshot channel, without creating one during transition cleanup. */
-	get nativeSnapshotSource(): NativeReadSource | undefined {
-		return this.#cold?.nativeSnapshotSource;
 	}
 
 	constructor(owner: GraphOwner, key: string, kind: 'signal' | 'derived' | 'async') {
@@ -1572,7 +1493,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 			// update that leaves committed state equal. A transaction records the
 			// pending value first, and its rollback puts that back rather than
 			// rebasing again.
-			const slot = this.pending;
+			const slot = pending ? ScopedNode.pendingSlotOf(this) : undefined;
 			if (slot !== undefined && restoring !== ROLLING_BACK) {
 				if (journal && !journal.has(slot))
 					journal.add(slot, strictValue(refreshNode(slot.shadow!), this.key));
@@ -1613,6 +1534,94 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	}
 }
 
+// Standalone cold-state helpers so writable-only bundles tree-shake unused
+// derived, query, wakeup, and transition fields off ScopedNode.prototype, while
+// reading through `keyed.Node` so keyless-only bundles still drop ScopedNode.
+function coldOf<T>(node: ScopedNode<T>): ColdState<T> | undefined {
+	return keyed!.Node.coldOf(node);
+}
+function warmCold<T>(node: ScopedNode<T>): ColdState<T> {
+	return keyed!.Node.warmCold(node);
+}
+function getStoredState<T>(node: ScopedNode<T>): NodeState<T> | undefined {
+	return coldOf(node)?.storedState;
+}
+function setStoredState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void {
+	if (state !== undefined) {
+		warmCold(node).storedState = state;
+		node.flags |= REACTIVE_STORED_STATE;
+	} else {
+		const cold = coldOf(node);
+		if (cold !== undefined) {
+			cold.storedState = undefined;
+			if (cold.storedLastState === undefined) node.flags &= ~REACTIVE_STORED_STATE;
+		}
+	}
+}
+function getStoredLastState<T>(node: ScopedNode<T>): NodeState<T> | undefined {
+	return coldOf(node)?.storedLastState;
+}
+function setStoredLastState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void {
+	if (state !== undefined) {
+		warmCold(node).storedLastState = state;
+		node.flags |= REACTIVE_STORED_STATE;
+	} else {
+		const cold = coldOf(node);
+		if (cold !== undefined) {
+			cold.storedLastState = undefined;
+			if (cold.storedState === undefined) node.flags &= ~REACTIVE_STORED_STATE;
+		}
+	}
+}
+function dropStoredStates(node: ScopedNode): void {
+	const cold = coldOf(node);
+	if (cold !== undefined) cold.storedState = cold.storedLastState = undefined;
+	node.flags &= ~REACTIVE_STORED_STATE;
+}
+function getNodeQueuedAt(node: ScopedNode): number {
+	return coldOf(node)?.queuedAt ?? 0;
+}
+function setNodeQueuedAt(node: ScopedNode, at: number): void {
+	if (at !== 0) warmCold(node).queuedAt = at;
+	else {
+		const cold = coldOf(node);
+		if (cold !== undefined) cold.queuedAt = 0;
+	}
+}
+function getNodeInvalidateAttempt(node: ScopedNode): (() => void) | undefined {
+	return coldOf(node)?.invalidateAttempt;
+}
+export function setNodeInvalidateAttempt(
+	node: ScopedNode,
+	invalidate: (() => void) | undefined,
+): void {
+	if (invalidate !== undefined) warmCold(node).invalidateAttempt = invalidate;
+	else {
+		const cold = coldOf(node);
+		if (cold !== undefined) cold.invalidateAttempt = undefined;
+	}
+}
+function getNodeWakeup(node: ScopedNode): Wakeup | undefined {
+	return coldOf(node)?.wakeup;
+}
+function setNodeWakeup(node: ScopedNode, wakeup: Wakeup | undefined): void {
+	if (wakeup !== undefined) warmCold(node).wakeup = wakeup;
+	else {
+		const cold = coldOf(node);
+		if (cold !== undefined) cold.wakeup = undefined;
+	}
+}
+export function setNodeRetryRequest(
+	node: ScopedNode,
+	retry: ((options?: { pending?: boolean }) => void) | undefined,
+): void {
+	if (retry !== undefined) warmCold(node).retryRequest = retry;
+	else {
+		const cold = coldOf(node);
+		if (cold !== undefined) cold.retryRequest = undefined;
+	}
+}
+
 // Capture these alongside the class, before a caller can replace a public
 // read and later load a separately compiled hydration consumer.
 export const hasScopedNodeBrand = /* @__PURE__ */ (() => ScopedNode.hasNativeBrand)();
@@ -1649,9 +1658,10 @@ export function inspectNativeNode(node: ScopedNode, read: SignalReadMode): Nativ
 }
 
 function createNativeSource(node: ScopedNode, read: SignalReadMode): NativeReadSource {
-	const pending = node.pending;
-	if (pendingSignals && pending !== undefined && pending.shadow === node)
-		return pendingSignals.source(node, read);
+	if (pendingSignals) {
+		const pending = keyed!.Node.pendingSlotOf(node);
+		if (pending !== undefined && pending.shadow === node) return pendingSignals.source(node, read);
+	}
 	return new GraphReadSource(node, read, declarationViews ? declarationViews.get(node) : undefined);
 }
 
@@ -1886,7 +1896,7 @@ export function initializeValue<T>(node: ScopedNode<T>, value: T): void {
 /** commitState(node, readyState(value)) for a value-only node: no state to settle. */
 function storeValue(node: ScopedNode, value: unknown): void {
 	node.last = value;
-	if (node.flags & REACTIVE_STORED_STATE) node.dropStoredStates();
+	if (node.flags & REACTIVE_STORED_STATE) dropStoredStates(node);
 	node.revision++;
 }
 
@@ -1894,7 +1904,7 @@ function storeValue(node: ScopedNode, value: unknown): void {
 function dropStates(node: ScopedNode): void {
 	node.valueOnly = true;
 	node.flags |= REACTIVE_VALUE_ONLY;
-	if (node.flags & REACTIVE_STORED_STATE) node.dropStoredStates();
+	if (node.flags & REACTIVE_STORED_STATE) dropStoredStates(node);
 }
 
 /** publishNode(node, readyState(value)) for a writable cell, which stays value-only. */
@@ -2081,7 +2091,11 @@ function evaluate(node: ScopedNode, stabilizing?: boolean): boolean {
 /** What a computation that threw leaves: pending on a thenable, failed on anything else. */
 function thrownState(node: ScopedNode, error: unknown): NodeState {
 	if (!isThenable(error)) return errorState(error);
-	const wakeup = !node.wakeup || node.wakeup.settled ? (node.wakeup = createWakeup()) : node.wakeup;
+	let wakeup = getNodeWakeup(node);
+	if (!wakeup || wakeup.settled) {
+		wakeup = createWakeup();
+		setNodeWakeup(node, wakeup);
+	}
 	// The thenable retains the node only while the node waits on it.
 	wakeup.node = node;
 	if (wakeup.thrown !== error) {
@@ -2137,7 +2151,7 @@ export function equalComputedValue<T>(
 /** A keyed node's ready value, or NO_FAILURE when it has none. */
 function readyValueOf(node: ScopedNode): unknown {
 	if (node.valueOnly) return node.last;
-	const snapshot = node.storedState?.snapshot;
+	const snapshot = getStoredState(node)?.snapshot;
 	return snapshot?.status === 'ready' ? snapshot.value : NO_FAILURE;
 }
 
@@ -2204,7 +2218,7 @@ function updatePlain(node: ScopedNode, stabilizing?: boolean): boolean {
 				node.last = value;
 				node.revision++;
 				let nextFlags = flags | REACTIVE_VALUE_ONLY;
-				if (node.wakeup === undefined && node.owner.traceLimit === 0)
+				if (getNodeWakeup(node) === undefined && node.owner.traceLimit === 0)
 					nextFlags &= ~REACTIVE_WATCHING;
 				node.flags = nextFlags;
 				return true;
@@ -2245,7 +2259,7 @@ function settlePlain(
 	// without telling it (notifyNode), and its native readers learn that it may
 	// have changed from its flags (GraphReadSource.getVersion). A waiter or a trace
 	// still needs telling.
-	if (node.valueOnly && node.wakeup === undefined && node.owner.traceLimit === 0)
+	if (node.valueOnly && getNodeWakeup(node) === undefined && node.owner.traceLimit === 0)
 		node.flags &= ~REACTIVE_WATCHING;
 	return changed;
 }
@@ -2283,11 +2297,11 @@ function settle(node: ScopedNode, next: NodeState, owners: Set<GraphOwner> | und
 		const value = plainValue;
 		plainValue = undefined;
 		// A first result, like a value-only node's, has no stored state to settle.
-		if (plain && (node.valueOnly || node.storedState === undefined)) {
+		if (plain && (node.valueOnly || getStoredState(node) === undefined)) {
 			if (node.valueOnly) {
 				if (Object.is(node.last, value)) return false;
 			} else {
-				if (node.storedLastState?.owners) releaseRetainedOwners(node);
+				if (getStoredLastState(node)?.owners) releaseRetainedOwners(node);
 				node.valueOnly = true;
 				node.flags |= REACTIVE_VALUE_ONLY;
 				node.hasLast = true;
@@ -2366,9 +2380,10 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 	if (next.snapshot.status !== 'pending') previous?.resolveWaiting?.();
 	// A node waits on its wakeup only while its state presents it; a thenable it
 	// threw earlier no longer decides its value. Readers of that read look again.
-	if (node.wakeup && next.waiting !== node.wakeup.promise) {
-		node.wakeup.resolve();
-		node.wakeup = undefined;
+	const wakeup = derivedRefresh ? getNodeWakeup(node) : undefined;
+	if (wakeup && next.waiting !== wakeup.promise) {
+		wakeup.resolve();
+		setNodeWakeup(node, undefined);
 	}
 }
 
@@ -2384,8 +2399,10 @@ export function publishNode<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 export function invalidateNode(node: ScopedNode): void {
 	node.flags |= REACTIVE_DIRTY;
 	node.revision++;
-	node.wakeup?.resolve();
-	node.wakeup = undefined;
+	if (derivedRefresh) {
+		getNodeWakeup(node)?.resolve();
+		setNodeWakeup(node, undefined);
+	}
 	if (node.subs) {
 		if (propagateSubs) propagateSubs(node.subs, executionDepth !== 0);
 		else propagateDirty(node.subs, executionDepth !== 0);
@@ -4070,13 +4087,15 @@ export function isRetiredDeclarationView(node: unknown): boolean {
 
 function retireDeclarationView(view: ScopedNode, record: DeclarationView): void {
 	record.retired = true;
-	if (pendingSignals && view.pending !== undefined) pendingSignals.drop(view.pending);
+	const pending = pendingSignals ? keyed!.Node.pendingSlotOf(view) : undefined;
+	if (pending !== undefined) pendingSignals!.drop(pending);
 	dequeue(view);
 	// A retired view never evaluates again. Its readers still wake when the
 	// thenable it threw settles, without that thenable retaining the view.
-	if (view.wakeup) view.wakeup.node = undefined;
+	const wakeup = getNodeWakeup(view);
+	if (wakeup) wakeup.node = undefined;
 	view.compute = undefined;
-	view.invalidateAttempt = undefined;
+	setNodeInvalidateAttempt(view, undefined);
 	while (view.deps) unlink(view.deps, view);
 	view.flags =
 		REACTIVE_MUTABLE | REACTIVE_WATCHING | REACTIVE_SLOW | (view.flags & REACTIVE_SCOPED_STATIC);
@@ -4105,8 +4124,8 @@ function sameViewResult(node: ScopedNode, view: ScopedNode, state: NodeState): b
 		!sameState(committed, { ...state, waiting: committed.waiting })
 	)
 		return false;
-	const previousWakeup = node.wakeup;
-	const viewWakeup = view.wakeup;
+	const previousWakeup = getNodeWakeup(node);
+	const viewWakeup = getNodeWakeup(view);
 	if (
 		!previousWakeup ||
 		!viewWakeup ||
@@ -4132,7 +4151,7 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	const state = view.state;
 	// A settled view waiter cannot represent a current pending result. Re-read
 	// the accepted definition before presenting it to committed consumers.
-	const viewWakeup = view.wakeup;
+	const viewWakeup = getNodeWakeup(view);
 	const settledPending =
 		state?.snapshot.status === 'pending' &&
 		viewWakeup !== undefined &&
@@ -4154,27 +4173,28 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	// Transfer the accepted view waiter and wake readers of the displaced state.
 	// The cell then waits on what the view's evaluation threw.
 	if (currentChanged) {
-		const previousWakeup = node.wakeup;
+		const previousWakeup = getNodeWakeup(node);
 		commitState(node, state);
 		if (state.snapshot.status === 'pending' && previousWakeup?.promise !== state.waiting) {
 			previousWakeup?.resolve();
-			node.wakeup = view.wakeup?.promise === state.waiting ? view.wakeup : undefined;
-			if (node.wakeup) {
-				view.wakeup = undefined;
-				node.wakeup.node = node;
+			const nextWakeup = viewWakeup?.promise === state.waiting ? viewWakeup : undefined;
+			setNodeWakeup(node, nextWakeup);
+			if (nextWakeup) {
+				setNodeWakeup(view, undefined);
+				nextWakeup.node = node;
 			}
 		}
 	} else if (
 		state?.snapshot.status === 'pending' &&
 		node.state?.snapshot.status === 'pending' &&
-		view.wakeup?.promise === state.waiting &&
-		node.wakeup !== view.wakeup
+		viewWakeup?.promise === state.waiting &&
+		getNodeWakeup(node) !== viewWakeup
 	) {
-		const previousWakeup = node.wakeup;
+		const previousWakeup = getNodeWakeup(node);
 		node.state = { ...state, snapshot: node.state.snapshot };
-		node.wakeup = view.wakeup;
-		view.wakeup = undefined;
-		if (node.wakeup) node.wakeup.node = node;
+		setNodeWakeup(node, viewWakeup);
+		setNodeWakeup(view, undefined);
+		if (viewWakeup) viewWakeup.node = node;
 		previousWakeup?.resolve();
 	}
 	if (node.lastState?.owners !== view.lastState?.owners) releaseRetainedOwners(node);
@@ -4296,7 +4316,7 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 						node.subs = node.subsTail = undefined;
 					}
 				}
-				const deps = node.deps;
+				const deps = derivedRefresh || leanComputed || effectDriver ? node.deps : undefined;
 				if (deps !== undefined) {
 					for (let link: Link | undefined = deps; link !== undefined;) {
 						const next: Link | undefined = link.nextDep;
@@ -4315,7 +4335,7 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 		}
 		// A keyless cell's readers learn of it as they would of a keyed node: their next
 		// read of it throws ScopeDisposedError, which stops an effect.
-		const held = owner.heldCells;
+		const held = plainCellReady ? owner.heldCells : undefined;
 		if (held !== undefined) {
 			owner.heldCells = undefined;
 			for (const cell of held) {
@@ -4429,6 +4449,6 @@ export function installKeyedGraph(): void {
 }
 
 function restorePending(slot: PendingSlotLike, value: unknown): void {
-	if (slot.node.pending === slot && !slot.node.owner.retired)
+	if (keyed!.Node.pendingSlotOf(slot.node) === slot && !slot.node.owner.retired)
 		publishNode(slot.shadow!, readyState(value));
 }

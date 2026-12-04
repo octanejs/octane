@@ -699,7 +699,7 @@ export function queueRootUnmount(scope: Scope, exclusive: boolean, out?: any[]):
 		last = parent.lastChild;
 	}
 	// A teardown inside an aborted mount keeps that mount's ref suppression.
-	const suppressed = REF_DETACH_SUPPRESSION;
+	const suppressed = REF_ATTACH_DRIVER ? REF_DETACH_SUPPRESSION : null;
 	const owner =
 		suppressed === null
 			? scope
