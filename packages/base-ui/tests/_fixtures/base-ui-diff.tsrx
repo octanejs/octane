@@ -851,6 +851,22 @@ export function PopoverContainerSwitch(props: { second: boolean }) @{
 	</div>
 }
 
+// An open, non-modal Popover whose portal node takes its `id` from a prop.
+export function PopoverPortalId(props: { portalId: string }) @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="pop-host" />
+		<Popover.Root defaultOpen>
+			<Popover.Trigger className="pop-trigger">Open</Popover.Trigger>
+			<Popover.Portal container={hostRef} id={props.portalId}>
+				<Popover.Positioner className="pop-positioner">
+					<Popover.Popup className="pop-popup">Content</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	</div>
+}
+
 // Dialog.Viewport — the scrollable positioning container between the portal and the popup.
 // It carries role="presentation", `hidden` while unmounted, and the nested/open state attributes.
 export function DialogViewportOpen() @{

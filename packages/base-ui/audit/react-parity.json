@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "351236647d370551da04f474645e93736103a4b55d7d1c35ce4c7b00e4439326"
+          "sha256": "a243eaf4d5edf99f854303ac97e57ffdf3bd7392ba9d6db266dba51cc3ac0708"
         }
       ]
     },
@@ -623,7 +623,7 @@
           "path": "packages/base-ui/tests/popover.test.ts",
           "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
           "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
-          "sha256": "8da8a58fc533f979d9e0e6e504b28a1cf3aa2ac21ea4664de172e44c877b0836"
+          "sha256": "a4d1c8d71616bbd5c22cb83ef6f918faf34da037eab96eac5032b29dd851deba"
         }
       ]
     },

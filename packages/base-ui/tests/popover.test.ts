@@ -2,7 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { mount } from '../../octane/tests/_helpers';
 import { flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { PopoverContainerSwitch, PopoverInteractive } from './_fixtures/base-ui-diff.tsrx';
+import {
+	PopoverContainerSwitch,
+	PopoverInteractive,
+	PopoverPortalId,
+} from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for Popover's open/close flow — the anchored positioner mounts the popup, focus
 // management + dismiss aren't visible in innerHTML, so they can't be differential-tested. Exercises
@@ -70,6 +74,20 @@ describe('@octanejs/base-ui — Popover behavior', () => {
 		await settle();
 		expect(m.container.querySelector('.host-first .pop-popup')).toBe(null);
 		expect(m.container.querySelector('.host-second .pop-popup')).not.toBe(null);
+
+		m.unmount();
+	});
+
+	it('points aria-owns at the portal node after its id changes', async () => {
+		const m = mount(PopoverPortalId, { portalId: 'portal-a' });
+		await settle();
+		const owner = () => m.container.querySelector('[aria-owns]');
+		expect(owner()?.getAttribute('aria-owns')).toBe('portal-a');
+
+		m.root.render(PopoverPortalId, { portalId: 'portal-b' });
+		await settle();
+		expect(m.container.querySelector('.pop-host > div')?.id).toBe('portal-b');
+		expect(owner()?.getAttribute('aria-owns')).toBe('portal-b');
 
 		m.unmount();
 	});

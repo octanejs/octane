@@ -1823,7 +1823,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingPortal.tsrx",
       "origin": "adapted",
-      "sha256": "bbe2f6e19bb8df6924757fc8bfd4d90a8cff3f92d8ce11038cd69f33d9fff652",
+      "sha256": "33e3f0c86e8f79536a3068d2baaf51e5e31b6f90b5653880b837055773d7bd25",
       "packageName": "@base-ui/react"
     },
     {

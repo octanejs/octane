@@ -83,6 +83,30 @@ function resolveContainer(
 	);
 }
 
+interface MountedPortalNode {
+	node: HTMLElement;
+	parent: ParentNode | null;
+	id: string;
+}
+
+function readMountedPortalNode(node: HTMLElement | null): MountedPortalNode | null {
+	return node === null ? null : { node, parent: node.parentNode, id: node.id };
+}
+
+function sameMountedPortalNode(
+	previous: MountedPortalNode | null | undefined,
+	next: MountedPortalNode | null,
+) {
+	return (
+		previous === next ||
+		(previous != null &&
+			next !== null &&
+			previous.node === next.node &&
+			previous.parent === next.parent &&
+			previous.id === next.id)
+	);
+}
+
 export function useFloatingPortalNode(
 	props: UseFloatingPortalNodeProps = {},
 ): UseFloatingPortalNodeResult {
@@ -95,17 +119,21 @@ export function useFloatingPortalNode(
 	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-floating-portal-delay]: the
 	// container and the portal node are read from the committed tree with `useLayoutSnapshot`.
 	// Upstream copies them into state from a layout effect and from the portal node's callback ref,
-	// which Strong rejects. A portal node left in a previous container counts as no node, as
-	// upstream's reset to `null` does, and the node's `id` is read from the node itself instead of
-	// from the rendered element.
+	// which Strong rejects. The node snapshot also records the node's parent and `id`, so moving the
+	// node or changing its `id` renders again. A node left in a previous container counts as no
+	// node, as upstream's reset to `null` does, and the `id` comes from the node instead of from the
+	// rendered element.
 	const containerElement = React.useLayoutSnapshot(
 		() => resolveContainer(containerProp, parentPortalNode),
 		{ initial: null },
 	);
 	const portalNodeRef = React.useRef<HTMLElement | null>(null);
-	const mountedPortalNode = React.useLayoutSnapshot(() => portalNodeRef.current, { initial: null });
+	const mountedPortalNode = React.useLayoutSnapshot(
+		() => readMountedPortalNode(portalNodeRef.current),
+		{ initial: null, equal: sameMountedPortalNode },
+	);
 	const portalNode =
-		mountedPortalNode !== null && mountedPortalNode.parentNode === containerElement
+		mountedPortalNode !== null && mountedPortalNode.parent === containerElement
 			? mountedPortalNode
 			: null;
 
@@ -128,8 +156,8 @@ export function useFloatingPortalNode(
 			: null;
 
 	return {
-		node: portalNode,
-		nodeId: portalNode?.id || undefined,
+		node: portalNode === null ? null : portalNode.node,
+		nodeId: portalNode === null ? undefined : portalNode.id || undefined,
 		subtree: portalSubtree,
 	};
 }
