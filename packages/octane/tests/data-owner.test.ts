@@ -1330,6 +1330,33 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(writeCount(server.log)).toBe(0);
 	});
 
+	it('finishes the same pending read when a suspended tab resumes before the reply', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		let hold = false;
+		const started = Promise.withResolvers<AbortSignal>();
+		const reply = Promise.withResolvers<DataReply>();
+		const [store] = tabs((request, signal) => {
+			if (!hold) return server.transport(request, signal);
+			hold = false;
+			started.resolve(signal);
+			return reply.promise;
+		}, 1);
+		const list = store!.read(todos);
+		await observed(list);
+		hold = true;
+		const loading = list.refresh();
+		const signal = await started.promise;
+		document.dispatchEvent(new Event('freeze'));
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(signal.aborted).toBe(false);
+		document.dispatchEvent(new Event('resume'));
+		await vi.waitFor(() => expect(list.getSnapshot().refreshing).toBe(true));
+		reply.resolve({ ok: true, value: [{ id: 'a', title: 'Atoll', done: false }] });
+		await loading;
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Atoll'));
+	});
+
 	it('serves a tab again when it wakes after being dropped as silent, while its account is unchanged', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		const server = createServer();
