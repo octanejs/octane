@@ -87,7 +87,8 @@ export function findStrongClosureViolations(packageDir) {
 		?.strong;
 	if (!Array.isArray(strong)) return [];
 	const entries = strong.map((entry) => entry.replace(/\/+$/, ''));
-	const relative = (file) => path.relative(packageDir, file);
+	// Manifest entries use `/`, so compare POSIX paths on every platform.
+	const relative = (file) => path.relative(packageDir, file).split(path.sep).join('/');
 	const declared = (file) =>
 		entries.some((entry) => file === entry || file.startsWith(`${entry}/`));
 	const violations = new Set();
