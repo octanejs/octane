@@ -2123,7 +2123,7 @@
     {
       "path": "src/internals/composite/list/CompositeList.tsrx",
       "origin": "adapted",
-      "sha256": "7b566146f6dd1aeaedcaf7cf6b97712cdae540b535f6df3d2779b9dbceb5751b",
+      "sha256": "6d62fe3bfd120595e745391fa25366931384ee557af959b3278ecb3ab8d742a1",
       "packageName": "@base-ui/react"
     },
     {

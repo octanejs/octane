@@ -22,9 +22,9 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 
 	const onMapChange = useStableCallback(onMapChangeProp);
 
-	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: the map tick is
-	// the flush effect's input, rather than write-only state behind an effect that runs after every
-	// commit, and the listener set and map are captured once with `useInitialValue`.
+	// OCTANE DIVERGENCE[strong-shared-layers][ordinary:base-ui-strong-shared-layers]: the props and the
+	// map tick are the flush effect's inputs, rather than write-only state behind an effect that runs
+	// after every render, and the listener set and map are captured once with `useInitialValue`.
 	const [mapTick, setMapTick] = React.useState(0);
 
 	const listeners = React.useInitialValue(createListeners);
@@ -186,8 +186,10 @@ export function CompositeList<Metadata>(props: CompositeList.Props<Metadata>) {
 	});
 
 	React.useLayoutEffect(() => {
-		// The tick is this effect's input: each registration change advances it and marks the map
-		// dirty, so the flush runs once per changed commit instead of after every commit.
+		// The list renders when its owner passes new props or a registration advances the tick, and
+		// each of those renders flushes a dirty map in its own commit, as upstream's every-render
+		// effect does. Items that mount or unmount in that commit must not wait for the next one.
+		void props;
 		void mapTick;
 		if (isDirtyRef.current) {
 			flush();
