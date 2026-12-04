@@ -8,4 +8,4 @@ Declare 108 of Base UI's shared-layer modules (`direction-provider`, `floating-u
 - DOM measurements and platform checks render from layout snapshots or external stores.
 - Composite lists flush once per registration change.
 
-Modules that reach `useRenderElement`, `useAnimationsFinished`, or the hover flush in the popup store utilities stay outside the declaration for now. Their synchronous commits are observable and have no Strong form.
+Modules that reach `useRenderElement` or the popup store utilities stay outside the declaration for now.
