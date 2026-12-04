@@ -14,6 +14,8 @@ type HydrationInputPlan = readonly [methodCount: number, ...required: string[]];
 let hydrationInputComponents: WeakMap<object, HydrationInputPlan> | undefined;
 let currentHydrationProps: object | null = null;
 let currentHydrationPlan: HydrationInputPlan | null = null;
+// A streamed primary can reach its first field read after the writer returns.
+let materializedProps: WeakSet<object> | undefined;
 
 const UNSAFE_OPTIONAL_INPUT = /* @__PURE__ */ Symbol();
 const ABSENT_OPTIONAL_INPUT = /* @__PURE__ */ Symbol();
@@ -43,6 +45,7 @@ export function __hydrationComponentSlot(
 ): void {
 	let plan = localPlan;
 	if (hydrating || pendingInitialHydrations > 0) {
+		(materializedProps ??= new WeakSet()).add(props);
 		if (plan === undefined) {
 			plan = hydrationInputComponents?.get(component as object);
 			if (plan !== undefined) {
@@ -56,15 +59,17 @@ export function __hydrationComponentSlot(
 				}
 			}
 		}
-		const previousProps = currentHydrationProps;
-		const previousPlan = currentHydrationPlan;
-		currentHydrationProps = props;
-		currentHydrationPlan = plan ?? null;
-		try {
-			return writer(scope, slot, parent, component, props, site, anchor);
-		} finally {
-			currentHydrationProps = previousProps;
-			currentHydrationPlan = previousPlan;
+		if (plan !== undefined) {
+			const previousProps = currentHydrationProps;
+			const previousPlan = currentHydrationPlan;
+			currentHydrationProps = props;
+			currentHydrationPlan = plan;
+			try {
+				return writer(scope, slot, parent, component, props, site, anchor);
+			} finally {
+				currentHydrationProps = previousProps;
+				currentHydrationPlan = previousPlan;
+			}
 		}
 	}
 	writer(scope, slot, parent, component, props, site, anchor);
@@ -167,7 +172,7 @@ export function __observeForwardedInputs(
 	if (!hydrating) return;
 	const previous = forwardedInputs?.get(env);
 	const props = env[0]!;
-	if (!previous && (currentHydrationProps === null || currentHydrationProps !== props)) return;
+	if (!materializedProps?.has(props)) return;
 	if (previous && previous[0] !== component) throw INITIAL_ADOPTION_INPUT_CHANGED;
 	const inputs = previous ?? [component];
 	for (let index = 0; index < fields.length; index++) {
@@ -184,11 +189,9 @@ export function __observeForwardedInputs(
 }
 
 /** @internal Pass the snapshot to a trusted receiver for validation at the child invocation. */
-export function __sameForwardedInputs(previous: unknown[], next: unknown[]): boolean {
-	const same = Object.is(previous[0], next[0]);
+export function __sameForwardedInputs(previous: object[], next: object[]): boolean {
 	const inputs = forwardedInputs?.get(previous);
-	if (!inputs || (!same && (currentHydrationProps === null || next[0] !== currentHydrationProps)))
-		return same;
+	if (!inputs || !materializedProps?.has(next[0]!)) return Object.is(previous[0], next[0]);
 	forwardedInputs!.set(next, inputs);
 	return true;
 }
