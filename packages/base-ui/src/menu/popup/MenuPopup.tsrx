@@ -76,7 +76,7 @@ export const MenuPopup = function MenuPopup(
 		return () => {
 			floatingTreeRoot.events.off('close', handleClose);
 		};
-	}, [floatingTreeRoot.events, store]);
+	});
 
 	useHoverFloatingInteraction(floatingContext, {
 		enabled: hoverEnabled && !disabled && !isContextMenu && parent.type !== 'menubar',

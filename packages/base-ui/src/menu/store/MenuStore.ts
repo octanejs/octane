@@ -1,6 +1,7 @@
 import type * as React from 'octane';
 import { ReactStore } from '@octanejs/base-ui-utils/store';
 import { EMPTY_OBJECT, NOOP } from '@octanejs/base-ui-utils/empty';
+import { Timeout } from '@octanejs/base-ui-utils/useTimeout';
 import type { InteractionType } from '@octanejs/base-ui-utils/useEnhancedClickHandler';
 import type { MenuParent, MenuRoot } from '../root/MenuRoot.tsrx';
 import { FloatingTreeStore } from '../../floating-ui-react/components/FloatingTreeStore';
@@ -28,6 +29,11 @@ export type State<Payload> = PopupStoreState<Payload> & {
 	hoverEnabled: boolean;
 	instantType: 'dismiss' | 'click' | 'group' | 'trigger-change' | undefined;
 	openChangeReason: MenuRoot.ChangeEventReason | null;
+	/**
+	 * Whether a press on the trigger that opened the menu by hover is still inside the
+	 * patient-click window, so it keeps the menu open.
+	 */
+	stickIfOpen: boolean;
 	floatingTreeRoot: FloatingTreeStore;
 	floatingNodeId: string | undefined;
 	floatingParentNodeId: string | null;
@@ -46,6 +52,7 @@ type Context = PopupStoreContext<MenuRoot.ChangeEventDetails> & {
 	allowMouseUpTriggerRef: React.RefObject<boolean>;
 	readonly triggerFocusTargetRef: React.RefObject<HTMLElement | null>;
 	readonly beforeContentFocusGuardRef: React.RefObject<HTMLElement | null>;
+	readonly stickIfOpenTimeout: Timeout;
 };
 
 const selectors = {
@@ -74,6 +81,7 @@ const selectors = {
 	hoverEnabled: (state: State<unknown>) => state.hoverEnabled,
 	instantType: (state: State<unknown>) => state.instantType,
 	lastOpenChangeReason: (state: State<unknown>) => state.openChangeReason,
+	stickIfOpen: (state: State<unknown>) => state.stickIfOpen,
 	floatingTreeRoot: (state: State<unknown>): FloatingTreeStore => {
 		if (state.parent.type === 'menu') {
 			return state.parent.store.select('floatingTreeRoot');
@@ -196,6 +204,7 @@ function createInitialContext(triggerElements: PopupTriggerMap): Context {
 		allowMouseUpTriggerRef: { current: false },
 		triggerFocusTargetRef: { current: null } as React.RefObject<HTMLElement | null>,
 		beforeContentFocusGuardRef: { current: null } as React.RefObject<HTMLElement | null>,
+		stickIfOpenTimeout: new Timeout(),
 		onOpenChangeComplete: undefined,
 		triggerElements,
 	};
@@ -222,6 +231,7 @@ function createInitialState<Payload>(
 		hoverEnabled: true,
 		instantType: undefined,
 		openChangeReason: null,
+		stickIfOpen: false,
 		floatingTreeRoot: new FloatingTreeStore(),
 		floatingNodeId: undefined,
 		floatingParentNodeId: null,

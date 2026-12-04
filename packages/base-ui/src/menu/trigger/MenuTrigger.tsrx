@@ -3,7 +3,6 @@ import * as React from 'octane';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import {
 	safePolygon,
@@ -33,7 +32,6 @@ import { useMixedToggleClickHandler } from '../../utils/useMixedToggleClickHandl
 import type { MenuHandle } from '../store/MenuHandle';
 import { useMenubarContext } from '../../menubar/MenubarContext';
 import type { MenuParent } from '../root/MenuRoot.tsrx';
-import { PATIENT_CLICK_THRESHOLD } from '../../internals/constants';
 import { FocusGuard } from '../../utils/FocusGuard.tsrx';
 import { mergeProps } from '../../merge-props';
 
@@ -120,7 +118,7 @@ export const MenuTrigger = function MenuTrigger(
 		if (!isOpenedByThisTrigger && parent.type === undefined) {
 			store.context.allowMouseUpTriggerRef.current = false;
 		}
-	}, [store, isOpenedByThisTrigger, parent.type]);
+	});
 
 	const triggerRef = React.useRef<HTMLElement | null>(null);
 	const allowMouseUpTriggerTimeout = useTimeout();
@@ -159,7 +157,7 @@ export const MenuTrigger = function MenuTrigger(
 			const doc = ownerDocument(triggerRef.current);
 			doc.addEventListener('mouseup', handleDocumentMouseUp, { once: true });
 		}
-	}, [isOpenedByThisTrigger, handleDocumentMouseUp, store]);
+	});
 
 	const parentMenubarHasSubmenuOpen = isInMenubar && parent.context.hasSubmenuOpen;
 	const openOnHover = openOnHoverProp ?? parentMenubarHasSubmenuOpen;
@@ -181,9 +179,7 @@ export const MenuTrigger = function MenuTrigger(
 	});
 
 	// Whether to ignore clicks to open the menu.
-	// `lastOpenChangeReason` doesn't need to be reactive here, as we need to run this
-	// only when `isOpenedByThisTrigger` changes.
-	const stickIfOpen = useStickIfOpen(isOpenedByThisTrigger, store.select('lastOpenChangeReason'));
+	const stickIfOpen = store.useState('stickIfOpen') && isOpenedByThisTrigger;
 
 	const click = useClick(floatingRootContext, {
 		enabled: !disabled,
@@ -356,25 +352,6 @@ export namespace MenuTrigger {
 /**
  * Determines whether to ignore clicks after a hover-open.
  */
-function useStickIfOpen(open: boolean, openReason: string | null) {
-	const stickIfOpenTimeout = useTimeout();
-	const [stickIfOpen, setStickIfOpen] = React.useState(false);
-	useIsoLayoutEffect(() => {
-		if (open && openReason === REASONS.triggerHover) {
-			// Only allow "patient" clicks to close the menu if it's open.
-			// If they clicked within 500ms of the menu opening, keep it open.
-			setStickIfOpen(true);
-			stickIfOpenTimeout.start(PATIENT_CLICK_THRESHOLD, () => {
-				setStickIfOpen(false);
-			});
-		} else if (!open) {
-			stickIfOpenTimeout.clear();
-			setStickIfOpen(false);
-		}
-	}, [open, openReason, stickIfOpenTimeout]);
-
-	return stickIfOpen;
-}
 
 function useMenuParent() {
 	const menubarContext = useMenubarContext(true);

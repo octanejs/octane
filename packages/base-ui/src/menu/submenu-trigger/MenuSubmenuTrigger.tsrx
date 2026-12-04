@@ -5,7 +5,6 @@ import { warn } from '@octanejs/base-ui-utils/warn';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { platform } from '@octanejs/base-ui-utils/platform';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { safePolygon, useClick, useHoverReferenceInteraction } from '../../floating-ui-react';
 import type { BaseUIComponentProps, NonNativeButtonProps } from '../../internals/types';
 import { useMenuRootContext } from '../root/MenuRootContext';
@@ -90,10 +89,14 @@ export const MenuSubmenuTrigger = function MenuSubmenuTrigger(
 	// A stable ref does not re-fire when the id changes, so register the rendered element here
 	// instead. On React 17 the id also starts out `undefined`, so this is what registers the trigger
 	// at all.
-	useIsoLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-menu]: the id and the store
+	// re-register the trigger without the body reading them, so they are explicit reads.
+	React.useLayoutEffect(() => {
+		void thisTriggerId;
+		void store;
 		registerTrigger(triggerElementRef.current);
 		return () => registerTrigger(null);
-	}, [registerTrigger, thisTriggerId, store]);
+	});
 
 	store.useSyncedValue('closeDelay', closeDelay);
 
