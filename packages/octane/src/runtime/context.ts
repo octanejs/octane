@@ -30,6 +30,8 @@ import {
 	reportUncaughtError,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
 	RENDERER_REGION_OWNER_COUNT,
 	updateRendererRegionOwnerCount,
 } from './drivers.js';
@@ -258,7 +260,10 @@ export function CompiledContext<T>(
 	try {
 		output = renderSharedBody(children as ComponentBody, undefined, scope, undefined);
 	} finally {
-		if (liveEnd !== undefined) scope.block.endMarker = liveEnd;
+		if (liveEnd !== undefined) {
+			scope.block.endMarker = liveEnd;
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
+		}
 	}
 	if (output != null) throw new TypeError(formatClientError(345));
 }
@@ -361,7 +366,10 @@ export function renderClientContextProvider<T>(
 		try {
 			renderSharedBody(childrenAsBody(children), undefined, scope, undefined);
 		} finally {
-			if (liveEnd !== undefined) scope.block.endMarker = liveEnd;
+			if (liveEnd !== undefined) {
+				scope.block.endMarker = liveEnd;
+				if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
+			}
 		}
 	}
 }
@@ -372,6 +380,7 @@ export function renderClientContextProvider<T>(
  * the caller puts back once the render returns.
  */
 export function openScopeFrontier(scope: Scope, owner: Block, parent: Node): Node | null {
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(1);
 	const block = scope.block;
 	const end = block.endMarker;
 	const frag = queueFrontier(owner, parent, end);

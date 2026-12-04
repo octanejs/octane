@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { ownerWindow } from '@octanejs/base-ui-utils/owner';
 import { platform } from '@octanejs/base-ui-utils/platform';
@@ -62,7 +61,7 @@ export function DrawerRoot<Payload = unknown>(props: DrawerRoot.Props<Payload>) 
 	const [frontmostHeight, setFrontmostHeight] = React.useState(0);
 	const [hasNestedDrawer, setHasNestedDrawer] = React.useState(false);
 	const [nestedSwiping, setNestedSwiping] = React.useState(false);
-	const [nestedSwipeProgressStore] = React.useState(createNestedSwipeProgressStore);
+	const nestedSwipeProgressStore = React.useInitialValue(createNestedSwipeProgressStore);
 
 	const resolvedDefaultSnapPoint =
 		defaultSnapPoint !== undefined ? defaultSnapPoint : (snapPoints?.[0] ?? null);
@@ -429,7 +428,7 @@ function DrawerProviderReporter() {
 
 	const isTopmost = nestedOpenDialogCount === 0;
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!removeDrawer) {
 			return undefined;
 		}
@@ -437,11 +436,11 @@ function DrawerProviderReporter() {
 		return () => {
 			removeDrawer(store);
 		};
-	}, [removeDrawer, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setDrawerOpen?.(store, open);
-	}, [open, setDrawerOpen, store]);
+	});
 
 	React.useEffect(() => {
 		// CloseWatcher enables the Android back gesture (Chromium-only).
@@ -472,7 +471,7 @@ function DrawerProviderReporter() {
 			unsubscribe();
 			closeWatcher.destroy();
 		};
-	}, [store, isTopmost, open, popupElement]);
+	});
 
 	return null;
 }

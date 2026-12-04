@@ -1517,11 +1517,15 @@ shown, and its focus without `blur`. React detaches and reinserts the node, so
 those reset. Browsers without `moveBefore()`, such as Safari, behave as React
 does, and Octane still restores focus and text selection there.
 
-## Scheduler: synchronous, two priorities
+## Scheduler: two priorities, interruptible transitions
 
-Renders run to completion — no lanes beyond the two priorities, yields,
-time-slicing, expiration, or selective hydration. Urgent renders are
-microtask-batched. Priority changes Suspense behavior, and where the render runs:
+Urgent renders run synchronously to completion and are microtask-batched — no
+expiration, selective hydration, or lanes beyond the two priorities. Transition
+and `useDeferredValue` renders run in a later host task and cooperatively
+time-slice across components, `@for` items, and dynamic branches when a ~5 ms
+frame slice expires (or the browser reports pending input), rolling back and
+restarting cleanly if urgent work preempts them. Priority changes Suspense
+behavior, and where the render runs:
 
 ```tsx
 setPage(next); // If it suspends, show the pending fallback.
@@ -1597,9 +1601,15 @@ UI commits only once. The render-admission guarantee does not bound Action bodie
 
 `useDeferredValue`'s deferred render also runs in a later host task. Urgent updates
 that arrive before the task runs only change the value it renders, so a fast typist's
-skipped values never render deferred. There is still no time-slicing: once a
-transition or deferred render starts it runs to completion, and a keystroke that
-arrives during it waits until it commits, where React would yield to handle it.
+skipped values never render deferred. Once a transition or deferred render starts,
+it yields between components, `@for` items, and dynamic child branches when its
+~5 ms slice expires (or `navigator.scheduling.isInputPending()` signals waiting
+input), committing atomically only once the full pass finishes. An urgent update,
+controlled input, `flushSync`, or newer transition targeting the same root rolls
+back the paused transaction cleanly and lets urgent work commit immediately before
+resuming or restarting the transition; a single atomic component body still runs
+to completion within its slice, and a 5 s starvation deadline finishes a
+repeatedly-yielded pass.
 
 Ready query and asynchronous `derived$` publications coalesce native component
 rendering in the same host-task queue. Source subscriptions, graph effects, and

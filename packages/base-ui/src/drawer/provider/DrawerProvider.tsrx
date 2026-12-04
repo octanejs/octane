@@ -17,7 +17,7 @@ export function DrawerProvider(props: DrawerProvider.Props) {
 	const { children } = props;
 
 	const [openDrawers, setOpenDrawers] = React.useState(() => new Set<object>());
-	const [visualStateStore] = React.useState(createVisualStateStore);
+	const visualStateStore = React.useInitialValue(createVisualStateStore);
 
 	const setDrawerOpen = useStableCallback((drawer: object, open: boolean) => {
 		setOpenDrawers((prev) => {

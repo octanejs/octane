@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "e4a24ecb1257414df53cb441a614b703ab2aec83e6fd57779aefbbf40aeaed55"
+          "sha256": "5b992070815dd5b5a7d30a03211af4081eeb1bd0ce6fac572d27d4e5dd0320a2"
         }
       ]
     },
@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "f4714234734c4c5a02f43245a416dd9ad963e309c7dfde3d69a3b8b77c502bc9"
+          "sha256": "e4aa7c4a7c0a344b93f6d034ab352b2503921c7c8c47fd715f481f7d428b007a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "f4714234734c4c5a02f43245a416dd9ad963e309c7dfde3d69a3b8b77c502bc9"
+          "sha256": "e4aa7c4a7c0a344b93f6d034ab352b2503921c7c8c47fd715f481f7d428b007a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "f4714234734c4c5a02f43245a416dd9ad963e309c7dfde3d69a3b8b77c502bc9"
+          "sha256": "e4aa7c4a7c0a344b93f6d034ab352b2503921c7c8c47fd715f481f7d428b007a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "f4714234734c4c5a02f43245a416dd9ad963e309c7dfde3d69a3b8b77c502bc9"
+          "sha256": "e4aa7c4a7c0a344b93f6d034ab352b2503921c7c8c47fd715f481f7d428b007a"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -640,13 +640,15 @@
         "ordinary:base-ui-strong-popup-viewport",
         "ordinary:base-ui-strong-menu",
         "ordinary:base-ui-strong-select",
-        "ordinary:base-ui-strong-combobox"
+        "ordinary:base-ui-strong-combobox",
+        "ordinary:base-ui-strong-navigation-menu",
+        "ordinary:base-ui-strong-drawer"
       ],
-      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render. Popup roots, the popup store utilities, and the menubar and context-menu listeners list dependency arrays that read refs, store state, or event-time values the effect does not use directly. The hover and list-navigation hooks list arrays that leave out the refs and instance fields their listeners read when they fire. useFloating writes its floating context into the floating tree after every commit, the focus manager reads its focus-target refs from effects whose arrays omit them, and its focus-return list is a reassigned module variable. FloatingPortal copies its container and portal node into state from a layout effect and a callback ref, and reads the rendered element's `id` with isValidElement. Each delay-group member keeps its instant phase in state that other members set from their layout effects. The popup viewport copies its content DOM after every commit and starts its morphing transition and content remount from layout effects that set state. The menu trigger sets its patient-click flag from a layout effect, and the submenu trigger lists its id and store as trigger-only dependencies. Select maps its hidden form inputs to JSX, suppresses hydration warnings on its hidden input, follows `alignItemWithTrigger` with a render-phase setter, and its popup and item effects read `store.state`. Combobox does the same with its hidden inputs and suppression, clears its highlighted chip with a render-phase setter, and spreads its synced values into a dependency array; Autocomplete seeds its value from a prop and clears its inline value from an effect that runs after the highlight it triggers.",
-      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs. Popup roots and hooks read event-time values through Effect Events, keep trigger-only inputs as explicit reads, and memoize forwarded store updates on their values. The hover and list-navigation hooks run their listener bodies as Effect Events that re-run on the values upstream's arrays list. The floating tree keeps each node's context by id and hands it to a node that registers later, so useFloating writes it only when the context changes. The focus manager's focus effects run as Effect Events, and its focus-return list is pruned in place. FloatingPortal reads its container and portal node with useLayoutSnapshot and the id from the mounted node. The delay group keeps which members are in the instant phase in a store that each member reads. The popup viewport follows the store from a subscription that copies the outgoing content when the trigger changes, measures the trigger offset, bumps the content key, and starts the transition frame. The menu root arms the patient-click flag in the store, with its timer, when a hover opens the menu, as Popover's store does, and the submenu trigger reads its id and store explicitly. Select renders its hidden form inputs as a keyed list, drops the no-op suppression, follows `alignItemWithTrigger` with linked state while unmounted, and reads store values through `store.select` in its effects. Combobox renders its hidden inputs as a keyed list, drops the suppression, clears its highlighted chip through linked state, and memoizes its synced values on their values; Autocomplete seeds its value with a lazy initializer, clears its inline value through linked state, and skips the automatic highlight that follows a controlled query change.",
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render. Popup roots, the popup store utilities, and the menubar and context-menu listeners list dependency arrays that read refs, store state, or event-time values the effect does not use directly. The hover and list-navigation hooks list arrays that leave out the refs and instance fields their listeners read when they fire. useFloating writes its floating context into the floating tree after every commit, the focus manager reads its focus-target refs from effects whose arrays omit them, and its focus-return list is a reassigned module variable. FloatingPortal copies its container and portal node into state from a layout effect and a callback ref, and reads the rendered element's `id` with isValidElement. Each delay-group member keeps its instant phase in state that other members set from their layout effects. The popup viewport copies its content DOM after every commit and starts its morphing transition and content remount from layout effects that set state. The menu trigger sets its patient-click flag from a layout effect, and the submenu trigger lists its id and store as trigger-only dependencies. Select maps its hidden form inputs to JSX, suppresses hydration warnings on its hidden input, follows `alignItemWithTrigger` with a render-phase setter, and its popup and item effects read `store.state`. Combobox does the same with its hidden inputs and suppression, clears its highlighted chip with a render-phase setter, and spreads its synced values into a dependency array; Autocomplete seeds its value from a prop and clears its inline value from an effect that runs after the highlight it triggers. Navigation Menu resets its viewport's inert flag and its trigger's pointer type from effects, latches kept-mounted content into the portal with a render-phase setter, and its trigger's content observer and size sync read shared refs from effects whose arrays list the refs. Drawer keeps two stores in state whose setters it discards, resets its popup height from the measuring effect and its swipe state from the swipe area's reset effect, writes the swipe reset function to a ref during render, and its popup and viewport effects list store refs whose current elements they read.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs. Popup roots and hooks read event-time values through Effect Events, keep trigger-only inputs as explicit reads, and memoize forwarded store updates on their values. The hover and list-navigation hooks run their listener bodies as Effect Events that re-run on the values upstream's arrays list. The floating tree keeps each node's context by id and hands it to a node that registers later, so useFloating writes it only when the context changes. The focus manager's focus effects run as Effect Events, and its focus-return list is pruned in place. FloatingPortal reads its container and portal node with useLayoutSnapshot and the id from the mounted node. The delay group keeps which members are in the instant phase in a store that each member reads. The popup viewport follows the store from a subscription that copies the outgoing content when the trigger changes, measures the trigger offset, bumps the content key, and starts the transition frame. The menu root arms the patient-click flag in the store, with its timer, when a hover opens the menu, as Popover's store does, and the submenu trigger reads its id and store explicitly. Select renders its hidden form inputs as a keyed list, drops the no-op suppression, follows `alignItemWithTrigger` with linked state while unmounted, and reads store values through `store.select` in its effects. Combobox renders its hidden inputs as a keyed list, drops the suppression, clears its highlighted chip through linked state, and memoizes its synced values on their values; Autocomplete seeds its value with a lazy initializer, clears its inline value through linked state, and skips the automatic highlight that follows a controlled query change. Navigation Menu resets the inert flag and the pointer type, and latches kept-mounted content, through linked state; its content observer reads the content ref through an Effect Event, and its size sync runs as one on the values upstream's array lists. Drawer keeps its stores with useInitialValue, resets the popup height and the swipe state through linked state, writes the swipe reset function from a layout effect, and reads the store refs' current elements through Effect Events.",
       "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
       "classification": "rendering",
-      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount. Popup hover and list navigation attach and re-attach their listeners on the same changes as upstream. Nested menus and popovers find each other's floating context as before. Portals follow their container and tooltips in a delay group enter the instant phase as before. Popup viewports show the previous and next content during a trigger change as before, without copying the content DOM after every commit. A hover-opened menu still ignores a press within the patient-click window. A multiple Select submits the same hidden inputs, and its positioner and popup behave as before. Combobox and Autocomplete submit, highlight, and complete inline as before.",
+      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount. Popup hover and list navigation attach and re-attach their listeners on the same changes as upstream. Nested menus and popovers find each other's floating context as before. Portals follow their container and tooltips in a delay group enter the instant phase as before. Popup viewports show the previous and next content during a trigger change as before, without copying the content DOM after every commit. A hover-opened menu still ignores a press within the patient-click window. A multiple Select submits the same hidden inputs, and its positioner and popup behave as before. Combobox and Autocomplete submit, highlight, and complete inline as before. A Navigation Menu's inline viewport turns inert when focus tabs out and clears it when another item opens, as before, now in the same render. A Drawer whose swipe area is disabled mid-gesture still ends the gesture and lets an outside press dismiss it.",
       "migrationGuidance": "No change for consumers.",
       "owner": "@octanejs/base-ui",
       "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
@@ -727,6 +729,20 @@
           "testName": "submits one hidden input per selected value and follows value changes",
           "fullName": "@octanejs/base-ui — Combobox submits one hidden input per selected value and follows value changes",
           "sha256": "fd2a7843af5173954e34f9979cc7e0e911aab2ee7f8d9fbb1b6592aa45503454"
+        },
+        {
+          "id": "ordinary:base-ui-strong-navigation-menu",
+          "path": "packages/base-ui/tests/navigation-menu.test.ts",
+          "testName": "makes an inline viewport inert when focus tabs out of it, until another item opens",
+          "fullName": "@octanejs/base-ui — Navigation Menu makes an inline viewport inert when focus tabs out of it, until another item opens",
+          "sha256": "8d698131a5a14d62208bd08cd148a00b3ee58f728faa0a540a5dc08a475ba3df"
+        },
+        {
+          "id": "ordinary:base-ui-strong-drawer",
+          "path": "packages/base-ui/tests/drawer.test.ts",
+          "testName": "lets an outside press dismiss a drawer whose swipe area was disabled mid-gesture",
+          "fullName": "@octanejs/base-ui — Drawer lets an outside press dismiss a drawer whose swipe area was disabled mid-gesture",
+          "sha256": "a359348403f69d41747b128e9d9704f7b945b1404bbccb75cbbb1098637b86a9"
         }
       ]
     },

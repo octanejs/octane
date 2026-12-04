@@ -24,6 +24,8 @@ import { Popover } from '@octanejs/base-ui/popover';
 import { Menu } from '@octanejs/base-ui/menu';
 import { Toast } from '@octanejs/base-ui/toast';
 import { Menubar } from '@octanejs/base-ui/menubar';
+import { NavigationMenu } from '@octanejs/base-ui/navigation-menu';
+import { Drawer } from '@octanejs/base-ui/drawer';
 import { ContextMenu } from '@octanejs/base-ui/context-menu';
 import { Tooltip } from '@octanejs/base-ui/tooltip';
 import { PreviewCard } from '@octanejs/base-ui/preview-card';
@@ -1799,4 +1801,53 @@ export function ToastHighPriority() @{
 		<ToastAddHighPriority />
 		<ToastList />
 	</Toast.Provider>
+}
+
+// Navigation menu whose viewport renders inline, without a positioner, beside a control outside it.
+export function NavigationMenuInlineViewport() @{
+	<div>
+		<NavigationMenu.Root>
+			<NavigationMenu.List>
+				<NavigationMenu.Item value="one">
+					<NavigationMenu.Trigger className="nav-one">One</NavigationMenu.Trigger>
+					<NavigationMenu.Content>
+						<a class="nav-one-link" href="#one">
+							One link
+						</a>
+					</NavigationMenu.Content>
+				</NavigationMenu.Item>
+				<NavigationMenu.Item value="two">
+					<NavigationMenu.Trigger className="nav-two">Two</NavigationMenu.Trigger>
+					<NavigationMenu.Content>
+						<a class="nav-two-link" href="#two">
+							Two link
+						</a>
+					</NavigationMenu.Content>
+				</NavigationMenu.Item>
+			</NavigationMenu.List>
+			<NavigationMenu.Viewport className="nav-viewport" />
+		</NavigationMenu.Root>
+		<button class="nav-outside">Outside</button>
+	</div>
+}
+
+// jsdom has no layout, so give the swipe area and popup a height for the swipe math.
+function withHeight(element: HTMLElement | null) {
+	if (element) {
+		Object.defineProperty(element, 'offsetHeight', { configurable: true, value: 100 });
+	}
+}
+
+// Drawer opened by swiping up from its swipe area, which the test can disable mid-gesture.
+export function DrawerSwipeOpen(props: { disabled: boolean }) @{
+	<Drawer.Root>
+		<Drawer.SwipeArea className="drawer-swipe-area" disabled={props.disabled} ref={withHeight} />
+		<Drawer.Portal>
+			<Drawer.Viewport>
+				<Drawer.Popup className="drawer-popup" ref={withHeight}>
+					{'Drawer'}
+				</Drawer.Popup>
+			</Drawer.Viewport>
+		</Drawer.Portal>
+	</Drawer.Root>
 }

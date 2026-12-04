@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './use.js';
+import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
@@ -27,6 +28,10 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
+	TRANSITION_JOURNAL_DEPTH,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
+	setSliceState,
 	resolveSlot,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
@@ -36,6 +41,7 @@ import {
 	REF_CALLBACK_DEPTH,
 	QUEUE,
 	QUEUE_REINDEX_EPOCH,
+	requestFlush,
 	syncFlush,
 	inFlush,
 	TRANSITION_QUEUE,
@@ -45,6 +51,8 @@ import {
 	TRANSITION_FALL_DRAIN,
 	TRANSITION_FALL_FROM,
 	TRANSITION_TASK_ACTIVE,
+	PENDING_SIGNAL_PROMOTIONS,
+	promotePendingSignals,
 	queuePendingSignalPromotion,
 	ACTIVE_TRANSITION_ACTION_BATCH,
 	RENDERER_DISCRETE_EVENT_DEPTH,
@@ -57,6 +65,7 @@ import {
 	retryRootRequest,
 	type unsuspendTransitionHolder,
 	TRANSITION_ORIGIN,
+	setTransitionOrigin,
 	TRANSITION_HARVEST,
 	harvestTransitionWarmValues,
 	restoreTransitionMemos,
@@ -64,6 +73,7 @@ import {
 	type wakeHeldTransitions,
 	ROOT_RENDER_TRANSACTIONS,
 	rollbackRootRender,
+	commitRootRenders,
 	tickTransitionCount,
 	scheduleRender,
 	scheduleTransitionTask,
@@ -87,7 +97,12 @@ import { RENDERED_CUE_DRAIN, invalidateRender, keepTransitionWork } from './bloc
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
+	CURRENT_WARM_EPISODE,
+	setCurrentWarmEpisode,
 	ROOT_RENDER_TRANSACTION,
+	WIP_CAPTURE,
+	beginRootRender,
+	endRootRender,
 	armTransitionFall,
 } from './render.js';
 import { owningBlock } from './branches.js';
@@ -126,6 +141,18 @@ export interface TransitionRootDriver {
 	wake: typeof wakeHeldTransitions;
 	discard: typeof discardHeldRoot;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
+	drainYielded: boolean;
+	beginSlice: typeof beginTransitionSlice;
+	finishSlice: typeof finishTransitionSlice;
+	resumePaused: typeof resumePausedTransitions;
+	checkYield: typeof checkSliceYield;
+	defer: typeof deferSliceWork;
+	deferIfYielded: typeof deferBlockIfYielded;
+	inhibit: typeof inhibitSlice;
+	hasPaused: typeof hasPausedTransitions;
+	preempt: typeof preemptPausedTransition;
+	preemptQueued: typeof preemptQueuedPausedTransitions;
+	preemptAll: typeof preemptAllPausedTransitions;
 }
 
 /**
@@ -797,9 +824,443 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 
 /** A replaced or unmounted root abandons what it held. */
 export function discardHeldRoot(owner: RootRenderOwner): void {
+	preemptPausedTransition(owner, false);
 	if (TRANSITION_HOLDERS?.has(owner) !== true) return;
 	tickTransitionCount(-1);
 	releaseTransitionHookHolder(owner, false);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Interruptible transition time-slicing.
+//
+// A transition host task renders synchronously on the JS call stack while under
+// its ~5 ms budget (SLICE_BUDGET_MS). Once the budget expires or the browser
+// reports pending input, SLICE_YIELDED flips true and the active stack unwinds,
+// appending remaining child/list continuations to SLICE_UNWIND in DFS pre-order.
+// Reversing SLICE_UNWIND onto a LIFO work stack preserves exact DFS pre-order
+// across slices. No live DOM, committed hook cells, effects, or refs publish
+// until the final slice finishes (#2043). Any urgent or superseding update for
+// the same root preempts the paused slice by rolling back its RootRenderTransaction
+// and re-queueing its origins and transition falls.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SLICE_BUDGET_MS = 5;
+const SLICE_EXPIRATION_MS = 5000;
+
+interface PausedTransition {
+	owner: RootRenderOwner;
+	transaction: RootRenderTransaction;
+	work: Array<() => void>;
+	origin: Block;
+	originDeferred: boolean;
+	deferredSameRoot: Block[] | null;
+	warmEpisode: number;
+	startedAt: number;
+}
+
+let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
+const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
+const SLICE_UNWIND: Array<() => void> = [];
+let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
+let SLICE_INHIBIT = 0;
+let sliceDeadline = 0;
+let sliceChecks = 0;
+
+interface NavigatorScheduling {
+	isInputPending?: () => boolean;
+}
+let hostScheduling: NavigatorScheduling | null | undefined;
+
+function sliceNow(): number {
+	return typeof performance === 'object' ? performance.now() : Date.now();
+}
+
+function hasPendingHostInput(): boolean {
+	if (hostScheduling === undefined) {
+		const s =
+			typeof navigator === 'object'
+				? (navigator as Navigator & { scheduling?: NavigatorScheduling }).scheduling
+				: undefined;
+		hostScheduling = typeof s?.isInputPending === 'function' ? s : null;
+	}
+	return hostScheduling !== null && hostScheduling.isInputPending!();
+}
+
+export function beginTransitionSlice(startedAt: number): number {
+	const now = sliceNow();
+	const start = startedAt === 0 ? now : startedAt;
+	SLICE_UNWIND.length = 0;
+	if (now - start >= SLICE_EXPIRATION_MS) {
+		// Prevent starvation under continuous unrelated urgent input on the same root.
+		setSliceState(false, false);
+		return start;
+	}
+	sliceDeadline = now + SLICE_BUDGET_MS;
+	sliceChecks = 0;
+	setSliceState(true, false);
+	return start;
+}
+
+export function inhibitSlice(delta: 1 | -1): void {
+	SLICE_INHIBIT += delta;
+}
+
+export function checkSliceYield(): boolean {
+	if (!SLICE_ACTIVE) return false;
+	if (SLICE_YIELDED) return true;
+	if (
+		SLICE_INHIBIT > 0 ||
+		TRANSITION_JOURNAL_DEPTH > 1 ||
+		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
+	)
+		return false;
+	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
+		setSliceState(true, true);
+		return true;
+	}
+	return false;
+}
+
+export function deferSliceWork(fn: () => void): void {
+	SLICE_UNWIND.push(fn);
+}
+
+export function deferBlockIfYielded(block: Block): boolean {
+	if (hydrating || !checkSliceYield()) return false;
+	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
+	SLICE_UNWIND.push(() => {
+		if (block.disposed) return;
+		block.pendingMode = mode;
+		block.pendingDeferred = deferred;
+		renderBlock(block);
+	});
+	return true;
+}
+
+function flushSliceUnwind(work: Array<() => void>): void {
+	while (SLICE_UNWIND.length !== 0) work.push(SLICE_UNWIND.pop()!);
+}
+
+export function hasPausedTransitions(): boolean {
+	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0;
+}
+
+function parkPausedTransition(paused: PausedTransition): void {
+	(PAUSED_TRANSITIONS ??= new Map()).set(paused.owner, paused);
+	scheduleTransitionTask();
+}
+
+function batchTouchesPaused(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
+	if (batchTouchesOwner(batch, owner)) return true;
+	if (PAUSED_TRANSITIONS !== null) {
+		for (const pausedOwner of PAUSED_TRANSITIONS.keys()) {
+			if (batchTouchesOwner(batch, pausedOwner)) return true;
+		}
+	}
+	return false;
+}
+
+function batchHasPendingBlock(batch: TransitionActionBatch): boolean {
+	for (let i = 0; i < batch.blocks.length; i++) {
+		const b = batch.blocks[i];
+		if (!b.disposed && b.pending) return true;
+	}
+	return false;
+}
+
+function restoreNonPausedPendingHook(hook: TransitionHookSlot, owner: RootRenderOwner): void {
+	const hookOwner = hook.block.idState.renderOwner;
+	if (
+		hookOwner !== undefined &&
+		hookOwner !== owner &&
+		!PAUSED_TRANSITIONS?.has(hookOwner) &&
+		hook.block.pending
+	)
+		restoreAbortedFallHook(hook);
+}
+
+function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Block[] | null {
+	let deferredSameRoot: Block[] | null = null;
+	let urgentRemaining: Block[] | null = null;
+	for (let k = fromIndex; k < QUEUE.length; k++) {
+		const b = QUEUE[k];
+		if (b.disposed) continue;
+		if (b.pendingMode === 'urgent') {
+			(urgentRemaining ??= []).push(b);
+		} else {
+			if (TRANSITION_QUEUE.indexOf(b) === -1) TRANSITION_QUEUE.push(b);
+			if (b.idState.renderOwner === owner) (deferredSameRoot ??= []).push(b);
+		}
+	}
+	QUEUE.length = 0;
+	if (urgentRemaining !== null) {
+		for (let k = 0; k < urgentRemaining.length; k++) QUEUE.push(urgentRemaining[k]);
+		requestFlush();
+	}
+	if (ARMED_TRANSITION_FALLS.length !== 0) {
+		for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
+			const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
+			const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
+			if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
+				// This batch belongs to a non-paused root whose blocks were just deferred
+				// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
+				// an urgent render on that root does not prematurely commit isPending=false.
+				if (batch.falling) {
+					batch.falling = false;
+					if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+					batch.hooks?.forEach(restoreAbortedFallHook);
+				}
+				TRANSITION_FALLS.push(batch, submit);
+			} else {
+				if (batch.falling) {
+					if (batch.hook !== null) restoreNonPausedPendingHook(batch.hook, owner);
+					batch.hooks?.forEach((hook) => restoreNonPausedPendingHook(hook, owner));
+				}
+				PAUSED_ARMED_FALLS.push(batch, submit);
+			}
+		}
+		ARMED_TRANSITION_FALLS.length = 0;
+	}
+	return deferredSameRoot;
+}
+
+function batchTouchesOwner(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
+	if (batch.hook !== null && batch.hook.block.idState.renderOwner === owner) return true;
+	if (batch.hooks !== null) {
+		for (const hook of batch.hooks) {
+			if (hook.block.idState.renderOwner === owner) return true;
+		}
+	}
+	for (let i = 0; i < batch.blocks.length; i++) {
+		if (batch.blocks[i].idState.renderOwner === owner) return true;
+	}
+	return false;
+}
+
+function releasePausedArmedFalls(owner: RootRenderOwner, intoActiveDrain: boolean): boolean {
+	if (PAUSED_ARMED_FALLS.length === 0) return false;
+	const releaseAll = PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0;
+	let keep = 0;
+	let returnedToQueue = false;
+	for (let i = 0; i < PAUSED_ARMED_FALLS.length; i += 2) {
+		const batch = PAUSED_ARMED_FALLS[i] as TransitionActionBatch;
+		const submit = PAUSED_ARMED_FALLS[i + 1] as SubmitDispatchRec | null | undefined;
+		if (releaseAll || batchTouchesOwner(batch, owner)) {
+			if (batch.falling) {
+				batch.falling = false;
+				if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+				batch.hooks?.forEach(restoreAbortedFallHook);
+			}
+			if (intoActiveDrain) armTransitionFall(batch, submit);
+			else {
+				TRANSITION_FALLS.push(batch, submit);
+				returnedToQueue = true;
+			}
+		} else {
+			PAUSED_ARMED_FALLS[keep++] = batch;
+			PAUSED_ARMED_FALLS[keep++] = submit;
+		}
+	}
+	PAUSED_ARMED_FALLS.length = keep;
+	return returnedToQueue;
+}
+
+export function finishTransitionSlice(
+	owner: RootRenderOwner,
+	transaction: RootRenderTransaction | null,
+	origin: Block,
+	originDeferred: boolean,
+	queueIndex: number,
+	startedAt: number,
+	hadUncaught: boolean,
+): boolean {
+	const yielded = SLICE_YIELDED;
+	setSliceState(false, false);
+	if (
+		yielded &&
+		SLICE_UNWIND.length !== 0 &&
+		transaction !== null &&
+		!transaction.aborted &&
+		transaction.holders === null &&
+		!hadUncaught
+	) {
+		const deferredSameRoot = deferUnreadQueueToTask(queueIndex + 1, owner);
+		const work: Array<() => void> = [];
+		flushSliceUnwind(work);
+		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
+		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
+		parkPausedTransition({
+			owner,
+			transaction,
+			work,
+			origin,
+			originDeferred,
+			deferredSameRoot,
+			warmEpisode: (origin as any).__warmEpisode ?? 0,
+			startedAt,
+		});
+		return true;
+	}
+	SLICE_UNWIND.length = 0;
+	return false;
+}
+
+export function resumePausedTransitions(
+	onError: (block: Block, err: unknown) => Block | null,
+	onTeardown: (root: Block) => void,
+): boolean {
+	while (PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0) {
+		const paused = PAUSED_TRANSITIONS.values().next().value as PausedTransition;
+		PAUSED_TRANSITIONS.delete(paused.owner);
+		const owner = paused.owner;
+		if (owner.disposed) {
+			if (!paused.transaction.aborted) rollbackRootRender(paused.transaction);
+			if (owner.transaction === paused.transaction) owner.transaction = null;
+			releasePausedArmedFalls(owner, true);
+			continue;
+		}
+		RESUMING_SLICE_OWNER = owner;
+		const rootFrame = beginRootRender(owner);
+		RESUMING_SLICE_OWNER = null;
+		const prevWarmEpisode = CURRENT_WARM_EPISODE;
+		setCurrentWarmEpisode(paused.warmEpisode);
+		setTransitionOrigin(paused.origin);
+		beginTransitionSlice(paused.startedAt);
+		let uncaughtRoot: Block | null = null;
+		let yieldedPaused = false;
+		try {
+			while (paused.work.length !== 0 && !SLICE_YIELDED) {
+				const task = paused.work.pop()!;
+				task();
+				flushSliceUnwind(paused.work);
+				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
+			}
+		} catch (err) {
+			uncaughtRoot = onError(paused.origin, err);
+		} finally {
+			setSliceState(false, false);
+			setTransitionOrigin(null);
+			setCurrentWarmEpisode(prevWarmEpisode);
+			const tx = paused.transaction;
+			if (!tx.aborted && tx.holders === null && uncaughtRoot === null && paused.work.length !== 0) {
+				flushSliceUnwind(paused.work);
+				endRootRender(rootFrame);
+				const moreSameRoot = deferUnreadQueueToTask(0, owner);
+				if (moreSameRoot !== null) {
+					if (paused.deferredSameRoot === null) paused.deferredSameRoot = moreSameRoot;
+					else {
+						for (let k = 0; k < moreSameRoot.length; k++) {
+							if (paused.deferredSameRoot.indexOf(moreSameRoot[k]) === -1)
+								paused.deferredSameRoot.push(moreSameRoot[k]);
+						}
+					}
+				}
+				parkPausedTransition(paused);
+				yieldedPaused = true;
+			} else {
+				SLICE_UNWIND.length = 0;
+				if (tx.holders !== null) dropTransitionRender(tx);
+				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
+					ROOT_RENDER_TRANSACTIONS.push(tx);
+				endRootRender(rootFrame);
+				if (uncaughtRoot !== null && !uncaughtRoot.disposed) onTeardown(uncaughtRoot);
+			}
+		}
+		if (yieldedPaused) {
+			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
+			if (hadOtherCommits) {
+				commitRootRenders();
+				if (PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
+			}
+			TRANSITION_ROOT_DRIVER!.drainYielded = !hadOtherCommits;
+			return true;
+		}
+	}
+	if (PAUSED_ARMED_FALLS.length !== 0) {
+		for (let k = 0; k < PAUSED_ARMED_FALLS.length; k++)
+			ARMED_TRANSITION_FALLS.push(PAUSED_ARMED_FALLS[k]);
+		PAUSED_ARMED_FALLS.length = 0;
+	}
+	return false;
+}
+
+export function preemptQueuedPausedTransitions(intoActiveDrain: boolean): void {
+	if (PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0) return;
+	for (let i = 0; i < QUEUE.length; i++) {
+		const block = QUEUE[i];
+		const owner = block.idState.renderOwner;
+		if (owner === undefined) continue;
+		if (intoActiveDrain) {
+			const paused = PAUSED_TRANSITIONS.get(owner);
+			if (
+				paused !== undefined &&
+				paused.deferredSameRoot !== null &&
+				paused.deferredSameRoot.indexOf(block) !== -1
+			)
+				continue;
+		}
+		preemptPausedTransition(owner, true, intoActiveDrain);
+	}
+	for (let i = 0; i < ROOT_RENDER_TRANSACTIONS.length; i++)
+		preemptPausedTransition(ROOT_RENDER_TRANSACTIONS[i].owner, true, intoActiveDrain);
+}
+
+function restoreAbortedFallHook(hook: TransitionHookSlot): void {
+	if (!hook.tentative) return;
+	// The paused render never committed, so the DOM still shows isPending=true.
+	// Restore the slot flag directly without scheduling a spurious cue render.
+	hook.tentative = false;
+	hook.isPending = true;
+}
+
+export function preemptPausedTransition(
+	owner: RootRenderOwner,
+	requeue = true,
+	intoActiveDrain = false,
+): void {
+	if (RESUMING_SLICE_OWNER === owner || PAUSED_TRANSITIONS === null) return;
+	const paused = PAUSED_TRANSITIONS.get(owner);
+	if (paused === undefined) return;
+	PAUSED_TRANSITIONS.delete(owner);
+	const tx = paused.transaction;
+	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
+	restoreTransitionMemos(tx, requeue);
+	if (!tx.aborted) rollbackRootRender(tx);
+	if (owner.transaction === tx) owner.transaction = null;
+	if (!requeue || owner.disposed) {
+		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))
+			scheduleTransitionTask();
+		return;
+	}
+	const origin = paused.origin;
+	if (!origin.disposed) {
+		CONSUMED_TRANSITION_BLOCKS?.delete(origin);
+		if (intoActiveDrain) {
+			if (!origin.pending) {
+				origin.pending = true;
+				origin.pendingMode = 'transition';
+				origin.pendingDeferred = paused.originDeferred;
+			}
+			if (QUEUE.indexOf(origin) === -1) QUEUE.push(origin);
+		} else {
+			if (!origin.pending) {
+				origin.pending = true;
+				origin.pendingMode = 'transition';
+				origin.pendingDeferred = paused.originDeferred;
+			} else if (paused.originDeferred && origin.pendingMode === 'transition') {
+				origin.pendingDeferred = true;
+			}
+			if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
+		}
+	}
+	if (!intoActiveDrain) scheduleTransitionTask();
+}
+
+export function preemptAllPausedTransitions(requeue = true, intoActiveDrain = false): void {
+	if (PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0) return;
+	for (const owner of [...PAUSED_TRANSITIONS.keys()])
+		preemptPausedTransition(owner, requeue, intoActiveDrain);
 }
 
 /**
@@ -1034,7 +1495,8 @@ export function armTransitionFalls(): void {
 	falls.length = waiting;
 	if (waiting !== 0) scheduleTransitionTask();
 	// Nothing renders in this drain, so nothing can hold these batches.
-	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0) settleTransitionFalls();
+	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions())
+		settleTransitionFalls();
 }
 
 /**

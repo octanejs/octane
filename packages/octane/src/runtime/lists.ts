@@ -102,6 +102,9 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
 } from './drivers.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { focusEntry } from '../focus-flag.js';
@@ -644,6 +647,7 @@ function fastHostListParent(
 	flags: number | undefined,
 ): Node | null {
 	if (
+		(TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) ||
 		state === undefined ||
 		state === null ||
 		state.size !== 0 ||
@@ -949,6 +953,39 @@ let keyedLisPredecessors: Int32Array | null = null;
  * and in the splice step that reattaches the new middle to the surrounding
  * chain.
  */
+// Thenables that rows of the list rendering now suspended on, from index
+// ROWS_FROM; -1 while no list collects them. A row that suspends ends only its
+// own render: the rows after it still render, so each one's use() starts or
+// observes its thenable in this pass, and the list suspends once, on all of
+// them. Suspending at the first row instead retried once per suspending row,
+// and every retry rendered all the rows before the next pending one again.
+// Only a survivor's update and a first fill defer: a row they leave suspended
+// changes no list structure, as a mount between surviving rows would.
+const SUSPENDED_ROWS: TrackedThenable<unknown>[] = [];
+let ROWS_FROM = -1;
+
+// Cold helper: defers a surviving row's render when a sliced transition hits its budget.
+function deferSurvivor<T>(
+	block: Block,
+	itemBody: (item: T, scope: Scope) => void,
+	env: any[] | undefined,
+	lite: boolean,
+): boolean {
+	if (
+		hydrating ||
+		(ROOT_SUSPENSE && ROWS_FROM >= 0 && SUSPENDED_ROWS.length !== ROWS_FROM) ||
+		!TRANSITION_ROOT_DRIVER!.checkYield()
+	)
+		return false;
+	if (lite) {
+		TRANSITION_ROOT_DRIVER!.defer(() => {
+			if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
+		});
+		return true;
+	}
+	return TRANSITION_ROOT_DRIVER!.deferIfYielded(block);
+}
+
 // Update ONE surviving keyed block for the new render pass — shared by all three
 // survivor walks in reconcileKeyed (prefix, suffix, middle). Top-level (not a
 // closure) so reconcileKeyed's hot path allocates nothing for it.
@@ -999,6 +1036,7 @@ function updateSurvivor<T>(
 		block.body = itemBody as ComponentBody;
 		block.itemIndex = newIdx;
 		block.extra = env;
+		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && deferSurvivor(block, itemBody, env, lite)) return;
 		if (lite) {
 			// Lite survivors bypass renderBlock — pass the tuple directly as the
 			// body's third arg (the same slot renderBlock forwards block.extra to).
@@ -1014,17 +1052,6 @@ function updateSurvivor<T>(
 		}
 	}
 }
-
-// Thenables that rows of the list rendering now suspended on, from index
-// ROWS_FROM; -1 while no list collects them. A row that suspends ends only its
-// own render: the rows after it still render, so each one's use() starts or
-// observes its thenable in this pass, and the list suspends once, on all of
-// them. Suspending at the first row instead retried once per suspending row,
-// and every retry rendered all the rows before the next pending one again.
-// Only a survivor's update and a first fill defer: a row they leave suspended
-// changes no list structure, as a mount between surviving rows would.
-const SUSPENDED_ROWS: TrackedThenable<unknown>[] = [];
-let ROWS_FROM = -1;
 
 // The list whose reconcileKeyed call collectRows is making.
 let ROWS_ENTRY: ForSlot | null = null;
@@ -1144,6 +1171,12 @@ function checkedListKey<T>(
 	};
 }
 
+// Cold completion hook for pure-host -> blocks upgrades when mountItemsSliced yields.
+let SLICE_UPGRADE_DONE: ((wraps: any[] | null) => void) | null = null;
+export function setSliceUpgradeDone(fn: ((wraps: any[] | null) => void) | null): void {
+	SLICE_UPGRADE_DONE = fn;
+}
+
 export function mountItemsLinear<T>(
 	parentBlock: Block,
 	state: ForSlot,
@@ -1161,6 +1194,23 @@ export function mountItemsLinear<T>(
 	// its node cannot be adopted twice, and the original queue survives a retry.
 	adoptByKey: Map<any, number> | null = null,
 ): any[] | null {
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && !hydrating && !passthroughList) {
+		const onDone = SLICE_UPGRADE_DONE;
+		SLICE_UPGRADE_DONE = null;
+		return mountItemsSliced(
+			parentBlock,
+			state,
+			items,
+			keySource,
+			itemBody,
+			singleRoot,
+			ssrMarkerless,
+			normalizeKey,
+			upgradeHost,
+			adoptByKey,
+			onDone,
+		);
+	}
 	const newLen = items.length;
 	const observeKey =
 		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
@@ -1302,6 +1352,153 @@ export function mountItemsLinear<T>(
 		throw error;
 	}
 	return wraps;
+}
+
+// Cold sliced 0 -> N fill: keeps mountItemsLinear's hot loop untouched and uses
+// an inner `step` closure so the outer function has no self-reference and OXC
+// drops it completely when transitions are absent.
+function mountItemsSliced<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	singleRoot: boolean | 2,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	upgradeHost: Node | null,
+	adoptByKey: Map<any, number> | null,
+	onSliceDone: ((wraps: any[] | null) => void) | null,
+): any[] | null {
+	const newLen = items.length;
+	const observeKey =
+		parentBlock.idState.renderOwner?.signalOwner !== undefined
+			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
+			: undefined;
+	if (newLen === 0) {
+		if (onSliceDone !== null) onSliceDone(null);
+		return null;
+	}
+	if (process.env.NODE_ENV !== 'production') {
+		keySource = checkedListKey(keySource, normalizeKey);
+		normalizeKey = false;
+	}
+	if (TRANSITION_JOURNAL) journalForSlot(state);
+	const oldItems = state.items;
+	const parentNode = upgradeHost ?? markerParent(state.end)!;
+	const adopt = state.adopt;
+	function step(
+		startIndex: number,
+		prev: Block | null,
+		run: DocumentFragment | null,
+		wraps: any[] | null,
+	): any[] | null {
+		const next =
+			ROOT_RENDER_TRANSACTION === null
+				? null
+				: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
+		const outer = ROOT_SUSPENSE ? openRows() : -1;
+		const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
+		try {
+			for (let i = startIndex; i < newLen; i++) {
+				if (
+					(i > startIndex || SLICE_YIELDED) &&
+					(!ROOT_SUSPENSE || SUSPENDED_ROWS.length === from) &&
+					TRANSITION_ROOT_DRIVER!.checkYield()
+				) {
+					state.tail = prev;
+					state.size = i;
+					if (ROOT_SUSPENSE) closeRows(outer, from, null);
+					const resumeIndex = i;
+					const resumePrev = prev;
+					const resumeRun = run;
+					const resumeWraps = wraps;
+					const resumeMode =
+						CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
+					const resumeDeferred =
+						CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
+					TRANSITION_ROOT_DRIVER!.defer(() => {
+						if (parentBlock.disposed) return;
+						parentBlock.currentRenderMode = resumeMode;
+						parentBlock.currentRenderDeferred = resumeDeferred;
+						step(resumeIndex, resumePrev, resumeRun, resumeWraps);
+					});
+					return null;
+				}
+				const item = items[i];
+				const key = readListKey(keySource, item, i, normalizeKey);
+				if (observeKey !== undefined) observeKey(i, key);
+				let adoptNode: Node | null = null;
+				let anchor: Node | null = state.end;
+				let into = parentNode;
+				if (HOST_BODY && adoptByKey !== null) {
+					const candidate = adoptByKey.get(key);
+					anchor = null;
+					if (candidate !== undefined && candidate >= 0) {
+						adoptNode = adopt![candidate].node;
+						adoptByKey.set(key, -candidate - 1);
+					} else into = run ??= queueFrontier(parentBlock, parentNode, null);
+				}
+				let block: Block;
+				try {
+					block = mountItem(
+						parentBlock,
+						into,
+						anchor,
+						item,
+						i,
+						key,
+						itemBody,
+						state,
+						singleRoot,
+						ssrMarkerless,
+						adoptNode,
+						false,
+						next,
+					);
+				} catch (error) {
+					if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
+					throw error;
+				}
+				if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
+					(wraps ??= []).push(block, adoptNode);
+				oldItems.set(key, block);
+				block.prevSibling = prev;
+				block.nextSibling = null;
+				if (prev) prev.nextSibling = block;
+				else state.head = block;
+				prev = block;
+			}
+			if (ROOT_SUSPENSE) {
+				const suspended = closeRows(outer, from, null);
+				if (suspended !== null) throw suspended;
+			}
+			state.tail = prev;
+			state.size = newLen;
+			if (onSliceDone !== null) onSliceDone(wraps);
+		} catch (thrown) {
+			const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
+			while (prev !== null) {
+				const block = prev;
+				prev = block.prevSibling;
+				oldItems.delete(block.key);
+				if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+				if (
+					ROOT_SUSPENSE &&
+					(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+					block.idState.renderOwner?.signalOwner !== undefined
+				)
+					discardSignalRetryItem(block, error);
+				else unmountBlock(block, !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
+			}
+			state.head = null;
+			state.tail = null;
+			state.size = 0;
+			throw error;
+		}
+		return wraps;
+	}
+	return step(0, null, null, null);
 }
 
 // A list above a selected hydration owner has no server list frames in the

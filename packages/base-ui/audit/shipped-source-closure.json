@@ -1577,7 +1577,7 @@
     {
       "path": "src/drawer/indent/DrawerIndent.tsrx",
       "origin": "adapted",
-      "sha256": "89d17d4a1fb070fd2b2ea8bf60cb104f69916053d86fc29c5254153a222f395b",
+      "sha256": "e6e845390e21fd62d8a64b179f65ac0429e1c4014e0e2dfdaf8a4ddf042d2bc9",
       "packageName": "@base-ui/react"
     },
     {
@@ -1595,7 +1595,7 @@
     {
       "path": "src/drawer/popup/DrawerPopup.tsrx",
       "origin": "adapted",
-      "sha256": "d55fbb9b486e2b22e3ef5b6b0e6941a431648a107119f35a183bbc8c43e432f9",
+      "sha256": "0f0a6fa01fb95ce1393e13c06b1b2a36fb3ee2ef928fdfc5a434251e50b265a5",
       "packageName": "@base-ui/react"
     },
     {
@@ -1619,7 +1619,7 @@
     {
       "path": "src/drawer/provider/DrawerProvider.tsrx",
       "origin": "adapted",
-      "sha256": "0af7b7c5ff952da55706c47e6d468b3eb4be060f39fa72530cf3baeb4b39b9da",
+      "sha256": "6678568ddcd1252e610428040be356f48d0c7af6ba7b89d8c9c850a8b1399382",
       "packageName": "@base-ui/react"
     },
     {
@@ -1631,7 +1631,7 @@
     {
       "path": "src/drawer/root/DrawerRoot.tsrx",
       "origin": "adapted",
-      "sha256": "669afc863f4667d30052130a5dae68836b7d062c6b6e8f1d39776ac74da7b7f8",
+      "sha256": "b74631c20bcb0c21376c9a13b176713484d4c391ba8ab1f5d4eaf054352da564",
       "packageName": "@base-ui/react"
     },
     {
@@ -1643,13 +1643,13 @@
     {
       "path": "src/drawer/root/useDrawerSnapPoints.ts",
       "origin": "adapted",
-      "sha256": "5a010f039da0c7cae8d26b8633686e332226e88bc5d746d1055c7bff6a6e7821",
+      "sha256": "c1523848726ea1cc985ca3c3922dcff106695d39c62d2ea3f060d6f55bc50f9d",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/drawer/swipe-area/DrawerSwipeArea.tsrx",
       "origin": "adapted",
-      "sha256": "0a2627d3e77b78fb3070d7c138858fc28d6a9c211e8d5a800214ce83e90903db",
+      "sha256": "d85c688baf55c133d0fe8572fe7c448db354957717c1acf6d256041ab0d2d509",
       "packageName": "@base-ui/react"
     },
     {
@@ -1673,7 +1673,7 @@
     {
       "path": "src/drawer/viewport/DrawerViewport.tsrx",
       "origin": "adapted",
-      "sha256": "97c3cca79512d61d47face027eb3b0a4c71c23676e42bcaece164db68d51e668",
+      "sha256": "65c235e1df94e426c7bf5eab23b28cb50e877346c83145cd6ead824f344ce3c4",
       "packageName": "@base-ui/react"
     },
     {
@@ -1697,7 +1697,7 @@
     {
       "path": "src/drawer/virtual-keyboard-provider/DrawerVirtualKeyboardProvider.tsrx",
       "origin": "adapted",
-      "sha256": "868aca42bbfc8ed12a957187d54115b6c51fff32a8a6dc1b2c62b71b9d87c31a",
+      "sha256": "38bd57731074a1dbfc06a7067e07d387f01f476624f5d1f981ad88169d4f07ea",
       "packageName": "@base-ui/react"
     },
     {
@@ -2783,7 +2783,7 @@
     {
       "path": "src/navigation-menu/content/NavigationMenuContent.tsrx",
       "origin": "adapted",
-      "sha256": "cf67f8c087e5926554396e85be4f067306828356fe42e8ef450e2e699aae4272",
+      "sha256": "1ad903b50a898f16d496cd239a184401f32a958acb8091bc4ec38f282b36c23d",
       "packageName": "@base-ui/react"
     },
     {
@@ -2867,7 +2867,7 @@
     {
       "path": "src/navigation-menu/positioner/NavigationMenuPositioner.tsrx",
       "origin": "adapted",
-      "sha256": "9ef9785e3f3f528c3f645fd904c1e36630d08221cb9a6bcbf60548f4c2b022de",
+      "sha256": "b9c5201951eec6da0e05de85bf18594205233fcd20d7973517cd3fd6ad1a959a",
       "packageName": "@base-ui/react"
     },
     {
@@ -2885,7 +2885,7 @@
     {
       "path": "src/navigation-menu/root/NavigationMenuRoot.tsrx",
       "origin": "adapted",
-      "sha256": "11e6c7195c32849cd7dcfc1cf6f272d471a82d1f7409d8a65da888d592025441",
+      "sha256": "e3673e33ad7c2e8ba9d867f86cfa989f868f1fe2cf804b5b04d40f3d8521d478",
       "packageName": "@base-ui/react"
     },
     {
@@ -2897,7 +2897,7 @@
     {
       "path": "src/navigation-menu/trigger/NavigationMenuTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "f94e769715e8bc2839e1a0dd8de9d2e4b5ec0072b197a6e6a83dc5713958b00d",
+      "sha256": "da3cbd7f18cad59e34083e34175eb566ad9754caec16a6538087271f320ef0a4",
       "packageName": "@base-ui/react"
     },
     {
@@ -2927,7 +2927,7 @@
     {
       "path": "src/navigation-menu/viewport/NavigationMenuViewport.tsrx",
       "origin": "adapted",
-      "sha256": "8e2bba84895ba3794648e96bdc72c10bd898a4908b2e134753be984ca671700e",
+      "sha256": "b659289b19e7964a35a668fdd63987c691de053856b2def170881ba82f1821d6",
       "packageName": "@base-ui/react"
     },
     {

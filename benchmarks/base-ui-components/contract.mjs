@@ -1,7 +1,7 @@
 export const INSTANCE_COUNT = 24;
 export const UPDATE_COUNT = 10;
 
-export const POPUP_LANES = ['select', 'menu', 'combobox', 'dialog'];
+export const POPUP_LANES = ['select', 'menu', 'combobox', 'dialog', 'drawer', 'navigation-menu'];
 export const LANES = [...POPUP_LANES, 'toast'];
 
 export function operationsFor(lane) {
