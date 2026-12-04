@@ -723,6 +723,7 @@ export interface PresentationHydrationDriver {
 }
 export let PRESENTATION_HYDRATION_DRIVER: PresentationHydrationDriver | null = null;
 export function installPresentationHydrationDriver(): void {
+	installCapture();
 	PRESENTATION_HYDRATION_DRIVER ??= {
 		currentPresentations,
 		retryPresentations,
@@ -780,6 +781,7 @@ let HYDRATION_SUSPENSE_USED = false;
 export let HYDRATION_SUSPENSE: HydrationSuspense | null = null;
 export function ensureHydrationSuspense(): HydrationSuspense {
 	HYDRATION_SUSPENSE_USED = true;
+	installCapture();
 	return (HYDRATION_SUSPENSE ??= HYDRATION_SUSPENSE_FACTORY!());
 }
 
@@ -811,6 +813,13 @@ export let ACTIVITY_SLOTS_USED = false;
 export let ROOT_ERROR_HANDLERS: WeakMap<Block, RootErrorHandlers> | null = null;
 export let registerRootOptions: typeof registerEnabledRootErrorHandlers | null = null;
 export let ROOT_SIGNAL_OPTIONS = false;
+// Set by non-void root entry points (createRoot/hydrateRoot and their generic
+// option specializations) whose render targets may be non-function renderables
+// rather than statically proven void `@{}` components.
+export let GENERIC_ROOTS_USED = false;
+export function installGenericRoot(): void {
+	GENERIC_ROOTS_USED = true;
+}
 export function installRootErrorOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
 }
@@ -1082,8 +1091,8 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
 export function installHydrationDriver(): void {
 	startHydration();
 	// A hydration attempt that misses or suspends is dropped and retried.
+	// Commit-work, presentation, signal, and boundary paths install capture on demand.
 	installRootSuspense();
-	installCapture();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {
 		releaseNativeAdoptions,

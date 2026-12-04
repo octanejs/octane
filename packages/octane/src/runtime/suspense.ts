@@ -1194,7 +1194,11 @@ export function errorBlock(
 			if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, current, true);
 			else renderBlock(current);
 		} catch (error) {
-			if (isHostContextRequest(error) || isSuspenseException(error) || isAdoptionControl(error))
+			if (
+				isHostContextRequest(error) ||
+				(ROOT_SUSPENSE && isSuspenseException(error)) ||
+				isAdoptionControl(error)
+			)
 				throw error;
 			switchErrorToCatch(state, error, true);
 		}
@@ -1268,7 +1272,11 @@ function renderErrorBody(
 		else renderBlock(body);
 		state.hasResolved = true;
 	} catch (error) {
-		if (isHostContextRequest(error) || isSuspenseException(error) || isAdoptionControl(error))
+		if (
+			isHostContextRequest(error) ||
+			(ROOT_SUSPENSE && isSuspenseException(error)) ||
+			isAdoptionControl(error)
+		)
 			throw error;
 		switchErrorToCatch(state, error, true);
 	}
@@ -3296,7 +3304,7 @@ function requestReset(state: TrySlot | ErrorSlot): void {
 
 /** A suspending fallback belongs to the outer boundary, not its own catch arm. */
 function forwardFallbackSuspension(fallbackBlock: Block, error: unknown): boolean {
-	if (!isSuspenseException(error)) return false;
+	if (!ROOT_SUSPENSE || !isSuspenseException(error)) return false;
 	// Preserve the fallback's block and hooks so the enclosing Suspense can hide
 	// and retry it. Only an application error tears down a failed fallback.
 	// Unwind active render frames before an outer boundary changes their DOM;

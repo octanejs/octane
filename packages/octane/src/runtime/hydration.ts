@@ -5,6 +5,7 @@
 
 import { useImpl, isHostContextRequest } from './context.js';
 import { setHydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { domBindingClaims } from '../dom-binding-claims.js';
 import {
 	STREAM_BOUNDARY_ATTR,
@@ -689,7 +690,7 @@ export class HydrationCapability {
 	 */
 	fail(loc?: string, expected?: () => string, actual?: Node | null): never {
 		// A deferred mismatch comes first in React's order: it is the one reported.
-		if (this.deferred !== null && !this.adopting) claimDeferred(this);
+		if (ROOT_SUSPENSE && this.deferred !== null && !this.adopting) claimDeferred(this);
 		const error = new HydrationMismatch();
 		if (process.env.NODE_ENV !== 'production') {
 			// A mismatch that a template's adoption defers is reported only when the
@@ -769,7 +770,7 @@ export class HydrationCapability {
 
 	clone<T extends Node>(template: T, loc?: string, partialStyles?: string): T {
 		return (
-			this.defers
+			ROOT_SUSPENSE && this.defers
 				? adoptOrDefer(this, template, null, loc, partialStyles)
 				: adopt(this, template, null, loc, partialStyles)
 		) as T;
@@ -783,7 +784,9 @@ export class HydrationCapability {
 	 * claims).
 	 */
 	cloneLazy(lazy: LazyTemplateRecord, loc?: string): Node {
-		return this.defers ? adoptOrDefer(this, null, lazy, loc) : adopt(this, null, lazy, loc);
+		return ROOT_SUSPENSE && this.defers
+			? adoptOrDefer(this, null, lazy, loc)
+			: adopt(this, null, lazy, loc);
 	}
 
 	/** A detached stand-in for `parent`, where a deferred mismatch's client render lands. */
@@ -798,13 +801,14 @@ export class HydrationCapability {
 	 * template started with by now, and found the mismatch there.
 	 */
 	claimBefore(template: Node): void {
+		if (!ROOT_SUSPENSE) return;
 		if (this.deferredHost) claimDeferred(this);
 		this.deferredHost = startsWithHost(template);
 	}
 
 	/** A template's holes ran after a deferred mismatch (commitBag); see claimBefore. */
 	claimAfterHoles(): void {
-		if (this.deferredHost) claimDeferred(this);
+		if (ROOT_SUSPENSE && this.deferredHost) claimDeferred(this);
 	}
 
 	/**
@@ -1076,7 +1080,7 @@ export function createHydrationSlots(): HydrationSlots {
 		callOpen(h, anchor, domParent, scope, slotKey) {
 			const open = hydrateResolveOpen(h, anchor, domParent);
 			if (open !== null) return open;
-			if (!h.defers) {
+			if (!ROOT_SUSPENSE || !h.defers) {
 				if (process.env.NODE_ENV !== 'production') {
 					return hydrateFailAt(
 						h,
@@ -1930,9 +1934,15 @@ function takeDeferred(h: HydrationCapability): HydrationMismatch {
  * (thrownWhileAdopting).
  */
 export function hydrationFailure(h: HydrationCapability, error: unknown): unknown {
-	if (isSuspenseException(error) || isAdoptionControl(error) || isHostContextRequest(error))
+	if (
+		(ROOT_SUSPENSE && isSuspenseException(error)) ||
+		isAdoptionControl(error) ||
+		isHostContextRequest(error)
+	)
 		return error;
-	return h.deferred !== null ? takeDeferred(h) : (thrownWhileAdopting(h, error) ?? error);
+	return ROOT_SUSPENSE && h.deferred !== null
+		? takeDeferred(h)
+		: (thrownWhileAdopting(h, error) ?? error);
 }
 
 /**
@@ -2192,11 +2202,15 @@ function renderBeforeMismatch(
 	el: Node,
 	render: (parent: Node) => void,
 ): void {
-	if (!h.defers) return;
+	if (!ROOT_SUSPENSE || !h.defers) return;
 	try {
 		h.suspend(() => render(el.cloneNode(false)));
 	} catch (error) {
-		if (isSuspenseException(error) || isAdoptionControl(error) || isHostContextRequest(error))
+		if (
+			(ROOT_SUSPENSE && isSuspenseException(error)) ||
+			isAdoptionControl(error) ||
+			isHostContextRequest(error)
+		)
 			throw error;
 	}
 }

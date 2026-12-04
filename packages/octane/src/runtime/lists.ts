@@ -36,6 +36,7 @@ import {
 	suspensionOnAll,
 } from './use.js';
 import {
+	ELEMENT_DESCRIPTORS,
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -647,7 +648,7 @@ function fastHostListParent(
 		state === null ||
 		state.size !== 0 ||
 		state.emptyBlock !== null ||
-		state.adopt !== null ||
+		(HOST_BODY && state.adopt !== null) ||
 		((flags || 0) & 2) === 0 ||
 		!Array.isArray(items) ||
 		items.length < FAST_HOST_LIST_MIN_ITEMS ||
@@ -987,6 +988,7 @@ function updateSurvivor<T>(
 		block.body = itemBody as ComponentBody;
 	} else if (
 		// A plain de-opt list can update a same-component item without its render.
+		!ELEMENT_DESCRIPTORS ||
 		!block.forSlot!.plainDeopt?.(block, newItem, newIdx)
 	) {
 		// Item and captured inputs change together before the body can run. One
@@ -1161,6 +1163,8 @@ export function mountItemsLinear<T>(
 ): any[] | null {
 	const newLen = items.length;
 	const observeKey =
+		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+		ROOT_SUSPENSE &&
 		parentBlock.idState.renderOwner?.signalOwner !== undefined
 			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
 			: undefined;
@@ -1183,7 +1187,7 @@ export function mountItemsLinear<T>(
 		ROOT_RENDER_TRANSACTION === null || passthroughList
 			? null
 			: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
-	const adopt = state.adopt;
+	const adopt = HOST_BODY ? state.adopt : null;
 	// A staged upgrade's new rows, off-document, and its adopted rows whose pair
 	// wraps their node at commit.
 	let run: DocumentFragment | null = null;
@@ -1488,6 +1492,8 @@ function reconcileKeyedImpl<T>(
 		return;
 	}
 	const observeKey =
+		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+		ROOT_SUSPENSE &&
 		parentBlock.idState.renderOwner?.signalOwner !== undefined
 			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
 			: undefined;

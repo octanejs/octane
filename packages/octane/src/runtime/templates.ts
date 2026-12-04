@@ -5,6 +5,7 @@
 
 import { queueFrontier, usesFrontier, DETACHED_ROOT, BINDING_BAG_ARITY } from './commit.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { HYDRATION_END } from '../constants.js';
 import { describeTextareaChild, textareaChildText } from '../shared-value-helpers.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -531,13 +532,14 @@ export function clone<T extends Node>(node: T, loc?: string, partialStyles?: str
 		const parsed = resolveLazyTemplate(lazy);
 		if (hydration !== null) return hydration.clone(parsed, loc, partialStyles) as T;
 		// A template the client render after a deferred mismatch clones (adoptOrDefer).
-		if (hydrating && HYDRATION_PASS!.deferred != null) HYDRATION_PASS!.claimBefore(parsed);
+		if (hydrating && ROOT_SUSPENSE && HYDRATION_PASS!.deferred != null)
+			HYDRATION_PASS!.claimBefore(parsed);
 		return parsed.cloneNode(true) as T;
 	}
 	const hydration = hydrating ? HYDRATION_PASS : null;
 	if (hydration !== null) {
 		if (hydration.depth === 0) return hydration.clone(node, loc, partialStyles);
-		if (hydration.deferred !== null) hydration.claimBefore(node);
+		if (ROOT_SUSPENSE && hydration.deferred !== null) hydration.claimBefore(node);
 	}
 	return node.cloneNode(true) as T;
 }
@@ -639,7 +641,8 @@ export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {
 function commitBag<T>(scope: Scope, root: Node | null, bag: T): T {
 	const hydration = hydrating ? HYDRATION_PASS : null;
 	// The body's holes ran after a deferred hydration mismatch (adoptOrDefer).
-	if (hydration !== null && hydration.deferred !== null) hydration.claimAfterHoles();
+	if (ROOT_SUSPENSE && hydration !== null && hydration.deferred !== null)
+		hydration.claimAfterHoles();
 	if (root !== null) {
 		const block = scope.block;
 		const end = block.endMarker;

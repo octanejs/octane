@@ -11,6 +11,7 @@ import {
 	requeuePassiveEffect,
 } from './render.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type { BindingHandle } from '../dom-bindings.js';
 import {
 	type BindingHandoffCapability,
@@ -78,6 +79,9 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
+	ELEMENT_DESCRIPTORS,
+	GENERIC_ROOTS_USED,
+	installGenericRoot,
 	ROOT_ERROR_HANDLERS,
 	registerRootOptions,
 	ROOT_SIGNAL_OPTIONS,
@@ -588,7 +592,7 @@ export function releaseRootContainer(container: RootContainer, token: object | n
 }
 
 function warnCreateRootElementOption(options: RootOptions | undefined): RootOptions | undefined {
-	if (isElementDescriptor(options)) {
+	if (ELEMENT_DESCRIPTORS && isElementDescriptor(options)) {
 		if (process.env.NODE_ENV !== 'production') {
 			console.error(
 				'You passed a JSX element to createRoot. You probably meant to call root.render instead. ' +
@@ -657,17 +661,20 @@ function createRootWithOutputHandler(
 }
 
 export function createRoot(container: RootContainer, options?: RootOptions): Root {
+	installGenericRoot();
 	installRootOptions();
 	return createRootWithOutputHandler(container, options, renderReturnedValue);
 }
 
 /** Compiler-only generic root whose source call supplies no options argument. */
 export function __createRootDefaultOptions(container: RootContainer): Root {
+	installGenericRoot();
 	return createRootWithOutputHandler(container, undefined, renderReturnedValue);
 }
 
 /** Compiler-only generic root whose literal options carry only error/id fields. */
 export function __createRootPlainOptions(container: RootContainer, options?: RootOptions): Root {
+	installGenericRoot();
 	installRootErrorOptions();
 	return createRootWithOutputHandler(container, options, renderReturnedValue);
 }
@@ -799,6 +806,7 @@ export function hydrateRoot(
 	propsOrOptions?: any,
 	rootOptions?: RootOptions,
 ): Root {
+	installGenericRoot();
 	installRootOptions();
 	return hydrateRootWithOutputHandler(
 		container,
@@ -814,6 +822,7 @@ export function __hydrateRootDefaultOptions(
 	container: RootContainer,
 	bodyOrElement: ComponentBody | ElementDescriptor,
 ): Root {
+	installGenericRoot();
 	return hydrateRootWithOutputHandler(
 		container,
 		bodyOrElement,
@@ -830,6 +839,7 @@ export function __hydrateRootPlainOptions(
 	propsOrOptions?: any,
 	rootOptions?: RootOptions,
 ): Root {
+	installGenericRoot();
 	installRootErrorOptions();
 	return hydrateRootWithOutputHandler(
 		container,
@@ -885,9 +895,9 @@ function hydrateRootWithOutputHandler(
 	let body: ComponentBody;
 	let props: any;
 	let rootKey: any = null;
-	if (isElementDescriptor(bodyOrElement)) {
+	if (ELEMENT_DESCRIPTORS && isElementDescriptor(bodyOrElement)) {
 		rootKey = bodyOrElement.key ?? null;
-		if (typeof bodyOrElement.type === 'function') {
+		if (!GENERIC_ROOTS_USED || typeof bodyOrElement.type === 'function') {
 			body = bodyOrElement.type as ComponentBody;
 			props = bodyOrElement.props;
 		} else {
@@ -895,7 +905,7 @@ function hydrateRootWithOutputHandler(
 			props = bodyOrElement;
 		}
 		rootOptions = propsOrOptions as RootOptions | undefined;
-	} else if (bodyOrElement === undefined) {
+	} else if (GENERIC_ROOTS_USED && bodyOrElement === undefined) {
 		if (process.env.NODE_ENV !== 'production') {
 			console.error(
 				'Must provide initial children as second argument to hydrateRoot. ' +
@@ -904,8 +914,8 @@ function hydrateRootWithOutputHandler(
 		}
 		body = EMPTY_ROOT_BODY;
 		props = undefined;
-	} else if (typeof bodyOrElement === 'function') {
-		body = bodyOrElement;
+	} else if (!GENERIC_ROOTS_USED || typeof bodyOrElement === 'function') {
+		body = bodyOrElement as ComponentBody;
 		props = propsOrOptions;
 	} else {
 		body = ROOT_RENDERABLE_BODY;
@@ -1171,7 +1181,7 @@ function hydrateRootWithOutputHandler(
 				hydration.node = getNextSibling(firstNode);
 			}
 			renderBlock(rootBlock);
-			if (hydration.deferred !== null) claimDeferred(hydration);
+			if (ROOT_SUSPENSE && hydration.deferred !== null) claimDeferred(hydration);
 			drainHydrationRenderPhaseUpdates(rootBlock, true);
 			// Mount empty server Activities only after every adopted sibling has
 			// consumed its server ID and seed positions.
@@ -1248,7 +1258,7 @@ function hydrateRootWithOutputHandler(
 				idState,
 				rootOptions?.identifierSeed ?? 0,
 			);
-			if (isElementDescriptor(bodyOrElement)) root.render(bodyOrElement);
+			if (ELEMENT_DESCRIPTORS && isElementDescriptor(bodyOrElement)) root.render(bodyOrElement);
 			else root.render(body, props);
 			return;
 		}

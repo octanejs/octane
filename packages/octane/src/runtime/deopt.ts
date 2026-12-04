@@ -642,7 +642,7 @@ interface PreparedDeoptList {
 }
 
 function isFragmentDescriptor(value: any): value is ElementDescriptor {
-	return isElementDescriptor(value) && value.type === Fragment;
+	return ELEMENT_DESCRIPTORS && isElementDescriptor(value) && value.type === Fragment;
 }
 
 function fragmentDescriptorChildren(value: ElementDescriptor): any[] {
@@ -856,7 +856,8 @@ function flattenReactChildContainer(
 }
 
 function singleDeoptKey(item: any, key: any): string | number {
-	return (isElementDescriptor(item) || item?.$$kind === PORTAL_TAG) && item.key != null
+	return ((ELEMENT_DESCRIPTORS && isElementDescriptor(item)) || item?.$$kind === PORTAL_TAG) &&
+		item.key != null
 		? 'k' + String(key)
 		: 0;
 }
@@ -2330,6 +2331,7 @@ export function teardownChildForSlot(state: ChildSlot): void {
 export function adoptsPureHost(host: Node, d: ElementDescriptor, domParent: Node): boolean {
 	return (
 		host.nodeType === 1 /* Element */ &&
+		ELEMENT_DESCRIPTORS &&
 		isElementDescriptor(d) &&
 		typeof d.type === 'string' &&
 		isHostElementOfType(host as Element, d.type) &&
@@ -2367,7 +2369,7 @@ function adoptedDeoptChildren(value: any, cursor: { node: Node | null }): any {
 	}
 	if (value == null || value === false || value === true || value === '') return value;
 	const type = typeof value;
-	const element = isElementDescriptor(value);
+	const element = ELEMENT_DESCRIPTORS && isElementDescriptor(value);
 	if (!element && type !== 'string' && type !== 'number' && type !== 'bigint') return value;
 	const node = cursor.node;
 	if (node === null) return value;
