@@ -1,0 +1,137 @@
+import { Combobox, Dialog, Menu, Select, Toast } from '@octanejs/base-ui';
+
+export type Lane = 'select' | 'menu' | 'combobox' | 'dialog' | 'toast';
+export type ToastManager = ReturnType<typeof Toast.createToastManager>;
+
+export interface AppProps {
+	lane: Lane;
+	indices: readonly number[];
+	generation: number;
+	open: boolean;
+	manager: ToastManager;
+}
+
+interface RowProps {
+	index: number;
+	generation: number;
+	open: boolean;
+}
+
+const ITEMS = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'];
+
+function SelectRow({ index, generation, open }: RowProps) @{
+	<Select.Root defaultValue={ITEMS[index % ITEMS.length]} open={open}>
+		<Select.Trigger data-row={index} data-generation={generation}>
+			<Select.Value />
+		</Select.Trigger>
+		<Select.Portal>
+			<Select.Positioner>
+				<Select.Popup data-popup={index}>
+					@for (const item of ITEMS; key item) {
+						<Select.Item value={item}>
+							<Select.ItemText>{item as string}</Select.ItemText>
+						</Select.Item>
+					}
+				</Select.Popup>
+			</Select.Positioner>
+		</Select.Portal>
+	</Select.Root>
+}
+
+function MenuRow({ index, generation, open }: RowProps) @{
+	<Menu.Root open={open}>
+		<Menu.Trigger data-row={index} data-generation={generation}>
+			{'Actions ' + index}
+		</Menu.Trigger>
+		<Menu.Portal>
+			<Menu.Positioner>
+				<Menu.Popup data-popup={index}>
+					@for (const item of ITEMS; key item) {
+						<Menu.Item>{item as string}</Menu.Item>
+					}
+				</Menu.Popup>
+			</Menu.Positioner>
+		</Menu.Portal>
+	</Menu.Root>
+}
+
+function ComboboxRow({ index, generation, open }: RowProps) @{
+	<Combobox.Root items={ITEMS} open={open}>
+		<Combobox.Input data-row={index} data-generation={generation} aria-label={'Search ' + index} />
+		<Combobox.Portal>
+			<Combobox.Positioner>
+				<Combobox.Popup data-popup={index}>
+					<Combobox.List>
+						{(item: string) => (
+							<Combobox.Item key={item} value={item}>
+								{item as string}
+							</Combobox.Item>
+						)}
+					</Combobox.List>
+				</Combobox.Popup>
+			</Combobox.Positioner>
+		</Combobox.Portal>
+	</Combobox.Root>
+}
+
+function DialogRow({ index, generation, open }: RowProps) @{
+	<Dialog.Root open={open} modal={false}>
+		<Dialog.Trigger data-row={index} data-generation={generation}>
+			{'Edit ' + index}
+		</Dialog.Trigger>
+		<Dialog.Portal>
+			<Dialog.Popup data-popup={index}>
+				<Dialog.Title>{'Item ' + index}</Dialog.Title>
+				<Dialog.Description>{'Edit item ' + index}</Dialog.Description>
+				<Dialog.Close>{'Close'}</Dialog.Close>
+			</Dialog.Popup>
+		</Dialog.Portal>
+	</Dialog.Root>
+}
+
+function ToastList({ generation }: { generation: number }) @{
+	const toastManager = Toast.useToastManager();
+	<Toast.Viewport>
+		@for (const toast of toastManager.toasts; key toast.id) {
+			<Toast.Root toast={toast} data-row={toast.id} data-generation={generation}>
+				<Toast.Content>
+					<Toast.Title />
+					<Toast.Description />
+				</Toast.Content>
+				<Toast.Close aria-label="Close">{'×'}</Toast.Close>
+			</Toast.Root>
+		}
+	</Toast.Viewport>
+}
+
+export function App({ lane, indices, generation, open, manager }: AppProps) @{
+	<main>
+		@switch (lane) {
+			@case 'select': {
+				@for (const index of indices; key index) {
+					<SelectRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'menu': {
+				@for (const index of indices; key index) {
+					<MenuRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'combobox': {
+				@for (const index of indices; key index) {
+					<ComboboxRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'dialog': {
+				@for (const index of indices; key index) {
+					<DialogRow index={index} generation={generation} open={open} />
+				}
+			}
+			@default: {
+				<Toast.Provider toastManager={manager} timeout={0} limit={indices.length}>
+					<ToastList generation={generation} />
+				</Toast.Provider>
+			}
+		}
+	</main>
+}
