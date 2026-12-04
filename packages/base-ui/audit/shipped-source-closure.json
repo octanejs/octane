@@ -803,7 +803,7 @@
     {
       "path": "src/autocomplete/root/AutocompleteRoot.tsrx",
       "origin": "adapted",
-      "sha256": "0dd8e0e5817cba7089c266a7dd7836099ae2595131fbe8687cfcc1ba4919e6a0",
+      "sha256": "1a3c5ce2dfa0ed640ab79209d69d6b0c1d0916ea078f0acac4dd9635b3c3026f",
       "packageName": "@base-ui/react"
     },
     {

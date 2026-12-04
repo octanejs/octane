@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "d1c22c8343b2fe15aff18f2206baf0c3ece34efdc57e59eda98d69bc2930e921"
+          "sha256": "4948928c6991f509b51995af64d506a5f7c72708c8843dd2f6b364602447b06b"
         }
       ]
     },
@@ -727,14 +727,14 @@
           "path": "packages/base-ui/tests/combobox.test.ts",
           "testName": "submits one hidden input per selected value and follows value changes",
           "fullName": "@octanejs/base-ui — Combobox submits one hidden input per selected value and follows value changes",
-          "sha256": "ab896808ddb583579c761b4294eb93a358a04847f8cd341a386d806682bedd13"
+          "sha256": "fd2a7843af5173954e34f9979cc7e0e911aab2ee7f8d9fbb1b6592aa45503454"
         },
         {
           "id": "ordinary:base-ui-strong-navigation-menu",
           "path": "packages/base-ui/tests/navigation-menu.test.ts",
           "testName": "makes an inline viewport inert when focus tabs out of it, until another item opens",
           "fullName": "@octanejs/base-ui — Navigation Menu makes an inline viewport inert when focus tabs out of it, until another item opens",
-          "sha256": "0d73aacffe6f19137a0ff3bcee7ce62f3f40c7c828596eb3e0686fb1cc2a070b"
+          "sha256": "8d698131a5a14d62208bd08cd148a00b3ee58f728faa0a540a5dc08a475ba3df"
         }
       ]
     },
