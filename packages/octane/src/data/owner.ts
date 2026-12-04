@@ -280,7 +280,7 @@ interface Asking {
 	/** A waiter left without canceling. A queued peer can still take its place. */
 	departed: boolean;
 	/** A successful receipt remains shareable while its value is checked. */
-	answered: boolean;
+	receipt: 'queued' | 'sent' | 'answered' | null;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
 	/** Aborts the transport once no replica waits. */
@@ -991,7 +991,7 @@ export function createDataOwner(options: {
 				at,
 				waiting: [],
 				departed: false,
-				answered: false,
+				receipt: receipt ? 'queued' : null,
 				keep: false,
 				abort: new AbortController(),
 				preview: null,
@@ -1013,6 +1013,7 @@ export function createDataOwner(options: {
 					)
 						abortRead(asking, true);
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					if (receipt) asking.receipt = 'sent';
 					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
@@ -1026,7 +1027,7 @@ export function createDataOwner(options: {
 					});
 				})
 				.then((reply) => {
-					if (receipt) asking.answered = reply.ok;
+					if (receipt && reply.ok) asking.receipt = 'answered';
 					return check(payload.name, reply, payload.input);
 				}));
 			asked.set(started, asking);
@@ -1092,7 +1093,7 @@ export function createDataOwner(options: {
 		const asking = asked.get(shared)!;
 		// An ordinary cancellation can leave a receipt pending. Track its new
 		// waiter so a later disconnect can release the lookup.
-		if (receipt && asking.abort.signal.aborted && !asking.answered) flying.add(asking);
+		if (asking.receipt === 'sent' && asking.abort.signal.aborted) flying.add(asking);
 		if (from.port || flying.has(asking)) asking.waiting.push([from, id]);
 		if (!from.port) return;
 		const { at } = asking;
@@ -1154,10 +1155,10 @@ export function createDataOwner(options: {
 		);
 	}
 
-	// A cancelled receipt can still succeed. Discard only an abandoned lookup
-	// that has not returned a successful answer for validation.
+	// A cancelled receipt can still succeed if transport started. Keep it for
+	// the next waiter unless the last tab left before the answer arrived.
 	function abortRead(asking: Asking, abandoned: boolean): void {
-		if (abandoned && !asking.answered) {
+		if (asking.receipt === 'queued' || (abandoned && asking.receipt === 'sent')) {
 			const receipt = receipts.get(asking.key);
 			if (receipt && asked.get(receipt) === asking) receipts.delete(asking.key);
 		}
@@ -1170,7 +1171,7 @@ export function createDataOwner(options: {
 	function stopReadIfUnused(asking: Asking, cancelledBy?: Connection): void {
 		if (!flying.has(asking) || asking.waiting.length) return;
 		if ((!cancelledBy || asking.departed) && queuedRead(asking)) return;
-		abortRead(asking, !cancelledBy?.port || asking.departed);
+		abortRead(asking, !cancelledBy?.port);
 	}
 
 	function stopFeedIfUnused(upstream: Upstream, ordered: boolean): void {

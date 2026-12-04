@@ -2113,9 +2113,30 @@ describe('octane/data in a SharedWorker', () => {
 		};
 	}
 
-	it.each([true, 'explicit'] as const)(
-		'uses a receipt that succeeds after the tab invalidates it with fence %s',
-		async (fence) => {
+	it('loads a receipt invalidated before the owner sends its first lookup', async () => {
+		const value = { applied: true };
+		const transport = vi.fn<Transport>().mockResolvedValue({ ok: true, value });
+		const owner = createDataOwner({ transport });
+		const persist = receiptPersistence(false);
+		const tab = bufferedTab(owner, 'ada', persist);
+		const lookup = tab.store.read(persist.journal.receipt, { operationId: 'x' });
+		closers.push(lookup.subscribe(() => {}));
+		await new Promise((resolve) => setImmediate(resolve));
+		tab.store.invalidate(['receipts']);
+		await new Promise((resolve) => setImmediate(resolve));
+		tab.release();
+
+		await vi.waitFor(() => expect(lookup.getSnapshot()).toMatchObject({ status: 'ready', value }));
+		expect(transport).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		[true, 'alone'],
+		['explicit', 'alone'],
+		[true, 'after a peer leaves'],
+	] as const)(
+		'uses a receipt that succeeds after the tab invalidates it with fence %s, %s',
+		async (fence, when) => {
 			const answer = Promise.withResolvers<DataReply>();
 			const aborted = Promise.withResolvers<void>();
 			const transport = vi
@@ -2129,12 +2150,21 @@ describe('octane/data in a SharedWorker', () => {
 			const owner = createDataOwner({ fence, transport });
 			if (fence === 'explicit') await owner.activate('ada');
 			const persist = receiptPersistence(false);
+			const input = { operationId: 'x' };
+			const peer = when === 'alone' ? undefined : portTab(owner, persist);
+			if (peer) await observed(peer.store.read(persist.journal.receipt, input));
 			const tab = portTab(owner, persist);
-			const lookup = tab.store.read(persist.journal.receipt, { operationId: 'x' });
+			const lookup = tab.store.read(persist.journal.receipt, input);
 			await observed(lookup);
+			if (peer) {
+				const closed = received(peer.port, 'disconnect');
+				await peer.store.dispose();
+				await closed;
+			}
 			const retry = received(tab.port, 'read');
 			tab.store.invalidate(['receipts']);
-			await Promise.all([retry, aborted.promise]);
+			await retry;
+			if (!peer) await aborted.promise;
 			answer.resolve({ ok: true, value: { applied: true } });
 			await vi.waitFor(() =>
 				expect(lookup.getSnapshot()).toMatchObject({
