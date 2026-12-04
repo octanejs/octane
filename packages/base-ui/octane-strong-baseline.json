@@ -13,8 +13,6 @@
     "src/collapsible/panel/CollapsiblePanel.tsrx",
     "src/collapsible/panel/useCollapsiblePanel.ts",
     "src/collapsible/root/CollapsibleRoot.tsrx",
-    "src/collapsible/root/CollapsibleRootContext.ts",
-    "src/collapsible/root/useCollapsibleRoot.ts",
     "src/collapsible/trigger/CollapsibleTrigger.tsrx",
     "src/combobox/arrow/ComboboxArrow.tsrx",
     "src/combobox/backdrop/ComboboxBackdrop.tsrx",
