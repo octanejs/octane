@@ -278,11 +278,18 @@ without another helper:
 React turns `['a', 'b']` into `"a,b"`; Octane produces `"a b"` on both client and
 server.
 
-<h2 id="async-work">Transitions without time slicing</h2>
+<h2 id="async-work">Two priorities and interruptible transitions</h2>
 
-Octane batches urgent updates in a microtask and renders transition updates in a
-later task, then runs each render to completion. There are urgent and transition
-updates, but no lanes, yield points, CPU time slicing, or selective hydration.
+Octane batches urgent updates in a microtask and runs them synchronously to completion.
+Transition and `useDeferredValue` updates run in a later host task and cooperatively
+time-slice across components, `@for` items, and dynamic branches (~5 ms frame slices, or
+when the browser reports pending input), committing atomically only once the full pass
+finishes. If an urgent update, controlled input, `flushSync`, or newer transition arrives
+for the same root, Octane rolls back the paused transaction cleanly so urgent work commits
+immediately before resuming or restarting the transition. There are still only two
+priorities — no expiration lanes or selective hydration, and a single atomic component
+body (or work inside an active Suspense/error-boundary capture) runs to completion within
+its slice.
 
 The useful transition behavior remains. `isPending` commits first, with the previous
 state, so the browser can paint it before the transition renders, and it falls in

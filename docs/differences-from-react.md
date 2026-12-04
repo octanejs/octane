@@ -1777,8 +1777,8 @@ Other consequences:
   `setAttribute`, is unsupported. Its staged forms are a bag factory's host,
   `setRenderText` and `setRenderStyle` from `octane/internal/client`, and
   layout effects.
-- Priority (`urgent` vs `transition`) governs Suspense hold semantics and
-  whether a render waits for a later host task (above), not time-slicing.
+- Priority (`urgent` vs `transition`) governs Suspense hold semantics, whether
+  a render waits for a later host task, and cooperative time-slicing (above).
 - Fallback-visible boundaries whose retries fully stage reveal together,
   including refs and layout effects.
 - Retry-only Suspense reveals use a shared 100ms fallback window (React uses
@@ -1795,14 +1795,16 @@ Other consequences:
   a catch-only error boundary (`ErrorBoundary`, or a `@try` with only
   `@catch`) does not own suspension, on the client or the server; promises
   thrown by effects remain application errors.
-- On the client, suspension ships only with an entry that can suspend or hold
-  a render: `use`, `lazy`, `Suspense`, `@try` with `@pending`, `Hydrate` and
-  hydration, native signal reads, `ViewTransition`, or a renderer region. Each
-  installs the render rollback that holds the committed screen while a render
-  waits. A bundle that keeps none of them, including one whose only boundaries
-  are `ErrorBoundary` or catch-only `@try`, ships no rollback, and there a
-  thenable thrown during render or rendered as a child is an ordinary render
-  error: the nearest error boundary catches it, or it unmounts the root like
+- On the client, render rollback ships only with an entry that can suspend,
+  hold, or preempt a render: `use`, `lazy`, `Suspense`, `@try` with `@pending`,
+  `startTransition`, `useTransition`, `useDeferredValue`, `useActionState`,
+  `Hydrate` and hydration, native signal reads, `ViewTransition`, or a renderer
+  region. Each installs the render rollback that holds the committed screen
+  while a render waits or yields. A bundle that keeps none of them, including
+  one whose only boundaries are `ErrorBoundary` or catch-only `@try`, ships no
+  rollback, and there a thenable thrown during render or rendered as a child is
+  an ordinary render error: the nearest error boundary catches it, or it
+  unmounts the root like
   any uncaught error. React suspends on it.
 - A Suspense retry runs on the settling thenable's microtask; React waits for a
   Scheduler task. If the retry suspends again on a thenable Octane has already

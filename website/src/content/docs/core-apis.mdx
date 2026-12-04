@@ -1337,9 +1337,12 @@ the deferred copy and keeps its old cards visible while the new search finishes.
 <DeferredSearchDemo />
 
 This is not a debounce: there is no fixed delay, and it does not reduce network requests.
-It only changes which render may wait. The deferred render is not interruptible either:
-once it starts, it runs to completion, so a keystroke that arrives during it waits until it
-commits. As in React, the slow component should skip the urgent render, for example by
+It only changes which render may wait. Once the deferred render starts, Octane
+cooperatively time-slices across components, `@for` items, and dynamic branches (~5 ms
+slices) and preempts it cleanly if a new keystroke arrives, committing only once the full
+pass finishes. A single atomic component body still runs to completion within its slice,
+so structuring expensive lists across child components or `@for` rows keeps input
+responsive. As in React, the slow component should skip the urgent render, for example by
 wrapping it in `memo`. See the
 [React `useDeferredValue` reference](https://react.dev/reference/react/useDeferredValue)
 for initial values, Suspense, and performance details.
