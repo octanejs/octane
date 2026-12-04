@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { mount } from '../../octane/tests/_helpers';
 import { flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { PopoverInteractive } from './_fixtures/base-ui-diff.tsrx';
+import { PopoverContainerSwitch, PopoverInteractive } from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for Popover's open/close flow — the anchored positioner mounts the popup, focus
 // management + dismiss aren't visible in innerHTML, so they can't be differential-tested. Exercises
@@ -57,6 +57,19 @@ describe('@octanejs/base-ui — Popover behavior', () => {
 		});
 		await settle();
 		expect(m.container.querySelector('[role="dialog"]')).toBe(null);
+
+		m.unmount();
+	});
+
+	it('moves the open popup when the portal container changes', async () => {
+		const m = mount(PopoverContainerSwitch, { second: false });
+		await settle();
+		expect(m.container.querySelector('.host-first .pop-popup')).not.toBe(null);
+
+		m.root.render(PopoverContainerSwitch, { second: true });
+		await settle();
+		expect(m.container.querySelector('.host-first .pop-popup')).toBe(null);
+		expect(m.container.querySelector('.host-second .pop-popup')).not.toBe(null);
 
 		m.unmount();
 	});

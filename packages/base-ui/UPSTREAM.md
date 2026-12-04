@@ -112,7 +112,7 @@ and so does every module that imports one of them:
 
 | Area | Modules | What is left |
 | --- | --- | --- |
-| Shared popup components | `floating-ui-react/components/FloatingPortal.tsrx`, `FloatingDelayGroup.tsrx`, `internals/useAnchorPositioning.ts` | Effect state updates and explicit arrays. `FloatingPortal` also calls `isValidElement`. `FloatingFocusManager` is clean but imports `FloatingPortal`. The `floating-ui-react` index re-exports all three components, so every module that imports it waits on this row, including the popup roots and triggers. |
+| Anchor positioning | `internals/useAnchorPositioning.ts` | The lazy flip copies the rendered side into state from a layout effect. Every positioner imports it, so the positioners wait on this row. |
 | Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
 | Toast | `toast/root/ToastRoot.tsrx`, `ToastViewport.tsrx`, `ToastProvider.tsrx`, `toast/utils/*` | The height recalculation commits through `flushSync` from observer callbacks, and the viewport maps JSX. |
 | Popup families | Menu, Select, Combobox, Autocomplete, Navigation Menu, and Drawer components | Explicit arrays, effect state updates, and keyed lists. |

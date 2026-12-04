@@ -833,6 +833,24 @@ export function PopoverHoverToggle(props: { openOnHover: boolean }) @{
 	</div>
 }
 
+// An open Popover whose portal container switches between two hosts.
+export function PopoverContainerSwitch(props: { second: boolean }) @{
+	const firstRef = useRef(null);
+	const secondRef = useRef(null);
+	<div>
+		<div ref={firstRef} class="host-first" />
+		<div ref={secondRef} class="host-second" />
+		<Popover.Root defaultOpen>
+			<Popover.Trigger className="pop-trigger">Open</Popover.Trigger>
+			<Popover.Portal container={props.second ? secondRef : firstRef}>
+				<Popover.Positioner className="pop-positioner">
+					<Popover.Popup className="pop-popup">Content</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	</div>
+}
+
 // Dialog.Viewport — the scrollable positioning container between the portal and the popup.
 // It carries role="presentation", `hidden` while unmounted, and the nested/open state attributes.
 export function DialogViewportOpen() @{

@@ -1811,7 +1811,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingDelayGroup.tsrx",
       "origin": "adapted",
-      "sha256": "72b03facc8d06079d3c43758094537f0aa072d7b3b60ae7c22b8c24a53a2a356",
+      "sha256": "72f70a6392ccd6e3877f8f1ccd877919b9a63eec55086ee81e14cff13860d728",
       "packageName": "@base-ui/react"
     },
     {
@@ -1823,7 +1823,7 @@
     {
       "path": "src/floating-ui-react/components/FloatingPortal.tsrx",
       "origin": "adapted",
-      "sha256": "ac49c65afa469518ac87b113ca27804bf004c275b233f9edcadcf17b5a8a4a54",
+      "sha256": "bbe2f6e19bb8df6924757fc8bfd4d90a8cff3f92d8ce11038cd69f33d9fff652",
       "packageName": "@base-ui/react"
     },
     {
