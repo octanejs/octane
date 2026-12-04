@@ -41,6 +41,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	markCommitErrorReported,
 } from './drivers.js';
 import {
 	runWithBlockSignalOwner,
@@ -980,6 +981,7 @@ export function commitRenderWrite([writer, args, block]: [
 		writer(...args);
 	} catch (error) {
 		// As for a binding bag's commit function, the nearest boundary handles it.
+		markCommitErrorReported();
 		reportEffectError(block, error);
 	}
 }

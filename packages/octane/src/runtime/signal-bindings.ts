@@ -38,6 +38,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	bagRecord,
 } from './drivers.js';
 import {
 	scopeSignalOwner,
@@ -80,7 +81,7 @@ import {
 import { coerceChildText, clearChildContent } from './component-slots.js';
 import { renderSignalChildSlot, type SignalChildSlotRenderer } from './child-slots.js';
 import { teardownChildForSlot } from './deopt.js';
-import { BAG_SIZE, bagRecord, journalBag, journalObjectOnce } from './commit.js';
+import { BAG_SIZE, journalBag, journalObjectOnce } from './commit.js';
 import { getFirstChild, getNextSibling, htext, htextSwap, bindingText } from './templates.js';
 import { isEventKey } from './events.js';
 import { setValue, setChecked, setSelectValue, drainDevFormDiagnostics } from './forms.js';

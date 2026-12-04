@@ -374,6 +374,9 @@ const eventDelegationDeclarations = [
 	'buildDelegatedPath',
 	'prepareDelegatedEvent',
 	'invokeEventSlot',
+	'stopDelegatedPropagation',
+	'stopImmediateNativePropagation',
+	'delegatedFrameFor',
 ];
 const focusPreservationDeclarations = [
 	'captureFocusSelection',
@@ -385,7 +388,22 @@ const focusPreservationDeclarations = [
 	'captureQueuedFocusSelection',
 	'restoreQueuedFocusSelection',
 ];
-const listAndSlotTeardownDeclarations = ['placeRoots', 'placeRun', 'unmountSlot', 'releaseLiteArm'];
+const listAndSlotTeardownDeclarations = [
+	'placeRoots',
+	'placeRun',
+	'unmountSlot',
+	'releaseLiteArm',
+	'rehomeSlot',
+	'replaceSharedBlockBoundary',
+];
+const catchHandlerDeclarations = ['findTryHandler', 'resolveTeardownHandler'];
+const hookCellDeclarations = [
+	'discardHookFolds',
+	'restoreRenderPhaseUpdate',
+	'commitHookCells',
+	'publishHookCell',
+];
+const commitWorkSlowPathDeclarations = ['drainEffectEventCommitActions', 'drainCommitRefs'];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -492,12 +510,19 @@ const featureControls = {
 			...eventDelegationDeclarations,
 			...focusPreservationDeclarations,
 			...listAndSlotTeardownDeclarations,
+			...catchHandlerDeclarations,
+			...hookCellDeclarations,
+			...commitWorkSlowPathDeclarations,
+			'finishEffectCommit',
+			'LiteBlockImpl',
+			'commitQueuedBag',
+			'reportEffectError',
 			'DISCRETE_EVENTS',
 		],
 		kept: ['renderBlockInner'],
 	},
 	'cli-spa-starter': {
-		dropped: [...eventDelegationDeclarations, 'DISCRETE_EVENTS'],
+		dropped: [...eventDelegationDeclarations, ...catchHandlerDeclarations, 'DISCRETE_EVENTS'],
 		kept: ['captureFocusSelection', 'restoreFocusSelection'],
 	},
 	'hydrate-root': {
@@ -505,6 +530,10 @@ const featureControls = {
 			...eventDelegationDeclarations,
 			...focusPreservationDeclarations,
 			...listAndSlotTeardownDeclarations,
+			...catchHandlerDeclarations,
+			...hookCellDeclarations,
+			...commitWorkSlowPathDeclarations,
+			'LiteBlockImpl',
 			'DISCRETE_EVENTS',
 		],
 		kept: ['renderBlockInner'],
@@ -514,9 +543,16 @@ const featureControls = {
 			...layoutQueueDeclarations,
 			...focusPreservationDeclarations,
 			...listAndSlotTeardownDeclarations,
+			...catchHandlerDeclarations,
+			'LiteBlockImpl',
 			'DISCRETE_EVENTS',
 		],
-		kept: ['dispatchDelegated', 'buildDelegatedPath'],
+		kept: [
+			'dispatchDelegated',
+			'buildDelegatedPath',
+			'stopDelegatedPropagation',
+			'commitHookCells',
+		],
 	},
 	// Only an entry that can drop a render installs its rollback; an error
 	// boundary, an uncaught error and a failed root replacement need none. A
@@ -524,7 +560,7 @@ const featureControls = {
 	'suspense-transition': { dropped: [], kept: RENDER_ROLLBACK_NAMES },
 	'render-errors': {
 		dropped: [...RENDER_ROLLBACK_NAMES, 'tryBlockImpl'],
-		kept: ['rollbackRootRender', 'errorBlock', 'reconcileKeyed'],
+		kept: ['rollbackRootRender', 'errorBlock', 'reconcileKeyed', 'findTryHandler'],
 	},
 	'signal-instance-derived': {
 		dropped: nonTransitionSignalDeclarations,
@@ -627,6 +663,9 @@ const declarationSources = {
 	buildDelegatedPath: 'runtime/events.ts',
 	prepareDelegatedEvent: 'runtime/events.ts',
 	invokeEventSlot: 'runtime/events.ts',
+	stopDelegatedPropagation: 'runtime/events.ts',
+	stopImmediateNativePropagation: 'runtime/events.ts',
+	delegatedFrameFor: 'runtime/events.ts',
 	captureFocusSelection: 'runtime/commit.ts',
 	restoreFocusSelection: 'runtime/commit.ts',
 	captureContentEditableSelection: 'runtime/commit.ts',
@@ -639,6 +678,20 @@ const declarationSources = {
 	placeRun: 'runtime/engine.ts',
 	unmountSlot: 'runtime/block.ts',
 	releaseLiteArm: 'runtime/block.ts',
+	rehomeSlot: 'runtime/commit.ts',
+	replaceSharedBlockBoundary: 'runtime/branches.ts',
+	findTryHandler: 'runtime/suspense.ts',
+	resolveTeardownHandler: 'runtime/block.ts',
+	discardHookFolds: 'runtime/block.ts',
+	restoreRenderPhaseUpdate: 'runtime/block.ts',
+	commitHookCells: 'runtime/hooks.ts',
+	publishHookCell: 'runtime/hooks.ts',
+	drainEffectEventCommitActions: 'runtime/effects.ts',
+	drainCommitRefs: 'runtime/engine.ts',
+	finishEffectCommit: 'runtime/engine.ts',
+	LiteBlockImpl: 'runtime/block.ts',
+	commitQueuedBag: 'runtime/commit.ts',
+	reportEffectError: 'runtime/engine.ts',
 	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
 	...Object.fromEntries(RENDER_ROLLBACK_DECLARATIONS.map(({ name, source }) => [name, source])),

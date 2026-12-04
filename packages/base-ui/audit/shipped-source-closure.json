@@ -1865,7 +1865,7 @@
     {
       "path": "src/floating-ui-react/hooks/useDismiss.ts",
       "origin": "adapted",
-      "sha256": "01cfab87979fd173825ab7d41c70f923f17b45a2dd0064d97a089b17444e84bb",
+      "sha256": "6abbb7b64123c5207b12e46d0bb87a989b10b0ed02b5aed98522e1ed30e92815",
       "packageName": "@base-ui/react"
     },
     {
@@ -1889,13 +1889,13 @@
     {
       "path": "src/floating-ui-react/hooks/useHover.ts",
       "origin": "adapted",
-      "sha256": "baca51ee9ffae7d0bc27355748f3bfc9a20475f7846d9a1b524354395437d3d7",
+      "sha256": "8c49fbf41c061ba80ccad100ce43168b3bf6a87d96acfa88705a091cd826a0c8",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/floating-ui-react/hooks/useHoverFloatingInteraction.ts",
       "origin": "adapted",
-      "sha256": "6283e697ded5b898e9f69558d89f3d23413f73f16538bcf4d2e12719934ab99f",
+      "sha256": "5a7a97f06f026f93972ebe0d1e7583ff9cd6d7d6b0e46cdc1a1cafc4f920b255",
       "packageName": "@base-ui/react"
     },
     {
@@ -1907,7 +1907,7 @@
     {
       "path": "src/floating-ui-react/hooks/useHoverReferenceInteraction.ts",
       "origin": "adapted",
-      "sha256": "9dfc3e0c4c369c73f4c36c00b6f0e4ea65a1914050e7452ccf6c3cb02e1ae149",
+      "sha256": "43af8ef0624ec84170acfdba9fc358402ab053c61811e6b60586f3597eab4e18",
       "packageName": "@base-ui/react"
     },
     {
@@ -1919,7 +1919,7 @@
     {
       "path": "src/floating-ui-react/hooks/useListNavigation.ts",
       "origin": "adapted",
-      "sha256": "4d24e06b4386683515d24d4b6038eeebfc859341602b723f05455ddceb417643",
+      "sha256": "e0c9d367dc0d91a3fe3f6e8a130b21ba0e5e4e934101c5c7a5237b72c84a1a0a",
       "packageName": "@base-ui/react"
     },
     {
