@@ -35,7 +35,12 @@ import {
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
 } from './use.js';
-import { registerRootOptions } from './drivers.js';
+import {
+	ROOT_SIGNAL_OPTIONS,
+	FOR_SLOTS_USED,
+	enableForSlots,
+	ensureHydrationSlots,
+} from './drivers.js';
 import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {
@@ -253,7 +258,10 @@ function forBlockImpl<T>(
 	if (state === undefined) {
 		let start: Comment;
 		let end: Comment;
-		const open = hydration?.resolveOpen(anchor ?? null, domParent) ?? null;
+		const open =
+			hydration !== null
+				? ensureHydrationSlots().resolveOpen(hydration, anchor ?? null, domParent)
+				: null;
 		if (open !== null) {
 			// Hydration: the server wrapped the whole @for in a `<!--[f…-->…<!--]-->`
 			// range, at the anchor or, for a sole @for of its body, at the cursor.
@@ -267,7 +275,13 @@ function forBlockImpl<T>(
 			// finds what the server rendered for something else.
 			if (hydration !== null) {
 				if (process.env.NODE_ENV !== 'production')
-					hydration.failAt(parentScope, slotKey, 'a list range', anchor ?? hydration.node);
+					ensureHydrationSlots().failAt(
+						hydration,
+						parentScope,
+						slotKey,
+						'a list range',
+						anchor ?? hydration.node,
+					);
 				else hydration.fail();
 			}
 			start = document.createComment('for');
@@ -285,6 +299,7 @@ function forBlockImpl<T>(
 				domParent.insertBefore(end, anchor ?? null);
 			}
 		}
+		if (!FOR_SLOTS_USED) enableForSlots();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -318,10 +333,11 @@ function forBlockImpl<T>(
 	if (hydration !== null && state.size === 0) hydration.node = getNextSibling(state.start);
 	// The list's open says which arm the server rendered: items or @empty
 	// (hydration-protocol.ts). A plain range is not a list's.
-	const serverMarkerState = hydration?.markerState(state.start) ?? -1;
+	const serverMarkerState =
+		hydration !== null ? ensureHydrationSlots().markerState(state.start) : -1;
 	if (serverMarkerState === -1 && hydration !== null) {
 		if (process.env.NODE_ENV !== 'production')
-			hydration.failAt(parentScope, slotKey, 'a list range', state.start);
+			ensureHydrationSlots().failAt(hydration, parentScope, slotKey, 'a list range', state.start);
 		else hydration.fail();
 	}
 	// The env tuple refreshes every parent render (the compiled call site
@@ -360,7 +376,8 @@ function forBlockImpl<T>(
 				// @empty body.
 				if (serverMarkerState === 1) {
 					if (process.env.NODE_ENV !== 'production') {
-						hydration.failAt(
+						ensureHydrationSlots().failAt(
+							hydration,
 							parentScope,
 							slotKey,
 							'an empty list (@empty)',
@@ -417,7 +434,7 @@ function forBlockImpl<T>(
 		}
 		// Advance the cursor past the whole @for so the next sibling's clone()
 		// doesn't read a position left inside this consumed range.
-		hydration?.parkPast(state.end, parentScope);
+		if (hydration !== null) ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 		return;
 	}
 	// We have items (or no empty body). If an empty branch was previously
@@ -444,7 +461,13 @@ function forBlockImpl<T>(
 	// client has items.
 	if (!isEmpty && hydration !== null && serverMarkerState === 0) {
 		if (process.env.NODE_ENV !== 'production')
-			hydration.failAt(parentScope, slotKey, 'a populated list', getNextSibling(state.start));
+			ensureHydrationSlots().failAt(
+				hydration,
+				parentScope,
+				slotKey,
+				'a populated list',
+				getNextSibling(state.start),
+			);
 		else hydration.fail();
 	}
 	const f = flags || 0;
@@ -491,7 +514,8 @@ function forBlockImpl<T>(
 		// Only first-fill adoption consumes unowned server items. Survivor
 		// reconciliation can leave the cursor inside an already-owned item, which
 		// is no server item left over when a pending child replays hydration.
-		if (hydration !== null) hydration.settle(state.end, parentScope, slotKey);
+		if (hydration !== null)
+			ensureHydrationSlots().settle(hydration, state.end, parentScope, slotKey);
 	} else {
 		reconcileKeyedImpl(
 			parentBlock,
@@ -511,7 +535,7 @@ function forBlockImpl<T>(
 	// clone() starts after this block — covers the zero-item, no-@empty case where
 	// reconcileKeyed mounts nothing and the cursor would otherwise stay on the
 	// inner close marker.
-	hydration?.parkPast(state.end, parentScope);
+	if (hydration !== null) ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 }
 
 export const forBlock: typeof forBlockImpl = /* @__PURE__ */ focusEntry(forBlockImpl);
@@ -1260,7 +1284,7 @@ export function mountItemsLinear<T>(
 			// A hydrating item adopted server DOM, which a failed attempt leaves.
 			if (
 				ROOT_SUSPENSE &&
-				(signalDocumentEnabled || registerRootOptions) &&
+				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				block.idState.renderOwner?.signalOwner !== undefined
 			)
 				discardSignalRetryItem(block, error);

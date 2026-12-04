@@ -3628,8 +3628,12 @@ test('same-file root optimization proves complete lifetimes across bindings and 
 		);
 		const specialized =
 			imports.has(helper) ||
-			(helper === '__createVoidRoot' && imports.has('__createVoidRootDefaultOptions')) ||
-			(helper === '__hydrateVoidRoot' && imports.has('__hydrateVoidRootDefaultOptions'));
+			(helper === '__createVoidRoot' &&
+				(imports.has('__createVoidRootDefaultOptions') ||
+					imports.has('__createVoidRootPlainOptions'))) ||
+			(helper === '__hydrateVoidRoot' &&
+				(imports.has('__hydrateVoidRootDefaultOptions') ||
+					imports.has('__hydrateVoidRootPlainOptions')));
 		assert.equal(specialized, selected, source + JSON.stringify(options));
 		checked++;
 	};

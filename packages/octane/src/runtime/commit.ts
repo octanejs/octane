@@ -41,6 +41,7 @@ import {
 	REF_ATTACH_DRIVER,
 	ROOT_RENDER_ROLLBACK,
 	BAGS_STAGED,
+	PORTAL_EVENTS_USED,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
@@ -438,7 +439,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 
 /** Point a try, error or portal slot created directly in a committed frontier at its live parent. */
 function rehomeSlot(member: any, frag: DocumentFragment, parent: Node): void {
-	if (member.__kind !== 'portalSlotSlot') {
+	if (!PORTAL_EVENTS_USED || member.__kind !== 'portalSlotSlot') {
 		if (member.domParent === frag) member.domParent = parent;
 		return;
 	}

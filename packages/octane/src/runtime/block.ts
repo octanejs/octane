@@ -51,8 +51,11 @@ import {
 	NATIVE_READ_DRIVER,
 	reportCaughtError,
 	reportUncaughtError,
-	registerRootOptions,
+	ROOT_SIGNAL_OPTIONS,
 	SIGNAL_BINDINGS_ENABLED,
+	FOR_SLOTS_USED,
+	CHILD_SLOTS_USED,
+	PORTAL_EVENTS_USED,
 	EFFECT_HOOKS,
 	MUTATION_EFFECTS,
 	PASSIVE_EFFECTS,
@@ -1325,7 +1328,7 @@ function runScopeCleanups(scope: Scope, retireUnowned: boolean): void {
 	// descendant's enclosing link, may ask for that owner afterwards and must not
 	// mint live instance state. Bundles with no owners keep no retirement.
 	if (
-		registerRootOptions ||
+		ROOT_SIGNAL_OPTIONS ||
 		signalDocumentEnabled ||
 		SIGNAL_BINDINGS_ENABLED ||
 		explicitSignalOwners
@@ -1376,16 +1379,19 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 	// Read __kind ONCE per slot — the property access is megamorphic across
 	// six slot shapes, so caching the local saves three repeat IC walks.
 	const k = val.__kind;
-	if (k === 'ifBlockSlot' || k === 'switchBlockSlot' || k === 'activityBlockSlot') {
+	if (
+		UNMOUNT_LITE_ARM &&
+		(k === 'ifBlockSlot' || k === 'switchBlockSlot' || k === 'activityBlockSlot')
+	) {
 		if (val.block) unmountBlock(val.block, detachDom);
-		else if (val.lite != null) UNMOUNT_LITE_ARM!(val, detachDom);
-	} else if (k === 'forBlockSlot') {
+		else if (val.lite != null) UNMOUNT_LITE_ARM(val, detachDom);
+	} else if (FOR_SLOTS_USED && k === 'forBlockSlot') {
 		// Item Blocks form an intrusive chain (head → nextSibling) — walk it
 		// instead of the keyed Map's iterator (zero-alloc, monomorphic).
 		for (let b: Block | null = val.head; b !== null; b = b.nextSibling) unmountBlock(b, detachDom);
 		// An @empty branch (if any) hangs off the same slot.
 		if (val.emptyBlock) unmountBlock(val.emptyBlock, detachDom);
-	} else if (k === 'childSlot') {
+	} else if (CHILD_SLOTS_USED && k === 'childSlot') {
 		// A `{expr}` value slot holds EITHER a component Block (a component /
 		// host-with-components value) OR a `forSlot` keyed list (an array value,
 		// e.g. `{items.map(...)}`). Tear down whichever is live so the subtree's
@@ -1398,7 +1404,7 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		}
 		// A `{createPortal(...)}` value hole — its content lives in a foreign
 		// target, so (like portalSlotSlot) it must always self-detach.
-		if (val.portal) teardownPortalState(val.portal);
+		if (PORTAL_EVENTS_USED && val.portal) teardownPortalState(val.portal);
 		// A pure-host de-opt node managed directly by the slot (no Block):
 		// this wholesale unmount is the only teardown it gets, so detach its
 		// stamped refs here (the Block/forSlot cases above handle theirs via
@@ -1408,9 +1414,9 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
 		// never reaches it, so portals must always self-detach individually.
-		const childDetach = k === 'portalSlotSlot' ? true : detachDom;
+		const childDetach = PORTAL_EVENTS_USED && k === 'portalSlotSlot' ? true : detachDom;
 		if (val.block) unmountBlock(val.block, childDetach);
-		if (k === 'portalSlotSlot') releasePortalTarget(val);
+		if (PORTAL_EVENTS_USED && k === 'portalSlotSlot') releasePortalTarget(val);
 	}
 }
 

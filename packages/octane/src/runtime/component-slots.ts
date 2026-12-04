@@ -61,6 +61,10 @@ import {
 	NON_ROOT_CAPTURE,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
+	ensureHydrationSlots,
+	FOR_SLOTS_USED,
+	CHILD_SLOTS_USED,
+	PORTAL_EVENTS_USED,
 } from './drivers.js';
 import {
 	type SignalInstanceKey,
@@ -1070,7 +1074,13 @@ export function componentSlotImpl(
 		const open =
 			inherited || hydration === null
 				? null
-				: hydration.callOpen(anchor ?? null, domParent, parentScope, slotKey);
+				: ensureHydrationSlots().callOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
 		if (open === null && !inherited && hydration !== null) {
 			suspendFreshComponent(
 				hydration,
@@ -1270,7 +1280,7 @@ export function componentSlotImpl(
 				profileTrackComponent(b, identity);
 			state.block = b;
 			try {
-				if (replaced) hydration!.renderUpdate(b);
+				if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 				else renderBlock(b);
 			} finally {
 				const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
@@ -1307,8 +1317,8 @@ export function componentSlotImpl(
 			}
 			state.block = b;
 			// The server may have rendered more in the frame, for another component.
-			if (adoptedFrame) hydration!.renderClaimed(b, parentScope, slotKey);
-			else if (replaced) hydration!.renderUpdate(b);
+			if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
+			else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 			else renderBlock(b);
 		}
 	} else if (state.block) {
@@ -1339,7 +1349,7 @@ export function componentSlotImpl(
 	// adopted nothing: its end is the PARENT's marker and it has no following
 	// sibling (sole root) — leave the cursor where the body put it.
 	if (hydration !== null && !state.inherited && state.end !== null)
-		hydration.parkPast(state.end, parentScope);
+		ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 }
 
 // Keep the fresh-subtree callback out of componentSlotImpl: a closure there
@@ -2097,7 +2107,7 @@ export function restampCachedContextScope(root: Scope): void {
 }
 
 export function restampCachedSlotContext(slot: any): void {
-	if (slot.__kind === 'forBlockSlot') {
+	if (FOR_SLOTS_USED && slot.__kind === 'forBlockSlot') {
 		for (let item: Block | null = slot.head; item !== null; item = item.nextSibling) {
 			restampCachedContextScope(item);
 		}
@@ -2108,14 +2118,14 @@ export function restampCachedSlotContext(slot: any): void {
 		restampCachedContextScope(slot.block);
 		return;
 	}
-	if (slot.__kind !== 'childSlot') return;
+	if (!CHILD_SLOTS_USED || slot.__kind !== 'childSlot') return;
 	if (slot.forSlot !== null) {
 		const list = slot.forSlot as ForSlot;
 		for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 			restampCachedContextScope(item);
 		}
 		if (list.emptyBlock !== null) restampCachedContextScope(list.emptyBlock);
-	} else if (slot.portal?.block !== undefined && slot.portal.block !== null) {
+	} else if (PORTAL_EVENTS_USED && slot.portal?.block !== undefined && slot.portal.block !== null) {
 		restampCachedContextScope(slot.portal.block);
 	}
 }
@@ -2162,9 +2172,9 @@ export function compilerCacheContext(
 	if (reconnect || retrying) {
 		const contextChanged = previous !== current;
 		const list =
-			slot.__kind === 'forBlockSlot'
+			FOR_SLOTS_USED && slot.__kind === 'forBlockSlot'
 				? (slot as ForSlot)
-				: slot.__kind === 'childSlot'
+				: CHILD_SLOTS_USED && slot.__kind === 'childSlot'
 					? (slot.forSlot as ForSlot | null)
 					: null;
 		if (list !== null) {
@@ -2179,7 +2189,11 @@ export function compilerCacheContext(
 				if (EFFECT_HOOKS && reconnect) reconnectBailedEffects(list.emptyBlock);
 			}
 		} else {
-			const block = slot.block ?? (slot.__kind === 'childSlot' ? slot.portal?.block : null);
+			const block =
+				slot.block ??
+				(CHILD_SLOTS_USED && PORTAL_EVENTS_USED && slot.__kind === 'childSlot'
+					? slot.portal?.block
+					: null);
 			if (block !== undefined && block !== null) {
 				refreshCachedBlock(block, contextChanged);
 				if (EFFECT_HOOKS && reconnect) reconnectBailedEffects(block);
@@ -2190,14 +2204,19 @@ export function compilerCacheContext(
 	}
 	if (CONTEXT_DEPENDENCIES && previous !== current) {
 		const refresh = CONTEXT_DEPENDENCIES.refresh;
-		if (slot.__kind === 'forBlockSlot') {
+		if (FOR_SLOTS_USED && slot.__kind === 'forBlockSlot') {
 			for (const item of slot.items.values()) refresh(item);
 			if (slot.emptyBlock) refresh(slot.emptyBlock);
 		} else if (slot.block) {
 			refresh(slot.block);
-		} else if (slot.__kind === 'childSlot' && slot.forSlot) {
+		} else if (CHILD_SLOTS_USED && slot.__kind === 'childSlot' && slot.forSlot) {
 			for (const item of slot.forSlot.items.values()) refresh(item);
-		} else if (slot.__kind === 'childSlot' && slot.portal?.block) {
+		} else if (
+			CHILD_SLOTS_USED &&
+			PORTAL_EVENTS_USED &&
+			slot.__kind === 'childSlot' &&
+			slot.portal?.block
+		) {
 			refresh(slot.portal.block);
 		}
 	}

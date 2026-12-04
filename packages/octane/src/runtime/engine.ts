@@ -142,6 +142,7 @@ import {
 	HYDRATION_SUSPENSE,
 	PRESENTATION_HYDRATION_DRIVER,
 	registerRootOptions,
+	ROOT_SIGNAL_OPTIONS,
 	reportCaughtError,
 	reportUncaughtError,
 	publishInlineCaughtErrorReports,
@@ -623,7 +624,7 @@ export function runEffectLifecycleCallback(callback: Cleanup, scope: Scope | nul
 	try {
 		if (
 			signalDocumentEnabled ||
-			(registerRootOptions && scope?.block.idState.renderOwner?.signalOwner !== undefined)
+			(ROOT_SIGNAL_OPTIONS && scope?.block.idState.renderOwner?.signalOwner !== undefined)
 		)
 			runWithBlockSignalOwner(scope, callback);
 		else callback();
@@ -1334,7 +1335,7 @@ export function rollbackRootRender(transaction: RootRenderTransaction): void {
 	// Its hook-cell folds never publish: their updates stay queued.
 	transaction.cells = null;
 	if (
-		(signalDocumentEnabled || registerRootOptions) &&
+		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 		ROOT_SUSPENSE &&
 		transaction.owner.retrySignalOwners !== undefined &&
 		transaction.owner.retrySignalOwners !== RETAINED_SIGNAL_OWNERS
@@ -1595,7 +1596,7 @@ export function commitRootRenders(): void {
 					// Claimed owners belong to accepted scopes. Unvisited branches from
 					// an earlier pending attempt have no continuing consumer.
 					if (
-						(signalDocumentEnabled || registerRootOptions) &&
+						(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 						ROOT_SUSPENSE &&
 						owner.retrySignalOwners !== undefined
 					)
@@ -4845,7 +4846,7 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 			// eslint-disable-next-line prefer-spread
 			cleanup =
 				signalDocumentEnabled ||
-				(registerRootOptions && e.scope.block.idState.renderOwner?.signalOwner !== undefined)
+				(ROOT_SIGNAL_OPTIONS && e.scope.block.idState.renderOwner?.signalOwner !== undefined)
 					? runWithBlockSignalOwner(e.scope, () => e.fn!.apply(null, e.args as []))
 					: e.fn.apply(null, e.args as []);
 		} finally {
@@ -6248,7 +6249,7 @@ export function makeRoot(
 			}
 			renderOwner.nativeRetry?.clear();
 			if (
-				(signalDocumentEnabled || registerRootOptions) &&
+				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
@@ -6311,7 +6312,7 @@ export function makeRoot(
 				PRESENTATION_HYDRATION_DRIVER.releaseRootLeases(renderOwner, rootBlock);
 			renderOwner.nativeRetry?.clear();
 			if (
-				(signalDocumentEnabled || registerRootOptions) &&
+				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
