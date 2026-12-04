@@ -161,6 +161,108 @@ it('witnesses only canonical writable signal sources without observing unknown v
 
 describe.each([false, true])('parent updates during suspended hydration (dev: %s)', (dev) => {
 	it.each([
+		'unchanged inputs',
+		'a state update first',
+		'a new image',
+		'a mutated previous record',
+		'an inherited caption',
+	] as const)('updates a nested lazy viewer during hydration with %s', async (update) => {
+		const gallerySource = `import { lazy, useState } from 'octane';
+import { ready, visit } from './viewer';
+function Photo(props) @{
+  const [opened, setOpened] = useState(false);
+  <button aria-pressed={opened} onClick={() => setOpened(true)}>
+    <img src={props.images[0]} alt={props.caption ?? 'Photo'} />
+  </button>;
+}
+const Viewer = ready ? lazy(() => ready.then(() => ({ default: Photo }))) : Photo;
+export function Gallery(props) @{
+  visit(props);
+  const [tick, setTick] = useState(0);
+  <section>
+    <button onClick={() => setTick(1)}>{tick}</button>
+    <span>{props.revision}</span>
+    @if (props.images?.length) {
+      @try { <Viewer images={props.images} caption={props.caption} />; }
+      @pending { <></>; }
+    }
+  </section>;
+}`;
+		const appSource = `import { Gallery } from './gallery';
+export function App(props) @{
+  <main><Gallery {...props.gallery} revision={props.revision} /></main>;
+}`;
+		const waiting = gate();
+		let latest!: { images: string[]; revision: string };
+		const staleRead = vi.fn();
+		const visit = (props: typeof latest) => {
+			latest = props;
+			if (update === 'an inherited caption') {
+				Object.setPrototypeOf(props, {
+					get caption() {
+						if (props !== latest) staleRead();
+						return props.revision;
+					},
+				});
+			}
+		};
+		const load = (mode: 'client' | 'server') => {
+			const options = { mode, compileOptions: { dev, hmr: false } };
+			const ready = mode === 'client' ? waiting.value.promise : null;
+			const gallery = loadCompiledFixtureSource(gallerySource, {
+				...options,
+				id: '/gallery.tsrx',
+				runtimeModules: { './viewer': { ready, visit } },
+			});
+			return loadCompiledFixtureSource(appSource, {
+				...options,
+				id: '/app.tsrx',
+				runtimeModules: { './gallery': gallery },
+			})['App'];
+		};
+		const client = load('client');
+		const gallery = { images: ['/first.jpg'] };
+		const props = { revision: 'first', gallery };
+		const container = document.createElement('div');
+		document.body.append(container);
+		container.innerHTML = renderToString(load('server'), props).html;
+		const image = container.querySelector('img');
+		expect(image?.getAttribute('src')).toBe('/first.jpg');
+		const root = hydrateRoot(container, client, props);
+		cleanups.push(() => {
+			root.unmount();
+			container.remove();
+		});
+		expect(container.querySelector('img')).toBe(image);
+
+		if (update === 'a state update first') {
+			await act(() => container.querySelector('button')!.click());
+			expect(container.querySelector('button')?.textContent).toBe('1');
+			expect(container.querySelector('img')).toBe(image);
+		}
+		const unchanged = update === 'unchanged inputs' || update === 'a state update first';
+		const images =
+			update === 'a new image' || update === 'a mutated previous record'
+				? ['/second.jpg']
+				: gallery.images;
+		if (update === 'a mutated previous record') latest.images = images;
+		await act(() => root.render(client, { revision: 'second', gallery: { images } }));
+		expect(container.querySelector('span')?.textContent).toBe('second');
+		expect(container.querySelector('img')).toBe(unchanged ? image : null);
+
+		await act(() => waiting.resolve());
+		if (unchanged) expect(container.querySelector('img')).toBe(image);
+		expect(container.querySelector('img')?.getAttribute('src')).toBe(images[0]);
+		expect(container.querySelector('img')?.alt).toBe(
+			update === 'an inherited caption' ? 'second' : 'Photo',
+		);
+		expect(staleRead).not.toHaveBeenCalled();
+		const button = container.querySelector('img')!.closest('button')!;
+		await act(() => button.click());
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+	});
+
+	it.each([
 		'missing optional reader',
 		'present optional reader',
 		'own undefined',
