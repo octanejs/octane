@@ -26,7 +26,8 @@
 		{
 			"files": [
 				"packages/base-ui/src/utils/styles.tsrx",
-				"packages/base-ui/src/field/error/FieldError.tsrx"
+				"packages/base-ui/src/field/error/FieldError.tsrx",
+				"packages/base-ui/src/select/root/SelectRoot.tsrx"
 			],
 			"options": {
 				"parser": "tsrx"

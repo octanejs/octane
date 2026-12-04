@@ -125,7 +125,7 @@ export const SelectTrigger = function SelectTrigger(
 		timeoutMouseDown.clear();
 
 		return undefined;
-	}, [open, store, timeoutMouseDown, selectedDelayTimeout]);
+	});
 
 	const mergedProps: HTMLProps = mergeProps<'button'>(
 		triggerProps,

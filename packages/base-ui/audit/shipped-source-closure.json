@@ -3533,7 +3533,7 @@
     {
       "path": "src/select/group-label/SelectGroupLabel.tsrx",
       "origin": "adapted",
-      "sha256": "049c91745ec912a70a36b9e4275c3ed3a0f53869427d05c234a820887139607d",
+      "sha256": "093280067846e0949625bf52e3c732ad112e7c76f18c80bc335a30d870ec2e81",
       "packageName": "@base-ui/react"
     },
     {
@@ -3581,7 +3581,7 @@
     {
       "path": "src/select/item/SelectItem.tsrx",
       "origin": "adapted",
-      "sha256": "609038bffc947522e902277b3920b5b7fd1d774b2b6681e63076854cfbe93bb0",
+      "sha256": "24f4036b0e155679e84a4724a936387fb701a1427ae74607568ac93ad9af6f2a",
       "packageName": "@base-ui/react"
     },
     {
@@ -3605,7 +3605,7 @@
     {
       "path": "src/select/popup/SelectPopup.tsrx",
       "origin": "adapted",
-      "sha256": "dc93fafa5c109f5214fe87591694e5b9088063e6b2f6f8c1521d7e4858481e2f",
+      "sha256": "c9a65ebf38acf7bbb84fc2714a357d073a4e9e9d484d53448d51a411c8ba5afa",
       "packageName": "@base-ui/react"
     },
     {
@@ -3623,7 +3623,7 @@
     {
       "path": "src/select/positioner/SelectPositioner.tsrx",
       "origin": "adapted",
-      "sha256": "dcbf2e68bfd40e2e3d5bb3eb92e746a7f3df3ba751e2e4e3982d1ed546cb03fb",
+      "sha256": "a39e24b4213e027c9845bb4e710de25974778a4dad23528deb77f7cc3eb517be",
       "packageName": "@base-ui/react"
     },
     {
@@ -3641,7 +3641,7 @@
     {
       "path": "src/select/root/SelectRoot.tsrx",
       "origin": "adapted",
-      "sha256": "ac0c93478dfa5fde4d3387dccfa4f0237faa09a0947e856e563a1919c99c77b0",
+      "sha256": "e551a1f2a7de7f84e4d7263111c8afde31c14f004f0d2d513893a47803db9dac",
       "packageName": "@base-ui/react"
     },
     {
@@ -3653,7 +3653,7 @@
     {
       "path": "src/select/scroll-arrow/SelectScrollArrow.tsrx",
       "origin": "adapted",
-      "sha256": "d84abf9a4e61cf0ab0c5b99ce833f7660566748c959c64f72b8b7083c3136215",
+      "sha256": "de1f44f8c5cc8995f8fc45b760cc052694d43c11ecd6cef8a56d258fa9b5c837",
       "packageName": "@base-ui/react"
     },
     {
@@ -3683,7 +3683,7 @@
     {
       "path": "src/select/trigger/SelectTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "eb20eeceac5b2bff2908557e5087cd016771c1a9ffde9f994f1e88ccdfe2d42a",
+      "sha256": "0efb203dd0fbbb7851db98178ed5bb619825ff34eb65f31e790520eacd698337",
       "packageName": "@base-ui/react"
     },
     {
