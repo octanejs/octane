@@ -815,32 +815,26 @@ function delegatedFrameFor(event: Event): DelegatedEventFrame | undefined {
 	}
 }
 
-function stopDelegatedPropagation(this: Event): void {
+// Named function expressions and lazily built descriptors so self-references
+// cannot retain propagation helpers in event-free bundles where delegation drops.
+const stopDelegatedPropagation = function stopDelegatedPropagation(this: Event): void {
 	const frame = delegatedFrameFor(this);
 	if (frame !== undefined) frame.flags |= 1;
 	const stop = frame?.stop || this.stopPropagation;
 	// A consumer may retain the method and call it after native dispatch. The
 	// temporary dispatch state is gone then, but the restored native method lives on.
 	(stop === stopDelegatedPropagation ? Event.prototype.stopPropagation : stop).call(this);
-}
-function stopImmediateNativePropagation(this: Event): void {
+};
+const stopImmediateNativePropagation = function stopImmediateNativePropagation(this: Event): void {
 	const frame = delegatedFrameFor(this);
 	if (frame !== undefined) frame.flags |= 2;
 	const stop = frame?.immediate || this.stopImmediatePropagation;
 	(stop === stopImmediateNativePropagation ? Event.prototype.stopImmediatePropagation : stop).call(
 		this,
 	);
-}
-const STOP_PROPAGATION_DESCRIPTOR: PropertyDescriptor = {
-	configurable: true,
-	writable: true,
-	value: stopDelegatedPropagation,
 };
-const STOP_IMMEDIATE_DESCRIPTOR: PropertyDescriptor = {
-	configurable: true,
-	writable: true,
-	value: stopImmediateNativePropagation,
-};
+let STOP_PROPAGATION_DESCRIPTOR: PropertyDescriptor | undefined;
+let STOP_IMMEDIATE_DESCRIPTOR: PropertyDescriptor | undefined;
 
 function installPropagationMethod(
 	event: Event,
@@ -871,7 +865,16 @@ function beginDelegatedPropagation(
 	frame.event = event;
 	frame.flags = 0;
 	frame.stop = event.stopPropagation;
-	installPropagationMethod(event, 'stopPropagation', stop, STOP_PROPAGATION_DESCRIPTOR);
+	installPropagationMethod(
+		event,
+		'stopPropagation',
+		stop,
+		(STOP_PROPAGATION_DESCRIPTOR ??= {
+			configurable: true,
+			writable: true,
+			value: stopDelegatedPropagation,
+		}),
+	);
 	// Only emulated bubbling needs to distinguish a native immediate stop before
 	// starting another logical phase. Ordinary browser phases leave it untouched.
 	if (immediate !== null) {
@@ -880,7 +883,11 @@ function beginDelegatedPropagation(
 			event,
 			'stopImmediatePropagation',
 			immediate,
-			STOP_IMMEDIATE_DESCRIPTOR,
+			(STOP_IMMEDIATE_DESCRIPTOR ??= {
+				configurable: true,
+				writable: true,
+				value: stopImmediateNativePropagation,
+			}),
 		);
 	}
 	return frame;

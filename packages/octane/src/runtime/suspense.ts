@@ -72,6 +72,9 @@ import {
 	HOSTED_REF_DRIVER,
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
+	CATCH_ARM_ENABLED,
+	enableCatchArm,
+	BAGS_STAGED,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import {
@@ -280,12 +283,6 @@ export const __ViewTransition: ComponentBody<ViewTransitionProps> = /* @__PURE__
 
 const CATCH_ENTRY = /* @__PURE__ */ Symbol('octane.catch-entry');
 
-// Set by ErrorBoundary, errorBlock, and tryBlock (when given a catch arm).
-// Pending-only suspenseBlock / Suspense never write it, so production minifiers
-// fold every catch-arm branch away and drop mountCatchArm / catchProps from
-// catch-free bundles.
-let CATCH_ARM_ENABLED = false;
-
 function catchProps(error: unknown, reset: () => void, entered: boolean) {
 	return { err: error, reset, [CATCH_ENTRY]: entered };
 }
@@ -322,7 +319,7 @@ export const ErrorBoundary: ComponentBody<{
 	}>
 >(
 	function ErrorBoundary(props, scope) {
-		CATCH_ARM_ENABLED = true;
+		if (!CATCH_ARM_ENABLED) enableCatchArm();
 		const catchBody: ComponentBody<{ err: unknown; reset: () => void }> = (catchProps, s) => {
 			// A `fallback={@{ … }}` render body is a renderable, not a render prop.
 			const fb =
@@ -1097,7 +1094,7 @@ export function errorBlock(
 ): () => void {
 	// Wait for a queued parent self-update's replay, as tryBlock does.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return noop;
-	CATCH_ARM_ENABLED = true;
+	if (!CATCH_ARM_ENABLED) enableCatchArm();
 	installCapture();
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
@@ -1569,7 +1566,7 @@ function tryCatchBlockImpl(
 	hydrationInputsEqual?: (previous: any[], next: any[]) => boolean | 2,
 	preserveHydrationCapture?: 1 | 2 | InitialHydrationQueryCapture,
 ): () => void {
-	if (catchBody !== null) CATCH_ARM_ENABLED = true;
+	if (catchBody !== null && !CATCH_ARM_ENABLED) enableCatchArm();
 	return tryBlockImpl(
 		parentScope,
 		slotKey,
@@ -3318,7 +3315,7 @@ function dropBodyOps(transaction: RootRenderTransaction, body: Block): void {
 		const slot = ops[i] === applySlotNext;
 		const owner: Block | null | undefined = slot
 			? target.next?.owner
-			: ops[i] === commitQueuedBag && target.$ > BAG_SIZE
+			: BAGS_STAGED && ops[i] === commitQueuedBag && target.$ > BAG_SIZE
 				? target.next[target.$ & BAG_SIZE]?.block
 				: null;
 		if (owner == null || !blockIsAncestor(body, owner)) continue;
@@ -3496,6 +3493,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 
 /** Walk Block.parentBlock chain looking for a `rare.tryHandler` registration. */
 export function findTryHandler(block: Block | null): TryHandler | null {
+	if (!CATCH_ARM_ENABLED && !RENDERER_REGION_OWNER_COUNT) return null;
 	const origin = block;
 	let b: Block | null = block;
 	while (b) {
@@ -3546,10 +3544,14 @@ export function handleRenderError(block: Block, err: any): void {
 		if (suspendRootRender(block, err.thenable)) return;
 		throw err;
 	}
-	const h = findTryHandler(block);
-	if (h) {
-		reportCaughtError(block, err, h(err));
-	} else throw err;
+	if (CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT) {
+		const h = findTryHandler(block);
+		if (h) {
+			reportCaughtError(block, err, h(err));
+			return;
+		}
+	}
+	throw err;
 }
 
 /** A detached retry has no scheduler drain to report and dispose a failed root. */

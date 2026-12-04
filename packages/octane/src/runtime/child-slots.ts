@@ -117,6 +117,7 @@ import {
 	atCommit,
 	placeHydratedText,
 	queueRootDeletion,
+	setSlotBound,
 	journalBag,
 } from './commit.js';
 import { getFirstChild, getNextSibling, rejectTextareaChild } from './templates.js';
@@ -980,7 +981,7 @@ export function childSlot(
 			pending.out.push(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(host!, null) : null, host, host);
 			pending.follows = true;
 			if (sharesBlockBoundary(parentBlock, host, host))
-				pending.bound = [parentBlock, host, host, start, end];
+				setSlotBound(pending, parentBlock, host, host, start, end);
 			state.hostNode = null;
 			domParent = frag;
 		} else if (
@@ -1439,7 +1440,7 @@ export function childSlot(
 				state.end = block.endMarker as Comment;
 				block.exclusiveMarkers = true;
 				pending.out.push(null, oldStart, oldStart, null, oldEnd, oldEnd);
-				pending.bound = [parentBlock, oldStart, oldEnd, state.start, state.end];
+				setSlotBound(pending, parentBlock, oldStart, oldEnd, state.start, state.end);
 			} else if (state.start === null && state.ownerHost === null && !state.borrowed) {
 				state.start = block.startMarker as Comment;
 			}

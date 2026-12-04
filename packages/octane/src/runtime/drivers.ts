@@ -308,6 +308,24 @@ export function installHostedRefDriver(driver: HostedRefDriver): void {
 	HOSTED_REF_DRIVER ??= driver;
 }
 
+/** Set by ErrorBoundary, errorBlock, and tryBlock when given a catch arm. */
+export let CATCH_ARM_ENABLED = false;
+export function enableCatchArm(): void {
+	CATCH_ARM_ENABLED = true;
+}
+
+/** Set on first hook-queue fold so hook-free apps drop commitHookCells. */
+export let HOOK_CELLS_USED = false;
+export function enableHookCells(): void {
+	HOOK_CELLS_USED = true;
+}
+
+/** Set on first staged binding bag so static-template apps drop commitQueuedBag. */
+export let BAGS_STAGED = false;
+export function enableStagedBags(): void {
+	BAGS_STAGED = true;
+}
+
 // The root render journal. A root render updates its scopes' records in place
 // while its DOM writes wait for the commit (#2043), so only a feature that can
 // drop a render needs those updates undone: Suspense and use(), lazy,

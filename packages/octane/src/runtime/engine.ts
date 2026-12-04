@@ -154,6 +154,9 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
+	CATCH_ARM_ENABLED,
+	HOOK_CELLS_USED,
+	BAGS_STAGED,
 } from './drivers.js';
 import {
 	clearSignalRetryOwners,
@@ -287,7 +290,7 @@ import {
 	blockRare,
 	createBlock,
 	invalidateRender,
-	LiteBlockImpl,
+	type LiteBlockImpl,
 	unmountBlock,
 	resetScopeChildren,
 } from './block.js';
@@ -1303,7 +1306,7 @@ export function createdInRootRender(block: Block): void {
 	// created below it.
 	if (TRANSITION_JOURNAL) {
 		let parent = TRANSITION_JOURNAL_DEPTH === 1 ? block.parentBlock : null;
-		if (parent instanceof LiteBlockImpl) parent = parent.ownerBlock;
+		if (parent !== null && !parent.block) parent = (parent as unknown as LiteBlockImpl).ownerBlock;
 		if (parent === null || parent.createdStamp !== ROOT_DISCARD_STAMP)
 			TRANSITION_JOURNAL.push(JOURNAL_CREATED, block, null, null);
 	}
@@ -1588,7 +1591,7 @@ export function commitRootRenders(): void {
 				}
 				const deferredNativeAcceptance =
 					capture !== null && acceptNativeCapture(capture, owner, true);
-				if (transaction.cells !== null) commitHookCells(transaction.cells);
+				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
 				// Values dropped rounds created were for work that has now committed.
 				if (
 					transaction.batches !== null &&
@@ -1610,14 +1613,14 @@ export function commitRootRenders(): void {
 							if (owner.disposed || owner.generation !== COMMITTING_GENERATION) break;
 							const op = ops[i];
 							const target = ops[i + 1];
-							const bag = op === commitQueuedBag;
+							const bag = BAGS_STAGED ? op === commitQueuedBag : false;
 							COMMIT_OP = i;
 							try {
 								// A commit function's `careful` flag, as bagDone passes it.
 								const careful = TRANSITION_JOURNAL
 									? true
 									: _dispatchDepth !== 0 && CAPTURE_SLOTS.length !== 0;
-								if (bag) {
+								if (BAGS_STAGED && bag) {
 									// commitQueuedBag, inline.
 									const next = target.next;
 									next[(target.$ &= BAG_SIZE) + 2](target, next, careful);
@@ -1626,7 +1629,7 @@ export function commitRootRenders(): void {
 								// React routes a commit-phase error to the nearest boundary and keeps
 								// committing; the failed bag's state was cleared before its first write.
 								// A structural entry's cleanups already route their own errors.
-								if (!bag) throw error;
+								if (!BAGS_STAGED || !bag) throw error;
 								if (SIGNAL_COMMIT_RETRY ? !SIGNAL_COMMIT_RETRY(target, error) : true)
 									reportEffectError(target.next[target.$ & BAG_SIZE].block, error);
 							}
@@ -1634,7 +1637,7 @@ export function commitRootRenders(): void {
 							// again: a queued bag's entry always names its staged cells. They go
 							// back empty: the pool, or a later bag with fewer cells, would otherwise
 							// keep this bag, its DOM and its Scope alive after a removal.
-							if (bag && BAG_POOL.length < 8 && target.$ <= BAG_SIZE) {
+							if (BAGS_STAGED && bag && BAG_POOL.length < 8 && target.$ <= BAG_SIZE) {
 								const next = target.next;
 								target.next = next[target.$ + 2];
 								for (let c = target.$ + 2; c >= 0; c--) next[c] = undefined;
@@ -4458,19 +4461,26 @@ export function commitEffects(): void {
 	// must also install COMMIT_WORK: without it every queue is empty, so a bundle
 	// whose producers are all absent drops the drains below.
 	if (
-		(!COMMIT_WORK ||
-			(effectEventQueue.length === 0 &&
-				effectEventCommitActions.length === 0 &&
-				effectQueues[INSERTION].length === 0 &&
-				effectQueues[LAYOUT].length === 0 &&
-				refDetachQueue.length === 0 &&
-				refAttachQueue.length === 0 &&
-				storeSyncQueue.length === 0 &&
-				activeFragments.size === 0 &&
-				!hasControlledSyncs())) &&
-		(!hydrationStarted || NATIVE_ADOPTION_RELEASES === null)
+		!COMMIT_WORK ||
+		(effectEventQueue.length === 0 &&
+			effectEventCommitActions.length === 0 &&
+			effectQueues[INSERTION].length === 0 &&
+			effectQueues[LAYOUT].length === 0 &&
+			refDetachQueue.length === 0 &&
+			refAttachQueue.length === 0 &&
+			storeSyncQueue.length === 0 &&
+			activeFragments.size === 0 &&
+			!hasControlledSyncs())
 	) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.defer(null, null)) return;
+		if (hydrationStarted && NATIVE_ADOPTION_RELEASES !== null) {
+			const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
+			try {
+				HYDRATION_DRIVER!.releaseNativeAdoptions();
+			} finally {
+				if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
+			}
+		}
 		if (
 			DEFERRED_LAYOUT_DRIVER &&
 			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
@@ -4751,8 +4761,13 @@ export function reportEffectError(
 		(COMMIT_PHASE_ERRORS ??= []).push({ block, error, handler: capturedHandler });
 		return;
 	}
-	const handler = capturedHandler === undefined ? findTryHandler(block) : capturedHandler;
-	if (handler !== null) {
+	const handler =
+		capturedHandler !== undefined
+			? capturedHandler
+			: CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT
+				? findTryHandler(block)
+				: null;
+	if ((CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT) && handler !== null) {
 		reportCaughtError(block, error, handler(error));
 		return;
 	}
