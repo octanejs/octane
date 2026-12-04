@@ -656,12 +656,16 @@ describe('saving shared replies', () => {
 		};
 	}
 
-	function tab(owner: DataOwner, persist: PersistOptions, contract = item) {
+	function tab(
+		owner: DataOwner,
+		persist: PersistOptions,
+		contracts: Parameters<typeof createReplica>[1]['contracts'] = [item, other],
+	) {
 		const { port1, port2 } = new MessageChannel();
 		owner.connect(port1);
 		const store = createReplica(port2, {
 			transport: unshared,
-			contracts: [contract, other],
+			contracts,
 			persist,
 		});
 		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
@@ -737,8 +741,8 @@ describe('saving shared replies', () => {
 			persist: () => persist,
 			transport: async () => ({ ok: true, value: row }),
 		});
-		const first = tab(owner, persist, reject).store;
-		const second = tab(owner, persist, accept).store;
+		const first = tab(owner, persist, [reject, other]).store;
+		const second = tab(owner, persist, [accept, other]).store;
 		const waiting = second.read(accept);
 		await second.prefetch(other, undefined);
 		const loaded = first.prefetch(reject, undefined);
@@ -772,15 +776,19 @@ describe('saving shared replies', () => {
 		return { first, peer, persist, reply };
 	}
 
+	function whenClosed(port: MessagePort) {
+		return new Promise<void>((resolve) =>
+			port.addEventListener('close', () => resolve(), { once: true }),
+		);
+	}
+
 	it('keeps a newer feed value when a subscriber closes its tab during a delayed reply', async () => {
 		const { first, peer, persist, reply } = await peers();
 		const delayed = Promise.withResolvers<() => void>();
 		vi.spyOn(peer.port1, 'postMessage').mockImplementationOnce((message) => {
 			delayed.resolve(() => peer.port1.postMessage(message));
 		});
-		const closed = new Promise<void>((resolve) =>
-			peer.port1.addEventListener('close', () => resolve(), { once: true }),
-		);
+		const closed = whenClosed(peer.port1);
 		const handle = peer.store.read(item);
 		handle.subscribe(() => {
 			if (handle.getSnapshot().value?.title === reply.title) void peer.store.dispose();
@@ -796,6 +804,65 @@ describe('saving shared replies', () => {
 		await closed;
 
 		// Wait for a later save so the closing tab's final save has reached disk.
+		await first.publish(other, undefined, row);
+		await saved(persist, row, other);
+		expect((await restored(persist)).value).toEqual(latest);
+	});
+
+	it('keeps a newer feed value when a tab cancels and rejoins the same read', async () => {
+		const persist = cache();
+		const release = Promise.withResolvers<void>();
+		const cancellable = read({ name: 'item', fresh: Infinity, cancel: true, output: Todo.one });
+		const page = read({
+			name: 'page',
+			persist: false,
+			input: schema<number>(Number.isInteger),
+			output: Todo.one,
+		});
+		let loads = 0;
+		const owner = createDataOwner({
+			persist: () => persist,
+			async transport(request, _, preview) {
+				if (request.name === 'item') {
+					loads++;
+					preview?.(row);
+					await release.promise;
+				}
+				return { ok: true, value: row };
+			},
+		});
+		const first = tab(owner, persist, [cancellable, page, other]).store;
+		const peer = tab(owner, persist, [cancellable, page, other]);
+		const loading = first.prefetch(cancellable, undefined);
+		const handle = peer.store.read(cancellable);
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+		stop();
+
+		// Page through enough other reads that the tab forgets asking and can join again.
+		await Promise.all(Array.from({ length: 512 }, (_, i) => peer.store.prefetch(page, i)));
+		const rejoined = peer.store.prefetch(cancellable, undefined);
+		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+		expect(loads).toBe(1);
+
+		const held: unknown[] = [];
+		const delay = vi.spyOn(peer.port1, 'postMessage').mockImplementation((m) => {
+			held.push(m);
+		});
+		release.resolve();
+		await loading;
+		await saved(persist, row);
+		const latest = { ...row, title: 'from the feed' };
+		receive(first, [{ read: cancellable, input: undefined, value: latest }]);
+		await saved(persist, latest);
+		delay.mockRestore();
+		for (const message of held) peer.port1.postMessage(message);
+		await rejoined;
+		expect(handle.getSnapshot()).toMatchObject({ value: row, preview: false });
+		const closed = whenClosed(peer.port1);
+		await peer.store.dispose();
+		await closed;
+
 		await first.publish(other, undefined, row);
 		await saved(persist, row, other);
 		expect((await restored(persist)).value).toEqual(latest);

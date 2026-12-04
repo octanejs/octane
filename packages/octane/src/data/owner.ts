@@ -240,9 +240,13 @@ export interface DataOwner {
 	activate(account: string | null): Promise<void>;
 }
 
+/** Index a port's outstanding copies by request time without keeping the port alive. */
+type Recipient = Map<number, string>;
+
 interface Copy {
 	readonly value: object;
-	users: number;
+	/** A tab can receive the same reply twice if it cancels a request and joins it again. */
+	readonly deliveries: Map<Recipient, number>;
 }
 
 /** One request the owner made, shared by every replica that asked for it while it ran. */
@@ -502,7 +506,7 @@ export function createDataOwner(options: {
 		heard.delete(port);
 		dropped.delete(port);
 		const copies = copiesByPort.get(port);
-		if (copies) for (const at of copies.keys()) releaseCopy(port, at);
+		if (copies) for (const at of copies.keys()) releaseCopy(copies, at, true);
 		for (const upstream of upstreams.values()) {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
@@ -558,37 +562,40 @@ export function createDataOwner(options: {
 	 */
 	const kept = new Map<string, Map<number, Copy>>();
 	/** A silent port can resume. Only a disconnect gives up all of its copies. */
-	const copiesByPort = new WeakMap<OwnerPort, Map<number, string>>();
+	let copiesByPort = new WeakMap<OwnerPort, Recipient>();
 
-	// Count only actual deliveries. A tab can reject a result another tab still needs.
 	function offerCopy(port: OwnerPort, key: string, asking: Asking) {
 		const { at, copy } = asking;
 		if (!copy || !replicas.has(port)) return false;
-		let copies = copiesByPort.get(port);
-		if (!copies) copiesByPort.set(port, (copies = new Map()));
-		if (copies.has(at)) return false;
-		if (!copy.users) {
+		const { deliveries } = copy;
+		if (!deliveries.size) {
+			// A save between deliveries already settled this reply.
+			if ((newestSaved.get(key) ?? 0) >= at) return true;
 			const held = kept.get(key);
 			if (held && held.size >= KEPT) return false;
 			if (held) held.set(at, copy);
 			else kept.set(key, new Map([[at, copy]]));
 		}
+		let copies = copiesByPort.get(port);
+		if (!copies) copiesByPort.set(port, (copies = new Map()));
 		copies.set(at, key);
-		copy.users++;
+		deliveries.set(copies, (deliveries.get(copies) ?? 0) + 1);
 		return true;
 	}
-	function releaseCopy(port: OwnerPort, at: number) {
-		const copies = copiesByPort.get(port);
+	function releaseCopy(copies: Recipient | undefined, at: number, all = false) {
 		if (!copies) return;
 		const key = copies.get(at);
 		if (key === undefined) return;
+		const held = kept.get(key)!;
+		const { deliveries } = held.get(at)!;
+		const count = deliveries.get(copies)!;
+		if (!all && count > 1) {
+			deliveries.set(copies, count - 1);
+			return;
+		}
 		copies.delete(at);
-		const held = kept.get(key);
-		if (!held) return;
-		const copy = held.get(at);
-		if (!copy) return;
-		copy.users--;
-		if (copy.users) return;
+		deliveries.delete(copies);
+		if (deliveries.size) return;
 		held.delete(at);
 		if (!held.size) kept.delete(key);
 	}
@@ -631,7 +638,6 @@ export function createDataOwner(options: {
 			let saving = args[1] as Saving | null;
 			const at = saving?.requestedAt;
 			if (at !== undefined) {
-				copiesByPort.get(port)?.delete(at);
 				const held = kept.get(key);
 				if (args[2]) {
 					// The tab validated the reply unchanged and sent no value. Unless it is still
@@ -641,7 +647,12 @@ export function createDataOwner(options: {
 				}
 				if (held) {
 					// This save supersedes every reply it is not older than.
-					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
+					for (const [waiting, copy] of held) {
+						if (waiting > at) continue;
+						for (const copies of copy.deliveries.keys()) copies.delete(waiting);
+						copy.deliveries.clear();
+						held.delete(waiting);
+					}
 					if (held.size === 0) kept.delete(key);
 				}
 				// A reply to an older request can land after a newer one's value was saved.
@@ -687,6 +698,7 @@ export function createDataOwner(options: {
 		saves.clear();
 		newestSaved.clear();
 		kept.clear();
+		copiesByPort = new WeakMap();
 		shown.clear();
 		journaled.clear();
 		receipts.clear();
@@ -931,7 +943,7 @@ export function createDataOwner(options: {
 							(kept.get(cacheKey)?.size ?? 0) < KEPT &&
 							(newestSaved.get(cacheKey) ?? 0) < at
 						)
-							asking.copy = { value: reply.value, users: 0 };
+							asking.copy = { value: reply.value, deliveries: new Map() };
 						if (newest.get(key) !== started) return;
 						// Every replica holding this read takes the value; the ones that asked already have it.
 						const value: ToReplica = {
@@ -1099,7 +1111,7 @@ export function createDataOwner(options: {
 				}
 				heard.set(port, hostDateNow());
 				if (message.t === 'request') request(port, message);
-				else if (message.t === 'unused') releaseCopy(port, message.at);
+				else if (message.t === 'unused') releaseCopy(copiesByPort.get(port), message.at);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message.id, message.request);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
