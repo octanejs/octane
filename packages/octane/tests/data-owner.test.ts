@@ -1498,7 +1498,7 @@ describe('octane/data in a SharedWorker', () => {
 		return {
 			store,
 			release,
-			failDelivery(mode: 'once' | 'always') {
+			setDeliveryFailure(mode: 'once' | 'always' | undefined) {
 				fail = mode;
 			},
 			afterNextDelivery(callback: () => void) {
@@ -1562,7 +1562,7 @@ describe('octane/data in a SharedWorker', () => {
 		const buffered = second.store.write(addTodo, { title: 'Second' });
 		await held;
 		peer.afterNextDelivery(() => {
-			peer.failDelivery('always');
+			peer.setDeliveryFailure('always');
 			second.release();
 		});
 		await Promise.all([
@@ -1614,13 +1614,28 @@ describe('octane/data in a SharedWorker', () => {
 		expect(error).toBeInstanceOf(DataUncertainError);
 		await vi.waitFor(() => expect(done(list)).toBe(true));
 		peer.afterNextDelivery(() => {
-			peer.failDelivery('once');
+			peer.setDeliveryFailure('once');
 			settling.store.settle(error.operationId, false);
 		});
 		await writer.store.write(addTodo, { title: 'Next' });
 		expect(server.rows.map((todo) => todo.title)).toEqual(['Tides', 'Next']);
 		await vi.waitFor(() => expect(done(list)).toBe(false));
 		expect(report).toHaveBeenCalledWith(new Error('delivery failed'));
+	});
+
+	it('unblocks the next edit when both the announcement and failure reply throw', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport });
+		const writer = writeTab(owner);
+		const peer = writeTab(owner);
+		writer.setDeliveryFailure('once');
+		peer.setDeliveryFailure('once');
+		await expect(writer.store.write(setDone, { id: 'a', done: false })).rejects.toBeInstanceOf(
+			DataUncertainError,
+		);
+		writer.setDeliveryFailure(undefined);
+		await writer.store.write(setDone, { id: 'a', done: true });
+		expect(server.rows[0]!.done).toBe(true);
 	});
 
 	it('lets the next edit through when a thrown error cannot cross the port', async () => {

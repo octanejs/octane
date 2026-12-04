@@ -502,6 +502,8 @@ export function createDataOwner(options: {
 	}
 	function others(from: OwnerPort, message: ToReplica): void {
 		const detached = broadcasts.length > 0 || message.t === 'outcome';
+		// A newer cache offer can answer the next peer before it sends the same list back.
+		if (message.t === 'offer') return notifyPeers(from, message, detached);
 		inOrder(() => notifyPeers(from, message, detached));
 	}
 	/** Answer a replica, unless its account was retired since it asked. */
@@ -833,12 +835,14 @@ export function createDataOwner(options: {
 	function request(
 		from: OwnerPort,
 		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
+		afterJoin: boolean,
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
 			// A departed writer’s outcome still belongs to the replicas of its original account.
 			const grant = serving;
 			const op = payload.operationId!;
+			const canThrow = !afterJoin && broadcasts.length === 0;
 			inOrder(() => {
 				let sent: Promise<DataReply>;
 				try {
@@ -847,13 +851,22 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					sent = transport(payload, new AbortController().signal);
 				} catch (error) {
-					// A queued write must report failure to its own tab, even when the thrown
-					// value (such as an Error with a function in its cause) cannot cross a port.
+					// Queue the outcome even if the writer cannot receive its own failure.
+					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
+					let reason: unknown;
 					try {
-						sent = Promise.reject(structuredClone(error));
+						reason = structuredClone(error);
 					} catch {
-						sent = Promise.reject(new Error('octane/data: could not copy the write error'));
+						reason = new Error('octane/data: could not copy the write error');
 					}
+					try {
+						fail(reason);
+					} catch (delivery) {
+						// Only the original synchronous call can still reject this writer's request.
+						if (canThrow) throw error;
+						console.error(delivery);
+					}
+					return;
 				}
 				sent.then(
 					async (raw) => {
@@ -1100,7 +1113,7 @@ export function createDataOwner(options: {
 					watch(port);
 				}
 				heard.set(port, hostDateNow());
-				if (message.t === 'request') request(port, message);
+				if (message.t === 'request') request(port, message, joined !== null);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message.id, message.request);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
