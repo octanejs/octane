@@ -573,6 +573,8 @@ export interface RootRenderOwner {
 	disposed: boolean;
 	/** A finished transaction's empty commit queue, which the next one reuses. */
 	spareOps: any[] | null;
+	/** Whether this root has accepted native reads before COMMIT_WORK was active. */
+	hasNativePublication: boolean;
 }
 
 export interface HydrationEventReveal {

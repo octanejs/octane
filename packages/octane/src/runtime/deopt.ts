@@ -38,6 +38,8 @@ import {
 	enableForSlots,
 	CHILD_SLOTS_USED,
 	enableChildSlots,
+	DYNAMIC_HOST_PROPS_USED,
+	markDynamicHostPropsUsed,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
@@ -428,6 +430,7 @@ function commitHostComponent(next: any[]): void {
 // target (foreign edits and mutable values included), while the ref is attached once
 // and only re-attached when it changes.
 function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): void {
+	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
 	const el = state.el;
 	const prev = state.props;
 	const compareLive =

@@ -14,7 +14,7 @@ export interface NativeReadWitness {
 	readonly mixed: boolean;
 }
 
-interface ScopeFrame {
+export interface ScopeFrame {
 	owner: object | null;
 	observer: NativeReadObserver | null;
 	guard: boolean;
@@ -28,6 +28,37 @@ interface WitnessFrame {
 	contextToken: number;
 }
 
+export interface WitnessHook {
+	readonly detached: boolean;
+	onRead(source: NativeReadSource, version: number): void;
+	enter(frame: ScopeFrame, keepDetached: boolean, ownerChanged: boolean): void;
+	leave(frame: ScopeFrame): void;
+	resetBase(): void;
+}
+
+export interface WitnessCollectorHost {
+	readonly owner: () => object | null;
+	readonly observe: NativeReadObserver;
+	enter(
+		next: object | null,
+		guarded: boolean,
+		allowWrites?: boolean,
+		keepDetached?: boolean,
+	): number;
+	leave(token: number, guarded: boolean): void;
+	attach(hook: WitnessHook): void;
+}
+
+export interface NativeReadWitnessController {
+	beginWitness(detached?: boolean): number;
+	finishWitness(token: number, completed: boolean): NativeReadWitness | null;
+	replay(witness: NativeReadWitness | null | undefined): void;
+}
+
+// Flipped only by attachNativeReadWitnesses so bundles without witness callers
+// fold every witness check inside the collector away.
+let WITNESSES_ATTACHED = false;
+
 /**
  * Synchronous compiler scopes and memo witnesses are shared by both renderers.
  * A scope is an existing renderer owner, never a new reactive ownership tree.
@@ -39,21 +70,12 @@ export function createNativeReadCollector(
 ) {
 	let owner: object | null = null;
 	let scopeDepth = 0;
-	let witnessDepth = 0;
-	let witnessBase = 0;
-	let detachedWitness = false;
+	let witness: WitnessHook | null = null;
 	const scopes: ScopeFrame[] = [];
-	const witnesses: WitnessFrame[] = [];
 
 	const observe: NativeReadObserver = (source, version) => {
 		if (owner !== null) onRead(owner, source, version);
-		for (let i = witnessBase; i < witnessDepth; i++) {
-			const frame = witnesses[i];
-			const reads = (frame.reads ??= new Map());
-			const previous = reads.get(source);
-			if (previous === undefined) reads.set(source, version);
-			else if (previous !== version) frame.mixed = true;
-		}
+		if (WITNESSES_ATTACHED && witness !== null) witness.onRead(source, version);
 	};
 
 	function enter(
@@ -71,14 +93,15 @@ export function createNativeReadCollector(
 			detached: false,
 		});
 		frame.owner = owner;
-		frame.detached = detachedWitness;
-		if (!keepDetached) detachedWitness = false;
-		if (detachedWitness) next = null;
-		frame.observer = setNativeReadObserver(next !== null || detachedWitness ? observe : null);
+		let detached = false;
+		if (WITNESSES_ATTACHED && witness !== null) {
+			witness.enter(frame, keepDetached, next !== owner);
+			detached = witness.detached;
+			if (detached) next = null;
+		}
+		frame.observer = setNativeReadObserver(next !== null || detached ? observe : null);
 		frame.guard = guarded ? beginNativeWriteGuard() : isNativeWriteGuarded();
 		if (allowWrites) endNativeWriteGuard(false);
-		frame.witnessBase = witnessBase;
-		if (!detachedWitness && next !== owner) witnessBase = witnessDepth;
 		owner = next;
 		return token;
 	}
@@ -87,8 +110,7 @@ export function createNativeReadCollector(
 		if (token < 0) return;
 		const frame = scopes[token];
 		owner = frame.owner;
-		witnessBase = frame.witnessBase;
-		detachedWitness = frame.detached;
+		if (WITNESSES_ATTACHED && witness !== null) witness.leave(frame);
 		setNativeReadObserver(frame.observer);
 		if (guarded) endNativeWriteGuard(frame.guard);
 		frame.owner = null;
@@ -98,7 +120,7 @@ export function createNativeReadCollector(
 
 	return {
 		isDetached(): boolean {
-			return detachedWitness;
+			return WITNESSES_ATTACHED && witness !== null ? witness.detached : false;
 		},
 		beginScope(next: object): number {
 			// Invocation collection already owns the compiled body in this case.
@@ -106,7 +128,7 @@ export function createNativeReadCollector(
 			// changing the owner, so identity alone cannot skip restoration.
 			if (
 				next === owner &&
-				!detachedWitness &&
+				!(WITNESSES_ATTACHED && witness !== null && witness.detached) &&
 				getNativeReadObserver() === observe &&
 				isNativeWriteGuarded()
 			)
@@ -122,7 +144,7 @@ export function createNativeReadCollector(
 		/** Own parameters, the component body, and returned-output normalization. */
 		beginRender(next: object | null = null): number {
 			const token = enter(next, true);
-			witnessBase = witnessDepth;
+			if (WITNESSES_ATTACHED && witness !== null) witness.resetBase();
 			return token;
 		},
 		endRender(token: number): void {
@@ -131,20 +153,77 @@ export function createNativeReadCollector(
 		/** A child Block cannot accidentally add its reads to its parent. */
 		suspend(allowWrites = false): number {
 			const token = enter(null, false, allowWrites);
-			witnessBase = witnessDepth;
+			if (WITNESSES_ATTACHED && witness !== null) witness.resetBase();
 			return token;
 		},
 		resume(token: number, allowWrites = false): void {
 			leave(token, allowWrites);
 		},
+		_witnessHost: {
+			owner: () => owner,
+			observe,
+			enter,
+			leave,
+			attach(hook: WitnessHook) {
+				witness = hook;
+			},
+		} satisfies WitnessCollectorHost,
+	};
+}
+
+export type NativeReadCollector = ReturnType<typeof createNativeReadCollector>;
+
+/**
+ * Attach memo/warm-plan witness tracking to a collector on demand. Bundles
+ * without witness callers drop this function and every collector witness check.
+ */
+export function attachNativeReadWitnesses(
+	collector: NativeReadCollector,
+): NativeReadWitnessController {
+	WITNESSES_ATTACHED = true;
+	const host = collector._witnessHost;
+	let witnessDepth = 0;
+	let witnessBase = 0;
+	let detachedWitness = false;
+	const witnesses: WitnessFrame[] = [];
+
+	host.attach({
+		get detached() {
+			return detachedWitness;
+		},
+		onRead(source, version) {
+			for (let i = witnessBase; i < witnessDepth; i++) {
+				const frame = witnesses[i];
+				const reads = (frame.reads ??= new Map());
+				const previous = reads.get(source);
+				if (previous === undefined) reads.set(source, version);
+				else if (previous !== version) frame.mixed = true;
+			}
+		},
+		enter(frame, keepDetached, ownerChanged) {
+			frame.detached = detachedWitness;
+			if (!keepDetached) detachedWitness = false;
+			frame.witnessBase = witnessBase;
+			if (!detachedWitness && ownerChanged) witnessBase = witnessDepth;
+		},
+		leave(frame) {
+			witnessBase = frame.witnessBase;
+			detachedWitness = frame.detached;
+		},
+		resetBase() {
+			witnessBase = witnessDepth;
+		},
+	});
+
+	return {
 		beginWitness(detached = false): number {
-			if (owner === null && !detached && !detachedWitness) return -1;
+			if (host.owner() === null && !detached && !detachedWitness) return -1;
 			let contextToken = -1;
 			if (detached) {
-				contextToken = enter(null, true);
+				contextToken = host.enter(null, true);
 				detachedWitness = true;
 				witnessBase = witnessDepth;
-				setNativeReadObserver(observe);
+				setNativeReadObserver(host.observe);
 			}
 			const token = witnessDepth++;
 			const frame = (witnesses[token] ??= { reads: null, mixed: false, contextToken: -1 });
@@ -159,13 +238,13 @@ export function createNativeReadCollector(
 			const reads = frame.reads;
 			frame.reads = null;
 			witnessDepth = token;
-			if (frame.contextToken >= 0) leave(frame.contextToken, true);
+			if (frame.contextToken >= 0) host.leave(frame.contextToken, true);
 			frame.contextToken = -1;
 			return completed && reads !== null ? { reads, mixed: frame.mixed } : null;
 		},
 		replay(witness: NativeReadWitness | null | undefined): void {
 			if (witness === null || witness === undefined) return;
-			for (const [source, version] of witness.reads) observe(source, version);
+			for (const [source, version] of witness.reads) host.observe(source, version);
 		},
 	};
 }

@@ -111,6 +111,7 @@ import type {
 import {
 	ELEMENT_DESCRIPTORS,
 	GENERIC_ROOTS_USED,
+	ACTIVITY_SLOTS_USED,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	CAPTURE_DRIVER,
@@ -128,6 +129,7 @@ import {
 	drainDeferredPassiveUnmounts,
 	schedulePassiveFlush,
 	NATIVE_READ_DRIVER,
+	NATIVE_READ_PUBLICATIONS,
 	resolveSlot,
 	CONTROLLED_RESTORE_DRIVER,
 	CONTROLLED_SYNCS_USED,
@@ -1688,7 +1690,8 @@ export function commitRootRenders(): void {
 						if (previousOwner === null) retiringHostsSince = 0;
 					}
 				}
-				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.pruneDeferredRefs(owner);
+				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS)
+					NATIVE_READ_PUBLICATIONS.pruneDeferredRefs(owner);
 				if (owner.disposed || owner.generation !== acceptedGeneration) {
 					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
@@ -2792,7 +2795,7 @@ function drainQueue(): { err: any } | null {
 			if (visibilityOwner.__kind === 'trySlotSlot') {
 				if (visibilityOwner.hiddenDom === null) visibleTry = visibilityOwner;
 				else hiddenTry = visibilityOwner;
-			} else hiddenActivity = visibilityOwner;
+			} else if (ACTIVITY_SLOTS_USED) hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
 		const rootFrame = beginRootRender(owner);
@@ -2807,10 +2810,11 @@ function drainQueue(): { err: any } | null {
 			// Entering the frame can land a held ViewTransition commit (beginRootRender),
 			// and that commit or its layout cascade can delete this block.
 			if (block.disposed) continue;
-			// A first render scheduled by startTransition runs after makeRoot's
-			// construction window. Its hooks and partial DOM still belong to this
-			// uncommitted attempt, and must be discarded if it suspends.
-			if (block.kind === 'root' && !block.mounted) {
+			// A first render scheduled by startTransition, or a retry of a mount
+			// that suspended, runs after makeRoot's construction window. Its hooks
+			// and partial DOM still belong to this uncommitted attempt, and must
+			// be discarded if it suspends.
+			if ((ROOT_SUSPENSE || TRANSITION_ROOT_DRIVER) && block.kind === 'root' && !block.mounted) {
 				createdInRootRender(block);
 				frontierRootMount(block);
 			}
@@ -2844,13 +2848,17 @@ function drainQueue(): { err: any } | null {
 				SCHEDULED_VISIBILITY_DRIVER!.reveal(hiddenTry, block.pendingMode ?? 'urgent');
 				continue;
 			}
-			if (hiddenActivity !== null && hiddenActivity.pendingThenable !== null) {
+			if (
+				ACTIVITY_SLOTS_USED &&
+				hiddenActivity !== null &&
+				hiddenActivity.pendingThenable !== null
+			) {
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, true);
 				continue;
 			}
 			// A hold drops the transaction for the batches this origin folds.
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ORIGIN = block;
-			if (hiddenActivity !== null)
+			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block);
 			else if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
 			else {
@@ -2956,7 +2964,8 @@ function drainQueue(): { err: any } | null {
 			// A descendant render can replace an Activity's direct host root. The
 			// Activity itself did not render, so reapply its visual hide after the
 			// complete attempt (including a captured error or Suspense retry).
-			if (hiddenActivity !== null) (activitiesToRehide ??= new Set()).add(hiddenActivity);
+			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
+				(activitiesToRehide ??= new Set()).add(hiddenActivity);
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
@@ -2977,7 +2986,7 @@ function drainQueue(): { err: any } | null {
 	QUEUE_REINDEX_EPOCH++;
 	if (HOLDING_ROOT_COMMITS) {
 		// The held commit re-scans these once it lands (commitHeldRootRenders).
-		if (activitiesToRehide !== null)
+		if (ACTIVITY_SLOTS_USED && activitiesToRehide !== null)
 			for (const activity of activitiesToRehide) (HELD_REHIDES ??= new Set()).add(activity);
 		if (renderSlice) landRenderSliceWrites(renderSlice);
 	} else {
@@ -2985,7 +2994,7 @@ function drainQueue(): { err: any } | null {
 		// Several sibling setters can share one hidden range. Re-scan it once after
 		// the wave's commit inserted its content, before refs or layout effects can
 		// observe it. No Activity update means no collection on the ordinary path.
-		if (activitiesToRehide !== null) {
+		if (ACTIVITY_SLOTS_USED && activitiesToRehide !== null) {
 			for (const activity of activitiesToRehide) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);
 		}
 		// Batches that finished during that commit.
@@ -4264,8 +4273,8 @@ export function drainQueuedRefAttaches(): void {
 		// re-run on a torn-down node — firing a callback ref on a dead element and
 		// resurrecting an object ref the cleanup just nulled.
 		if (blockSubtreeDisposed(r.block)) continue;
-		if (NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.publicationCurrent(r)) {
-			NATIVE_READ_DRIVER.deferRef(
+		if (NATIVE_READ_PUBLICATIONS && !NATIVE_READ_PUBLICATIONS.publicationCurrent(r)) {
+			NATIVE_READ_PUBLICATIONS.deferRef(
 				r,
 				r.el,
 				FRAGMENT_REF_TRAMPOLINE !== null && r.ref === FRAGMENT_REF_TRAMPOLINE
@@ -4280,7 +4289,7 @@ export function drainQueuedRefAttaches(): void {
 			continue;
 		}
 		try {
-			if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.forgetUnpublishedRef(r.el);
+			if (NATIVE_READ_PUBLICATIONS) NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(r.el);
 			REF_CALLBACK_DEPTH++;
 			try {
 				attachRef(r.ref, r.el, undefined, r.block);
@@ -6085,6 +6094,7 @@ export function makeRoot(
 		transaction: null,
 		disposed: false,
 		spareOps: [],
+		hasNativePublication: false,
 	};
 	idState.renderOwner = renderOwner;
 	const renderResolved = (
@@ -6540,7 +6550,11 @@ export function makeRoot(
 				// An unresolved wakeable may retain its ping indefinitely. Leave it
 				// only the disposed owner token, not a tree, hydration closure or props.
 				idState.signalState?.opaqueKeys?.clear();
-				if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.clearDeferredRefs(renderOwner);
+				if (NATIVE_READ_DRIVER) {
+					renderOwner.hasNativePublication = false;
+					if (COMMIT_WORK && NATIVE_READ_PUBLICATIONS)
+						NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
+				}
 				renderOwner.current = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;

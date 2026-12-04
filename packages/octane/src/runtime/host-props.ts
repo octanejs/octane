@@ -52,6 +52,8 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	markCommitErrorReported,
+	DYNAMIC_HOST_PROPS_USED,
+	markDynamicHostPropsUsed,
 	bagRecord,
 } from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
@@ -615,6 +617,7 @@ export function setCustomElementListener(el: Element, name: string, value: unkno
 }
 
 export function setAttribute(el: Element, name: string, value: any): void {
+	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
 	if (name === 'innerText' || name === 'textContent') return;
 	if (
 		process.env.NODE_ENV !== 'production' &&
@@ -2219,6 +2222,7 @@ export function setHostProps(
 	mountScope: Scope | undefined,
 	flags: number,
 ): unknown[] | null {
+	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
 	const descriptor = (flags & DESCRIPTOR_HOST) !== 0;
 	const input =
 		ORDERED_INPUT_PROPS && el.localName === 'input' && el.namespaceURI === HTML_NS

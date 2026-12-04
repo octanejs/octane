@@ -143,7 +143,10 @@ function forkDerived<T>(
 			if (
 				state?.snapshot.status !== 'ready' &&
 				state?.snapshot.status !== 'error' &&
-				!(state?.snapshot.status === 'pending' && (current || target.wakeup))
+				!(
+					state?.snapshot.status === 'pending' &&
+					(current || bridge.ScopedNode.coldOf(target)?.wakeup)
+				)
 			)
 				return state?.waiting
 					? { status: 'pending', waiting: state.waiting }

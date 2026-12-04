@@ -6,6 +6,7 @@ import {
 	declarationKey,
 	DerivedDescriptor,
 	descriptorKey,
+	installDescriptorSameCapture,
 	signalOptionsKey,
 } from './facade.js';
 import { runWithSignalOwner } from './owner-context.js';
@@ -33,6 +34,7 @@ export function __derivedAt<T>(
 	site ??= explicit;
 	const key = declarationKey(site, descriptorKey(site, explicit));
 	// A render that declares this site again may capture new values in compute.
+	installDescriptorSameCapture();
 	const sequence = signalDeclarationSequence(site);
 	return new DerivedDescriptor(
 		key,
