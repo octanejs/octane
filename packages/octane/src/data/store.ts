@@ -992,8 +992,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 
 	function fly(entry: Entry, done: Promise<void> | null): void {
 		entry.inflight = done;
-		if (done) inflight.add(entry);
-		else inflight.delete(entry);
+		if (done) {
+			inflight.add(entry);
+			// A load, restore or publish in flight is demand: retention restarts when it lands.
+			clearHostTimeout(entry.keepTimer);
+			entry.keepTimer = undefined;
+		} else inflight.delete(entry);
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
@@ -1690,8 +1694,6 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const attempt = (entry.attempt = startedSeq);
 		const abort = (entry.abort = new AbortController());
 		const { read } = entry;
-		clearHostTimeout(entry.keepTimer);
-		entry.keepTimer = undefined;
 		const current = () => !retired && entry.attempt === attempt;
 		let requestedAt: number | undefined;
 		/** How many previews the attempt has sent, and which of them is shown. */
