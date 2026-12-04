@@ -2,7 +2,6 @@
 import * as React from 'octane';
 import { useOnMount } from '@octanejs/base-ui-utils/useOnMount';
 import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { ToastContext } from './ToastProviderContext';
 import type { ToastManager } from '../createToastManager';
 import { ToastStore } from '../store';
@@ -31,30 +30,27 @@ export const ToastProvider: React.FC<ToastProvider.Props> = function ToastProvid
 
 	useOnMount(store.disposeEffect);
 
-	React.useEffect(
-		function subscribeToToastManager() {
-			if (!toastManager) {
-				return undefined;
+	React.useEffect(function subscribeToToastManager() {
+		if (!toastManager) {
+			return undefined;
+		}
+
+		const unsubscribe = toastManager[' subscribe'](({ action, options }) => {
+			const id = options.id;
+
+			if (action === 'promise' && options.promise) {
+				store.promiseToast(options.promise, options);
+			} else if (action === 'update' && id) {
+				store.updateToast(id, options.updates);
+			} else if (action === 'close') {
+				store.closeToast(id);
+			} else {
+				store.addToast(options);
 			}
+		});
 
-			const unsubscribe = toastManager[' subscribe'](({ action, options }) => {
-				const id = options.id;
-
-				if (action === 'promise' && options.promise) {
-					store.promiseToast(options.promise, options);
-				} else if (action === 'update' && id) {
-					store.updateToast(id, options.updates);
-				} else if (action === 'close') {
-					store.closeToast(id);
-				} else {
-					store.addToast(options);
-				}
-			});
-
-			return unsubscribe;
-		},
-		[store, toastManager],
-	);
+		return unsubscribe;
+	});
 
 	return (
 		<ToastContext value={store}>
@@ -73,9 +69,9 @@ function ToastProviderPropsSynchronizer(props: {
 
 	// `limit` needs custom syncing because changing it must also recompute each
 	// toast's `limited` flag; `useSyncedValues` would only update the raw value.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		store.syncProviderProps(timeout, limit);
-	}, [store, timeout, limit]);
+	});
 
 	return null;
 }
