@@ -260,7 +260,7 @@ export function canInheritAsyncAction(): boolean {
  * update belongs to the render processing it, never to an Action.
  */
 export function transitionActionBatchForUpdate(block?: Block): TransitionActionBatch | null {
-	if (CURRENT_BLOCK === block) return null;
+	if (!TRANSITION_ROOT_DRIVER || CURRENT_BLOCK === block) return null;
 	if (ACTIVE_TRANSITION_ACTION_BATCH !== null) return ACTIVE_TRANSITION_ACTION_BATCH;
 	// AsyncContext is not available in the browser target, so post-await Action
 	// continuations share the one entangled in-flight batch. Delegated handlers

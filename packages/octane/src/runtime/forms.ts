@@ -25,6 +25,7 @@ import {
 	queueControlledCommit,
 	queueDevFormCheck,
 	armControlledBase,
+	CAPTURE_EVENTS_USED,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
 import {
@@ -182,6 +183,7 @@ export function beginControlledDelivery(event: Event, fresh: boolean): void {
 		const sequence = ++controlledDeliverySequence;
 		(event as any)[CONTROLLED_DELIVERY] = inFlush ? -sequence : sequence;
 	}
+	if (!CAPTURE_EVENTS_USED) return;
 	const type = _delegated.get(event.type) ?? _delegatedCapture.get(event.type);
 	// Only an observed capture has a finisher. A later stopped event with no
 	// capture handler must not cancel an older delivery's only restoration.
@@ -251,14 +253,19 @@ export const DEV_FORM_CHECK_MARK = /* @__PURE__ */ Symbol('octane.devFormCheck')
 const DEV_FORM_CHECK_LINEAR_LIMIT = 8;
 export let DEV_FORM_CHECK_GENERATION = 1;
 let AUTOFOCUS_QUEUE: Element[] = [];
+// Set by their respective bindings so apps without autoFocus, select defaults,
+// or IME-capable text controls drop the unused queues and dispatch branches.
+let AUTOFOCUS_USED = false;
+let SELECT_DEFAULT_USED = false;
+let TEXT_COMPOSITION_USED = false;
 
 /** True when controlled commit work is queued (folds into hasPendingWork). */
 export function hasControlledSyncs(): boolean {
 	return (
-		SELECT_SYNCS.length > 0 ||
-		SELECT_DEFAULT_SYNCS.length > 0 ||
+		(SELECT_RESTORE ? SELECT_SYNCS.length > 0 : false) ||
+		(SELECT_DEFAULT_USED && SELECT_DEFAULT_SYNCS.length > 0) ||
 		(DEV_FORM_CHECKS !== null && DEV_FORM_CHECKS.length > 0) ||
-		AUTOFOCUS_QUEUE.length > 0
+		(AUTOFOCUS_USED && AUTOFOCUS_QUEUE.length > 0)
 	);
 }
 
@@ -269,6 +276,7 @@ export function hasControlledSyncs(): boolean {
  * never refocused during hydration; later updates are likewise ignored.
  */
 export function setAutoFocus(el: Element, value: unknown): void {
+	AUTOFOCUS_USED = true;
 	if ((el as any).$$afSeen !== undefined) return; // mount-only
 	(el as any).$$afSeen = true;
 	if (!value) return;
@@ -352,6 +360,7 @@ export function renderControlledState(el: Element): ControlledState | undefined 
 
 /** Full arming for controls that may accept IME text composition. */
 export function armControlled(el: Element): ControlledState {
+	TEXT_COMPOSITION_USED = true;
 	let ctrl = renderControlledState(el);
 	if (ctrl === undefined) ctrl = armControlledBase(el);
 	// Direct checked-only compiler sites use armControlledBase instead. Their
@@ -909,9 +918,10 @@ export function setDefaultValue(el: Element, value: unknown, initial?: boolean):
 			ctrl.dvv = value;
 			ctrl.formMultiple = multiple;
 			if (hydration !== null) return;
-			if (value != null)
+			if (value != null) {
+				SELECT_DEFAULT_USED = true;
 				queueControlledCommit(SELECT_DEFAULT_SYNCS, { el: el as HTMLSelectElement, value });
-			else if (changedMultiple)
+			} else if (changedMultiple)
 				projectSelectValue(el as HTMLSelectElement, multiple ? new Set<string>() : '', false);
 		}
 		return;
@@ -1353,7 +1363,7 @@ export function drainDevFormDiagnostics(target?: Element): void {
  * `value` then wins.
  */
 export function drainQueuedControlledSyncs(): void {
-	if (AUTOFOCUS_QUEUE.length > 0) {
+	if (AUTOFOCUS_USED && AUTOFOCUS_QUEUE.length > 0) {
 		const q = AUTOFOCUS_QUEUE;
 		AUTOFOCUS_QUEUE = [];
 		for (let i = 0; i < q.length; i++) {
@@ -1362,7 +1372,7 @@ export function drainQueuedControlledSyncs(): void {
 			if (q[i].isConnected) (q[i] as HTMLElement).focus();
 		}
 	}
-	if (SELECT_DEFAULT_SYNCS.length > 0) {
+	if (SELECT_DEFAULT_USED && SELECT_DEFAULT_SYNCS.length > 0) {
 		const q = SELECT_DEFAULT_SYNCS;
 		SELECT_DEFAULT_SYNCS = [];
 		for (let i = 0; i < q.length; i++) {
@@ -1378,7 +1388,7 @@ export function drainQueuedControlledSyncs(): void {
 			if (sv !== null) projectSelectValue(sel, sv, true);
 		}
 	}
-	if (SELECT_SYNCS.length > 0) {
+	if (SELECT_RESTORE && SELECT_SYNCS.length > 0) {
 		const q = SELECT_SYNCS;
 		SELECT_SYNCS = [];
 		for (let i = 0; i < q.length; i++) {
@@ -1530,7 +1540,7 @@ export function maybeEnqueueRestore(
 		if (delivery !== undefined) duringFlush = delivery < 0;
 	}
 	const ctrl = t.$$ctrl as ControlledState;
-	if (event.type === 'input' && ctrl.compositionEndTask !== undefined) {
+	if (TEXT_COMPOSITION_USED && event.type === 'input' && ctrl.compositionEndTask !== undefined) {
 		const inputEvent = event as InputEvent;
 		const inputType = inputEvent.inputType;
 		const composingInput =
@@ -1556,9 +1566,11 @@ export function maybeEnqueueRestore(
 	// A checkable's click never arms — its `input`/`change` follow-ups do
 	// (see the RESTORE_EVENT_LIST comment: restoring after the click flush
 	// would revert the toggle before the native handlers run).
-	const checkable = t.localName === 'input' && (t.type === 'checkbox' || t.type === 'radio');
+	const checkable = CHECKED_RESTORE
+		? t.localName === 'input' && (t.type === 'checkbox' || t.type === 'radio')
+		: false;
 	if (event.type === 'click') {
-		if (checkable) {
+		if (CHECKED_RESTORE && checkable) {
 			// Mark the checkable whose ACTIVATION is in flight: the platform toggled
 			// `checked` before this click dispatch, and its `input`/`change` post-steps
 			// have not fired yet. A commit inside this window (a handler's flushSync —
@@ -1583,8 +1595,8 @@ export function maybeEnqueueRestore(
 		return true;
 	}
 	// The activation's follow-up events have arrived — the write-guard window is over.
-	if (t === activationCheckable) activationCheckable = null;
-	if (event.type === 'input' && t.localName === 'select') {
+	if (CHECKED_RESTORE && t === activationCheckable) activationCheckable = null;
+	if (SELECT_RESTORE && event.type === 'input' && t.localName === 'select') {
 		// A native select pick dispatches `input` and then `change` in SEPARATE
 		// tasks (popup commit, keyboard typeahead), with microtask checkpoints
 		// between them. Octane exposes native onChange, so restoring here — or in
@@ -1602,10 +1614,11 @@ export function maybeEnqueueRestore(
 		}, 0);
 		return true;
 	}
-	if (event.type === 'input' && checkable && t.$$checkableActivation === true) return true;
+	if (CHECKED_RESTORE && event.type === 'input' && checkable && t.$$checkableActivation === true)
+		return true;
 	if (event.type === 'change') {
-		if (checkable) t.$$checkableActivation = false;
-		if (t.localName === 'select') t.$$selectPick = false;
+		if (CHECKED_RESTORE && checkable) t.$$checkableActivation = false;
+		if (SELECT_RESTORE && t.localName === 'select') t.$$selectPick = false;
 	}
 	const index = pendingRestores.indexOf(t);
 	if (index === -1) pendingRestores.push(t, duringFlush);

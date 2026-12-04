@@ -37,6 +37,7 @@ import {
 	SUBMIT_DISPATCH_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
 	PORTAL_EVENTS_USED,
+	enableCaptureEvents,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -684,6 +685,7 @@ function registerDelegatedCapture(type: DelegatedEventType, canSeed: boolean): v
 	DELEGATION_INSTALLED = true;
 	const name = type.name;
 	CAPTURE_DISPATCH = runCaptureDispatch;
+	enableCaptureEvents();
 	type.flags |= EVENT_CAPTURE;
 	_delegatedCapture.set(name, type);
 	if (canSeed) seedExpando(Element.prototype, CAPTURE_PREFIX + name);
