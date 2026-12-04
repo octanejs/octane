@@ -643,15 +643,17 @@ function passedExports(ast) {
  * the dependency walk it resolves requests as a client build does and does
  * not follow bundler aliases, so an alias it cannot prove is only unchecked.
  *
- * Pass the same `cache` to repeated walks, and drop an entry when its file
- * changes. `files` collects every module the walk read.
+ * Pass the same `cache` to repeated walks. Each entry is checked against its
+ * file's current text, because a transform that fails registers no watch
+ * files, so an edit to a module it read may never reach `invalidate`. `files`
+ * collects every module the walk read.
  *
  * @param {{
  *   root: string,
  *   source: string,
  *   read: (absolute: string) => string,
  *   parse: (source: string, absolute: string) => any,
- *   cache?: Map<string, ReturnType<typeof passedExports> | null>,
+ *   cache?: Map<string, { text: string | null, summary: ReturnType<typeof passedExports> | null }>,
  *   files?: Set<string>,
  * }} input
  * @returns {{ source: string, imported: string, hook: string }[]}
@@ -665,37 +667,54 @@ export function findBuiltinHookImports({ root, source, read, parse, cache = new 
 	/** @param {string} absolute */
 	const exportsAt = (absolute) => {
 		files?.add(absolute);
-		if (!cache.has(absolute)) {
+		let text = null;
+		try {
+			text = read(absolute);
+		} catch {
+			// Unreadable: it proves nothing, and its own build reports it.
+		}
+		let entry = cache.get(absolute);
+		if (entry?.text !== text) {
 			let summary = null;
 			try {
-				summary = passedExports(parse(read(absolute), absolute));
+				if (text !== null) summary = passedExports(parse(text, absolute));
 			} catch {
-				// Unreadable or unparseable: it proves nothing, and its own build reports it.
+				// Unparseable: likewise.
 			}
-			cache.set(absolute, summary);
+			cache.set(absolute, (entry = { text, summary }));
 		}
-		return cache.get(absolute);
+		return entry.summary;
 	};
 	/**
+	 * The built-in that `name` read from `request` is, `null` when it is
+	 * something else or cannot be proven, or `undefined` when the module does
+	 * not export `name` at all.
+	 *
 	 * @param {[string, string]} passed
 	 * @param {string} importer
 	 * @param {Set<string>} seen
-	 * @returns {string | null}
+	 * @returns {string | null | undefined}
 	 */
 	const builtin = ([request, name], importer, seen) => {
 		if (request === 'octane') return HOOK_NAMES.has(name) ? name : null;
 		const absolute = /^octane(?:\/|$)/.test(request) ? null : resolveRequest(request, importer);
+		if (absolute === null) return null;
 		const key = `${absolute}\0${name}`;
-		if (absolute === null || seen.has(key)) return null;
+		if (seen.has(key)) return undefined;
 		seen.add(key);
 		const summary = exportsAt(absolute);
-		const own = summary?.exports.get(name);
-		if (own !== undefined) return own === null ? null : builtin(own, absolute, seen);
-		for (const star of summary?.stars ?? []) {
+		if (summary === null) return null;
+		const own = summary.exports.get(name);
+		if (own !== undefined) return own === null ? null : (builtin(own, absolute, seen) ?? null);
+		let provided;
+		for (const star of summary.stars) {
 			const hook = builtin([star, name], absolute, seen);
-			if (hook !== null) return hook;
+			if (hook === undefined) continue;
+			// A name two `export *`s provide differently is ambiguous.
+			if (provided !== undefined && provided !== hook) return null;
+			provided = hook;
 		}
-		return null;
+		return provided;
 	};
 	const found = [];
 	for (const { request, reexport, bindings } of runtimeRequests(source)) {
@@ -703,7 +722,7 @@ export function findBuiltinHookImports({ root, source, read, parse, cache = new 
 		for (const [imported] of bindings) {
 			if (!/^use[A-Z]/.test(imported) || /^octane(?:\/|$)/.test(request)) continue;
 			const hook = builtin([request, imported], root, new Set());
-			if (hook !== null) found.push({ source: request, imported, hook });
+			if (typeof hook === 'string') found.push({ source: request, imported, hook });
 		}
 	}
 	return found;

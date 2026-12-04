@@ -1012,7 +1012,7 @@ class OctaneBundlerCompiler {
 		// walk passed, both reset by `invalidate`.
 		this.strongDependencyModules = new Map();
 		this.strongDependencyPassed = new Map();
-		// What each module the built-in hook walk parsed passes on, reset with them.
+		// What each module the built-in hook walk parsed passes on, by its text.
 		this.builtinHookModules = new Map();
 	}
 
@@ -1028,12 +1028,10 @@ class OctaneBundlerCompiler {
 			this.manifestRuleCache.clear();
 			this.discoveryCache = null;
 			this.strongDependencyModules.clear();
-			this.builtinHookModules.clear();
 			return;
 		}
 		const changed = nodePath.resolve(cleanModuleId(path));
 		this.strongDependencyModules.delete(changed);
-		this.builtinHookModules.delete(changed);
 		// A manifest decides `exports`, `octane.strong`, and Octane ownership.
 		if (nodePath.basename(changed) === 'package.json') this.strongDependencyModules.clear();
 		// Both cache families retain only present or missing package manifests.

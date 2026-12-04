@@ -1153,7 +1153,11 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				join(utils, 'package.json'),
 				JSON.stringify({
 					name: '@example/utils',
-					exports: { '.': './src/index.ts', './iso': './src/iso.ts' },
+					exports: {
+						'.': './src/index.ts',
+						'./iso': './src/iso.ts',
+						'./ambiguous': './src/ambiguous.ts',
+					},
 					peerDependencies: { octane: '*' },
 				}),
 			);
@@ -1177,6 +1181,16 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 			write(
 				join(utils, 'src/index.ts'),
 				"export * from './renamed';\nexport { useIsoLayoutEffect } from './iso';\nexport { useCustomEffect } from './custom';\n",
+			);
+			// Two `export *`s that both provide a name leave it ambiguous.
+			write(
+				join(utils, 'src/ambiguous.ts'),
+				"export * from './renamed';\nexport * from './shadow';\n",
+			);
+			write(
+				join(utils, 'src/shadow.ts'),
+				"import { useEffect } from 'octane';\n" +
+					'export function useRenamedLayoutEffect(fn: () => void) { useEffect(fn); }\n',
 			);
 			write(
 				join(root, 'src/hooks.ts'),
@@ -1230,6 +1244,7 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 			// that does something.
 			expect(failure(component('@example/utils', 'useCustomEffect'))).toBe(null);
 			expect(failure(component('@example/utils/iso', 'useTrackedEffect'))).toBe(null);
+			expect(failure(component('@example/utils/ambiguous', 'useRenamedLayoutEffect'))).toBe(null);
 			// Outside Strong mode nothing is checked.
 			expect(() =>
 				createOctaneCompiler({ root }).transform(
@@ -1238,7 +1253,9 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				),
 			).not.toThrow();
 
-			// The walk's modules are watched, so an edit there re-runs the check.
+			// The walk's modules are watched, so an edit there re-runs the check. A
+			// failed transform registers none, so the walk reads each module's
+			// current text rather than waiting for `invalidate`.
 			const valid = component('@example/utils/iso', 'useIsoLayoutEffect').replace(
 				'setX(props.a); }, [props.b]',
 				'console.log(props.a); }',
@@ -1249,7 +1266,6 @@ export function Pair(props) @{ 'use dom bindings'; <section>
 				"import * as React from 'octane';\n" +
 					'export function useIsoLayoutEffect(fn: () => void) { React.useLayoutEffect(fn); }\n',
 			);
-			compiler.invalidate(realpathSync(iso));
 			expect(failure(component('@example/utils/iso', 'useIsoLayoutEffect'))).toBe(null);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
