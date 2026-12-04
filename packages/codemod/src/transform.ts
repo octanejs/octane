@@ -3160,16 +3160,28 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const entries: string[] = [];
 		for (const property of attributes.properties) {
 			if (this.removed.has(property)) continue;
-			if (ts.isJsxSpreadAttribute(property))
+			if (ts.isJsxSpreadAttribute(property)) {
+				// A text field's rest gave up its `onChange`, which goes first as `onInput`.
+				if (this.changeSpreads.has(property)) {
+					this.count(RULE.nativeChange);
+					entries.push('onInput: onChange');
+				}
 				entries.push('...' + this.emit(property.expression, PLAIN));
-			else if (property.name.getText(this.sf) === 'key') key = ' ' + this.emit(property, PLAIN);
+			} else if (property.name.getText(this.sf) === 'key') key = ' ' + this.emit(property, PLAIN);
 			else entries.push(this.propEntry(property, this.changeName(property)));
 		}
-		let merge = [...this.imports.values()].find(
-			(entry) =>
-				entry.imported === 'mergeProps' && !entry.typeOnly && BASE_UI_MODULE.test(entry.module),
-		)?.local;
-		merge ??= this.require('@octanejs/base-ui/merge-props', 'mergeProps', false);
+		// The module's own Base UI `mergeProps`, unless a closer binding shadows it here.
+		const imported = [...this.imports].find(
+			([declaration, entry]) =>
+				entry.imported === 'mergeProps' &&
+				!entry.typeOnly &&
+				BASE_UI_MODULE.test(entry.module) &&
+				this.checker
+					.resolveName(entry.local, element, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false)
+					?.declarations?.includes(declaration as ts.Declaration),
+		);
+		const merge =
+			imported?.[1].local ?? this.require('@octanejs/base-ui/merge-props', 'mergeProps', false);
 		return `${head}${key} {...${merge}(${param}, { ${entries.join(', ')} })}${this.source.slice(attributes.end, element.end)}`;
 	}
 

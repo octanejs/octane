@@ -1841,6 +1841,25 @@ declare module 'react' {
 		);
 		expect(own.code).toContain('render={(props) => <b {...merge(props, { className: "x" })} />}');
 		expect(own.code).not.toContain('@octanejs/base-ui/merge-props');
+		// Not where a closer binding of that name would take the call.
+		const shadowed = migrate(
+			"import { mergeProps } from '@base-ui/react/merge-props';\nexport function Icon({ f }: { f(): void }) {\n\tconst mergeProps = (_: object, b: object) => b;\n\treturn <Select.Icon render={<b onClick={f} />} />;\n}\nexport const merged = mergeProps({}, {});\n",
+		);
+		expect(shadowed.code).toContain(
+			"import { mergeProps as OctaneMergeProps } from '@octanejs/base-ui/merge-props';",
+		);
+		expect(shadowed.code).toContain(
+			'render={(props) => <b {...OctaneMergeProps(props, { onClick: f })} />}',
+		);
+		// A text field's rest still passes the `onChange` taken out of it, as `onInput`.
+		const rest = migrate(
+			'export function F({ ...rest }: React.ComponentProps<\'input\'>) {\n\treturn <Field.Control render={<input {...rest} className="c" />} />;\n}\n',
+		);
+		expect(rest.code).toContain('export function F({ onChange, ...rest }');
+		expect(rest.code).toContain(
+			'render={(props) => <input {...mergeProps(props, { onInput: onChange, ...rest, className: "c" })} />}',
+		);
+		expect(compileErrors(rest.code, 'rest.tsrx')).toEqual([]);
 	});
 
 	it('reports a Base UI `render` value the codemod cannot rewrite as a function', () => {
