@@ -5,7 +5,6 @@ import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { platform } from '@octanejs/base-ui-utils/platform';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { ownerDocument, ownerWindow } from '@octanejs/base-ui-utils/owner';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useAnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
 import type { InteractionType } from '@octanejs/base-ui-utils/useEnhancedClickHandler';
 import { clamp } from '@octanejs/base-ui-utils/clamp';
@@ -177,7 +176,7 @@ export const SelectPopup = function SelectPopup(
 		store.context.handleScrollArrowVisibility(scroller);
 	});
 
-	React.useImperativeHandle(store.context.scrollHandlerRef, () => handleScroll, [handleScroll]);
+	React.useImperativeHandle(store.context.scrollHandlerRef, () => handleScroll);
 
 	useOpenChangeComplete({
 		open,
@@ -196,7 +195,7 @@ export const SelectPopup = function SelectPopup(
 		align,
 	};
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (
 			!positionerElement ||
 			!store.context.popupRef.current ||
@@ -216,9 +215,9 @@ export const SelectPopup = function SelectPopup(
 			marginTop: positionerElement.style.marginTop,
 			marginBottom: positionerElement.style.marginBottom,
 		};
-	}, [store, positionerElement]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (open || alignItemWithTriggerActive) {
 			return;
 		}
@@ -226,9 +225,9 @@ export const SelectPopup = function SelectPopup(
 		initialPlacedRef.current = false;
 		reachedMaxHeightRef.current = false;
 		clearStyles(positionerElement, originalPositionerStylesRef.current);
-	}, [open, alignItemWithTriggerActive, positionerElement]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const popupElement = store.context.popupRef.current;
 
 		// Wait for Floating UI's first positioning pass before reading DOM geometry.
@@ -240,7 +239,7 @@ export const SelectPopup = function SelectPopup(
 			!positionerElement ||
 			!popupElement ||
 			(alignItemWithTriggerActive && !isPositioned) ||
-			store.state.transitionStatus === 'ending'
+			store.select('transitionStatus') === 'ending'
 		) {
 			return;
 		}
@@ -399,8 +398,8 @@ export const SelectPopup = function SelectPopup(
 
 			if (
 				highlightItemOnHover &&
-				store.state.selectedIndex === null &&
-				store.state.activeIndex === null &&
+				store.select('selectedIndex') === null &&
+				store.select('activeIndex') === null &&
 				store.context.listRef.current[0] != null
 			) {
 				store.set('activeIndex', 0);
@@ -408,19 +407,7 @@ export const SelectPopup = function SelectPopup(
 		} finally {
 			restoreTransformStyles();
 		}
-	}, [
-		store,
-		open,
-		positionerElement,
-		triggerElement,
-		alignItemWithTriggerActive,
-		setControlledAlignItemWithTrigger,
-		scrollArrowFrame,
-		listElement,
-		highlightItemOnHover,
-		direction,
-		isPositioned,
-	]);
+	});
 
 	React.useEffect(() => {
 		if (!alignItemWithTriggerActive || !positionerElement || !open) {
@@ -434,7 +421,7 @@ export const SelectPopup = function SelectPopup(
 		}
 
 		return addEventListener(win, 'resize', handleResize);
-	}, [store, alignItemWithTriggerActive, positionerElement, open]);
+	});
 
 	const defaultProps: HTMLProps = {
 		...(listElement

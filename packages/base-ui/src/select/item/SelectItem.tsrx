@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useSelectRootContext, useSelectRootPropsContext } from '../root/SelectRootContext';
 import { useCompositeListItem } from '../../internals/composite/list/useCompositeListItem';
 import type { BaseUIComponentProps, HTMLProps, NonNativeButtonProps } from '../../internals/types';
@@ -57,19 +56,19 @@ export const SelectItem = React.memo(function SelectItem(
 
 	const itemRef = React.useRef<HTMLDivElement | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const values = store.context.valuesRef.current;
 		values[index] = itemValue;
 
 		return () => {
 			delete values[index];
 		};
-	}, [index, itemValue, store]);
+	});
 
-	useIsoLayoutEffect(() => {
-		const selectedValue = store.state.value;
+	React.useLayoutEffect(() => {
+		const selectedValue = store.select('value');
 
-		const currentIndex = store.state.selectedIndex;
+		const currentIndex = store.select('selectedIndex');
 		let nextIndex = currentIndex;
 		let claims: boolean;
 		if (multiple && Array.isArray(selectedValue)) {
@@ -101,7 +100,7 @@ export const SelectItem = React.memo(function SelectItem(
 		if (claims && textRef.current) {
 			store.context.selectedItemTextRef.current = textRef.current;
 		}
-	}, [index, multiple, isItemEqualToValue, store, itemValue]);
+	});
 
 	const pointerTypeRef = React.useRef<'mouse' | 'touch' | 'pen'>('mouse');
 	const allowMouseSelectionRef = React.useRef(false);

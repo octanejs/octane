@@ -7,7 +7,6 @@ import { useOnFirstRender } from '@octanejs/base-ui-utils/useOnFirstRender';
 import { usePreviousValue } from '@octanejs/base-ui-utils/usePreviousValue';
 import { isElementDisabled } from '@octanejs/base-ui-utils/isElementDisabled';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
 import { ReactStore } from '@octanejs/base-ui-utils/store';
@@ -239,26 +238,23 @@ export function SelectRoot<Value, Multiple extends boolean | undefined = false>(
 		? Array.isArray(value) && value.length > 0
 		: value != null && serializedValue !== '';
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setFilled(hasSelectedValue);
-	}, [hasSelectedValue, setFilled]);
+	});
 
-	useIsoLayoutEffect(
-		function syncSelectedIndex() {
-			const nextIndex = findSelectionIndex(valuesRef.current, value, isItemEqualToValue, multiple);
+	React.useLayoutEffect(function syncSelectedIndex() {
+		const nextIndex = findSelectionIndex(valuesRef.current, value, isItemEqualToValue, multiple);
 
-			if (nextIndex === null) {
-				selectedItemTextRef.current = null;
-			}
+		if (nextIndex === null) {
+			selectedItemTextRef.current = null;
+		}
 
-			if (open) {
-				return;
-			}
+		if (open) {
+			return;
+		}
 
-			store.set('selectedIndex', nextIndex);
-		},
-		[multiple, open, value, isItemEqualToValue, store],
-	);
+		store.set('selectedIndex', nextIndex);
+	});
 
 	useValueChanged(value, () => {
 		clearErrors(name);
@@ -313,7 +309,7 @@ export function SelectRoot<Value, Multiple extends boolean | undefined = false>(
 		},
 	});
 
-	React.useImperativeHandle(actionsRef, () => ({ unmount: handleUnmount }), [handleUnmount]);
+	React.useImperativeHandle(actionsRef, () => ({ unmount: handleUnmount }));
 
 	const setValue = useStableCallback(
 		(nextValue: any, eventDetails: SelectRoot.ChangeEventDetails) => {
@@ -478,25 +474,19 @@ export function SelectRoot<Value, Multiple extends boolean | undefined = false>(
 
 	const hiddenInputName = multiple ? undefined : name;
 
-	const hiddenInputs = React.useMemo(() => {
-		if (!multiple || !Array.isArray(value) || !name) {
-			return null;
-		}
-
-		return value.map((v) => {
-			const currentSerializedValue = stringifyAsValue(v, itemToStringValue);
-			return (
-				<input
-					key={currentSerializedValue}
-					type="hidden"
-					form={form}
-					name={name}
-					value={currentSerializedValue}
-					disabled={disabled}
-				/>
-			);
-		});
-	}, [multiple, value, form, name, itemToStringValue, disabled]);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-select]: the hidden inputs of a
+	// multiple select render as a keyed list. Strong rejects mapping an array to JSX.
+	const hiddenValues =
+		multiple && Array.isArray(value) && name
+			? value.map((v) => stringifyAsValue(v, itemToStringValue))
+			: null;
+	const hiddenInputs = hiddenValues && (
+		<>
+			@for (const serialized of hiddenValues; key serialized) {
+				<input type="hidden" form={form} name={name} value={serialized} disabled={disabled} />
+			}
+		</>
+	);
 
 	return (
 		<SelectRootContext value={store}>
@@ -569,7 +559,6 @@ export function SelectRoot<Value, Multiple extends boolean | undefined = false>(
 				style={name ? visuallyHiddenInput : visuallyHidden}
 				tabIndex={-1}
 				aria-hidden
-				suppressHydrationWarning
 			/>
 			{hiddenInputs}
 		</SelectRootContext>

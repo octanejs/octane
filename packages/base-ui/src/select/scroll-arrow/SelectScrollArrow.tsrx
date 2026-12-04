@@ -1,7 +1,6 @@
 'use client';
-import type * as React from 'octane';
+import * as React from 'octane';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { useSelectRootContext } from '../root/SelectRootContext';
 import { useSelectPositionerContext } from '../positioner/SelectPositionerContext';
@@ -46,7 +45,7 @@ export const SelectScrollArrow = function SelectScrollArrow(
 
 	const { mounted, transitionStatus, setMounted } = useTransitionStatus(visible);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		store.context.scrollArrowsMountedCountRef.current += 1;
 		store.set('hasScrollArrows', true);
 
@@ -59,7 +58,7 @@ export const SelectScrollArrow = function SelectScrollArrow(
 				store.set('hasScrollArrows', false);
 			}
 		};
-	}, [store]);
+	});
 
 	useOpenChangeComplete({
 		open: visible,

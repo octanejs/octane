@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useSelectFloatingContext, useSelectRootContext } from '../root/SelectRootContext';
 import { CompositeList } from '../../internals/composite/list/CompositeList.tsrx';
@@ -74,14 +73,17 @@ export const SelectPositioner = function SelectPositioner(
 	const scrollUpArrowRef = React.useRef<HTMLDivElement | null>(null);
 	const scrollDownArrowRef = React.useRef<HTMLDivElement | null>(null);
 
-	const [controlledAlignItemWithTrigger, setControlledAlignItemWithTrigger] =
-		React.useState(alignItemWithTrigger);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-select]: the controlled value
+	// follows `alignItemWithTrigger` only while the popup is unmounted, through linked state instead
+	// of a render-phase setter. While mounted, its source is `null`, so it keeps its value until the
+	// popup sets it or unmounts.
+	const [controlledAlignItemWithTrigger, setControlledAlignItemWithTrigger] = React.useLinkedState(
+		mounted ? null : alignItemWithTrigger,
+		(source: boolean | null, previous: { value: boolean } | undefined) =>
+			source ?? previous?.value ?? alignItemWithTrigger,
+	);
 	const alignItemWithTriggerActive =
 		mounted && controlledAlignItemWithTrigger && openMethod !== 'touch';
-
-	if (!mounted && controlledAlignItemWithTrigger !== alignItemWithTrigger) {
-		setControlledAlignItemWithTrigger(alignItemWithTrigger);
-	}
 
 	React.useImperativeHandle(
 		store.context.alignItemWithTriggerActiveRef,
@@ -123,9 +125,9 @@ export const SelectPositioner = function SelectPositioner(
 		anchorHidden: positioning.anchorHidden,
 	};
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		store.set('popupSide', positioning.side);
-	}, [store, positioning.side]);
+	});
 
 	const setPositionerElement = store.useStateSetter('positionerElement');
 
