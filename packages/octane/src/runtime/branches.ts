@@ -5,6 +5,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './child-slots.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __profileCount, ProfileCounter, __profileArm } from '../profiling.js';
 import { BINDING_OPEN_PREFIX } from '../dom-binding-protocol.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
@@ -614,7 +615,7 @@ function swapBranchFrontier(
 			// A replacement that throws leaves the committed arm in place. A first
 			// arm that suspends stays the slot's pending arm, as an in-place mount
 			// does, so its retry resumes this Block and its state.
-			if (old !== null || !isSuspenseException(error)) {
+			if (old !== null || !(ROOT_SUSPENSE && isSuspenseException(error))) {
 				discardFrontierBlock(arm, parentBlock, error, retryLocation);
 				if (frag !== null) removeAfter(frag, mark, pairInFrag ? end : null);
 				throw error;

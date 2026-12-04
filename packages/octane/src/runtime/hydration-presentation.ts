@@ -6,6 +6,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './roots.js';
 import { hydrationStarted, hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __normalizeBindingStyle } from '../dom-binding-styles.js';
 import { type BindingHandoff, releaseBindingHandoff } from '../dom-binding-handoff.js';
 import { type ControlHandoff, hasSignalControlBinding } from '../signals/control-handoff.js';
@@ -190,7 +191,11 @@ export function isAdoptionControl(error: unknown): boolean {
 /** @internal Preserve the early presentation when an authored preparation throws. */
 export function presentationFailure(error: unknown): never {
 	const frame = hydrationStarted ? PRESENTATION_HYDRATION : null;
-	if (frame !== null && !isSuspenseException(error) && !isAdoptionControl(error)) {
+	if (
+		frame !== null &&
+		!(ROOT_SUSPENSE && isSuspenseException(error)) &&
+		!isAdoptionControl(error)
+	) {
 		const failure = new PresentationAdoptionMiss(frame.lease, false);
 		failure.failure = error;
 		throw failure;
