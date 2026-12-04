@@ -21,6 +21,7 @@ import {
 	type StandardSchema,
 	type Transport,
 } from '../src/data/index.js';
+import { loading } from '../src/data/store.js';
 import { schema, Todo } from './_data-todos.js';
 
 interface Book {
@@ -376,6 +377,38 @@ describe('octane/data reads that cancel', () => {
 		stopLast();
 		expect(last.signal.aborted).toBe(true);
 	});
+
+	it.each([false, true])(
+		'cancels a reload started as a suspended reader resumes unless a prefetch joins it (join: %s)',
+		async (join) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const fern = store.read(search, input);
+			let leave!: () => void;
+			let joined: Promise<void> | undefined;
+			const stop = fern.subscribe(
+				() => {
+					if (!fern.getSnapshot().value) return;
+					stop();
+					leave = fern.subscribe(() => {});
+					if (join) joined = store.prefetch(search, input);
+				},
+				{ fetch: false },
+			);
+			const waiting = loading(store, fern);
+			(await server.call(0)).finish(shelf(['Fern Atlas']));
+			await waiting;
+			const reload = await server.call(1);
+			leave();
+			expect(reload.signal.aborted).toBe(!join);
+			expect(fern.getSnapshot().refreshing).toBe(join);
+			reload.finish(shelf(['Tree Ferns']));
+			await joined;
+			expect(titles(fern)).toEqual(join ? ['Tree Ferns'] : ['Fern Atlas']);
+			await store.dispose();
+		},
+	);
 
 	it('keeps the confirmed value when its reload is stopped', async () => {
 		const server = catalog();

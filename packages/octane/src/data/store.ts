@@ -1347,7 +1347,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const displaced: DisplacedRead[] | null = background ? [] : null;
 		for (const entry of changed) {
 			const read = entry.inflight;
-			if (read && read.commits++ === 0) read.notifying = displaced;
+			if (read && read.commits++ === 0) {
+				read.notifying = displaced;
+				// A subscriber can start a new load before the completed load's callers return.
+				if (!read.work) read.pinned = false;
+			}
 			const previous = entry.snapshot;
 			let next: ReadSnapshot<any>;
 			try {
