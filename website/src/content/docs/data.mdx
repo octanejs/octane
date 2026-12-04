@@ -2360,6 +2360,10 @@ export const openStore = (account: string) =>
 	createReplica(sharedOwner(account), { transport: serverTransport(data), contracts });
 ```
 
+Rebuild the worker and tabs together. `sharedOwner` puts the protocol version
+in the worker name so older tabs keep their own worker. If you supply ports yourself,
+connect only tabs and workers that use the same protocol.
+
 <h3 id="account-fencing">One account per browser, in every tab</h3>
 
 Suppose Ada has the shelf open in two tabs. She signs out in one and Grace

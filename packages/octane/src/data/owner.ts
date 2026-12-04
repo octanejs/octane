@@ -129,6 +129,7 @@ type ToOwner =
 			/** This tab saves the read's value, so the owner keeps its reply to save for it. */
 			readonly keep?: boolean;
 	  }
+	| { readonly t: 'unused'; readonly at: number }
 	/** This tab no longer waits on the request it sent as `id`. */
 	| { readonly t: 'cancel'; readonly id: number }
 	| { readonly t: 'listen'; readonly id: number; readonly request: FeedRequest }
@@ -239,6 +240,11 @@ export interface DataOwner {
 	activate(account: string | null): Promise<void>;
 }
 
+interface Copy {
+	readonly value: object;
+	users: number;
+}
+
 /** One request the owner made, shared by every replica that asked for it while it ran. */
 interface Asking {
 	/** When it started. */
@@ -247,6 +253,7 @@ interface Asking {
 	readonly waiting: Array<readonly [OwnerPort, number]>;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
+	copy: Copy | undefined;
 	/** Aborts the transport once no replica waits. */
 	readonly abort: AbortController;
 	/** The newest preview sent, for a replica that joins after it. */
@@ -494,6 +501,8 @@ export function createDataOwner(options: {
 		replicas.delete(port);
 		heard.delete(port);
 		dropped.delete(port);
+		const copies = copiesByPort.get(port);
+		if (copies) for (const at of copies.keys()) releaseCopy(port, at);
 		for (const upstream of upstreams.values()) {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
@@ -543,14 +552,47 @@ export function createDataOwner(options: {
 	/** When the newest request whose value was saved for each key started. */
 	const newestSaved = new Map<string, number>();
 	/**
-	 * The replies to each read a tab saves, by when their request started, until
-	 * a tab saves that reply or a newer one: one that validated it unchanged says
-	 * so, and the owner saves this copy. A newer reply lands beside an older one
-	 * still waiting, since a newer one no tab can validate leaves the older as
-	 * the only value to save. Past `KEPT` waiting replies, a reply is not kept,
-	 * and its tabs send it back.
+	 * A tab can save an unchanged reply without copying it back. Keep up to
+	 * KEPT replies per read until a tab saves one or all recipients let go.
+	 * An older reply can be the only one any tab accepts.
 	 */
-	const kept = new Map<string, Map<number, unknown>>();
+	const kept = new Map<string, Map<number, Copy>>();
+	/** A silent port can resume. Only a disconnect gives up all of its copies. */
+	const copiesByPort = new WeakMap<OwnerPort, Map<number, string>>();
+
+	// Count only actual deliveries. A tab can reject a result another tab still needs.
+	function offerCopy(port: OwnerPort, key: string, asking: Asking) {
+		const { at, copy } = asking;
+		if (!copy || !replicas.has(port)) return false;
+		let copies = copiesByPort.get(port);
+		if (!copies) copiesByPort.set(port, (copies = new Map()));
+		if (copies.has(at)) return false;
+		if (!copy.users) {
+			const held = kept.get(key);
+			if (held && held.size >= KEPT) return false;
+			if (held) held.set(at, copy);
+			else kept.set(key, new Map([[at, copy]]));
+		}
+		copies.set(at, key);
+		copy.users++;
+		return true;
+	}
+	function releaseCopy(port: OwnerPort, at: number) {
+		const copies = copiesByPort.get(port);
+		if (!copies) return;
+		const key = copies.get(at);
+		if (key === undefined) return;
+		copies.delete(at);
+		const held = kept.get(key);
+		if (!held) return;
+		const copy = held.get(at);
+		if (!copy) return;
+		copy.users--;
+		if (copy.users) return;
+		held.delete(at);
+		if (!held.size) kept.delete(key);
+	}
+
 	/** Keys some tab restored or saved this session, which purging leaves alone. */
 	const shown = new Set<string>();
 	/** Only the first tab to ask recovers the journal, so each write is looked up once. */
@@ -589,12 +631,13 @@ export function createDataOwner(options: {
 			let saving = args[1] as Saving | null;
 			const at = saving?.requestedAt;
 			if (at !== undefined) {
+				copiesByPort.get(port)?.delete(at);
 				const held = kept.get(key);
 				if (args[2]) {
 					// The tab validated the reply unchanged and sent no value. Unless it is still
 					// kept, a save of it, or of a newer request's value, came first.
 					if (!held?.has(at)) return;
-					saving = { ...saving!, stored: { ...saving!.stored, value: held.get(at) } };
+					saving = { ...saving!, stored: { ...saving!.stored, value: held.get(at)!.value } };
 				}
 				if (held) {
 					// This save supersedes every reply it is not older than.
@@ -828,6 +871,7 @@ export function createDataOwner(options: {
 				at,
 				waiting: [],
 				keep: false,
+				copy: undefined,
 				abort: new AbortController(),
 				preview: null,
 				previewing: Promise.resolve(),
@@ -877,14 +921,17 @@ export function createDataOwner(options: {
 				started.then(
 					(reply) => {
 						if (!reply.ok) return;
-						// Kept for the tabs that save it, beside any older reply still waiting.
-						const held = kept.get(cacheKey);
-						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
-						if (saves && (newestSaved.get(cacheKey) ?? 0) < at) {
-							if (held) held.set(at, reply.value);
-							else kept.set(cacheKey, new Map([[at, reply.value]]));
-						}
-						// A newer read has replaced this one; its value is the one to share.
+						// One tab can still accept a reply another has rejected.
+						if (
+							asking.keep &&
+							!receipt &&
+							options.persist &&
+							typeof reply.value === 'object' &&
+							reply.value !== null &&
+							(kept.get(cacheKey)?.size ?? 0) < KEPT &&
+							(newestSaved.get(cacheKey) ?? 0) < at
+						)
+							asking.copy = { value: reply.value, users: 0 };
 						if (newest.get(key) !== started) return;
 						// Every replica holding this read takes the value; the ones that asked already have it.
 						const value: ToReplica = {
@@ -893,13 +940,16 @@ export function createDataOwner(options: {
 							input: payload.input,
 							value: reply.value,
 							at,
-							kept: kept.get(cacheKey)?.has(at) === true,
+							kept: !!asking.copy,
 							validated: validated.has(reply),
 						};
 						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
 						const send = sender(value, exactBeside.has(reply));
 						for (const port of replicas)
-							if (!asking.waiting.some(([asker]) => asker === port)) send(port);
+							if (!asking.waiting.some(([asker]) => asker === port)) {
+								if (asking.copy) offerCopy(port, cacheKey, asking);
+								send(port);
+							}
 					},
 					() => {},
 				);
@@ -918,7 +968,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
-					kept: kept.get(cacheKey)?.has(at) === true,
+					kept: offerCopy(from, cacheKey, asking),
 					validated: validated.has(reply),
 				}),
 			fail,
@@ -1049,6 +1099,7 @@ export function createDataOwner(options: {
 				}
 				heard.set(port, hostDateNow());
 				if (message.t === 'request') request(port, message);
+				else if (message.t === 'unused') releaseCopy(port, message.at);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message.id, message.request);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
@@ -1156,14 +1207,22 @@ export function createReplica(
 			if (contract.kind === 'read' && contract.persist && !('view' in contract))
 				saved.add(contract.name);
 	}
-	/**
-	 * Values the owner kept its own copy of, with when their request started: one
-	 * still held unchanged when it is saved is not sent back.
-	 */
-	let kept = new WeakMap<object, number>();
-	const ownerKept = (value: unknown, at: number) => {
-		if (typeof value === 'object' && value !== null) kept.set(value, at);
-	};
+	// Queue the request time for release without holding the reply itself.
+	type PendingCopy = { at: number | undefined };
+	let kept = new WeakMap<object, PendingCopy>();
+	const unused = new Set<PendingCopy>();
+	function ownerKept(value: unknown, at: number) {
+		if (typeof value !== 'object' || value === null) return;
+		const copies = kept;
+		const copy: PendingCopy = { at };
+		copies.set(value, copy);
+		return () => {
+			if (copies !== kept || copy.at === undefined || disposed) return;
+			// A save queued by adoption gets first use of the copy.
+			scheduleSave();
+			unused.add(copy);
+		};
+	}
 	/** Ask the owner to make `request`, and let go of it when `signal` aborts. */
 	const ask = (
 		request: DataRequest,
@@ -1262,9 +1321,16 @@ export function createReplica(
 				port ? send({ t: 'persist', id: 0, op, args }) : (ownPersistence() as any)[op](...args);
 		});
 	const marked = new Set<string>();
+	let scheduled = false;
+	function scheduleSave() {
+		if (scheduled) return;
+		scheduled = true;
+		void served.then(() => postHostTask(flush));
+	}
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
-		if (disposed) return (marked.clear(), released.clear());
+		scheduled = false;
+		if (disposed) return (marked.clear(), released.clear(), unused.clear());
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
@@ -1275,16 +1341,21 @@ export function createReplica(
 			const saving = collect(key);
 			if (saving === undefined) continue;
 			const value = saving?.stored.value;
-			const at = typeof value === 'object' && value !== null ? kept.get(value) : undefined;
-			if (at === undefined || at !== saving!.requestedAt) {
+			const copy = typeof value === 'object' && value !== null ? kept.get(value) : undefined;
+			if (copy?.at === undefined || copy.at !== saving!.requestedAt) {
 				send({ t: 'persist', id: 0, op: 'save', args: [key, saving] });
 				continue;
 			}
 			// The owner kept this very value: say it validated, in place of cloning it back.
-			kept.delete(value as object);
+			copy.at = undefined;
 			const unchanged = { ...saving, stored: { ...saving!.stored, value: undefined } };
 			send({ t: 'persist', id: 0, op: 'save', args: [key, unchanged, true] });
 		}
+		for (const copy of unused) {
+			if (copy.at !== undefined) send({ t: 'unused', at: copy.at });
+			copy.at = undefined;
+		}
+		unused.clear();
 	};
 	/** Marked values collected before their reads were evicted, for the next flush. */
 	const released = new Map<string, ReturnType<Parameters<PersistenceFactory>[0]>>();
@@ -1300,7 +1371,7 @@ export function createReplica(
 			restore: (key, read) => persistAsk('restore', [key, read]),
 			mark(key) {
 				if (disposed) return;
-				if (marked.size === 0) void served.then(() => postHostTask(flush));
+				scheduleSave();
 				marked.add(key);
 				released.delete(key);
 			},
@@ -1589,6 +1660,7 @@ export function createReplica(
 		opened.get(next)?.failed(() => port === next && becomeLocal(true));
 		// What an earlier owner kept went with it.
 		kept = new WeakMap();
+		unused.clear();
 		next.addEventListener('message', ({ data }) => {
 			if (port !== next) return;
 			unanswered = 0;
@@ -1618,9 +1690,19 @@ export function createReplica(
 					const pending = replies.get(message.id);
 					replies.delete(message.id);
 					if (message.t === 'reply') {
-						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						if (message.validated) trust(message.reply);
-						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
+						const release =
+							message.kept && message.reply.ok
+								? ownerKept(message.reply.value, message.at!)
+								: undefined;
+						if (release && pending) {
+							// The copy belongs to this attempt. A replacement can stay pending.
+							pending.signal.addEventListener('abort', release, { once: true });
+							requestTimes.set(message.reply, { ...message, release });
+						} else {
+							release?.();
+							if (message.at !== undefined) requestTimes.set(message.reply, message);
+						}
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
 					break;
@@ -1636,10 +1718,24 @@ export function createReplica(
 				case 'end':
 					feeds.get(message.id)?.end(message.error);
 					break;
-				case 'value':
-					if (message.kept) ownerKept(message.value, message.at!);
-					void value(message.name, message.input, message.value, message.at, message.validated);
+				case 'value': {
+					// Adoption can notify a subscriber that closes the tab and flushes its saves.
+					const release = message.kept ? ownerKept(message.value, message.at!) : undefined;
+					const done = value(
+						message.name,
+						message.input,
+						message.value,
+						message.at,
+						message.validated,
+					);
+					if (release)
+						void done.then(release, (error) => {
+							release();
+							if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+							else console.error(error);
+						});
 					break;
+				}
 				case 'offer':
 					void offered(message);
 					break;
@@ -1681,12 +1777,10 @@ export function createReplica(
 }
 
 /**
- * The owner protocol's version, in the worker's name, so a tab on another
- * protocol never shares it. 3: `hello` carries the build's contract identity,
- * and each side checks the other is still there. 4: the owner keeps the
- * account's cache and journal, which tabs reach through `persist`.
+ * sharedOwner includes this version in the worker name. Bump it whenever
+ * either side needs a message or field that an older peer can omit or ignore.
  */
-const PROTOCOL = 5;
+const PROTOCOL = 8;
 const RETIRED: ToReplica = { t: 'retired' };
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */
 const nothing = (op: PersistOp) => (op === 'recover' ? [] : op === 'cursor' ? null : undefined);
