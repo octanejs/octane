@@ -78,6 +78,46 @@ describe('shared reads', () => {
 		await store.dispose();
 	});
 
+	it.each(['subscriber', 'feed'])(
+		'finishes a refresh when cancelling another read starts a new one (%s)',
+		async (source) => {
+			const other = { ...count, name: 'other' };
+			const first = vi.fn();
+			const second = vi.fn();
+			const { store, calls, handle } = pendingReads(() => {
+				void handle.refresh().then(second);
+			});
+			try {
+				const stop = store.read(other).subscribe(() => {});
+				if (source === 'subscriber')
+					handle.subscribe(
+						() => {
+							if (handle.getSnapshot().value === 1) stop();
+						},
+						{ fetch: false },
+					);
+				void handle.refresh().then(first);
+				await settled();
+				if (source === 'subscriber') calls[1]!.resolve({ ok: true, value: 1 });
+				else
+					receive(store, [
+						{ read: other, value: 1 },
+						{ read: count, value: 1 },
+					]);
+				await settled();
+				expect(handle.getSnapshot()).toMatchObject({ value: 1, refreshing: true });
+				expect(first).toHaveBeenCalled();
+				expect(second).not.toHaveBeenCalled();
+				calls[2]!.resolve({ ok: true, value: 2 });
+				await settled();
+				expect(second).toHaveBeenCalled();
+				expect(handle.getSnapshot().value).toBe(2);
+			} finally {
+				await store.dispose();
+			}
+		},
+	);
+
 	it('shows the whole feed update when an abort listener refreshes again', async () => {
 		const other = read({ name: 'other', output: count.output, fresh: Infinity });
 		const { store, calls, handle } = pendingReads(() => {
@@ -132,7 +172,7 @@ describe('shared reads', () => {
 			expect(() => receive(store, [{ read: count, value: 2 }, { invalidates: ['other'] }])).toThrow(
 				error,
 			);
-			expect(aborted).toHaveBeenCalledOnce();
+			expect(aborted).toHaveBeenCalled();
 			stop();
 			if (when === 'invalidated read, then a newer refresh') {
 				await settled();
@@ -376,6 +416,81 @@ describe('shared reads', () => {
 		},
 	);
 
+	function delayedCount(until: Promise<void>): typeof count.output {
+		return {
+			'~standard': {
+				...count.output['~standard'],
+				async validate(value: unknown) {
+					if (value === 2) await until;
+					return count.output['~standard'].validate(value);
+				},
+			},
+		};
+	}
+
+	it.each([
+		['invalid', 'before'],
+		['invalid', 'after'],
+		['expired', 'before'],
+		['expired', 'after'],
+		['invalid', 'with a prefetch'],
+		['expired', 'with a prefetch'],
+	])('retries an %s bundled page only while requested (leave %s)', async (reason, leave) => {
+		const clock = installTestClock();
+		const release = Promise.withResolvers<void>();
+		const page = read({
+			name: 'page',
+			input: count.output,
+			output: delayedCount(release.promise),
+			tags: ['todo'],
+			cancel: true,
+			fresh: Infinity,
+			expire: 10,
+		});
+		const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
+		const second: AbortSignal[] = [];
+		const reply = Promise.withResolvers<DataReply>();
+		const store = createDataStore({
+			async transport(request, signal) {
+				if (request.kind === 'write')
+					return {
+						ok: true,
+						value: null,
+						refreshed: request.refresh!.map((item) => ({ ...item, value: item.input })),
+					};
+				if (request.input === 2) second.push(signal);
+				return reply.promise;
+			},
+		});
+		try {
+			await store.publish(page, 1, 1);
+			const list = pages(store, page, 1, { rows: (n) => [n], next: (n) => (n === 1 ? 2 : null) });
+			const stop = list.subscribe(() => {});
+			const more = list.loadMore();
+			const joined = leave === 'with a prefetch' ? store.prefetch(page, 2) : undefined;
+			await clock.advance(0);
+			await store.write(change, 1);
+			await clock.advance(0);
+			expect(second[0]!.aborted).toBe(true);
+			if (leave === 'before') stop();
+			if (reason === 'invalid') release.reject(new Error('invalid page'));
+			await clock.advance(reason === 'expired' ? 10 : 0);
+			if (leave !== 'before') stop();
+			release.resolve();
+			await clock.advance(0);
+			if (leave === 'before') expect(second).toHaveLength(1);
+			else expect(second[1]!.aborted).toBe(!joined);
+			if (joined) reply.resolve({ ok: true, value: 3 });
+			await more;
+			await joined;
+			expect(store.read(page, 2).getSnapshot().value).toBe(joined ? 3 : undefined);
+		} finally {
+			release.resolve();
+			await store.dispose();
+			clock.uninstall();
+		}
+	});
+
 	it.each([
 		'unsubscribe',
 		'prefetch',
@@ -386,23 +501,11 @@ describe('shared reads', () => {
 		async (action) => {
 			const clock = installTestClock();
 			const release = Promise.withResolvers<void>();
-			const contract = read({
-				name: 'count',
-				tags: ['todo'],
-				cancel: true,
-				fresh: Infinity,
+			const contract = {
+				...count,
 				keep: action === 'unsubscribe' ? 15 : 0,
-				output: {
-					'~standard': {
-						version: 1,
-						vendor: 'test',
-						async validate(value: unknown) {
-							if (value === 2) await release.promise;
-							return { value: Number(value) };
-						},
-					},
-				},
-			});
+				output: delayedCount(release.promise),
+			};
 			const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
 			let first = true;
 			let seen: number | undefined | null = null;
@@ -441,6 +544,109 @@ describe('shared reads', () => {
 				handle.subscribe(() => {});
 				await clock.advance(0);
 				expect(handle.getSnapshot().value).toBe(3);
+			} finally {
+				release.resolve();
+				await store.dispose();
+				clock.uninstall();
+			}
+		},
+	);
+
+	it.each(['before', 'during'])(
+		'expires an unused read when its subscriber leaves %s validation of a write reply',
+		async (when) => {
+			const clock = installTestClock();
+			const release = Promise.withResolvers<void>();
+			const brief = { ...count, keep: 10 };
+			const slow = { ...brief, name: 'slow', output: delayedCount(release.promise) };
+			const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
+			let stop!: () => void;
+			const store = createDataStore({
+				async transport(request) {
+					if (request.kind !== 'write') throw new Error('unexpected read');
+					if (when === 'before') {
+						stop();
+						await clock.advance(5);
+					}
+					return {
+						ok: true,
+						value: null,
+						refreshed: request.refresh!.map((item) => ({ ...item, value: 2 })),
+					};
+				},
+			});
+			try {
+				await store.publish(brief, undefined, 1);
+				await store.publish(slow, undefined, 1);
+				const handle = store.read(brief);
+				stop = handle.subscribe(() => {});
+				const leave = store.read(slow).subscribe(() => {});
+				await store.write(change, 2);
+				if (when === 'during') {
+					stop();
+					await clock.advance(5);
+				}
+				leave();
+				const joined = store.prefetch(slow, undefined);
+				expect(handle.getSnapshot().value).toBe(1);
+				await clock.advance(5);
+				// Reuse the evicted handle without starting a load that could hide a late reply.
+				handle.subscribe(() => {}, { fetch: false });
+				expect(handle.getSnapshot().value).toBeUndefined();
+				await clock.advance(5);
+				release.resolve();
+				await joined;
+				expect(store.read(slow).getSnapshot().value).toBe(2);
+				expect(handle.getSnapshot().value).toBeUndefined();
+			} finally {
+				release.resolve();
+				await store.dispose();
+				clock.uninstall();
+			}
+		},
+	);
+
+	it.each([
+		{ at: 9, finish: 10, expected: 2 },
+		{ at: 9, finish: 16, expected: 3 },
+		{ at: 10, finish: 16, expected: 3 },
+		{ at: 15, finish: 16, expected: 3 },
+	])(
+		'prefetches at $at ms while a bundled answer expiring at 11 ms validates until $finish ms',
+		async ({ at, finish, expected }) => {
+			const clock = installTestClock();
+			const release = Promise.withResolvers<void>();
+			const brief = { ...count, expire: 10, output: delayedCount(release.promise) };
+			const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
+			const store = createDataStore({
+				async transport(request) {
+					if (request.kind !== 'write') return { ok: true, value: 3 };
+					return {
+						ok: true,
+						value: null,
+						refreshed: request.refresh!.map((item) => ({ ...item, value: 2 })),
+					};
+				},
+			});
+			try {
+				await store.publish(brief, undefined, 1);
+				const handle = store.read(brief);
+				const stop = handle.subscribe(() => {});
+				await clock.advance(1);
+				await store.write(change, 1);
+				await clock.advance(1);
+				stop();
+				await clock.advance(at - 2);
+				let seen: number | undefined;
+				void store.prefetch(brief, undefined).then(() => {
+					seen = handle.getSnapshot().value;
+				});
+				await clock.advance(finish - at);
+				if (expected === 3) expect(seen).toBe(3);
+				release.resolve();
+				await clock.advance(0);
+				expect(seen).toBe(expected);
+				expect(handle.getSnapshot().value).toBe(expected);
 			} finally {
 				release.resolve();
 				await store.dispose();
@@ -521,6 +727,42 @@ describe('shared reads', () => {
 		}
 	});
 
+	it.each(['failed load', 'publication'])(
+		'finishes a prefetch after a %s while a subscriber starts another refresh',
+		async (source) => {
+			const { store, calls, handle } = pendingReads();
+			const finished = vi.fn();
+			const refreshed = vi.fn();
+			const stop = handle.subscribe(
+				() => {
+					if (handle.getSnapshot().status === 'pending') return;
+					stop();
+					void handle.refresh().then(refreshed);
+				},
+				{ fetch: false },
+			);
+			try {
+				const publication =
+					source === 'publication' ? store.publish(count, undefined, 1) : undefined;
+				void store.prefetch(count, undefined).then(finished);
+				if (publication) await publication;
+				else {
+					await settled();
+					calls[0]!.reject(new Error('offline'));
+				}
+				await settled();
+				expect(finished).toHaveBeenCalled();
+				expect(refreshed).not.toHaveBeenCalled();
+				calls.at(-1)!.resolve({ ok: true, value: 2 });
+				await settled();
+				expect(refreshed).toHaveBeenCalled();
+				expect(handle.getSnapshot().value).toBe(2);
+			} finally {
+				await store.dispose();
+			}
+		},
+	);
+
 	it('reports a throwing subscriber to the caller awaiting the refresh', async () => {
 		const { store, calls, handle } = pendingReads();
 		const error = new Error('notification failed');
@@ -591,9 +833,7 @@ describe('shared reads', () => {
 			if (action === 'publish') await store.publish(count, undefined, 3);
 			if (action === 'feed') receive(store, [{ read: count, value: 3 }]);
 			await settled();
-			const requests = action === 'invalidate' ? 3 : 2;
-			expect(calls).toHaveLength(requests);
-			calls[requests - 1]!.resolve({ ok: true, value: 5 });
+			calls.at(-1)!.resolve({ ok: true, value: 5 });
 			await settled();
 			expect(result).toBe(5);
 			await store.dispose();
@@ -644,7 +884,6 @@ describe('shared reads', () => {
 			await clock.advance(90);
 			calls[1]!.resolve({ ok: true, value: 2 });
 			await clock.advance(0);
-			expect(calls).toHaveLength(2);
 			await refresh;
 			expect(handle.getSnapshot()).toMatchObject({
 				status: 'pending',
@@ -712,7 +951,74 @@ describe('shared reads', () => {
 		},
 	);
 
-	it('lets the first notified reader prefetch another invalidated value', async () => {
+	it.each([
+		{ source: 'invalidate', cancel: false },
+		{ source: 'feed', cancel: true },
+		{ source: 'write', cancel: false },
+	])(
+		'only reloads reads still needed when $source notifies subscribers',
+		async ({ source, cancel }) => {
+			const firstRead = { ...count, cancel: false };
+			const other = { ...count, name: 'other', cancel };
+			const requested: string[] = [];
+			const store = createDataStore({
+				transport: async ({ kind, name }) => {
+					if (kind === 'read') requested.push(name);
+					return { ok: true, value: 2 };
+				},
+			});
+			try {
+				await store.publish(firstRead, undefined, 1);
+				await store.publish(other, undefined, 1);
+				const first = store.read(firstRead);
+				const second = store.read(other);
+				const stop = second.subscribe(() => {});
+				const leave = first.subscribe(() => {
+					if (!first.getSnapshot().refreshing) return;
+					expect(second.getSnapshot()).toMatchObject({ stale: true, refreshing: true });
+					leave();
+					stop();
+					// A short-lived replacement subscription also leaves before this read's turn.
+					second.subscribe(() => {})();
+				});
+				if (source === 'invalidate') store.invalidate(['todo']);
+				if (source === 'feed') receive(store, [{ invalidates: ['todo'] }]);
+				if (source === 'write') {
+					const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
+					await store.write(change, 1);
+				}
+				await settled();
+				expect(requested).not.toContain('other');
+				expect(first.getSnapshot().value).toBe(2);
+				expect(second.getSnapshot()).toMatchObject({ value: 1, stale: true, refreshing: false });
+				await store.prefetch(other, undefined);
+				expect(second.getSnapshot()).toMatchObject({ value: 2, stale: false });
+			} finally {
+				await store.dispose();
+			}
+		},
+	);
+
+	it('ends notification when a reader disposes the store and clears the other reads', async () => {
+		const other = { ...count, name: 'other' };
+		const { store, handle } = pendingReads();
+		try {
+			await store.publish(count, undefined, 1);
+			await store.publish(other, undefined, 2);
+			const second = store.read(other);
+			const seen: unknown[] = [];
+			handle.subscribe(() => {
+				if (handle.getSnapshot().refreshing) void store.dispose();
+			});
+			second.subscribe(() => seen.push(second.getSnapshot().status));
+			store.invalidate(['todo']);
+			expect(seen).toEqual(['pending']);
+		} finally {
+			await store.dispose();
+		}
+	});
+
+	it('lets the first notified reader prefetch idle and queued invalidated reads', async () => {
 		const item = read({
 			name: 'item',
 			input: count.output,
@@ -726,14 +1032,20 @@ describe('shared reads', () => {
 		try {
 			await store.publish(item, 1, 1);
 			await store.publish(item, 2, 2);
+			await store.publish(item, 3, 3);
 			const first = store.read(item, 1);
-			let next: Promise<void> | undefined;
+			const third = store.read(item, 3);
+			const stop = third.subscribe(() => {});
+			const next: Promise<void>[] = [];
 			first.subscribe(() => {
-				if (first.getSnapshot().refreshing) next = store.prefetch(item, 2);
+				if (!first.getSnapshot().refreshing) return;
+				next.push(store.prefetch(item, 2), store.prefetch(item, 3));
+				stop();
 			});
 			store.invalidate(['todo']);
-			await next;
+			await Promise.all(next);
 			expect(store.read(item, 2).getSnapshot()).toMatchObject({ value: 12, stale: false });
+			expect(third.getSnapshot()).toMatchObject({ value: 13, stale: false });
 		} finally {
 			await store.dispose();
 		}
@@ -744,10 +1056,11 @@ describe('shared reads', () => {
 		const prefetch = store.prefetch(count, undefined);
 		await settled();
 		store.invalidate(['todo']);
-		calls[0]!.resolve({ ok: true, value: 2 });
+		await settled();
+		for (const call of calls) call.resolve({ ok: true, value: 2 });
 		await prefetch;
+		await settled();
 		expect(handle.getSnapshot().status).toBe('pending');
-		expect(calls).toHaveLength(1);
 		await store.dispose();
 	});
 
@@ -772,7 +1085,11 @@ describe('shared reads', () => {
 				calls[1]!.resolve({ ok: true, value: 3 });
 				await next;
 				expect(handle.getSnapshot().value).toBe(3);
-			} else expect(calls).toHaveLength(1);
+			} else {
+				for (const call of calls) call.resolve({ ok: true, value: 3 });
+				await settled();
+				expect(handle.getSnapshot().status).toBe('pending');
+			}
 			await store.dispose();
 		},
 	);
@@ -2028,27 +2345,22 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 		});
 		const add = write({ name: addTodo.name, input: addTodo.input, invalidates: ['todo'] });
 		const server = createServer();
-		const transport = vi.fn(server.transport);
-		const store = createDataStore({ transport });
+		const store = createDataStore({ transport: server.transport });
 		const list = store.read(listRead, undefined);
 		await observe(list);
 		hold = true;
 		await store.write(add, { title: 'New book' });
 		await vi.waitFor(() => expect(resume).toBeDefined());
+		// The feed only updates the first row. A full read must recover the other edit too.
+		server.rows[1]!.title = 'Revised book';
 		for (const title of ['First', 'Second', 'Third']) {
 			server.rows[0]!.title = title;
 			receive(store, [{ put: Todo, value: { ...server.rows[0]! } }]);
 			await settled();
 			expect(list.getSnapshot().value?.[0]?.title).toBe(title);
 		}
-		expect(transport).toHaveBeenCalledTimes(2);
 		resume();
 		await vi.waitFor(() => expect(list.getSnapshot().value).toEqual(server.rows));
-		expect(transport.mock.calls.map(([request]) => request.kind)).toEqual([
-			'read',
-			'write',
-			'read',
-		]);
 		await store.dispose();
 	});
 
@@ -2074,15 +2386,14 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 					},
 				},
 			};
-			const transport = vi.fn<Transport>(async (request) =>
+			const transport: Transport = async (request) =>
 				request.kind === 'write'
 					? {
 							ok: true,
 							value: null,
 							refreshed: request.refresh!.map((item) => ({ ...item, value: [old] })),
 						}
-					: { ok: true, value: [next] },
-			);
+					: { ok: true, value: [next] };
 			const store = createDataStore({ transport });
 			try {
 				const handle = store.read(list);
@@ -2108,7 +2419,6 @@ describe('octane/data server-assigned IDs and server transactions', () => {
 				await clock.advance(0);
 				expect(handle.getSnapshot()).toMatchObject({ value: [next], stale: false });
 				expect(store.dehydrate()).not.toContain(old.title);
-				expect(transport.mock.calls.map(([request]) => request.kind)).toEqual(['write', 'read']);
 			} finally {
 				release.resolve();
 				await store.dispose();

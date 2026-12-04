@@ -12,6 +12,7 @@ import {
 	memoryStorage,
 	pages,
 	read,
+	receive,
 	view,
 	type DataReply,
 	type DataStore,
@@ -283,6 +284,44 @@ describe('octane/data previews', () => {
 		expect(titles(found)).toEqual(['Fern Atlas']);
 	});
 
+	it.each(['preview', 'abort'])(
+		'finishes a prefetch when a %s callback supplies a value that a subscriber refreshes',
+		async (source) => {
+			const server = catalog();
+			const store = createDataStore({ transport: server.transport });
+			const input = { q: 'fern' };
+			const fern = store.read(search, input);
+			const supply = () => receive(store, [{ read: search, input, value: shelf(['Fern Atlas']) }]);
+			let first: string[] | undefined;
+			let next: string[] | undefined;
+			const stop = fern.subscribe(
+				() => {
+					if (fern.getSnapshot().preview) return supply();
+					if (!fern.getSnapshot().value) return;
+					stop();
+					void fern.refresh().then(() => (next = titles(fern)));
+				},
+				{ fetch: false },
+			);
+			try {
+				void store.prefetch(search, input).then(() => (first = titles(fern)));
+				const request = await server.call(0);
+				if (source === 'preview') request.preview(shelf(['Preview']));
+				else {
+					request.signal.addEventListener('abort', supply);
+					receive(store, [{ read: search, input, value: shelf(['Earlier']) }]);
+				}
+				const refresh = await server.call(1);
+				await vi.waitFor(() => expect(first).toEqual(['Fern Atlas']));
+				expect(next).toBeUndefined();
+				refresh.finish(shelf(['Tree Ferns']));
+				await vi.waitFor(() => expect(next).toEqual(['Tree Ferns']));
+			} finally {
+				await store.dispose();
+			}
+		},
+	);
+
 	it('ignores the previews and the reply of a load another has replaced', async () => {
 		const server = catalog();
 		const store = createDataStore({ transport: server.transport });
@@ -386,27 +425,34 @@ describe('octane/data reads that cancel', () => {
 			const input = { q: 'fern' };
 			const fern = store.read(search, input);
 			let leave!: () => void;
-			let joined: Promise<void> | undefined;
+			const reloaded = vi.fn();
 			const stop = fern.subscribe(
 				() => {
 					if (!fern.getSnapshot().value) return;
 					stop();
 					leave = fern.subscribe(() => {});
-					if (join) joined = store.prefetch(search, input);
+					if (join) void store.prefetch(search, input).then(reloaded);
 				},
 				{ fetch: false },
 			);
-			const waiting = loading(store, fern);
-			(await server.call(0)).finish(shelf(['Fern Atlas']));
-			await waiting;
-			const reload = await server.call(1);
-			leave();
-			expect(reload.signal.aborted).toBe(!join);
-			expect(fern.getSnapshot().refreshing).toBe(join);
-			reload.finish(shelf(['Tree Ferns']));
-			await joined;
-			expect(titles(fern)).toEqual(join ? ['Tree Ferns'] : ['Fern Atlas']);
-			await store.dispose();
+			try {
+				const finished = vi.fn();
+				const refresh = fern.refresh();
+				const waiting = loading(store, fern);
+				void Promise.all([refresh, waiting, store.prefetch(search, input)]).then(finished);
+				(await server.call(0)).finish(shelf(['Fern Atlas']));
+				const reload = await server.call(1);
+				await vi.waitFor(() => expect(finished).toHaveBeenCalled());
+				expect(reloaded).not.toHaveBeenCalled();
+				leave();
+				expect(reload.signal.aborted).toBe(!join);
+				expect(fern.getSnapshot().refreshing).toBe(join);
+				reload.finish(shelf(['Tree Ferns']));
+				if (join) await vi.waitFor(() => expect(reloaded).toHaveBeenCalled());
+				expect(titles(fern)).toEqual(join ? ['Tree Ferns'] : ['Fern Atlas']);
+			} finally {
+				await store.dispose();
+			}
 		},
 	);
 
@@ -640,6 +686,27 @@ describe('octane/data cursor pages', () => {
 		expect(list.getSnapshot().value).not.toBe(before.value);
 		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']);
 		expect(list.getSnapshot().more).toBe(false);
+	});
+
+	it('finishes loadMore while a returning subscriber reloads the pages', async () => {
+		const { server, store, list, stop } = await firstPage();
+		try {
+			const leave = list.subscribe(() => {
+				if (list.getSnapshot().loadingMore) return;
+				stop();
+				leave();
+				list.subscribe(() => {});
+			});
+			let rows: string[] | undefined;
+			void list.loadMore().then(() => {
+				rows = titles(list);
+			});
+			(await server.call(1)).finish(shelf(['Tree Ferns']));
+			await vi.waitFor(() => expect(rows).toEqual(['Fern Atlas', 'Fern Gardens', 'Tree Ferns']));
+			expect(list.getSnapshot()).toMatchObject({ loadingMore: false, refreshing: true });
+		} finally {
+			await store.dispose();
+		}
 	});
 
 	it('joins repeated loads of the next page, shows its preview, and retries it at the same cursor', async () => {

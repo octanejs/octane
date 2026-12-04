@@ -932,9 +932,7 @@ describe('octane/data persistent cache', () => {
 			await vi.waitFor(() => expect(transport).toHaveBeenCalled());
 			stop();
 			expect(transport.mock.calls[0]![1].aborted).toBe(true);
-			const next = list.loadMore();
-			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
-			await next;
+			await list.loadMore();
 			expect(list.getSnapshot().value).toEqual([1, 2]);
 		} finally {
 			key.resolve(KEY);
@@ -964,8 +962,18 @@ describe('octane/data persistent cache', () => {
 		});
 		const handle = store.read(contract);
 		const stop = handle.subscribe(() => {});
-		await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
-		const retry = handle.refresh();
+		let retry!: Promise<void>;
+		const onError = handle.subscribe(() => {
+			if (handle.getSnapshot().error !== offline) return;
+			onError();
+			retry = handle.refresh();
+		});
+		const finished = vi.fn();
+		const ready = vi.fn();
+		void handle.refresh().then(finished);
+		void loading(store, handle).then(ready);
+		await vi.waitFor(() => expect(finished).toHaveBeenCalled());
+		expect(ready).not.toHaveBeenCalled();
 		// A suspending reader must still wait for storage while the retry runs.
 		expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error: offline });
 		key.resolve(KEY);
@@ -977,6 +985,7 @@ describe('octane/data persistent cache', () => {
 				error: offline,
 			}),
 		);
+		expect(ready).toHaveBeenCalled();
 		live.reject(offline);
 		await retry;
 		expect(handle.getSnapshot().error).toBe(offline);

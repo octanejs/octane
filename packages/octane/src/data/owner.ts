@@ -59,7 +59,6 @@ import {
 	createDataStore,
 	DataRetiredError,
 	entryKey,
-	finished,
 	internals,
 	requestTimes,
 	ownerValidated,
@@ -68,6 +67,7 @@ import {
 	type DataStoreOptions,
 	type Entry,
 	type PersistenceFactory,
+	whenAttemptChanges,
 	withPersistence,
 } from './store.js';
 import {
@@ -137,6 +137,7 @@ type ToOwner =
 	| { readonly t: 'unlisten'; readonly id: number }
 	/** A value this tab holds, loaded at `at`, for the others: a seed, or one newer than a seed offered. */
 	| Offer
+	| Recheck
 	| {
 			readonly t: 'settle';
 			readonly op: string;
@@ -161,6 +162,13 @@ interface Offer {
 	 * as it is. Every tab an owner serves runs one build, so another takes it as it came.
 	 */
 	readonly validated?: boolean;
+}
+
+/** The other tab could not answer this offer. Recheck it only if it is still current. */
+interface Recheck {
+	readonly t: 'recheck';
+	readonly key: string;
+	readonly at: number;
 }
 
 /** What an owner sends a replica. */
@@ -218,6 +226,7 @@ type ToReplica =
 	  }
 	/** A value another replica holds, which the owner passes on as it came. */
 	| Offer
+	| Recheck
 	/** Another replica sent a write. */
 	| { readonly t: 'write'; readonly op: string; readonly name: string; readonly raw: unknown }
 	/** How a write another replica sent ended: its reply, or uncertain. */
@@ -1529,13 +1538,15 @@ export function createReplica(
 	 * here; offer this one back if it loaded later.
 	 */
 	async function offered({ name, input, value, at, validated }: Offer) {
-		const entry = inner.wireEntry(entryKey(name, input));
+		const key = entryKey(name, input);
+		const entry = inner.wireEntry(key);
 		if (!entry) return;
 		// Check again after either wait. A newer answer may now be ours to offer back.
 		for (;;) {
 			if (store.retired || inner.entries.get(entry.key) !== entry) return;
 			if (!canReceiveValue(entry, at)) {
-				await finished(entry.inflight);
+				await whenAttemptChanges(entry.inflight!);
+				if (!store.retired && !inner.entries.has(entry.key)) send({ t: 'recheck', key, at });
 				continue;
 			}
 			if (!entry.hasBase && !entry.inflight) return;
@@ -1651,6 +1662,14 @@ export function createReplica(
 				case 'offer':
 					void offered(message);
 					break;
+				case 'recheck': {
+					const entry = inner.entries.get(message.key);
+					if (entry?.hasBase && !entry.inflight && !entry.stale && entry.fetchedAt === message.at) {
+						askedFor.add(`read\n${message.key}`);
+						inner.recheck(entry);
+					}
+					break;
+				}
 				case 'write':
 					inOrder(() => follow(message.op, message.name, message.raw));
 					break;
