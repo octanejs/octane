@@ -4,7 +4,6 @@ import * as ReactDOM from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { activeElement, contains, getTarget } from '../../floating-ui-react/utils';
 import type { BaseUIComponentProps, HTMLProps } from '../../internals/types';
@@ -38,6 +37,26 @@ const OPPOSITE_DIRECTION_DAMPING_FACTOR = 0.5;
 const MIN_DRAG_THRESHOLD = 1;
 const TOAST_SWIPE_IGNORE_SELECTOR = `${BASE_UI_SWIPE_IGNORE_SELECTOR},${LEGACY_SWIPE_IGNORE_SELECTOR}`;
 
+interface ToastLifecycle {
+	id: string;
+	starting: boolean;
+}
+
+interface LifecyclePrevious<Value> {
+	source: ToastLifecycle;
+	value: Value;
+}
+
+// Re-adding an ending toast retains its root (`key={toast.id}`) and starts it again, and an
+// index-keyed list can hand an existing root a different toast.
+function startsNewLifecycle(next: ToastLifecycle, previous: ToastLifecycle): boolean {
+	return next.id !== previous.id || (next.starting && !previous.starting);
+}
+
+function sameLifecycle(previous: ToastLifecycle, next: ToastLifecycle): boolean {
+	return previous.id === next.id && previous.starting === next.starting;
+}
+
 /**
  * Groups all parts of an individual toast.
  * Renders a `<div>` element.
@@ -70,13 +89,42 @@ export const ToastRoot = function ToastRoot(
 
 	const store = useToastProviderContext();
 
-	const [currentSwipeDirection, setCurrentSwipeDirection] = React.useState<
-		'up' | 'down' | 'left' | 'right' | undefined
-	>(undefined);
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-toast]: a retained root keeps
+	// component-local swipe state from its previous lifecycle. That state resets through linked
+	// state when a new lifecycle starts, instead of from the initializing layout effect.
+	const lifecycle: ToastLifecycle = {
+		id: toast.id,
+		starting: toast.transitionStatus === 'starting',
+	};
+	const [currentSwipeDirection, setCurrentSwipeDirection] = React.useLinkedState(
+		lifecycle,
+		(
+			source,
+			previous: LifecyclePrevious<'up' | 'down' | 'left' | 'right' | undefined> | undefined,
+		): 'up' | 'down' | 'left' | 'right' | undefined =>
+			previous === undefined || startsNewLifecycle(source, previous.source)
+				? undefined
+				: previous.value,
+		{ sourceEqual: sameLifecycle },
+	);
 	const [isSwiping, setIsSwiping] = React.useState(false);
 	const [isRealSwipe, setIsRealSwipe] = React.useState(false);
-	const [dragOffset, setDragOffset] = React.useState({ x: 0, y: 0 });
-	const [initialTransform, setInitialTransform] = React.useState({ x: 0, y: 0, scale: 1 });
+	const [dragOffset, setDragOffset] = React.useLinkedState(
+		lifecycle,
+		(source, previous: LifecyclePrevious<{ x: number; y: number }> | undefined) =>
+			previous === undefined || startsNewLifecycle(source, previous.source)
+				? { x: 0, y: 0 }
+				: previous.value,
+		{ sourceEqual: sameLifecycle },
+	);
+	const [initialTransform, setInitialTransform] = React.useLinkedState(
+		lifecycle,
+		(source, previous: LifecyclePrevious<{ x: number; y: number; scale: number }> | undefined) =>
+			previous === undefined || startsNewLifecycle(source, previous.source)
+				? { x: 0, y: 0, scale: 1 }
+				: previous.value,
+		{ sourceEqual: sameLifecycle },
+	);
 	const [titleId, setTitleId] = React.useState<string | undefined>();
 	const [descriptionId, setDescriptionId] = React.useState<string | undefined>();
 	const [lockedDirection, setLockedDirection] = React.useState<'horizontal' | 'vertical' | null>(
@@ -148,7 +196,7 @@ export const ToastRoot = function ToastRoot(
 	// Initialize the toast on mount, and reinitialize when it begins a new lifecycle:
 	// re-adding an ending toast retains the same root instance (`key={toast.id}`), and
 	// index-keyed lists can hand an existing instance a different toast.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const previousToastId = lastToastIdRef.current;
 		// `recalculateHeight` clears the `starting` status itself, so bail out on the
 		// resulting re-run and on the later `ending` one, which the store discards anyway.
@@ -157,27 +205,24 @@ export const ToastRoot = function ToastRoot(
 		}
 
 		if (previousToastId !== undefined) {
-			// A retained root keeps component-local swipe state from its previous lifecycle;
-			// clear it so the toast doesn't stay offset or exit in the swiped direction.
-			setCurrentSwipeDirection(undefined);
-			setInitialTransform({ x: 0, y: 0, scale: 1 });
-			setResolvedDragOffset({ x: 0, y: 0 });
+			// The linked swipe state has already reset; reset the drag offset's mirror too.
+			dragOffsetRef.current = { x: 0, y: 0 };
 		}
 
 		lastToastIdRef.current = toast.id;
 		recalculateHeight();
-	}, [recalculateHeight, toast.id, toast.transitionStatus]);
+	});
 
 	function setResolvedDragOffset(nextDragOffset: { x: number; y: number }) {
 		dragOffsetRef.current = nextDragOffset;
 		setDragOffset(nextDragOffset);
 	}
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return () => {
 			dragAbortControllerRef.current?.abort();
 		};
-	}, []);
+	});
 
 	function applyDirectionalDamping(deltaX: number, deltaY: number) {
 		const damp = (delta: number) =>
@@ -441,7 +486,7 @@ export const ToastRoot = function ToastRoot(
 		}
 
 		return addEventListener(element, 'touchmove', preventDefaultTouchStart, { passive: false });
-	}, [swipeEnabled]);
+	});
 
 	function getDragStyles() {
 		const deltaX = dragOffset.x - initialTransform.x;

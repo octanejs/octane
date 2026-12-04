@@ -28,7 +28,9 @@
 				"packages/base-ui/src/utils/styles.tsrx",
 				"packages/base-ui/src/field/error/FieldError.tsrx",
 				"packages/base-ui/src/select/root/SelectRoot.tsrx",
-				"packages/base-ui/src/combobox/root/AriaCombobox.tsrx"
+				"packages/base-ui/src/combobox/root/AriaCombobox.tsrx",
+				"packages/base-ui/src/toast/viewport/ToastViewport.tsrx",
+				"packages/base-ui/src/toast/utils/test-utils.tsrx"
 			],
 			"options": {
 				"parser": "tsrx"

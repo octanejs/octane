@@ -36,7 +36,7 @@ export const ToastDescription = function ToastDescription(
 		props: { ...elementProps, id, children },
 	});
 
-	return useToastLabelElement(element, id, setId);
+	return useToastLabelElement(element, children, id, setId);
 };
 
 export interface ToastDescriptionState {

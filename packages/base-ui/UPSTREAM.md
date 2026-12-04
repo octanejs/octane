@@ -72,6 +72,11 @@ hydration, focus, keyboard, portal, and identity regressions also pass.
 - `render` takes only a function. An element throws an error that names the function form,
   because cloning it needs `isValidElement` and `cloneElement`, which Strong mode rejects.
   `mergeProps(props, { ... })` gives a render function the element form's merge.
+- Toast's Title, Description, and Action render when their resolved content is renderable: their
+  `children`, or else the toast's `title`, `description`, or `actionProps.children`. Upstream
+  inspected the evaluated element's children with `isValidElement`, which Strong mode rejects, so
+  a `render` function that supplied its own children made an otherwise empty part render. It no
+  longer does.
 - Octane does not replay mount effects or render functions in Strict Mode.
 - React Server Components and the private Flight format are unsupported.
 - Object styles are preserved through Base UI composition; CSS text is rejected.
@@ -113,7 +118,6 @@ and so does every module that imports one of them:
 | Area | Modules | What is left |
 | --- | --- | --- |
 | Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
-| Toast | `toast/root/ToastRoot.tsrx`, `ToastViewport.tsrx`, `ToastProvider.tsrx`, `toast/utils/*` | The height recalculation commits through `flushSync` from observer callbacks, and the viewport maps JSX. |
 
 Every-commit effects have no Strong form, because Strong rejects `null` dependencies. The two
 upstream effects of that kind are replaced. `useFloating` wrote its context into the floating tree

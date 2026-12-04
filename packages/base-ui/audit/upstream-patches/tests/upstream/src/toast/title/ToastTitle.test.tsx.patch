@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream/src/toast/title/ToastTitle.test.tsx
 --- a/tests/upstream/src/toast/title/ToastTitle.test.tsx
 +++ b/tests/upstream/src/toast/title/ToastTitle.test.tsx
-@@ -117,7 +117,7 @@ describe('<Toast.Title />', () => {
+@@ -117,20 +117,24 @@ describe('<Toast.Title />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={{ id: 'test' }}>
@@ -10,16 +10,39 @@ diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -145,7 +145,7 @@ describe('<Toast.Title />', () => {
+     );
+ 
+-    expect(screen.getByText('render prop title')).not.toBe(null);
++    // OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: a render
++    // function's own children are not content, so a toast without a title renders no title.
++    expect(screen.queryByText('render prop title')).toBe(null);
+   });
+ 
+   it('renders content passed through a render function', async () => {
+     await render(
        <Toast.Provider>
          <Toast.Viewport>
-           <Toast.Root toast={{ id: 'test' }} data-testid="root">
+-          <Toast.Root toast={{ id: 'test' }}>
++          {/* OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: the
++          title renders once the toast has one. */}
++          <Toast.Root toast={{ id: 'test', title: 'toast title' }}>
+             <Toast.Title render={(props) => <div {...props}>render fn title</div>} />
+           </Toast.Root>
+         </Toast.Viewport>
+@@ -144,8 +148,10 @@ describe('<Toast.Title />', () => {
+     await render(
+       <Toast.Provider>
+         <Toast.Viewport>
+-          <Toast.Root toast={{ id: 'test' }} data-testid="root">
 -            <Toast.Title render={<div>render prop title</div>} />
++          {/* OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]: the
++          title renders once the toast has one. */}
++          <Toast.Root toast={{ id: 'test', title: 'toast title' }} data-testid="root">
 +            <Toast.Title render={(props) => <div {...props}>render prop title</div>} />
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -161,7 +161,7 @@ describe('<Toast.Title />', () => {
+@@ -161,7 +167,7 @@ describe('<Toast.Title />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={{ id: 'test' }}>
@@ -28,7 +51,7 @@ diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream
            </Toast.Root>
          </Toast.Viewport>
        </Toast.Provider>,
-@@ -201,7 +201,7 @@ describe('<Toast.Title />', () => {
+@@ -201,7 +207,7 @@ describe('<Toast.Title />', () => {
  
    it('clears aria-labelledby from the root when the title content is removed', async () => {
      function Fixture() {
@@ -37,7 +60,7 @@ diff --git a/tests/upstream/src/toast/title/ToastTitle.test.tsx b/tests/upstream
        return (
          <Toast.Provider>
            <Toast.Viewport>
-@@ -266,7 +266,7 @@ describe('<Toast.Title />', () => {
+@@ -266,7 +272,7 @@ describe('<Toast.Title />', () => {
        <Toast.Provider>
          <Toast.Viewport>
            <Toast.Root toast={toast}>

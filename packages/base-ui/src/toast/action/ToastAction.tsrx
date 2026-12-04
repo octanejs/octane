@@ -4,7 +4,7 @@ import type { BaseUIComponentProps, NativeButtonProps } from '../../internals/ty
 import { useToastRootContext } from '../root/ToastRootContext';
 import { useButton } from '../../internals/use-button/useButton';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
-import { hasRenderableChildren } from '../utils/isRenderableNode';
+import { isRenderableNode } from '../utils/isRenderableNode';
 
 /**
  * Performs an action when clicked.
@@ -53,7 +53,10 @@ export const ToastAction = function ToastAction(
 		],
 	});
 
-	return hasRenderableChildren(element) ? element : null;
+	// OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]:
+	// the action renders when its resolved content is renderable, not when the evaluated element
+	// has children, which upstream read with `isValidElement`.
+	return isRenderableNode(computedChildren) ? element : null;
 };
 
 export interface ToastActionState {

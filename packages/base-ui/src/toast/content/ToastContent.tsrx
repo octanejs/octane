@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { useToastRootContext } from '../root/ToastRootContext';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -23,7 +22,7 @@ export const ToastContent = function ToastContent(
 
 	const contentRef = React.useRef<HTMLDivElement | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		recalculateHeight();
 
 		const node = contentRef.current;
@@ -41,7 +40,7 @@ export const ToastContent = function ToastContent(
 			resizeObserver.disconnect();
 			mutationObserver.disconnect();
 		};
-	}, [recalculateHeight]);
+	});
 
 	const behind = visibleIndex > 0;
 
