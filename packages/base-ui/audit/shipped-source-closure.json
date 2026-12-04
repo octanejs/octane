@@ -2447,7 +2447,7 @@
     {
       "path": "src/internals/useRenderElement.tsrx",
       "origin": "adapted",
-      "sha256": "49b053642df3d9217e124c6de399de0611a3d3ab2dd86776570dfffd4ba5c5f5",
+      "sha256": "616ee23d6cbf452da4b30b47b7800c8585fb66b3913804d996ebf7165d611382",
       "packageName": "@base-ui/react"
     },
     {
