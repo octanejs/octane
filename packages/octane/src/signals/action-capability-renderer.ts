@@ -14,5 +14,5 @@ export function installRendererSignalActions(): void {
 	installResourceCandidates();
 	installDerivedCandidates();
 	installPendingDerived();
-	registerPendingSignals(createPendingSignals());
+	registerPendingSignals(createPendingSignals);
 }

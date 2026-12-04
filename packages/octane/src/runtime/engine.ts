@@ -376,7 +376,7 @@ import {
 	ACTIVE_SUBMIT_DISPATCH,
 } from './events.js';
 import { hasControlledSyncs } from './forms.js';
-import { ROOT_ROLLBACK, installRootRollback } from '../rollback-flag.js';
+import { ROOT_ROLLBACK, ROOT_SUSPENSE, installRootSuspense } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -1313,6 +1313,7 @@ export function rollbackRootRender(transaction: RootRenderTransaction): void {
 	transaction.cells = null;
 	if (
 		(signalDocumentEnabled || registerRootOptions) &&
+		ROOT_SUSPENSE &&
 		transaction.owner.retrySignalOwners !== undefined &&
 		transaction.owner.retrySignalOwners !== RETAINED_SIGNAL_OWNERS
 	)
@@ -1570,6 +1571,7 @@ export function commitRootRenders(): void {
 					// an earlier pending attempt have no continuing consumer.
 					if (
 						(signalDocumentEnabled || registerRootOptions) &&
+						ROOT_SUSPENSE &&
 						owner.retrySignalOwners !== undefined
 					)
 						clearSignalRetryOwners(owner);
@@ -1695,7 +1697,7 @@ export let VT_ACTION_CUE = false;
 export function ensureViewTransitionDriver(): ViewTransitionDriver {
 	if (VIEW_TRANSITION_DRIVER) return VIEW_TRANSITION_DRIVER;
 	// A held commit drops when its root is replaced or unmounted meanwhile.
-	installRootRollback();
+	installRootSuspense();
 	const driver: ViewTransitionDriver = {
 		addType(type) {
 			if (VT_PENDING_TYPES.indexOf(type) === -1) VT_PENDING_TYPES.push(type);
@@ -6166,6 +6168,7 @@ export function makeRoot(
 			renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || registerRootOptions) &&
+				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);
@@ -6228,6 +6231,7 @@ export function makeRoot(
 			renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || registerRootOptions) &&
+				ROOT_SUSPENSE &&
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);

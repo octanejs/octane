@@ -236,7 +236,7 @@ export interface NativeSerializedScope {
  */
 export let nativeReadSerializer:
 	| ((node: ScopedNode, read: SignalReadMode) => readonly NativeSerializedScope[] | undefined)
-	| undefined;
+	| null = null;
 
 export function supplyNativeReadSerializer(
 	serializer: NonNullable<typeof nativeReadSerializer>,
@@ -262,6 +262,8 @@ let nativeAdoptionResolver: NativeAdoptionResolver | null = null;
 // here: the signal engine must not make renderer seed decoding reachable.
 export let nativeSignalHydration = false;
 export let nativeAdoptionEnabled = false;
+/** Set by hydration or early-control capture when pre-module edits can exist. */
+export let earlySignalValuesEnabled = false;
 let signalDeclarationsEnabled = false;
 let earlySignalHydrationStarter: (() => void) | null = null;
 
@@ -273,6 +275,10 @@ export function enableNativeAdoption(): void {
 	nativeAdoptionEnabled = true;
 }
 
+export function enableEarlySignalValues(): void {
+	earlySignalValuesEnabled = true;
+}
+
 /** Only declarations can consume pre-module edits when their cells are created. */
 export function registerEarlySignalHydration(): void {
 	signalDeclarationsEnabled = true;
@@ -282,6 +288,7 @@ export function registerEarlySignalHydration(): void {
 
 /** Only a hydration entry can supply the control-capture bridge. */
 export function startEarlySignalHydration(start: () => void): void {
+	earlySignalValuesEnabled = true;
 	earlySignalHydrationStarter = start;
 	if (signalDeclarationsEnabled) start();
 }
@@ -325,7 +332,7 @@ export function isNativeAdoptionMiss(error: unknown): boolean {
 	);
 }
 
-let nativeAdoptionMissClass: typeof NativeAdoptionMiss | undefined;
+let nativeAdoptionMissClass: typeof NativeAdoptionMiss | null = null;
 
 /**
  * The miss a signal read throws while an installed resolver cannot serve it.

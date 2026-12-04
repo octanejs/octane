@@ -17,7 +17,7 @@ function ownValue(target: object, name: string): unknown {
 /** @internal Snapshot an authentic writable source without reading its value. */
 export function __hydrationSignalRevision(value: unknown): HydrationSourceWitness | undefined {
 	if (
-		pendingWorld !== undefined ||
+		pendingWorld ||
 		typeof value !== 'object' ||
 		value === null ||
 		!hasScopedNodeBrand(value) ||

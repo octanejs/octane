@@ -191,7 +191,7 @@ import {
 	createHydrationOptionalDom,
 	createHydrationSuspense,
 } from './hydration.js';
-import { installRootRollback } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, installRootRollback, installRootSuspense } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -767,7 +767,9 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		capture: () => WIP_CAPTURE,
 		cleanup: registerHookCleanup,
 		schedule: scheduleNativeRead,
-		suspended: retainNativeRetryReads,
+		suspended: (block, reads) => {
+			if (ROOT_SUSPENSE) retainNativeRetryReads(block, reads);
+		},
 		refs: (create) =>
 			REF_ATTACH_DRIVER
 				? create
@@ -989,7 +991,7 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
 export function installHydrationDriver(): void {
 	startHydration();
 	// A hydration attempt that misses or suspends is dropped and retried.
-	installRootRollback();
+	installRootSuspense();
 	installCapture();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {
