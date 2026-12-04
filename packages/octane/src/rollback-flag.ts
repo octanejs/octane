@@ -14,9 +14,18 @@
 /** A render can be dropped, so root renders record what they change. */
 export let ROOT_ROLLBACK = false;
 
+/** A render can suspend (Suspense, use, lazy, hydration, transitions, ViewTransition, derived signals). */
+export let ROOT_SUSPENSE = false;
+
 /** Called by an entry point that can drop a render, before its first render. */
 export function installRootRollback(): void {
 	ROOT_ROLLBACK = true;
+}
+
+/** Called by an entry point that can suspend and retry a render. */
+export function installRootSuspense(): void {
+	ROOT_ROLLBACK = true;
+	ROOT_SUSPENSE = true;
 }
 
 /**
@@ -27,5 +36,6 @@ export function installRootRollback(): void {
  */
 export function rollbackEntry<T>(entry: T): T {
 	ROOT_ROLLBACK = true;
+	ROOT_SUSPENSE = true;
 	return entry;
 }

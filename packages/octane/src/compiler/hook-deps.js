@@ -2031,9 +2031,9 @@ function analyzeInternal(ast, options) {
 		analysis = { ...analysis, callAnnotations, candidates };
 	}
 	const inferred = new Map();
-	// A hand-slotted module owns its authored dependency ABI. The production
-	// memo-only pass still needs lexical import provenance, but must not infer
-	// omitted lists or reject source the manual-slot path previously accepted.
+	// A hand-slotted module that is not Strong owns its authored dependency ABI.
+	// The production memo-only pass still needs lexical import provenance, but
+	// must not infer omitted lists or reject source the manual-slot path accepts.
 	if (options.inferDependencies === false) return { analysis, inferred };
 	markOmittedDependencyBindings(analysis);
 

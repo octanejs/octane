@@ -1032,15 +1032,41 @@ describe('octane/data persistent cache', () => {
 		function counted() {
 			const storage = memoryStorage();
 			let values = 0;
+			let wake = () => {};
 			return {
 				values: () => values,
+				/** Resolves once storage has kept the next value, however long encrypting it takes. */
+				kept: () => new Promise<void>((resolve) => (wake = resolve)),
 				storage: {
 					...storage,
 					async commit(partition, put, remove) {
-						values += put.filter((item) => item.value !== undefined).length;
-						return storage.commit(partition, put, remove);
+						const given = put.filter((item) => item.value !== undefined).length;
+						values += given;
+						await storage.commit(partition, put, remove);
+						if (given > 0) wake();
 					},
 				} satisfies PersistentStorage,
+			};
+		}
+		/**
+		 * Holds the store's host tasks and fakes its timers, so a test runs them in
+		 * the order a page might. The test clock always runs a task posted before a
+		 * timer falls due first, which a busy page does not.
+		 */
+		function hold() {
+			const tasks: Array<() => void> = [];
+			vi.stubGlobal('scheduler', { postTask: (task: () => void) => void tasks.push(task) });
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			return {
+				timers: (ms: number) => void vi.advanceTimersByTime(ms),
+				tasks() {
+					for (const task of tasks.splice(0)) task();
+				},
+				/** Back to the host's own timers and tasks. */
+				end() {
+					vi.useRealTimers();
+					vi.unstubAllGlobals();
+				},
 			};
 		}
 		/** A store over `storage` whose `count` read answers 1, 2, 3… */
@@ -1103,25 +1129,91 @@ describe('octane/data persistent cache', () => {
 			await store.dispose();
 		});
 
-		it('saves a value whose read is let go before the quiet ends, instead of removing it', async () => {
-			const { storage, values } = counted();
+		it.each([
+			{ before: 'the quiet ends, instead of removing it', busy: false },
+			// A busy page runs the expired keep timer before the task that collects the change.
+			{ before: 'the host task that collects it', busy: true },
+		])('saves a value whose read is let go before $before', async ({ busy }) => {
+			const page = hold();
+			const { storage, values, kept } = counted();
 			const store = counting(storage, { delay: 100 });
 			// Prefetched and unobserved, the read is kept for 10 ms, well inside the wait.
 			await store.prefetch({ ...count, keep: 10 }, undefined);
-			await vi.waitFor(() => expect(values()).toBe(1), { timeout: 1_000 });
+			const saving = kept();
+			if (busy) page.timers(10);
+			page.tasks();
+			page.timers(busy ? 90 : 100);
+			page.tasks();
+			await saving;
+			expect(values()).toBe(1);
+			page.end();
 			expect(await restored(storage)).toBe(1);
 			await store.dispose();
 		});
 
-		it('saves a value whose read is let go before the host task that collects it', async () => {
-			const { storage, values } = counted();
-			const store = counting(storage, { delay: 100 });
-			await store.prefetch({ ...count, keep: 10 }, undefined);
-			// A busy page runs the expired keep timer before the task that collects the change.
-			const busy = performance.now();
-			while (performance.now() - busy < 30);
-			await vi.waitFor(() => expect(values()).toBe(1), { timeout: 1_000 });
+		it('keeps and saves a prefetched value whose storage answers after its keep time', async () => {
+			const page = hold();
+			const { storage, values, kept } = counted();
+			let open!: () => void;
+			const opened = new Promise<void>((resolve) => (open = resolve));
+			// Storage still opening when the keep time passes, as IndexedDB can be on a cold start.
+			const slow = { ...storage, index: (name: string) => opened.then(() => storage.index(name)) };
+			const store = counting(slow, { delay: 100 });
+			const contract = { ...count, keep: 10 };
+			const loading = store.prefetch(contract, undefined);
+			page.timers(10);
+			open();
+			await loading;
+			// Retention starts once the value lands, so the store still holds it…
+			expect(store.read(contract, undefined).getSnapshot()).toMatchObject({
+				status: 'ready',
+				value: 1,
+			});
+			// …and saves it, rather than a deletion, once the quiet ends.
+			const saving = kept();
+			page.tasks();
+			page.timers(100);
+			page.tasks();
+			await saving;
+			expect(values()).toBe(1);
+			page.end();
 			expect(await restored(storage)).toBe(1);
+			await store.dispose();
+		});
+
+		it('keeps and saves a published value whose validation ends after its keep time', async () => {
+			const page = hold();
+			const { storage, kept } = counted();
+			const store = counting(storage, { delay: 100 });
+			const contract = { ...count, keep: 10 };
+			await store.prefetch(contract, undefined);
+			let validated!: () => void;
+			const validating = new Promise<void>((resolve) => (validated = resolve));
+			const slow = read({
+				name: 'count',
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate: async (value: unknown) => (await validating, { value: value as number }),
+					},
+				},
+			});
+			const published = store.publish(slow, undefined, 7);
+			page.timers(10);
+			validated();
+			await published;
+			expect(store.read(contract, undefined).getSnapshot()).toMatchObject({
+				status: 'ready',
+				value: 7,
+			});
+			const saving = kept();
+			page.tasks();
+			page.timers(100);
+			page.tasks();
+			await saving;
+			page.end();
+			expect(await restored(storage)).toBe(7);
 			await store.dispose();
 		});
 

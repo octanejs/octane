@@ -1322,7 +1322,7 @@ export function setEventHandler(el: Element, key?: string, handler?: any, foreig
 	if (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled || explicitSignalOwners) {
 		// Explicit authority also applies to handlers in modules with no signal bindings.
 		const explicitOwner =
-			activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment !== undefined
+			activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment
 				? (deferredOwnerToken() ?? currentExplicitSignalOwner())
 				: null;
 		if (

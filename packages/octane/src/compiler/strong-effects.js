@@ -1516,6 +1516,12 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 		return name?.type === 'JSXIdentifier' && /^[a-z]/.test(name.name);
 	}
 
+	// startTransition and flushSync run their callback before they return.
+	function runsCallbackNow(node) {
+		const octane = callNames.get(node);
+		return octane === 'startTransition' || octane === 'flushSync';
+	}
+
 	return {
 		// Effect lifecycle state. Guards are structured; the flow segment and its
 		// abort proof change at yields, join at branches, and restore per function.
@@ -1625,12 +1631,13 @@ export function createStrongEffectPolicy({ ast, analysis, callNames, report }) {
 				);
 			}
 		},
-		// Callbacks of these calls only defer setup: setup alone decides when they
-		// run, so an update inside them is a setup update, however long the delay.
-		// 'sync' runs the callback immediately; 'yield' runs it after pending
-		// microtasks.
+		runsCallbackNow,
+		// Callbacks of these calls run as part of setup: setup alone decides when
+		// they run, so an update inside them is a setup update, however long the
+		// delay. 'sync' runs the callback immediately; 'yield' runs it after
+		// pending microtasks.
 		defersSetup(node) {
-			if (callNames.get(node) === 'startTransition') return 'sync';
+			if (runsCallbackNow(node)) return 'sync';
 			const callee = unwrap(node.callee);
 			const name = globalFunction(callee) ?? boundScheduler(callee, node.arguments);
 			// A string handler is code the compiler cannot see.

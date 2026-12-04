@@ -336,10 +336,10 @@ export function evt0u(d: HandlerBundle, fn: any): void {
 		(SIGNAL_BINDINGS_ENABLED ||
 			signalDocumentEnabled ||
 			activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			SIGNAL_EVENT_OWNERS_RECORDED) &&
 		(activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			signalDocumentEnabled ||
 			CURRENT_SCOPE?.block.idState.renderOwner?.signalOwner !== undefined ||
 			(d.el as any).$$signalOwner !== CURRENT_SCOPE)
@@ -370,10 +370,10 @@ export function evt1u(d: HandlerBundle, fn: any, a0: any): void {
 		(SIGNAL_BINDINGS_ENABLED ||
 			signalDocumentEnabled ||
 			activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			SIGNAL_EVENT_OWNERS_RECORDED) &&
 		(activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			signalDocumentEnabled ||
 			CURRENT_SCOPE?.block.idState.renderOwner?.signalOwner !== undefined ||
 			(d.el as any).$$signalOwner !== CURRENT_SCOPE)
@@ -405,10 +405,10 @@ export function evt2u(d: HandlerBundle, fn: any, a0: any, a1: any): void {
 		(SIGNAL_BINDINGS_ENABLED ||
 			signalDocumentEnabled ||
 			activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			SIGNAL_EVENT_OWNERS_RECORDED) &&
 		(activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			signalDocumentEnabled ||
 			CURRENT_SCOPE?.block.idState.renderOwner?.signalOwner !== undefined ||
 			(d.el as any).$$signalOwner !== CURRENT_SCOPE)
@@ -468,10 +468,10 @@ export function evtNu(d: HandlerBundle, fn: any, args: any[]): void {
 		(SIGNAL_BINDINGS_ENABLED ||
 			signalDocumentEnabled ||
 			activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			SIGNAL_EVENT_OWNERS_RECORDED) &&
 		(activeSynchronousSignalOwner !== null ||
-			activeSignalOwnerEnvironment !== undefined ||
+			activeSignalOwnerEnvironment ||
 			signalDocumentEnabled ||
 			CURRENT_SCOPE?.block.idState.renderOwner?.signalOwner !== undefined ||
 			(d.el as any).$$signalOwner !== CURRENT_SCOPE)

@@ -1,5 +1,6 @@
 import type { NativeReadSubscription } from './read-protocol.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import { ROOT_SUSPENSE, installRootSuspense } from '../rollback-flag.js';
 import {
 	createDeclaredSignalCell,
 	prepareDeclaredCellOptions,
@@ -25,6 +26,7 @@ import {
 	NATIVE_DOM_VALUE,
 	SIGNAL_SAME_CAPTURE,
 	currentSignalDeclarationInvocation,
+	earlySignalValuesEnabled,
 	forwardNativeTransitionConsumer,
 	getNativeReadObserver,
 	registerEarlySignalHydration,
@@ -195,6 +197,7 @@ installSignalOwnerRetirement((owner) => {
 
 /** A query$ re-selects from new render inputs; a writable or asynchronous derived cell cannot. */
 function supersedeOwner(owner: SignalOwner): boolean {
+	if (!ROOT_SUSPENSE) return false;
 	const identity = (owner as SignalRendererOwnerIdentity).instanceOwner;
 	if (retiredIdentities.has(identity)) return false;
 	const scope = identityScopes.get(identity) as ScopeImpl | undefined;
@@ -210,6 +213,7 @@ function supersedeOwner(owner: SignalOwner): boolean {
 
 /** @internal A document may freeze read work without retiring data or accepted writes. */
 export function createSignalOwnerLifecycle(owner: SignalOwner) {
+	installRootSuspense();
 	if (isRendererOwner(owner)) throw new TypeError(formatClientError(157));
 	let barrier: Promise<void> | undefined;
 	let release: (() => void) | undefined;
@@ -645,10 +649,12 @@ export function __signalAt<T>(
 		key,
 		'signal',
 		(owner) => {
-			const early = readEarlySignalValue(scopeOwners.get(owner) ?? owner, {
-				scope: site?.startsWith('g:') ? 'document' : 'instance',
-				nodeKey: key,
-			});
+			const early = earlySignalValuesEnabled
+				? readEarlySignalValue(scopeOwners.get(owner) ?? owner, {
+						scope: site?.startsWith('g:') ? 'document' : 'instance',
+						nodeKey: key,
+					})
+				: undefined;
 			// The first declaration's initial value wins, so the cell cannot follow
 			// a superseding render's inputs the way a query$ selection does.
 			(owner as ScopeImpl).unkeyedState = true;

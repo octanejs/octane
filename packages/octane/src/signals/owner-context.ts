@@ -1,7 +1,7 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import type { SignalOwner, SignalOwnerEnvironment } from './types.js';
 
-let installedEnvironment: SignalOwnerEnvironment | undefined;
+let installedEnvironment: SignalOwnerEnvironment | null = null;
 let synchronousOwner: SignalOwner | null = null;
 /**
  * @internal Stands in the synchronous frame for an owner the renderer creates on
@@ -9,9 +9,9 @@ let synchronousOwner: SignalOwner | null = null;
  */
 export const DEFERRED_SIGNAL_OWNER: SignalOwner = /* @__PURE__ */ Object.freeze({ scopeKey: '' });
 let resolveDeferredOwner: (() => SignalOwner) | null = null;
-let defaultOwner: (() => SignalOwner | null) | undefined;
-let retireOwner: ((owner: SignalOwner) => void) | undefined;
-let supersedeOwner: ((owner: SignalOwner) => boolean) | undefined;
+let defaultOwner: (() => SignalOwner | null) | null = null;
+let retireOwner: ((owner: SignalOwner) => void) | null = null;
+let supersedeOwner: ((owner: SignalOwner) => boolean) | null = null;
 
 /** @internal Live capability guards; reading them never installs a default owner. */
 export {
@@ -65,14 +65,13 @@ function synchronousSignalOwner(): SignalOwner | null {
 
 export function currentSignalOwner(): SignalOwner | null {
 	// A server carrier returning no request must not acquire browser authority.
-	if (installedEnvironment !== undefined)
-		return installedEnvironment.current() ?? synchronousSignalOwner();
-	return synchronousSignalOwner() ?? defaultOwner?.() ?? null;
+	if (installedEnvironment) return installedEnvironment.current() ?? synchronousSignalOwner();
+	return synchronousSignalOwner() ?? (defaultOwner ? defaultOwner() : null) ?? null;
 }
 
 /** @internal Distinguish an active owner frame from the lazy document fallback. */
 export function currentExplicitSignalOwner(): SignalOwner | null {
-	return installedEnvironment?.current() ?? synchronousSignalOwner();
+	return (installedEnvironment ? installedEnvironment.current() : null) ?? synchronousSignalOwner();
 }
 
 /** @internal Client renderer installs its lazy document owner, never a last-root owner. */
@@ -113,7 +112,7 @@ export function runInSignalOwner<T>(owner: SignalOwner, callback: () => T): T {
 export function enterSynchronousSignalOwner(owner: SignalOwner): SignalOwner | null | undefined {
 	// A host carrier owns its execution boundary and cannot be replaced by the
 	// synchronous fallback. The caller must retain runWithSignalOwner in this case.
-	if (installedEnvironment !== undefined) return undefined;
+	if (installedEnvironment) return undefined;
 	const previous = synchronousOwner;
 	synchronousOwner = owner;
 	explicitSignalOwners = true;
@@ -129,7 +128,7 @@ export function enterSynchronousSignalOwner(owner: SignalOwner): SignalOwner | n
 export function enterDeferredSignalOwner(
 	resolve: () => SignalOwner,
 ): SignalOwner | null | undefined {
-	if (installedEnvironment !== undefined) return undefined;
+	if (installedEnvironment) return undefined;
 	const previous = synchronousOwner;
 	synchronousOwner = DEFERRED_SIGNAL_OWNER;
 	resolveDeferredOwner = resolve;
@@ -142,14 +141,14 @@ export function restoreSynchronousSignalOwner(previous: SignalOwner | null): voi
 }
 
 export function captureSignalOwner(owner: SignalOwner): <T>(callback: () => T) => T {
-	return (
-		installedEnvironment?.capture(owner) ?? ((callback) => runWithSignalOwner(owner, callback))
-	);
+	return installedEnvironment
+		? installedEnvironment.capture(owner)
+		: (callback) => runWithSignalOwner(owner, callback);
 }
 
 /** Retire renderer-created identity state without linking the renderer to the engine. */
 export function retireSignalOwnerIdentity(owner: SignalOwner): void {
-	retireOwner?.(owner);
+	if (retireOwner) retireOwner(owner);
 }
 
 /**
@@ -168,7 +167,7 @@ export function installSignalOwnerRetirement(
 	const previous = retireOwner;
 	const previousSupersede = supersedeOwner;
 	retireOwner = retire;
-	supersedeOwner = supersede;
+	supersedeOwner = supersede ?? null;
 	return () => {
 		if (retireOwner !== retire) return;
 		retireOwner = previous;

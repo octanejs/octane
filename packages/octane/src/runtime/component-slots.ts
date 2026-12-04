@@ -134,7 +134,7 @@ import {
 	queueRootDeletion,
 } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
-import { installRootRollback } from '../rollback-flag.js';
+import { installRootSuspense } from '../rollback-flag.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -230,7 +230,7 @@ export function markChildrenBlock<T>(
 		// client output supplies a source-body token for auto-memo or Hydrate captures.
 		if (body !== undefined) (fn as any)[CHILDREN_BODY] = body;
 		if (captures !== undefined) (fn as any)[CHILDREN_CAPTURES] = captures;
-		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment !== undefined)
+		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment)
 			(fn as any)[CHILDREN_SIGNAL_OWNER] = deferredOwnerToken() ?? currentExplicitSignalOwner();
 	}
 	return fn;
@@ -455,8 +455,8 @@ export function lazy<C extends ComponentBody<any>>(
 	load: () => PromiseLike<{ default: C } | C>,
 ): C & { displayName?: string } {
 	// Its component suspends while the module loads. Created at module scope,
-	// it installs the rollback before any render; an unused one is dropped.
-	installRootRollback();
+	// it installs the rollback and suspension before any render; an unused one is dropped.
+	installRootSuspense();
 	let status:
 		'uninitialized' | 'pending' | 'fulfilled' | 'rejected' | 'fulfilled-error' | 'rejected-error' =
 		'uninitialized';
