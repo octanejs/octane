@@ -763,6 +763,99 @@ describe('shared reads', () => {
 		},
 	);
 
+	describe.each(['prefetch', 'refresh'])(
+		'when notification prevents %s from returning',
+		(start) => {
+			it.each(['none', 'prefetch', 'refresh', 'invalidate'])(
+				'cancels when the last reader leaves unless another caller joined (%s)',
+				async (action) => {
+					const { store, calls, handle } = pendingReads();
+					const error = new Error('start');
+					let leave!: () => void;
+					let joined: Promise<void> | undefined;
+					await store.publish(count, undefined, 1);
+					store.invalidate(['todo']);
+					const stop = handle.subscribe(
+						() => {
+							stop();
+							leave = handle.subscribe(() => {});
+							if (action === 'prefetch') joined = store.prefetch(count, undefined);
+							if (action === 'refresh') joined = handle.refresh();
+							if (action === 'invalidate') store.invalidate(['todo']);
+							throw error;
+						},
+						{ fetch: false },
+					);
+					try {
+						const begin = () =>
+							start === 'refresh' ? handle.refresh() : store.prefetch(count, undefined);
+						expect(begin).toThrow(error);
+						if (action === 'invalidate') {
+							// A retry must not inherit the failed caller through the invalidation.
+							const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
+							const saved = store.write(change, 1);
+							await settled();
+							calls.at(-1)!.resolve({
+								ok: true,
+								value: null,
+								refreshed: [{ name: count.name, input: undefined, value: 'invalid' }],
+							});
+							await saved;
+							await settled();
+						}
+						expect(handle.getSnapshot().refreshing).toBe(true);
+						leave();
+						expect(handle.getSnapshot().refreshing).toBe(!!joined);
+						await settled();
+						for (const call of calls) call.resolve({ ok: true, value: 2 });
+						await joined;
+						await settled();
+						expect(handle.getSnapshot().value).toBe(joined ? 2 : 1);
+					} finally {
+						await store.dispose();
+					}
+				},
+			);
+
+			it.each([false, true])(
+				'reports a later error only to a caller that joined (%s)',
+				async (join) => {
+					const { store, calls, handle } = pendingReads();
+					const starting = new Error('start');
+					const finished = new Error('finish');
+					let joined: Promise<void> | undefined;
+					await store.publish(count, undefined, 1);
+					store.invalidate(['todo']);
+					const stop = handle.subscribe(
+						() => {
+							if (!handle.getSnapshot().refreshing) throw finished;
+							if (join) joined = store.prefetch(count, undefined);
+							throw starting;
+						},
+						{ fetch: false },
+					);
+					try {
+						const begin = () =>
+							start === 'refresh' ? handle.refresh() : store.prefetch(count, undefined);
+						expect(begin).toThrow(starting);
+						expect(handle.getSnapshot().refreshing).toBe(join);
+						await settled();
+						if (join) {
+							const leave = handle.subscribe(() => {});
+							leave();
+							calls[0]!.resolve({ ok: true, value: 2 });
+							await expect(joined).rejects.toBe(finished);
+							expect(handle.getSnapshot().value).toBe(2);
+						}
+					} finally {
+						stop();
+						await store.dispose();
+					}
+				},
+			);
+		},
+	);
+
 	it('reports a throwing subscriber to the caller awaiting the refresh', async () => {
 		const { store, calls, handle } = pendingReads();
 		const error = new Error('notification failed');

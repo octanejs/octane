@@ -206,6 +206,47 @@ describe('octane/data owner and replicas', () => {
 		expect(two()[0]!.title).toBe('Lagoon');
 	});
 
+	it.each(['writer', 'follower', 'writer with a later peer reply'])(
+		'keeps the %s waiting for a usable reply if a peer cannot replace a validating write',
+		async (role) => {
+			const server = createServer();
+			const { output, checking, release } = holdReef();
+			const rejected = Promise.withResolvers<void>();
+			const slow = {
+				...todos,
+				output,
+				fresh: Infinity,
+				entities(rows: TodoItem[]) {
+					if (rows[0]?.title === 'Lagoon') {
+						rejected.resolve();
+						throw new Error('cannot select the peer value');
+					}
+					return Todo.from(rows);
+				},
+			};
+			const [receiver, peer] = tabs(server.transport, 2);
+			const shown = await observed(receiver!.read(slow));
+			await observed(peer!.read(todos));
+			try {
+				server.rows[0]!.title = 'Reef';
+				await (role === 'follower' ? peer! : receiver!).write(setDone, { id: 'a', done: true });
+				await checking;
+				const waiting = receiver!.prefetch(slow, undefined);
+				server.rows[0]!.title = 'Lagoon';
+				await peer!.read(todos).refresh();
+				await rejected.promise;
+				// A later peer can answer the caller. Otherwise the write must reload.
+				server.rows[0]!.title = 'Cape';
+				if (role === 'writer with a later peer reply') await peer!.read(todos).refresh();
+				else release();
+				await vi.waitFor(() => expect(shown()[0]!.title).toBe('Cape'));
+				await waiting;
+			} finally {
+				release();
+			}
+		},
+	);
+
 	it.each([
 		['read', todos, 0],
 		['view', todoPages, 0],

@@ -439,7 +439,7 @@ export function peerTime(entry: Entry): number {
 		: entry.peerAt;
 }
 
-function waiter(requested = false) {
+function waiter(requested: boolean | 'starting' = false) {
 	let resolve!: (next?: Promise<void>) => void;
 	let reject!: (error: unknown) => void;
 	const promise = new Promise<void>((done, fail) => {
@@ -450,11 +450,9 @@ function waiter(requested = false) {
 }
 
 /** @internal Wait for the result even if storage supplies a value first. */
-export function finished(read: PendingRead | null | undefined, request = false): Promise<void> {
+export function finished(read: PendingRead | null | undefined): Promise<void> {
 	if (!read) return Promise.resolve();
-	const caller = (read.finished ??= waiter());
-	if (request) caller.requested = true;
-	return caller.promise;
+	return (read.finished ??= waiter()).promise;
 }
 
 /** An observed page waits for completion but only its subscribers ask for a load. */
@@ -1146,7 +1144,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const pending = hasWork(entry, read);
 		if (read.ready) {
 			const caller = read.ready;
-			read.ready = pending && !hasConfirmedValue(entry) ? waiter() : null;
+			read.ready = pending && !hasConfirmedValue(entry) ? waiter(caller.requested) : null;
 			commit.push({ caller, next: read.ready?.promise });
 		}
 		if (read.finished) {
@@ -2124,7 +2122,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	}
 
 	/** Displace the attempt. Its readers stay until the replacement commits or no work remains. */
-	function supersede(entry: Entry, keepRestore = false): number {
+	function supersede(entry: Entry, keepRestore = false, attempt?: number): number {
 		if (!keepRestore && typeof entry.storage === 'object') {
 			const retry =
 				!entry.hasBase &&
@@ -2144,7 +2142,61 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			read.work = null;
 			read.pinned = false;
 		}
-		return (entry.attempt = ++sequence);
+		return (entry.attempt = attempt ?? ++sequence);
+	}
+
+	function cancelUnused(entry: Entry): void {
+		if (
+			(entry.abort || entry.inflight?.work === 'failed') &&
+			entry.read.cancel &&
+			!hasDemand(entry) &&
+			!entry.inflight?.pinned
+		) {
+			supersede(entry);
+			restoreCached(entry);
+			touch(entry);
+		}
+	}
+
+	/** Protect a new load during notification. A nested caller can claim it even if this one throws. */
+	function waitForLoad(
+		entry: Entry,
+		read: PendingRead,
+		started: boolean,
+		ready = false,
+	): Promise<void> {
+		read.pinned = true;
+		const kind = ready ? 'ready' : 'finished';
+		const caller = (read[kind] ??= waiter());
+		if (!started) {
+			caller.requested = true;
+			return caller.promise;
+		}
+		// A callback can move the caller to a replacement before this call returns.
+		const first = !caller.requested;
+		if (first) caller.requested = 'starting';
+		try {
+			touch(entry);
+		} catch (error) {
+			// This call cannot return the promise. Another caller can still receive its rejection.
+			void caller.promise.catch(() => {});
+			const next = read[kind];
+			if (!first || next?.requested !== 'starting') throw error;
+			next.requested = false;
+			if (ready) read.ready = null;
+			if (!requestedAnswer(read)) {
+				read.pinned = false;
+				try {
+					cancelUnused(entry);
+				} catch {
+					// Keep the original error if cancellation also notifies a throwing subscriber.
+				}
+			}
+			throw error;
+		}
+		const next = read[kind];
+		if (next?.requested === 'starting') next.requested = true;
+		return caller.promise;
 	}
 
 	/** Select the replacement before notifying readers or aborting the displaced request. */
@@ -2253,16 +2305,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					return () => {
 						if (!created.subscribers.delete(notify)) return;
 						if (retired) return;
-						if (
-							(created.abort || created.inflight?.work === 'failed') &&
-							read.cancel &&
-							!hasDemand(created) &&
-							!created.inflight?.pinned
-						) {
-							supersede(created);
-							restoreCached(created);
-							touch(created);
-						}
+						cancelUnused(created);
 						idle(created);
 					};
 				},
@@ -2270,14 +2313,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					if (retired) return NEVER;
 					const current = entryFor(read, input);
 					const active = pending(current);
-					if (active.work === 'concurrent') {
-						active.pinned = true;
-						return finished(active, true);
-					}
+					if (active.work === 'concurrent') return waitForLoad(current, active, false);
 					invalidateEntry(current, 'refresh');
-					const done = finished(active, true);
-					touch(current);
-					return done;
+					return waitForLoad(current, active, true);
 				},
 			},
 			tags: tagsFor(read.tags, input),
@@ -2742,13 +2780,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const work = entry.inflight?.work;
 		if (current && !validatingWrite(work)) return Promise.resolve();
 		const active = pending(entry);
-		active.pinned = true;
 		const started = load(entry);
 		// After a live failure, a new caller can only join the pending restore.
-		const done =
-			ready || work === 'failed' ? (active.ready ??= waiter()).promise : finished(active, true);
-		if (started) touch(entry);
-		return done;
+		return waitForLoad(entry, active, started, ready || work === 'failed');
 	}
 
 	function end(): void {
@@ -2992,26 +3026,38 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				adopt(entry, value, entry.baseSeq, time, reload);
 				entry.stale = stale;
 			} else {
-				// Expiry drops the value, but other views can still show a later edit.
-				// Keep the validation interval across expiry and successive peer replies.
-				const overlaps = peerAt > fetchedAt && at !== undefined && at < peerAt;
-				let selected;
-				if (overlaps) {
-					for (const name of entry.names) if ((changedAt.get(name) ?? 0) > at) return false;
-					// An empty list may no longer select the entity whose last row was removed.
-					selected = selections(entry.read, value);
-					for (const { entity } of selected)
-						if ((changedAt.get(entity.name) ?? 0) > at) return false;
+				const work = at === undefined ? null : entry.inflight?.work;
+				const bundle = validatingWrite(work) ? work : null;
+				try {
+					// Expiry drops the value, but other views can still show a later edit.
+					// Keep the validation interval across expiry and successive peer replies.
+					const overlaps = peerAt > fetchedAt && at !== undefined && at < peerAt;
+					let selected;
+					if (overlaps) {
+						for (const name of entry.names) if ((changedAt.get(name) ?? 0) > at) return false;
+						// An empty list may no longer select the entity whose last row was removed.
+						selected = selections(entry.read, value);
+						for (const { entity } of selected)
+							if ((changedAt.get(entity.name) ?? 0) > at) return false;
+					}
+					const age = at === undefined ? 0 : Math.max(0, hostDateNow() - at);
+					const time: ReadTime = { age };
+					if (overlaps) {
+						time.fetchedAt = at;
+						time.localBundle = true;
+					} else if (at !== undefined && validationDelay) time.fetchedAt = at - validationDelay;
+					// A peer only replaces a validating write once we can use its value.
+					if (!bundle) supersede(entry);
+					const startedSeq = ++sequence;
+					adopt(entry, value, startedSeq, time, reload, undefined, selected);
+					if (bundle && entry.inflight?.work === bundle) supersede(entry, false, startedSeq);
+					if (overlaps) entry.peerAt = peerAt;
+				} catch (error) {
+					if (!bundle) throw error;
+					// Neither answer is safe now. Keep the callers for the write's reload.
+					bundle.recheck = true;
+					return false;
 				}
-				const age = at === undefined ? 0 : Math.max(0, hostDateNow() - at);
-				const time: ReadTime = { age };
-				if (overlaps) {
-					time.fetchedAt = at;
-					time.localBundle = true;
-				} else if (at !== undefined && validationDelay) time.fetchedAt = at - validationDelay;
-				supersede(entry);
-				adopt(entry, value, ++sequence, time, reload, undefined, selected);
-				if (overlaps) entry.peerAt = peerAt;
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
