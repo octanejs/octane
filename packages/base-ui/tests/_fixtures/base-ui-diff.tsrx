@@ -1531,6 +1531,26 @@ export function MenuSubmenuInteractive() @{
 	</div>
 }
 
+// Menu whose trigger opens on hover with no delay, for the patient-click behavior.
+export function MenuHoverTrigger() @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="menu-host" />
+		<Menu.Root modal={false}>
+			<Menu.Trigger className="menu-trigger" openOnHover delay={0} closeDelay={0}>
+				Open menu
+			</Menu.Trigger>
+			<Menu.Portal container={hostRef}>
+				<Menu.Positioner className="menu-positioner">
+					<Menu.Popup className="menu-popup">
+						<Menu.Item className="menu-item">Cut</Menu.Item>
+					</Menu.Popup>
+				</Menu.Positioner>
+			</Menu.Portal>
+		</Menu.Root>
+	</div>
+}
+
 // Menu with a two-item submenu, for keyboard navigation inside the submenu.
 export function MenuSubmenuKeyboard() @{
 	const hostRef = useRef(null);

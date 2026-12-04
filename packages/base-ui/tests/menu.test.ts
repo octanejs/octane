@@ -9,6 +9,7 @@ import {
 	MenuOpenWithSubmenuOpen,
 	MenuSubmenuInteractive,
 	MenuSubmenuKeyboard,
+	MenuHoverTrigger,
 	MenuWithHandle,
 } from './_fixtures/base-ui-diff.tsrx';
 
@@ -55,6 +56,30 @@ function key(target: Element, k: string): void {
 }
 
 describe('@octanejs/base-ui — Menu behavior', () => {
+	// @parity-case ordinary:base-ui-strong-menu
+	it('keeps a hover-opened menu open when its trigger is pressed right away', async () => {
+		const m = mount(MenuHoverTrigger);
+		await settle();
+
+		const trigger = m.find('.menu-trigger');
+		flushSync(() => {
+			trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, cancelable: true }));
+		});
+		await settleUntil(() => m.container.querySelector('.menu-popup') !== null);
+		expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+		// A press within the patient-click window after a hover-open doesn't toggle the menu shut.
+		flushSync(() => {
+			trigger.dispatchEvent(
+				new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+			);
+		});
+		await settle();
+		expect(m.container.querySelector('.menu-popup')).not.toBe(null);
+
+		m.unmount();
+	});
+
 	it('the trigger opens the menu (Positioner → Popup mounts) and toggles it closed again', async () => {
 		const m = mount(MenuInteractive);
 		await settle();

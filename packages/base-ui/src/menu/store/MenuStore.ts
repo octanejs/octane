@@ -109,7 +109,10 @@ type Selectors = typeof selectors;
  * (called by the focus guards) — so the exposed surface can't bypass the open-change pipeline; on
  * the detached fallback store every one of these mutations is a no-op.
  */
-export type MenuHandleStore<Payload> = Pick<MenuStore<Payload>, PopupTriggerStoreKeys | 'setOpen'>;
+export type MenuHandleStore<Payload> = Pick<
+	MenuStore<Payload>,
+	PopupTriggerStoreKeys | 'setOpen' | 'subscribe'
+>;
 
 export class MenuStore<Payload> extends ReactStore<Readonly<State<Payload>>, Context, Selectors> {
 	constructor(

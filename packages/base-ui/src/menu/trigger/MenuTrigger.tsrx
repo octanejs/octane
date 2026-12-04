@@ -3,7 +3,6 @@ import * as React from 'octane';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import {
 	safePolygon,
@@ -29,6 +28,7 @@ import { usePopupHandleStore, useTriggerDataForwarding } from '../../utils/popup
 import { useTriggerFocusGuards } from '../../utils/popups/useTriggerFocusGuards';
 import { useBaseUiId } from '../../internals/useBaseUiId';
 import { REASONS } from '../../internals/reasons';
+import type { MenuStore } from '../store/MenuStore';
 import { useMixedToggleClickHandler } from '../../utils/useMixedToggleClickHandler';
 import type { MenuHandle } from '../store/MenuHandle';
 import { useMenubarContext } from '../../menubar/MenubarContext';
@@ -120,7 +120,7 @@ export const MenuTrigger = function MenuTrigger(
 		if (!isOpenedByThisTrigger && parent.type === undefined) {
 			store.context.allowMouseUpTriggerRef.current = false;
 		}
-	}, [store, isOpenedByThisTrigger, parent.type]);
+	});
 
 	const triggerRef = React.useRef<HTMLElement | null>(null);
 	const allowMouseUpTriggerTimeout = useTimeout();
@@ -159,7 +159,7 @@ export const MenuTrigger = function MenuTrigger(
 			const doc = ownerDocument(triggerRef.current);
 			doc.addEventListener('mouseup', handleDocumentMouseUp, { once: true });
 		}
-	}, [isOpenedByThisTrigger, handleDocumentMouseUp, store]);
+	});
 
 	const parentMenubarHasSubmenuOpen = isInMenubar && parent.context.hasSubmenuOpen;
 	const openOnHover = openOnHoverProp ?? parentMenubarHasSubmenuOpen;
@@ -181,9 +181,7 @@ export const MenuTrigger = function MenuTrigger(
 	});
 
 	// Whether to ignore clicks to open the menu.
-	// `lastOpenChangeReason` doesn't need to be reactive here, as we need to run this
-	// only when `isOpenedByThisTrigger` changes.
-	const stickIfOpen = useStickIfOpen(isOpenedByThisTrigger, store.select('lastOpenChangeReason'));
+	const stickIfOpen = useStickIfOpen(store, thisTriggerId);
 
 	const click = useClick(floatingRootContext, {
 		enabled: !disabled,
@@ -356,22 +354,37 @@ export namespace MenuTrigger {
 /**
  * Determines whether to ignore clicks after a hover-open.
  */
-function useStickIfOpen(open: boolean, openReason: string | null) {
+function useStickIfOpen(
+	store: Pick<MenuStore<any>, 'select' | 'subscribe'>,
+	triggerId: string | undefined,
+) {
 	const stickIfOpenTimeout = useTimeout();
 	const [stickIfOpen, setStickIfOpen] = React.useState(false);
-	useIsoLayoutEffect(() => {
-		if (open && openReason === REASONS.triggerHover) {
-			// Only allow "patient" clicks to close the menu if it's open.
-			// If they clicked within 500ms of the menu opening, keep it open.
-			setStickIfOpen(true);
-			stickIfOpenTimeout.start(PATIENT_CLICK_THRESHOLD, () => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-menu]: the flag follows the
+	// store from a subscription, so it is set, and its timer started, when this trigger's open state
+	// changes. Upstream sets it from a layout effect, which Strong rejects. The open reason is read
+	// when the open state changes, as upstream's non-reactive read did.
+	React.useLayoutEffect(() => {
+		let wasOpen = store.select('isOpenedByTrigger', triggerId);
+		return store.subscribe(() => {
+			const open = store.select('isOpenedByTrigger', triggerId);
+			if (open === wasOpen) {
+				return;
+			}
+			wasOpen = open;
+			if (open && store.select('lastOpenChangeReason') === REASONS.triggerHover) {
+				// Only allow "patient" clicks to close the menu if it's open.
+				// If they clicked within 500ms of the menu opening, keep it open.
+				setStickIfOpen(true);
+				stickIfOpenTimeout.start(PATIENT_CLICK_THRESHOLD, () => {
+					setStickIfOpen(false);
+				});
+			} else if (!open) {
+				stickIfOpenTimeout.clear();
 				setStickIfOpen(false);
-			});
-		} else if (!open) {
-			stickIfOpenTimeout.clear();
-			setStickIfOpen(false);
-		}
-	}, [open, openReason, stickIfOpenTimeout]);
+			}
+		});
+	});
 
 	return stickIfOpen;
 }

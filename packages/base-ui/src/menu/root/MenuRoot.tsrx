@@ -3,7 +3,6 @@ import * as React from 'octane';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { useId } from '@octanejs/base-ui-utils/useId';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useRefWithInit } from '@octanejs/base-ui-utils/useRefWithInit';
 import { EMPTY_ARRAY, EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import {
@@ -215,7 +214,7 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 		}
 
 		const clearSeededInstantType = () => {
-			if (store.state.instantType === seededInstantType) {
+			if (store.select('instantType') === seededInstantType) {
 				store.set('instantType', undefined);
 			}
 		};
@@ -249,9 +248,9 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 		return () => {
 			abortController.abort();
 		};
-	}, [seededInstantType, open, transitionStatus, runOnceAnimationsFinish, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (contextMenuContext && !parentMenuRootContext) {
 			// This is a context menu root.
 			// It doesn't support detached triggers yet, so we have to sync the parent context manually.
@@ -269,13 +268,7 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 				floatingParentNodeId: floatingParentNodeIdFromContext,
 			});
 		}
-	}, [
-		contextMenuContext,
-		parentMenuRootContext,
-		floatingNodeIdFromContext,
-		floatingParentNodeIdFromContext,
-		store,
-	]);
+	});
 
 	React.useEffect(() => {
 		if (!open) {
@@ -298,13 +291,13 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 		allowOutsidePressDismissalTimeout.start(500, () => {
 			allowOutsidePressDismissalRef.current = true;
 		});
-	}, [allowOutsidePressDismissalTimeout, open, parent.type]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!open && !hoverEnabled) {
 			store.set('hoverEnabled', true);
 		}
-	}, [open, hoverEnabled, store]);
+	});
 
 	const setOpen = useStableCallback(
 		(
@@ -426,7 +419,7 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 	// Registered in a layout effect (not a passive one) so `setOpen` emits from imperative
 	// `MenuHandle.open()` calls made in the same commit this root mounts — e.g. from another layout
 	// effect during a route-transition handoff — are received instead of being silently dropped.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const handleSetOpenEvent = ({
 			open: nextOpen,
 			eventDetails,
@@ -440,28 +433,25 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 		return () => {
 			floatingEvents?.off('setOpen', handleSetOpenEvent);
 		};
-	}, [floatingEvents, setOpen]);
+	});
 
 	const handleImperativeClose = React.useCallback(() => {
 		store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction));
 	}, [store]);
 
-	React.useImperativeHandle(
-		actionsRef,
-		() => ({ unmount: forceUnmount, close: handleImperativeClose }),
-		[forceUnmount, handleImperativeClose],
-	);
+	React.useImperativeHandle(actionsRef, () => ({
+		unmount: forceUnmount,
+		close: handleImperativeClose,
+	}));
 
 	let ctx: ContextMenuRootContext | undefined;
 	if (parent.type === 'context-menu') {
 		ctx = parent.context;
 	}
 
-	React.useImperativeHandle<HTMLElement | null>(ctx?.positionerRef, () => positionerElement, [
-		positionerElement,
-	]);
+	React.useImperativeHandle<HTMLElement | null>(ctx?.positionerRef, () => positionerElement);
 
-	React.useImperativeHandle(ctx?.actionsRef, () => ({ setOpen }), [setOpen]);
+	React.useImperativeHandle(ctx?.actionsRef, () => ({ setOpen }));
 
 	const dismiss = useDismiss(floatingRootContext, {
 		enabled: !disabled,

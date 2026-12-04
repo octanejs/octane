@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useTimeout } from '@octanejs/base-ui-utils/useTimeout';
 import { FloatingNode } from '../../floating-ui-react';
 import { MenuPositionerContext } from './MenuPositionerContext';
@@ -157,7 +156,7 @@ export const MenuPositioner = function MenuPositioner(
 		return () => {
 			floatingTreeRoot.events.off('menuopenchange', onMenuOpenChange);
 		};
-	}, [store, floatingTreeRoot.events, floatingNodeId]);
+	});
 
 	React.useEffect(() => {
 		if (store.select('floatingParentNodeId') == null) {
@@ -178,7 +177,7 @@ export const MenuPositioner = function MenuPositioner(
 		return () => {
 			floatingTreeRoot.events.off('menuopenchange', onParentClose);
 		};
-	}, [floatingTreeRoot.events, store]);
+	});
 
 	const closeTimeout = useTimeout();
 
@@ -187,7 +186,7 @@ export const MenuPositioner = function MenuPositioner(
 		if (!open) {
 			closeTimeout.clear();
 		}
-	}, [open, closeTimeout]);
+	});
 
 	// Close unrelated child submenus when hovering a different item in the parent menu.
 	React.useEffect(() => {
@@ -219,7 +218,7 @@ export const MenuPositioner = function MenuPositioner(
 		return () => {
 			floatingTreeRoot.events.off('itemhover', onItemHover);
 		};
-	}, [floatingTreeRoot.events, open, triggerElement, store, closeTimeout]);
+	});
 
 	React.useEffect(() => {
 		const eventDetails: MenuOpenEventDetails = {
@@ -230,10 +229,10 @@ export const MenuPositioner = function MenuPositioner(
 		};
 
 		floatingTreeRoot.events.emit('menuopenchange', eventDetails);
-	}, [floatingTreeRoot.events, open, store, floatingNodeId, floatingParentNodeId]);
+	});
 
 	// Keep positioner transition behavior aligned with Popover when switching detached triggers.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const currentTrigger = domReference;
 		const previousTrigger = previousTriggerRef.current;
 
@@ -255,7 +254,7 @@ export const MenuPositioner = function MenuPositioner(
 		}
 
 		return undefined;
-	}, [domReference, runOnceAnimationsFinish, store]);
+	});
 
 	const state: MenuPositionerState = {
 		open,
