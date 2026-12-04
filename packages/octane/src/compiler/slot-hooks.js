@@ -1165,6 +1165,13 @@ function walk(node, owner, st) {
 					? { pos: argument.start, end: argument.end, text: deps }
 					: { pos: node.end - 1, text: `${strongCallSeparator(node, st)}${deps}` },
 			);
+			if (node._octaneNativeInferredMemo === true) {
+				st.edits.push({
+					pos: node.callee.start,
+					end: node.callee.end,
+					text: requireParallelHelper(st, 'nativePuMemo'),
+				});
+			}
 		}
 		if (
 			!st.manualSlots &&
