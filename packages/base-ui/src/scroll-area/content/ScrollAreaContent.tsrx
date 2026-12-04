@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { BaseUIComponentProps } from '../../internals/types';
 import { useScrollAreaViewportContext } from '../viewport/ScrollAreaViewportContext';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -27,7 +26,7 @@ export const ScrollAreaContent = function ScrollAreaContent(
 
 	const contentWrapperRef = React.useRef<HTMLDivElement | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (typeof ResizeObserver === 'undefined') {
 			return undefined;
 		}
@@ -43,7 +42,7 @@ export const ScrollAreaContent = function ScrollAreaContent(
 		return () => {
 			resizeObserver.disconnect();
 		};
-	}, [computeThumbPosition]);
+	});
 
 	const element = useRenderElement('div', componentProps, {
 		ref: [forwardedRef, contentWrapperRef],
