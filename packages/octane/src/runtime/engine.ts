@@ -5933,6 +5933,7 @@ export function makeRoot(
 		transaction: null,
 		disposed: false,
 		spareOps: [],
+		hasNativePublication: false,
 	};
 	idState.renderOwner = renderOwner;
 	const renderResolved = (
@@ -6388,8 +6389,11 @@ export function makeRoot(
 				// An unresolved wakeable may retain its ping indefinitely. Leave it
 				// only the disposed owner token, not a tree, hydration closure or props.
 				idState.signalState?.opaqueKeys?.clear();
-				if (COMMIT_WORK && NATIVE_READ_PUBLICATIONS)
-					NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
+				if (NATIVE_READ_DRIVER) {
+					renderOwner.hasNativePublication = false;
+					if (COMMIT_WORK && NATIVE_READ_PUBLICATIONS)
+						NATIVE_READ_PUBLICATIONS.clearDeferredRefs(renderOwner);
+				}
 				renderOwner.current = null;
 				renderOwner.retry = noop;
 				renderOwner.adopt = undefined;

@@ -349,7 +349,8 @@ export function stopScopeEffects(ring: EffectNode): void {
 
 // Below `derivedRefresh` so writable-only bundles fold ScopedNode queue access.
 function enqueue(work: ScopedNode | SignalObserver): void {
-	if (derivedRefresh && !(work.flags & REACTIVE_OBSERVER)) {
+	if (!(work.flags & REACTIVE_OBSERVER)) {
+		if (!derivedRefresh) return;
 		const node = work as ScopedNode;
 		if (getNodeQueuedAt(node) !== 0) return;
 		queue[queueLength] = node;
@@ -363,7 +364,8 @@ function enqueue(work: ScopedNode | SignalObserver): void {
 }
 
 function dequeue(work: ScopedNode | SignalObserver): void {
-	if (derivedRefresh && !(work.flags & REACTIVE_OBSERVER)) {
+	if (!(work.flags & REACTIVE_OBSERVER)) {
+		if (!derivedRefresh) return;
 		const node = work as ScopedNode;
 		const at = getNodeQueuedAt(node);
 		if (at === 0) return;

@@ -3716,5 +3716,73 @@ export async function run(container) {
 		);
 		expect(await run(transitionChunk)).toBe('transition-root');
 		expect(transitionRetained.has('frontierRootMount')).toBe(true);
+
+		// 4. Writable-only signal$ (derivedRefresh === null) inside startTransition
+		// releases pending ScopedNode shadows without corrupting the observer queue,
+		// and preserves root native publication tracking across a render before
+		// COMMIT_WORK activates.
+		const { chunk: pendingWritableChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useEffect, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(1);
+const log = [];
+let lateRenders = 0;
+function LateEffect() @{
+	const rev = ++lateRenders;
+	useEffect(() => {
+		log.push('effect:' + rev);
+	}, []);
+	<em>{'late'}</em>
+}
+function Toggle() @{
+	const [show, setShow] = useState(false);
+	<div>
+		<button id="show" onClick={() => setShow(true)}>{'show'}</button>
+		@if (show) {
+			<LateEffect />
+		}
+	</div>
+}
+function App() @{
+	<div>
+		<span id="val">{String(count$.get()) as string}</span>
+		<Toggle />
+	</div>
+}
+export async function run(container) {
+	log.length = 0;
+	lateRenders = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const initial = container.querySelector('#val')?.textContent;
+		startTransition(() => {
+			count$.set(2);
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		const afterTransition = container.querySelector('#val')?.textContent;
+		flushSync(() => container.querySelector('#show').click());
+		// Advance the root generation before passive effects flush so the stamped
+		// publication rejects the stale effect and re-renders LateEffect.
+		count$.set(3);
+		root.render(App);
+		await new Promise((r) => setTimeout(r, 30));
+		return {
+			initial,
+			afterTransition,
+			afterSync: container.querySelector('#val')?.textContent,
+			log: [...log],
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(pendingWritableChunk)).toEqual({
+			initial: '1',
+			afterTransition: '2',
+			afterSync: '3',
+			log: ['effect:2'],
+		});
 	});
 });

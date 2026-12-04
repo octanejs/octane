@@ -240,7 +240,6 @@ interface UnpublishedRef {
 
 export interface NativeReadPublications {
 	stampPublication(owner: PublicationOwner, queues: readonly (readonly object[])[]): void;
-	hasPublication(owner: PublicationOwner): boolean;
 	stampQueuedPublication(owner: PublicationOwner, entry: object): void;
 	publicationCurrent(entry: object): boolean;
 	deferRef(entry: object, target: object, ref: unknown): void;
@@ -269,9 +268,6 @@ export function createNativeReadPublications(
 			const publication: Publication = { owner, generation: owner.generation };
 			ownerPublications.set(owner, publication);
 			for (const queue of queues) for (const entry of queue) publications.set(entry, publication);
-		},
-		hasPublication(owner) {
-			return ownerPublications.has(owner);
 		},
 		stampQueuedPublication(owner, entry) {
 			const publication = ownerPublications.get(owner);

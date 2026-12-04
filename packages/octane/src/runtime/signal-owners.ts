@@ -1322,16 +1322,14 @@ export function acceptNativeCapture(
 ): boolean {
 	if (!NATIVE_READ_DRIVER) return false;
 	const native = NATIVE_READ_DRIVER.acceptCapture(capture);
-	if (!COMMIT_WORK || owner === undefined) return false;
+	if (owner === undefined) return false;
+	if (native) owner.hasNativePublication = true;
+	if (!COMMIT_WORK) return false;
 	const replays =
 		replayRootRefs && REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS
 			? NATIVE_READ_PUBLICATIONS.replayDeferredRefs(capture, owner)
 			: false;
-	if (
-		native ||
-		replays ||
-		(NATIVE_READ_PUBLICATIONS ? NATIVE_READ_PUBLICATIONS.hasPublication(owner) : false)
-	) {
+	if (native || replays || owner.hasNativePublication) {
 		ensureNativeReadPublications().stampPublication(owner, [
 			capture.effects[INSERTION],
 			capture.effects[LAYOUT],
