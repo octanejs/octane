@@ -6,6 +6,7 @@
 import {
 	DEFERRED_LAYOUT_DRIVER,
 	NATIVE_ADOPTION_RELEASES,
+	STORE_SYNC_ENABLED,
 	scheduleNativeRead,
 	EFFECT_BODY_DEPTH,
 	REF_CALLBACK_DEPTH,
@@ -50,6 +51,10 @@ import type {
 import {
 	drainPassivePhase,
 	schedulePassiveFlush,
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
 	NATIVE_READ_DRIVER,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
@@ -220,6 +225,7 @@ export function renderWritesForbidden(): boolean {
  * Real apps should not call this; rely on the normal post-paint scheduler.
  */
 export function drainPassiveEffects(): void {
+	if (!PASSIVE_EFFECTS) return;
 	// Cancel any scheduler-side passive drain that hadn't fired yet — we're
 	// about to drain inline.
 	passiveScheduled = false;
@@ -245,16 +251,14 @@ export function hasScheduledWork(): boolean {
 	return (
 		QUEUE.length > 0 ||
 		ROOT_RENDER_TRANSACTIONS.length > 0 ||
-		(LAYOUT_SNAPSHOT_DRIVER !== null && LAYOUT_SNAPSHOT_DRIVER.pending !== null) ||
+		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false) ||
 		(FRAME_SNAPSHOT_DRIVER ? FRAME_SNAPSHOT_DRIVER.pending !== null : false) ||
 		(TRANSITION_ROOT_DRIVER ? PENDING_SIGNAL_PROMOTIONS !== null : false) ||
-		effectEventQueue.length > 0 ||
-		effectEventCommitActions.length > 0 ||
-		effectQueues[INSERTION].length > 0 ||
-		effectQueues[LAYOUT].length > 0 ||
-		effectQueues[PASSIVE].length > 0 ||
-		pendingPassiveUnmounts.length > 0 ||
-		storeSyncQueue.length > 0 ||
+		(EFFECT_EVENT_UPDATES_USED && effectEventQueue.length > 0) ||
+		(EFFECT_EVENT_ACTIONS_USED && effectEventCommitActions.length > 0) ||
+		(MUTATION_EFFECTS && (effectQueues[INSERTION].length > 0 || effectQueues[LAYOUT].length > 0)) ||
+		(PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) ||
+		(STORE_SYNC_ENABLED && storeSyncQueue.length > 0) ||
 		(hydrationStarted ? NATIVE_ADOPTION_RELEASES !== null : false) ||
 		hasControlledSyncs()
 	);

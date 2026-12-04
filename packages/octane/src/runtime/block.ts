@@ -54,7 +54,9 @@ import {
 	registerRootOptions,
 	SIGNAL_BINDINGS_ENABLED,
 	EFFECT_HOOKS,
-	installCommitWork,
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	installEffectEventActions,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
@@ -553,7 +555,7 @@ export function enqueueEffectEventUpdate(entry: PendingEffectEvent): void {
 export function enqueueEffectEventCommitAction(action: EffectEventCommitAction): void {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileQueueWork(action);
-	installCommitWork();
+	installEffectEventActions();
 	(WIP_CAPTURE !== null ? WIP_CAPTURE.eventActions : EFFECT_EVENT_ACTION_TARGET).push(action);
 }
 
@@ -1257,13 +1259,13 @@ function unmountScope(scope: Scope, detachDom: boolean = true): void {
 			slot.cleanup = undefined;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileQueueCleanup(cleanup, slot.phase === PASSIVE ? TEARDOWN_BLOCK : scope);
-			if (slot.phase === PASSIVE) {
+			if (PASSIVE_EFFECTS && slot.phase === PASSIVE) {
 				pendingPassiveUnmounts.push(cleanup, TEARDOWN_HANDLER, TEARDOWN_BLOCK);
 				// Arm the post-paint drain for unmounts OUTSIDE a commit
 				// (root.unmount()); a commit-driven unmount would re-arm in
 				// commitEffects anyway, deduped by the flag.
 				if (!passiveScheduled) schedulePassiveFlush();
-			} else {
+			} else if (MUTATION_EFFECTS) {
 				try {
 					runEffectCleanupCallback(cleanup, slot.phase, scope);
 				} catch (err) {

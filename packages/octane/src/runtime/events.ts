@@ -36,6 +36,7 @@ import {
 	CONTROLLED_RESTORE_DRIVER,
 	SUBMIT_DISPATCH_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
+	PORTAL_EVENTS_USED,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -168,6 +169,10 @@ interface InvalidEventListenerSlot {
 	value: unknown;
 }
 
+// Set directly by evt0/evt1/evt2/evt1e/evt2e/evtN so bundles using only plain
+// function listeners drop isHandlerBundle and the bundle-argument switch.
+let HANDLER_BUNDLES_USED = false;
+
 export type EventSlot = unknown;
 
 function isHandlerBundle(slot: EventSlot): slot is HandlerBundle {
@@ -218,7 +223,7 @@ function isInvalidEventListenerSlot(slot: unknown): slot is InvalidEventListener
 
 /** True only for a slot the delegated dispatcher can actually invoke. */
 export function isUsableEventSlot(slot: EventSlot): boolean {
-	return typeof slot === 'function' || isHandlerBundle(slot);
+	return typeof slot === 'function' || (HANDLER_BUNDLES_USED && isHandlerBundle(slot));
 }
 
 // ---------------------------------------------------------------------------
@@ -314,6 +319,7 @@ function publishEventOwner(next: any[]): void {
 // journal the slot (see its ROOT_DISCARD_STAMP case) or publish authority
 // (signalOwnerUse over-approximates its owner check).
 export function evt0(el: Element, key: string, fn: any): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: EMPTY_ARGS, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -347,6 +353,7 @@ export function evt0u(d: HandlerBundle, fn: any): void {
 		setEventHandler(d.el!);
 }
 export function evt1(el: Element, key: string, fn: any, a0: any): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -381,6 +388,7 @@ export function evt1u(d: HandlerBundle, fn: any, a0: any): void {
 		setEventHandler(d.el!);
 }
 export function evt2(el: Element, key: string, fn: any, a0: any, a1: any): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -419,6 +427,7 @@ export function evt2u(d: HandlerBundle, fn: any, a0: any, a1: any): void {
 // Negative arities preserve the ordinary bundle's exact authored argument list
 // and reuse its field layout, update helpers, journal, and dispatch snapshot.
 export function evt1e(el: Element, key: string, fn: any, a0: any): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -432,6 +441,7 @@ export function evt1e(el: Element, key: string, fn: any, a0: any): HandlerBundle
 	return d;
 }
 export function evt2e(el: Element, key: string, fn: any, a0: any, a1: any): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -445,6 +455,7 @@ export function evt2e(el: Element, key: string, fn: any, a0: any, a1: any): Hand
 	return d;
 }
 export function evtN(el: Element, key: string, fn: any, args: any[]): HandlerBundle {
+	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
 		signalOwnerUse.active ||
@@ -524,14 +535,14 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 	// synchronously redispatching the same Event never inherits an old root epoch.
 	// One public root without portals needs only the epoch; its bubble listener
 	// can build the path once, after native target listeners have run.
-	if (_delegationTargets.size === 1 && portalEventTargetCount === 0) {
+	if (_delegationTargets.size === 1 && (!PORTAL_EVENTS_USED || portalEventTargetCount === 0)) {
 		beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		return;
 	}
 	const path = event.composedPath();
-	if (_delegationTargets.size === 1) {
+	if (PORTAL_EVENTS_USED && _delegationTargets.size === 1) {
 		beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
@@ -547,7 +558,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 				beginBindingEvent(event);
 				if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 				(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
-				if (portalEventTargetCount !== 0) {
+				if (PORTAL_EVENTS_USED && portalEventTargetCount !== 0) {
 					preparePortalEventOwners(path, eventRootEpoch);
 					(event as any)[PORTAL_EVENT_PATH_LENGTH] = path.length;
 				}
@@ -556,6 +567,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 				// It observes this delivery, without starting another one.
 				if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, false);
 				if (
+					PORTAL_EVENTS_USED &&
 					portalEventTargetCount !== 0 &&
 					path.length > ((event as any)[PORTAL_EVENT_PATH_LENGTH] || 0)
 				) {
@@ -603,7 +615,8 @@ export function delegateEvents(eventNames: string[]): void {
 		const name = eventNames[i];
 		if (_delegated.has(name)) continue;
 		registerDelegatedBubble(
-			_delegatedCapture.get(name) ?? createDelegatedEventType(name, delegatedEventFlags(name)),
+			(CAPTURE_DISPATCH ? _delegatedCapture.get(name) : undefined) ??
+				createDelegatedEventType(name, delegatedEventFlags(name)),
 			canSeed,
 		);
 	}
@@ -616,7 +629,8 @@ export function __delegateEvents(eventNames: string[], eventFlags: number[]): vo
 		const name = eventNames[i];
 		if (_delegated.has(name)) continue;
 		registerDelegatedBubble(
-			_delegatedCapture.get(name) ?? createDelegatedEventType(name, eventFlags[i]),
+			(CAPTURE_DISPATCH ? _delegatedCapture.get(name) : undefined) ??
+				createDelegatedEventType(name, eventFlags[i]),
 			canSeed,
 		);
 	}
@@ -633,7 +647,7 @@ function registerDelegatedBubble(type: DelegatedEventType, canSeed: boolean): vo
 	if (canSeed) seedExpando(Element.prototype, '$o' + name);
 	const capture = (type.flags & EVENT_NATIVE_CAPTURE) !== 0;
 	for (const target of _delegationTargets.keys()) {
-		if (capture && _delegatedCapture.has(name)) continue;
+		if (CAPTURE_DISPATCH && capture && _delegatedCapture.has(name)) continue;
 		target.addEventListener(name, dispatchDelegated, delegatedListenerOptions(name, capture));
 		if (!capture) {
 			target.addEventListener(name, dispatchDelegatedCapture, delegatedListenerOptions(name, true));
@@ -718,14 +732,18 @@ export function registerDelegationTarget(target: Node, root = false): void {
 					);
 				}
 			}
-			for (const type of _delegatedCapture.values()) {
-				const name = type.name;
-				if (_delegated.has(name)) continue;
-				target.addEventListener(
-					name,
-					(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
-					delegatedListenerOptions(name, true),
-				);
+			if (CAPTURE_DISPATCH) {
+				for (const type of _delegatedCapture.values()) {
+					const name = type.name;
+					if (_delegated.has(name)) continue;
+					target.addEventListener(
+						name,
+						(type.flags & EVENT_NATIVE_CAPTURE) !== 0
+							? dispatchDelegated
+							: dispatchDelegatedCapture,
+						delegatedListenerOptions(name, true),
+					);
+				}
 			}
 		}
 	}
@@ -751,13 +769,17 @@ export function unregisterDelegationTarget(target: Node, root = false): void {
 				if ((type.flags & EVENT_NATIVE_CAPTURE) === 0)
 					target.removeEventListener(name, dispatchDelegatedCapture, true);
 			}
-			for (const type of _delegatedCapture.values()) {
-				const name = type.name;
-				target.removeEventListener(
-					name,
-					(type.flags & EVENT_NATIVE_CAPTURE) !== 0 ? dispatchDelegated : dispatchDelegatedCapture,
-					true,
-				);
+			if (CAPTURE_DISPATCH) {
+				for (const type of _delegatedCapture.values()) {
+					const name = type.name;
+					target.removeEventListener(
+						name,
+						(type.flags & EVENT_NATIVE_CAPTURE) !== 0
+							? dispatchDelegated
+							: dispatchDelegatedCapture,
+						true,
+					);
+				}
 			}
 		}
 	} else {
@@ -877,7 +899,7 @@ function beginDelegatedPropagation(
 	);
 	// Only emulated bubbling needs to distinguish a native immediate stop before
 	// starting another logical phase. Ordinary browser phases leave it untouched.
-	if (immediate !== null) {
+	if (CAPTURE_DISPATCH && immediate !== null) {
 		frame.immediate = event.stopImmediatePropagation;
 		installPropagationMethod(
 			event,
@@ -905,7 +927,7 @@ function endDelegatedPropagation(
 	frame.currentTarget = null;
 	if (stop === undefined) delete (event as any).stopPropagation;
 	else Object.defineProperty(event, 'stopPropagation', stop);
-	if (immediate !== null) {
+	if (CAPTURE_DISPATCH && immediate !== null) {
 		if (immediate === undefined) delete (event as any).stopImmediatePropagation;
 		else Object.defineProperty(event, 'stopImmediatePropagation', immediate);
 	}
@@ -934,12 +956,12 @@ function snapshotDelegatedSlots(
 	type: DelegatedEventType,
 	capture: boolean,
 ): boolean {
-	const key = capture ? type.captureKey : type.bubbleKey;
+	const key = CAPTURE_DISPATCH && capture ? type.captureKey : type.bubbleKey;
 	// Stamped by the root capture observer when this native delivery began.
 	const epoch = (event as any)[EVENT_ROOT_EPOCH] as number;
 	const suppressDisabled =
 		(type.flags & EVENT_DISABLED_MOUSE) !== 0 ||
-		(!capture && (type.flags & EVENT_DISABLED_ENTER) !== 0);
+		((!CAPTURE_DISPATCH || !capture) && (type.flags & EVENT_DISABLED_ENTER) !== 0);
 	// Only a removed subtree's root carries its stamp (retireEventHostTree), so the
 	// outermost one retired before this delivery retires every path node below it:
 	// React never calls an unmounted component's handlers. A host retiring during
@@ -1106,7 +1128,9 @@ function buildDelegatedPath(event: Event, listener: Node, path = event.composedP
 	const base = output.length;
 	const epoch = (event as any)[EVENT_ROOT_EPOCH] ?? eventRootEpoch;
 	// Portal teardown after capture cannot erase the current event's logical route.
-	const mayHavePortal = portalEventTargetCount !== 0 || epoch !== eventRootEpoch;
+	const mayHavePortal = PORTAL_EVENTS_USED
+		? portalEventTargetCount !== 0 || epoch !== eventRootEpoch
+		: false;
 	const listenerIndex = path.indexOf(listener);
 	if (listenerIndex < 0) return 0;
 	// The usual application has one unchanged public root and no portals. It
@@ -1116,7 +1140,8 @@ function buildDelegatedPath(event: Event, listener: Node, path = event.composedP
 		let i = 0;
 		for (; i < listenerIndex; i++) {
 			const node = eventPathNode(path[i]);
-			if (node === null || (mayHavePortal && node.$$portalParent != null)) break;
+			if (node === null || (PORTAL_EVENTS_USED && mayHavePortal && node.$$portalParent != null))
+				break;
 			output.push(node);
 		}
 		if (i === listenerIndex) return output.length - base;
@@ -1148,7 +1173,7 @@ function buildDelegatedPath(event: Event, listener: Node, path = event.composedP
 			}
 
 			output.push(node);
-			const logicalParent = mayHavePortal ? node.$$portalParent : undefined;
+			const logicalParent = PORTAL_EVENTS_USED && mayHavePortal ? node.$$portalParent : undefined;
 			if (logicalParent != null) {
 				// Use the actual portal container, NOT composedPath's next item:
 				// a direct portal child can be slotted, making that next item a
@@ -1212,7 +1237,7 @@ export function invokeEventSlot(slot: EventSlot, event: Event): void {
 	if (typeof slot === 'function') slot(event);
 	else if (process.env.NODE_ENV !== 'production' && isInvalidEventListenerSlot(slot))
 		invokeInvalidEventListener(`\`${slot.name}\``, slot.value, event);
-	else if (isHandlerBundle(slot)) {
+	else if (HANDLER_BUNDLES_USED && isHandlerBundle(slot)) {
 		const a = slot.args;
 		if (typeof a !== 'number') {
 			switch (a.length) {
@@ -1328,7 +1353,9 @@ function finishCaptureDispatch(event: Event, type: DelegatedEventType): void {
 }
 
 function dispatchDelegated(this: Node, event: Event): void {
-	const type = _delegated.get(event.type) ?? _delegatedCapture.get(event.type);
+	const type =
+		_delegated.get(event.type) ??
+		(CAPTURE_DISPATCH ? _delegatedCapture.get(event.type) : undefined);
 	if (type === undefined) return;
 	const nativeCapture = (type.flags & EVENT_NATIVE_CAPTURE) !== 0;
 	let path = nativeCapture ? prepareDelegatedEvent(event, this) : undefined;
@@ -1365,11 +1392,11 @@ function dispatchDelegated(this: Node, event: Event): void {
 		// Non-bubbling families share one native capture callback. Run the logical
 		// capture queue first, independent of module registration order, and honor
 		// a stop within that phase before starting the emulated bubble queue.
-		if (nativeCapture && (type.flags & EVENT_CAPTURE) !== 0) {
+		if (CAPTURE_DISPATCH && nativeCapture && (type.flags & EVENT_CAPTURE) !== 0) {
 			path ??= event.composedPath();
 			if (dispatchDelegatedCapture.call(this, event, path, type)) return;
 		}
-		if ((type.flags & EVENT_BUBBLE) === 0) return;
+		if (CAPTURE_DISPATCH && (type.flags & EVENT_BUBBLE) === 0) return;
 		// Custom elements receive known nonbubbling events through authored
 		// capture handlers only. They do not install the native target listener
 		// that makes these built-in host events propagate in the bubble queue.
@@ -1442,13 +1469,15 @@ function dispatchDelegatedCapture(
 	this: Node,
 	event: Event,
 	path?: EventTarget[],
-	type = _delegated.get(event.type) ?? _delegatedCapture.get(event.type),
+	type?: DelegatedEventType,
 ): boolean {
 	path ??= prepareDelegatedEvent(event, this);
-	if (type === undefined || (type.flags & EVENT_CAPTURE) === 0) return false;
 	// Root observation above is mandatory; installing the capture body behind
 	// CAPTURE_DISPATCH lets both Vite/Oxc and esbuild drop it without capture handlers.
-	return CAPTURE_DISPATCH ? CAPTURE_DISPATCH(this, event, path, type) : false;
+	if (!CAPTURE_DISPATCH) return false;
+	const resolved = type ?? _delegated.get(event.type) ?? _delegatedCapture.get(event.type);
+	if (resolved === undefined || (resolved.flags & EVENT_CAPTURE) === 0) return false;
+	return CAPTURE_DISPATCH(this, event, path, resolved);
 }
 
 function runCaptureDispatch(

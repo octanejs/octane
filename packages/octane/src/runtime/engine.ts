@@ -149,7 +149,10 @@ import {
 	MANUAL_HOOK_DRIVER,
 	noop,
 	COMMIT_WORK,
-	EFFECT_HOOKS,
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
@@ -454,8 +457,8 @@ export function setLayoutSnapshotTiming(timing: LayoutSnapshotTiming): void {
 let HOLDING_ROOT_COMMITS = false;
 let drainStoreSyncs: typeof drainQueuedStoreSyncs = noop;
 // Set at module load when `useSyncExternalStore` is retained, so bundles
-// without it drop DISCRETE_EVENTS and window.event discrete-flush checks.
-let STORE_SYNC_ENABLED = false;
+// without it drop storeSyncQueue, DISCRETE_EVENTS, and discrete-flush checks.
+export let STORE_SYNC_ENABLED = false;
 
 function storeSyncEntry<T>(entry: T): T {
 	STORE_SYNC_ENABLED = true;
@@ -2037,7 +2040,7 @@ function countNestedUpdate(block: Block, flushed: boolean | undefined): void {
 			rare.updateCount === NESTED_UPDATE_LIMIT + 1 &&
 			EFFECT_COMMIT_DEPTH <= 1 &&
 			CURRENT_EFFECT_PHASE !== PASSIVE &&
-			EFFECT_HOOKS &&
+			PASSIVE_EFFECTS &&
 			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
 		) {
 			HELD_PASSIVE_CHAIN = NESTED_UPDATE_CHAIN_ID;
@@ -3549,7 +3552,7 @@ function vtFlush(
 	const releasePassives = (): void => {
 		if (passivesReleased) return;
 		passivesReleased = true;
-		if (EFFECT_HOOKS && layoutCapture !== null) releaseDeferredPassives(layoutCapture);
+		if (PASSIVE_EFFECTS && layoutCapture !== null) releaseDeferredPassives(layoutCapture);
 	};
 	const update = (): void => {
 		if (updateDone) return;
@@ -3822,7 +3825,7 @@ function vtFlush(
 
 /** Drain pending passive effects ahead of a render pass (see flush()). */
 function drainPassivesBeforeRender(): void {
-	if (EFFECT_HOOKS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) {
+	if (PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.holdPassivesBeforeRender()) return;
 		drainPassiveEffects();
 	}
@@ -4184,7 +4187,7 @@ function ensureDeferredLayoutDriver(): void {
 			holdPassivesBeforeRender() {
 				const capture = COMPLETING_DEFERRED_LAYOUT;
 				if (capture === null) return false;
-				if (EFFECT_HOOKS) captureDeferredPassives(capture);
+				if (PASSIVE_EFFECTS) captureDeferredPassives(capture);
 				return true;
 			},
 			holdsPendingQueue() {
@@ -4266,13 +4269,15 @@ function deferCommitLayout(
 		collectingRefStateUpdates = previousCollecting;
 		for (const ref of refAttachQueue) capture.refs.push(ref);
 		refAttachQueue.length = 0;
-		for (const store of storeSyncQueue) capture.stores.push(store);
-		storeSyncQueue.length = 0;
+		if (STORE_SYNC_ENABLED) {
+			for (const store of storeSyncQueue) capture.stores.push(store);
+			storeSyncQueue.length = 0;
+		}
 		if (hydrationStarted && NATIVE_ADOPTION_RELEASES !== null) {
 			for (const adoption of NATIVE_ADOPTION_RELEASES) capture.adoptions.push(adoption);
 			NATIVE_ADOPTION_RELEASES = null;
 		}
-		if (EFFECT_HOOKS) captureDeferredPassives(capture);
+		if (PASSIVE_EFFECTS) captureDeferredPassives(capture);
 	}
 }
 
@@ -4308,7 +4313,7 @@ function acceptDeferredRootTransactions(capture: DeferredLayoutCapture): void {
 /** Complete at most once, either after readiness or before interrupting work. */
 function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = false): void {
 	if (capture.completed) {
-		if (EFFECT_HOOKS && interrupted) releaseDeferredPassives(capture);
+		if (PASSIVE_EFFECTS && interrupted) releaseDeferredPassives(capture);
 		return;
 	}
 	try {
@@ -4372,15 +4377,17 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 			capture.commits.length = 0;
 			for (const adoption of capture.adoptions) adoption.release();
 			capture.adoptions.length = 0;
-			const laterStores = storeSyncQueue.splice(0);
-			for (const store of capture.stores) storeSyncQueue.push(store);
-			capture.stores.length = 0;
-			try {
-				drainStoreSyncs(capture.passives);
-			} finally {
-				for (const store of laterStores) storeSyncQueue.push(store);
+			if (STORE_SYNC_ENABLED) {
+				const laterStores = storeSyncQueue.splice(0);
+				for (const store of capture.stores) storeSyncQueue.push(store);
+				capture.stores.length = 0;
+				try {
+					drainStoreSyncs(capture.passives);
+				} finally {
+					for (const store of laterStores) storeSyncQueue.push(store);
+				}
 			}
-			if (EFFECT_HOOKS && interrupted) restoreDeferredPassives(capture);
+			if (PASSIVE_EFFECTS && interrupted) restoreDeferredPassives(capture);
 			if (
 				QUEUE.length > 0 ||
 				ROOT_RENDER_TRANSACTIONS.length > 0 ||
@@ -4400,9 +4407,11 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 				for (const adoption of capture.adoptions) pending.push(adoption);
 				capture.adoptions.length = 0;
 			}
-			for (const store of capture.stores) storeSyncQueue.push(store);
-			capture.stores.length = 0;
-			if (EFFECT_HOOKS) {
+			if (STORE_SYNC_ENABLED) {
+				for (const store of capture.stores) storeSyncQueue.push(store);
+				capture.stores.length = 0;
+			}
+			if (PASSIVE_EFFECTS) {
 				if (capture.retainPassives) captureDeferredPassives(capture);
 				else restoreDeferredPassives(capture);
 			}
@@ -4463,13 +4472,12 @@ export function commitEffects(): void {
 	// whose producers are all absent drops the drains below.
 	if (
 		!COMMIT_WORK ||
-		(effectEventQueue.length === 0 &&
-			effectEventCommitActions.length === 0 &&
-			effectQueues[INSERTION].length === 0 &&
-			effectQueues[LAYOUT].length === 0 &&
-			refDetachQueue.length === 0 &&
-			refAttachQueue.length === 0 &&
-			storeSyncQueue.length === 0 &&
+		((!EFFECT_EVENT_UPDATES_USED || effectEventQueue.length === 0) &&
+			(!EFFECT_EVENT_ACTIONS_USED || effectEventCommitActions.length === 0) &&
+			(!MUTATION_EFFECTS ||
+				(effectQueues[INSERTION].length === 0 && effectQueues[LAYOUT].length === 0)) &&
+			(!REF_ATTACH_DRIVER || (refDetachQueue.length === 0 && refAttachQueue.length === 0)) &&
+			(!STORE_SYNC_ENABLED || storeSyncQueue.length === 0) &&
 			activeFragments.size === 0 &&
 			!hasControlledSyncs() &&
 			(!hydrationStarted || NATIVE_ADOPTION_RELEASES === null))
@@ -4495,11 +4503,12 @@ export function commitEffects(): void {
 		}
 		if (
 			DEFERRED_LAYOUT_DRIVER &&
+			PASSIVE_EFFECTS &&
 			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)
 		)
 			DEFERRED_LAYOUT_DRIVER.beforeCommit();
 		if (
-			EFFECT_HOOKS &&
+			PASSIVE_EFFECTS &&
 			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0) &&
 			!passiveScheduled
 		) {
@@ -4530,11 +4539,11 @@ export function commitEffects(): void {
 		// React publishes every Effect Event body before any insertion/layout effect
 		// can call an already-registered wrapper. Entries from failed or suspended
 		// renders are filtered by their block's completed render version.
-		drainEffectEventUpdates();
+		if (EFFECT_EVENT_UPDATES_USED) drainEffectEventUpdates();
 		// Activity visible→hidden work is transactionally deferred until the event
 		// bodies above publish. Its layout cleanup therefore sees the fresh body while
 		// the preserved DOM range is still connected, then the action hides that range.
-		const caughtReports = drainEffectEventCommitActions();
+		const caughtReports = EFFECT_EVENT_ACTIONS_USED ? drainEffectEventCommitActions() : null;
 		// Controlled-form commit work FIRST: select projections must see the
 		// options this render just built, and the dev missing-onInput check must
 		// see the element's full listener set (see drainControlledSyncs).
@@ -4543,7 +4552,7 @@ export function commitEffects(): void {
 		// merged insertion+layout queues — each scope's insertion destroys, insertion
 		// bodies, then its layout DESTROYS. Layout bodies wait for the layout phase
 		// below; the returned batch carries them across the ref work.
-		const mutationBatch = drainMutationEffects();
+		const mutationBatch = MUTATION_EFFECTS ? drainMutationEffects() : null;
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.defer(mutationBatch, caughtReports))
 			return;
 		// Teardown ref detaches fire before this commit's attaches (mutation → layout),
@@ -4553,16 +4562,17 @@ export function commitEffects(): void {
 		// Layout phase (React's commitLayoutEffects): bodies only — every layout
 		// cleanup already fired in the mutation walk, ref attaches just landed, so a
 		// layout body sees populated refs and connected DOM.
-		if (mutationBatch !== null) runLayoutEffects(mutationBatch);
-		if (caughtReports !== null) publishInlineCaughtErrorReports(caughtReports);
+		if (MUTATION_EFFECTS && mutationBatch !== null) runLayoutEffects(mutationBatch);
+		if (EFFECT_EVENT_ACTIONS_USED && caughtReports !== null)
+			publishInlineCaughtErrorReports(caughtReports);
 		if (hydrationStarted) HYDRATION_DRIVER!.releaseNativeAdoptions();
 		// After layout effects (so a sibling layout effect that mutates+notifies the
 		// store has already run), reconcile each uSES consumer's committed snapshot
 		// against the store and re-render any that tore. Mirrors React draining its
 		// store-consistency checks right after commitLayoutEffects.
-		drainStoreSyncs();
+		if (STORE_SYNC_ENABLED) drainStoreSyncs();
 		if (
-			EFFECT_HOOKS &&
+			PASSIVE_EFFECTS &&
 			(effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0) &&
 			!passiveScheduled
 		) {

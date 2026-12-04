@@ -232,6 +232,22 @@ const PHASE4B_OPTIONAL_DECLARATIONS = [
 	{ name: 'drainCommitRefs', source: 'runtime/engine.ts' },
 	{ name: 'finishEffectCommit', source: 'runtime/engine.ts' },
 ];
+const PHASE5A_OPTIONAL_DECLARATIONS = [
+	{ name: 'drainRegisteredPassivePhase', source: 'runtime/engine.ts' },
+	{ name: 'drainRegisteredPassiveUnmounts', source: 'runtime/effects.ts' },
+	{ name: 'scheduleRegisteredPassiveFlush', source: 'runtime/effects.ts' },
+	{ name: 'flushPassivePostPaint', source: 'runtime/effects.ts' },
+	{ name: 'schedulePostPaint', source: 'runtime/effects.ts' },
+	{ name: 'drainPostPaint', source: 'runtime/effects.ts' },
+	{ name: 'cancelPostPaint', source: 'runtime/effects.ts' },
+	{ name: 'initPostAfterPaint', source: 'runtime/effects.ts' },
+	{ name: 'runRegisteredLayoutEffects', source: 'runtime/effects.ts' },
+	{ name: 'isHandlerBundle', source: 'runtime/events.ts' },
+	{ name: 'prepareRegisteredPortalEventOwners', source: 'runtime/events.ts' },
+	{ name: 'PORTAL_EVENT_PATH_LENGTH', source: 'runtime/events.ts' },
+	{ name: '_delegatedCapture', source: 'runtime/events.ts' },
+	{ name: 'finishCaptureDispatch', source: 'runtime/events.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -260,6 +276,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE3B_OPTIONAL_DECLARATIONS,
 		...PHASE4A_OPTIONAL_DECLARATIONS,
 		...PHASE4B_OPTIONAL_DECLARATIONS,
+		...PHASE5A_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -2825,5 +2842,183 @@ export function run(container) {
 		expect(interactiveRetained.has('commitQueuedBag')).toBe(true);
 		expect(interactiveRetained.has('findTryHandler')).toBe(false);
 		expect(interactiveRetained.has('resolveTeardownHandler')).toBe(false);
+	});
+
+	it('splits layout vs passive effect drivers, drops unused commit sub-queues, and omits capture/portal/bundle event paths until used', async () => {
+		// 1. Layout-only app with plain function click handler drops passive/post-paint,
+		// commit-action/effect-event/store-sync, capture, portal-event, and handler-bundle paths.
+		const { retained: layoutRetained, chunk: layoutChunk } = await buildApp(
+			`import { createRoot, flushSync, useLayoutEffect, useState } from 'octane';
+const log = [];
+function App() @{
+	const [n, setN] = useState(0);
+	useLayoutEffect(() => {
+		log.push('layout:' + n);
+		return () => log.push('cleanup:' + n);
+	}, [n]);
+	const inc = () => setN((v) => v + 1);
+	<button type="button" onClick={inc}>{String(n) as string}</button>
+}
+export function run(container) {
+	log.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		flushSync(() => container.querySelector('button').click());
+		const text = container.textContent;
+		root.unmount();
+		return { text, log: [...log] };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(layoutChunk)).toEqual({
+			text: '1',
+			log: ['layout:0', 'cleanup:0', 'layout:1', 'cleanup:1'],
+		});
+		expect(layoutRetained.has('drainRegisteredMutationEffects')).toBe(true);
+		expect(layoutRetained.has('runRegisteredLayoutEffects')).toBe(true);
+		for (const name of [
+			'drainRegisteredPassivePhase',
+			'drainRegisteredPassiveUnmounts',
+			'scheduleRegisteredPassiveFlush',
+			'flushPassivePostPaint',
+			'schedulePostPaint',
+			'drainPostPaint',
+			'cancelPostPaint',
+			'initPostAfterPaint',
+			'drainEffectEventCommitActions',
+			'drainQueuedEffectEventUpdates',
+			'drainQueuedStoreSyncs',
+			'stopImmediateNativePropagation',
+			'prepareRegisteredPortalEventOwners',
+			'PORTAL_EVENT_PATH_LENGTH',
+			'_delegatedCapture',
+			'runCaptureDispatch',
+			'finishCaptureDispatch',
+			'isHandlerBundle',
+		]) {
+			expect(layoutRetained.has(name), `layout-only app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Passive-only app drops mutation/layout drains and unused event paths while
+		// still running useEffect setup + cleanup.
+		const { retained: passiveRetained, chunk: passiveChunk } = await buildApp(
+			`import { createRoot, flushSync, useEffect, useState } from 'octane';
+import { drainPassiveEffects } from 'octane/internal/client';
+const log = [];
+function App() @{
+	const [n, setN] = useState(0);
+	useEffect(() => {
+		log.push('passive:' + n);
+		return () => log.push('cleanup:' + n);
+	}, [n]);
+	const inc = () => setN((v) => v + 1);
+	<button type="button" onClick={inc}>{String(n) as string}</button>
+}
+export function run(container) {
+	log.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		drainPassiveEffects();
+		flushSync(() => container.querySelector('button').click());
+		drainPassiveEffects();
+		const text = container.textContent;
+		root.unmount();
+		return { text, log: [...log] };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(passiveChunk)).toEqual({
+			text: '1',
+			log: ['passive:0', 'cleanup:0', 'passive:1', 'cleanup:1'],
+		});
+		expect(passiveRetained.has('drainRegisteredPassivePhase')).toBe(true);
+		expect(passiveRetained.has('drainRegisteredPassiveUnmounts')).toBe(true);
+		expect(passiveRetained.has('scheduleRegisteredPassiveFlush')).toBe(true);
+		for (const name of [
+			'drainRegisteredMutationEffects',
+			'runRegisteredLayoutEffects',
+			'drainEffectEventCommitActions',
+			'drainQueuedEffectEventUpdates',
+			'drainQueuedStoreSyncs',
+			'stopImmediateNativePropagation',
+			'prepareRegisteredPortalEventOwners',
+			'PORTAL_EVENT_PATH_LENGTH',
+			'_delegatedCapture',
+			'runCaptureDispatch',
+			'finishCaptureDispatch',
+			'isHandlerBundle',
+		]) {
+			expect(passiveRetained.has(name), `passive-only app should drop ${name}`).toBe(false);
+		}
+
+		// 3. App using capture, portals, lifted handler bundles, and useEffectEvent retains
+		// those paths and preserves full React semantics.
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { createPortal, createRoot, flushSync, useEffectEvent, useLayoutEffect, useState } from 'octane';
+const trace = [];
+function App(props) @{
+	const [count, setCount] = useState(0);
+	const readCount = useEffectEvent(() => count);
+	useLayoutEffect(() => {
+		trace.push('ev:' + readCount());
+	}, [props.tick]);
+	const handleBump = (n) => {
+		props.onBump(n);
+		setCount((c) => c + 1);
+	};
+	<div
+		onClickCapture={() => trace.push('capture')}
+		onClick={() => trace.push('bubble')}
+	>
+		<button id="bump" type="button" onClick={() => handleBump(count)}>
+			{String(count) as string}
+		</button>
+		{createPortal(
+			<button id="portal-btn" type="button" onClick={() => trace.push('portal:' + count)}>
+				{'portal'}
+			</button>,
+			props.portalHost,
+		)}
+	</div>
+}
+export function run(container) {
+	trace.length = 0;
+	const portalHost = document.createElement('div');
+	document.body.appendChild(portalHost);
+	const root = createRoot(container);
+	try {
+		const onBump = (n) => trace.push('bump:' + n);
+		flushSync(() => root.render(App, { tick: 0, portalHost, onBump }));
+		flushSync(() => container.querySelector('#bump').click());
+		flushSync(() => root.render(App, { tick: 1, portalHost, onBump }));
+		flushSync(() => portalHost.querySelector('#portal-btn').click());
+		return [...trace];
+	} finally {
+		root.unmount();
+		portalHost.remove();
+	}
+}`,
+		);
+		expect(await run(fullChunk)).toEqual([
+			'ev:0',
+			'capture',
+			'bump:0',
+			'bubble',
+			'ev:1',
+			'capture',
+			'portal:1',
+			'bubble',
+		]);
+		expect(fullRetained.has('runCaptureDispatch')).toBe(true);
+		expect(fullRetained.has('stopImmediateNativePropagation')).toBe(true);
+		expect(fullRetained.has('prepareRegisteredPortalEventOwners')).toBe(true);
+		expect(fullRetained.has('isHandlerBundle')).toBe(true);
+		expect(fullRetained.has('drainQueuedEffectEventUpdates')).toBe(true);
 	});
 });

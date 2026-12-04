@@ -115,15 +115,14 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_HOOK_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
-	runLayoutEffects,
 	schedulePassiveFlush,
-	installEffectDrivers,
 	NATIVE_READ_DRIVER,
 	activityInsertionEffectCreated,
-	noop,
 	MEMO_BAIL,
 	SIGNAL_BINDINGS_ENABLED,
 	EFFECT_HOOKS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
 	PRESENTATION_HYDRATION_DRIVER,
 	ensureHydrationSuspense,
 	registerRootOptions,
@@ -679,13 +678,18 @@ export function renderBlockInner(block: Block): true | undefined {
 	const prevEffectReached = CURRENT_EFFECT_REACHED;
 	const prevWarmEpisode = CURRENT_WARM_EPISODE;
 	const warmPlanCheckpoint = ACTIVE_WARM_PLANS.length;
-	const prevEffectEventTarget = EFFECT_EVENT_RENDER_TARGET;
-	const prevEffectEventActionTarget = EFFECT_EVENT_ACTION_TARGET;
+	const prevEffectEventTarget = EFFECT_EVENT_UPDATES_USED ? EFFECT_EVENT_RENDER_TARGET : null;
+	const prevEffectEventActionTarget = EFFECT_EVENT_ACTIONS_USED ? EFFECT_EVENT_ACTION_TARGET : null;
 	const entryCapture = WIP_CAPTURE;
-	const effectEventTarget = entryCapture?.events ?? prevEffectEventTarget;
-	const effectEventActionTarget = entryCapture?.eventActions ?? prevEffectEventActionTarget;
-	const effectEventCheckpoint = effectEventTarget.length;
-	const effectEventActionCheckpoint = effectEventActionTarget.length;
+	const effectEventTarget = EFFECT_EVENT_UPDATES_USED
+		? (entryCapture?.events ?? prevEffectEventTarget!)
+		: null;
+	const effectEventActionTarget = EFFECT_EVENT_ACTIONS_USED
+		? (entryCapture?.eventActions ?? prevEffectEventActionTarget!)
+		: null;
+	const effectEventCheckpoint = effectEventTarget !== null ? effectEventTarget.length : 0;
+	const effectEventActionCheckpoint =
+		effectEventActionTarget !== null ? effectEventActionTarget.length : 0;
 	CURRENT_SCOPE = block;
 	CURRENT_BLOCK = block;
 	CURRENT_EFFECT_RENDER_VERSION =
@@ -718,8 +722,8 @@ export function renderBlockInner(block: Block): true | undefined {
 		CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
 	}
 	(block as any).__warmEpisode = CURRENT_WARM_EPISODE;
-	EFFECT_EVENT_RENDER_TARGET = effectEventTarget;
-	EFFECT_EVENT_ACTION_TARGET = effectEventActionTarget;
+	if (effectEventTarget !== null) EFFECT_EVENT_RENDER_TARGET = effectEventTarget;
+	if (effectEventActionTarget !== null) EFFECT_EVENT_ACTION_TARGET = effectEventActionTarget;
 	// A Suspense replay that reaches a Block with an update queued since the
 	// suspended attempt renders new inputs: that update, and the props it passes
 	// down. Render the subtree as the ordinary update the scheduler would have run
@@ -911,14 +915,24 @@ export function renderBlockInner(block: Block): true | undefined {
 				invalidateRender(block, owner);
 			}
 			if (CAPTURE_DRIVER && entryCapture === null && WIP_CAPTURE !== null) {
-				WIP_CAPTURE.events.length = 0;
-				WIP_CAPTURE.eventActions.length = 0;
+				if (EFFECT_EVENT_UPDATES_USED) WIP_CAPTURE.events.length = 0;
+				if (EFFECT_EVENT_ACTIONS_USED) WIP_CAPTURE.eventActions.length = 0;
 			}
-			effectEventTarget.length = effectEventCheckpoint;
-			effectEventActionTarget.length = effectEventActionCheckpoint;
+			if (EFFECT_EVENT_UPDATES_USED) {
+				(effectEventTarget ?? entryCapture?.events ?? EFFECT_EVENT_RENDER_TARGET).length =
+					effectEventCheckpoint;
+			}
+			if (EFFECT_EVENT_ACTIONS_USED) {
+				(
+					effectEventActionTarget ??
+					entryCapture?.eventActions ??
+					EFFECT_EVENT_ACTION_TARGET
+				).length = effectEventActionCheckpoint;
+			}
 		}
-		EFFECT_EVENT_RENDER_TARGET = prevEffectEventTarget;
-		EFFECT_EVENT_ACTION_TARGET = prevEffectEventActionTarget;
+		if (prevEffectEventTarget !== null) EFFECT_EVENT_RENDER_TARGET = prevEffectEventTarget;
+		if (prevEffectEventActionTarget !== null)
+			EFFECT_EVENT_ACTION_TARGET = prevEffectEventActionTarget;
 		// Most renders register no warm plan. Compare before restoring: storing
 		// an array's length is not free even when the length is unchanged.
 		if (ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
@@ -1284,7 +1298,6 @@ export function enqueueEffect(
 		// Parallel flat list in declaration order — unmountScope's phase-correct
 		// deletion walk reads it (see Scope.effectSlots).
 		if (scope.effectSlots === null) {
-			if (runLayoutEffects === noop) installEffectDrivers();
 			scope.effectSlots = [slotObj];
 		} else scope.effectSlots.push(slotObj);
 		effect = slotObj;
