@@ -65,6 +65,8 @@ import {
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
 	PORTAL_EVENTS_USED,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
 } from './drivers.js';
 import {
 	type SignalInstanceKey,
@@ -1279,14 +1281,21 @@ export function componentSlotImpl(
 			)
 				profileTrackComponent(b, identity);
 			state.block = b;
-			try {
-				if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
-				else renderBlock(b);
-			} finally {
-				const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
-				if (last !== null && last !== before) {
-					b.startMarker = last;
-					b.endMarker = last;
+			if (
+				!TRANSITION_ROOT_DRIVER ||
+				!SLICE_ACTIVE ||
+				replaced ||
+				!deferSingleRootSlot(parentBlock, domParent, state, b)
+			) {
+				try {
+					if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+					else renderBlock(b);
+				} finally {
+					const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
+					if (last !== null && last !== before) {
+						b.startMarker = last;
+						b.endMarker = last;
+					}
 				}
 			}
 		} else {
@@ -1319,7 +1328,12 @@ export function componentSlotImpl(
 			// The server may have rendered more in the frame, for another component.
 			if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
 			else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
-			else renderBlock(b);
+			else if (
+				!TRANSITION_ROOT_DRIVER ||
+				!SLICE_ACTIVE ||
+				!TRANSITION_ROOT_DRIVER.deferIfYielded(b)
+			)
+				renderBlock(b);
 		}
 	} else if (state.block) {
 		if (childrenBail !== undefined) {
@@ -1338,7 +1352,12 @@ export function componentSlotImpl(
 				journalRootProperty(state.block, 'props', state.block.props);
 			state.block.props = renderProps;
 		}
-		renderBlock(state.block);
+		if (
+			!TRANSITION_ROOT_DRIVER ||
+			!SLICE_ACTIVE ||
+			!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
+		)
+			renderBlock(state.block);
 	}
 	// Hydration: advance the cursor PAST this component's adopted range so the next
 	// sibling adopts from the right node. The body itself doesn't reliably leave the
@@ -1350,6 +1369,45 @@ export function componentSlotImpl(
 	// sibling (sole root) — leave the cursor where the body put it.
 	if (hydration !== null && !state.inherited && state.end !== null)
 		ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
+}
+
+// Out-of-line helper so componentSlotImpl stays compact on the non-sliced fast path.
+function deferSingleRootSlot(
+	parentBlock: Block,
+	domParent: Node,
+	state: CompSlot,
+	b: Block,
+): boolean {
+	if (hydrating) return false;
+	if (state.anchor !== null && state.anchor.parentNode === null)
+		return TRANSITION_ROOT_DRIVER!.deferIfYielded(b);
+	if (usesFrontier(parentBlock, domParent) || !TRANSITION_ROOT_DRIVER!.checkYield()) return false;
+	const tmp = document.createComment('');
+	domParent.insertBefore(tmp, state.anchor);
+	journalUndo(() => tmp.remove());
+	b.endMarker = tmp;
+	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
+	TRANSITION_ROOT_DRIVER!.defer(() => {
+		if (b.disposed) {
+			tmp.remove();
+			return;
+		}
+		const beforeMount = tmp.previousSibling;
+		try {
+			b.pendingMode = mode;
+			b.pendingDeferred = deferred;
+			renderBlock(b);
+		} finally {
+			const last = tmp.previousSibling;
+			tmp.remove();
+			if (last !== null && last !== beforeMount) {
+				b.startMarker = last;
+				b.endMarker = last;
+			}
+		}
+	});
+	return true;
 }
 
 // Keep the fresh-subtree callback out of componentSlotImpl: a closure there

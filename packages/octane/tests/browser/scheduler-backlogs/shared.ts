@@ -1,5 +1,15 @@
 export type Scenario =
-	'query' | 'queries' | 'derived' | 'actions' | 'islands' | 'rpc' | 'renderer' | 'deferred';
+	| 'query'
+	| 'queries'
+	| 'derived'
+	| 'actions'
+	| 'islands'
+	| 'rpc'
+	| 'renderer'
+	| 'deferred'
+	| 'deferred-list'
+	| 'transition-list';
+export const EXPECTED_INPUT = 'responsive input';
 const params = new URL(location.href).searchParams;
 export const scenario = params.get('scenario') as Scenario;
 export const count = Number(params.get('count') ?? (scenario === 'islands' ? 60 : 100));
@@ -40,7 +50,13 @@ export function observe(value: number, producer = 0): void {
 	state.firstValueAt ||= performance.now();
 	state.values.push(value);
 	state.publications[producer].push(value);
-	if (scenario !== 'actions' && scenario !== 'deferred') burn(workMs);
+	if (
+		scenario !== 'actions' &&
+		scenario !== 'deferred' &&
+		scenario !== 'deferred-list' &&
+		scenario !== 'transition-list'
+	)
+		burn(workMs);
 	else if (scenario === 'actions' && actionWorkMs) burn(actionWorkMs);
 }
 export function completeSource(): void {

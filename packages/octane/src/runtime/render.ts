@@ -135,6 +135,7 @@ import {
 	exitRootJournal,
 	openJournalWindow,
 	closeJournalWindow,
+	SLICE_ACTIVE,
 	WARM_EVER,
 } from './drivers.js';
 import {
@@ -344,6 +345,9 @@ let NEXT_EFFECT_RENDER_VERSION = 1;
 // a remount that happens to reuse the same dependency values.
 let NEXT_WARM_EPISODE = 1;
 export let CURRENT_WARM_EPISODE = 0;
+export function setCurrentWarmEpisode(episode: number): void {
+	CURRENT_WARM_EPISODE = episode;
+}
 // The effect sequence of a drain's falling-edge renders, and the drain and queue
 // index from which its renders are those (renderTransitionFall).
 let TRANSITION_FALL_SEQ = 0;
@@ -374,6 +378,11 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 	)
 		return null;
 	let transaction = owner.transaction;
+	// A render can't join a paused transition slice on this root: preempt and roll back first.
+	if (TRANSITION_ROOT_DRIVER && transaction !== null) {
+		TRANSITION_ROOT_DRIVER.preempt(owner);
+		transaction = owner.transaction;
+	}
 	// A render can't join a ViewTransition's held commit: that commit lands first.
 	if (VIEW_TRANSITION_DRIVER && transaction !== null && transaction.held) {
 		VIEW_TRANSITION_DRIVER.interrupt();
@@ -1156,7 +1165,10 @@ export function componentSlotLite<P>(
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
 		CURRENT_EFFECT_REACHED = effectReached;
 		CURRENT_SCOPE = prevScope;
-		if (liveEnd !== undefined) scope.block.endMarker = liveEnd;
+		if (liveEnd !== undefined) {
+			scope.block.endMarker = liveEnd;
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
+		}
 	}
 	// Hydration: advance the cursor PAST this component's adopted range so the
 	// next SIBLING slot adopts from its own `<!--[-->`. The body leaves the
@@ -1811,7 +1823,8 @@ export function updateDeoptComponent(block: Block, item: any, index: number): bo
 		block.props = item;
 		if (child.props !== props) journalRootProperty(child, 'props', child.props);
 		child.props = props;
-		renderBlock(child);
+		if (!TRANSITION_ROOT_DRIVER || !SLICE_ACTIVE || !TRANSITION_ROOT_DRIVER.deferIfYielded(child))
+			renderBlock(child);
 		return true;
 	} finally {
 		CURRENT_SCOPE = previousScope;

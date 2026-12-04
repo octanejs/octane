@@ -798,7 +798,7 @@ describe('a pending cue in the component that holds the transition update', () =
 		}
 	});
 
-	it('commits a controlled input edit and its transition in the input event', () => {
+	it('commits the controlled input edit and pending cue in the input event and defers its transition to a task', async () => {
 		const { container } = mountWith(PendingTransitionInput, {});
 		const input = container.querySelector('input') as HTMLInputElement;
 
@@ -806,7 +806,11 @@ describe('a pending cue in the component that holds the transition update', () =
 		input.dispatchEvent(new Event('input', { bubbles: true }));
 
 		expect(input.value).toBe('x');
-		expect(container.querySelector('p')!.textContent).toBe('x pending');
+		expect(container.querySelector('p')!.textContent).toBe(' pending');
+
+		await untilTasks(() => container.querySelector('p')!.textContent === 'x idle');
+		expect(input.value).toBe('x');
+		expect(container.querySelector('p')!.textContent).toBe('x idle');
 	});
 });
 
@@ -1012,17 +1016,23 @@ describe('view transitions over waiting work', () => {
 });
 
 describe('controlled input restores', () => {
-	it('commit a transition-only input update in its event, through startViewTransition', () => {
+	it('defer a transition-only input update to the transition task, through startViewTransition', async () => {
 		const vt = installViewTransitionMocks();
 		try {
 			const { container } = mountWith(TransitionInput, {});
 			const input = container.querySelector('input') as HTMLInputElement;
 
-			// A controlled value armed a restore, so the event commits its work
-			// before restoring, the transition included, as one view transition.
+			// A transition-only edit stays on its async transition task rather than
+			// flushing synchronously in the input event; the task then wraps it in
+			// one view transition.
 			input.value = 'a';
 			input.dispatchEvent(new Event('input', { bubbles: true }));
 
+			expect(vt.calls).toHaveLength(0);
+			expect(input.value).toBe('');
+			expect(container.querySelector('p')!.textContent).toBe('');
+
+			await untilTasks(() => vt.calls.length > 0);
 			expect(vt.calls).toHaveLength(1);
 			expect(input.value).toBe('a');
 			expect(container.querySelector('p')!.textContent).toBe('a');

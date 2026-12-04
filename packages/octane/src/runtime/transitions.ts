@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './use.js';
+import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
@@ -27,6 +28,10 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
+	TRANSITION_JOURNAL_DEPTH,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
+	setSliceState,
 	resolveSlot,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
@@ -57,6 +62,7 @@ import {
 	retryRootRequest,
 	type unsuspendTransitionHolder,
 	TRANSITION_ORIGIN,
+	setTransitionOrigin,
 	TRANSITION_HARVEST,
 	harvestTransitionWarmValues,
 	restoreTransitionMemos,
@@ -64,6 +70,7 @@ import {
 	type wakeHeldTransitions,
 	ROOT_RENDER_TRANSACTIONS,
 	rollbackRootRender,
+	commitRootRenders,
 	tickTransitionCount,
 	scheduleRender,
 	scheduleTransitionTask,
@@ -87,7 +94,12 @@ import { RENDERED_CUE_DRAIN, invalidateRender, keepTransitionWork } from './bloc
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
+	CURRENT_WARM_EPISODE,
+	setCurrentWarmEpisode,
 	ROOT_RENDER_TRANSACTION,
+	WIP_CAPTURE,
+	beginRootRender,
+	endRootRender,
 	armTransitionFall,
 } from './render.js';
 import { owningBlock } from './branches.js';
@@ -126,6 +138,18 @@ export interface TransitionRootDriver {
 	wake: typeof wakeHeldTransitions;
 	discard: typeof discardHeldRoot;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
+	drainYielded: boolean;
+	beginSlice: typeof beginTransitionSlice;
+	finishSlice: typeof finishTransitionSlice;
+	resumePaused: typeof resumePausedTransitions;
+	checkYield: typeof checkSliceYield;
+	defer: typeof deferSliceWork;
+	deferIfYielded: typeof deferBlockIfYielded;
+	inhibit: typeof inhibitSlice;
+	hasPaused: typeof hasPausedTransitions;
+	preempt: typeof preemptPausedTransition;
+	preemptQueued: typeof preemptQueuedPausedTransitions;
+	preemptAll: typeof preemptAllPausedTransitions;
 }
 
 /**
@@ -797,9 +821,330 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 
 /** A replaced or unmounted root abandons what it held. */
 export function discardHeldRoot(owner: RootRenderOwner): void {
+	preemptPausedTransition(owner, false);
 	if (TRANSITION_HOLDERS?.has(owner) !== true) return;
 	tickTransitionCount(-1);
 	releaseTransitionHookHolder(owner, false);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Interruptible transition time-slicing.
+//
+// A transition host task renders synchronously on the JS call stack while under
+// its ~5 ms budget (SLICE_BUDGET_MS). Once the budget expires or the browser
+// reports pending input, SLICE_YIELDED flips true and the active stack unwinds,
+// appending remaining child/list continuations to SLICE_UNWIND in DFS pre-order.
+// Reversing SLICE_UNWIND onto a LIFO work stack preserves exact DFS pre-order
+// across slices. No live DOM, committed hook cells, effects, or refs publish
+// until the final slice finishes (#2043). Any urgent or superseding update for
+// the same root preempts the paused slice by rolling back its RootRenderTransaction
+// and re-queueing its origins and transition falls.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SLICE_BUDGET_MS = 5;
+const SLICE_EXPIRATION_MS = 5000;
+
+interface PausedTransition {
+	owner: RootRenderOwner;
+	transaction: RootRenderTransaction;
+	work: Array<() => void>;
+	origin: Block;
+	originDeferred: boolean;
+	remainingQueue: Block[] | null;
+	armedFalls: any[] | null;
+	warmEpisode: number;
+	startedAt: number;
+}
+
+let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
+const SLICE_UNWIND: Array<() => void> = [];
+let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
+let SLICE_INHIBIT = 0;
+let sliceDeadline = 0;
+let sliceChecks = 0;
+
+interface NavigatorScheduling {
+	isInputPending?: () => boolean;
+}
+let hostScheduling: NavigatorScheduling | null | undefined;
+
+function sliceNow(): number {
+	return typeof performance === 'object' ? performance.now() : Date.now();
+}
+
+function hasPendingHostInput(): boolean {
+	if (hostScheduling === undefined) {
+		const s =
+			typeof navigator === 'object'
+				? (navigator as Navigator & { scheduling?: NavigatorScheduling }).scheduling
+				: undefined;
+		hostScheduling = typeof s?.isInputPending === 'function' ? s : null;
+	}
+	return hostScheduling !== null && hostScheduling.isInputPending!();
+}
+
+export function beginTransitionSlice(startedAt: number): number {
+	const now = sliceNow();
+	const start = startedAt === 0 ? now : startedAt;
+	SLICE_UNWIND.length = 0;
+	if (now - start >= SLICE_EXPIRATION_MS) {
+		// Prevent starvation under continuous unrelated urgent input on the same root.
+		setSliceState(false, false);
+		return start;
+	}
+	sliceDeadline = now + SLICE_BUDGET_MS;
+	sliceChecks = 0;
+	setSliceState(true, false);
+	return start;
+}
+
+export function inhibitSlice(delta: 1 | -1): void {
+	SLICE_INHIBIT += delta;
+}
+
+export function checkSliceYield(): boolean {
+	if (!SLICE_ACTIVE) return false;
+	if (SLICE_YIELDED) return true;
+	if (
+		SLICE_INHIBIT > 0 ||
+		TRANSITION_JOURNAL_DEPTH > 1 ||
+		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
+	)
+		return false;
+	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
+		setSliceState(true, true);
+		return true;
+	}
+	return false;
+}
+
+export function deferSliceWork(fn: () => void): void {
+	SLICE_UNWIND.push(fn);
+}
+
+export function deferBlockIfYielded(block: Block): boolean {
+	if (hydrating || !checkSliceYield()) return false;
+	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
+	SLICE_UNWIND.push(() => {
+		if (block.disposed) return;
+		block.pendingMode = mode;
+		block.pendingDeferred = deferred;
+		renderBlock(block);
+	});
+	return true;
+}
+
+function flushSliceUnwind(work: Array<() => void>): void {
+	while (SLICE_UNWIND.length !== 0) work.push(SLICE_UNWIND.pop()!);
+}
+
+export function hasPausedTransitions(): boolean {
+	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0;
+}
+
+function parkPausedTransition(paused: PausedTransition): void {
+	(PAUSED_TRANSITIONS ??= new Map()).set(paused.owner, paused);
+	scheduleTransitionTask();
+}
+
+export function finishTransitionSlice(
+	owner: RootRenderOwner,
+	transaction: RootRenderTransaction | null,
+	origin: Block,
+	originDeferred: boolean,
+	queueIndex: number,
+	startedAt: number,
+	hadUncaught: boolean,
+): boolean {
+	const yielded = SLICE_YIELDED;
+	setSliceState(false, false);
+	if (
+		yielded &&
+		SLICE_UNWIND.length !== 0 &&
+		transaction !== null &&
+		!transaction.aborted &&
+		transaction.holders === null &&
+		!hadUncaught
+	) {
+		const remainingQueue = queueIndex + 1 < QUEUE.length ? QUEUE.slice(queueIndex + 1) : null;
+		QUEUE.length = 0;
+		const work: Array<() => void> = [];
+		flushSliceUnwind(work);
+		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
+		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
+		const armedFalls =
+			ARMED_TRANSITION_FALLS.length !== 0 ? ARMED_TRANSITION_FALLS.splice(0) : null;
+		parkPausedTransition({
+			owner,
+			transaction,
+			work,
+			origin,
+			originDeferred,
+			remainingQueue,
+			armedFalls,
+			warmEpisode: (origin as any).__warmEpisode ?? 0,
+			startedAt,
+		});
+		return true;
+	}
+	SLICE_UNWIND.length = 0;
+	return false;
+}
+
+export function resumePausedTransitions(
+	onError: (block: Block, err: unknown) => Block | null,
+	onTeardown: (root: Block) => void,
+): boolean {
+	while (PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.size !== 0) {
+		const paused = PAUSED_TRANSITIONS.values().next().value as PausedTransition;
+		PAUSED_TRANSITIONS.delete(paused.owner);
+		const owner = paused.owner;
+		if (owner.disposed) {
+			if (!paused.transaction.aborted) rollbackRootRender(paused.transaction);
+			if (owner.transaction === paused.transaction) owner.transaction = null;
+			continue;
+		}
+		RESUMING_SLICE_OWNER = owner;
+		const rootFrame = beginRootRender(owner);
+		RESUMING_SLICE_OWNER = null;
+		const prevWarmEpisode = CURRENT_WARM_EPISODE;
+		setCurrentWarmEpisode(paused.warmEpisode);
+		setTransitionOrigin(paused.origin);
+		beginTransitionSlice(paused.startedAt);
+		let uncaughtRoot: Block | null = null;
+		let yieldedPaused = false;
+		try {
+			while (paused.work.length !== 0 && !SLICE_YIELDED) {
+				const task = paused.work.pop()!;
+				task();
+				flushSliceUnwind(paused.work);
+				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
+			}
+		} catch (err) {
+			uncaughtRoot = onError(paused.origin, err);
+		} finally {
+			setSliceState(false, false);
+			setTransitionOrigin(null);
+			setCurrentWarmEpisode(prevWarmEpisode);
+			const tx = paused.transaction;
+			if (!tx.aborted && tx.holders === null && uncaughtRoot === null && paused.work.length !== 0) {
+				flushSliceUnwind(paused.work);
+				endRootRender(rootFrame);
+				parkPausedTransition(paused);
+				yieldedPaused = true;
+			} else {
+				SLICE_UNWIND.length = 0;
+				if (tx.holders !== null) dropTransitionRender(tx);
+				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
+					ROOT_RENDER_TRANSACTIONS.push(tx);
+				endRootRender(rootFrame);
+				if (uncaughtRoot !== null && !uncaughtRoot.disposed) onTeardown(uncaughtRoot);
+				if (!tx.aborted && paused.armedFalls !== null) {
+					for (let k = 0; k < paused.armedFalls.length; k++)
+						ARMED_TRANSITION_FALLS.push(paused.armedFalls[k]);
+				}
+				if (paused.remainingQueue !== null) {
+					for (let k = 0; k < paused.remainingQueue.length; k++) {
+						const queued = paused.remainingQueue[k];
+						if (!queued.disposed && QUEUE.indexOf(queued) === -1) QUEUE.push(queued);
+					}
+				}
+			}
+		}
+		if (yieldedPaused) {
+			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
+			if (hadOtherCommits) commitRootRenders();
+			TRANSITION_ROOT_DRIVER!.drainYielded = !hadOtherCommits;
+			return true;
+		}
+	}
+	return false;
+}
+
+export function preemptQueuedPausedTransitions(intoActiveDrain: boolean): void {
+	if (PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0) return;
+	for (let i = 0; i < QUEUE.length; i++) {
+		const owner = QUEUE[i].idState.renderOwner;
+		if (owner !== undefined) preemptPausedTransition(owner, true, intoActiveDrain);
+	}
+	for (let i = 0; i < ROOT_RENDER_TRANSACTIONS.length; i++)
+		preemptPausedTransition(ROOT_RENDER_TRANSACTIONS[i].owner, true, intoActiveDrain);
+}
+
+function restoreAbortedFallHook(hook: TransitionHookSlot): void {
+	if (!hook.tentative) return;
+	// The paused render never committed, so the DOM still shows isPending=true.
+	// Restore the slot flag directly without scheduling a spurious cue render.
+	hook.tentative = false;
+	hook.isPending = true;
+}
+
+export function preemptPausedTransition(
+	owner: RootRenderOwner,
+	requeue = true,
+	intoActiveDrain = false,
+): void {
+	if (RESUMING_SLICE_OWNER === owner || PAUSED_TRANSITIONS === null) return;
+	const paused = PAUSED_TRANSITIONS.get(owner);
+	if (paused === undefined) return;
+	PAUSED_TRANSITIONS.delete(owner);
+	const tx = paused.transaction;
+	// Restore tentative falling-edge hook flags and re-queue transition falls.
+	if (paused.armedFalls !== null) {
+		for (let i = 0; i < paused.armedFalls.length; i += 2) {
+			const batch = paused.armedFalls[i] as TransitionActionBatch;
+			const submit = paused.armedFalls[i + 1] as SubmitDispatchRec | null | undefined;
+			if (batch.falling) {
+				batch.falling = false;
+				if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+				batch.hooks?.forEach(restoreAbortedFallHook);
+			}
+			if (requeue) {
+				if (intoActiveDrain) armTransitionFall(batch, submit);
+				else TRANSITION_FALLS.push(batch, submit);
+			}
+		}
+	}
+	restoreTransitionMemos(tx, requeue);
+	if (!tx.aborted) rollbackRootRender(tx);
+	if (owner.transaction === tx) owner.transaction = null;
+	if (!requeue || owner.disposed) return;
+	const origin = paused.origin;
+	if (!origin.disposed) {
+		CONSUMED_TRANSITION_BLOCKS?.delete(origin);
+		if (intoActiveDrain) {
+			if (!origin.pending) {
+				origin.pending = true;
+				origin.pendingMode = 'transition';
+				origin.pendingDeferred = paused.originDeferred;
+			}
+			if (QUEUE.indexOf(origin) === -1) QUEUE.push(origin);
+		} else {
+			if (!origin.pending) {
+				origin.pending = true;
+				origin.pendingMode = 'transition';
+				origin.pendingDeferred = paused.originDeferred;
+			} else if (paused.originDeferred && origin.pendingMode === 'transition') {
+				origin.pendingDeferred = true;
+			}
+			if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
+		}
+	}
+	if (paused.remainingQueue !== null) {
+		const target = intoActiveDrain ? QUEUE : TRANSITION_QUEUE;
+		for (let i = 0; i < paused.remainingQueue.length; i++) {
+			const b = paused.remainingQueue[i];
+			if (!b.disposed && target.indexOf(b) === -1) target.push(b);
+		}
+	}
+	if (!intoActiveDrain) scheduleTransitionTask();
+}
+
+export function preemptAllPausedTransitions(requeue = true, intoActiveDrain = false): void {
+	if (PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0) return;
+	for (const owner of [...PAUSED_TRANSITIONS.keys()])
+		preemptPausedTransition(owner, requeue, intoActiveDrain);
 }
 
 /**

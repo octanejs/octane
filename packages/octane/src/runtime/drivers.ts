@@ -110,6 +110,17 @@ import {
 	publishTransitionHookBatch,
 	fallTransitionHook,
 	markTransitionCue,
+	beginTransitionSlice,
+	finishTransitionSlice,
+	resumePausedTransitions,
+	checkSliceYield,
+	deferSliceWork,
+	deferBlockIfYielded,
+	inhibitSlice,
+	hasPausedTransitions,
+	preemptPausedTransition,
+	preemptQueuedPausedTransitions,
+	preemptAllPausedTransitions,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { hideTryContentAndMountPending, findScheduledVisibilityOwner } from './suspense.js';
@@ -308,6 +319,15 @@ export function setAbortedUnmountRoot(root: Scope | null): void {
 export let TRANSITION_TASK_DRIVER: TransitionTaskDriver | null = null;
 export let TRANSITION_ROOT_DRIVER: TransitionRootDriver | null = null;
 export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
+// Time-slicing state for transition host tasks. Only transitions.ts writes
+// these via setSliceState, so bundles without transitions fold every
+// `if (SLICE_ACTIVE)` / `if (SLICE_YIELDED)` guard to false.
+export let SLICE_ACTIVE = false;
+export let SLICE_YIELDED = false;
+export function setSliceState(active: boolean, yielded: boolean): void {
+	SLICE_ACTIVE = active;
+	SLICE_YIELDED = yielded;
+}
 
 interface HostedRefDriver {
 	readonly skipped: RefAttach[] | null;
@@ -887,6 +907,7 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 
 export function ensureTransitionDrivers(): void {
 	if (!TRANSITION_ROOT_DRIVER) {
+		installRootRollback();
 		TRANSITION_ROOT_DRIVER = {
 			fold: foldTransitionUpdate,
 			queue: queueTransitionUpdate,
@@ -902,6 +923,18 @@ export function ensureTransitionDrivers(): void {
 			wake: wakeHeldTransitions,
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
+			drainYielded: false,
+			beginSlice: beginTransitionSlice,
+			finishSlice: finishTransitionSlice,
+			resumePaused: resumePausedTransitions,
+			checkYield: checkSliceYield,
+			defer: deferSliceWork,
+			deferIfYielded: deferBlockIfYielded,
+			inhibit: inhibitSlice,
+			hasPaused: hasPausedTransitions,
+			preempt: preemptPausedTransition,
+			preemptQueued: preemptQueuedPausedTransitions,
+			preemptAll: preemptAllPausedTransitions,
 		};
 		installPendingSignalHost();
 	}

@@ -798,6 +798,14 @@ export function unregisterDelegationTarget(target: Node, root = false): void {
  * independently of whether this event type flushes synchronously.
  */
 export let _dispatchDepth = 0;
+export function runInDispatch(fn: () => void): void {
+	_dispatchDepth++;
+	try {
+		fn();
+	} finally {
+		_dispatchDepth--;
+	}
+}
 // Outermost discrete delegated dispatches that ended with a flush scheduled. The
 // next flush commits with React's discrete priority (DISCRETE_FLUSH in the engine,
 // #3095). This also covers listeners in a shadow tree, which see no `window.event`,
