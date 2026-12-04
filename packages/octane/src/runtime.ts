@@ -265,13 +265,17 @@ export {
 export {
 	createRoot,
 	__createRootDefaultOptions,
+	__createRootPlainOptions,
 	__createVoidRoot,
 	__createVoidRootDefaultOptions,
+	__createVoidRootPlainOptions,
 	__voidRootProps,
 	hydrateRoot,
 	__hydrateRootDefaultOptions,
+	__hydrateRootPlainOptions,
 	__hydrateVoidRoot,
 	__hydrateVoidRootDefaultOptions,
+	__hydrateVoidRootPlainOptions,
 	createIndependentHydrateActivator,
 } from './runtime/roots.js';
 export type { Root, RootOptions } from './runtime/roots.js';

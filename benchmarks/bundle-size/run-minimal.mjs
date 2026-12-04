@@ -100,6 +100,7 @@ const signalFreeClientScenarios = new Set([
 	'hydrate-root',
 	'deferred-hydration',
 	'suspense-transition',
+	'render-errors',
 ]);
 // Renderer clients that never hydrate and render no binding view. A dynamic
 // text hole must not retain the hydration range-marker validator for them.
@@ -494,6 +495,7 @@ const featureControls = {
 	context: {
 		dropped: [
 			...signalOwnerDeclarations,
+			'stampSignalInstanceKey',
 			...memoBailDeclarations,
 			'rendererRegionOwnerForBlock',
 			...layoutQueueDeclarations,
@@ -572,6 +574,9 @@ const featureControls = {
 			...catchHandlerDeclarations,
 			...hookCellDeclarations,
 			...commitWorkSlowPathDeclarations,
+			'createHydrationSlots',
+			'cursorIn',
+			'ssrForMarkerState',
 			'LiteBlockImpl',
 			'DISCRETE_EVENTS',
 		],
@@ -635,7 +640,12 @@ const featureControls = {
 	// catch-only @try is an error boundary, so it ships no tryBlock either.
 	'suspense-transition': { dropped: [], kept: RENDER_ROLLBACK_NAMES },
 	'render-errors': {
-		dropped: [...RENDER_ROLLBACK_NAMES, 'tryBlockImpl'],
+		dropped: [
+			...RENDER_ROLLBACK_NAMES,
+			...signalOwnerDeclarations,
+			'stampSignalInstanceKey',
+			'tryBlockImpl',
+		],
 		kept: ['rollbackRootRender', 'errorBlock', 'reconcileKeyed', 'findTryHandler'],
 	},
 	'signal-instance-derived': {
@@ -655,6 +665,8 @@ const featureControls = {
 			'renderPortalChild',
 			'bindImplicitSignalChild',
 			...signalOwnerDeclarations,
+			'stampSignalInstanceKey',
+			'createHydrationSlots',
 			'placeMarker',
 		],
 	},
@@ -727,6 +739,10 @@ const declarationSources = {
 	retainNativeRetryReads: 'runtime/signal-owners.ts',
 	clearSignalRetryOwners: 'runtime/signal-owners.ts',
 	signalRetryBoundary: 'runtime/signal-owners.ts',
+	stampSignalInstanceKey: 'runtime/signal-owners.ts',
+	createHydrationSlots: 'runtime/hydration.ts',
+	cursorIn: 'runtime/hydration.ts',
+	ssrForMarkerState: 'runtime/templates.ts',
 	forEachSubtreeChild: 'runtime/activity.ts',
 	useThenable: 'runtime/use.ts',
 	suspensionOnAll: 'runtime/use.ts',

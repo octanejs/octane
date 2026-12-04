@@ -227,6 +227,38 @@ export function mount(container, options, extra) {
 		expect(imported.includes('__createVoidRootDefaultOptions')).toBe(defaultOptions);
 	});
 
+	it.each([
+		['createRoot(container, { onUncaughtError })', '__createVoidRootPlainOptions'],
+		[
+			'createRoot(container, { onCaughtError, identifierPrefix: "a-" })',
+			'__createVoidRootPlainOptions',
+		],
+		['createRoot(container, { signalOwner })', '__createVoidRoot'],
+		['createRoot(container, { onUncaughtError, ...extra })', '__createVoidRoot'],
+		[
+			'hydrateRoot(container, View, undefined, { onRecoverableError, identifierPrefix: "s-" })',
+			'__hydrateVoidRootPlainOptions',
+		],
+		['hydrateRoot(container, <View />, { onRecoverableError })', '__hydrateVoidRootPlainOptions'],
+		['hydrateRoot(container, View, undefined, { signalOwner })', '__hydrateVoidRoot'],
+	])('specializes plain literal root options for %s', (callSource, expectedHelper) => {
+		const isHydrate = callSource.startsWith('hydrateRoot');
+		const source = `import { createRoot, hydrateRoot } from 'octane';
+function View() @{ <main>ready</main> }
+export function mount(container, onUncaughtError, onCaughtError, onRecoverableError, signalOwner, extra) {
+	const root = ${callSource};
+	${isHydrate ? '' : 'root.render(View);'}
+	root.unmount();
+}`;
+		const { code } = compile(source, 'plain-root-options.tsrx', { hmr: false, dev: false });
+		const imported = parseModule(code, 'plain-root-options.js').body.flatMap((node: any) =>
+			node.type === 'ImportDeclaration'
+				? node.specifiers.map((specifier: any) => specifier.imported?.name)
+				: [],
+		);
+		expect(imported).toContain(expectedHelper);
+	});
+
 	it.each(['createRoot', 'hydrateRoot'])(
 		'preserves COW and the authored %s callee source coordinate',
 		(factory) => {

@@ -526,8 +526,10 @@ for (const set of SETS)
 				? 'no-runtime-module'
 				: (runtimeExports.includes('__createVoidRoot') ||
 							runtimeExports.includes('__createVoidRootDefaultOptions') ||
+							runtimeExports.includes('__createVoidRootPlainOptions') ||
 							runtimeExports.includes('__hydrateVoidRoot') ||
-							runtimeExports.includes('__hydrateVoidRootDefaultOptions')) &&
+							runtimeExports.includes('__hydrateVoidRootDefaultOptions') ||
+							runtimeExports.includes('__hydrateVoidRootPlainOptions')) &&
 					  !runtimeExports.includes('createRoot') &&
 					  !runtimeExports.includes('hydrateRoot')
 					? 'specialized'

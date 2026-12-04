@@ -9,7 +9,7 @@ import { __profileCount, ProfileCounter, __profileArm } from '../profiling.js';
 import { BINDING_OPEN_PREFIX } from '../dom-binding-protocol.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { ComponentBody, Scope, SignalRetryLocation, Block, SlotNext } from './types.js';
-import { NATIVE_READ_DRIVER, ROOT_RENDER_ROLLBACK } from './drivers.js';
+import { NATIVE_READ_DRIVER, ROOT_RENDER_ROLLBACK, ensureHydrationSlots } from './drivers.js';
 import { SIGNAL_RETRY_LOCATIONS, renderBlock } from './signal-owners.js';
 import { journalRootProperty, journalRootSlot, isCreatedInRootRender } from './engine.js';
 import { isSuspenseException } from './use.js';
@@ -930,7 +930,7 @@ function renderBranchSlot(
 				if (
 					hydration !== null &&
 					start.data.startsWith(BINDING_OPEN_PREFIX) &&
-					hydration.isOpen(getNextSibling(start))
+					ensureHydrationSlots().isOpen(getNextSibling(start))
 				) {
 					inner = getNextSibling(state.start) as Comment;
 					innerEnd = hydration.close(inner);
@@ -940,7 +940,8 @@ function renderBranchSlot(
 						// differently, such as a value-hole list's outer pair with one pair
 						// per item.
 						if (process.env.NODE_ENV !== 'production') {
-							hydration.failAt(
+							ensureHydrationSlots().failAt(
+								hydration,
 								parentScope,
 								slotKey,
 								'a single branch range',
@@ -988,10 +989,11 @@ function renderBranchSlot(
 					hydration!.suspend(() => renderBlock(b));
 					hydration!.node = getNextSibling(state.end as Node);
 				} else if (first !== null) {
-					hydration!.renderAdoptedArm(b);
+					const hSlots = ensureHydrationSlots();
+					hSlots.renderAdoptedArm(hydration!, b);
 					// The server may have rendered another arm here, longer than this one
 					// or one this arm renders nothing of.
-					hydration!.settle(bEnd, parentScope, slotKey);
+					hSlots.settle(hydration!, bEnd, parentScope, slotKey);
 				} else {
 					renderBlock(b);
 				}
@@ -1000,7 +1002,13 @@ function renderBranchSlot(
 				// (e.g. an `@else` with content on the server, an empty `@if` on the
 				// client).
 				if (process.env.NODE_ENV !== 'production') {
-					hydration.failAt(parentScope, slotKey, END_OF_CONTENT, getNextSibling(state.start));
+					ensureHydrationSlots().failAt(
+						hydration,
+						parentScope,
+						slotKey,
+						END_OF_CONTENT,
+						getNextSibling(state.start),
+					);
 				} else {
 					hydration.fail();
 				}
@@ -1084,7 +1092,7 @@ function renderBranchSlot(
 	// following sibling @if/@switch adopts its own markers instead of seeing this
 	// slot's close marker and mounting fresh DOM at the enclosing anchor.
 	if (hydration !== null && !state.borrowed && state.end !== null) {
-		hydration.parkPast(state.end, parentScope);
+		ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 	}
 }
 
@@ -1152,9 +1160,16 @@ export function ifBlock(
 		// SOLE-hole case — a @if that is the only thing an enclosing arm/component
 		// renders (e.g. `@try { @if (…) {…} }`, the router Match shape) — where the
 		// anchor is the arm's END marker and the cursor is parked on the @if's open.
-		const open = passthrough
-			? null
-			: (hydration?.branchOpen(anchor ?? null, domParent, parentScope, slotKey) ?? null);
+		const open =
+			passthrough || hydration === null
+				? null
+				: ensureHydrationSlots().branchOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
 		if (open !== null) {
 			start = open;
 			end = hydration!.close(open);
@@ -1252,9 +1267,16 @@ export function switchBlock(
 		// Mirror ifBlock's sole-control-flow adoption: when @switch is the only
 		// output of an enclosing component/arm, its compiler anchor is that owner's
 		// END marker while the hydration cursor sits on the switch range's open.
-		const open = passthrough
-			? null
-			: (hydration?.branchOpen(anchor ?? null, domParent, parentScope, slotKey) ?? null);
+		const open =
+			passthrough || hydration === null
+				? null
+				: ensureHydrationSlots().branchOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
 		if (open !== null) {
 			start = open;
 			end = hydration!.close(open);

@@ -10,6 +10,34 @@ export const VOID_ROOT_HELPERS = {
 	hydrateRoot: '__hydrateVoidRoot',
 };
 
+/**
+ * Root option keys that never enable signal owners or presentation leases:
+ * literal option objects carrying only these keys keep error callbacks and
+ * identifier prefixes while letting signal-free bundles drop signal-owners.ts.
+ */
+const PLAIN_ROOT_OPTION_KEYS = new Set([
+	'onCaughtError',
+	'onUncaughtError',
+	'onRecoverableError',
+	'identifierPrefix',
+	'identifierSeed',
+]);
+
+function isPlainRootOptionsLiteral(node) {
+	if (node?.type !== 'ObjectExpression' || !node.properties?.length) return false;
+	for (const prop of node.properties) {
+		if (prop.type !== 'Property' || prop.kind !== 'init' || prop.computed) return false;
+		const key =
+			prop.key?.type === 'Identifier'
+				? prop.key.name
+				: prop.key?.type === 'Literal' && typeof prop.key.value === 'string'
+					? prop.key.value
+					: null;
+		if (key === null || !PLAIN_ROOT_OPTION_KEYS.has(key)) return false;
+	}
+	return true;
+}
+
 /** Local names of value imports of `createRoot`/`hydrateRoot` from `octane`. */
 export function findRootFactoryImports(ast) {
 	const imports = new Map();
@@ -55,17 +83,27 @@ export function findDefaultOptionsRootCalls(ast, { factories, skip }) {
 			node.callee?.type === 'Identifier'
 		) {
 			const factory = factories.get(node.callee.name);
+			const args = node.arguments;
 			const defaultHelper =
-				factory === 'createRoot' &&
-				node.arguments.length === 1 &&
-				node.arguments[0].type !== 'SpreadElement'
+				factory === 'createRoot' && args.length === 1 && args[0].type !== 'SpreadElement'
 					? '__createRootDefaultOptions'
-					: factory === 'hydrateRoot' &&
-						  node.arguments.length === 2 &&
-						  node.arguments[0].type !== 'SpreadElement' &&
-						  node.arguments[1].type !== 'SpreadElement'
-						? '__hydrateRootDefaultOptions'
-						: null;
+					: factory === 'createRoot' &&
+						  args.length === 2 &&
+						  args[0].type !== 'SpreadElement' &&
+						  isPlainRootOptionsLiteral(args[1])
+						? '__createRootPlainOptions'
+						: factory === 'hydrateRoot' &&
+							  args.length === 2 &&
+							  args[0].type !== 'SpreadElement' &&
+							  args[1].type !== 'SpreadElement'
+							? '__hydrateRootDefaultOptions'
+							: factory === 'hydrateRoot' &&
+								  args.length === 3 &&
+								  args[0].type !== 'SpreadElement' &&
+								  args[1].type !== 'SpreadElement' &&
+								  isPlainRootOptionsLiteral(args[2])
+								? '__hydrateRootPlainOptions'
+								: null;
 			if (defaultHelper !== null) {
 				const binding = analysis.resolveBinding(
 					analysis.nodeScopes.get(node.callee),
@@ -200,7 +238,13 @@ export function proveVoidRoots(ast, { factories, component, skip, defaultOptions
 				call.arguments.length === 1 &&
 				call.arguments[0].type !== 'SpreadElement'
 					? '__createVoidRootDefaultOptions'
-					: VOID_ROOT_HELPERS[factory],
+					: defaultOptionsRoot &&
+						  factory === 'createRoot' &&
+						  call.arguments.length === 2 &&
+						  call.arguments[0].type !== 'SpreadElement' &&
+						  isPlainRootOptionsLiteral(call.arguments[1])
+						? '__createVoidRootPlainOptions'
+						: VOID_ROOT_HELPERS[factory],
 			components: [],
 			elements: [],
 			valid: true,
@@ -220,6 +264,13 @@ export function proveVoidRoots(ast, { factories, component, skip, defaultOptions
 			if (initial === undefined) return;
 			if (defaultOptionsRoot && (element ? args.length === 2 : args.length <= 3)) {
 				root.helper = '__hydrateVoidRootDefaultOptions';
+			} else if (
+				defaultOptionsRoot &&
+				(element
+					? args.length === 3 && isPlainRootOptionsLiteral(args[2])
+					: args.length === 4 && isPlainRootOptionsLiteral(args[3]))
+			) {
+				root.helper = '__hydrateVoidRootPlainOptions';
 			}
 			root.components.push(initial);
 			if (element) root.elements.push({ call, index: 1 });

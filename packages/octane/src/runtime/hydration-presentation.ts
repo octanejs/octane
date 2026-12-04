@@ -36,6 +36,7 @@ import type { Scope, Block, RootRenderOwner, OffscreenCapture, HostPropSource } 
 import {
 	HYDRATE_DISCARD_TRACKING,
 	HYDRATION_SUSPENSE,
+	ensureHydrationSlots,
 	PRESENTATION_HYDRATION_DRIVER,
 	SIGNAL_BINDINGS_ENABLED,
 	ROOT_RENDER_ROLLBACK,
@@ -1247,7 +1248,7 @@ export function presentationStructure(
 	if (hydration === null) presentationMiss(false);
 	// ifBlock and the component writers (componentSlot/Void/Lite) all carry their
 	// anchor at argument 6; compiled calls may omit it as a trailing undefined.
-	const start = hydration.resolveOpen(args[6] ?? null, args[2]);
+	const start = ensureHydrationSlots().resolveOpen(hydration, args[6] ?? null, args[2]);
 	if (kind === 'if') {
 		const arm = args[3] ? (args[4] === null ? -1 : 0) : args[5] === null ? -1 : 1;
 		const range = presentationRange(frame, start, marker + arm, kind);
