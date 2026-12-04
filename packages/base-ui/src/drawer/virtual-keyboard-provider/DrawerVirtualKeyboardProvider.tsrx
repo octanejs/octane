@@ -517,18 +517,7 @@ export function DrawerVirtualKeyboardProvider(props: DrawerVirtualKeyboardProvid
 			clearFocusedKeyboardTarget();
 			rootElement.style.removeProperty(DrawerViewportCssVars.keyboardInset);
 		};
-	}, [
-		animateKeyboardScroll,
-		keyboardFocusFrame,
-		keyboardRealignTimeout,
-		modal,
-		mounted,
-		nestedDrawerOpen,
-		open,
-		restoreKeyboardScrollAdjustment,
-		rootElement,
-		setKeyboardScrollSlack,
-	]);
+	});
 
 	const onTouchStart = useStableCallback((event: React.TouchEvent<Element>) => {
 		const touch = event.touches[0];

@@ -57,6 +57,11 @@
       "oracle": "Runs the same authored fixture and event sequence against @octanejs/base-ui and pinned @base-ui/react."
     },
     {
+      "path": "packages/base-ui/tests/drawer.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Pins the Drawer swipe area's mid-gesture disable through Octane's Strong rewrite to linked state and is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/hydration.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises Octane SSR hydration integration and is not counted as React parity."
