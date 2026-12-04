@@ -1426,6 +1426,128 @@ describe('octane/data in a SharedWorker', () => {
 		vi.unstubAllGlobals();
 	});
 
+	/** A synchronous adapter lets the tab act during a reply. */
+	function bufferedTab(owner: DataOwner, account = 'ada') {
+		let onDelivery: (() => void) | undefined;
+		let receive!: (event: { data: unknown }) => void;
+		let deliver!: typeof receive;
+		let fail = false;
+		let held: unknown[] | undefined = [];
+		const host: OwnerPort = {
+			addEventListener: (_, listener) => {
+				receive = listener;
+			},
+			postMessage(data) {
+				if (fail) {
+					fail = false;
+					throw new Error('delivery failed');
+				}
+				const after = onDelivery;
+				onDelivery = undefined;
+				deliver({ data });
+				after?.();
+			},
+		};
+		owner.connect(host);
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: OwnerPort = {
+					addEventListener: (_, listener) => {
+						deliver = listener;
+					},
+					postMessage(data) {
+						if (held) held.push(data);
+						else receive({ data });
+					},
+				};
+			},
+		);
+		const store = createReplica(sharedOwner(account), replicaOptions);
+		closers.push(() => void store.dispose());
+		function release() {
+			const messages = held;
+			held = undefined;
+			for (const data of messages ?? []) receive({ data });
+		}
+		return {
+			store,
+			release,
+			failNextDelivery() {
+				fail = true;
+			},
+			afterNextDelivery(callback: () => void) {
+				onDelivery = callback;
+			},
+		};
+	}
+
+	function closingTab(owner: DataOwner, account = 'ada') {
+		const tab = bufferedTab(owner, account);
+		tab.release();
+		return tab;
+	}
+
+	it('keeps a pending read alive after a heartbeat reply fails', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		try {
+			const answer = Promise.withResolvers<DataReply>();
+			const owner = createDataOwner({
+				transport: (_, _signal, show) => {
+					show!([]);
+					return answer.promise;
+				},
+			});
+			const tab = closingTab(owner);
+			const list = tab.store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			await vi.waitFor(() => expect(list.getSnapshot().preview).toBe(true));
+			tab.failNextDelivery();
+			expect(() => vi.advanceTimersByTime(10_000)).toThrow('delivery failed');
+			await vi.advanceTimersByTimeAsync(60_000);
+			answer.resolve({ ok: true, value: [{ id: 'a', title: 'Reef', done: false }] });
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Reef'));
+			await tab.store.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('stops the heartbeat when the tab freezes during the owner’s reply', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		try {
+			let current!: AbortSignal;
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				async *listen(_, signal) {
+					current = signal;
+					yield {};
+					await new Promise((resolve) => signal.addEventListener('abort', resolve));
+				},
+			});
+			const tab = closingTab(owner);
+			const feed = listen(tab.store, todoChanges);
+			closers.push(feed.subscribe(() => {}));
+			await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('live'));
+			const first = current;
+			tab.afterNextDelivery(() => document.dispatchEvent(new Event('freeze')));
+			// Once the heartbeat stops, the owner drops this silent tab’s feed.
+			try {
+				await vi.advanceTimersByTimeAsync(60_000);
+				expect(first.aborted).toBe(true);
+			} finally {
+				document.dispatchEvent(new Event('resume'));
+			}
+			await vi.waitFor(() => {
+				expect(feed.getSnapshot().status).toBe('live');
+				expect(current.aborted).toBe(false);
+			});
+			await tab.store.dispose();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('serves each tab that connects to the worker', async () => {
 		const server = createServer();
 		serveDataOwner({ transport: server.transport });
