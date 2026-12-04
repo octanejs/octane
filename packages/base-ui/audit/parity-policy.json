@@ -71,6 +71,26 @@
           "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it"
         }
       ]
+    },
+    {
+      "id": "strong-components",
+      "caseIds": ["ordinary:base-ui-strong-form-controls"],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, and mutate registries held in state.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, and Octane's useLayoutEffect.",
+      "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Form controls render the same output. Errors and the avatar fallback follow their props in the same render, and native inputs hydrate without suppressed diagnostics.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-form-controls",
+          "path": "packages/base-ui/tests/hydration.test.ts",
+          "testName": "hydrates native form inputs whose checked state the browser restored",
+          "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored"
+        }
+      ]
     }
   ]
 }

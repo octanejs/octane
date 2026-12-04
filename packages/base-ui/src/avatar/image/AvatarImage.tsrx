@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import type { BaseUIComponentProps } from '../../internals/types';
 import type { StateAttributesMapping } from '../../internals/getStateAttributesProps';
 import { useRenderElement } from '../../internals/useRenderElement.tsrx';
@@ -60,10 +59,14 @@ export const AvatarImage = function AvatarImage(
 
 	// With `keepMounted`, the status comes from the rendered element itself, whose `load` event may
 	// have already fired (cached images, or loads completed before hydration).
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!keepMounted) {
 			return;
 		}
+
+		// The rendered image's source attributes are this effect's input: each change re-reads the
+		// element's completion.
+		void [src, srcSet, sizes, elementProps.crossOrigin, elementProps.referrerPolicy, render];
 
 		const isInitialCommit = initialCommitRef.current;
 		initialCommitRef.current = false;
@@ -88,17 +91,7 @@ export const AvatarImage = function AvatarImage(
 		if (status === 'loaded' && isInitialCommit) {
 			setMounted(true);
 		}
-	}, [
-		keepMounted,
-		src,
-		srcSet,
-		sizes,
-		elementProps.crossOrigin,
-		elementProps.referrerPolicy,
-		render,
-		setImageLoadingStatus,
-		setMounted,
-	]);
+	});
 
 	const renderedStatusProps = keepMounted
 		? {
@@ -124,15 +117,15 @@ export const AvatarImage = function AvatarImage(
 		setRootImageLoadingStatus(status);
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (imageLoadingStatus !== 'idle') {
 			handleLoadingStatusChange(imageLoadingStatus);
 		}
-	}, [imageLoadingStatus, handleLoadingStatusChange]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		return () => setRootImageLoadingStatus('idle');
-	}, [setRootImageLoadingStatus]);
+	});
 
 	useOpenChangeComplete({
 		enabled: !isVisible,

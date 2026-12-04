@@ -827,19 +827,19 @@
     {
       "path": "src/avatar/fallback/AvatarFallback.tsrx",
       "origin": "adapted",
-      "sha256": "de8941896570bfc8ac92c1e36060ffe98836679794fa62a72146cc318fba7cd7",
+      "sha256": "f8917508723a3e1d83098244184e3532557d6a469a778b411564901e42edff83",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/avatar/image/AvatarImage.tsrx",
       "origin": "adapted",
-      "sha256": "8052b308ae93899212551ab575c92c792597cbb6a5ee5d64cfa54dcabbf4ca0e",
+      "sha256": "1adbf1f466003b356048e7d5de106a9b7c7467f122d948e94f9efa2a8d84e5f5",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/avatar/image/useImageLoadingStatus.ts",
       "origin": "adapted",
-      "sha256": "d47312ae2b837f0f4040c061cd5b6c88d528ec4a1d0a41fccd0bef902197cdb0",
+      "sha256": "231a5400b156a6c620831c401ee4ad094d02e7df4f6f19f2ea2c65efe4a2ba47",
       "packageName": "@base-ui/react"
     },
     {
@@ -887,7 +887,7 @@
     {
       "path": "src/checkbox-group/CheckboxGroup.tsrx",
       "origin": "adapted",
-      "sha256": "2ce1f5a705b58b53fa2b1a11bcd2880f7163d2dd5c118b70438a4b83e01781ef",
+      "sha256": "817d5cca1e8b88e3c7a71ffe31a3c781aa7534534685454a7a78e5c3ad0d7105",
       "packageName": "@base-ui/react"
     },
     {
@@ -905,7 +905,7 @@
     {
       "path": "src/checkbox-group/useCheckboxGroupParent.ts",
       "origin": "adapted",
-      "sha256": "6ceb80672e11dad631637b318b75069f298963a8c6debe5e8409d1eac6a072b0",
+      "sha256": "ba33a13ae9c0022bb57056ade1bb243db255fd51d1ad1754a1a0f1253eabe742",
       "packageName": "@base-ui/react"
     },
     {
@@ -929,7 +929,7 @@
     {
       "path": "src/checkbox/root/CheckboxRoot.tsrx",
       "origin": "adapted",
-      "sha256": "dd2448ccc8fa78f763dbb80f8f322e4879a3110559cd3f88ef4f138f5a4c9374",
+      "sha256": "401c23a5c75dc358b64bc444d65ec99fb3740c3ec54058a962f93d87d444a84a",
       "packageName": "@base-ui/react"
     },
     {
@@ -1703,7 +1703,7 @@
     {
       "path": "src/field/control/FieldControl.tsrx",
       "origin": "adapted",
-      "sha256": "ddc2e1388be16d276130abbc14fc90e905a76abe954d99b8827a15214f85e780",
+      "sha256": "a1f14cc91fbec40113745710afe0f5cbb280fe2690ad73c4a5ab42b38a3787cf",
       "packageName": "@base-ui/react"
     },
     {
@@ -1715,13 +1715,13 @@
     {
       "path": "src/field/description/FieldDescription.tsrx",
       "origin": "adapted",
-      "sha256": "da9e27030afc99b2c80bd9110dc92f50b16eb5578e84c130d2a6f05d23f21578",
+      "sha256": "8b111bd8d33ee193d78a8c49b7fae9d8a5b650645d620e91d8a32f82249a1eb8",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/field/error/FieldError.tsrx",
       "origin": "adapted",
-      "sha256": "948b865db0f09b9e2c663285a8ada7d12ab05c39196122c191f49d07a4b0acea",
+      "sha256": "844a9a859eecea7121c4ab84e95bd4152fa487ce84452c5abce41f5caf2479f4",
       "packageName": "@base-ui/react"
     },
     {
@@ -1751,13 +1751,13 @@
     {
       "path": "src/field/label/FieldLabel.tsrx",
       "origin": "adapted",
-      "sha256": "9ffd3deb53dfa304e377386361df3bd19bbf518afaf12f0328377b2b70b72443",
+      "sha256": "a388e23ca97314f490df666b11da7d560da09df31bfe5fae51bd797d7488efd9",
       "packageName": "@base-ui/react"
     },
     {
       "path": "src/field/root/FieldRoot.tsrx",
       "origin": "adapted",
-      "sha256": "9f5e3e3247101bd0155f295ed6861688e6f03b6bea898fc68d18bb25b4006911",
+      "sha256": "5786d8d810753fbee227d6bee8e3e254916e852cc242e2406e2bd81d767f2ed7",
       "packageName": "@base-ui/react"
     },
     {
@@ -2039,7 +2039,7 @@
     {
       "path": "src/form/Form.tsrx",
       "origin": "adapted",
-      "sha256": "708311ea39e0fa9447ac5b56cc524d149c86eae2ca6d17e76bc39648d729fc4f",
+      "sha256": "98876c043b9ef5d78915161cd78efc3fb932522be447f41b1d78696b22a9c9d9",
       "packageName": "@base-ui/react"
     },
     {
@@ -3383,7 +3383,7 @@
     {
       "path": "src/radio/root/RadioRoot.tsrx",
       "origin": "adapted",
-      "sha256": "4c8fe4acca5e296261422c2d8265c4327d2221ef4cd0cc102b6de4695cbde3d6",
+      "sha256": "79fd4a09913e2d89e7b1e8937594b902af3e0863aa29fe99698cf6445b4fe703",
       "packageName": "@base-ui/react"
     },
     {
@@ -3845,7 +3845,7 @@
     {
       "path": "src/switch/root/SwitchRoot.tsrx",
       "origin": "adapted",
-      "sha256": "a2f3a2355512f02cd174ad9960f469794d564cd49ea108be1582a5657b9b78a0",
+      "sha256": "1e826eefe45c78f0bcdd947128b5d57cabfcd181e2a4eb8d2c7535340889a05c",
       "packageName": "@base-ui/react"
     },
     {
@@ -4133,7 +4133,7 @@
     {
       "path": "src/toggle/Toggle.tsrx",
       "origin": "adapted",
-      "sha256": "7b38a5be755d390b4de99e6e824eb9236449d3dada4f580d704efd3eec25c77e",
+      "sha256": "4e4f5de6986b095825b71bbc8c9bf7479c9b4ffad982f18625b506e376a7032c",
       "packageName": "@base-ui/react"
     },
     {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { flushEffects } from '../../octane/tests/_helpers';
 import { renderHydrationFixture } from '../../octane/tests/_hydration-ssr';
-import { BaseHydrationFixture } from './ssr/_fixtures/server.tsx';
+import { BaseHydrationFixture, BaseNativeInputsFixture } from './ssr/_fixtures/server.tsx';
 
 async function settle(): Promise<void> {
 	for (let index = 0; index < 3; index += 1) {
@@ -45,6 +45,42 @@ describe('@octanejs/base-ui hydration', () => {
 
 			expect(container.querySelector('#base-ui-hydration-button')?.textContent).toBe('Clicks: 1');
 			expect(errors).not.toHaveBeenCalled();
+		} finally {
+			root?.unmount();
+			errors.mockRestore();
+			container.remove();
+		}
+	});
+
+	// D6: Base UI's hidden native inputs carry no hydration suppression. A browser that restores
+	// form state before hydration changes only their live `checked`, which hydration does not report.
+	// @parity-case ordinary:base-ui-strong-form-controls
+	it('hydrates native form inputs whose checked state the browser restored', async () => {
+		const serverResult = await renderHydrationFixture(
+			'base-ui',
+			'packages/base-ui/tests/ssr/_fixtures/server.tsx',
+			'BaseNativeInputsFixture',
+		);
+		const container = document.createElement('div');
+		container.innerHTML = serverResult.html;
+		document.body.appendChild(container);
+		const inputs = Array.from(
+			container.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="radio"]'),
+		);
+		expect(inputs.length).toBe(4);
+		for (const input of inputs) {
+			input.checked = !input.checked;
+		}
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		let root: ReturnType<typeof hydrateRoot> | undefined;
+
+		try {
+			root = hydrateRoot(container, BaseNativeInputsFixture);
+			await settle();
+
+			expect(errors).not.toHaveBeenCalled();
+			const hydrated = container.querySelectorAll('input[type="checkbox"], input[type="radio"]');
+			inputs.forEach((input, index) => expect(hydrated[index]).toBe(input));
 		} finally {
 			root?.unmount();
 			errors.mockRestore();

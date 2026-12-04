@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "c4d15bc038e8e27cf9b6bec7cb5d981cd279dba24eccec9863c4d79cfdbf10f8"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "c4d15bc038e8e27cf9b6bec7cb5d981cd279dba24eccec9863c4d79cfdbf10f8"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "c4d15bc038e8e27cf9b6bec7cb5d981cd279dba24eccec9863c4d79cfdbf10f8"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "8d834c837fa337a18f1019acb812c4b777d538bc1cfba736356837567c85ef07"
+          "sha256": "c4d15bc038e8e27cf9b6bec7cb5d981cd279dba24eccec9863c4d79cfdbf10f8"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -624,6 +624,27 @@
           "testName": "trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
           "fullName": "@octanejs/base-ui — Popover behavior trigger opens the popover (Positioner → Popup mounts); the Close button dismisses it",
           "sha256": "f6adaf016e8d5e2f2aa7863da3f05cf7d07b738d981effc5a8547288bf11a47f"
+        }
+      ]
+    },
+    {
+      "id": "strong-components",
+      "caseIds": ["ordinary:base-ui-strong-form-controls"],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, and mutate registries held in state.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, and Octane's useLayoutEffect.",
+      "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Form controls render the same output. Errors and the avatar fallback follow their props in the same render, and native inputs hydrate without suppressed diagnostics.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-form-controls",
+          "path": "packages/base-ui/tests/hydration.test.ts",
+          "testName": "hydrates native form inputs whose checked state the browser restored",
+          "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored",
+          "sha256": "7eb97e1e4cbadea73938787735a525e8a627ebe2f9b509eb541c67e0e01545aa"
         }
       ]
     }

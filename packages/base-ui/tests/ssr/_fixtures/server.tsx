@@ -3,6 +3,10 @@ import { useState } from 'octane';
 import { Dialog } from '@octanejs/base-ui/dialog';
 import { Separator } from '@octanejs/base-ui/separator';
 import { Slider } from '@octanejs/base-ui/slider';
+import { Checkbox } from '@octanejs/base-ui/checkbox';
+import { Radio } from '@octanejs/base-ui/radio';
+import { RadioGroup } from '@octanejs/base-ui/radio-group';
+import { Switch } from '@octanejs/base-ui/switch';
 
 import { useIsHydrating } from '../../../src/utils/useIsHydrating';
 
@@ -39,5 +43,18 @@ export function BaseClosedDialogFixture() {
 		<Dialog.Root>
 			<Dialog.Trigger id="base-ui-server-dialog-trigger">Open dialog</Dialog.Trigger>
 		</Dialog.Root>
+	);
+}
+
+export function BaseNativeInputsFixture() {
+	return (
+		<form id="base-ui-native-inputs">
+			<Checkbox.Root id="base-ui-checkbox" name="agree" />
+			<RadioGroup name="size" defaultValue="s">
+				<Radio.Root id="base-ui-radio-s" value="s" />
+				<Radio.Root id="base-ui-radio-m" value="m" />
+			</RadioGroup>
+			<Switch.Root id="base-ui-switch" name="notify" defaultChecked />
+		</form>
 	);
 }
