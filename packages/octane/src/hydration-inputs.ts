@@ -161,7 +161,8 @@ export function __sameHydrationInput(
 	return !method || isHydrationArrow(left.value);
 }
 
-let forwardedInputs: WeakMap<object, unknown[]> | undefined;
+// null records a declined first read. A retry cannot establish its value retroactively.
+let forwardedInputs: WeakMap<object, unknown[] | null> | undefined;
 
 /** @internal Snapshot the first invocation, then validate it immediately before every retry. */
 export function __observeForwardedInputs(
@@ -170,9 +171,11 @@ export function __observeForwardedInputs(
 	fields: string[],
 ): void {
 	if (!hydrating) return;
-	const previous = forwardedInputs?.get(env);
 	const props = env[0]!;
 	if (!materializedProps?.has(props)) return;
+	const snapshots = (forwardedInputs ??= new WeakMap());
+	const previous = snapshots.get(env);
+	if (previous === null) return;
 	if (previous && previous[0] !== component) throw INITIAL_ADOPTION_INPUT_CHANGED;
 	const inputs = previous ?? [component];
 	for (let index = 0; index < fields.length; index++) {
@@ -181,18 +184,22 @@ export function __observeForwardedInputs(
 		if (previous) {
 			if (!Object.is(previous[index + 1], input)) throw INITIAL_ADOPTION_INPUT_CHANGED;
 		} else {
-			if (value === UNSAFE_OPTIONAL_INPUT) return;
+			if (value === UNSAFE_OPTIONAL_INPUT) {
+				snapshots.set(env, null);
+				return;
+			}
 			inputs.push(input);
 		}
 	}
-	if (!previous) (forwardedInputs ??= new WeakMap()).set(env, inputs);
+	if (!previous) snapshots.set(env, inputs);
 }
 
 /** @internal Pass the snapshot to a trusted receiver for validation at the child invocation. */
 export function __sameForwardedInputs(previous: object[], next: object[]): boolean {
 	const inputs = forwardedInputs?.get(previous);
-	if (!inputs || !materializedProps?.has(next[0]!)) return Object.is(previous[0], next[0]);
-	forwardedInputs!.set(next, inputs);
+	if (!Object.is(previous[0], next[0]) && (!inputs || !materializedProps?.has(next[0]!)))
+		return false;
+	if (inputs !== undefined) forwardedInputs!.set(next, inputs);
 	return true;
 }
 

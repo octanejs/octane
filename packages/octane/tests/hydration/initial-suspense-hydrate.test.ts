@@ -165,6 +165,7 @@ describe.each([false, true])('parent updates during suspended hydration (dev: %s
 		'a state update first',
 		'a new image',
 		'a mutated previous record',
+		'an accessor replaced before a state update',
 		'an inherited caption',
 	] as const)('updates a nested lazy viewer during hydration with %s', async (update) => {
 		const gallerySource = `import { lazy, useState } from 'octane';
@@ -195,7 +196,12 @@ export function App(props) @{
 		const waiting = gate();
 		let latest!: { images: string[]; revision: string };
 		const staleRead = vi.fn();
+		const replaceAccessor = update === 'an accessor replaced before a state update';
 		const visit = (props: typeof latest) => {
+			if (replaceAccessor && props.revision === 'first' && props !== latest) {
+				const first = props.images;
+				Object.defineProperty(props, 'images', { configurable: true, get: () => first });
+			}
 			latest = props;
 			if (update === 'an inherited caption') {
 				Object.setPrototypeOf(props, {
@@ -235,16 +241,15 @@ export function App(props) @{
 		});
 		expect(container.querySelector('img')).toBe(image);
 
-		if (update === 'a state update first') {
-			await act(() => container.querySelector('button')!.click());
-			expect(container.querySelector('button')?.textContent).toBe('1');
-			expect(container.querySelector('img')).toBe(image);
-		}
 		const unchanged = update === 'unchanged inputs' || update === 'a state update first';
 		const images =
-			update === 'a new image' || update === 'a mutated previous record'
-				? ['/second.jpg']
-				: gallery.images;
+			unchanged || update === 'an inherited caption' ? gallery.images : ['/second.jpg'];
+		if (replaceAccessor) Object.defineProperty(latest, 'images', { value: images });
+		if (update === 'a state update first' || replaceAccessor) {
+			await act(() => container.querySelector('button')!.click());
+			expect(container.querySelector('button')?.textContent).toBe('1');
+			if (unchanged) expect(container.querySelector('img')).toBe(image);
+		}
 		if (update === 'a mutated previous record') latest.images = images;
 		await act(() => root.render(client, { revision: 'second', gallery: { images } }));
 		expect(container.querySelector('span')?.textContent).toBe('second');
