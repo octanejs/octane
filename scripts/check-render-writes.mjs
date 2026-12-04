@@ -69,6 +69,16 @@ function owner(node) {
 	for (let current = node.parent; current !== undefined; current = current.parent) {
 		if (is.isFunctionDeclaration(current) && current.name)
 			return is.isSourceFile(current.parent) ? current.name.text : `<nested>.${current.name.text}`;
+		if (
+			is.isFunctionExpression(current) &&
+			is.isVariableDeclaration(current.parent) &&
+			is.isIdentifier(current.parent.name) &&
+			is.isVariableDeclarationList(current.parent.parent) &&
+			(current.parent.parent.flags & NodeFlags.Const) !== 0
+		) {
+			const name = current.parent.name.text;
+			return is.isSourceFile(current.parent.parent.parent?.parent) ? name : `<nested>.${name}`;
+		}
 		if (is.isMethodDeclaration(current) && current.name) {
 			const parent = current.parent;
 			const name = `${parent.name?.text ?? '<class>'}.${current.name.getText()}`;
