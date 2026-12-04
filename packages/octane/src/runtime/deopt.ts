@@ -2673,7 +2673,13 @@ export function renderPreparedChildList(
 					if (!adoptByKey.has(key)) adoptByKey.set(key, i);
 				}
 			}
-			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && adopt !== null) {
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				SLICE_ACTIVE &&
+				adopt !== null &&
+				!hydrating &&
+				!passthroughList
+			) {
 				setSliceUpgradeDone((finalWraps) =>
 					finishPreparedUpgrade(state, forSlot, parentBlock, domParent, adoptByKey, finalWraps),
 				);
@@ -2692,7 +2698,9 @@ export function renderPreparedChildList(
 				adopt !== null ? domParent : null,
 				adoptByKey,
 			);
-			if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) return;
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+				if ((adopt !== null && !hydrating && !passthroughList) || SLICE_YIELDED) return;
+			}
 			if (adoptByKey !== null && HOST_PLACE_UPGRADED)
 				ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
 					forSlot,

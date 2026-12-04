@@ -454,4 +454,95 @@ describe('interruptible transitions', () => {
 		expect(rendered).toContain(0);
 		expect(rendered).not.toContain(10);
 	});
+
+	it('flushes an urgent update to a second root queued behind a yielding transition', async () => {
+		let controlsA!: SlicedListControls;
+		let controlsB!: SlicedListControls;
+		let urgentSent = false;
+		let urgentCommittedWhileAPaused = false;
+
+		const handleA = mount(SlicedTransitionApp, {
+			count: 24,
+			workMs: 2,
+			expose: (c) => (controlsA = c),
+			onRowRender: () => {
+				if (!urgentSent) {
+					urgentSent = true;
+					postTask(() => {
+						controlsB.setUrgent('urgent-b');
+						queueMicrotask(() => {
+							if (
+								(handleB.container.querySelector('#search') as HTMLInputElement).value ===
+									'urgent-b' &&
+								handleA.container.querySelectorAll('li').length === 0
+							) {
+								urgentCommittedWhileAPaused = true;
+							}
+						});
+					});
+				}
+			},
+		});
+		const handleB = mount(SlicedTransitionApp, {
+			count: 6,
+			workMs: 1,
+			expose: (c) => (controlsB = c),
+		});
+
+		controlsA.startQuery('alpha');
+		controlsB.startQuery('beta');
+
+		await waitFor(
+			() =>
+				handleA.container.querySelectorAll('li').length === 24 &&
+				handleB.container.querySelectorAll('li').length === 6 &&
+				handleA.container.querySelector('#status')!.textContent === 'idle' &&
+				handleB.container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		expect(urgentSent).toBe(true);
+		expect(urgentCommittedWhileAPaused).toBe(true);
+		expect((handleB.container.querySelector('#search') as HTMLInputElement).value).toBe('urgent-b');
+		expect(handleB.container.querySelector('#query')!.textContent).toBe('beta');
+	});
+
+	it('disposing a paused root does not drop another root’s queued transition or falling edge', async () => {
+		let controlsA!: SlicedListControls;
+		let controlsB!: SlicedListControls;
+		let unmountedA = false;
+
+		const handleA = mount(SlicedTransitionApp, {
+			count: 24,
+			workMs: 2,
+			expose: (c) => (controlsA = c),
+			onRowRender: () => {
+				if (!unmountedA) {
+					postTask(() => {
+						if (unmountedA) return;
+						unmountedA = true;
+						handleA.root.unmount();
+					});
+				}
+			},
+		});
+		const handleB = mount(SlicedTransitionApp, {
+			count: 6,
+			workMs: 1,
+			expose: (c) => (controlsB = c),
+		});
+
+		controlsA.startQuery('alpha');
+		controlsB.startQuery('beta');
+
+		await waitFor(
+			() =>
+				unmountedA &&
+				handleB.container.querySelectorAll('li').length === 6 &&
+				handleB.container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		expect(handleA.container.innerHTML).toBe('');
+		expect(handleB.container.querySelector('#query')!.textContent).toBe('beta');
+		expect(handleB.container.querySelector('#status')!.textContent).toBe('idle');
+	});
 });

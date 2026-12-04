@@ -822,7 +822,7 @@ export function queuePendingSignalPromotion(slots: PendingSlotLike[]): void {
 	}
 }
 
-function promotePendingSignals(): void {
+export function promotePendingSignals(): void {
 	const slots = PENDING_SIGNAL_PROMOTIONS;
 	if (slots === null) return;
 	PENDING_SIGNAL_PROMOTIONS = null;
@@ -2728,6 +2728,7 @@ function drainQueue(): { err: any } | null {
 				(root) => teardownUncaughtRoot(root, resumeUncaught),
 			)
 		) {
+			QUEUE_REINDEX_EPOCH++;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileDrainEnd();
 			return pendingError;
@@ -2959,7 +2960,13 @@ function drainQueue(): { err: any } | null {
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
-			if (hadOtherCommits) commitRootRenders();
+			if (hadOtherCommits) {
+				commitRootRenders();
+				if (activitiesToRehide !== null) {
+					for (const activity of activitiesToRehide) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);
+				}
+				if (PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
+			}
 			TRANSITION_ROOT_DRIVER.drainYielded = !hadOtherCommits;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileDrainEnd();

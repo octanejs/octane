@@ -41,6 +41,7 @@ import {
 	REF_CALLBACK_DEPTH,
 	QUEUE,
 	QUEUE_REINDEX_EPOCH,
+	requestFlush,
 	syncFlush,
 	inFlush,
 	TRANSITION_QUEUE,
@@ -50,6 +51,8 @@ import {
 	TRANSITION_FALL_DRAIN,
 	TRANSITION_FALL_FROM,
 	TRANSITION_TASK_ACTIVE,
+	PENDING_SIGNAL_PROMOTIONS,
+	promotePendingSignals,
 	queuePendingSignalPromotion,
 	ACTIVE_TRANSITION_ACTION_BATCH,
 	RENDERER_DISCRETE_EVENT_DEPTH,
@@ -850,13 +853,13 @@ interface PausedTransition {
 	work: Array<() => void>;
 	origin: Block;
 	originDeferred: boolean;
-	remainingQueue: Block[] | null;
-	armedFalls: any[] | null;
+	deferredSameRoot: Block[] | null;
 	warmEpisode: number;
 	startedAt: number;
 }
 
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
+const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
 const SLICE_UNWIND: Array<() => void> = [];
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
@@ -948,6 +951,73 @@ function parkPausedTransition(paused: PausedTransition): void {
 	scheduleTransitionTask();
 }
 
+function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Block[] | null {
+	let deferredSameRoot: Block[] | null = null;
+	let urgentRemaining: Block[] | null = null;
+	for (let k = fromIndex; k < QUEUE.length; k++) {
+		const b = QUEUE[k];
+		if (b.disposed) continue;
+		if (b.pendingMode === 'urgent') {
+			(urgentRemaining ??= []).push(b);
+		} else {
+			if (TRANSITION_QUEUE.indexOf(b) === -1) TRANSITION_QUEUE.push(b);
+			if (b.idState.renderOwner === owner) (deferredSameRoot ??= []).push(b);
+		}
+	}
+	QUEUE.length = 0;
+	if (urgentRemaining !== null) {
+		for (let k = 0; k < urgentRemaining.length; k++) QUEUE.push(urgentRemaining[k]);
+		requestFlush();
+	}
+	if (ARMED_TRANSITION_FALLS.length !== 0) {
+		for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k++)
+			PAUSED_ARMED_FALLS.push(ARMED_TRANSITION_FALLS[k]);
+		ARMED_TRANSITION_FALLS.length = 0;
+	}
+	return deferredSameRoot;
+}
+
+function batchTouchesOwner(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
+	if (batch.hook !== null && batch.hook.block.idState.renderOwner === owner) return true;
+	if (batch.hooks !== null) {
+		for (const hook of batch.hooks) {
+			if (hook.block.idState.renderOwner === owner) return true;
+		}
+	}
+	for (let i = 0; i < batch.blocks.length; i++) {
+		if (batch.blocks[i].idState.renderOwner === owner) return true;
+	}
+	return false;
+}
+
+function releasePausedArmedFalls(owner: RootRenderOwner, intoActiveDrain: boolean): boolean {
+	if (PAUSED_ARMED_FALLS.length === 0) return false;
+	const releaseAll = PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0;
+	let keep = 0;
+	let returnedToQueue = false;
+	for (let i = 0; i < PAUSED_ARMED_FALLS.length; i += 2) {
+		const batch = PAUSED_ARMED_FALLS[i] as TransitionActionBatch;
+		const submit = PAUSED_ARMED_FALLS[i + 1] as SubmitDispatchRec | null | undefined;
+		if (releaseAll || batchTouchesOwner(batch, owner)) {
+			if (batch.falling) {
+				batch.falling = false;
+				if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+				batch.hooks?.forEach(restoreAbortedFallHook);
+			}
+			if (intoActiveDrain) armTransitionFall(batch, submit);
+			else {
+				TRANSITION_FALLS.push(batch, submit);
+				returnedToQueue = true;
+			}
+		} else {
+			PAUSED_ARMED_FALLS[keep++] = batch;
+			PAUSED_ARMED_FALLS[keep++] = submit;
+		}
+	}
+	PAUSED_ARMED_FALLS.length = keep;
+	return returnedToQueue;
+}
+
 export function finishTransitionSlice(
 	owner: RootRenderOwner,
 	transaction: RootRenderTransaction | null,
@@ -967,22 +1037,18 @@ export function finishTransitionSlice(
 		transaction.holders === null &&
 		!hadUncaught
 	) {
-		const remainingQueue = queueIndex + 1 < QUEUE.length ? QUEUE.slice(queueIndex + 1) : null;
-		QUEUE.length = 0;
+		const deferredSameRoot = deferUnreadQueueToTask(queueIndex + 1, owner);
 		const work: Array<() => void> = [];
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
-		const armedFalls =
-			ARMED_TRANSITION_FALLS.length !== 0 ? ARMED_TRANSITION_FALLS.splice(0) : null;
 		parkPausedTransition({
 			owner,
 			transaction,
 			work,
 			origin,
 			originDeferred,
-			remainingQueue,
-			armedFalls,
+			deferredSameRoot,
 			warmEpisode: (origin as any).__warmEpisode ?? 0,
 			startedAt,
 		});
@@ -1003,6 +1069,7 @@ export function resumePausedTransitions(
 		if (owner.disposed) {
 			if (!paused.transaction.aborted) rollbackRootRender(paused.transaction);
 			if (owner.transaction === paused.transaction) owner.transaction = null;
+			releasePausedArmedFalls(owner, true);
 			continue;
 		}
 		RESUMING_SLICE_OWNER = owner;
@@ -1031,6 +1098,16 @@ export function resumePausedTransitions(
 			if (!tx.aborted && tx.holders === null && uncaughtRoot === null && paused.work.length !== 0) {
 				flushSliceUnwind(paused.work);
 				endRootRender(rootFrame);
+				const moreSameRoot = deferUnreadQueueToTask(0, owner);
+				if (moreSameRoot !== null) {
+					if (paused.deferredSameRoot === null) paused.deferredSameRoot = moreSameRoot;
+					else {
+						for (let k = 0; k < moreSameRoot.length; k++) {
+							if (paused.deferredSameRoot.indexOf(moreSameRoot[k]) === -1)
+								paused.deferredSameRoot.push(moreSameRoot[k]);
+						}
+					}
+				}
 				parkPausedTransition(paused);
 				yieldedPaused = true;
 			} else {
@@ -1040,24 +1117,22 @@ export function resumePausedTransitions(
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				endRootRender(rootFrame);
 				if (uncaughtRoot !== null && !uncaughtRoot.disposed) onTeardown(uncaughtRoot);
-				if (!tx.aborted && paused.armedFalls !== null) {
-					for (let k = 0; k < paused.armedFalls.length; k++)
-						ARMED_TRANSITION_FALLS.push(paused.armedFalls[k]);
-				}
-				if (paused.remainingQueue !== null) {
-					for (let k = 0; k < paused.remainingQueue.length; k++) {
-						const queued = paused.remainingQueue[k];
-						if (!queued.disposed && QUEUE.indexOf(queued) === -1) QUEUE.push(queued);
-					}
-				}
 			}
 		}
 		if (yieldedPaused) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;
-			if (hadOtherCommits) commitRootRenders();
+			if (hadOtherCommits) {
+				commitRootRenders();
+				if (PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
+			}
 			TRANSITION_ROOT_DRIVER!.drainYielded = !hadOtherCommits;
 			return true;
 		}
+	}
+	if (PAUSED_ARMED_FALLS.length !== 0) {
+		for (let k = 0; k < PAUSED_ARMED_FALLS.length; k++)
+			ARMED_TRANSITION_FALLS.push(PAUSED_ARMED_FALLS[k]);
+		PAUSED_ARMED_FALLS.length = 0;
 	}
 	return false;
 }
@@ -1065,8 +1140,19 @@ export function resumePausedTransitions(
 export function preemptQueuedPausedTransitions(intoActiveDrain: boolean): void {
 	if (PAUSED_TRANSITIONS === null || PAUSED_TRANSITIONS.size === 0) return;
 	for (let i = 0; i < QUEUE.length; i++) {
-		const owner = QUEUE[i].idState.renderOwner;
-		if (owner !== undefined) preemptPausedTransition(owner, true, intoActiveDrain);
+		const block = QUEUE[i];
+		const owner = block.idState.renderOwner;
+		if (owner === undefined) continue;
+		if (intoActiveDrain) {
+			const paused = PAUSED_TRANSITIONS.get(owner);
+			if (
+				paused !== undefined &&
+				paused.deferredSameRoot !== null &&
+				paused.deferredSameRoot.indexOf(block) !== -1
+			)
+				continue;
+		}
+		preemptPausedTransition(owner, true, intoActiveDrain);
 	}
 	for (let i = 0; i < ROOT_RENDER_TRANSACTIONS.length; i++)
 		preemptPausedTransition(ROOT_RENDER_TRANSACTIONS[i].owner, true, intoActiveDrain);
@@ -1090,26 +1176,15 @@ export function preemptPausedTransition(
 	if (paused === undefined) return;
 	PAUSED_TRANSITIONS.delete(owner);
 	const tx = paused.transaction;
-	// Restore tentative falling-edge hook flags and re-queue transition falls.
-	if (paused.armedFalls !== null) {
-		for (let i = 0; i < paused.armedFalls.length; i += 2) {
-			const batch = paused.armedFalls[i] as TransitionActionBatch;
-			const submit = paused.armedFalls[i + 1] as SubmitDispatchRec | null | undefined;
-			if (batch.falling) {
-				batch.falling = false;
-				if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
-				batch.hooks?.forEach(restoreAbortedFallHook);
-			}
-			if (requeue) {
-				if (intoActiveDrain) armTransitionFall(batch, submit);
-				else TRANSITION_FALLS.push(batch, submit);
-			}
-		}
-	}
+	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
 	restoreTransitionMemos(tx, requeue);
 	if (!tx.aborted) rollbackRootRender(tx);
 	if (owner.transaction === tx) owner.transaction = null;
-	if (!requeue || owner.disposed) return;
+	if (!requeue || owner.disposed) {
+		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))
+			scheduleTransitionTask();
+		return;
+	}
 	const origin = paused.origin;
 	if (!origin.disposed) {
 		CONSUMED_TRANSITION_BLOCKS?.delete(origin);
@@ -1129,13 +1204,6 @@ export function preemptPausedTransition(
 				origin.pendingDeferred = true;
 			}
 			if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
-		}
-	}
-	if (paused.remainingQueue !== null) {
-		const target = intoActiveDrain ? QUEUE : TRANSITION_QUEUE;
-		for (let i = 0; i < paused.remainingQueue.length; i++) {
-			const b = paused.remainingQueue[i];
-			if (!b.disposed && target.indexOf(b) === -1) target.push(b);
 		}
 	}
 	if (!intoActiveDrain) scheduleTransitionTask();
@@ -1379,7 +1447,8 @@ export function armTransitionFalls(): void {
 	falls.length = waiting;
 	if (waiting !== 0) scheduleTransitionTask();
 	// Nothing renders in this drain, so nothing can hold these batches.
-	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0) settleTransitionFalls();
+	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions())
+		settleTransitionFalls();
 }
 
 /**

@@ -1375,7 +1375,10 @@ function mountItemsSliced<T>(
 		parentBlock.idState.renderOwner?.signalOwner !== undefined
 			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
 			: undefined;
-	if (newLen === 0) return null;
+	if (newLen === 0) {
+		if (onSliceDone !== null) onSliceDone(null);
+		return null;
+	}
 	if (process.env.NODE_ENV !== 'production') {
 		keySource = checkedListKey(keySource, normalizeKey);
 		normalizeKey = false;
@@ -1472,7 +1475,7 @@ function mountItemsSliced<T>(
 			}
 			state.tail = prev;
 			state.size = newLen;
-			if (onSliceDone !== null && startIndex > 0) onSliceDone(wraps);
+			if (onSliceDone !== null) onSliceDone(wraps);
 		} catch (thrown) {
 			const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
 			while (prev !== null) {
