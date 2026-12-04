@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { EMPTY_ARRAY } from '@octanejs/base-ui-utils/empty';
 import { areArraysEqual } from '@octanejs/base-ui-utils/areArraysEqual';
@@ -124,9 +123,9 @@ export const CheckboxGroup = function CheckboxGroup(
 
 	useRegisterFieldControl(controlRef, id, value, getFormValue, !!fieldName && !disabled, fieldName);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		setFilled(value.length > 0);
-	}, [value, setFilled]);
+	});
 
 	useValueChanged(value, () => {
 		if (fieldName) {

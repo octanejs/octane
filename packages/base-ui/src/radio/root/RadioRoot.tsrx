@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { visuallyHidden, visuallyHiddenInput } from '@octanejs/base-ui-utils/visuallyHidden';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import type { BaseUIComponentProps, HTMLProps, NonNativeButtonProps } from '../../internals/types';
@@ -95,13 +94,13 @@ export const RadioRoot = function RadioRoot<Value>(
 	);
 	const mergedInputRef = useMergedRefs(inputRefProp, inputRef, registerInputRef, registerInput);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (inputRef.current?.checked) {
 			setFilled(true);
 		}
-	}, [setFilled]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!inputRef.current) {
 			return;
 		}
@@ -112,7 +111,7 @@ export const RadioRoot = function RadioRoot<Value>(
 		}
 
 		registerInputRef(inputRef.current);
-	}, [checked, disabled, registerInputRef]);
+	});
 
 	const id = useBaseUiId();
 	const inputId = useLabelableId({ id: idProp });
@@ -263,7 +262,7 @@ export const RadioRoot = function RadioRoot<Value>(
 			) : (
 				element
 			)}
-			<input {...inputProps} suppressHydrationWarning />
+			<input {...inputProps} />
 		</RadioRootContext>
 	);
 };

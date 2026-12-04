@@ -73,6 +73,32 @@
       ]
     },
     {
+      "id": "strong-components",
+      "caseIds": ["ordinary:base-ui-strong-form-controls", "ordinary:base-ui-strong-number-field"],
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect.",
+      "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
+      "classification": "rendering",
+      "consumerImpact": "Form controls render the same output. Errors, the avatar fallback, and NumberField's text follow their sources in the same render, and native inputs hydrate without suppressed diagnostics.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-strong-form-controls",
+          "path": "packages/base-ui/tests/hydration.test.ts",
+          "testName": "hydrates native form inputs whose checked state the browser restored",
+          "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored"
+        },
+        {
+          "id": "ordinary:base-ui-strong-number-field",
+          "path": "packages/base-ui/tests/number-field.test.ts",
+          "testName": "shows the controlled value again when a step after typing is ignored",
+          "fullName": "@octanejs/base-ui — NumberField native events shows the controlled value again when a step after typing is ignored"
+        }
+      ]
+    },
+    {
       "id": "strong-mode",
       "caseIds": ["ordinary:base-ui-strong-popup-roots"],
       "upstreamResult": "Popup roots and triggers are wrapped in fastComponent, which sets a module-level instance during render and batches their store subscriptions by call index.",

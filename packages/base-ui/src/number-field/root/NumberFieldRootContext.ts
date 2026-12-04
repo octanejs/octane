@@ -15,7 +15,8 @@ export interface NumberFieldRootContext {
 	incrementValue: (amount: number, params: IncrementValueParameters) => boolean;
 	inputRef: React.RefObject<HTMLInputElement | null>;
 	focusInput: () => void;
-	allowInputSyncRef: React.RefObject<boolean | null>;
+	getAllowInputSync: () => boolean;
+	setAllowInputSync: (allowInputSync: boolean) => void;
 	formatOptionsRef: React.RefObject<Intl.NumberFormatOptions | undefined>;
 	valueRef: React.RefObject<number | null>;
 	lastChangedValueRef: React.RefObject<number | null>;

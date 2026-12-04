@@ -71,7 +71,7 @@ export const FieldLabel = function FieldLabel(
 					'`render` prop, or set `nativeLabel` to `true`.';
 				error(`${message}${ownerStackMessage}`);
 			}
-		}, [nativeLabel]);
+		});
 	}
 
 	const element = useRenderElement('label', componentProps, {

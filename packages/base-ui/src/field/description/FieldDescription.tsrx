@@ -1,6 +1,6 @@
 'use client';
+import { useLayoutEffect } from 'octane';
 import type * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { type FieldRootState } from '../root/FieldRoot.tsrx';
 import { useFieldRootContext } from '../../internals/field-root-context/FieldRootContext';
 import { useLabelableContext } from '../../internals/labelable-provider/LabelableContext';
@@ -35,7 +35,7 @@ export const FieldDescription = function FieldDescription(
 		disabled: fieldRootContext.disabled || fieldItemContext.disabled,
 	};
 
-	useIsoLayoutEffect(() => {
+	useLayoutEffect(() => {
 		if (!id) {
 			return undefined;
 		}
@@ -45,7 +45,7 @@ export const FieldDescription = function FieldDescription(
 		return () => {
 			setMessageIds((v) => v.filter((item) => item !== id));
 		};
-	}, [id, setMessageIds]);
+	});
 
 	const element = useRenderElement('p', componentProps, {
 		ref: forwardedRef,

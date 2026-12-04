@@ -59,7 +59,7 @@ export const Toggle = function Toggle<Value extends string>(
 					'Provide the `<Toggle>` with a `value` prop matching the `<ToggleGroup>` values prop type.',
 				);
 			}
-		}, [groupContext, valueProp, groupContext?.isValueInitialized]);
+		});
 	}
 
 	const [pressed, setPressedState] = useControlled({
