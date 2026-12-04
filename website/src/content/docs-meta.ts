@@ -641,7 +641,7 @@ export const docsMeta: DocMeta[] = [
 			{ id: 'hooks', title: 'Hooks fit the code' },
 			{ id: 'strong-mode', title: 'Strong mode is optional' },
 			{ id: 'events-and-dom', title: 'Events come from the browser' },
-			{ id: 'async-work', title: 'Transitions without time slicing' },
+			{ id: 'async-work', title: 'Two priorities and interruptible transitions' },
 			{ id: 'errors-and-server', title: 'Errors and server rendering' },
 			{ id: 'not-supported', title: 'APIs Octane leaves out' },
 		],
