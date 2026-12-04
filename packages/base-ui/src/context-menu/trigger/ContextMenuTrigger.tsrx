@@ -164,34 +164,36 @@ export const ContextMenuTrigger = function ContextMenuTrigger(
 		}
 	}
 
-	React.useEffect(
-		() => () => {
-			// Abort a pending mouseup listener if the trigger unmounts before it fires.
-			mouseUpAbortControllerRef.current?.abort();
-		},
-		[],
-	);
+	React.useEffect(() => () => {
+		// Abort a pending mouseup listener if the trigger unmounts before it fires.
+		mouseUpAbortControllerRef.current?.abort();
+	});
 
-	React.useEffect(() => {
-		function handleDocumentContextMenu(event: MouseEvent) {
-			if (disabled) {
-				return;
-			}
-
-			const target = getTarget(event);
-			const targetElement = target as HTMLElement | null;
-			if (
-				contains(triggerRef.current, targetElement) ||
-				contains(internalBackdropRef.current, targetElement) ||
-				contains(backdropRef.current, targetElement)
-			) {
-				event.preventDefault();
-			}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the listener is an Effect Event, so it
+	// reads `disabled` and the backdrop refs when the event fires and stays attached across their
+	// changes, instead of re-attaching for each.
+	const handleDocumentContextMenu = React.useEffectEvent((event: MouseEvent) => {
+		if (disabled) {
+			return;
 		}
 
+		const target = getTarget(event);
+		const targetElement = target as HTMLElement | null;
+		if (
+			contains(triggerRef.current, targetElement) ||
+			contains(internalBackdropRef.current, targetElement) ||
+			contains(backdropRef.current, targetElement)
+		) {
+			event.preventDefault();
+		}
+	});
+
+	React.useEffect(() => {
 		const doc = ownerDocument(triggerRef.current);
-		return addEventListener(doc, 'contextmenu', handleDocumentContextMenu);
-	}, [backdropRef, disabled, internalBackdropRef]);
+		return addEventListener(doc, 'contextmenu', (event: MouseEvent) =>
+			handleDocumentContextMenu(event),
+		);
+	});
 
 	const state: ContextMenuTriggerState = {
 		open,

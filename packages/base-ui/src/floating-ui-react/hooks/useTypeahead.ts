@@ -236,7 +236,7 @@ export function useTypeahead(
 		if (stringRef.current !== '') {
 			stringRef.current = '';
 		}
-	}, [open, selectedIndex, timeout]);
+	});
 
 	const sharedProps = React.useMemo(() => ({ onKeyDown, onBlur }), [onKeyDown, onBlur]);
 

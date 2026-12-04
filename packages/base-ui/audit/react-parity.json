@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "3a2314f09ee9686dd1af847e155daacfd634b3e2305eba1f14528cac7939d34f"
+          "sha256": "cc74bc3ee0b699f4f6b3994d50f5f3349aa758bf436f0f45ef962a4185dc32a9"
         }
       ]
     },
@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "79fc413e80b345bba1ffdc2fa80a097e05f13838a342f1ff028934bdb54e8cbe"
+          "sha256": "2430e1b87856a58b6a2a89b1ae073a4e796b54f992c94a7403c4e7524055a22b"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "79fc413e80b345bba1ffdc2fa80a097e05f13838a342f1ff028934bdb54e8cbe"
+          "sha256": "2430e1b87856a58b6a2a89b1ae073a4e796b54f992c94a7403c4e7524055a22b"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "79fc413e80b345bba1ffdc2fa80a097e05f13838a342f1ff028934bdb54e8cbe"
+          "sha256": "2430e1b87856a58b6a2a89b1ae073a4e796b54f992c94a7403c4e7524055a22b"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "79fc413e80b345bba1ffdc2fa80a097e05f13838a342f1ff028934bdb54e8cbe"
+          "sha256": "2430e1b87856a58b6a2a89b1ae073a4e796b54f992c94a7403c4e7524055a22b"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -632,13 +632,15 @@
       "caseIds": [
         "ordinary:base-ui-strong-form-controls",
         "ordinary:base-ui-strong-number-field",
-        "ordinary:base-ui-strong-tabs-scroll-area"
+        "ordinary:base-ui-strong-tabs-scroll-area",
+        "ordinary:base-ui-strong-popup-hooks",
+        "ordinary:base-ui-strong-popup-interactions"
       ],
-      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render.",
-      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs.",
+      "upstreamResult": "Form controls suppress hydration warnings on their native inputs, derive prop-following state with render-phase setters or effects, set loading state synchronously in effects, mutate registries held in state, and keep NumberField's typing flag in a ref read by an every-commit sync effect. Tabs copy their activation-direction snapshot and apply the automatic selection fallback in layout effects, ScrollArea lists trigger-only effect dependencies, and useMediaQuery reads `window` during render. Popup roots, the popup store utilities, and the menubar and context-menu listeners list dependency arrays that read refs, store state, or event-time values the effect does not use directly. The hover and list-navigation hooks list arrays that leave out the refs and instance fields their listeners read when they fire.",
+      "octaneResult": "The form-control modules drop the no-op suppressions and use linked state, an external image loader store, copied registries, keyed directive lists, state getters, and Octane's useLayoutEffect. Tabs link the activation direction to the selected value and the registered tabs and run the fallback from the list's map-change callback, ScrollArea's effects read their inputs, and useMediaQuery's store looks up `matchMedia` when it first runs. Popup roots and hooks read event-time values through Effect Events, keep trigger-only inputs as explicit reads, and memoize forwarded store updates on their values. The hover and list-navigation hooks run their listener bodies as Effect Events that re-run on the values upstream's arrays list.",
       "rationale": "Base UI's component families become Strong (octanejs/octane#3259).",
       "classification": "rendering",
-      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount.",
+      "consumerImpact": "Form controls, Tabs, and ScrollArea render the same output. Errors, the avatar fallback, NumberField's text, and the Tabs activation direction follow their sources in the same render, native inputs hydrate without suppressed diagnostics, and ScrollArea's viewport effects run once more on the first update after mount. Popup hover and list navigation attach and re-attach their listeners on the same changes as upstream.",
       "migrationGuidance": "No change for consumers.",
       "owner": "@octanejs/base-ui",
       "reviewCondition": "Review when Strong mode's rules or the upstream components change.",
@@ -663,6 +665,20 @@
           "testName": "falls back when a reselected explicit default becomes disabled again",
           "fullName": "@octanejs/base-ui — Tabs falls back when a reselected explicit default becomes disabled again",
           "sha256": "3221908e2082fa586d6b8d1ab69a05e57f9c86f941151e26b68af8a15c1ad5e1"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-hooks",
+          "path": "packages/base-ui/tests/context-menu.test.ts",
+          "testName": "lets the browser context menu through once the menu is disabled",
+          "fullName": "@octanejs/base-ui — ContextMenu behavior lets the browser context menu through once the menu is disabled",
+          "sha256": "0f756fb0181d58e4d59c0c2309f713904e2f4a8b41167ba4b628965353356d40"
+        },
+        {
+          "id": "ordinary:base-ui-strong-popup-interactions",
+          "path": "packages/base-ui/tests/popover-hover.test.ts",
+          "testName": "opens on hover once openOnHover is turned on after mount",
+          "fullName": "@octanejs/base-ui — Popover open-on-hover opens on hover once openOnHover is turned on after mount",
+          "sha256": "2fc5a273882f0df2efe7703b7c8f7798b11c7b00dceab2b6072b80db6e0dfeee"
         }
       ]
     },

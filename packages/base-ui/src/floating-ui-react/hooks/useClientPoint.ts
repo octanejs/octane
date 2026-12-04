@@ -176,6 +176,9 @@ export function useClientPoint(
 	const openCheck = isMouseLikePointerType(pointerType) ? floating : open;
 
 	React.useEffect(() => {
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the effect re-runs when `reactive`
+		// changes, which its body does not read.
+		void reactive;
 		if (!enabled) {
 			resetReference(domReference);
 			return undefined;
@@ -209,37 +212,24 @@ export function useClientPoint(
 		}
 
 		return cleanupListener;
-	}, [
-		openCheck,
-		enabled,
-		floating,
-		dataRef,
-		domReference,
-		store,
-		setReference,
-		resetReference,
-		reactive,
-	]);
+	});
 
 	// Clear virtual cursor references when the hook unmounts. Enabled flips are handled above.
-	React.useEffect(
-		() => () => {
-			store.set('positionReference', null);
-		},
-		[store],
-	);
+	React.useEffect(() => () => {
+		store.set('positionReference', null);
+	});
 
 	React.useEffect(() => {
 		if (enabled && !floating) {
 			initialRef.current = false;
 		}
-	}, [enabled, floating]);
+	});
 
 	React.useEffect(() => {
 		if (!enabled && open) {
 			initialRef.current = true;
 		}
-	}, [enabled, open]);
+	});
 
 	const reference: ElementProps['reference'] = React.useMemo(() => {
 		function setPointerTypeRef(event: React.PointerEvent) {

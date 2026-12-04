@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { TooltipRootContext } from './TooltipRootContext';
 import { useClientPoint, useDismiss } from '../../floating-ui-react';
 import {
@@ -93,13 +92,13 @@ export const TooltipRoot = function TooltipRoot<Payload>(props: TooltipRoot.Prop
 		null,
 	);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (openState && disabled) {
 			store.setOpen(false, createChangeEventDetails(REASONS.disabled));
 		}
-	}, [openState, disabled, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (
 			(transitionStatus === 'ending' && lastOpenChangeReason === REASONS.none) ||
 			(transitionStatus !== 'ending' && isInstantPhase)
@@ -115,24 +114,20 @@ export const TooltipRoot = function TooltipRoot<Payload>(props: TooltipRoot.Prop
 			store.set('instantType', previousInstantTypeRef.current);
 			previousInstantTypeRef.current = null;
 		}
-	}, [transitionStatus, isInstantPhase, lastOpenChangeReason, instantType, store]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (open) {
 			if (activeTriggerId == null) {
 				store.set('payload', undefined);
 			}
 		}
-	}, [store, activeTriggerId, open]);
+	});
 
-	React.useImperativeHandle(
-		actionsRef,
-		() => ({
-			unmount: forceUnmount,
-			close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
-		}),
-		[forceUnmount, store],
-	);
+	React.useImperativeHandle(actionsRef, () => ({
+		unmount: forceUnmount,
+		close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
+	}));
 
 	const shouldRenderInteractions = open || mounted || (!disabled && trackCursorAxis !== 'none');
 

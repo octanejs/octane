@@ -60,26 +60,32 @@ export function useSyncedFloatingRootContext<
 		eventDetails: BaseUIChangeEventDetails<string>,
 	) => void;
 
-	const internalStoreRef = React.useRef<FloatingRootStore | null>(null);
-	if (floatingRootContextProp === undefined && internalStoreRef.current === null) {
-		internalStoreRef.current = new FloatingRootStore({
-			open,
-			transitionStatus: undefined,
-			referenceElement,
-			floatingElement,
-			triggerElements,
-			onOpenChange: handleOpenChange,
-			floatingId,
-			syncOnly: true,
-			nested,
-		});
-	}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the fallback store is created once with
+	// `useInitialValue` instead of a lazily written ref. Popup stores always provide their own
+	// `floatingRootContext`, so the fallback is only created for a caller that never passes one.
+	const internalStore = React.useInitialValue(() =>
+		floatingRootContextProp === undefined
+			? new FloatingRootStore({
+					open,
+					transitionStatus: undefined,
+					referenceElement,
+					floatingElement,
+					triggerElements,
+					onOpenChange: handleOpenChange,
+					floatingId,
+					syncOnly: true,
+					nested,
+				})
+			: null,
+	);
 
-	const store = floatingRootContextProp ?? internalStoreRef.current!;
+	const store = floatingRootContextProp ?? internalStore!;
 
 	popupStore.useSyncedValue('floatingId', floatingId as State['floatingId']);
 
-	React.useLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the sync reads the floating store's
+	// current state through an Effect Event, so the effect re-runs on the values upstream listed.
+	const syncFloatingRootState = React.useEffectEvent(() => {
 		const valuesToSync = {
 			open,
 			floatingId,
@@ -104,7 +110,16 @@ export function useSyncedFloatingRootContext<
 		}
 
 		store.update(valuesToSync);
-	}, [open, floatingId, referenceElement, floatingElement, store]);
+	});
+
+	React.useLayoutEffect(() => {
+		void open;
+		void floatingId;
+		void referenceElement;
+		void floatingElement;
+		void store;
+		syncFloatingRootState();
+	});
 
 	// Keep non-reactive context values fresh for interactions that call `store.setOpen`.
 	store.context.onOpenChange = handleOpenChange;

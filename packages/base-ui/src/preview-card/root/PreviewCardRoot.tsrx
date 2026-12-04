@@ -1,6 +1,5 @@
 'use client';
 import * as React from 'octane';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useDismiss, FloatingTree } from '../../floating-ui-react';
 import { PreviewCardRootContext, usePreviewCardRootContext } from './PreviewCardContext';
 import {
@@ -62,22 +61,18 @@ function PreviewCardRootComponent<Payload>(props: PreviewCardRoot.Props<Payload>
 		store.context.inlineRectCoordsRef.current = undefined;
 	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (open) {
 			if (activeTriggerId == null) {
 				store.set('payload', undefined);
 			}
 		}
-	}, [store, activeTriggerId, open]);
+	});
 
-	React.useImperativeHandle(
-		actionsRef,
-		() => ({
-			unmount: forceUnmount,
-			close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
-		}),
-		[forceUnmount, store],
-	);
+	React.useImperativeHandle(actionsRef, () => ({
+		unmount: forceUnmount,
+		close: () => store.setOpen(false, createChangeEventDetails(REASONS.imperativeAction)),
+	}));
 
 	const shouldRenderInteractions = open || mounted;
 

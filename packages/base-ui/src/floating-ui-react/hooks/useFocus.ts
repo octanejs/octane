@@ -96,7 +96,7 @@ export function useFocus(
 			isMacSafari && addEventListener(win, 'keydown', onKeyDown, true),
 			isMacSafari && addEventListener(win, 'pointerdown', onPointerDown, true),
 		);
-	}, [store, enabled]);
+	});
 
 	React.useEffect(() => {
 		if (!enabled) {
@@ -117,7 +117,7 @@ export function useFocus(
 		return () => {
 			events.off('openchange', onOpenChangeLocal);
 		};
-	}, [events, enabled, store]);
+	});
 
 	const reference: ElementProps['reference'] = React.useMemo(() => {
 		function resetBlockedFocus() {

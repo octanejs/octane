@@ -365,23 +365,34 @@ export function useTriggerDataForwarding<
 		}
 	});
 
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the trigger element is read through an
+	// Effect Event, so the ref's current element is not an input of the effects below.
+	const getTriggerElement = React.useEffectEvent(() => triggerElementRef.current);
+
 	// A stable ref does not re-fire on a store or id change, so migrate here instead: unregister from
 	// the previous store, then register the element the trigger still renders into the current one.
 	React.useLayoutEffect(() => {
-		registerTrigger(triggerElementRef.current);
+		void store;
+		void triggerId;
+		registerTrigger(getTriggerElement());
 		return () => registerTrigger(null);
-	}, [registerTrigger, triggerElementRef, store, triggerId]);
+	});
+
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the updates are memoized on their values,
+	// which the effect then reads, as upstream spread them into its dependency array.
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	const activeStateUpdates = React.useMemo(() => stateUpdates, Object.values(stateUpdates));
 
 	React.useLayoutEffect(() => {
+		void store;
 		if (isMountedByThisTrigger) {
 			const changes = {
-				activeTriggerElement: triggerElementRef.current,
-				...stateUpdates,
+				activeTriggerElement: getTriggerElement(),
+				...activeStateUpdates,
 			} as Pick<Readonly<State>, Key | 'activeTriggerElement'>;
 			store.update(changes);
 		}
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [isMountedByThisTrigger, store, triggerElementRef, ...Object.values(stateUpdates)]);
+	});
 
 	return { registerTrigger, isMountedByThisTrigger };
 }
@@ -433,7 +444,10 @@ export function useImplicitActiveTrigger<State extends PopupStoreState<unknown>>
 	// misclassified as pending, disabling `closeOnActiveTriggerUnmount`.
 	const reactiveActiveTriggerElement = store.useState('activeTriggerElement');
 
-	React.useLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the reconciliation reads the store
+	// when the effect runs, through an Effect Event, and the effect re-runs on the subscribed values
+	// that upstream listed, not on every store update.
+	const reconcileActiveTrigger = React.useEffectEvent(() => {
 		if (!open) {
 			resolvedActiveTriggerIdRef.current = null;
 			if (store.state.triggerCount !== 0) {
@@ -525,14 +539,17 @@ export function useImplicitActiveTrigger<State extends PopupStoreState<unknown>>
 				});
 			}
 		}
-	}, [
-		open,
-		store,
-		reactiveTriggerCount,
-		activeTriggerId,
-		reactiveActiveTriggerElement,
-		closeOnActiveTriggerUnmount,
-	]);
+	});
+
+	React.useLayoutEffect(() => {
+		void open;
+		void store;
+		void reactiveTriggerCount;
+		void activeTriggerId;
+		void reactiveActiveTriggerElement;
+		void closeOnActiveTriggerUnmount;
+		reconcileActiveTrigger();
+	});
 }
 
 /**

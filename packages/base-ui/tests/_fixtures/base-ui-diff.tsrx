@@ -808,6 +808,31 @@ export function PopoverHoverCloseDelay() @{
 	</div>
 }
 
+// Popover whose `openOnHover` changes after mount: the trigger's hover listeners must follow it.
+export function PopoverHoverToggle(props: { openOnHover: boolean }) @{
+	const hostRef = useRef(null);
+	<div>
+		<div ref={hostRef} class="pop-host" />
+		<Popover.Root>
+			<Popover.Trigger
+				className="pop-trigger"
+				openOnHover={props.openOnHover}
+				delay={0}
+				closeDelay={0}
+			>
+				Open
+			</Popover.Trigger>
+			<Popover.Portal container={hostRef}>
+				<Popover.Positioner className="pop-positioner">
+					<Popover.Popup className="pop-popup">
+						<Popover.Close className="pop-close">Close</Popover.Close>
+					</Popover.Popup>
+				</Popover.Positioner>
+			</Popover.Portal>
+		</Popover.Root>
+	</div>
+}
+
 // Dialog.Viewport — the scrollable positioning container between the portal and the popup.
 // It carries role="presentation", `hidden` while unmounted, and the nested/open state attributes.
 export function DialogViewportOpen() @{
@@ -1539,6 +1564,13 @@ export function ContextMenuInteractive() @{
 			</ContextMenu.Portal>
 		</ContextMenu.Root>
 	</div>
+}
+
+// ContextMenu that can be disabled after mount (Octane only).
+export function ContextMenuToggleDisabled(props: { disabled: boolean }) @{
+	<ContextMenu.Root disabled={props.disabled}>
+		<ContextMenu.Trigger className="ctx-trigger">Right click me</ContextMenu.Trigger>
+	</ContextMenu.Root>
 }
 
 // Menubar (interactive) — for behavior tests: pressing a trigger opens its menu, and the sibling

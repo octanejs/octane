@@ -359,7 +359,7 @@ export function useListNavigation(
 
 	React.useLayoutEffect(() => {
 		dataRef.current.orientation = orientation;
-	}, [dataRef, orientation]);
+	});
 
 	// Sync `selectedIndex` to be the `activeIndex` upon opening the floating
 	// element. Also, reset `activeIndex` upon closing the floating element.
@@ -383,11 +383,15 @@ export function useListNavigation(
 			indexRef.current = -1;
 			onNavigate();
 		}
-	}, [enabled, open, floatingElement, selectedIndex, onNavigate]);
+	});
 
 	// Sync `activeIndex` to be the focused item while the floating element is
 	// open.
-	React.useLayoutEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-interactions]: the sync
+	// reads the selected index and the item list when it runs, which inference would make inputs.
+	// The body runs as an Effect Event, and the effect re-runs on the values upstream's array lists
+	// that can change.
+	const syncActiveIndex = React.useEffectEvent(() => {
 		if (!enabled) {
 			return;
 		}
@@ -454,20 +458,19 @@ export function useListNavigation(
 			focusItem();
 			forceScrollIntoViewRef.current = false;
 		}
-	}, [
-		enabled,
-		open,
-		floatingElement,
-		activeIndex,
-		selectedIndexRef,
-		nested,
-		listRef,
-		orientation,
-		rtl,
-		onNavigate,
-		focusItem,
-		waitForListPopulatedFrame,
-	]);
+	});
+
+	React.useLayoutEffect(() => {
+		void enabled;
+		void open;
+		void floatingElement;
+		void activeIndex;
+		void nested;
+		void listRef;
+		void orientation;
+		void rtl;
+		syncActiveIndex();
+	});
 
 	// Ensure the parent floating element has focus when a nested child closes
 	// to allow arrow key navigation to work after the pointer leaves the child.
@@ -489,7 +492,7 @@ export function useListNavigation(
 		if (parent && !treeContainsActiveEl && isPointerModalityRef.current) {
 			parent.focus({ preventScroll: true });
 		}
-	}, [enabled, floatingElement, domReferenceElement, tree, parentId, virtual]);
+	});
 
 	React.useLayoutEffect(() => {
 		previousOpenRef.current = open;
@@ -501,7 +504,7 @@ export function useListNavigation(
 			keyRef.current = null;
 			focusItemOnOpenRef.current = focusItemOnOpen;
 		}
-	}, [open, focusItemOnOpen]);
+	});
 
 	const hasActiveIndex = activeIndex != null;
 

@@ -147,120 +147,109 @@ export const NumberFieldScrubArea = function NumberFieldScrubArea(
 		},
 	);
 
-	React.useEffect(
-		function registerGlobalScrubbingEventListeners() {
-			// Only listen while actively scrubbing; avoids unrelated pointerup events committing.
-			if (!inputRef.current || disabled || readOnly || !isScrubbing) {
-				return undefined;
-			}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-hooks]: the input and the committed value are
+	// read through Effect Events, so the refs' current values are not inputs: re-attaching the
+	// listeners mid-scrub would reset the accumulated pointer movement.
+	const getInput = React.useEffectEvent(() => inputRef.current);
+	const commitScrubbedValue = React.useEffectEvent((event: PointerEvent) => {
+		onValueCommitted(
+			lastChangedValueRef.current ?? valueRef.current,
+			createGenericEventDetails(REASONS.scrub, event),
+		);
+	});
 
-			let cumulativeDelta = 0;
+	React.useEffect(function registerGlobalScrubbingEventListeners() {
+		// Only listen while actively scrubbing; avoids unrelated pointerup events committing.
+		if (!getInput() || disabled || readOnly || !isScrubbing) {
+			return undefined;
+		}
 
-			function handleScrubPointerUp(event: PointerEvent) {
-				function handler() {
-					try {
-						ownerDocument(scrubAreaRef.current).exitPointerLock();
-					} catch {
-						// Ignore errors.
-					} finally {
-						isScrubbingRef.current = false;
-						onScrubbingChange(false, event);
-						onValueCommitted(
-							lastChangedValueRef.current ?? valueRef.current,
-							createGenericEventDetails(REASONS.scrub, event),
+		let cumulativeDelta = 0;
+
+		function handleScrubPointerUp(event: PointerEvent) {
+			function handler() {
+				try {
+					ownerDocument(scrubAreaRef.current).exitPointerLock();
+				} catch {
+					// Ignore errors.
+				} finally {
+					isScrubbingRef.current = false;
+					onScrubbingChange(false, event);
+					commitScrubbedValue(event);
+
+					// Manually dispatch a click event if no movement happened, since
+					// preventDefault on pointerdown prevents the browser click event.
+					const pointerDownTarget = pointerDownTargetRef.current;
+					const input = getInput();
+					if (!didMoveRef.current && pointerDownTarget != null && input) {
+						pointerDownTarget.dispatchEvent(
+							new (ownerWindow(input).MouseEvent)('click', {
+								bubbles: true,
+								cancelable: true,
+							}),
 						);
-
-						// Manually dispatch a click event if no movement happened, since
-						// preventDefault on pointerdown prevents the browser click event.
-						const pointerDownTarget = pointerDownTargetRef.current;
-						const input = inputRef.current;
-						if (!didMoveRef.current && pointerDownTarget != null && input) {
-							pointerDownTarget.dispatchEvent(
-								new (ownerWindow(input).MouseEvent)('click', {
-									bubbles: true,
-									cancelable: true,
-								}),
-							);
-						}
-
-						didMoveRef.current = false;
-						pointerDownTargetRef.current = null;
 					}
-				}
 
-				if (platform.engine.gecko) {
-					// Firefox needs a small delay here when soft-clicking as the pointer
-					// lock will not release otherwise.
-					exitPointerLockTimeout.start(20, handler);
-				} else {
-					handler();
+					didMoveRef.current = false;
+					pointerDownTargetRef.current = null;
 				}
 			}
 
-			function handleScrubPointerMove(event: PointerEvent) {
-				// The effects below can tear down and re-run without unmounting (`<Activity>`), which
-				// clears the ref while `isScrubbing` stays `true` and re-attaches this listener. The ref
-				// is the source of truth for whether a pointer is actually down.
-				if (!isScrubbingRef.current) {
-					return;
-				}
+			if (platform.engine.gecko) {
+				// Firefox needs a small delay here when soft-clicking as the pointer
+				// lock will not release otherwise.
+				exitPointerLockTimeout.start(20, handler);
+			} else {
+				handler();
+			}
+		}
 
-				// Prevent text selection.
-				event.preventDefault();
-
-				onScrub(event);
-
-				const { movementX, movementY } = event;
-
-				cumulativeDelta += direction === 'vertical' ? movementY : movementX;
-
-				if (Math.abs(cumulativeDelta) >= pixelSensitivity) {
-					cumulativeDelta = 0;
-					didMoveRef.current = true;
-					const dValue = direction === 'vertical' ? -movementY : movementX;
-					const stepAmount = getStepAmount(event);
-					const rawAmount = dValue * stepAmount;
-
-					if (rawAmount !== 0) {
-						setAllowInputSync(true);
-						incrementValue(Math.abs(rawAmount), {
-							direction: rawAmount >= 0 ? 1 : -1,
-							event,
-							reason: REASONS.scrub,
-						});
-					}
-				}
+		function handleScrubPointerMove(event: PointerEvent) {
+			// The effects below can tear down and re-run without unmounting (`<Activity>`), which
+			// clears the ref while `isScrubbing` stays `true` and re-attaches this listener. The ref
+			// is the source of truth for whether a pointer is actually down.
+			if (!isScrubbingRef.current) {
+				return;
 			}
 
-			const win = ownerWindow(inputRef.current);
-			const unsubscribe = mergeCleanups(
-				addEventListener(win, 'pointerup', handleScrubPointerUp, true),
-				addEventListener(win, 'pointermove', handleScrubPointerMove, true),
-			);
+			// Prevent text selection.
+			event.preventDefault();
 
-			return () => {
-				exitPointerLockTimeout.clear();
-				unsubscribe();
-			};
-		},
-		[
-			disabled,
-			readOnly,
-			setAllowInputSync,
-			incrementValue,
-			isScrubbing,
-			getStepAmount,
-			inputRef,
-			onScrubbingChange,
-			onScrub,
-			direction,
-			pixelSensitivity,
-			lastChangedValueRef,
-			onValueCommitted,
-			valueRef,
-			exitPointerLockTimeout,
-		],
-	);
+			onScrub(event);
+
+			const { movementX, movementY } = event;
+
+			cumulativeDelta += direction === 'vertical' ? movementY : movementX;
+
+			if (Math.abs(cumulativeDelta) >= pixelSensitivity) {
+				cumulativeDelta = 0;
+				didMoveRef.current = true;
+				const dValue = direction === 'vertical' ? -movementY : movementX;
+				const stepAmount = getStepAmount(event);
+				const rawAmount = dValue * stepAmount;
+
+				if (rawAmount !== 0) {
+					setAllowInputSync(true);
+					incrementValue(Math.abs(rawAmount), {
+						direction: rawAmount >= 0 ? 1 : -1,
+						event,
+						reason: REASONS.scrub,
+					});
+				}
+			}
+		}
+
+		const win = ownerWindow(getInput());
+		const unsubscribe = mergeCleanups(
+			addEventListener(win, 'pointerup', handleScrubPointerUp, true),
+			addEventListener(win, 'pointermove', handleScrubPointerMove, true),
+		);
+
+		return () => {
+			exitPointerLockTimeout.clear();
+			unsubscribe();
+		};
+	});
 
 	// If the scrub area unmounts mid-scrub, release pointer lock and clear the root's scrubbing
 	// state so it doesn't stay locked or stuck. (No commit: there's no pointer release here.)

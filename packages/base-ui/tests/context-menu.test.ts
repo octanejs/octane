@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { mount, flushEffects } from '../../octane/tests/_helpers';
 import { flushSync } from '../../octane/src/index.js';
-import { ContextMenuInteractive } from './_fixtures/base-ui-diff.tsrx';
+import { ContextMenuInteractive, ContextMenuToggleDisabled } from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for ContextMenu — Phase 3f stage 4. The rig proves the open menu's DOM; what it
 // cannot see is the gesture that opens it, the cursor-anchored positioning, or the suppression of
@@ -65,6 +65,20 @@ describe('@octanejs/base-ui — ContextMenu behavior', () => {
 		const event = rightClick(m.find('.ctx-trigger'));
 		await settle();
 		expect(event.defaultPrevented).toBe(true);
+
+		m.unmount();
+	});
+
+	// @parity-case ordinary:base-ui-strong-popup-hooks
+	it('lets the browser context menu through once the menu is disabled', async () => {
+		const m = mount(ContextMenuToggleDisabled, { disabled: false });
+		await settle();
+		expect(rightClick(m.find('.ctx-trigger')).defaultPrevented).toBe(true);
+		await settle();
+
+		m.root.render(ContextMenuToggleDisabled, { disabled: true });
+		await settle();
+		expect(rightClick(m.find('.ctx-trigger')).defaultPrevented).toBe(false);
 
 		m.unmount();
 	});
