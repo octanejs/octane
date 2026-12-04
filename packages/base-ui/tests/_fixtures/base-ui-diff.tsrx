@@ -922,6 +922,35 @@ export function PopoverViewportOpen() @{
 	</div>
 }
 
+// Popover.Viewport with two triggers whose payloads pick the content, for the morphing transition.
+export function PopoverViewportTriggers() @{
+	const containerRef = useRef(null);
+	<div>
+		<div ref={containerRef} class="portal-host" />
+		<Popover.Root>
+			{({ payload }: { payload: unknown }) => (
+				<>
+					<Popover.Trigger className="trig-0" payload={0}>
+						Trigger 0
+					</Popover.Trigger>
+					<Popover.Trigger className="trig-1" payload={1}>
+						Trigger 1
+					</Popover.Trigger>
+					<Popover.Portal container={containerRef}>
+						<Popover.Positioner>
+							<Popover.Popup initialFocus={false}>
+								<Popover.Viewport>
+									<span class="content">{'Content ' + String(payload)}</span>
+								</Popover.Viewport>
+							</Popover.Popup>
+						</Popover.Positioner>
+					</Popover.Portal>
+				</>
+			)}
+		</Popover.Root>
+	</div>
+}
+
 // Tooltip (CLOSED) — Root + Trigger only. The popup subtree is unmounted while closed, so this is
 // just the trigger button carrying the tooltip-trigger identifier attribute.
 export function TooltipClosed() @{

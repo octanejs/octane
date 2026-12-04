@@ -4595,7 +4595,7 @@
     {
       "path": "src/utils/usePopupViewport.tsrx",
       "origin": "adapted",
-      "sha256": "a7ef380e5ff0b7740d8b052719cc93c34626bcfd8ecc4a0829436300b95d6835",
+      "sha256": "e256fee9cd56038ea28e5063d59688b37b053bfeebb8125684441aeac442633e",
       "packageName": "@base-ui/react"
     },
     {

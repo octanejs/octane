@@ -3,8 +3,6 @@ import * as React from 'octane';
 import * as ReactDOM from 'octane';
 import { inertValue } from '@octanejs/base-ui-utils/inertValue';
 import { useAnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
-import { usePreviousValue } from '@octanejs/base-ui-utils/usePreviousValue';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import type { ReactStore } from '@octanejs/base-ui-utils/store';
@@ -40,7 +38,10 @@ export interface PopupViewportState {
 	transitioning: boolean;
 }
 
-type PopupViewportStore = Pick<ReactStore<any, any, any>, 'useState' | 'set'>;
+type PopupViewportStore = Pick<
+	ReactStore<any, any, any>,
+	'useState' | 'set' | 'select' | 'subscribe'
+>;
 
 export interface UsePopupViewportParameters {
 	/**
@@ -77,26 +78,24 @@ export function usePopupViewport(parameters: UsePopupViewportParameters): UsePop
 
 	const direction = useDirection();
 
-	const activeTrigger = store.useState('activeTriggerElement');
 	const activeTriggerId = store.useState('activeTriggerId');
-	const open = store.useState('open');
 	const payload = store.useState('payload');
 	const mounted = store.useState('mounted');
 	const popupElement = store.useState('popupElement');
 	const positionerElement = store.useState('positionerElement');
 
-	const previousActiveTrigger = usePreviousValue(open ? activeTrigger : null);
-	// Remount current content on trigger changes (and once more when payload lags) to avoid DOM reuse flashes.
-	// The key bumps immediately on trigger switches, then again if the payload arrives on a later render.
-	const currentContentKey = usePopupContentKey(activeTriggerId, payload);
-
-	const capturedNodeRef = React.useRef<HTMLElement | null>(null);
 	const [previousContentNode, setPreviousContentNode] = React.useState<HTMLElement | null>(null);
 
 	const [newTriggerOffset, setNewTriggerOffset] = React.useState<Offset | null>(null);
 
+	// Remount current content on trigger changes (and once more when payload lags) to avoid DOM reuse flashes.
+	// The key bumps immediately on trigger switches, then again if the payload arrives later.
+	const [contentKey, setContentKey] = React.useState(0);
+	const currentContentKey = `${activeTriggerId ?? 'current'}-${contentKey}`;
+
 	const currentContainerRef = React.useRef<HTMLDivElement | null>(null);
 	const previousContainerRef = React.useRef<HTMLDivElement | null>(null);
+	const transitioningRef = React.useRef(false);
 
 	const onAnimationsFinished = useAnimationsFinished(currentContainerRef, true);
 	const cleanupFrame = useAnimationFrame();
@@ -109,12 +108,12 @@ export function usePopupViewport(parameters: UsePopupViewportParameters): UsePop
 
 	const [showStartingStyleAttribute, setShowStartingStyleAttribute] = React.useState(false);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		store.set('adaptiveOrigin', adaptiveOrigin);
 		return () => {
 			store.set('adaptiveOrigin', undefined);
 		};
-	}, [store]);
+	});
 
 	const handleMeasureLayout = useStableCallback(() => {
 		currentContainerRef.current?.style.setProperty('animation', 'none');
@@ -139,53 +138,19 @@ export function usePopupViewport(parameters: UsePopupViewportParameters): UsePop
 		const controller = new AbortController();
 		cleanupControllerRef.current = controller;
 		onAnimationsFinished(() => {
+			transitioningRef.current = false;
 			setPreviousContentNode(null);
 			setPreviousContentDimensions(null);
-			capturedNodeRef.current = null;
 		}, controller.signal);
 	});
 
-	const lastHandledTriggerRef = React.useRef<Element | null>(null);
-
-	useIsoLayoutEffect(() => {
-		if (!open || !mounted) {
-			lastHandledTriggerRef.current = null;
-		}
-	}, [open, mounted]);
-
-	useIsoLayoutEffect(() => {
-		// When a trigger changes, set the captured children HTML to state,
-		// so we can render both new and old content.
-		if (
-			activeTrigger &&
-			previousActiveTrigger &&
-			activeTrigger !== previousActiveTrigger &&
-			lastHandledTriggerRef.current !== activeTrigger &&
-			capturedNodeRef.current
-		) {
-			setPreviousContentNode(capturedNodeRef.current);
-			setShowStartingStyleAttribute(true);
-
-			// Calculate the relative position between the previous and new trigger,
-			// so we can pass it to the style hook for animation purposes.
-			const offset = calculateRelativePosition(previousActiveTrigger, activeTrigger);
-			setNewTriggerOffset(offset);
-
-			lastHandledTriggerRef.current = activeTrigger;
-		}
-	}, [activeTrigger, previousActiveTrigger]);
-
 	// Arm cleanup after a trigger change, and re-arm it if the current container remounts
-	// mid-transition when a lagging payload bumps `currentContentKey`. The remount discards
+	// mid-transition when a lagging payload bumps the content key. The remount discards
 	// the running entry animation (and with transition-style CSS the replacement mounts at
 	// final styles with no animation at all), so re-run the starting-style choreography —
 	// otherwise the watcher either strands or fires before the previous container's exit
 	// animation finishes.
-	useIsoLayoutEffect(() => {
-		if (previousContentNode == null) {
-			return;
-		}
-
+	const startTransitionFrame = useStableCallback(() => {
 		// Abort the stale watcher synchronously. The remount cancels the old container's
 		// animations, and the resulting promise rejection would otherwise run the cleanup
 		// in a microtask before the re-armed watcher below is in place.
@@ -199,28 +164,79 @@ export function usePopupViewport(parameters: UsePopupViewportParameters): UsePop
 			});
 			armViewportCleanup();
 		});
-	}, [currentContentKey, previousContentNode, armViewportCleanup, cleanupFrame]);
+	});
 
-	// Capture a clone of the current content DOM subtree when not transitioning.
-	// We can't store previous React nodes as they may be stateful; instead we capture DOM clones for visual continuity.
-	useIsoLayoutEffect(() => {
-		// When a transition is in progress, we store the next content in capturedNodeRef.
-		// This handles the case where the trigger changes multiple times before the transition finishes.
-		// We want to always capture the latest content for the previous snapshot.
-		// So clicking quickly on T1, T2, T3 will result in the following sequence:
-		// 1. T1 -> T2: previousContent = T1, currentContent = T2
-		// 2. T2 -> T3: previousContent = T2, currentContent = T3
-		const source = currentContainerRef.current;
-		if (!source) {
-			return;
-		}
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-viewport]: the viewport
+	// follows the store's trigger and payload changes from a store subscription. Upstream copies the
+	// current content DOM after every commit and starts the transition from layout effects that set
+	// state, which Strong rejects. The subscription clones the outgoing content when the trigger
+	// changes, before the new content commits, measures the trigger offset, bumps the content key,
+	// and starts the starting-style frame from that callback.
+	React.useLayoutEffect(() => {
+		let previousTrigger = store.select('open') ? store.select('activeTriggerElement') : null;
+		let previousTriggerId = store.select('activeTriggerId');
+		let previousPayload = store.select('payload');
+		let lastHandledTrigger: Element | null = null;
+		let pendingPayloadUpdate = false;
 
-		const wrapper = ownerDocument(source).createElement('div');
-		for (const child of Array.from(source.childNodes)) {
-			wrapper.appendChild(child.cloneNode(true));
-		}
+		return store.subscribe(() => {
+			const open = store.select('open');
+			const trigger = open ? store.select('activeTriggerElement') : null;
+			const triggerId = store.select('activeTriggerId');
+			const nextPayload = store.select('payload');
 
-		capturedNodeRef.current = wrapper;
+			if (!open || !store.select('mounted')) {
+				lastHandledTrigger = null;
+			}
+
+			let startTransition = false;
+			// When a trigger changes, keep a copy of the current content DOM, so we can render
+			// both the new and the old content. We can't keep previous React nodes as they may
+			// be stateful; a DOM copy is enough for visual continuity.
+			const source = currentContainerRef.current;
+			if (
+				trigger &&
+				previousTrigger &&
+				trigger !== previousTrigger &&
+				lastHandledTrigger !== trigger &&
+				source
+			) {
+				const wrapper = ownerDocument(source).createElement('div');
+				for (const child of Array.from(source.childNodes)) {
+					wrapper.appendChild(child.cloneNode(true));
+				}
+				transitioningRef.current = true;
+				setPreviousContentNode(wrapper);
+				// Calculate the relative position between the previous and new trigger,
+				// so we can pass it to the style hook for animation purposes.
+				setNewTriggerOffset(calculateRelativePosition(previousTrigger, trigger));
+				lastHandledTrigger = trigger;
+				startTransition = true;
+			}
+
+			const triggerIdChanged = triggerId !== previousTriggerId;
+			const payloadChanged = nextPayload !== previousPayload;
+			let keyChanged = false;
+			if (triggerIdChanged) {
+				// Remount immediately on trigger change; remember if payload hasn't caught up yet.
+				setContentKey((value) => value + 1);
+				pendingPayloadUpdate = !payloadChanged;
+				keyChanged = true;
+			} else if (pendingPayloadUpdate && payloadChanged) {
+				// Payload arrived later, so remount once more to avoid reusing the old <img>.
+				setContentKey((value) => value + 1);
+				pendingPayloadUpdate = false;
+				keyChanged = true;
+			}
+
+			previousTrigger = trigger;
+			previousTriggerId = triggerId;
+			previousPayload = nextPayload;
+
+			if (startTransition || (keyChanged && transitioningRef.current)) {
+				startTransitionFrame();
+			}
+		});
 	});
 
 	const isTransitioning = previousContentNode != null;
@@ -265,14 +281,14 @@ export function usePopupViewport(parameters: UsePopupViewportParameters): UsePop
 	}
 
 	// When previousContentNode is present, imperatively populate the previous container with the cloned children.
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const container = previousContainerRef.current;
 		if (!container || !previousContentNode) {
 			return;
 		}
 
 		container.replaceChildren(...Array.from(previousContentNode.childNodes));
-	}, [previousContentNode]);
+	});
 
 	usePopupAutoResize({
 		popupElement,
@@ -359,38 +375,4 @@ function calculateRelativePosition(from: Element, to: Element): Offset {
 		horizontal: toCenter.x - fromCenter.x,
 		vertical: toCenter.y - fromCenter.y,
 	};
-}
-
-/**
- * Returns a key that forces remounting content when triggers change or a payload is updated.
- */
-function usePopupContentKey(activeTriggerId: string | null, payload: unknown): string {
-	const [contentKey, setContentKey] = React.useState(0);
-	const previousActiveTriggerIdRef = React.useRef(activeTriggerId);
-	const previousPayloadRef = React.useRef(payload);
-	const pendingPayloadUpdateRef = React.useRef(false);
-
-	useIsoLayoutEffect(() => {
-		// Compare against the last committed values to decide whether we need a new DOM subtree.
-		const previousActiveTriggerId = previousActiveTriggerIdRef.current;
-		const previousPayload = previousPayloadRef.current;
-		const triggerIdChanged = activeTriggerId !== previousActiveTriggerId;
-		const payloadChanged = payload !== previousPayload;
-
-		if (triggerIdChanged) {
-			// Remount immediately on trigger change; remember if payload hasn't caught up yet.
-			setContentKey((value) => value + 1);
-			pendingPayloadUpdateRef.current = !payloadChanged;
-		} else if (pendingPayloadUpdateRef.current && payloadChanged) {
-			// Payload arrived a render later, so remount once more to avoid reusing the old <img>.
-			setContentKey((value) => value + 1);
-			pendingPayloadUpdateRef.current = false;
-		}
-
-		// Persist current values for the next render's comparison.
-		previousActiveTriggerIdRef.current = activeTriggerId;
-		previousPayloadRef.current = payload;
-	}, [activeTriggerId, payload]);
-
-	return `${activeTriggerId ?? 'current'}-${contentKey}`;
 }
