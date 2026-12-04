@@ -14,7 +14,8 @@
       ]
     },
     "strong": [
-      "src/compiled"
+      "src/compiled",
+      "src/runtime/client/hydrateStart.js"
     ]
   },
   "author": {

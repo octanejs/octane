@@ -1014,6 +1014,12 @@ jobs:
       - name: Check Strong coverage baselines
         run: pnpm strong:baselines:check
 
+      # A package's `"octane": { "strong": [...] }` path list must be
+      # import-closed. A declared module that loads an undeclared module of the
+      # same package hands Strong consumers code that no Strong rule checked.
+      - name: Check Strong declarations are import-closed
+        run: pnpm strong:closure:check
+
       # The CLI page's file trees and the create-octane README describe what
       # `octane create` writes. The snapshot they are drawn from comes from
       # running the command, so adding a file to a template without regenerating

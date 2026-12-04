@@ -35,7 +35,6 @@
       "src/store/Store.ts",
       "src/store/createSelector.ts",
       "src/store/createSelectorMemoized.ts",
-      "src/store/index.ts",
       "src/store/useStore.ts",
       "src/stringifyLocale.ts",
       "src/testUtils.ts",
