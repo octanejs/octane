@@ -216,7 +216,6 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 		invalidate,
 		invalidateSeeds,
 		discardSeed,
-		viewed,
 		record,
 		rebase,
 		finish,
@@ -265,7 +264,7 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
-		if (viewed(entity, id, value ?? undefined)) record(entity, id, value, reload);
+		record(entity, id, value, reload);
 		reloadPending(entity.name, reload);
 		for (const entry of holding(entity, id))
 			if (canReceiveValue(entry)) edit(entry, entity, id, value);

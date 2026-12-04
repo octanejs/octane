@@ -542,6 +542,133 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each(['write', 'restore'])(
+		'waits for a replacement when a bundled value expires while indexing the %s',
+		async (source) => {
+			const start = Date.now();
+			const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+			const persist = cache(memoryStorage(), 'ada');
+			const release = Promise.withResolvers<void>();
+			let expire = source === 'write';
+			const brief = read({
+				name: 'count',
+				tags: ['count'],
+				fresh: Infinity,
+				expire: 10_000,
+				output: {
+					'~standard': {
+						...count.output['~standard'],
+						async validate(value: unknown) {
+							if (value === 2) await release.promise;
+							return count.output['~standard'].validate(value);
+						},
+					},
+				},
+				entities(value) {
+					if (value === 2 && expire) now.mockReturnValue(start + 11_000);
+					return [];
+				},
+			});
+			const change = write({ name: 'change', input: count.output, invalidates: ['count'] });
+			let store = createDataStore({
+				persist,
+				async transport(request) {
+					if (request.kind === 'read') return { ok: true, value: 3 };
+					return {
+						ok: true,
+						value: null,
+						refreshed: [{ name: brief.name, input: undefined, value: 2 }],
+					};
+				},
+			});
+			try {
+				await store.prefetch(brief, undefined);
+				const stop = store.read(brief).subscribe(() => {});
+				await store.write(change, 1);
+				stop();
+				const done = store.prefetch(brief, undefined);
+				now.mockReturnValue(start + 9_000);
+				release.resolve();
+				await done;
+				if (source === 'restore') {
+					await store.dispose();
+					expire = true;
+					store = createDataStore({ persist, transport: async () => ({ ok: true, value: 3 }) });
+					await store.prefetch(brief, undefined);
+				}
+				expect(store.read(brief).getSnapshot()).toMatchObject({ status: 'ready', value: 3 });
+			} finally {
+				release.resolve();
+				await store.dispose();
+			}
+		},
+	);
+
+	it.each([
+		{ caller: 'prefetch', finish: 99, expected: 2 },
+		{ caller: 'prefetch', finish: 100, expected: 3 },
+		{ caller: 'loadMore', finish: 105, expected: 3 },
+	])(
+		'finishes $caller with a usable page when restore validation ends at $finish ms',
+		async ({ caller, finish, expected }) => {
+			const clock = installTestClock();
+			const persist = cache(memoryStorage(), 'ada');
+			let delay = 10;
+			const page = read({
+				name: 'page',
+				input: count.output,
+				output: {
+					'~standard': {
+						...count.output['~standard'],
+						async validate(value: unknown) {
+							if (value === 2) await clock.advance(delay);
+							return count.output['~standard'].validate(value);
+						},
+					},
+				},
+				tags: ['pages'],
+				fresh: Infinity,
+				expire: 100,
+			});
+			const change = write({ name: 'change', input: count.output, invalidates: ['pages'] });
+			let store = createDataStore({
+				persist,
+				async transport(request) {
+					if (request.kind === 'read') return { ok: true, value: 1 };
+					return { ok: true, value: null, refreshed: [{ name: page.name, input: 2, value: 2 }] };
+				},
+			});
+			try {
+				await store.prefetch(page, 2);
+				store.read(page, 2).subscribe(() => {});
+				await store.write(change, 1);
+				await store.prefetch(page, 2);
+				await store.dispose();
+
+				// The reply arrived at 0 ms. Its validation ended at 10 ms, but it expires at 100 ms.
+				await clock.advance(80);
+				delay = finish - 90;
+				store = createDataStore({ persist, transport: async () => ({ ok: true, value: 3 }) });
+				if (caller === 'loadMore') {
+					await store.publish(page, 1, 1);
+					const list = pages(store, page, 1, {
+						rows: (n) => [n],
+						next: (n) => (n === 1 ? 2 : null),
+					});
+					list.subscribe(() => {});
+					await list.loadMore();
+				} else await store.prefetch(page, 2);
+				expect(store.read(page, 2).getSnapshot()).toMatchObject({
+					status: 'ready',
+					value: expected,
+				});
+			} finally {
+				await store.dispose();
+				clock.uninstall();
+			}
+		},
+	);
+
 	it('waits for the restore and live read after a seeded page expires in transit', async () => {
 		const clock = installTestClock();
 		const brief = { ...count, expire: 60, fresh: Infinity, tags: ['books'] };

@@ -258,28 +258,29 @@ export interface StoreInternals {
 	reloadPending(name: string, reload: Set<Entry>): void;
 	/** Snapshot the readers before editing any of them changes the index. */
 	holding(entity: Entity<any>, id: string): Entry[];
-	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
-	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
 	/** Take a record into the views, newer than every load already started; `null` removes it. */
 	record(entity: Entity<any>, id: string, value: unknown, reload: Set<Entry>): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
-	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
-	 * request that started at `requestedAt` where one read it.
+	 * changed in part. For a peer answer loaded at `at`, return false if it could undo an edit.
+	 * The shared owner's request started at `requestedAt` where one read it.
 	 */
 	rebase(
 		entry: Entry,
 		value: unknown,
 		edited: boolean,
 		reload: Set<Entry>,
-		age?: number,
+		at?: number,
 		requestedAt?: number,
-	): void;
+		validationDelay?: number,
+	): boolean;
 	/**
 	 * A read's confirmed value as its load returned it, and when it loaded; `null` while it
 	 * has none, is stale or loading, or is a view, whose rows need their window's bounds.
 	 */
-	held(entry: Entry): { name: string; input: unknown; value: unknown; at: number } | null;
+	held(
+		entry: Entry,
+	): { name: string; input: unknown; value: unknown; at: number; validationDelay?: number } | null;
 	/** Called after a server render's seed gives a read its value, with the key a load of it is sent under. */
 	onSeed(notify: (entry: Entry, wireKey: string) => void): void;
 	/** The entry a reply for this wire key belongs to. */
@@ -313,7 +314,7 @@ export interface StoreInternals {
 	/** A suspended reader can use a saved value. */
 	loading(handle: ReadHandle<unknown>): Promise<void>;
 	/** Check this tab's value again without replacing the shared copy. */
-	recheck(entry: Entry): void;
+	recheck(entry: Entry): AbortSignal | undefined;
 	/**
 	 * Reload `reload`, then notify the readers of `changed` and of every read a changed record
 	 * reached. A reply that predates this change to `names` is treated as overtaken.
@@ -324,12 +325,22 @@ export interface StoreInternals {
 /** @internal */
 export const internals = new WeakMap<DataStore, StoreInternals>();
 
+interface ReadTime {
+	/** Subtract this age after indexing to order peer replies. */
+	age: number;
+	/** When freshness started, if it differs from the time used for ordering. */
+	fetchedAt?: number;
+	localBundle?: boolean;
+}
+
 interface SeedEntry {
 	readonly name: string;
 	readonly input: unknown;
 	readonly value: unknown;
 	/** Milliseconds since the value loaded, measured when the seed was written. */
 	readonly age: number;
+	/** Milliseconds from the value's load time to the end of bundled validation. */
+	readonly validationDelay?: number;
 	readonly stale?: boolean;
 	readonly span?: Pick<Span, 'start' | 'first' | 'last'> | undefined;
 }
@@ -373,6 +384,7 @@ type Failure = { error: unknown };
 
 interface BundledRead {
 	readonly receivedAt: number;
+	readonly sharedOrder: number;
 	recheck: boolean;
 }
 
@@ -406,10 +418,25 @@ function validatingWrite(work: PendingRead['work'] | undefined): work is Bundled
 	return work != null && typeof work === 'object';
 }
 
-/** @internal A newer value may displace a bundled write still being checked, but not a load. */
-export function canReceiveValue(entry: Entry, at = Infinity): boolean {
+/** @internal The offering tab was present when this newer write started. */
+export function answeredOffer(entry: Entry, at: number, seen: number): boolean {
 	const work = entry.inflight?.work;
+	return validatingWrite(work) && work.sharedOrder > seen && work.receivedAt > at;
+}
+
+/** @internal A newer value may displace a bundled write still being checked, but not a live load. */
+export function canReceiveValue(entry: Entry, at = Infinity, source?: 'reply'): boolean {
+	const work = entry.inflight?.work;
+	// After a live failure only the saved fallback remains. A successful peer reply can replace it.
+	if (work === 'failed') return source === 'reply';
 	return !work || (validatingWrite(work) && at >= work.receivedAt);
+}
+
+/** @internal Only a current local bundle can yield to a peer that started during validation. */
+export function peerTime(entry: Entry): number {
+	return entry.localBundle && !entry.stale && entry.attempt <= entry.baseSeq
+		? entry.fetchedAt
+		: entry.peerAt;
 }
 
 function waiter(requested = false) {
@@ -455,7 +482,11 @@ export interface Entry {
 	hasBase: boolean;
 	/** Entity names the confirmed value selects. */
 	names: Set<string>;
+	/** Freshness and expiry start here, even when indexing a bundled reply takes time. */
 	fetchedAt: number;
+	/** Order of the adopted value, including the time spent checking and indexing a bundle. */
+	peerAt: number;
+	localBundle: boolean;
 	/** When the shared owner's request that read `base` started; undefined for a value from anywhere else. */
 	requestedAt: number | undefined;
 	/** Store sequence when the load that produced `base` started. */
@@ -485,6 +516,8 @@ export interface Entry {
 /** @internal */
 export interface Operation {
 	readonly id: string;
+	/** Order in which this replica sent or learned of the write. */
+	sharedOrder?: number;
 	readonly write: Write<any, any>;
 	/** The validated input the optimistic edit uses. */
 	input: unknown;
@@ -767,6 +800,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	const reached = new Set<Entry>();
 	/** The store sequence of the last change `finish` applied to each entity. */
 	const touched = new Map<string, number>();
+	/** A late peer can restore rows this store no longer holds, including rows in other views. */
+	const changedAt = new Map<string, number>();
+	function changed(name: string, at: number): void {
+		if (at > (changedAt.get(name) ?? 0)) changedAt.set(name, at);
+	}
 	let operations: Operation[] = [];
 	let sequence = 0;
 	let retired = false;
@@ -814,6 +852,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	const durable = new Set(options.persist?.journal?.writes);
 	if (options.persist?.journal) void recover(options.persist.journal);
 
+	/** Keep the peer cutoff relative to the load time so a seed can cross clocks. */
+	function validationWindow(entry: Entry) {
+		const validationDelay = entry.peerAt - entry.fetchedAt;
+		return validationDelay > 0 ? { validationDelay } : undefined;
+	}
+
 	/** What persistent storage keeps for an entry: its confirmed value, never a pending edit. */
 	function saving(key: string) {
 		const entry = entries.get(key);
@@ -826,6 +870,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const stored: Stored = {
 			value: span ? confirmedRows(entry) : entry.base,
 			savedAt: entry.fetchedAt,
+			...validationWindow(entry),
 			stale: entry.stale,
 			span: span && { start: span.start, first: span.first, last: span.last },
 			tags: [...entry.tags, ...entry.names],
@@ -1410,13 +1455,30 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		let current: DisplacedCaller[] | undefined;
 		for (const entry of changed) {
 			const read = entry.inflight;
+			const pinned = read?.pinned;
 			if (read && !read.commit) {
 				read.commit = current ??= [];
 				// A subscriber can start a new load before the completed load's callers return.
 				if (!read.work) read.pinned = false;
 			}
 			try {
-				notify.push(updateSnapshot(entry));
+				let send = updateSnapshot(entry);
+				// Indexing this answer or a sibling can outlast the answer's deadline.
+				// A cancelled read can also be pending. Only retry for the current callers.
+				if (
+					!failure &&
+					read &&
+					!read.work &&
+					entry.hasBase &&
+					entry.snapshot?.status === 'pending' &&
+					(pinned || entry.attempt <= entry.baseSeq || hasDemand(entry))
+				) {
+					forget(entry);
+					read.pinned = requestedAnswer(read);
+					read.work = 'queued';
+					send = true;
+				}
+				notify.push(send);
 			} catch (error) {
 				failure ??= { error };
 				notify.push(false);
@@ -1614,12 +1676,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		entry: Entry,
 		value: unknown,
 		startedSeq: number,
-		age = 0,
+		time: ReadTime = { age: 0 },
 		requestedAt?: number,
 		reload?: Set<Entry>,
 	): Failure | undefined {
 		try {
-			adopt(entry, value, startedSeq, age, reload);
+			adopt(entry, value, startedSeq, time, reload);
 			entry.requestedAt = requestedAt;
 			save(entry);
 		} catch (error) {
@@ -1632,11 +1694,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		entry: Entry,
 		value: unknown,
 		startedSeq: number,
-		age = 0,
+		time: ReadTime,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
+		selected = selections(entry.read, value),
 	): void {
-		const selected = selections(entry.read, value);
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
 			const before = entry.hasBase ? selections(entry.read, entry.base) : [];
@@ -1707,14 +1769,21 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		entry.base = value;
 		entry.hasBase = true;
 		entry.names = new Set(selected.map(({ entity }) => entity.name));
-		entry.fetchedAt = hostDateNow() - age;
+		const now = hostDateNow();
+		entry.peerAt = now - time.age;
+		entry.fetchedAt = time.fetchedAt ?? entry.peerAt;
+		entry.localBundle = time.localBundle ?? false;
+		// A whole answer can change another read through shared records. Use its source
+		// time so taking one peer answer does not block a later one from the same window.
+		for (const name of entry.names) if (records.has(name)) changed(name, entry.fetchedAt);
 		entry.requestedAt = undefined;
 		entry.baseSeq = startedSeq;
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
 		clearHostTimeout(entry.expireTimer);
-		if (entry.read.expire < 2 ** 31) scheduleExpiry(entry, entry.read.expire - age);
+		if (entry.read.expire < 2 ** 31)
+			scheduleExpiry(entry, Math.max(0, entry.read.expire - (now - entry.fetchedAt)));
 		collect();
 	}
 
@@ -1765,6 +1834,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		discardSeed(entry.key);
 		const age = seed.age + seedAge + Math.max(0, hostNow() - seedTime);
 		if (!Number.isFinite(age) || age < 0 || age >= entry.read.expire) return;
+		const time = seed.validationDelay
+			? { age: age - seed.validationDelay, fetchedAt: hostDateNow() - age }
+			: { age };
 		let value: unknown;
 		let bounds: SeedEntry['span'];
 		try {
@@ -1798,7 +1870,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			return;
 		}
 		const reload = new Set<Entry>();
-		adopt(entry, value, 0, age, reload, bounds);
+		adopt(entry, value, 0, time, reload, bounds);
 		entry.stale =
 			seed.stale === true ||
 			seedsStale ||
@@ -1852,6 +1924,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				value = ownerValidated(stored)
 					? stored.value
 					: await parse(entry.read.output, stored.value);
+				// A bundled value keeps its original expiry even while storage validation runs.
+				if (stored.validationDelay && hostDateNow() - stored.savedAt >= entry.read.expire)
+					throw new Error('expired');
 			} catch {
 				if (current()) persisted!.discard(entry.key, stored.revision);
 				return;
@@ -1860,7 +1935,10 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			const reload = new Set<Entry>();
 			const error = entry.error;
 			const stale = entry.stale;
-			adopt(entry, value, 0, age, reload);
+			const time = stored.validationDelay
+				? { age: age - stored.validationDelay, fetchedAt: stored.savedAt }
+				: { age };
+			adopt(entry, value, 0, time, reload);
 			entry.error = error;
 			if (entry.span) {
 				entry.span = {
@@ -2029,7 +2107,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 							pendingRead.work = 'expiry';
 							scheduleExpiry(entry, 0);
 						}
-					} else failure = accept(entry, value, startedSeq, age, requestedAt);
+					} else failure = accept(entry, value, startedSeq, { age }, requestedAt);
 					commitReached([entry], true, failure);
 				},
 				(error) => {
@@ -2207,6 +2285,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			hasBase: false,
 			names: new Set(),
 			fetchedAt: 0,
+			peerAt: 0,
+			localBundle: false,
 			requestedAt: undefined,
 			baseSeq: 0,
 			error: undefined,
@@ -2292,6 +2372,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			putRecord(effect.entity, write.record(output), operation.settledSeq, null, reload, created);
 			local = true;
 		}
+		if (local && effect) changed(effect.entity.name, receivedAt);
 		const refreshed = new Set<Entry>();
 		const checks: Promise<() => Failure | undefined>[] = [];
 		const later = new Set<Entry>();
@@ -2313,7 +2394,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				// The write owns the next answer. An older restore may contain a removed row.
 				supersede(entry);
 				const read = reserve(entry);
-				read.work = { receivedAt, recheck: false };
+				read.work = { receivedAt, sharedOrder: operation.sharedOrder ?? 0, recheck: false };
 				if (needsAnswer(entry)) watchBundle(entry, read.work);
 				idle(entry);
 			}
@@ -2327,12 +2408,24 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					entry.inflight!.work = null;
 					reached.add(entry);
 				}
-				// Validation time must not make this reply newer than a peer's value.
-				const age = Math.max(0, hostDateNow() - receivedAt);
+				const checkedAt = hostDateNow();
+				const expired = Math.max(0, checkedAt - receivedAt) >= entry.read.expire;
+				// Even if this bundle expired before it could supply a value, a peer
+				// that started during validation can still overwrite another view's rows.
+				if (
+					valid &&
+					expired &&
+					!overtaken &&
+					(!entry.hasBase || checkedAt - entry.fetchedAt >= entry.read.expire)
+				) {
+					entry.fetchedAt = receivedAt;
+					entry.peerAt = checkedAt;
+					entry.localBundle = true;
+				}
 				if (
 					!valid ||
 					recheck ||
-					age >= entry.read.expire ||
+					expired ||
 					attemptOf(entry) > startedSeq ||
 					(overtaken && !sameWireValue(entry.base, value))
 				) {
@@ -2340,7 +2433,14 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					if (!overtaken && requestedAnswer(entry.inflight!)) invalidateEntry(entry, 'refresh');
 					else later.add(entry);
 				} else if (!overtaken) {
-					return accept(entry, value, startedSeq, age, undefined, later);
+					return accept(
+						entry,
+						value,
+						startedSeq,
+						{ age: 0, fetchedAt: receivedAt, localBundle: true },
+						undefined,
+						later,
+					);
 				}
 			};
 			checks.push(
@@ -2793,6 +2893,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				supersede(entry);
 				entry.storage = 'checked';
 				forget(entry);
+				// Explicitly forgetting a read also discards its order among peer replies.
+				entry.fetchedAt = entry.peerAt = 0;
+				entry.localBundle = false;
 				entry.error = undefined;
 				release(entry);
 				touch(entry);
@@ -2811,6 +2914,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					name: entry.read.name,
 					input: entry.input,
 					age,
+					...validationWindow(entry),
 					value: span ? confirmedRows(entry) : project(entry, true),
 					span: span ? { start: span.start, first: span.first, last: span.last } : undefined,
 					stale: entry.stale,
@@ -2862,41 +2966,67 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			}
 		},
 		holding: (entity, id) => [...selectors(`${entity.name}\n${id}`)],
-		viewed: (entity, id, value) =>
-			!!records.get(entity.name)?.has(id) ||
-			joining.has(`${entity.name}\n${id}`) ||
-			(value !== undefined &&
+		record(entity, id, value, reload) {
+			changed(entity.name, hostDateNow());
+			if (value === null) deleteRecord(entity, id, reload);
+			else if (
+				records.get(entity.name)?.has(id) ||
+				joining.has(`${entity.name}\n${id}`) ||
 				[...viewEntries(entity.name)].some(
 					// A record above a lower window moves every row in it.
 					(entry) => inSpan(entry, value) || (entry.span!.start > 0 && above(entry, value)),
-				)),
-		record(entity, id, value, reload) {
-			if (value === null) deleteRecord(entity, id, reload);
-			else putRecord(entity, value, ++sequence, null, reload, true);
+				)
+			) {
+				putRecord(entity, value, ++sequence, null, reload, true);
+			}
 		},
-		rebase(entry, value, edited, reload, age = 0, requestedAt) {
+		rebase(entry, value, edited, reload, at, requestedAt, validationDelay = 0) {
+			const { peerAt, fetchedAt, localBundle } = entry;
 			if (edited) {
-				// The rest of the value is as old, and as stale, as before, and of the same request.
+				// A partial edit preserves the load, including the age of the rest of the value.
 				const { stale } = entry;
 				({ requestedAt } = entry);
-				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
+				const age = hostDateNow() - peerAt;
+				const time =
+					localBundle || peerAt !== fetchedAt ? { age, fetchedAt, localBundle } : { age };
+				adopt(entry, value, entry.baseSeq, time, reload);
 				entry.stale = stale;
 			} else {
+				// Expiry drops the value, but other views can still show a later edit.
+				// Keep the validation interval across expiry and successive peer replies.
+				const overlaps = peerAt > fetchedAt && at !== undefined && at < peerAt;
+				let selected;
+				if (overlaps) {
+					for (const name of entry.names) if ((changedAt.get(name) ?? 0) > at) return false;
+					// An empty list may no longer select the entity whose last row was removed.
+					selected = selections(entry.read, value);
+					for (const { entity } of selected)
+						if ((changedAt.get(entity.name) ?? 0) > at) return false;
+				}
+				const age = at === undefined ? 0 : Math.max(0, hostDateNow() - at);
+				const time: ReadTime = { age };
+				if (overlaps) {
+					time.fetchedAt = at;
+					time.localBundle = true;
+				} else if (at !== undefined && validationDelay) time.fetchedAt = at - validationDelay;
 				supersede(entry);
-				adopt(entry, value, ++sequence, age, reload);
+				adopt(entry, value, ++sequence, time, reload, undefined, selected);
+				if (overlaps) entry.peerAt = peerAt;
 				idle(entry);
 			}
 			entry.requestedAt = requestedAt;
 			save(entry);
+			return true;
 		},
 		held(entry) {
-			if (!entry.hasBase || entry.stale || !canReceiveValue(entry, entry.fetchedAt) || entry.span)
+			if (!entry.hasBase || entry.stale || !canReceiveValue(entry, entry.peerAt) || entry.span)
 				return null;
 			return {
 				name: entry.read.name,
 				input: entry.input,
 				value: project(entry, true),
-				at: entry.fetchedAt,
+				at: entry.peerAt,
+				...validationWindow(entry),
 			};
 		},
 		onSeed(notify) {
@@ -2945,7 +3075,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		},
 		recheck(entry) {
 			invalidateEntry(entry, 'recheck');
+			// Identify this request before a subscriber can start a separate refresh.
+			if (entry.inflight?.work === 'queued') startLoad(entry, entry.inflight);
+			const signal = entry.abort?.signal;
 			commitReached([entry]);
+			return signal;
 		},
 		finish(reload, changed, names) {
 			reloadAll(reload);

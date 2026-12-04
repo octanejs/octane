@@ -20,7 +20,9 @@ import {
 	receive,
 	serveDataOwner,
 	sharedOwner,
+	entity,
 	feed,
+	view,
 	write,
 	type DataOwner,
 	type DataReply,
@@ -98,7 +100,7 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 /** Hold a list titled Reef while allowing other titles, including page seeds, to validate. */
-function holdReef() {
+function holdReef(holdLagoon?: Promise<void>) {
 	const checking = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	const output: StandardSchema<unknown, TodoItem[]> = {
@@ -107,6 +109,7 @@ function holdReef() {
 			vendor: 'test',
 			validate(raw) {
 				const value = raw as TodoItem[];
+				if (holdLagoon && value[0]?.title === 'Lagoon') return holdLagoon.then(() => ({ value }));
 				if (value[0]?.title !== 'Reef') return { value };
 				checking.resolve();
 				return release.promise.then(() => ({ value }));
@@ -391,10 +394,24 @@ describe('octane/data owner and replicas', () => {
 				reads: [seededList(title, age)],
 				cursors: cursor === undefined ? [] : [[todoChanges.name + '\nundefined', cursor]],
 			});
-		function connect(owner: DataOwner, seed?: string) {
+		// At +40 the list is stale only if it kept the write's receipt time.
+		function expectStaleList(store: DataStore) {
+			const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
+			try {
+				const client = createDataStore({ transport: unshared, seed: store.dehydrate() });
+				closers.push(() => void client.dispose());
+				expect(client.read({ ...list, fresh: 40 }).getSnapshot()).toMatchObject({
+					value: [],
+					stale: true,
+				});
+			} finally {
+				elapsed.mockRestore();
+			}
+		}
+		function connect(owner: DataOwner, seed?: string, persist?: PersistOptions) {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
-			const store = createReplica(channel.port2, { ...options, seed });
+			const store = createReplica(channel.port2, { ...options, seed, persist });
 			closers.push(() => {
 				void store.retire();
 				channel.port1.close();
@@ -402,6 +419,390 @@ describe('octane/data owner and replicas', () => {
 			});
 			return store;
 		}
+
+		it.each([
+			'same bundle',
+			'earlier bundle',
+			'ordinary seed',
+			'seed from receipt time',
+			'seed from indexing',
+		])('keeps a feed edit when a tab offers the %s after validation', async (source) => {
+			const server = createServer();
+			const owner = createDataOwner({
+				transport: (request, signal) =>
+					request.name === delivered.name
+						? Promise.resolve({ ok: true, value: true })
+						: server.transport(request, signal),
+			});
+			const { output, checking, release } = holdReef();
+			const start = Date.now();
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+			try {
+				const first = connect(owner, seedOf('Tides', 100));
+				const shown = await observed(
+					first.read({
+						...list,
+						output,
+						entities(rows) {
+							// Indexing a validated bundle can itself take time.
+							if (source === 'seed from indexing' && Date.now() === start + 20)
+								clock.mockReturnValue(start + 30);
+							return Todo.from(rows);
+						},
+					}),
+				);
+				const marker = first.read(delivered);
+				server.rows[0]!.title = 'Reef';
+				await first.write(setDone, { id: 'a', done: true });
+				await checking;
+				clock.mockReturnValue(start + 20);
+				release();
+				await vi.waitFor(() => expect(shown()[0]!.title).toBe('Reef'));
+				clock.mockReturnValue(start + 30);
+				let seed = first.dehydrate();
+				if (source === 'earlier bundle') {
+					// Received at +5 and validated at +10.
+					seed = devalue.stringify({
+						reads: [{ ...seededList('Reef', 25), validationDelay: 5 }],
+						cursors: [],
+					});
+				}
+				if (source === 'seed from indexing') seed = seedOf('Reef', 5);
+				if (source === 'ordinary seed') seed = seedOf('Reef', 20);
+				if (source === 'seed from receipt time') seed = seedOf('Reef', 30);
+				// Keep both clocks still until hydration, including for an exact tie.
+				const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
+				let second: DataStore;
+				try {
+					second = connect(owner, seed);
+					second.read(list);
+				} finally {
+					elapsed.mockRestore();
+				}
+				// The seed offer is queued on the port when this edit arrives.
+				clock.mockReturnValue(start + 40);
+				receive(first, [{ remove: Todo, id: 'a' }]);
+				await second.read(delivered).refresh();
+				await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(true));
+				expect(shown()).toEqual([]);
+				if (source !== 'same bundle') {
+					await vi.waitFor(() => expect(second.read(list).getSnapshot().value).toEqual([]));
+					expectStaleList(second);
+				}
+			} finally {
+				release();
+				clock.mockRestore();
+			}
+		});
+
+		it('takes a peer reply after a live failure while the saved fallback is still validating', async () => {
+			const persist = {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+			};
+			const saved = createDataStore({
+				transport: async () => ({ ok: true, value: titled('Reef') }),
+				persist,
+			});
+			await saved.prefetch(list, undefined);
+			await saved.dispose();
+			let offline = true;
+			const owner = createDataOwner({
+				persist: () => persist,
+				async transport(request) {
+					if (request.name === delivered.name) return { ok: true, value: true };
+					if (offline) return { ok: false, code: 'offline' };
+					return { ok: true, value: titled('Lagoon') };
+				},
+			});
+			const { output, checking, release } = holdReef();
+			try {
+				const first = connect(owner, undefined, persist);
+				const handle = first.read({ ...list, output, restore: 'concurrent' });
+				closers.push(handle.subscribe(() => {}));
+				await checking;
+				await vi.waitFor(() =>
+					expect(handle.getSnapshot().error).toMatchObject({ code: 'offline' }),
+				);
+				const marker = first.read(delivered);
+				offline = false;
+				const second = connect(owner);
+				await second.read(list).refresh();
+				await second.read(delivered).refresh();
+				await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(true));
+				const before = handle.getSnapshot();
+				release();
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const expected = { status: 'ready', value: titled('Lagoon'), error: undefined };
+				expect(before).toMatchObject(expected);
+				expect(handle.getSnapshot()).toMatchObject(expected);
+			} finally {
+				release();
+			}
+		});
+
+		it.each(['cache', 'seed'])(
+			'keeps a deletion restored from a %s before a late peer reply',
+			async (source) => {
+				const server = createServer();
+				const persist = {
+					storage: memoryStorage(),
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+				};
+				const { output, checking, release } = holdReef();
+				const started = Promise.withResolvers<void>();
+				const answer = Promise.withResolvers<void>();
+				const owner = createDataOwner({
+					persist: () => persist,
+					async transport(request, signal) {
+						if (request.name === delivered.name) return { ok: true, value: true };
+						started.resolve();
+						await answer.promise;
+						return server.transport(request, signal);
+					},
+				});
+				const start = Date.now();
+				const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+				const first = createDataStore({
+					transport: server.transport,
+					seed: seedOf('Tides', 100),
+					persist,
+				});
+				try {
+					const shown = await observed(first.read({ ...list, output }));
+					server.rows[0]!.title = 'Reef';
+					await first.write(setDone, { id: 'a', done: true });
+					await checking;
+					clock.mockReturnValue(start + 10);
+					const peer = connect(owner);
+					const pending = peer.read(list).refresh();
+					await started.promise;
+					clock.mockReturnValue(start + 20);
+					release();
+					await vi.waitFor(() => expect(shown()[0]!.title).toBe('Reef'));
+					clock.mockReturnValue(start + 40);
+					receive(first, [{ remove: Todo, id: 'a' }]);
+					const seed = first.dehydrate();
+					await first.dispose();
+
+					const third =
+						source === 'cache' ? connect(owner, undefined, persist) : connect(owner, seed);
+					const restored = await observed(third.read(list));
+					expect(restored()).toEqual([]);
+					expectStaleList(third);
+					// A tab seeded during validation must also get the edit and its original age.
+					const seeded = connect(owner, seedOf('Tides', 30));
+					const offered = await observed(seeded.read(list));
+					await vi.waitFor(() => expect(offered()).toEqual([]));
+					expectStaleList(seeded);
+					const marker = third.read(delivered);
+					clock.mockReturnValue(start + 50);
+					answer.resolve();
+					await pending;
+					await peer.read(delivered).refresh();
+					await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(true));
+					expect(restored()).toEqual([]);
+					expect(offered()).toEqual([]);
+
+					// A later request can still replace the restored list.
+					await peer.read(list).refresh();
+					await vi.waitFor(() => expect(restored()).toEqual(server.rows));
+				} finally {
+					release();
+					answer.resolve();
+					clock.mockRestore();
+					await first.dispose();
+				}
+			},
+		);
+
+		it.each([
+			'rename',
+			'remove',
+			'shared rename',
+			'shared remove',
+			'unheld rename',
+			'unheld remove',
+			'unrelated',
+			'invalidated',
+			'expires before validation',
+			'expires before its timer runs',
+			'expires after validation',
+			'expires before two replies',
+			'none',
+			'newer',
+		])('checks edits before taking a peer reply after bundled validation (%s)', async (change) => {
+			const expires = change.startsWith('expires');
+			const twice = change === 'expires before two replies';
+			const firstAnswer = Promise.withResolvers<void>();
+			const { output, checking, release } = holdReef(twice ? firstAnswer.promise : undefined);
+			const slow = read({
+				expire: expires ? 1_000 : Infinity,
+				name: list.name,
+				output,
+				entities(rows) {
+					if (change === 'none' && Date.now() === start + 20) clock.mockReturnValue(start + 30);
+					return rows.length ? Todo.from(rows) : [];
+				},
+				tags: ['list'],
+				fresh: Infinity,
+			});
+			const save = write({ name: 'save', input: setDone.input, invalidates: ['list'] });
+			const unheld = change.startsWith('unheld');
+			const byId = view({
+				name: 'byId',
+				of: Todo,
+				where: (row) => row.id === 'c' || (!unheld && row.id === 'b'),
+				order: [['id', 'asc']],
+				fresh: Infinity,
+			});
+			const row = seededList('Reef', 0).value[0]!;
+			const shared = { ...row, id: 'b' };
+			const other = { ...row, id: 'c' };
+			const rename = { ...row, title: 'Cape' };
+			const late = [{ ...row, title: 'Lagoon' }, shared];
+			const earlier = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<void>();
+			const answer = Promise.withResolvers<void>();
+			let requests = 0;
+			let marks = 0;
+			const owner = createDataOwner({
+				async transport(request) {
+					if (request.kind === 'write')
+						return {
+							ok: true,
+							value: null,
+							refreshed: [{ name: list.name, input: undefined, value: [row] }],
+						};
+					if (request.name === byId.name)
+						return { ok: true, value: unheld ? [other] : [shared, other] };
+					if (request.name === delivered.name) return { ok: true, value: ++marks === 2 };
+					if (++requests === 1) {
+						earlier.resolve();
+						if (!twice) await firstAnswer.promise;
+						if (expires) return { ok: true, value: late };
+						return { ok: true, value: change === 'none' ? [rename] : [row] };
+					}
+					started.resolve();
+					await answer.promise;
+					return { ok: true, value: late };
+				},
+			});
+			if (expires) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const start = Date.now();
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+			try {
+				const first = connect(owner, seedOf('Tides', 100));
+				const handle = first.read(slow);
+				const stop = handle.subscribe(() => {});
+				closers.push(stop);
+				await vi.waitFor(() => expect(handle.getSnapshot().status).toBe('ready'));
+				const one = () => handle.getSnapshot().value!;
+				const rows = await observed(first.read(byId));
+				const marker = first.read(delivered);
+				await first.write(save, { id: 'a', done: true });
+				await checking;
+				// Both peers can start while the write validates. A seeded tab requests a
+				// separate refresh instead of joining the first peer's request.
+				clock.mockReturnValue(start + 5);
+				const peer = connect(owner);
+				const early = peer.read(list).refresh();
+				await earlier.promise;
+				if (expires) {
+					// The paused list can disappear before its reply or shortly after it.
+					// An older peer can still put its rows into the other, live view.
+					stop();
+					closers.push(handle.subscribe(() => {}, { fetch: false }));
+					const before = !twice && change !== 'expires after validation';
+					let pending;
+					if (twice) {
+						// Finish the first request, leaving its reply in validation in this tab.
+						await early;
+						clock.mockReturnValue(start + 10);
+						pending = peer.read(list).refresh();
+						await started.promise;
+					}
+					clock.mockReturnValue(start + (before ? 1_001 : 20));
+					if (change === 'expires before validation') vi.advanceTimersByTime(1_000);
+					release();
+					await new Promise<void>((resolve) => postHostTask(resolve));
+					if (!before) {
+						expect(one()).toEqual([row]);
+						clock.mockReturnValue(start + 1_001);
+						vi.advanceTimersByTime(981);
+					}
+					expect(one()).toBeUndefined();
+					if (pending) {
+						firstAnswer.resolve();
+						await vi.waitFor(() => expect(one()).toEqual(late), { interval: 0 });
+					}
+					const changed = { ...shared, title: 'Cape' };
+					receive(first, [{ put: Todo, value: changed }]);
+					firstAnswer.resolve();
+					answer.resolve();
+					await (pending ?? early);
+					await peer.read(delivered).refresh();
+					await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(false));
+					expect(rows()).toEqual([changed, other]);
+					return;
+				}
+				clock.mockReturnValue(start + 10);
+				const second = connect(owner, seedOf('Tides', 1000));
+				const request = () => second.read(list).refresh();
+				let pending;
+				if (change !== 'newer') {
+					pending = request();
+					await started.promise;
+				}
+				clock.mockReturnValue(start + 20);
+				release();
+				await vi.waitFor(() => expect(one()).toEqual([row]));
+				clock.mockReturnValue(start + 30);
+				firstAnswer.resolve();
+				await early;
+				await peer.read(delivered).refresh();
+				await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(false));
+				if (change === 'none') expect(one()).toEqual([rename]);
+				clock.mockReturnValue(start + 40);
+				if (change === 'invalidated') {
+					stop();
+					closers.push(handle.subscribe(() => {}, { fetch: false }));
+					first.invalidate(['list']);
+				}
+				if (change === 'rename' || change === 'newer')
+					receive(first, [{ put: Todo, value: rename }]);
+				if (change === 'remove') receive(first, [{ remove: Todo, id: row.id }]);
+				if (change.endsWith(' rename'))
+					receive(first, [{ put: Todo, value: { ...rename, id: shared.id } }]);
+				if (change.endsWith(' remove')) receive(first, [{ remove: Todo, id: shared.id }]);
+				if (change === 'unrelated')
+					receive(first, [{ remove: entity('note', Todo.one), id: row.id }]);
+				const edited = one();
+				const editedRows = rows();
+				clock.mockReturnValue(start + 50);
+				answer.resolve();
+				await (pending ?? request());
+				// A later reply over the same ports confirms delivery even if the first was ignored.
+				await second.read(delivered).refresh();
+				await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(true));
+				expect(one()).toEqual(['none', 'newer', 'unrelated'].includes(change) ? late : edited);
+				expect(rows()).toEqual(editedRows);
+				if (change === 'invalidated') {
+					expect(handle.getSnapshot().stale).toBe(true);
+					closers.push(handle.subscribe(() => {}));
+					await vi.waitFor(() => expect(one()).toEqual(late));
+					expect(requests).toBe(3);
+				}
+			} finally {
+				clock.mockRestore();
+				if (expires) vi.useRealTimers();
+				release();
+				firstAnswer.resolve();
+				answer.resolve();
+			}
+		});
 
 		async function offerList(owner: DataOwner, first: DataStore, age: number) {
 			const second = connect(
@@ -420,6 +821,86 @@ describe('octane/data owner and replicas', () => {
 			await vi.waitFor(() => expect(first.read(delivered).getSnapshot().value).toBe(true));
 			return two;
 		}
+
+		it('keeps a failed refresh visible when a seed was waiting on the previous load', async () => {
+			const started = Promise.withResolvers<void>();
+			const answer = Promise.withResolvers<DataReply>();
+			let startedRead = false;
+			const owner = createDataOwner({
+				async transport() {
+					if (startedRead) return { ok: false, code: 'offline' };
+					startedRead = true;
+					started.resolve();
+					return answer.promise;
+				},
+			});
+			const start = Date.now();
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+			try {
+				const first = connect(owner, seedOf('Tides', 10_000));
+				await first.publish(delivered, undefined, false);
+				const handle = first.read(list);
+				const shown = await observed(handle);
+				const pending = handle.refresh();
+				await started.promise;
+				clock.mockReturnValue(start + 10_000);
+				await offerList(owner, first, 5_000);
+				await handle.refresh();
+				await pending;
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				expect(shown()[0]!.title).toBe('Tides');
+				expect(handle.getSnapshot().error).toMatchObject({ code: 'offline' });
+			} finally {
+				clock.mockRestore();
+				answer.resolve({ ok: true, value: [] });
+			}
+		});
+
+		it('does not send a shared write back over a later edit in the tab that offered a seed', async () => {
+			const server = createServer();
+			const answer = Promise.withResolvers<void>();
+			let deliveredValue = true;
+			const owner = createDataOwner({
+				async transport(request, signal) {
+					if (request.name === delivered.name) return { ok: true, value: deliveredValue };
+					if (request.kind === 'read') await answer.promise;
+					return server.transport(request, signal);
+				},
+			});
+			const { output, checking, release } = holdReef();
+			const start = Date.now();
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+			try {
+				const first = connect(owner, seedOf('Tides', 20_000));
+				await first.publish(delivered, undefined, false);
+				const handle = first.read({ ...list, output });
+				closers.push(handle.subscribe(() => {}));
+				const pending = handle.refresh();
+				const second = connect(owner, seedOf('Lagoon', 10_000));
+				const shown = await observed(second.read(list));
+				const marker = second.read(delivered);
+				await marker.refresh();
+				await vi.waitFor(() => expect(first.read(delivered).getSnapshot().value).toBe(true));
+				// The offer and the start of the write can share a millisecond.
+				server.rows[0]!.title = 'Reef';
+				await first.write(setDone, { id: 'a', done: true });
+				await checking;
+				await vi.waitFor(() => expect(shown()[0]!.title).toBe('Reef'));
+				clock.mockReturnValue(start + 20);
+				receive(second, [{ remove: Todo, id: 'a' }]);
+				clock.mockReturnValue(start + 30);
+				release();
+				await pending;
+				deliveredValue = false;
+				await first.read(delivered).refresh();
+				await vi.waitFor(() => expect(marker.getSnapshot().value).toBe(false));
+				expect(shown()).toEqual([]);
+			} finally {
+				release();
+				answer.resolve();
+				clock.mockRestore();
+			}
+		});
 
 		it('takes a waiting seed when a write replaces a refresh with an older list', async () => {
 			const server = createServer();
@@ -465,9 +946,24 @@ describe('octane/data owner and replicas', () => {
 			}
 		});
 
-		it('rechecks an older seed when the tab validating a write evicts the list', async () => {
+		it('shares a new read of an older seed when the tab validating a write evicts the list', async () => {
 			const server = createServer();
-			const owner = createDataOwner({ transport: server.transport });
+			const started = Promise.withResolvers<void>();
+			const older = Promise.withResolvers<void>();
+			const current = Promise.withResolvers<void>();
+			let reads = 0;
+			const owner = createDataOwner({
+				async transport(request, signal) {
+					if (request.name === delivered.name) return { ok: true, value: true };
+					const answer = server.transport(request, signal);
+					if (request.kind === 'read') {
+						started.resolve();
+						// Only the first request after the deletion returns during the check.
+						await (++reads === 2 ? current : older).promise;
+					}
+					return answer;
+				},
+			});
 			const { output, checking, release } = holdReef();
 			const start = Date.now();
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -480,15 +976,35 @@ describe('octane/data owner and replicas', () => {
 				await first.write(setDone, { id: 'a', done: true });
 				await checking;
 				clock.mockReturnValue(start + 10_000);
-				const two = await offerList(owner, first, 30_000);
+				const seed = seedOf('Lagoon', 30_000);
+				const peers = [connect(owner, seed), connect(owner, seed)];
+				const lists = peers.map((peer) => peer.read(list));
+				const shown = await Promise.all(lists.map((handle) => observed(handle)));
+				// A later read on each port tells us the owner received both offers or requests.
+				const deliveredBoth = () =>
+					Promise.all(peers.map((peer) => peer.read(delivered).refresh()));
+				await deliveredBoth();
+				await vi.waitFor(() => expect(first.read(delivered).getSnapshot().value).toBe(true));
+				// This request predates the deletion. Neither seeded tab can join it.
+				const pending = connect(owner).read(list).refresh();
+				await started.promise;
 				// The offer does not need an immediate replacement for the edited list.
 				server.rows.splice(0);
 				receive(first, [{ remove: Todo, id: 'a' }]);
 				expect(handle.getSnapshot()).toMatchObject({ value: [], stale: true, refreshing: false });
 				stop();
 				await vi.waitFor(() => expect(handle.getSnapshot().value).toBeUndefined());
-				await vi.waitFor(() => expect(two()).toEqual([]));
+				await vi.waitFor(() =>
+					expect(lists.every((handle) => handle.getSnapshot().refreshing)).toBe(true),
+				);
+				await deliveredBoth();
+				current.resolve();
+				await vi.waitFor(() => expect(shown.map((value) => value())).toEqual([[], []]));
+				older.resolve();
+				await pending;
 			} finally {
+				older.resolve();
+				current.resolve();
 				release();
 				clock.mockRestore();
 			}
@@ -584,7 +1100,7 @@ describe('octane/data owner and replicas', () => {
 
 		/** A tab whose owner the test plays: it serves the tab, and answers each read with `answer()`. */
 		function playedOwner(
-			answer: () => unknown,
+			answer: (fresh: boolean) => unknown,
 			list2: Parameters<typeof createReplica>[1]['contracts'],
 			seed?: string,
 		) {
@@ -595,7 +1111,7 @@ describe('octane/data owner and replicas', () => {
 					channel.port1.postMessage({
 						t: 'reply',
 						id: data.id,
-						reply: { ok: true, value: answer() },
+						reply: { ok: true, value: answer(data.fresh) },
 					});
 			};
 			const store = createReplica(channel.port2, { ...options, contracts: list2, seed });
@@ -604,9 +1120,28 @@ describe('octane/data owner and replicas', () => {
 				channel.port1.close();
 				channel.port2.close();
 			});
-			return { store, post: (message: object) => channel.port1.postMessage(message) };
+			return {
+				store,
+				port: channel.port1,
+				post: (message: object) => channel.port1.postMessage(message),
+			};
 		}
 		const titled = (title: string) => [{ id: 'a', title, done: false }];
+
+		it('starts a new read when an older owner forwards a seed check', async () => {
+			// The older owner still has a request from before the deletion.
+			const { store, port, post } = playedOwner(
+				(fresh) => (fresh ? [] : titled('Reef')),
+				[...contracts, list],
+				seedOf('Lagoon', 0),
+			);
+			port.addEventListener('message', ({ data }) => {
+				if (data.t === 'offer')
+					post({ t: 'recheck', key: `${list.name}\nwire:undefined`, at: data.at });
+			});
+			const shown = await observed(store.read(list));
+			await vi.waitFor(() => expect(shown()).toEqual([]));
+		});
 
 		it("takes a value from an owner of an older build, which doesn't say when it was read", async () => {
 			const { store, post } = playedOwner(() => [], [...contracts, list], seedOf('Tides', 0));
@@ -2613,4 +3148,60 @@ describe('octane/data journal recovered through the owner', () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(log).toEqual([]);
 	});
+});
+
+it('does not give a peer reply the date of a forgotten local value', async () => {
+	const list = { ...todos, fresh: Infinity, keep: Infinity };
+	const old = [{ id: 'a', title: 'Tides', done: false }];
+	const newer = [{ ...old[0]!, title: 'Reef' }];
+	const started = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	const [first, peer] = tabs(async () => {
+		started.resolve();
+		await answer.promise;
+		return { ok: true, value: old };
+	}, 2);
+	const start = Date.now();
+	const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 10);
+	const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
+	try {
+		const pending = peer!.read(list).refresh();
+		await started.promise;
+		clock.mockReturnValue(start + 20);
+		await first!.publish(list, undefined, newer);
+		await first!.forget(list, undefined);
+		clock.mockReturnValue(start + 30);
+		answer.resolve();
+		await pending;
+		await vi.waitFor(() => expect(first!.read(list).getSnapshot().value).toEqual(old));
+
+		// The restored reply dates from +10. The seed from +15 must win in both tabs.
+		const owner = createDataOwner({ transport: unshared });
+		function open(seed: string) {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...replicaOptions, seed });
+			closers.push(() => {
+				void store.dispose();
+				channel.port1.close();
+				channel.port2.close();
+			});
+			return store.read(list);
+		}
+		const current = open(
+			devalue.stringify({
+				reads: [{ name: list.name, input: undefined, age: 15, value: newer }],
+				cursors: [],
+			}),
+		);
+		const restored = open(first!.dehydrate());
+		await vi.waitFor(() => {
+			expect(current.getSnapshot().value).toEqual(newer);
+			expect(restored.getSnapshot().value).toEqual(newer);
+		});
+	} finally {
+		answer.resolve();
+		elapsed.mockRestore();
+		clock.mockRestore();
+	}
 });
