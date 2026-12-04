@@ -1,3 +1,5 @@
+import { error } from '@tsrx/core';
+
 /**
  * A `@{ … }` body and every directive arm hold setup statements, then one
  * output node: an element, a fragment, a `@{ … }` block, or a directive. In
@@ -17,14 +19,14 @@ const BARE_HOLE_MESSAGE =
 const WALK_SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
 
 /**
- * Reject the first block statement holding a single expression statement among
+ * Reject block statements holding a single expression statement among
  * the statements of a `@{ … }` body or an `@if`/`@else`, `@for`/`@empty`, or
  * `@try`/`@pending`/`@catch` arm. Runs once per module, on the authored AST,
- * for every target.
+ * for every target. Editors pass an errors array to collect every location.
  */
-export function assertNoBareHoles(ast, source, filename) {
+export function assertNoBareHoles(ast, source, filename, errors) {
 	if (!/@(?:\{|(?:if|for|try)\b)/.test(source)) return;
-	const file = filename.split(/[\\/]/).pop();
+	const file = filename?.split(/[\\/]/).pop();
 	const check = (body) => {
 		if (body == null) return;
 		// An `@else if` chain continues as a plain IfStatement.
@@ -42,10 +44,19 @@ export function assertNoBareHoles(ast, source, filename) {
 				statement.body.length === 1 &&
 				statement.body[0].type === 'ExpressionStatement'
 			) {
-				const at = statement.loc
-					? ` (${file}:${statement.loc.start.line}:${statement.loc.start.column})`
-					: '';
-				throw Object.assign(new Error(BARE_HOLE_MESSAGE + at), { code: 'OCTANE_BARE_HOLE' });
+				const at =
+					!errors && statement.loc
+						? ` (${file}:${statement.loc.start.line}:${statement.loc.start.column})`
+						: '';
+				error(
+					BARE_HOLE_MESSAGE + at,
+					filename,
+					statement,
+					errors,
+					undefined,
+					'OCTANE_BARE_HOLE',
+					'error',
+				);
 			}
 		}
 	};
