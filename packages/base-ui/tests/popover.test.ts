@@ -6,6 +6,7 @@ import {
 	PopoverContainerSwitch,
 	PopoverInteractive,
 	PopoverPortalId,
+	PopoverViewportTriggers,
 } from './_fixtures/base-ui-diff.tsrx';
 
 // Behavior tests for Popover's open/close flow — the anchored positioner mounts the popup, focus
@@ -87,6 +88,27 @@ describe('@octanejs/base-ui — Popover behavior', () => {
 		await settle();
 		expect(m.container.querySelector('.pop-host > div')?.id).toBe('portal-b');
 		expect(owner()?.getAttribute('aria-owns')).toBe('portal-b');
+
+		m.unmount();
+	});
+
+	// @parity-case ordinary:base-ui-strong-popup-viewport
+	it('keeps the previous content beside the new content when the trigger changes', async () => {
+		const m = mount(PopoverViewportTriggers);
+		await settle();
+
+		m.click('.trig-0');
+		await settle();
+		expect(m.container.querySelector('[data-current]')?.textContent).toBe('Content 0');
+		expect(m.container.querySelector('[data-previous]')).toBe(null);
+
+		// Switching triggers copies the outgoing content into an inert previous container
+		// while the current container shows the new trigger's content.
+		m.click('.trig-1');
+		const previous = m.container.querySelector('[data-previous]');
+		expect(previous?.textContent).toBe('Content 0');
+		expect(previous?.hasAttribute('inert')).toBe(true);
+		expect(m.container.querySelector('[data-current]')?.textContent).toBe('Content 1');
 
 		m.unmount();
 	});
