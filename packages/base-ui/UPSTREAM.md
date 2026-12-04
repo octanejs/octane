@@ -112,15 +112,14 @@ and so does every module that imports one of them:
 
 | Area | Modules | What is left |
 | --- | --- | --- |
-| Shared popup interactions | `floating-ui-react/hooks/useHoverReferenceInteraction.ts`, `useHoverFloatingInteraction.ts`, `useDismiss.ts`, and the unused upstream `useHover.ts` and `useListNavigation.ts` | Their listeners read refs and instance fields at event time, which inference turns into render-time inputs. The handlers move into Effect Events. |
-| Shared popup components | `floating-ui-react/components/FloatingFocusManager.tsrx`, `FloatingPortal.tsrx`, `FloatingDelayGroup.tsrx`, `internals/useAnchorPositioning.ts` | Explicit arrays and effect state updates. `FloatingPortal` also calls `isValidElement`. |
+| Shared popup components | `floating-ui-react/components/FloatingFocusManager.tsrx`, `FloatingPortal.tsrx`, `FloatingDelayGroup.tsrx`, `floating-ui-react/hooks/useFloating.ts`, `internals/useAnchorPositioning.ts` | Explicit arrays and effect state updates. `FloatingPortal` also calls `isValidElement`. The `floating-ui-react` index re-exports the first four, so every module that imports it waits on this row, including the popup roots and triggers. |
 | Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
 | Toast | `toast/root/ToastRoot.tsrx`, `ToastViewport.tsrx`, `ToastProvider.tsrx`, `toast/utils/*` | The height recalculation commits through `flushSync` from observer callbacks, and the viewport maps JSX. |
 | Popup families | Menu, Select, Combobox, Autocomplete, Navigation Menu, and Drawer components | Explicit arrays, effect state updates, and keyed lists. |
 
 `src/utils/usePopupViewport.tsrx` and `src/floating-ui-react/hooks/useFloating.ts` also keep
-upstream's `useIsoLayoutEffect`. Each has an effect that must run after every commit, which has
-no Strong form apart from `null` dependencies.
+upstream's `useIsoLayoutEffect` for an effect that must run after every commit. Strong rejects
+`null` dependencies, so each of those effects needs another form before its module is declared.
 
 ## Export surface
 

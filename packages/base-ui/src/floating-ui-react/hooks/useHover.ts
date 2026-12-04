@@ -124,9 +124,13 @@ export function useHover(
 		return () => {
 			events.off('openchange', onOpenChangeLocal);
 		};
-	}, [events, timeout, restTimeout]);
+	});
 
-	React.useEffect(() => {
+	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-popup-interactions]: these
+	// effects read `handleClose`, the tree's nodes, and the hover refs when they run or when their
+	// listeners fire. Inference would make those reads inputs, so each body runs as an Effect
+	// Event, and its effect re-runs on the values upstream's array lists that can change.
+	const attachDocumentLeaveListener = React.useEffectEvent(() => {
 		if (!handleCloseRef.current) {
 			return undefined;
 		}
@@ -154,12 +158,19 @@ export function useHover(
 
 		const html = ownerDocument(floatingElement).documentElement;
 		return addEventListener(html, 'mouseleave', onLeave);
-	}, [floatingElement, open, store, handleCloseRef, isHoverOpen, isClickLikeOpenEvent]);
+	});
+
+	React.useEffect(() => {
+		void floatingElement;
+		void open;
+		void store;
+		return attachDocumentLeaveListener();
+	});
 
 	// Registering the mouse events on the reference directly to bypass React's
 	// delegation system. If the cursor was on a disabled element and then entered
 	// the reference (no gap), `mouseenter` doesn't fire in the delegation system.
-	React.useEffect(() => {
+	const attachHoverListeners = React.useEffectEvent(() => {
 		function closeWithDelay(event: MouseEvent, runElseBranch = true) {
 			const closeDelay = getDelay(delayRef.current, 'close', pointerTypeRef.current);
 			if (closeDelay && !handlerRef.current) {
@@ -328,29 +339,23 @@ export function useHover(
 		}
 
 		return undefined;
-	}, [
-		move,
-		domReferenceElement,
-		floatingElement,
-		store,
-		cleanupMouseMoveHandler,
-		clearPointerEvents,
-		open,
-		tree,
-		delayRef,
-		handleCloseRef,
-		dataRef,
-		isClickLikeOpenEvent,
-		restMsRef,
-		timeout,
-		restTimeout,
-	]);
+	});
+
+	React.useEffect(() => {
+		void move;
+		void domReferenceElement;
+		void floatingElement;
+		void store;
+		void open;
+		void tree;
+		return attachHoverListeners();
+	});
 
 	// Block pointer-events of every element other than the reference and floating
 	// while the floating element is open and has a `handleClose` handler. Also
 	// handles nested floating elements.
 	// https://github.com/floating-ui/floating-ui/issues/1722
-	React.useLayoutEffect(() => {
+	const blockOutsidePointerEvents = React.useEffectEvent(() => {
 		// eslint-disable-next-line no-underscore-dangle
 		if (open && handleCloseRef.current?.__options?.blockPointerEvents && isHoverOpen()) {
 			performedPointerEventsMutationRef.current = true;
@@ -381,7 +386,16 @@ export function useHover(
 		}
 
 		return undefined;
-	}, [open, parentId, tree, handleCloseRef, isHoverOpen, domReferenceElement, floatingElement]);
+	});
+
+	React.useLayoutEffect(() => {
+		void open;
+		void parentId;
+		void tree;
+		void domReferenceElement;
+		void floatingElement;
+		return blockOutsidePointerEvents();
+	});
 
 	React.useLayoutEffect(() => {
 		if (!open) {
@@ -391,20 +405,21 @@ export function useHover(
 			cleanupMouseMoveHandler();
 			clearPointerEvents();
 		}
-	}, [open, cleanupMouseMoveHandler, clearPointerEvents]);
+	});
 
 	React.useEffect(() => {
+		void domReferenceElement;
 		return () => {
 			cleanupMouseMoveHandler();
 			timeout.clear();
 			restTimeout.clear();
 			interactedInsideRef.current = false;
 		};
-	}, [domReferenceElement, cleanupMouseMoveHandler, timeout, restTimeout]);
+	});
 
 	React.useEffect(() => {
 		return clearPointerEvents;
-	}, [clearPointerEvents]);
+	});
 
 	const reference: ElementProps['reference'] = React.useMemo(() => {
 		function setPointerRef(event: React.PointerEvent) {

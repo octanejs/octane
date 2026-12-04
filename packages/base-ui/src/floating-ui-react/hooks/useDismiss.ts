@@ -286,7 +286,7 @@ export function useDismiss(
 		return () => {
 			events.off('openchange', handleOpenChange);
 		};
-	}, [events]);
+	});
 
 	React.useEffect(() => {
 		if (!open || !enabled) {
@@ -743,25 +743,7 @@ export function useDismiss(
 			suppressNextOutsideClickRef.current = false;
 			clearInsideReactTree();
 		};
-	}, [
-		dataRef,
-		floatingElement,
-		escapeKey,
-		outsidePressEnabled,
-		outsidePress,
-		open,
-		enabled,
-		escapeKeyBubbles,
-		outsidePressBubbles,
-		closeOnEscapeKeyDown,
-		clearInsideReactTree,
-		getOutsidePressEventProp,
-		hasBlockingChild,
-		isEventWithinOwnElements,
-		tree,
-		store,
-		cancelDismissOnEndTimeout,
-	]);
+	});
 
 	const reference: ElementProps['reference'] = React.useMemo(
 		() => ({
