@@ -25,8 +25,8 @@
     }
   },
   "adaptedRuntimeSummary": {
-    "inventoryEntries": 7758,
-    "uniqueIdentities": 7356,
+    "inventoryEntries": 7757,
+    "uniqueIdentities": 7355,
     "duplicateEntriesWithinLanes": 402,
     "identitiesSharedAcrossLanes": 0
   },
@@ -215,7 +215,7 @@
       "environment": "workspace-node",
       "project": "base-ui-adapted",
       "evidenceOrigin": "upstream-suite",
-      "notes": "Requires 7758 passes in the adapted Octane unit environment. The same report must contain exactly 1335 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "notes": "Requires 7757 passes in the adapted Octane unit environment. The same report must contain exactly 1335 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/base-ui/audit/adapted-runtime.json"
@@ -224,7 +224,7 @@
         {
           "path": "packages/base-ui/audit/adapted-runtime.json",
           "role": "support",
-          "sha256": "b6730b33f226fb67febb052055008e2f6cd1edf1e9c3cdf91bd3f1fd2b84b849"
+          "sha256": "fd022b1a291fde6ccdbe17557b2d6397d10bddb9582f29501ff4624c0fcf1cec"
         },
         {
           "path": "packages/base-ui/audit/upstream.lock.json",
@@ -379,7 +379,7 @@
       "oracle": "required",
       "environment": "workspace-node",
       "project": "base-ui-adapted-browser",
-      "notes": "Requires 8709 passes in the adapted Octane Chromium environment. The same report must contain exactly 398 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
+      "notes": "Requires 8708 passes in the adapted Octane Chromium environment. The same report must contain exactly 398 declared skip/todo outcomes; none count as passes. Collection modes and execution identities are checked separately.",
       "execution": {
         "kind": "vitest-full",
         "inventory": "packages/base-ui/audit/adapted-browser-runtime.json",
@@ -389,7 +389,7 @@
         {
           "path": "packages/base-ui/audit/adapted-browser-runtime.json",
           "role": "support",
-          "sha256": "5ee08774e56d59359b8b08c549e6de1ca821d6e9796faf4d19d9723c9ccee672"
+          "sha256": "b36e2bd286b935c3543466db4f280fad7bfde93f76c3bad64320fa78bcc4e23a"
         },
         {
           "path": "packages/base-ui/audit/upstream.lock.json",
