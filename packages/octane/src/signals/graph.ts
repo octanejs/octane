@@ -1,6 +1,7 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	candidateHooks,
+	graphBridge,
 	pendingSignals,
 	pendingWorld,
 	registerGraphBridge,
@@ -87,11 +88,13 @@ import {
 import { isThenable } from './handle-protocol.js';
 
 let changeObservers: Set<{ observer: SignalChangeObserver }> | undefined;
+let changeReporter: typeof reportChange | undefined;
 let reportingChange = false;
 
 /** Observe metadata-only writes and committed changes without subscribing to or activating a signal. */
 export function observeSignalChanges(observer: SignalChangeObserver): () => void {
 	if (typeof observer !== 'function') throw new TypeError(formatClientError(165));
+	changeReporter = reportChange;
 	const subscription = { observer };
 	(changeObservers ??= new Set()).add(subscription);
 	setSignalMode(CHANGE_OBSERVED, true);
@@ -303,7 +306,39 @@ let effectDriver: EffectDriver | null = null;
 
 let plainDerivedUpdate: typeof updatePlain | null = null;
 export function installPlainDerived(): void {
+	installDerivedGraph();
 	plainDerivedUpdate = updatePlain;
+}
+
+let propagateSubs: typeof propagate | undefined;
+let derivedNotify: typeof notifyScoped | undefined;
+let derivedRefresh: typeof refreshDerived | undefined;
+let derivedUpdate: typeof updateScoped | undefined;
+let derivedReleaseRetainedOwners: typeof releaseRetainedOwners | undefined;
+let derivedRetainOwners: typeof retainOwners | undefined;
+let derivedRevokeRetainedValues: typeof revokeRetainedValues | undefined;
+let derivedRecordOwners: typeof recordOwners | undefined;
+let derivedWithOwners: typeof withOwners | undefined;
+
+export function installDerivedGraph(): void {
+	if (derivedRefresh !== undefined) return;
+	propagateSubs = propagate;
+	derivedNotify = notifyScoped;
+	derivedRefresh = refreshDerived;
+	derivedUpdate = updateScoped;
+	derivedReleaseRetainedOwners = releaseRetainedOwners;
+	derivedRetainOwners = retainOwners;
+	derivedRevokeRetainedValues = revokeRetainedValues;
+	derivedRecordOwners = recordOwners;
+	derivedWithOwners = withOwners;
+	if (graphBridge !== undefined) {
+		graphBridge.propagate = propagate;
+		graphBridge.shallowPropagate = shallowPropagate;
+		graphBridge.releaseRetainedOwners = releaseRetainedOwners;
+		graphBridge.retainOwners = retainOwners;
+		graphBridge.declarationViewFork = declarationViewFork;
+		graphBridge.isDeclarationView = isDeclarationView;
+	}
 }
 
 export function stopScopeEffects(ring: EffectNode): void {
@@ -314,7 +349,7 @@ export function stopScopeEffects(ring: EffectNode): void {
 function notifyNode(node: ReactiveNode, flags: ReactiveFlags): void {
 	if (effectDriver && flags & REACTIVE_EFFECT) effectDriver.queue(node as EffectNode);
 	else if (flags & REACTIVE_OBSERVER) enqueue(node as SignalObserver);
-	else keyed!.notify(node as ScopedNode);
+	else if (derivedNotify) derivedNotify(node as ScopedNode);
 }
 
 function notifyScoped(node: ScopedNode): void {
@@ -623,7 +658,7 @@ function propagateDirty(subs: Link, innerWrite: boolean): void {
 
 		if (recurse) {
 			const firstSub = directSub.subs;
-			if (firstSub !== undefined) propagate(firstSub, innerWrite);
+			if (firstSub !== undefined && propagateSubs) propagateSubs(firstSub, innerWrite);
 		}
 
 		direct = direct.nextSub;
@@ -850,9 +885,9 @@ function drain(): void {
 			} else if (work.flags & REACTIVE_OBSERVER) {
 				(work as SignalObserver).queuedAt = 0;
 				runObserver(work as SignalObserver);
-			} else {
+			} else if (derivedRefresh) {
 				(work as ScopedNode).queuedAt = 0;
-				if (!(work as ScopedNode).owner.retired) keyed!.refresh(work as ScopedNode);
+				if (!(work as ScopedNode).owner.retired) derivedRefresh(work as ScopedNode);
 			}
 		}
 		if (!effectDriver || effectIndex === effectLength) return;
@@ -1044,7 +1079,7 @@ function releaseRetainedOwners(node: ScopedNode): void {
 }
 
 export function releaseRetention(node: ScopedNode): void {
-	if (node.lastState?.owners) releaseRetainedOwners(node);
+	if (derivedReleaseRetainedOwners && node.lastState?.owners) derivedReleaseRetainedOwners(node);
 	node.lastState = undefined;
 	node.last = undefined;
 	node.hasLast = false;
@@ -1240,7 +1275,8 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 			cold.wakeup = undefined;
 		}
 		cold.storedState?.resolveWaiting?.();
-		if (cold.storedLastState?.owners) releaseRetainedOwners(this);
+		if (derivedReleaseRetainedOwners && cold.storedLastState?.owners)
+			derivedReleaseRetainedOwners(this);
 		cold.storedState = undefined;
 		cold.storedLastState = undefined;
 		cold.invalidateAttempt = undefined;
@@ -1476,7 +1512,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 		assertAlive(this.owner);
 		assertWritable();
 		if (this.kind !== 'signal') throw new TypeError(formatClientError(164));
-		if (signalMode & CHANGE_OBSERVED) reportChange(this, 'write');
+		if (changeReporter && signalMode & CHANGE_OBSERVED) changeReporter(this, 'write');
 		const pending = pendingSignals;
 		if (pending) {
 			const batch = pending.batch();
@@ -1496,7 +1532,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 			if (!Object.is(previous, next) && !this.isEqual(previous, next)) {
 				if (journal !== undefined && !journal.has(this)) journal.add(this, previous);
 				writeValue(this, next);
-				if (signalMode & CHANGE_OBSERVED) reportChange(this, 'change');
+				if (changeReporter && signalMode & CHANGE_OBSERVED) changeReporter(this, 'change');
 				this.owner.trace('write', this);
 			}
 			// A pending transition value re-applies the update on top, even an
@@ -1679,7 +1715,7 @@ function observeRead<T>(node: ScopedNode<T>, read: SignalReadMode): NodeState<T>
 	// Retirement marks the owner before invoking user cancellation callbacks.
 	// A reentrant read must not expose its old value before graph teardown runs.
 	if (observed.owners) for (const owner of observed.owners) assertAlive(owner);
-	if (activeNode) recordOwners(node, observed);
+	if (derivedRecordOwners && activeNode) derivedRecordOwners(node, observed);
 	return observed;
 }
 
@@ -1909,6 +1945,17 @@ export function refreshNode<T>(node: ScopedNode<T>): NodeState<T> {
 
 function refresh(node: ScopedNode): void {
 	assertAlive(node.owner);
+	if (!derivedRefresh) {
+		const current = node.flags;
+		if (current & (REACTIVE_DIRTY | REACTIVE_PENDING | REACTIVE_RECURSED)) {
+			node.flags = REACTIVE_MUTABLE | REACTIVE_WATCHING | (current & REACTIVE_SCOPED_STATIC);
+		}
+		return;
+	}
+	derivedRefresh(node);
+}
+
+function refreshDerived(node: ScopedNode): void {
 	// A plain computation being updated is marked by its flags alone (updatePlain).
 	if (node.evaluating || (node.plain !== undefined && node.flags & REACTIVE_RECURSED_CHECK))
 		throw new SignalCycleError(node.key);
@@ -2169,7 +2216,7 @@ function settlePlain(
 function update(node: ScopedNode | PlainComputed): boolean {
 	if (leanComputed && node.flags & REACTIVE_KEYLESS_COMPUTED)
 		return leanComputed.update(node as PlainComputed);
-	return keyed!.update(node as ScopedNode);
+	return derivedUpdate!(node as ScopedNode);
 }
 
 function updateScoped(node: ScopedNode): boolean {
@@ -2179,12 +2226,12 @@ function updateScoped(node: ScopedNode): boolean {
 		(signalMode & (READS_SPECIAL | CHANGE_OBSERVED)) === 0
 	)
 		return plainDerivedUpdate(node);
-	if (signalMode & CHANGE_OBSERVED) {
+	if (changeReporter && signalMode & CHANGE_OBSERVED) {
 		const changed =
 			plainDerivedUpdate && node.plain !== undefined && (signalMode & READS_SPECIAL) === 0
 				? plainDerivedUpdate(node)
 				: evaluate(node);
-		if (changed && node.kind !== 'signal') reportChange(node, 'change');
+		if (changed && node.kind !== 'signal') changeReporter(node, 'change');
 		return changed;
 	}
 	return evaluate(node);
@@ -2259,8 +2306,12 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 	node.state = next;
 	node.revision++;
 	if (next.snapshot.status === 'ready') {
-		if (previous?.snapshot.status !== 'ready' && node.lastState?.owners)
-			releaseRetainedOwners(node);
+		if (
+			derivedReleaseRetainedOwners &&
+			previous?.snapshot.status !== 'ready' &&
+			node.lastState?.owners
+		)
+			derivedReleaseRetainedOwners(node);
 		node.last = next.snapshot.value;
 		node.lastState = next;
 		node.hasLast = true;
@@ -2271,8 +2322,8 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 			isNativeAdoptionMiss(next.snapshot.error))
 	) {
 		releaseRetention(node);
-	} else if (node.lastState?.owners) {
-		retainOwners(node);
+	} else if (derivedRetainOwners && node.lastState?.owners) {
+		derivedRetainOwners(node);
 	}
 	if (next.snapshot.status !== 'pending') previous?.resolveWaiting?.();
 	// A node waits on its wakeup only while its state presents it; a thenable it
@@ -2284,7 +2335,8 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 }
 
 export function publishNode<T>(node: ScopedNode<T>, next: NodeState<T>): void {
-	if (node.kind === 'async' && node.state?.owners) next = withOwners(next, node.state.owners);
+	if (derivedWithOwners && node.kind === 'async' && node.state?.owners)
+		next = derivedWithOwners(next, node.state.owners);
 	if (sameState(node.state, next)) return;
 	commitState(node, next);
 	if (node.subs) propagateDirty(node.subs, executionDepth !== 0);
@@ -2296,7 +2348,10 @@ export function invalidateNode(node: ScopedNode): void {
 	node.revision++;
 	node.wakeup?.resolve();
 	node.wakeup = undefined;
-	if (node.subs) propagate(node.subs, executionDepth !== 0);
+	if (node.subs) {
+		if (propagateSubs) propagateSubs(node.subs, executionDepth !== 0);
+		else propagateDirty(node.subs, executionDepth !== 0);
+	}
 }
 
 /**
@@ -2305,6 +2360,7 @@ export function invalidateNode(node: ScopedNode): void {
  * adopt the definition without a private view or a second evaluation.
  */
 export function readsDuring<T>(owner: GraphOwner, run: () => T): { value: T; reads: ScopedNode[] } {
+	installDerivedGraph();
 	const probe = new ScopedNode(owner, '', 'derived');
 	probe.flags |= REACTIVE_SLOW;
 	const previousNode = activeNode;
@@ -2354,6 +2410,7 @@ export function reevaluateNode(node: ScopedNode): void {
 }
 
 export function derivedState<T>(node: ScopedNode<T>, read: () => T): NodeState<T> {
+	installDerivedGraph();
 	const value = pure(read);
 	if (isThenable(value)) throw new TypeError(formatClientError(166));
 	return derivedResult(node, value);
@@ -2804,7 +2861,8 @@ function writeCell<T>(cell: PlainCell<T>, value: T | ((previous: T) => T)): void
 			throw new SignalWriteError();
 	}
 	assertAlive(cell.owner);
-	if (signalMode & CHANGE_OBSERVED) reportChange(cell as unknown as SignalHandle<unknown>, 'write');
+	if (changeReporter && signalMode & CHANGE_OBSERVED)
+		changeReporter(cell as unknown as SignalHandle<unknown>, 'write');
 	const next =
 		typeof value === 'function'
 			? untrack(() => pure(() => (value as (previous: T) => T)(cell.last)))
@@ -2822,7 +2880,7 @@ function writeCell<T>(cell: PlainCell<T>, value: T | ((previous: T) => T)): void
 		cell.revision++;
 		inputVersion++;
 		if (signalMode & CHANGE_OBSERVED)
-			reportChange(cell as unknown as SignalHandle<unknown>, 'change');
+			if (changeReporter) changeReporter(cell as unknown as SignalHandle<unknown>, 'change');
 		const subs = cell.subs;
 		if (subs !== undefined) {
 			batchDepth++;
@@ -3299,7 +3357,7 @@ function countLink(dep: ReactiveNode, sub: ReactiveNode, state: Observation): vo
 	if (dep.flags & (REACTIVE_DIRTY | REACTIVE_PENDING) && !(dep.flags & REACTIVE_RECURSED_CHECK)) {
 		if (leanComputed && dep.flags & REACTIVE_KEYLESS_COMPUTED)
 			leanComputed.refresh(dep as PlainComputed);
-		else if (isScopedNode(dep)) keyed!.refresh(dep);
+		else if (isScopedNode(dep)) refresh(dep);
 	}
 }
 
@@ -3532,6 +3590,7 @@ function installLeanComputed(): void {
 	prototype[NATIVE_DOM_VALUE] = function () {
 		return this.get();
 	};
+	propagateSubs = propagate;
 	leanComputed = {
 		update: updateLean,
 		refresh: refreshLean,
@@ -3743,7 +3802,7 @@ function updateLeanTracked(node: PlainComputed): boolean {
 		if (observer !== null) setNativeReadObserver(observer);
 	}
 	if (changed && signalMode & CHANGE_OBSERVED)
-		reportChange(node as unknown as SignalHandle<unknown>, 'change');
+		if (changeReporter) changeReporter(node as unknown as SignalHandle<unknown>, 'change');
 	return changed;
 }
 
@@ -3949,6 +4008,7 @@ export function createDeclarationView<T>(
 	canonical: ScopedNode<T>,
 	fork: (target: ScopedNode<T>, context: CandidateContext) => CandidateProducer | undefined,
 ): ScopedNode<T> {
+	installDerivedGraph();
 	const view = new ScopedNode<T>(canonical.owner, canonical.key, canonical.kind);
 	// Retained values survive a changed definition, as they survive a changed selection.
 	view.last = canonical.last;
@@ -4169,7 +4229,7 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 		}
 		// Deleting each observer while iterating would rehash the set as it shrinks.
 		owner.observers.clear();
-		revokeRetainedValues(owner);
+		if (derivedRevokeRetainedValues) derivedRevokeRetainedValues(owner);
 		const watched = watchDriver !== undefined;
 		for (const node of nodes) {
 			node.retireCold();
@@ -4248,9 +4308,6 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 let keyed:
 	| {
 			Node: typeof ScopedNode;
-			notify: typeof notifyScoped;
-			update: typeof updateScoped;
-			refresh: typeof refresh;
 			observe: typeof observeScoped;
 			restorePending: typeof restorePending;
 	  }
@@ -4310,15 +4367,15 @@ export function installKeyedGraph(): void {
 	installKeyedBindings(ScopedNode.prototype);
 	keyed = {
 		Node: ScopedNode,
-		notify: notifyScoped,
-		update: updateScoped,
-		refresh,
 		observe: observeScoped,
 		restorePending,
 	};
 	registerGraphBridge({
 		ScopedNode,
-		graph: { unlink, propagate, shallowPropagate },
+		unlink,
+		propagateWritable: (subs) => propagateDirty(subs, false),
+		propagate: undefined,
+		shallowPropagate: undefined,
 		historical: () => historicalReader !== undefined,
 		assertAlive,
 		link: (from, to) => {
@@ -4336,12 +4393,12 @@ export function installKeyedGraph(): void {
 		readyState,
 		commitState,
 		sameState,
-		releaseRetainedOwners,
-		retainOwners,
+		releaseRetainedOwners: undefined,
+		retainOwners: undefined,
 		releaseRetention,
 		attachObserver,
-		declarationViewFork,
-		isDeclarationView,
+		declarationViewFork: undefined,
+		isDeclarationView: undefined,
 	});
 }
 

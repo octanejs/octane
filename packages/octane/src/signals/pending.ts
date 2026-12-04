@@ -60,6 +60,35 @@ let live = 0;
 let reprepareCommittedDepth = 0;
 let reprepareBatch: object | undefined;
 
+let pendingForkDerived: typeof forkDerived | undefined;
+let pendingEnlistDerived: typeof enlistDerived | undefined;
+let pendingEnterDerived: typeof enterDerived | undefined;
+let pendingLeaveDerived: typeof leaveDerived | undefined;
+let pendingReprepareSlots: typeof reprepareSlots | undefined;
+let pendingFilterInstalls: typeof filterDerivedInstalls | undefined;
+let pendingBeforeCommit: typeof beforeDerivedCommit | undefined;
+let pendingAfterCommit: typeof afterDerivedCommit | undefined;
+let pendingPropagateDerived: typeof propagateDerived | undefined;
+
+/**
+ * Installed when derived or resource cells exist (or in `octane-islands`
+ * renderer bundles) so writable-only signal bundles omit derived/resource
+ * candidate forking, dependency-graph enlistment, repreparation, and subgraph
+ * promotion.
+ */
+export function installPendingDerived(): void {
+	if (pendingForkDerived !== undefined) return;
+	pendingForkDerived = forkDerived;
+	pendingEnlistDerived = enlistDerived;
+	pendingEnterDerived = enterDerived;
+	pendingLeaveDerived = leaveDerived;
+	pendingReprepareSlots = reprepareSlots;
+	pendingFilterInstalls = filterDerivedInstalls;
+	pendingBeforeCommit = beforeDerivedCommit;
+	pendingAfterCommit = afterDerivedCommit;
+	pendingPropagateDerived = propagateDerived;
+}
+
 function inWorld<T>(batch: object, callback: () => T): T {
 	const previous = world;
 	world = batch;
@@ -167,10 +196,10 @@ function sameRoot(a: object, b: object): boolean {
 
 function readsRepreparedWorld(): boolean {
 	return (
+		reprepareBatch !== undefined &&
 		committedSignals === reprepareCommittedDepth &&
 		world !== undefined &&
 		world !== null &&
-		reprepareBatch !== undefined &&
 		sameRoot(world, reprepareBatch)
 	);
 }
@@ -188,11 +217,7 @@ function fork(slot: PendingSlot): ScopedNode {
 	const node = slot.node;
 	const owner = node.owner as ScopeImpl;
 	const registered = owner.nodes.get(node.key) === node;
-	// A render's private declaration view forks like the cell it presents.
-	const view = registered ? undefined : graph.declarationViewFork(node);
-	// A held adoption frame does not block forking: historical reads bypass
-	// pending state (resolve), and release moves only readers whose committed
-	// read is unchanged and not hidden by a slot (unchangedLiveRead).
+	const view = !registered && pendingForkDerived ? graph.declarationViewFork?.(node) : undefined;
 	if ((!registered && view === undefined) || owner.readBarrier)
 		throw new CandidateUnsupportedError(formatClientError(364));
 	const shadow = new graph.ScopedNode(owner, node.key, node.kind);
@@ -202,34 +227,64 @@ function fork(slot: PendingSlot): ScopedNode {
 	shadow.lastState = node.lastState;
 	shadow.hasLast = node.hasLast;
 	slot.shadow = shadow;
-	try {
-		if (view !== undefined) slot.producer = view(shadow, slot);
-		else {
-			const resource = owner.resources?.get(node);
-			const binding = resource === undefined ? owner.derivedBindings?.get(node) : undefined;
-			if (resource !== undefined) slot.producer = candidateHooks.resource!.call(resource, shadow);
-			else if (binding !== undefined) {
-				// A scalar binding forks itself; a general derived binding has a producer.
-				const forkBinding = binding.forkCandidate ?? candidateHooks.derived;
-				if (!forkBinding) throw new CandidateUnsupportedError(formatClientError(136));
-				slot.producer = forkBinding.call(binding as DerivedBinding<unknown>, shadow, slot);
-			} else {
-				shadow.compute = node.compute;
-				shadow.plain = node.plain;
-			}
+	if (pendingForkDerived) {
+		try {
+			pendingForkDerived(slot, shadow, owner, view);
+		} catch (error) {
+			release(slot, false);
+			throw error;
 		}
-	} catch (error) {
-		release(slot, false);
-		throw error;
 	}
 	return shadow;
+}
+
+function forkDerived(
+	slot: PendingSlot,
+	shadow: ScopedNode,
+	owner: ScopeImpl,
+	view: ReturnType<NonNullable<typeof graph.declarationViewFork>>,
+): void {
+	const node = slot.node;
+	if (view !== undefined) slot.producer = view(shadow, slot);
+	else {
+		const resource = owner.resources?.get(node);
+		const binding = resource === undefined ? owner.derivedBindings?.get(node) : undefined;
+		if (resource !== undefined) slot.producer = candidateHooks.resource!.call(resource, shadow);
+		else if (binding !== undefined) {
+			// A scalar binding forks itself; a general derived binding has a producer.
+			const forkBinding = binding.forkCandidate ?? candidateHooks.derived;
+			if (!forkBinding) throw new CandidateUnsupportedError(formatClientError(136));
+			slot.producer = forkBinding.call(binding as DerivedBinding<unknown>, shadow, slot);
+		} else {
+			shadow.compute = node.compute;
+			shadow.plain = node.plain;
+		}
+	}
+}
+
+function enlist(start: ScopedNode, batch: object): void {
+	if (pendingEnlistDerived) {
+		pendingEnlistDerived(start, batch);
+		return;
+	}
+	const host = pending.host!;
+	const consumeReader = (notify: () => void): void => {
+		const block = (notify as NativeTransitionNotify)[NATIVE_TRANSITION_CONSUMER];
+		if (block !== undefined) host.consume(batch, block);
+	};
+	const frames = (start.owner as ScopeImpl | undefined)?.frames;
+	if (frames?.size) for (const frame of frames) frame.readers(start, consumeReader);
+	for (let link = start.subs; link !== undefined; link = link.nextSub) {
+		const notify = (link.sub as SignalObserver).notify as NativeTransitionNotify | undefined;
+		if (notify !== undefined) consumeReader(notify);
+	}
 }
 
 /**
  * Mark what reads a newly pending writable: computations become pending in the
  * same batch, or entangle it with theirs, and a rendered reader renders with it.
  */
-function enlist(start: ScopedNode, batch: object): void {
+function enlistDerived(start: ScopedNode, batch: object): void {
 	const host = pending.host!;
 	const visited = new Set<ScopedNode>([start]);
 	const stack = [start];
@@ -320,7 +375,7 @@ function resolve<T>(node: ScopedNode<T>): ScopedNode<T> {
 		return node;
 	let slot = node.pending as PendingSlot | undefined;
 	if (slot === undefined) {
-		if (node.kind === 'signal') return node;
+		if (!pendingForkDerived || node.kind === 'signal') return node;
 		// Evaluating a computation marks it pending when it reads pending state (leave).
 		graph.refreshNode(node);
 		slot = node.pending as PendingSlot | undefined;
@@ -338,6 +393,10 @@ function resolve<T>(node: ScopedNode<T>): ScopedNode<T> {
 }
 
 function enter(node: ScopedNode): unknown {
+	return pendingEnterDerived ? pendingEnterDerived(node) : world;
+}
+
+function enterDerived(node: ScopedNode): unknown {
 	const previous = world;
 	const slot = node.pending as PendingSlot | undefined;
 	// A committed computation reads committed state, whoever reads it. A render's
@@ -345,13 +404,17 @@ function enter(node: ScopedNode): unknown {
 	world =
 		slot !== undefined && slot.shadow === node
 			? slot.batch
-			: graph.isDeclarationView(node)
+			: graph.isDeclarationView?.(node)
 				? previous
 				: null;
 	return previous;
 }
 
 function leave(previous: unknown, node: ScopedNode): void {
+	if (pendingLeaveDerived) pendingLeaveDerived(previous, node);
+}
+
+function leaveDerived(previous: unknown, node: ScopedNode): void {
 	world = previous as object | null | undefined;
 	if (isShadow(node)) return;
 	// A computation that read pending state is pending in the same batch.
@@ -377,8 +440,8 @@ function moveReaders(slot: PendingSlot): void {
 	for (let link = shadow!.subs; link !== undefined;) {
 		const next = link.nextSub;
 		const sub = link.sub;
-		graph.graph.unlink(link, sub);
-		if (sub instanceof graph.ScopedNode) {
+		graph.unlink(link, sub);
+		if (pendingForkDerived && sub instanceof graph.ScopedNode) {
 			// A shadow installing with this one already reads the committed node.
 			// Any other computes again; a view keeps reading the node.
 			if (!isShadow(sub)) graph.link(node, sub);
@@ -400,7 +463,7 @@ function release(slot: PendingSlot, installed: boolean): void {
 	if (--live === 0) setPendingWorld(false);
 	if (shadow === undefined) return;
 	graph.removeQueued(shadow);
-	while (shadow.deps) graph.graph.unlink(shadow.deps, shadow);
+	while (shadow.deps) graph.unlink(shadow.deps, shadow);
 	if (shadow.subs !== undefined) moveReaders(slot);
 	for (const source of [
 		shadow.nativeSource,
@@ -505,33 +568,25 @@ function presentedShadows(
 	return presented;
 }
 
-function promote(slots: readonly PendingSlotLike[]): void {
-	graph.signalBatch(() => {
-		const candidates = slots as readonly PendingSlot[];
-		// Reprepare live readers in their pending world while request forks still
-		// own their leases. Their current definitions discover the dependencies
-		// that must survive; obsolete reads never grant publication authority.
-		for (const slot of candidates) {
-			const shadow = slot.shadow;
-			if (
-				!slot.dead &&
-				!slot.node.owner.retired &&
-				shadow &&
-				shadow.flags & (REACTIVE_DIRTY | REACTIVE_PENDING) &&
-				presentationRoot(slot)
-			)
-				reprepare(slot, shadow);
-		}
-		withCommittedSignals(() => promoteSlots(candidates));
-		// DOM bindings present the batch before any public subscriber hears of it,
-		// once the batch ends outside committed scope.
-		graph.presentQueued();
-	});
+function reprepareSlots(candidates: readonly PendingSlot[]): void {
+	// Reprepare live readers in their pending world while request forks still
+	// own their leases. Their current definitions discover the dependencies
+	// that must survive; obsolete reads never grant publication authority.
+	for (const slot of candidates) {
+		const shadow = slot.shadow;
+		if (
+			!slot.dead &&
+			!slot.node.owner.retired &&
+			shadow &&
+			shadow.flags & (REACTIVE_DIRTY | REACTIVE_PENDING) &&
+			presentationRoot(slot)
+		)
+			reprepare(slot, shadow);
+	}
 }
 
-function promoteSlots(slots: readonly PendingSlot[]): void {
+function filterDerivedInstalls(slots: readonly PendingSlot[], dropped: PendingSlot[]): Install[] {
 	let installs: Install[] = [];
-	const dropped: PendingSlot[] = [];
 	for (const slot of slots) {
 		if (slot.dead) continue;
 		const install = installable(slot);
@@ -564,6 +619,81 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 			return true;
 		});
 	}
+	return installs;
+}
+
+function beforeDerivedCommit(install: Install, releases: (() => void)[]): void {
+	const { slot, receipt } = install;
+	const { node, shadow } = slot as { node: ScopedNode; shadow: ScopedNode };
+	if (receipt !== undefined) releases.push(receipt.publish());
+	if (node.kind !== 'signal') {
+		node.depsTail = undefined;
+		for (let link = shadow.deps; link !== undefined; link = link.nextDep)
+			graph.link(canonical(link.dep as ScopedNode), node);
+		const tail = (node as ScopedNode).depsTail;
+		let obsolete = tail ? tail.nextDep : node.deps;
+		while (obsolete) obsolete = graph.unlink(obsolete, node);
+	}
+}
+
+function afterDerivedCommit(node: ScopedNode, shadow: ScopedNode, state: NodeState): void {
+	const wakeup = shadow.wakeup;
+	if (wakeup && wakeup.promise === state.waiting) {
+		// commitState already resolved any committed wakeup displaced by this waiter.
+		shadow.wakeup = undefined;
+		node.wakeup = wakeup;
+		wakeup.node = node;
+	}
+	if (node.lastState?.owners !== shadow.lastState?.owners) graph.releaseRetainedOwners?.(node);
+}
+
+function propagateDerived(changed: readonly ScopedNode[]): void {
+	const propagate = graph.propagate;
+	if (propagate === undefined) {
+		for (const node of changed) if (node.subs) graph.propagateWritable(node.subs);
+		return;
+	}
+	const shallow = graph.shallowPropagate!;
+	const deferred = candidateHooks.defer;
+	candidateHooks.defer = true;
+	try {
+		for (const node of changed) {
+			if (node.subs) {
+				propagate(node.subs, false);
+				shallow(node.subs);
+			}
+		}
+	} finally {
+		candidateHooks.defer = deferred;
+	}
+}
+
+function promote(slots: readonly PendingSlotLike[]): void {
+	graph.signalBatch(() => {
+		const candidates = slots as readonly PendingSlot[];
+		if (pendingReprepareSlots) pendingReprepareSlots(candidates);
+		withCommittedSignals(() => promoteSlots(candidates));
+		// DOM bindings present the batch before any public subscriber hears of it,
+		// once the batch ends outside committed scope.
+		graph.presentQueued();
+	});
+}
+
+function promoteSlots(slots: readonly PendingSlot[]): void {
+	const dropped: PendingSlot[] = [];
+	let installs: Install[];
+	if (pendingFilterInstalls) {
+		installs = pendingFilterInstalls(slots, dropped);
+	} else {
+		installs = [];
+		for (const slot of slots) {
+			if (slot.dead) continue;
+			const { node, shadow } = slot;
+			const state = shadow === undefined || node.owner.retired ? undefined : shadow.state;
+			if (state === undefined) dropped.push(slot);
+			else installs.push({ slot, state, receipt: undefined });
+		}
+	}
 	for (const { slot } of installs) slot.promoting = true;
 	// Readers of a dropped shadow read the committed node from now on, and
 	// presented something it may not: they hear of it.
@@ -577,17 +707,10 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 	for (const { slot } of installs) slot.node.flags |= REACTIVE_DIRTY;
 	const changed: ScopedNode[] = [];
 	const releases: (() => void)[] = [];
-	for (const { slot, state, receipt } of installs) {
+	for (const install of installs) {
+		const { slot, state } = install;
 		const { node, shadow } = slot as { node: ScopedNode; shadow: ScopedNode };
-		if (receipt !== undefined) releases.push(receipt.publish());
-		if (node.kind !== 'signal') {
-			node.depsTail = undefined;
-			for (let link = shadow.deps; link !== undefined; link = link.nextDep)
-				graph.link(canonical(link.dep as ScopedNode), node);
-			const tail = (node as ScopedNode).depsTail;
-			let obsolete = tail ? tail.nextDep : node.deps;
-			while (obsolete) obsolete = graph.graph.unlink(obsolete, node);
-		}
+		if (pendingBeforeCommit) pendingBeforeCommit(install, releases);
 		const { last, lastState, hasLast } = shadow;
 		const currentChanged =
 			node.state?.snapshot !== state.snapshot || !graph.sameState(node.state, state);
@@ -596,40 +719,28 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 			!Object.is(node.last, last) ||
 			(lastState ? !graph.sameState(node.lastState, lastState) : node.lastState !== undefined);
 		if (currentChanged) graph.commitState(node, state);
-		const wakeup = shadow.wakeup;
-		if (wakeup && wakeup.promise === state.waiting) {
-			// commitState already resolved any committed wakeup displaced by this waiter.
-			shadow.wakeup = undefined;
-			node.wakeup = wakeup;
-			wakeup.node = node;
-		}
-		if (node.lastState?.owners !== lastState?.owners) graph.releaseRetainedOwners(node);
+		if (pendingAfterCommit) pendingAfterCommit(node, shadow, state);
 		node.last = last;
 		node.lastState = lastState;
 		node.hasLast = hasLast;
-		if (state.snapshot.status !== 'ready') graph.retainOwners(node);
+		if (pendingAfterCommit && state.snapshot.status !== 'ready') graph.retainOwners?.(node);
 		// An unchanged error/idle snapshot can still expose a new latest
 		// value. Native witnesses and latest-derived consumers must advance.
 		if (!currentChanged && retainedChanged) node.revision++;
 		if (currentChanged || retainedChanged) changed.push(node);
 	}
-	const deferred = candidateHooks.defer;
-	candidateHooks.defer = true;
-	try {
+	if (pendingPropagateDerived) {
+		pendingPropagateDerived(changed);
+	} else {
 		for (const node of changed) {
-			if (node.subs) {
-				graph.graph.propagate(node.subs, false);
-				graph.graph.shallowPropagate(node.subs);
-			}
+			if (node.subs) graph.propagateWritable(node.subs);
 		}
-	} finally {
-		candidateHooks.defer = deferred;
 	}
 	for (const { slot } of installs)
 		slot.node.flags =
 			REACTIVE_MUTABLE | REACTIVE_WATCHING | (slot.node.flags & REACTIVE_SCOPED_STATIC);
 	try {
-		for (const { receipt } of installs) receipt?.accept?.();
+		if (pendingBeforeCommit) for (const { receipt } of installs) receipt?.accept?.();
 	} finally {
 		// The shadow's readers move to the committed node without hearing of the
 		// change they already presented.
