@@ -534,6 +534,12 @@ export let CONTROLLED_RESTORE_DRIVER: {
 	finish: typeof maybeFlushDiscrete;
 	restore: typeof restoreControlledStates;
 } | null = null;
+// Dynamic host prop paths (setHostProps / setAttribute) can arm the first
+// controlled input inside a native listener after root capture has already run.
+export let DYNAMIC_HOST_PROPS_USED = false;
+export function markDynamicHostPropsUsed(): void {
+	DYNAMIC_HOST_PROPS_USED = true;
+}
 // Install before queued work drains or a submit transition publishes pending status.
 // Keep the call targets stable after installation, including after rollback.
 export let drainControlledSyncs: typeof drainQueuedControlledSyncs = noop;
