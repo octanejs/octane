@@ -20,6 +20,15 @@ diff --git a/tests/upstream/src/dialog/root/DialogRoot.test.tsx b/tests/upstream
          expect(onOpenChangeComplete.mock.calls[0][0]).toBe(true);
        });
  
+@@ -2010,7 +2011,7 @@ describe('<Dialog.Root />', () => {
+               <Menu.Portal>
+                 <Menu.Positioner>
+                   <Menu.Popup>
+-                    <Menu.Item render={<Dialog.Trigger handle={dialogHandle} />} nativeButton>
++                    <Menu.Item render={(props) => <Dialog.Trigger {...props} handle={dialogHandle} />} nativeButton>
+                       Open dialog
+                     </Menu.Item>
+                   </Menu.Popup>
 @@ -2131,7 +2132,8 @@ describe('<Dialog.Root />', () => {
                  <textarea
                    data-testid="textarea"

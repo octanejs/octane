@@ -72,7 +72,7 @@ export function SeparatorVertical() @{
 // render-prop ELEMENT form — the separator's props (role/aria/data-*) are cloned onto
 // a user-supplied <hr/>, external className concatenates.
 export function SeparatorRenderElement() @{
-	<Separator className="sep" render={<hr data-user="1" />} />
+	<Separator className="sep" render={(props) => <hr {...props} data-user="1" />} />
 }
 
 // render-prop FUNCTION form — the callback receives merged props and returns JSX.

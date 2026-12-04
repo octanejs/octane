@@ -1,7 +1,7 @@
 diff --git a/tests/upstream/src/menu/positioner/MenuPositioner.test.tsx b/tests/upstream/src/menu/positioner/MenuPositioner.test.tsx
 --- a/tests/upstream/src/menu/positioner/MenuPositioner.test.tsx
 +++ b/tests/upstream/src/menu/positioner/MenuPositioner.test.tsx
-@@ -30,10 +30,10 @@ vi.mock('../../internals/useAnchorPositioning', async () => {
+@@ -30,11 +30,11 @@ vi.mock('../../internals/useAnchorPositioning', async () => {
    };
  });
  
@@ -11,7 +11,9 @@ diff --git a/tests/upstream/src/menu/positioner/MenuPositioner.test.tsx b/tests/
 +const Trigger = (function Trigger(
 +  propsWithRef: (Menu.Trigger.Props) & { ref?: React.Ref<any> },
  ) {
+-  return <Menu.Trigger {...props} ref={ref} render={<div />} nativeButton={false} />;
 +  const { ref: ref = null, ...props } = propsWithRef;
-   return <Menu.Trigger {...props} ref={ref} render={<div />} nativeButton={false} />;
++  return <Menu.Trigger {...props} ref={ref} render={(props) => <div {...props} />} nativeButton={false} />;
  });
  
+ describe('<Menu.Positioner />', () => {

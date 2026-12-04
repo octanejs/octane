@@ -16,6 +16,15 @@ diff --git a/tests/upstream/src/tabs/indicator/TabsIndicator.test.tsx b/tests/up
  import { act, waitFor, screen } from '@mui/internal-test-utils';
  import { createRenderer, describeConformance, isJSDOM } from '#test-utils';
  import { getCssDimensions } from '../../utils/getCssDimensions';
+@@ -548,7 +553,7 @@ describe('<Tabs.Indicator />', () => {
+                 data-testid="first-tab"
+                 value={1}
+                 nativeButton={!asAnchor}
+-                render={asAnchor ? <a href="#one" /> : undefined}
++                render={asAnchor ? ((props) => <a {...props} href="#one" />) : undefined}
+                 style={{ width: '100px', flexShrink: 0 }}
+               >
+                 One
 @@ -736,10 +741,10 @@ describe('<Tabs.Indicator />', () => {
      it('perf: single tab resize does not fan out excessive indicator rerenders', async () => {
        const renderIndicatorSpy = vi.fn();
@@ -30,6 +39,15 @@ diff --git a/tests/upstream/src/tabs/indicator/TabsIndicator.test.tsx b/tests/up
          const { renderSpy, state, ...other } = props;
          renderSpy();
          return <span {...other} ref={ref} />;
+@@ -763,7 +768,7 @@ describe('<Tabs.Indicator />', () => {
+             ))}
+             <Tabs.Indicator
+               data-testid="bubble"
+-              render={<LoggingIndicator renderSpy={renderIndicatorSpy} />}
++              render={(props) => <LoggingIndicator {...props} renderSpy={renderIndicatorSpy} />}
+             />
+           </Tabs.List>
+         </Tabs.Root>,
 @@ -792,12 +797,7 @@ describe('<Tabs.Indicator />', () => {
    describe('pre-hydration rendering', () => {
      it('renders the inline pre-hydration script during server-side rendering', async () => {

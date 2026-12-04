@@ -27,6 +27,39 @@ diff --git a/tests/upstream/src/menu/radio-item/MenuRadioItem.test.tsx b/tests/u
        const { renderSpy, state, ...other } = props;
        renderSpy();
        return <li {...other} ref={ref} />;
+@@ -79,28 +79,28 @@ describe('<Menu.RadioItem />', () => {
+               <Menu.RadioGroup>
+                 <Menu.RadioItem
+                   value={1}
+-                  render={<LoggingRoot renderSpy={renderItem1Spy} />}
++                  render={(props) => <LoggingRoot {...props} renderSpy={renderItem1Spy} />}
+                   id="item-1"
+                 >
+                   1
+                 </Menu.RadioItem>
+                 <Menu.RadioItem
+                   value={2}
+-                  render={<LoggingRoot renderSpy={renderItem2Spy} />}
++                  render={(props) => <LoggingRoot {...props} renderSpy={renderItem2Spy} />}
+                   id="item-2"
+                 >
+                   2
+                 </Menu.RadioItem>
+                 <Menu.RadioItem
+                   value={3}
+-                  render={<LoggingRoot renderSpy={renderItem3Spy} />}
++                  render={(props) => <LoggingRoot {...props} renderSpy={renderItem3Spy} />}
+                   id="item-3"
+                 >
+                   3
+                 </Menu.RadioItem>
+                 <Menu.RadioItem
+                   value={4}
+-                  render={<LoggingRoot renderSpy={renderItem4Spy} />}
++                  render={(props) => <LoggingRoot {...props} renderSpy={renderItem4Spy} />}
+                   id="item-4"
+                 >
+                   4
 @@ -126,18 +126,18 @@ describe('<Menu.RadioItem />', () => {
  
      fireEvent.keyDown(menuItems[0], { key: 'ArrowDown' }); // highlights '2'

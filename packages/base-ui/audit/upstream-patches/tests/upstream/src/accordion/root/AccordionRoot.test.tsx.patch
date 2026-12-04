@@ -26,3 +26,21 @@ diff --git a/tests/upstream/src/accordion/root/AccordionRoot.test.tsx b/tests/up
        );
  
        let trigger = screen.getByRole('button', { name: 'Trigger 1' });
+@@ -501,7 +498,7 @@ describe('<Accordion.Root />', () => {
+                   <Accordion.Header>
+                     <Accordion.Trigger
+                       nativeButton={isNativeButton}
+-                      render={isNativeButton ? undefined : <span />}
++                      render={isNativeButton ? undefined : ((props) => <span {...props} />)}
+                     >
+                       Trigger 1
+                     </Accordion.Trigger>
+@@ -550,7 +547,7 @@ describe('<Accordion.Root />', () => {
+               <Accordion.Header>
+                 <Accordion.Trigger
+                   nativeButton={isNativeButton}
+-                  render={isNativeButton ? undefined : <span />}
++                  render={isNativeButton ? undefined : ((props) => <span {...props} />)}
+                 >
+                   Trigger 1
+                 </Accordion.Trigger>

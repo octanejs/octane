@@ -39,3 +39,12 @@ diff --git a/tests/upstream/src/select/root/SelectRoot.test.tsx b/tests/upstream
        expect(onOpenChangeComplete.mock.calls[0][0]).toBe(true);
      });
  
+@@ -4146,7 +4145,7 @@ describe('<Select.Root />', () => {
+               <Select.Positioner />
+             </Select.Portal>
+           </Select.Root>
+-          <Field.Label data-testid="label" nativeLabel={false} render={<span />} />
++          <Field.Label data-testid="label" nativeLabel={false} render={(props) => <span {...props} />} />
+         </Field.Root>,
+       );
+ 

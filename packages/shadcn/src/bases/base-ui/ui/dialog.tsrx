@@ -72,12 +72,12 @@ export function DialogContent({
 				<DialogPrimitive.Close
 					data-slot="dialog-close"
 					className="absolute top-2 right-2"
-					render={
-						<Button variant="ghost" size="icon-sm">
+					render={(buttonProps) => (
+						<Button {...buttonProps} variant="ghost" size="icon-sm">
 							<XIcon />
 							<span className="sr-only">Close</span>
 						</Button>
-					}
+					)}
 				/>
 			}
 		</DialogPrimitive.Popup>
@@ -105,7 +105,13 @@ export function DialogFooter(props: DialogFooterProps) @{
 	>
 		{props.children}
 		@if (showCloseButton) {
-			<DialogPrimitive.Close render={<Button variant="outline">Close</Button>} />
+			<DialogPrimitive.Close
+				render={(buttonProps) => (
+					<Button {...buttonProps} variant="outline">
+						Close
+					</Button>
+				)}
+			/>
 		}
 	</div>
 }

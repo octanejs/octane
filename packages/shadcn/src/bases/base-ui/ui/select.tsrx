@@ -3,6 +3,7 @@
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from '@octanejs/lucide';
 import * as React from 'octane';
 import { Select as SelectPrimitive } from '@octanejs/base-ui/select';
+import { mergeProps } from '@octanejs/base-ui/merge-props';
 import { cn } from 'cn';
 
 const Select = SelectPrimitive.Root;
@@ -47,7 +48,13 @@ function SelectTrigger({
 		>
 			{children}
 			<SelectPrimitive.Icon
-				render={<ChevronDownIcon className="text-muted-foreground size-4 pointer-events-none" />}
+				render={(iconProps) => (
+					<ChevronDownIcon
+						{...mergeProps(iconProps, {
+							className: 'text-muted-foreground size-4 pointer-events-none',
+						})}
+					/>
+				)}
 			/>
 		</SelectPrimitive.Trigger>
 	);
@@ -119,9 +126,14 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
 				{children}
 			</SelectPrimitive.ItemText>
 			<SelectPrimitive.ItemIndicator
-				render={
-					<span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center" />
-				}
+				render={(indicatorProps) => (
+					<span
+						{...mergeProps(indicatorProps, {
+							className:
+								'pointer-events-none absolute right-2 flex size-4 items-center justify-center',
+						})}
+					/>
+				)}
 			>
 				<CheckIcon className="pointer-events-none" />
 			</SelectPrimitive.ItemIndicator>

@@ -58,7 +58,9 @@ diff --git a/tests/upstream/src/accordion/panel/AccordionPanel.test.tsx b/tests/
        );
  
        const panel = screen.getByTestId('panel');
-@@ -137,2 +111,14 @@ describe('<Accordion.Panel />', () => {
+@@ -135,6 +109,18 @@ describe('<Accordion.Panel />', () => {
+   });
+ 
    describe.skipIf(isJSDOM)('CSS transitions', () => {
 +    let animationsDisabled: boolean;
 +
@@ -73,3 +75,5 @@ diff --git a/tests/upstream/src/accordion/panel/AccordionPanel.test.tsx b/tests/
 +    });
 +
      it('keeps the closing panel visible until its exit transition completes when switching items', async () => {
+       const { user } = await render(
+         <React.Fragment>

@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "c83b2a031ab573f548f530fb203733dc5c1cb5f22c870c3076028596caa1a067"
+          "sha256": "a6e1276b773c2991c54eb8d36d528f85ff0c6e762c2d7f21391c683a264c3c85"
         }
       ]
     },

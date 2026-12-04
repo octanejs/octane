@@ -1,0 +1,12 @@
+diff --git a/tests/upstream/src/progress/indicator/ProgressIndicator.test.tsx b/tests/upstream/src/progress/indicator/ProgressIndicator.test.tsx
+--- a/tests/upstream/src/progress/indicator/ProgressIndicator.test.tsx
++++ b/tests/upstream/src/progress/indicator/ProgressIndicator.test.tsx
+@@ -19,7 +19,7 @@ describe('<Progress.Indicator />', () => {
+       await render(
+         <Progress.Root value={33}>
+           <Progress.Track>
+-            <Progress.Indicator data-testid="indicator" render={<span />} />
++            <Progress.Indicator data-testid="indicator" render={(props) => <span {...props} />} />
+           </Progress.Track>
+         </Progress.Root>,
+       );

@@ -1,0 +1,56 @@
+diff --git a/tests/upstream/src/button/Button.test.tsx b/tests/upstream/src/button/Button.test.tsx
+--- a/tests/upstream/src/button/Button.test.tsx
++++ b/tests/upstream/src/button/Button.test.tsx
+@@ -4,6 +4,7 @@ import * as React from 'octane';
+ import { Button } from '@octanejs/base-ui/button';
+ import { fireEvent, screen, waitFor } from '@mui/internal-test-utils';
+ import { describeConformance, createRenderer, isJSDOM } from '#test-utils';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ 
+ describe('<Button />', () => {
+   const { render } = createRenderer();
+@@ -19,7 +20,7 @@ describe('<Button />', () => {
+       const handleClick = vi.fn();
+ 
+       const { user } = await render(
+-        <Button nativeButton={false} render={<a href="#target" />} onClick={handleClick}>
++        <Button nativeButton={false} render={(props) => <a {...props} href="#target" />} onClick={handleClick}>
+           Go
+         </Button>,
+       );
+@@ -50,7 +51,7 @@ describe('<Button />', () => {
+         <div onClick={handleAncestorClick}>
+           <Button
+             nativeButton={false}
+-            render={<span onClick={handleRenderClick} onClickCapture={handleCaptureClick} />}
++            render={(props) => <span {...mergeProps(props, { onClick: handleRenderClick, onClickCapture: handleCaptureClick })} />}
+             onClick={handleClick}
+           >
+             Save
+@@ -80,7 +81,7 @@ describe('<Button />', () => {
+       const handleClick = vi.fn();
+ 
+       const { user } = await render(
+-        <Button nativeButton={false} render={<span />} onClick={handleClick}>
++        <Button nativeButton={false} render={(props) => <span {...props} />} onClick={handleClick}>
+           Save
+         </Button>,
+       );
+@@ -143,7 +144,7 @@ describe('<Button />', () => {
+         <Button
+           disabled
+           nativeButton={false}
+-          render={<span />}
++          render={(props) => <span {...props} />}
+           onClick={handleClick}
+           onMouseDown={handleMouseDown}
+           onPointerDown={handlePointerDown}
+@@ -293,7 +294,7 @@ describe('<Button />', () => {
+           disabled
+           focusableWhenDisabled
+           nativeButton={false}
+-          render={<span />}
++          render={(props) => <span {...props} />}
+           onClick={handleClick}
+           onMouseDown={handleMouseDown}
+           onPointerDown={handlePointerDown}

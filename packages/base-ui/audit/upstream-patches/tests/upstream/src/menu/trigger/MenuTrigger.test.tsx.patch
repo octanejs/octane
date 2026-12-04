@@ -1,0 +1,21 @@
+diff --git a/tests/upstream/src/menu/trigger/MenuTrigger.test.tsx b/tests/upstream/src/menu/trigger/MenuTrigger.test.tsx
+--- a/tests/upstream/src/menu/trigger/MenuTrigger.test.tsx
++++ b/tests/upstream/src/menu/trigger/MenuTrigger.test.tsx
+@@ -87,7 +87,7 @@ describe('<Menu.Trigger />', () => {
+   describe('keyboard navigation', () => {
+     [
+       <Menu.Trigger>Open</Menu.Trigger>,
+-      <Menu.Trigger render={<span />} nativeButton={false}>
++      <Menu.Trigger render={(props) => <span {...props} />} nativeButton={false}>
+         Open
+       </Menu.Trigger>,
+     ].forEach((buttonComponent) => {
+@@ -497,7 +497,7 @@ describe('<Menu.Trigger />', () => {
+           <Popover.Positioner>
+             <Popover.Popup>
+               <Menu.Root>
+-                <Menu.Trigger data-testid="menu-trigger" render={<span />} nativeButton={false} />
++                <Menu.Trigger data-testid="menu-trigger" render={(props) => <span {...props} />} nativeButton={false} />
+               </Menu.Root>
+             </Popover.Popup>
+           </Popover.Positioner>

@@ -8,7 +8,10 @@ import { Form } from '@octanejs/base-ui/form';
 
 export function CheckboxGroupHydrationFixture1(props: { nativeButton: boolean }) {
 	const { nativeButton } = props;
-	const checkboxProps = { nativeButton, render: nativeButton ? <button /> : undefined };
+	const checkboxProps = {
+		nativeButton,
+		render: nativeButton ? (props) => <button {...props} /> : undefined,
+	};
 
 	return (
 		<Field.Root name="apples">

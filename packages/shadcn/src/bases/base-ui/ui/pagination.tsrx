@@ -21,6 +21,7 @@
 import { createElement, type OctaneNode } from 'octane';
 import { ChevronLeftIcon, ChevronRightIcon, MoreHorizontalIcon } from '@octanejs/lucide';
 
+import { mergeProps } from '@octanejs/base-ui/merge-props';
 import { cn } from 'cn';
 import { Button, type ButtonProps } from './button.tsrx';
 
@@ -67,13 +68,17 @@ export function PaginationLink({
 		size,
 		className: cn(className),
 		nativeButton: false,
-		render: createElement('a', {
-			'aria-current': isActive ? 'page' : undefined,
-			'data-slot': 'pagination-link',
-			'data-active': isActive,
-			...props,
-			children,
-		}),
+		render: (linkProps: Record<string, any>) =>
+			createElement(
+				'a',
+				mergeProps(linkProps, {
+					'aria-current': isActive ? 'page' : undefined,
+					'data-slot': 'pagination-link',
+					'data-active': isActive,
+					...props,
+					children,
+				}),
+			),
 	});
 }
 

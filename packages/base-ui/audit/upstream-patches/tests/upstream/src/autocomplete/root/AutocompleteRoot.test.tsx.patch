@@ -12,6 +12,15 @@ diff --git a/tests/upstream/src/autocomplete/root/AutocompleteRoot.test.tsx b/te
  import { expect, vi, describe, beforeEach, it } from 'vitest';
  import * as React from 'octane';
  import { act, fireEvent, flushMicrotasks, screen, waitFor } from '@mui/internal-test-utils';
+@@ -1713,7 +1719,7 @@ describe('<Autocomplete.Root />', () => {
+               <Autocomplete.Portal>
+                 <Autocomplete.Positioner>
+                   <Autocomplete.Popup>
+-                    <Autocomplete.Input render={<Input data-testid="input" />} />
++                    <Autocomplete.Input render={(props) => <Input {...props} data-testid="input" />} />
+                     <Autocomplete.List>
+                       {(item) => (
+                         <Autocomplete.Item key={item} value={item}>
 @@ -1786,21 +1792,7 @@ describe('<Autocomplete.Root />', () => {
  
      it('server-renders only the inline input name for native FormData', () => {
@@ -67,6 +76,15 @@ diff --git a/tests/upstream/src/autocomplete/root/AutocompleteRoot.test.tsx b/te
        );
  
        const namedInputs = screen
+@@ -1864,7 +1833,7 @@ describe('<Autocomplete.Root />', () => {
+               <Autocomplete.Portal>
+                 <Autocomplete.Positioner>
+                   <Autocomplete.Popup>
+-                    <Autocomplete.Input render={<Input data-testid="input" />} />
++                    <Autocomplete.Input render={(props) => <Input {...props} data-testid="input" />} />
+                     <Autocomplete.List>
+                       {(item) => (
+                         <Autocomplete.Item key={item} value={item}>
 @@ -1888,30 +1857,7 @@ describe('<Autocomplete.Root />', () => {
  
      it('server-renders the default popup input value without a form name before hydration', () => {
@@ -99,3 +117,12 @@ diff --git a/tests/upstream/src/autocomplete/root/AutocompleteRoot.test.tsx b/te
        );
  
        const namedInputs = screen
+@@ -2655,7 +2601,7 @@ describe('<Autocomplete.Root />', () => {
+               <Autocomplete.Positioner />
+             </Autocomplete.Portal>
+           </Autocomplete.Root>
+-          <Field.Label data-testid="label" render={<span />} nativeLabel={false} />
++          <Field.Label data-testid="label" render={(props) => <span {...props} />} nativeLabel={false} />
+         </Field.Root>,
+       );
+ 
