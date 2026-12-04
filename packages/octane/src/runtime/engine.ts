@@ -3250,7 +3250,17 @@ function drainLayoutUpdates(pendingError: { err: any } | null): { err: any } | n
 		// scheduler started it. Publish their final DOM before observer delivery.
 		drainPassivesBeforeRender();
 		const focused = FOCUS_ENABLED && QUEUE.length !== 0 ? captureQueuedFocusSelection() : null;
-		const error = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
+		const pausedTransitionTask = TRANSITION_ROOT_DRIVER ? TRANSITION_TASK_ACTIVE : false;
+		if (pausedTransitionTask) {
+			TRANSITION_TASK_ACTIVE = false;
+			if (TRANSITION_ROOT_DRIVER!.hasPaused()) TRANSITION_ROOT_DRIVER!.preemptQueued(false);
+		}
+		let error: { err: any } | null;
+		try {
+			error = FOCUS_ENABLED ? drainQueueWithFocus(focused) : drainQueue();
+		} finally {
+			if (pausedTransitionTask) TRANSITION_TASK_ACTIVE = true;
+		}
 		if (FOCUS_ENABLED && focused !== null) restoreQueuedFocusSelection(focused);
 		if (error !== null && pendingError === null) pendingError = error;
 		commitEffects();

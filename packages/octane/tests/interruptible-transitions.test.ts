@@ -474,6 +474,7 @@ describe('interruptible transitions', () => {
 							if (
 								(handleB.container.querySelector('#search') as HTMLInputElement).value ===
 									'urgent-b' &&
+								handleB.container.querySelector('#status')!.textContent === 'pending' &&
 								handleA.container.querySelectorAll('li').length === 0
 							) {
 								urgentCommittedWhileAPaused = true;

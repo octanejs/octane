@@ -951,6 +951,35 @@ function parkPausedTransition(paused: PausedTransition): void {
 	scheduleTransitionTask();
 }
 
+function batchTouchesPaused(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
+	if (batchTouchesOwner(batch, owner)) return true;
+	if (PAUSED_TRANSITIONS !== null) {
+		for (const pausedOwner of PAUSED_TRANSITIONS.keys()) {
+			if (batchTouchesOwner(batch, pausedOwner)) return true;
+		}
+	}
+	return false;
+}
+
+function batchHasPendingBlock(batch: TransitionActionBatch): boolean {
+	for (let i = 0; i < batch.blocks.length; i++) {
+		const b = batch.blocks[i];
+		if (!b.disposed && b.pending) return true;
+	}
+	return false;
+}
+
+function restoreNonPausedPendingHook(hook: TransitionHookSlot, owner: RootRenderOwner): void {
+	const hookOwner = hook.block.idState.renderOwner;
+	if (
+		hookOwner !== undefined &&
+		hookOwner !== owner &&
+		!PAUSED_TRANSITIONS?.has(hookOwner) &&
+		hook.block.pending
+	)
+		restoreAbortedFallHook(hook);
+}
+
 function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Block[] | null {
 	let deferredSameRoot: Block[] | null = null;
 	let urgentRemaining: Block[] | null = null;
@@ -970,8 +999,27 @@ function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Bloc
 		requestFlush();
 	}
 	if (ARMED_TRANSITION_FALLS.length !== 0) {
-		for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k++)
-			PAUSED_ARMED_FALLS.push(ARMED_TRANSITION_FALLS[k]);
+		for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
+			const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
+			const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
+			if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
+				// This batch belongs to a non-paused root whose blocks were just deferred
+				// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
+				// an urgent render on that root does not prematurely commit isPending=false.
+				if (batch.falling) {
+					batch.falling = false;
+					if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+					batch.hooks?.forEach(restoreAbortedFallHook);
+				}
+				TRANSITION_FALLS.push(batch, submit);
+			} else {
+				if (batch.falling) {
+					if (batch.hook !== null) restoreNonPausedPendingHook(batch.hook, owner);
+					batch.hooks?.forEach((hook) => restoreNonPausedPendingHook(hook, owner));
+				}
+				PAUSED_ARMED_FALLS.push(batch, submit);
+			}
+		}
 		ARMED_TRANSITION_FALLS.length = 0;
 	}
 	return deferredSameRoot;
