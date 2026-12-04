@@ -232,6 +232,11 @@ const RULE = {
 /** Base UI's packages: the upstream one and Octane's binding. */
 const BASE_UI_MODULE = /^@(?:base-ui\/react|octanejs\/base-ui)(?:\/|$)/;
 
+/** Whether an import is a value from Base UI. */
+function isBaseUi(entry: Import | null): entry is Import {
+	return !!entry && !entry.typeOnly && BASE_UI_MODULE.test(entry.module);
+}
+
 /**
  * Whether an element passed as Base UI's `render` sets a prop that
  * `mergeProps` combines with Base UI's own: a handler, `className`, or
@@ -1358,8 +1363,11 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 				node.initializer.expression
 			) {
 				elements.push(node.initializer.expression);
-				this.planRender(node, node.initializer.expression);
+				if (isBaseUi(this.tagImport(node.parent.parent)))
+					this.planRender(node.initializer.expression);
 			}
+			const option = ts.isCallExpression(node) && this.useRenderOption(node);
+			if (option) this.planRender(option);
 			if (ts.isCallExpression(node) && node.arguments[0] && this.readsElement(node.expression)) {
 				elements.push(node.arguments[0]);
 			}
@@ -3076,16 +3084,14 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 
 	/**
 	 * Octane's Base UI takes only a function as `render`. Each element passed
-	 * to a Base UI component's `render` becomes one that spreads the props
-	 * Base UI passes under the element's own, as the element form's
-	 * `mergeProps(props, element.props)` did: the element's props win, and a
-	 * handler, `className`, or `style` still merges with Base UI's through
-	 * `mergeProps`. An element with its own `ref`, and a value the codemod
-	 * cannot see, are reported instead.
+	 * as a Base UI component's `render`, or as `useRender`'s, becomes one that
+	 * spreads the props Base UI passes under the element's own, as the element
+	 * form's `mergeProps(props, element.props)` did: the element's props win,
+	 * and a handler, `className`, or `style` still merges with Base UI's
+	 * through `mergeProps`. An element with its own `ref`, and a value the
+	 * codemod cannot see, are reported instead.
 	 */
-	private planRender(attribute: ts.JsxAttribute, value: ts.Expression) {
-		const component = this.tagImport(attribute.parent.parent);
-		if (!component || component.typeOnly || !BASE_UI_MODULE.test(component.module)) return;
+	private planRender(value: ts.Expression) {
 		const elements: ts.JsxOpeningLikeElement[] = [];
 		const visit = (node: ts.Expression) => {
 			node = skipParens(node);
@@ -3131,6 +3137,26 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		}
 	}
 
+	/** The `render` option of a call to Base UI's `useRender`, by name or through a namespace. */
+	private useRenderOption(call: ts.CallExpression) {
+		const callee = call.expression;
+		const entry = this.importOf(ts.isPropertyAccessExpression(callee) ? callee.expression : callee);
+		const name = entry?.namespace
+			? ts.isPropertyAccessExpression(callee) && callee.name.text
+			: entry?.imported;
+		const options = call.arguments[0] && skipParens(call.arguments[0]);
+		if (
+			!isBaseUi(entry) ||
+			name !== 'useRender' ||
+			!options ||
+			!ts.isObjectLiteralExpression(options)
+		)
+			return null;
+		const render = options.properties.find((p) => p.name?.getText(this.sf) === 'render');
+		if (render && ts.isPropertyAssignment(render)) return render.initializer;
+		return render && ts.isShorthandPropertyAssignment(render) ? render.name : null;
+	}
+
 	/**
 	 * A `render` element as a function of the props Base UI passes, and its
 	 * opening tag, which spreads those props under its own: `<X {...props}
@@ -3174,8 +3200,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const imported = [...this.imports].find(
 			([declaration, entry]) =>
 				entry.imported === 'mergeProps' &&
-				!entry.typeOnly &&
-				BASE_UI_MODULE.test(entry.module) &&
+				isBaseUi(entry) &&
 				this.checker
 					.resolveName(entry.local, element, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false)
 					?.declarations?.includes(declaration as ts.Declaration),
