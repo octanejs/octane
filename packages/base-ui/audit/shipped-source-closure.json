@@ -3413,7 +3413,7 @@
     {
       "path": "src/scroll-area/content/ScrollAreaContent.tsrx",
       "origin": "adapted",
-      "sha256": "67b34c7708e274b7cf606e2ea2e899412a6b33f29fd5a49b7daf8f9db00c5286",
+      "sha256": "c5d794ea09e9cf0be1c93d9d73bbde9c41183e3e3eff6cddef946fc82b61bb5e",
       "packageName": "@base-ui/react"
     },
     {
@@ -3467,7 +3467,7 @@
     {
       "path": "src/scroll-area/scrollbar/ScrollAreaScrollbar.tsrx",
       "origin": "adapted",
-      "sha256": "0d809039ecd4640352a6df6f6bb9cb73fc3337b35f4379c07da510b5db0e1350",
+      "sha256": "89ba2a736739eeee854a1161142be736f21a2be95a2d2cc86cd667a4eb777134",
       "packageName": "@base-ui/react"
     },
     {
@@ -3503,7 +3503,7 @@
     {
       "path": "src/scroll-area/viewport/ScrollAreaViewport.tsrx",
       "origin": "adapted",
-      "sha256": "5069747598f92fe74366d8976c393451102cd29e4cfd516106a764a7d3ba8d50",
+      "sha256": "f52ed7324bf9d99699e38b4e1352453f05f287c98523bec20a2a8144239d4826",
       "packageName": "@base-ui/react"
     },
     {
@@ -3887,7 +3887,7 @@
     {
       "path": "src/tabs/indicator/TabsIndicator.tsrx",
       "origin": "adapted",
-      "sha256": "0a878db0ba5c1ffe629d336972a4dee4b7d10e06716c4ebb3696f2f0e0f2af30",
+      "sha256": "b8f2437bee156f911fc8cc04b93c49c82f4bd9af52fcc246b35ddd96eccf9465",
       "packageName": "@base-ui/react"
     },
     {
@@ -3905,7 +3905,7 @@
     {
       "path": "src/tabs/list/TabsList.tsrx",
       "origin": "adapted",
-      "sha256": "cb47648e5fa9bf759226b31742ebd19dfa91bdce0c0b1432eb949b4762774781",
+      "sha256": "e3d4712d54c6b6d0274f41801d457b34373792b1bfb7d2b28c47d76bb3082a47",
       "packageName": "@base-ui/react"
     },
     {
@@ -3917,7 +3917,7 @@
     {
       "path": "src/tabs/panel/TabsPanel.tsrx",
       "origin": "adapted",
-      "sha256": "e37822504cfb194e0a0cf2d29ed55166ef0412e2f0fe278400eda520f639a09c",
+      "sha256": "a50a2bb1c561a1ad8f79a5f10735a6a3a360f89d58f8aa1f79637dddfc53102c",
       "packageName": "@base-ui/react"
     },
     {
@@ -3929,7 +3929,7 @@
     {
       "path": "src/tabs/root/TabsRoot.tsrx",
       "origin": "adapted",
-      "sha256": "43d9b4c1823415fddc8807282286e5cfa6f8656fda1bb601f8c081b48e6e5ddc",
+      "sha256": "5bad794b843cd453ca4168590f3c2ccc86d7d79bef94569fc72dca24bcbbe76b",
       "packageName": "@base-ui/react"
     },
     {
@@ -3953,7 +3953,7 @@
     {
       "path": "src/tabs/tab/TabsTab.tsrx",
       "origin": "adapted",
-      "sha256": "18055e25fe91fbe9fce682bd4704b2de264e2035c0b90b03af40d97fd7e709a0",
+      "sha256": "e889ab0acaa2c864fcce7a903e98425cd31a530a16bfdda50daf839bf0b5a7eb",
       "packageName": "@base-ui/react"
     },
     {
@@ -4319,7 +4319,7 @@
     {
       "path": "src/unstable-use-media-query/index.ts",
       "origin": "adapted",
-      "sha256": "fd0a07a2eabde22be15169f23e568e276a79a41e54b2101770a2483578467a6f",
+      "sha256": "7a824c767a215600bfde8ad4f925af5046c70284e5c2f3237192690b7d56f266",
       "packageName": "@base-ui/react"
     },
     {

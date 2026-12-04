@@ -1,7 +1,6 @@
 'use client';
 import * as React from 'octane';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { EMPTY_ARRAY } from '@octanejs/base-ui-utils/empty';
 import type { BaseUIComponentProps, HTMLProps } from '../../internals/types';
 import type { TabsRootState } from '../root/TabsRoot.tsrx';
@@ -40,7 +39,7 @@ export const TabsList = function TabsList(
 	const tabResizeObserverElementsRef = React.useRef(new Set<HTMLElement>());
 	const resizeObserverRef = React.useRef<ResizeObserver | null>(null);
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (typeof ResizeObserver === 'undefined') {
 			return undefined;
 		}
@@ -65,7 +64,7 @@ export const TabsList = function TabsList(
 			resizeObserver.disconnect();
 			resizeObserverRef.current = null;
 		};
-	}, [tabsListElement]);
+	});
 
 	const registerIndicatorUpdateListener = useStableCallback((listener: () => void) => {
 		indicatorUpdateListenersRef.current.add(listener);
