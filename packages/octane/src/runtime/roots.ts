@@ -428,18 +428,20 @@ export function registeredReportUncaughtError(block: Block | null, err: unknown)
  * root's hydrating attempt delivers it only if it commits
  * (inRootHydrationAttempt).
  */
-export function noteRecoverableHydrationError(
+// Named function expression so self-recursion alone cannot keep it when
+// ROOT_ERROR_HANDLERS folds away.
+export const noteRecoverableHydrationError = function noteRecoverableHydrationError(
 	makeError: () => Error,
 	block: Block | null = null,
 ): void {
-	if (ROOT_ERROR_HANDLERS === null) return;
+	if (!ROOT_ERROR_HANDLERS) return;
 	const from = block ?? CURRENT_BLOCK;
 	if (HYDRATION_PASS?.holds(() => noteRecoverableHydrationError(makeError, from))) return;
 	const h = rootErrorHandlersFor(from)?.onRecoverableError;
 	if (h === undefined) return;
 	const report = () => queueMicrotask(() => invokeRootErrorHandler(h, makeError()));
 	if (HYDRATION_PASS?.awaitsCommit(report) !== true) report();
-}
+};
 
 let ROOT_CONTAINER_OWNERS: WeakMap<RootContainer, object> | null = null;
 

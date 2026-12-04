@@ -356,7 +356,9 @@ export function markHydrationDiscard(
  * Whether `lease`'s host moved off a server site among `parent`'s children
  * from `first` through `end` (null: the end of `parent`), or inside one of them.
  */
-function displacedWithin(
+// Named function expression so self-recursion alone cannot keep it when
+// presentation hydration folds away.
+const displacedWithin = function displacedWithin(
 	lease: BindingHandoff,
 	parent: Node,
 	first: Node | null,
@@ -367,7 +369,7 @@ function displacedWithin(
 		if (node === null || node === end) return false;
 		if (node.nodeType === 1 && displacedWithin(lease, node, getFirstChild(node), null)) return true;
 	}
-}
+};
 
 /** Whether a hydration fallback discarded `node` (markHydrationDiscard) and it stays detached. */
 export function discardedByHydration(node: Node): boolean {

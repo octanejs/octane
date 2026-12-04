@@ -55,16 +55,19 @@ test('follows casts and aliases, but not renderer expandos or events', () => {
 test('accepts writes in classified writers and reports stale entries', () => {
 	const writers = new Map([
 		['commitHost', 'commit'],
+		['commitExpr', 'commit'],
 		['FreshClone.fill', 'fresh'],
 		['retired', 'commit'],
 	]);
 	const { failures, stale } = inspectRenderWrites(
 		`
 	function commitHost(el: HTMLElement) { el.setAttribute('title', 'committed'); }
+	const commitExpr = function commitExpr(el: HTMLElement) { el.setAttribute('title', 'committed'); };
 	class FreshClone { fill(el: HTMLElement) { el.textContent = 'fresh'; } }
 	function renderHost(el: HTMLElement) {
 	 function commitHost() { el.remove(); }
-	 return commitHost();
+	 const commitExpr = function commitExpr() { el.remove(); };
+	 return [commitHost(), commitExpr()];
 	}`,
 		undefined,
 		writers,
@@ -73,7 +76,10 @@ test('accepts writes in classified writers and reports stale entries', () => {
 	// A nested declaration cannot reuse a classified writer's name.
 	assert.deepEqual(
 		failures.map((finding) => [finding.owner, finding.operation]),
-		[['<nested>.commitHost', 'call:remove']],
+		[
+			['<nested>.commitHost', 'call:remove'],
+			['<nested>.commitExpr', 'call:remove'],
+		],
 	);
 	assert.deepEqual(stale, ['retired']);
 });

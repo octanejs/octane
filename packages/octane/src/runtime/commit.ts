@@ -548,7 +548,9 @@ export function placeAtCommit(parent: Node, node: Node, before: Node | null): vo
 	if (!queued) ROOT_RENDER_TRANSACTION.ops.push(placeMarker, node);
 }
 
-function placeMarker(node: Node): void {
+// Named function expression so self-recursion alone cannot keep it in
+// client-only bundles where placeAtCommit folds away.
+const placeMarker = function placeMarker(node: Node): void {
 	const placement = PENDING_MARKERS?.get(node);
 	if (placement === undefined) return;
 	const [parent, before] = placement;
@@ -556,7 +558,7 @@ function placeMarker(node: Node): void {
 	// A marker it goes before that is still to be placed lands first.
 	if (before !== null && PENDING_MARKERS!.has(before)) placeMarker(before);
 	parent.insertBefore(node, before);
-}
+};
 
 /** Whether `node` is a marker still to be placed (placeAtCommit). */
 export function markerPending(node: Node): boolean {

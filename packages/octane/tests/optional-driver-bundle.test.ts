@@ -151,6 +151,24 @@ const PHASE2B_OPTIONAL_DECLARATIONS = [
 	{ name: 'filterDerivedInstalls', source: 'signals/pending.ts' },
 	{ name: 'presentedShadows', source: 'signals/pending.ts' },
 ];
+const PHASE3A_OPTIONAL_DECLARATIONS = [
+	{ name: 'attachArrayRefLeaf', source: 'runtime/refs.ts' },
+	{ name: 'attachHostedArrayRefLeaf', source: 'runtime/refs.ts' },
+	{ name: 'placeMarker', source: 'runtime/commit.ts' },
+	{ name: 'retainDiscardedWarmMemos', source: 'runtime/use.ts' },
+	{ name: 'displacedWithin', source: 'runtime/hydration-presentation.ts' },
+	{ name: 'noteRecoverableHydrationError', source: 'runtime/roots.ts' },
+	{ name: 'deactivateScope', source: 'runtime/activity.ts' },
+	{ name: 'snapshotSubtreeEffectDeps', source: 'runtime/suspense.ts' },
+	{ name: 'restoreSubtreeEffectDeps', source: 'runtime/suspense.ts' },
+	{ name: 'discardSubtreeRefAttachesFrom', source: 'runtime/refs.ts' },
+	{ name: 'placeCommitRefs', source: 'runtime/refs.ts' },
+	{ name: 'createNativeReadRefTracker', source: 'signals/native-read-client.ts' },
+	{ name: 'replayNativeUnpublishedRefs', source: 'runtime/signal-owners.ts' },
+	{ name: 'retryWokenTransitions', source: 'runtime/engine.ts' },
+	{ name: 'sameOwners', source: 'signals/graph.ts' },
+	{ name: 'addOwner', source: 'signals/graph.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -175,6 +193,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE1_OPTIONAL_DECLARATIONS,
 		...PHASE2A_OPTIONAL_DECLARATIONS,
 		...PHASE2B_OPTIONAL_DECLARATIONS,
+		...PHASE3A_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -233,12 +252,13 @@ export function run(container) {
 }
 `;
 
-const CAPABILITIES_APP = `import { Activity, Suspense, ViewTransition, createRoot, flushSync } from 'octane';
+const CAPABILITIES_APP = `import { Activity, Suspense, ViewTransition, createRoot, flushSync, useEffect } from 'octane';
 import { signal$ } from 'octane/signals';
 
 const count$ = signal$(0);
 
 function Counter() @{
+	useEffect(() => {}, []);
 	<button onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
 }
 
@@ -2184,6 +2204,122 @@ export async function run(container) {
 		});
 		for (const { name } of PHASE2B_OPTIONAL_DECLARATIONS) {
 			expect(fullRetained.has(name), name).toBe(true);
+		}
+	});
+
+	it('drops dead recursive helpers, ref/effect Suspense walks, and unused tracking/ref-replay code until needed', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(0);
+function App() @{
+	@try {
+		<button type="button" onClick={() => count$.set((v) => v + 1)}>{String(count$.get()) as string}</button>
+	} @pending {
+		<p>{'loading'}</p>
+	}
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ before: '0', after: '1' });
+		expect(
+			['EFFECT_RECONNECT_CONTEXT', ...PHASE3A_OPTIONAL_DECLARATIONS.map(({ name }) => name)].filter(
+				(name) => leanRetained.has(name),
+			),
+		).toEqual([]);
+
+		// Signals rendered BEFORE the first ref attaches must still activate lazy
+		// native-read ref tracking and Suspense hide/reveal effect+ref lifecycles.
+		const { retained: activeRetained, chunk: activeChunk } = await buildApp(
+			`import { createRoot, flushSync, use, useLayoutEffect } from 'octane';
+import { createScope } from 'octane/signals';
+
+const foreignScope = createScope({ scopeKey: 'phase3a-foreign' });
+const localScope = createScope({ scopeKey: 'phase3a-local' });
+const foreign$ = foreignScope.signal$('v', 10);
+const derived$ = localScope.derived$('d', () => foreign$.get() * 2);
+
+let resumePromise = null;
+function Inner(props) @{
+	if (resumePromise !== null) use(resumePromise);
+	useLayoutEffect(() => {
+		props.log.push('layout:' + derived$.get());
+		return () => props.log.push('cleanup');
+	}, [derived$.get()]);
+	<span ref={props.onRef}>{String(derived$.get()) as string}</span>
+}
+function App(props) @{
+	// Read signal BEFORE any element ref is created so ensureNativeReadDriver()
+	// executes while REF_ATTACH_DRIVER is still null.
+	const seen = derived$.get();
+	<div>
+		<em>{String(seen) as string}</em>
+		@try {
+			<Inner log={props.log} onRef={props.onRef} />
+		} @pending {
+			<p>{'pending'}</p>
+		}
+	</div>
+}
+export async function run(container) {
+	const log = [];
+	const onRef = (el) => {
+		log.push(el ? 'ref:' + el.textContent : 'ref:null');
+	};
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { log, onRef }));
+		const span = container.querySelector('span');
+		let resolve;
+		resumePromise = new Promise((r) => { resolve = r; });
+		flushSync(() => foreign$.set((v) => v + 10));
+		const suspendedHidden = span.style.display === 'none' && container.querySelector('p')?.textContent === 'pending';
+		resumePromise = null;
+		resolve();
+		await new Promise((r) => setTimeout(r, 150));
+		flushSync(() => {});
+		return {
+			suspendedHidden,
+			revealedVisible: span.style.display === '' && container.querySelector('p') === null,
+			revealed: container.textContent,
+			log: [...log],
+		};
+	} finally {
+		root.unmount();
+		localScope.dispose();
+		foreignScope.dispose();
+	}
+}`,
+		);
+		expect(await run(activeChunk)).toEqual({
+			suspendedHidden: true,
+			revealedVisible: true,
+			revealed: '4040',
+			log: ['ref:20', 'layout:20', 'cleanup', 'ref:null', 'ref:40', 'layout:40'],
+		});
+		for (const name of [
+			'EFFECT_RECONNECT_CONTEXT',
+			'deactivateScope',
+			'snapshotSubtreeEffectDeps',
+			'restoreSubtreeEffectDeps',
+			'discardSubtreeRefAttachesFrom',
+			'placeCommitRefs',
+			'createNativeReadRefTracker',
+			'replayNativeUnpublishedRefs',
+			'sameOwners',
+			'addOwner',
+		]) {
+			expect(activeRetained.has(name), name).toBe(true);
 		}
 	});
 });
