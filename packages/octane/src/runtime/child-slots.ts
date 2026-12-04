@@ -42,6 +42,7 @@ import {
 	HOST_UNCHANGED,
 	ELEMENT_DESCRIPTORS,
 	ROOT_RENDER_ROLLBACK,
+	bagRecord,
 } from './drivers.js';
 import {
 	type SignalInstanceKey,
@@ -108,7 +109,6 @@ import {
 } from './deopt.js';
 import {
 	BAG_SIZE,
-	bagRecord,
 	slotNext,
 	slotFrontier,
 	queueFrontier,

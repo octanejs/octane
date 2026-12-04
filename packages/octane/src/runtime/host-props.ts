@@ -52,6 +52,7 @@ import {
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	markCommitErrorReported,
+	bagRecord,
 } from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
@@ -65,7 +66,7 @@ import {
 } from './render.js';
 import { setEventHandler } from './hydration-presentation.js';
 import { noteDeoptRef, markInputCheckedness } from './deopt.js';
-import { bagRecord, journalBag } from './commit.js';
+import { journalBag } from './commit.js';
 import { getFirstChild, coerceText } from './templates.js';
 import { setFormAction, setFormActionAttribute } from './actions.js';
 import {

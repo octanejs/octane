@@ -48,7 +48,6 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	OPS_CHECKPOINT,
 } from './drivers.js';
-export { bagRecord } from './drivers.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
