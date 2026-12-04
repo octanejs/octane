@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DIAGNOSTIC_CODES } from '@tsrx/core/diagnostics';
-import { compile, type CompileOptions } from 'octane/compiler';
+import { compile, compileToVolarMappings, type CompileOptions } from 'octane/compiler';
 import { assertNoBareHoles } from '../../src/compiler/bare-holes.js';
 import { parseModule } from '../../src/compiler/parser.node.js';
 
@@ -1075,6 +1075,26 @@ describe('compile errors — bare holes in template bodies', () => {
 			expect(compileArms, path).toThrow(BARE_HOLE);
 			expect(compileArms, path).toThrow(at);
 		}
+	});
+
+	it('locates each dropped expression in the editor and keeps the virtual document', () => {
+		const src = component('@if (x) { {children} } @else if (y) { {items.length} }');
+		const { errors, mappings } = compileToVolarMappings(src, 'Arms.tsrx');
+		expect(mappings.length).toBeGreaterThan(0);
+		expect(errors).toHaveLength(2);
+		for (const [index, text] of ['{children}', '{items.length}'].entries()) {
+			expect(errors[index]).toMatchObject({
+				code: 'OCTANE_BARE_HOLE',
+				severity: 'error',
+				message: expect.stringMatching(BARE_HOLE),
+				pos: src.indexOf(text),
+				end: src.indexOf(text) + text.length,
+			});
+		}
+		const fixed = src
+			.replace('{children}', '<>{children}</>')
+			.replace('{items.length}', '<>{items.length}</>');
+		expect(compileToVolarMappings(fixed, 'Arms.tsrx').errors).toEqual([]);
 	});
 
 	it("rejects a bare hole as a component's `@{ … }` body on every emit path", () => {
