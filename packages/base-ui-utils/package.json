@@ -141,11 +141,6 @@
       "import": "./src/getDefaultFormSubmitter.ts",
       "default": "./src/getDefaultFormSubmitter.ts"
     },
-    "./getReactElementRef": {
-      "types": "./src/getReactElementRef.ts",
-      "import": "./src/getReactElementRef.ts",
-      "default": "./src/getReactElementRef.ts"
-    },
     "./inertValue": {
       "types": "./src/inertValue.ts",
       "import": "./src/inertValue.ts",

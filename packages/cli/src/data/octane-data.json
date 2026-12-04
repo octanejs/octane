@@ -198,8 +198,11 @@
         "commit": "47b40521eab921c2756bf9bdb0b0f07fbfdb8c8c",
         "license": "MIT"
       },
-      "surface": "All 45 published Base UI utility entries and 85 entry/export pairs match the pinned 0.4.0 release.",
-      "divergences": ["Refs are ordinary props and host callbacks receive native DOM events."],
+      "surface": "43 of the 45 published Base UI utility entries match the pinned 0.4.0 release; `fastHooks` and `getReactElementRef` are not exported.",
+      "divergences": [
+        "Refs are ordinary props and host callbacks receive native DOM events.",
+        "`getReactElementRef` is not exported: Base UI's `render` takes only a function, so nothing reads a ref off an element."
+      ],
       "ssr": "Server and hydration behavior is verified through native Base UI integration and installed-consumer checks.",
       "verified": "2026-09-06",
       "exports": [
@@ -216,7 +219,6 @@
         "./formatNumber",
         "./generateId",
         "./getDefaultFormSubmitter",
-        "./getReactElementRef",
         "./inertValue",
         "./isElementDisabled",
         "./isMouseWithinBounds",

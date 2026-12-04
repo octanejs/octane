@@ -42,6 +42,7 @@ bundler plugin and `tsconfig` over to Octane and install the dependencies.
 | `context-consumer` | `<Ctx.Consumer>{(v) => …}</Ctx.Consumer>` | `@{ const v = useContext(Ctx); … }` |
 | `native-text-change` | `onChange` on a text `<input>` / `<textarea>`, or on Base UI's `Input` / `Field.Control`, which render one | `onInput` (native `change` fires on blur) |
 | `native-text-change` | `function Input({ ...props }) { return <input {...props} /> }`, also when a nested `const { a, ...rest } = props` reaches the field | `function Input({ onChange, ...props }) @{ <input onInput={onChange} {...props} /> }` |
+| `base-ui-render` | `<Menu.Trigger render={<Button variant="outline" />} />`, `render={<Icon className="size-4" />}` on a Base UI component | `render={(props) => <Button {...props} variant="outline" />}`, `render={(props) => <Icon {...mergeProps(props, { className: "size-4" })} />}`: `@octanejs/base-ui` takes only a function |
 | `event-object` | `e.nativeEvent`, `e.persist()`, `e.target` on a control, also through a component typed for one | `e`, removed, `e.currentTarget` |
 | `class-attribute` | `className` on an HTML element | `class` |
 | `legacy-root` | `ReactDOM.render(el, c)` | `createRoot(c).render(el)` |
@@ -60,6 +61,15 @@ is boolean or nullish, so `{visible && <X />}` can become an `@if` even when
 `tsconfig.json` and runs only on TypeScript modules when that config enables
 `strictNullChecks`; otherwise a `string` may hold null, which React renders as
 nothing.
+
+Base UI's element-form `render` merged the element's props over its own with
+`mergeProps`, so the function keeps that merge: handlers, `className`, and
+`style` go through `mergeProps` from `@octanejs/base-ui/merge-props`, and each
+JSX branch of a conditional becomes its own function. An element with its own
+`ref` is reported instead, since a ref array written in the function would be
+new on every render: pass the ref to the Base UI component, or merge it with
+`useMergedRefs`, as `@octanejs/base-ui`'s `MIGRATION.md` describes. So is a
+value the codemod cannot see into, such as a variable that may hold an element.
 
 Some differences are reported rather than rewritten. Each `flushSync` call
 keeps its React shape, but Octane's leaves the commit's `useEffect`s queued
