@@ -112,10 +112,10 @@ and so does every module that imports one of them:
 
 | Area | Modules | What is left |
 | --- | --- | --- |
-| Anchor positioning | `internals/useAnchorPositioning.ts` | The lazy flip copies the rendered side into state from a layout effect. Every positioner imports it, so the positioners wait on this row. |
 | Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
 | Toast | `toast/root/ToastRoot.tsrx`, `ToastViewport.tsrx`, `ToastProvider.tsrx`, `toast/utils/*` | The height recalculation commits through `flushSync` from observer callbacks, and the viewport maps JSX. |
 | Popup families | Menu, Select, Combobox, Autocomplete, Navigation Menu, and Drawer components | Explicit arrays, effect state updates, and keyed lists. |
+| Popup viewports | The Popover, Preview Card, and Tooltip viewports, which import `utils/usePopupViewport.tsrx` | The every-commit effect described below. The three families' index modules import their viewport, so they wait too. |
 
 `src/utils/usePopupViewport.tsrx` also keeps upstream's `useIsoLayoutEffect` for an effect that
 must run after every commit. Strong rejects `null` dependencies, so that effect needs another form
