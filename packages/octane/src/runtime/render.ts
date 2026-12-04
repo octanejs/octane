@@ -113,6 +113,7 @@ import {
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_HOOK_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	runLayoutEffects,
 	schedulePassiveFlush,
@@ -200,12 +201,7 @@ import {
 	retainDiscardedWarmMemos,
 	blockIsAncestor,
 } from './use.js';
-import {
-	releaseTransitionHookHolder,
-	HELD_TRANSITIONS,
-	STAGED_REVEALS,
-	fallTransitionHook,
-} from './transitions.js';
+import { releaseTransitionHookHolder, HELD_TRANSITIONS, STAGED_REVEALS } from './transitions.js';
 import {
 	openScopeFrontier,
 	SHARED_BODY_SCOPE,
@@ -625,6 +621,7 @@ export function armTransitionFall(
 	ARMED_TRANSITION_FALLS.push(batch, submit);
 	// A held batch, or one whose Action is still in flight, keeps its hooks pending.
 	if (
+		!TRANSITION_HOOK_DRIVER ||
 		batch.falling ||
 		!batch.hooksPending ||
 		batch.pendingActions !== 0 ||
@@ -632,8 +629,8 @@ export function armTransitionFall(
 	)
 		return;
 	batch.falling = true;
-	fallTransitionHook(batch.hook!);
-	batch.hooks?.forEach(fallTransitionHook);
+	TRANSITION_HOOK_DRIVER.fall(batch.hook!);
+	batch.hooks?.forEach(TRANSITION_HOOK_DRIVER.fall);
 }
 
 /**

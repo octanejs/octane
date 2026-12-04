@@ -125,6 +125,18 @@ const PHASE1_OPTIONAL_DECLARATIONS = [
 	{ name: 'adoptMemoEntry', source: 'runtime/hooks.ts' },
 	{ name: 'removePassthroughItemRange', source: 'runtime/lists.ts' },
 ];
+const PHASE2A_OPTIONAL_DECLARATIONS = [
+	{ name: 'vtPrepareScopeBoundary', source: 'runtime/view-transition.ts' },
+	{ name: 'vtFireCallback', source: 'runtime/view-transition.ts' },
+	{ name: 'ViewTransitionPseudoElement', source: 'runtime/view-transition.ts' },
+	{ name: 'vtRelayOutermost', source: 'runtime/view-transition.ts' },
+	{ name: 'addTransitionHookToBatch', source: 'runtime/transitions.ts' },
+	{ name: 'splitsTransitionCue', source: 'runtime/transitions.ts' },
+	{ name: 'renderTransitionFall', source: 'runtime/render.ts' },
+	{ name: 'createHydrateSlot', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'installHydrateBoundary', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'notifyHydrateBoundary', source: 'runtime/hydrate-boundary.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -147,6 +159,7 @@ const ranges = resolveDeclarationRanges(
 		...OPTIONAL_SHELL_CAPABILITY_DECLARATIONS,
 		...OPTIONAL_HYDRATION_DECLARATIONS,
 		...PHASE1_OPTIONAL_DECLARATIONS,
+		...PHASE2A_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -1898,6 +1911,165 @@ export function run(container) {
 		expect(await run(chunk)).toEqual({ before: '12', after: '23' });
 		expect(
 			['recordRealWarmMemo', 'adoptMemoEntry', 'removePassthroughItemRange'].filter((name) =>
+				retained.has(name),
+			),
+		).toEqual([]);
+	});
+
+	it('omits ViewTransition scope, callback, relay, and transition-hook machinery until used', async () => {
+		const { retained: leanRetained, chunk: leanChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useState, ViewTransition } from 'octane';
+function App() @{
+	const [n, setN] = useState(0);
+	<ViewTransition>
+		<button onClick={() => startTransition(() => setN((v) => v + 1))}>{String(n) as string}</button>
+	</ViewTransition>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		const after = container.textContent;
+		return { before, after };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(leanChunk)).toEqual({ before: '0', after: '1' });
+		expect(
+			[
+				'vtPrepareScopeBoundary',
+				'vtFireCallback',
+				'ViewTransitionPseudoElement',
+				'vtRelayOutermost',
+				'addTransitionHookToBatch',
+				'splitsTransitionCue',
+				'renderTransitionFall',
+			].filter((name) => leanRetained.has(name)),
+		).toEqual([]);
+
+		const { retained: fullRetained, chunk: fullChunk } = await buildApp(
+			`import { createRoot, flushSync, useState, useTransition, ViewTransition } from 'octane';
+function App() @{
+	const [n, setN] = useState(0);
+	const [isPending, start] = useTransition();
+	<ViewTransition scope="element" onUpdate={() => {}} parentEnter="slide">
+		<section>
+			<button onClick={() => start(() => setN((v) => v + 1))}>{(isPending ? 'pending' : String(n)) as string}</button>
+		</section>
+	</ViewTransition>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const scoped = container.querySelector('section')?.getAttribute('vt-scope');
+		flushSync(() => container.querySelector('button').click());
+		const pending = container.textContent;
+		await Promise.resolve();
+		flushSync(() => {});
+		return { scoped, pending, settled: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(fullChunk)).toEqual({ scoped: 'element', pending: 'pending', settled: '1' });
+		for (const name of [
+			'vtPrepareScopeBoundary',
+			'vtFireCallback',
+			'ViewTransitionPseudoElement',
+			'vtRelayOutermost',
+			'addTransitionHookToBatch',
+			'splitsTransitionCue',
+			'renderTransitionFall',
+		]) {
+			expect(fullRetained.has(name), name).toBe(true);
+		}
+	});
+
+	it('keeps falling-edge ordering for useFormStatus with plain startTransition', async () => {
+		const { retained, chunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useFormStatus, useLayoutEffect, useState } from 'octane';
+const log = [];
+function Status() @{
+	const { pending } = useFormStatus();
+	useLayoutEffect(() => { log.push('status:' + pending); }, [pending]);
+	<span>{(pending ? 'pending' : 'idle') as string}</span>
+}
+function App(props) @{
+	const [n, setN] = useState(0);
+	useLayoutEffect(() => { log.push('state:' + n); }, [n]);
+	<form onSubmit={(e) => {
+		e.preventDefault();
+		startTransition(async () => {
+			await props.gate;
+			setN((v) => v + 1);
+		});
+	}}>
+		<Status />
+		<p>{String(n) as string}</p>
+	</form>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { gate }));
+		log.length = 0;
+		flushSync(() => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+		const during = container.textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return { during, after: container.textContent, log: log.slice() };
+	} finally {
+		release();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(chunk)).toEqual({
+			during: 'pending0',
+			after: 'idle1',
+			log: ['status:true', 'status:false', 'state:1'],
+		});
+		expect(retained.has('renderTransitionFall')).toBe(true);
+		expect(retained.has('addTransitionHookToBatch')).toBe(false);
+	});
+
+	it('omits deferred Hydrate strategy and replay machinery in an independent-only Hydrate bundle', async () => {
+		const { retained, chunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+import { __HydrateIndependent } from 'octane/internal/client';
+function App() @{
+	<main>
+		<__HydrateIndependent __independent={{}} when={{ _t: 'visible' }} />
+	</main>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><main><!--[--><div data-octane-hydrate-id="o-0" data-octane-hydrate-when="visible" data-octane-hydrate-independent="" data-octane-hydrate-id-count="2"><span>island</span></div><!--]--></main>';
+	const serverDiv = container.querySelector('div');
+	const root = hydrateRoot(container, App);
+	try {
+		flushSync(() => {});
+		return {
+			adopted: container.querySelector('div') === serverDiv,
+			text: serverDiv.textContent,
+			countAttrRemoved: !serverDiv.hasAttribute('data-octane-hydrate-id-count'),
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(chunk)).toEqual({ adopted: true, text: 'island', countAttrRemoved: true });
+		expect(
+			['createHydrateSlot', 'installHydrateBoundary', 'notifyHydrateBoundary'].filter((name) =>
 				retained.has(name),
 			),
 		).toEqual([]);

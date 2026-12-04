@@ -1046,24 +1046,21 @@ export function findHydrateSeedSidecar(
 	return null;
 }
 
-function createHydrateSlot(
+function adoptHydrateWrapper(
 	props: InternalHydrateProps,
-	scope: Scope,
+	parentBlock: Block,
 	boundaryId: string,
-	boundaryBody: typeof hydrateBoundaryBody,
-): HydrateSlot {
-	const parentBlock = scope.block;
+	independent: boolean,
+): { wrapper: HTMLDivElement; serverPreserved: boolean; idState: RootIdState } {
 	const parentNode = parentBlock.parentNode;
 	const hydration = CURSOR;
 	if (hydration !== null) enableHydrateDiscardTracking();
 	// The client render replacing a failed root hydration adopts an independent
 	// island's server wrapper as hydration would have: the island's own root
 	// still owns it, whether or not it has activated.
-	const kept =
-		hydrationStarted && props.__independent !== undefined ? keptHydrationIsland(boundaryId) : null;
+	const kept = hydrationStarted && independent ? keptHydrationIsland(boundaryId) : null;
 	const expected = kept ?? document.createElement('div');
 	const wrapper = (hydration === null ? expected : hydration.clone(expected)) as HTMLDivElement;
-	initializeHydrationEventCapture(wrapper.ownerDocument);
 	const serverPreserved =
 		kept !== null || (hydration !== null && wrapper.parentNode === parentNode);
 	// A server wrapper names its boundary already; a client one is named before
@@ -1071,7 +1068,7 @@ function createHydrateSlot(
 	if (!serverPreserved) {
 		wrapper.setAttribute(HYDRATE_ID_ATTR, boundaryId);
 		wrapper.setAttribute(HYDRATE_WHEN_ATTR, hydrateStrategyType(props.when));
-		if (props.__independent !== undefined) wrapper.setAttribute(HYDRATE_INDEPENDENT_ATTR, '');
+		if (independent) wrapper.setAttribute(HYDRATE_INDEPENDENT_ATTR, '');
 	}
 	if (hydration !== null) hydration.insertRoot(wrapper, parentBlock);
 	else {
@@ -1084,11 +1081,6 @@ function createHydrateSlot(
 		else parentNode.insertBefore(place ?? wrapper, parentBlock.endMarker);
 		if (place !== null) atCommit(placeKeptIsland, [place, wrapper]);
 	}
-
-	let start: Comment | null = null;
-	let end: Comment | null = null;
-	let seedRaw: string | null = null;
-	let nativeSeedRaw: string | null = null;
 	let idState = parentBlock.idState;
 	if (serverPreserved) {
 		const rawCount = wrapper.getAttribute(HYDRATE_ID_COUNT_ATTR);
@@ -1110,6 +1102,29 @@ function createHydrateSlot(
 		// reserves the same IDs.
 		atCommit(dropHydrateIdCount, wrapper);
 	}
+	return { wrapper, serverPreserved, idState };
+}
+
+function createHydrateSlot(
+	props: InternalHydrateProps,
+	scope: Scope,
+	boundaryId: string,
+	boundaryBody: typeof hydrateBoundaryBody,
+): HydrateSlot {
+	const parentBlock = scope.block;
+	const hydration = CURSOR;
+	const { wrapper, serverPreserved, idState } = adoptHydrateWrapper(
+		props,
+		parentBlock,
+		boundaryId,
+		props.__independent !== undefined,
+	);
+	initializeHydrationEventCapture(wrapper.ownerDocument);
+
+	let start: Comment | null = null;
+	let end: Comment | null = null;
+	let seedRaw: string | null = null;
+	let nativeSeedRaw: string | null = null;
 	// An independent root may already have compacted its server ranges. The
 	// parent reserves its IDs but owns only the wrapper, never its child list or
 	// seed sidecars, regardless of which root hydrates first.
@@ -1474,10 +1489,34 @@ export const __HydrateCompiled: ComponentBody<HydrateProps> = /* @__PURE__ */ ro
 );
 
 /**
- * Compiler-proven independent island. Its own root renders the children and the
- * hosting render never does, so this entry names no content body and with it no
- * Suspense implementation.
+ * Compiler-proven independent island. Its own root (`bootstrapIndependentHydration`)
+ * owns the preserved children and intent capture, so the hosting render only
+ * adopts/creates the wrapper, reserves server IDs, and keeps the wrapper's outer
+ * lifetime without retaining deferred strategy, prefetch, or replay machinery.
  */
+function initializeIndependentHydrateComponent(): InternalHydrateComponent {
+	const hydrate = markComponentFlags<ComponentBody<HydrateProps>>(
+		function Hydrate(rawProps, scope) {
+			const props = rawProps as InternalHydrateProps;
+			const boundaryId = useId(HYDRATE_ID_SLOT);
+			if (scope.slots[0] === undefined) {
+				const { wrapper } = adoptHydrateWrapper(props, scope.block, boundaryId, true);
+				scope.slots[0] = {
+					__kind: 'hydrateBlockSlot',
+					wrapper,
+					independent: true,
+				} as unknown as HydrateSlot;
+			} else if (props.__independent === undefined) {
+				throw new Error(formatClientError(66));
+			}
+		},
+		COMPONENT_FLAG_BOUNDARY,
+		'Hydrate',
+	);
+	Object.defineProperty(hydrate, '__octanePermanentStatic', { value: __PermanentStaticHydrate });
+	return hydrate as InternalHydrateComponent;
+}
+
 export const __HydrateIndependent: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
-	/* @__PURE__ */ initializeHydrateComponent(() => EMPTY_HYDRATE_PENDING),
+	/* @__PURE__ */ initializeIndependentHydrateComponent(),
 );
