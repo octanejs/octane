@@ -19,6 +19,7 @@
 import type { Read, View } from './contracts.js';
 import {
 	entryKey,
+	finished,
 	internals,
 	type DataStore,
 	type ReadHandle,
@@ -260,7 +261,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 	 */
 	const loading = (added: Page): Promise<void> =>
 		read.cancel && listeners.size > 0
-			? (internals.get(store)!.entries.get(added.key)?.inflight ?? Promise.resolve())
+			? finished(internals.get(store)!.entries.get(added.key)?.inflight)
 			: store.prefetch(read, added.input);
 
 	function loadMore(): Promise<void> {

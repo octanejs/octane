@@ -17,6 +17,7 @@
 import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { parse, type Entity, type Feed, type FeedChange, type FeedFrame } from './contracts.js';
 import {
+	canReceiveValue,
 	DataRetiredError,
 	entryKey,
 	internals,
@@ -209,9 +210,10 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 	if (store.retired) throw new DataRetiredError();
 	const {
 		entries,
-		inflight,
+		reloadPending,
 		holding,
 		persisted,
+		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		viewed,
@@ -223,10 +225,23 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 	const changed: Entry[] = [];
 	const names = new Set<string>();
 	const tags: string[] = [];
-	for (const change of changes) {
+	try {
+		for (const change of changes) apply(change);
+	} finally {
+		// A later malformed change must still release the reads displaced by earlier ones.
+		if (tags.length > 0) invalidate(tags, reload);
+		// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
+		if (names.size > 0) {
+			invalidateSeeds(names);
+			persisted?.invalidated([...names]);
+		}
+		finish(reload, changed, names);
+	}
+
+	function apply(change: FeedChange): void {
 		if ('invalidates' in change) {
 			tags.push(...change.invalidates);
-			continue;
+			return;
 		}
 		if ('read' in change) {
 			if ('view' in change.read) {
@@ -238,32 +253,23 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
-				rebase(entry, change.value, false, reload);
 				changed.push(entry);
+				rebase(entry, change.value, false, reload);
 			} else {
 				discardSeed(key);
 				persisted?.discard(key);
 			}
-			continue;
+			return;
 		}
 		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
 		names.add(entity.name);
 		if (viewed(entity, id, value ?? undefined)) record(entity, id, value, reload);
-		// A load in flight may predate the change, whether or not its value will select the record.
-		for (const entry of inflight)
-			if (entry.read.entities && (!entry.hasBase || entry.names.has(entity.name)))
-				reload.add(entry);
-		for (const entry of holding(entity, id)) if (!entry.inflight) edit(entry, entity, id, value);
+		reloadPending(entity.name, reload);
+		for (const entry of holding(entity, id))
+			if (canReceiveValue(entry)) edit(entry, entity, id, value);
 	}
-	if (tags.length > 0) store.invalidate(tags);
-	// A saved value of these records that is not in memory, and so not saved again now, is restored stale.
-	if (names.size > 0) {
-		invalidateSeeds(names);
-		persisted?.invalidated([...names]);
-	}
-	finish(reload, changed, names);
 
 	/** Put or remove the record in a read the server ordered, which views do not cover. */
 	function edit(entry: Entry, entity: Entity<any>, id: string, value: unknown): void {

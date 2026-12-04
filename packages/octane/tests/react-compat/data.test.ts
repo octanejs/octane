@@ -109,6 +109,24 @@ describe('octane/data/octane', () => {
 		expect(text(container, 'li span')).toBe('Tides');
 	});
 
+	it('resumes a suspended render from a publication while the old request stays pending', async () => {
+		const server = createServer();
+		const store = createDataStore({ transport: () => new Promise(() => {}) });
+		let mounted!: ReturnType<typeof mount>;
+		await run(() => {
+			mounted = mount(DataPage, { store, island: true });
+			dispose.push(
+				() => mounted.unmount(),
+				() => void store.dispose(),
+			);
+		});
+		expect(mounted.container.textContent).toContain('Octane loading');
+		await run(() => store.publish(todos, undefined, server.rows));
+		await settle();
+		expect(text(mounted.container, 'li span')).toBe('Tides');
+		expect(text(mounted.container, '[data-react-toggle]')).toBe('Complete');
+	});
+
 	it('shows a failed first load in @catch', async () => {
 		const page = setup(false, () => Promise.reject(new Error('offline')));
 		const container = await page.mount();

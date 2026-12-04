@@ -3,6 +3,7 @@
  * restart. Each test restarts by creating a second store over the same storage.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installTestClock } from 'octane/testing';
 import { createPersistence } from '../src/data/persist.js';
 import { loading } from '../src/data/store.js';
 import { IDBFactory } from 'fake-indexeddb';
@@ -18,7 +19,9 @@ import {
 	indexedDBStorage,
 	listen,
 	memoryStorage as createMemoryStorage,
+	pages,
 	read,
+	receive,
 	sharedOwner,
 	view,
 	write,
@@ -294,6 +297,439 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it('checks for readers after showing a stale restored value', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const before = createDataStore({ persist, transport: server(books()).transport });
+		await before.prefetch(count, undefined);
+		await before.dispose();
+		const transport = vi.fn(server([]).transport);
+		const store = createDataStore({ persist, transport });
+		try {
+			const handle = store.read({ ...count, keep: 0 });
+			const seen: number[] = [];
+			const stop = handle.subscribe(() => {
+				const value = handle.getSnapshot().value;
+				if (value === undefined) return;
+				seen.push(value);
+				stop();
+			});
+			await vi.waitFor(() => expect(seen).toEqual([3]));
+			expect(transport).not.toHaveBeenCalled();
+		} finally {
+			await store.dispose();
+		}
+	});
+
+	it.each([false, true])(
+		'handles a throwing restore selector (concurrent: %s)',
+		async (concurrent) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ persist, transport: server(books()).transport });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+			const live = Promise.withResolvers<DataReply>();
+			const transport = vi.fn(() => live.promise);
+			const store = createDataStore({ persist, transport });
+			const broken = new Error('broken selector');
+			const contract = {
+				...count,
+				...(concurrent ? { restore: 'concurrent' as const } : {}),
+				entities: vi.fn((value: number) => {
+					if (value === 3) throw broken;
+					return [];
+				}),
+			};
+			try {
+				const waiting = store.prefetch(contract, undefined);
+				if (concurrent) {
+					await vi.waitFor(() => expect(contract.entities).toHaveBeenCalledWith(3));
+					live.resolve({ ok: true, value: 2 });
+					await waiting;
+					expect(store.read(contract).getSnapshot().value).toBe(2);
+				} else {
+					await expect(waiting).rejects.toBe(broken);
+					expect(transport).not.toHaveBeenCalled();
+				}
+			} finally {
+				live.resolve({ ok: true, value: 2 });
+				await store.dispose();
+			}
+		},
+	);
+
+	it('keeps a displaced live error pending while a bundled answer validates', async () => {
+		const key = Promise.withResolvers<string>();
+		const release = Promise.withResolvers<void>();
+		const offline = new Error('offline');
+		const contract = {
+			...count,
+			tags: ['count'],
+			restore: 'concurrent' as const,
+			output: {
+				'~standard': {
+					...count.output['~standard'],
+					async validate(value: unknown) {
+						await release.promise;
+						return { value: Number(value) };
+					},
+				},
+			},
+		};
+		const change = write({ name: 'change', input: count.output, invalidates: ['count'] });
+		const store = createDataStore({
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			async transport(request) {
+				if (request.kind !== 'write') throw offline;
+				return {
+					ok: true,
+					value: null,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: 2 })),
+				};
+			},
+		});
+		try {
+			const handle = store.read(contract);
+			const seen: string[] = [];
+			handle.subscribe(() => seen.push(handle.getSnapshot().status));
+			await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
+			await store.write(change, 1);
+			expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error: offline });
+			release.resolve();
+			await store.prefetch(contract, undefined);
+			expect(handle.getSnapshot()).toMatchObject({ status: 'ready', value: 2, error: undefined });
+			expect(seen).not.toContain('error');
+		} finally {
+			key.resolve(KEY);
+			release.resolve();
+			await store.dispose();
+		}
+	});
+
+	it('discards a restore that predates the removal in a validating write reply', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const book = books()[0]!;
+		const before = createDataStore({ persist, transport: server([book]).transport });
+		await before.prefetch(shelf, undefined);
+		await before.dispose();
+
+		const restore = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<void>();
+		const validate = vi.fn(async (value: unknown) => {
+			const rows = value as Book[];
+			await (rows.length ? restore : reply).promise;
+			return { value: rows };
+		});
+		const list = {
+			...shelf,
+			tags: ['shelf'],
+			output: { '~standard': { ...bookList['~standard'], validate } },
+		};
+
+		const remove = write({
+			name: 'remove',
+			input: schema<{ id: string }>((v) => typeof v?.id === 'string'),
+			removes: Book,
+			invalidates: ['shelf'],
+		});
+		const store = createDataStore({
+			persist,
+			async transport(request) {
+				if (request.kind !== 'write') throw new Error('unexpected reload');
+				return {
+					ok: true,
+					value: null,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: [] })),
+				};
+			},
+		});
+		try {
+			const handle = store.read(list);
+			handle.subscribe(() => {});
+			await vi.waitFor(() => expect(validate.mock.calls[0]?.[0]).toEqual([book]));
+			await store.write(remove, { id: book.id });
+			await vi.waitFor(() => expect(validate.mock.calls[1]?.[0]).toEqual([]));
+			const pending = store.dehydrate();
+			restore.resolve();
+			await saved();
+			expect(handle.getSnapshot().status).toBe('pending');
+			expect(store.dehydrate()).toBe(pending);
+			reply.resolve();
+			await store.prefetch(list, undefined);
+			expect(handle.getSnapshot().value).toEqual([]);
+		} finally {
+			restore.resolve();
+			reply.resolve();
+			await store.dispose();
+		}
+	});
+
+	it.each([
+		{ reader: 'paused', storageFirst: true, cancel: false },
+		{ reader: 'paused', storageFirst: false, cancel: false },
+		{ reader: 'active', storageFirst: false, cancel: false },
+		{ reader: 'gone', storageFirst: true, cancel: true },
+	])(
+		'follows the result selected during a write and restore ($reader, storage first $storageFirst)',
+		async ({ reader, storageFirst, cancel }) => {
+			const key = Promise.withResolvers<string>();
+			const started = Promise.withResolvers<void>();
+			const reply = Promise.withResolvers<void>();
+			const contract = read({
+				name: 'count',
+				tags: ['count'],
+				...(reader === 'paused' ? { restore: 'concurrent' as const } : {}),
+				cancel,
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(value: unknown) {
+							if (value === 2) {
+								started.resolve();
+								await reply.promise;
+							}
+							return { value: Number(value) };
+						},
+					},
+				},
+			});
+			const change = write({ name: 'change', input: count.output, invalidates: ['count'] });
+			let first = true;
+			const store = createDataStore({
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+				async transport(request) {
+					if (request.kind !== 'write') {
+						if (!first) throw new Error('offline');
+						first = false;
+						return new Promise(() => {});
+					}
+					return {
+						ok: true,
+						value: null,
+						refreshed: request.refresh!.map((item) => ({ ...item, value: 2 })),
+					};
+				},
+			});
+			const handle = store.read(contract);
+			const stop = handle.subscribe(() => {});
+			const inspect = vi.fn(() => handle.getSnapshot());
+			const refresh = handle.refresh().then(inspect);
+			try {
+				await store.write(change, 1);
+				await started.promise;
+				stop();
+				const leave = handle.subscribe(() => {}, { fetch: reader !== 'paused' });
+				if (reader === 'gone') leave();
+				if (storageFirst) {
+					key.resolve(KEY);
+					await saved();
+					expect(inspect).not.toHaveBeenCalled();
+				}
+				reply.resolve();
+				expect(await refresh).toMatchObject({ value: 2, refreshing: false, error: undefined });
+				key.resolve(KEY);
+				await saved();
+				expect(handle.getSnapshot()).toMatchObject({
+					value: 2,
+					refreshing: false,
+					error: undefined,
+				});
+			} finally {
+				reply.resolve();
+				key.resolve(KEY);
+				await store.dispose();
+			}
+		},
+	);
+
+	it('waits for the restore and live read after a seeded page expires in transit', async () => {
+		const clock = installTestClock();
+		const brief = { ...count, expire: 60, fresh: Infinity, tags: ['books'] };
+		const rendering = createDataStore({ transport: server(books()).transport });
+		await rendering.publish(brief, undefined, 1);
+		const key = Promise.withResolvers<string>();
+		const reply = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>(async () => ({ ok: true, value: 3 }))
+			.mockImplementationOnce(() => new Promise(() => {}))
+			.mockImplementationOnce(() => reply.promise);
+		const store = createDataStore({
+			seed: rendering.dehydrate(),
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			transport,
+		});
+		try {
+			const list = pages(store, brief, undefined, { rows: (n) => [n], next: () => null });
+			list.subscribe(() => {});
+			const inspect = vi.fn(() => list.getSnapshot());
+			const refresh = list.refresh().then(inspect);
+			await clock.advance(0);
+			store.invalidate(['books']);
+			await clock.advance(90);
+			reply.resolve({ ok: true, value: 2 });
+			await clock.advance(0);
+			expect(inspect).not.toHaveBeenCalled();
+			key.resolve(KEY);
+			expect(await refresh).toMatchObject({
+				value: [3],
+				refreshing: false,
+				more: false,
+				error: undefined,
+			});
+		} finally {
+			key.resolve(KEY);
+			clock.uninstall();
+			await Promise.all([store.dispose(), rendering.dispose()]);
+		}
+	});
+
+	it.each(['cold', 'saved'])(
+		'keeps a feed value delivered while a write cancels a %s refresh',
+		async (initial) => {
+			const persist = initial === 'saved' ? cache(memoryStorage(), 'ada') : undefined;
+			const contract = { ...count, tags: ['count'], fresh: Infinity };
+			const change = write({ name: 'change', input: count.output, invalidates: ['count'] });
+			const started = Promise.withResolvers<void>();
+			let failure: unknown;
+			const store = createDataStore({
+				persist,
+				async transport(request, signal) {
+					if (request.kind === 'write')
+						return {
+							ok: true,
+							value: null,
+							refreshed: [{ name: contract.name, input: undefined, value: 4 }],
+						};
+					signal.addEventListener('abort', () => {
+						try {
+							receive(store, [{ read: contract, value: 2 }]);
+						} catch (error) {
+							failure = error;
+						}
+					});
+					started.resolve();
+					return new Promise<never>(() => {});
+				},
+			});
+			if (persist) {
+				await store.publish(contract, undefined, 1);
+				await saved();
+			}
+			const handle = store.read(contract);
+			const result = handle.refresh().then(() => handle.getSnapshot());
+			handle.subscribe(() => {});
+			await started.promise;
+			await store.write(change, 4);
+			expect(await result).toMatchObject({
+				status: 'ready',
+				value: 2,
+				refreshing: false,
+				error: undefined,
+			});
+			expect(failure).toBeUndefined();
+			await store.dispose();
+			if (!persist) return;
+
+			const reopened = createDataStore({
+				persist,
+				transport: async () => {
+					throw new Error('offline');
+				},
+			});
+			const next = reopened.read(contract);
+			next.subscribe(() => {}, { fetch: false });
+			await vi.waitFor(() => expect(next.getSnapshot()).toMatchObject({ value: 2, stale: false }));
+			await reopened.dispose();
+		},
+	);
+
+	it('saves staleness before an abort listener can start the replacement', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const contract = read({
+			name: 'count',
+			output: schema<number>((n) => typeof n === 'number' && n !== 3),
+			fresh: Infinity,
+		});
+		const started = Promise.withResolvers<void>();
+		const offline = new Error('offline');
+		const transport = vi
+			.fn<Transport>(async () => {
+				throw offline;
+			})
+			.mockImplementationOnce((_request, signal) => {
+				signal.addEventListener('abort', () => handle.subscribe(() => {}));
+				started.resolve();
+				return new Promise(() => {});
+			});
+		const store = createDataStore({ persist, transport });
+		const handle = store.read(contract);
+		await store.publish(contract, undefined, 1);
+		handle.subscribe(() => {});
+		await saved();
+		// A refused publication starts a retry without changing the saved copy.
+		await expect(store.publish(contract, undefined, 3)).rejects.toThrow();
+		await started.promise;
+		await handle.refresh();
+		expect(handle.getSnapshot()).toMatchObject({ value: 1, stale: true, error: offline });
+		await store.dispose();
+
+		const reopened = createDataStore({ persist, transport: async () => ({ ok: true, value: 2 }) });
+		const next = reopened.read(contract);
+		next.subscribe(() => {});
+		await vi.waitFor(() => expect(next.getSnapshot().value).toBe(2));
+		await reopened.dispose();
+	});
+
+	it('saves a new feed value delivered while cancelling a forgotten read', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const started = Promise.withResolvers<void>();
+		const store = createDataStore({
+			persist,
+			transport(_request, signal) {
+				signal.addEventListener('abort', () => receive(store, [{ read: count, value: 2 }]));
+				started.resolve();
+				return new Promise(() => {});
+			},
+		});
+		await store.publish(count, undefined, 1);
+		await saved();
+		const handle = store.read(count);
+		const refresh = handle.refresh();
+		await started.promise;
+		await store.forget(count, undefined);
+		await refresh;
+		expect(handle.getSnapshot().value).toBe(2);
+		await store.dispose();
+
+		const reopened = createDataStore({
+			persist,
+			transport: async () => {
+				throw new Error('offline');
+			},
+		});
+		const next = reopened.read(count);
+		next.subscribe(() => {}, { fetch: false });
+		await vi.waitFor(() => expect(next.getSnapshot().value).toBe(2));
+		await reopened.dispose();
+	});
+
+	it('replaces a refresh after a cache miss even if its request never answers', async () => {
+		const started = Promise.withResolvers<void>();
+		const transport = vi
+			.fn<Transport>(async () => ({ ok: true, value: 2 }))
+			.mockImplementationOnce(() => {
+				started.resolve();
+				return new Promise(() => {});
+			});
+		const store = createDataStore({ transport, persist: cache(memoryStorage(), 'ada') });
+		const handle = store.read(count);
+		const first = handle.refresh();
+		await started.promise;
+		await Promise.all([first, handle.refresh()]);
+		expect(handle.getSnapshot()).toMatchObject({ value: 2, refreshing: false });
+		await store.dispose();
+	});
+
 	it('can restore a cached value while a required live read is already running', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
@@ -424,17 +860,19 @@ describe('octane/data persistent cache', () => {
 		});
 		const handle = store.read(contract);
 		const stop = handle.subscribe(() => {});
+		const refresh = handle.refresh();
 		const waiting = loading(store, handle);
 		let settled = false;
 		void waiting.then(() => (settled = true));
-		await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
-		expect(handle.getSnapshot().status).toBe('pending');
+		await refresh;
+		expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error: offline });
 		expect(loading(store, handle)).toBe(waiting);
 		expect(settled).toBe(false);
+		const joined = store.prefetch(contract, undefined).then(() => handle.getSnapshot());
 		stop();
 		key.resolve(KEY);
 		await waiting;
-		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
+		expect((await joined).value).toEqual(books());
 		expect(handle.getSnapshot()).toMatchObject({
 			status: 'ready',
 			error: offline,
@@ -468,6 +906,42 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 	});
 
+	it('starts the next page again when only a paused reader kept its restore', async () => {
+		const page = read({
+			name: 'page',
+			input: count.output,
+			output: count.output,
+			restore: 'concurrent',
+			cancel: true,
+			fresh: Infinity,
+		});
+		const key = Promise.withResolvers<string>();
+		const transport = vi
+			.fn<Transport>(async () => ({ ok: true, value: 2 }))
+			.mockImplementationOnce(() => new Promise(() => {}));
+		const store = createDataStore({
+			transport,
+			persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+		});
+		try {
+			await store.publish(page, 1, 1);
+			const list = pages(store, page, 1, { rows: (n) => [n], next: (n) => (n === 1 ? 2 : null) });
+			const stop = list.subscribe(() => {});
+			store.read(page, 2).subscribe(() => {}, { fetch: false });
+			void list.loadMore();
+			await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+			stop();
+			expect(transport.mock.calls[0]![1].aborted).toBe(true);
+			const next = list.loadMore();
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+			await next;
+			expect(list.getSnapshot().value).toEqual([1, 2]);
+		} finally {
+			key.resolve(KEY);
+			await store.dispose();
+		}
+	});
+
 	it('retries live refresh without dropping a concurrent restore after failure', async () => {
 		const storage = memoryStorage();
 		const before = createDataStore({
@@ -478,7 +952,11 @@ describe('octane/data persistent cache', () => {
 		await before.dispose();
 		const key = Promise.withResolvers<string>();
 		const offline = new Error('offline');
-		const transport = vi.fn<Transport>(() => Promise.reject(offline));
+		const live = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>(() => Promise.reject(offline))
+			.mockRejectedValueOnce(offline)
+			.mockImplementationOnce(() => live.promise);
 		const contract = read({ name: shelf.name, output: shelf.output, restore: 'concurrent' });
 		const store = createDataStore({
 			transport,
@@ -488,10 +966,19 @@ describe('octane/data persistent cache', () => {
 		const stop = handle.subscribe(() => {});
 		await vi.waitFor(() => expect(handle.getSnapshot().error).toBe(offline));
 		const retry = handle.refresh();
-		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+		// A suspending reader must still wait for storage while the retry runs.
+		expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error: offline });
 		key.resolve(KEY);
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({
+				status: 'ready',
+				value: books(),
+				refreshing: true,
+				error: offline,
+			}),
+		);
+		live.reject(offline);
 		await retry;
-		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
 		expect(handle.getSnapshot().error).toBe(offline);
 		expect(handle.getSnapshot().stale).toBe(true);
 		stop();
@@ -536,12 +1023,11 @@ describe('octane/data persistent cache', () => {
 		const retry = handle.refresh();
 		expect(handle.refresh()).toBe(retry);
 		const next = loading(store, handle);
-		expect(next).not.toBe(old);
-		await old;
+		expect(next).toBe(old);
 		stop();
 		live.resolve({ ok: true, value: [] });
 		await retry;
-		await next;
+		await old;
 		expect(handle.getSnapshot().value).toEqual([]);
 		expect(transport).toHaveBeenCalledTimes(2);
 		key.resolve(KEY);

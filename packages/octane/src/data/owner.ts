@@ -55,9 +55,11 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import {
+	canReceiveValue,
 	createDataStore,
 	DataRetiredError,
 	entryKey,
+	finished,
 	internals,
 	requestTimes,
 	ownerValidated,
@@ -1527,27 +1529,28 @@ export function createReplica(
 	 * here; offer this one back if it loaded later.
 	 */
 	async function offered({ name, input, value, at, validated }: Offer) {
-		const key = entryKey(name, input);
-		let entry = inner.wireEntry(key);
-		// A load under way may finish older than the offer: judge the offer once it lands.
-		if (entry?.inflight) {
-			await entry.inflight;
-			entry = inner.wireEntry(key);
-		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
-		if (at < entry.fetchedAt) return offer(entry);
-		let parsed: unknown = value;
-		if (!validated) {
+		const entry = inner.wireEntry(entryKey(name, input));
+		if (!entry) return;
+		// Check again after either wait. A newer answer may now be ours to offer back.
+		for (;;) {
+			if (store.retired || inner.entries.get(entry.key) !== entry) return;
+			if (!canReceiveValue(entry, at)) {
+				await finished(entry.inflight);
+				continue;
+			}
+			if (!entry.hasBase && !entry.inflight) return;
+			if (at < entry.fetchedAt) return offer(entry);
+			if (at === entry.fetchedAt) return;
+			if (validated) break;
 			try {
-				parsed = await parse(entry.read.output, value);
+				value = await parse(entry.read.output, value);
 			} catch {
 				return;
 			}
+			validated = true;
 		}
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= entry.fetchedAt) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
+		inner.rebase(entry, value, false, reload, Math.max(0, hostDateNow() - at));
 		inner.finish(reload, [entry], entry.names);
 	}
 
@@ -1565,7 +1568,7 @@ export function createReplica(
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
 		const older = () => entry!.hasBase && at < entry!.fetchedAt;
-		if (!entry || entry.inflight || store.retired || older()) return;
+		if (!entry || !canReceiveValue(entry, at) || store.retired || older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -1575,7 +1578,12 @@ export function createReplica(
 			}
 		}
 		// Another value or offer may have landed while this one was validated.
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry || older())
+		if (
+			store.retired ||
+			!canReceiveValue(entry, at) ||
+			inner.entries.get(entry.key) !== entry ||
+			older()
+		)
 			return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);

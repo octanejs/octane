@@ -96,6 +96,22 @@ async function observed<T>(handle: ReadHandle<T>): Promise<() => T> {
 const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
+/** Hold the bundled list while allowing other titles, including page seeds, to validate. */
+function holdReef() {
+	const release = Promise.withResolvers<void>();
+	const output: StandardSchema<unknown, TodoItem[]> = {
+		'~standard': {
+			version: 1,
+			vendor: 'test',
+			validate(raw) {
+				const value = raw as TodoItem[];
+				return value[0]!.title === 'Reef' ? release.promise.then(() => ({ value })) : { value };
+			},
+		},
+	};
+	return { output, release: release.resolve };
+}
+
 describe('octane/data owner and replicas', () => {
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
@@ -115,6 +131,33 @@ describe('octane/data owner and replicas', () => {
 		expect(one()[0]!.title).toBe('Atoll');
 		await vi.waitFor(() => expect(two()[0]!.title).toBe('Atoll'));
 		expect(server.log).toEqual(['list', 'list']);
+	});
+
+	it('keeps a newer value from another tab while validating a write’s bundled read', async () => {
+		const server = createServer();
+		const { output, release } = holdReef();
+		const slow = { ...todos, output, fresh: Infinity };
+		const [first, second] = tabs(server.transport, 2);
+		const one = await observed(first!.read(slow));
+		server.rows[0]!.title = 'Atoll';
+		const two = await observed(second!.read(todos));
+		// Both tabs have received the initial loads before the write starts.
+		await vi.waitFor(() => expect(one()[0]!.title).toBe('Atoll'));
+		try {
+			server.rows[0]!.title = 'Reef';
+			await first!.write(setDone, { id: 'a', done: true });
+			await vi.waitFor(() => expect(two()[0]!.title).toBe('Reef'));
+			const waiting = first!.prefetch(slow, undefined);
+			server.rows[0]!.title = 'Lagoon';
+			await second!.read(todos).refresh();
+			await vi.waitFor(() => expect(one()[0]!.title).toBe('Lagoon'));
+			await waiting;
+		} finally {
+			release();
+		}
+		await new Promise<void>((resolve) => postHostTask(resolve));
+		expect(one()[0]!.title).toBe('Lagoon');
+		expect(two()[0]!.title).toBe('Lagoon');
 	});
 
 	it.each([
@@ -288,13 +331,21 @@ describe('octane/data owner and replicas', () => {
 			entities: (todos) => Todo.from(todos),
 			fresh: 60_000,
 		});
-		const options = { ...replicaOptions, contracts: [...contracts, list] };
+		const delivered = read({
+			name: 'delivered',
+			output: schema<boolean>((value) => typeof value === 'boolean'),
+		});
+		const options = { ...replicaOptions, contracts: [...contracts, list, delivered] };
+		const seededList = (title: string, age: number) => ({
+			name: list.name,
+			input: undefined,
+			age,
+			value: [{ id: 'a', title, done: false }],
+		});
 		/** A page's seed: the server render's todo list, loaded `age` milliseconds before it. */
 		const seedOf = (title: string, age: number, cursor?: string) =>
 			devalue.stringify({
-				reads: [
-					{ name: list.name, input: undefined, age, value: [{ id: 'a', title, done: false }] },
-				],
+				reads: [seededList(title, age)],
 				cursors: cursor === undefined ? [] : [[todoChanges.name + '\nundefined', cursor]],
 			});
 		function connect(owner: DataOwner, seed?: string) {
@@ -308,6 +359,60 @@ describe('octane/data owner and replicas', () => {
 			});
 			return store;
 		}
+
+		it.each([
+			['a newer seed during validation', 5_000, false, 'Lagoon'],
+			['an older seed during validation', 20_000, false, 'Reef'],
+			['a newer seed after validation', 5_000, true, 'Lagoon'],
+		] as const)(
+			'shares the latest value when a tab offers %s',
+			async (_, age, validated, expected) => {
+				const server = createServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const { output, release } = holdReef();
+				const slow = { ...list, output };
+				const start = Date.now();
+				const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+				try {
+					const first = connect(owner, seedOf('Tides', 40_000));
+					await first.publish(delivered, undefined, false);
+					const one = await observed(first.read(slow));
+					server.rows[0]!.title = 'Reef';
+					await first.write(setDone, { id: 'a', done: true });
+					const waiting = first.prefetch(slow, undefined).then(() => one()[0]!.title);
+					// Both seeds follow the initial list. Only the five-second-old seed follows the write.
+					clock.mockReturnValue(start + 10_000);
+					if (validated) {
+						release();
+						await waiting;
+					}
+					const second = connect(
+						owner,
+						devalue.stringify({
+							reads: [
+								seededList('Lagoon', age),
+								{ name: delivered.name, input: undefined, age: 0, value: true },
+							],
+							cursors: [],
+						}),
+					);
+					const two = await observed(second.read(list));
+					// The second seed reaches the first tab after the list, even if the list must wait.
+					second.read(delivered);
+					await vi.waitFor(() => expect(first.read(delivered).getSnapshot().value).toBe(true));
+					if (expected === 'Lagoon') await vi.waitFor(() => expect(one()[0]!.title).toBe(expected));
+					release();
+					expect(await waiting).toBe(validated ? 'Reef' : expected);
+					await new Promise<void>((resolve) => postHostTask(resolve));
+					await vi.waitFor(() =>
+						expect([one()[0]!.title, two()[0]!.title]).toEqual([expected, expected]),
+					);
+				} finally {
+					release();
+					clock.mockRestore();
+				}
+			},
+		);
 
 		it.each([
 			['newer than', 'Lagoon', 0, ['Lagoon', 'Lagoon']],

@@ -8,6 +8,9 @@
  *   A paused subscriber observes the same entry and can restore it from storage.
  * - A write is sent once. A transport failure after dispatch leaves the write
  *   uncertain, with its edit still shown, until `settle` names the outcome.
+ * - Readers wait on the entry across attempts. A saved value can wake a first
+ *   reader while a refresh still waits for the live result. Commit all snapshots
+ *   before calling subscribers or cancelling displaced requests.
  * - Only a reply for the entry's current attempt, in a store that has not been
  *   retired, can change confirmed state.
  * - A preview belongs to the attempt that sent it. It shows only where the read
@@ -246,13 +249,14 @@ export interface StoreInternals {
 	readonly persisted: Persistence | null;
 	/** Each feed's position when the server render that seeded this store began. */
 	readonly seeded: ReadonlyMap<string, string>;
-	/** A feed changed an entity or replaced a particular read before its seed was adopted. */
+	/** Collect reads affected by a feed's tags for the same commit as its edits. */
+	invalidate(tags: readonly string[], reload: Set<Entry>): void;
 	invalidateSeeds(tags: Iterable<string>): void;
 	discardSeed(key: string): void;
 	readonly entries: ReadonlyMap<string, Entry>;
-	/** The reads with a load, restore or publish in flight. */
-	readonly inflight: ReadonlySet<Entry>;
-	/** The reads, other than views, whose confirmed value selects the record `id`. */
+	/** Collect reads a partial feed edit can overtake. */
+	reloadPending(name: string, reload: Set<Entry>): void;
+	/** Snapshot the readers before editing any of them changes the index. */
 	holding(entity: Entity<any>, id: string): Entry[];
 	/** Whether a view holds the record `id`, or would show `value` or move its rows for it. */
 	viewed(entity: Entity<any>, id: string, value?: unknown): boolean;
@@ -305,7 +309,7 @@ export interface StoreInternals {
 	onSettle(notify: (id: string, confirmed: boolean, value: unknown) => void): void;
 	/** Show every read as pending, or show them again. */
 	fence(on: boolean): void;
-	/** What a suspending reader of one of this store's handles waits on. */
+	/** A suspended reader can use a saved value. */
 	loading(handle: ReadHandle<unknown>): Promise<void>;
 	/**
 	 * Reload `reload`, then notify the readers of `changed` and of every read a changed record
@@ -340,7 +344,7 @@ interface Span {
 	 * Whether the span has already been reloaded once for rows or related records it lacks, so
 	 * a list that shrank cannot loop.
 	 */
-	reloaded: boolean;
+	reloaded: boolean | 'scheduled';
 	/** Whether the view's last evaluation found rows past its window, or the span goes on past its rows. */
 	more: boolean;
 	/**
@@ -362,12 +366,65 @@ interface StoredRecord {
 	readonly seq: number;
 }
 
-interface Startup {
-	readonly promise: Promise<void>;
-	readonly wake: () => void;
-	pending: boolean;
-	live: boolean;
-	restored: boolean;
+type Failure = { error: unknown };
+
+interface BundledRead {
+	readonly receivedAt: number;
+	recheck: boolean;
+}
+
+interface DisplacedRead {
+	entry: Entry;
+	read: PendingRead;
+	ready: ReturnType<typeof waiter> | null;
+	finished: ReturnType<typeof waiter> | null;
+}
+
+/** A read outlives the attempts that supply it. Allocate only the promises callers use. */
+interface PendingRead {
+	work:
+		| 'cache'
+		| 'restore'
+		| 'live'
+		| 'concurrent'
+		| 'failed'
+		| 'expiry'
+		| 'publish'
+		| BundledRead
+		| null;
+	pinned: boolean;
+	/** A nested commit must leave the decision to the outer callback that started it. */
+	commits: number;
+	/** The background commit that must report any error to its original callers. */
+	notifying: DisplacedRead[] | null;
+	ready: ReturnType<typeof waiter> | null;
+	finished: ReturnType<typeof waiter> | null;
+}
+
+function validatingWrite(work: PendingRead['work'] | undefined): work is BundledRead {
+	return work != null && typeof work === 'object';
+}
+
+/** @internal A newer value may displace a bundled write still being checked, but not a load. */
+export function canReceiveValue(entry: Entry, at = Infinity): boolean {
+	const work = entry.inflight?.work;
+	return !work || (validatingWrite(work) && at >= work.receivedAt);
+}
+
+function waiter() {
+	let resolve!: (next?: Promise<void>) => void;
+	let reject!: (error: unknown) => void;
+	const promise = new Promise<void>((done, fail) => {
+		resolve = done;
+		reject = fail;
+	});
+	return { promise, resolve, reject };
+}
+
+/** @internal Wait for the result even if storage supplies a value first. */
+export function finished(read: PendingRead | null | undefined): Promise<void> {
+	if (!read) return Promise.resolve();
+	return (read.finished ??= waiter()).promise;
 }
 
 /** @internal */
@@ -395,21 +452,17 @@ export interface Entry {
 	/** Whether an observer has seen `base`. A value loaded for a reader that had not mounted yet is not reloaded when it mounts. */
 	served: boolean;
 	attempt: number;
-	inflight: Promise<void> | null;
+	inflight: PendingRead | null;
 	abort: AbortController | null;
 	keepTimer: unknown | undefined;
 	expireTimer: unknown | undefined;
 	/** The newest provisional value of the load in flight. */
 	preview: { readonly value: unknown } | null;
-	/** The load a `prefetch` or a `refresh` waits on, which a read that cancels then leaves running. */
-	wanted: Promise<void> | null;
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
 	/** A promise identifies the current restore, including when a live reader joins it. */
 	storage: 'unchecked' | 'checked' | Promise<void>;
-	/** A concurrent first read waits for availability while refresh still joins its live request. */
-	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
 	projected: { base: unknown; parts: Map<unknown, unknown>; value: unknown } | null;
 	/** For a view with relations, the keys of `joining` it is listed under. */
@@ -694,6 +747,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	/** Each joined row's own record, so a row made of the same objects is shown again as it is. */
 	const joinedFrom = new WeakMap<object, unknown>();
 	const inflight = new Set<Entry>();
+	/** Abort listeners can call back into the store. Run them after the whole change is visible. */
+	let cancelled: AbortController[] | undefined;
 	/** Reads a change to a shared record or an edit has reached, until `commitReached` commits them. */
 	const reached = new Set<Entry>();
 	/** The store sequence of the last change `finish` applied to each entity. */
@@ -990,14 +1045,41 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		return attempt;
 	}
 
-	function fly(entry: Entry, done: Promise<void> | null): void {
-		entry.inflight = done;
-		if (done) {
-			inflight.add(entry);
-			// A load, restore or publish in flight is demand: retention restarts when it lands.
-			clearHostTimeout(entry.keepTimer);
-			entry.keepTimer = undefined;
-		} else inflight.delete(entry);
+	function pending(entry: Entry): PendingRead {
+		if (entry.inflight) return entry.inflight;
+		clearHostTimeout(entry.keepTimer);
+		entry.keepTimer = undefined;
+		inflight.add(entry);
+		return (entry.inflight = {
+			work: null,
+			pinned: false,
+			commits: 0,
+			notifying: null,
+			ready: null,
+			finished: null,
+		});
+	}
+
+	function displace(entry: Entry, read: PendingRead): void {
+		if (!read.notifying) return;
+		read.notifying.push({ entry, read, ready: read.ready, finished: read.finished });
+		read.notifying = null;
+		read.ready = read.finished = null;
+	}
+
+	function release(entry: Entry, failure?: Failure): void {
+		const read = entry.inflight;
+		if (!read) return;
+		entry.inflight = null;
+		inflight.delete(entry);
+		displace(entry, read);
+		if (failure) {
+			read.ready?.reject(failure.error);
+			read.finished?.reject(failure.error);
+		} else {
+			read.ready?.resolve();
+			read.finished?.resolve();
+		}
 	}
 
 	/** Delete a record a confirmed write removed; views that counted it above their span reload. */
@@ -1135,12 +1217,20 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		}
 		// A reload cannot fill the window, or bring a record an edit points at, until the server
 		// has the edits; each one that settles evaluates the view again.
-		if ((short || unasked) && !unsettled && !span.reloaded) {
-			span.reloaded = true;
+		// A bundled answer already supplies the replacement window once validation finishes.
+		if (
+			(short || unasked) &&
+			!unsettled &&
+			!span.reloaded &&
+			!validatingWrite(entry.inflight?.work)
+		) {
+			span.reloaded = 'scheduled';
 			// Not inside the render that asked for the snapshot.
 			queueMicrotask(() => {
 				if (!retired && entry.span === span && entries.get(entry.key) === entry) {
+					span.reloaded = true;
 					invalidateEntry(entry);
+					touch(entry);
 				}
 			});
 		}
@@ -1222,13 +1312,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
 		// A confirmed value is never replaced by a provisional one.
 		const preview = !usable && entry.preview !== null;
+		const work = entry.inflight?.work;
 		return {
-			status:
-				usable || preview
-					? 'ready'
-					: entry.error === undefined || entry.startup?.pending
-						? 'pending'
-						: 'error',
+			status: usable || preview ? 'ready' : entry.error === undefined || work ? 'pending' : 'error',
 			value: usable
 				? entry.span
 					? evaluate(entry)
@@ -1237,7 +1323,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					? entry.preview!.value
 					: undefined,
 			error: entry.error,
-			refreshing: usable && entry.inflight !== null,
+			// Validating a bundled write can continue a visible refresh, but does not start one.
+			refreshing: usable && (validatingWrite(work) ? !!entry.snapshot?.refreshing : !!work),
 			stale: usable && isStale(entry),
 			// After `value`, whose evaluation sets it.
 			more: usable && entry.span !== null && entry.span.more,
@@ -1245,17 +1332,29 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		};
 	}
 
-	/** Recompute an entry's snapshot and notify its observers only when it changed. */
 	/**
 	 * Recompute snapshots, then notify the readers of those that changed. Every
 	 * snapshot is current before any reader runs, so a reader of one view never
 	 * sees another mid-change.
 	 */
-	function commit(changed: Iterable<Entry>): void {
+	function commit(
+		changed: readonly Entry[] | ReadonlySet<Entry>,
+		background = false,
+		failure?: Failure,
+	): void {
 		const notify: Entry[] = [];
+		const displaced: DisplacedRead[] | null = background ? [] : null;
 		for (const entry of changed) {
+			const read = entry.inflight;
+			if (read && read.commits++ === 0) read.notifying = displaced;
 			const previous = entry.snapshot;
-			const next = buildSnapshot(entry);
+			let next: ReadSnapshot<any>;
+			try {
+				next = buildSnapshot(entry);
+			} catch (error) {
+				failure ??= { error };
+				continue;
+			}
 			if (
 				previous !== null &&
 				previous.status === next.status &&
@@ -1271,7 +1370,63 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			entry.snapshot = next;
 			notify.push(entry);
 		}
-		for (const entry of notify) for (const reader of [...entry.subscribers]) reader();
+		const aborts = cancelled;
+		cancelled = undefined;
+		try {
+			if (aborts) for (const abort of aborts) abort.abort();
+			for (const entry of notify) {
+				if (entry.subscribers.size === 0) continue;
+				for (const reader of [...entry.subscribers]) reader();
+			}
+		} catch (error) {
+			failure ??= { error };
+		}
+		let reported = false;
+		// A callback can replace or forget the read, then throw. Only the original
+		// callers receive that error. On success they follow any replacement.
+		if (displaced) {
+			for (const { entry, read, ready, finished } of displaced) {
+				if (failure) {
+					if (ready || finished) reported = true;
+					ready?.reject(failure.error);
+					finished?.reject(failure.error);
+				} else if (entry.inflight !== read) {
+					ready?.resolve();
+					finished?.resolve();
+				} else {
+					if (read.ready) ready?.resolve(read.ready.promise);
+					else read.ready = ready;
+					if (read.finished) finished?.resolve(read.finished.promise);
+					else read.finished = finished;
+				}
+			}
+		}
+		// A callback or the view evaluation above can request more work for this read.
+		for (const entry of changed) {
+			const read = entry.inflight;
+			if (!read || !read.commits) continue;
+			read.commits--;
+			if (read.commits) continue;
+			const issue = background && !read.notifying ? undefined : failure;
+			read.notifying = null;
+			if (!read.work && entry.span?.reloaded !== 'scheduled') {
+				if (issue && (read.ready || read.finished)) reported = true;
+				release(entry, issue);
+				idle(entry);
+			} else if (read.work === 'failed' && read.finished) {
+				// Report the live failure now. A suspended reader can still use a saved fallback.
+				if (issue) {
+					reported = true;
+					read.finished.reject(issue.error);
+				} else read.finished.resolve();
+				read.finished = null;
+			} else if (read.ready && entry.snapshot?.status === 'ready' && !entry.snapshot.preview) {
+				read.ready.resolve();
+				read.ready = null;
+			}
+		}
+		// A background producer has no caller of its own. Report a commit exception once.
+		if (failure && !(background && reported)) throw failure.error;
 	}
 
 	function touch(entry: Entry): void {
@@ -1283,11 +1438,15 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	 * while a component renders commits its own read alone: the reads a seed adopted in that
 	 * render reached wait for the next change that settles, as the render's own state does.
 	 */
-	function commitReached(changed: Iterable<Entry> = EMPTY as Entry[]): void {
+	function commitReached(
+		changed: Iterable<Entry> = EMPTY as Entry[],
+		background = false,
+		failure?: Failure,
+	): void {
 		const all = new Set(changed);
 		for (const entry of reached) all.add(entry);
 		reached.clear();
-		commit(all);
+		commit(all, background, failure);
 	}
 
 	/** Commit the reads `operation`'s edit shows in, after it was added, removed or settled. */
@@ -1297,7 +1456,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	}
 
 	function reloadAll(reload: Set<Entry>): void {
-		for (const entry of reload) if (entries.get(entry.key) === entry) invalidateEntry(entry);
+		for (const entry of reload) {
+			if (entries.get(entry.key) !== entry) continue;
+			invalidateEntry(entry);
+			reached.add(entry);
+		}
 	}
 
 	/** Drop the confirmed value, so every later reader loads a new one. */
@@ -1317,13 +1480,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	/** Start the retention clock for an entry nothing observes. */
 	function idle(entry: Entry): void {
 		// A load in flight is demand: retention starts when it lands.
-		if (
-			entry.subscribers.size > 0 ||
-			entry.inflight ||
-			entry.startup?.pending ||
-			entry.keepTimer !== undefined
-		)
-			return;
+		if (entry.subscribers.size > 0 || entry.inflight || entry.keepTimer !== undefined) return;
 		// A timer that long would fire at once: a value kept that long is kept for the session.
 		if (entry.read.keep >= 2 ** 31) return;
 		entry.keepTimer = setHostTimeout(() => {
@@ -1349,12 +1506,32 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	function collect(): void {
 		operations = operations.filter((operation) => {
 			if (operation.status !== 'confirmed') return true;
-			const name = operation.write.effect!.entity.name;
+			const { effect } = operation.write;
+			if (!effect) return false;
+			const name = effect.entity.name;
 			for (const entry of entries.values()) {
 				if (entry.hasBase && entry.names.has(name) && shows(operation, entry)) return true;
 			}
 			return false;
 		});
+	}
+
+	/** A selector can throw after validation. Still finish this read and its siblings together. */
+	function accept(
+		entry: Entry,
+		value: unknown,
+		startedSeq: number,
+		age = 0,
+		requestedAt?: number,
+		reload?: Set<Entry>,
+	): Failure | undefined {
+		try {
+			adopt(entry, value, startedSeq, age, reload);
+			entry.requestedAt = requestedAt;
+			save(entry);
+		} catch (error) {
+			return { error };
+		}
 	}
 
 	/** `reload` collects views that a change to shared records left unable to place their rows. */
@@ -1443,16 +1620,18 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		entry.stale = false;
 		entry.served = entry.subscribers.size > 0;
 		entry.error = undefined;
-		// A mounted reader must stop seeing the value at `expire`, not at its next change.
 		clearHostTimeout(entry.expireTimer);
-		if (entry.read.expire < 2 ** 31) {
-			entry.expireTimer = setHostTimeout(() => {
-				forget(entry);
-				if (hasDemand(entry)) void load(entry);
-				touch(entry);
-			}, entry.read.expire - age);
-		}
+		if (entry.read.expire < 2 ** 31) scheduleExpiry(entry, entry.read.expire - age);
 		collect();
+	}
+
+	function scheduleExpiry(entry: Entry, delay: number): void {
+		entry.expireTimer = setHostTimeout(() => {
+			forget(entry);
+			if (entry.inflight?.work === 'expiry') entry.inflight.work = null;
+			if (hasDemand(entry)) load(entry);
+			touch(entry);
+		}, delay);
 	}
 
 	function invalidateSeeds(tags: Iterable<string>): void {
@@ -1519,7 +1698,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		save(entry);
 		seededHere?.(entry, entryKey(entry.read.name, wireInput(entry)));
 		// A seed is adopted while a render asks for its read.
-		if (reload.size > 0) queueMicrotask(() => !retired && reloadAll(reload));
+		if (reload.size > 0)
+			queueMicrotask(() => {
+				if (retired) return;
+				reloadAll(reload);
+				commitReached();
+			});
 	}
 
 	/**
@@ -1544,18 +1728,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		return entry.subscribers.size > entry.paused;
 	}
 
-	/** Whether a cancellable load has lost its last fetching subscriber and waiter. */
-	function unwanted(entry: Entry): boolean {
-		const waiting = entry.inflight ?? (entry.startup?.pending ? entry.startup.promise : null);
-		return entry.read.cancel && !hasDemand(entry) && waiting !== null && entry.wanted !== waiting;
-	}
-
 	/**
 	 * Start an entry from persistent storage, as from a seed. A fresh value
 	 * needs no load; a stale one shows while its load runs.
 	 */
 	function restoreValue(entry: Entry): Promise<void> {
-		if (typeof entry.storage === 'object') return entry.storage;
 		const current = () =>
 			!retired && entries.get(entry.key) === entry && entry.storage === disk && !entry.hasBase;
 		const disk = persisted!.restore(entry.key, persistedRead(entry.read)).then(async (stored) => {
@@ -1589,7 +1766,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			}
 			// A concurrent contract still owes its first live read when fetching resumes.
 			entry.stale =
-				stale || stored.stale || (entry.read.restore === 'concurrent' && restoringCache(entry));
+				stale ||
+				stored.stale ||
+				(entry.read.restore === 'concurrent' && entry.inflight?.work === 'cache');
 			// The saved contract may have used different tags, so its durable tag
 			// marks need not describe an invalidation of the current contract.
 			if (stale && !stored.stale) persisted!.mark(entry.key);
@@ -1603,13 +1782,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		return !!persisted && !entry.hasBase && entry.storage === 'unchecked' && entry.read.persist;
 	}
 
-	/** Storage alone is in flight. A live reader can take over and share the same restore. */
-	function restoringCache(entry: Entry): boolean {
-		return entry.inflight === entry.storage;
-	}
-
 	function restoreCached(entry: Entry): void {
-		if (entry.paused && !entry.inflight && needsStorage(entry)) void restore(entry, false);
+		if (entry.paused && !entry.inflight?.work && needsStorage(entry)) {
+			pending(entry).work = 'cache';
+			restore(entry);
+		}
 	}
 
 	function subscribePaused(entry: Entry, notify: () => void): () => void {
@@ -1626,68 +1803,54 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		};
 	}
 
-	function restore(entry: Entry, fetch = true): Promise<void> {
-		const attempt = entry.attempt;
+	/** Storage can supply the first value, or a fallback if a concurrent live read failed. */
+	function restore(entry: Entry): void {
+		if (typeof entry.storage === 'object') return;
 		const disk = restoreValue(entry);
-		const done = disk.then(() => {
-			if (retired || entry.inflight !== flight) return;
+		const restored = (failure?: Failure) => {
+			if (retired || entry.storage !== disk) return;
 			entry.storage = 'checked';
-			const pinned = entry.wanted === done;
-			const dropped = unwanted(entry);
-			fly(entry, null);
-			commitReached([entry]);
-			if (retired || entry.attempt !== attempt) return;
-			if (fetch && !entry.hasBase && !dropped) {
-				const loading = load(entry);
-				// A caller that waited on the restore waits on the load it led to.
-				if (pinned) entry.wanted = loading;
-				return loading;
+			const read = entry.inflight!;
+			const work = read.work;
+			// A concurrent live request can still supply the value if applying the saved one failed.
+			if (work === 'concurrent') {
+				commitReached([entry], true);
+				return;
 			}
-			if (hasDemand(entry) && isStale(entry)) void load(entry);
-			else idle(entry);
-		});
-		const flight = fetch ? done : disk;
-		fly(entry, flight);
-		touch(entry);
-		return flight;
+			read.work = null;
+			if (failure) entry.error = failure.error;
+			const fetch = !failure && work !== 'failed';
+			const requested = work === 'restore' && (!entry.read.cancel || read.pinned);
+			if (fetch && !entry.hasBase && (requested || hasDemand(entry))) load(entry);
+			const attempt = entry.attempt;
+			commitReached([entry], true, read.ready || read.finished ? failure : undefined);
+			// Showing a saved value can satisfy the last reader or start another attempt.
+			if (!fetch || retired || entry.attempt !== attempt) return;
+			if (entry.hasBase && hasDemand(entry) && isStale(entry) && load(entry)) touch(entry);
+		};
+		void disk.then(
+			() => restored(),
+			(error) => restored({ error }),
+		);
 	}
 
-	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
-	function finishStartup(entry: Entry, startup: Startup): void {
-		if (entry.startup !== startup) return;
-		const usable = entry.hasBase && hostDateNow() - entry.fetchedAt < entry.read.expire;
-		const wake = startup.pending && (usable || (startup.live && startup.restored));
-		if (wake) startup.pending = false;
-		if (startup.live && !startup.pending) {
-			entry.storage = 'checked';
-			entry.startup = null;
+	/** Return whether a new attempt needs a snapshot. Joining an existing one changes nothing. */
+	function load(entry: Entry, live = false): boolean {
+		const pendingRead = pending(entry);
+		const work = pendingRead.work;
+		// A feed edit can make a bundled answer obsolete before its validator returns.
+		const recheck = validatingWrite(work) && work.recheck;
+		if (work && work !== 'cache' && !recheck) return false;
+		displace(entry, pendingRead);
+		const disk = !recheck && (needsStorage(entry) || typeof entry.storage === 'object');
+		if (disk) {
+			restore(entry);
+			if (!live && entry.read.restore !== 'concurrent') {
+				pendingRead.work = 'restore';
+				return true;
+			}
 		}
-		commitReached([entry]);
-		if (wake) startup.wake();
-	}
-
-	/** Superseding an attempt must release its readers before abort listeners can replace the entry. */
-	function stopStartup(entry: Entry): void {
-		const startup = entry.startup;
-		entry.startup = null;
-		if (startup?.pending) {
-			startup.pending = false;
-			startup.wake();
-		}
-	}
-
-	function load(entry: Entry, refresh = false): Promise<void> {
-		if (entry.inflight && !refresh && !restoringCache(entry)) return entry.inflight;
-		if (entry.startup?.pending) return entry.startup.promise;
-		let disk: Promise<void> | undefined;
-		if (needsStorage(entry) || typeof entry.storage === 'object') {
-			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
-			disk = restoreValue(entry);
-			let wake!: () => void;
-			const promise = new Promise<void>((resolve) => (wake = resolve));
-			entry.startup = { promise, wake, pending: true, live: false, restored: false };
-		}
-		const startup = entry.startup;
+		pendingRead.work = disk ? 'concurrent' : 'live';
 		const startedSeq = ++sequence;
 		// A value is as old as the request that read it, so tabs compare loads by when they started.
 		const startedAt = hostDateNow();
@@ -1720,11 +1883,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 						// An invalid preview shows nothing; the reply still decides the read.
 					}
 				};
-		const done = request(
-			{ kind: 'read', name: read.name, input: wireInput(entry) },
-			abort.signal,
-			preview,
-		)
+		void request({ kind: 'read', name: read.name, input: wireInput(entry) }, abort.signal, preview)
 			.then((reply) => {
 				if (!reply.ok) throw new DataError(reply.code, reply.data, reply.issues);
 				requestedAt = requestTimes.get(reply);
@@ -1735,72 +1894,78 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					adopt(entry, value, startedSeq, hostDateNow() - startedAt);
-					entry.requestedAt = requestedAt;
-					save(entry);
+					entry.abort = null;
+					pendingRead.work = null;
+					// A live answer supersedes storage even when it expired in transit.
+					if (typeof entry.storage === 'object') entry.storage = 'checked';
+					let failure: Failure | undefined;
+					const age = hostDateNow() - startedAt;
+					if (age >= read.expire) {
+						forget(entry);
+						entry.error = undefined;
+						if (hasDemand(entry)) {
+							// Yield to the expiry timer even when every answer expires in transit.
+							pendingRead.work = 'expiry';
+							scheduleExpiry(entry, 0);
+						}
+					} else failure = accept(entry, value, startedSeq, age, requestedAt);
+					commitReached([entry], true, failure);
 				},
 				(error) => {
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					entry.error = error;
+					entry.abort = null;
+					entry.error =
+						error === undefined ? new Error('octane/data: read failed without a reason') : error;
+					pendingRead.work = typeof entry.storage === 'object' ? 'failed' : null;
+					commitReached([entry], true);
 				},
-			)
-			.then(() => {
-				if (!current()) return;
-				if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
-				fly(entry, null);
-				entry.abort = null;
-				if (startup) {
-					startup.live = true;
-					finishStartup(entry, startup);
-				} else commitReached([entry]);
-				idle(entry);
-			});
-		fly(entry, done);
-		touch(entry);
-		if (startup) {
-			const restored = () => {
-				if (!current() || entries.get(entry.key) !== entry) return;
-				startup.restored = true;
-				finishStartup(entry, startup);
-				idle(entry);
-			};
-			void disk!.then(restored, restored);
-		}
-		return done;
+			);
+		return true;
 	}
 
-	/** Discard any load or restore in flight; returns the attempt that supersedes it. */
-	function supersede(entry: Entry): number {
-		if (typeof entry.storage === 'object') {
+	/** Displace the attempt. Its readers stay until the replacement commits or no work remains. */
+	function supersede(entry: Entry, keepRestore = false): number {
+		if (!keepRestore && typeof entry.storage === 'object') {
 			const retry =
 				!entry.hasBase &&
-				(entry.startup || restoringCache(entry) || (entry.paused && !hasDemand(entry)));
+				(entry.inflight?.work !== 'restore' || (entry.paused && !hasDemand(entry)));
 			entry.storage = retry ? 'unchecked' : 'checked';
 		}
-		stopStartup(entry);
-		entry.abort?.abort();
+		if (entry.inflight?.work === 'expiry') clearHostTimeout(entry.expireTimer);
+		if (entry.abort) (cancelled ??= []).push(entry.abort);
 		entry.abort = null;
 		entry.preview = null;
-		fly(entry, null);
+		const read = entry.inflight;
+		if (read) {
+			displace(entry, read);
+			read.work = null;
+			read.pinned = false;
+		}
 		return (entry.attempt = ++sequence);
 	}
 
-	/** Discard any load in flight, since it may predate the change, and reload if observed. */
-	function invalidateEntry(entry: Entry): void {
+	/** Select the replacement before notifying readers or aborting the displaced request. */
+	function invalidateEntry(entry: Entry, refresh = false): void {
 		entry.stale = true;
-		if (restoringCache(entry)) return;
-		supersede(entry);
-		// Marking an unread entry would persist a deletion. Tag invalidation
-		// independently records staleness while its restore is outstanding.
-		if (!needsStorage(entry)) persisted?.mark(entry.key);
-		if (hasDemand(entry)) {
-			void load(entry);
-		} else {
-			restoreCached(entry);
-			touch(entry);
-			idle(entry);
+		if (!refresh && entry.inflight?.work === 'cache') return;
+		const keepRestore = refresh && typeof entry.storage === 'object';
+		supersede(entry, keepRestore);
+		if (refresh) entry.inflight!.pinned = true;
+		// Marking an unread entry would persist a deletion.
+		if (!keepRestore && !needsStorage(entry)) persisted?.mark(entry.key);
+		if (refresh || hasDemand(entry)) load(entry, keepRestore);
+		else restoreCached(entry);
+	}
+
+	function invalidate(tags: readonly string[], reload: Set<Entry> | Entry[]): void {
+		persisted?.invalidated(tags);
+		invalidateSeeds(tags);
+		for (const entry of entries.values()) {
+			if (!affects(entry, tags)) continue;
+			if (Array.isArray(reload)) reload.push(entry);
+			else reload.add(entry);
 		}
 	}
 
@@ -1879,11 +2044,16 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					const aged = !hasDemand(created) && created.served && isStale(created);
 					created.subscribers.add(notify);
 					created.served = true;
-					if (!created.hasBase || created.stale || aged) void load(created);
+					if ((!created.hasBase || created.stale || aged) && load(created)) touch(created);
 					return () => {
 						if (!created.subscribers.delete(notify)) return;
 						if (retired) return;
-						if ((created.abort || created.startup?.pending) && unwanted(created)) {
+						if (
+							(created.abort || created.inflight?.work === 'failed') &&
+							read.cancel &&
+							!hasDemand(created) &&
+							!created.inflight?.pinned
+						) {
 							supersede(created);
 							restoreCached(created);
 							touch(created);
@@ -1894,13 +2064,15 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				refresh() {
 					if (retired) return NEVER;
 					const current = entryFor(read, input);
-					if (current.startup && current.inflight) return (current.wanted = current.inflight);
-					if (!current.startup && typeof current.storage === 'object') {
-						current.stale = true;
-						return (current.wanted = load(current, true));
+					const active = pending(current);
+					if (active.work === 'concurrent') {
+						active.pinned = true;
+						return finished(active);
 					}
-					invalidateEntry(current);
-					return (current.wanted = load(current));
+					invalidateEntry(current, true);
+					const done = finished(active);
+					touch(current);
+					return done;
 				},
 			},
 			tags: tagsFor(read.tags, input),
@@ -1919,11 +2091,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			keepTimer: undefined,
 			expireTimer: undefined,
 			preview: null,
-			wanted: null,
 			snapshot: null,
 			span: null,
 			storage: 'unchecked',
-			startup: null,
 			projected: null,
 			related: EMPTY as string[],
 		};
@@ -1970,6 +2140,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		output?: unknown,
 		dispatchedAt = sequence,
 	): void {
+		const receivedAt = hostDateNow();
 		const { write } = operation;
 		if (write.effect?.kind === 'create' && write.serverId) {
 			if (output === undefined) {
@@ -1995,12 +2166,12 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			local = true;
 		}
 		const refreshed = new Set<Entry>();
-		const pending: Promise<() => Entry | undefined>[] = [];
+		const checks: Promise<() => Failure | undefined>[] = [];
+		const later = new Set<Entry>();
 		for (const item of reply?.refreshed ?? []) {
 			const entry = wireEntry(entryKey(item.name, item.input));
 			if (!entry) continue;
-			// Another request, invalidation or write reply overtook this write. The server
-			// gives no ordering between them, so reload rather than publishing an older value.
+			// A later full answer may be the feed echo of this write. Compare it below.
 			const overtaken = attemptOf(entry) > dispatchedAt;
 			if (
 				overtaken &&
@@ -2010,46 +2181,57 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				continue;
 			}
 			refreshed.add(entry);
-			// The refreshed value supersedes any load that preceded this write.
-			const attempt = overtaken ? attemptOf(entry) : supersede(entry);
+			if (!overtaken) {
+				if (entry.inflight || entry.snapshot?.status === 'error') reached.add(entry);
+				// The write owns the next answer. An older restore may contain a removed row.
+				supersede(entry);
+				pending(entry).work = { receivedAt, recheck: false };
+			}
+			const attempt = entry.attempt;
 			const startedSeq = ++sequence;
-			const current = () => {
-				if (retired || entries.get(entry.key) !== entry) return false;
-				if (attemptOf(entry) === attempt) return true;
-				// A partial feed edit can supersede the refresh while its schema validates.
-				// The edit cannot account for the rest of the reply; a later full load can.
-				if (!entry.inflight && !entry.stale && entry.baseSeq < startedSeq) invalidateEntry(entry);
-				return false;
+			const apply = (valid: boolean, value?: unknown) => () => {
+				if (retired || entries.get(entry.key) !== entry || entry.attempt !== attempt) return;
+				const work = entry.inflight?.work;
+				const recheck = validatingWrite(work) && work.recheck;
+				if (!overtaken) {
+					entry.inflight!.work = null;
+					reached.add(entry);
+				}
+				// Validation time must not make this reply newer than a peer's value.
+				const age = Math.max(0, hostDateNow() - receivedAt);
+				if (
+					!valid ||
+					recheck ||
+					age >= entry.read.expire ||
+					attemptOf(entry) > startedSeq ||
+					(overtaken && !sameWireValue(entry.base, value))
+				) {
+					later.add(entry);
+				} else if (!overtaken) {
+					return accept(entry, value, startedSeq, age, undefined, later);
+				}
 			};
-			pending.push(
+			checks.push(
 				Promise.resolve()
 					.then(() => (ownerValidated(reply) ? item.value : parse(entry.read.output, item.value)))
 					.then(
-						(value) => () => {
-							if (!current()) return undefined;
-							if (overtaken) {
-								// The feed can echo this write before its reply arrives.
-								if (!sameWireValue(entry.base, value)) invalidateEntry(entry);
-								return undefined;
-							}
-							adopt(entry, value, startedSeq);
-							save(entry);
-							return entry;
-						},
-						() => () => {
-							if (current()) invalidateEntry(entry);
-							return undefined;
-						},
+						(value) => apply(true, value),
+						() => apply(false),
 					),
 			);
 		}
-		// One reply is one server transaction: adopt every value, then notify.
-		if (pending.length > 0) {
-			void Promise.all(pending).then((commits) => {
-				const adopted = commits.map((adopt) => adopt());
-				commitReached(adopted.filter((entry): entry is Entry => entry !== undefined));
+		// Reserve every read before running cancellation callbacks. Validate together and
+		// publish the whole reply before notifying any reader.
+		if (checks.length)
+			void Promise.all(checks).then((apply) => {
+				let failure: Failure | undefined;
+				for (const commit of apply) {
+					const issue = commit();
+					failure ??= issue;
+				}
+				reloadAll(later);
+				commitReached(undefined, true, failure);
 			});
-		}
 		const own = tagsFor(write.invalidates, operation.input);
 		const tags = writeTags(write, own);
 		// Saved values no entry holds now are marked too, for the session that restores them.
@@ -2062,9 +2244,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
 		reloadAll(reload);
-		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
 		if (durable.has(operation.write)) persisted!.unjournal(operation.id);
+		// Only a local result or an assigned ID changes the edit before the bundled reads arrive.
+		if (local || write.serverId) reachEdit(operation);
+		commitReached();
 	}
 
 	/** The entry a reply for `key` belongs to: the read, or a view that asked for that window with its margin. */
@@ -2089,7 +2273,6 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	function settleOperation(operation: Operation, confirmed: boolean, value: unknown): void {
 		if (confirmed) {
 			confirm(operation, undefined, value);
-			touchEdit(operation);
 		} else {
 			remove(operation);
 			operation.gate?.reject(new DependencyError());
@@ -2163,7 +2346,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			if (outcome.applied) {
 				persisted!.invalidated([null]);
 				seedsStale = true;
-				for (const entry of entries.values()) invalidateEntry(entry);
+				reloadAll(new Set(entries.values()));
+				commitReached();
 			}
 			persisted!.unjournal(id);
 		}
@@ -2296,7 +2480,6 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 				}
 				if (retired) throw new DataRetiredError();
 				confirm(operation, reply, output, dispatchedAt);
-				if (write.serverId || settlesLocally(write)) touchEdit(operation);
 				return output;
 			},
 			(error) => {
@@ -2315,7 +2498,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 
 	/** Each handle's entry, so a reader holding only the handle can wait for its load. */
 	const handles = new WeakMap<ReadHandle<unknown>, Entry>();
-	function prefetch(read: Read<any, any>, input: unknown): Promise<void> {
+	function prefetch(read: Read<any, any>, input: unknown, ready = false): Promise<void> {
 		if (retired) return NEVER;
 		// A suspended reader waits for the account to be confirmed, then shows what is held.
 		if (fenced) return fenced.lifted;
@@ -2323,7 +2506,16 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		// Load when a first reader would: a value no one has been shown yet, such
 		// as a seed a hydrating route prefetches, is not reloaded for its age.
 		const current = entry.hasBase && !entry.stale && !(entry.served && isStale(entry));
-		return current ? Promise.resolve() : (entry.wanted = load(entry));
+		const work = entry.inflight?.work;
+		if (current && !validatingWrite(work)) return Promise.resolve();
+		const active = pending(entry);
+		active.pinned = true;
+		const started = load(entry);
+		// After a live failure, a new caller can only join the pending restore.
+		const done =
+			ready || work === 'failed' ? (active.ready ??= waiter()).promise : finished(active);
+		if (started) touch(entry);
+		return done;
 	}
 
 	function end(): void {
@@ -2345,15 +2537,18 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		staleSeedTags = undefined;
 		forms.clear();
 		for (const entry of entries.values()) {
-			stopStartup(entry);
+			release(entry);
 			entry.abort?.abort();
 			clearHostTimeout(entry.keepTimer);
 			clearHostTimeout(entry.expireTimer);
 			entry.snapshot = null;
-			for (const notify of [...entry.subscribers]) notify();
 		}
-		entries.clear();
-		lookups.clear();
+		try {
+			for (const entry of entries.values()) for (const notify of [...entry.subscribers]) notify();
+		} finally {
+			entries.clear();
+			lookups.clear();
+		}
 	}
 
 	const store: DataStore = {
@@ -2405,9 +2600,13 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		},
 		invalidate(tags) {
 			assertLive();
-			persisted?.invalidated(tags);
-			invalidateSeeds(tags);
-			for (const entry of entries.values()) if (affects(entry, tags)) invalidateEntry(entry);
+			// The tag scan visits each entry once. Only deduplicate when other reads changed too.
+			const changed: Entry[] = [];
+			invalidate(tags, changed);
+			for (const entry of changed) invalidateEntry(entry);
+			if (reached.size === 0) return commit(changed);
+			for (const entry of changed) reached.add(entry);
+			commitReached();
 		},
 		settle(operationId, confirmed, value) {
 			assertLive();
@@ -2429,55 +2628,45 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			// Taken now, as a load does: a write confirmed while this validates is newer.
 			const startedSeq = ++sequence;
 			const current = () => !retired && entry.attempt === attempt;
-			let refused = false;
-			let reason: unknown;
-			// Readers that ask while it validates join it rather than superseding it with a load.
+			pending(entry).work = 'publish';
 			const done = Promise.resolve()
 				.then(() => parse(read.output, value))
 				.then(
 					(parsed) => {
 						if (!current()) return;
-						adopt(entry, parsed, startedSeq);
-						save(entry);
+						entry.inflight!.work = null;
+						commitReached([entry], false, accept(entry, parsed, startedSeq));
 					},
 					(error) => {
-						refused = true;
-						reason = error;
-						// A newer value exists, so what memory holds is stale; storage keeps its copy.
-						if (current() && entry.hasBase) entry.stale = true;
+						if (current()) {
+							entry.inflight!.work = null;
+							if (entry.hasBase) entry.stale = true;
+							if (hasDemand(entry)) load(entry);
+							else restoreCached(entry);
+							commitReached([entry]);
+						}
+						throw error;
 					},
-				)
-				.then(() => {
-					if (!current()) return;
-					fly(entry, null);
-					commitReached([entry]);
-					// A refused value leaves an observer the load it superseded.
-					if (hasDemand(entry) && (!entry.hasBase || entry.stale)) void load(entry);
-					else {
-						restoreCached(entry);
-						idle(entry);
-					}
-				});
-			fly(entry, done);
+				);
 			touch(entry);
-			return done.then(() => {
-				if (refused) throw reason;
-			});
+			return done;
 		},
 		forget(read, input) {
 			assertLive();
 			const key = entryKey(read.name, input);
 			discardSeed(key);
+			const forgotten = persisted ? persisted.forget(key) : Promise.resolve();
 			const entry = entries.get(key);
 			if (entry) {
 				supersede(entry);
 				entry.storage = 'checked';
 				forget(entry);
 				entry.error = undefined;
+				release(entry);
 				touch(entry);
 				idle(entry);
 			}
-			return persisted ? persisted.forget(key) : Promise.resolve();
+			return forgotten;
 		},
 		dehydrate() {
 			const now = hostDateNow();
@@ -2519,10 +2708,27 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		retired: retiring.signal,
 		persisted,
 		seeded: new Map(parsed?.cursors),
+		invalidate,
 		invalidateSeeds,
 		discardSeed,
 		entries,
-		inflight,
+		reloadPending(name, reload) {
+			for (const entry of inflight) {
+				const read = entry.inflight!;
+				if (!read.work || !entry.read.entities || (entry.hasBase && !entry.names.has(name)))
+					continue;
+				// Combine edits while a write validates, unless a caller needs the replacement now.
+				// Remember the conflict even if expiry clears the names before validation finishes.
+				if (!validatingWrite(read.work) || !entry.hasBase || read.finished) {
+					reload.add(entry);
+					continue;
+				}
+				if (read.work.recheck) continue;
+				read.work.recheck = true;
+				entry.stale = true;
+				reached.add(entry);
+			}
+		},
 		holding: (entity, id) => [...selectors(`${entity.name}\n${id}`)],
 		viewed: (entity, id, value) =>
 			!!records.get(entity.name)?.has(id) ||
@@ -2552,7 +2758,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			save(entry);
 		},
 		held(entry) {
-			if (!entry.hasBase || entry.stale || entry.inflight || entry.span) return null;
+			if (!entry.hasBase || entry.stale || !canReceiveValue(entry, entry.fetchedAt) || entry.span)
+				return null;
 			return {
 				name: entry.read.name,
 				input: entry.input,
@@ -2574,10 +2781,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		},
 		operation: (id) => operations.find((item) => item.id === id),
 		operationFor,
-		confirm(operation, reply, output) {
-			confirm(operation, reply, output);
-			touchEdit(operation);
-		},
+		confirm,
 		remove(operation) {
 			remove(operation);
 			operation.gate?.reject(new DependencyError());
@@ -2594,15 +2798,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		loading(handle) {
 			const entry = handles.get(handle);
 			if (!entry) return NEVER;
-			if (retired || fenced) return prefetch(entry.read, entry.input);
-			const current = entries.get(entry.key);
-			if (current?.startup?.pending) {
-				current.wanted = current.inflight ?? current.startup.promise;
-				return current.startup.promise;
-			}
-			const live = prefetch(entry.read, entry.input);
-			const startup = entries.get(entry.key)?.startup;
-			return startup?.pending ? startup.promise : live;
+			return prefetch(entry.read, entry.input, true);
 		},
 		fence(on) {
 			if (on === !!fenced) return;
@@ -2619,7 +2815,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			reloadAll(reload);
 			// A pending reply can introduce a row this event already removed from the server,
 			// even if the current read or view has never held that row, so a reply that
-			// predates the change is overtaken. In-flight reads have already restarted.
+			// predates the change is overtaken. A validating write checks these marks before it commits.
 			for (const name of names) touched.set(name, ++sequence);
 			commitReached(changed);
 		},
