@@ -47,6 +47,20 @@ When the element set event handlers, `className`, or `style`, merge them with `m
 
 An element's own `ref` was merged with Base UI's. Pass it to the Base UI component's `ref` instead, or merge it inside the rendered component with `useMergedRefs` from `@octanejs/base-ui-utils/useMergedRefs`. A `ref={[props.ref, myRef]}` array written inside the render function is new on every render, so it detaches and reattaches both refs each time.
 
+## `getReactElementRef` is removed
+
+`@octanejs/base-ui-utils/getReactElementRef` is no longer exported. Its only caller was the element form of `render`, and reading a ref off an element needs `isValidElement`, which Strong mode rejects. Pass the ref as a prop instead. Code that still inspects an element reads the ref from its props, where Octane keeps it:
+
+```tsx
+// Before
+const childRef = getReactElementRef(children);
+
+// After
+const childRef = isValidElement<{ ref?: Ref<HTMLElement> }>(children)
+	? (children.props.ref ?? null)
+	: null;
+```
+
 ## Compatibility retained from the previous Octane binding
 
 These remain supported even though upstream 1.8 no longer documents them on the root barrel:

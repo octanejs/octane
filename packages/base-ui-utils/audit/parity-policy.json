@@ -85,6 +85,26 @@
           "fullName": "syncs props and publishes context callbacks before descendants commit"
         }
       ]
+    },
+    {
+      "id": "element-ref-helper",
+      "caseIds": ["ordinary:base-ui-utils-element-ref-helper"],
+      "upstreamResult": "`getReactElementRef` returns a React element's ref, read from `element.props.ref` in React 19 and `element.ref` before it, and `null` for anything that is not an element.",
+      "octaneResult": "The package does not export `getReactElementRef`. Base UI's `render` takes only a function, so no Base UI code reads a ref off an element.",
+      "rationale": "Reading a ref off an element needs `isValidElement`, which Strong mode rejects, and the helper's only caller, the element form of Base UI's `render`, was removed (octanejs/octane#3259, decision D1).",
+      "classification": "api-surface",
+      "consumerImpact": "Importing `@octanejs/base-ui-utils/getReactElementRef` fails to resolve.",
+      "migrationGuidance": "Pass a ref as a prop instead of reading it off an element. Code that still inspects an element reads `element.props.ref`, where Octane keeps an element's ref.",
+      "owner": "@octanejs/base-ui-utils",
+      "reviewCondition": "Review when Strong mode admits inspecting a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-utils-element-ref-helper",
+          "path": "packages/base-ui-utils/tests/native-contracts.test.tsrx",
+          "testName": "publishes no element ref helper",
+          "fullName": "publishes no element ref helper"
+        }
+      ]
     }
   ]
 }

@@ -8,6 +8,7 @@ import { useValueAsRef } from '../src/useValueAsRef';
 import { usePreviousValue } from '../src/usePreviousValue';
 import { useOnMount } from '../src/useOnMount';
 import { useForcedRerendering } from '../src/useForcedRerendering';
+import packageJson from '../package.json';
 
 function Input({
 	ref: forwardedRef = null,
@@ -125,4 +126,11 @@ it('keeps helper callbacks stable while they read the latest committed values', 
 	expect(button.textContent).toBe('2:1:second');
 	unmount();
 	expect(log).toEqual(['mount', 'press changed', 'latest 1', 'latest 2', 'unmount']);
+});
+
+// @parity-case ordinary:base-ui-utils-element-ref-helper
+it('publishes no element ref helper', () => {
+	const entries = Object.keys(packageJson.exports);
+	expect(entries).toContain('./useMergedRefs');
+	expect(entries).not.toContain('./getReactElementRef');
 });

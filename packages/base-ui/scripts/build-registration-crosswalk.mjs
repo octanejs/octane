@@ -85,7 +85,9 @@ for (const name of ['base-ui', 'base-ui-utils']) {
 								'src/otp-field/root/OTPFieldRoot.react17.test.tsx',
 						  ].includes(relativePath)
 						? 'Octane supplies useId natively and does not implement the React 17 missing-useId fallback.'
-						: null;
+						: name === 'base-ui-utils' && relativePath === 'src/getReactElementRef.test.tsx'
+							? "getReactElementRef is not exported: Base UI's render takes only a function, so nothing reads a ref off an element."
+							: null;
 			registrations.push({
 				id: registration.id,
 				source: registration.source,
