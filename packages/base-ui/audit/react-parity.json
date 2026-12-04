@@ -726,7 +726,7 @@
           "path": "packages/base-ui/tests/combobox.test.ts",
           "testName": "submits one hidden input per selected value and follows value changes",
           "fullName": "@octanejs/base-ui — Combobox submits one hidden input per selected value and follows value changes",
-          "sha256": "ab896808ddb583579c761b4294eb93a358a04847f8cd341a386d806682bedd13"
+          "sha256": "fd2a7843af5173954e34f9979cc7e0e911aab2ee7f8d9fbb1b6592aa45503454"
         }
       ]
     },

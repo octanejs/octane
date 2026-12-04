@@ -55,8 +55,14 @@ export function AutocompleteRoot<ItemValue>(
 	const [internalValue, setInternalValue] = React.useState(() => defaultValue ?? '');
 	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: the inline value
 	// clears when `value`, `isControlled`, or `enableInline` changes while it shouldn't apply,
-	// through linked state instead of an effect.
-	const inlineQueryRef = React.useRef<unknown>(undefined);
+	// through linked state instead of an effect. Upstream's effect also cleared the inline value
+	// that the commit's own automatic highlight set, so the inputs that effect last ran with are
+	// recorded where it ran, and `handleItemHighlighted` skips an automatic highlight until they
+	// catch up.
+	const committedInlineInputsRef = React.useRef<readonly [unknown, boolean] | null>(null);
+	React.useEffect(() => {
+		committedInlineInputsRef.current = [value, enableInline];
+	});
 	const [inlineInputValue, setInlineInputValue] = React.useLinkedState(
 		[value, isControlled, enableInline] as const,
 		(source, previous: { value: string } | undefined) =>
@@ -101,16 +107,17 @@ export function AutocompleteRoot<ItemValue>(
 			return;
 		}
 
-		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: upstream's reset
-		// effect ran after the highlight that a controlled value change triggers, so that automatic
-		// highlight never left an inline value. The handler remembers the query it last followed and
-		// skips an automatic highlight for a new controlled query instead.
-		if (isControlled && eventDetails.reason === REASONS.none && inlineQueryRef.current !== value) {
-			inlineQueryRef.current = value;
+		// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-combobox]: an automatic
+		// highlight in the commit that changes these inputs is the one upstream's reset effect cleared.
+		const committed = committedInlineInputsRef.current;
+		if (
+			isControlled &&
+			eventDetails.reason === REASONS.none &&
+			(committed === null || committed[0] !== value || committed[1] !== enableInline)
+		) {
 			setInlineInputValue('');
 			return;
 		}
-		inlineQueryRef.current = value;
 
 		setInlineInputValue(
 			enableInline && highlightedValue != null
