@@ -452,9 +452,21 @@ export function markRootRenderRollback(rolling: boolean): boolean {
 export let activityRefState: WeakMap<Element | FragmentInstance, ActivityRefState> | null = null;
 // Cells install their own commit drains so apps without these hooks can omit them.
 // Captured updates already passed cell creation and use the same live drains.
+export let EFFECT_EVENT_UPDATES_USED = false;
+export let EFFECT_EVENT_ACTIONS_USED = false;
+export function installEffectEventActions(): void {
+	EFFECT_EVENT_ACTIONS_USED = true;
+	installCommitWork();
+}
+// Installed once when the first portal mounts, so portal-free bundles drop
+// portal event owner resolution and path rebasing.
+export let PORTAL_EVENTS_USED = false;
+export function enablePortalEvents(): void {
+	PORTAL_EVENTS_USED = true;
+}
 export let drainEffectEventUpdates: typeof drainQueuedEffectEventUpdates = noop;
-// Only enqueueEffect publishes effect slots, so only it installs their commit
-// work, with live calls so the first effects may appear during a ref callback.
+// Only effect hooks publish effect slots, so each phase family installs only
+// its own commit drains, keeping layout-only and passive-only apps separate.
 export let drainMutationEffects: typeof drainRegisteredMutationEffects = () => null;
 export let runLayoutEffects: typeof runRegisteredLayoutEffects = noop;
 export let drainPassivePhase: typeof drainRegisteredPassivePhase = noop;
@@ -463,11 +475,19 @@ export let schedulePassiveFlush: typeof scheduleRegisteredPassiveFlush = noop;
 // Only an effect slot queues effects, passive unmounts or a render's effect
 // retirement, and every scope.effectSlots comes from enqueueEffect.
 export let EFFECT_HOOKS = false;
-export function installEffectDrivers(): void {
+export let MUTATION_EFFECTS = false;
+export let PASSIVE_EFFECTS = false;
+export function installMutationEffectDrivers(): void {
 	EFFECT_HOOKS = true;
+	MUTATION_EFFECTS = true;
 	installCommitWork();
 	drainMutationEffects = drainRegisteredMutationEffects;
 	runLayoutEffects = runRegisteredLayoutEffects;
+}
+export function installPassiveEffectDrivers(): void {
+	EFFECT_HOOKS = true;
+	PASSIVE_EFFECTS = true;
+	installCommitWork();
 	drainPassivePhase = drainRegisteredPassivePhase;
 	drainDeferredPassiveUnmounts = drainRegisteredPassiveUnmounts;
 	schedulePassiveFlush = scheduleRegisteredPassiveFlush;
@@ -983,6 +1003,7 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
 	if (rare.eventRender === 0) rare.eventRender = 1;
 	let s = scope.hooks?.get(slot) as EffectEventCell | undefined;
 	if (s === undefined) {
+		EFFECT_EVENT_UPDATES_USED = true;
 		installCommitWork();
 		drainEffectEventUpdates = drainQueuedEffectEventUpdates;
 		s = { impl: fn, active: true };

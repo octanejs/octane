@@ -47,6 +47,11 @@ import type {
 } from './types.js';
 import {
 	EFFECT_HOOKS,
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
+	REF_ATTACH_DRIVER,
 	NATIVE_READ_DRIVER,
 	DEOPT_REF_DETACH,
 	SIGNAL_BINDINGS_ENABLED,
@@ -73,6 +78,7 @@ import {
 	retireRootBlock,
 	isCreatedInRootRender,
 	refAttachQueue,
+	STORE_SYNC_ENABLED,
 	scheduleRender,
 	CURRENT_WARM,
 	runActiveWarmPlans,
@@ -1548,36 +1554,55 @@ export function spliceOffscreenCapture(
 	}
 	// Only the producers that install COMMIT_WORK fill these lists.
 	if (COMMIT_WORK) {
-		for (let p = 0 as Phase; p < 3; p++) {
-			const src = capture.effects[p];
-			const target = WIP_CAPTURE !== null ? WIP_CAPTURE.effects[p] : effectQueues[p];
+		if (MUTATION_EFFECTS) {
+			for (let p = 0 as Phase; p < 2; p++) {
+				const src = capture.effects[p];
+				const target = WIP_CAPTURE !== null ? WIP_CAPTURE.effects[p] : effectQueues[p];
+				for (let i = 0; i < src.length; i++) {
+					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+						__profileQueueWork(src[i]);
+					target.push(src[i]);
+				}
+			}
+		}
+		if (PASSIVE_EFFECTS) {
+			const src = capture.effects[PASSIVE];
+			const target = WIP_CAPTURE !== null ? WIP_CAPTURE.effects[PASSIVE] : effectQueues[PASSIVE];
 			for (let i = 0; i < src.length; i++) {
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 					__profileQueueWork(src[i]);
 				target.push(src[i]);
 			}
 		}
-		const eventTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.events : effectEventQueue;
-		for (let i = 0; i < capture.events.length; i++) {
-			eventTarget.push(capture.events[i]);
+		if (EFFECT_EVENT_UPDATES_USED) {
+			const eventTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.events : effectEventQueue;
+			for (let i = 0; i < capture.events.length; i++) {
+				eventTarget.push(capture.events[i]);
+			}
 		}
-		const eventActionTarget =
-			WIP_CAPTURE !== null ? WIP_CAPTURE.eventActions : effectEventCommitActions;
-		for (let i = 0; i < capture.eventActions.length; i++) {
-			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-				__profileQueueWork(capture.eventActions[i]);
-			eventActionTarget.push(capture.eventActions[i]);
+		if (EFFECT_EVENT_ACTIONS_USED) {
+			const eventActionTarget =
+				WIP_CAPTURE !== null ? WIP_CAPTURE.eventActions : effectEventCommitActions;
+			for (let i = 0; i < capture.eventActions.length; i++) {
+				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+					__profileQueueWork(capture.eventActions[i]);
+				eventActionTarget.push(capture.eventActions[i]);
+			}
 		}
-		const refTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue;
-		for (let i = 0; i < capture.refs.length; i++) refTarget.push(capture.refs[i]);
-		if (capture.detaches !== undefined) {
-			const target = WIP_CAPTURE === null ? refDetachQueue : (WIP_CAPTURE.detaches ??= []);
-			for (const entry of capture.detaches) target.push(entry);
+		if (REF_ATTACH_DRIVER) {
+			const refTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue;
+			for (let i = 0; i < capture.refs.length; i++) refTarget.push(capture.refs[i]);
+			if (capture.detaches !== undefined) {
+				const target = WIP_CAPTURE === null ? refDetachQueue : (WIP_CAPTURE.detaches ??= []);
+				for (const entry of capture.detaches) target.push(entry);
+			}
 		}
-		// Store-syncs enqueued off-screen now belong to committed DOM — hand them to the
-		// live queue so the surrounding commit's drainStoreSyncs reconciles them.
-		const storeTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.stores : storeSyncQueue;
-		for (let i = 0; i < capture.stores.length; i++) storeTarget.push(capture.stores[i]);
+		if (STORE_SYNC_ENABLED) {
+			// Store-syncs enqueued off-screen now belong to committed DOM — hand them to the
+			// live queue so the surrounding commit's drainStoreSyncs reconciles them.
+			const storeTarget = WIP_CAPTURE !== null ? WIP_CAPTURE.stores : storeSyncQueue;
+			for (let i = 0; i < capture.stores.length; i++) storeTarget.push(capture.stores[i]);
+		}
 	}
 	// recordSuspenseCommit installs its publisher before the capture records one.
 	if (PUBLISH_SUSPENSE_COMMIT && capture.suspenseCommits !== undefined) {
@@ -1693,7 +1718,8 @@ export function discardOffscreenCapture(capture: OffscreenCapture | null): void 
 			for (const block of rendered) invalidateRender(block, owner);
 		}
 	}
-	if (COMMIT_WORK) for (let i = 0; i < capture.stores.length; i++) capture.stores[i].queued = false;
+	if (STORE_SYNC_ENABLED)
+		for (let i = 0; i < capture.stores.length; i++) capture.stores[i].queued = false;
 	const cleanups = capture.renderCleanups;
 	if (cleanups !== undefined) {
 		capture.renderCleanups = undefined;
