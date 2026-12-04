@@ -149,10 +149,10 @@ export const HOME_SUMMARY: BenchCard = {
 		{
 			op: 'spa-navigation',
 			'octane-tsrx': 1,
-			react: 1.1644827344163686,
-			solid: 2.712042338571152,
-			'vue-vapor': 2.195575598926121,
-			inferno: 0.8552972119264357,
+			react: 1.2759718985704913,
+			solid: 1.1844080850821475,
+			'vue-vapor': 2.551670795106194,
+			inferno: 0.7787812986203523,
 		},
 		{
 			op: 'signal-favoring',
