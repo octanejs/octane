@@ -50,7 +50,8 @@ The 2.1.9 declarations accept explicit `undefined` in optional arrow padding and
 
 ## Strong positioning modules
 
-`src/useFloating.ts` and `src/autoUpdate.ts` are declared Strong in `package.json`, so
+`src/useFloating.ts`, `src/autoUpdate.ts`, and the modules `useFloating` imports
+(`src/internal.ts` and `src/utils/position.ts`) are declared Strong in `package.json`, so
 Strong consumers such as `@octanejs/base-ui` reach only Strong modules for positioning
 (octanejs/octane#3259). `useFloating` keeps upstream's results with Strong-legal forms:
 

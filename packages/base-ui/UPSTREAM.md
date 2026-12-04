@@ -101,7 +101,7 @@ abandoned derived state live in `packages/base-ui/tests/react-controls/`.
 The package is becoming Strong in phases (octanejs/octane#3259). `package.json` lists the
 modules declared so far under `"octane": { "strong": [...] }`. Every declared module compiles
 under Strong in consumer builds. The list is import-closed: no declared module imports a
-non-Strong module of this package.
+non-Strong module of this package. `pnpm strong:closure:check` enforces this in CI.
 
 These modules, and every module that imports one of them, stay out of the declaration for now:
 
@@ -114,6 +114,10 @@ These modules, and every module that imports one of them, stay out of the declar
 `src/utils/usePopupViewport.tsrx` and `src/floating-ui-react/hooks/useFloating.ts` also keep
 upstream's `useIsoLayoutEffect`. Each has an effect that must run after every commit, which has
 no Strong form apart from `null` dependencies.
+
+`src/floating-ui-react/types.ts` stays out of the declaration because its `export * from '.'`
+loads the `floating-ui-react` barrel, which is not Strong. Every module imports it only for
+types.
 
 ## Export surface
 

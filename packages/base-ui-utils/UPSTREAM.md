@@ -67,7 +67,8 @@ complete native browser, SSR, hydration, and interaction suites.
   `useValueAsRef` through a layout effect, and `usePreviousValue` uses linked state. The store
   publishes context callbacks at commit, each `useState` subscribes on its own, and
   `fastComponent` is not exported. `getReactElementRef` and the development-only
-  `StoreInspector` stay outside the declaration until the element-form `render` change.
+  `StoreInspector` stay outside the declaration until the element-form `render` change. So
+  does `src/store/index.ts`, the `./store` entry, which re-exports `StoreInspector`.
 
 Runtime comparisons for changed menu defaults, Strict Mode callback counts, and
 abandoned derived state live in `packages/base-ui/tests/react-controls/`.
