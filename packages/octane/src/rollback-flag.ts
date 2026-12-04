@@ -14,7 +14,7 @@
 /** A render can be dropped, so root renders record what they change. */
 export let ROOT_ROLLBACK = false;
 
-/** A render can suspend (Suspense, use, lazy, hydration, transitions, ViewTransition, derived signals). */
+/** A render can suspend (Suspense, use, lazy, hydration, ViewTransition, derived signals). */
 export let ROOT_SUSPENSE = false;
 
 /** Called by an entry point that can drop a render, before its first render. */

@@ -38,6 +38,7 @@ import type { ForSlot } from './lists.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { _dispatchDepth, CAPTURE_SLOTS } from './events.js';
 import {
+	HOST_BODY,
 	REF_ATTACH_DRIVER,
 	ROOT_RENDER_ROLLBACK,
 	BAGS_STAGED,
@@ -736,7 +737,7 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	// A hydrating list's end may still be to place (placeAtCommit): only then
 	// is it parentless, so an ordinary list update makes no extra call.
 	const parent = state.end.parentNode ?? markerParent(state.end)!;
-	if (state.adopt !== null || !usesFrontier(parentBlock, parent)) return null;
+	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
 	const owner = !parentBlock.block
 		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
 		: parentBlock;
@@ -968,7 +969,7 @@ export function journalForSlot(state: ForSlot, link?: boolean): ForSlotRecord | 
 	if (
 		ROOT_RENDER_TRANSACTION !== null &&
 		((ROOT_RENDER_TRANSACTION.hydrating === true && hydrating && CURSOR !== null) ||
-			state.adopt !== null)
+			(HOST_BODY && state.adopt !== null))
 	) {
 		// The initial chain is empty even though its DOM is already owned: server
 		// nodes or raw hosts being upgraded to Blocks. A failed adoption discards

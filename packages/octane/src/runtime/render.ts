@@ -123,6 +123,7 @@ import {
 	EFFECT_HOOKS,
 	EFFECT_EVENT_UPDATES_USED,
 	EFFECT_EVENT_ACTIONS_USED,
+	CATCH_ARM_ENABLED,
 	PRESENTATION_HYDRATION_DRIVER,
 	ensureHydrationSuspense,
 	ensureHydrationSlots,
@@ -677,8 +678,8 @@ export function renderBlockInner(block: Block): true | undefined {
 	const prevBlock = CURRENT_BLOCK;
 	const prevEffectRenderVersion = CURRENT_EFFECT_RENDER_VERSION;
 	const prevEffectReached = CURRENT_EFFECT_REACHED;
-	const prevWarmEpisode = CURRENT_WARM_EPISODE;
-	const warmPlanCheckpoint = ACTIVE_WARM_PLANS.length;
+	const prevWarmEpisode = ROOT_SUSPENSE ? CURRENT_WARM_EPISODE : 0;
+	const warmPlanCheckpoint = ROOT_SUSPENSE ? ACTIVE_WARM_PLANS.length : 0;
 	const prevEffectEventTarget = EFFECT_EVENT_UPDATES_USED ? EFFECT_EVENT_RENDER_TARGET : null;
 	const prevEffectEventActionTarget = EFFECT_EVENT_ACTIONS_USED ? EFFECT_EVENT_ACTION_TARGET : null;
 	const entryCapture = WIP_CAPTURE;
@@ -711,18 +712,21 @@ export function renderBlockInner(block: Block): true | undefined {
 			: null;
 	const keptDeferred = block.pendingDeferred;
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
-	if (!continuesParentTree) {
-		// A true Suspense retry enters from no ambient block and resumes its saved
-		// episode. A synchronously nested independent root has an ambient block but
-		// no ancestry relationship, so it starts its own episode even while the
-		// caller happens to be replaying.
-		const replayEpisode =
-			prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
-		CURRENT_WARM_EPISODE = typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
-	} else if (CURRENT_WARM_EPISODE === 0) {
-		CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
+	if (ROOT_SUSPENSE) {
+		if (!continuesParentTree) {
+			// A true Suspense retry enters from no ambient block and resumes its saved
+			// episode. A synchronously nested independent root has an ambient block but
+			// no ancestry relationship, so it starts its own episode even while the
+			// caller happens to be replaying.
+			const replayEpisode =
+				prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
+			CURRENT_WARM_EPISODE =
+				typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
+		} else if (CURRENT_WARM_EPISODE === 0) {
+			CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
+		}
+		(block as any).__warmEpisode = CURRENT_WARM_EPISODE;
 	}
-	(block as any).__warmEpisode = CURRENT_WARM_EPISODE;
 	if (effectEventTarget !== null) EFFECT_EVENT_RENDER_TARGET = effectEventTarget;
 	if (effectEventActionTarget !== null) EFFECT_EVENT_ACTION_TARGET = effectEventActionTarget;
 	// A Suspense replay that reaches a Block with an update queued since the
@@ -732,7 +736,7 @@ export function renderBlockInner(block: Block): true | undefined {
 	// to the old inputs, and a shifted call would otherwise take another call's
 	// thenable. An urgent pass over a queued transition reads committed cells and
 	// leaves the update queued, so it still replays.
-	const replayUpdate = RESUME_REPLAY && block.pending && keepsTransition === null;
+	const replayUpdate = ROOT_SUSPENSE && RESUME_REPLAY && block.pending && keepsTransition === null;
 	if (replayUpdate) RESUME_REPLAY = false;
 	// Cascade coalescing: clear the queued flag now. A block dequeued by flush()
 	// gets re-rendered here; a block reached as a descendant of some OTHER queued
@@ -755,46 +759,51 @@ export function renderBlockInner(block: Block): true | undefined {
 	// entries loses nothing.)
 	// A Block without a `rare` record has never called use() or useEffectEvent:
 	// it has no counter to reset, and its first call allocates the record at 0.
-	const rare = block.rare;
-	if (rare !== null) {
-		// Invalidate any Effect Event payload queued by an earlier render in this
-		// commit. A hook call lazily starts version 1; subsequent attempts advance
-		// it here even if they suspend before reaching the hook again.
-		if (rare.eventRender !== 0) rare.eventRender++;
-		rare.thenableIdx = 0;
-		const tState = rare.thenables;
-		if (tState !== undefined && (!RESUME_REPLAY || (block as any).__thenableDone === true)) {
-			if (tState.length !== 0) tState.length = 0;
-			rare.batchThenables = undefined;
+	if (EFFECT_EVENT_UPDATES_USED || ROOT_SUSPENSE) {
+		const rare = block.rare;
+		if (rare !== null) {
+			// Invalidate any Effect Event payload queued by an earlier render in this
+			// commit. A hook call lazily starts version 1; subsequent attempts advance
+			// it here even if they suspend before reaching the hook again.
+			if (EFFECT_EVENT_UPDATES_USED && rare.eventRender !== 0) rare.eventRender++;
+			if (ROOT_SUSPENSE) {
+				rare.thenableIdx = 0;
+				const tState = rare.thenables;
+				if (tState !== undefined && (!RESUME_REPLAY || (block as any).__thenableDone === true)) {
+					if (tState.length !== 0) tState.length = 0;
+					rare.batchThenables = undefined;
+				}
+			}
 		}
 	}
-	(block as any).__thenableDone = false;
+	if (ROOT_SUSPENSE) (block as any).__thenableDone = false;
 	// Clear last render's recorded context dependencies; this render repopulates
 	// them (its own reads + descendant reads propagated up). Only memo/armed
 	// blocks hold dependency collections; the common case has nothing to clear.
-	if (block.$$ctxReads !== null) block.$$ctxReads.clear();
-	if (block.$$ctxDirect !== null) {
-		// Native refreshes retain Hydrate props. Save context invalidation before
-		// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
-		const state = block.slots[0] as HydrateSlot | undefined;
-		if (
-			CONTEXT_DEPENDENCIES &&
-			state?.__kind === 'hydrateBlockSlot' &&
-			state.parentBlock === block &&
-			!state.independent &&
-			!state.hydrated
-		) {
-			state.contextChanged =
-				block.$$ctxDepsEpoch !== EPOCH_CELL.value && CONTEXT_DEPENDENCIES.directChanged(block);
+	if (CONTEXT_DEPENDENCIES) {
+		if (block.$$ctxReads !== null) block.$$ctxReads.clear();
+		if (block.$$ctxDirect !== null) {
+			// Native refreshes retain Hydrate props. Save context invalidation before
+			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
+			const state = block.slots[0] as HydrateSlot | undefined;
+			if (
+				state?.__kind === 'hydrateBlockSlot' &&
+				state.parentBlock === block &&
+				!state.independent &&
+				!state.hydrated
+			) {
+				state.contextChanged =
+					block.$$ctxDepsEpoch !== EPOCH_CELL.value && CONTEXT_DEPENDENCIES.directChanged(block);
+			}
+			block.$$ctxDirect = null;
 		}
-		block.$$ctxDirect = null;
+		// Stamp the dependencies' consistency epoch: entries written during this render
+		// record live versions, so while the global epoch still equals this sample
+		// no recorded dep can be stale. Sampling at the TOP is deliberate — a
+		// provider commit mid-render advances the epoch past this stamp, so the
+		// bail scans still run and see any mixed-version entries.
+		block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	}
-	// Stamp the dependencies' consistency epoch: entries written during this render
-	// record live versions, so while the global epoch still equals this sample
-	// no recorded dep can be stale. Sampling at the TOP is deliberate — a
-	// provider commit mid-render advances the epoch past this stamp, so the
-	// bail scans still run and see any mixed-version entries.
-	block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	// Capture the render priority. Explicit pendingMode (set by scheduleRender)
 	// wins. Otherwise INHERIT from the outer block — re-entrant renders (try,
 	// if, for, comp slots) called synchronously inside an outer body should
@@ -863,11 +872,12 @@ export function renderBlockInner(block: Block): true | undefined {
 		if (block.renderStatus === RENDER_RETRYING) block.renderStatus = RENDER_VALID;
 		// Re-read: the body's first useEffectEvent call allocates the record. A
 		// Block that never called the hook copies its version 0 onto 0.
-		if (block.rare !== null) block.rare.eventCommitted = block.rare.eventRender;
+		if (EFFECT_EVENT_UPDATES_USED && block.rare !== null)
+			block.rare.eventCommitted = block.rare.eventRender;
 		renderCompleted = true;
 		// Body completed without suspending: its use() episode is over — the
 		// next render (replay or not) must not reuse these entries.
-		(block as any).__thenableDone = true;
+		if (ROOT_SUSPENSE) (block as any).__thenableDone = true;
 	} catch (error) {
 		profileDidThrow = true;
 		// Resource readers may throw a wakeable directly instead of calling use().
@@ -902,7 +912,7 @@ export function renderBlockInner(block: Block): true | undefined {
 			if (block.renderStatus !== RENDER_INVALID) {
 				let owner: Block | null = null;
 				const suspension = ROOT_SUSPENSE ? isSuspenseException(profileThrown) : false;
-				if (suspension || !isHostContextRequest(profileThrown)) {
+				if (suspension || (CATCH_ARM_ENABLED && !isHostContextRequest(profileThrown))) {
 					for (let current: Block | null = block; current !== null; current = current.parentBlock) {
 						const claims = suspension
 							? current.rare?.suspenseHandler
@@ -936,9 +946,9 @@ export function renderBlockInner(block: Block): true | undefined {
 			EFFECT_EVENT_ACTION_TARGET = prevEffectEventActionTarget;
 		// Most renders register no warm plan. Compare before restoring: storing
 		// an array's length is not free even when the length is unchanged.
-		if (ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
+		if (ROOT_SUSPENSE && ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
-		CURRENT_WARM_EPISODE = prevWarmEpisode;
+		if (ROOT_SUSPENSE) CURRENT_WARM_EPISODE = prevWarmEpisode;
 		CURRENT_EFFECT_RENDER_VERSION = prevEffectRenderVersion;
 		CURRENT_EFFECT_REACHED = prevEffectReached;
 		CURRENT_SCOPE = prevScope;
@@ -1073,7 +1083,7 @@ export function componentSlotLite<P>(
 	)
 		liveEnd = openScopeFrontier(scope, parentScope.block, host);
 	const prevScope = CURRENT_SCOPE;
-	const warmPlanCheckpoint = ACTIVE_WARM_PLANS.length;
+	const warmPlanCheckpoint = ROOT_SUSPENSE ? ACTIVE_WARM_PLANS.length : 0;
 	// A Strong hookful body keeps its effects on this Scope. Count the call sites
 	// it reaches apart from the owning Block's, as renderBlockInner does per
 	// Block, so finishEffectRender retires exactly the ones this render skipped.
@@ -1142,7 +1152,7 @@ export function componentSlotLite<P>(
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
-		if (ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
+		if (ROOT_SUSPENSE && ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
 		CURRENT_EFFECT_REACHED = effectReached;
 		CURRENT_SCOPE = prevScope;

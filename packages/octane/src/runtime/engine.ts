@@ -109,6 +109,8 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
+	ELEMENT_DESCRIPTORS,
+	GENERIC_ROOTS_USED,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	CAPTURE_DRIVER,
@@ -538,14 +540,35 @@ export function ownNativeAdoption(
 		: undefined;
 	// The signal engine can arrive inside this attempt after a lazy import.
 	// Delay only that case; loaded signal apps still validate before adopting.
+	let registeredFinish = false;
+	const finish = (discarded: boolean): void => {
+		if (discarded) adoption.release();
+		else {
+			// Keep historical reads alive through the accepted ref/layout callbacks.
+			// Release then schedules ordinary live reconciliation as the next render
+			// for each reader whose live value differs from what it presented.
+			(NATIVE_ADOPTION_RELEASES ??= []).push(adoption);
+			consume?.();
+		}
+	};
+	const registerFinish = (): void => {
+		if (registeredFinish) return;
+		registeredFinish = true;
+		if (WIP_CAPTURE === null) finish(false);
+		else (WIP_CAPTURE.renderCleanups ??= []).push(finish);
+	};
 	const adoption: NativeAdoptionState = state ?? {
 		resolve(owner) {
 			if (state === null || !NATIVE_SIGNAL_HYDRATION) return undefined;
-			state ??= createNativeAdoptionState(
-				typeof manifest === 'string' ? parseNativeSignalManifest(manifest) : manifest,
-				initial,
-				initialScopeKey,
-			);
+			if (state === undefined) {
+				installCapture();
+				state = createNativeAdoptionState(
+					typeof manifest === 'string' ? parseNativeSignalManifest(manifest) : manifest,
+					initial,
+					initialScopeKey,
+				);
+				registerFinish();
+			}
 			return state.resolve(owner);
 		},
 		release() {
@@ -559,18 +582,12 @@ export function ownNativeAdoption(
 		adoption.release();
 		if (!ROOT_RENDER_ROLLBACK || scope.block.idState.renderOwner?.disposed) consume?.();
 	});
-	const finish = (discarded: boolean): void => {
-		if (discarded) adoption.release();
-		else {
-			// Keep historical reads alive through the accepted ref/layout callbacks.
-			// Release then schedules ordinary live reconciliation as the next render
-			// for each reader whose live value differs from what it presented.
-			(NATIVE_ADOPTION_RELEASES ??= []).push(adoption);
-			consume?.();
-		}
-	};
-	if (WIP_CAPTURE === null) finish(false);
-	else (WIP_CAPTURE.renderCleanups ??= []).push(finish);
+	if (NATIVE_SIGNAL_HYDRATION) {
+		installCapture();
+		registerFinish();
+	} else if (consume !== undefined) {
+		registerFinish();
+	}
 	return adoption;
 }
 
@@ -6013,7 +6030,7 @@ export function makeRoot(
 				end = document.createComment('/root');
 				frontier = (queueFrontier(null, container, null) as any).$$next as SlotNext;
 				frontier.frag!.append(start, end);
-			} else if (renderOwner.hydrationFallback !== undefined) {
+			} else if (hydrationStarted && renderOwner.hydrationFallback !== undefined) {
 				frontier = renderOwner.hydrationFallback(false);
 			} else {
 				// A client root builds off-document, a document container included,
@@ -6125,7 +6142,7 @@ export function makeRoot(
 					if (renderOwner.wakeable === null) root.unmount();
 					return;
 				}
-				renderOwner.hydrationFallback?.(true);
+				if (hydrationStarted) renderOwner.hydrationFallback?.(true);
 				if (!reportUncaughtError(mountedRoot, error)) throw error;
 				return;
 			}
@@ -6191,10 +6208,10 @@ export function makeRoot(
 			// unwrap to (type, props). The `render(body, props)` form passes through.
 			let body: ComponentBody;
 			let nextKey: any = null;
-			if (isElementDescriptor(bodyOrElement)) {
+			if (ELEMENT_DESCRIPTORS && isElementDescriptor(bodyOrElement)) {
 				if (arguments.length > 1) warnRootRenderSecondArgument(props, container);
 				nextKey = bodyOrElement.key ?? null;
-				if (typeof bodyOrElement.type === 'function') {
+				if (!GENERIC_ROOTS_USED || typeof bodyOrElement.type === 'function') {
 					body = bodyOrElement.type as ComponentBody;
 					props = bodyOrElement.props;
 				} else {
@@ -6203,7 +6220,7 @@ export function makeRoot(
 					body = ROOT_RENDERABLE_BODY;
 					props = bodyOrElement;
 				}
-			} else if (typeof bodyOrElement === 'function') {
+			} else if (!GENERIC_ROOTS_USED || typeof bodyOrElement === 'function') {
 				// OCTANE API: a compiled component body plus props is a supported root
 				// overload, unlike React where a bare function is an invalid child.
 				body = bodyOrElement as ComponentBody;

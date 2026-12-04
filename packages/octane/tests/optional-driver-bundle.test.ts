@@ -271,6 +271,13 @@ const PHASE5C_OPTIONAL_DECLARATIONS = [
 	{ name: 'ssrForMarkerState', source: 'runtime/templates.ts' },
 	{ name: 'installPresentationHydrationDriver', source: 'runtime/drivers.ts' },
 ];
+const PHASE5D_OPTIONAL_DECLARATIONS = [
+	{ name: 'isElementDescriptor', source: 'runtime/elements.ts' },
+	{ name: 'ROOT_RENDERABLE_BODY', source: 'runtime/roots.ts' },
+	{ name: 'EMPTY_ROOT_BODY', source: 'runtime/roots.ts' },
+	{ name: 'ACTIVE_WARM_PLANS', source: 'runtime/engine.ts' },
+	{ name: 'isSuspenseException', source: 'runtime/use.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -302,6 +309,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5A_OPTIONAL_DECLARATIONS,
 		...PHASE5B_OPTIONAL_DECLARATIONS,
 		...PHASE5C_OPTIONAL_DECLARATIONS,
+		...PHASE5D_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -3337,5 +3345,207 @@ export function run(container) {
 		expect(hydFullRetained.has('createHydrationSlots')).toBe(true);
 		expect(hydFullRetained.has('ssrForMarkerState')).toBe(true);
 		expect(hydFullRetained.has('scopeSignalOwner')).toBe(true);
+	});
+
+	it('drops offscreen capture from plain hydrating roots, descriptor/generic root fallback from void roots, and suspense/list retry checks from non-suspending bundles', async () => {
+		// 1. Plain hydrating void root without effects/refs/signals/boundaries drops
+		// CAPTURE_DRIVER, element descriptors, and generic root renderable fallback
+		// while preserving adoption, mismatch fallback, and root updates.
+		const { retained: hydLeanRetained, chunk: hydLeanChunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+function View(props) @{
+	<main id="v">{props.label as string}</main>
+}
+export function run(container) {
+	const hostA = container.appendChild(document.createElement('div'));
+	const hostB = container.appendChild(document.createElement('div'));
+	hostA.innerHTML = '<!--3--><main id="v">server</main>';
+	hostB.innerHTML = '<!--3--><section id="wrong">stale</section>';
+	const serverMain = hostA.firstElementChild;
+	const recoverable = [];
+	const rootA = hydrateRoot(hostA, View, { label: 'server' });
+	const rootB = hydrateRoot(
+		hostB,
+		View,
+		{ label: 'fallback' },
+		{ onRecoverableError: (err) => recoverable.push(Boolean(err)) },
+	);
+	try {
+		const adopted = hostA.firstElementChild === serverMain;
+		flushSync(() => rootA.render(View, { label: 'updated' }));
+		return {
+			adopted,
+			aText: hostA.textContent,
+			bText: hostB.textContent,
+			bTag: hostB.firstElementChild?.tagName,
+		};
+	} finally {
+		rootA.unmount();
+		rootB.unmount();
+		hostA.remove();
+		hostB.remove();
+	}
+}`,
+		);
+		expect(await run(hydLeanChunk)).toEqual({
+			adopted: true,
+			aText: 'updated',
+			bText: 'fallback',
+			bTag: 'MAIN',
+		});
+		for (const name of [
+			'createRootOffscreenCapture',
+			'spliceOffscreenCapture',
+			'discardOffscreenCapture',
+			'isElementDescriptor',
+			'ROOT_RENDERABLE_BODY',
+			'EMPTY_ROOT_BODY',
+			'trackSignalRetryListKeys',
+		]) {
+			expect(hydLeanRetained.has(name), `plain hydrating void root should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 2. Hydrating root WITH useLayoutEffect lazily installs capture via
+		// installCommitWork so an aborted mismatch attempt never leaks its effect.
+		const { retained: hydEffectRetained, chunk: hydEffectChunk } = await buildApp(
+			`import { flushSync, hydrateRoot, useLayoutEffect } from 'octane';
+const events = [];
+function EffectView(props) @{
+	useLayoutEffect(() => {
+		events.push('mount:' + props.label);
+		return () => events.push('unmount:' + props.label);
+	}, [props.label]);
+	<main>{props.label as string}</main>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><section>wrong</section>';
+	const root = hydrateRoot(container, EffectView, { label: 'ok' }, { onRecoverableError() {} });
+	try {
+		flushSync(() => {});
+		const mounted = [...events];
+		const text = container.textContent;
+		root.unmount();
+		return { mounted, afterUnmount: [...events], text };
+	} catch (e) {
+		root.unmount();
+		throw e;
+	}
+}`,
+		);
+		expect(await run(hydEffectChunk)).toEqual({
+			mounted: ['mount:ok'],
+			afterUnmount: ['mount:ok', 'unmount:ok'],
+			text: 'ok',
+		});
+		expect(hydEffectRetained.has('spliceOffscreenCapture')).toBe(true);
+
+		// 3. Generic createRoot rendering a primitive/host descriptor retains
+		// ROOT_RENDERABLE_BODY and renders cleanly, whereas an ErrorBoundary + @for
+		// void root drops isSuspenseException, ROOT_RENDERABLE_BODY, and
+		// trackSignalRetryListKeys.
+		const { retained: genericRetained, chunk: genericChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render('hello-root'));
+		const first = container.textContent;
+		flushSync(() => root.render(null));
+		return { first, cleared: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(genericChunk)).toEqual({ first: 'hello-root', cleared: '' });
+		expect(genericRetained.has('ROOT_RENDERABLE_BODY')).toBe(true);
+
+		const { retained: errListRetained, chunk: errListChunk } = await buildApp(
+			`import { createRoot, ErrorBoundary, flushSync, useState } from 'octane';
+function Row(props) @{
+	if (props.id === 'bad') throw new Error('row-boom');
+	<li>{props.id as string}</li>
+}
+function List() @{
+	const [ids, setIds] = useState(['a', 'b']);
+	<div>
+		<button onClick={() => setIds(['b', 'bad'])}>{'go'}</button>
+		<ErrorBoundary fallback={(e) => <p>{('caught:' + e.message) as string}</p>}>
+			<ul>
+				@for (const id of ids; key id) {
+					<Row id={id} />
+				}
+			</ul>
+		</ErrorBoundary>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container, { onCaughtError() {} });
+	try {
+		flushSync(() => root.render(List));
+		const before = Array.from(container.querySelectorAll('li'), (n) => n.textContent);
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.querySelector('p')?.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(errListChunk)).toEqual({ before: ['a', 'b'], after: 'caught:row-boom' });
+		for (const name of [
+			'isSuspenseException',
+			'ROOT_RENDERABLE_BODY',
+			'EMPTY_ROOT_BODY',
+			'trackSignalRetryListKeys',
+		]) {
+			expect(errListRetained.has(name), `ErrorBoundary+@for void root should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 4. Non-suspending component whose child props trigger compiler-emitted
+		// registerWarmPlan must neither push into ACTIVE_WARM_PLANS nor retain it.
+		const { retained: warmFreeRetained, chunk: warmFreeChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function makeItems(n) { return ['item-' + n]; }
+function Child(props) @{
+	<span>{props.items[0] as string}</span>
+}
+function Wrapper(props) @{
+	<Child items={makeItems(props.n)} />
+}
+function App() @{
+	const [n, setN] = useState(1);
+	const [open, setOpen] = useState(true);
+	<div>
+		<button id="toggle" onClick={() => setOpen((v) => !v)}>{'toggle'}</button>
+		<button id="inc" onClick={() => setN((v) => v + 1)}>{'inc'}</button>
+		@if (open) { <Wrapper n={n} /> }
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const first = container.querySelector('span')?.textContent;
+		flushSync(() => container.querySelector('#toggle').click());
+		const closed = container.querySelector('span');
+		flushSync(() => container.querySelector('#inc').click());
+		flushSync(() => container.querySelector('#toggle').click());
+		return { first, closed: closed === null, reopened: container.querySelector('span')?.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(warmFreeChunk)).toEqual({
+			first: 'item-1',
+			closed: true,
+			reopened: 'item-2',
+		});
+		expect(warmFreeRetained.has('ACTIVE_WARM_PLANS')).toBe(false);
+		expect(warmFreeRetained.has('recordRealWarmMemo')).toBe(false);
 	});
 });
