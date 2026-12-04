@@ -1490,7 +1490,7 @@ export function createReplica(
 	};
 
 	/** Settle another replica's write the way it settled. */
-	async function outcome(op: string, reply: DataReply | null) {
+	async function outcome(op: string, reply: DataReply | null, receivedAt: number) {
 		followed.delete(op);
 		const operation = inner.operation(op);
 		if (!operation || store.retired) return;
@@ -1509,7 +1509,7 @@ export function createReplica(
 			} catch {
 				output = undefined;
 			}
-			if (!store.retired) inner.confirm(operation, reply, output);
+			if (!store.retired) inner.confirm(operation, reply, output, receivedAt);
 		}
 	}
 
@@ -1654,10 +1654,12 @@ export function createReplica(
 				case 'write':
 					inOrder(() => follow(message.op, message.name, message.raw));
 					break;
-				case 'outcome':
+				case 'outcome': {
+					const receivedAt = hostDateNow();
 					if (message.validated) trust(message.reply);
-					inOrder(() => outcome(message.op, message.reply));
+					inOrder(() => outcome(message.op, message.reply, receivedAt));
 					break;
+				}
 				case 'settle':
 					inOrder(() => {
 						followed.delete(message.op);

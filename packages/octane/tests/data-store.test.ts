@@ -174,6 +174,46 @@ describe('shared reads', () => {
 		}
 	});
 
+	it('counts time spent validating the write output toward the age of a bundled read', async () => {
+		const clock = installTestClock();
+		const brief = { ...count, fresh: 60 };
+		const change = write({
+			name: 'change',
+			input: count.output,
+			invalidates: ['todo'],
+			output: {
+				'~standard': {
+					...count.output['~standard'],
+					async validate(value: unknown) {
+						await clock.advance(90);
+						return count.output['~standard'].validate(value);
+					},
+				},
+			},
+		});
+		const store = createDataStore({
+			async transport(request) {
+				if (request.kind !== 'write') throw new Error('unexpected read');
+				return {
+					ok: true,
+					value: 2,
+					refreshed: request.refresh!.map((item) => ({ ...item, value: 2 })),
+				};
+			},
+		});
+		try {
+			await store.publish(brief, undefined, 1);
+			const handle = store.read(brief);
+			handle.subscribe(() => {});
+			await store.write(change, 2);
+			await clock.advance(0);
+			expect(handle.getSnapshot()).toMatchObject({ value: 2, stale: true });
+		} finally {
+			await store.dispose();
+			clock.uninstall();
+		}
+	});
+
 	it('lets a prefetch join a sibling write result while the first read is cancelled', async () => {
 		const change = write({ name: 'change', input: count.output, invalidates: ['todo'] });
 		const validating = Promise.withResolvers<void>();

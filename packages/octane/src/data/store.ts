@@ -299,6 +299,7 @@ export interface StoreInternals {
 		operation: Operation,
 		reply: (DataReply & { ok: true }) | undefined,
 		output: unknown,
+		receivedAt: number,
 	): void;
 	/** Roll back a write another tab sent, which the server refused. */
 	remove(operation: Operation): void;
@@ -2138,9 +2139,9 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		operation: Operation,
 		reply?: DataReply & { ok: true },
 		output?: unknown,
+		receivedAt = hostDateNow(),
 		dispatchedAt = sequence,
 	): void {
-		const receivedAt = hostDateNow();
 		const { write } = operation;
 		if (write.effect?.kind === 'create' && write.serverId) {
 			if (output === undefined) {
@@ -2467,6 +2468,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					operation.gate?.reject(new DependencyError());
 					throw new DataError(reply.code, reply.data, reply.issues);
 				}
+				const receivedAt = hostDateNow();
 				let output: unknown;
 				try {
 					output =
@@ -2475,11 +2477,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 							: reply.value;
 				} catch (error) {
 					// The server applied the write; only its reply is unreadable.
-					if (!retired) confirm(operation, reply, undefined, dispatchedAt);
+					if (!retired) confirm(operation, reply, undefined, receivedAt, dispatchedAt);
 					throw error;
 				}
 				if (retired) throw new DataRetiredError();
-				confirm(operation, reply, output, dispatchedAt);
+				confirm(operation, reply, output, receivedAt, dispatchedAt);
 				return output;
 			},
 			(error) => {
