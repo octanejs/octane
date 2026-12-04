@@ -3,7 +3,6 @@ import * as React from 'octane';
 import { ownerDocument } from '@octanejs/base-ui-utils/owner';
 import { useControlled } from '@octanejs/base-ui-utils/useControlled';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { warn } from '@octanejs/base-ui-utils/warn';
 import { clamp } from '@octanejs/base-ui-utils/clamp';
 import { areArraysEqual } from '@octanejs/base-ui-utils/areArraysEqual';
@@ -256,7 +255,7 @@ export const SliderRoot = function SliderRoot<Value extends number | readonly nu
 		}
 	}
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (!disabled) {
 			return;
 		}
@@ -272,7 +271,7 @@ export const SliderRoot = function SliderRoot<Value extends number | readonly nu
 		if (active !== -1) {
 			setActive(-1);
 		}
-	}, [active, disabled, setActive]);
+	});
 
 	const state: SliderRootState = React.useMemo(
 		() => ({

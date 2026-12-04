@@ -443,13 +443,13 @@ export const SliderControl = function SliderControl(
 
 			stopListening();
 		};
-	}, [stopListening, handleTouchStart, controlRef, focusFrame]);
+	});
 
 	React.useEffect(() => {
 		if (disabled) {
 			stopListening();
 		}
-	}, [disabled, stopListening]);
+	});
 
 	const element = useRenderElement('div', componentProps, {
 		state,

@@ -644,7 +644,7 @@
           "path": "packages/base-ui/tests/hydration.test.ts",
           "testName": "hydrates native form inputs whose checked state the browser restored",
           "fullName": "@octanejs/base-ui hydration hydrates native form inputs whose checked state the browser restored",
-          "sha256": "7eb97e1e4cbadea73938787735a525e8a627ebe2f9b509eb541c67e0e01545aa"
+          "sha256": "e655dd2958eb0a39288624959a884304a17a78d81b735c67d7c67d94418fb413"
         }
       ]
     }

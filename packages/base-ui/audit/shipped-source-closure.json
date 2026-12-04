@@ -2069,7 +2069,7 @@
     {
       "path": "src/internals/PrehydrationScript.tsrx",
       "origin": "adapted",
-      "sha256": "40e8d420133452efd5fce004b4d50ae63eead79de4c19d8f32c04ca855b3b783",
+      "sha256": "c45f8b1d07c722a7db4c26bdf6b1fd4a21327ad18fcec4c4defd80e381bb7c7e",
       "packageName": "@base-ui/react"
     },
     {
@@ -3713,7 +3713,7 @@
     {
       "path": "src/slider/control/SliderControl.tsrx",
       "origin": "adapted",
-      "sha256": "7a889dd8d50a1dd1e161acb781e6a143010283bc3174fbdeae4c7c54cf29261c",
+      "sha256": "5bde1bbf3d51f5eb7cb41f31f8991f5e79e5f469c8c79963504f26c77ce22a95",
       "packageName": "@base-ui/react"
     },
     {
@@ -3743,7 +3743,7 @@
     {
       "path": "src/slider/root/SliderRoot.tsrx",
       "origin": "adapted",
-      "sha256": "eabc17c1c1c00fedc4bba74fa1222598c0ae55e10f1667e67855f1e2d1e44d44",
+      "sha256": "afd9f22ac3a6de968a2e2566e0e7ca75184d0b82b43c037a24264f496a7c3e7f",
       "packageName": "@base-ui/react"
     },
     {
@@ -3761,7 +3761,7 @@
     {
       "path": "src/slider/thumb/SliderThumb.tsrx",
       "origin": "adapted",
-      "sha256": "ce6aedd6b86946be7581087b600a58292ad47ce7f724bcde81bfe942f5dab42d",
+      "sha256": "3bc7baaa0d45464ca90fad39e0d2456aaa73f94638f3dc455988e51827226602",
       "packageName": "@base-ui/react"
     },
     {

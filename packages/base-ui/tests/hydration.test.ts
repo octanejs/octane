@@ -65,11 +65,17 @@ describe('@octanejs/base-ui hydration', () => {
 		container.innerHTML = serverResult.html;
 		document.body.appendChild(container);
 		const inputs = Array.from(
-			container.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="radio"]'),
+			container.querySelectorAll<HTMLInputElement>(
+				'input[type="checkbox"], input[type="radio"], input[type="range"]',
+			),
 		);
-		expect(inputs.length).toBe(4);
+		expect(inputs.length).toBe(5);
 		for (const input of inputs) {
-			input.checked = !input.checked;
+			if (input.type === 'range') {
+				input.value = '75';
+			} else {
+				input.checked = !input.checked;
+			}
 		}
 		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 		let root: ReturnType<typeof hydrateRoot> | undefined;
@@ -79,7 +85,9 @@ describe('@octanejs/base-ui hydration', () => {
 			await settle();
 
 			expect(errors).not.toHaveBeenCalled();
-			const hydrated = container.querySelectorAll('input[type="checkbox"], input[type="radio"]');
+			const hydrated = container.querySelectorAll(
+				'input[type="checkbox"], input[type="radio"], input[type="range"]',
+			);
 			inputs.forEach((input, index) => expect(hydrated[index]).toBe(input));
 		} finally {
 			root?.unmount();
