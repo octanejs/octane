@@ -5912,6 +5912,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						}
 					}
 					if (executionPhase === 'effect') effectPolicy.acquire(currentEffect, node);
+				} else if (
+					hook === null &&
+					(executionPhase === 'cleanup' ||
+						(executionPhase === 'render' && currentFunctionChecksRenderReads)) &&
+					(effectPolicy.runsCallbackNow(node) || transitionStart(callee, scope))
+				) {
+					// Render and cleanup run these callbacks now too, so their checks apply.
+					for (const argument of node.arguments ?? [])
+						visitCallable(callableValue(argument, scope), unwrap(argument), executionPhase);
 				}
 				if (
 					executionPhase === 'render' ||

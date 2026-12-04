@@ -1540,7 +1540,7 @@ describe('Strong synchronous commits', () => {
 	const FLUSH = 'OCTANE_STRONG_FLUSH_SYNC';
 	const app = (setup: string, output = '<p data-open={open} />') => `
 import * as Octane from 'octane';
-import { useState, useMemo, useEffect, useLayoutEffect, useEffectEvent, flushSync, flushSync as commitNow } from 'octane';
+import { useState, useMemo, useEffect, useLayoutEffect, useEffectEvent, useTransition, startTransition, flushSync, flushSync as commitNow } from 'octane';
 export function App(props) @{
   const [open, setOpen] = useState(false);
   ${setup}
@@ -1556,6 +1556,11 @@ export function App(props) @{
 		['render through a local helper', `const commit = () => flushSync(); commit();`],
 		['a render callback', `const value = useMemo(() => flushSync(() => props.value));`],
 		['an updater', `const toggle = () => setOpen((value) => flushSync(() => !value));`],
+		['a transition during render', `startTransition(() => flushSync());`],
+		[
+			'a useTransition start during render',
+			`const [, start] = useTransition(); start(() => flushSync());`,
+		],
 		['effect setup', `useEffect(() => { flushSync(() => props.onOpen()); });`],
 		['layout effect setup', `useLayoutEffect(() => { Octane?.flushSync(); });`],
 		[
@@ -1576,6 +1581,7 @@ export function App(props) @{
 			`useEffect(() => { Promise.resolve().then(() => flushSync()); });`,
 		],
 		['effect cleanup', `useEffect(() => () => flushSync(() => props.onClose()));`],
+		['a transition in cleanup', `useEffect(() => () => startTransition(() => flushSync()));`],
 		[
 			'a cleanup helper',
 			`const commit = () => flushSync(); useEffect(() => { return () => { commit(); }; });`,
@@ -1653,6 +1659,20 @@ export function App(props) @{
 
 	it('keeps state updates in cleanup valid', () => {
 		accepts(app(`useEffect(() => () => setOpen(false));`));
+		accepts(app(`useEffect(() => () => startTransition(() => setOpen(false)));`));
+	});
+
+	it('checks callbacks that run now during render as render', () => {
+		expect(errors(app(`startTransition(() => setOpen(true));`))).toEqual([
+			'OCTANE_STRONG_RENDER_STATE_UPDATE',
+		]);
+		expect(errors(app(`flushSync(() => commitNow());`))).toEqual([FLUSH, FLUSH]);
+		accepts(
+			app(
+				'',
+				'<button onClick={() => startTransition(() => flushSync(() => setOpen(true)))} data-open={open} />',
+			),
+		);
 	});
 
 	it.each([
