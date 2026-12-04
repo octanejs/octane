@@ -51,6 +51,8 @@ import {
 	HYDRATION_SUSPENSE,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	markCommitErrorReported,
+	bagRecord,
 } from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
@@ -64,7 +66,7 @@ import {
 } from './render.js';
 import { setEventHandler } from './hydration-presentation.js';
 import { noteDeoptRef, markInputCheckedness } from './deopt.js';
-import { bagRecord, journalBag } from './commit.js';
+import { journalBag } from './commit.js';
 import { getFirstChild, coerceText } from './templates.js';
 import { setFormAction, setFormActionAttribute } from './actions.js';
 import {
@@ -1388,6 +1390,7 @@ function commitStyle([el, value, previous, scope, name, staticCss]: [
 		if (name === undefined) setStyle(el, value, previous);
 		else setStyleProperty(el, name, value, staticCss!, previous, scope);
 	} catch (error) {
+		markCommitErrorReported();
 		reportEffectError(scope.block, error);
 	}
 }

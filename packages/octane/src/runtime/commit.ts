@@ -25,7 +25,7 @@ import { blockIsAncestorOf } from './effects.js';
 import { CURSOR } from './hydration.js';
 import {
 	invalidateRender,
-	LiteBlockImpl,
+	type LiteBlockImpl,
 	unmountBlock,
 	unmountSlot,
 	SLOTS_REGISTERED,
@@ -36,10 +36,11 @@ import { owningBlock, replaceSharedBlockBoundary, UNMOUNT_LITE_ARM } from './bra
 import { forEachSubtreeChild } from './activity.js';
 import type { ForSlot } from './lists.js';
 import { getFirstChild, getNextSibling } from './templates.js';
-import { type HandlerBundle, EMPTY_ARGS, _dispatchDepth, CAPTURE_SLOTS } from './events.js';
+import { _dispatchDepth, CAPTURE_SLOTS } from './events.js';
 import {
 	REF_ATTACH_DRIVER,
 	ROOT_RENDER_ROLLBACK,
+	BAGS_STAGED,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_BAGS,
 	TRANSITION_JOURNAL_CHECKPOINT,
@@ -146,89 +147,17 @@ let TRANSITION_JOURNAL_REPLAYING = false;
 // binding (its `_r`), and an unchanged one writes the marker back.
 // ─────────────────────────────────────────────────────────────────────────────
 export const BAG_SIZE = 255;
-const BAG_STAGED = 256;
-const BAG_QUEUED = 512;
+export const BAG_STAGED = 256;
+export const BAG_QUEUED = 512;
 /** Eight spare cell arrays, seeded at load: see the section comment. */
 export const BAG_POOL: any[][] = [[], [], [], [], [], [], [], []];
-
-/**
- * Record one binding the compiled template found changed, or any binding of a
- * resumed bag (the bag itself when it equals the committed value, so a later
- * render can revert a cell).
- *
- * A compiled handler bundle compares itself in the template and, when it changed
- * or its bag resumed, passes its callback against the bag as its committed
- * value, then itself and its captures (or, for arity N, its argument array): it
- * records the whole pending bundle, so the commit function tests its first cell
- * alone. A resumed bundle that did not change commits its own values back. A
- * handler's signal authority refreshes in the template, through
- * setEventHandler, which this recorder never names: a template without
- * handlers does not retain it.
- */
-export function bagRecord(
-	s: Scope,
-	next: any[] | null,
-	cell: number,
-	value: unknown,
-	committed: unknown,
-	bundle?: HandlerBundle,
-	a0?: unknown,
-	a1?: unknown,
-): any[] | null {
-	const bag = s.slots[0] as any;
-	const changed = value !== committed;
-	if (next === null) {
-		// The render's first record stages the bag, inline: a changed row costs
-		// its recorders and `C` alone.
-		let state = bag.$;
-		if (!changed && state <= BAG_SIZE) return null;
-		const size = state & BAG_SIZE;
-		if (state > BAG_SIZE) next = bagResume(bag);
-		else {
-			next = bag.next;
-			if (typeof next === 'function') {
-				// Kept packed: the commit function reads every cell. A longer pooled
-				// array's extra cells go unread.
-				const commit = next;
-				next = bag.next = BAG_POOL.pop() ?? [];
-				while (next.length < size + 3) next.push(bag);
-				next[size + 2] = commit;
-			}
-			// A loop, not fill(): a builtin call costs more than a few cells.
-			for (let i = size - 1; i >= 0; i--) next![i] = bag;
-			bag.$ = state |= BAG_STAGED;
-		}
-		// A render that may be dropped queues `C` now, a resumed bag included;
-		// one that cannot commits it from the template's trailing bagDone.
-		const transaction = ROOT_RENDER_TRANSACTION;
-		if (
-			(state & BAG_QUEUED) === 0 &&
-			transaction !== null &&
-			!hydrating &&
-			((TRANSITION_JOURNAL && TRANSITION_JOURNAL_DEPTH !== 1) ||
-				s.block.createdStamp !== ROOT_DISCARD_STAMP)
-		) {
-			next![size] = s;
-			next![size + 1] = transaction.ops.length;
-			bag.$ = state | BAG_QUEUED;
-			transaction.ops.push(commitQueuedBag, bag);
-		}
-	}
-	next![cell] = changed ? value : bag;
-	if (bundle !== undefined) {
-		const args = bundle.args;
-		if (args !== EMPTY_ARGS) next![cell + 1] = changed ? a0 : bag;
-		if (args === 2 || args === -2) next![cell + 2] = changed ? a1 : bag;
-	}
-	return next;
-}
 
 /**
  * Resume a bag staged earlier in this transaction. A nested window that first
  * writes a bag queued by an outer window saves its cells, so dropping the
  * nested window restores the outer window's pending values.
  */
-function bagResume(bag: any): any[] {
+export function bagResume(bag: any): any[] {
 	const next = bag.next;
 	if (
 		TRANSITION_JOURNAL &&
@@ -266,6 +195,21 @@ export function bagDone(s: Scope, bag: any): void {
 export function commitQueuedBag(bag: any, careful: boolean): void {
 	const next = bag.next;
 	next[(bag.$ &= BAG_SIZE) + 2](bag, next, careful);
+}
+
+/** Set only when a slot records a shared-boundary replacement on its pending SlotNext. */
+let BOUNDARY_REPLACED = false;
+
+export function setSlotBound(
+	next: SlotNext,
+	block: Block,
+	oldStart: Node | null,
+	oldEnd: Node | null,
+	newStart: Node | null,
+	newEnd: Node | null,
+): NonNullable<SlotNext['bound']> {
+	BOUNDARY_REPLACED = true;
+	return (next.bound = [block, oldStart, oldEnd, newStart, newEnd]);
 }
 
 /** The open root render's pending structure for `slot`, queued for its commit. */
@@ -402,7 +346,9 @@ export function usesFrontier(parentBlock: Block, domParent: Node): boolean {
 	)
 		return false;
 	// A Block this render created writes fresh DOM, unless it adopted live DOM.
-	const owner = parentBlock instanceof LiteBlockImpl ? parentBlock.ownerBlock : parentBlock;
+	const owner = !parentBlock.block
+		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
+		: parentBlock;
 	if (owner.createdStamp === transaction.createdStamp && !transaction.retainedCreated?.has(owner)) {
 		if (!hydrationStarted) return false;
 		// A root's hydrating attempt creates every Block, and the server DOM they
@@ -457,7 +403,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	for (let i = 0; i < members.length; i += 2) {
 		const member = members[i];
 		const from = members[i + 1];
-		if (member.__kind !== undefined) {
+		if (SLOTS_REGISTERED && member.__kind !== undefined) {
 			rehomeSlot(member, from, parent);
 			continue;
 		}
@@ -475,7 +421,8 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 			for (const key in bag) if (bag[key] === from) bag[key] = parent;
 	}
 	const bound = next.bound;
-	if (bound !== null) replaceSharedBlockBoundary(bound[0], bound[1], bound[2], bound[3], bound[4]);
+	if (BOUNDARY_REPLACED && bound !== null)
+		replaceSharedBlockBoundary(bound[0], bound[1], bound[2], bound[3], bound[4]);
 	if (process.env.NODE_ENV !== 'production')
 		for (let i = 0; i < members.length; i += 2) assertRehomed(members[i], members[i + 1]);
 	if (frag === null) return;
@@ -693,7 +640,7 @@ export function dropRootOps(
 		const target = ops[i + 1];
 		// A bag keeps its committed values; a slot drops its pending structure.
 		if (ops[i] === applySlotNext) target.next = null;
-		else if (ops[i] === commitQueuedBag) target.$ &= BAG_SIZE;
+		else if (BAGS_STAGED && ops[i] === commitQueuedBag) target.$ &= BAG_SIZE;
 	}
 	ops.length = from;
 	const set = transaction.retired;
@@ -789,7 +736,9 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	// is it parentless, so an ordinary list update makes no extra call.
 	const parent = state.end.parentNode ?? markerParent(state.end)!;
 	if (state.adopt !== null || !usesFrontier(parentBlock, parent)) return null;
-	const owner = parentBlock instanceof LiteBlockImpl ? parentBlock.ownerBlock : parentBlock;
+	const owner = !parentBlock.block
+		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
+		: parentBlock;
 	// Its members list starts with its first run (listRun).
 	const next: SlotNext = (state.next = {
 		tx,
