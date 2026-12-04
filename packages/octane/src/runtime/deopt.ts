@@ -33,6 +33,11 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	ensureHydrationSlots,
+	FOR_SLOTS_USED,
+	enableForSlots,
+	CHILD_SLOTS_USED,
+	enableChildSlots,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -1629,6 +1634,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 			itemStart.nodeType === 8 /* COMMENT_NODE */ &&
 			itemEnd.nodeType === 8
 		) {
+			if (!CHILD_SLOTS_USED) enableChildSlots();
 			const borrowed: ChildSlot = {
 				__kind: 'childSlot',
 				start: itemStart as Comment,
@@ -2544,6 +2550,7 @@ export function renderPreparedChildList(
 			}
 			if (passthroughList) passthroughStart = state.start;
 		}
+		if (!FOR_SLOTS_USED) enableForSlots();
 		state.forSlot = {
 			__kind: 'forBlockSlot',
 			start: state.start,
@@ -2694,7 +2701,8 @@ export function renderPreparedChildList(
 			throw error;
 		}
 		// Only first-fill adoption consumes unowned server items, as in forBlock.
-		if (hydration !== null && !passthroughList) hydration.settle(state.forSlot.end, parentBlock);
+		if (hydration !== null && !passthroughList)
+			ensureHydrationSlots().settle(hydration, state.forSlot.end, parentBlock);
 	} else {
 		reconcileKeyed(
 			parentBlock,

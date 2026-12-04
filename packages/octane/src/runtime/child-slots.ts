@@ -33,6 +33,9 @@ import {
 	type PresentationHydrationDriver,
 	PRESENTATION_HYDRATION_DRIVER,
 	ensureHydrationChildSlots,
+	ensureHydrationSlots,
+	CHILD_SLOTS_USED,
+	enableChildSlots,
 	SIGNAL_BINDINGS_ENABLED,
 	MEMO_BAIL,
 	HOST_BODY,
@@ -492,7 +495,10 @@ export function bindingChildSlot(
 		// Signal children reach this slot too (bindSignalChild): only the driver
 		// names the range validator, so that client-only bundles drop it.
 		const driver: PresentationHydrationDriver = PRESENTATION_HYDRATION_DRIVER!;
-		const start = (hydrating ? CURSOR?.resolveOpen(anchor ?? null, domParent) : null) ?? null;
+		const start =
+			hydrating && CURSOR !== null
+				? ensureHydrationSlots().resolveOpen(CURSOR, anchor ?? null, domParent)
+				: null;
 		const range = driver.presentationRange(frame, start, marker, 'slot');
 		if (
 			value == null
@@ -889,6 +895,7 @@ export function childSlot(
 				placeAtCommit(domParent, end, anchor ?? null);
 			} else domParent.insertBefore(end, anchor ?? null);
 		}
+		if (!CHILD_SLOTS_USED) enableChildSlots();
 		state = {
 			__kind: 'childSlot',
 			start,
@@ -1052,7 +1059,7 @@ export function childSlot(
 		);
 		// Past the list's adopted range, as after a component's (below).
 		if (hydration !== null && !state.borrowed && state.end !== null)
-			hydration.parkPast(state.end, parentScope);
+			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 		return;
 	}
 	// Value is NOT an array — if we were in array mode, tear the list down first.
@@ -1504,11 +1511,11 @@ export function childSlot(
 		}
 		state.block = b;
 		if (hydratingUpdate) {
-			hydration!.renderUpdate(b);
+			ensureHydrationSlots().renderUpdate(hydration!, b);
 		} else if (adoptedRange && !passthroughOwner && hostBody === null) {
 			// The server may have rendered more in the range, for another value.
 			// (claimRange already settled a host's.)
-			hydration!.renderClaimed(b, parentScope, slotKey);
+			ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
 		} else {
 			renderBlock(b);
 		}
@@ -1516,7 +1523,7 @@ export function childSlot(
 		// hole adopts the right node (mirrors componentSlot's post-render advance).
 		// (Hydration always adopts a marker pair, so `state.end` is non-null here.)
 		if (hydration !== null && !state.borrowed && state.end !== null) {
-			hydration.parkPast(state.end, parentScope);
+			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 		}
 		return;
 	}

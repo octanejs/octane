@@ -125,7 +125,8 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	PRESENTATION_HYDRATION_DRIVER,
 	ensureHydrationSuspense,
-	registerRootOptions,
+	ensureHydrationSlots,
+	ROOT_SIGNAL_OPTIONS,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
@@ -1030,7 +1031,13 @@ export function componentSlotLite<P>(
 			// every call (callOpen). Point the cursor at the content so the body's
 			// clone() adopts the server DOM, and use the range's close as the insert
 			// anchor so the body's `insertBefore(content, endMarker)` is a no-op.
-			adoptedOpen = hydration.callOpen(endMarker, host, parentScope, slotKey);
+			adoptedOpen = ensureHydrationSlots().callOpen(
+				hydration,
+				endMarker,
+				host,
+				parentScope,
+				slotKey,
+			);
 			if (adoptedOpen === null) {
 				// A deferred mismatch: the call renders on the client, detached.
 				host = hydration.detachedHost(host);
@@ -1086,7 +1093,9 @@ export function componentSlotLite<P>(
 	// The first node after the template that adopted the frame's content.
 	let claimed: Node | null | undefined;
 	const outerClaim =
-		adoptedOpen === null ? undefined : hydration!.beginClaim(getNextSibling(adoptedOpen), scope);
+		adoptedOpen === null
+			? undefined
+			: ensureHydrationSlots().beginClaim(hydration!, getNextSibling(adoptedOpen), scope);
 	let retryVisit: SignalRetryVisit | null = null;
 	// The owner frame this call replaced, as in renderBlock. It is restored as
 	// soon as the body returns or throws: the rest of the parent's template, such
@@ -1096,7 +1105,7 @@ export function componentSlotLite<P>(
 	try {
 		if (
 			(signalDocumentEnabled ||
-				(registerRootOptions && scope.block.idState.renderOwner?.signalOwner !== undefined)) &&
+				(ROOT_SIGNAL_OPTIONS && scope.block.idState.renderOwner?.signalOwner !== undefined)) &&
 			(!signalDocumentEnabled || (previousSignalOwner = deferScopeSignalOwner(scope)) === undefined)
 		) {
 			// Same owner-resolution order as runWithBlockSignalOwner.
@@ -1129,7 +1138,7 @@ export function componentSlotLite<P>(
 		profileThrown = error;
 		throw error;
 	} finally {
-		if (adoptedOpen !== null) claimed = hydration!.endClaim(outerClaim);
+		if (adoptedOpen !== null) claimed = ensureHydrationSlots().endClaim(hydration!, outerClaim);
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
@@ -1147,8 +1156,9 @@ export function componentSlotLite<P>(
 	// anchor. Mirrors componentSlot's post-render advance. First, check that the
 	// server rendered nothing in the frame after this component's content.
 	if (hydration !== null && adoptedClose !== null) {
-		hydration.settleClaim(scope, adoptedClose, claimed, parentScope, slotKey);
-		hydration.parkPast(adoptedClose, parentScope);
+		const hSlots = ensureHydrationSlots();
+		hSlots.settleClaim(hydration, scope, adoptedClose, claimed, parentScope, slotKey);
+		hSlots.parkPast(hydration, adoptedClose, parentScope);
 	} else if (hydration !== null) {
 		// A hydrating replay, such as a suspended activation's resume, re-renders
 		// an adopted range without adopting it again; its new siblings still adopt
@@ -1373,18 +1383,19 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 		}
 		// The island's content adopts its server range as a component's does: what
 		// the server left after it is a mismatch, which the island falls back from.
-		const outerClaim = hydration.beginClaim(getNextSibling(state.start), block);
+		const hSlots = ensureHydrationSlots();
+		const outerClaim = hSlots.beginClaim(hydration, getNextSibling(state.start), block);
 		let claimed: Node | null | undefined;
 		try {
 			renderBlock(block);
 		} finally {
-			claimed = hydration.endClaim(outerClaim);
+			claimed = hSlots.endClaim(hydration, outerClaim);
 		}
 		if (hydration.deferred !== null) claimDeferred(hydration);
 		drainHydrationRenderPhaseUpdates(block, true);
 		if (state.hydrated) {
 			settleTexts(hydration);
-			hydration.settleClaim(block, state.end, claimed, block, -1);
+			hSlots.settleClaim(hydration, block, state.end, claimed, block, -1);
 			settleHydrateTail(hydration, state.end);
 			completed = true;
 		}

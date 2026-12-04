@@ -11,7 +11,7 @@ import {
 	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
 	ensureHydrationSuspense,
-	registerRootOptions,
+	ROOT_SIGNAL_OPTIONS,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
@@ -255,7 +255,7 @@ export const retainSignalRetryScope = function retainSignalRetryScope(
 ): void {
 	// These entry guards must read the live capabilities directly: wrapping
 	// the check hides the signal-free case from production tree shaking.
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const owner = scope.signalOwner;
 	if (owner) {
 		const path = signalRetryPath(scope, root);
@@ -287,7 +287,7 @@ export const handOverSignalRetryScope = function handOverSignalRetryScope(
 	root: Scope,
 	state: TrySlot,
 ): void {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const owner = scope.signalOwner;
 	const path = owner ? signalRetryPath(scope, root) : null;
 	if (path !== null) {
@@ -312,7 +312,7 @@ export const handOverSignalRetryScope = function handOverSignalRetryScope(
 export function clearSignalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
 }): void {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const cache = holder.retrySignalOwners;
 	if (cache === undefined) return;
 	holder.retrySignalOwners = undefined;
@@ -326,7 +326,7 @@ export function clearSignalRetryOwners(holder: {
 export function supersedeSignalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
 }): void {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const cache = holder.retrySignalOwners;
 	if (cache === undefined) return;
 	const retired: SignalRendererOwnerIdentity[] = [];
@@ -432,7 +432,7 @@ export function takeSignalRetryVisit(scope: Scope): SignalRetryVisit | null {
 // completed render that created no slot at an index renders nothing there; a
 // suspended one may not have reached it yet.
 export function pruneSignalRetryVisit(visit: SignalRetryVisit, suspended: boolean): void {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const { scope, cache, path } = visit;
 	const retired: SignalRendererOwnerIdentity[] = [];
 	const tail = path.length - 4;
@@ -479,7 +479,7 @@ export function trackSignalRetryListKeys<T>(
 	length: number,
 	source: ListKeySource<T>,
 ): ((index: number, key: unknown) => void) | undefined {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const boundary = signalRetryBoundary(parent);
 	const owner = parent.idState.renderOwner;
 	const cache = boundary?.retrySignalOwners ?? owner?.retrySignalOwners;
@@ -583,7 +583,7 @@ export function rootSignalInstanceKey(ids: RootIdState): string {
 }
 
 function resolveSignalInstanceKey(scope: Scope): string | undefined {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const resolved = scope.signalInstanceResolved;
 	if (resolved !== undefined) return resolved;
 	const parent = scope.signalInstanceParent;
@@ -600,6 +600,7 @@ function resolveSignalInstanceKey(scope: Scope): string | undefined {
 
 /** Last-writer-wins stamp matching the recipe/resolved union the key carries. */
 export function stampSignalInstanceKey(scope: Scope, key: SignalInstanceKey): void {
+	if (!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	if (typeof key === 'string') {
 		scope.signalInstanceResolved = key;
 		return;
@@ -687,7 +688,7 @@ export function stampSignalInstance(
 }
 
 export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner | undefined {
-	if (!signalDocumentEnabled && !registerRootOptions) return;
+	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	if (scope === null) return;
 	const root = scope.block.idState.renderOwner;
 	let documentOwner = root?.signalOwner;
@@ -1485,7 +1486,7 @@ export function renderBlock(block: Block): void {
 	// Only the signal document or an options root can give a root its owner.
 	if (
 		(signalDocumentEnabled ||
-			(registerRootOptions && block.idState.renderOwner?.signalOwner !== undefined)) &&
+			(ROOT_SIGNAL_OPTIONS && block.idState.renderOwner?.signalOwner !== undefined)) &&
 		// A rebuilt block's nested client build below enters the frame, and only
 		// the signal document has a frame to defer.
 		(rebuild ||
@@ -1573,7 +1574,7 @@ export function renderBlock(block: Block): void {
 		// the creation journal alone cannot clean up this otherwise-orphaned item.
 		// Preserve only its signal authority for retry, never its failed DOM/scope.
 		if (
-			(signalDocumentEnabled || registerRootOptions) &&
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 			block.idState.renderOwner?.signalOwner !== undefined &&
 			!block.mounted &&
 			block.forSlot !== null &&

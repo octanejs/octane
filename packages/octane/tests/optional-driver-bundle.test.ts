@@ -259,6 +259,18 @@ const PHASE5B_OPTIONAL_DECLARATIONS = [
 	{ name: 'rethrowAfterControlledRestore', source: 'runtime/engine.ts' },
 	{ name: 'projectSelectValue', source: 'runtime/forms.ts' },
 ];
+const PHASE5C_OPTIONAL_DECLARATIONS = [
+	{ name: 'scopeSignalOwner', source: 'runtime/signal-owners.ts' },
+	{ name: 'resolveSignalInstanceKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'stampSignalInstanceKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'retainSignalRetryScope', source: 'runtime/signal-owners.ts' },
+	{ name: 'pruneSignalRetryVisit', source: 'runtime/signal-owners.ts' },
+	{ name: 'trackSignalRetryListKeys', source: 'runtime/signal-owners.ts' },
+	{ name: 'createHydrationSlots', source: 'runtime/hydration.ts' },
+	{ name: 'cursorIn', source: 'runtime/hydration.ts' },
+	{ name: 'ssrForMarkerState', source: 'runtime/templates.ts' },
+	{ name: 'installPresentationHydrationDriver', source: 'runtime/drivers.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -289,6 +301,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE4B_OPTIONAL_DECLARATIONS,
 		...PHASE5A_OPTIONAL_DECLARATIONS,
 		...PHASE5B_OPTIONAL_DECLARATIONS,
+		...PHASE5C_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -3168,5 +3181,161 @@ export async function run(container) {
 		expect(formRetained.has('projectSelectValue')).toBe(true);
 		expect(formRetained.has('reapplyFragmentBindings')).toBe(true);
 		expect(formRetained.has('clearFlushedTransitions')).toBe(true);
+	});
+
+	it('decouples plain root options from signal owners and double-keys slot-only hydration helpers', async () => {
+		// 1. Signal-free app with plain root options ({ onUncaughtError, onCaughtError, identifierPrefix })
+		// keeps error callbacks and identifierPrefix while dropping signal-owner machinery.
+		const { retained: plainErrRetained, chunk: plainErrChunk } = await buildApp(
+			`import { createRoot, ErrorBoundary, flushSync, useId } from 'octane';
+function Boom() @{
+	throw new Error('boom-caught');
+}
+function App() @{
+	const id = useId();
+	<div>
+		<span id="uid">{id as string}</span>
+		<ErrorBoundary fallback={(err) => <p id="fb">{(err as Error).message as string}</p>}>
+			<Boom />
+		</ErrorBoundary>
+	</div>
+}
+function Crash() @{
+	throw new Error('boom-uncaught');
+}
+export function run(container) {
+	const caught = [];
+	const uncaught = [];
+	const hostA = container.appendChild(document.createElement('section'));
+	const hostB = container.appendChild(document.createElement('section'));
+	const rootA = createRoot(hostA, {
+		identifierPrefix: 'app-',
+		onCaughtError: (err) => caught.push(err.message),
+	});
+	const rootB = createRoot(hostB, {
+		onUncaughtError: (err) => uncaught.push(err.message),
+	});
+	try {
+		flushSync(() => rootA.render(App));
+		flushSync(() => rootB.render(Crash));
+		return {
+			uid: hostA.querySelector('#uid').textContent,
+			fb: hostA.querySelector('#fb').textContent,
+			caught,
+			uncaught,
+		};
+	} finally {
+		rootA.unmount();
+		rootB.unmount();
+		hostA.remove();
+		hostB.remove();
+	}
+}`,
+		);
+		const plainErrResult = (await run(plainErrChunk)) as {
+			uid: string;
+			fb: string;
+			caught: string[];
+			uncaught: string[];
+		};
+		expect(plainErrResult.uid).toContain('app-');
+		expect(plainErrResult.fb).toBe('boom-caught');
+		expect(plainErrResult.caught).toEqual(['boom-caught']);
+		expect(plainErrResult.uncaught).toEqual(['boom-uncaught']);
+		for (const name of [
+			'scopeSignalOwner',
+			'resolveSignalInstanceKey',
+			'stampSignalInstanceKey',
+			'retainSignalRetryScope',
+			'pruneSignalRetryVisit',
+			'trackSignalRetryListKeys',
+		]) {
+			expect(plainErrRetained.has(name), `plain-options app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Simple slot-free hydrating app with plain options drops slot hydration, list
+		// marker helpers, signal owners, and presentation hydration driver.
+		const { retained: hydSimpleRetained, chunk: hydSimpleChunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+function Simple(props) @{
+	<main id="s">{props.value as string}</main>
+}
+export function run(container) {
+	const recoverable = [];
+	container.innerHTML = '<!--3--><main id="s">server</main>';
+	const first = container.firstElementChild;
+	const root = hydrateRoot(container, Simple, { value: 'server' }, {
+		identifierPrefix: 'ssr-',
+		onRecoverableError: (err) => recoverable.push(err),
+	});
+	try {
+		const adopted = container.firstElementChild === first;
+		flushSync(() => root.render(Simple, { value: 'client' }));
+		return { adopted, text: container.textContent, recoverable: recoverable.length };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(hydSimpleChunk)).toEqual({
+			adopted: true,
+			text: 'client',
+			recoverable: 0,
+		});
+		for (const name of [
+			'createHydrationSlots',
+			'cursorIn',
+			'ssrForMarkerState',
+			'scopeSignalOwner',
+			'stampSignalInstanceKey',
+			'installPresentationHydrationDriver',
+		]) {
+			expect(hydSimpleRetained.has(name), `slot-free hydrating app should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 3. Hydrating app with @for and explicit signalOwner retains slot hydration,
+		// ssrForMarkerState, and scopeSignalOwner, and preserves runtime semantics.
+		const { retained: hydFullRetained, chunk: hydFullChunk } = await buildApp(
+			`import { flushSync, hydrateRoot } from 'octane';
+import { currentSignalOwner } from 'octane/signals';
+function ListApp(props) @{
+	const key = currentSignalOwner()?.scopeKey ?? 'none';
+	<ul>
+		@for (const item of props.items; key item) {
+			<li>{(key + ':' + item) as string}</li>
+		}
+	</ul>
+}
+export function run(container) {
+	container.innerHTML =
+		'<!--3--><ul><!--[f1--><li>owned:a</li><li>owned:b</li><!--]--></ul>';
+	const firstLi = container.querySelector('li');
+	const root = hydrateRoot(
+		container,
+		ListApp,
+		{ items: ['a', 'b'] },
+		{ signalOwner: { scopeKey: 'owned' } },
+	);
+	try {
+		const adopted = container.querySelector('li') === firstLi;
+		flushSync(() => root.render(ListApp, { items: ['b', 'a'] }));
+		return {
+			adopted,
+			texts: Array.from(container.querySelectorAll('li'), (n) => n.textContent),
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(hydFullChunk)).toEqual({
+			adopted: true,
+			texts: ['owned:b', 'owned:a'],
+		});
+		expect(hydFullRetained.has('createHydrationSlots')).toBe(true);
+		expect(hydFullRetained.has('ssrForMarkerState')).toBe(true);
+		expect(hydFullRetained.has('scopeSignalOwner')).toBe(true);
 	});
 });

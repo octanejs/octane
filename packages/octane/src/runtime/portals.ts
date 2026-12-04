@@ -609,9 +609,9 @@ function renderPortalStateCore(
 		};
 		if (host.nodeType === 11) noteFrontierMember(host, state);
 		activityPortalCreated?.(block);
+		installPortalEvents();
 		if (into !== target) {
 			// Its target starts delegating with the commit that inserts it.
-			installPortalEvents();
 			transaction!.ops.push(registerPortalTarget, state);
 		} else {
 			registerPortalTarget(state);

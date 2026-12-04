@@ -72,6 +72,7 @@ import {
 	HOSTED_REF_DRIVER,
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
+	ensureHydrationSlots,
 	CATCH_ARM_ENABLED,
 	enableCatchArm,
 	BAGS_STAGED,
@@ -1120,9 +1121,16 @@ export function errorBlock(
 		const passthrough = hydration?.passthroughRanges === true;
 		// As the server frames every boundary, a missing range is a mismatch,
 		// which branchOpen throws.
-		const open = passthrough
-			? null
-			: (hydration?.branchOpen(anchor ?? null, domParent, parentScope, slotKey) ?? null);
+		const open =
+			passthrough || hydration === null
+				? null
+				: ensureHydrationSlots().branchOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
 		let start: Comment;
 		let end: Comment;
 		if (passthrough) {
@@ -1193,7 +1201,8 @@ export function errorBlock(
 	} else mountErrorBoundary(state, hydration);
 	// Hydration: park past the boundary's range, as every slot does, so a
 	// following sibling adopts its own server content.
-	if (!state.passthrough) hydration?.parkPast(state.end, parentScope);
+	if (!state.passthrough && hydration !== null)
+		ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 	return state.reset;
 }
 
@@ -1386,9 +1395,16 @@ function tryBlockCore(
 		// enclosing scope's end marker and the cursor is parked on the @try's open.
 		// As the server frames every boundary, a missing range is a mismatch,
 		// which branchOpen throws.
-		const open = passthrough
-			? null
-			: (hydration?.branchOpen(anchor ?? null, domParent, parentScope, slotKey) ?? null);
+		const open =
+			passthrough || hydration === null
+				? null
+				: ensureHydrationSlots().branchOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
 		if (passthrough) {
 			start = document.createComment('passthrough-try');
 			end = document.createComment('/passthrough-try');
@@ -1550,7 +1566,7 @@ function tryBlockCore(
 	}
 	// Hydration: whichever arm rendered, park past the boundary's range, as every
 	// slot does, so a following sibling adopts its own server content.
-	hydration?.parkPast(s.end, parentScope);
+	if (hydration !== null) ensureHydrationSlots().parkPast(hydration, s.end, parentScope);
 	return s.reset;
 }
 
