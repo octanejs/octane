@@ -28,12 +28,10 @@ import { usePopupHandleStore, useTriggerDataForwarding } from '../../utils/popup
 import { useTriggerFocusGuards } from '../../utils/popups/useTriggerFocusGuards';
 import { useBaseUiId } from '../../internals/useBaseUiId';
 import { REASONS } from '../../internals/reasons';
-import type { MenuStore } from '../store/MenuStore';
 import { useMixedToggleClickHandler } from '../../utils/useMixedToggleClickHandler';
 import type { MenuHandle } from '../store/MenuHandle';
 import { useMenubarContext } from '../../menubar/MenubarContext';
 import type { MenuParent } from '../root/MenuRoot.tsrx';
-import { PATIENT_CLICK_THRESHOLD } from '../../internals/constants';
 import { FocusGuard } from '../../utils/FocusGuard.tsrx';
 import { mergeProps } from '../../merge-props';
 
@@ -181,7 +179,7 @@ export const MenuTrigger = function MenuTrigger(
 	});
 
 	// Whether to ignore clicks to open the menu.
-	const stickIfOpen = useStickIfOpen(store, thisTriggerId);
+	const stickIfOpen = store.useState('stickIfOpen') && isOpenedByThisTrigger;
 
 	const click = useClick(floatingRootContext, {
 		enabled: !disabled,
@@ -354,40 +352,6 @@ export namespace MenuTrigger {
 /**
  * Determines whether to ignore clicks after a hover-open.
  */
-function useStickIfOpen(
-	store: Pick<MenuStore<any>, 'select' | 'subscribe'>,
-	triggerId: string | undefined,
-) {
-	const stickIfOpenTimeout = useTimeout();
-	const [stickIfOpen, setStickIfOpen] = React.useState(false);
-	// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-menu]: the flag follows the
-	// store from a subscription, so it is set, and its timer started, when this trigger's open state
-	// changes. Upstream sets it from a layout effect, which Strong rejects. The open reason is read
-	// when the open state changes, as upstream's non-reactive read did.
-	React.useLayoutEffect(() => {
-		let wasOpen = store.select('isOpenedByTrigger', triggerId);
-		return store.subscribe(() => {
-			const open = store.select('isOpenedByTrigger', triggerId);
-			if (open === wasOpen) {
-				return;
-			}
-			wasOpen = open;
-			if (open && store.select('lastOpenChangeReason') === REASONS.triggerHover) {
-				// Only allow "patient" clicks to close the menu if it's open.
-				// If they clicked within 500ms of the menu opening, keep it open.
-				setStickIfOpen(true);
-				stickIfOpenTimeout.start(PATIENT_CLICK_THRESHOLD, () => {
-					setStickIfOpen(false);
-				});
-			} else if (!open) {
-				stickIfOpenTimeout.clear();
-				setStickIfOpen(false);
-			}
-		});
-	});
-
-	return stickIfOpen;
-}
 
 function useMenuParent() {
 	const menubarContext = useMenubarContext(true);

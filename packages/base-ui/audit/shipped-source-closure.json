@@ -2615,7 +2615,7 @@
     {
       "path": "src/menu/root/MenuRoot.tsrx",
       "origin": "adapted",
-      "sha256": "88425bf57e6cbb9fc3462ffc0d5350bde5836d99a347fbb8a10b0f36cfb98cf5",
+      "sha256": "a2140b9a01bf8fb81a8394b0c24ff676730a62ad51b374b2766f60cdbfd9be4f",
       "packageName": "@base-ui/react"
     },
     {
@@ -2633,7 +2633,7 @@
     {
       "path": "src/menu/store/MenuStore.ts",
       "origin": "adapted",
-      "sha256": "32faffe45ce80beca7aa54fb4f9d28f164b441d2f8c51f14b8c8a859222c91a5",
+      "sha256": "02fe9e98b6628919359cbf2f91ee61da6cae88cf79b71b5c30c108d9a33fae6a",
       "packageName": "@base-ui/react"
     },
     {
@@ -2657,7 +2657,7 @@
     {
       "path": "src/menu/trigger/MenuTrigger.tsrx",
       "origin": "adapted",
-      "sha256": "61eced5700dc84f458558be6c98846ff2a02d07081bbd2ad7e9a8d74db9bff78",
+      "sha256": "94addf3e3f35c85648259aa6752f07a531d733266e59a85861e32ce281e001bb",
       "packageName": "@base-ui/react"
     },
     {

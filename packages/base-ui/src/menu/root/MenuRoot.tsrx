@@ -16,7 +16,7 @@ import {
 } from '../../floating-ui-react';
 import { MenuRootContext, useMenuRootContext } from './MenuRootContext';
 import { type MenubarContext, useMenubarContext } from '../../menubar/MenubarContext';
-import { TYPEAHEAD_RESET_MS } from '../../internals/constants';
+import { PATIENT_CLICK_THRESHOLD, TYPEAHEAD_RESET_MS } from '../../internals/constants';
 import { useDirection } from '../../internals/direction-context/DirectionContext.tsrx';
 import { useOpenInteractionType } from '../../utils/useOpenInteractionType';
 import {
@@ -192,6 +192,9 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 		rootId,
 	});
 
+	// Dispose the patient-click timeout held in the store's context on unmount.
+	React.useEffect(() => store.context.stickIfOpenTimeout.disposeEffect());
+
 	useImplicitActiveTrigger(store);
 	const { forceUnmount, transitionStatus } = useOpenStateTransitions(
 		open,
@@ -337,6 +340,20 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 			}
 
 			store.state.floatingRootContext.dispatchOpenChange(nextOpen, eventDetails);
+
+			// OCTANE DIVERGENCE[strong-components][ordinary:base-ui-strong-menu]: the patient-click
+			// window is armed here, where the open happens, as Popover's store does. Upstream arms it
+			// from each trigger's layout effect, which Strong rejects. Only allow "patient" clicks to
+			// close a hover-opened menu: a press within 500ms of the menu opening keeps it open.
+			if (nextOpen && reason === REASONS.triggerHover) {
+				store.set('stickIfOpen', true);
+				store.context.stickIfOpenTimeout.start(PATIENT_CLICK_THRESHOLD, () => {
+					store.set('stickIfOpen', false);
+				});
+			} else if (!nextOpen) {
+				store.context.stickIfOpenTimeout.clear();
+				store.set('stickIfOpen', false);
+			}
 
 			const nativeEvent = eventDetails.event as Event;
 			if (
