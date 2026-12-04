@@ -133,26 +133,58 @@ describe('octane/data owner and replicas', () => {
 		expect(server.log).toEqual(['list', 'list']);
 	});
 
-	it('keeps a newer value from another tab while validating a write’s bundled read', async () => {
+	it('keeps a newer value another tab requested during write validation', async () => {
 		const server = createServer();
 		const { output, release } = holdReef();
 		const slow = { ...todos, output, fresh: Infinity };
-		const [first, second] = tabs(server.transport, 2);
+		const checking = Promise.withResolvers<void>();
+		const requested = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		const writeOutput: StandardSchema = {
+			'~standard': {
+				version: 1,
+				vendor: 'test',
+				async validate(value) {
+					checking.resolve();
+					await requested.promise;
+					clock.mockReturnValue(start + 20);
+					return { value };
+				},
+			},
+		};
+		const [first, second] = tabs(async (request, signal) => {
+			if (server.rows[0]!.title === 'Lagoon') {
+				requested.resolve();
+				await answer.promise;
+			}
+			return server.transport(request, signal);
+		}, 2);
 		const one = await observed(first!.read(slow));
 		server.rows[0]!.title = 'Atoll';
 		const two = await observed(second!.read(todos));
 		// Both tabs have received the initial loads before the write starts.
 		await vi.waitFor(() => expect(one()[0]!.title).toBe('Atoll'));
+		const start = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
 		try {
 			server.rows[0]!.title = 'Reef';
-			await first!.write(setDone, { id: 'a', done: true });
+			const writing = first!.write({ ...setDone, output: writeOutput }, { id: 'a', done: true });
+			await checking.promise;
 			await vi.waitFor(() => expect(two()[0]!.title).toBe('Reef'));
-			const waiting = first!.prefetch(slow, undefined);
+			// Start the read during write validation. Deliver it during bundled list validation.
+			clock.mockReturnValue(start + 10);
 			server.rows[0]!.title = 'Lagoon';
-			await second!.read(todos).refresh();
+			const refresh = second!.read(todos).refresh();
+			await writing;
+			const waiting = first!.prefetch(slow, undefined);
+			answer.resolve();
+			await refresh;
 			await vi.waitFor(() => expect(one()[0]!.title).toBe('Lagoon'));
 			await waiting;
 		} finally {
+			clock.mockRestore();
+			requested.resolve();
+			answer.resolve();
 			release();
 		}
 		await new Promise<void>((resolve) => postHostTask(resolve));
