@@ -1,16 +1,17 @@
 diff --git a/tests/upstream/src/useMergedRefs.test.tsx b/tests/upstream/src/useMergedRefs.test.tsx
 --- a/tests/upstream/src/useMergedRefs.test.tsx
 +++ b/tests/upstream/src/useMergedRefs.test.tsx
-@@ -1,7 +1,7 @@
+@@ -1,8 +1,7 @@
  /** @jsxImportSource octane */
  import { expect, vi, describe, it, test } from 'vitest';
  import * as React from 'octane';
 -import { createRenderer, MuiRenderResult, screen } from '@mui/internal-test-utils';
+-import { getReactElementRef } from './getReactElementRef';
 +import { createRenderer, type MuiRenderResult, screen } from '@mui/internal-test-utils';
- import { getReactElementRef } from './getReactElementRef';
  import { useMergedRefs } from './useMergedRefs';
  
-@@ -22,7 +22,7 @@ describe('useMergedRefs', () => {
+ describe('useMergedRefs', () => {
+@@ -22,7 +21,7 @@ describe('useMergedRefs', () => {
        return <div ref={handleRef}>{ownRefCurrent ? 'has a ref' : 'has no ref'}</div>;
      }
  
@@ -19,7 +20,7 @@ diff --git a/tests/upstream/src/useMergedRefs.test.tsx b/tests/upstream/src/useM
  
      expect(() => {
        render(<Component innerRef={outerRef} />);
-@@ -31,7 +31,8 @@ describe('useMergedRefs', () => {
+@@ -31,7 +30,8 @@ describe('useMergedRefs', () => {
    });
  
    it('forks if only one of the branches requires a ref', () => {
@@ -29,7 +30,7 @@ diff --git a/tests/upstream/src/useMergedRefs.test.tsx b/tests/upstream/src/useM
        const [hasRef, setHasRef] = React.useState(false);
        const handleOwnRef = React.useCallback(() => setHasRef(true), []);
        const handleRef = useMergedRefs(handleOwnRef, ref);
-@@ -41,7 +42,7 @@ describe('useMergedRefs', () => {
+@@ -41,7 +41,7 @@ describe('useMergedRefs', () => {
            {String(hasRef)}
          </div>
        );
@@ -38,7 +39,7 @@ diff --git a/tests/upstream/src/useMergedRefs.test.tsx b/tests/upstream/src/useM
  
      expect(() => {
        render(<Component />);
-@@ -55,12 +56,13 @@ describe('useMergedRefs', () => {
+@@ -55,12 +55,14 @@ describe('useMergedRefs', () => {
        children: React.ReactElement<any>;
      }
  
@@ -46,7 +47,9 @@ diff --git a/tests/upstream/src/useMergedRefs.test.tsx b/tests/upstream/src/useM
 +    const Outer = function Outer(props: (TestComponentProps) & { ref?: React.Ref<HTMLDivElement> }) {
 +  const ref = props.ref ?? null;
        const { children } = props;
-       const handleRef = useMergedRefs(getReactElementRef(children), ref);
+-      const handleRef = useMergedRefs(getReactElementRef(children), ref);
++      // OCTANE DIVERGENCE[element-ref-helper][ordinary:base-ui-utils-element-ref-helper]: getReactElementRef is not exported; an element keeps its ref in its props.
++      const handleRef = useMergedRefs((children.props as { ref?: React.Ref<HTMLDivElement> }).ref ?? null, ref);
  
        return React.cloneElement(children, { ref: handleRef });
 -    });
