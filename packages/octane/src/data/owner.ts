@@ -470,9 +470,18 @@ export function createDataOwner(options: {
 					message,
 			);
 	};
-	function notifyPeers(from: OwnerPort, message: ToReplica): void {
+	function notifyPeers(from: OwnerPort, message: ToReplica, detached = false): void {
 		const send = sender(message);
-		for (const port of replicas) if (port !== from) send(port);
+		for (const port of replicas) {
+			if (port === from) continue;
+			try {
+				send(port);
+			} catch (error) {
+				// A deferred settlement, offer or outcome has no caller left to catch the error.
+				if (!detached) throw error;
+				console.error(error);
+			}
+		}
 	}
 	// A synchronous port can deliver another change during a broadcast. Finish telling
 	// every peer and starting the write before processing changes received in reply.
@@ -480,22 +489,20 @@ export function createDataOwner(options: {
 	function inOrder(send: () => void): void {
 		broadcasts.push({ grant: serving, send });
 		if (broadcasts.length > 1) return;
-		let failures: unknown[] | undefined;
-		for (const next of broadcasts) {
-			if (next.grant !== serving) continue;
-			try {
-				next.send();
-			} catch (error) {
-				// A failed delivery must not discard another tab's queued write.
-				(failures ??= []).push(error);
+		try {
+			send();
+		} finally {
+			// Even if the first delivery throws, other tabs still need their own answers.
+			for (let i = 1; i < broadcasts.length; i++) {
+				const next = broadcasts[i]!;
+				if (next.grant === serving) next.send();
 			}
+			broadcasts.length = 0;
 		}
-		broadcasts.length = 0;
-		if (failures?.length === 1) throw failures[0];
-		if (failures) throw new AggregateError(failures, 'octane/data: delivery failed');
 	}
 	function others(from: OwnerPort, message: ToReplica): void {
-		inOrder(() => notifyPeers(from, message));
+		const detached = broadcasts.length > 0 || message.t === 'outcome';
+		inOrder(() => notifyPeers(from, message, detached));
 	}
 	/** Answer a replica, unless its account was retired since it asked. */
 	const post = (port: OwnerPort, message: ToReplica) => {
@@ -840,8 +847,13 @@ export function createDataOwner(options: {
 					if (serving !== grant) return;
 					sent = transport(payload, new AbortController().signal);
 				} catch (error) {
-					// A queued write must report failure to its own tab.
-					sent = Promise.reject(error);
+					// A queued write must report failure to its own tab, even when the thrown
+					// value (such as an Error with a function in its cause) cannot cross a port.
+					try {
+						sent = Promise.reject(structuredClone(error));
+					} catch {
+						sent = Promise.reject(new Error('octane/data: could not copy the write error'));
+					}
 				}
 				sent.then(
 					async (raw) => {
