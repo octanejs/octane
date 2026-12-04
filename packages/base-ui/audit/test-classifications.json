@@ -22,6 +22,11 @@
       "reason": "Exercises convergent Octane callback-driven Drawer layout and native ResizeObserver error-free delivery; this is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/browser/select-align/select-align.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Pins that Select's aligned positioning does not re-run on highlight changes through Octane's Strong rewrite, in real browser layout; this is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/collapsible-activity.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises Octane Activity integration and is not counted as React parity."
