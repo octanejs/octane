@@ -6,6 +6,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './templates.js';
 import { hydrating } from '../hydration-flag.js';
+import { EVENT_DISCRETE } from '../event-names.js';
 import { __profileSchedule } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import type { HookSlot, Block, TransitionActionBatch } from './types.js';
@@ -39,7 +40,7 @@ import { findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { atCommit } from './commit.js';
 import { setAttribute } from './host-props.js';
-import { delegateEvents, ACTIVE_SUBMIT_DISPATCH } from './events.js';
+import { __delegateEvents, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 import { queueFormActionAuthoringDiagnostic, atCommitIf } from './forms.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
@@ -247,7 +248,7 @@ export function setFormAction(
 			(el as any).$$formSubmitWired = true;
 			FORM_SUBMIT_DRIVER = handleFormSubmit;
 			installSubmitDispatchDriver();
-			delegateEvents(['submit']);
+			__delegateEvents(['submit'], [EVENT_DISCRETE]);
 		}
 		// A function action implies a non-native submit; drop any stale attribute,
 		// an adopted server element's at commit.

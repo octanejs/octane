@@ -108,6 +108,11 @@ export const DISCRETE_EVENTS = /* @__PURE__ */ wordSet(
  * leaves no drift to restore.
  */
 export const RESTORE_EVENT_LIST = ['input', 'change', 'click'];
+export const RESTORE_EVENT_FLAGS = [
+	EVENT_DISCRETE | EVENT_RESTORE,
+	EVENT_DISCRETE | EVENT_RESTORE,
+	EVENT_DISCRETE | EVENT_RESTORE | EVENT_DISABLED_MOUSE,
+];
 const RESTORE_EVENTS = /* @__PURE__ */ new Set(RESTORE_EVENT_LIST);
 
 /** Immutable category bits; bubble/capture registration bits are separate. */
