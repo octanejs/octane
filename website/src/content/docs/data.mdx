@@ -2442,6 +2442,14 @@ partition before publishing the new grant, which starts with an empty cache.
 Keep `activate` out of reach of the tabs. The host must authenticate which
 account each port can join and keep one owner per grant.
 
+Suppose the last tab loading the shelf closes. If another tab has already
+asked for the same shelf under the active account, the owner can keep the
+request running while it checks that tab. The tab gets no data until it joins
+the same grant. It can then share the pending request and get its latest
+preview. If the request has finished, the tab may need a new one. If the tab
+disconnects, the check fails or the grant ends, the owner no longer counts
+that tab as waiting.
+
 <h3 id="cross-tab-builds">Different deploys, and crashes</h3>
 
 A SharedWorker can outlive the page that started it. After a deploy, someone

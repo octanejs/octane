@@ -103,7 +103,7 @@ interface Grant {
 interface Connection {
 	port: OwnerPort | null;
 	receive: PortListener | null;
-	retryStart: boolean;
+	retry: PortListener | 'start' | null;
 	greeted: boolean;
 	/** Fenced ports handle one message per microtask, in order, after the account check. */
 	joined: Promise<void> | null;
@@ -111,6 +111,8 @@ interface Connection {
 	next: number;
 	/** The grant for queued changes after close and for a silent tab that speaks again. */
 	grant: Grant | null;
+	/** An explicit account check can keep a matching read in flight until admission. */
+	checking: string | undefined;
 }
 
 // Even if the host keeps a closed port, its listener must release the owner.
@@ -275,6 +277,10 @@ interface Asking {
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
 	waiting: Array<readonly [Connection, number]>;
+	/** A waiter left without canceling. A queued peer can still take its place. */
+	departed: boolean;
+	/** A successful receipt remains shareable while its value is checked. */
+	answered: boolean;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
 	/** Aborts the transport once no replica waits. */
@@ -286,7 +292,8 @@ interface Asking {
 }
 
 interface Upstream {
-	readonly members: Map<OwnerPort, number>;
+	readonly key: string;
+	readonly members: Map<Connection, number>;
 	readonly abort: AbortController;
 	cursor: string | null;
 }
@@ -572,32 +579,54 @@ export function createDataOwner(options: {
 	function disconnect(port: OwnerPort): void {
 		const connection = connections.get(port);
 		if (!connection?.port) return;
+		// Explicit retirement already has a turn that releases this replica.
+		const retiring =
+			fence === 'explicit' && connection.pending?.some((item) => item?.t === 'retire');
+		detach(connection, !!retiring);
+	}
+	function detach(connection: Connection, ordered: boolean): void {
+		const port = connection.port!;
 		connection.port = null;
 		connection.receive = null;
+		connection.retry = null;
+		forget(port);
+		// An admitted replica can still join existing work before its ordered release.
+		// A closed replica waiting for its account check must hold nothing open.
+		if (!ordered || !connection.grant) finishJoining(connection);
+
+		// A replica releases its memberships in queue order. Host loss
+		// releases them now, except for cancellations that already have a turn.
 		const queue = connection.pending;
+		let cancels: Set<number> | undefined;
+		let unlistens: Set<number> | undefined;
 		if (queue) {
-			// Keep each change in its turn relative to messages from other ports.
 			let end = connection.next;
 			for (let i = connection.next; i < queue.length; i++) {
 				const message = queue[i];
-				if (message && keepAfterClose(message)) end = i + 1;
+				if (!ordered && message?.t === 'cancel') (cancels ??= new Set()).add(message.id);
+				if (!ordered && message?.t === 'unlisten') (unlistens ??= new Set()).add(message.id);
+				if (message && keepAfterClose(message, ordered)) end = i + 1;
 				else queue[i] = null;
 			}
 			queue.length = end;
 		}
-		finishJoining(connection);
-		release(port);
+		if (!ordered) {
+			cancel(connection, undefined, cancels);
+			removeFeeds(connection, false, undefined, unlistens);
+		}
 	}
-	function release(port: OwnerPort): void {
+	function forget(port: OwnerPort): void {
 		replicas.delete(port);
 		heard.delete(port);
-		cancel(port);
-		for (const [key, upstream] of upstreams)
-			if (upstream.members.delete(port)) stopFeed(key, upstream);
 		if (heard.size === 0) {
 			clearHostTimeout(sweeping);
 			sweeping = undefined;
 		}
+	}
+	function release(connection: Connection): void {
+		if (connection.port) forget(connection.port);
+		cancel(connection);
+		removeFeeds(connection, true);
 	}
 	function sweep(): void {
 		sweeping = undefined;
@@ -606,10 +635,12 @@ export function createDataOwner(options: {
 			heard.delete(port);
 			replicas.delete(port);
 			// Its writes keep going; what it listened to stops, and connects again if it wakes.
+			const connection = connections.get(port)!;
 			for (const upstream of upstreams.values()) {
-				const id = upstream.members.get(port);
+				const id = upstream.members.get(connection);
 				if (id === undefined) continue;
-				unsubscribe(port, id);
+				upstream.members.delete(connection);
+				stopFeedIfUnused(upstream, true);
 				sendTo(port, { t: 'end', id } satisfies ToReplica);
 			}
 		}
@@ -751,9 +782,10 @@ export function createDataOwner(options: {
 		upstreams.clear();
 		reading.clear();
 		newest.clear();
+		checkDeferred();
 		for (const port of replicas) sendTo(port, RETIRED);
 		replicas.clear();
-		for (const port of heard.keys()) release(port);
+		for (const port of heard.keys()) release(connections.get(port)!);
 		return clearing;
 	}
 
@@ -772,12 +804,18 @@ export function createDataOwner(options: {
 
 	/** Explicit replicas can only join a grant already activated by trusted owner code. */
 	async function admit(connection: Connection, account: string): Promise<void> {
+		connection.checking = account;
+		const deny = () => {
+			connection.checking = undefined;
+			finishJoining(connection);
+			sendTo(connection.port, RETIRED);
+		};
 		await activating;
 		let record: Awaited<ReturnType<typeof accountRecord>>;
 		try {
 			record = await accountRecord();
 		} catch {
-			return sendTo(connection.port, RETIRED);
+			return deny();
 		}
 		if (
 			!record ||
@@ -786,13 +824,14 @@ export function createDataOwner(options: {
 			announced > record.generation ||
 			(bound && (bound.account !== account || bound.generation !== record.generation))
 		)
-			return sendTo(connection.port, RETIRED);
+			return deny();
 		if (serving && (serving.account !== account || generation !== record.generation))
 			await retireAll();
-		if (announced > record.generation) return sendTo(connection.port, RETIRED);
+		if (announced > record.generation) return deny();
 		bound ??= { account, generation: record.generation };
 		serving ??= { account, ready: Promise.resolve(record.generation) };
 		generation = record.generation;
+		connection.checking = undefined;
 		register(connection);
 	}
 
@@ -934,12 +973,25 @@ export function createDataOwner(options: {
 		const cacheKey = indexedKey ?? entryKey(payload.name, payload.input);
 		const key = readKey(payload, cacheKey);
 		let shared = sharedRead(key, message);
+		if (!shared && !from.port) {
+			// A closed replica cannot start a read. Its reload still prevents later
+			// tabs from joining the old request or receiving its value as the newest.
+			const previous = reading.get(key);
+			reading.delete(key);
+			newest.delete(key);
+			if (previous && deferred) stopReadIfUnused(asked.get(previous)!);
+			return;
+		}
+		let replaced: Promise<DataReply> | undefined;
+		let evicted: Promise<DataReply> | undefined;
 		if (!shared) {
 			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
 			const asking: Asking = {
 				key,
 				at,
 				waiting: [],
+				departed: false,
+				answered: false,
 				keep: false,
 				abort: new AbortController(),
 				preview: null,
@@ -953,6 +1005,13 @@ export function createDataOwner(options: {
 			const read = outputs.get(payload.name);
 			const started = (shared = Promise.resolve()
 				.then(() => {
+					// Closed waiters keep their turn in the queue, but cannot start transport alone.
+					if (
+						!asking.abort.signal.aborted &&
+						!asking.waiting.some(([peer]) => peer.port) &&
+						!queuedRead(asking, true)
+					)
+						abortRead(asking, true);
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					return transport(payload, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
@@ -966,9 +1025,13 @@ export function createDataOwner(options: {
 							);
 					});
 				})
-				.then((reply) => check(payload.name, reply, payload.input)));
+				.then((reply) => {
+					if (receipt) asking.answered = reply.ok;
+					return check(payload.name, reply, payload.input);
+				}));
 			asked.set(started, asking);
 			flying.add(asking);
+			if (deferred) replaced = reading.get(key);
 			reading.set(key, started);
 			newest.set(key, started);
 			const done = () => {
@@ -984,11 +1047,14 @@ export function createDataOwner(options: {
 				const forget = () => {
 					if (receipts.get(key) === started) receipts.delete(key);
 				};
-				asking.abort.signal.addEventListener('abort', forget, { once: true });
 				started.then((reply) => {
 					if (!reply.ok) forget();
 				}, forget);
-				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
+				if (receipts.size > 256) {
+					const oldest = receipts.keys().next().value!;
+					if (deferred) evicted = receipts.get(oldest);
+					receipts.delete(oldest);
+				}
 			}
 			if (payload.kind === 'read') {
 				started.then(
@@ -1024,8 +1090,12 @@ export function createDataOwner(options: {
 			started.then(done, done);
 		}
 		const asking = asked.get(shared)!;
+		// An ordinary cancellation can leave a receipt pending. Track its new
+		// waiter so a later disconnect can release the lookup.
+		if (receipt && asking.abort.signal.aborted && !asking.answered) flying.add(asking);
+		if (from.port || flying.has(asking)) asking.waiting.push([from, id]);
+		if (!from.port) return;
 		const { at } = asking;
-		asking.waiting.push([from, id]);
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from.port, { t: 'preview', id, ...asking.preview });
 		shared.then(
@@ -1040,19 +1110,26 @@ export function createDataOwner(options: {
 				}),
 			fail,
 		);
+		// A waiting peer may no longer be able to join the previous request.
+		if (replaced) stopReadIfUnused(asked.get(replaced)!);
+		if (evicted) stopReadIfUnused(asked.get(evicted)!);
 	}
 
-	// An adapter can close the last member from inside a live notification.
-	// Keep the original transport if an admitted peer has already asked to join it.
-	function queued(key: string, asking?: Asking): boolean {
+	// The last member can leave while a peer's request still waits for admission or its turn.
+	function queued(key: string, asking?: Asking, starting = false): boolean {
+		if (!serving) return false;
 		for (const [peer, indexed] of joining) {
-			if (!peer.port || peer.grant !== serving) continue;
+			if (starting && !peer.port) continue;
+			if (peer.grant !== serving && !(asking && peer.checking === serving.account)) continue;
 			const queue = peer.pending!;
 			if (peer.next >= queue.length) continue;
 			let index = indexed;
 			if (!index) {
 				index = { latest: new Map(), keys: [] };
-				for (let i = peer.next; i < queue.length; i++) indexInterest(index, queue[i]!, i);
+				for (let i = peer.next; i < queue.length; i++) {
+					const message = queue[i];
+					if (message) indexInterest(index, message, i);
+				}
 				joining.set(peer, index);
 			}
 			const at = index.latest.get(key);
@@ -1070,30 +1147,65 @@ export function createDataOwner(options: {
 		return false;
 	}
 
-	function stopRead(asking: Asking): void {
-		if (asking.waiting.length) return;
-		if (joining.size && (queued(asking.key, asking) || queued(`receipt\n${asking.key}`, asking)))
-			return;
-		asking.abort.abort();
+	function queuedRead(asking: Asking, starting = false): boolean {
+		return (
+			joining.size > 0 &&
+			(queued(asking.key, asking, starting) || queued(`receipt\n${asking.key}`, asking, starting))
+		);
+	}
+
+	// A cancelled receipt can still succeed. Discard only an abandoned lookup
+	// that has not returned a successful answer for validation.
+	function abortRead(asking: Asking, abandoned: boolean): void {
+		if (abandoned && !asking.answered) {
+			const receipt = receipts.get(asking.key);
+			if (receipt && asked.get(receipt) === asking) receipts.delete(asking.key);
+		}
+		// A rejoined receipt will not get a second abort event.
+		if (asking.abort.signal.aborted) flying.delete(asking);
+		else asking.abort.abort();
+	}
+
+	// Count each membership until its turn to leave, even after detaching the port.
+	function stopReadIfUnused(asking: Asking, cancelledBy?: Connection): void {
+		if (!flying.has(asking) || asking.waiting.length) return;
+		if ((!cancelledBy || asking.departed) && queuedRead(asking)) return;
+		abortRead(asking, !cancelledBy?.port || asking.departed);
+	}
+
+	function stopFeedIfUnused(upstream: Upstream, ordered: boolean): void {
+		const { key } = upstream;
+		if (upstreams.get(key) !== upstream || upstream.members.size) return;
+		if (!ordered && joining.size && queued(`listen\n${key}`)) return;
+		upstreams.delete(key);
+		upstream.abort.abort();
 	}
 
 	/** Release one request, or every request from a departing replica. */
-	function cancel(port: OwnerPort, id?: number): void {
-		const connection = connections.get(port);
+	function cancel(connection: Connection, id?: number, pending?: Set<number>): void {
 		const matches = ([from, member]: readonly [Connection, number]) =>
 			from === connection && (id === undefined || id === member);
 		for (const asking of flying) {
 			if (!asking.waiting.some(matches)) continue;
 			// A preview may be iterating the old list when an adapter reports closure.
-			asking.waiting = asking.waiting.filter((waiter) => !matches(waiter));
-			stopRead(asking);
+			asking.waiting = asking.waiting.filter((waiter) => {
+				if (!matches(waiter) || pending?.has(waiter[1])) return true;
+				if (id === undefined) asking.departed = true;
+				return false;
+			});
+			stopReadIfUnused(asking, id === undefined ? undefined : connection);
 			if (id !== undefined) return;
 		}
 	}
 
-	function subscribe(from: OwnerPort, id: number, payload: FeedRequest, indexedKey?: string): void {
+	function subscribe(
+		from: Connection,
+		id: number,
+		payload: FeedRequest,
+		indexedKey?: string,
+	): void {
 		if (!listen) {
-			sendTo(from, {
+			sendTo(from.port, {
 				t: 'end',
 				id,
 				error: new Error('octane/data: the owner has no `listen`'),
@@ -1104,19 +1216,24 @@ export function createDataOwner(options: {
 		let upstream = upstreams.get(key);
 		if (upstream) {
 			upstream.members.set(from, id);
+			if (!from.port) return;
 			// A replica joining a live connection hears it is open, and where it stands. One that
 			// stood elsewhere, such as a page whose server render read the feed's position, may
 			// have missed events in between.
 			const { cursor } = upstream;
 			const gap = payload.cursor !== null && payload.cursor !== cursor;
-			sendTo(from, {
+			sendTo(from.port, {
 				t: 'frame',
 				id,
 				frame: cursor === null ? { gap } : { cursor, gap },
 			} satisfies ToReplica);
 			return;
 		}
+		// A disposing replica can overlap another listener in queue order.
+		// It can only join an existing stream.
+		if (!from.port) return;
 		upstream = {
+			key,
 			members: new Map([[from, id]]),
 			abort: new AbortController(),
 			cursor: payload.cursor,
@@ -1133,8 +1250,8 @@ export function createDataOwner(options: {
 					if (current.abort.signal.aborted) return;
 					if (frame.cursor !== undefined) current.cursor = frame.cursor;
 					const checked = validated.has(frame);
-					for (const [port, member] of current.members)
-						post(port, { t: 'frame', id: member, frame, validated: checked });
+					for (const [peer, member] of current.members)
+						post(peer.port, { t: 'frame', id: member, frame, validated: checked });
 				}
 			} catch (cause) {
 				error = cause;
@@ -1142,26 +1259,31 @@ export function createDataOwner(options: {
 			if (current.abort.signal.aborted) return;
 			upstreams.delete(key);
 			// Each replica's feed connects again, and the first to do so opens a new upstream.
-			for (const [port, member] of current.members) post(port, { t: 'end', id: member, error });
+			for (const [peer, member] of current.members)
+				post(peer.port, { t: 'end', id: member, error });
 		})();
 	}
 
-	function unsubscribe(from: OwnerPort, id: number): void {
-		for (const [key, upstream] of upstreams) {
-			if (upstream.members.get(from) !== id) continue;
-			upstream.members.delete(from);
-			stopFeed(key, upstream);
+	function removeFeeds(
+		from: Connection,
+		ordered: boolean,
+		id?: number,
+		pending?: Set<number>,
+	): void {
+		for (const upstream of upstreams.values()) {
+			const member = upstream.members.get(from);
+			if (member === undefined || (id !== undefined && id !== member)) continue;
+			if (!pending?.has(member)) upstream.members.delete(from);
+			stopFeedIfUnused(upstream, ordered);
 		}
 	}
 
-	function stopFeed(key: string, upstream: Upstream): void {
-		if (upstream.members.size || (joining.size && queued(`listen\n${key}`))) return;
-		upstreams.delete(key);
-		upstream.abort.abort();
-	}
-
-	function keepAfterClose(message: ToOwner): boolean {
-		if (message.t === 'request') return message.request.kind === 'write';
+	function keepAfterClose(message: ToOwner, ordered: boolean): boolean {
+		if (message.t === 'cancel' || message.t === 'unlisten' || message.t === 'disconnect')
+			return true;
+		if (message.t === 'listen') return ordered;
+		if (message.t === 'request')
+			return ordered || message.request.kind === 'write' || (message.fresh && !message.receipt);
 		if (message.t === 'persist')
 			return message.op !== 'restore' && message.op !== 'recover' && message.op !== 'cursor';
 		return message.t === 'retire' || message.t === 'settle' || message.t === 'offer';
@@ -1169,6 +1291,12 @@ export function createDataOwner(options: {
 
 	function handle(connection: Connection, message: ToOwner, indexedKey?: string): void {
 		const port = connection.port;
+		if (!port && (message.t === 'disconnect' || (fence === 'explicit' && message.t === 'retire'))) {
+			connection.grant = null;
+			return release(connection);
+		}
+		if (!port && message.t === 'cancel') return cancel(connection, message.id);
+		if (!port && message.t === 'unlisten') return removeFeeds(connection, true, message.id);
 		if (port && refused.has(port)) return sendTo(port, REFUSED);
 		if (!serving || connection.grant !== serving) return sendTo(port, RETIRED);
 		if (port && replicas.has(port)) heard.set(port, hostDateNow());
@@ -1181,14 +1309,13 @@ export function createDataOwner(options: {
 		else if (message.t === 'retire') {
 			if (fence === 'explicit') {
 				connection.grant = null;
-				if (port) release(port);
+				release(connection);
 				sendTo(port, RETIRED);
 			} else signOut();
 		} else if (message.t === 'settle' || message.t === 'offer') others(port, message);
-		else if (!port) return;
-		else if (message.t === 'cancel') cancel(port, message.id);
-		else if (message.t === 'listen') subscribe(port, message.id, message.request, indexedKey);
-		else if (message.t === 'unlisten') unsubscribe(port, message.id);
+		else if (message.t === 'listen') subscribe(connection, message.id, message.request, indexedKey);
+		else if (message.t === 'cancel') cancel(connection, message.id);
+		else if (message.t === 'unlisten') removeFeeds(connection, true, message.id);
 		else if (message.t === 'ping') sendTo(port, { t: 'live' });
 	}
 
@@ -1214,11 +1341,17 @@ export function createDataOwner(options: {
 	}
 
 	function finishJoining(connection: Connection): void {
-		if (!joining.delete(connection)) return;
+		// Only an indexed queue could have kept a read or feed alive.
+		const indexed = joining.get(connection);
+		joining.delete(connection);
+		if (indexed) checkDeferred();
+	}
+
+	function checkDeferred(): void {
 		if (!deferred) return;
 		deferred = false;
-		for (const asking of flying) stopRead(asking);
-		for (const [key, upstream] of upstreams) stopFeed(key, upstream);
+		for (const asking of flying) stopReadIfUnused(asking);
+		for (const upstream of upstreams.values()) stopFeedIfUnused(upstream, false);
 	}
 
 	function greet(connection: Connection, message: Extract<ToOwner, { t: 'hello' }>): void {
@@ -1238,7 +1371,7 @@ export function createDataOwner(options: {
 
 	function receive(connection: Connection, message: ToOwner): void {
 		if (!connection.port) return;
-		if (message.t === 'disconnect') return disconnect(connection.port);
+		if (message.t === 'disconnect' && !connection.joined) return disconnect(connection.port);
 		if (message.t === 'hello') return greet(connection, message);
 		if (!connection.joined) return handle(connection, message);
 		const at = (connection.pending ??= []).push(message) - 1;
@@ -1249,6 +1382,7 @@ export function createDataOwner(options: {
 			const index = joining.get(connection);
 			if (index) indexInterest(index, message, at);
 		}
+		if (message.t === 'disconnect') detach(connection, true);
 	}
 
 	let activating: Promise<void> = Promise.resolve();
@@ -1287,36 +1421,32 @@ export function createDataOwner(options: {
 		disconnect,
 		connect(port) {
 			const existing = connections.get(port);
-			if (existing) {
-				if (existing.retryStart) {
-					existing.port?.start?.();
-					existing.retryStart = false;
-				}
-				return;
-			}
-			const connection: Connection = {
+			if (existing && (!existing.port || !existing.retry)) return;
+			const connection: Connection = existing ?? {
 				port,
 				receive: null,
-				retryStart: false,
+				retry: null,
 				greeted: false,
 				grant: null,
+				checking: undefined,
 				joined: null,
 				pending: null,
 				next: 0,
 			};
-			connection.receive = ({ data }) => receive(connection, data as ToOwner);
-			connections.set(port, connection);
+			if (!existing) {
+				connection.receive = ({ data }) => receive(connection, data as ToOwner);
+				connections.set(port, connection);
+			}
+			// A failed add may still deliver messages. Retry with the same listener
+			// so the port keeps the greeting and dispatches each message only once.
+			let step = connection.retry ?? listenerFor(connection);
+			connection.retry = null;
 			try {
-				port.addEventListener('message', listenerFor(connection));
+				if (step !== 'start') port.addEventListener('message', step);
+				step = 'start';
 				port.start?.();
 			} catch (error) {
-				// A buffered start may have delivered requests. Keep their admission on retry.
-				if (connection.greeted) connection.retryStart = true;
-				else if (connection.port) {
-					connection.port = null;
-					connection.receive = null;
-					connections.delete(port);
-				}
+				if (connection.port) connection.retry = step;
 				throw error;
 			}
 		},
