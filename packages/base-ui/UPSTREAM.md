@@ -69,6 +69,9 @@ hydration, focus, keyboard, portal, and identity regressions also pass.
 
 - Host callbacks receive native DOM events; text edits use `onInput`.
 - Refs are ordinary props, including callback cleanup and composed refs.
+- `render` takes only a function. An element throws an error that names the function form,
+  because cloning it needs `isValidElement` and `cloneElement`, which Strong mode rejects.
+  `mergeProps(props, { ... })` gives a render function the element form's merge.
 - Octane does not replay mount effects or render functions in Strict Mode.
 - React Server Components and the private Flight format are unsupported.
 - Object styles are preserved through Base UI composition; CSS text is rejected.
@@ -103,11 +106,11 @@ modules declared so far under `"octane": { "strong": [...] }`. Every declared mo
 under Strong in consumer builds. The list is import-closed: no declared module imports a
 non-Strong module of this package. `pnpm strong:closure:check` enforces this in CI.
 
-These modules, and every module that imports one of them, stay out of the declaration for now:
+The component families that still have Strong errors stay out of the declaration until their
+own PRs fix them. These modules, and every module that imports one of them, also stay out for now:
 
 | Module | Why it is not Strong yet |
 | --- | --- |
-| `src/internals/useRenderElement.tsrx` | It supports element-form `render`, which needs `isValidElement` and `cloneElement`. Function-form `render` replaces it in a later phase. |
 | `src/utils/popups/popupStoreUtils.ts` | Strong accepts its hover `flushSync` (octanejs/octane#3277), but three explicit dependency arrays still fail `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`: the compiler cannot prove them equal to the inputs their callbacks read. Trigger re-registration also re-runs on `store` and `triggerId` (line 373). The store sync spreads `Object.values(stateUpdates)` (line 384). The implicit active-trigger effect re-runs on subscribed store values that it reads through `store.state` and `store.context` (line 528). |
 | `src/number-field/scrub-area/NumberFieldScrubArea.tsrx` | Strong accepts its pointer-down `flushSync` (octanejs/octane#3277), but the effect that attaches the window `pointermove` and `pointerup` listeners still fails `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`: the compiler cannot prove its explicit array equal to the inputs the callback reads (line 246). |
 

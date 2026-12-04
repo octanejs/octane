@@ -25,6 +25,28 @@ This binding targets `@base-ui/react` 1.8.0 and `@base-ui/utils` 0.4.0 through t
 - The previous `./*` wildcard export map. Import only documented public subpaths
 - Previously exposed private Utils implementation paths. Import store utilities, including `StoreInspector`, from the public store entry
 
+## `render` takes only a function
+
+`render` no longer accepts an element. An element throws an error that names the function form. Rewrite each one as a function that spreads the props it receives:
+
+```tsx
+// Before
+<Menu.Trigger render={<Button variant="outline" />} />
+
+// After
+<Menu.Trigger render={(props) => <Button {...props} variant="outline" />} />
+```
+
+When the element set event handlers, `className`, or `style`, merge them with `mergeProps` from `@octanejs/base-ui/merge-props`. The element form merged them this way, so handlers still chain and classes and styles still combine:
+
+```tsx
+<Select.Icon
+	render={(props) => <ChevronDownIcon {...mergeProps(props, { className: 'size-4' })} />}
+/>
+```
+
+An element's own `ref` was merged with Base UI's. Pass it to the Base UI component's `ref` instead, or merge it inside the rendered component with `useMergedRefs` from `@octanejs/base-ui-utils/useMergedRefs`. A `ref={[props.ref, myRef]}` array written inside the render function is new on every render, so it detaches and reattaches both refs each time.
+
 ## Compatibility retained from the previous Octane binding
 
 These remain supported even though upstream 1.8 no longer documents them on the root barrel:

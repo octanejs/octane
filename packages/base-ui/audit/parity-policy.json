@@ -127,6 +127,26 @@
           "fullName": "@octanejs/base-ui — Menu behavior detached triggers and the imperative handle opens and closes through the handle, and through a trigger rendered outside Menu.Root"
         }
       ]
+    },
+    {
+      "id": "render-function-only",
+      "caseIds": ["ordinary:base-ui-render-function-only"],
+      "upstreamResult": "`render` accepts a React element, which Base UI clones with `mergeProps(props, element.props)` and the element's own ref merged in, or a function that receives the props and state.",
+      "octaneResult": "`render` accepts only the function. An element throws in every build with an error that names the function form, and the render prop types exclude elements.",
+      "rationale": "Cloning an element needs `isValidElement` and `cloneElement`, which Strong mode rejects, and every component renders through `useRenderElement` (octanejs/octane#3259, decision D1).",
+      "classification": "rendering",
+      "consumerImpact": "`render={<a href=\"/x\" />}` throws. `render={(props) => <a {...props} href=\"/x\" />}` renders the same element, and `mergeProps(props, { ... })` keeps the element's handler, `className`, and `style` merging. An element's own ref is merged by the rendered component with `useMergedRefs`, or passed to the Base UI component's `ref`.",
+      "migrationGuidance": "Rewrite `render={<X a=\"1\" />}` as `render={(props) => <X {...props} a=\"1\" />}`, and use `mergeProps(props, { ... })` when the element sets event handlers, `className`, or `style`.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review when Strong mode admits merging props into a caller's element.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-render-function-only",
+          "path": "packages/base-ui/tests/render-prop.test.ts",
+          "testName": "throws for an element and names the function form",
+          "fullName": "@octanejs/base-ui — render prop throws for an element and names the function form"
+        }
+      ]
     }
   ]
 }

@@ -1,7 +1,15 @@
 diff --git a/tests/upstream/src/dialog/root/DialogRoot.test.tsx b/tests/upstream/src/dialog/root/DialogRoot.test.tsx
 --- a/tests/upstream/src/dialog/root/DialogRoot.test.tsx
 +++ b/tests/upstream/src/dialog/root/DialogRoot.test.tsx
-@@ -431,7 +431,7 @@ describe('<Dialog.Root />', () => {
+@@ -5,6 +5,7 @@ import * as React from 'octane';
+ import { act, fireEvent, screen, waitFor, flushMicrotasks } from '@mui/internal-test-utils';
+ import { AlertDialog } from '@octanejs/base-ui/alert-dialog';
+ import { Dialog } from '@octanejs/base-ui/dialog';
++import { mergeProps } from '@octanejs/base-ui/merge-props';
+ import { createRenderer, isJSDOM, popupConformanceTests, wait } from '#test-utils';
+ import { Menu } from '@octanejs/base-ui/menu';
+ import { Select } from '@octanejs/base-ui/select';
+@@ -431,7 +432,7 @@ describe('<Dialog.Root />', () => {
  
        it('reports no trigger when closing with an initial trigger id that is not mounted', async () => {
          const handleOpenChange = vi.fn();
@@ -10,7 +18,23 @@ diff --git a/tests/upstream/src/dialog/root/DialogRoot.test.tsx b/tests/upstream
  
          await render(
            <Dialog.Root
-@@ -1419,7 +1419,8 @@ describe('<Dialog.Root />', () => {
+@@ -1158,8 +1159,14 @@ describe('<Dialog.Root />', () => {
+                 <Menu.Popup>
+                   <TestDialog
+                     triggerProps={{ children: 'Open dialog' }}
++                    // OCTANE DIVERGENCE[render-function-only][ordinary:base-ui-render-function-only]:
++                    // a render function merges the menu item's props into the trigger, as the element did.
+                     triggerWrapper={(trigger) => (
+-                      <Menu.Item closeOnClick={false} render={trigger} nativeButton />
++                      <Menu.Item
++                        closeOnClick={false}
++                        render={(props) => React.cloneElement(trigger, mergeProps(props, trigger.props))}
++                        nativeButton
++                      />
+                     )}
+                   ></TestDialog>
+                 </Menu.Popup>
+@@ -1419,7 +1426,8 @@ describe('<Dialog.Root />', () => {
            expect(screen.queryByTestId('dialog-popup')).not.toBe(null);
          });
  
@@ -20,7 +44,7 @@ diff --git a/tests/upstream/src/dialog/root/DialogRoot.test.tsx b/tests/upstream
          expect(onOpenChangeComplete.mock.calls[0][0]).toBe(true);
        });
  
-@@ -2010,7 +2011,7 @@ describe('<Dialog.Root />', () => {
+@@ -2010,7 +2018,7 @@ describe('<Dialog.Root />', () => {
                <Menu.Portal>
                  <Menu.Positioner>
                    <Menu.Popup>
@@ -29,7 +53,7 @@ diff --git a/tests/upstream/src/dialog/root/DialogRoot.test.tsx b/tests/upstream
                        Open dialog
                      </Menu.Item>
                    </Menu.Popup>
-@@ -2131,7 +2132,8 @@ describe('<Dialog.Root />', () => {
+@@ -2131,7 +2139,8 @@ describe('<Dialog.Root />', () => {
                  <textarea
                    data-testid="textarea"
                    value={value}

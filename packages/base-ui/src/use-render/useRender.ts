@@ -20,8 +20,10 @@ export function useRender<
 	return useRenderElement(params.defaultTagName ?? 'div', params, params);
 }
 
-export type UseRenderRenderProp<State = Record<string, unknown>> =
-	React.ReactElement | ComponentRenderFn<React.HTMLAttributes<any>, State>;
+export type UseRenderRenderProp<State = Record<string, unknown>> = ComponentRenderFn<
+	React.HTMLAttributes<any>,
+	State
+>;
 
 export type UseRenderElementProps<ElementType extends React.ElementType> =
 	React.ComponentPropsWithRef<ElementType>;
@@ -35,9 +37,9 @@ export type UseRenderComponentProps<
 	 * Allows you to replace the component's HTML element
 	 * with a different tag, or compose it with another component.
 	 *
-	 * Accepts a `ReactElement` or a function that returns the element to render.
+	 * Accepts a function that returns the element to render.
 	 */
-	render?: React.ReactElement | ComponentRenderFn<RenderFunctionProps, State> | undefined;
+	render?: ComponentRenderFn<RenderFunctionProps, State> | undefined;
 };
 
 export interface UseRenderParameters<
@@ -46,7 +48,7 @@ export interface UseRenderParameters<
 	Enabled extends boolean | undefined,
 > {
 	/**
-	 * The React element or a function that returns one to override the default element.
+	 * A function that returns the element that overrides the default element.
 	 */
 	render?: UseRenderRenderProp<State> | undefined;
 	/**

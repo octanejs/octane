@@ -50,9 +50,9 @@ export type BaseUIComponentProps<
 	 * Allows you to replace the component's HTML element
 	 * with a different tag, or compose it with another component.
 	 *
-	 * Accepts a `ReactElement` or a function that returns the element to render.
+	 * Accepts a function that returns the element to render.
 	 */
-	render?: React.ReactElement | ComponentRenderFn<RenderFunctionProps, State> | undefined;
+	render?: ComponentRenderFn<RenderFunctionProps, State> | undefined;
 	/**
 	 * Style applied to the element, or a function that
 	 * returns a style object based on the component's state.

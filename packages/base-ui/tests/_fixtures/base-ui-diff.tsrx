@@ -70,10 +70,15 @@ export function SeparatorVertical() @{
 	<Separator orientation="vertical" className="sep" />
 }
 
-// render-prop ELEMENT form — the separator's props (role/aria/data-*) are cloned onto
-// a user-supplied <hr/>, external className concatenates.
+// A render function that returns a user-supplied <hr/> with the separator's props
+// (role/aria/data-*) spread onto it; the external className concatenates.
 export function SeparatorRenderElement() @{
 	<Separator className="sep" render={(props) => <hr {...props} data-user="1" />} />
+}
+
+// An element passed as `render`, which Octane rejects (Octane only).
+export function SeparatorElementRender() @{
+	<Separator render={(<hr />) as never} />
 }
 
 // render-prop FUNCTION form — the callback receives merged props and returns JSX.
