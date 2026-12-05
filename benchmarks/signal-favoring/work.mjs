@@ -33,6 +33,19 @@ const METRICS = [
 	'unmountScope',
 ];
 
+// Coverage attributes calls by V8 function name. The public `useBatch` binding
+// is an entry wrapper with no function name of its own, and only it calls the
+// named `useBatchImpl`. Count the implementation and report it as `useBatch`.
+const COVERAGE_FUNCTION_NAMES = { useBatch: 'useBatchImpl' };
+
+async function collectWork(browser, options) {
+	const functionNames = options.metrics.map((metric) => COVERAGE_FUNCTION_NAMES[metric] ?? metric);
+	const counts = await collectPreciseCalls(browser, { ...options, metrics: functionNames });
+	return Object.fromEntries(
+		options.metrics.map((metric, index) => [metric, counts[functionNames[index]]]),
+	);
+}
+
 const OPS = [
 	{ name: 'mount', before: [], operation: '__mount' },
 	{ name: 'bump_shallow', before: ['__mount'], operation: '__bumpAt1' },
@@ -158,7 +171,7 @@ try {
 	for (const target of TARGETS) {
 		results[target.name] = {};
 		for (const op of OPS) {
-			const counts = await collectPreciseCalls(browser, {
+			const counts = await collectWork(browser, {
 				url: target.url,
 				before: op.before,
 				operation: op.operation,
