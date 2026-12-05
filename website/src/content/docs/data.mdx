@@ -2348,9 +2348,11 @@ A frozen tab can miss heartbeats and resume on the same port. Calling
 When you can shut down the replica normally, call `store.dispose()`. This
 tells the owner to detach the replica. In either case, the owner releases
 that replica's reads and feed subscriptions.
-It aborts a read when the last replica stops waiting and closes a feed when its
-last listener leaves. The owner still processes writes, saves and sign-out
-requests it already received if they pass the usual account checks.
+It aborts an ordinary read when the last replica stops waiting and closes a
+feed when its last listener leaves. The owner keeps any [write receipt
+lookup](#cross-tab-crash-writes) it already sent. It still processes writes,
+saves and sign-out requests it already received if they pass the usual
+account checks.
 
 <h3 id="own-worker">Write your own data worker</h3>
 
@@ -2448,7 +2450,9 @@ request running while it checks that tab. The tab gets no data until it joins
 the same grant. It can then share the pending request and get its latest
 preview. If the request has finished, the tab may need a new one. If the tab
 disconnects, the check fails or the grant ends, the owner no longer counts
-that tab as waiting.
+that tab as waiting. A cancellation queued behind the check takes effect
+when the worker processes it. Until then, another tab can still join the
+request.
 
 <h3 id="cross-tab-builds">Different deploys, and crashes</h3>
 
@@ -2469,9 +2473,9 @@ The tabs and the owner check on each other every five seconds.
 
 - **If the owner stops answering,** the tab hides its values, marks its reads
   pending and reconnects to a new worker. It asks again for any reads still
-  waiting for an answer. A write may already have reached the server, so the
-  tab marks it uncertain and leaves it for you to settle from its receipt,
-  just as you would after a lost reply. This avoids sending the write twice.
+  waiting for an answer. It marks unanswered writes sent to the lost worker
+  as uncertain and never resends them. Edits still queued in the tab can go
+  to the new worker. See [write recovery](#cross-tab-crash-writes).
 - **If a tab stops answering,** the owner drops that tab's feed subscriptions.
   Its writes and pending reads can still finish. If the tab resumes in time,
   it can get the read reply. If it stays silent, it can miss the reply and
@@ -2509,10 +2513,16 @@ saved it. If you included the write in the `journal`, recovery is automatic.
 Once the tab reconnects to the new worker, it uses your `receipt` read to find
 out whether to keep the edit or roll it back. It never resends the write.
 
-Every tab displaying the edit asks for its receipt. The worker shares a single
-request to the server and gives every tab the same answer. If you left the
-write out of the journal, it stays uncertain until you look up its receipt and
-settle it yourself, as you would for any lost reply.
+Every tab displaying the edit asks for its receipt. Once the worker sends
+a lookup, it keeps sharing that lookup and its answer even if the tab
+disconnects. If the server never answers, other tabs can keep waiting. The
+worker forgets a lookup if the transport rejects or returns `ok: false`.
+It keeps an `ok: true` reply even if its value fails schema validation. It
+keeps up to 256 entries in request order and clears them when the account
+grant ends.
+
+If you left the write out of the journal, it stays uncertain until you look
+up its receipt and settle it yourself, as you would for any lost reply.
 
 <h2 id="bindings">Octane and React, one store</h2>
 

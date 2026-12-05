@@ -540,8 +540,14 @@ A frozen tab can miss heartbeats and resume on the same port. Calling
   that replica. This keeps other replicas and the account's saved data intact.
   Whether the owner receives that message or the host calls
   `owner.disconnect(port)`, the owner releases the replica's reads and feed
-  subscriptions. It aborts a read when the last replica stops waiting and
-  closes a feed when the last listener leaves.
+  subscriptions. It aborts an ordinary read when the last replica stops
+  waiting and closes a feed when the last listener leaves. If it already sent
+  a journaled write's receipt lookup, the owner keeps it in the account's
+  receipt cache. Other tabs share the lookup and its answer until eviction
+  or the end of the account grant. The owner forgets a lookup if the
+  transport rejects or returns `ok: false`. It keeps an `ok: true` reply
+  even if its value fails schema validation. If the transport never
+  answers, other tabs can keep waiting.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
   request every 5 seconds until the owner confirms. A sign-out records only if
   its generation is still current, so it never undoes a newer sign-in.
@@ -552,6 +558,8 @@ A frozen tab can miss heartbeats and resume on the same port. Calling
   request and get its latest preview. If the request has finished, the
   replica may need a new one. If the replica disconnects, the check fails or
   the grant ends, the owner no longer counts that replica as waiting.
+  A cancellation queued behind the check takes effect when the owner
+  processes it. Until then, another tab can still join the request.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
   the owner, and shows them again only once the account is confirmed.
 - A tab's `hello` carries its contract identity: each contract's kind and
@@ -561,8 +569,9 @@ A frozen tab can miss heartbeats and resume on the same port. Calling
   a tab of another build is refused and carries on as a local store.
 - Tabs and owners check on each other every 5 seconds. After three unanswered
   pings, a tab fences its reads and tries to reopen the worker. It asks again
-  for each unanswered read. It marks pending writes as uncertain and never
-  resends them.
+  for each unanswered read. It marks unanswered writes sent to the lost
+  owner as uncertain and never resends them. Edits still queued in the tab
+  can go to the replacement owner.
 - When a tab stays silent for more than three intervals, the owner drops its
   feed subscriptions and stops sending it read replies. Pending reads keep
   running. A tab that resumes before a read finishes can still get the reply.
@@ -592,9 +601,9 @@ A frozen tab can miss heartbeats and resume on the same port. Calling
   before.
 - A durable write in flight to an owner that crashes settles by itself: once
   each tab reconnects, it looks up the receipt of every journaled write it
-  shows as uncertain and keeps or rolls back the edit. The owner looks each
-  receipt up once and gives every tab that asks the same answer, so tabs
-  settle a write the same way. A write that is not journaled stays uncertain
+  shows as uncertain and keeps or rolls back the edit. The owner shares the
+  lookup and its answer across tabs. It keeps up to 256 receipt entries and
+  evicts the oldest first. A write that is not journaled stays uncertain
   until the app settles it.
 - A tab that recovers the journal leaves out the writes still in flight
   through the current owner: they belong to the tab that sent them.

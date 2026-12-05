@@ -277,13 +277,13 @@ interface Asking {
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
 	waiting: Array<readonly [Connection, number]>;
-	/** A waiter left without canceling. A queued peer can still take its place. */
+	/** A waiter disconnected. A queued peer can still take its place. */
 	departed: boolean;
-	/** A successful receipt remains shareable while its value is checked. */
-	receipt: 'queued' | 'sent' | 'answered' | null;
+	/** A sent receipt stays with the owner if a waiter disconnects. */
+	receipt: 'queued' | 'sent' | null;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
-	/** Aborts the transport once no replica waits. */
+	/** Aborts the transport when neither the replicas nor the owner need it. */
 	readonly abort: AbortController;
 	/** The newest preview sent, for a replica that joins after it. */
 	preview: { readonly value: unknown; readonly validated: boolean } | null;
@@ -512,7 +512,7 @@ export function createDataOwner(options: {
 			if (connection.port) throw error;
 		}
 	}
-	/** Reads in flight, by wire key, so equal reads share one request. */
+	/** The newest read in flight for each key. Only it can publish a value to the other tabs. */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
@@ -520,8 +520,8 @@ export function createDataOwner(options: {
 	const flying = new Set<Asking>();
 	/** When the last read started: each starts later than every read before it, so they have an order. */
 	let lastStart = 0;
-	/** The newest read started for each wire key: only its value is told to the others. */
-	const newest = new Map<string, Promise<DataReply>>();
+	/** A receipt can be joined before dispatch, but cannot yet replace a live read. */
+	const reserved = new Map<string, { latest: Promise<DataReply> }>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
 	const receipts = new Map<string, Promise<DataReply>>();
 
@@ -567,7 +567,13 @@ export function createDataOwner(options: {
 		if (!connection.port) return;
 		replicas.add(connection.port);
 		watch(connection.port);
-		sendTo(connection.port, { t: 'live' });
+		try {
+			sendTo(connection.port, { t: 'live' });
+		} catch (error) {
+			if (!fence) throw error;
+			// Report a failed reply without rejecting admission and stranding the queue.
+			void Promise.reject(error);
+		}
 	}
 	/** When each replica was last heard from; one silent too long has gone, and is dropped. */
 	const heard = new Map<OwnerPort, number>();
@@ -774,6 +780,8 @@ export function createDataOwner(options: {
 		kept.clear();
 		shown.clear();
 		journaled.clear();
+		// Release pending receipts whose last waiter disconnected.
+		deferred ||= receipts.size > 0;
 		receipts.clear();
 		recovering = false;
 		serving = null;
@@ -781,7 +789,7 @@ export function createDataOwner(options: {
 		for (const upstream of upstreams.values()) upstream.abort.abort();
 		upstreams.clear();
 		reading.clear();
-		newest.clear();
+		reserved.clear();
 		checkDeferred();
 		for (const port of replicas) sendTo(port, RETIRED);
 		replicas.clear();
@@ -932,7 +940,22 @@ export function createDataOwner(options: {
 	}
 
 	function sharedRead(key: string, message: Extract<ToOwner, { t: 'request' }>) {
-		return message.receipt ? receipts.get(key) : message.fresh ? undefined : reading.get(key);
+		if (message.receipt) return receipts.get(key);
+		if (message.fresh) return;
+		const queued = reserved.get(key)?.latest;
+		if (queued && !asked.get(queued)!.abort.signal.aborted) return queued;
+		return reading.get(key);
+	}
+
+	function readReply(from: Connection, id: number, reply: DataReply, at: number, key: string) {
+		post(from.port, {
+			t: 'reply',
+			id,
+			reply,
+			at,
+			kept: kept.get(key)?.has(at) === true,
+			validated: validated.has(reply),
+		});
 	}
 
 	function request(
@@ -974,11 +997,12 @@ export function createDataOwner(options: {
 		const key = readKey(payload, cacheKey);
 		let shared = sharedRead(key, message);
 		if (!shared && !from.port) {
-			// A closed replica cannot start a read. Its reload still prevents later
-			// tabs from joining the old request or receiving its value as the newest.
+			// A closed replica cannot start a read. Only an ordinary reload
+			// prevents later tabs from joining or receiving the old request.
+			if (!message.fresh || receipt) return;
 			const previous = reading.get(key);
 			reading.delete(key);
-			newest.delete(key);
+			reserved.delete(key);
 			if (previous && deferred) stopReadIfUnused(asked.get(previous)!);
 			return;
 		}
@@ -1003,7 +1027,8 @@ export function createDataOwner(options: {
 					post(connection.port, { t: 'preview', id: member, value, validated });
 			};
 			const read = outputs.get(payload.name);
-			const started = (shared = Promise.resolve()
+			let reservation: { latest: Promise<DataReply> } | undefined;
+			const started: Promise<DataReply> = (shared = Promise.resolve()
 				.then(() => {
 					// Closed waiters keep their turn in the queue, but cannot start transport alone.
 					if (
@@ -1011,34 +1036,51 @@ export function createDataOwner(options: {
 						!asking.waiting.some(([peer]) => peer.port) &&
 						!queuedRead(asking, true)
 					)
-						abortRead(asking, true);
+						abortRead(asking);
+					let prior: Promise<DataReply> | undefined;
+					if (reservation && reserved.get(key) === reservation) {
+						if (reservation.latest === started) reserved.delete(key);
+						if (!asking.abort.signal.aborted) {
+							if (deferred) prior = reading.get(key);
+							reading.set(key, started);
+						}
+					}
+					reservation = undefined;
 					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
 					if (receipt) asking.receipt = 'sent';
-					return transport(payload, asking.abort.signal, (raw) => {
-						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
-						// Only an object can be marked as validated: the tab validates any other value itself.
-						asking.previewing = asking.previewing
-							.then(() => parsed(read.output, raw))
-							.then((value) =>
-								typeof value === 'object' && value !== null && survives(value, [value])
-									? show(value, true)
-									: show(raw, false),
-							);
-					});
+					try {
+						return transport(payload, asking.abort.signal, (raw) => {
+							if (!validating || !read || payload.kind !== 'read') return show(raw, false);
+							// Only an object can be marked as validated: the tab validates any other value itself.
+							asking.previewing = asking.previewing
+								.then(() => parsed(read.output, raw))
+								.then((value) =>
+									typeof value === 'object' && value !== null && survives(value, [value])
+										? show(value, true)
+										: show(raw, false),
+								);
+						});
+					} finally {
+						if (prior) stopReadIfUnused(asked.get(prior)!);
+					}
 				})
-				.then((reply) => {
-					if (receipt && reply.ok) asking.receipt = 'answered';
-					return check(payload.name, reply, payload.input);
-				}));
+				.then((reply) => check(payload.name, reply, payload.input)));
 			asked.set(started, asking);
 			flying.add(asking);
-			if (deferred) replaced = reading.get(key);
-			reading.set(key, started);
-			newest.set(key, started);
+			if (receipt) {
+				// Eviction can let another receipt for this key queue before the first
+				// sends. They dispatch in order unless an ordinary reload supersedes them.
+				reservation = reserved.get(key);
+				if (reservation) reservation.latest = started;
+				else reserved.set(key, (reservation = { latest: started }));
+			} else {
+				if (deferred) replaced = reading.get(key);
+				reserved.delete(key);
+				reading.set(key, started);
+			}
 			const done = () => {
 				flying.delete(asking);
 				if (reading.get(key) === started) reading.delete(key);
-				if (newest.get(key) === started) newest.delete(key);
 			};
 			// A request no replica waits on is no longer one to join.
 			asking.abort.signal.addEventListener('abort', done, { once: true });
@@ -1053,7 +1095,7 @@ export function createDataOwner(options: {
 				}, forget);
 				if (receipts.size > 256) {
 					const oldest = receipts.keys().next().value!;
-					if (deferred) evicted = receipts.get(oldest);
+					evicted = receipts.get(oldest);
 					receipts.delete(oldest);
 				}
 			}
@@ -1069,7 +1111,7 @@ export function createDataOwner(options: {
 							else kept.set(cacheKey, new Map([[at, reply.value]]));
 						}
 						// A newer read has replaced this one; its value is the one to share.
-						if (newest.get(key) !== started) return;
+						if (reading.get(key) !== started) return;
 						// Every replica holding this read takes the value; the ones that asked already have it.
 						const value: ToReplica = {
 							t: 'value',
@@ -1088,29 +1130,39 @@ export function createDataOwner(options: {
 					() => {},
 				);
 			}
-			started.then(done, done);
+			if (receipt) {
+				// Deliver in the settlement turn, before a later read can publish.
+				// Each call rejects independently if an open port throws.
+				const deliver = async (
+					peer: Connection,
+					member: number,
+					reply?: DataReply,
+					error?: unknown,
+				) => {
+					if (reply) readReply(peer, member, reply, at, cacheKey);
+					else post(peer.port, { t: 'failed', id: member, error });
+				};
+				// Retain only current waiters while a receipt is pending.
+				const finish = (reply?: DataReply, error?: unknown) => {
+					done();
+					const waiting = asking.waiting;
+					asking.waiting = [];
+					asking.receipt = null;
+					for (const [peer, member] of waiting) void deliver(peer, member, reply, error);
+				};
+				started.then(finish, (error) => finish(undefined, error));
+			} else started.then(done, done);
 		}
 		const asking = asked.get(shared)!;
 		// An ordinary cancellation can leave a receipt pending. Track its new
-		// waiter so a later disconnect can release the lookup.
+		// waiter until it leaves or the transport answers.
 		if (asking.receipt === 'sent' && asking.abort.signal.aborted) flying.add(asking);
-		if (from.port || flying.has(asking)) asking.waiting.push([from, id]);
+		if (flying.has(asking)) asking.waiting.push([from, id]);
 		if (!from.port) return;
 		const { at } = asking;
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from.port, { t: 'preview', id, ...asking.preview });
-		shared.then(
-			(reply) =>
-				post(from.port, {
-					t: 'reply',
-					id,
-					reply,
-					at,
-					kept: kept.get(cacheKey)?.has(at) === true,
-					validated: validated.has(reply),
-				}),
-			fail,
-		);
+		if (!asking.receipt) shared.then((reply) => readReply(from, id, reply, at, cacheKey), fail);
 		// A waiting peer may no longer be able to join the previous request.
 		if (replaced) stopReadIfUnused(asked.get(replaced)!);
 		if (evicted) stopReadIfUnused(asked.get(evicted)!);
@@ -1155,10 +1207,10 @@ export function createDataOwner(options: {
 		);
 	}
 
-	// A cancelled receipt can still succeed if transport started. Keep it for
-	// the next waiter unless the last tab left before the answer arrived.
-	function abortRead(asking: Asking, abandoned: boolean): void {
-		if (asking.receipt === 'queued' || (abandoned && asking.receipt === 'sent')) {
+	// A transport that was cancelled may still return a receipt. Only an
+	// unsent lookup must be removed before the next request can join it.
+	function abortRead(asking: Asking): void {
+		if (asking.receipt === 'queued') {
 			const receipt = receipts.get(asking.key);
 			if (receipt && asked.get(receipt) === asking) receipts.delete(asking.key);
 		}
@@ -1170,8 +1222,12 @@ export function createDataOwner(options: {
 	// Count each membership until its turn to leave, even after detaching the port.
 	function stopReadIfUnused(asking: Asking, cancelledBy?: Connection): void {
 		if (!flying.has(asking) || asking.waiting.length) return;
+		if (asking.receipt === 'sent' && asking.departed) {
+			const receipt = receipts.get(asking.key);
+			if (receipt && asked.get(receipt) === asking) return;
+		}
 		if ((!cancelledBy || asking.departed) && queuedRead(asking)) return;
-		abortRead(asking, !cancelledBy?.port);
+		abortRead(asking);
 	}
 
 	function stopFeedIfUnused(upstream: Upstream, ordered: boolean): void {
@@ -1191,7 +1247,8 @@ export function createDataOwner(options: {
 			// A preview may be iterating the old list when an adapter reports closure.
 			asking.waiting = asking.waiting.filter((waiter) => {
 				if (!matches(waiter) || pending?.has(waiter[1])) return true;
-				if (id === undefined) asking.departed = true;
+				// A receipt's cancel and disconnect can arrive together before dispatch.
+				if (id === undefined || (asking.receipt && !connection.port)) asking.departed = true;
 				return false;
 			});
 			stopReadIfUnused(asking, id === undefined ? undefined : connection);
@@ -1320,8 +1377,23 @@ export function createDataOwner(options: {
 		else if (message.t === 'ping') sendTo(port, { t: 'live' });
 	}
 
-	// Match the order across ports. The first message waits for the admission reply,
-	// then each message gets its own turn, even if disconnect dropped its payload.
+	async function startQueue(connection: Connection): Promise<void> {
+		try {
+			await connection.joined;
+		} catch (error) {
+			// A failed account check or refusal cannot authorize any queued work.
+			connection.checking = undefined;
+			connection.grant = null;
+			connection.joined = null;
+			connection.pending = null;
+			finishJoining(connection);
+			throw error;
+		}
+		drain(connection);
+	}
+
+	// Match the order across ports. Each message gets its own turn after
+	// admission, even if disconnect dropped its payload.
 	function drain(connection: Connection): void {
 		const queue = connection.pending!;
 		const at = connection.next++;
@@ -1378,7 +1450,7 @@ export function createDataOwner(options: {
 		const at = (connection.pending ??= []).push(message) - 1;
 		if (at === 0) {
 			joining.set(connection, null);
-			void connection.joined.then(() => drain(connection));
+			void startQueue(connection);
 		} else {
 			const index = joining.get(connection);
 			if (index) indexInterest(index, message, at);
