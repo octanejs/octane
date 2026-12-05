@@ -11165,6 +11165,58 @@ function emitServerModuleClientStubs(info, ctx, exports = null) {
 	return nodes;
 }
 
+/** Words that match the identifier regex but cannot appear as `const` bindings in an ES module. */
+const RESERVED_BINDING_NAMES = new Set([
+	'break',
+	'case',
+	'catch',
+	'class',
+	'const',
+	'continue',
+	'debugger',
+	'default',
+	'delete',
+	'do',
+	'else',
+	'enum',
+	'export',
+	'extends',
+	'false',
+	'finally',
+	'for',
+	'function',
+	'if',
+	'import',
+	'in',
+	'instanceof',
+	'let',
+	'new',
+	'null',
+	'return',
+	'static',
+	'super',
+	'switch',
+	'this',
+	'throw',
+	'true',
+	'try',
+	'typeof',
+	'var',
+	'void',
+	'while',
+	'with',
+	'yield',
+	'eval',
+	'arguments',
+	'await',
+	'implements',
+	'interface',
+	'package',
+	'private',
+	'protected',
+	'public',
+]);
+
 /**
  * Compile `x.tsrx?server`: the exports of the file's `module server` block and
  * nothing else, so a shared module such as a route's loader can call them
@@ -11193,6 +11245,12 @@ export function compileServerExports(source, filename, mode) {
 			throw codedError(
 				'OCTANE_SERVER_MODULE_EXPORT',
 				`\`${filename}?server\` cannot export the string name ${JSON.stringify(name)}; use an identifier.`,
+			);
+		}
+		if (RESERVED_BINDING_NAMES.has(name)) {
+			throw codedError(
+				'OCTANE_SERVER_MODULE_EXPORT',
+				`\`${filename}?server\` cannot export the reserved name \`${name}\`; use a plain identifier.`,
 			);
 		}
 	}
