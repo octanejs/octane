@@ -2013,6 +2013,27 @@ function wrapVisibleTrySlice(
 			if (discarded && !finished) discardOffscreenCapture(capture);
 		});
 	}
+	const restoreSiblings = (): void => {
+		if (transaction === null) return;
+		if (transaction.aborted) {
+			siblingLog = null;
+			siblingOps = null;
+			siblingRetired = null;
+			return;
+		}
+		if (siblingLog !== null && transaction.log !== null) {
+			for (let i = 0; i < siblingLog.length; i++) transaction.log.push(siblingLog[i]);
+			siblingLog = null;
+		}
+		if (siblingOps !== null) {
+			for (let i = 0; i < siblingOps.length; i++) transaction.ops.push(siblingOps[i]);
+			siblingOps = null;
+		}
+		if (siblingRetired !== null && transaction.retired !== null) {
+			for (let i = 0; i < siblingRetired.length; i++) transaction.retired.add(siblingRetired[i]);
+			siblingRetired = null;
+		}
+	};
 	wrapSliceBoundary(
 		unwindMark,
 		() => {
@@ -2038,35 +2059,12 @@ function wrapVisibleTrySlice(
 		},
 		() => {
 			WIP_CAPTURE = prevCapture;
-			if (transaction !== null) {
-				if (!finished && !transaction.aborted) {
-					if (logEnd >= 0 && transaction.log !== null) logEnd = transaction.log.length;
-					if (opsEnd >= 0) opsEnd = transaction.ops.length;
-					if (transaction.retired !== null) retiredEnd = transaction.retired.size;
-				}
-				const aborted = transaction.aborted;
-				const logRollbackFrom = aborted && transaction.log !== null ? transaction.log.length : -1;
-				const opsRollbackFrom = aborted ? transaction.ops.length : -1;
-				const retiredRollbackFrom = aborted ? (transaction.retired?.size ?? 0) : 0;
-				if (siblingLog !== null && transaction.log !== null) {
-					for (let i = 0; i < siblingLog.length; i++) transaction.log.push(siblingLog[i]);
-					siblingLog = null;
-					if (aborted)
-						rollbackTransitionJournal(logRollbackFrom, transaction.owner.current ?? block);
-				}
-				const hadSiblingOps = siblingOps !== null || siblingRetired !== null;
-				if (siblingOps !== null) {
-					for (let i = 0; i < siblingOps.length; i++) transaction.ops.push(siblingOps[i]);
-					siblingOps = null;
-				}
-				if (siblingRetired !== null && transaction.retired !== null) {
-					for (let i = 0; i < siblingRetired.length; i++)
-						transaction.retired.add(siblingRetired[i]);
-					siblingRetired = null;
-				}
-				if (aborted && hadSiblingOps)
-					dropRootOps(transaction, opsRollbackFrom, retiredRollbackFrom);
+			if (transaction !== null && !finished && !transaction.aborted) {
+				if (logEnd >= 0 && transaction.log !== null) logEnd = transaction.log.length;
+				if (opsEnd >= 0) opsEnd = transaction.ops.length;
+				if (transaction.retired !== null) retiredEnd = transaction.retired.size;
 			}
+			restoreSiblings();
 			disarmTransitionJournal(journalCheckpoint);
 		},
 		() => {
@@ -2086,13 +2084,21 @@ function wrapVisibleTrySlice(
 				if (window !== null) dropCaptureWindow(window);
 				else discardOffscreenCapture(capture);
 			}
-			if (isHostContextRequest(error) || isAdoptionControl(error)) throw error;
+			if (isHostContextRequest(error) || isAdoptionControl(error)) {
+				restoreSiblings();
+				throw error;
+			}
 			if (isSuspenseException(error)) {
-				if (state.propagateSuspense) throw error;
+				if (state.propagateSuspense) {
+					restoreSiblings();
+					throw error;
+				}
 				handleSuspense(state, error.thenable, block, journalCheckpoint);
+				restoreSiblings();
 			} else {
 				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
 					dropRootOps(transaction, opsFrom, retiredFrom);
+				restoreSiblings();
 				switchToCatch(state, error, true);
 			}
 		},
