@@ -293,6 +293,19 @@ const PHASE5E_OPTIONAL_DECLARATIONS = [
 	{ name: 'setNodeInvalidateAttempt', source: 'signals/graph.ts' },
 	{ name: 'setNodeRetryRequest', source: 'signals/graph.ts' },
 ];
+const PHASE5F_OPTIONAL_DECLARATIONS = [
+	{ name: 'setFormAction', source: 'runtime/actions.ts' },
+	{ name: 'handleFormSubmit', source: 'runtime/actions.ts' },
+	{ name: 'startTransition', source: 'runtime/transitions.ts' },
+	{ name: 'ensureTransitionDrivers', source: 'runtime/drivers.ts' },
+	{ name: 'beginTransitionSlice', source: 'runtime/transitions.ts' },
+	{ name: 'setFormControlAttr', source: 'runtime/host-props.ts' },
+	{ name: 'setAutoFocus', source: 'runtime/forms.ts' },
+	{ name: 'queueSignalHostControlAdoption', source: 'runtime/signal-bindings.ts' },
+	{ name: 'snapshotHydrationControl', source: 'hydration/control-capture.ts' },
+	{ name: 'consumeHydrationControl', source: 'hydration/control-capture.ts' },
+	{ name: 'installEarlyControlBridge', source: 'signals/early-values.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -326,6 +339,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5C_OPTIONAL_DECLARATIONS,
 		...PHASE5D_OPTIONAL_DECLARATIONS,
 		...PHASE5E_OPTIONAL_DECLARATIONS,
+		...PHASE5F_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -3784,5 +3798,148 @@ export async function run(container) {
 			afterSync: '3',
 			log: ['effect:2'],
 		});
+	});
+
+	it('gates form actions, controlled-form attrs, autoFocus, and hydration control capture out of non-form spreads and descriptors', async () => {
+		// 1. A compiled non-form host spread (`<div {...props} />`) drops form
+		// actions, transitions/time-slicing, controlled-form attr routing,
+		// autoFocus, and hydration control-capture cycles.
+		const { retained: divSpreadRetained, chunk: divSpreadChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Box(props) @{
+	<div {...props.attrs} />
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Box, { attrs: { 'data-step': 'one', children: 'hi' } }));
+		const first = [container.firstElementChild?.getAttribute('data-step'), container.textContent];
+		flushSync(() => root.render(Box, { attrs: { 'data-step': 'two', children: 'bye' } }));
+		const second = [container.firstElementChild?.getAttribute('data-step'), container.textContent];
+		return { first, second };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(divSpreadChunk)).toEqual({
+			first: ['one', 'hi'],
+			second: ['two', 'bye'],
+		});
+		for (const name of [
+			'setFormAction',
+			'handleFormSubmit',
+			'startTransition',
+			'ensureTransitionDrivers',
+			'beginTransitionSlice',
+			'setFormControlAttr',
+			'setAutoFocus',
+			'queueSignalHostControlAdoption',
+			'snapshotHydrationControl',
+			'consumeHydrationControl',
+			'installEarlyControlBridge',
+		]) {
+			expect(divSpreadRetained.has(name), `non-form spread should drop ${name}`).toBe(false);
+		}
+
+		// 2. Compiled form/input/button spreads install and run form actions,
+		// controlled value restoration, and autoFocus end to end.
+		const { retained: formSpreadRetained, chunk: formSpreadChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+const submitted = [];
+function FormSpread(props) @{
+	<form {...props.form}>
+		<input {...props.input} />
+		<button {...props.button}>{'submit'}</button>
+	</form>
+}
+export function run(container) {
+	submitted.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(FormSpread, {
+			form: { action: (fd) => submitted.push(fd.get('field')) },
+			input: { name: 'field', value: 'locked', onInput: () => {} },
+			button: { type: 'submit', autoFocus: true },
+		}));
+		const input = container.querySelector('input');
+		const button = container.querySelector('button');
+		const focused = document.activeElement === button;
+		input.value = 'typed';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const restored = input.value;
+		const ev = new Event('submit', { bubbles: true, cancelable: true });
+		container.querySelector('form').dispatchEvent(ev);
+		return { focused, restored, prevented: ev.defaultPrevented, submitted: [...submitted] };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(formSpreadChunk)).toEqual({
+			focused: true,
+			restored: 'locked',
+			prevented: true,
+			submitted: ['locked'],
+		});
+		expect(formSpreadRetained.has('setFormAction')).toBe(true);
+		expect(formSpreadRetained.has('setFormControlAttr')).toBe(true);
+		expect(formSpreadRetained.has('setAutoFocus')).toBe(true);
+
+		// 3. Value-position JSX descriptors classify host capabilities by tag:
+		// `<div {...props} />` drops form actions/controls/autoFocus, while
+		// `<input value=... />` and `<button autoFocus />` retain and run them.
+		const { retained: divDescRetained, chunk: divDescChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function App(props) @{
+	const box = <div {...props.attrs}>{'ok'}</div>;
+	<section>{box}</section>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { attrs: { 'data-kind': 'card' } }));
+		return [container.querySelector('div')?.getAttribute('data-kind'), container.textContent];
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(divDescChunk)).toEqual(['card', 'ok']);
+		for (const name of [
+			'setFormAction',
+			'handleFormSubmit',
+			'setFormControlAttr',
+			'setAutoFocus',
+		]) {
+			expect(divDescRetained.has(name), `div descriptor should drop ${name}`).toBe(false);
+		}
+
+		const { retained: ctrlDescRetained, chunk: ctrlDescChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function App(props) @{
+	const field = <input value={props.value} onInput={() => {}} />;
+	const btn = <button autoFocus>{'go'}</button>;
+	<div>{field}{btn}</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { value: 'pinned' }));
+		const input = container.querySelector('input');
+		const btn = container.querySelector('button');
+		const focused = document.activeElement === btn;
+		input.value = 'changed';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		return { focused, restored: input.value };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(ctrlDescChunk)).toEqual({ focused: true, restored: 'pinned' });
+		expect(ctrlDescRetained.has('setFormControlAttr')).toBe(true);
+		expect(ctrlDescRetained.has('setAutoFocus')).toBe(true);
+		expect(ctrlDescRetained.has('handleFormSubmit')).toBe(false);
 	});
 });

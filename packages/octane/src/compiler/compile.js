@@ -19447,6 +19447,9 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		'readNativeDomProps',
 		'enableOrderedInputSources',
 		'enableFormSources',
+		'enableDescriptorFormActions',
+		'enableFormControlAttrs',
+		'enableAutoFocusAttr',
 	]);
 	if (proof.structural) {
 		preparation.add('snapshotSpread');
@@ -27372,19 +27375,50 @@ function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
 	if (kind === 'dynamic') addDescriptorCapability(ctx, 'enableHostDescriptors');
 	let spread = false;
 	let action = false;
+	let controlAttr = false;
+	let autoFocusAttr = false;
 	let ref = false;
 	for (const attr of attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') spread = true;
 		else if (attr.type === 'Attribute' || attr.type === 'JSXAttribute') {
 			const name = attr.name?.name ?? attr.name;
 			if (name === 'action' || name === 'formAction' || name === 'formaction') action = true;
+			else if (
+				name === 'value' ||
+				name === 'checked' ||
+				name === 'defaultValue' ||
+				name === 'defaultChecked'
+			)
+				controlAttr = true;
+			else if (name === 'autoFocus') autoFocusAttr = true;
 			else if (name === 'ref') ref = true;
 		}
 	}
-	if (!spread && !action && !ref) return;
+	if (!spread && !action && !controlAttr && !autoFocusAttr && !ref) return;
 	if (kind === 'component') return; // props reach a component, never a host or Fragment
-	if (kind !== 'fragment' && (action || spread))
+	const hostTag = kind === 'host' ? (nameNode?.name ?? null) : null;
+	if (
+		kind !== 'fragment' &&
+		(action || spread) &&
+		(kind !== 'host' || hostTag === 'form' || hostTag === 'button' || hostTag === 'input')
+	)
 		addDescriptorCapability(ctx, 'enableDescriptorFormActions');
+	if (
+		kind !== 'fragment' &&
+		(controlAttr || spread) &&
+		(kind !== 'host' || hostTag === 'input' || hostTag === 'textarea' || hostTag === 'select')
+	)
+		addDescriptorCapability(ctx, 'enableFormControlAttrs');
+	if (
+		kind !== 'fragment' &&
+		autoFocusAttr &&
+		(kind !== 'host' ||
+			hostTag === 'button' ||
+			hostTag === 'input' ||
+			hostTag === 'textarea' ||
+			hostTag === 'select')
+	)
+		addDescriptorCapability(ctx, 'enableAutoFocusAttr');
 	if (kind !== 'host' && (ref || spread))
 		addDescriptorCapability(ctx, 'enableDescriptorFragmentRefs');
 }
@@ -33770,7 +33804,11 @@ function commitBindingKind(bind) {
 
 function commitRuntimeHelpers(bind) {
 	if (bind.signalDirect) return ['bagRecordSignal'];
-	if (bind.kind === 'hostCommit') return ['bagRecordHost', 'commitCompiledHostSources'];
+	if (bind.kind === 'hostCommit')
+		return [
+			'bagRecordHost',
+			bind.signalSite !== null ? 'commitCompiledHostSources' : 'commitPlainHostSources',
+		];
 	if (bind.kind === 'event')
 		return ['bagRecord', 'setEventSlot', 'setEventHandler', 'signalOwnerUse'];
 	if (bind.kind === 'event-bundle')
@@ -34046,16 +34084,26 @@ function emitCommitBindingUpdate(bind, bag, commit, F, org, inline) {
 				b.assignment(
 					'=',
 					F('_host'),
-					b.call(
-						'_$commitCompiledHostSources',
-						scope,
-						F('_host'),
-						F('_el'),
-						V(),
-						b.literal(bind.signalSite, JSON.stringify(bind.signalSite)),
-						nested(),
-						...readStyle(),
-					),
+					bind.signalSite !== null
+						? b.call(
+								'_$commitCompiledHostSources',
+								scope,
+								F('_host'),
+								F('_el'),
+								V(),
+								b.literal(bind.signalSite, JSON.stringify(bind.signalSite)),
+								nested(),
+								...readStyle(),
+							)
+						: b.call(
+								'_$commitPlainHostSources',
+								scope,
+								F('_host'),
+								F('_el'),
+								V(),
+								nested(),
+								...readStyle(),
+							),
 				),
 			null,
 		);
@@ -36318,7 +36366,13 @@ function emitElementHtml(
 			sources: hostClientSources,
 			hasNestedChildren: hasNestedJsxChildren,
 			formSourceInstaller:
-				tag === 'input' ? 'enableOrderedInputSources' : formHost ? 'enableFormSources' : null,
+				tag === 'input'
+					? 'enableOrderedInputSources'
+					: formHost
+						? 'enableFormSources'
+						: tag === 'form' || tag === 'button'
+							? 'enableDescriptorFormActions'
+							: null,
 			signalHostSources,
 			signalSite: signalHostSources ? hostSignalSite : null,
 		};

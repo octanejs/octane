@@ -260,6 +260,7 @@ export {
 export {
 	componentSlotLite,
 	commitHostSources,
+	commitPlainHostSources,
 	commitCompiledHostSources,
 } from './runtime/render.js';
 export {
@@ -349,6 +350,8 @@ export {
 	hostSourceChildren,
 	setSpread,
 	enableDescriptorFormActions,
+	enableFormControlAttrs,
+	enableAutoFocusAttr,
 } from './runtime/host-props.js';
 export {
 	Fragment,
