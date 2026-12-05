@@ -67,18 +67,36 @@ export function routeTreeSource(files, from) {
 			if (candidate !== undefined && !isIndex(candidate)) parent = candidate;
 		}
 		(parent?.children ?? top).push(node);
+		node.parent = parent;
 		const own = node.segments.slice(parent?.segments.length ?? 0, isIndex(node) ? -1 : undefined);
 		if (!isIndex(node) && own.at(-1).startsWith('_')) {
 			if (own.slice(0, -1).some((segment) => !segment.startsWith('_')))
 				throw new Error(
 					`octane/router: the pathless layout ${node.segments.join('.')} needs a route file for ${own.slice(0, -1).join('.')}`,
 				);
-			node.path = own.at(-1);
+			// The grouping segments stay in its path, which is its id: `_a._shell`
+			// and `_shell` are two layouts.
+			node.path = own.join('/');
 		} else node.path = own.filter((segment) => !segment.startsWith('_')).join('/') || '/';
 		const declared = node.segments.slice(0, isIndex(node) ? -1 : undefined).join('/');
 		node.fullPath = isIndex(node) ? (declared === '' ? '/' : `/${declared}/`) : `/${declared}`;
 		const url = node.segments.filter((segment) => !segment.startsWith('_') && segment !== 'index');
 		node.url = node.path.startsWith('_') ? null : '/' + url.join('/');
+	}
+
+	// Two routes match one URL only as a layout and a route inside it, such as
+	// its index: the deeper one renders there. Unrelated routes would collide.
+	const claims = new Map();
+	const within = (node, layout) =>
+		node !== undefined && (node === layout || within(node.parent, layout));
+	for (const node of nodes.values()) {
+		if (node.url === null) continue;
+		const other = claims.get(node.url)?.find((n) => !within(node, n) && !within(n, node));
+		if (other !== undefined)
+			throw new Error(
+				`octane/router: ${Object.values(other.files)[0]} and ${Object.values(node.files)[0]} both match ${node.url}`,
+			);
+		claims.set(node.url, [...(claims.get(node.url) ?? []), node]);
 	}
 
 	const specifier = (file) =>

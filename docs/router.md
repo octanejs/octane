@@ -53,7 +53,7 @@ Matching ranks static segments above parameters, parameters above optional
 parameters, and those above a splat, at every depth, and backtracks, so
 `/blog/new` wins over `/blog/$slug`. A route whose children include an index
 route (`'/'` or `''`) is a layout; its index child renders at the same path.
-A route whose path is one `_name` segment is a pathless layout: it wraps its
+A route whose path is only `_name` segments is a pathless layout: it wraps its
 children and adds nothing to their URL, so
 `route('_auth', { component: AuthLayout, children: [route('login', …)] })`
 matches `/login`, and `/_auth` matches nothing.
@@ -138,7 +138,9 @@ segment, so `thread.$id.tsrx` and `thread/$id.tsrx` are the same route.
 A route nests under the nearest route file above it. When there is none, the
 missing segments join its own path: `thread.$id.tsrx` with no `thread.tsrx` is
 a child of the root at `thread/$id`. A `_name` segment without its own file
-only groups files. Tests and declaration files are not routes.
+only groups files. Two route files that match the same URL are an error,
+unless one is inside the other, as an index is inside its layout. Tests and
+declaration files are not routes.
 
 Each route file default-exports its component, and the tree imports every
 component on demand, the root's included. A navigation starts a route's

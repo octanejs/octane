@@ -617,8 +617,8 @@ interface Entry {
 }
 
 const PARAM_NAME = /^(?:\$(.+)|\{-\$(.+)\})$/;
-/** A route path of one `_name` segment: a pathless layout. */
-const PATHLESS = /^\/*_[^/]+$/;
+/** A route path of only `_name` segments: a pathless layout. */
+const PATHLESS = /^\/*_[^/]+(?:\/_[^/]+)*$/;
 const NOT_FOUND_ID = '__notFound__';
 
 function joinPath(parent: string, path: string): string {

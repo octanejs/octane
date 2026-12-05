@@ -784,6 +784,33 @@ describe('octane/router features', () => {
 		expect($('.app-not-found')).not.toBeNull();
 	});
 
+	it('keeps the grouping segments of a pathless path in its id, and none in the URL', async () => {
+		const layout = (path: string, child: string) =>
+			route(path, {
+				component: views.AuthLayout,
+				children: [route(child, { component: views.Login })],
+			});
+		await mount('/', { routes: [layout('_shell', 'login'), layout('/_admin/_shell', 'settings')] });
+		await act(() => router!.navigate('/settings'));
+		await settle();
+		expect($('.auth .login')).not.toBeNull();
+		expect(router!.matchesOf(router!.matchKeys$.get()).map((m) => m.id)).toEqual([
+			'__root__',
+			'/_admin/_shell',
+			'/settings',
+		]);
+		await act(() => router!.navigate('/login'));
+		await settle();
+		expect(router!.matchesOf(router!.matchKeys$.get()).map((m) => m.id)).toEqual([
+			'__root__',
+			'/_shell',
+			'/login',
+		]);
+		await act(() => router!.navigate('/_admin/_shell'));
+		await settle();
+		expect($('.app-not-found')).not.toBeNull();
+	});
+
 	describe('file routes', () => {
 		const lazyFile = (log: string[], gate?: Promise<void>) => async () => {
 			log.push('import');

@@ -63,14 +63,17 @@ describe('routeTreeSource', () => {
 
 	it('gives a pathless layout its own route and no URL segment', () => {
 		const code = routeTreeSource(
-			['_auth.tsrx', '_auth.login.tsrx', '_app/settings.tsrx'],
+			['_auth.tsrx', '_auth.login.tsrx', '_app/settings.tsrx', '_admin._shell.tsrx', '_shell.tsrx'],
 			'./routes',
 		);
-		// A `_name` with a file wraps its children; one without only groups files.
+		// A `_name` with a file wraps its children; one without only groups files,
+		// and stays in a pathless layout's path so that two layouts keep two ids.
 		expect(outline(code)).toEqual([
+			"route('/_admin/_shell') _admin/_shell /_admin/_shell component=_admin._shell.tsrx",
 			"route('/_app/settings') settings /_app/settings component=_app/settings.tsrx",
 			"route('/_auth') _auth /_auth component=_auth.tsrx",
 			"  route('/_auth/login') login /_auth/login component=_auth.login.tsrx",
+			"route('/_shell') _shell /_shell component=_shell.tsrx",
 		]);
 		expect(code).toContain("paths: '/login' | '/settings';");
 	});
@@ -112,6 +115,27 @@ describe('routeTreeSource', () => {
 		expect(() => routeTreeSource(['posts._edit.tsrx'], './routes')).toThrow(
 			'the pathless layout posts._edit needs a route file for posts',
 		);
+	});
+
+	it('refuses two unrelated routes for one URL, and keeps a layout and the routes inside it', () => {
+		expect(() => routeTreeSource(['_auth/login.tsrx', 'login.tsrx'], './routes')).toThrow(
+			'octane/router: _auth/login.tsrx and login.tsrx both match /login',
+		);
+		expect(() => routeTreeSource(['_g/posts/index.tsrx', 'posts.tsrx'], './routes')).toThrow(
+			'_g/posts/index.tsrx and posts.tsrx both match /posts',
+		);
+		expect(() =>
+			routeTreeSource(['_auth.tsrx', '_auth/index.tsrx', 'index.tsrx'], './routes'),
+		).toThrow('_auth/index.tsrx and index.tsrx both match /');
+		const nested = routeTreeSource(
+			['posts.tsrx', 'posts._tabs.tsrx', 'posts._tabs.index.tsrx'],
+			'./routes',
+		);
+		expect(outline(nested)).toEqual([
+			"route('/posts') posts /posts component=posts.tsrx",
+			"  route('/posts/_tabs') _tabs /posts/_tabs component=posts._tabs.tsrx",
+			"    route('/posts/_tabs/') / /posts/_tabs/ component=posts._tabs.index.tsrx",
+		]);
 	});
 
 	it('registers no paths for an empty directory', () => {

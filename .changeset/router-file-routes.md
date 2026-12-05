@@ -16,6 +16,6 @@ and the tree attaches the route's files and children to that `Route`.
 
 The generated tree registers its paths on `Register`, and the new `Href` type
 checks `Link`, `navigate` and `preloadRoute` targets against them. Code routes
-can register `paths` themselves. A route whose path is one `_name` segment is
-now a pathless layout: it wraps its children and adds nothing to their URL.
+can register `paths` themselves. A route whose path is only `_name` segments
+is now a pathless layout: it wraps its children and adds nothing to their URL.
 Before, it matched `/_name`.
