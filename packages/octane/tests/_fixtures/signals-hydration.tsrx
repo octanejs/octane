@@ -123,7 +123,7 @@ interface AdoptedRenderProps {
 	render: (name: string) => void;
 }
 
-function AdoptedLeaf(props: AdoptedRenderProps) @{
+export function AdoptedLeaf(props: AdoptedRenderProps) @{
 	props.render('leaf');
 	<i>{'leaf'}</i>
 }
@@ -135,6 +135,19 @@ export function AdoptedSection(props: NativeHydrationState & AdoptedRenderProps)
 	<section>
 		<output>{value}</output>
 		<AdoptedLeaf render={props.render} />
+	</section>
+}
+
+// No boundary sits between the leaf and the root, so a leaf that suspends
+// suspends the root, which keeps the server's screen.
+export function AdoptedAboveLeaf(
+	props: NativeHydrationState & AdoptedRenderProps & { Leaf: typeof AdoptedLeaf },
+) @{
+	const value = props.scope.get(props.value$);
+	props.render('section:' + value);
+	<section>
+		<output>{value}</output>
+		<props.Leaf render={props.render} />
 	</section>
 }
 

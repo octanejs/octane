@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, flushSync, hydrateRoot, type Root } from 'octane';
+import { act, flushSync, hydrateRoot, lazy, type Root } from 'octane';
 import { condition } from 'octane/hydration';
 import { renderToString } from 'octane/server';
 import { createResource, createScope, query, type Scope } from 'octane/signals';
@@ -369,6 +369,32 @@ describe('native signal server output and adoption', () => {
 			expect(renders).toEqual(['section:server', 'leaf', 'section:live', 'leaf']);
 			expect(container.querySelector('output')).toBe(output);
 			expect(output.textContent).toBe('live');
+		});
+
+		it('waits for a root suspension without retrying on its own rollback', async () => {
+			const model = state$('native-release-root-suspended');
+			container.innerHTML = renderToString(server.AdoptedAboveLeaf, {
+				...model,
+				Leaf: server.AdoptedLeaf,
+				render: quiet,
+			}).html;
+			const output = container.querySelector('output')!;
+			const leaf = deferred<{ default: typeof client.AdoptedLeaf }>();
+			const renders: string[] = [];
+			root = hydrateRoot(container, client.AdoptedAboveLeaf, {
+				...model,
+				Leaf: lazy(() => leaf.promise),
+				render: (name: string) => renders.push(name),
+			});
+			// Rolling the attempt back releases the seeded read. The next attempt
+			// adopts the same seed, so only the import can change the outcome.
+			for (let i = 0; i < 10; i++) await Promise.resolve();
+			expect(renders).toEqual(['section:server']);
+			expect(container.querySelector('output')).toBe(output);
+			await act(() => leaf.resolve({ default: client.AdoptedLeaf }));
+			expect(renders).toEqual(['section:server', 'section:server', 'leaf']);
+			expect(container.querySelector('output')).toBe(output);
+			expect(container.querySelector('i')?.textContent).toBe('leaf');
 		});
 
 		it('leaves a targeted binding to its own subscription after an unchanged release', async () => {
