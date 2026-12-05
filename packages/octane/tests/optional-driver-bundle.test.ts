@@ -334,6 +334,23 @@ const PHASE5I_OPTIONAL_DECLARATIONS = [
 	{ name: 'registerWarmPlan', source: 'runtime/use.ts' },
 	{ name: 'warmChild', source: 'runtime/use.ts' },
 ];
+const PHASE5J_OPTIONAL_DECLARATIONS = [
+	{ name: 'installHydrateInteraction', source: 'hydration/hydrate-interaction-driver.ts' },
+	{ name: 'replayHydrateIntents', source: 'hydration/hydrate-interaction-driver.ts' },
+	{ name: 'handleEarlyHydrationIntent', source: 'hydration/event-capture.ts' },
+	{ name: 'constructHydrationReplayEvent', source: 'hydration/replay-event.ts' },
+	{ name: 'collectHydrateContexts', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'serverHydrateContexts', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'forgetShadowedContexts', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'beginHydrateStreamWait', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'hasPendingHydrateStreamReveal', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'beginHydratePreload', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'beginProceduralHydratePrefetch', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'waitForHydratePrefetchStrategy', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'failHydrateBoundary', source: 'runtime/hydrate-boundary.ts' },
+	{ name: '__PermanentStaticHydrate', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'preservePermanentStaticHydrationRange', source: 'runtime/hydrate-boundary.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -371,6 +388,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5G_OPTIONAL_DECLARATIONS,
 		...PHASE5H_OPTIONAL_DECLARATIONS,
 		...PHASE5I_OPTIONAL_DECLARATIONS,
+		...PHASE5J_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -4592,5 +4610,214 @@ export async function run(container) {
 		expect(conservativeRetained.has('componentSlotFunction')).toBe(true);
 		expect(conservativeRetained.has('markWarm')).toBe(true);
 		expect(conservativeRetained.has('warmChild')).toBe(true);
+	});
+
+	it('drops interaction capture, prefetch, stream-wait, permanent-static, and context capture from non-interaction Hydrate bundles while retaining each when needed', async () => {
+		// 1. Non-interaction `<Hydrate when={visible()} split={false}>`: drops
+		//    interaction capture/replay, prefetch/preload, stream-wait,
+		//    permanent-static, and context capture while hydrating via
+		//    IntersectionObserver end to end.
+		const { retained: visibleRetained, chunk: visibleChunk } = await buildApp(
+			`import { flushSync, Hydrate, hydrateRoot, useState } from 'octane';
+import { visible } from 'octane/hydration';
+function Counter() @{
+	const [count, setCount] = useState(0);
+	<button id="phase5j-vis-btn" onClick={() => setCount((n) => n + 1)}>{\`count:\${count}\` as string}</button>
+}
+function App() @{
+	<main>
+		<Hydrate when={visible()} split={false}>
+			<Counter />
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="visible" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><button id="phase5j-vis-btn">count:0</button><!--]--><!--]--><!--]--></div><!--]--></main>';
+	const button = container.querySelector('#phase5j-vis-btn');
+	let triggerVisible = null;
+	const OrigIO = globalThis.IntersectionObserver;
+	globalThis.IntersectionObserver = class {
+		constructor(cb) {
+			this._cb = cb;
+		}
+		observe(el) {
+			triggerVisible = () => this._cb([{ isIntersecting: true, target: el }]);
+		}
+		unobserve() {}
+		disconnect() {}
+	};
+	const root = hydrateRoot(container, App);
+	try {
+		flushSync(() => {});
+		await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+		const dormantClick = (() => {
+			button.click();
+			return button.textContent;
+		})();
+		triggerVisible();
+		await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+		flushSync(() => button.click());
+		return {
+			adopted: container.querySelector('#phase5j-vis-btn') === button,
+			dormantClick,
+			afterVisibleClick: button.textContent,
+		};
+	} finally {
+		root.unmount();
+		globalThis.IntersectionObserver = OrigIO;
+	}
+}`,
+		);
+		expect(await run(visibleChunk)).toEqual({
+			adopted: true,
+			dormantClick: 'count:0',
+			afterVisibleClick: 'count:1',
+		});
+		expect(visibleRetained.has('hydrateBoundaryRange')).toBe(true);
+		for (const name of [
+			'installHydrateInteraction',
+			'replayHydrateIntents',
+			'handleEarlyHydrationIntent',
+			'constructHydrationReplayEvent',
+			'collectHydrateContexts',
+			'serverHydrateContexts',
+			'forgetShadowedContexts',
+			'forEachSubtreeChild',
+			'beginHydrateStreamWait',
+			'hasPendingHydrateStreamReveal',
+			'beginHydratePreload',
+			'beginProceduralHydratePrefetch',
+			'waitForHydratePrefetchStrategy',
+			'failHydrateBoundary',
+			'__PermanentStaticHydrate',
+			'preservePermanentStaticHydrationRange',
+		]) {
+			expect(
+				visibleRetained.has(name),
+				`non-interaction visible() Hydrate should drop ${name}`,
+			).toBe(false);
+		}
+
+		// 2. Soundness: nested `interaction()` inside a dormant `visible()`
+		//    `<Hydrate split={false}>` still installs the interaction driver at
+		//    module load so clicking the inner button wakes and replays through
+		//    the dormant outer boundary.
+		const { retained: nestedRetained, chunk: nestedChunk } = await buildApp(
+			`import { flushSync, Hydrate, hydrateRoot, useState } from 'octane';
+import { interaction, visible } from 'octane/hydration';
+function InnerButton() @{
+	const [clicked, setClicked] = useState(false);
+	<button id="phase5j-nested-btn" onClick={() => setClicked(true)}>{(clicked ? 'replayed' : 'dormant') as string}</button>
+}
+function App() @{
+	<main>
+		<Hydrate when={visible()} split={false}>
+			<section>
+				<Hydrate when={interaction()} split={false}>
+					<InnerButton />
+				</Hydrate>
+			</section>
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="visible" data-octane-hydrate-id-count="1"><!--[--><!--[--><section><!--[--><div data-octane-hydrate-id=":in-1:" data-octane-hydrate-when="interaction" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><button id="phase5j-nested-btn">dormant</button><!--]--><!--]--><!--]--></div><!--]--></section><!--]--><!--]--></div><!--]--></main>';
+	const button = container.querySelector('#phase5j-nested-btn');
+	const OrigIO = globalThis.IntersectionObserver;
+	globalThis.IntersectionObserver = class {
+		observe() {}
+		unobserve() {}
+		disconnect() {}
+	};
+	const root = hydrateRoot(container, App);
+	try {
+		flushSync(() => {});
+		await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+		button.click();
+		for (let i = 0; i < 40 && button.textContent !== 'replayed'; i++) {
+			await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 5)));
+		}
+		return {
+			adopted: container.querySelector('#phase5j-nested-btn') === button,
+			after: button.textContent,
+		};
+	} finally {
+		root.unmount();
+		globalThis.IntersectionObserver = OrigIO;
+	}
+}`,
+		);
+		expect(await run(nestedChunk)).toEqual({ adopted: true, after: 'replayed' });
+		expect(nestedRetained.has('installHydrateInteraction')).toBe(true);
+		expect(nestedRetained.has('replayHydrateIntents')).toBe(true);
+
+		// 3. Soundness: dynamic/custom `when={props.when}` + `prefetch` + context
+		//    updates across a dormant `<Hydrate split={false}>` retain their
+		//    drivers and preserve server context captures across activation.
+		const { retained: dynamicRetained, chunk: dynamicChunk } = await buildApp(
+			`import { createContext, flushSync, Hydrate, hydrateRoot, useContext, useState } from 'octane';
+const ThemeContext = createContext('light');
+function Leaf() @{
+	const theme = useContext(ThemeContext);
+	<span id="phase5j-dyn-leaf">{theme as string}</span>
+}
+function App(props) @{
+	const [theme, setTheme] = useState('light');
+	<main>
+		<ThemeContext value={theme}>
+			<button id="phase5j-theme-btn" onClick={() => setTheme('dark')}>flip</button>
+			<Hydrate when={props.when} prefetch={props.prefetch} split={false}>
+				<Leaf />
+			</Hydrate>
+		</ThemeContext>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><button id="phase5j-theme-btn">flip</button><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="interaction" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><span id="phase5j-dyn-leaf">light</span><!--]--><!--]--><!--]--></div><!--]--><!--]--></main>';
+	const leaf = container.querySelector('#phase5j-dyn-leaf');
+	let prefetchRan = false;
+	const when = {
+		_t: 'interaction',
+		_s: ({ element, gate }) => {
+			const onDbl = () => gate?.resolve();
+			element?.addEventListener('dblclick', onDbl);
+			return () => element?.removeEventListener('dblclick', onDbl);
+		},
+	};
+	const prefetch = () => {
+		prefetchRan = true;
+	};
+	const root = hydrateRoot(container, App, { when, prefetch });
+	try {
+		flushSync(() => {});
+		await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+		const beforeFlip = leaf.textContent;
+		flushSync(() => container.querySelector('#phase5j-theme-btn').click());
+		for (let i = 0; i < 40 && leaf.textContent !== 'dark'; i++) {
+			await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 5)));
+		}
+		return {
+			adopted: container.querySelector('#phase5j-dyn-leaf') === leaf,
+			prefetchRan,
+			beforeFlip,
+			afterFlip: leaf.textContent,
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(dynamicChunk)).toEqual({
+			adopted: true,
+			prefetchRan: true,
+			beforeFlip: 'light',
+			afterFlip: 'dark',
+		});
+		expect(dynamicRetained.has('installHydrateInteraction')).toBe(true);
+		expect(dynamicRetained.has('beginProceduralHydratePrefetch')).toBe(true);
+		expect(dynamicRetained.has('serverHydrateContexts')).toBe(true);
 	});
 });

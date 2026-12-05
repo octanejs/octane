@@ -16,39 +16,21 @@ import {
 	HYDRATE_SEED_ATTR,
 	HYDRATE_INDEPENDENT_ATTR,
 } from '../constants.js';
+import type { HydrationWhen, HydrateProps, HydrationStrategy } from '../hydration/types.js';
+import {
+	HYDRATE_INTERACTION_DRIVER,
+	HYDRATE_PREFETCH_DRIVER,
+	setHydratePrefetchDriver,
+	type HydratePrefetchDriver,
+} from '../hydrate-capability-drivers.js';
+import { withHydrateInteraction } from '../hydration/hydrate-interaction-driver.js';
 import type {
-	HydrationWhen,
-	HydrateProps,
-	HydrationStrategy,
-	HydrationPrefetchWaitReason,
-	HydrationPrefetchStrategy,
 	HydrationPrefetchFunction,
+	HydrationPrefetchStrategy,
+	HydrationPrefetchWaitReason,
 } from '../hydration/types.js';
-import { cloneHydrationReplayEvent } from '../hydration/replay-event.js';
-import {
-	HYDRATE_INTERACTION_EVENTS_ATTR,
-	HYDRATE_DEFAULT_INTERACTION_EVENTS,
-	isHydrationLifecycleEvent,
-	HYDRATE_LIFECYCLE_INTERACTION_EVENTS,
-} from '../hydration/interaction-config.js';
-import {
-	unregisterHydrationIntentBoundary,
-	HYDRATE_SUPPORTED_INTERACTION_EVENTS,
-	type HydrationReplayIntent,
-	type HydrationIntentBoundaryStatus,
-	wasEarlyHydrationIntentHandled,
-	markDelegatedDynamicHydrationIntent,
-	hydrationEventPathWithin,
-	shouldPreventHydrationInteractionDefault,
-	initializeHydrationEventCapture,
-	type HydrationIntentBoundary,
-	takeDelegatedDynamicHydrationIntent,
-	registerHydrationIntentBoundary,
-	takePendingHydrationIntents,
-} from '../hydration/event-capture.js';
 import { markComponentFlags, COMPONENT_FLAG_BOUNDARY } from '../component-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import { HYDRATE_MARKER_SELECTOR } from '../hydration-protocol.js';
 import {
 	isBlockOpen,
 	isRendererStreamToken,
@@ -75,7 +57,7 @@ import {
 	isSuspenseException,
 	trackThenable,
 } from './use.js';
-import type { Context } from './context.js';
+import { CONTEXT_CHILD, type Context } from './context.js';
 import { CURSOR, isRendererHydrationStyle, type HydrationCapability } from './hydration.js';
 import { enableHydrateSuspense } from './suspense.js';
 import {
@@ -107,7 +89,6 @@ import {
 	journalObjectOnce,
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
-import { eventPathNode } from './events.js';
 import {
 	enableHydrateDiscardTracking,
 	ensureHydrationSlots,
@@ -250,7 +231,7 @@ export function serverHydrateContexts(
 	state: HydrateSlot,
 	initial: HydrateInitialCaptures,
 ): Map<Context<any>, any> | null {
-	if (initial.contextEpoch === EPOCH_CELL.value) return null;
+	if (!CONTEXT_CHILD || initial.contextEpoch === EPOCH_CELL.value) return null;
 	const current = collectHydrateContexts(
 		CURRENT_SCOPE?.block === state.parentBlock ? CURRENT_SCOPE : state.parentBlock,
 	);
@@ -274,30 +255,33 @@ export function serverHydrateContexts(
  */
 export function applyHydrateCaptures(state: HydrateSlot, shadowed: boolean): void {
 	const blocks: Block[] = [state.block];
-	if (shadowed) forgetShadowedContexts(state.block, state.block, blocks);
+	if (CONTEXT_CHILD && shadowed) forgetShadowedContexts(state.block, state.block, blocks);
 	atCommit(renderHydratedUpdate, blocks);
 }
 
 /** Drop the context owners that scopes under `scope` resolved to `owner`, and collect their blocks. */
-function forgetShadowedContexts(scope: Scope, owner: Block, readers: Block[]): void {
-	forEachSubtreeChild(scope, (child) => {
-		const cache = child.$$ctxCache;
-		let read = false;
-		if (child.$$ctxCacheOwner === owner) {
-			child.$$ctxCache = child.$$ctxCacheOwner = null;
-			read = true;
-		} else if (cache !== null && child.$$ctxCacheOwner === null) {
-			for (const [context, resolved] of cache as Map<Context<any>, unknown>)
-				if (resolved === owner) read = (cache as Map<Context<any>, unknown>).delete(context);
-		}
-		if (read) {
-			// A lite stand-in renders with the Block it belongs to.
-			let block = child.block as Block;
-			while (block.block !== block) block = block.parentBlock!;
-			readers.push(block);
-		}
-		forgetShadowedContexts(child, owner, readers);
-	});
+function forgetShadowedContexts(rootScope: Scope, owner: Block, readers: Block[]): void {
+	const stack: Scope[] = [rootScope];
+	while (stack.length > 0) {
+		forEachSubtreeChild(stack.pop()!, (child) => {
+			const cache = child.$$ctxCache;
+			let read = false;
+			if (child.$$ctxCacheOwner === owner) {
+				child.$$ctxCache = child.$$ctxCacheOwner = null;
+				read = true;
+			} else if (cache !== null && child.$$ctxCacheOwner === null) {
+				for (const [context, resolved] of cache as Map<Context<any>, unknown>)
+					if (resolved === owner) read = (cache as Map<Context<any>, unknown>).delete(context);
+			}
+			if (read) {
+				// A lite stand-in renders with the Block it belongs to.
+				let block = child.block as Block;
+				while (block.block !== block) block = block.parentBlock!;
+				readers.push(block);
+			}
+			stack.push(child);
+		});
+	}
 }
 
 function renderHydratedUpdate(blocks: Block[]): void {
@@ -400,15 +384,6 @@ function resolveHydrateStrategy(state: HydrateSlot): HydrationStrategy {
 	return strategy;
 }
 
-function resolveHydrateLoadResult(value: HydrateLoadResult): ComponentBody {
-	const body =
-		value !== null && typeof value === 'object' && 'default' in value ? value.default : value;
-	if (typeof body !== 'function') {
-		throw new Error(formatClientError(17));
-	}
-	return body;
-}
-
 function renderHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): void {
 	if (state.loadedBody !== null) {
 		// The module is cached, but its captures are render data. Read the latest
@@ -463,7 +438,7 @@ export function hydrateBoundaryRange(
 	pendingBody: ComponentBody | null,
 	anchor?: Node | null,
 ): void {
-	if (HYDRATE_SUSPENSE_DRIVER !== null) {
+	if (HYDRATE_SUSPENSE_DRIVER) {
 		HYDRATE_SUSPENSE_DRIVER.tryBlock(
 			parentScope,
 			slotKey,
@@ -637,7 +612,9 @@ function createHydrateBoundaryBody(
 	const contentBody: ComponentBody = (_props, scope, extra) => {
 		try {
 			if (state.loadedBody === null) {
-				const preload = beginHydratePreload(state);
+				const preload = HYDRATE_PREFETCH_DRIVER
+					? HYDRATE_PREFETCH_DRIVER.preload(state, failHydrateBoundary)
+					: null;
 				if (preload !== null) {
 					// This internal code-chunk thenable is not application `use()` data and
 					// must never consume a server seed. Track/throw it directly through the
@@ -722,99 +699,10 @@ function createHydrateBoundaryBody(
 function failHydrateBoundary(state: HydrateSlot, error: unknown): void {
 	if (state.hasError || state.block.disposed) return;
 	state.initialCaptures = null;
-	cleanupHydrateStreamWait(state);
+	if (HYDRATE_SUSPENSE_DRIVER) cleanupHydrateStreamWait(state);
 	state.hasError = true;
 	state.error = error;
 	scheduleRender(state.parentBlock);
-}
-
-function beginHydratePreload(state: HydrateSlot): Promise<void> | null {
-	const load = state.props.__load;
-	if (load === undefined) return null;
-	if (state.preloadPromise !== null) return state.preloadPromise;
-	let pending: Promise<HydrateLoadResult>;
-	try {
-		pending = load();
-	} catch (error) {
-		pending = Promise.reject(error);
-	}
-	const promise = Promise.resolve(pending).then((result) => {
-		state.loadedBody = resolveHydrateLoadResult(result);
-	});
-	state.preloadPromise = promise;
-	// Prefetch can start without a later hydration request. Keep a rejection from
-	// becoming unhandled and route it through the boundary's normal render path.
-	void promise.catch((error) => failHydrateBoundary(state, error));
-	return promise;
-}
-
-function resolveHydrateWaiters(state: HydrateSlot, reason: HydrationPrefetchWaitReason): void {
-	const waiters = state.hydrationWaiters;
-	if (waiters === null) return;
-	state.hydrationWaiters = null;
-	for (const waiter of waiters) waiter(reason);
-}
-
-function waitForHydratePrefetchStrategy(
-	state: HydrateSlot,
-	strategy: HydrationPrefetchStrategy,
-): Promise<HydrationPrefetchWaitReason> {
-	const controller = state.prefetchAbort;
-	if (controller === null || controller.signal.aborted) return Promise.resolve('abort');
-	// A procedural prefetch may begin in the same turn that `when` requests
-	// hydration (load() is the common case). Preserve that already-fired signal
-	// for late waitFor() subscribers instead of installing a strategy that can
-	// now win only after the hydration request it was meant to race.
-	if (state.activationRequested) return Promise.resolve('hydrate');
-	return new Promise((resolve) => {
-		const signal = controller.signal;
-		let settled = false;
-		let cleanup: (() => void) | void;
-		const finish = (reason: HydrationPrefetchWaitReason) => {
-			if (settled) return;
-			settled = true;
-			cleanup?.();
-			state.hydrationWaiters?.delete(onHydrate);
-			signal.removeEventListener('abort', onAbort);
-			resolve(reason);
-		};
-		const onHydrate = () => finish('hydrate');
-		const onAbort = () => finish('abort');
-		(state.hydrationWaiters ??= new Set()).add(onHydrate);
-		signal.addEventListener('abort', onAbort, { once: true });
-		cleanup = strategy._s?.({
-			element: state.wrapper,
-			prefetch: () => finish('prefetch'),
-		});
-		if (settled) cleanup?.();
-	});
-}
-
-function beginProceduralHydratePrefetch(state: HydrateSlot): Promise<void> | null {
-	const prefetch = state.props.prefetch;
-	if (typeof prefetch !== 'function') return null;
-	if (state.prefetchStarted) return state.prefetchPromise;
-	state.prefetchStarted = true;
-	const controller = (state.prefetchAbort = new AbortController());
-	let result: ReturnType<HydrationPrefetchFunction>;
-	try {
-		result = prefetch({
-			element: state.wrapper,
-			signal: controller.signal,
-			preload: () => beginHydratePreload(state) ?? Promise.resolve(),
-			waitFor: (strategy) => waitForHydratePrefetchStrategy(state, strategy),
-		});
-	} catch (error) {
-		failHydrateBoundary(state, error);
-		return null;
-	}
-	if (result === undefined || result === null || typeof (result as any).then !== 'function') {
-		return null;
-	}
-	const promise = Promise.resolve(result).then(() => undefined);
-	state.prefetchPromise = promise;
-	void promise.catch((error) => failHydrateBoundary(state, error));
-	return promise;
 }
 
 function cleanupHydrateStrategy(state: HydrateSlot): void {
@@ -849,7 +737,7 @@ function runHydrateInstallerCleanup(cleanup: () => void): void {
 }
 
 function invalidateHydrateActivation(state: HydrateSlot): void {
-	cleanupHydrateStreamWait(state);
+	if (HYDRATE_SUSPENSE_DRIVER) cleanupHydrateStreamWait(state);
 	state.activationGeneration++;
 	state.activationRequested = false;
 	state.activationReady = false;
@@ -870,148 +758,15 @@ function invalidateHydrateActivation(state: HydrateSlot): void {
 export function teardownHydrateBoundary(state: HydrateSlot): void {
 	state.initialCaptures = null;
 	cleanupHydrateInstallers(state);
-	cleanupHydrateStreamWait(state);
-	// load() can start procedural prefetch before passive setup, so settle it here.
-	state.prefetchAbort?.abort();
-	resolveHydrateWaiters(state, 'abort');
-	unregisterHydrationIntentBoundary(state.wrapper, state.intentBoundary);
-}
-
-function resolveEventPath(root: Element, path: number[]): Element | null {
-	const streamToken = root.getAttribute(HYDRATE_STREAM_TOKEN_ATTR);
-	let node: Element = root;
-	for (let i = 0; i < path.length; i++) {
-		let index = path[i];
-		let next = node.firstElementChild;
-		while (next !== null) {
-			if (!isRendererStreamBoundaryTemplate(next, streamToken)) {
-				if (index === 0) break;
-				index--;
-			}
-			next = next.nextElementSibling;
-		}
-		if (next === null) return null;
-		node = next;
+	if (HYDRATE_SUSPENSE_DRIVER) cleanupHydrateStreamWait(state);
+	if (HYDRATE_PREFETCH_DRIVER) {
+		// load() can start procedural prefetch before passive setup, so settle it here.
+		state.prefetchAbort?.abort();
+		HYDRATE_PREFETCH_DRIVER.resolveWaiters(state, 'abort');
 	}
-	return node;
-}
-
-function hydrateMarkerInteractionEvents(marker: Element): ReadonlyArray<string> | null {
-	const when = marker.getAttribute(HYDRATE_WHEN_ATTR);
-	if (when === 'dynamic') return HYDRATE_SUPPORTED_INTERACTION_EVENTS;
-	if (when !== 'interaction') return null;
-	const custom = marker.getAttribute(HYDRATE_INTERACTION_EVENTS_ATTR);
-	return custom === null ? HYDRATE_DEFAULT_INTERACTION_EVENTS : custom.split(/\s+/).filter(Boolean);
-}
-
-function hydrateStrategyInteractionEvents(
-	strategy: HydrationStrategy,
-): ReadonlyArray<string> | null {
-	if (strategy._t !== 'interaction') return null;
-	const custom = strategy._a?.()?.[HYDRATE_INTERACTION_EVENTS_ATTR];
-	return custom === undefined
-		? HYDRATE_DEFAULT_INTERACTION_EVENTS
-		: custom.split(/\s+/).filter(Boolean);
-}
-
-function queueHydrateIntent(state: HydrateSlot, intent: HydrationReplayIntent): void {
-	if (!state.hydrated && resolveHydrateStrategy(state)._t === 'never') return;
-	if (!intent.earlyBinding) state.replays.push(intent);
-	requestHydrateBoundary(state);
-}
-
-/**
- * A boundary hydrates in render but replays its captured intent from a passive
- * effect after commit. Until that replay drains, later intent must queue behind
- * it: let through, it would reach the hydrated handlers first.
- */
-function hydrateBoundaryReleased(state: HydrateSlot): boolean {
-	return state.hydrated && state.replays.length === 0;
-}
-
-function handleRegisteredHydrationIntent(
-	state: HydrateSlot,
-	eventType: string,
-	intent?: HydrationReplayIntent,
-): HydrationIntentBoundaryStatus {
-	if (hydrateBoundaryReleased(state)) return 'hydrated';
-	const strategy = resolveHydrateStrategy(state);
-	if (strategy._t === 'never' && !state.hydrated) return 'never';
-	const status = hydrateStrategyInteractionEvents(strategy)?.includes(eventType)
-		? 'handles'
-		: 'dormant';
-	// Pointer movement and cancellation extend a requested activation; alone,
-	// they never wake the boundary.
-	if (intent !== undefined && (state.activationRequested || !isHydrationLifecycleEvent(eventType)))
-		queueHydrateIntent(state, intent);
-	return status;
-}
-
-function installHydrateInteraction(state: HydrateSlot, strategy: HydrationStrategy): () => void {
-	const ownEvents =
-		hydrateStrategyInteractionEvents(strategy) ??
-		// A parent-first replay may carry conservative intent for a dynamic marker
-		// whose strategy could not yet be evaluated. Resolved boundaries get none.
-		(state.delegatedDynamicIntent ? HYDRATE_SUPPORTED_INTERACTION_EVENTS : []);
-	const events = new Set<string>(ownEvents);
-	const descendants = state.wrapper.querySelectorAll(HYDRATE_MARKER_SELECTOR);
-	for (let i = 0; i < descendants.length; i++) {
-		const nestedEvents = hydrateMarkerInteractionEvents(descendants[i]);
-		if (nestedEvents !== null) {
-			for (let j = 0; j < nestedEvents.length; j++) events.add(nestedEvents[j]);
-		}
+	if (HYDRATE_INTERACTION_DRIVER && state.intentBoundary !== null) {
+		HYDRATE_INTERACTION_DRIVER.unregister(state.wrapper, state.intentBoundary);
 	}
-	// Document capture owns pointer movement and cancellation: they extend only a
-	// press it captured, not an activation requested for any other reason.
-	for (let i = 0; i < HYDRATE_LIFECYCLE_INTERACTION_EVENTS.length; i++) {
-		events.delete(HYDRATE_LIFECYCLE_INTERACTION_EVENTS[i]);
-	}
-	if (events.size === 0) return () => undefined;
-
-	const onIntent = (event: Event) => {
-		if (wasEarlyHydrationIntentHandled(event) || hydrateBoundaryReleased(state)) return;
-		// Constructors belong to each window; iframe nodes need realm-neutral checks.
-		const rawTarget = eventPathNode(event.target);
-		const target =
-			rawTarget?.nodeType === 1
-				? (rawTarget as Element)
-				: rawTarget !== null
-					? rawTarget.parentElement
-					: null;
-		let marker: Element | null = target?.closest(HYDRATE_MARKER_SELECTOR) ?? state.wrapper;
-		let matches = ownEvents.includes(event.type);
-		const delegatedDynamicMarkers: Element[] = [];
-		while (marker !== null && state.wrapper.contains(marker)) {
-			if (marker !== state.wrapper) {
-				const nestedEvents = hydrateMarkerInteractionEvents(marker);
-				if (nestedEvents?.includes(event.type)) {
-					matches = true;
-					if (marker.getAttribute(HYDRATE_WHEN_ATTR) === 'dynamic') {
-						delegatedDynamicMarkers.push(marker);
-					}
-				}
-			}
-			if (marker === state.wrapper) break;
-			marker = marker.parentElement?.closest(HYDRATE_MARKER_SELECTOR) ?? null;
-		}
-		if (!matches) return;
-		for (let i = 0; i < delegatedDynamicMarkers.length; i++) {
-			markDelegatedDynamicHydrationIntent(delegatedDynamicMarkers[i]);
-		}
-		const path = hydrationEventPathWithin(state.wrapper, event.target);
-		if (path === null) return;
-		state.replays.push({ event, path });
-		if (event.bubbles) {
-			if (shouldPreventHydrationInteractionDefault(event)) event.preventDefault();
-			event.stopPropagation();
-			event.stopImmediatePropagation();
-		}
-		requestHydrateBoundary(state);
-	};
-	for (const eventName of events) state.wrapper.addEventListener(eventName, onIntent, true);
-	return () => {
-		for (const eventName of events) state.wrapper.removeEventListener(eventName, onIntent, true);
-	};
 }
 
 function isCanonicalHydrateIdCount(value: string | null): boolean {
@@ -1129,15 +884,25 @@ function requestHydrateBoundary(state: HydrateSlot): void {
 	if (resolveHydrateStrategy(state)._t === 'never') return;
 	const activationGeneration = ++state.activationGeneration;
 	state.activationRequested = true;
-	resolveHydrateWaiters(state, 'hydrate');
+	if (!HYDRATE_SUSPENSE_DRIVER && !HYDRATE_PREFETCH_DRIVER) {
+		state.activationReady = true;
+		if (state.gate !== null) state.gate.resolved = true;
+		if (CURRENT_BLOCK !== state.parentBlock) scheduleRender(state.parentBlock);
+		return;
+	}
+	if (HYDRATE_PREFETCH_DRIVER) HYDRATE_PREFETCH_DRIVER.resolveWaiters(state, 'hydrate');
 
 	const waits: Promise<void>[] = [];
-	const streamReveal = beginHydrateStreamWait(state);
-	if (streamReveal !== null) waits.push(streamReveal);
-	const prefetch = beginProceduralHydratePrefetch(state);
-	if (prefetch !== null) waits.push(prefetch);
-	const preload = beginHydratePreload(state);
-	if (preload !== null) waits.push(preload);
+	if (HYDRATE_SUSPENSE_DRIVER) {
+		const streamReveal = beginHydrateStreamWait(state);
+		if (streamReveal !== null) waits.push(streamReveal);
+	}
+	if (HYDRATE_PREFETCH_DRIVER) {
+		const prefetch = HYDRATE_PREFETCH_DRIVER.beginProcedural(state, failHydrateBoundary);
+		if (prefetch !== null) waits.push(prefetch);
+		const preload = HYDRATE_PREFETCH_DRIVER.preload(state, failHydrateBoundary);
+		if (preload !== null) waits.push(preload);
+	}
 	if (waits.length === 0) {
 		state.activationReady = true;
 		if (state.gate !== null) state.gate.resolved = true;
@@ -1184,25 +949,29 @@ function installHydrateBoundary(state: HydrateSlot): () => void {
 		};
 		state.gate = gate;
 		const strategyCleanup = strategy._s?.({ element: state.wrapper, gate });
-		const interactionCleanup = installHydrateInteraction(state, strategy);
+		const interactionCleanup = HYDRATE_INTERACTION_DRIVER
+			? HYDRATE_INTERACTION_DRIVER.install(state, strategy, requestHydrateBoundary)
+			: null;
 		state.strategyCleanup = () => {
 			strategyCleanup?.();
-			interactionCleanup();
+			interactionCleanup?.();
 		};
 	}
 
-	const prefetch = state.props.prefetch;
-	if (typeof prefetch === 'function') {
-		beginProceduralHydratePrefetch(state);
-	} else if (prefetch !== undefined) {
-		state.prefetchCleanup =
-			prefetch._s?.({
-				element: state.wrapper,
-				prefetch: () => {
-					const promise = beginHydratePreload(state);
-					if (promise !== null) void promise.catch(() => undefined);
-				},
-			}) ?? null;
+	if (HYDRATE_PREFETCH_DRIVER) {
+		const prefetch = state.props.prefetch;
+		if (typeof prefetch === 'function') {
+			HYDRATE_PREFETCH_DRIVER.beginProcedural(state, failHydrateBoundary);
+		} else if (prefetch !== undefined) {
+			state.prefetchCleanup =
+				prefetch._s?.({
+					element: state.wrapper,
+					prefetch: () => {
+						const promise = HYDRATE_PREFETCH_DRIVER!.preload(state, failHydrateBoundary);
+						if (promise !== null) void promise.catch(() => undefined);
+					},
+				}) ?? null;
+		}
 	}
 
 	return () => teardownHydrateBoundary(state);
@@ -1308,7 +1077,7 @@ function createHydrateSlot(
 		boundaryId,
 		props.__independent !== undefined,
 	);
-	initializeHydrationEventCapture(wrapper.ownerDocument);
+	if (HYDRATE_INTERACTION_DRIVER) HYDRATE_INTERACTION_DRIVER.init(wrapper.ownerDocument);
 
 	let start: Comment | null = null;
 	let end: Comment | null = null;
@@ -1324,7 +1093,7 @@ function createHydrateSlot(
 		end = hydration!.close(start);
 		// The commit removes the sidecars, which an attempt that replaces a
 		// dropped one reads again.
-		const seed = findHydrateSeedSidecar(wrapper);
+		const seed = HYDRATE_SUSPENSE_DRIVER ? findHydrateSeedSidecar(wrapper) : null;
 		if (seed !== null) {
 			seedRaw = seed.textContent || '[]';
 			atCommit(removeNodes, [seed]);
@@ -1370,10 +1139,7 @@ function createHydrateSlot(
 		undefined,
 	);
 	block.idState = idState;
-	let state!: HydrateSlot;
-	const intentBoundary: HydrationIntentBoundary = (eventType, intent) =>
-		handleRegisteredHydrationIntent(state, eventType, intent);
-	state = {
+	const state: HydrateSlot = {
 		__kind: 'hydrateBlockSlot',
 		__flags: SLOT_FLAG_TEARDOWN,
 		__teardown: teardownHydrateBoundary,
@@ -1385,8 +1151,10 @@ function createHydrateSlot(
 		props,
 		contextChanged: false,
 		boundaryId: wrapper.getAttribute(HYDRATE_ID_ATTR) ?? boundaryId,
-		intentBoundary,
-		delegatedDynamicIntent: takeDelegatedDynamicHydrationIntent(wrapper),
+		intentBoundary: null,
+		delegatedDynamicIntent: HYDRATE_INTERACTION_DRIVER
+			? HYDRATE_INTERACTION_DRIVER.takeDelegated(wrapper)
+			: false,
 		serverPreserved,
 		seedRaw,
 		idState,
@@ -1418,16 +1186,26 @@ function createHydrateSlot(
 	if (serverPreserved && !state.independent) {
 		state.initialCaptures = {
 			props,
-			contexts: collectHydrateContexts(scope),
+			contexts: CONTEXT_CHILD ? collectHydrateContexts(scope) : null,
 			contextEpoch: EPOCH_CELL.value,
 		};
 	}
 	scope.slots[0] = state;
 	registerSlot(scope, state);
-	if (!state.independent) registerHydrationIntentBoundary(wrapper, intentBoundary);
+	if (!state.independent && HYDRATE_INTERACTION_DRIVER) {
+		state.intentBoundary = HYDRATE_INTERACTION_DRIVER.register(
+			wrapper,
+			state,
+			resolveHydrateStrategy,
+			requestHydrateBoundary,
+		);
+	}
 	block.body = boundaryBody(state);
 	const initialStrategy = resolveHydrateStrategy(state);
-	const pendingIntents = state.independent ? undefined : takePendingHydrationIntents(wrapper);
+	const pendingIntents =
+		state.independent || !HYDRATE_INTERACTION_DRIVER
+			? undefined
+			: HYDRATE_INTERACTION_DRIVER.takePending(wrapper);
 	if (state.independent) {
 		// bootstrapIndependentHydration owns the preserved children and intent
 		// listener. The parent root retains only the wrapper's outer lifetime.
@@ -1509,8 +1287,9 @@ function restoreHydrateRange(state: HydrateSlot): void {
 
 function notifyHydrateBoundary(state: HydrateSlot, scope: Scope): void {
 	if (state.block.disposed || state.didNotify || !state.hydrated) return;
-	const retryBatch =
-		HYDRATE_SUSPENSE_DRIVER !== null ? HYDRATE_SUSPENSE_DRIVER.retryBatch(state.block) : null;
+	const retryBatch = HYDRATE_SUSPENSE_DRIVER
+		? HYDRATE_SUSPENSE_DRIVER.retryBatch(state.block)
+		: null;
 	if (retryBatch !== null) {
 		// A client fallback can finish adoption before its already-ready primary
 		// commits. Replaying captured intent now would dispatch into that fallback
@@ -1534,37 +1313,10 @@ function notifyHydrateBoundary(state: HydrateSlot, scope: Scope): void {
 	state.props.onHydrated?.();
 	state.wrapper.removeAttribute(HYDRATE_WHEN_ATTR);
 	state.strategy?._o?.(state.boundaryId);
-	const replays = state.replays;
-	state.replays = [];
-	for (let i = 0; i < replays.length; i++) {
-		const replay = replays[i];
-		const originalTarget = replay.event.target;
-		// Intent captured on server DOM that a fallback discarded is dropped, as
-		// React drops the replays of a boundary it renders on the client.
-		if (
-			originalTarget !== null &&
-			typeof (originalTarget as Node).nodeType === 'number' &&
-			discardedByHydration(originalTarget as Node)
-		)
-			continue;
-		// A streamed reveal can change the number of elements before an unrelated
-		// live sibling. Preserve exact intent whenever its original element survived;
-		// the filtered logical path remains the fallback for replaced server arms.
-		const target =
-			originalTarget !== null &&
-			typeof (originalTarget as Node).nodeType === 'number' &&
-			(originalTarget as Node).nodeType === 1 &&
-			state.wrapper.contains(originalTarget as Node)
-				? (originalTarget as Element)
-				: resolveEventPath(state.wrapper, replay.path);
-		if (target !== null) {
-			const event = replay.event;
-			// `click` is the platform exception among untrusted events: dispatching
-			// the clone still runs its native activation behavior, so links navigate
-			// and submit controls submit unless a hydrated handler prevents default.
-			// Keep dispatchEvent here to preserve native activation and cancellation.
-			target.dispatchEvent(cloneHydrationReplayEvent(event, target));
-		}
+	if (HYDRATE_INTERACTION_DRIVER && state.replays.length > 0) {
+		HYDRATE_INTERACTION_DRIVER.replay(state, discardedByHydration);
+	} else {
+		state.replays = [];
 	}
 }
 
@@ -1594,8 +1346,8 @@ export const __PermanentStaticHydrate = /* @__PURE__ */ markComponentFlags<
 
 function initializeHydrateComponent(
 	boundaryBody: typeof hydrateBoundaryBody,
-): InternalHydrateComponent {
-	const hydrate = markComponentFlags<ComponentBody<HydrateProps>>(
+): ComponentBody<HydrateProps> {
+	return markComponentFlags<ComponentBody<HydrateProps>>(
 		function Hydrate(rawProps, scope) {
 			const props = rawProps as InternalHydrateProps;
 			const boundaryId = useId(HYDRATE_ID_SLOT);
@@ -1665,22 +1417,177 @@ function initializeHydrateComponent(
 		COMPONENT_FLAG_BOUNDARY,
 		'Hydrate',
 	);
-	Object.defineProperty(hydrate, '__octanePermanentStatic', { value: __PermanentStaticHydrate });
-	return hydrate as InternalHydrateComponent;
 }
 
-export const Hydrate: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
-	/* @__PURE__ */ initializeHydrateComponent(hydrateBoundaryBody),
+function attachPermanentStatic<T>(entry: T): T & InternalHydrateComponent {
+	Object.defineProperty(entry, '__octanePermanentStatic', { value: __PermanentStaticHydrate });
+	return entry as T & InternalHydrateComponent;
+}
+
+function resolveHydrateLoadResult(value: HydrateLoadResult): ComponentBody {
+	const body =
+		value !== null && typeof value === 'object' && 'default' in value ? value.default : value;
+	if (typeof body !== 'function') {
+		throw new Error(formatClientError(17));
+	}
+	return body;
+}
+
+function beginHydratePreload(
+	state: HydrateSlot,
+	onFail: (state: HydrateSlot, error: unknown) => void,
+): Promise<void> | null {
+	const load = state.props.__load;
+	if (load === undefined) return null;
+	if (state.preloadPromise !== null) return state.preloadPromise;
+	let pending: Promise<HydrateLoadResult>;
+	try {
+		pending = load();
+	} catch (error) {
+		pending = Promise.reject(error);
+	}
+	const promise = Promise.resolve(pending).then((result) => {
+		state.loadedBody = resolveHydrateLoadResult(result);
+	});
+	state.preloadPromise = promise;
+	// Prefetch can start without a later hydration request. Keep a rejection from
+	// becoming unhandled and route it through the boundary's normal render path.
+	void promise.catch((error) => onFail(state, error));
+	return promise;
+}
+
+function resolveHydrateWaiters(state: HydrateSlot, reason: HydrationPrefetchWaitReason): void {
+	const waiters = state.hydrationWaiters;
+	if (waiters === null) return;
+	state.hydrationWaiters = null;
+	for (const waiter of waiters) waiter(reason);
+}
+
+function waitForHydratePrefetchStrategy(
+	state: HydrateSlot,
+	strategy: HydrationPrefetchStrategy,
+): Promise<HydrationPrefetchWaitReason> {
+	const controller = state.prefetchAbort;
+	if (controller === null || controller.signal.aborted) return Promise.resolve('abort');
+	// A procedural prefetch may begin in the same turn that `when` requests
+	// hydration (load() is the common case). Preserve that already-fired signal
+	// for late waitFor() subscribers instead of installing a strategy that can
+	// now win only after the hydration request it was meant to race.
+	if (state.activationRequested) return Promise.resolve('hydrate');
+	return new Promise((resolve) => {
+		const signal = controller.signal;
+		let settled = false;
+		let cleanup: (() => void) | void;
+		const finish = (reason: HydrationPrefetchWaitReason) => {
+			if (settled) return;
+			settled = true;
+			cleanup?.();
+			state.hydrationWaiters?.delete(onHydrate);
+			signal.removeEventListener('abort', onAbort);
+			resolve(reason);
+		};
+		const onHydrate = () => finish('hydrate');
+		const onAbort = () => finish('abort');
+		(state.hydrationWaiters ??= new Set()).add(onHydrate);
+		signal.addEventListener('abort', onAbort, { once: true });
+		cleanup = strategy._s?.({
+			element: state.wrapper,
+			prefetch: () => finish('prefetch'),
+		});
+		if (settled) cleanup?.();
+	});
+}
+
+function beginProceduralHydratePrefetch(
+	state: HydrateSlot,
+	onFail: (state: HydrateSlot, error: unknown) => void,
+): Promise<void> | null {
+	const prefetch = state.props.prefetch;
+	if (typeof prefetch !== 'function') return null;
+	if (state.prefetchStarted) return state.prefetchPromise;
+	state.prefetchStarted = true;
+	const controller = (state.prefetchAbort = new AbortController());
+	let result: ReturnType<HydrationPrefetchFunction>;
+	try {
+		result = prefetch({
+			element: state.wrapper,
+			signal: controller.signal,
+			preload: () => beginHydratePreload(state, onFail) ?? Promise.resolve(),
+			waitFor: (strategy) => waitForHydratePrefetchStrategy(state, strategy),
+		});
+	} catch (error) {
+		onFail(state, error);
+		return null;
+	}
+	if (result === undefined || result === null || typeof (result as any).then !== 'function') {
+		return null;
+	}
+	const promise = Promise.resolve(result).then(() => undefined);
+	state.prefetchPromise = promise;
+	void promise.catch((error) => onFail(state, error));
+	return promise;
+}
+
+const PREFETCH_DRIVER: HydratePrefetchDriver = {
+	preload: beginHydratePreload,
+	beginProcedural: beginProceduralHydratePrefetch,
+	resolveWaiters: resolveHydrateWaiters,
+};
+
+function withHydratePrefetch<T>(entry: T): T {
+	if (HYDRATE_PREFETCH_DRIVER === null) setHydratePrefetchDriver(PREFETCH_DRIVER);
+	return entry;
+}
+
+export const Hydrate: ComponentBody<HydrateProps> = /* @__PURE__ */ attachPermanentStatic(
+	/* @__PURE__ */ withHydrateInteraction(
+		/* @__PURE__ */ withHydratePrefetch(
+			/* @__PURE__ */ rollbackEntry(
+				/* @__PURE__ */ initializeHydrateComponent(hydrateBoundaryBody),
+			),
+		),
+	),
 );
 
-/** Compiler-owned inline template children with no authored fallback or split chunk loader. */
-export const __HydrateCompiled: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackOnlyEntry(
-	/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
-);
+/** Compiler-owned inline template children with dynamic/custom `when` strategy (may be interaction). */
+export const __HydrateCompiled: ComponentBody<HydrateProps> =
+	/* @__PURE__ */ withHydrateInteraction(
+		/* @__PURE__ */ rollbackOnlyEntry(
+			/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
+		),
+	);
+
+/** Compiler-owned inline template children with dynamic/custom `when` strategy and prefetch. */
+export const __HydrateCompiledPrefetch: ComponentBody<HydrateProps> =
+	/* @__PURE__ */ withHydrateInteraction(
+		/* @__PURE__ */ withHydratePrefetch(
+			/* @__PURE__ */ rollbackOnlyEntry(
+				/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
+			),
+		),
+	);
+
+/** Compiler-owned inline template children with static built-in `'octane/hydration'` strategy. */
+export const __HydrateCompiledBuiltin: ComponentBody<HydrateProps> =
+	/* @__PURE__ */ rollbackOnlyEntry(
+		/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
+	);
+
+/** Compiler-owned inline template children with static built-in strategy and prefetch. */
+export const __HydrateCompiledBuiltinPrefetch: ComponentBody<HydrateProps> =
+	/* @__PURE__ */ withHydratePrefetch(
+		/* @__PURE__ */ rollbackOnlyEntry(
+			/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
+		),
+	);
 
 /** Compiler-owned code-split template children with no authored fallback (`__load` suspends). */
-export const __HydrateSplit: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
-	/* @__PURE__ */ initializeHydrateComponent(splitHydrateBoundaryBody),
+export const __HydrateSplit: ComponentBody<HydrateProps> = /* @__PURE__ */ withHydrateInteraction(
+	/* @__PURE__ */ withHydratePrefetch(
+		/* @__PURE__ */ rollbackEntry(
+			/* @__PURE__ */ initializeHydrateComponent(splitHydrateBoundaryBody),
+		),
+	),
 );
 
 /**
@@ -1689,8 +1596,8 @@ export const __HydrateSplit: ComponentBody<HydrateProps> = /* @__PURE__ */ rollb
  * adopts/creates the wrapper, reserves server IDs, and keeps the wrapper's outer
  * lifetime without retaining deferred strategy, prefetch, or replay machinery.
  */
-function initializeIndependentHydrateComponent(): InternalHydrateComponent {
-	const hydrate = markComponentFlags<ComponentBody<HydrateProps>>(
+function initializeIndependentHydrateComponent(): ComponentBody<HydrateProps> {
+	return markComponentFlags<ComponentBody<HydrateProps>>(
 		function Hydrate(rawProps, scope) {
 			const props = rawProps as InternalHydrateProps;
 			const boundaryId = useId(HYDRATE_ID_SLOT);
@@ -1708,8 +1615,6 @@ function initializeIndependentHydrateComponent(): InternalHydrateComponent {
 		COMPONENT_FLAG_BOUNDARY,
 		'Hydrate',
 	);
-	Object.defineProperty(hydrate, '__octanePermanentStatic', { value: __PermanentStaticHydrate });
-	return hydrate as InternalHydrateComponent;
 }
 
 export const __HydrateIndependent: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackOnlyEntry(

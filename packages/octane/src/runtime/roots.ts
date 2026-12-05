@@ -1303,8 +1303,9 @@ export function createIndependentHydrateActivator(
 		let notified = false;
 		const notify = (scope: Scope): void => {
 			if (notified || scope.block.disposed) return;
-			const retryBatch =
-				HYDRATE_SUSPENSE_DRIVER !== null ? HYDRATE_SUSPENSE_DRIVER.retryBatch(scope.block) : null;
+			const retryBatch = HYDRATE_SUSPENSE_DRIVER
+				? HYDRATE_SUSPENSE_DRIVER.retryBatch(scope.block)
+				: null;
 			if (retryBatch !== null) {
 				// A pending arm can commit before the adopted primary. Keep the
 				// announcement and captured commands with the reveal, after its

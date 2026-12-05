@@ -246,6 +246,7 @@ import {
 	unmountBlock,
 	resetScopeChildren,
 } from './block.js';
+import { CONTEXT_CHILD } from './context.js';
 import {
 	changedHydrateCaptures,
 	serverHydrateContexts,
@@ -1382,7 +1383,8 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 	const props = state.props;
 	const serverProps =
 		initial !== null && changedHydrateCaptures(initial.props, props) ? initial.props : null;
-	const serverContexts = initial === null ? null : serverHydrateContexts(state, initial);
+	const serverContexts =
+		!CONTEXT_CHILD || initial === null ? null : serverHydrateContexts(state, initial);
 	if (serverProps !== null) state.props = serverProps;
 	if (serverContexts !== null) block.$$ctxValues = serverContexts;
 	hydration.defers = true;
