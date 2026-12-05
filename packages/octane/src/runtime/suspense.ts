@@ -125,6 +125,7 @@ import {
 	isSuspenseException,
 	resumeOnSettle,
 	blockIsAncestor,
+	useBatchImpl,
 } from './use.js';
 import {
 	releaseTransitionHookHolder,
@@ -137,6 +138,8 @@ import {
 	rendererRegionTryHandler,
 	rendererRegionSuspenseHandler,
 	isHostContextRequest,
+	useImpl,
+	useRendererThenableImpl,
 } from './context.js';
 import {
 	noteHydrationThrow,
@@ -242,6 +245,18 @@ function suspenseEntry<T>(entry: T): T {
 	enableHydrateSuspense();
 	return rollbackEntry(entry);
 }
+
+export const use: typeof useImpl = /* @__PURE__ */ suspenseEntry(((usable: any) =>
+	useImpl(usable)) as typeof useImpl);
+
+export const useRendererThenable: typeof useRendererThenableImpl = /* @__PURE__ */ suspenseEntry(((
+	thenable: any,
+) => useRendererThenableImpl(thenable)) as typeof useRendererThenableImpl);
+
+export const useBatch: typeof useBatchImpl = /* @__PURE__ */ suspenseEntry(((
+	items: any[],
+	warm?: () => void,
+) => useBatchImpl(items, warm)) as typeof useBatchImpl);
 
 export const Suspense: ComponentBody<{ fallback?: unknown; children: unknown }> =
 	/* @__PURE__ */ suspenseEntry(

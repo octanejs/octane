@@ -505,8 +505,6 @@ export function useImpl<T>(
 	return useThenable(usable as TrackedThenable<T>);
 }
 
-export const use: typeof useImpl = /* @__PURE__ */ rollbackEntry(useImpl);
-
 // React 19 context objects carry $$typeof: Symbol.for('react.context') — used
 // ONLY to sharpen the out-of-hosted-root diagnostic, never as a read strategy.
 
@@ -534,11 +532,9 @@ function useForeignContext<T>(usable: unknown, api: string): T {
  * the stored thenable even during resume replay so a sequential A -> B
  * suspension keeps the outer host fallback visible until B settles.
  */
-function useRendererThenableImpl<T>(thenable: PromiseLike<T>): T {
+export function useRendererThenableImpl<T>(thenable: PromiseLike<T>): T {
 	return useThenable(thenable as TrackedThenable<T>, true);
 }
-export const useRendererThenable: typeof useRendererThenableImpl =
-	/* @__PURE__ */ rollbackEntry(useRendererThenableImpl);
 
 /**
  * React's `useContext(Context)` — reads the nearest Provider's value (or the

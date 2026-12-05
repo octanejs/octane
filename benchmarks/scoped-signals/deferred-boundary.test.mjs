@@ -53,14 +53,14 @@ test('deferred template proof declines caller-controlled configuration and execu
 	const body =
 		'export function App(props) @{ <H when={props.when} split={false}><p>child</p></H> }';
 	let checked = 0;
-	const check = (source, selected, options = {}) => {
+	const check = (source, selected, options = {}, helper = '__HydrateCompiled') => {
 		const { code } = compile(source, 'deferred-proof.tsrx', {
 			mode: 'client',
 			dev: false,
 			hmr: false,
 			...options,
 		});
-		assert.equal(code.includes('__HydrateCompiled as'), selected, source + JSON.stringify(options));
+		assert.equal(code.includes(`${helper} as`), selected, source + JSON.stringify(options));
 		checked++;
 	};
 	try {
@@ -87,7 +87,7 @@ test('deferred template proof declines caller-controlled configuration and execu
 				body.replaceAll('H ', 'Octane.Hydrate ').replace('</H>', '</Octane.Hydrate>'),
 			false,
 		);
-		check(prefix + body.replace('split={false}', ''), true);
+		check(prefix + body.replace('split={false}', ''), true, {}, '__HydrateSplit');
 		for (const options of [{ dev: true }, { hmr: true }, { profile: true }, { mode: 'server' }])
 			check(prefix + body, false, options);
 		t.diagnostic(`${checked} production ownership/configuration and mode controls`);

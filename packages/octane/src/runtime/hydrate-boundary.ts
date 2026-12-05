@@ -434,8 +434,8 @@ interface PlainHydrateRangeSlot {
 	__kind: 'plainHydrateRange';
 	__flags: number;
 	__teardown: (state: PlainHydrateRangeSlot, detachDom: boolean) => void;
-	start: Comment;
-	end: Comment;
+	start: Comment | null;
+	end: Comment | null;
 	domParent: Node;
 	block: Block;
 	passthrough: boolean;
@@ -444,8 +444,8 @@ interface PlainHydrateRangeSlot {
 function teardownPlainHydrateRange(state: PlainHydrateRangeSlot, detachDom: boolean): void {
 	unmountBlock(state.block, detachDom);
 	if (detachDom && !state.passthrough) {
-		state.start.remove();
-		state.end.remove();
+		state.start?.remove();
+		state.end?.remove();
 	}
 }
 
@@ -496,8 +496,8 @@ export function hydrateBoundaryRange(
 	if (slot === undefined) {
 		const hydration = hydrating ? CURSOR : null;
 		const passthrough = hydration?.passthroughRanges === true;
-		let start: Comment;
-		let end: Comment;
+		let start: Comment | null = null;
+		let end: Comment | null = null;
 		const open =
 			passthrough || hydration === null
 				? null
@@ -508,17 +508,16 @@ export function hydrateBoundaryRange(
 						parentScope,
 						slotKey,
 					);
-		if (passthrough) {
-			start = document.createComment('passthrough-try');
-			end = document.createComment('/passthrough-try');
-		} else if (open !== null) {
-			start = open;
-			end = hydration!.close(open);
-		} else {
-			start = document.createComment('try');
-			end = document.createComment('/try');
-			domParent.insertBefore(start, anchor ?? null);
-			domParent.insertBefore(end, anchor ?? null);
+		if (!passthrough) {
+			if (open !== null) {
+				start = open;
+				end = hydration!.close(open);
+			} else {
+				start = document.createComment('try');
+				end = document.createComment('/try');
+				domParent.insertBefore(start, anchor ?? null);
+				domParent.insertBefore(end, anchor ?? null);
+			}
 		}
 		const block = createBlock(
 			'control-flow',
@@ -530,7 +529,17 @@ export function hydrateBoundaryRange(
 			undefined,
 		);
 		block.idState = parentBlock.idState;
-		if (hydrationStarted) block.exclusiveMarkers = true;
+		if (passthrough) {
+			// Match passthroughArm: render directly into domParent without detached
+			// markers, using a frontier when building under a committed parent.
+			if (usesFrontier(parentBlock, domParent)) {
+				const frag = queueFrontier(block, domParent, null);
+				block.parentNode = frag;
+				noteFrontierMember(frag, block);
+			}
+		} else if (hydrationStarted) {
+			block.exclusiveMarkers = true;
+		}
 		slot = {
 			__kind: 'plainHydrateRange',
 			__flags: SLOT_FLAG_TEARDOWN,
@@ -542,15 +551,23 @@ export function hydrateBoundaryRange(
 			passthrough,
 		};
 		parentScope.slots[slotKey] = slot;
+		try {
+			if (open !== null) {
+				hydration!.node = getNextSibling(open);
+				renderBlock(block);
+				ensureHydrationSlots().parkPast(hydration!, end!, parentScope);
+			} else {
+				renderBlock(block);
+			}
+		} catch (error) {
+			if (parentScope.slots[slotKey] === slot) {
+				parentScope.slots[slotKey] = undefined;
+				teardownPlainHydrateRange(slot, !passthrough && open === null);
+			}
+			throw error;
+		}
 		registerSlot(parentScope, slot);
 		if (domParent.nodeType === 11) noteFrontierMember(domParent, slot);
-		if (open !== null) {
-			hydration!.node = getNextSibling(open);
-			renderBlock(block);
-			ensureHydrationSlots().parkPast(hydration!, end, parentScope);
-		} else {
-			renderBlock(block);
-		}
 		return;
 	}
 	slot.block.body = contentBody;

@@ -216,7 +216,7 @@ import {
 	createHydrationSuspense,
 	createHydrationSlots,
 } from './hydration.js';
-import { ROOT_SUSPENSE, installRootRollback } from '../rollback-flag.js';
+import { ROOT_SUSPENSE, installRootRollback, installRootSuspense } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -1161,10 +1161,10 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
  */
 export function installHydrationDriver(): void {
 	startHydration();
-	// A hydration attempt that misses is dropped and retried on the client.
-	// Entries that can suspend install ROOT_SUSPENSE themselves.
-	// Commit-work, presentation, signal, and boundary paths install capture on demand.
-	installRootRollback();
+	// A hydration attempt that misses or suspends (including raw thrown wakeables)
+	// is dropped and retried. Commit-work, presentation, signal, and boundary paths
+	// install capture on demand.
+	installRootSuspense();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {
 		releaseNativeAdoptions,

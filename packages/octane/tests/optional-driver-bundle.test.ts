@@ -4305,7 +4305,6 @@ export async function run(container) {
 			'attemptHiddenReveal',
 			'createHydrationSuspense',
 			'createHydrateBoundaryBody',
-			'isSuspenseException',
 		]) {
 			expect(
 				plainHydrateRetained.has(name),
@@ -4351,5 +4350,60 @@ export async function run(container) {
 		expect(suspenseHydrateRetained.has('tryBlockCore')).toBe(true);
 		expect(suspenseHydrateRetained.has('mountTry')).toBe(true);
 		expect(suspenseHydrateRetained.has('handleSuspense')).toBe(true);
+
+		// Inline Hydrate with child `use()` and NO `<Suspense>` still installs the
+		// hydrate-suspense driver so initial hydration suspends without discarding
+		// server DOM and resolves cleanly once the promise fulfills.
+		const { retained: useOnlyHydrateRetained, chunk: useOnlyHydrateChunk } = await buildApp(
+			`import { flushSync, Hydrate, hydrateRoot, use, useState } from 'octane';
+import { load } from 'octane/hydration';
+function AsyncLeaf(props) @{
+	const text = use(props.pending);
+	const [clicked, setClicked] = useState(false);
+	<button id="phase5h-use-btn" onClick={() => setClicked(true)}>
+		{(clicked ? 'clicked' : text) as string}
+	</button>
+}
+function App(props) @{
+	<main>
+		<Hydrate when={load()} split={false}>
+			<AsyncLeaf pending={props.pending} />
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="load" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><button id="phase5h-use-btn">resolved</button><!--]--><!--]--><!--]--></div><!--]--></main>';
+	let release;
+	const pending = new Promise((resolve) => { release = resolve; });
+	const button = container.querySelector('#phase5h-use-btn');
+	const root = hydrateRoot(container, App, { pending });
+	try {
+		flushSync(() => {});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const whileSuspended = button.textContent;
+		release('resolved');
+		await pending;
+		for (let i = 0; i < 50; i++) {
+			flushSync(() => button.click());
+			if (button.textContent === 'clicked') break;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return {
+			whileSuspended,
+			after: button.textContent,
+			adopted: container.querySelector('#phase5h-use-btn') === button,
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(useOnlyHydrateChunk)).toEqual({
+			whileSuspended: 'resolved',
+			after: 'clicked',
+			adopted: true,
+		});
+		expect(useOnlyHydrateRetained.has('tryBlockCore')).toBe(true);
 	});
 });

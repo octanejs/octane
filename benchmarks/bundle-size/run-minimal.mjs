@@ -478,7 +478,6 @@ const phase5hDeferredHydrationDeclarations = [
 	'attemptHiddenReveal',
 	'createHydrationSuspense',
 	'createHydrateBoundaryBody',
-	'isSuspenseException',
 ];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
@@ -642,7 +641,6 @@ const featureControls = {
 			...commitWorkSlowPathDeclarations,
 			...phase5dCaptureDeclarations,
 			...phase5dVoidRootDeclarations,
-			'isSuspenseException',
 			'trackSignalRetryListKeys',
 			'createHydrationSlots',
 			'cursorIn',
