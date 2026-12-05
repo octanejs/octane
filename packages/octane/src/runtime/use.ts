@@ -28,7 +28,8 @@ import {
 	validateNativeReadWitness,
 } from '../signals/native-read-collector.js';
 import type { HookSlot, Scope, Block } from './types.js';
-import { resolveSlot, ensureHydrationUseSeeds, WARM_EVER, installWarmRecord } from './drivers.js';
+import { resolveSlot, ensureHydrationUseSeeds, installWarmRecord } from './drivers.js';
+import { WARM_EVER } from '../capability-flags.js';
 import {
 	beginNativeReadWitness,
 	finishNativeReadWitness,

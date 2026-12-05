@@ -23,7 +23,6 @@ import type {
 import {
 	TRANSITION_HOOK_DRIVER,
 	TRANSITION_JOURNAL,
-	PASSIVE_EFFECTS,
 	VT_SCOPE_DRIVER,
 	setVtScopeDriver,
 	VT_CALLBACK_DRIVER,
@@ -31,6 +30,7 @@ import {
 	VT_RELAY_DRIVER,
 	setVtRelayDriver,
 } from './drivers.js';
+import { PASSIVE_EFFECTS } from '../capability-flags.js';
 import { LAYOUT_CASCADE_LIMIT, applyRefValue } from './refs.js';
 import {
 	DEFERRED_LAYOUT_DRIVER,

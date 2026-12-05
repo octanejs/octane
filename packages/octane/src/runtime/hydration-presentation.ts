@@ -35,16 +35,18 @@ import { isSignalHandle, isWritableSignal } from '../signals/handle-protocol.js'
 import { normalizeClass } from '../css.js';
 import type { Scope, Block, RootRenderOwner, OffscreenCapture, HostPropSource } from './types.js';
 import {
-	HYDRATE_DISCARD_TRACKING,
 	HYDRATION_SUSPENSE,
 	ensureHydrationSlots,
 	PRESENTATION_HYDRATION_DRIVER,
-	SIGNAL_BINDINGS_ENABLED,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
-	markCommitErrorReported,
 } from './drivers.js';
+import {
+	HYDRATE_DISCARD_TRACKING,
+	SIGNAL_BINDINGS_ENABLED,
+	markCommitErrorReported,
+} from '../capability-flags.js';
 import {
 	runWithBlockSignalOwner,
 	type NativeStyleBinding,

@@ -15,7 +15,6 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	DEOPT_REF_DETACH,
@@ -28,10 +27,13 @@ import {
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	ensureHydrationSlots,
+} from './drivers.js';
+import {
+	EFFECT_HOOKS,
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
 	PORTAL_EVENTS_USED,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import {
@@ -536,7 +538,7 @@ function activityBlockImpl(
 		} else {
 			renderBlock(b);
 		}
-		if (adopted) ensureHydrationSlots().parkPast(hydration!, bEnd, parentScope);
+		if (hydrating && adopted) ensureHydrationSlots().parkPast(hydration!, bEnd, parentScope);
 		return;
 	}
 

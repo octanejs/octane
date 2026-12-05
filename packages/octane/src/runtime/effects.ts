@@ -51,16 +51,18 @@ import type {
 import {
 	drainPassivePhase,
 	schedulePassiveFlush,
-	MUTATION_EFFECTS,
-	PASSIVE_EFFECTS,
-	EFFECT_EVENT_UPDATES_USED,
-	EFFECT_EVENT_ACTIONS_USED,
-	CONTROLLED_SYNCS_USED,
 	NATIVE_READ_PUBLICATIONS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
+import {
+	MUTATION_EFFECTS,
+	PASSIVE_EFFECTS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
+	CONTROLLED_SYNCS_USED,
+} from '../capability-flags.js';
 import {
 	storeSyncQueue,
 	type RefStateUpdate,
@@ -258,13 +260,17 @@ export function hasScheduledWork(): boolean {
 		(LAYOUT_SNAPSHOT_DRIVER ? LAYOUT_SNAPSHOT_DRIVER.pending !== null : false) ||
 		(FRAME_SNAPSHOT_DRIVER ? FRAME_SNAPSHOT_DRIVER.pending !== null : false) ||
 		(TRANSITION_ROOT_DRIVER ? PENDING_SIGNAL_PROMOTIONS !== null : false) ||
-		(EFFECT_EVENT_UPDATES_USED && effectEventQueue.length > 0) ||
-		(EFFECT_EVENT_ACTIONS_USED && effectEventCommitActions.length > 0) ||
-		(MUTATION_EFFECTS && (effectQueues[INSERTION].length > 0 || effectQueues[LAYOUT].length > 0)) ||
-		(PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) ||
-		(STORE_SYNC_ENABLED && storeSyncQueue.length > 0) ||
+		(EFFECT_EVENT_UPDATES_USED ? effectEventQueue.length > 0 : false) ||
+		(EFFECT_EVENT_ACTIONS_USED ? effectEventCommitActions.length > 0 : false) ||
+		(MUTATION_EFFECTS
+			? effectQueues[INSERTION].length > 0 || effectQueues[LAYOUT].length > 0
+			: false) ||
+		(PASSIVE_EFFECTS
+			? effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0
+			: false) ||
+		(STORE_SYNC_ENABLED ? storeSyncQueue.length > 0 : false) ||
 		(hydrationStarted ? NATIVE_ADOPTION_RELEASES !== null : false) ||
-		(CONTROLLED_SYNCS_USED && hasControlledSyncs())
+		(CONTROLLED_SYNCS_USED ? hasControlledSyncs() : false)
 	);
 }
 

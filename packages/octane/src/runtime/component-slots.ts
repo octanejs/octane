@@ -46,28 +46,30 @@ import type {
 	ChildSlot,
 } from './types.js';
 import {
+	REF_ATTACH_DRIVER,
+	NATIVE_READ_DRIVER,
+	DEOPT_REF_DETACH,
+	MEMO_BAIL,
+	installMemoBail,
+	ROOT_RENDER_ROLLBACK,
+	TRANSITION_JOURNAL,
+	ensureHydrationSlots,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+} from './drivers.js';
+import {
 	EFFECT_HOOKS,
 	MUTATION_EFFECTS,
 	PASSIVE_EFFECTS,
 	EFFECT_EVENT_UPDATES_USED,
 	EFFECT_EVENT_ACTIONS_USED,
-	REF_ATTACH_DRIVER,
-	NATIVE_READ_DRIVER,
-	DEOPT_REF_DETACH,
 	SIGNAL_BINDINGS_ENABLED,
-	MEMO_BAIL,
-	installMemoBail,
 	COMMIT_WORK,
 	NON_ROOT_CAPTURE,
-	ROOT_RENDER_ROLLBACK,
-	TRANSITION_JOURNAL,
-	ensureHydrationSlots,
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
 	PORTAL_EVENTS_USED,
-	TRANSITION_ROOT_DRIVER,
-	SLICE_ACTIVE,
-} from './drivers.js';
+} from '../capability-flags.js';
 import {
 	type SignalInstanceKey,
 	RENDERER_INVOCATION_SITE,
@@ -1278,7 +1280,7 @@ export function componentSlotImpl(
 					!deferSingleRootSlot(parentBlock, domParent, state, b)
 				) {
 					try {
-						if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+						if (hydrating && replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 						else renderBlock(b);
 					} finally {
 						const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
@@ -1316,8 +1318,9 @@ export function componentSlotImpl(
 				}
 				state.block = b;
 				// The server may have rendered more in the frame, for another component.
-				if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
-				else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+				if (hydrating && adoptedFrame)
+					ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
+				else if (hydrating && replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 				else if (
 					!TRANSITION_ROOT_DRIVER ||
 					!SLICE_ACTIVE ||

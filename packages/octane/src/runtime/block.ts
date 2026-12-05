@@ -49,11 +49,17 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	schedulePassiveFlush,
-	COMMIT_WORK,
 	NATIVE_READ_DRIVER,
 	NATIVE_READ_PUBLICATIONS,
 	reportCaughtError,
 	reportUncaughtError,
+	installEffectEventActions,
+	ROOT_RENDER_ROLLBACK,
+	TRANSITION_JOURNAL,
+	RENDERER_REGION_OWNER_COUNT,
+} from './drivers.js';
+import {
+	COMMIT_WORK,
 	ROOT_SIGNAL_OPTIONS,
 	SIGNAL_BINDINGS_ENABLED,
 	FOR_SLOTS_USED,
@@ -62,13 +68,9 @@ import {
 	EFFECT_HOOKS,
 	MUTATION_EFFECTS,
 	PASSIVE_EFFECTS,
-	installEffectEventActions,
-	ROOT_RENDER_ROLLBACK,
-	TRANSITION_JOURNAL,
-	RENDERER_REGION_OWNER_COUNT,
 	CATCH_ARM_ENABLED,
 	ELEMENT_DESCRIPTORS,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
 import { RENDERER_INVOCATION_SITE } from './signal-owners.js';
@@ -661,12 +663,12 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		// MARKERLESS via componentSlot's singleRoot path — the element self-delimits,
 		// so the DOM is byte-identical to `@{}`'s inline render (no extra markers).
 		// Anything else (multi-root, arrays, strings, conditionals) → childSlot.
-		const isComponentDescriptor =
-			ELEMENT_DESCRIPTORS &&
-			out !== null &&
-			(out as any).$$kind === ELEMENT_TAG &&
-			(out as any).key == null &&
-			typeof (out as any).type === 'function';
+		const isComponentDescriptor = ELEMENT_DESCRIPTORS
+			? out !== null &&
+				(out as any).$$kind === ELEMENT_TAG &&
+				(out as any).key == null &&
+				typeof (out as any).type === 'function'
+			: false;
 		const existingRet = block.slots[0] as any;
 		// Hydrating, a returned single-root component renders in the range that
 		// bounds the block's output (bordersOutput), as the server rendered it. A
@@ -677,7 +679,8 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 			returnHydration !== null &&
 			existingRet === undefined &&
 			(bordersOutput(block) ||
-				(isComponentDescriptor &&
+				(ELEMENT_DESCRIPTORS &&
+					isComponentDescriptor &&
 					(out as ElementDescriptor).__octaneInvocationSite === RENDERER_INVOCATION_SITE &&
 					block.startMarker === null &&
 					block.endMarker === null));
@@ -690,21 +693,22 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		let journalAt = 0;
 		let opsAt = 0;
 		let retiredAt = 0;
-		const useSingleRoot =
-			isComponentDescriptor &&
-			((out as any).type.$$singleRoot === true ||
-				(borrows && block.startMarker === null) ||
-				(hydrating ? CURSOR?.passthroughRanges === true : false) ||
-				// STICKY regime: a return slot mounted through the componentSlot route
-				// (most importantly by the passthrough-hydration branch above, whose
-				// condition is false again once hydration ends) keeps that route while
-				// the returned component identity is unchanged. Falling through to the
-				// childSlot route would dispose the slot for a mere kind flip — tearing
-				// down the very subtree hydration just adopted on its FIRST update. An
-				// identity change still disposes below (matching remount semantics).
-				(existingRet !== undefined &&
-					existingRet.__kind === 'componentSlotSlot' &&
-					existingRet.currentComp === (out as any).type));
+		const useSingleRoot = ELEMENT_DESCRIPTORS
+			? isComponentDescriptor &&
+				((out as any).type.$$singleRoot === true ||
+					(borrows && block.startMarker === null) ||
+					(hydrating ? CURSOR?.passthroughRanges === true : false) ||
+					// STICKY regime: a return slot mounted through the componentSlot route
+					// (most importantly by the passthrough-hydration branch above, whose
+					// condition is false again once hydration ends) keeps that route while
+					// the returned component identity is unchanged. Falling through to the
+					// childSlot route would dispose the slot for a mere kind flip — tearing
+					// down the very subtree hydration just adopted on its FIRST update. An
+					// identity change still disposes below (matching remount semantics).
+					(existingRet !== undefined &&
+						existingRet.__kind === 'componentSlotSlot' &&
+						existingRet.currentComp === (out as any).type))
+			: false;
 		// The private return slot holds EITHER a componentSlotSlot (singleRoot
 		// path) or a childSlot. A re-render can flip which applies: a body that
 		// returns `<SingleRootComp/>` one render and `null` / a portal / an array
@@ -928,11 +932,11 @@ export function disposeReturnSlot(block: Block, state: any, out?: any[]): void {
 		return;
 	}
 	if (kind === 'childSlot') {
-		if (state.portal) {
+		if (PORTAL_EVENTS_USED && state.portal) {
 			teardownPortalState(state.portal);
 			state.portal = null;
 		}
-		if (state.forSlot) {
+		if (FOR_SLOTS_USED && state.forSlot) {
 			for (let b: Block | null = state.forSlot.head; b !== null; b = b.nextSibling)
 				unmountBlock(b, true);
 			if (state.forSlot.emptyBlock) unmountBlock(state.forSlot.emptyBlock, true);

@@ -34,16 +34,18 @@ import type { SignalOwner } from '../signals/types.js';
 import type { RootRenderTransaction } from './types.js';
 import {
 	CONTROLLED_RESTORE_DRIVER,
-	DYNAMIC_HOST_PROPS_USED,
 	HYDRATION_DRIVER,
 	SUBMIT_DISPATCH_DRIVER,
-	SIGNAL_BINDINGS_ENABLED,
-	PORTAL_EVENTS_USED,
-	enableCaptureEvents,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 } from './drivers.js';
+import {
+	DYNAMIC_HOST_PROPS_USED,
+	SIGNAL_BINDINGS_ENABLED,
+	PORTAL_EVENTS_USED,
+	enableCaptureEvents,
+} from '../capability-flags.js';
 import {
 	inFlush,
 	scheduled,
