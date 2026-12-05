@@ -80,6 +80,7 @@ import {
 	BAGS_STAGED,
 	markCommitErrorReported,
 } from './drivers.js';
+import { HYDRATE_SUSPENSE_DRIVER, setHydrateSuspenseDriver } from '../hydrate-suspense-driver.js';
 import { focusEntry } from '../focus-flag.js';
 import {
 	handOverSignalRetryScope,
@@ -124,6 +125,7 @@ import {
 	isSuspenseException,
 	resumeOnSettle,
 	blockIsAncestor,
+	useBatchImpl,
 } from './use.js';
 import {
 	releaseTransitionHookHolder,
@@ -136,6 +138,8 @@ import {
 	rendererRegionTryHandler,
 	rendererRegionSuspenseHandler,
 	isHostContextRequest,
+	useImpl,
+	useRendererThenableImpl,
 } from './context.js';
 import {
 	noteHydrationThrow,
@@ -226,8 +230,36 @@ export let PUBLISH_SUSPENSE_COMMIT: ((state: TrySlot) => void) | null = null;
 // compiler lowers directive/JSX children to a body, but JSX-form usage types
 // children as element values (`Octane.JSX.Element`), and the de-opt path
 // renders element descriptors directly.
+export const tryBlockImpl: typeof tryBlockCore = /* @__PURE__ */ focusEntry(tryBlockCore);
+
+export function enableHydrateSuspense(): void {
+	if (HYDRATE_SUSPENSE_DRIVER !== null) return;
+	setHydrateSuspenseDriver({
+		tryBlock: tryBlockImpl,
+		retryBatch: suspenseRetryBatchForSubtree,
+		visibilityOwner: findScheduledVisibilityOwner,
+	});
+}
+
+function suspenseEntry<T>(entry: T): T {
+	enableHydrateSuspense();
+	return rollbackEntry(entry);
+}
+
+export const use: typeof useImpl = /* @__PURE__ */ suspenseEntry(((usable: any) =>
+	useImpl(usable)) as typeof useImpl);
+
+export const useRendererThenable: typeof useRendererThenableImpl = /* @__PURE__ */ suspenseEntry(((
+	thenable: any,
+) => useRendererThenableImpl(thenable)) as typeof useRendererThenableImpl);
+
+export const useBatch: typeof useBatchImpl = /* @__PURE__ */ suspenseEntry(((
+	items: any[],
+	warm?: () => void,
+) => useBatchImpl(items, warm)) as typeof useBatchImpl);
+
 export const Suspense: ComponentBody<{ fallback?: unknown; children: unknown }> =
-	/* @__PURE__ */ rollbackEntry(
+	/* @__PURE__ */ suspenseEntry(
 		/* @__PURE__ */ markComponentFlags<ComponentBody<{ fallback?: unknown; children: unknown }>>(
 			function Suspense(props, scope) {
 				const pendingBody: ComponentBody = (_p, s) => {
@@ -247,7 +279,7 @@ export const Suspense: ComponentBody<{ fallback?: unknown; children: unknown }> 
  * `childSlot`, `childrenTryBlock`, and descriptor/list machinery.
  */
 export const __Suspense: ComponentBody<{ fallback?: ComponentBody; children?: ComponentBody }> =
-	/* @__PURE__ */ rollbackEntry(
+	/* @__PURE__ */ suspenseEntry(
 		/* @__PURE__ */ markComponentFlags<
 			ComponentBody<{ fallback?: ComponentBody; children?: ComponentBody }>
 		>(
@@ -1633,7 +1665,6 @@ function tryBlockCore(
 	return s.reset;
 }
 
-export const tryBlockImpl: typeof tryBlockCore = /* @__PURE__ */ focusEntry(tryBlockCore);
 function tryCatchBlockImpl(
 	parentScope: Scope,
 	slotKey: number,
@@ -1691,10 +1722,10 @@ function suspenseBlockImpl(
 }
 
 /** The compiler's @try entry with @catch; internal boundaries call tryBlockImpl. */
-export const tryBlock: typeof tryBlockImpl = /* @__PURE__ */ rollbackEntry(tryCatchBlockImpl);
+export const tryBlock: typeof tryBlockImpl = /* @__PURE__ */ suspenseEntry(tryCatchBlockImpl);
 /** The compiler's pending-only @try/@pending entry: omits catch-arm machinery. */
 export const suspenseBlock: typeof suspenseBlockImpl =
-	/* @__PURE__ */ rollbackEntry(suspenseBlockImpl);
+	/* @__PURE__ */ suspenseEntry(suspenseBlockImpl);
 
 function createTryBody(
 	state: TrySlot,

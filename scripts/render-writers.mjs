@@ -147,6 +147,7 @@ export const WRITERS = new Map(
 		makeRoot: 'fresh',
 		adoptHydrateWrapper: 'fresh',
 		createHydrateSlot: 'fresh',
+		hydrateBoundaryRange: 'fresh',
 		adoptText: 'fresh',
 		stylesheetLink: 'fresh',
 		asyncScript: 'fresh',
@@ -162,6 +163,7 @@ export const WRITERS = new Map(
 		hydrateRootWithOutputHandler: 'hydration',
 		// unmount
 		disposeReturnSlot: 'unmount',
+		teardownPlainHydrateRange: 'unmount',
 		unmountBlockInner: 'unmount',
 		// native
 		vtInjectScopeStyle: 'native',

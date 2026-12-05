@@ -97,7 +97,7 @@ test('split admission comes from extraction and declines authored overrides and 
 	let checked = 0;
 	const check = (source, selected, options = {}) => {
 		const { code } = compile(source, filename, { dev: false, hmr: false, ...options });
-		assert.equal(code.includes('__HydrateCompiled as'), selected, source + JSON.stringify(options));
+		assert.equal(code.includes('__HydrateSplit as'), selected, source + JSON.stringify(options));
 		checked++;
 	};
 	check(prefix + body, true);

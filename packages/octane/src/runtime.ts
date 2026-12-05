@@ -191,7 +191,6 @@ export {
 export type { LinkedStatePrevious, LinkedStateOptions } from './runtime/hooks.js';
 export {
 	seedOrCreate,
-	useBatch,
 	registerWarmPlan,
 	warmMemo,
 	nativeWarmMemo,
@@ -226,8 +225,6 @@ export {
 	CompiledContext,
 	compilerOwnsContextProvider,
 	renderClientContextProvider,
-	use,
-	useRendererThenable,
 	useContext,
 	bindRendererRegionOwner,
 	createHostContextRequest,
@@ -241,10 +238,14 @@ export type { PortalDescriptor } from './runtime/portals.js';
 export {
 	Hydrate,
 	__HydrateCompiled,
+	__HydrateSplit,
 	__HydrateIndependent,
 	__PermanentStaticHydrate,
 } from './runtime/hydrate-boundary.js';
 export {
+	use,
+	useBatch,
+	useRendererThenable,
 	Suspense,
 	__Suspense,
 	ViewTransition,

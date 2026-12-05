@@ -39,3 +39,12 @@ export function rollbackEntry<T>(entry: T): T {
 	ROOT_SUSPENSE = true;
 	return entry;
 }
+
+/**
+ * The public binding of a rendering entry that can roll back a failed mount or
+ * hydration attempt without introducing Suspense suspension/retry semantics.
+ */
+export function rollbackOnlyEntry<T>(entry: T): T {
+	ROOT_ROLLBACK = true;
+	return entry;
+}

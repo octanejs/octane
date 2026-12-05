@@ -114,7 +114,12 @@ import {
 	registerSlot,
 	resetHmrBlock,
 } from './block.js';
-import { EFFECT_RECONNECT_CONTEXT, PUBLISH_SUSPENSE_COMMIT, tryBlockImpl } from './suspense.js';
+import {
+	EFFECT_RECONNECT_CONTEXT,
+	PUBLISH_SUSPENSE_COMMIT,
+	enableHydrateSuspense,
+	tryBlockImpl,
+} from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -470,6 +475,7 @@ export function lazy<C extends ComponentBody<any>>(
 	// Its component suspends while the module loads. Created at module scope,
 	// it installs the rollback and suspension before any render; an unused one is dropped.
 	installRootSuspense();
+	enableHydrateSuspense();
 	let status:
 		'uninitialized' | 'pending' | 'fulfilled' | 'rejected' | 'fulfilled-error' | 'rejected-error' =
 		'uninitialized';

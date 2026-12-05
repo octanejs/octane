@@ -456,6 +456,7 @@ function rehomeSlot(member: any, frag: DocumentFragment, parent: Node): void {
 function assertRehomed(scope: any, frag: DocumentFragment): void {
 	if (
 		scope.__kind === 'trySlotSlot' ||
+		scope.__kind === 'plainHydrateRange' ||
 		scope.__kind === 'errorSlotSlot' ||
 		scope.__kind === 'portalSlotSlot'
 	) {

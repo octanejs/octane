@@ -1161,8 +1161,9 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
  */
 export function installHydrationDriver(): void {
 	startHydration();
-	// A hydration attempt that misses or suspends is dropped and retried.
-	// Commit-work, presentation, signal, and boundary paths install capture on demand.
+	// A hydration attempt that misses or suspends (including raw thrown wakeables)
+	// is dropped and retried. Commit-work, presentation, signal, and boundary paths
+	// install capture on demand.
 	installRootSuspense();
 	supplyNativeAdoptionMiss();
 	HYDRATION_DRIVER ??= {

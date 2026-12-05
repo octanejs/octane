@@ -38075,7 +38075,9 @@ function collectAutoMemoDependencyExpressions(nodes, templateControlFlow = false
 function requireCompiledHydrateAlias(ctx, tag) {
 	const helper = ctx.compiledSplitHydrateTags?.get(tag)
 		? '__HydrateIndependent'
-		: '__HydrateCompiled';
+		: ctx.compiledSplitHydrateTags?.has(tag)
+			? '__HydrateSplit'
+			: '__HydrateCompiled';
 	let alias = ctx.privateRuntimeAliases?.get(helper);
 	if (alias === undefined) {
 		alias = allocCompilerName(ctx, rtAlias(helper));
