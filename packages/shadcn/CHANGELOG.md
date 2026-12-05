@@ -1,5 +1,67 @@
 # @octanejs/shadcn
 
+## 0.0.74
+
+### Patch Changes
+
+- 92b687e: The Base UI components pass Base UI's `render` prop a function instead of an element. That covers Select's icon and item indicator, the Dialog and Sheet close buttons, the AlertDialog actions, Pagination's links, and the Sidebar's tooltip trigger. Each merges Base UI's props with `mergeProps`, as the element form did. `Button`'s `className` now accepts Octane's class values, which Base UI passes to `render` functions.
+- Updated dependencies [e3441b3]
+- Updated dependencies [ec59977]
+- Updated dependencies [29289ae]
+- Updated dependencies [9698e37]
+- Updated dependencies [cd255ac]
+- Updated dependencies [fe50f16]
+- Updated dependencies [9343b25]
+- Updated dependencies [9343b25]
+- Updated dependencies [3f88a84]
+- Updated dependencies [cbb4e42]
+- Updated dependencies [ab8d223]
+- Updated dependencies [3f88a84]
+- Updated dependencies [febb707]
+- Updated dependencies [febb707]
+- Updated dependencies [ba84165]
+- Updated dependencies [9b17370]
+- Updated dependencies [b9012ac]
+- Updated dependencies [3f88a84]
+- Updated dependencies [c3402d6]
+- Updated dependencies [4f04a0e]
+- Updated dependencies [6ab7498]
+- Updated dependencies [ef3d4bd]
+- Updated dependencies [ef3d5b2]
+- Updated dependencies [6d770a9]
+- Updated dependencies [474ab8f]
+- Updated dependencies [2e9817f]
+- Updated dependencies [b804675]
+- Updated dependencies [07734ca]
+- Updated dependencies [ac471ad]
+- Updated dependencies [9427d0f]
+- Updated dependencies [40cfb0e]
+- Updated dependencies [ed339ed]
+- Updated dependencies [5dddd8b]
+- Updated dependencies [8e2c523]
+- Updated dependencies [485a1b8]
+- Updated dependencies [87f554f]
+- Updated dependencies [7610158]
+- Updated dependencies [f364aef]
+- Updated dependencies [2d573e4]
+- Updated dependencies [417c50d]
+- Updated dependencies [dd75681]
+- Updated dependencies [266ef48]
+- Updated dependencies [11cbcc0]
+- Updated dependencies [3a9b924]
+- Updated dependencies [7838acb]
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [7d026c4]
+- Updated dependencies [5aae7f4]
+- Updated dependencies [bc5996e]
+  - octane@0.30.0
+  - @octanejs/base-ui@0.2.0
+  - @octanejs/aria@0.0.79
+  - @octanejs/lucide@0.1.76
+  - @octanejs/radix@0.1.84
+  - @octanejs/sonner@0.1.77
+
 ## 0.0.73
 
 ### Patch Changes

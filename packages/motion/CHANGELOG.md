@@ -1,5 +1,41 @@
 # @octanejs/motion
 
+## 0.3.8
+
+### Patch Changes
+
+- Updated dependencies [e3441b3]
+- Updated dependencies [ef3d4bd]
+- Updated dependencies [ef3d5b2]
+- Updated dependencies [6d770a9]
+- Updated dependencies [474ab8f]
+- Updated dependencies [2e9817f]
+- Updated dependencies [b804675]
+- Updated dependencies [07734ca]
+- Updated dependencies [ac471ad]
+- Updated dependencies [9427d0f]
+- Updated dependencies [40cfb0e]
+- Updated dependencies [ed339ed]
+- Updated dependencies [5dddd8b]
+- Updated dependencies [8e2c523]
+- Updated dependencies [485a1b8]
+- Updated dependencies [87f554f]
+- Updated dependencies [7610158]
+- Updated dependencies [f364aef]
+- Updated dependencies [2d573e4]
+- Updated dependencies [417c50d]
+- Updated dependencies [dd75681]
+- Updated dependencies [266ef48]
+- Updated dependencies [11cbcc0]
+- Updated dependencies [3a9b924]
+- Updated dependencies [7838acb]
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [7d026c4]
+- Updated dependencies [5aae7f4]
+- Updated dependencies [bc5996e]
+  - octane@0.30.0
+
 ## 0.3.7
 
 ### Patch Changes

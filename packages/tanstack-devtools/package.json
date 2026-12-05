@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tanstack-devtools",
-  "version": "0.0.76",
+  "version": "0.0.77",
   "license": "MIT",
   "type": "module",
   "octane": {
@@ -42,7 +42,7 @@
     "@tanstack/devtools": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.29.0"
+    "octane": "workspace:^0.30.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

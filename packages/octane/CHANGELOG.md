@@ -1,5 +1,80 @@
 # octane
 
+## 0.30.0
+
+### Minor Changes
+
+- b804675: Add cooperative time-slicing and urgent preemption for transitions and `useDeferredValue`. Transition renders now yield between components, `@for` items, and dynamic branches when a ~5 ms frame slice expires or input is pending, rolling back and resuming or restarting cleanly when urgent updates, controlled inputs, or `flushSync` preempt them. Non-transition bundles fold out all slicing machinery at zero runtime or byte cost.
+- bc5996e: Update the TSRX toolchain to `@tsrx/core` 0.13.0.
+
+  The editor, the browser compiler and the Vite plugin's preflight parse `.tsrx` with `@tsrx/core`, so they now report the syntax its 0.7–0.13 releases reject: a JSX name written with a Unicode escape (TS17021, as in TypeScript), a `-` after a `.` in a JSX member name, a `<` that can't start a tag or a `/>` that starts text right after a directive's block, and the scoped-CSS selectors that browsers drop or that `:global(...)` cannot scope (TSRX3011, TSRX3013). Each release's changelog gives the migration. The Node compiler still parses with `@tsrx/oxc` 0.24.0 first, and its output is unchanged.
+
+  The editor keeps typing a directive arm's early exit (`return;`, `return null;`, or a `continue;` no inner loop owns) inside an `if` or a loop in an `@switch` case, an `@empty` arm, or a loop in an `@try` body as the exit it compiles to. `@tsrx/core` 0.8 and 0.9 began reporting those as TSRX2009 and TSRX2001.
+
+### Patch Changes
+
+- e3441b3: Report bare expression blocks that silently drop their value in the TSRX editor, with a source range and a fragment suggestion for each affected expression.
+- ef3d4bd: Install subtree ref detach and offscreen capture drivers from their creators so production bundles drop unused ref-walk and capture machinery when those capabilities are absent:
+
+  - Replace the eager `detachSubtreeRefs` and `withRefDetachSuppression` driver writes in `queueRefAttach` with a creator-installed `REF_ATTACH_DRIVER` guard, and keep `detachRegisteredSubtreeRefs`'s recursion on a local inner helper so `oxc` drops it completely in ref-free bundles (including ref-free Suspense/hydration shells).
+  - Replace `unmountScope`'s `collectVisibleSubtreeRefs` + `withRefDetachSuppression` allocation on aborted mounts with a scoped `ABORTED_UNMOUNT_ROOT` guard that preserves independent root unmounts and renders without retaining `activity.ts` or `withRegisteredRefDetachSuppression` in ref-only client bundles.
+  - Gate `beginRootRender`, `commitRootTransactions`, and `rollbackRootRender`'s root `OffscreenCapture` creation/splice/discard behind a creator-installed `CAPTURE_DRIVER` (installed lazily on first commit work, hydration, signals, or boundary) and gate `renderedBlocks` tracking behind `NON_ROOT_CAPTURE`.
+- ef3d5b2: `octane/data` keeps a prefetched or published read until its `keep` time has passed after the value lands. Before, a read whose persistent-cache restore or async validation outlasted `keep` was evicted mid-flight: the store lost the value, the next reader loaded it again, and the cache saved nothing for it.
+- 6d770a9: Reduce production bundle size for compiled `.tsrx` / Strong-mode apps by keeping generic child-slot, return-value reconciliation, and keyed-list machinery unreachable from compiled boundaries, void lazy routes, and compiled portals:
+
+  - Lower direct `<ViewTransition>` tags (without spread or explicit `children` props) to an internal compiled boundary (`__ViewTransition`) that renders compiled children through `componentSlotChildren` without retaining `childSlot`, and treat `<ViewTransition>` as transparent in parallel-use warming so it never retains the generic `ViewTransition` component.
+  - Extend void-component import discovery and proof checks to top-level `lazy(() => import('./...'))` bindings so lazy `.tsrx` routes with void default exports compile to `componentSlotVoid` instead of `componentSlotFunction` while preserving separate code-split chunks.
+  - Lower compiled `@{ … }` and inline-JSX `createPortal(...)` calls on the client to `portalVoid`, avoiding `normalizePortalBody`, `genericPortalBody`, `childSlot`, and `renderReturnedValue`.
+  - Lower direct `<Suspense>` tags with Strong compiled `@{ … }` or empty (`null`/`boolean`/`""`/omitted) fallbacks to an internal compiled boundary (`__Suspense`) that renders children and fallback without retaining `childSlot` or `childrenTryBlock` while preserving the `'Suspense'` boundary name and SSR/hydration wire format, and accept bare `fallback={@{ … }}` in `<ErrorBoundary>` lowering.
+  - Guard `deoptItemBody`'s self-marked host-item helpers behind `HOST_BODY` and pass `mappedDeoptItemBody` directly from `mapSlot` so descriptor-free holes and non-`mapSlot` bundles drop those unused helpers.
+
+  On the `.tsrx` app-shell bundle benchmark, total gzipped size drops 17.0% on the client-only shell (`84,873` → `70,466` B) and 13.0% on the hydrated shell (`103,418` → `89,940` B), with mixed-dependency compat `.tsx` and dynamic descriptor paths unchanged.
+- 474ab8f: Preserve the server head and its stylesheets when a document recovers from a hydration mismatch and the client renders a body without a head.
+- 2e9817f: A function called directly that returns JSX spreading its own unreassigned parameter or local, such as `return <Tag {...props} />`, now builds the element during the call, as `createElement` does, instead of deferring it to render. Such element helpers cost about as much as `createElement` again, rather than about 2.5 times as much. A getter or Proxy trap on the spread object now runs during the call. JSX that reads context or calls functions still defers.
+- 07734ca: Fix editor errors when an attribute contains a nested directive followed by more JSX.
+- ac471ad: Keep server content visible when an imported component receives fresh spread props and its nested `@try` forwards the same fields to a lazy child during hydration.
+- 9427d0f: Specialize default-options `hydrateRoot` calls, split early-binding presentation handoff into an opt-in driver, extract feature-specific hydration helpers into double-keyed sub-drivers with lazy seed JSON parsing, and guard passthrough-try and bailed-effect reconnection paths so hydrating and client bundles drop unused hydration machinery.
+- 40cfb0e: Reduce production bundle size for signal-free host spreads and minimal signal apps:
+
+  - Gate host `{...spread}` signal binding in the client and SSR compilers on the existing module signal capability contract (`nativeReads`, `opaqueSignalHandles`, or direct `$`-named spread syntax) and guard `commitCompiledHostSources`'s signal branch behind `SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled`, so signal-free apps using host spreads drop `signal-bindings.ts`, `early-values.ts`, and deferred signal-owner machinery.
+  - Creator-install optional signal graph and scope-adoption capabilities (`AdoptionFrameImpl`/`decodeSeed`, `PlainCell`, `PlainComputed`, `EffectNode`, and `updatePlain`) with lazy prototype installers, so `useSignal$`-only bundles omit unused scope adoption, `data-encoding`, keyless cells/computed nodes, scope effects, and plain scope derived cells.
+- ed339ed: Drop unused signal data-encoding, keyed list move, ViewTransition ref/effect, binding-marker parser, Fragment ref trampoline, and `@catch`-arm machinery from production bundles that do not use those capabilities.
+- 5dddd8b: Gate native signal hydration registration on seedable scopes, add optional drivers for warm-memo recording, manual form submit dispatch, form resets, and capture dispatch, compact static DOM/style/event tables with `@__PURE__` annotations, and strip hydration mismatch diagnostic arguments from production builds.
+- 8e2c523: Gate optional ViewTransition capabilities (`scope="element"`, lifecycle callbacks, and nested `parentEnter`/`parentExit` relays), transition hook cue/falling-edge machinery (`useTransition`/`useActionState`/`useOptimistic`), and deferred `Hydrate` strategy/replay machinery behind creator-installed drivers so bundles that only use basic `<ViewTransition>`, `startTransition`, or independent `<Hydrate>` islands omit unused client runtime code.
+- 485a1b8: Split optional derived/computed signal graph and transition-fork capabilities behind `installDerivedGraph()` and `installPendingDerived()`, reducing writable-only signal bundles (`signal-counter`, `shell`, `shell_client`) by ~7.7 KB raw (~2.3 KB gzip) with zero regressions on non-signal Vite or esbuild bundles.
+- 87f554f: Convert dead self-recursive runtime helpers to named function expressions, gate ref-only and effect-only Suspense/commit walks behind `REF_ATTACH_DRIVER` and `EFFECT_HOOKS`, lazily instantiate native-read deferred-ref tracking, and initialize optional signal drivers to `null` so `oxc` folds dead branches, saving ~2.1 KB gzip on `signal-counter` and ~1.8–2.0 KB gzip on `shell` / `shell_client`.
+- 7610158: Tree-shake pending-world transition state, early-value hydration lookups, scope seed helpers, and Suspense retry machinery from writable-only and non-transition signal client bundles.
+- f364aef: Tree-shake event delegation, focus/selection preservation, discrete-event lookup tables, and unused list/slot teardown from minimal client bundles.
+- 2d573e4: Tree-shake unused event-propagation helpers, `LiteBlockImpl`, catch-arm error-boundary lookups, hook-cell rollback helpers, slot rehoming, shared-boundary replacement, staged binding-bag commits, and `commitEffects` slow paths in minimal and hydrating client bundles.
+- 417c50d: Tree-shake unused effect phases, commit sub-queues, and event-delegation paths (capture, portal routing, and handler bundles) in client bundles that do not use them.
+- dd75681: Use static event-flag registration for controlled restore and function form actions, and tree-shake unused form sync queues, transition helpers, fragment-ref reapplication, and passive/controlled-restore bookkeeping in client bundles.
+- 266ef48: Decouple plain root options (error callbacks and `identifierPrefix`) from signal-owner/lease root options, double-key slot-only `HydrationCapability` methods behind `HYDRATION_SLOTS`, and gate unused slot-kind branches in teardown and subtree walks so signal-free apps and simple hydrating roots drop unused runtime code.
+- 11cbcc0: Defer offscreen capture installation out of `installHydrationDriver()` so plain hydrating roots without effects, refs, signals, presentations, or boundaries tree-shake `CAPTURE_DRIVER`; gate root element-descriptor checks behind `ELEMENT_DESCRIPTORS`, non-void root renderable fallbacks behind `GENERIC_ROOTS_USED`, render-loop warm/context/catch/suspense checks behind their capability flags (`ROOT_SUSPENSE`, `CONTEXT_DEPENDENCIES`, `CATCH_ARM_ENABLED`, `EFFECT_EVENT_UPDATES_USED`), and keyed-list signal-retry/adoption branches behind `(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) && ROOT_SUSPENSE` and `HOST_BODY`.
+- 3a9b924: Reduce client runtime and signal bundle size by moving optional native-read publication receipts, deferred-ref tracking, witness collection, and declaration-invocation lookup out of the base native-read driver, moving cold `ScopedNode` accessors and `Descriptor[SIGNAL_SAME_CAPTURE]` off base prototypes, and gating `frontierRootMount`, Activity drain bookkeeping, ref-suppression wrappers, and capture-dispatch controlled restores behind their existing capability flags.
+- 7838acb: Apply SSR dependency settings to an existing Vite SSR environment. Application builds that target the browser and a separately configured Worker no longer gain an unused SSR environment.
+- b4a5a99: Strong mode no longer lets a deferral hide a state update or signal write from
+  the effect setup check. Effect setup and callback refs now report
+  `OCTANE_STRONG_EFFECT_STATE_UPDATE` and `OCTANE_STRONG_REF_STATE_UPDATE` for a
+  write in a callback they schedule with `setTimeout` at any delay,
+  `requestAnimationFrame`, or `requestIdleCallback`, as they already did for
+  `queueMicrotask` and a zero-delay `setTimeout`. This covers `window.` and bound or
+  destructured aliases, nested frames, and self-rescheduling timer and frame loops.
+  The diagnostics now point the write at the event handler that causes the change,
+  or the reducer or transition that handler starts, which also starts any delay.
+  `setInterval` callbacks and timers scheduled from an event handler are unchanged.
+- 8c9bcf3: Strong mode now checks Octane's built-in hooks when a module reaches them through another module that only re-exports or renames them, such as `export { useLayoutEffect as useIsoLayoutEffect } from 'octane'`, `export const useX = React.useLayoutEffect`, or an SSR guard whose server branch is a function that does nothing. A call through such an import reports exactly what a direct call reports. Hooks with bodies of their own stay trusted.
+
+  - The bundler compiler follows each `use*` import of a Strong module through re-exports, `export *`, and module `const` aliases, in the same package or another one, and passes what it proves to the compiler as `builtinHookImports`. Vite, Rspack, and Rsbuild builds get the checks without configuration, and every module the walk reads is watched.
+  - `octane analyze` passes the same facts, so `--strong-preview` and Strong runs report these findings too.
+  - `compile`, `collectDiagnostics`, `slotHooks`, and `compileToVolarMappings` accept `builtinHookImports` directly. A single module compiled without it, or an import that goes through a bundler alias, is still trusted.
+  - Only Strong diagnostics read these facts, so compiled output does not change.
+- 7d026c4: Strong mode now accepts `flushSync` where it does its job: in event handlers, interval and external subscription callbacks, and pending promise callbacks, where later code in the same task must observe an update. It no longer reports `OCTANE_STRONG_COMPAT_IMPORT` for a `flushSync` import or namespace access. `unstable_batchedUpdates` and `StrictMode` are still compatibility imports.
+
+  The new `OCTANE_STRONG_FLUSH_SYNC` error reports a `flushSync` call that runs during render, including in updaters, reducers, and render callbacks, or in effect setup or cleanup or a callback ref. These are the places where the runtime already reports the call in development. Callbacks that setup defers with `startTransition`, `queueMicrotask`, `Promise.resolve().then`, `setTimeout`, `requestAnimationFrame`, or `requestIdleCallback` count as setup, as they do for state updates. The check follows local helpers, aliases, and Effect Events.
+
+  Updates inside a `flushSync` callback are checked as if the callback ran where `flushSync` is called. A continuation of pending work in an effect therefore still needs the cleanup proof that `OCTANE_STRONG_EFFECT_DATA_FETCH` asks for, and the callback cannot hide it. Compiled output does not change.
+- 5aae7f4: Infer omitted dependency arguments in Strong hand-slotted modules. A package that declares both `hookSlots.manual` and `strong` now gets the same model as every other Strong module: an omitted or `undefined` dependency argument to an effect, `useMemo`, `useCallback`, or `useImperativeHandle` is filled in with the callback's inferred inputs, while the module's authored slot arguments stay as written. Before, such a call ran on every render with no diagnostic, and following the redundant-array hint switched an effect to every render. Hand-slotted modules that are not Strong keep their authored dependency lists unchanged.
+
 ## 0.29.0
 
 ### Minor Changes
