@@ -867,10 +867,12 @@ export function createDataOwner(options: {
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then(
-					(reply) => reply.ok || receipts.delete(key),
-					() => receipts.delete(key),
-				);
+				const forget = () => {
+					if (receipts.get(key) === started) receipts.delete(key);
+				};
+				started.then((reply) => {
+					if (!reply.ok) forget();
+				}, forget);
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
