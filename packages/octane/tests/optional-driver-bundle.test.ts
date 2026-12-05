@@ -306,6 +306,12 @@ const PHASE5F_OPTIONAL_DECLARATIONS = [
 	{ name: 'consumeHydrationControl', source: 'hydration/control-capture.ts' },
 	{ name: 'installEarlyControlBridge', source: 'signals/early-values.ts' },
 ];
+const PHASE5G_OPTIONAL_DECLARATIONS = [
+	{ name: 'setInputProps', source: 'runtime/host-props.ts' },
+	{ name: 'FragmentInstance', source: 'runtime/refs.ts' },
+	{ name: 'mountFragmentRef', source: 'runtime/refs.ts' },
+	{ name: 'enableDescriptorCapabilities', source: 'runtime/elements.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -340,6 +346,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5D_OPTIONAL_DECLARATIONS,
 		...PHASE5E_OPTIONAL_DECLARATIONS,
 		...PHASE5F_OPTIONAL_DECLARATIONS,
+		...PHASE5G_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -4046,5 +4053,195 @@ export function run(container) {
 		expect(formDynamicRetained.has('setFormAction')).toBe(true);
 		expect(formDynamicRetained.has('setFormControlAttr')).toBe(true);
 		expect(formDynamicRetained.has('setAutoFocus')).toBe(true);
+	});
+
+	it('gates ordered input props out of non-input descriptors and specializes static createElement/cloneElement capabilities', async () => {
+		// 1. Compiled .tsx with non-input host descriptors drops setInputProps
+		// (forms.ts), while an <input> descriptor retains and runs ordered props.
+		const { retained: tsxNoInputRetained, chunk: tsxNoInputChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { createRoot, flushSync } from 'octane';
+function List(props: { items: string[] }) {
+	return <ul>{props.items.map((item) => <li key={item} data-item={item}>{item}</li>)}</ul>;
+}
+export function run(container: HTMLElement) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(<List items={['a', 'b']} />));
+		return [...container.querySelectorAll('li')].map((el) => el.getAttribute('data-item'));
+	} finally {
+		root.unmount();
+	}
+}`,
+			{},
+			'App.tsx',
+		);
+		expect(await run(tsxNoInputChunk)).toEqual(['a', 'b']);
+		for (const name of [
+			'setInputProps',
+			'setFormAction',
+			'handleFormSubmit',
+			'startTransition',
+			'setFormControlAttr',
+			'setAutoFocus',
+			'FragmentInstance',
+		]) {
+			expect(tsxNoInputRetained.has(name), `non-input .tsx should drop ${name}`).toBe(false);
+		}
+
+		const { retained: tsxInputRetained, chunk: tsxInputChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { createRoot, flushSync } from 'octane';
+function Slider(props: { value: number }) {
+	const field = <input type="range" min={0} max={200} value={props.value} onInput={() => {}} />;
+	return <div>{field}</div>;
+}
+export function run(container: HTMLElement) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(<Slider value={150} />));
+		const input = container.querySelector('input') as HTMLInputElement;
+		return { type: input.type, max: input.max, value: input.value };
+	} finally {
+		root.unmount();
+	}
+}`,
+			{},
+			'App.tsx',
+		);
+		expect(await run(tsxInputChunk)).toEqual({ type: 'range', max: '200', value: '150' });
+		expect(tsxInputRetained.has('setInputProps')).toBe(true);
+		expect(tsxInputRetained.has('setFormControlAttr')).toBe(true);
+		expect(tsxInputRetained.has('handleFormSubmit')).toBe(false);
+
+		// 2. Plain .ts module using createElement + useMemo (whole-AST memo path)
+		// with non-form host tags, module components, and createContext drops all
+		// form/action/transition/FragmentRef capabilities.
+		const { retained: plainCreateRetained, chunk: plainCreateChunk } = await buildApp(
+			`import { createContext, createElement as h, createRoot, flushSync, useContext, useMemo } from 'octane';
+const Theme = createContext('light');
+function Row(props: { label: string }) {
+	const theme = useContext(Theme);
+	const text = useMemo(() => theme + ':' + props.label, [theme, props.label]);
+	return h('li', { 'data-row': props.label }, text);
+}
+function App(props: { items: string[] }) {
+	return h(
+		Theme,
+		{ value: 'dark' },
+		h('ul', { id: 'plain-list' }, ...props.items.map((label) => h(Row, { key: label, label }))),
+	);
+}
+export function run(container: HTMLElement) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(h(App, { items: ['x', 'y'] })));
+		return [...container.querySelectorAll('li')].map((el) => el.textContent);
+	} finally {
+		root.unmount();
+	}
+}`,
+			{},
+			'App.ts',
+		);
+		expect(await run(plainCreateChunk)).toEqual(['dark:x', 'dark:y']);
+		for (const name of [
+			'enableDescriptorCapabilities',
+			'setInputProps',
+			'setFormAction',
+			'handleFormSubmit',
+			'startTransition',
+			'setFormControlAttr',
+			'setAutoFocus',
+			'FragmentInstance',
+			'mountFragmentRef',
+		]) {
+			expect(
+				plainCreateRetained.has(name),
+				`non-form createElement .ts module should drop ${name}`,
+			).toBe(false);
+		}
+
+		// 3. cloneElement with a static `{ ref }` config installs Fragment refs
+		// without pulling form actions, transitions, or ordered input props.
+		const { retained: cloneRefRetained, chunk: cloneRefChunk } = await buildApp(
+			`import { Fragment, cloneElement, createElement, createRoot, flushSync } from 'octane';
+function App(props: { fragRef: { current: any } }) {
+	const base = createElement(Fragment, null, createElement('span', null, 'cloned'));
+	return createElement('div', null, cloneElement(base, { ref: props.fragRef }));
+}
+export function run(container: HTMLElement) {
+	const root = createRoot(container);
+	const fragRef = { current: null as any };
+	try {
+		flushSync(() => root.render(createElement(App, { fragRef })));
+		return {
+			text: container.querySelector('span')?.textContent,
+			hasFragmentRef: typeof fragRef.current?.getClientRects === 'function',
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+			{},
+			'App.ts',
+		);
+		expect(await run(cloneRefChunk)).toEqual({ text: 'cloned', hasFragmentRef: true });
+		expect(cloneRefRetained.has('FragmentInstance')).toBe(true);
+		expect(cloneRefRetained.has('handleFormSubmit')).toBe(false);
+		expect(cloneRefRetained.has('setInputProps')).toBe(false);
+		expect(cloneRefRetained.has('enableDescriptorCapabilities')).toBe(false);
+
+		// 4. Escaping createElement reference and shadowed Fragment/component
+		// parameters still install full capabilities and execute form actions.
+		const { retained: escapeRetained, chunk: escapeChunk } = await buildApp(
+			`import { Fragment, createElement, createRoot, flushSync } from 'octane';
+function Row() { return createElement('span', null, 'row'); }
+function App({ Fragment, Row, onAction }: { Fragment: any; Row: any; onAction: (fd: FormData) => void }) {
+	const dyn = createElement;
+	return createElement(
+		Fragment,
+		{ action: onAction },
+		dyn('input', { name: 'who', value: 'ada', onInput: () => {} }),
+		createElement(Row, { type: 'submit', autoFocus: true }, 'go'),
+	);
+}
+export function run(container: HTMLElement) {
+	const submitted: unknown[] = [];
+	const root = createRoot(container);
+	try {
+		flushSync(() =>
+			root.render(
+				createElement(App, {
+					Fragment: 'form',
+					Row: 'button',
+					onAction: (fd: FormData) => submitted.push(fd.get('who')),
+				}),
+			),
+		);
+		const input = container.querySelector('input') as HTMLInputElement;
+		const button = container.querySelector('button') as HTMLButtonElement;
+		const focused = document.activeElement === button;
+		input.value = 'changed';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const ev = new Event('submit', { bubbles: true, cancelable: true });
+		container.querySelector('form')!.dispatchEvent(ev);
+		return { focused, restored: input.value, prevented: ev.defaultPrevented, submitted };
+	} finally {
+		root.unmount();
+	}
+}`,
+			{},
+			'App.ts',
+		);
+		expect(await run(escapeChunk)).toEqual({
+			focused: true,
+			restored: 'ada',
+			prevented: true,
+			submitted: ['ada'],
+		});
+		expect(escapeRetained.has('enableDescriptorCapabilities')).toBe(true);
+		expect(escapeRetained.has('setFormAction')).toBe(true);
+		expect(escapeRetained.has('setInputProps')).toBe(true);
 	});
 });

@@ -21,6 +21,7 @@ import {
 	findDefaultOptionsRootCalls,
 	proveVoidRoots,
 } from './void-roots.js';
+import { findSpecializedElementCalls } from './element-capabilities.js';
 import { HOOK_NAMES, collectDepPaths, collectNestedBindingNames, hookSlotHash } from './compile.js';
 import { createLexicalAnalysis } from './compile-universal.js';
 import {
@@ -1410,6 +1411,10 @@ export function slotHooks(source, id, options) {
 	const defaultOptionsCalls = defaultOptionsRoot
 		? findDefaultOptionsRootCalls(ast, { factories: findRootFactoryImports(ast) })
 		: [];
+	const elementCalls =
+		!options?.manualSlots && environment === 'client' && domRuntime
+			? findSpecializedElementCalls(ast)
+			: { callees: [], capabilities: new Set() };
 	const canSpecializeRoot =
 		!options?.manualSlots &&
 		!options?.hmr &&
@@ -1420,6 +1425,7 @@ export function slotHooks(source, id, options) {
 		!importInfo.importsHook &&
 		!canSpecializeRoot &&
 		defaultOptionsCalls.length === 0 &&
+		elementCalls.callees.length === 0 &&
 		!nativeReadActivation &&
 		!signalLowering.usesSignals &&
 		!manualProviders.size &&
@@ -1488,6 +1494,7 @@ export function slotHooks(source, id, options) {
 			getterCalls,
 			stateGetterHelpers: STATE_GETTER_HELPERS,
 			pureCalls,
+			elementCalls,
 		});
 		// Preserve existing memo lowering; its whole-AST result takes precedence
 		// over the optional call-only root rewrite below.
@@ -1535,6 +1542,25 @@ export function slotHooks(source, id, options) {
 		collectManualHookEdits(ast, findManualHookProviders(ast), st);
 	}
 	collectRootEdits(voidRoots, defaultOptionsCalls, st, options?.isVoidComponentImport);
+	const elementCapabilityCalls = [];
+	if (elementCalls.callees.length > 0) {
+		for (const { callee, helper } of elementCalls.callees) {
+			let local = st.voidRootNames.get(helper);
+			if (local === undefined) {
+				local = allocSlotName(st, `_$${helper}`);
+				st.voidRootNames.set(helper, local);
+			}
+			st.edits.push({ pos: callee.start, end: callee.end, text: local });
+		}
+		for (const installer of [...elementCalls.capabilities].sort()) {
+			let local = st.voidRootNames.get(installer);
+			if (local === undefined) {
+				local = allocSlotName(st, `_$${installer}`);
+				st.voidRootNames.set(installer, local);
+			}
+			elementCapabilityCalls.push(`${local}();`);
+		}
+	}
 	if (pureCalls.size) {
 		// A replacement covering the call's start owns that text, so its own
 		// output decides the annotation. Otherwise the mark goes first in the
@@ -1634,14 +1660,14 @@ export function slotHooks(source, id, options) {
 		'\n' +
 		signalActivation +
 		signalLowering.prelude;
-	if (activation !== null || signalLowering.usesSignals) {
+	if (activation !== null || signalLowering.usesSignals || elementCapabilityCalls.length > 0) {
 		// Plain modules may read global signals or render during evaluation.
 		// Their document capability and any render slots must already exist.
 		// No newline is inserted, retaining the surgical pass's line mapping.
 		const index = nativeReadActivationIndex(ast.body);
 		st.edits.push({
 			pos: ast.body[index]?.start ?? source.length,
-			text: `;${block.replace(/\n/g, ' ')}${activation === null ? '' : `${activation}(1); `}`,
+			text: `;${block.replace(/\n/g, ' ')}${activation === null ? '' : `${activation}(1); `}${elementCapabilityCalls.join(' ')}`,
 		});
 	}
 	// Producer twins receive every ordinary lowering within the declaration
@@ -1663,7 +1689,7 @@ export function slotHooks(source, id, options) {
 		});
 	}
 	let code = applySourceEdits(source, st.edits);
-	if (activation === null && !signalLowering.usesSignals)
+	if (activation === null && !signalLowering.usesSignals && elementCapabilityCalls.length === 0)
 		code = code.endsWith('\n') ? code + block : code + '\n' + block;
 	return {
 		code,

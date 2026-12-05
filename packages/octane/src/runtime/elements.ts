@@ -3,7 +3,11 @@
 // createElement, scoped elements and values, isValidElement, cloneElement,
 // Children, and the Fragment and Activity sentinels.
 
-import { enableDescriptorFormActions, enableFormControlAttrs } from './host-props.js';
+import {
+	enableDescriptorFormActions,
+	enableFormControlAttrs,
+	enableOrderedInputProps,
+} from './host-props.js';
 import { hasOwnProp } from '../has-own.js';
 import {
 	applyElementDefaultProps,
@@ -479,12 +483,23 @@ export function createElement<P>(
 }
 
 // Public factories accept arbitrary props, so they install every descriptor
-// capability a prop can select. Compiled JSX installs only what its props name.
+// capability a prop can select. Compiled JSX and compiler-classified
+// createElement/cloneElement calls install only what their types and props name.
 function enableDescriptorCapabilities(): void {
 	enableDescriptorFormActions();
 	enableFormControlAttrs();
+	enableOrderedInputProps();
 	enableDescriptorFragmentRefs();
 	enableHostDescriptors();
+}
+
+/** @internal Compiler-classified createElement: capabilities installed statically at module init. */
+export function __createElement<P>(
+	type: ComponentBody<P> | string | typeof Fragment,
+	props?: P | null,
+	...children: any[]
+): ElementDescriptor<P> {
+	return createElementFromConfig(undefined, type, props, children);
 }
 
 /** @internal Compiler-emitted host descriptor: its props were classified statically. */
@@ -660,10 +675,27 @@ export function cloneElement<P>(
 	config?: any,
 	...children: any[]
 ): ElementDescriptor<P> {
+	enableDescriptorCapabilities();
+	return cloneElementImpl(element, config, children);
+}
+
+/** @internal Compiler-classified cloneElement: new-prop capabilities installed statically at module init. */
+export function __cloneElement<P>(
+	element: ElementDescriptor<P>,
+	config?: any,
+	...children: any[]
+): ElementDescriptor<P> {
+	return cloneElementImpl(element, config, children);
+}
+
+function cloneElementImpl<P>(
+	element: ElementDescriptor<P>,
+	config: any,
+	children: any[],
+): ElementDescriptor<P> {
 	if (!isElementDescriptor(element)) {
 		throw new Error(formatClientError(4));
 	}
-	enableDescriptorCapabilities();
 	let scopedChildren: (() => unknown) | undefined;
 	let copiedGetter: (() => unknown) | undefined;
 	let props: any;

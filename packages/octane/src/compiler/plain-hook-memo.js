@@ -472,6 +472,32 @@ export function inlinePlainHookMemos(ast, source, id, options) {
 		);
 	}
 	const origin = ast.body[0] ?? ast;
+	const capabilityStmts = [];
+	if (options.elementCalls?.callees?.length > 0) {
+		const calleesByStart = new Map();
+		for (const { callee, helper } of options.elementCalls.callees) {
+			calleesByStart.set(callee.start, {
+				end: callee.end,
+				local: requireHelper(state, helper),
+			});
+		}
+		const rewriteElementCallees = (node) => {
+			if (node === null || typeof node !== 'object') return node;
+			if (node.type === 'Identifier') {
+				const match = calleesByStart.get(node.start);
+				if (match !== undefined && match.end === node.end) {
+					return { ...node, name: match.local };
+				}
+			}
+			return mapChildren(node, rewriteElementCallees);
+		};
+		transformed = rewriteElementCallees(transformed);
+		for (const installer of [...options.elementCalls.capabilities].sort()) {
+			capabilityStmts.push(
+				inheritHookMemoOrigin(b.stmt(b.call(requireHelper(state, installer))), origin),
+			);
+		}
+	}
 	const activation = options.nativeReadActivation
 		? inheritHookMemoOrigin(
 				b.stmt(b.call(requireHelper(state, 'enableNativeReadCollection'), b.literal(1))),
@@ -499,18 +525,19 @@ export function inlinePlainHookMemos(ast, source, id, options) {
 		inheritHookMemoOrigin(b.import_declaration(specifiers, request), origin),
 	);
 	const start = nativeReadActivationIndex(transformed.body);
+	const needsPrelude = activation !== null || capabilityStmts.length > 0;
 	const program = {
 		...transformed,
-		body:
-			activation === null
-				? [...transformed.body, ...imports, ...trailing]
-				: [
-						...transformed.body.slice(0, start),
-						...imports,
-						...trailing,
-						activation,
-						...transformed.body.slice(start),
-					],
+		body: !needsPrelude
+			? [...transformed.body, ...imports, ...trailing]
+			: [
+					...transformed.body.slice(0, start),
+					...imports,
+					...trailing,
+					...(activation === null ? [] : [activation]),
+					...capabilityStmts,
+					...transformed.body.slice(start),
+				],
 	};
 	return print(program, source, id);
 }

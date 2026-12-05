@@ -179,6 +179,10 @@ import {
 	proveVoidRoots,
 } from './void-roots.js';
 import {
+	collectHostPropCapabilities,
+	findSpecializedElementCalls,
+} from './element-capabilities.js';
+import {
 	lowerParameterProperties,
 	lowerTypeScriptStatements,
 	needsTypeScriptStatementLowering,
@@ -13560,6 +13564,42 @@ function compileInternal(
 		ast = mapAst(ast, (node) => (callees.has(node) ? { ...node, name: alias } : null));
 		ctx.privateCompiledContexts = new Set(privateCompiledContexts.keys());
 	}
+	if (
+		mode === 'client' &&
+		options?.renderer == null &&
+		options?.universalRuntime == null &&
+		options?.__universal == null &&
+		!options?.__rendererBoundariesLowered &&
+		rendererBoundaryPreparation === null
+	) {
+		const specialized = findSpecializedElementCalls(ast);
+		if (specialized.callees.length > 0) {
+			const helperAliases = new Map();
+			const calleeMap = new Map();
+			for (const { callee, helper } of specialized.callees) {
+				let alias = helperAliases.get(helper);
+				if (alias === undefined) {
+					alias = ctx.privateRuntimeAliases?.get(helper) ?? allocCompilerName(ctx, rtAlias(helper));
+					(ctx.privateRuntimeAliases ??= new Map()).set(helper, alias);
+					ctx.runtimeNeeded.add(helper);
+					helperAliases.set(helper, alias);
+				}
+				calleeMap.set(callee, alias);
+			}
+			for (const installer of specialized.capabilities) addDescriptorCapability(ctx, installer);
+			// Component lowering reads authored bodies from ctx.componentInfo, so
+			// mapAst rewrites module/helper scopes while rewriteJsxValues rewrites
+			// calls inside component bodies without replacing FunctionDeclarations.
+			const components = new Set([...ctx.componentInfo.values()].map((info) => info.node));
+			const rewriteOutsideComponents = (node) => {
+				if (node.type === 'JSXCodeBlock' || components.has(node)) return node;
+				const alias = calleeMap.get(node);
+				return alias !== undefined ? { ...node, name: alias } : null;
+			};
+			ast = mapAst(ast, rewriteOutsideComponents);
+			ctx.specializedElementCallees = calleeMap;
+		}
+	}
 	// Return-based JSX functions never attach fetch-tree warm plans, and a sole
 	// same-module component already rejects a self-only warm edge below. Avoid a
 	// whole-module graph walk unless a compiled-void body can actually reach a
@@ -19449,6 +19489,7 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		'queueOwnRefDetach',
 		'readNativeDomStyle',
 		'readNativeDomProps',
+		'enableOrderedInputProps',
 		'enableOrderedInputSources',
 		'enableFormSources',
 		'enableDescriptorFormActions',
@@ -26645,6 +26686,9 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const params = n.params.map((parameter) => rewriteJsxValues(parameter, ctx));
 			return nativeValueFunction({ ...n, body, params }, n, ctx);
 		}
+		if (t === 'Identifier' && ctx.specializedElementCallees?.has(n)) {
+			return { ...n, name: ctx.specializedElementCallees.get(n) };
+		}
 		if (t === 'CallExpression') {
 			const callee = n.callee;
 			const callback = unwrapTsExpr(n.arguments?.[0]);
@@ -27375,58 +27419,40 @@ function descriptorTagKind(ctx, nameNode, componentTag) {
 // factory installs the host renderer itself; a tag that may resolve to a host
 // string at runtime installs it here, so component-only modules never name it.
 function classifyHostPropCapabilities(ctx, kind, hostTag, attrs) {
-	let spread = false;
-	let action = false;
-	let controlAttr = false;
-	let autoFocusAttr = false;
-	let ref = false;
+	const flags = {
+		spread: false,
+		action: false,
+		controlAttr: false,
+		autoFocusAttr: false,
+		ref: false,
+	};
 	for (const attr of attrs) {
-		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') spread = true;
+		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') flags.spread = true;
 		else if (attr.type === 'Attribute' || attr.type === 'JSXAttribute') {
 			const name = attr.name?.name ?? attr.name;
-			if (name === 'action' || name === 'formAction' || name === 'formaction') action = true;
+			if (name === 'action' || name === 'formAction' || name === 'formaction') flags.action = true;
 			else if (
 				name === 'value' ||
 				name === 'checked' ||
 				name === 'defaultValue' ||
 				name === 'defaultChecked'
 			)
-				controlAttr = true;
-			else if (name === 'autoFocus') autoFocusAttr = true;
-			else if (name === 'ref') ref = true;
+				flags.controlAttr = true;
+			else if (name === 'autoFocus') flags.autoFocusAttr = true;
+			else if (name === 'ref') flags.ref = true;
 		}
 	}
-	if (!spread && !action && !controlAttr && !autoFocusAttr && !ref) return;
-	if (
-		kind !== 'fragment' &&
-		(action || spread) &&
-		(kind !== 'host' || hostTag === 'form' || hostTag === 'button' || hostTag === 'input')
-	)
-		addDescriptorCapability(ctx, 'enableDescriptorFormActions');
-	if (
-		kind !== 'fragment' &&
-		(controlAttr || spread) &&
-		(kind !== 'host' || hostTag === 'input' || hostTag === 'textarea' || hostTag === 'select')
-	)
-		addDescriptorCapability(ctx, 'enableFormControlAttrs');
-	if (
-		kind !== 'fragment' &&
-		autoFocusAttr &&
-		(kind !== 'host' ||
-			hostTag === 'button' ||
-			hostTag === 'input' ||
-			hostTag === 'textarea' ||
-			hostTag === 'select')
-	)
-		addDescriptorCapability(ctx, 'enableAutoFocusAttr');
-	if (kind !== 'host' && kind !== 'componentSlot' && (ref || spread))
-		addDescriptorCapability(ctx, 'enableDescriptorFragmentRefs');
+	collectHostPropCapabilities(kind, hostTag, flags, (installer) => {
+		// Compiled JSX host tags call createHostElement (which installs HOST_BODY
+		// itself), so omit the duplicate module-level enableHostDescriptors call.
+		if (kind === 'host' && installer === 'enableHostDescriptors') return;
+		addDescriptorCapability(ctx, installer);
+	});
 }
 
 function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
 	if (ctx.mode === 'server') return; // the server renders descriptors without installers
 	const kind = descriptorTagKind(ctx, nameNode, componentTag);
-	if (kind === 'dynamic') addDescriptorCapability(ctx, 'enableHostDescriptors');
 	if (kind === 'component') return; // props reach a component, never a host or Fragment
 	const hostTag = kind === 'host' ? (nameNode?.name ?? null) : null;
 	classifyHostPropCapabilities(ctx, kind, hostTag, attrs);
