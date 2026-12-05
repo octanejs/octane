@@ -108,7 +108,6 @@ import type {
 } from './types.js';
 import {
 	CAPTURE_DRIVER,
-	NON_ROOT_CAPTURE,
 	REF_ATTACH_DRIVER,
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
@@ -119,15 +118,9 @@ import {
 	NATIVE_READ_DRIVER,
 	activityInsertionEffectCreated,
 	MEMO_BAIL,
-	SIGNAL_BINDINGS_ENABLED,
-	EFFECT_HOOKS,
-	EFFECT_EVENT_UPDATES_USED,
-	EFFECT_EVENT_ACTIONS_USED,
-	CATCH_ARM_ENABLED,
 	PRESENTATION_HYDRATION_DRIVER,
 	ensureHydrationSuspense,
 	ensureHydrationSlots,
-	ROOT_SIGNAL_OPTIONS,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	TRANSITION_JOURNAL_BAG_WINDOW,
@@ -140,8 +133,17 @@ import {
 	closeJournalWindow,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
-	WARM_EVER,
 } from './drivers.js';
+import {
+	NON_ROOT_CAPTURE,
+	SIGNAL_BINDINGS_ENABLED,
+	EFFECT_HOOKS,
+	EFFECT_EVENT_UPDATES_USED,
+	EFFECT_EVENT_ACTIONS_USED,
+	CATCH_ARM_ENABLED,
+	ROOT_SIGNAL_OPTIONS,
+	WARM_EVER,
+} from '../capability-flags.js';
 import {
 	NATIVE_BLOCK_RETRIES,
 	signalRetryBoundary,
@@ -752,7 +754,9 @@ export function renderBlockInner(block: Block): true | undefined {
 	// to the old inputs, and a shifted call would otherwise take another call's
 	// thenable. An urgent pass over a queued transition reads committed cells and
 	// leaves the update queued, so it still replays.
-	const replayUpdate = ROOT_SUSPENSE && RESUME_REPLAY && block.pending && keepsTransition === null;
+	const replayUpdate = ROOT_SUSPENSE
+		? RESUME_REPLAY && block.pending && keepsTransition === null
+		: false;
 	if (replayUpdate) RESUME_REPLAY = false;
 	// Cascade coalescing: clear the queued flag now. A block dequeued by flush()
 	// gets re-rendered here; a block reached as a descendant of some OTHER queued
@@ -1164,7 +1168,8 @@ export function componentSlotLite<P>(
 		profileThrown = error;
 		throw error;
 	} finally {
-		if (adoptedOpen !== null) claimed = ensureHydrationSlots().endClaim(hydration!, outerClaim);
+		if (hydrating && adoptedOpen !== null)
+			claimed = ensureHydrationSlots().endClaim(hydration!, outerClaim);
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);

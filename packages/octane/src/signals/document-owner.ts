@@ -44,7 +44,9 @@ export function documentSignalOwner(container: Node): SignalOwnerIdentity {
 // to the browser. Only universal modules opt into it, so a server process that
 // evaluates client code still finds no owner without a request.
 let hostDocument = false;
-const HOST_DOCUMENT_OWNER: SignalOwnerIdentity = Object.freeze({ scopeKey: 'octane:document' });
+const HOST_DOCUMENT_OWNER: SignalOwnerIdentity = /* @__PURE__ */ Object.freeze({
+	scopeKey: 'octane:document',
+});
 
 /**
  * @internal Compiler capability for global signals without a rendering engine.

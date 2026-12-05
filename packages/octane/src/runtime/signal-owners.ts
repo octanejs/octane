@@ -9,18 +9,16 @@ import {
 	NATIVE_READ_DRIVER,
 	NATIVE_READ_PUBLICATIONS,
 	NATIVE_READ_WITNESSES,
-	COMMIT_WORK,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
-	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
 	ensureNativeReadPublications,
 	ensureNativeReadWitnesses,
 	ensureHydrationSuspense,
-	ROOT_SIGNAL_OPTIONS,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
+import { COMMIT_WORK, SIGNAL_BINDINGS_ENABLED, ROOT_SIGNAL_OPTIONS } from '../capability-flags.js';
 import { hydrating } from '../hydration-flag.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __normalizeBindingStyle } from '../dom-binding-styles.js';
