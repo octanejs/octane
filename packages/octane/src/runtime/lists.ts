@@ -217,7 +217,6 @@ function forBlockImpl<T>(
 	// The iterable expression can queue a self-update before this call starts.
 	// Do not mount or remove items from an output the owner will replay.
 	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
-	enableKeyedLists();
 	// SSR snapshots arbitrary iterable inputs before rendering any rows. Do the
 	// same before mutating the client slot: a throwing iterator must not leave a
 	// partly accepted list. Arrays keep their identity and allocate nothing here.
@@ -307,6 +306,7 @@ function forBlockImpl<T>(
 			}
 		}
 		if (!FOR_SLOTS_USED) enableForSlots();
+		if (!KEYED_LISTS_USED) enableKeyedLists();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
