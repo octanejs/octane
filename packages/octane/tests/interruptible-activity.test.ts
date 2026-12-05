@@ -3,6 +3,7 @@ import { act, createRoot, startTransition, type Root } from '../src/index.js';
 import {
 	FreshHiddenActivityApp,
 	InsideHiddenActivityApp,
+	NestedYieldThenOuterSuspendApp,
 	RevealActivityApp,
 	SameRootHiddenThenYieldApp,
 	SiblingHiddenActivitiesApp,
@@ -10,6 +11,7 @@ import {
 	YieldThenSuspendHiddenActivityApp,
 	type HiddenActivityMountControls,
 	type InsideHiddenActivityControls,
+	type NestedYieldOuterSuspendControls,
 	type RevealActivityControls,
 	type SameRootHiddenAndYieldControls,
 	type SiblingHiddenActivitiesControls,
@@ -631,5 +633,61 @@ describe('interruptible <Activity> transitions', () => {
 		for (const row of rows) {
 			expect(row.style.display).toBe('none');
 		}
+	});
+
+	it('preserves nested hidden <Activity> insertion effects for replay when an outer hidden <Activity> suspends after truncation', async () => {
+		let controls!: NestedYieldOuterSuspendControls;
+		let resolveTail!: (value: string) => void;
+		const promise = new Promise<string>((r) => (resolveTail = r));
+		const rendered: number[] = [];
+		const leadInsertions: string[] = [];
+		const rowInsertions: string[] = [];
+
+		const { container } = mount(NestedYieldThenOuterSuspendApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => rendered.push(id),
+			onLeadInsertion: (label) => leadInsertions.push(label),
+			onRowInsertion: (id, label) => rowInsertions.push(`${label}:${id}`),
+		});
+
+		controls.startMount('nested', promise);
+		await waitFor(
+			() =>
+				container.querySelector('#label')!.textContent === 'nested' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		const countAtSuspend = rendered.length;
+		expect(countAtSuspend).toBeGreaterThan(0);
+		expect(countAtSuspend).toBeLessThan(20);
+		expect(container.querySelector('#after')!.textContent).toBe('after:nested');
+		expect(leadInsertions).toEqual([]);
+		expect(rowInsertions).toEqual([]);
+
+		// Confirm nested yielded work was dropped and does not resume while outer is suspended.
+		for (let i = 0; i < 6; i++) await nextTask();
+		expect(rendered.length).toBe(countAtSuspend);
+		expect(leadInsertions).toEqual([]);
+		expect(rowInsertions).toEqual([]);
+
+		// Resolving the outer tail replays the nested lead insertion effect, completes all 20
+		// rows, and keeps every direct element hidden.
+		await act(async () => {
+			resolveTail('done');
+		});
+		const rows = Array.from(
+			container.querySelectorAll('#outer-nested-host li[data-id]'),
+		) as HTMLElement[];
+		expect(rows.length).toBe(20);
+		for (const row of rows) expect(row.style.display).toBe('none');
+		const lead = container.querySelector('#hidden-lead') as HTMLElement;
+		expect(lead.style.display).toBe('none');
+		const tail = container.querySelector('#outer-tail') as HTMLElement;
+		expect(tail.textContent).toBe('done');
+		expect(tail.style.display).toBe('none');
+		expect(leadInsertions).toEqual(['nested']);
+		expect(rowInsertions.length).toBe(20);
 	});
 });

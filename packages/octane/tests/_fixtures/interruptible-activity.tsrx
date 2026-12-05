@@ -474,3 +474,65 @@ export function SimpleVisibleRootApp(props: {
 	props.expose(setLabel);
 	<div id="other-root">{label as string}</div>
 }
+
+export interface NestedYieldOuterSuspendControls {
+	startMount: (label: string, promise: Promise<string>) => void;
+}
+
+/**
+ * Outer hidden <Activity> contains a nested hidden <Activity> whose lead insertion
+ * effect runs and whose @for yields in Slice 1, followed by a sibling that suspends
+ * synchronously in Slice 1 (triggering truncateSliceUnwind on the outer Activity).
+ */
+export function NestedYieldThenOuterSuspendApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: NestedYieldOuterSuspendControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onLeadInsertion?: ((label: string) => void) | undefined;
+	onRowInsertion?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [mounted, setMounted] = useState(false);
+	const [label, setLabel] = useState('init');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		startMount: (nextLabel: string, nextPromise: Promise<string>) => {
+			start(() => {
+				setMounted(true);
+				setLabel(nextLabel);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items = Array.from({ length: props.count }, (_, id) => ({ id, label }));
+
+	<section>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="label">{label as string}</span>
+		<ul id="outer-nested-host">
+			@if (mounted) {
+				<Activity mode="hidden">
+					<Activity mode="hidden">
+						<HiddenInsertionLead label={label} onInsertion={(l) => props.onLeadInsertion?.(l)} />
+						@for (const item of items; key item.id) {
+							<SlowActivityRow
+								id={item.id}
+								label={item.label}
+								workMs={props.workMs}
+								onRender={props.onRowRender}
+								onInsertion={props.onRowInsertion}
+							/>
+						}
+					</Activity>
+					@if (promise) {
+						<li id="outer-tail">{use(promise) as string}</li>
+					}
+				</Activity>
+			}
+		</ul>
+		<span id="after">{`after:${label}`}</span>
+	</section>
+}

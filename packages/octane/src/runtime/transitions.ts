@@ -929,12 +929,28 @@ export function checkSliceYield(): boolean {
 	return false;
 }
 
+let SLICE_DISCARDS: WeakMap<() => void, () => void> | null = null;
+
+function discardSliceTasks(tasks: Array<() => void>, from: number): void {
+	if (SLICE_DISCARDS !== null) {
+		for (let i = tasks.length - 1; i >= from; i--) {
+			const task = tasks[i];
+			const cleanup = SLICE_DISCARDS.get(task);
+			if (cleanup !== undefined) {
+				SLICE_DISCARDS.delete(task);
+				cleanup();
+			}
+		}
+	}
+	if (tasks.length > from) tasks.length = from;
+}
+
 export function sliceUnwindLength(): number {
 	return SLICE_UNWIND.length;
 }
 
 export function truncateSliceUnwind(mark: number): void {
-	if (SLICE_UNWIND.length > mark) SLICE_UNWIND.length = mark;
+	discardSliceTasks(SLICE_UNWIND, mark);
 }
 
 export function wrapSliceBoundary(
@@ -943,6 +959,7 @@ export function wrapSliceBoundary(
 	onExit: (() => void) | null,
 	onDone: (() => void) | null,
 	onThrow: (error: unknown) => void,
+	onDiscard?: (() => void) | null,
 ): void {
 	const boundaryWork: Array<() => void> = [];
 	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
@@ -965,8 +982,9 @@ export function wrapSliceBoundary(
 				}
 			} catch (error) {
 				threw = true;
-				SLICE_UNWIND.length = baseMark;
-				boundaryWork.length = 0;
+				SLICE_DISCARDS?.delete(resume);
+				discardSliceTasks(SLICE_UNWIND, baseMark);
+				discardSliceTasks(boundaryWork, 0);
 				inhibitSlice(1);
 				try {
 					onThrow(error);
@@ -980,12 +998,19 @@ export function wrapSliceBoundary(
 					(!ROOT_RENDER_TRANSACTION.aborted && ROOT_RENDER_TRANSACTION.holders === null))
 			) {
 				if (boundaryWork.length !== 0) SLICE_UNWIND.push(resume);
-				else onDone?.();
+				else {
+					SLICE_DISCARDS?.delete(resume);
+					onDone?.();
+				}
 			}
 		} finally {
 			onExit?.();
 		}
 	};
+	(SLICE_DISCARDS ??= new WeakMap()).set(resume, () => {
+		discardSliceTasks(boundaryWork, 0);
+		onDiscard?.();
+	});
 	SLICE_UNWIND.push(resume);
 }
 

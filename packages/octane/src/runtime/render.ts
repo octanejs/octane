@@ -2121,6 +2121,14 @@ function wrapVisibleTrySlice(
 				switchToCatch(state, error, true);
 			}
 		},
+		capture !== null
+			? () => {
+					if (!finished) {
+						finished = true;
+						discardOffscreenCapture(capture);
+					}
+				}
+			: null,
 	);
 }
 
@@ -3113,6 +3121,14 @@ function wrapHiddenActivitySlice(
 				throw propagated;
 			}
 			if (rehide) rehideActivityAfterDescendantRender(state);
+		},
+		() => {
+			finished = true;
+			if (capturedInsertions.length > 0 && !ROOT_RENDER_TRANSACTION?.aborted) {
+				for (let i = 0; i < capturedInsertions.length; i++)
+					insertionQueue.push(capturedInsertions[i]);
+				capturedInsertions.length = 0;
+			}
 		},
 	);
 }
