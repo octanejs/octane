@@ -15,6 +15,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
+	SLICE_YIELDED,
 	ensureHydrationSlots,
 } from './drivers.js';
 import { SIGNAL_RETRY_LOCATIONS, renderBlock } from './signal-owners.js';
@@ -267,6 +268,8 @@ function renderMarkerlessArm(
 	}
 	const before = pendingArmBefore(block, parent);
 	state.unfinalized = true;
+	const sliceInhibited = parent !== domParent && TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+	if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 	try {
 		if (scope === block) renderBlock(block);
 		else renderLiteArm(scope, body!, env);
@@ -276,6 +279,8 @@ function renderMarkerlessArm(
 		if (parent !== domParent)
 			releaseFrontierSentinel(scope, parent as DocumentFragment, end as Comment, after);
 		throw error;
+	} finally {
+		if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(-1);
 	}
 	finalizeMarkerlessBranch(state, parent, scope, marker, before, end, true);
 	if (parent !== domParent)
@@ -665,6 +670,7 @@ function swapBranchFrontier(
 			pending = true;
 		} else if (
 			suspended === null &&
+			!(TRANSITION_ROOT_DRIVER && SLICE_YIELDED) &&
 			content !== end &&
 			content === end.previousSibling &&
 			content!.nodeType === 1 &&
@@ -740,10 +746,15 @@ let SPARE_SENTINEL: Comment | null = null;
 
 /** Append an end sentinel to `frag`, reusing the spare one; its data is `data`. */
 export function frontierSentinel(frag: DocumentFragment, data: string): Comment {
-	let end = SPARE_SENTINEL;
-	SPARE_SENTINEL = null;
-	if (end === null) end = document.createComment(data);
-	else end.data = data;
+	let end: Comment | null;
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+		end = document.createComment(data);
+	} else {
+		end = SPARE_SENTINEL;
+		SPARE_SENTINEL = null;
+		if (end === null) end = document.createComment(data);
+		else end.data = data;
+	}
 	frag.appendChild(end);
 	return end;
 }
@@ -777,7 +788,6 @@ export function freshSlotEnd(
 	anchor: Node | null | undefined,
 ): Comment | null {
 	if (hydrating || !usesFrontier(parentBlock, domParent)) return null;
-	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(1);
 	return frontierSentinel(queueFrontier(parentBlock, domParent, anchor ?? null), '');
 }
 
@@ -787,7 +797,16 @@ export function settleFreshSlot(
 	end: Comment,
 	anchor: Node | null | undefined,
 ): void {
-	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.inhibit(-1);
+	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+		const before = anchor ?? null;
+		TRANSITION_ROOT_DRIVER.defer(() => {
+			if (parentScope.block.disposed) return;
+			const frag = end.parentNode;
+			if (frag !== null)
+				releaseFrontierSentinel(parentScope, frag as DocumentFragment, end, before);
+		});
+		return;
+	}
 	const frag = end.parentNode;
 	if (frag !== null)
 		releaseFrontierSentinel(parentScope, frag as DocumentFragment, end, anchor ?? null);

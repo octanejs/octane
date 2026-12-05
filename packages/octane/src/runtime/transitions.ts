@@ -28,7 +28,6 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
-	TRANSITION_JOURNAL_DEPTH,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	setSliceState,
@@ -149,6 +148,8 @@ export interface TransitionRootDriver {
 	defer: typeof deferSliceWork;
 	deferIfYielded: typeof deferBlockIfYielded;
 	inhibit: typeof inhibitSlice;
+	unwindMark: typeof sliceUnwindLength;
+	wrapBoundary: typeof wrapSliceBoundary;
 	hasPaused: typeof hasPausedTransitions;
 	preempt: typeof preemptPausedTransition;
 	preemptQueued: typeof preemptQueuedPausedTransitions;
@@ -908,17 +909,69 @@ export function inhibitSlice(delta: 1 | -1): void {
 export function checkSliceYield(): boolean {
 	if (!SLICE_ACTIVE) return false;
 	if (SLICE_YIELDED) return true;
-	if (
-		SLICE_INHIBIT > 0 ||
-		TRANSITION_JOURNAL_DEPTH > 1 ||
-		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
-	)
+	if (SLICE_INHIBIT > 0 || (WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true))
 		return false;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;
 	}
 	return false;
+}
+
+export function sliceUnwindLength(): number {
+	return SLICE_UNWIND.length;
+}
+
+export function wrapSliceBoundary(
+	mark: number,
+	onEnter: (() => void) | null,
+	onExit: (() => void) | null,
+	onDone: (() => void) | null,
+	onThrow: (error: unknown) => void,
+): void {
+	const boundaryWork: Array<() => void> = [];
+	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
+	const resume = (): void => {
+		onEnter?.();
+		try {
+			const baseMark = SLICE_UNWIND.length;
+			let threw = false;
+			try {
+				while (boundaryWork.length !== 0 && !SLICE_YIELDED) {
+					const task = boundaryWork.pop()!;
+					const subMark = SLICE_UNWIND.length;
+					task();
+					while (SLICE_UNWIND.length > subMark) boundaryWork.push(SLICE_UNWIND.pop()!);
+					if (
+						ROOT_RENDER_TRANSACTION !== null &&
+						(ROOT_RENDER_TRANSACTION.aborted || ROOT_RENDER_TRANSACTION.holders !== null)
+					)
+						break;
+				}
+			} catch (error) {
+				threw = true;
+				SLICE_UNWIND.length = baseMark;
+				boundaryWork.length = 0;
+				SLICE_INHIBIT++;
+				try {
+					onThrow(error);
+				} finally {
+					SLICE_INHIBIT--;
+				}
+			}
+			if (
+				!threw &&
+				(ROOT_RENDER_TRANSACTION === null ||
+					(!ROOT_RENDER_TRANSACTION.aborted && ROOT_RENDER_TRANSACTION.holders === null))
+			) {
+				if (boundaryWork.length !== 0) SLICE_UNWIND.push(resume);
+				else onDone?.();
+			}
+		} finally {
+			onExit?.();
+		}
+	};
+	SLICE_UNWIND.push(resume);
 }
 
 export function deferSliceWork(fn: () => void): void {

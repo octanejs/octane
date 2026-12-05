@@ -130,12 +130,16 @@ import {
 	ROOT_SIGNAL_OPTIONS,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	TRANSITION_JOURNAL_BAG_WINDOW,
+	OPS_CHECKPOINT,
 	ROOT_RENDER_ROLLBACK,
 	enterRootJournal,
 	exitRootJournal,
 	openJournalWindow,
+	reenterJournalWindow,
 	closeJournalWindow,
 	SLICE_ACTIVE,
+	SLICE_YIELDED,
 	WARM_EVER,
 } from './drivers.js';
 import {
@@ -1845,7 +1849,11 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		block.pendingDeferred = source.pendingDeferred;
 		invalidateRender(source, block);
 	}
+	const unwindMark =
+		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? TRANSITION_ROOT_DRIVER.unwindMark() : -1;
 	const journalCheckpoint = armTransitionJournal(state);
+	const bagWindow = journalCheckpoint >= 0 ? TRANSITION_JOURNAL_BAG_WINDOW : 0;
+	const opsCheckpoint = journalCheckpoint >= 0 ? OPS_CHECKPOINT : 0;
 	const previousCapture = WIP_CAPTURE;
 	// The window records into its enclosing capture and checkpoints it: success
 	// costs nothing, a drop truncates (dropCaptureWindow). Native reads still
@@ -1897,35 +1905,108 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
-			if (capture !== null || window !== null) {
-				refDetachQueue.splice(refDetachCheckpoint);
-				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-				if (window !== null) dropCaptureWindow(window);
-				else discardOffscreenCapture(capture);
-			}
-			if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
-			if (isSuspenseException(renderError)) {
-				if (state.propagateSuspense) throw renderError;
-				handleSuspense(state, renderError.thenable, block, journalCheckpoint);
-			} else {
-				// The catch arm replaces the body, so none of the work its render queued
-				// reaches the page: its bag writes, structure and resources (#2043).
-				// Hints it requested went in when it requested them, as React's do.
-				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
-				switchToCatch(state, renderError, true);
-			}
+			handleVisibleTryThrow(
+				state,
+				block,
+				capture,
+				window,
+				effectDeps,
+				refDetachCheckpoint,
+				transaction,
+				opsFrom,
+				retiredFrom,
+				journalCheckpoint,
+				renderError,
+				false,
+			);
+		} else if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			TRANSITION_ROOT_DRIVER.unwindMark() > unwindMark
+		) {
+			TRANSITION_ROOT_DRIVER.wrapBoundary(
+				unwindMark,
+				journalCheckpoint >= 0
+					? () => reenterJournalWindow(journalCheckpoint, bagWindow, opsCheckpoint)
+					: null,
+				journalCheckpoint >= 0 ? () => disarmTransitionJournal(journalCheckpoint) : null,
+				() => finishVisibleTry(state, capture),
+				(error) =>
+					handleVisibleTryThrow(
+						state,
+						block,
+						capture,
+						window,
+						effectDeps,
+						refDetachCheckpoint,
+						transaction,
+						opsFrom,
+						retiredFrom,
+						journalCheckpoint,
+						error,
+						true,
+					),
+			);
 		} else {
-			if (capture !== null) spliceOffscreenCapture(capture);
-			// Ready content supersedes the old wakeable. A render that skipped the
-			// batches this boundary holds is still the prior screen and keeps the hold.
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
-				releaseHeldTransition(state);
-				state.pendingThenable = null;
-			}
+			finishVisibleTry(state, capture);
 		}
 	} finally {
 		disarmTransitionJournal(journalCheckpoint);
+	}
+}
+
+function finishVisibleTry(state: TrySlot, capture: OffscreenCapture | null): void {
+	if (capture !== null) spliceOffscreenCapture(capture);
+	// Ready content supersedes the old wakeable. A render that skipped the
+	// batches this boundary holds is still the prior screen and keeps the hold.
+	if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+		releaseHeldTransition(state);
+		state.pendingThenable = null;
+	}
+}
+
+function handleVisibleTryThrow(
+	state: TrySlot,
+	block: Block,
+	capture: OffscreenCapture | null,
+	window: ReturnType<typeof openCaptureWindow> | null,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	refDetachCheckpoint: number,
+	transaction: RootRenderTransaction | null,
+	opsFrom: number,
+	retiredFrom: number,
+	journalCheckpoint: number,
+	error: unknown,
+	resumed: boolean,
+): void {
+	const suspense = isSuspenseException(error);
+	if (capture !== null || window !== null) {
+		if (!resumed || (suspense && !state.propagateSuspense)) {
+			if (refDetachQueue.length > refDetachCheckpoint) refDetachQueue.splice(refDetachCheckpoint);
+			if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+			if (window !== null) dropCaptureWindow(window);
+			else discardOffscreenCapture(capture);
+		}
+	}
+	if (isHostContextRequest(error) || isAdoptionControl(error)) throw error;
+	if (suspense) {
+		if (state.propagateSuspense) throw error;
+		handleSuspense(state, error.thenable, block, journalCheckpoint);
+	} else {
+		// The catch arm replaces the body, so none of the work its render queued
+		// reaches the page: its bag writes, structure and resources (#2043).
+		// Hints it requested went in when it requested them, as React's do.
+		// On a resumed slice, switchToCatchInner's dropBodyOps drops this body's
+		// ops without truncating sibling ops queued after the yield.
+		if (
+			!resumed &&
+			transaction !== null &&
+			transaction === ROOT_RENDER_TRANSACTION &&
+			!transaction.aborted
+		)
+			dropRootOps(transaction, opsFrom, retiredFrom);
+		switchToCatch(state, error, true);
 	}
 }
 
@@ -2288,6 +2369,8 @@ export function commitResumeInner(state: TrySlot): void {
 				const prevReplay = RESUME_REPLAY;
 				RESUME_REPLAY = true;
 				WIP_CAPTURE = resumeCapture;
+				const sliceInhibited = TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+				if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 				let didThrow = false;
 				let renderError: unknown = null;
 				let invalidNativeReads = false;
@@ -2309,6 +2392,7 @@ export function commitResumeInner(state: TrySlot): void {
 					didThrow = true;
 					renderError = err;
 				} finally {
+					if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(-1);
 					WIP_CAPTURE = previousCapture;
 					RESUME_REPLAY = prevReplay;
 					// A completed replay has nothing to undo, so close its window here

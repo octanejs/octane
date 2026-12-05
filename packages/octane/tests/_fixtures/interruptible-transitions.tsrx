@@ -1,6 +1,7 @@
 import {
 	memo,
 	startTransition,
+	use,
 	useDeferredValue,
 	useEffect,
 	useLayoutEffect,
@@ -255,4 +256,295 @@ export function UrgentPeerApp(props: {
 		props.onCommit(count);
 	}, null);
 	<output id="peer">{String(count)}</output>
+}
+
+interface SuspendableRowProps {
+	id: number;
+	label: string;
+	workMs: number;
+	suspendAt?: number | undefined;
+	promise?: Promise<string> | null | undefined;
+	onRender?: ((id: number, label: string) => void) | undefined;
+}
+
+function SuspendableRow(props: SuspendableRowProps) @{
+	burn(props.workMs);
+	let suffix = '';
+	if (props.suspendAt !== undefined && props.id === props.suspendAt && props.promise) {
+		suffix = `:${use(props.promise)}`;
+	}
+	props.onRender?.(props.id, props.label);
+	<li data-id={String(props.id)}>{`${props.label}:${props.id}${suffix}`}</li>
+}
+
+export interface SuspenseSliceControls {
+	setUrgent: (value: string) => void;
+	startQuery: (query: string, promise?: Promise<string> | null) => void;
+}
+
+export function SuspenseSlicedUpdateApp(props: {
+	count: number;
+	workMs: number;
+	suspendAt?: number | undefined;
+	expose: (controls: SuspenseSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [query, setQuery] = useState('init');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		setUrgent,
+		startQuery: (next: string, nextPromise: Promise<string> | null = null) => {
+			start(() => {
+				setQuery(next);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items =
+		query === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label: query }));
+
+	<section>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="query">{query as string}</span>
+		@try {
+			<ul data-list="suspense-rows">
+				@for (const item of items; key item.id) {
+					<SuspendableRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						suspendAt={props.suspendAt}
+						promise={promise}
+						onRender={props.onRowRender}
+					/>
+				}
+			</ul>
+		} @pending {
+			<p id="pending">loading</p>
+		}
+	</section>
+}
+
+function InsideSuspensePanel(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: SuspenseSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [query, setQuery] = useState('init');
+
+	props.expose({
+		setUrgent,
+		startQuery: (next: string) => {
+			start(() => setQuery(next));
+		},
+	});
+
+	const items =
+		query === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label: query }));
+
+	<div>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<ul data-list="inside-suspense">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</div>
+}
+
+export function InsideSuspenseTransitionApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: SuspenseSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	@try {
+		<InsideSuspensePanel
+			count={props.count}
+			workMs={props.workMs}
+			expose={props.expose}
+			onRowRender={props.onRowRender}
+		/>
+	} @pending {
+		<p id="pending">loading</p>
+	}
+}
+
+export function FreshSuspenseRouteApp(props: {
+	count: number;
+	workMs: number;
+	suspendAt?: number | undefined;
+	expose: (controls: SuspenseSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [tab, setTab] = useState('home');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		setUrgent,
+		startQuery: (next: string, nextPromise: Promise<string> | null = null) => {
+			start(() => {
+				setTab(next);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items = Array.from({ length: props.count }, (_, id) => ({ id, label: tab }));
+
+	<section>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="tab">{tab as string}</span>
+		@if (tab === 'home') {
+			<p id="home">home</p>
+		} @else {
+			@try {
+				<ul data-list="route-rows">
+					@for (const item of items; key item.id) {
+						<SuspendableRow
+							id={item.id}
+							label={item.label}
+							workMs={props.workMs}
+							suspendAt={props.suspendAt}
+							promise={promise}
+							onRender={props.onRowRender}
+						/>
+					}
+				</ul>
+			} @pending {
+				<p id="pending">loading-route</p>
+			}
+		}
+	</section>
+}
+
+export function OuterOriginErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	failAt: number;
+	expose: (trigger: (label: string) => void) => void;
+	onRowRender?: ((id: number) => void) | undefined;
+}) @{
+	const [label, setLabel] = useState('');
+	props.expose((next: string) => startTransition(() => setLabel(next)));
+	const items = label === '' ? [] : Array.from({ length: props.count }, (_, id) => ({ id, label }));
+
+	<section>
+		<span id="outer-label">{label as string}</span>
+		@try {
+			<SlowForList
+				items={items}
+				workMs={props.workMs}
+				failAt={props.failAt}
+				onRender={(id) => props.onRowRender?.(id)}
+			/>
+		} @catch (error) {
+			<p id="caught">{(error as Error).message}</p>
+		}
+		<span id="outer-sibling">{`after:${label}`}</span>
+	</section>
+}
+
+export function NestedSuspenseSliceApp(props: {
+	count: number;
+	workMs: number;
+	suspendAt?: number | undefined;
+	expose: (controls: SuspenseSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [query, setQuery] = useState('init');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		setUrgent,
+		startQuery: (next: string, nextPromise: Promise<string> | null = null) => {
+			start(() => {
+				setQuery(next);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items =
+		query === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label: query }));
+
+	<section>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="query">{query as string}</span>
+		@try {
+			<div data-outer="true">
+				<span id="outer-copy">{query as string}</span>
+				@try {
+					<ul data-list="nested-rows">
+						@for (const item of items; key item.id) {
+							<SuspendableRow
+								id={item.id}
+								label={item.label}
+								workMs={props.workMs}
+								suspendAt={props.suspendAt}
+								promise={promise}
+								onRender={props.onRowRender}
+							/>
+						}
+					</ul>
+				} @pending {
+					<p id="inner-pending">inner-loading</p>
+				}
+			</div>
+		} @pending {
+			<p id="outer-pending">outer-loading</p>
+		}
+	</section>
+}
+
+export function SuspenseWithCatchSiblingApp(props: {
+	count: number;
+	workMs: number;
+	failAt: number;
+	expose: (trigger: (label: string) => void) => void;
+}) @{
+	const [label, setLabel] = useState('init');
+	props.expose((next: string) => startTransition(() => setLabel(next)));
+	const items =
+		label === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label }));
+
+	<section>
+		<span id="before">{`before:${label}`}</span>
+		@try {
+			<SlowForList items={items} workMs={props.workMs} failAt={props.failAt} />
+		} @pending {
+			<p id="pending">loading</p>
+		} @catch (error) {
+			<p id="caught">{(error as Error).message}</p>
+		}
+		<span id="after">{`after:${label}`}</span>
+	</section>
 }
