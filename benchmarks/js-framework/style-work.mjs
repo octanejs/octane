@@ -224,7 +224,12 @@ try {
 			applyStyleProperty: operation.writes,
 			setStyleProperty: TSRX ? operation.writes : 0,
 			Row: ROWS,
-			renderBlockInner: TSRX ? 2001 : 3002,
+			// Row Block renders, plus the app's own. TSRX: one per row since #2008
+			// runs the proven hookless imported Row through a lite edge (a Scope, no
+			// Block), was two. JSX: since #2459 a keyed `items.map` of an imported
+			// component tag stays a descriptor array instead of a keyed for-loop, so
+			// an update renders two Blocks per row, was three; mount still renders three.
+			renderBlockInner: TSRX ? 1001 : operation.action === 'mount' ? 3002 : 2002,
 			styleSets: operation.writes,
 			styleRemoves: 0,
 			fontWeightWrites: operation.writes,

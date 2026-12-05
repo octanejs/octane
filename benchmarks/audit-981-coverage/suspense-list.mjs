@@ -196,9 +196,15 @@ try {
 						if (script.url === url + 'assets/list.mjs') {
 							for (const fn of script.functions) {
 								// esbuild may suffix a nested compiled body when its wrapper shares the name.
+								// Since #3282, lists.ts exports forBlock and reconcileKeyed as
+								// `focusEntry(forBlockImpl)` / `focusEntry(reconcileKeyedImpl)`.
+								// focusEntry returns its argument, so every call (exported or
+								// internal) runs the named Impl function: count it as the export.
 								const name = /^(?:RowImpl|AsyncCellImpl)\d*$/.test(fn.functionName)
 									? fn.functionName.replace(/\d+$/, '')
-									: fn.functionName;
+									: /^(?:forBlock|reconcileKeyed)Impl$/.test(fn.functionName)
+										? fn.functionName.slice(0, -'Impl'.length)
+										: fn.functionName;
 								if (Object.hasOwn(calls, name)) calls[name] += fn.ranges[0]?.count ?? 0;
 							}
 						}
