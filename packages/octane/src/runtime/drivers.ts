@@ -33,7 +33,6 @@ import type {
 	EffectEventCell,
 	Scope,
 	Block,
-	ComponentBody,
 	TransitionActionBatch,
 	RootRenderOwner,
 	RootRenderTransaction,
