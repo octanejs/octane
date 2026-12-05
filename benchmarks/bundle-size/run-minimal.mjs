@@ -467,6 +467,19 @@ const phase5fNonFormSpreadDeclarations = [
 	'consumeHydrationControl',
 	'installEarlyControlBridge',
 ];
+const phase5hDeferredHydrationDeclarations = [
+	'tryBlockCore',
+	'mountTry',
+	'handleSuspense',
+	'switchToCatch',
+	'suspenseRetryBatchForSubtree',
+	'findScheduledVisibilityOwner',
+	'renderVisibleTry',
+	'attemptHiddenReveal',
+	'createHydrationSuspense',
+	'createHydrateBoundaryBody',
+	'isSuspenseException',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -629,6 +642,7 @@ const featureControls = {
 			...commitWorkSlowPathDeclarations,
 			...phase5dCaptureDeclarations,
 			...phase5dVoidRootDeclarations,
+			'isSuspenseException',
 			'trackSignalRetryListKeys',
 			'createHydrationSlots',
 			'cursorIn',
@@ -701,7 +715,21 @@ const featureControls = {
 	// Only an entry that can drop a render installs its rollback; an error
 	// boundary, an uncaught error and a failed root replacement need none. A
 	// catch-only @try is an error boundary, so it ships no tryBlock either.
-	'suspense-transition': { dropped: [], kept: RENDER_ROLLBACK_NAMES },
+	'suspense-transition': {
+		dropped: [],
+		kept: [
+			...RENDER_ROLLBACK_NAMES,
+			'tryBlockCore',
+			'mountTry',
+			'handleSuspense',
+			'renderVisibleTry',
+			'attemptHiddenReveal',
+		],
+	},
+	'deferred-hydration': {
+		dropped: phase5hDeferredHydrationDeclarations,
+		kept: ['hydrateBoundaryRange', 'activateHydrateBoundary'],
+	},
 	'render-errors': {
 		dropped: [
 			...RENDER_ROLLBACK_NAMES,
@@ -919,6 +947,18 @@ const declarationSources = {
 	snapshotHydrationControl: 'hydration/control-capture.ts',
 	consumeHydrationControl: 'hydration/control-capture.ts',
 	installEarlyControlBridge: 'signals/early-values.ts',
+	tryBlockCore: 'runtime/suspense.ts',
+	mountTry: 'runtime/suspense.ts',
+	handleSuspense: 'runtime/suspense.ts',
+	switchToCatch: 'runtime/suspense.ts',
+	suspenseRetryBatchForSubtree: 'runtime/suspense.ts',
+	findScheduledVisibilityOwner: 'runtime/suspense.ts',
+	renderVisibleTry: 'runtime/render.ts',
+	attemptHiddenReveal: 'runtime/render.ts',
+	createHydrationSuspense: 'runtime/hydration.ts',
+	createHydrateBoundaryBody: 'runtime/hydrate-boundary.ts',
+	hydrateBoundaryRange: 'runtime/hydrate-boundary.ts',
+	activateHydrateBoundary: 'runtime/render.ts',
 	delegatedEventFlags: 'event-names.js',
 	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),

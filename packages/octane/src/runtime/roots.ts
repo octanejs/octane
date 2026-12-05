@@ -93,6 +93,7 @@ import {
 	installPresentationHydrationDriver,
 	ACTIVITY_SLOTS_USED,
 } from './drivers.js';
+import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { rootSignalInstanceKey, stampSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {
 	ownNativeAdoption,
@@ -139,12 +140,14 @@ import {
 	renderReturnedValue,
 	unmountBlock,
 } from './block.js';
-import { HYDRATE_NOTIFY_SLOT, findHydrateSeedSidecar } from './hydrate-boundary.js';
+import {
+	HYDRATE_NOTIFY_SLOT,
+	findHydrateSeedSidecar,
+	hydrateBoundaryRange,
+} from './hydrate-boundary.js';
 import {
 	EFFECT_RECONNECT_CONTEXT,
-	suspenseRetryBatchForSubtree,
 	type ErrorSlot,
-	tryBlockImpl,
 	type ScheduledVisibilityOwner,
 	findScheduledVisibilityOwner,
 	findSuspenseHiddenTry,
@@ -1300,7 +1303,8 @@ export function createIndependentHydrateActivator(
 		let notified = false;
 		const notify = (scope: Scope): void => {
 			if (notified || scope.block.disposed) return;
-			const retryBatch = suspenseRetryBatchForSubtree(scope.block);
+			const retryBatch =
+				HYDRATE_SUSPENSE_DRIVER !== null ? HYDRATE_SUSPENSE_DRIVER.retryBatch(scope.block) : null;
 			if (retryBatch !== null) {
 				// A pending arm can commit before the adopted primary. Keep the
 				// announcement and captured commands with the reveal, after its
@@ -1347,7 +1351,7 @@ export function createIndependentHydrateActivator(
 			// render directly under the island's `[prefix, 'root']` signal identity.
 			// Resolve it to that root key so it contributes no invocation segment.
 			stampSignalInstanceKey(scope, rootSignalInstanceKey(scope.block.idState));
-			tryBlockImpl(scope, 0, scope.block.parentNode, content, null, null, scope.block.endMarker);
+			hydrateBoundaryRange(scope, 0, scope.block.parentNode, content, null, scope.block.endMarker);
 		};
 		const adapter: ComponentBody = (_props, scope) => {
 			rootOwner = scope.block.idState.renderOwner;

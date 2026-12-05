@@ -1364,7 +1364,12 @@ export function enqueueEffect(
 export function activateHydrateBoundary(state: HydrateSlot): void {
 	if (state.start === null || state.end === null) return;
 	const block = state.block;
-	if (!state.serverPreserved || (block.slots[0] as TrySlot | undefined)?.__kind === 'trySlotSlot') {
+	const firstSlotKind = (block.slots[0] as { __kind?: string } | undefined)?.__kind;
+	if (
+		!state.serverPreserved ||
+		firstSlotKind === 'trySlotSlot' ||
+		firstSlotKind === 'plainHydrateRange'
+	) {
 		renderBlock(block);
 		return;
 	}
@@ -1418,7 +1423,7 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 		} finally {
 			claimed = hSlots.endClaim(hydration, outerClaim);
 		}
-		if (hydration.deferred !== null) claimDeferred(hydration);
+		if (ROOT_SUSPENSE && hydration.deferred !== null) claimDeferred(hydration);
 		drainHydrationRenderPhaseUpdates(block, true);
 		if (state.hydrated) {
 			settleTexts(hydration);
@@ -1434,7 +1439,7 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 			PRESENTATION_HYDRATION_DRIVER && PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(error);
 		if (
 			transaction !== null &&
-			(error instanceof DeferredHydrationSuspension || isPresentationMiss)
+			((ROOT_SUSPENSE && error instanceof DeferredHydrationSuspension) || isPresentationMiss)
 		)
 			dropRootOps(transaction, opsMark, retiredMark);
 		// Discard the attempt's uncommitted work before the enclosing error
@@ -1450,7 +1455,7 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 				return;
 			}
 			throw error;
-		} else if (error instanceof DeferredHydrationSuspension) restart = error;
+		} else if (ROOT_SUSPENSE && error instanceof DeferredHydrationSuspension) restart = error;
 		else if (error instanceof NativeAdoptionMiss) nativeRecovery = error;
 		else throw error;
 	} finally {
@@ -1461,7 +1466,7 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
 		state.props = props;
 		if (serverContexts !== null) block.$$ctxValues = null;
 	}
-	if (restart !== undefined) {
+	if (ROOT_SUSPENSE && restart !== undefined) {
 		// As a suspended Suspense arm does, the island keeps its server DOM, with
 		// nothing reported, and its retry adopts it afresh, seeding afresh too.
 		// Until then the attempt still owns the island: a parent render waits for
@@ -2219,7 +2224,7 @@ export function renderInitialSuspenseHydration(
 		}
 		finishQuery = firstAttempt && state.env !== undefined ? queryCapture?.(state.env) : undefined;
 		renderBlock(block);
-		if (hydration.deferred !== null) claimDeferred(hydration);
+		if (ROOT_SUSPENSE && hydration.deferred !== null) claimDeferred(hydration);
 		drainHydrationRenderPhaseUpdates(block, true);
 		settleTexts(hydration);
 		passSeeds(hydration, previousHydration);

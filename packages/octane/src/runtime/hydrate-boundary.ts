@@ -3,7 +3,7 @@
 // `<Hydrate when={...}>`: strategies, prefetch, interaction replay, streamed
 // boundaries and activation.
 
-import { createBlock, registerSlot, SLOT_FLAG_TEARDOWN } from './block.js';
+import { createBlock, registerSlot, SLOT_FLAG_TEARDOWN, unmountBlock } from './block.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { EPOCH_CELL } from '../context-epoch.js';
 import {
@@ -77,11 +77,7 @@ import {
 } from './use.js';
 import type { Context } from './context.js';
 import { CURSOR, isRendererHydrationStyle, type HydrationCapability } from './hydration.js';
-import {
-	findScheduledVisibilityOwner,
-	suspenseRetryBatchForSubtree,
-	tryBlockImpl,
-} from './suspense.js';
+import { enableHydrateSuspense } from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -99,6 +95,7 @@ import {
 	childrenAsBody,
 } from './component-slots.js';
 import { childSlot } from './child-slots.js';
+import { freshSlotEnd, settleFreshSlot } from './branches.js';
 import { forEachSubtreeChild } from './activity.js';
 import {
 	slotNext,
@@ -111,8 +108,13 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import { eventPathNode } from './events.js';
-import { enableHydrateDiscardTracking, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { rollbackEntry } from '../rollback-flag.js';
+import {
+	enableHydrateDiscardTracking,
+	ensureHydrationSlots,
+	ROOT_RENDER_ROLLBACK,
+} from './drivers.js';
+import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
+import { ROOT_SUSPENSE, rollbackEntry, rollbackOnlyEntry } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -428,16 +430,181 @@ function renderCompiledHydrateChild(state: HydrateSlot, scope: Scope, extra: unk
 
 const EMPTY_HYDRATE_PENDING: ComponentBody = () => undefined;
 
+interface PlainHydrateRangeSlot {
+	__kind: 'plainHydrateRange';
+	__flags: number;
+	__teardown: (state: PlainHydrateRangeSlot, detachDom: boolean) => void;
+	start: Comment;
+	end: Comment;
+	domParent: Node;
+	block: Block;
+	passthrough: boolean;
+}
+
+function teardownPlainHydrateRange(state: PlainHydrateRangeSlot, detachDom: boolean): void {
+	unmountBlock(state.block, detachDom);
+	if (detachDom && !state.passthrough) {
+		state.start.remove();
+		state.end.remove();
+	}
+}
+
+/**
+ * Render a Hydrate boundary's inner try/content range. Delegates to `tryBlockImpl`
+ * when any Suspense/Try/lazy/split/fallback capability is installed; otherwise
+ * claims/maintains the same server `<!--[-->…<!--]-->` range directly without
+ * retaining `suspense.ts`.
+ */
+export function hydrateBoundaryRange(
+	parentScope: Scope,
+	slotKey: number,
+	domParent: Node,
+	contentBody: ComponentBody,
+	pendingBody: ComponentBody | null,
+	anchor?: Node | null,
+): void {
+	if (HYDRATE_SUSPENSE_DRIVER !== null) {
+		HYDRATE_SUSPENSE_DRIVER.tryBlock(
+			parentScope,
+			slotKey,
+			domParent,
+			contentBody,
+			null,
+			pendingBody,
+			anchor,
+		);
+		return;
+	}
+	if (CURRENT_BLOCK?.pending && !CURRENT_BLOCK.crossRenderUpdate) return;
+	const parentBlock = parentScope.block;
+	let slot = parentScope.slots[slotKey] as PlainHydrateRangeSlot | undefined;
+	if (
+		slot === undefined &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
+	) {
+		const end = freshSlotEnd(parentBlock, domParent, anchor);
+		if (end !== null) {
+			try {
+				hydrateBoundaryRange(parentScope, slotKey, end.parentNode!, contentBody, pendingBody, end);
+				return;
+			} finally {
+				settleFreshSlot(parentScope, end, anchor);
+			}
+		}
+	}
+	if (slot === undefined) {
+		const hydration = hydrating ? CURSOR : null;
+		const passthrough = hydration?.passthroughRanges === true;
+		let start: Comment;
+		let end: Comment;
+		const open =
+			passthrough || hydration === null
+				? null
+				: ensureHydrationSlots().branchOpen(
+						hydration,
+						anchor ?? null,
+						domParent,
+						parentScope,
+						slotKey,
+					);
+		if (passthrough) {
+			start = document.createComment('passthrough-try');
+			end = document.createComment('/passthrough-try');
+		} else if (open !== null) {
+			start = open;
+			end = hydration!.close(open);
+		} else {
+			start = document.createComment('try');
+			end = document.createComment('/try');
+			domParent.insertBefore(start, anchor ?? null);
+			domParent.insertBefore(end, anchor ?? null);
+		}
+		const block = createBlock(
+			'control-flow',
+			parentBlock,
+			domParent,
+			start,
+			end,
+			contentBody,
+			undefined,
+		);
+		block.idState = parentBlock.idState;
+		if (hydrationStarted) block.exclusiveMarkers = true;
+		slot = {
+			__kind: 'plainHydrateRange',
+			__flags: SLOT_FLAG_TEARDOWN,
+			__teardown: teardownPlainHydrateRange,
+			start,
+			end,
+			domParent,
+			block,
+			passthrough,
+		};
+		parentScope.slots[slotKey] = slot;
+		registerSlot(parentScope, slot);
+		if (domParent.nodeType === 11) noteFrontierMember(domParent, slot);
+		if (open !== null) {
+			hydration!.node = getNextSibling(open);
+			renderBlock(block);
+			ensureHydrationSlots().parkPast(hydration!, end, parentScope);
+		} else {
+			renderBlock(block);
+		}
+		return;
+	}
+	slot.block.body = contentBody;
+	renderBlock(slot.block);
+}
+
+function attachHydrateContentSignalOwner(contentBody: ComponentBody, get: () => unknown): void {
+	Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, { get });
+}
+
 function hydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 	return createHydrateBoundaryBody(state, renderHydrateChild, (_props, scope) => {
 		childSlot(scope, 0, scope.block.parentNode, state.props.fallback, scope.block.endMarker);
 	});
 }
 
-function compiledHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
+function splitHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 	// Keep a real empty pending arm: null would propagate suspension and change
 	// the try block's ownership, transition swap and scheduled visibility policy.
 	return createHydrateBoundaryBody(state, renderCompiledHydrateChild, EMPTY_HYDRATE_PENDING);
+}
+
+function compiledHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
+	const contentBody: ComponentBody = (_props, scope, extra) => {
+		try {
+			(state.props.children as ComponentBody)(undefined, scope, extra);
+		} catch (error) {
+			if (
+				ROOT_SUSPENSE &&
+				hydrating &&
+				state.serverPreserved &&
+				!state.hydrated &&
+				isSuspenseException(error)
+			)
+				throw new DeferredHydrationSuspension(error.thenable);
+			throw error;
+		}
+		state.hydrated = true;
+		useEffect(notifyHydrateBoundary as EffectFn, [state, scope], HYDRATE_NOTIFY_SLOT);
+	};
+	attachHydrateContentSignalOwner(
+		contentBody,
+		() => (state.props.children as any)?.[CHILDREN_SIGNAL_OWNER],
+	);
+	return (_props, scope) => {
+		hydrateBoundaryRange(
+			scope,
+			0,
+			scope.block.parentNode,
+			contentBody,
+			EMPTY_HYDRATE_PENDING,
+			scope.block.endMarker,
+		);
+	};
 }
 
 function createHydrateBoundaryBody(
@@ -445,6 +612,7 @@ function createHydrateBoundaryBody(
 	renderChild: typeof renderHydrateChild,
 	pendingBody: ComponentBody,
 ): ComponentBody {
+	enableHydrateSuspense();
 	let waitingForFirstModule =
 		pendingBody === EMPTY_HYDRATE_PENDING &&
 		!state.serverPreserved &&
@@ -473,7 +641,13 @@ function createHydrateBoundaryBody(
 			// drops its attempt, never mounting a fallback over it, and the island
 			// adopts its server DOM afresh once the wakeable settles, as a
 			// suspended Suspense arm does (activateHydrateBoundary).
-			if (hydrating && state.serverPreserved && !state.hydrated && isSuspenseException(error))
+			if (
+				ROOT_SUSPENSE &&
+				hydrating &&
+				state.serverPreserved &&
+				!state.hydrated &&
+				isSuspenseException(error)
+			)
 				throw new DeferredHydrationSuspension(error.thenable);
 			throw error;
 		}
@@ -485,12 +659,11 @@ function createHydrateBoundaryBody(
 	// that authored them (see markChildrenBlock), so the body's signal owner links
 	// to that template's owner once created (see scopeSignalOwner). A split
 	// boundary's children are written between its tags: that template renders it.
-	Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, {
-		get: () =>
-			state.props.__load === undefined
-				? (state.props.children as any)?.[CHILDREN_SIGNAL_OWNER]
-				: scopeSignalOwner(state.parentBlock.signalInstanceParent),
-	});
+	attachHydrateContentSignalOwner(contentBody, () =>
+		state.props.__load === undefined
+			? (state.props.children as any)?.[CHILDREN_SIGNAL_OWNER]
+			: scopeSignalOwner(state.parentBlock.signalInstanceParent),
+	);
 	return (_props, scope) => {
 		if (
 			waitingForFirstModule &&
@@ -513,17 +686,16 @@ function createHydrateBoundaryBody(
 				!slot.transitionHeld &&
 				slot.tryBlock?.inactive &&
 				!slot.tryBlock.disposed &&
-				findScheduledVisibilityOwner(scope.block, true, 'urgent') === null &&
-				suspenseRetryBatchForSubtree(scope.block) === null
+				HYDRATE_SUSPENSE_DRIVER!.visibilityOwner(scope.block, true, 'urgent') === null &&
+				HYDRATE_SUSPENSE_DRIVER!.retryBatch(scope.block) === null
 			)
 				return;
 		}
-		tryBlockImpl(
+		hydrateBoundaryRange(
 			scope,
 			0,
 			scope.block.parentNode,
 			contentBody,
-			null,
 			pendingBody,
 			scope.block.endMarker,
 		);
@@ -1320,7 +1492,8 @@ function restoreHydrateRange(state: HydrateSlot): void {
 
 function notifyHydrateBoundary(state: HydrateSlot, scope: Scope): void {
 	if (state.block.disposed || state.didNotify || !state.hydrated) return;
-	const retryBatch = suspenseRetryBatchForSubtree(state.block);
+	const retryBatch =
+		HYDRATE_SUSPENSE_DRIVER !== null ? HYDRATE_SUSPENSE_DRIVER.retryBatch(state.block) : null;
 	if (retryBatch !== null) {
 		// A client fallback can finish adoption before its already-ready primary
 		// commits. Replaying captured intent now would dispatch into that fallback
@@ -1483,9 +1656,14 @@ export const Hydrate: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntr
 	/* @__PURE__ */ initializeHydrateComponent(hydrateBoundaryBody),
 );
 
-/** Compiler-owned template children with no authored fallback; never a descriptor entry point. */
-export const __HydrateCompiled: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
+/** Compiler-owned inline template children with no authored fallback or split chunk loader. */
+export const __HydrateCompiled: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackOnlyEntry(
 	/* @__PURE__ */ initializeHydrateComponent(compiledHydrateBoundaryBody),
+);
+
+/** Compiler-owned code-split template children with no authored fallback (`__load` suspends). */
+export const __HydrateSplit: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
+	/* @__PURE__ */ initializeHydrateComponent(splitHydrateBoundaryBody),
 );
 
 /**
@@ -1517,6 +1695,6 @@ function initializeIndependentHydrateComponent(): InternalHydrateComponent {
 	return hydrate as InternalHydrateComponent;
 }
 
-export const __HydrateIndependent: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackEntry(
+export const __HydrateIndependent: ComponentBody<HydrateProps> = /* @__PURE__ */ rollbackOnlyEntry(
 	/* @__PURE__ */ initializeIndependentHydrateComponent(),
 );

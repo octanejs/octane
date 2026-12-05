@@ -312,6 +312,18 @@ const PHASE5G_OPTIONAL_DECLARATIONS = [
 	{ name: 'mountFragmentRef', source: 'runtime/refs.ts' },
 	{ name: 'enableDescriptorCapabilities', source: 'runtime/elements.ts' },
 ];
+const PHASE5H_OPTIONAL_DECLARATIONS = [
+	{ name: 'tryBlockCore', source: 'runtime/suspense.ts' },
+	{ name: 'mountTry', source: 'runtime/suspense.ts' },
+	{ name: 'handleSuspense', source: 'runtime/suspense.ts' },
+	{ name: 'switchToCatch', source: 'runtime/suspense.ts' },
+	{ name: 'suspenseRetryBatchForSubtree', source: 'runtime/suspense.ts' },
+	{ name: 'findScheduledVisibilityOwner', source: 'runtime/suspense.ts' },
+	{ name: 'renderVisibleTry', source: 'runtime/render.ts' },
+	{ name: 'attemptHiddenReveal', source: 'runtime/render.ts' },
+	{ name: 'createHydrateBoundaryBody', source: 'runtime/hydrate-boundary.ts' },
+	{ name: 'hydrateBoundaryRange', source: 'runtime/hydrate-boundary.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -347,6 +359,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5E_OPTIONAL_DECLARATIONS,
 		...PHASE5F_OPTIONAL_DECLARATIONS,
 		...PHASE5G_OPTIONAL_DECLARATIONS,
+		...PHASE5H_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -4243,5 +4256,100 @@ export function run(container: HTMLElement) {
 		expect(escapeRetained.has('enableDescriptorCapabilities')).toBe(true);
 		expect(escapeRetained.has('setFormAction')).toBe(true);
 		expect(escapeRetained.has('setInputProps')).toBe(true);
+	});
+
+	it('drops Suspense and tryBlock from Suspense-free inline Hydrate bundles while retaining them for Suspense and Hydrate fallback', async () => {
+		const { retained: plainHydrateRetained, chunk: plainHydrateChunk } = await buildApp(
+			`import { flushSync, Hydrate, hydrateRoot, useState } from 'octane';
+import { initializeHydrationEventCapture, interaction } from 'octane/hydration';
+function DeferredButton(props) @{
+	const [label, setLabel] = useState('dormant');
+	<button id="phase5h-btn" onClick={() => { props.onActivate(); setLabel('active'); }}>{label as string}</button>
+}
+function App(props) @{
+	<main>
+		<Hydrate when={interaction()} split={false}>
+			<DeferredButton onActivate={props.onActivate} />
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="interaction" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><button id="phase5h-btn">dormant</button><!--]--><!--]--><!--]--></div><!--]--></main>';
+	let clicks = 0;
+	const button = container.querySelector('#phase5h-btn');
+	initializeHydrationEventCapture(container.ownerDocument);
+	button.click();
+	const root = hydrateRoot(container, App, { onActivate: () => { clicks++; } });
+	flushSync(() => {});
+	await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+	const result = {
+		adopted: container.querySelector('#phase5h-btn') === button,
+		after: button.textContent,
+		clicks,
+	};
+	root.unmount();
+	return result;
+}`,
+		);
+		expect(await run(plainHydrateChunk)).toEqual({ adopted: true, after: 'active', clicks: 1 });
+		expect(plainHydrateRetained.has('hydrateBoundaryRange')).toBe(true);
+		for (const name of [
+			'tryBlockCore',
+			'mountTry',
+			'handleSuspense',
+			'switchToCatch',
+			'suspenseRetryBatchForSubtree',
+			'findScheduledVisibilityOwner',
+			'renderVisibleTry',
+			'attemptHiddenReveal',
+			'createHydrationSuspense',
+			'createHydrateBoundaryBody',
+			'isSuspenseException',
+		]) {
+			expect(
+				plainHydrateRetained.has(name),
+				`Suspense-free inline Hydrate should drop ${name}`,
+			).toBe(false);
+		}
+
+		// Inline Hydrate combined with Suspense (or public Hydrate with fallback)
+		// installs the Suspense driver and handles suspension/reveal end to end.
+		const { retained: suspenseHydrateRetained, chunk: suspenseHydrateChunk } = await buildApp(
+			`import { flushSync, Hydrate, Suspense, createRoot, use } from 'octane';
+import { load } from 'octane/hydration';
+function AsyncLabel(props) @{
+	const text = use(props.pending);
+	<span id="phase5h-ready">{text as string}</span>
+}
+function App(props) @{
+	<Hydrate when={load()} split={false} fallback={<em id="phase5h-fb">loading</em>}>
+		<Suspense fallback={<em id="phase5h-inner-fb">inner</em>}>
+			<AsyncLabel pending={props.pending} />
+		</Suspense>
+	</Hydrate>
+}
+export async function run(container) {
+	let release;
+	const pending = new Promise((resolve) => { release = resolve; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { pending }));
+		const whilePending = container.textContent;
+		release('hydrated');
+		await pending;
+		for (let i = 0; i < 50 && container.querySelector('#phase5h-inner-fb') !== null; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return { whilePending, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(suspenseHydrateChunk)).toEqual({ whilePending: 'inner', after: 'hydrated' });
+		expect(suspenseHydrateRetained.has('tryBlockCore')).toBe(true);
+		expect(suspenseHydrateRetained.has('mountTry')).toBe(true);
+		expect(suspenseHydrateRetained.has('handleSuspense')).toBe(true);
 	});
 });

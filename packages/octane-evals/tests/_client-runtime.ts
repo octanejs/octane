@@ -91,6 +91,7 @@ export {
 // `octane/internal/client`; compiled submissions still import them.
 export {
 	__HydrateCompiled,
+	__HydrateSplit,
 	__HydrateIndependent,
 	TsrxErrorBoundary,
 	__runOnCatch,
