@@ -40,12 +40,20 @@ counter contract, now reachable through the unified CLI and ratio system.
 
 | Operation | JSX `setStyle` | TSRX `setStyle` | JSX `renderBlockInner` | TSRX `renderBlockInner` | Native style writes, both |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Mount 1,000 | 1,000 | 0 | 3,002 | 2,001 | 1,000 |
-| Select one | 1,000 | 0 | 3,002 | 2,001 | 1 |
-| Select another | 1,000 | 0 | 3,002 | 2,001 | 2 |
-| Unrelated label update | 1,000 | 0 | 3,002 | 2,001 | 0 |
+| Mount 1,000 | 1,000 | 0 | 3,002 | 1,001 | 1,000 |
+| Select one | 1,000 | 0 | 2,002 | 1,001 | 1 |
+| Select another | 1,000 | 0 | 2,002 | 1,001 | 2 |
+| Unrelated label update | 1,000 | 0 | 2,002 | 1,001 | 0 |
 
-All operations retain zero style removals. The adapter reports additional
+TSRX renders one Block per row since #2008 ran the proven hookless imported
+`Row` through a lite edge (it was two). JSX updates render two Blocks per row
+since #2459 kept a keyed `items.map` of an imported component tag as a
+descriptor array (the de-opt list) instead of a keyed loop (it was three).
+Mounting a row renders three: the list item (`deoptItemBody`), the `Row`
+component under its child slot, and the single-root fragment `Row` returns. An
+update skips the item Block, because `updateDeoptComponent` re-renders the
+`Row` Block directly. Style work is unchanged. All operations retain zero style
+removals. The adapter reports additional
 `applyStyleValue`, `applyStyleProperty`, `setStyleProperty`, row-body and named
 CSS-property counts from the original driver. The 32 new ratios cover the four
 columns of work represented by `setStyle`, `renderBlockInner`, `styleSets`, and
@@ -90,6 +98,15 @@ or absent probe from silently satisfying zero-work ratios.
 | Unrelated heading update | 0 | 1 | 0 | 0 | 0 | 0 |
 | Reverse settled rows | 0 | 1 | 0 | 0 | 1 | 1 |
 | Unmount | 0 | 0 | 0 | 0 | 0 | 0 |
+
+`reconcileKeyed` counts logical reconciliations. Since #2528, in a bundle that
+can suspend, its first entry calls the row-suspension collector `collectRows`,
+which re-enters it once to reconcile; the collector subtracts `collectRows`
+entries from `reconcileKeyed` entries and asserts there are no more hops than
+entries, so a second real reconciliation still counts. Since #3282 the exports
+`forBlock` and `reconcileKeyed` are `focusEntry(forBlockImpl)` and
+`focusEntry(reconcileKeyedImpl)`; `focusEntry` returns its argument, so the
+collector counts the `Impl` entries under the export names.
 
 The 36 ratios bound these entries per positive 64-row reference. Zero
 `createBlock` calls means this helper was not reached; it is not an allocation

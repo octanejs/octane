@@ -191,17 +191,35 @@ try {
 				);
 				const calls = Object.fromEntries(metrics.map((name) => [name, 0]));
 				if (instrumented) {
+					// Internal probe, not a reported metric: entries of the #2528
+					// row-suspension trampoline (see the reconcileKeyed fold below).
+					let collectRows = 0;
 					const coverage = await cdp.send('Profiler.takePreciseCoverage');
 					for (const script of coverage.result)
 						if (script.url === url + 'assets/list.mjs') {
 							for (const fn of script.functions) {
-								// esbuild may suffix a nested compiled body when its wrapper shares the name.
-								const name = /^(?:RowImpl|AsyncCellImpl)\d*$/.test(fn.functionName)
-									? fn.functionName.replace(/\d+$/, '')
-									: fn.functionName;
-								if (Object.hasOwn(calls, name)) calls[name] += fn.ranges[0]?.count ?? 0;
+								// esbuild may suffix a nested compiled body when its wrapper shares
+								// the name. Since #3282, lists.ts exports forBlock and reconcileKeyed
+								// as `focusEntry(forBlockImpl)` / `focusEntry(reconcileKeyedImpl)`;
+								// focusEntry returns its argument, so every call runs the Impl.
+								const name =
+									/^(RowImpl|AsyncCellImpl)\d*$/.exec(fn.functionName)?.[1] ??
+									/^(forBlock|reconcileKeyed)Impl\d*$/.exec(fn.functionName)?.[1] ??
+									fn.functionName;
+								const entries = fn.ranges[0]?.count ?? 0;
+								if (/^collectRows\d*$/.test(fn.functionName)) collectRows += entries;
+								else if (Object.hasOwn(calls, name)) calls[name] += entries;
 							}
 						}
+					// Since #2528, in a bundle that can suspend, reconcileKeyed's first
+					// entry calls collectRows, which re-enters reconcileKeyed once to do
+					// the reconciliation. Report logical reconciliations: entries minus
+					// trampoline hops. A build before #2528 has no collectRows.
+					assert(
+						collectRows <= calls.reconcileKeyed,
+						`${phase}: each collectRows hop re-enters reconcileKeyed`,
+					);
+					calls.reconcileKeyed -= collectRows;
 				}
 				const semantic = await page.evaluate(
 					({ phase, rows, ready }) => {
