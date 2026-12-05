@@ -27369,10 +27369,7 @@ function descriptorTagKind(ctx, nameNode, componentTag) {
 // it; public factories install every capability themselves. A host tag's
 // factory installs the host renderer itself; a tag that may resolve to a host
 // string at runtime installs it here, so component-only modules never name it.
-function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
-	if (ctx.mode === 'server') return; // the server renders descriptors without installers
-	const kind = descriptorTagKind(ctx, nameNode, componentTag);
-	if (kind === 'dynamic') addDescriptorCapability(ctx, 'enableHostDescriptors');
+function classifyHostPropCapabilities(ctx, kind, hostTag, attrs) {
 	let spread = false;
 	let action = false;
 	let controlAttr = false;
@@ -27395,8 +27392,6 @@ function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
 		}
 	}
 	if (!spread && !action && !controlAttr && !autoFocusAttr && !ref) return;
-	if (kind === 'component') return; // props reach a component, never a host or Fragment
-	const hostTag = kind === 'host' ? (nameNode?.name ?? null) : null;
 	if (
 		kind !== 'fragment' &&
 		(action || spread) &&
@@ -27419,8 +27414,17 @@ function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
 			hostTag === 'select')
 	)
 		addDescriptorCapability(ctx, 'enableAutoFocusAttr');
-	if (kind !== 'host' && (ref || spread))
+	if (kind !== 'host' && kind !== 'componentSlot' && (ref || spread))
 		addDescriptorCapability(ctx, 'enableDescriptorFragmentRefs');
+}
+
+function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
+	if (ctx.mode === 'server') return; // the server renders descriptors without installers
+	const kind = descriptorTagKind(ctx, nameNode, componentTag);
+	if (kind === 'dynamic') addDescriptorCapability(ctx, 'enableHostDescriptors');
+	if (kind === 'component') return; // props reach a component, never a host or Fragment
+	const hostTag = kind === 'host' ? (nameNode?.name ?? null) : null;
+	classifyHostPropCapabilities(ctx, kind, hostTag, attrs);
 }
 
 function addDescriptorCapability(ctx, installer) {
@@ -38950,6 +38954,25 @@ function makeCompCall(
 		ctx.importedComponentBindings?.has(compName) &&
 		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
 
+	const isLite = node._octaneBindingSite ? false : liteEligible;
+	const functionComponent =
+		!voidComponent && isFunctionComponentTag(node.openingElement?.name ?? node.id, ctx);
+	// A non-void, non-function, non-lite componentSlot can resolve to a host
+	// string at runtime (hostStringTagBody -> setHostProps). Install any form
+	// action, controlled-form attribute, or autoFocus capability its props can
+	// select so polymorphic tags (`<Tag value=... />`, `<Tag action=... />`,
+	// `<Tag {...props} />`) keep full host semantics without pulling those
+	// capabilities into apps whose dynamic slots carry no form props.
+	if (
+		ctx.mode !== 'server' &&
+		!staticFragmentRenderer &&
+		!voidComponent &&
+		!functionComponent &&
+		!isLite
+	) {
+		classifyHostPropCapabilities(ctx, 'componentSlot', null, attrs);
+	}
+
 	return {
 		id,
 		invocationSite,
@@ -38964,7 +38987,7 @@ function makeCompCall(
 		hostPath: null,
 		keyExpr,
 		bindingSite: node._octaneBindingSite,
-		liteEligible: node._octaneBindingSite ? false : liteEligible,
+		liteEligible: isLite,
 		anchorlessAppendSafe,
 		autoMemoDeps,
 		autoMemoDepNodes,
@@ -38973,8 +38996,7 @@ function makeCompCall(
 		autoMemoLite: node._octaneBindingSite ? false : autoMemoLite,
 		autoMemoPublicationWitnesses,
 		voidComponent,
-		functionComponent:
-			!voidComponent && isFunctionComponentTag(node.openingElement?.name ?? node.id, ctx),
+		functionComponent,
 		singleRoot: node._octaneBindingSite ? false : singleRoot,
 		maybeSingleRoot: node._octaneBindingSite ? false : maybeSingleRoot,
 		loc: devLoc(ctx, node),

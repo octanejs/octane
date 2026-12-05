@@ -3942,4 +3942,109 @@ export function run(container) {
 		expect(ctrlDescRetained.has('setAutoFocus')).toBe(true);
 		expect(ctrlDescRetained.has('handleFormSubmit')).toBe(false);
 	});
+
+	it('installs form, control, and autoFocus capabilities for polymorphic dynamic string tags only when props can select them', async () => {
+		// 1. A dynamic componentSlot tag with only non-form props drops form actions,
+		// controlled-form attrs, and autoFocus even though hostStringTagBody is kept.
+		const { retained: plainDynamicRetained, chunk: plainDynamicChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Poly(props) @{
+	const Tag = props.as;
+	<Tag className="badge">{props.label}</Tag>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Poly, { as: 'span', label: 'ok' }));
+		return [container.firstElementChild?.localName, container.firstElementChild?.className, container.textContent];
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(plainDynamicChunk)).toEqual(['span', 'badge', 'ok']);
+		for (const name of [
+			'setFormAction',
+			'handleFormSubmit',
+			'setFormControlAttr',
+			'setAutoFocus',
+		]) {
+			expect(plainDynamicRetained.has(name), `non-form dynamic tag should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 2. Polymorphic dynamic string tags resolving to form, textarea, select,
+		// button, and input retain and execute function actions, controlled value
+		// restoration, and autoFocus (both direct props and spread props).
+		const { retained: formDynamicRetained, chunk: formDynamicChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+const submitted = [];
+function PolyForm(props) @{
+	const FormTag = props.formTag;
+	const TextareaTag = props.textareaTag;
+	const SelectTag = props.selectTag;
+	const ButtonTag = props.buttonTag;
+	const InputTag = props.inputTag;
+	<FormTag action={props.onAction}>
+		<TextareaTag name="note" value="pinned-note" onInput={() => {}} />
+		<SelectTag name="plan" value="pro" onChange={() => {}}>
+			<option value="free">{'Free'}</option>
+			<option value="pro">{'Pro'}</option>
+		</SelectTag>
+		<InputTag {...props.inputProps} />
+		<ButtonTag type="submit" autoFocus>{'Go'}</ButtonTag>
+	</FormTag>
+}
+export function run(container) {
+	submitted.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(PolyForm, {
+			formTag: 'form',
+			textareaTag: 'textarea',
+			selectTag: 'select',
+			buttonTag: 'button',
+			inputTag: 'input',
+			onAction: (fd) => submitted.push([fd.get('note'), fd.get('plan'), fd.get('alias')]),
+			inputProps: { name: 'alias', value: 'ada', onInput: () => {} },
+		}));
+		const textarea = container.querySelector('textarea');
+		const select = container.querySelector('select');
+		const input = container.querySelector('input');
+		const button = container.querySelector('button');
+		const focused = document.activeElement === button;
+		textarea.value = 'edited';
+		textarea.dispatchEvent(new Event('input', { bubbles: true }));
+		select.value = 'free';
+		select.dispatchEvent(new Event('change', { bubbles: true }));
+		input.value = 'grace';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		const ev = new Event('submit', { bubbles: true, cancelable: true });
+		container.querySelector('form').dispatchEvent(ev);
+		return {
+			focused,
+			textareaRestored: textarea.value,
+			selectRestored: select.value,
+			inputRestored: input.value,
+			prevented: ev.defaultPrevented,
+			submitted: [...submitted],
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(formDynamicChunk)).toEqual({
+			focused: true,
+			textareaRestored: 'pinned-note',
+			selectRestored: 'pro',
+			inputRestored: 'ada',
+			prevented: true,
+			submitted: [['pinned-note', 'pro', 'ada']],
+		});
+		expect(formDynamicRetained.has('setFormAction')).toBe(true);
+		expect(formDynamicRetained.has('setFormControlAttr')).toBe(true);
+		expect(formDynamicRetained.has('setAutoFocus')).toBe(true);
+	});
 });
