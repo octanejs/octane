@@ -1437,6 +1437,218 @@ describe('octane/data in a SharedWorker', () => {
 		expect(server.log).toEqual(['list']);
 	});
 
+	/** A synchronous adapter lets the tab act during a reply. */
+	function writeTab(owner: DataOwner, account = 'ada', paused = false) {
+		let onDelivery: (() => void) | undefined;
+		let receive!: (event: { data: unknown }) => void;
+		let deliver!: typeof receive;
+		let fail: 'once' | 'always' | undefined;
+		let held: unknown[] | undefined = paused ? [] : undefined;
+		let buffered: (() => void) | undefined;
+		owner.connect({
+			addEventListener: (_, listener) => {
+				receive = listener;
+			},
+			postMessage(data) {
+				if (fail) {
+					if (fail === 'once') fail = undefined;
+					throw new Error('delivery failed');
+				}
+				const after = onDelivery;
+				onDelivery = undefined;
+				deliver({ data: structuredClone(data) });
+				after?.();
+			},
+		});
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: OwnerPort = {
+					addEventListener: (_, listener) => {
+						deliver = listener;
+					},
+					postMessage(data) {
+						if (held) {
+							held.push(data);
+							buffered?.();
+						} else receive({ data });
+					},
+				};
+			},
+		);
+		const store = createReplica(sharedOwner(account), replicaOptions);
+		closers.push(() => void store.dispose());
+		function release() {
+			const messages = held;
+			held = undefined;
+			buffered = undefined;
+			for (const data of messages ?? []) receive({ data });
+		}
+		return {
+			store,
+			release,
+			setDeliveryFailure(mode: 'once' | 'always' | undefined) {
+				fail = mode;
+			},
+			afterNextDelivery(callback: () => void) {
+				onDelivery = callback;
+			},
+			hold() {
+				held = [];
+				return new Promise<void>((resolve) => {
+					buffered = resolve;
+				});
+			},
+		};
+	}
+
+	it('announces nested writes to observing tabs in the same order', async () => {
+		const server = createServer();
+		const owner = createDataOwner({
+			async transport(request, signal) {
+				const reply = await server.transport(request, signal);
+				if (request.kind === 'write') throw new Error('reply lost');
+				return reply;
+			},
+		});
+		const first = writeTab(owner);
+		const second = writeTab(owner);
+		const one = await observed(first.store.read(todos));
+		const two = await observed(second.store.read(todos));
+		const writer = writeTab(owner);
+		const other = writeTab(owner);
+		await observed(writer.store.read(todos));
+		await observed(other.store.read(todos));
+		const held = other.hold();
+		const later = other.store.write(setDone, { id: 'a', done: true });
+		await held;
+		first.afterNextDelivery(other.release);
+		const earlier = writer.store.write(setDone, { id: 'a', done: false });
+		await Promise.all([
+			expect(earlier).rejects.toBeInstanceOf(DataUncertainError),
+			expect(later).rejects.toBeInstanceOf(DataUncertainError),
+		]);
+		await vi.waitFor(() =>
+			expect([done(one), done(two), server.rows[0]!.done]).toEqual([true, true, true]),
+		);
+	});
+
+	function watchErrors() {
+		const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+		closers.push(() => report.mockRestore());
+		return report;
+	}
+
+	it('reports a queued delivery failure to the writer whose edit failed', async () => {
+		const report = watchErrors();
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport });
+		const first = writeTab(owner);
+		const second = writeTab(owner);
+		const peer = writeTab(owner);
+		await observed(peer.store.read(todos));
+		const held = second.hold();
+		const buffered = second.store.write(addTodo, { title: 'Second' });
+		await held;
+		peer.afterNextDelivery(() => {
+			peer.setDeliveryFailure('always');
+			second.release();
+		});
+		await Promise.all([
+			first.store.write(addTodo, { title: 'First' }),
+			expect(buffered).rejects.toBeInstanceOf(DataUncertainError),
+		]);
+		expect(server.rows.map((todo) => todo.title)).toEqual(['Tides', 'First']);
+		expect(report).toHaveBeenCalledWith(new Error('delivery failed'));
+	});
+
+	it('drops unsent edits if a port changes accounts during delivery', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ fence: true, transport: server.transport });
+		const first = writeTab(owner);
+		const second = writeTab(owner);
+		const peer = writeTab(owner);
+		await observed(peer.store.read(todos));
+		const replacement = writeTab(owner, 'grace', true);
+		const held = second.hold();
+		const buffered = second.store.write(addTodo, { title: 'Second' });
+		await held;
+		peer.afterNextDelivery(() => {
+			second.release();
+			replacement.release();
+		});
+		const edits = [first.store.write(addTodo, { title: 'First' }), buffered];
+		await Promise.all(edits.map((edit) => expect(edit).rejects.toBeInstanceOf(DataRetiredError)));
+		const list = await observed(replacement.store.read(todos));
+		expect(list().map((todo) => todo.title)).toEqual(['Tides']);
+	});
+
+	it('keeps a successful write when a nested settlement cannot reach one tab', async () => {
+		const report = watchErrors();
+		const server = createServer();
+		const owner = createDataOwner({
+			async transport(request, signal) {
+				if (request.name === setDone.name) throw new Error('reply lost');
+				return server.transport(request, signal);
+			},
+		});
+		const writer = writeTab(owner);
+		const settling = writeTab(owner);
+		const peer = writeTab(owner);
+		const watching = writeTab(owner);
+		const list = await observed(watching.store.read(todos));
+		const error = (await settling.store
+			.write(setDone, { id: 'a', done: true })
+			.catch((error: unknown) => error)) as DataUncertainError;
+		expect(error).toBeInstanceOf(DataUncertainError);
+		await vi.waitFor(() => expect(done(list)).toBe(true));
+		peer.afterNextDelivery(() => {
+			peer.setDeliveryFailure('once');
+			settling.store.settle(error.operationId, false);
+		});
+		await writer.store.write(addTodo, { title: 'Next' });
+		expect(server.rows.map((todo) => todo.title)).toEqual(['Tides', 'Next']);
+		await vi.waitFor(() => expect(done(list)).toBe(false));
+		expect(report).toHaveBeenCalledWith(new Error('delivery failed'));
+	});
+
+	it('unblocks the next edit when both the announcement and failure reply throw', async () => {
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport });
+		const writer = writeTab(owner);
+		const peer = writeTab(owner);
+		writer.setDeliveryFailure('once');
+		peer.setDeliveryFailure('once');
+		await expect(writer.store.write(setDone, { id: 'a', done: false })).rejects.toBeInstanceOf(
+			DataUncertainError,
+		);
+		writer.setDeliveryFailure(undefined);
+		await writer.store.write(setDone, { id: 'a', done: true });
+		expect(server.rows[0]!.done).toBe(true);
+	});
+
+	it('lets the next edit through when a thrown error cannot cross the port', async () => {
+		const server = createServer();
+		let first = true;
+		const owner = createDataOwner({
+			transport(request, signal) {
+				if (first && request.kind === 'write') {
+					first = false;
+					throw new Error('offline', { cause: () => {} });
+				}
+				return server.transport(request, signal);
+			},
+		});
+		const { store } = writeTab(owner);
+		await Promise.all([
+			expect(store.write(setDone, { id: 'a', done: false })).rejects.toBeInstanceOf(
+				DataUncertainError,
+			),
+			store.write(setDone, { id: 'a', done: true }),
+		]);
+		expect(server.rows[0]!.done).toBe(true);
+	});
+
 	it('preserves an explicit peer’s cache when a replica retires with a queued save', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
