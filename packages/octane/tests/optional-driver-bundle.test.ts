@@ -1177,10 +1177,20 @@ async function buildApp(source: string, files: Record<string, string> = {}, entr
 }
 
 // The bundle carries its own runtime, so it imports nothing from the test's.
-async function run(chunk: Rolldown.OutputChunk, scenario?: string) {
+async function run(
+	chunk: Rolldown.OutputChunk,
+	scenario?: string,
+	options?: { isolatedDocument?: boolean },
+) {
 	const app = evaluateCompiledFixtureCode(chunk.code, chunk.fileName, 'client', undefined);
-	const container = document.createElement('div');
-	document.body.append(container);
+	// Bundles that install document-level hydration event capture keep capture
+	// listeners on their ownerDocument, so isolate them to their own document to
+	// avoid cross-bundle listener interference between independent builds.
+	const ownerDoc = options?.isolatedDocument
+		? document.implementation.createHTMLDocument('bundle')
+		: document;
+	const container = ownerDoc.createElement('div');
+	ownerDoc.body.append(container);
 	try {
 		return await app.run(container, scenario);
 	} finally {
@@ -4321,7 +4331,11 @@ export async function run(container) {
 	return result;
 }`,
 		);
-		expect(await run(plainHydrateChunk)).toEqual({ adopted: true, after: 'active', clicks: 1 });
+		expect(await run(plainHydrateChunk, undefined, { isolatedDocument: true })).toEqual({
+			adopted: true,
+			after: 'active',
+			clicks: 1,
+		});
 		expect(plainHydrateRetained.has('hydrateBoundaryRange')).toBe(true);
 		for (const name of [
 			'tryBlockCore',
@@ -4669,7 +4683,7 @@ export async function run(container) {
 	}
 }`,
 		);
-		expect(await run(visibleChunk)).toEqual({
+		expect(await run(visibleChunk, undefined, { isolatedDocument: true })).toEqual({
 			adopted: true,
 			dormantClick: 'count:0',
 			afterVisibleClick: 'count:1',
@@ -4749,7 +4763,10 @@ export async function run(container) {
 	}
 }`,
 		);
-		expect(await run(nestedChunk)).toEqual({ adopted: true, after: 'replayed' });
+		expect(await run(nestedChunk, undefined, { isolatedDocument: true })).toEqual({
+			adopted: true,
+			after: 'replayed',
+		});
 		expect(nestedRetained.has('installHydrateInteraction')).toBe(true);
 		expect(nestedRetained.has('replayHydrateIntents')).toBe(true);
 
@@ -4810,7 +4827,7 @@ export async function run(container) {
 	}
 }`,
 		);
-		expect(await run(dynamicChunk)).toEqual({
+		expect(await run(dynamicChunk, undefined, { isolatedDocument: true })).toEqual({
 			adopted: true,
 			prefetchRan: true,
 			beforeFlip: 'light',
@@ -4858,7 +4875,7 @@ export async function run(container) {
 	}
 }`,
 		);
-		expect(await run(seededSplitChunk)).toEqual({
+		expect(await run(seededSplitChunk, undefined, { isolatedDocument: true })).toEqual({
 			adopted: true,
 			text: 'from-seed',
 			sidecarRemoved: true,
