@@ -1278,7 +1278,7 @@ export function componentSlotImpl(
 					!deferSingleRootSlot(parentBlock, domParent, state, b)
 				) {
 					try {
-						if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+						if (hydrating && replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 						else renderBlock(b);
 					} finally {
 						const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
@@ -1316,8 +1316,9 @@ export function componentSlotImpl(
 				}
 				state.block = b;
 				// The server may have rendered more in the frame, for another component.
-				if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
-				else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+				if (hydrating && adoptedFrame)
+					ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
+				else if (hydrating && replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
 				else if (
 					!TRANSITION_ROOT_DRIVER ||
 					!SLICE_ACTIVE ||

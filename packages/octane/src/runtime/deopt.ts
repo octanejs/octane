@@ -32,6 +32,7 @@ import {
 	ELEMENT_DESCRIPTORS,
 	DESCRIPTOR_HOSTS_USED,
 	enableDescriptorHosts,
+	MAP_SLOTS_USED,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -2387,7 +2388,7 @@ function adoptedDeoptChildren(value: any, cursor: { node: Node | null }): any {
 	}
 	if (value == null || value === false || value === true || value === '') return value;
 	const type = typeof value;
-	const element = ELEMENT_DESCRIPTORS && isElementDescriptor(value);
+	const element = ELEMENT_DESCRIPTORS ? isElementDescriptor(value) : false;
 	if (!element && type !== 'string' && type !== 'number' && type !== 'bigint') return value;
 	const node = cursor.node;
 	if (node === null) return value;
@@ -2545,7 +2546,7 @@ export function renderPreparedChildList(
 			// builds off-document, and its commit appends it.
 			if (upgradeArmed) {
 				// placeUpgradedList puts it at the host's end.
-			} else if (hydration !== null || (hydrating && domParent.isConnected))
+			} else if (hydrating && (hydration !== null || domParent.isConnected))
 				placeAtCommit(domParent, state.end, anchor);
 			else if (!passthroughList && usesFrontier(parentBlock, domParent))
 				slotFrontier(state, parentBlock, domParent, null).appendChild(state.end);
@@ -2558,7 +2559,7 @@ export function renderPreparedChildList(
 			const before = cursor !== null && cursor.parentNode === domParent ? cursor : state.end;
 			if (upgradeArmed) {
 				// placeUpgradedList puts it before the host's first row.
-			} else if (hydration !== null || (hydrating && domParent.isConnected))
+			} else if (hydrating && (hydration !== null || domParent.isConnected))
 				placeAtCommit(domParent, state.start, before);
 			else {
 				// A committed slot's end stays put; the list's start lands with its
@@ -2597,14 +2598,22 @@ export function renderPreparedChildList(
 			state.forSlot.adopt = HOST_ADOPT_QUEUE(upgradeChildren, getFirstChild(domParent));
 	}
 	const { items, keys } = preparedList;
-	const keySource = compiledMapKey || keys!;
-	const fastFlags = compiledMapFlags || 0;
+	const keySource = MAP_SLOTS_USED ? compiledMapKey || keys! : keys!;
+	const fastFlags = MAP_SLOTS_USED ? compiledMapFlags || 0 : 0;
 	// Compiled positional keys share the fallback's numeric array indices.
-	const normalizeKey = !!compiledMapKey && (fastFlags & 256) === 0;
-	const wasMappedNative = state.forSlot.mappedNative === true;
-	const body = compiledMapBody || mappedFallbackBody || (deoptItemBody as any);
+	const normalizeKey = MAP_SLOTS_USED ? !!compiledMapKey && (fastFlags & 256) === 0 : false;
+	const wasMappedNative = MAP_SLOTS_USED ? state.forSlot.mappedNative === true : false;
+	const body = MAP_SLOTS_USED
+		? compiledMapBody || mappedFallbackBody || (deoptItemBody as any)
+		: (deoptItemBody as any);
 	// Only a host descriptor row can take over a compiled row's element.
-	if (HOST_BODY && compiledMapBody === undefined && wasMappedNative && state.forSlot.size > 0) {
+	if (
+		HOST_BODY &&
+		MAP_SLOTS_USED &&
+		compiledMapBody === undefined &&
+		wasMappedNative &&
+		state.forSlot.size > 0
+	) {
 		for (let index = 0; index < items.length; index++) {
 			const item = items[index];
 			if (!isHostDescriptor(item)) continue;
@@ -2647,16 +2656,20 @@ export function renderPreparedChildList(
 			}
 		}
 	}
-	if (compiledMapBody !== undefined) state.forSlot.mappedNative = true;
+	if (MAP_SLOTS_USED && compiledMapBody !== undefined) state.forSlot.mappedNative = true;
 	// `body` is `deoptItemBody` exactly when the compiler supplied no map body
 	// and this is not the mapped fallback. Record it on the slot rather than
 	// re-deriving it by identity in mountItem (see ForSlot.plainDeopt).
-	const plainDeopt = compiledMapBody === undefined && mappedFallbackBody === undefined;
+	const plainDeopt = MAP_SLOTS_USED
+		? compiledMapBody === undefined && mappedFallbackBody === undefined
+		: true;
 	state.forSlot.plainDeopt = ELEMENT_DESCRIPTORS && plainDeopt ? updateDeoptComponent : null;
-	const ssrMarkerless = compiledMapBody !== undefined && (fastFlags & 16) !== 0;
-	let pure = (fastFlags & 1) !== 0;
+	const ssrMarkerless = MAP_SLOTS_USED
+		? compiledMapBody !== undefined && (fastFlags & 16) !== 0
+		: false;
+	let pure = MAP_SLOTS_USED ? (fastFlags & 1) !== 0 : false;
 	let lite = false;
-	if (compiledMapBody !== undefined) {
+	if (MAP_SLOTS_USED && compiledMapBody !== undefined) {
 		state.forSlot.env = compiledMapDeps;
 		if ((fastFlags & 4) !== 0 && compiledMapDeps !== undefined) {
 			if (
@@ -2678,9 +2691,9 @@ export function renderPreparedChildList(
 	let adoptByKey: Map<any, number> | null = null;
 	const forSlot = state.forSlot;
 	if (forSlot.size === 0) {
-		const adopt = forSlot.adopt;
+		const adopt = HOST_ADOPT_QUEUE ? forSlot.adopt : null;
 		try {
-			if (adopt !== null && items.length !== 0) {
+			if (HOST_ADOPT_QUEUE && adopt !== null && items.length !== 0) {
 				adoptByKey = new Map();
 				for (let i = 0; i < adopt.length; i++) {
 					const key = adopt[i].key;
@@ -2690,6 +2703,7 @@ export function renderPreparedChildList(
 			if (
 				TRANSITION_ROOT_DRIVER &&
 				SLICE_ACTIVE &&
+				HOST_ADOPT_QUEUE &&
 				adopt !== null &&
 				!hydrating &&
 				!passthroughList
@@ -2704,18 +2718,19 @@ export function renderPreparedChildList(
 				items,
 				keySource,
 				body,
-				compiledMapBody === undefined ? 2 : (fastFlags & 2) !== 0,
+				MAP_SLOTS_USED ? (compiledMapBody === undefined ? 2 : (fastFlags & 2) !== 0) : 2,
 				ssrMarkerless,
 				normalizeKey,
 				passthroughList,
 				// An upgrade's list has no placed markers until its commit.
-				adopt !== null ? domParent : null,
+				HOST_ADOPT_QUEUE && adopt !== null ? domParent : null,
 				adoptByKey,
 			);
 			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
-				if ((adopt !== null && !hydrating && !passthroughList) || SLICE_YIELDED) return;
+				if ((HOST_ADOPT_QUEUE && adopt !== null && !hydrating && !passthroughList) || SLICE_YIELDED)
+					return;
 			}
-			if (adoptByKey !== null && HOST_PLACE_UPGRADED)
+			if (HOST_ADOPT_QUEUE && adoptByKey !== null && HOST_PLACE_UPGRADED)
 				ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
 					forSlot,
 					parentBlock,
@@ -2723,19 +2738,19 @@ export function renderPreparedChildList(
 					wraps,
 				]);
 		} catch (error) {
-			if (passthroughStart !== null) {
+			if (hydrating && passthroughStart !== null) {
 				discardMarker(passthroughStart);
 				state.start = null;
 			}
-			if (passthroughEnd !== null) {
+			if (hydrating && passthroughEnd !== null) {
 				discardMarker(passthroughEnd);
 				state.end = null;
 			}
-			if (passthroughStart !== null || passthroughEnd !== null) state.forSlot = null;
+			if (hydrating && (passthroughStart !== null || passthroughEnd !== null)) state.forSlot = null;
 			throw error;
 		}
 		// Only first-fill adoption consumes unowned server items, as in forBlock.
-		if (hydration !== null && !passthroughList)
+		if (hydrating && hydration !== null && !passthroughList)
 			ensureHydrationSlots().settle(hydration, state.forSlot.end, parentBlock);
 	} else {
 		reconcileKeyed(
@@ -2745,9 +2760,9 @@ export function renderPreparedChildList(
 			keySource,
 			body,
 			pure,
-			compiledMapBody === undefined ? 2 : (fastFlags & 2) !== 0,
+			MAP_SLOTS_USED ? (compiledMapBody === undefined ? 2 : (fastFlags & 2) !== 0) : 2,
 			lite,
-			(fastFlags & 8) !== 0,
+			MAP_SLOTS_USED ? (fastFlags & 8) !== 0 : false,
 			ssrMarkerless,
 			normalizeKey,
 		);
@@ -2755,7 +2770,7 @@ export function renderPreparedChildList(
 	}
 	if (HOST_ADOPT_QUEUE && state.forSlot.adopt !== null)
 		sweepAdoptedLeftovers(state, forSlot, adoptByKey);
-	if (passthroughList && !hydration!.passthroughRanges) {
+	if (hydrating && passthroughList && !hydration!.passthroughRanges) {
 		// Once this list consumed the selected owner, its containing item must
 		// end after the entire list, including its own closing marker.
 		hydration!.node = getNextSibling(state.forSlot.end);

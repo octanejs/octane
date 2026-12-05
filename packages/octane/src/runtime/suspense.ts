@@ -1661,7 +1661,8 @@ function tryBlockCore(
 	}
 	// Hydration: whichever arm rendered, park past the boundary's range, as every
 	// slot does, so a following sibling adopts its own server content.
-	if (hydration !== null) ensureHydrationSlots().parkPast(hydration, s.end, parentScope);
+	if (hydrating && hydration !== null)
+		ensureHydrationSlots().parkPast(hydration, s.end, parentScope);
 	return s.reset;
 }
 

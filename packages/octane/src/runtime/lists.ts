@@ -1849,12 +1849,14 @@ function reconcileKeyedImpl<T>(
 
 	// Case: old middle empty, new middle non-empty → only inserts.
 	if (oldRemain === 0) {
-		if (TRANSITION_JOURNAL && journalShape) record = journalForSlot(state, true);
-		// Only `beforeMiddle` gets a new nextSibling; new keys append to the Map,
-		// which a middle insert leaves out of chain order.
-		const links = forSlotLinks(record);
-		if (links !== null && beforeMiddle !== null && !links.has(beforeMiddle))
-			links.set(beforeMiddle, beforeMiddle.nextSibling);
+		if (TRANSITION_JOURNAL) {
+			if (journalShape) record = journalForSlot(state, true);
+			// Only `beforeMiddle` gets a new nextSibling; new keys append to the Map,
+			// which a middle insert leaves out of chain order.
+			const links = forSlotLinks(record);
+			if (links !== null && beforeMiddle !== null && !links.has(beforeMiddle))
+				links.set(beforeMiddle, beforeMiddle.nextSibling);
+		}
 		if (afterMiddle !== null) state.inOrder = false;
 		const anchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
 		// Fresh rows render off-document and land before the anchor at commit.
@@ -1894,15 +1896,17 @@ function reconcileKeyedImpl<T>(
 
 	// Case: new middle empty, old middle non-empty → only removes.
 	if (prefixLen > newEnd) {
-		if (TRANSITION_JOURNAL && journalShape) record = journalForSlot(state, true);
-		// The removed run keeps its own links; only `beforeMiddle` gets a new
-		// nextSibling. Deleted keys go back to their Map positions by chain order,
-		// or by the Map's order kept here when that differs.
-		const links = forSlotLinks(record);
-		if (links !== null) {
-			if (!record!.inOrder) record!.prior ??= [...oldItems.values()];
-			if (beforeMiddle !== null && !links.has(beforeMiddle))
-				links.set(beforeMiddle, beforeMiddle.nextSibling);
+		if (TRANSITION_JOURNAL) {
+			if (journalShape) record = journalForSlot(state, true);
+			// The removed run keeps its own links; only `beforeMiddle` gets a new
+			// nextSibling. Deleted keys go back to their Map positions by chain order,
+			// or by the Map's order kept here when that differs.
+			const links = forSlotLinks(record);
+			if (links !== null) {
+				if (!record!.inOrder) record!.prior ??= [...oldItems.values()];
+				if (beforeMiddle !== null && !links.has(beforeMiddle))
+					links.set(beforeMiddle, beforeMiddle.nextSibling);
+			}
 		}
 		next = listNext(state, parentBlock, at);
 		let cur: Block | null = oldFirst;
@@ -2127,18 +2131,20 @@ function reconcileKeyedImpl<T>(
 				}
 			}
 			if (dCount <= K_DISP) {
-				if (TRANSITION_JOURNAL && journalShape) record = journalForSlot(state, true);
-				// Before the first write, record each row whose nextSibling this
-				// shortcut rewrites: every displaced row and the row it lands after,
-				// the new middle's last row, and `beforeMiddle`.
-				const links = forSlotLinks(record);
-				if (links !== null) {
-					const touched: (Block | null)[] = [beforeMiddle, oldItems.get(newKeys[newMidLen - 1])!];
-					for (let j = 0; j < dCount; j++) {
-						const i = _disp[j];
-						touched.push(oldItems.get(newKeys[i])!, i > 0 ? oldItems.get(newKeys[i - 1])! : null);
+				if (TRANSITION_JOURNAL) {
+					if (journalShape) record = journalForSlot(state, true);
+					// Before the first write, record each row whose nextSibling this
+					// shortcut rewrites: every displaced row and the row it lands after,
+					// the new middle's last row, and `beforeMiddle`.
+					const links = forSlotLinks(record);
+					if (links !== null) {
+						const touched: (Block | null)[] = [beforeMiddle, oldItems.get(newKeys[newMidLen - 1])!];
+						for (let j = 0; j < dCount; j++) {
+							const i = _disp[j];
+							touched.push(oldItems.get(newKeys[i])!, i > 0 ? oldItems.get(newKeys[i - 1])! : null);
+						}
+						for (const b of touched) if (b !== null && !links.has(b)) links.set(b, b.nextSibling);
 					}
-					for (const b of touched) if (b !== null && !links.has(b)) links.set(b, b.nextSibling);
 				}
 				const endAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
 				if (next === undefined) next = listNext(state, parentBlock, at);

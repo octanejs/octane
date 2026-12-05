@@ -536,7 +536,7 @@ function activityBlockImpl(
 		} else {
 			renderBlock(b);
 		}
-		if (adopted) ensureHydrationSlots().parkPast(hydration!, bEnd, parentScope);
+		if (hydrating && adopted) ensureHydrationSlots().parkPast(hydration!, bEnd, parentScope);
 		return;
 	}
 
