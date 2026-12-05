@@ -155,6 +155,7 @@ export const docsMeta: DocMeta[] = [
 					'lazy ref',
 					'useLayoutSnapshot',
 					'layout snapshot',
+					'useTrackedLayoutSnapshot',
 				],
 			},
 			{

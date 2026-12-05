@@ -14,7 +14,16 @@ import { installViewTransitionMocks } from './conformance/_helpers/view-transiti
 
 const source = `
 "use strong";
-import { Activity, Suspense, use, useLayoutEffect, useLayoutSnapshot, useRef, useState } from 'octane';
+import {
+	Activity,
+	Suspense,
+	use,
+	useLayoutEffect,
+	useLayoutSnapshot,
+	useRef,
+	useState,
+	useTrackedLayoutSnapshot,
+} from 'octane';
 
 export function Measured(props) @{
 	const ref = useRef(null);
@@ -119,6 +128,32 @@ export function ErrorHost(props) @{
 		<p>{error.message as string}</p>
 	}
 }
+
+export function Tracked(props) @{
+	const value = useTrackedLayoutSnapshot(() => props.measure(props.input), { initial: 'initial' });
+	<output data-other={props.other}>{value as string}</output>
+}
+
+export function TrackedActivityHost(props) @{
+	<Activity mode={props.mode}>
+		<Tracked input={props.input} measure={props.measure} />
+	</Activity>
+}
+`;
+
+// Strong owns inference, so authored input lists compile outside it.
+const authoredInputsSource = `
+import { useTrackedLayoutSnapshot } from 'octane';
+
+export function ExplicitInputs(props) @{
+	const value = useTrackedLayoutSnapshot(() => props.measure(), { initial: 'initial' }, [props.input]);
+	<output>{value as string}</output>
+}
+
+export function EveryCommit(props) @{
+	const value = useTrackedLayoutSnapshot(() => props.measure(), { initial: 'initial' }, null);
+	<output data-other={props.other}>{value as string}</output>
+}
 `;
 
 function fixture(mode: 'client' | 'server', dev: boolean) {
@@ -128,6 +163,106 @@ function fixture(mode: 'client' | 'server', dev: boolean) {
 		compileOptions: { dev, hmr: false },
 	});
 }
+
+function authoredInputsFixture(dev: boolean) {
+	return loadCompiledFixtureSource(authoredInputsSource, {
+		id: '/packages/octane/tests/_fixtures/tracked-layout-snapshot.tsrx',
+		mode: 'client',
+		compileOptions: { dev, hmr: false },
+	});
+}
+
+describe.each([true, false])('tracked layout snapshots (dev: %s)', (dev) => {
+	it('measures again only after a commit that changes an inferred input', () => {
+		const { Tracked } = fixture('client', dev);
+		// An arrow, so the inferred input is the function and not the props object.
+		const measured: string[] = [];
+		const measure = (input: string) => (measured.push(input), input);
+		const view = mount(Tracked, { input: 'a', other: 1, measure });
+		try {
+			expect(view.find('output').textContent).toBe('a');
+			expect(measured).toEqual(['a']);
+			view.update(Tracked, { input: 'a', other: 2, measure });
+			expect(view.find('output').getAttribute('data-other')).toBe('2');
+			expect(measured).toEqual(['a']);
+			view.update(Tracked, { input: 'b', other: 2, measure });
+			expect(view.find('output').textContent).toBe('b');
+			expect(measured).toEqual(['a', 'b']);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('keeps an explicit input list exact', () => {
+		const { ExplicitInputs } = authoredInputsFixture(dev);
+		const view = mount(ExplicitInputs, { input: 1, measure: () => 'first' });
+		try {
+			expect(view.find('output').textContent).toBe('first');
+			// The measurement reads `props.measure`, but only the listed input counts.
+			const second = vi.fn(() => 'second');
+			view.update(ExplicitInputs, { input: 1, measure: second });
+			expect(view.find('output').textContent).toBe('first');
+			expect(second).not.toHaveBeenCalled();
+			view.update(ExplicitInputs, { input: 2, measure: second });
+			expect(view.find('output').textContent).toBe('second');
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('measures after every commit when the inputs are null', () => {
+		const { EveryCommit } = authoredInputsFixture(dev);
+		const measure = vi.fn(() => 'measured');
+		const view = mount(EveryCommit, { other: 1, measure });
+		try {
+			expect(view.find('output').textContent).toBe('measured');
+			const before = measure.mock.calls.length;
+			view.update(EveryCommit, { other: 2, measure });
+			expect(view.find('output').getAttribute('data-other')).toBe('2');
+			expect(measure).toHaveBeenCalledTimes(before + 1);
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('measures again when a hidden Activity is revealed', () => {
+		const { TrackedActivityHost } = fixture('client', dev);
+		const measured: string[] = [];
+		const measure = (input: string) => (measured.push(input), input);
+		const view = mount(TrackedActivityHost, { mode: 'visible', input: 'a', measure });
+		try {
+			expect(measured).toEqual(['a']);
+			view.update(TrackedActivityHost, { mode: 'hidden', input: 'a', measure });
+			expect(measured).toEqual(['a']);
+			view.update(TrackedActivityHost, { mode: 'visible', input: 'a', measure });
+			expect(measured).toEqual(['a', 'a']);
+			expect(view.find('output').textContent).toBe('a');
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('renders the initial value on the server and measures after hydration', () => {
+		const server = fixture('server', dev);
+		const client = fixture('client', dev);
+		const measure = vi.fn((input: string) => input);
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = Server.renderToString(server.Tracked, { input: 'a', measure }).html;
+		const output = container.querySelector('output')!;
+		expect(output.textContent).toBe('initial');
+		expect(measure).not.toHaveBeenCalled();
+		const root = hydrateRoot(container, client.Tracked, { input: 'a', measure });
+		try {
+			flushSync(() => {});
+			expect(container.querySelector('output')).toBe(output);
+			expect(output.textContent).toBe('a');
+		} finally {
+			root.unmount();
+			container.remove();
+		}
+	});
+});
 
 describe.each([true, false])('layout snapshots (dev: %s)', (dev) => {
 	it('measures committed DOM and updates after later commits', () => {

@@ -36,6 +36,8 @@ for (const slot of [clientInternal.hookSlots(32), Symbol('hook')]) {
 		server.useRef(1, slot).current,
 		client.useLayoutSnapshot(() => 1, { initial: 0 }, slot),
 		server.useLayoutSnapshot(() => 1, { initial: 0 }, slot),
+		client.useTrackedLayoutSnapshot(() => 1, { initial: 0 }, [], slot),
+		server.useTrackedLayoutSnapshot(() => 1, { initial: 0 }, [], slot),
 	];
 	// @ts-expect-error Slot acceptance must preserve callback parameter types.
 	serverCallback(1);

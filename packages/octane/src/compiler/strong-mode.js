@@ -3,7 +3,7 @@ import {
 	analyzeStrongHookPolicies,
 	collectReassignedBindings,
 } from './hook-deps.js';
-import { REF_HOOKS } from './hook-names.js';
+import { LAYOUT_SNAPSHOT_HOOKS, REF_HOOKS } from './hook-names.js';
 import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { analyzeStrongHTML } from './strong-html.js';
@@ -62,7 +62,7 @@ const LOCAL_VALUE_HOOKS = new Set([
 	'useDeferredValue',
 	'useTransition',
 	'useSyncExternalStore',
-	'useLayoutSnapshot',
+	...LAYOUT_SNAPSHOT_HOOKS,
 	'useActionState',
 	'useFormState',
 	'useFormStatus',
@@ -1841,7 +1841,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			report(
 				STRONG_EFFECT_STATE_UPDATE,
 				node,
-				'Strong mode does not allow synchronous state updates inside effect setup. This effect copies a DOM measurement into state. Render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes.',
+				'Strong mode does not allow synchronous state updates inside effect setup. This effect copies a DOM measurement into state. Render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes. To measure only when the values the measurement reads change, use useTrackedLayoutSnapshot.',
 				[
 					{
 						hook: 'useLayoutSnapshot',
@@ -4577,7 +4577,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			report(
 				STRONG_LAYOUT_SNAPSHOT_ASYNC,
 				callback.node,
-				'Strong mode requires useLayoutSnapshot to measure synchronously. An async or generator callback returns a new object on every commit, so the snapshot never converges. Return the measurement directly, and read asynchronous render data with use() or a query binding.',
+				'Strong mode requires a layout snapshot to measure synchronously. An async or generator callback returns a new object on every commit, so the snapshot never converges. Return the measurement directly, and read asynchronous render data with use() or a query binding.',
 			);
 		}
 		const enclosingPolicy = effectPolicy.enterEffect(record);
@@ -5691,7 +5691,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							? 2
 							: lazyInitializer ||
 								  hook === 'useMemo' ||
-								  hook === 'useLayoutSnapshot' ||
+								  LAYOUT_SNAPSHOT_HOOKS.has(hook) ||
 								  EFFECT_HOOKS.has(hook)
 								? 0
 								: -1;
@@ -5714,12 +5714,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
-				// which also checks useLayoutSnapshot, still reads its callback by syntactic
+				// which also checks layout snapshots, still reads its callback by syntactic
 				// position.
 				const synchronousCallback =
 					synchronousCallbackIndex === -1
 						? null
-						: EFFECT_HOOKS.has(hook) || hook === 'useLayoutSnapshot'
+						: EFFECT_HOOKS.has(hook) || LAYOUT_SNAPSHOT_HOOKS.has(hook)
 							? (node.arguments?.[synchronousCallbackIndex] ?? null)
 							: argumentAt(node.arguments, synchronousCallbackIndex);
 				const pureCallback =
@@ -5783,7 +5783,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					}
 				}
 				const dependencyIndex =
-					hook === 'useImperativeHandle'
+					hook === 'useImperativeHandle' || hook === 'useTrackedLayoutSnapshot'
 						? 2
 						: EFFECT_HOOKS.has(hook) || hook === 'useMemo' || hook === 'useCallback'
 							? 1
@@ -5800,7 +5800,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					visitEffect(node, scope);
 					return;
 				}
-				if (hook === 'useLayoutSnapshot') {
+				if (LAYOUT_SNAPSHOT_HOOKS.has(hook)) {
 					// The callback runs at layout time. Apply effect ownership checks,
 					// but its return is data and its options are not dependencies.
 					visitEffect(node, scope, true);

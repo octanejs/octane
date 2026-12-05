@@ -15,7 +15,7 @@ import { loadCompiledFixtureSource } from './_server-fixture.js';
 const NAMES = ['IDLE', 'READ', 'WRITE'];
 
 const source = `
-import { getPhase, useLayoutSnapshot, useRef } from 'octane';
+import { getPhase, useLayoutSnapshot, useRef, useTrackedLayoutSnapshot } from 'octane';
 
 export function Measured(props) @{
 	const ref = useRef(null);
@@ -35,6 +35,18 @@ export function Pair(props) @{
 		<Measured {...props} name="a" />
 		<Measured {...props} name="b" />
 	</div>
+}
+
+export function TrackedMeasured(props) @{
+	const ref = useRef(null);
+	const value = useTrackedLayoutSnapshot(
+		() => {
+			props.log('measure ' + props.value + ' in ' + props.phaseName(getPhase()));
+			return ref.current?.getAttribute('data-value');
+		},
+		{ initial: 'initial' },
+	);
+	<output ref={ref} data-value={props.value} data-other={props.other}>{value as string}</output>
 }
 
 // The second snapshot measures text the first one's published value renders.
@@ -59,7 +71,7 @@ afterEach(() => {
 });
 
 describe.each([true, false])('frame-timed layout snapshots (dev: %s)', (dev) => {
-	const { Measured, Pair, Chained } = loadCompiledFixtureSource(source, {
+	const { Measured, Pair, Chained, TrackedMeasured } = loadCompiledFixtureSource(source, {
 		id: '/packages/octane/tests/_fixtures/layout-snapshot-frame.tsrx',
 		mode: 'client',
 		compileOptions: { dev, hmr: false },
@@ -93,6 +105,35 @@ describe.each([true, false])('frame-timed layout snapshots (dev: %s)', (dev) => 
 			expect(output.textContent).toBe('first');
 			flushLayoutSync();
 			expect(output.textContent).toBe('second');
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('measures a tracked snapshot in the queue only after its inputs change', () => {
+		setLayoutSnapshotTiming('frame');
+		const log: string[] = [];
+		const shared = {
+			log: (entry: string) => log.push(entry),
+			phaseName: (phase: number) => NAMES[phase],
+		};
+		const view = mount(TrackedMeasured, { ...shared, value: 'first', other: 1 });
+		try {
+			const output = view.find('output');
+			expect(output.textContent).toBe('initial');
+			flushLayoutSync();
+			expect(output.textContent).toBe('first');
+			expect(log).toEqual(['measure first in READ']);
+
+			view.update(TrackedMeasured, { ...shared, value: 'first', other: 2 });
+			flushLayoutSync();
+			expect(output.getAttribute('data-other')).toBe('2');
+			expect(log).toEqual(['measure first in READ']);
+
+			view.update(TrackedMeasured, { ...shared, value: 'second', other: 2 });
+			flushLayoutSync();
+			expect(output.textContent).toBe('second');
+			expect(log).toEqual(['measure first in READ', 'measure second in READ']);
 		} finally {
 			view.unmount();
 		}

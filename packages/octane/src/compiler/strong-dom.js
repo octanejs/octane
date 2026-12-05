@@ -5,7 +5,7 @@ import {
 	VOID_ELEMENTS,
 } from '../dom-tables.js';
 import { analyzeStrongHookBindings } from './hook-deps.js';
-import { REF_HOOKS } from './hook-names.js';
+import { LAYOUT_SNAPSHOT_HOOKS, REF_HOOKS } from './hook-names.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { LAYOUT_PROPERTIES } from './strong-fixes.js';
 import { PROMISE_CONTINUATIONS, TIMER_GLOBALS } from './strong-state.js';
@@ -302,7 +302,7 @@ export function analyzeStrongDOM(ast, source, filename, options = {}) {
 	const elements = [];
 	const writes = [];
 	const queries = [];
-	// The functions `useLayoutSnapshot` runs in its batched read pass.
+	// The functions a layout snapshot runs in its batched read pass.
 	const measurements = new Set();
 	// The event parameter of each handler on a rendered element, and every
 	// `name.currentTarget` read with the functions around it.
@@ -815,7 +815,7 @@ export function analyzeStrongDOM(ast, source, filename, options = {}) {
 			}
 			case 'CallExpression': {
 				const callee = unwrap(node.callee);
-				if (callNames.get(node) === 'useLayoutSnapshot') {
+				if (LAYOUT_SNAPSHOT_HOOKS.has(callNames.get(node))) {
 					const measure = localFunction(node.arguments[0]);
 					if (measure !== null) measurements.add(measure);
 				}
@@ -1154,7 +1154,7 @@ export function analyzeStrongDOM(ast, source, filename, options = {}) {
 		report(
 			STRONG_LAYOUT_SNAPSHOT_WRITE,
 			write.node,
-			`Strong mode does not allow \`${write.spelling.join('.')}\` inside a useLayoutSnapshot measurement. Octane runs the queued measurements together so the browser lays out once, and a DOM write between them makes every later read lay out again. Return the measurement only. Render the value from the snapshot, or move the write to useLayoutEffect.`,
+			`Strong mode does not allow \`${write.spelling.join('.')}\` inside a layout snapshot measurement. Octane runs the queued measurements together so the browser lays out once, and a DOM write between them makes every later read lay out again. Return the measurement only. Render the value from the snapshot, or move the write to useLayoutEffect.`,
 		);
 	}
 

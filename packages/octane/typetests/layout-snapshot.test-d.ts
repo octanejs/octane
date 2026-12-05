@@ -1,10 +1,12 @@
 import {
 	useLayoutSnapshot,
+	useTrackedLayoutSnapshot,
 	type LayoutSnapshotOptions,
 	type LayoutSnapshotOptionsWithInitial,
 } from 'octane';
 import {
 	useLayoutSnapshot as useServerLayoutSnapshot,
+	useTrackedLayoutSnapshot as useServerTrackedLayoutSnapshot,
 	type LayoutSnapshotOptionsWithInitial as ServerLayoutSnapshotOptionsWithInitial,
 } from 'octane/server';
 
@@ -50,7 +52,23 @@ const wrongOptional: Size = useLayoutSnapshot(() => ({ width: 1 }), optional);
 const opaque = () => 'value';
 const functionSnapshot: () => string = useLayoutSnapshot(() => opaque, { initial: opaque });
 
+// A tracked snapshot takes the same options, then optional inputs.
+const tracked: number = useTrackedLayoutSnapshot(() => 1, { initial: 0 });
+const trackedInputs: number = useTrackedLayoutSnapshot(() => 1, { initial: 0 }, [initial]);
+const trackedEveryCommit: number = useTrackedLayoutSnapshot(() => 1, { initial: 0 }, null);
+const serverTracked: number = useServerTrackedLayoutSnapshot(() => 1, { initial: 0 });
+const trackedWithoutInitial: number | undefined = useTrackedLayoutSnapshot(() => 1, {});
+// @ts-expect-error Without an initial value, the tracked snapshot can be undefined.
+const wrongTracked: number = useTrackedLayoutSnapshot(() => 1, {});
+// @ts-expect-error The options come before the inputs, so they cannot be omitted.
+useTrackedLayoutSnapshot(() => 1);
+
 void [
+	tracked,
+	trackedInputs,
+	trackedEveryCommit,
+	serverTracked,
+	trackedWithoutInitial,
 	initial,
 	serverInitial,
 	withoutInitial,

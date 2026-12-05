@@ -6,6 +6,7 @@ export const HOOK_NAMES = new Set([
 	'useEffect',
 	'useLayoutEffect',
 	'useLayoutSnapshot',
+	'useTrackedLayoutSnapshot',
 	'useInsertionEffect',
 	'useMemo',
 	'useCallback',
@@ -34,10 +35,13 @@ export const REF_HOOKS = new Set(['useRef', 'useLazyRef']);
 // there.
 export const INITIAL_VALUE_HOOKS = new Set(['useState', 'useRef', 'useLazyRef', 'useInitialValue']);
 
+// Builtins that measure the committed layout in the batched read pass.
+export const LAYOUT_SNAPSHOT_HOOKS = new Set(['useLayoutSnapshot', 'useTrackedLayoutSnapshot']);
+
 // Builtins whose trailing slot could land in an authored position when the call
-// spreads its arguments (an initializer, or useLayoutSnapshot's optional
-// options), so such a call takes its identity from the call path instead.
-export const SPREAD_PATH_SLOT_HOOKS = new Set([...INITIAL_VALUE_HOOKS, 'useLayoutSnapshot']);
+// spreads its arguments (an initializer, or a layout snapshot's options or
+// inputs), so such a call takes its identity from the call path instead.
+export const SPREAD_PATH_SLOT_HOOKS = new Set([...INITIAL_VALUE_HOOKS, ...LAYOUT_SNAPSHOT_HOOKS]);
 
 // Optional integration hooks are recognized by import provenance only. A $
 // suffix does not add builtin semantics to unrelated functions or old bindings.

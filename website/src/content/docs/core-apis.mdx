@@ -664,6 +664,36 @@ oscillating measurement reaches the update depth limit. For changes such as
 resizing between component commits, have an observer callback update state to
 request another commit and measurement. Use this hook in the DOM renderer.
 
+To measure only when particular values change, use
+`useTrackedLayoutSnapshot(measure, options, inputs?)`. It measures in the same
+pass as `useLayoutSnapshot`, but only after a commit where one of its inputs
+changed; otherwise the measurement does not run. Omit `inputs` and the compiler
+infers them from the values the measurement reads, as it does for an effect. An
+explicit array is compared entry by entry with `Object.is`, and `null` measures
+after every commit. A ref object is not an input, so a measurement that reads
+only refs runs after mount and again when a hidden `Activity` is revealed:
+
+```tsrx
+import { useRef, useTrackedLayoutSnapshot } from 'octane';
+
+export function Tabs({ tabs, selected }: { tabs: string[]; selected: string }) @{
+	const list = useRef<HTMLDivElement | null>(null);
+	// Measures again only when `selected` changes.
+	const left = useTrackedLayoutSnapshot(
+		() => list.current?.querySelector<HTMLElement>(`[data-value="${selected}"]`)?.offsetLeft ?? 0,
+		{ initial: 0 },
+	);
+
+	<div ref={list} style={{ '--indicator-left': left + 'px' }}>
+		@for (const tab of tabs; key tab) {
+			<button data-value={tab}>{tab}</button>
+		}
+	</div>
+}
+```
+
+This hook is for the DOM renderer.
+
 By default a snapshot measures at the end of each commit, so its value has
 rendered when `flushSync` returns. Call `setLayoutSnapshotTiming('frame')` once,
 before rendering, to measure every snapshot in the next frame's

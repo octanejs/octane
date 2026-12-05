@@ -17,6 +17,7 @@ const AUTO_RUNTIME_HOOKS = new Set([
 	'useEffect',
 	'useLayoutEffect',
 	'useLayoutSnapshot',
+	'useTrackedLayoutSnapshot',
 	'useInsertionEffect',
 	'useMemo',
 	'useCallback',
