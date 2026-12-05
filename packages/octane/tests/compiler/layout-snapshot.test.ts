@@ -144,6 +144,52 @@ export function App() @{
 	});
 });
 
+describe('tracked layout snapshots in Strong mode', () => {
+	const tracked = (measure: string, rest = '') => `"use strong";
+import { useRef, useState, useTrackedLayoutSnapshot } from 'octane';
+export function App({ selected }: { selected: string }) @{
+  const ref = useRef<HTMLDivElement>(null);
+  const [count, setCount] = useState(0);
+  const measured = useTrackedLayoutSnapshot(${measure}, { initial: 0 }${rest});
+  <div ref={ref} data-selected={selected} onClick={() => setCount(count + 1)}>{String(measured) + count as string}</div>
+}`;
+
+	it('accepts a measurement whose inputs the compiler infers', () => {
+		expect(() =>
+			compile(
+				tracked("() => ref.current?.querySelector<HTMLElement>('#' + selected)?.offsetLeft ?? 0"),
+				'/src/App.tsrx',
+			),
+		).not.toThrow();
+	});
+
+	it.each([
+		[
+			'a DOM write',
+			"() => { ref.current!.style.height = 'auto'; return ref.current!.scrollHeight; }",
+			'OCTANE_STRONG_LAYOUT_SNAPSHOT_WRITE',
+		],
+		['an async measurement', 'async () => 1', 'OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC'],
+		[
+			'an unreleased observer',
+			'() => { new ResizeObserver(() => {}).observe(ref.current!); return 1; }',
+			'OCTANE_STRONG_EFFECT_RESOURCE_LEAK',
+		],
+		['a state update', '() => { setCount(1); return 1; }', 'OCTANE_STRONG_EFFECT_STATE_UPDATE'],
+	])('checks %s like a layout snapshot measurement', (_label, measure, code) => {
+		expect(() => compile(tracked(measure), '/src/App.tsrx')).toThrow(code);
+	});
+
+	it.each([
+		['an explicit input list', ', [selected]', 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES'],
+		['null inputs', ', null', 'OCTANE_STRONG_UNTRACKED_EFFECT'],
+	])('rejects %s, since Strong owns input inference', (_label, inputs, code) => {
+		expect(() =>
+			compile(tracked('() => ref.current?.offsetWidth ?? 0', inputs), '/src/App.tsrx'),
+		).toThrow(code);
+	});
+});
+
 describe('layout snapshots on unsupported renderer targets', () => {
 	const source = `import { useLayoutSnapshot } from 'octane';
 export function App() @{ const value = useLayoutSnapshot(() => 1); <div>{value as number}</div> }`;
@@ -165,6 +211,37 @@ export function App() @{ const value = useLayoutSnapshot(() => 1); <div>{value a
 			/useLayoutSnapshot.*(?:capabilities: \["layout-snapshot"\]|Valdi writer implementation)/,
 		);
 	});
+
+	it.each([
+		[
+			'a universal renderer with the layout-snapshot capability',
+			{
+				id: 'object',
+				module: '@test/object-renderer',
+				target: 'universal',
+				capabilities: ['layout-snapshot'],
+			},
+		],
+		[
+			'Valdi',
+			{
+				id: 'native',
+				module: '@test/valdi-writer',
+				target: 'valdi',
+				server: 'unsupported',
+				text: 'reject',
+			},
+		],
+	] as const)(
+		'keeps useTrackedLayoutSnapshot to the DOM renderer, rejecting %s',
+		(_name, renderer) => {
+			const tracked = `import { useTrackedLayoutSnapshot } from 'octane';
+export function App() @{ const value = useTrackedLayoutSnapshot(() => 1, {}); <div>{value as number}</div> }`;
+			expect(() => compile(tracked, '/src/App.tsrx', { renderer, hmr: false })).toThrow(
+				/useTrackedLayoutSnapshot.*(?:has no universal renderer implementation|Valdi writer implementation)/,
+			);
+		},
+	);
 
 	it.each(['getPhase', 'readLayout', 'setLayoutSnapshotTiming'])(
 		'rejects %s on a universal renderer without the layout-snapshot capability',

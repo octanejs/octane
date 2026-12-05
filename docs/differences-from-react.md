@@ -597,7 +597,9 @@ it cannot read or assign to a `useRef` object's
 once with `useLazyRef(() => create())` instead. A layout effect that copies a DOM
 measurement into state is a synchronous update in effect setup
 (`OCTANE_STRONG_EFFECT_STATE_UPDATE`): render the measurement from
-`useLayoutSnapshot(measure, { initial })` instead. It also
+`useLayoutSnapshot(measure, { initial })` instead, or from
+`useTrackedLayoutSnapshot(measure, { initial })` to measure only when the values
+the measurement reads change. It also
 rejects calling a known third-tuple state getter during render
 (`OCTANE_STRONG_RENDER_STATE_GETTER_CALL`): the getter can observe scheduled
 state that differs from the render snapshot. Read the state tuple's first member
@@ -608,8 +610,8 @@ context, or pass an immutable snapshot as a prop. The checks follow provable
 synchronous calls through local callbacks and `useEffectEvent`. Calling a statically
 known Effect Event during render or including it in an explicit hook dependency
 list is also a compile error. Strong modules use normal const declarations for
-automatic memoization. Non-equivalent explicit dependencies on effects or
-imperative handles are errors; equivalent arrays keep their behavior and produce
+automatic memoization. Non-equivalent explicit dependencies on effects,
+imperative handles, or tracked layout snapshots are errors; equivalent arrays keep their behavior and produce
 a hint. `useMemo` and `useCallback` support manual dependency control.
 Explicit arrays are used as written, omitted or `undefined` dependencies are
 inferred, and `null` recomputes the memo or refreshes the callback on each

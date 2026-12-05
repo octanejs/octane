@@ -3162,8 +3162,10 @@ function enqueueLayoutSnapshot(effect: PendingEffect): void {
 	if (!inFlush && !syncFlush && !scheduled) requestFlush();
 }
 
-function layoutSnapshotIsCurrent(effect: PendingEffect): boolean {
-	const slot = effect.scope.hooks?.get(effect.slot) as EffectSlot | undefined;
+function layoutSnapshotIsCurrent(
+	effect: PendingEffect,
+	slot = effect.scope.hooks?.get(effect.slot) as EffectSlot | undefined,
+): boolean {
 	return (
 		slot?.revision === effect.revision &&
 		!effect.scope.block.disposed &&
@@ -3192,8 +3194,15 @@ function drainLayoutSnapshots(
 		const updates: LayoutSnapshotUpdate[] = [];
 		try {
 			for (const effect of snapshots.values()) {
-				if (layoutSnapshotIsCurrent(effect)) runEffectBody(effect, updates);
-				else snapshots.delete(effect.slot);
+				const slot = effect.scope.hooks?.get(effect.slot) as EffectSlot | undefined;
+				if (!layoutSnapshotIsCurrent(effect, slot)) {
+					snapshots.delete(effect.slot);
+					continue;
+				}
+				runEffectBody(effect, updates);
+				// A later pass of this cascade measures every snapshot still pending.
+				// A tracked one measures again only when a commit changes its inputs.
+				if (slot!.deps !== undefined) snapshots.delete(effect.slot);
 			}
 		} finally {
 			MEASURE_COMMIT_LEVEL = measureLevel;

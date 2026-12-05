@@ -73,6 +73,7 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'useRef',
 	'useState',
 	'useSyncExternalStore',
+	'useTrackedLayoutSnapshot',
 	'useTransition',
 	'version',
 	'writeLayout',

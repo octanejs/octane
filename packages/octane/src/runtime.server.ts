@@ -7946,6 +7946,35 @@ export function useLayoutSnapshot<T>(
 		if (slot === undefined) slot = options;
 		options = undefined;
 	}
+	return serverLayoutSnapshot(options, slot);
+}
+export function useTrackedLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptionsWithInitial<T>,
+	inputs?: readonly unknown[] | null,
+	slot?: ServerHookSlot,
+): T;
+export function useTrackedLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptions<T>,
+	inputs?: readonly unknown[] | null,
+	slot?: ServerHookSlot,
+): T | undefined;
+export function useTrackedLayoutSnapshot<T>(
+	_measure: () => T,
+	options: LayoutSnapshotOptions<any>,
+	inputs?: readonly unknown[] | null | symbol,
+	slot?: ServerHookSlot,
+): T | undefined {
+	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
+		witnessShellHook('useTrackedLayoutSnapshot', useTrackedLayoutSnapshot);
+	if (slot === undefined && typeof inputs === 'symbol') slot = inputs;
+	return serverLayoutSnapshot(options, slot);
+}
+function serverLayoutSnapshot<T>(
+	options: LayoutSnapshotOptions<any> | undefined,
+	slot: ServerHookSlot | undefined,
+): T | undefined {
 	const position = hookPosition(slot);
 	if (position === null) return options?.initial;
 	// A server render may retry after a render-phase update. The initial snapshot

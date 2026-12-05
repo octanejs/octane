@@ -1018,6 +1018,48 @@ export function useLayoutSnapshot<T>(
 	// readStateHook resolves the call path once. Without an own slot or an
 	// enclosing custom-hook path there is nothing for it to resolve.
 	if (slot === undefined && slotStack.length === 0) missingSlot('useLayoutSnapshot');
+	return layoutSnapshot(measure, options, undefined, slot);
+}
+
+/**
+ * `useLayoutSnapshot` that measures only after a commit where one of its inputs
+ * changed. The compiler infers omitted inputs as it does an effect's; an
+ * explicit list is compared entry by entry with `Object.is`, and `null`
+ * measures after every commit.
+ */
+export function useTrackedLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptionsWithInitial<T>,
+	inputs?: readonly unknown[] | null,
+	slot?: HookSlot,
+): T;
+export function useTrackedLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptions<T>,
+	inputs?: readonly unknown[] | null,
+	slot?: HookSlot,
+): T | undefined;
+export function useTrackedLayoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptions<any>,
+	inputs?: readonly unknown[] | null | symbol,
+	slot?: HookSlot,
+): T | undefined {
+	// An uninferred call receives its slot where the inputs were omitted.
+	if (typeof inputs === 'symbol') {
+		if (slot === undefined) slot = inputs;
+		inputs = undefined;
+	}
+	if (slot === undefined && slotStack.length === 0) missingSlot('useTrackedLayoutSnapshot');
+	return layoutSnapshot(measure, options, (inputs ?? undefined) as any[] | undefined, slot);
+}
+
+function layoutSnapshot<T>(
+	measure: () => T,
+	options: LayoutSnapshotOptions<any> | undefined,
+	inputs: any[] | undefined,
+	slot: HookSlot | undefined,
+): T | undefined {
 	const block = CURRENT_BLOCK!;
 	const state = readStateHook<LayoutSnapshotBox<T> | undefined>(undefined, slot, false);
 	// Boxing preserves function-valued initial values and measurements as data,
@@ -1028,6 +1070,7 @@ export function useLayoutSnapshot<T>(
 		effectSlot: Symbol('layout snapshot effect'),
 	});
 	if (!MUTATION_EFFECTS) installMutationEffectDrivers();
+	// Unchanged inputs skip the effect, so the measurement does not run.
 	enqueueEffect(
 		box.effectSlot,
 		markLayoutSnapshotEffect(() => {
@@ -1040,7 +1083,7 @@ export function useLayoutSnapshot<T>(
 			if (process.env.NODE_ENV !== 'production') countLayoutSnapshotChange(state, block);
 			return () => state.setter({ value: next, effectSlot: current.effectSlot });
 		}),
-		undefined,
+		inputs,
 		LAYOUT,
 	);
 	return box.value;

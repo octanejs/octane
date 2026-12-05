@@ -165,6 +165,7 @@ export {
 	useEffect,
 	useLayoutEffect,
 	useLayoutSnapshot,
+	useTrackedLayoutSnapshot,
 	useInsertionEffect,
 	useMemo,
 	useCallback,

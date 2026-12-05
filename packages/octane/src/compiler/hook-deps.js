@@ -16,6 +16,7 @@ const DEPENDENCY_HOOKS = new Map([
 	['useMemo', { callback: 0, deps: 1 }],
 	['useCallback', { callback: 0, deps: 1 }],
 	['useImperativeHandle', { callback: 1, deps: 2 }],
+	['useTrackedLayoutSnapshot', { callback: 0, deps: 2 }],
 ]);
 
 const STABLE_TUPLE_RESULTS = new Map([

@@ -322,6 +322,53 @@ export function Label({ text }: { text: string }) @{
 
 `useLayoutSnapshot` measures after each commit and re-renders before paint only when the value changes. `initial` is the value for the first render and for server rendering. It does not observe later resizes: subscribe to those with an observer in an effect.
 
+<h3 id="recipe-tracked-layout-measurement">Measure the DOM when a value changes</h3>
+
+React: `useLayoutEffect(() => setLeft(tabFor(selected).offsetLeft), [selected]);`
+
+Strong: `const left = useTrackedLayoutSnapshot(() => tabFor(selected)?.offsetLeft ?? 0, { initial: 0 });`
+
+Reports [`OCTANE_STRONG_EFFECT_STATE_UPDATE`](#octane-strong-effect-state-update).
+
+```tsrx
+'use strong';
+import { useLayoutEffect, useRef, useState } from 'octane';
+
+export function Tabs({ tabs, selected }: { tabs: string[]; selected: string }) @{
+	const list = useRef<HTMLDivElement>(null);
+	const [left, setLeft] = useState(0);
+	useLayoutEffect(() => {
+		const tab = list.current?.querySelector<HTMLElement>(`[data-value="${selected}"]`);
+		setLeft(tab?.offsetLeft ?? 0);
+	}, [selected]);
+	<div ref={list} style={{ '--indicator-left': left + 'px' }}>
+		@for (const tab of tabs; key tab) {
+			<button data-value={tab}>{tab}</button>
+		}
+	</div>
+}
+```
+
+```tsrx
+'use strong';
+import { useRef, useTrackedLayoutSnapshot } from 'octane';
+
+export function Tabs({ tabs, selected }: { tabs: string[]; selected: string }) @{
+	const list = useRef<HTMLDivElement>(null);
+	const left = useTrackedLayoutSnapshot(
+		() => list.current?.querySelector<HTMLElement>(`[data-value="${selected}"]`)?.offsetLeft ?? 0,
+		{ initial: 0 },
+	);
+	<div ref={list} style={{ '--indicator-left': left + 'px' }}>
+		@for (const tab of tabs; key tab) {
+			<button data-value={tab}>{tab}</button>
+		}
+	</div>
+}
+```
+
+`useTrackedLayoutSnapshot` measures in the same batched read pass as `useLayoutSnapshot`, but only after a commit where one of its inputs changed; otherwise the measurement does not run. The compiler infers the inputs from the values the measurement reads, as it does for an effect, so this one measures again when `selected` changes. A local ref is not an input. Use `useLayoutSnapshot` for a value that can change on any commit.
+
 <h3 id="recipe-ref-measurement">Measure an element from a callback ref</h3>
 
 React: `<span ref={(el) => { if (el) setWidth(el.offsetWidth); }}>`
@@ -626,7 +673,7 @@ A hint never fails a build or `octane analyze --strict`. `octane analyze --code 
 
 Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that only defer setup: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` with any delay, `requestAnimationFrame`, `requestIdleCallback`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.
 
-**Replacement.** Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. Interval and external subscription callbacks remain event-driven.
+**Replacement.** Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.
 
 <h4 id="octane-strong-ref-state-update">
 	<code>OCTANE_STRONG_REF_STATE_UPDATE</code>
@@ -656,7 +703,7 @@ Synchronous effect setup reads a reassigned module `let` or `var`. It is not an 
 	<code>OCTANE_STRONG_EFFECT_RESOURCE_LEAK</code>
 </h4>
 
-Effect setup acquires a platform listener, timer, observer, connection, or geolocation watch that the returned cleanup does not release. A `useLayoutSnapshot` measurement is checked like effect setup, but its return value is the snapshot, so it can never release one.
+Effect setup acquires a platform listener, timer, observer, connection, or geolocation watch that the returned cleanup does not release. A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is checked like effect setup, but its return value is the snapshot, so it can never release one.
 
 **Replacement.** Release it in the returned cleanup. Acquire resources for a snapshot in a separate effect.
 
@@ -664,7 +711,7 @@ Effect setup acquires a platform listener, timer, observer, connection, or geolo
 	<code>OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC</code>
 </h4>
 
-A `useLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every commit, so the snapshot never converges.
+A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every measurement, so the snapshot never converges.
 
 **Replacement.** Return the measurement synchronously, and read asynchronous render data with `use()` or a query binding.
 
@@ -672,7 +719,7 @@ A `useLayoutSnapshot` measurement is an `async` or generator function. It return
 	<code>OCTANE_STRONG_LAYOUT_SNAPSHOT_WRITE</code>
 </h4>
 
-A `useLayoutSnapshot` measurement writes to an element the template renders: its style, class, attributes, children, or scroll offset. Octane runs the queued measurements together so the browser lays out once, and a write between them makes every later read lay out again.
+A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement writes to an element the template renders: its style, class, attributes, children, or scroll offset. Octane runs the queued measurements together so the browser lays out once, and a write between them makes every later read lay out again.
 
 **Replacement.** Return the measurement only. Render the value from the snapshot, or move the write to `useLayoutEffect`.
 
@@ -704,7 +751,7 @@ An eager `useState` initializer or two-argument `useReducer` initial state is de
 	<code>OCTANE_STRONG_EXPLICIT_DEPENDENCIES</code>
 </h4>
 
-An effect or imperative handle dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent. An array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.
+An effect, imperative handle, or tracked layout snapshot dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent. An array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.
 
 **Replacement.** Omit the dependency argument.
 
@@ -712,7 +759,7 @@ An effect or imperative handle dependency argument differs from the compiler's i
 	<code>OCTANE_STRONG_UNTRACKED_EFFECT</code>
 </h4>
 
-An effect or imperative handle receives `null` dependencies, or omits them while its callback reads a binding declared after the hook, or a variable the component assigns after the hook or from a nested function. Inference cannot read that value where the hook is called, so the hook would run on every render.
+An effect, imperative handle, or tracked layout snapshot receives `null` dependencies, or omits them while its callback reads a binding declared after the hook, or a variable the component assigns after the hook or from a nested function. Inference cannot read that value where the hook is called, so the hook would run on every render.
 
 **Replacement.** Omit the argument so the compiler tracks reactive inputs. Declare and finish assigning what the hook reads before calling it, or keep a changing value in state or a ref.
 

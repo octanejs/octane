@@ -129,7 +129,8 @@ factories and callbacks called during render still follow the render-purity rule
 
 Use `useLinkedState` when editable state should follow a changing prop,
 `useLazyRef` to create a ref's value once, and `useLayoutSnapshot` to render from a
-DOM measurement. Event handlers, genuinely deferred callbacks, effect cleanup,
+DOM measurement, or `useTrackedLayoutSnapshot` to measure only when its inputs
+change. Event handlers, genuinely deferred callbacks, effect cleanup,
 effects that synchronize external systems, and normal DOM or timer refs remain
 supported. Installed dependencies keep their existing behavior unless they opt in
 themselves.

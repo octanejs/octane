@@ -106,6 +106,7 @@ export {
 	useEffect,
 	useLayoutEffect,
 	useLayoutSnapshot,
+	useTrackedLayoutSnapshot,
 	useInsertionEffect,
 	useImperativeHandle,
 	useMemo,

@@ -60,8 +60,14 @@ export const STRONG_DIAGNOSTICS = [
 		detects:
 			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that only defer setup: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` with any delay, `requestAnimationFrame`, `requestIdleCallback`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
 		replacement:
-			'Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead. Interval and external subscription callbacks remain event-driven.',
-		primitives: ['useLinkedState', 'useLayoutSnapshot', 'derived$', 'query$'],
+			'Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.',
+		primitives: [
+			'useLinkedState',
+			'useLayoutSnapshot',
+			'useTrackedLayoutSnapshot',
+			'derived$',
+			'query$',
+		],
 	},
 	{
 		code: 'OCTANE_STRONG_REF_STATE_UPDATE',
@@ -98,7 +104,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			'Effect setup acquires a platform listener, timer, observer, connection, or geolocation watch that the returned cleanup does not release. A `useLayoutSnapshot` measurement is checked like effect setup, but its return value is the snapshot, so it can never release one.',
+			'Effect setup acquires a platform listener, timer, observer, connection, or geolocation watch that the returned cleanup does not release. A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is checked like effect setup, but its return value is the snapshot, so it can never release one.',
 		replacement:
 			'Release it in the returned cleanup. Acquire resources for a snapshot in a separate effect.',
 	},
@@ -107,7 +113,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			'A `useLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every commit, so the snapshot never converges.',
+			'A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every measurement, so the snapshot never converges.',
 		replacement:
 			'Return the measurement synchronously, and read asynchronous render data with `use()` or a query binding.',
 		primitives: ['useLayoutSnapshot', 'use'],
@@ -117,7 +123,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			'A `useLayoutSnapshot` measurement writes to an element the template renders: its style, class, attributes, children, or scroll offset. Octane runs the queued measurements together so the browser lays out once, and a write between them makes every later read lay out again.',
+			'A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement writes to an element the template renders: its style, class, attributes, children, or scroll offset. Octane runs the queued measurements together so the browser lays out once, and a write between them makes every later read lay out again.',
 		replacement:
 			'Return the measurement only. Render the value from the snapshot, or move the write to `useLayoutEffect`.',
 		primitives: ['useLayoutSnapshot', 'useLayoutEffect'],
@@ -156,7 +162,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			"An effect or imperative handle dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent. An array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.",
+			"An effect, imperative handle, or tracked layout snapshot dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent. An array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.",
 		replacement: 'Omit the dependency argument.',
 	},
 	{
@@ -164,7 +170,7 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			'An effect or imperative handle receives `null` dependencies, or omits them while its callback reads a binding declared after the hook, or a variable the component assigns after the hook or from a nested function. Inference cannot read that value where the hook is called, so the hook would run on every render.',
+			'An effect, imperative handle, or tracked layout snapshot receives `null` dependencies, or omits them while its callback reads a binding declared after the hook, or a variable the component assigns after the hook or from a nested function. Inference cannot read that value where the hook is called, so the hook would run on every render.',
 		replacement:
 			'Omit the argument so the compiler tracks reactive inputs. Declare and finish assigning what the hook reads before calling it, or keep a changing value in state or a ref.',
 	},
@@ -697,6 +703,46 @@ export function Label({ text }: { text: string }) @{
 }
 `,
 		note: '`useLayoutSnapshot` measures after each commit and re-renders before paint only when the value changes. `initial` is the value for the first render and for server rendering. It does not observe later resizes: subscribe to those with an observer in an effect.',
+	},
+	{
+		id: 'tracked-layout-measurement',
+		title: 'Measure the DOM when a value changes',
+		react: 'useLayoutEffect(() => setLeft(tabFor(selected).offsetLeft), [selected]);',
+		strong:
+			'const left = useTrackedLayoutSnapshot(() => tabFor(selected)?.offsetLeft ?? 0, { initial: 0 });',
+		codes: ['OCTANE_STRONG_EFFECT_STATE_UPDATE'],
+		before: `import { useLayoutEffect, useRef, useState } from 'octane';
+
+export function Tabs({ tabs, selected }: { tabs: string[]; selected: string }) @{
+	const list = useRef<HTMLDivElement>(null);
+	const [left, setLeft] = useState(0);
+	useLayoutEffect(() => {
+		const tab = list.current?.querySelector<HTMLElement>(\`[data-value="\${selected}"]\`);
+		setLeft(tab?.offsetLeft ?? 0);
+	}, [selected]);
+	<div ref={list} style={{ '--indicator-left': left + 'px' }}>
+		@for (const tab of tabs; key tab) {
+			<button data-value={tab}>{tab}</button>
+		}
+	</div>
+}
+`,
+		after: `import { useRef, useTrackedLayoutSnapshot } from 'octane';
+
+export function Tabs({ tabs, selected }: { tabs: string[]; selected: string }) @{
+	const list = useRef<HTMLDivElement>(null);
+	const left = useTrackedLayoutSnapshot(
+		() => list.current?.querySelector<HTMLElement>(\`[data-value="\${selected}"]\`)?.offsetLeft ?? 0,
+		{ initial: 0 },
+	);
+	<div ref={list} style={{ '--indicator-left': left + 'px' }}>
+		@for (const tab of tabs; key tab) {
+			<button data-value={tab}>{tab}</button>
+		}
+	</div>
+}
+`,
+		note: '`useTrackedLayoutSnapshot` measures in the same batched read pass as `useLayoutSnapshot`, but only after a commit where one of its inputs changed; otherwise the measurement does not run. The compiler infers the inputs from the values the measurement reads, as it does for an effect, so this one measures again when `selected` changes. A local ref is not an input. Use `useLayoutSnapshot` for a value that can change on any commit.',
 	},
 	{
 		id: 'ref-measurement',
