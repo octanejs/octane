@@ -4819,5 +4819,49 @@ export async function run(container) {
 		expect(dynamicRetained.has('installHydrateInteraction')).toBe(true);
 		expect(dynamicRetained.has('beginProceduralHydratePrefetch')).toBe(true);
 		expect(dynamicRetained.has('serverHydrateContexts')).toBe(true);
+
+		// 4. Soundness: a split/public `<Hydrate>` boundary whose parent module has
+		//    no `<Suspense>` or `use()` still claims and removes its server
+		//    `data-octane-hydrate-seed` sidecar on initial hydration (before
+		//    activation loads or runs the child) and feeds it to `use()`.
+		const { chunk: seededSplitChunk } = await buildApp(
+			`import { flushSync, Hydrate, hydrateRoot, use } from 'octane';
+import { load } from 'octane/hydration';
+function SeededLeaf(props) @{
+	const text = use(props.pending);
+	<span id="phase5j-seed-leaf">{text as string}</span>
+}
+function App(props) @{
+	<main>
+		<Hydrate when={load()} fallback={<em>loading</em>} split={false}>
+			<SeededLeaf pending={props.pending} />
+		</Hydrate>
+	</main>
+}
+export async function run(container) {
+	container.innerHTML =
+		'<!--3--><main><!--[--><div data-octane-hydrate-id=":in-0:" data-octane-hydrate-when="load" data-octane-hydrate-id-count="0"><!--[--><!--[--><!--[--><span id="phase5j-seed-leaf">from-seed</span><!--]--><!--]--><!--]--><script type="application/json" data-octane-hydrate-seed>["from-seed"]</script></div><!--]--></main>';
+	const leaf = container.querySelector('#phase5j-seed-leaf');
+	// Never-resolving promise: succeeds only if the server seed sidecar was claimed.
+	const pending = new Promise(() => {});
+	const root = hydrateRoot(container, App, { pending });
+	try {
+		flushSync(() => {});
+		await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+		return {
+			adopted: container.querySelector('#phase5j-seed-leaf') === leaf,
+			text: leaf.textContent,
+			sidecarRemoved: container.querySelector('script[data-octane-hydrate-seed]') === null,
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(seededSplitChunk)).toEqual({
+			adopted: true,
+			text: 'from-seed',
+			sidecarRemoved: true,
+		});
 	});
 });

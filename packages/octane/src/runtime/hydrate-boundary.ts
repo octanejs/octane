@@ -1093,7 +1093,7 @@ function createHydrateSlot(
 		end = hydration!.close(start);
 		// The commit removes the sidecars, which an attempt that replaces a
 		// dropped one reads again.
-		const seed = HYDRATE_SUSPENSE_DRIVER ? findHydrateSeedSidecar(wrapper) : null;
+		const seed = findHydrateSeedSidecar(wrapper);
 		if (seed !== null) {
 			seedRaw = seed.textContent || '[]';
 			atCommit(removeNodes, [seed]);
