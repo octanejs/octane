@@ -2858,30 +2858,28 @@ function drainQueue(): { err: any } | null {
 			}
 			// A hold drops the transaction for the batches this origin folds.
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ORIGIN = block;
-			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
-				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block);
-			else {
-				if (
-					TRANSITION_ROOT_DRIVER &&
-					TRANSITION_TASK_ACTIVE &&
-					!syncFlush &&
-					!hydrating &&
-					!HOLDING_ROOT_COMMITS &&
-					owner !== undefined &&
-					block.pendingMode === 'transition'
-				) {
-					sliceArmed = true;
-					sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
-				}
-				if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
-				else if (owner !== undefined && owner.current === block && owner.request !== null) {
-					const request = owner.request;
-					owner.request = null;
-					const mode = block.pendingMode ?? 'urgent';
-					block.pendingMode = null;
-					request(mode);
-				} else render(block);
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				TRANSITION_TASK_ACTIVE &&
+				!syncFlush &&
+				!hydrating &&
+				!HOLDING_ROOT_COMMITS &&
+				owner !== undefined &&
+				block.pendingMode === 'transition'
+			) {
+				sliceArmed = true;
+				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
 			}
+			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
+				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block, true);
+			else if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
+			else if (owner !== undefined && owner.current === block && owner.request !== null) {
+				const request = owner.request;
+				owner.request = null;
+				const mode = block.pendingMode ?? 'urgent';
+				block.pendingMode = null;
+				request(mode);
+			} else render(block);
 		} catch (err) {
 			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
 			// render error before letting it escape. If no boundary catches it (or

@@ -24,6 +24,9 @@ import {
 	retainActivityTracking,
 	releaseActivityTracking,
 	ROOT_RENDER_ROLLBACK,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
 	ensureHydrationSlots,
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
@@ -52,6 +55,7 @@ import {
 import { INSERTION, PASSIVE, discardSubtreeRefAttaches } from './effects.js';
 import { HIDDEN_REVEAL_ACTIONS, publishHiddenRevealActions, inInactiveSubtree } from './hooks.js';
 import { type TrackedThenable, resumeOnSettle } from './use.js';
+import { sliceUnwindLength } from './transitions.js';
 import { CURSOR } from './hydration.js';
 import {
 	blockRare,
@@ -524,10 +528,11 @@ function activityBlockImpl(
 			b.inactive = true;
 			state.hidden = true;
 			setActivitySuspenseHandler(state, true);
-			renderHiddenActivity(state);
-			// Adopted server hosts hide at commit, as the client tree above does.
-			if (adopted) atCommit(hideActivityRange, state);
-			else hideActivityRange(state);
+			if (!renderHiddenActivity(state, false, b, true)) {
+				// Adopted server hosts hide at commit, as the client tree above does.
+				if (adopted) atCommit(hideActivityRange, state);
+				else hideActivityRange(state);
+			}
 		} else {
 			renderBlock(b);
 		}
@@ -576,8 +581,9 @@ function activityBlockImpl(
 			if (state.deactivationPending) {
 				queueActivityDeactivation(state, b, commitVersion);
 			}
-			renderHiddenActivity(state);
-			rehideActivityAfterDescendantRender(state);
+			if (!renderHiddenActivity(state, false, b, true)) {
+				rehideActivityAfterDescendantRender(state);
+			}
 		}
 	} else {
 		if (state.hidden) {
@@ -593,7 +599,22 @@ function activityBlockImpl(
 			state.keepPassive = false;
 			state.deactivationPending = false;
 			setActivitySuspenseHandler(state, false);
+			const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 			renderWithEffectReconnect(b, WIP_CAPTURE, state.pendingInsertions);
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				unwindMark >= 0 &&
+				SLICE_YIELDED &&
+				sliceUnwindLength() > unwindMark
+			) {
+				TRANSITION_ROOT_DRIVER.defer(() => {
+					if (b.disposed || state.hidden) return;
+					state.pendingInsertions = null;
+					queueCurrentActivityRefs(state);
+					publishHiddenRevealActions(state);
+				});
+				return;
+			}
 			state.pendingInsertions = null;
 			queueCurrentActivityRefs(state);
 		} else {

@@ -57,10 +57,13 @@ preserved when updating React versions or adding differential tests.
 
 ## Intentional differences and limits
 
-- **Hidden work is synchronous.** Octane renders hidden children in the same
-  pass. It has no React offscreen/idle lane, general time slicing, or equivalent
-  background-priority/coalescing guarantee. Compatible committed state and
-  visibility do not imply matching render counts or completion timing. See
+- **Two priorities (no separate offscreen/idle lane).** Transition-priority
+  `<Activity>` renders — offscreen prerendering, transitions inside hidden
+  subtrees, hiding, and revealing — cooperatively time-slice (~5 ms slices) and
+  preempt cleanly on urgent input. Urgent / non-transition hidden renders still
+  run synchronously in the same pass; Octane has no React offscreen/idle lane
+  below transitions. Compatible committed state and visibility do not imply
+  matching render counts or completion timing. See
   [scheduling differences](./differences-from-react.md#scheduler-synchronous-two-priorities).
 - **Hydration is not selective hydration.** Matching visible HTML, hidden
   server omission, full-root adoption, and streamed-boundary adoption are

@@ -3137,9 +3137,41 @@ export function renderWithEffectReconnect(
 		}
 	}
 	const parent = EFFECT_RECONNECT_CONTEXT;
-	EFFECT_RECONNECT_CONTEXT = { root: block, queues, queuedSlots, insertionReplays, parent };
+	const context: EffectReconnectContext = {
+		root: block,
+		queues,
+		queuedSlots,
+		insertionReplays,
+		parent,
+	};
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	EFFECT_RECONNECT_CONTEXT = context;
 	try {
 		renderBlock(block);
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		) {
+			let prevContext: EffectReconnectContext | null = null;
+			wrapSliceBoundary(
+				unwindMark,
+				() => {
+					prevContext = EFFECT_RECONNECT_CONTEXT;
+					context.parent = prevContext;
+					EFFECT_RECONNECT_CONTEXT = context;
+				},
+				() => {
+					EFFECT_RECONNECT_CONTEXT = prevContext;
+					context.parent = parent;
+				},
+				null,
+				(error) => {
+					throw error;
+				},
+			);
+		}
 	} finally {
 		EFFECT_RECONNECT_CONTEXT = parent;
 	}

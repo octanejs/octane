@@ -1605,7 +1605,8 @@ UI commits only once. The render-admission guarantee does not bound Action bodie
 that arrive before the task runs only change the value it renders, so a fast typist's
 skipped values never render deferred. Once a transition or deferred render starts,
 it yields between components, `@for` items, and dynamic child branches — including
-inside `<Suspense>`, `@try`/`@pending`, and `<ErrorBoundary>`/`@catch` boundaries —
+inside `<Suspense>`, `@try`/`@pending`, `<ErrorBoundary>`/`@catch`, and `<Activity>`
+(offscreen hidden prerendering, updates inside hidden subtrees, hiding, and revealing) —
 when its ~5 ms slice expires (or `navigator.scheduling.isInputPending()` signals
 waiting input), committing atomically only once the full pass finishes. An urgent
 update, controlled input, `flushSync`, or newer transition targeting the same root
@@ -1847,12 +1848,16 @@ Other consequences:
 - `useSyncExternalStore` skips React's commit-time getSnapshot re-read for
   unchanged values (the concurrent-interleaving window it guards doesn't exist
   here).
-- A hidden `<Activity>` subtree renders synchronously in the same pass — there
-  is no offscreen/idle lane deprioritizing hidden work. Compatible state and DOM
-  are preserved; refs and layout/passive effects disconnect while hidden and
-  reconnect on reveal. Insertion effects stay connected. Hidden suspension is
-  contained by the Activity, but general structural-deletion atomicity still has
-  the per-swap limitation above. See the [Activity audit](./activity-audit.md).
+- Transition-priority `<Activity>` work — offscreen prerendering of a hidden
+  `<Activity>`, transitions triggered inside a hidden `<Activity>`, hiding, and
+  revealing — cooperatively time-slices in ~5 ms chunks and preempts cleanly on
+  urgent input. Urgent / non-transition hidden `<Activity>` renders remain
+  synchronous (there is no separate offscreen/idle priority lane below
+  transitions). Compatible state and DOM are preserved; refs and layout/passive
+  effects disconnect while hidden and reconnect on reveal. Insertion effects
+  stay connected. Hidden suspension is contained by the Activity (including
+  across slices), but general structural-deletion atomicity still has the
+  per-swap limitation above. See the [Activity audit](./activity-audit.md).
 - Suspense and Activity hide portal content with their ordinary descendants.
   Initially suspended primary DOM can remain connected but hidden before its
   first commit; hidden inputs still participate in native form submission and
