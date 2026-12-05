@@ -74,12 +74,12 @@ import {
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
 	ensureHydrationSlots,
+	BAGS_STAGED,
 } from './drivers.js';
 import {
 	EFFECT_HOOKS,
 	CATCH_ARM_ENABLED,
 	enableCatchArm,
-	BAGS_STAGED,
 	markCommitErrorReported,
 } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER, setHydrateSuspenseDriver } from '../hydrate-suspense-driver.js';

@@ -47,8 +47,9 @@ import {
 	TRANSITION_JOURNAL_BAG_WINDOW,
 	TRANSITION_JOURNAL_DEPTH,
 	OPS_CHECKPOINT,
+	BAGS_STAGED,
 } from './drivers.js';
-import { BAGS_STAGED, PORTAL_EVENTS_USED } from '../capability-flags.js';
+import { PORTAL_EVENTS_USED } from '../capability-flags.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never

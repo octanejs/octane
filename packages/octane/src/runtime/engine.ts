@@ -152,6 +152,7 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
+	BAGS_STAGED,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -167,7 +168,6 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
-	BAGS_STAGED,
 	COMMIT_ERROR_REPORTED,
 } from '../capability-flags.js';
 import {

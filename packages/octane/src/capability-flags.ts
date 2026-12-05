@@ -26,11 +26,6 @@ export function enableHookCells(): void {
 	HOOK_CELLS_USED = true;
 }
 
-export let BAGS_STAGED = false;
-export function markBagsStaged(): void {
-	BAGS_STAGED = true;
-}
-
 export let COMMIT_ERROR_REPORTED = false;
 export function markCommitErrorReported(): void {
 	COMMIT_ERROR_REPORTED = true;

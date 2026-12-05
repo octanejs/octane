@@ -221,8 +221,6 @@ import {
 	COMMIT_WORK,
 	markCommitWork,
 	enableCatchArm,
-	BAGS_STAGED,
-	markBagsStaged,
 	markEffectEventUpdatesUsed,
 	markEffectEventActionsUsed,
 	markControlledSyncsUsed,
@@ -1246,6 +1244,8 @@ function registerEnabledRootErrorHandlers(root: Block, options: RootOptions | un
 	});
 }
 
+export let BAGS_STAGED = false;
+
 /**
  * Record one binding the compiled template found changed, or any binding of a
  * resumed bag (the bag itself when it equals the committed value, so a later
@@ -1310,7 +1310,7 @@ export function bagRecord(
 			next![size] = s;
 			next![size + 1] = transaction.ops.length;
 			bag.$ = state | BAG_QUEUED;
-			if (!BAGS_STAGED) markBagsStaged();
+			BAGS_STAGED = true;
 			transaction.ops.push(commitQueuedBag, bag);
 		}
 	}
