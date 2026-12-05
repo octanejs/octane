@@ -714,6 +714,12 @@ export let ELEMENT_DESCRIPTORS = false;
 export function enableElementDescriptors(): void {
 	ELEMENT_DESCRIPTORS = true;
 }
+/** Set by `@for`, keyed `mapSlot`, and portals so positional-only child lists drop LIS/reorder machinery. */
+export let KEYED_LISTS_USED = false;
+/** @internal */
+export function enableKeyedLists(): void {
+	KEYED_LISTS_USED = true;
+}
 // Only memo() marks a memo boundary, so it installs the bail that compares the
 // boundary's props, and applications without memo() skip that call per update.
 export let MEMO_BAIL: typeof tryMemoBail | null = null;

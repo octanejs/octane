@@ -351,6 +351,26 @@ const PHASE5J_OPTIONAL_DECLARATIONS = [
 	{ name: '__PermanentStaticHydrate', source: 'runtime/hydrate-boundary.ts' },
 	{ name: 'preservePermanentStaticHydrationRange', source: 'runtime/hydrate-boundary.ts' },
 ];
+const PHASE5K_OPTIONAL_DECLARATIONS = [
+	{ name: 'FragmentInstance', source: 'runtime/refs.ts' },
+	{ name: 'mountFragmentRef', source: 'runtime/refs.ts' },
+	{ name: 'fragmentDirectNodes', source: 'runtime/refs.ts' },
+	{ name: 'renderFragmentRefDescriptor', source: 'runtime/deopt.ts' },
+	{ name: 'fragmentRefDescriptor', source: 'runtime/deopt.ts' },
+	{ name: 'fragmentHostVisible', source: 'runtime/suspense.ts' },
+	{ name: 'HIDDEN_ACTIVITY_NODES', source: 'runtime/suspense.ts' },
+	{ name: 'findHiddenActivity', source: 'runtime/suspense.ts' },
+	{ name: 'lis', source: 'runtime/lists.ts' },
+	{ name: 'moveBlockBefore', source: 'runtime/lists.ts' },
+	{ name: 'moveFocusedNodeBefore', source: 'runtime/lists.ts' },
+	{ name: 'refreshMatchingRowBindings', source: 'runtime/lists.ts' },
+	{ name: 'componentSlotImpl', source: 'runtime/component-slots.ts' },
+	{ name: 'noteDeoptRef', source: 'runtime/deopt.ts' },
+	{ name: 'markInputCheckedness', source: 'runtime/deopt.ts' },
+	{ name: 'sweepAdoptedLeftovers', source: 'runtime/deopt.ts' },
+	{ name: 'isHostBlock', source: 'runtime/deopt.ts' },
+	{ name: 'requestReset', source: 'runtime/suspense.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -389,6 +409,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5H_OPTIONAL_DECLARATIONS,
 		...PHASE5I_OPTIONAL_DECLARATIONS,
 		...PHASE5J_OPTIONAL_DECLARATIONS,
+		...PHASE5K_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -4880,5 +4901,205 @@ export async function run(container) {
 			text: 'from-seed',
 			sidecarRemoved: true,
 		});
+	});
+
+	it('gates FragmentInstance on public Fragment, positional list reorder on keyed lists, descriptor branches on ELEMENT_DESCRIPTORS, and requestReset on catch arms', async () => {
+		// 1. Dynamic `<Tag {...props} />` without importing `Fragment`: drops
+		//    FragmentInstance, renderFragmentRefDescriptor, and Activity visibility hooks.
+		const { retained: noFragRetained, chunk: noFragChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function renderTag(Tag, props) {
+	return <Tag {...props} />;
+}
+function App(props) {
+	return renderTag(props.tag, props.attrs);
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { tag: 'div', attrs: { id: 'phase5k-no-frag', 'data-k': '1' } }));
+	const el = container.querySelector('#phase5k-no-frag');
+	const before = el.getAttribute('data-k');
+	flushSync(() => root.render(App, { tag: 'div', attrs: { id: 'phase5k-no-frag', 'data-k': '2' } }));
+	const kept = container.querySelector('#phase5k-no-frag') === el;
+	const after = el.getAttribute('data-k');
+	root.unmount();
+	return { before, after, kept, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(noFragChunk)).toEqual({ before: '1', after: '2', kept: true, empty: true });
+		for (const name of [
+			'FragmentInstance',
+			'mountFragmentRef',
+			'fragmentDirectNodes',
+			'renderFragmentRefDescriptor',
+			'fragmentRefDescriptor',
+			'fragmentHostVisible',
+			'HIDDEN_ACTIVITY_NODES',
+			'findHiddenActivity',
+		]) {
+			expect(
+				noFragRetained.has(name),
+				`dynamic tag without Fragment import should drop ${name}`,
+			).toBe(false);
+		}
+
+		// 2. Soundness: dynamic `<Tag {...props} />` in one module combined with
+		//    `Fragment` imported in another module retains FragmentInstance and
+		//    attaches a live FragmentInstance to `ref.current`.
+		const { retained: withFragRetained, chunk: withFragChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { renderTag } from './tag.tsrx';
+import { FRAG } from './frag.ts';
+function App(props) {
+	return renderTag(FRAG, { ref: props.fragRef, children: props.label });
+}
+export function run(container) {
+	const root = createRoot(container);
+	const fragRef = { current: null };
+	flushSync(() => root.render(App, { fragRef, label: 'inside-frag' }));
+	const attached = fragRef.current !== null && typeof fragRef.current.focus === 'function';
+	const text = container.textContent;
+	root.unmount();
+	return { attached, detached: fragRef.current === null, text, empty: container.childNodes.length === 0 };
+}`,
+			{
+				'tag.tsrx': `export function renderTag(Tag, props) {
+	return <Tag {...props} />;
+}`,
+				'frag.ts': `import { Fragment } from 'octane';
+export const FRAG = Fragment;`,
+			},
+		);
+		expect(await run(withFragChunk)).toEqual({
+			attached: true,
+			detached: true,
+			text: 'inside-frag',
+			empty: true,
+		});
+		expect(withFragRetained.has('FragmentInstance')).toBe(true);
+		expect(withFragRetained.has('renderFragmentRefDescriptor')).toBe(true);
+
+		// 3. Descriptor-free spread bundle drops LIS reorder, componentSlotImpl,
+		//    and descriptor-only host helpers while still rendering, updating,
+		//    and shrinking arrays, nested arrays, and bare render-function children.
+		const { retained: spreadRetained, chunk: spreadChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function SpreadBox(props) @{
+	<div id="phase5k-spread" {...props.attrs} />
+}
+export function run(container) {
+	const root = createRoot(container);
+	const fnChild = () => 'fn';
+	flushSync(() =>
+		root.render(SpreadBox, { attrs: { 'data-step': '1', children: ['a', ['b', 'c'], fnChild] } }),
+	);
+	const first = container.querySelector('#phase5k-spread').textContent;
+	flushSync(() =>
+		root.render(SpreadBox, { attrs: { 'data-step': '2', children: ['x', ['y'], fnChild] } }),
+	);
+	const second = container.querySelector('#phase5k-spread').textContent;
+	flushSync(() => root.render(SpreadBox, { attrs: { 'data-step': '3', children: ['only'] } }));
+	const third = container.querySelector('#phase5k-spread').textContent;
+	root.unmount();
+	return { first, second, third, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(spreadChunk)).toEqual({
+			first: 'abcfn',
+			second: 'xyfn',
+			third: 'only',
+			empty: true,
+		});
+		for (const name of [
+			'lis',
+			'moveBlockBefore',
+			'moveFocusedNodeBefore',
+			'refreshMatchingRowBindings',
+			'componentSlotImpl',
+			'noteDeoptRef',
+			'markInputCheckedness',
+			'sweepAdoptedLeftovers',
+			'isHostBlock',
+		]) {
+			expect(spreadRetained.has(name), `descriptor-free spread bundle should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 4. Soundness: keyed portal list (with no `@for` and no `createElement`)
+		//    still enables keyed reordering so reordered portals preserve state
+		//    and keep their host list order intact, and `@try/@catch` retains `requestReset`.
+		const { retained: portalKeyedRetained, chunk: portalKeyedChunk } = await buildApp(
+			`import { createPortal, createRoot, flushSync, useState } from 'octane';
+function PortalItem(props) @{
+	const [count, setCount] = useState(0);
+	<button id={props.id as string} onClick={() => setCount(count + 1)}>{(props.label + ':' + count) as string}</button>
+}
+function PortalList(props) @{
+	<div id="phase5k-portal-host">{props.items}</div>
+}
+export function run(container) {
+	const target = container.ownerDocument.createElement('section');
+	container.append(target);
+	const host = container.ownerDocument.createElement('div');
+	container.append(host);
+	const root = createRoot(host);
+	const pA = createPortal((_p, s) => PortalItem({ id: 'p-a', label: 'A' }, s), target, 'a');
+	const pB = createPortal((_p, s) => PortalItem({ id: 'p-b', label: 'B' }, s), target, 'b');
+	flushSync(() => root.render(PortalList, { items: [pA, pB] }));
+	const btnA = target.querySelector('#p-a');
+	const btnB = target.querySelector('#p-b');
+	flushSync(() => btnA.click());
+	// Reorder keyed portals alongside in-flow text so the host list must move blocks.
+	flushSync(() => root.render(PortalList, { items: [pB, 'mid', pA] }));
+	flushSync(() => root.render(PortalList, { items: [pA, 'end'] }));
+	const result = {
+		keptA: target.querySelector('#p-a') === btnA,
+		textA: btnA.textContent,
+		removedB: target.querySelector('#p-b') === null,
+		hostText: host.querySelector('#phase5k-portal-host').textContent,
+	};
+	root.unmount();
+	return { ...result, targetEmpty: target.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(portalKeyedChunk)).toEqual({
+			keptA: true,
+			textA: 'A:1',
+			removedB: true,
+			hostText: 'end',
+			targetEmpty: true,
+		});
+		expect(portalKeyedRetained.has('lis')).toBe(true);
+		expect(portalKeyedRetained.has('moveBlockBefore')).toBe(true);
+
+		const { retained: catchOnlyRetained, chunk: catchOnlyChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function Bomb(props) @{
+	if (props.boom) throw new Error('phase5k-boom');
+	<span id="phase5k-ok">{'ok'}</span>
+}
+function App() @{
+	const [boom, setBoom] = useState(true);
+	<main>
+		@try {
+			<Bomb boom={boom} />
+		} @catch (_err, reset) {
+			<button id="phase5k-reset" onClick={() => { setBoom(false); reset(); }}>{'retry'}</button>
+		}
+	</main>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.textContent;
+	flushSync(() => container.querySelector('#phase5k-reset').click());
+	const after = container.textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(catchOnlyChunk)).toEqual({ before: 'retry', after: 'ok', empty: true });
+		expect(catchOnlyRetained.has('requestReset')).toBe(true);
 	});
 });

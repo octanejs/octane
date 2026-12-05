@@ -981,400 +981,387 @@ export function componentSlotImpl(
 		}
 	}
 	const parentBlock = parentScope.block;
+	let freshEnd: Comment | null = null;
+	const freshAnchor = anchor;
 	if (
 		parentScope.slots[slotKey] === undefined &&
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentBlock, domParent, anchor);
-		if (end !== null) {
-			try {
-				// A sole root mints its own pair there: the range it would borrow is
-				// committed, and the client renders it the same either way.
-				componentSlotImpl(
+		freshEnd = freshSlotEnd(parentBlock, domParent, anchor);
+		if (freshEnd !== null) {
+			// A sole root mints its own pair there: the range it would borrow is
+			// committed, and the client renders it the same either way.
+			domParent = freshEnd.parentNode!;
+			anchor = freshEnd;
+			inherit = false;
+		}
+	}
+	try {
+		const hydration = hydrating ? CURSOR : null;
+		let state = parentScope.slots[slotKey] as CompSlot | undefined;
+		// This call adopted the server's range for the component's frame.
+		let adoptedFrame = false;
+		if (state === undefined) {
+			let start: Comment | null = null;
+			let end: Comment | null = null;
+			let inherited = false;
+			const rangeBoundary =
+				hydration !== null
+					? (
+							identity as ComponentBody & {
+								[HYDRATION_RANGE_BOUNDARY]?: 'passthrough' | 'owner';
+							}
+						)[HYDRATION_RANGE_BOUNDARY]
+					: undefined;
+			const hydrationPassthrough = hydration?.passthroughRanges === true;
+			const hydrationTransparent = hydrationPassthrough && rangeBoundary !== 'owner';
+			if (hydrationPassthrough && rangeBoundary === 'owner') {
+				hydration!.passthroughRanges = false;
+			}
+			// M3 inherit-range: borrow the parent block's range — this site is the
+			// sole root of its body, so the body block's range IS the slot's range.
+			// Resolved BEFORE the hydration probes: the server emitted NO frame pair
+			// here, and cursor-probing would misadopt the child's own first content
+			// marker. Borrow only a coherent regime — a real Block (LiteBlockImpl
+			// carries no startMarker) whose markers are BOTH comments (a marked
+			// range) or BOTH null (root / owns-parent whole-container). Anything
+			// else declines into the regular regimes below; declines are
+			// compile-time unreachable under hydration (bodies with an inherit root
+			// are stamped lite-ineligible, and element-marked singleRoot parents
+			// can't own a noTemplate body).
+			// Boundary builtins decline through their component capability bit (covers
+			// member/aliased/dynamic
+			// tags the compile-time name check can't see — `<octane.Suspense>`,
+			// `const S = Suspense`): their pairs are load-bearing for streaming.
+			// ssrComponent reads the same bit, so the server emitted a
+			// pair exactly where this falls through to the adoption regimes below.
+			if (
+				!hydrationTransparent &&
+				inherit === true &&
+				hasComponentFlags(identity, COMPONENT_FLAG_BOUNDARY)
+			) {
+				inherit = false;
+			}
+			if (hydrationTransparent) {
+				inherited = true;
+			} else if (inherit === true && parentBlock !== null) {
+				const ps = (parentBlock as { startMarker?: Node | null }).startMarker;
+				const pe = (parentBlock as { endMarker?: Node | null }).endMarker;
+				if (ps != null && pe != null && ps !== pe && ps.nodeType === 8 && pe.nodeType === 8) {
+					start = ps as Comment;
+					end = pe as Comment;
+					inherited = true;
+				} else if (ps === null && pe === null) {
+					// Whole-container mode: the parent block owns everything under
+					// `domParent` (a root block, or an owns-parent childSlot block).
+					inherited = true;
+				}
+			}
+			// The server frames every call that does not inherit its parent's range
+			// (protocol 3), so the call adopts the range at its anchor, or, appended or
+			// as the sole hole of an arm, the one at the cursor. Anything else is a
+			// structural mismatch (callOpen), which may defer: the call then renders
+			// on the client, detached.
+			const open =
+				inherited || hydration === null
+					? null
+					: ensureHydrationSlots().callOpen(
+							hydration,
+							anchor ?? null,
+							domParent,
+							parentScope,
+							slotKey,
+						);
+			if (open === null && !inherited && hydration !== null) {
+				suspendFreshComponent(
+					hydration,
 					outputHandler,
 					parentScope,
 					slotKey,
-					end.parentNode!,
+					hydration.detachedHost(domParent),
 					body,
 					identity,
 					props,
 					renderProps,
-					end,
+					null,
 					key,
 					singleRoot,
-					false,
+					inherit,
 					hasKey,
 					invocationSite,
 					childrenBail,
 				);
-			} finally {
-				settleFreshSlot(parentScope, end, anchor);
+				return;
 			}
-			return;
-		}
-	}
-	const hydration = hydrating ? CURSOR : null;
-	let state = parentScope.slots[slotKey] as CompSlot | undefined;
-	// This call adopted the server's range for the component's frame.
-	let adoptedFrame = false;
-	if (state === undefined) {
-		let start: Comment | null = null;
-		let end: Comment | null = null;
-		let inherited = false;
-		const rangeBoundary =
-			hydration !== null
-				? (
-						identity as ComponentBody & {
-							[HYDRATION_RANGE_BOUNDARY]?: 'passthrough' | 'owner';
-						}
-					)[HYDRATION_RANGE_BOUNDARY]
-				: undefined;
-		const hydrationPassthrough = hydration?.passthroughRanges === true;
-		const hydrationTransparent = hydrationPassthrough && rangeBoundary !== 'owner';
-		if (hydrationPassthrough && rangeBoundary === 'owner') {
-			hydration!.passthroughRanges = false;
-		}
-		// M3 inherit-range: borrow the parent block's range — this site is the
-		// sole root of its body, so the body block's range IS the slot's range.
-		// Resolved BEFORE the hydration probes: the server emitted NO frame pair
-		// here, and cursor-probing would misadopt the child's own first content
-		// marker. Borrow only a coherent regime — a real Block (LiteBlockImpl
-		// carries no startMarker) whose markers are BOTH comments (a marked
-		// range) or BOTH null (root / owns-parent whole-container). Anything
-		// else declines into the regular regimes below; declines are
-		// compile-time unreachable under hydration (bodies with an inherit root
-		// are stamped lite-ineligible, and element-marked singleRoot parents
-		// can't own a noTemplate body).
-		// Boundary builtins decline through their component capability bit (covers
-		// member/aliased/dynamic
-		// tags the compile-time name check can't see — `<octane.Suspense>`,
-		// `const S = Suspense`): their pairs are load-bearing for streaming.
-		// ssrComponent reads the same bit, so the server emitted a
-		// pair exactly where this falls through to the adoption regimes below.
-		if (
-			!hydrationTransparent &&
-			inherit === true &&
-			hasComponentFlags(identity, COMPONENT_FLAG_BOUNDARY)
-		) {
-			inherit = false;
-		}
-		if (hydrationTransparent) {
-			inherited = true;
-		} else if (inherit === true && parentBlock !== null) {
-			const ps = (parentBlock as { startMarker?: Node | null }).startMarker;
-			const pe = (parentBlock as { endMarker?: Node | null }).endMarker;
-			if (ps != null && pe != null && ps !== pe && ps.nodeType === 8 && pe.nodeType === 8) {
-				start = ps as Comment;
-				end = pe as Comment;
-				inherited = true;
-			} else if (ps === null && pe === null) {
-				// Whole-container mode: the parent block owns everything under
-				// `domParent` (a root block, or an owns-parent childSlot block).
-				inherited = true;
-			}
-		}
-		// The server frames every call that does not inherit its parent's range
-		// (protocol 3), so the call adopts the range at its anchor, or, appended or
-		// as the sole hole of an arm, the one at the cursor. Anything else is a
-		// structural mismatch (callOpen), which may defer: the call then renders
-		// on the client, detached.
-		const open =
-			inherited || hydration === null
-				? null
-				: ensureHydrationSlots().callOpen(
-						hydration,
-						anchor ?? null,
-						domParent,
-						parentScope,
-						slotKey,
-					);
-		if (open === null && !inherited && hydration !== null) {
-			suspendFreshComponent(
-				hydration,
-				outputHandler,
-				parentScope,
-				slotKey,
-				hydration.detachedHost(domParent),
-				body,
-				identity,
-				props,
-				renderProps,
-				null,
-				key,
-				singleRoot,
-				inherit,
-				hasKey,
-				invocationSite,
-				childrenBail,
-			);
-			return;
-		}
-		if (inherited) {
-			// Borrowed range resolved above; hydration adopts NOTHING — the cursor
-			// already sits on this component's first content node.
-		} else if (open !== null) {
-			// Its comments become our markers, and the cursor moves to its content.
-			start = open;
-			end = hydration!.close(start);
-			if (parentBlock === hydration!.rootBlock) hydration!.rootClaimed = true;
-			hydration!.node = getNextSibling(start);
-			// A passthrough root's owner adopts whatever range the server rendered
-			// first in the container, so its own output need not fill that range.
-			adoptedFrame = !hydrationPassthrough;
-		} else if (
-			singleRoot === true ||
-			(singleRoot === 2 && (identity as any).$$singleRoot === true)
-		) {
-			// Client singleRoot: NO markers — the component's single root element
-			// self-delimits (set as block.startMarker/endMarker after render below).
-			// The `2` form resolves cross-module callees by their definition-site
-			// stamp; a string tag or unstamped component falls through to markers.
-			start = null;
-			end = null;
-		} else {
-			start = document.createComment('comp');
-			end = document.createComment('/comp');
-			// insertBefore(_, null) === appendChild — covers both end-of-parent and
-			// mid-range insertion (e.g. when this slot lives in a multi-root template
-			// and must sit before its enclosing block's endMarker).
-			domParent.insertBefore(start, anchor ?? null);
-			domParent.insertBefore(end, anchor ?? null);
-		}
-		state = {
-			__kind: 'componentSlotSlot',
-			start,
-			end,
-			anchor: anchor ?? null,
-			singleRoot: start === null && !inherited,
-			inherited,
-			block: null,
-			currentComp: null,
-			prevKey: NO_KEY,
-			keyed: hasKey === true || key !== undefined,
-			next: null,
-		};
-		parentScope.slots[slotKey] = state;
-		registerSlot(parentScope, state);
-	}
-	const nextKey = key === undefined ? NO_KEY : '' + key;
-	const keyChanged = nextKey !== state.prevKey;
-	const replacing = identity !== state.currentComp || keyChanged;
-	const journaledSlot = ROOT_RENDER_TRANSACTION !== null && state.block !== null && replacing;
-	const frontier = journaledSlot && usesFrontier(parentBlock, domParent);
-	if (journaledSlot) journalRootSlot(state);
-	if ((hasKey === true || key !== undefined) && !state.keyed) {
-		if (!journaledSlot) journalRootProperty(state, 'keyed', state.keyed);
-		state.keyed = true;
-	}
-	// Key-driven remount: when the compiler emitted a key arg AND its value
-	// changed since last render, force `comp !== state.currentComp` semantics
-	// even if the component identity is unchanged. Null out currentComp so the
-	// existing tear-down branch below fires; prevKey is updated after so we
-	// don't loop on the same key. Adding or removing an optional key replaces
-	// the subtree too; repeated keyless renders retain the NO_KEY identity.
-	if (keyChanged) {
-		state.currentComp = null;
-	}
-	if (!journaledSlot && !Object.is(state.prevKey, nextKey))
-		journalRootProperty(state, 'prevKey', state.prevKey);
-	state.prevKey = nextKey;
-	if (replacing) {
-		// Retained instances already carry their original invocation stamp. Only
-		// replacement/new Blocks need a recipe for later owner activation.
-		const signalInstanceKey =
-			SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled
-				? { parentScope, invocationSite, key, hasKey: key != null }
-				: undefined;
-		const retryLocation =
-			state.block === null ||
-			!state.block.mounted ||
-			parentBlock.idState.renderOwner?.signalOwner === undefined
-				? undefined
-				: {
-						parent: parentScope,
-						slot: slotKey,
-						kind: state.__kind,
-						branch: undefined,
-						component: identity,
-						key: nextKey,
-					};
-		if (frontier) {
-			swapComponentFrontier(
-				state,
-				parentBlock,
-				domParent,
-				body,
-				identity,
-				renderProps,
-				outputHandler,
-				signalInstanceKey,
-				retryLocation,
-				childrenBail !== undefined,
-			);
-			return;
-		}
-		// Hydrating, an update that replaces the component this slot already
-		// rendered, as a suspended deferred boundary's retry does after its
-		// captures changed. The server never rendered the replacement, and the
-		// cursor belongs to other slots' server nodes, so it builds as a client
-		// update would.
-		const replaced = hydration !== null && state.block !== null;
-		if (state.block) {
-			if (state.inherited) {
-				// Borrowed range (M3): the markers belong to the PARENT block —
-				// unmountBlock sweeps BETWEEN them (the block was created with
-				// exclusiveMarkers=true) and leaves them in place; whole-container
-				// mode (null markers) clears the container the parent owns (the
-				// root-block precedent — unmountBlock removes no DOM for a
-				// null-marker dynamic block). Never mint replacements: the remount
-				// below re-renders into the same borrowed range.
-				unmountBlock(state.block);
-				if (parentBlock.disposed) return;
-				if (state.start === null) {
-					while (getFirstChild(domParent)) domParent.removeChild(getFirstChild(domParent)!);
-				}
-			} else if (state.singleRoot) {
-				// Self-marked block — unmountBlock removes exactly the root element
-				// (block.startMarker === endMarker === it); nothing to recreate.
-				unmountBlock(state.block);
-				if (parentBlock.disposed) return;
-			} else {
-				// The slot's `state.start`/`state.end` markers ARE the previous block's
-				// range, so unmountBlock removes them along with the inner DOM. Capture
-				// the position just outside the slot (the node that came AFTER our end
-				// marker) so we can re-create fresh markers at the same logical
-				// location for the new comp to mount into. `after` may be `null` when
-				// the slot was at the end of `domParent` — insertBefore treats it as
-				// appendChild.
-				const after = getNextSibling(state.end!);
-				unmountBlock(state.block);
-				if (parentBlock.disposed) return;
-				const newStart = document.createComment('comp');
-				const newEnd = document.createComment('/comp');
-				domParent.insertBefore(newStart, after);
-				domParent.insertBefore(newEnd, after);
-				state.start = newStart;
-				state.end = newEnd;
-			}
-		}
-		state.currentComp = identity;
-		if (state.singleRoot) {
-			// Client singleRoot self-mark (mirrors mountItem): render with
-			// endMarker = the slot's anchor, then promote the inserted root element
-			// to be the block's own start === end so teardown removes exactly it.
-			// The `finally` matters because a single-root component can still SUSPEND
-			// or THROW during render (e.g. `use(rejectedPromise)`): then it inserts
-			// nothing, so we leave start/end null and unmountBlock no-ops for it
-			// (rather than capturing a stale sibling).
-			const before = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
-			const b = createBlock(
-				'dynamic',
-				parentBlock,
-				domParent,
-				null,
-				state.anchor,
-				body,
-				renderProps,
-				undefined,
-				outputHandler,
-			);
-			if (signalInstanceKey !== undefined) stampSignalInstanceKey(b, signalInstanceKey);
-			if (
-				typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
-				__OCTANE_PROFILE_ENABLED__ &&
-				typeof identity === 'function'
-			)
-				profileTrackComponent(b, identity);
-			state.block = b;
-			if (
-				!TRANSITION_ROOT_DRIVER ||
-				!SLICE_ACTIVE ||
-				replaced ||
-				!deferSingleRootSlot(parentBlock, domParent, state, b)
+			if (inherited) {
+				// Borrowed range resolved above; hydration adopts NOTHING — the cursor
+				// already sits on this component's first content node.
+			} else if (open !== null) {
+				// Its comments become our markers, and the cursor moves to its content.
+				start = open;
+				end = hydration!.close(start);
+				if (parentBlock === hydration!.rootBlock) hydration!.rootClaimed = true;
+				hydration!.node = getNextSibling(start);
+				// A passthrough root's owner adopts whatever range the server rendered
+				// first in the container, so its own output need not fill that range.
+				adoptedFrame = !hydrationPassthrough;
+			} else if (
+				singleRoot === true ||
+				(singleRoot === 2 && (identity as any).$$singleRoot === true)
 			) {
-				try {
-					if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
-					else renderBlock(b);
-				} finally {
-					const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
-					if (last !== null && last !== before) {
-						b.startMarker = last;
-						b.endMarker = last;
+				// Client singleRoot: NO markers — the component's single root element
+				// self-delimits (set as block.startMarker/endMarker after render below).
+				// The `2` form resolves cross-module callees by their definition-site
+				// stamp; a string tag or unstamped component falls through to markers.
+				start = null;
+				end = null;
+			} else {
+				start = document.createComment('comp');
+				end = document.createComment('/comp');
+				// insertBefore(_, null) === appendChild — covers both end-of-parent and
+				// mid-range insertion (e.g. when this slot lives in a multi-root template
+				// and must sit before its enclosing block's endMarker).
+				domParent.insertBefore(start, anchor ?? null);
+				domParent.insertBefore(end, anchor ?? null);
+			}
+			state = {
+				__kind: 'componentSlotSlot',
+				start,
+				end,
+				anchor: anchor ?? null,
+				singleRoot: start === null && !inherited,
+				inherited,
+				block: null,
+				currentComp: null,
+				prevKey: NO_KEY,
+				keyed: hasKey === true || key !== undefined,
+				next: null,
+			};
+			parentScope.slots[slotKey] = state;
+			registerSlot(parentScope, state);
+		}
+		const nextKey = key === undefined ? NO_KEY : '' + key;
+		const keyChanged = nextKey !== state.prevKey;
+		const replacing = identity !== state.currentComp || keyChanged;
+		const journaledSlot = ROOT_RENDER_TRANSACTION !== null && state.block !== null && replacing;
+		const frontier = journaledSlot && usesFrontier(parentBlock, domParent);
+		if (journaledSlot) journalRootSlot(state);
+		if ((hasKey === true || key !== undefined) && !state.keyed) {
+			if (!journaledSlot) journalRootProperty(state, 'keyed', state.keyed);
+			state.keyed = true;
+		}
+		// Key-driven remount: when the compiler emitted a key arg AND its value
+		// changed since last render, force `comp !== state.currentComp` semantics
+		// even if the component identity is unchanged. Null out currentComp so the
+		// existing tear-down branch below fires; prevKey is updated after so we
+		// don't loop on the same key. Adding or removing an optional key replaces
+		// the subtree too; repeated keyless renders retain the NO_KEY identity.
+		if (keyChanged) {
+			state.currentComp = null;
+		}
+		if (!journaledSlot && !Object.is(state.prevKey, nextKey))
+			journalRootProperty(state, 'prevKey', state.prevKey);
+		state.prevKey = nextKey;
+		if (replacing) {
+			// Retained instances already carry their original invocation stamp. Only
+			// replacement/new Blocks need a recipe for later owner activation.
+			const signalInstanceKey =
+				SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled
+					? { parentScope, invocationSite, key, hasKey: key != null }
+					: undefined;
+			const retryLocation =
+				state.block === null ||
+				!state.block.mounted ||
+				parentBlock.idState.renderOwner?.signalOwner === undefined
+					? undefined
+					: {
+							parent: parentScope,
+							slot: slotKey,
+							kind: state.__kind,
+							branch: undefined,
+							component: identity,
+							key: nextKey,
+						};
+			if (frontier) {
+				swapComponentFrontier(
+					state,
+					parentBlock,
+					domParent,
+					body,
+					identity,
+					renderProps,
+					outputHandler,
+					signalInstanceKey,
+					retryLocation,
+					childrenBail !== undefined,
+				);
+				return;
+			}
+			// Hydrating, an update that replaces the component this slot already
+			// rendered, as a suspended deferred boundary's retry does after its
+			// captures changed. The server never rendered the replacement, and the
+			// cursor belongs to other slots' server nodes, so it builds as a client
+			// update would.
+			const replaced = hydration !== null && state.block !== null;
+			if (state.block) {
+				if (state.inherited) {
+					// Borrowed range (M3): the markers belong to the PARENT block —
+					// unmountBlock sweeps BETWEEN them (the block was created with
+					// exclusiveMarkers=true) and leaves them in place; whole-container
+					// mode (null markers) clears the container the parent owns (the
+					// root-block precedent — unmountBlock removes no DOM for a
+					// null-marker dynamic block). Never mint replacements: the remount
+					// below re-renders into the same borrowed range.
+					unmountBlock(state.block);
+					if (parentBlock.disposed) return;
+					if (state.start === null) {
+						while (getFirstChild(domParent)) domParent.removeChild(getFirstChild(domParent)!);
+					}
+				} else if (state.singleRoot) {
+					// Self-marked block — unmountBlock removes exactly the root element
+					// (block.startMarker === endMarker === it); nothing to recreate.
+					unmountBlock(state.block);
+					if (parentBlock.disposed) return;
+				} else {
+					// The slot's `state.start`/`state.end` markers ARE the previous block's
+					// range, so unmountBlock removes them along with the inner DOM. Capture
+					// the position just outside the slot (the node that came AFTER our end
+					// marker) so we can re-create fresh markers at the same logical
+					// location for the new comp to mount into. `after` may be `null` when
+					// the slot was at the end of `domParent` — insertBefore treats it as
+					// appendChild.
+					const after = getNextSibling(state.end!);
+					unmountBlock(state.block);
+					if (parentBlock.disposed) return;
+					const newStart = document.createComment('comp');
+					const newEnd = document.createComment('/comp');
+					domParent.insertBefore(newStart, after);
+					domParent.insertBefore(newEnd, after);
+					state.start = newStart;
+					state.end = newEnd;
+				}
+			}
+			state.currentComp = identity;
+			if (state.singleRoot) {
+				// Client singleRoot self-mark (mirrors mountItem): render with
+				// endMarker = the slot's anchor, then promote the inserted root element
+				// to be the block's own start === end so teardown removes exactly it.
+				// The `finally` matters because a single-root component can still SUSPEND
+				// or THROW during render (e.g. `use(rejectedPromise)`): then it inserts
+				// nothing, so we leave start/end null and unmountBlock no-ops for it
+				// (rather than capturing a stale sibling).
+				const before = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
+				const b = createBlock(
+					'dynamic',
+					parentBlock,
+					domParent,
+					null,
+					state.anchor,
+					body,
+					renderProps,
+					undefined,
+					outputHandler,
+				);
+				if (signalInstanceKey !== undefined) stampSignalInstanceKey(b, signalInstanceKey);
+				if (
+					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+					__OCTANE_PROFILE_ENABLED__ &&
+					typeof identity === 'function'
+				)
+					profileTrackComponent(b, identity);
+				state.block = b;
+				if (
+					!TRANSITION_ROOT_DRIVER ||
+					!SLICE_ACTIVE ||
+					replaced ||
+					!deferSingleRootSlot(parentBlock, domParent, state, b)
+				) {
+					try {
+						if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+						else renderBlock(b);
+					} finally {
+						const last = state.anchor ? state.anchor.previousSibling : domParent.lastChild;
+						if (last !== null && last !== before) {
+							b.startMarker = last;
+							b.endMarker = last;
+						}
 					}
 				}
+			} else {
+				const b = createBlock(
+					'dynamic',
+					parentBlock,
+					domParent,
+					state.start,
+					state.end,
+					body,
+					renderProps,
+					undefined,
+					outputHandler,
+				);
+				if (signalInstanceKey !== undefined) stampSignalInstanceKey(b, signalInstanceKey);
+				if (
+					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+					__OCTANE_PROFILE_ENABLED__ &&
+					typeof identity === 'function'
+				)
+					profileTrackComponent(b, identity);
+				// Borrowed range (M3): teardown must sweep BETWEEN the parent's
+				// markers, never remove them (the branch-block precedent).
+				if (state.inherited) b.exclusiveMarkers = true;
+				if (childrenBail !== undefined) {
+					b.$$implicitBail = true;
+					b.memoInChain = true;
+				}
+				state.block = b;
+				// The server may have rendered more in the frame, for another component.
+				if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
+				else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
+				else if (
+					!TRANSITION_ROOT_DRIVER ||
+					!SLICE_ACTIVE ||
+					!TRANSITION_ROOT_DRIVER.deferIfYielded(b)
+				)
+					renderBlock(b);
 			}
-		} else {
-			const b = createBlock(
-				'dynamic',
-				parentBlock,
-				domParent,
-				state.start,
-				state.end,
-				body,
-				renderProps,
-				undefined,
-				outputHandler,
-			);
-			if (signalInstanceKey !== undefined) stampSignalInstanceKey(b, signalInstanceKey);
-			if (
-				typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
-				__OCTANE_PROFILE_ENABLED__ &&
-				typeof identity === 'function'
-			)
-				profileTrackComponent(b, identity);
-			// Borrowed range (M3): teardown must sweep BETWEEN the parent's
-			// markers, never remove them (the branch-block precedent).
-			if (state.inherited) b.exclusiveMarkers = true;
+		} else if (state.block) {
 			if (childrenBail !== undefined) {
-				b.$$implicitBail = true;
-				b.memoInChain = true;
+				if (state.block.body === body) {
+					if (state.block.$$implicitBail && childrenBail(state.block)) return;
+				} else {
+					journalRootProperty(state.block, 'body', state.block.body);
+					state.block.body = body;
+				}
+			} else {
+				// `memo(Component)` — skip the body when new props shallow-equal the
+				// committed props (React.memo's contract; see tryMemoBail). A string comp
+				// is never memo-wrapped, so it falls through to the re-render below.
+				if (MEMO_BAIL && MEMO_BAIL(state.block, identity, props)) return;
+				if (state.block.props !== renderProps)
+					journalRootProperty(state.block, 'props', state.block.props);
+				state.block.props = renderProps;
 			}
-			state.block = b;
-			// The server may have rendered more in the frame, for another component.
-			if (adoptedFrame) ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
-			else if (replaced) ensureHydrationSlots().renderUpdate(hydration!, b);
-			else if (
+			if (
 				!TRANSITION_ROOT_DRIVER ||
 				!SLICE_ACTIVE ||
-				!TRANSITION_ROOT_DRIVER.deferIfYielded(b)
+				!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
 			)
-				renderBlock(b);
+				renderBlock(state.block);
 		}
-	} else if (state.block) {
-		if (childrenBail !== undefined) {
-			if (state.block.body === body) {
-				if (state.block.$$implicitBail && childrenBail(state.block)) return;
-			} else {
-				journalRootProperty(state.block, 'body', state.block.body);
-				state.block.body = body;
-			}
-		} else {
-			// `memo(Component)` — skip the body when new props shallow-equal the
-			// committed props (React.memo's contract; see tryMemoBail). A string comp
-			// is never memo-wrapped, so it falls through to the re-render below.
-			if (MEMO_BAIL && MEMO_BAIL(state.block, identity, props)) return;
-			if (state.block.props !== renderProps)
-				journalRootProperty(state.block, 'props', state.block.props);
-			state.block.props = renderProps;
-		}
-		if (
-			!TRANSITION_ROOT_DRIVER ||
-			!SLICE_ACTIVE ||
-			!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
-		)
-			renderBlock(state.block);
+		// Hydration: advance the cursor PAST this component's adopted range so the next
+		// sibling adopts from the right node. The body itself doesn't reliably leave the
+		// cursor at the end — an EMPTY component (`<></>`, e.g. the router's
+		// <Transitioner/>) renders nothing, so without this the cursor stays parked on
+		// the component's own `<!--]-->` and the following sibling desyncs. Every
+		// slot parks this way, forBlock and tryBlock included. An INHERITED slot
+		// adopted nothing: its end is the PARENT's marker and it has no following
+		// sibling (sole root) — leave the cursor where the body put it.
+		if (hydration !== null && !state.inherited && state.end !== null)
+			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
+	} finally {
+		if (freshEnd !== null) settleFreshSlot(parentScope, freshEnd, freshAnchor);
 	}
-	// Hydration: advance the cursor PAST this component's adopted range so the next
-	// sibling adopts from the right node. The body itself doesn't reliably leave the
-	// cursor at the end — an EMPTY component (`<></>`, e.g. the router's
-	// <Transitioner/>) renders nothing, so without this the cursor stays parked on
-	// the component's own `<!--]-->` and the following sibling desyncs. Every
-	// slot parks this way, forBlock and tryBlock included. An INHERITED slot
-	// adopted nothing: its end is the PARENT's marker and it has no following
-	// sibling (sole root) — leave the cursor where the body put it.
-	if (hydration !== null && !state.inherited && state.end !== null)
-		ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 }
 
 // Out-of-line helper so componentSlotImpl stays compact on the non-sliced fast path.

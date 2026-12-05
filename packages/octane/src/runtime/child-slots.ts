@@ -44,6 +44,7 @@ import {
 	HOST_LAND_PAIR,
 	HOST_UNCHANGED,
 	ELEMENT_DESCRIPTORS,
+	enableKeyedLists,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
@@ -387,6 +388,7 @@ export function mapSlot(
 	if (process.env.NODE_ENV !== 'production' && ((flags ?? 0) & 64) !== 0 && items?.length > 0)
 		warnMissingListKey((scopeOrItems as Scope).block);
 	if (ownEnd === 1) ownEnd = true;
+	enableKeyedLists();
 	if (native === true) {
 		const previous = ((scopeOrItems as Scope).slots[slotOrMethod] as ChildSlot | undefined)
 			?.forSlot;

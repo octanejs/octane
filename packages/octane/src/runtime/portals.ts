@@ -14,6 +14,7 @@ import {
 	MEMO_BAIL,
 	ROOT_RENDER_ROLLBACK,
 	enablePortalEvents,
+	enableKeyedLists,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -791,6 +792,7 @@ export function createPortal(
 ): PortalDescriptor {
 	if (target === 'body') target = document.body;
 	PORTAL_CHILD = renderPortalChild;
+	enableKeyedLists();
 	const key = portalKey(props);
 	return { $$kind: PORTAL_TAG, body, target, key, props: key === null ? props : undefined };
 }

@@ -1199,7 +1199,7 @@ export function errorBlock(
 			parentBlock,
 			idState: parentBlock.idState,
 			passthrough,
-			reset: () => requestReset(newState),
+			reset: CATCH_ARM_ENABLED ? () => requestReset(newState) : noop,
 			next: null,
 		};
 		parentScope.slots[slotKey] = newState;
@@ -1543,7 +1543,7 @@ function tryBlockCore(
 			parentBlock,
 			idState: parentBlock.idState,
 			passthrough,
-			reset: () => requestReset(newState),
+			reset: CATCH_ARM_ENABLED ? () => requestReset(newState) : noop,
 			next: null,
 		};
 		parentScope.slots[slotKey] = newState;
