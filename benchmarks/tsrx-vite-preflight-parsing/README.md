@@ -122,7 +122,13 @@ an element that follows a directive: `@tsrx/core` 0.13 rejects it, and
 the integrated semantic manifest was refreshed from `main`, whose compiler
 output had changed since the manifest was recorded. The second refresh changed
 only the client entries' output, map, and metadata checksums; the
-classification checksums did not change.
+classification checksums did not change. A third refresh followed compiler
+output changes with no fixture change: numbered name suffixes (#2245),
+`void 0` host sentinels (#2848), and compiler helpers imported from
+`octane/internal/client` and `octane/internal/server` (#3073), plus denser
+source maps from upgraded TSRX and printer dependencies. The client metadata
+changed only in its compiled-code fingerprint; classification and dependency
+checksums did not change.
 
 The wall-clock targets and local baseline are machine-specific evidence, not
 portable budgets. CI enforces the same-run, checksum-backed classification
