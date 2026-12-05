@@ -155,22 +155,23 @@ function slotBaseHooks(ast, state, options) {
 			node.type === 'VariableDeclarator' ? options.strongMemos.get(node.start) : undefined;
 		if (cache !== undefined) {
 			// The surgical pass's emitStrongMemo as an inferred, slotted memo call,
-			// which the lowering below inlines like an authored one.
-			const init = visit(node.init);
+			// which the lowering below inlines like an authored one. The binding
+			// pattern's defaults and computed keys keep their own hook slots.
+			const mapped = mapChildren(node, visit);
 			const native = options.nativeReads && cache.hook === 'useMemo';
 			const call = inheritHookMemoOrigin(
 				b.call(
 					native
 						? requireHelper(state, 'nativePuMemo')
 						: requireHelper(state, cache.hook, 'octane'),
-					cache.hook === 'useMemo' ? b.arrow([], init) : init,
+					cache.hook === 'useMemo' ? b.arrow([], mapped.init) : mapped.init,
 					inferredDependencyList(cache, state, node.init),
 					allocateHookSlot(state, node.init),
 				),
 				node.init,
 			);
 			return {
-				...node,
+				...mapped,
 				init: { ...call, _octaneImportedHook: cache.hook, _octaneNativeInferredMemo: native },
 			};
 		}

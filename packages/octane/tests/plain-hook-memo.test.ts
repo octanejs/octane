@@ -575,6 +575,65 @@ describe('memo hooks in plain modules', () => {
 			}
 		});
 
+		it(`keeps hooks in a cached declaration's pattern and caches that remain hook calls (inline=${inlineHookMemo})`, () => {
+			// The \`seed\` and \`tag\` caches each own a hook in a pattern default, and
+			// each hook needs its own slot. \`options\` has more dependencies than the
+			// inline tier takes, so it stays a useMemo call whose factory returns an
+			// object-leading initializer.
+			const hook = load(`
+				'use strong';
+				import { useEffect, useMemo, useState } from 'octane';
+				type Options = { a: number; b: number; c: number; d: number; e: number };
+				export function useOptions(a: number, b: number, c: number, d: number, e: number, log: (entry: unknown) => void) {
+					const doubled = useMemo(() => a * 2);
+					const [seed = useState(() => ({ first: a }))[0]] = [];
+					const [tag = useState(() => ({ label: 'tag' }))[0]] = [];
+					const options = { a, b, c, d, e } as Options;
+					useEffect(() => log({ doubled, seed, tag, options }));
+					return doubled;
+				}
+			`);
+			const { App } = loadCompiledFixtureSource(
+				`import { useOptions } from './hook';
+				export function App(props) @{ const doubled = useOptions(props.a, 2, 3, 4, props.e, props.log); <p>{doubled + ':' + props.noise as string}</p> }`,
+				{ id: '/src/StrongOptions.tsrx', mode: 'client', runtimeModules: { './hook': hook } },
+			);
+			const reports: Array<{
+				doubled: number;
+				seed: { first: number };
+				tag: { label: string };
+				options: object;
+			}> = [];
+			const log = (entry: (typeof reports)[number]) => reports.push(entry);
+			const root = mount(App, { a: 1, e: 5, log, noise: 'one' });
+			try {
+				flushEffects();
+				expect(root.html()).toBe('<p>2:one</p>');
+				expect(reports).toEqual([
+					{
+						doubled: 2,
+						seed: { first: 1 },
+						tag: { label: 'tag' },
+						options: { a: 1, b: 2, c: 3, d: 4, e: 5 },
+					},
+				]);
+				const [first] = reports;
+				root.update(App, { a: 1, e: 5, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>2:two</p>');
+				expect(reports).toEqual([first]);
+				root.update(App, { a: 1, e: 6, log, noise: 'two' });
+				flushEffects();
+				expect(reports).toHaveLength(2);
+				expect(reports[1].options).toEqual({ a: 1, b: 2, c: 3, d: 4, e: 6 });
+				expect(reports[1].options).not.toBe(first.options);
+				expect(reports[1].seed).toBe(first.seed);
+				expect(reports[1].tag).toBe(first.tag);
+			} finally {
+				root.unmount();
+			}
+		});
+
 		it(`short-circuits an optional chain that continues through a non-null assertion (inline=${inlineHookMemo})`, () => {
 			const { App } = load(`
 				import { createElement, useMemo } from 'octane';
