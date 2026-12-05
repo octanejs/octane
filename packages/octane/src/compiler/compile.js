@@ -22804,7 +22804,11 @@ function buildWarmArtifacts(node, ctx, componentName, creations, warmChildren) {
 				b.id(
 					ctx.compiledSplitHydrateTags?.has(w.origin.openingElement?.name) &&
 						isCompiledHydrateTemplate(w.origin, ctx, w.origin.openingElement.attributes)
-						? requireCompiledHydrateAlias(ctx, w.origin.openingElement.name)
+						? requireCompiledHydrateAlias(
+								ctx,
+								w.origin.openingElement.name,
+								w.origin.openingElement.attributes,
+							)
 						: w.compName,
 				),
 				b.object(
@@ -38123,14 +38127,102 @@ function collectAutoMemoDependencyExpressions(nodes, templateControlFlow = false
 	};
 }
 
+const BUILTIN_HYDRATE_STRATEGIES = new Set([
+	'visible',
+	'idle',
+	'load',
+	'media',
+	'condition',
+	'never',
+	'interaction',
+]);
+
+// Map of local identifier names imported from `'octane/hydration'` to their
+// exported strategy names, used to classify static built-in `when={...}` calls.
+function getHydrationStrategyImportLocals(ctx) {
+	if (ctx.hydrationStrategyImportLocals !== undefined) return ctx.hydrationStrategyImportLocals;
+	const locals = new Map();
+	if (ctx.activityModuleAst) {
+		for (const statement of ctx.activityModuleAst.body) {
+			if (
+				statement.type !== 'ImportDeclaration' ||
+				statement.importKind === 'type' ||
+				statement.source?.value !== 'octane/hydration'
+			)
+				continue;
+			for (const specifier of statement.specifiers || []) {
+				if (specifier.type !== 'ImportSpecifier' || specifier.importKind === 'type') continue;
+				const imported = specifier.imported?.name ?? specifier.imported?.value;
+				if (BUILTIN_HYDRATE_STRATEGIES.has(imported) && specifier.local?.name) {
+					locals.set(specifier.local.name, imported);
+				}
+			}
+		}
+	}
+	ctx.hydrationStrategyImportLocals = locals;
+	return locals;
+}
+
+function classifyCompiledHydrateAttrs(ctx, attrs) {
+	let hasPrefetch = false;
+	let hasWhen = false;
+	let staticBuiltinWhen = false;
+	for (const attr of attrs || []) {
+		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') {
+			return { hasPrefetch: true, needsInteractive: true };
+		}
+		const name = attr.name?.name ?? attr.name;
+		if (name === 'prefetch' || name === '__load') {
+			hasPrefetch = true;
+		} else if (name === 'when') {
+			hasWhen = true;
+			const rawExpr =
+				attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+			const expr = unwrapTsExpr(rawExpr);
+			if (expr?.type === 'CallExpression' && !expr.optional) {
+				const callee = unwrapTsExpr(expr.callee);
+				if (callee?.type === 'Identifier') {
+					const strategyImports = getHydrationStrategyImportLocals(ctx);
+					if (strategyImports.has(callee.name)) {
+						const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+						const scope = lexical.nodeScopes.get(callee);
+						const binding = scope !== undefined ? lexical.resolveBinding(scope, callee.name) : null;
+						if (
+							binding?.scope === lexical.rootScope &&
+							binding.importSource?.value === 'octane/hydration'
+						) {
+							staticBuiltinWhen = true;
+						}
+					}
+				}
+			}
+		}
+	}
+	// An omitted `when` defaults to `load()`. Static `interaction()` installs
+	// the interaction driver via `octane/hydration` itself, so only dynamic or
+	// custom `when` expressions need the runtime to force-install it.
+	const needsInteractive = hasWhen && !staticBuiltinWhen;
+	return { hasPrefetch, needsInteractive };
+}
+
 // The hosting render never renders an independent island's children, so its
 // entry is the one that names no content body.
-function requireCompiledHydrateAlias(ctx, tag) {
-	const helper = ctx.compiledSplitHydrateTags?.get(tag)
-		? '__HydrateIndependent'
-		: ctx.compiledSplitHydrateTags?.has(tag)
-			? '__HydrateSplit'
-			: '__HydrateCompiled';
+function requireCompiledHydrateAlias(ctx, tag, attrs) {
+	let helper;
+	if (ctx.compiledSplitHydrateTags?.get(tag)) {
+		helper = '__HydrateIndependent';
+	} else if (ctx.compiledSplitHydrateTags?.has(tag)) {
+		helper = '__HydrateSplit';
+	} else {
+		const { hasPrefetch, needsInteractive } = classifyCompiledHydrateAttrs(ctx, attrs);
+		helper = needsInteractive
+			? hasPrefetch
+				? '__HydrateCompiledPrefetch'
+				: '__HydrateCompiled'
+			: hasPrefetch
+				? '__HydrateCompiledBuiltinPrefetch'
+				: '__HydrateCompiledBuiltin';
+	}
 	let alias = ctx.privateRuntimeAliases?.get(helper);
 	if (alias === undefined) {
 		alias = allocCompilerName(ctx, rtAlias(helper));
@@ -38882,7 +38974,7 @@ function makeCompCall(
 		isCompiledHydrateTemplate(node, ctx, attrs)
 	) {
 		const tag = node.openingElement?.name ?? node.id;
-		compNode = inheritOriginLoc(b.id(requireCompiledHydrateAlias(ctx, tag)), tag);
+		compNode = inheritOriginLoc(b.id(requireCompiledHydrateAlias(ctx, tag, attrs)), tag);
 		voidComponent = true;
 	} else if (isCompiledViewTransition) {
 		const tag = node.openingElement?.name ?? node.id;

@@ -846,7 +846,7 @@ export interface HydrateSlot {
 	/** Changed direct context reads, retained before render dependency reset. */
 	contextChanged: boolean;
 	boundaryId: string;
-	intentBoundary: HydrationIntentBoundary;
+	intentBoundary: HydrationIntentBoundary | null;
 	delegatedDynamicIntent: boolean;
 	serverPreserved: boolean;
 	seedRaw: string | null;

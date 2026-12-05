@@ -479,6 +479,20 @@ const phase5hDeferredHydrationDeclarations = [
 	'createHydrationSuspense',
 	'createHydrateBoundaryBody',
 ];
+const phase5jDeferredHydrationDeclarations = [
+	'collectHydrateContexts',
+	'serverHydrateContexts',
+	'forgetShadowedContexts',
+	'forEachSubtreeChild',
+	'beginHydrateStreamWait',
+	'hasPendingHydrateStreamReveal',
+	'beginHydratePreload',
+	'beginProceduralHydratePrefetch',
+	'waitForHydratePrefetchStrategy',
+	'failHydrateBoundary',
+	'__PermanentStaticHydrate',
+	'preservePermanentStaticHydrationRange',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -735,7 +749,7 @@ const featureControls = {
 		],
 	},
 	'deferred-hydration': {
-		dropped: phase5hDeferredHydrationDeclarations,
+		dropped: [...phase5hDeferredHydrationDeclarations, ...phase5jDeferredHydrationDeclarations],
 		kept: ['hydrateBoundaryRange', 'activateHydrateBoundary'],
 	},
 	'render-errors': {
@@ -966,6 +980,17 @@ const declarationSources = {
 	createHydrationSuspense: 'runtime/hydration.ts',
 	createHydrateBoundaryBody: 'runtime/hydrate-boundary.ts',
 	hydrateBoundaryRange: 'runtime/hydrate-boundary.ts',
+	collectHydrateContexts: 'runtime/hydrate-boundary.ts',
+	serverHydrateContexts: 'runtime/hydrate-boundary.ts',
+	forgetShadowedContexts: 'runtime/hydrate-boundary.ts',
+	beginHydrateStreamWait: 'runtime/hydrate-boundary.ts',
+	hasPendingHydrateStreamReveal: 'runtime/hydrate-boundary.ts',
+	beginHydratePreload: 'runtime/hydrate-boundary.ts',
+	beginProceduralHydratePrefetch: 'runtime/hydrate-boundary.ts',
+	waitForHydratePrefetchStrategy: 'runtime/hydrate-boundary.ts',
+	failHydrateBoundary: 'runtime/hydrate-boundary.ts',
+	__PermanentStaticHydrate: 'runtime/hydrate-boundary.ts',
+	preservePermanentStaticHydrationRange: 'runtime/hydrate-boundary.ts',
 	activateHydrateBoundary: 'runtime/render.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',

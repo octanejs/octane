@@ -32,6 +32,8 @@
 // so no bundler's order can reach a binding before its declaration.
 
 export {} from './hydration-flag.js';
+export {} from './hydrate-suspense-driver.js';
+export {} from './hydrate-capability-drivers.js';
 export {} from './render-slice.js';
 export {} from './hook-slot-cache.js';
 export {} from './dom-binding-claims.js';
@@ -238,6 +240,9 @@ export type { PortalDescriptor } from './runtime/portals.js';
 export {
 	Hydrate,
 	__HydrateCompiled,
+	__HydrateCompiledPrefetch,
+	__HydrateCompiledBuiltin,
+	__HydrateCompiledBuiltinPrefetch,
 	__HydrateSplit,
 	__HydrateIndependent,
 	__PermanentStaticHydrate,
