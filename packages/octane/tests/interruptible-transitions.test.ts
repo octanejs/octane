@@ -3,10 +3,19 @@ import { act, createRoot, flushSync, type Root } from '../src/index.js';
 import {
 	ComponentTreeApp,
 	DeferredListApp,
+	FreshSuspenseRouteApp,
 	GuardedSlicedListApp,
+	InsideSuspenseTransitionApp,
+	NestedSuspenseSliceApp,
+	OuterOriginErrorBoundaryApp,
+	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
+	SuspenseSlicedUpdateApp,
+	SuspenseWithCatchSiblingApp,
+	TwoSiblingSuspenseApp,
 	UrgentPeerApp,
 	type SlicedListControls,
+	type SuspenseSliceControls,
 } from './_fixtures/interruptible-transitions.tsrx';
 
 const RealMessageChannel = globalThis.MessageChannel;
@@ -545,5 +554,361 @@ describe('interruptible transitions', () => {
 		expect(handleA.container.innerHTML).toBe('');
 		expect(handleB.container.querySelector('#query')!.textContent).toBe('beta');
 		expect(handleB.container.querySelector('#status')!.textContent).toBe('idle');
+	});
+
+	it('time-slices a transition updating an already-mounted Suspense boundary from outside', async () => {
+		let controls!: SuspenseSliceControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(SuspenseSlicedUpdateApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'next') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:rows=${container.querySelectorAll('li').length}`);
+						controls.setUrgent('u1');
+					});
+				}
+			},
+		});
+
+		expect(container.querySelectorAll('li')[0]!.textContent).toBe('init:0');
+		controls.startQuery('next');
+
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIndex = timeline.lastIndexOf('row:19');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(lastRowIndex);
+		expect(timeline[taskIndex]).toBe('task:rows=1');
+		expect(container.querySelector('#urgent')!.textContent).toBe('u1');
+		expect(container.querySelector('#query')!.textContent).toBe('next');
+		expect(container.querySelector('#pending')).toBeNull();
+	});
+
+	it('time-slices a transition triggered inside a visible Suspense boundary and preempts on urgent input', async () => {
+		let controls!: SuspenseSliceControls;
+		const timeline: string[] = [];
+		let armed = false;
+		let urgentCommittedMidSlice = false;
+
+		const { container } = mount(InsideSuspenseTransitionApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'inner') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(`task:rows=${container.querySelectorAll('li').length}`);
+						controls.setUrgent('u1');
+						queueMicrotask(() => {
+							if (!container.isConnected) return;
+							if (
+								container.querySelector('#urgent')!.textContent === 'u1' &&
+								container.querySelectorAll('li').length === 1
+							) {
+								urgentCommittedMidSlice = true;
+							}
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('inner');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIndex = timeline.lastIndexOf('row:19');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(lastRowIndex);
+		expect(timeline[taskIndex]).toBe('task:rows=1');
+		expect(urgentCommittedMidSlice).toBe(true);
+		expect(container.querySelector('#urgent')!.textContent).toBe('u1');
+	});
+
+	it('holds a visible Suspense transition cleanly when a later slice suspends and commits on resolve', async () => {
+		let controls!: SuspenseSliceControls;
+		let resolveData!: (value: string) => void;
+		const deferred = new Promise<string>((r) => (resolveData = r));
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(SuspenseSlicedUpdateApp, {
+			count: 20,
+			workMs: 2,
+			suspendAt: 12,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'slow') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(`task:rows=${container.querySelectorAll('li').length}`);
+					});
+				}
+			},
+		});
+
+		controls.startQuery('slow', deferred);
+		await waitFor(() => timeline.includes('row:11'));
+		await nextTask();
+		await nextTask();
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const row11Index = timeline.indexOf('row:11');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(row11Index);
+		expect(timeline[taskIndex]).toBe('task:rows=1');
+		expect(container.querySelector('#status')!.textContent).toBe('pending');
+		expect(container.querySelector('#query')!.textContent).toBe('init');
+		expect(container.querySelectorAll('li').length).toBe(1);
+		expect(container.querySelectorAll('li')[0]!.textContent).toBe('init:0');
+		expect(container.querySelector('#pending')).toBeNull();
+
+		resolveData('ok');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		expect(container.querySelector('#query')!.textContent).toBe('slow');
+		expect(container.querySelectorAll('li')[12]!.textContent).toBe('slow:12:ok');
+	});
+
+	it('time-slices mounting a fresh Suspense route and shows @pending if a later slice suspends', async () => {
+		let controls!: SuspenseSliceControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(FreshSuspenseRouteApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'detail') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:home=${container.querySelector('#home') !== null}`);
+					});
+				}
+			},
+		});
+
+		controls.startQuery('detail');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIndex = timeline.lastIndexOf('row:19');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(lastRowIndex);
+		expect(timeline[taskIndex]).toBe('task:home=true');
+		expect(container.querySelector('#tab')!.textContent).toBe('detail');
+
+		let controls2!: SuspenseSliceControls;
+		let resolveRoute!: (value: string) => void;
+		const routePromise = new Promise<string>((r) => (resolveRoute = r));
+		const { container: container2 } = mount(FreshSuspenseRouteApp, {
+			count: 20,
+			workMs: 2,
+			suspendAt: 12,
+			expose: (c) => (controls2 = c),
+		});
+
+		controls2.startQuery('detail', routePromise);
+		await waitFor(() => container2.querySelector('#pending') !== null);
+		expect(container2.querySelector('#pending')!.textContent).toBe('loading-route');
+		expect(container2.querySelector('#tab')!.textContent).toBe('detail');
+
+		await act(async () => {
+			resolveRoute('loaded');
+		});
+		expect(container2.querySelector('#pending')).toBeNull();
+		expect(container2.querySelectorAll('li').length).toBe(20);
+		expect(container2.querySelectorAll('li')[12]!.textContent).toBe('detail:12:loaded');
+	});
+
+	it('catches a later-slice error in an inner @try/@catch when the transition originated outside the boundary', async () => {
+		let trigger!: (label: string) => void;
+		const rendered: number[] = [];
+
+		const { container } = mount(OuterOriginErrorBoundaryApp, {
+			count: 20,
+			workMs: 2,
+			failAt: 12,
+			expose: (fn) => (trigger = fn),
+			onRowRender: (id) => rendered.push(id),
+		});
+
+		trigger('boom');
+		await waitFor(() => container.querySelector('#caught') !== null);
+
+		expect(container.querySelector('#caught')!.textContent).toBe('row 12 boom');
+		expect(container.querySelector('#outer-label')!.textContent).toBe('boom');
+		expect(container.querySelector('#outer-sibling')!.textContent).toBe('after:boom');
+		expect(rendered).toContain(0);
+		expect(rendered).not.toContain(12);
+	});
+
+	it('time-slices nested Suspense boundaries and holds cleanly when an inner later slice suspends', async () => {
+		let controls!: SuspenseSliceControls;
+		let resolveInner!: (value: string) => void;
+		const deferred = new Promise<string>((r) => (resolveInner = r));
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(NestedSuspenseSliceApp, {
+			count: 20,
+			workMs: 2,
+			suspendAt: 12,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'nested') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(`task:outer=${container.querySelector('#outer-copy')!.textContent}`);
+					});
+				}
+			},
+		});
+
+		controls.startQuery('nested', deferred);
+		await waitFor(() => timeline.includes('row:11'));
+		await nextTask();
+		await nextTask();
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const row11Index = timeline.indexOf('row:11');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(row11Index);
+		expect(timeline[taskIndex]).toBe('task:outer=init');
+		expect(container.querySelector('#status')!.textContent).toBe('pending');
+		expect(container.querySelector('#outer-copy')!.textContent).toBe('init');
+		expect(container.querySelector('#inner-pending')).toBeNull();
+		expect(container.querySelector('#outer-pending')).toBeNull();
+
+		resolveInner('deep');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		expect(container.querySelector('#outer-copy')!.textContent).toBe('nested');
+		expect(container.querySelectorAll('li')[12]!.textContent).toBe('nested:12:deep');
+	});
+
+	it('preserves outer sibling updates when a sliced visible @try/@pending/@catch throws on a later slice', async () => {
+		let trigger!: (label: string) => void;
+
+		const { container } = mount(SuspenseWithCatchSiblingApp, {
+			count: 20,
+			workMs: 2,
+			failAt: 12,
+			expose: (fn) => (trigger = fn),
+		});
+
+		trigger('boom');
+		await waitFor(() => container.querySelector('#caught') !== null);
+
+		expect(container.querySelector('#caught')!.textContent).toBe('row 12 boom');
+		expect(container.querySelector('#before')!.textContent).toBe('before:boom');
+		expect(container.querySelector('#after')!.textContent).toBe('after:boom');
+	});
+
+	it('discards failed-body captured effects/refs and mounts slow @catch atomically after a slice yield', async () => {
+		let trigger!: (label: string) => void;
+		const effects: string[] = [];
+		const refEvents: string[] = [];
+
+		const { container } = mount(SlicedCatchCapturedWorkApp, {
+			count: 20,
+			workMs: 2,
+			failAt: 12,
+			expose: (fn) => (trigger = fn),
+			onLeadEffect: (label) => effects.push(label),
+			onLeadRef: (event) => refEvents.push(event),
+		});
+
+		await Promise.resolve();
+		expect(container.querySelector('#lead')!.textContent).toBe('init');
+		expect({ effects, refEvents }).toEqual({ effects: ['init'], refEvents: ['init:attach'] });
+
+		trigger('boom');
+		await waitFor(() => container.querySelector('#caught') !== null);
+
+		// Failed try body's Slice 1 layout effect and ref attach must never commit.
+		expect(effects).toEqual(['init']);
+		expect(refEvents).not.toContain('boom:attach');
+		// Slow @catch fallback mounts atomically in full, and outer sibling updates commit.
+		expect(container.querySelector('#caught')!.textContent).toBe('row 12 boom');
+		expect(container.querySelectorAll('#caught-box li').length).toBe(12);
+		expect(container.querySelector('#before')!.textContent).toBe('before:boom');
+		expect(container.querySelector('#after')!.textContent).toBe('after:boom');
+	});
+
+	it('defers a second sibling Suspense boundary after the first yields and holds cleanly on second-boundary suspension', async () => {
+		let controls!: SuspenseSliceControls;
+		let resolveSecond!: (value: string) => void;
+		const deferred = new Promise<string>((r) => (resolveSecond = r));
+
+		const { container } = mount(TwoSiblingSuspenseApp, {
+			count: 20,
+			workMs: 2,
+			suspendSecondAt: 12,
+			expose: (c) => (controls = c),
+		});
+
+		controls.startQuery('duo', deferred);
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+
+		expect(container.querySelector('#status')!.textContent).toBe('pending');
+		expect(container.querySelectorAll('#first-list li').length).toBe(1);
+		expect(container.querySelectorAll('#second-list li').length).toBe(1);
+
+		resolveSecond('ok');
+		await waitFor(
+			() =>
+				container.querySelectorAll('#first-list li').length === 20 &&
+				container.querySelectorAll('#second-list li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+		expect(container.querySelectorAll('#second-list li')[12]!.textContent).toBe('second:duo:12:ok');
 	});
 });

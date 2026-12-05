@@ -2860,7 +2860,6 @@ function drainQueue(): { err: any } | null {
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ORIGIN = block;
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block);
-			else if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
 			else {
 				if (
 					TRANSITION_ROOT_DRIVER &&
@@ -2874,7 +2873,8 @@ function drainQueue(): { err: any } | null {
 					sliceArmed = true;
 					sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
 				}
-				if (owner !== undefined && owner.current === block && owner.request !== null) {
+				if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
+				else if (owner !== undefined && owner.current === block && owner.request !== null) {
 					const request = owner.request;
 					owner.request = null;
 					const mode = block.pendingMode ?? 'urgent';
