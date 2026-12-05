@@ -127,6 +127,10 @@ describe('routeTreeSource', () => {
 		expect(() =>
 			routeTreeSource(['_auth.tsrx', '_auth/index.tsrx', 'index.tsrx'], './routes'),
 		).toThrow('_auth/index.tsrx and index.tsrx both match /');
+		// Only a last `index` is an index route; one before it is a URL segment.
+		expect(routeTreeSource(['docs.index.intro.tsrx', 'docs.intro.tsrx'], './routes')).toContain(
+			"paths: '/docs/index/intro' | '/docs/intro';",
+		);
 		const nested = routeTreeSource(
 			['posts.tsrx', 'posts._tabs.tsrx', 'posts._tabs.index.tsrx'],
 			'./routes',

@@ -78,9 +78,11 @@ export function routeTreeSource(files, from) {
 			// and `_shell` are two layouts.
 			node.path = own.join('/');
 		} else node.path = own.filter((segment) => !segment.startsWith('_')).join('/') || '/';
-		const declared = node.segments.slice(0, isIndex(node) ? -1 : undefined).join('/');
+		// Only a last `index` is an index route; one before it is a URL segment.
+		const named = node.segments.slice(0, isIndex(node) ? -1 : undefined);
+		const declared = named.join('/');
 		node.fullPath = isIndex(node) ? (declared === '' ? '/' : `/${declared}/`) : `/${declared}`;
-		const url = node.segments.filter((segment) => !segment.startsWith('_') && segment !== 'index');
+		const url = named.filter((segment) => !segment.startsWith('_'));
 		node.url = node.path.startsWith('_') ? null : '/' + url.join('/');
 	}
 
