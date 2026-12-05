@@ -1,9 +1,6 @@
 {
   "version": 1,
   "exceptions": [
-    "src/accordion/panel/AccordionPanel.tsrx",
-    "src/collapsible/panel/CollapsiblePanel.tsrx",
-    "src/collapsible/panel/useCollapsiblePanel.ts",
     "tests/_fixtures/base-ui-diff.tsrx",
     "tests/_fixtures/collapsible-activity.tsrx",
     "tests/_fixtures/combobox-hidden-inputs.tsrx",

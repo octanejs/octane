@@ -57,7 +57,7 @@
         {
           "path": "packages/base-ui/audit/differential-runtime.json",
           "role": "support",
-          "sha256": "1a8f8235c2c1dd4061ae728493647b7d3a135cf4b7dff1f701ec993299f128c0"
+          "sha256": "9271d19a893694f7d9940f792a623841b9ec606c03f6bb56b703e134e6293312"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -82,7 +82,7 @@
         {
           "path": "packages/base-ui/tests/differential/parity.test.ts",
           "role": "test",
-          "sha256": "30174974012decd794b9ecdc78d3e79b4a4245de7187211c61c00bf5e0ab9b5c",
+          "sha256": "1417349507b83235f3eedd99c1a4654ec0d2f0fa3c2dfcea29f52aed4b235e90",
           "cases": [
             {
               "id": "differential:base-ui-render-element",
@@ -134,7 +134,7 @@
         {
           "path": "packages/base-ui/tests/_fixtures/base-ui-diff.tsrx",
           "role": "support",
-          "sha256": "5b992070815dd5b5a7d30a03211af4081eeb1bd0ce6fac572d27d4e5dd0320a2"
+          "sha256": "95a7e6e4804dc547e320946158bf6874789789e4ab0a3e1ee8e75a20cf8c3079"
         }
       ]
     },

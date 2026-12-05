@@ -106,18 +106,16 @@ abandoned derived state live in `packages/base-ui/tests/react-controls/`.
 
 ## Strong declaration
 
-The package is becoming Strong in phases (octanejs/octane#3259). `package.json` lists the
-modules declared so far under `"octane": { "strong": [...] }`. Every declared module compiles
-under Strong in consumer builds. The list is import-closed: no declared module imports a
-non-Strong module of this package. `pnpm strong:closure:check` enforces this in CI.
+The package is Strong (octanejs/octane#3259). `package.json` declares every module under
+`"octane": { "strong": [...] }`, so every module compiles under Strong in consumer builds. The
+list is import-closed: no declared module imports a non-Strong module of this package.
+`pnpm strong:closure:check` enforces this in CI.
 
-Every module with no Strong errors whose imports are all Strong is declared, whichever family
-it belongs to. The modules that still have Strong errors stay out until their own PRs fix them,
-and so does every module that imports one of them:
-
-| Area | Modules | What is left |
-| --- | --- | --- |
-| Collapsible | `collapsible/panel/useCollapsiblePanel.ts` | Its layout effects write temporary styles, measure, and restore them across commits, which needs a redesign. |
+The Collapsible panel, which the Accordion panel shares, measures between temporary style writes:
+its layout effect resets layout styles, reads the panel's size and animation type, and restores
+them. Render cannot read those results from refs under Strong, so a `useTrackedLayoutSnapshot`
+publishes them after every commit that can run the effect. The two motion-suppression flags,
+for a panel's first open and for a reveal by `Activity`, are linked state on `open`.
 
 Every-commit effects have no Strong form, because Strong rejects `null` dependencies. The two
 upstream effects of that kind are replaced. `useFloating` wrote its context into the floating tree

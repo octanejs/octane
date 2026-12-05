@@ -5,6 +5,11 @@
   "files": ["packages/base-ui/tests/differential/parity.test.ts"],
   "tests": [
     {
+      "id": "runtime:ab7b10869107a937",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Accordion: opening one panel without motion, then the other"
+    },
+    {
       "id": "runtime:f8ae4ec16456ee3c",
       "file": "packages/base-ui/tests/differential/parity.test.ts",
       "fullName": "differential: @octanejs/base-ui vs real Base UI on React AlertDialog.Viewport: open (Dialog's viewport reached through the AlertDialog namespace)"
@@ -83,6 +88,16 @@
       "id": "runtime:ef99c44ae0c1cc65",
       "file": "packages/base-ui/tests/differential/parity.test.ts",
       "fullName": "differential: @octanejs/base-ui vs real Base UI on React CheckboxGroup: shared value — child derives checked; click updates the group"
+    },
+    {
+      "id": "runtime:a8f314e296ea397c",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: a panel without motion opens straight to idle, and closes"
+    },
+    {
+      "id": "runtime:fd7cf5a16eaa91ed",
+      "file": "packages/base-ui/tests/differential/parity.test.ts",
+      "fullName": "differential: @octanejs/base-ui vs real Base UI on React Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens"
     },
     {
       "id": "runtime:c9637eb84620755e",
