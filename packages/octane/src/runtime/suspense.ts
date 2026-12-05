@@ -54,7 +54,6 @@ import type {
 	ActivitySlot,
 } from './types.js';
 import {
-	EFFECT_HOOKS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
@@ -75,11 +74,14 @@ import {
 	HYDRATION_SUSPENSE,
 	ensureHydrationSuspense,
 	ensureHydrationSlots,
+} from './drivers.js';
+import {
+	EFFECT_HOOKS,
 	CATCH_ARM_ENABLED,
 	enableCatchArm,
 	BAGS_STAGED,
 	markCommitErrorReported,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER, setHydrateSuspenseDriver } from '../hydrate-suspense-driver.js';
 import { focusEntry } from '../focus-flag.js';
 import {

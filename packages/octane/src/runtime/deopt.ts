@@ -29,24 +29,26 @@ import {
 	HOST_RECONCILE,
 	HOST_ADOPT_QUEUE,
 	HOST_PLACE_UPGRADED,
-	ELEMENT_DESCRIPTORS,
-	DESCRIPTOR_HOSTS_USED,
-	enableDescriptorHosts,
-	MAP_SLOTS_USED,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
 	ensureHydrationSlots,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
+} from './drivers.js';
+import {
+	ELEMENT_DESCRIPTORS,
+	DESCRIPTOR_HOSTS_USED,
+	enableDescriptorHosts,
+	MAP_SLOTS_USED,
 	FOR_SLOTS_USED,
 	enableForSlots,
 	CHILD_SLOTS_USED,
 	enableChildSlots,
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
-	TRANSITION_ROOT_DRIVER,
-	SLICE_ACTIVE,
-	SLICE_YIELDED,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import { queueRefDetach, type FragmentInstance, mountFragmentRef } from './refs.js';

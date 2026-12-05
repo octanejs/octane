@@ -49,11 +49,17 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	schedulePassiveFlush,
-	COMMIT_WORK,
 	NATIVE_READ_DRIVER,
 	NATIVE_READ_PUBLICATIONS,
 	reportCaughtError,
 	reportUncaughtError,
+	installEffectEventActions,
+	ROOT_RENDER_ROLLBACK,
+	TRANSITION_JOURNAL,
+	RENDERER_REGION_OWNER_COUNT,
+} from './drivers.js';
+import {
+	COMMIT_WORK,
 	ROOT_SIGNAL_OPTIONS,
 	SIGNAL_BINDINGS_ENABLED,
 	FOR_SLOTS_USED,
@@ -62,13 +68,9 @@ import {
 	EFFECT_HOOKS,
 	MUTATION_EFFECTS,
 	PASSIVE_EFFECTS,
-	installEffectEventActions,
-	ROOT_RENDER_ROLLBACK,
-	TRANSITION_JOURNAL,
-	RENDERER_REGION_OWNER_COUNT,
 	CATCH_ARM_ENABLED,
 	ELEMENT_DESCRIPTORS,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
 import { RENDERER_INVOCATION_SITE } from './signal-owners.js';

@@ -27,11 +27,11 @@ import {
 	noop,
 	installCommitWork,
 	installCapture,
-	markNonRootCapture,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
+import { markNonRootCapture } from '../capability-flags.js';
 import {
 	journalRootProperty,
 	refAttachQueue,

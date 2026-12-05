@@ -35,15 +35,17 @@ import {
 	installCommitWork,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
-	WARM_EVER,
 	WARM_RECORD,
+	installMutationEffectDrivers,
+	installPassiveEffectDrivers,
+} from './drivers.js';
+import {
+	WARM_EVER,
 	HOOK_CELLS_USED,
 	enableHookCells,
 	MUTATION_EFFECTS,
 	PASSIVE_EFFECTS,
-	installMutationEffectDrivers,
-	installPassiveEffectDrivers,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { compilerMemoPass, captureRenderPhaseUpdate } from './signal-owners.js';
 import { storeSyncQueue } from './refs.js';
 import {

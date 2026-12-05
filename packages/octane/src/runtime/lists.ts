@@ -35,6 +35,7 @@ import {
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
 } from './use.js';
+import { ensureHydrationSlots } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	KEYED_LISTS_USED,
@@ -42,8 +43,7 @@ import {
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
-	ensureHydrationSlots,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {

@@ -47,16 +47,18 @@ import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { Scope, Block, SlotNext, HostPropSource } from './types.js';
 import {
 	queueRefAttach,
-	SIGNAL_BINDINGS_ENABLED,
 	HYDRATION_SUSPENSE,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
+	bagRecord,
+} from './drivers.js';
+import {
+	SIGNAL_BINDINGS_ENABLED,
 	markCommitErrorReported,
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
 	DESCRIPTOR_HOSTS_USED,
-	bagRecord,
-} from './drivers.js';
+} from '../capability-flags.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
 import { HYDRATION_PASS, CURSOR } from './hydration.js';
