@@ -324,6 +324,16 @@ const PHASE5H_OPTIONAL_DECLARATIONS = [
 	{ name: 'createHydrateBoundaryBody', source: 'runtime/hydrate-boundary.ts' },
 	{ name: 'hydrateBoundaryRange', source: 'runtime/hydrate-boundary.ts' },
 ];
+const PHASE5I_OPTIONAL_DECLARATIONS = [
+	{ name: 'childSlot', source: 'runtime/child-slots.ts' },
+	{ name: 'componentSlotFunction', source: 'runtime/component-slots.ts' },
+	{ name: 'componentSlotVoid', source: 'runtime/component-slots.ts' },
+	{ name: 'tryMemoBail', source: 'runtime/component-slots.ts' },
+	{ name: 'reconcileKeyed', source: 'runtime/lists.ts' },
+	{ name: 'markWarm', source: 'runtime/use.ts' },
+	{ name: 'registerWarmPlan', source: 'runtime/use.ts' },
+	{ name: 'warmChild', source: 'runtime/use.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -360,6 +370,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5F_OPTIONAL_DECLARATIONS,
 		...PHASE5G_OPTIONAL_DECLARATIONS,
 		...PHASE5H_OPTIONAL_DECLARATIONS,
+		...PHASE5I_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -4405,5 +4416,181 @@ export async function run(container) {
 			adopted: true,
 		});
 		expect(useOnlyHydrateRetained.has('tryBlockCore')).toBe(true);
+	});
+
+	it('propagates same-file memo void-component, void-root, and warm-plan proofs while staying conservative for value-returning and async targets', async () => {
+		const { retained: memoVoidRetained, chunk: memoVoidChunk } = await buildApp(
+			`import { createContext, createRoot, flushSync, memo, useContext, useState } from 'octane';
+const ThemeContext = createContext('light');
+function ContextReader(props) @{
+	const theme = useContext(ThemeContext);
+	<span id={props.id}>{\`\${props.label}:\${theme}\` as string}</span>
+}
+function CustomLeaf(props) @{
+	<b id="custom-leaf">{\`\${props.tag}:\${props.ignored}\` as string}</b>
+}
+const Reader = memo(ContextReader);
+const ChainedReader = memo(Reader);
+const CustomReader = memo(CustomLeaf, (prev, next) => prev.tag === next.tag);
+const InlineMemo = memo((props) => @{
+	<em id="inline-memo">{props.text as string}</em>
+});
+function App() @{
+	const [theme, setTheme] = useState('light');
+	const [tick, setTick] = useState(0);
+	const [tag, setTag] = useState('v1');
+	<ThemeContext value={theme}>
+		<section>
+			<Reader id="r1" label="direct" />
+			<ChainedReader id="r2" label="chained" />
+			<CustomReader tag={tag} ignored={tick} />
+			<InlineMemo text={\`inline-\${tag}\`} />
+			<button id="bump-tick" onClick={() => setTick((n) => n + 1)}>tick</button>
+			<button id="toggle-theme" onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}>theme</button>
+			<button id="bump-tag" onClick={() => setTag('v2')}>tag</button>
+		</section>
+	</ThemeContext>
+}
+const MemoApp = memo(App);
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(MemoApp));
+		const initial = {
+			r1: container.querySelector('#r1')?.textContent,
+			r2: container.querySelector('#r2')?.textContent,
+			custom: container.querySelector('#custom-leaf')?.textContent,
+			inline: container.querySelector('#inline-memo')?.textContent,
+		};
+		// Custom comparator returns true while tag stays 'v1', so ignored stays 0.
+		flushSync(() => container.querySelector('#bump-tick').click());
+		const afterTick = {
+			custom: container.querySelector('#custom-leaf')?.textContent,
+		};
+		// Context update pierces both direct and chained memo walls.
+		flushSync(() => container.querySelector('#toggle-theme').click());
+		const afterTheme = {
+			r1: container.querySelector('#r1')?.textContent,
+			r2: container.querySelector('#r2')?.textContent,
+		};
+		// Changing tag defeats the custom comparator and updates inline memo too.
+		flushSync(() => container.querySelector('#bump-tag').click());
+		const afterTag = {
+			custom: container.querySelector('#custom-leaf')?.textContent,
+			inline: container.querySelector('#inline-memo')?.textContent,
+		};
+		return { initial, afterTick, afterTheme, afterTag };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(memoVoidChunk)).toEqual({
+			initial: {
+				r1: 'direct:light',
+				r2: 'chained:light',
+				custom: 'v1:0',
+				inline: 'inline-v1',
+			},
+			afterTick: {
+				custom: 'v1:0',
+			},
+			afterTheme: {
+				r1: 'direct:dark',
+				r2: 'chained:dark',
+			},
+			afterTag: {
+				custom: 'v2:1',
+				inline: 'inline-v2',
+			},
+		});
+		expect(memoVoidRetained.has('componentSlotVoid')).toBe(true);
+		expect(memoVoidRetained.has('tryMemoBail')).toBe(true);
+		for (const name of [
+			'childSlot',
+			'componentSlotFunction',
+			'reconcileKeyed',
+			'markWarm',
+			'registerWarmPlan',
+			'warmChild',
+			'ROOT_RENDERABLE_BODY',
+		]) {
+			expect(memoVoidRetained.has(name), `same-file memo void bundle should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// Soundness: value-returning targets, async `use()` targets, and reassigned
+		// targets (both `let` and `function` declarations) must stay conservative
+		// (keep componentSlotFunction / warm plans) and execute correctly end to end.
+		const { retained: conservativeRetained, chunk: conservativeChunk } = await buildApp(
+			`import { createRoot, flushSync, memo, Suspense, use } from 'octane';
+function ValueLeaf(props) {
+	return \`value:\${props.n}\`;
+}
+function AsyncLeaf(props) @{
+	const text = use(props.pending);
+	<span id="memo-async">{text as string}</span>
+}
+function ReassignedFn() @{
+	<span>never</span>
+}
+ReassignedFn = ValueLeaf;
+let ReassignedTarget = function InitialVoid() @{
+	<span>initial</span>
+};
+const MemoValue = memo(ValueLeaf);
+const MemoAsync = memo(AsyncLeaf);
+const MemoReassignedFn = memo(ReassignedFn);
+const MemoReassigned = memo(ReassignedTarget);
+ReassignedTarget = ValueLeaf;
+function App(props) @{
+	<main>
+		<p id="memo-val"><MemoValue n={props.n} /></p>
+		<p id="memo-reassigned-fn"><MemoReassignedFn n={props.n} /></p>
+		<p id="memo-reassigned"><MemoReassigned n={props.n} /></p>
+		<Suspense fallback={<em id="memo-fb">loading</em>}>
+			<MemoAsync pending={props.pending} />
+		</Suspense>
+	</main>
+}
+export async function run(container) {
+	let release;
+	const pending = new Promise((resolve) => { release = resolve; });
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { n: 42, pending }));
+		const whilePending = {
+			val: container.querySelector('#memo-val')?.textContent,
+			reassignedFn: container.querySelector('#memo-reassigned-fn')?.textContent,
+			reassigned: container.querySelector('#memo-reassigned')?.textContent,
+			fb: container.querySelector('#memo-fb')?.textContent,
+		};
+		release('ready');
+		await pending;
+		for (let i = 0; i < 50 && container.querySelector('#memo-async') === null; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return {
+			whilePending,
+			asyncText: container.querySelector('#memo-async')?.textContent,
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(conservativeChunk)).toEqual({
+			whilePending: {
+				val: 'value:42',
+				reassignedFn: 'value:42',
+				reassigned: 'initial',
+				fb: 'loading',
+			},
+			asyncText: 'ready',
+		});
+		expect(conservativeRetained.has('componentSlotFunction')).toBe(true);
+		expect(conservativeRetained.has('markWarm')).toBe(true);
+		expect(conservativeRetained.has('warmChild')).toBe(true);
 	});
 });
