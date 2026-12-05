@@ -3,7 +3,7 @@
 // createElement, scoped elements and values, isValidElement, cloneElement,
 // Children, and the Fragment and Activity sentinels.
 
-import { enableDescriptorFormActions } from './host-props.js';
+import { enableDescriptorFormActions, enableFormControlAttrs } from './host-props.js';
 import { hasOwnProp } from '../has-own.js';
 import {
 	applyElementDefaultProps,
@@ -482,6 +482,7 @@ export function createElement<P>(
 // capability a prop can select. Compiled JSX installs only what its props name.
 function enableDescriptorCapabilities(): void {
 	enableDescriptorFormActions();
+	enableFormControlAttrs();
 	enableDescriptorFragmentRefs();
 	enableHostDescriptors();
 }

@@ -127,19 +127,11 @@ describe('octane/data owner and replicas', () => {
 			const server = createServer();
 			const held: Array<() => void> = [];
 			let hold = false;
-			// The owner saves every tab's values in one cache, which counts the values it has committed.
-			const storage = memoryStorage();
-			let committed = 0;
 			const cache: PersistOptions = {
 				partition: 'ada',
 				key: 'a session secret of at least sixteen bytes',
-				storage: {
-					...storage,
-					async commit(partition, put, remove) {
-						await storage.commit(partition, put, remove);
-						if (put.some((item) => item.value !== undefined)) committed++;
-					},
-				},
+				storage: memoryStorage(),
+				delay: 0,
 			};
 			const [first, second] = tabs(
 				async (request, signal) => {
@@ -152,13 +144,14 @@ describe('octane/data owner and replicas', () => {
 				undefined,
 				cache,
 			);
-			/** What a store starting from the cache, with no network, shows for the read. */
-			const restored = async () => {
-				const offline = createDataStore({ transport: () => new Promise(() => {}), persist: cache });
-				const handle = offline.read(read as typeof todos, undefined);
-				closers.push(handle.subscribe(() => {}));
-				await vi.waitFor(() => expect(handle.getSnapshot().value).toBeDefined());
-				return handle.getSnapshot().value!;
+			const restoredTitle = async () => {
+				const offline = createDataStore({ transport: unshared, persist: cache });
+				try {
+					await offline.prefetch(read as typeof todos, undefined);
+					return offline.read(read as typeof todos).getSnapshot().value?.[0]?.title;
+				} finally {
+					await offline.dispose();
+				}
 			};
 			const one = await observed(first!.read(read as typeof todos, undefined));
 			const two = await observed(second!.read(read as typeof todos, undefined));
@@ -174,12 +167,10 @@ describe('octane/data owner and replicas', () => {
 			// The second tab reloads after the change, so the first tab's request cannot answer it.
 			const newer = second!.read(read as typeof todos, undefined).refresh();
 			await vi.waitFor(() => expect(held).toHaveLength(2));
-			const before = committed;
 			held[1]!();
 			await newer;
 			expect(two()[0]!.title).toBe('Atoll');
-			await vi.waitFor(() => expect(committed).toBeGreaterThan(before));
-			expect((await restored())[0]!.title).toBe('Atoll');
+			await vi.waitFor(async () => expect(await restoredTitle()).toBe('Atoll'));
 			held[0]!();
 			await older;
 			await new Promise((resolve) => setTimeout(resolve, 50));
@@ -187,15 +178,13 @@ describe('octane/data owner and replicas', () => {
 			expect(two()[0]!.title).toBe('Atoll');
 			expect(one()[0]!.title).toBe('Tides');
 			// Nor does it take the cache back: the next session starts from the newer value.
-			expect((await restored())[0]!.title).toBe('Atoll');
+			expect(await restoredTitle()).toBe('Atoll');
 
 			// The first tab is not left behind: what it reloads next is the newest, and is saved.
 			hold = false;
 			server.rows[0]!.title = 'Reef';
-			const saved = committed;
 			await first!.read(read as typeof todos, undefined).refresh();
-			await vi.waitFor(() => expect(committed).toBeGreaterThan(saved));
-			expect((await restored())[0]!.title).toBe('Reef');
+			await vi.waitFor(async () => expect(await restoredTitle()).toBe('Reef'));
 		},
 	);
 
