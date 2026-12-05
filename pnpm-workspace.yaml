@@ -276,8 +276,8 @@ catalogs:
     '@sanity/client': 7.26.2
     '@sanity/core-loader': 2.2.1
     '@sanity/react-loader': 2.2.1
-    '@ripple-ts/adapter': ^0.4.0
-    '@ripple-ts/vite-plugin': ^0.4.0
+    '@ripple-ts/adapter': ^0.5.9
+    '@ripple-ts/vite-plugin': ^0.5.9
     '@solidjs/web': '2.0.0'
     '@stylexjs/babel-plugin': '0.19.0'
     '@stylexjs/stylex': '0.19.0'
@@ -481,7 +481,7 @@ catalogs:
     '@react-email/render': 2.0.6
     react-error-boundary: 6.1.2
     react-resizable-panels: 4.12.2
-    ripple: ^0.4.0
+    ripple: ^0.5.9
     rxjs: ^7.8.2
     rulesync: ^8.32.0
     solid-js: '2.0.0'
@@ -616,8 +616,6 @@ minimumReleaseAgeExclude:
   - '@tanstack/octane-pacer@0.3.0'
   - '@tanstack/octane-store@0.13.0'
   - '@tanstack/octane-table@9.3.0'
-  - '@ripple-ts/adapter@0.4.0'
-  - '@ripple-ts/vite-plugin@0.4.0'
   - '@tsrx/core@0.13.0'
   - '@tsrx/prettier-plugin@0.7.22'
   - '@tsrx/react@0.5.18'
@@ -626,7 +624,6 @@ minimumReleaseAgeExclude:
   - '@tsrx/typescript-plugin@0.7.22'
   - '@tsrx/vite-plugin-react@0.0.139'
   - '@tsrx/vite-plugin-solid@0.0.136'
-  - ripple@0.4.0
   - '@tsrx/runtime@0.2.5'
   - '@tsrx/react-runtime@0.2.0'
   - '@tsrx/solid-runtime@0.1.13'

@@ -226,14 +226,11 @@ try {
 			Row: ROWS,
 			// Block renders per row, plus the app's own. TSRX: one per row since #2008
 			// runs the proven hookless imported Row through a lite edge (a Scope, no
-			// Block); it was two. JSX: since #2459 a keyed `items.map` of an imported
-			// component tag stays a descriptor array (the de-opt list) instead of a
-			// keyed for-loop. Mounting a row renders three Blocks: the list item
-			// (deoptItemBody), the Row component under its childSlot, and the
-			// single-root fragment Row returns (componentSlot). An update skips the
-			// item Block: updateDeoptComponent (the list's plainDeopt) re-renders the
-			// Row Block directly, so two per row; it was three.
-			renderBlockInner: TSRX ? 1001 : operation.action === 'mount' ? 3002 : 2002,
+			// Block); it was two. JSX: three per row on mount and on update, because a
+			// keyed `items.map` of the imported Row lowers to the keyed for-block. #2459
+			// briefly kept it as a descriptor array (two per update), which the
+			// imported-tag lowering restores.
+			renderBlockInner: TSRX ? 1001 : 3002,
 			styleSets: operation.writes,
 			styleRemoves: 0,
 			fontWeightWrites: operation.writes,

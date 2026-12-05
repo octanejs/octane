@@ -52,8 +52,19 @@ declare const process: { env: { NODE_ENV?: string } };
 // The VALUE stays the sentinel symbol (the compiler matches `Fragment` by
 // name and the runtime compares descriptor types by identity); the declared
 // TYPE is component-shaped so long-form `<Fragment key ref>` JSX type-checks —
-// which is the export's entire purpose (see above).
-export const Fragment = FRAGMENT_TAG as unknown as (props: FragmentProps) => unknown;
+// which is the export's entire purpose (see above). Importing public `Fragment`
+// arms `FRAGMENT_USED` so descriptor/dynamic-tag bundles that never import
+// `Fragment` drop `FragmentInstance` and its ref/activity helpers.
+export let FRAGMENT_USED = false;
+
+function initializeFragmentSentinel(): symbol {
+	FRAGMENT_USED = true;
+	return FRAGMENT_TAG;
+}
+
+export const Fragment = /* @__PURE__ */ initializeFragmentSentinel() as unknown as (
+	props: FragmentProps,
+) => unknown;
 
 interface ActivityDescriptorDispatch {
 	type: symbol;
@@ -540,7 +551,7 @@ export function componentSlotFromConfig(
 	const props = copyElementConfig(config);
 	applyElementDefaultProps(comp, props);
 	const body =
-		comp === Fragment
+		FRAGMENT_USED && comp === (FRAGMENT_TAG as unknown)
 			? props.ref != null || hasOwnProp.call(props, 'ref')
 				? renderFragmentRefDescriptor
 				: renderFragmentConfig

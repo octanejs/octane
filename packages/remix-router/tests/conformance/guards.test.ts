@@ -174,13 +174,13 @@ describe('unstable_useRoute / unstable_useRouterState / useViewTransitionState',
 		expect(r.find('#vt-state').textContent).toBe('false');
 
 		r.click('#to-slow');
-		await flush();
-		expect(r.find('#rs-pending').textContent).toBe('loading:/slow');
+		// The pending render is a transition; a loaded runner can need more
+		// than flush()'s fixed ticks to commit it.
+		await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('loading:/slow'));
 		expect(r.find('#rs-active').textContent).toBe('/||POP'); // active untouched while pending
 
 		stateGate.resolve!(null);
-		await flush();
-		expect(r.find('#rs-pending').textContent).toBe('(idle)');
+		await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('(idle)'));
 		expect(r.find('#rs-active').textContent).toBe('/slow|a=1|PUSH');
 		expect(r.find('#rs-matches').textContent).toBe('shell,slow');
 		expect(r.find('#route-by-id').textContent).toBe('(no match)');

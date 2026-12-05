@@ -41,19 +41,16 @@ counter contract, now reachable through the unified CLI and ratio system.
 | Operation | JSX `setStyle` | TSRX `setStyle` | JSX `renderBlockInner` | TSRX `renderBlockInner` | Native style writes, both |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Mount 1,000 | 1,000 | 0 | 3,002 | 1,001 | 1,000 |
-| Select one | 1,000 | 0 | 2,002 | 1,001 | 1 |
-| Select another | 1,000 | 0 | 2,002 | 1,001 | 2 |
-| Unrelated label update | 1,000 | 0 | 2,002 | 1,001 | 0 |
+| Select one | 1,000 | 0 | 3,002 | 1,001 | 1 |
+| Select another | 1,000 | 0 | 3,002 | 1,001 | 2 |
+| Unrelated label update | 1,000 | 0 | 3,002 | 1,001 | 0 |
 
 TSRX renders one Block per row since #2008 ran the proven hookless imported
-`Row` through a lite edge (it was two). JSX updates render two Blocks per row
-since #2459 kept a keyed `items.map` of an imported component tag as a
-descriptor array (the de-opt list) instead of a keyed loop (it was three).
-Mounting a row renders three: the list item (`deoptItemBody`), the `Row`
-component under its child slot, and the single-root fragment `Row` returns. An
-update skips the item Block, because `updateDeoptComponent` re-renders the
-`Row` Block directly. Style work is unchanged. All operations retain zero style
-removals. The adapter reports additional
+`Row` through a lite edge (it was two). JSX renders three Blocks per row on
+mount and on update: its keyed `items.map` of the imported `Row` lowers to the
+keyed for-block. Between #2459 and the imported-tag lowering fix, that map
+stayed a descriptor array and updates rendered two. Style work is unchanged.
+All operations retain zero style removals. The adapter reports additional
 `applyStyleValue`, `applyStyleProperty`, `setStyleProperty`, row-body and named
 CSS-property counts from the original driver. The 32 new ratios cover the four
 columns of work represented by `setStyle`, `renderBlockInner`, `styleSets`, and

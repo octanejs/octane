@@ -37,6 +37,8 @@ import {
 } from './use.js';
 import {
 	ELEMENT_DESCRIPTORS,
+	KEYED_LISTS_USED,
+	enableKeyedLists,
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -304,6 +306,7 @@ function forBlockImpl<T>(
 			}
 		}
 		if (!FOR_SLOTS_USED) enableForSlots();
+		if (!KEYED_LISTS_USED) enableKeyedLists();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -1666,7 +1669,8 @@ function reconcileKeyedImpl<T>(
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
-	const preparedEnv = pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
+	const preparedEnv =
+		KEYED_LISTS_USED && pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
 	const oldSize = state.size;
 	const newLen = items.length;
 	const parentNode = state.end.parentNode!;
@@ -2051,7 +2055,7 @@ function reconcileKeyedImpl<T>(
 				else state.tail = previous;
 			} else {
 				sources[newRelIdx] = oldIdx;
-				if (newRelIdx < lastIdx) moved = true;
+				if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && newRelIdx < lastIdx) moved = true;
 				else lastIdx = newRelIdx;
 				patched++;
 				const newIdx = prefixLen + newRelIdx;
@@ -2185,7 +2189,7 @@ function reconcileKeyedImpl<T>(
 		// Place survivors first, then mount new rows in authored order. Reversing
 		// mounts reverses their ref/layout/effect order even when the DOM is right.
 		const middleEndAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		if (patched === newMidLen) {
+		if (moved && patched === newMidLen) {
 			// A pure reorder has no mount callbacks to sequence. Move and relink
 			// in one backward walk, keeping the established reorder cost.
 			const seq = lis(sources, newMidLen);
