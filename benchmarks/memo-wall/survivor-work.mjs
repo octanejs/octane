@@ -60,9 +60,11 @@ const commitLoops = [];
 })(commitFunction);
 assert.equal(commitLoops.length, 1, 'one root commit loop');
 const commitAt = commitLoops[0].getStart(runtimeAst) + 1;
+// A bundle without a render-rollback entry (use, lazy, Suspense, @try, hydration
+// and the like) records no journal, so transaction.log stays null: zero slots.
 const observedRuntime =
 	runtimeSource.slice(0, commitAt) +
-	'\nglobalThis.__rootJournalSlots += transaction.log.length;' +
+	'\nglobalThis.__rootJournalSlots += transaction.log?.length ?? 0;' +
 	runtimeSource.slice(commitAt);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const exportsMap = JSON.parse(
