@@ -4,7 +4,7 @@
 // memo harvest, startTransition and useDeferredValue.
 
 // Evaluates after the module it names; runtime.ts explains the chain.
-export {} from './use.js';
+import { isSuspenseException } from './use.js';
 import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
@@ -929,8 +929,28 @@ export function checkSliceYield(): boolean {
 	return false;
 }
 
+let SLICE_DISCARDS: WeakMap<() => void, (suspense: boolean) => void> | null = null;
+
+function discardSliceTasks(tasks: Array<() => void>, from: number, suspense: boolean): void {
+	if (SLICE_DISCARDS !== null) {
+		for (let i = tasks.length - 1; i >= from; i--) {
+			const task = tasks[i];
+			const cleanup = SLICE_DISCARDS.get(task);
+			if (cleanup !== undefined) {
+				SLICE_DISCARDS.delete(task);
+				cleanup(suspense);
+			}
+		}
+	}
+	if (tasks.length > from) tasks.length = from;
+}
+
 export function sliceUnwindLength(): number {
 	return SLICE_UNWIND.length;
+}
+
+export function truncateSliceUnwind(mark: number, error?: unknown): void {
+	discardSliceTasks(SLICE_UNWIND, mark, isSuspenseException(error));
 }
 
 export function wrapSliceBoundary(
@@ -939,6 +959,7 @@ export function wrapSliceBoundary(
 	onExit: (() => void) | null,
 	onDone: (() => void) | null,
 	onThrow: (error: unknown) => void,
+	onDiscard?: ((suspense: boolean) => void) | null,
 ): void {
 	const boundaryWork: Array<() => void> = [];
 	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
@@ -961,8 +982,10 @@ export function wrapSliceBoundary(
 				}
 			} catch (error) {
 				threw = true;
-				SLICE_UNWIND.length = baseMark;
-				boundaryWork.length = 0;
+				SLICE_DISCARDS?.delete(resume);
+				const suspense = isSuspenseException(error);
+				discardSliceTasks(SLICE_UNWIND, baseMark, suspense);
+				discardSliceTasks(boundaryWork, 0, suspense);
 				inhibitSlice(1);
 				try {
 					onThrow(error);
@@ -976,12 +999,19 @@ export function wrapSliceBoundary(
 					(!ROOT_RENDER_TRANSACTION.aborted && ROOT_RENDER_TRANSACTION.holders === null))
 			) {
 				if (boundaryWork.length !== 0) SLICE_UNWIND.push(resume);
-				else onDone?.();
+				else {
+					SLICE_DISCARDS?.delete(resume);
+					onDone?.();
+				}
 			}
 		} finally {
 			onExit?.();
 		}
 	};
+	(SLICE_DISCARDS ??= new WeakMap()).set(resume, (suspense: boolean) => {
+		discardSliceTasks(boundaryWork, 0, suspense);
+		onDiscard?.(suspense);
+	});
 	SLICE_UNWIND.push(resume);
 }
 
@@ -1201,6 +1231,9 @@ export function resumePausedTransitions(
 				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
 			}
 		} catch (err) {
+			const suspense = isSuspenseException(err);
+			discardSliceTasks(SLICE_UNWIND, 0, suspense);
+			discardSliceTasks(paused.work, 0, suspense);
 			uncaughtRoot = onError(paused.origin, err);
 		} finally {
 			setSliceState(false, false);

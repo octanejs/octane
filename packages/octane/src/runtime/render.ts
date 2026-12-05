@@ -162,7 +162,7 @@ import {
 	renderBlock,
 } from './signal-owners.js';
 import { createOffscreenCapture, refDetachQueue, blockSubtreeDisposed } from './refs.js';
-import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
+import { sliceUnwindLength, truncateSliceUnwind, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	DEFERRED_LAYOUT_DRIVER,
@@ -270,6 +270,7 @@ import { freshSlotEnd, settleFreshSlot } from './branches.js';
 import { deoptItemBody } from './deopt.js';
 import {
 	suspendHiddenActivity,
+	rehideActivityAfterDescendantRender,
 	forEachSubtreeChild,
 	collectVisibleSubtreeRefs,
 	deactivateScope,
@@ -1954,6 +1955,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
+			if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, renderError);
 			if (capture !== null || window !== null) {
 				refDetachQueue.splice(refDetachCheckpoint);
 				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
@@ -2124,6 +2126,15 @@ function wrapVisibleTrySlice(
 				switchToCatch(state, error, true);
 			}
 		},
+		capture !== null || (EFFECT_HOOKS && effectDeps !== null)
+			? () => {
+					if (!finished) {
+						finished = true;
+						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+						if (capture !== null) discardOffscreenCapture(capture);
+					}
+				}
+			: null,
 	);
 }
 
@@ -2926,9 +2937,28 @@ export function renderHiddenActivity(
 	state: ActivitySlot,
 	replay = false,
 	block = state.block!,
-): void {
+	rehide = false,
+): boolean {
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_YIELDED &&
+		!replay &&
+		(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+	) {
+		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+		TRANSITION_ROOT_DRIVER.defer(() => {
+			if (block.disposed || !state.hidden) return;
+			block.pendingMode = mode;
+			block.pendingDeferred = deferred;
+			if (!renderHiddenActivity(state, false, block, rehide) && rehide)
+				rehideActivityAfterDescendantRender(state);
+		});
+		return true;
+	}
 	const previousReplay = RESUME_REPLAY;
 	if (replay) RESUME_REPLAY = true;
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && !replay ? sliceUnwindLength() : -1;
 	const insertionQueue = (WIP_CAPTURE === null ? effectQueues : WIP_CAPTURE.effects)[INSERTION];
 	const insertionCheckpoint = insertionQueue.length;
 	const insertionDeps =
@@ -2936,51 +2966,227 @@ export function renderHiddenActivity(
 	try {
 		if (state.pendingInsertions === null) renderBlock(block);
 		else renderWithEffectReconnect(block, WIP_CAPTURE, state.pendingInsertions);
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		) {
+			wrapHiddenActivitySlice(
+				state,
+				block,
+				insertionQueue,
+				insertionCheckpoint,
+				insertionDeps,
+				rehide,
+				unwindMark,
+			);
+			return true;
+		}
 		state.pendingThenable = null;
 		state.pendingInsertions = null;
+		return false;
 	} catch (error) {
-		if (!isSuspenseException(error)) throw error;
-		// An independently scheduled descendant still belongs to its nearest
-		// Suspense boundary. Only capture here when this Activity owns the throw;
-		// nested Suspense keeps its normal fallback/retry transaction.
-		for (
-			let current: Block | null = block;
-			current !== null && current !== state.block;
-			current = current.parentBlock
-		) {
-			if (current.rare?.suspenseHandler) throw error;
+		if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, error);
+		handleHiddenActivityThrow(
+			state,
+			block,
+			insertionQueue,
+			insertionCheckpoint,
+			insertionQueue,
+			insertionDeps,
+			error,
+		);
+		return false;
+	} finally {
+		RESUME_REPLAY = previousReplay;
+	}
+}
+
+function withholdHiddenActivityInsertions(
+	state: ActivitySlot,
+	block: Block,
+	entries: PendingEffect[],
+	from: number,
+	insertionQueue: PendingEffect[],
+	insertionDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	storePending = true,
+): void {
+	let rolledBack: Set<EffectSlot> | null = null;
+	if (entries.length > from) {
+		const next: InsertionEffectReplays | null = storePending ? new Map() : null;
+		for (let i = from; i < entries.length; i++) {
+			const entry = entries[i];
+			const effect = entry.scope.hooks?.get(entry.slot) as EffectSlot | undefined;
+			if (effect?.effect !== true) continue;
+			if (EFFECT_RECONNECT_CONTEXT) (rolledBack ??= new Set()).add(effect);
+			if (next === null) continue;
+			// A later render/presence transition may already have superseded an
+			// earlier enqueue in this attempt. Never revive that stale revision.
+			if (effect.revision !== entry.revision || blockSubtreeDisposed(entry.scope.block)) continue;
+			const replayEntries = next.get(effect);
+			if (replayEntries === undefined) next.set(effect, [entry]);
+			else replayEntries.push(entry);
 		}
-		let rolledBack: Set<EffectSlot> | null = null;
-		if (insertionQueue.length > insertionCheckpoint) {
-			const next: InsertionEffectReplays = new Map();
-			for (let i = insertionCheckpoint; i < insertionQueue.length; i++) {
-				const entry = insertionQueue[i];
-				const effect = entry.scope.hooks?.get(entry.slot) as EffectSlot | undefined;
-				if (effect?.effect !== true) continue;
-				if (EFFECT_RECONNECT_CONTEXT) (rolledBack ??= new Set()).add(effect);
-				// A later render/presence transition may already have superseded an
-				// earlier enqueue in this attempt. Never revive that stale revision.
-				if (effect.revision !== entry.revision || blockSubtreeDisposed(entry.scope.block)) continue;
-				const entries = next.get(effect);
-				if (entries === undefined) next.set(effect, [entry]);
-				else entries.push(entry);
-			}
-			insertionQueue.length = insertionCheckpoint;
+		entries.length = from;
+		if (next !== null && next.size > 0) {
 			// A nested hidden Activity can take over work retained by an outer
 			// failed attempt. Its pending body now owns those entries; an ancestor
 			// memo/context-refresh walk must not replay them before this one resolves.
 			for (const effect of next.keys()) invalidateInsertionReplay(effect);
-			if (state.pendingInsertions === null) state.pendingInsertions = next.size === 0 ? null : next;
-			else for (const [effect, entries] of next) state.pendingInsertions.set(effect, entries);
+			if (
+				ROOT_RENDER_TRANSACTION !== null &&
+				!ROOT_RENDER_TRANSACTION.aborted &&
+				!ROOT_RENDER_ROLLBACK
+			)
+				journalRootProperty(state, 'pendingInsertions', state.pendingInsertions);
+			if (state.pendingInsertions === null) state.pendingInsertions = next;
+			else {
+				const merged = new Map(state.pendingInsertions);
+				for (const [effect, replayEntries] of next) merged.set(effect, replayEntries);
+				state.pendingInsertions = merged;
+			}
 		}
-		if (EFFECT_HOOKS && (insertionDeps !== null || state.pendingInsertions !== null)) {
-			restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
-		}
-		if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
-		suspendHiddenActivity(state, error.thenable);
-	} finally {
-		RESUME_REPLAY = previousReplay;
 	}
+	if (
+		EFFECT_HOOKS &&
+		(insertionDeps !== null || state.pendingInsertions !== null || !storePending)
+	) {
+		restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
+	}
+	if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
+}
+
+function handleHiddenActivityThrow(
+	state: ActivitySlot,
+	block: Block,
+	entries: PendingEffect[],
+	from: number,
+	insertionQueue: PendingEffect[],
+	insertionDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	error: unknown,
+): void {
+	if (!isSuspenseException(error)) throw error;
+	// An independently scheduled descendant still belongs to its nearest
+	// Suspense boundary. Only capture here when this Activity owns the throw;
+	// nested Suspense keeps its normal fallback/retry transaction.
+	for (
+		let current: Block | null = block;
+		current !== null && current !== state.block;
+		current = current.parentBlock
+	) {
+		if (current.rare?.suspenseHandler) throw error;
+	}
+	withholdHiddenActivityInsertions(state, block, entries, from, insertionQueue, insertionDeps);
+	suspendHiddenActivity(state, error.thenable);
+}
+
+function wrapHiddenActivitySlice(
+	state: ActivitySlot,
+	block: Block,
+	insertionQueue: PendingEffect[],
+	insertionCheckpoint: number,
+	insertionDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	rehide: boolean,
+	unwindMark: number,
+): void {
+	const capturedInsertions =
+		insertionQueue.length > insertionCheckpoint ? insertionQueue.splice(insertionCheckpoint) : [];
+	let sliceCheckpoint = insertionQueue.length;
+	let finished = false;
+	wrapSliceBoundary(
+		unwindMark,
+		() => {
+			sliceCheckpoint = insertionQueue.length;
+		},
+		() => {
+			if (
+				!finished &&
+				!ROOT_RENDER_TRANSACTION?.aborted &&
+				insertionQueue.length > sliceCheckpoint
+			) {
+				for (let i = sliceCheckpoint; i < insertionQueue.length; i++)
+					capturedInsertions.push(insertionQueue[i]);
+				insertionQueue.length = sliceCheckpoint;
+			}
+		},
+		() => {
+			finished = true;
+			if (capturedInsertions.length > 0) {
+				if (insertionQueue.length > sliceCheckpoint) {
+					const tail = insertionQueue.splice(sliceCheckpoint);
+					for (let i = 0; i < capturedInsertions.length; i++)
+						insertionQueue.push(capturedInsertions[i]);
+					for (let i = 0; i < tail.length; i++) insertionQueue.push(tail[i]);
+				} else {
+					for (let i = 0; i < capturedInsertions.length; i++)
+						insertionQueue.push(capturedInsertions[i]);
+				}
+				capturedInsertions.length = 0;
+			}
+			if (
+				state.pendingInsertions !== null &&
+				ROOT_RENDER_TRANSACTION !== null &&
+				!ROOT_RENDER_TRANSACTION.aborted &&
+				!ROOT_RENDER_ROLLBACK
+			)
+				journalRootProperty(state, 'pendingInsertions', state.pendingInsertions);
+			state.pendingThenable = null;
+			state.pendingInsertions = null;
+			if (rehide) rehideActivityAfterDescendantRender(state);
+		},
+		(error) => {
+			finished = true;
+			if (insertionQueue.length > sliceCheckpoint) {
+				for (let i = sliceCheckpoint; i < insertionQueue.length; i++)
+					capturedInsertions.push(insertionQueue[i]);
+				insertionQueue.length = sliceCheckpoint;
+			}
+			try {
+				handleHiddenActivityThrow(
+					state,
+					block,
+					capturedInsertions,
+					0,
+					insertionQueue,
+					insertionDeps,
+					error,
+				);
+			} catch (propagated) {
+				if (!ROOT_RENDER_TRANSACTION?.aborted) {
+					const suspense = isSuspenseException(propagated);
+					withholdHiddenActivityInsertions(
+						state,
+						block,
+						capturedInsertions,
+						0,
+						insertionQueue,
+						insertionDeps,
+						suspense,
+					);
+					if (suspense && rehide) rehideActivityAfterDescendantRender(state);
+				} else capturedInsertions.length = 0;
+				throw propagated;
+			}
+			if (rehide) rehideActivityAfterDescendantRender(state);
+		},
+		(suspense: boolean) => {
+			if (finished) return;
+			finished = true;
+			if (!ROOT_RENDER_TRANSACTION?.aborted) {
+				withholdHiddenActivityInsertions(
+					state,
+					block,
+					capturedInsertions,
+					0,
+					insertionQueue,
+					insertionDeps,
+					suspense,
+				);
+				if (suspense && rehide) rehideActivityAfterDescendantRender(state);
+			} else capturedInsertions.length = 0;
+		},
+	);
 }
 
 /** Mount certified host-only rows without the full component render machinery. */

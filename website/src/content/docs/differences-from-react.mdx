@@ -283,7 +283,8 @@ server.
 
 Octane batches urgent updates in a microtask and runs them synchronously to completion.
 Transition and `useDeferredValue` updates run in a later host task and cooperatively
-time-slice across components, `@for` items, and dynamic branches (~5 ms frame slices, or
+time-slice across components, `@for` items, dynamic branches, and `<Suspense>`,
+`<ErrorBoundary>`, and `<Activity>` boundaries (~5 ms frame slices, or
 when the browser reports pending input), committing atomically only once the full pass
 finishes. If an urgent update, controlled input, `flushSync`, or newer transition arrives
 for the same root, Octane rolls back the paused transaction cleanly so urgent work commits
