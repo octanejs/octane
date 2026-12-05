@@ -1439,8 +1439,8 @@ export function createReplica(
 		if (unanswered >= 3) lost();
 		if (!port) return;
 		unanswered++;
-		send({ t: 'ping' });
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		send({ t: 'ping' });
 	};
 
 	// A tab frozen in the background may have missed a sign-out: it shows nothing it held
