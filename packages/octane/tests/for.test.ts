@@ -2922,6 +2922,95 @@ it('reads a mutable mapped component tag before evaluating its key', () => {
 	);
 });
 
+it('reads a local mapped tag that shadows an import before a key getter', () => {
+	const source = `
+		import { Row } from './rows';
+		function Early() { return <li>early</li>; }
+		function Late() { return <li>late</li>; }
+		export function List({ ids }) {
+			let Row = Early;
+			const rows = ids.map((id) => ({
+				get id() {
+					Row = Late;
+					return id;
+				},
+			}));
+			return <ul>{rows.map((row) => <Row key={row.id} />)}</ul>;
+		}
+	`;
+	const id = 'mapped-shadowed-import-tag.tsx';
+	const runtimeModules = { './rows': { Row: null } };
+	const props = { ids: ['a', 'b'] };
+	const { List: ClientList } = loadCompiledFixtureSource(source, {
+		id,
+		mode: 'client',
+		runtimeModules,
+	});
+	const { List: ServerList } = loadCompiledFixtureSource(source, {
+		id,
+		mode: 'server',
+		runtimeModules,
+	});
+	const view = mount(ClientList, props);
+	try {
+		expect(labels(view)).toEqual(['early', 'late']);
+	} finally {
+		view.unmount();
+	}
+	expect(ServerRuntime.renderToStaticMarkup(ServerList, props).html).toBe(
+		'<ul><li>early</li><li>late</li></ul>',
+	);
+});
+
+it.each([
+	['a named import', `import { Row } from './rows';`],
+	['an aliased import', `import { Item as Row } from './rows';`],
+	['a default import', `import Row from './rows';`],
+])('keeps keyed rows of %s across reorders', (_, importRow) => {
+	const rowsId = 'mapped-imported-rows.tsx';
+	const rowsSource = `
+		import { useState } from 'octane';
+		export function Row({ label }) {
+			const [count, setCount] = useState(0);
+			return <li onClick={() => setCount(count + 1)}>{label + ':' + count}</li>;
+		}
+	`;
+	const listSource = `
+		${importRow}
+		export function List({ rows }) {
+			return <ul>{rows.map((row) => <Row key={row.id} label={row.label} />)}</ul>;
+		}
+	`;
+	const load = (mode: 'client' | 'server') => {
+		const { Row } = loadCompiledFixtureSource(rowsSource, { id: rowsId, mode });
+		const { List } = loadCompiledFixtureSource(listSource, {
+			id: 'mapped-imported-list.tsx',
+			mode,
+			runtimeModules: { './rows': { Row, Item: Row, default: Row } },
+		});
+		return List;
+	};
+	const rows = [
+		{ id: 'a', label: 'A' },
+		{ id: 'b', label: 'B' },
+	];
+	const ClientList = load('client');
+	const view = mount(ClientList, { rows });
+	try {
+		const [a, b] = view.findAll('li');
+		view.click('li');
+		expect(labels(view)).toEqual(['A:1', 'B:0']);
+		view.update(ClientList, { rows: rows.toReversed() });
+		expect(view.findAll('li')).toEqual([b, a]);
+		expect(labels(view)).toEqual(['B:0', 'A:1']);
+	} finally {
+		view.unmount();
+	}
+	expect(ServerRuntime.renderToStaticMarkup(load('server'), { rows }).html).toBe(
+		'<ul><li>A:0</li><li>B:0</li></ul>',
+	);
+});
+
 it('uses the index after an earlier mapped prop assigns to it', () => {
 	const source = `export function List({ rows }) @{
 		<ul>{rows.map((row, index) => <li data-id={(index += row.shift, row.id)} key={index} />)}</ul>

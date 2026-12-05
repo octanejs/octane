@@ -9380,9 +9380,10 @@ function mapCallToForOf(expr, ctx) {
 			if (jsxValueRootNeedsRenderScope(body, null, keyAttr)) return null;
 			const tag = body.openingElement?.name || body.id;
 			if (descriptorTagKind(ctx, tag, componentTag) === 'dynamic') {
-				if (!isModuleConstTag(tag, ctx)) return null;
-				// The module const binding cannot change. Read it at the authored
-				// point so a TDZ error still precedes the key's effects.
+				if (!isImmutableModuleTag(tag, ctx)) return null;
+				// This module cannot reassign the binding (imports are trusted as in
+				// isImmutableComponentTag). Read it at the authored point so a TDZ
+				// error still precedes the key's effects.
 				keyExpr = inheritOriginLoc(b.sequence([jsxNameToExpr(tag), keyExpr]), keyExpr);
 				keyReadsTag = true;
 			}
@@ -9473,15 +9474,24 @@ function isSourceProxyMapReceiver(node, ctx) {
 	return binding != null && ctx.mapProxyBindings.get(binding.scope)?.has(receiver.name) === true;
 }
 
-function isModuleConstTag(tag, ctx) {
+// A module `const` or an import binding cannot be reassigned by this module.
+// Like isImmutableComponentTag, an import is trusted to keep its identity.
+function isImmutableModuleTag(tag, ctx) {
 	if (tag?.type !== 'JSXIdentifier' && tag?.type !== 'Identifier') return false;
 	const module = ctx.activityModuleAst;
 	if (module == null) return false;
 	const lexical = (ctx.activityLexical ??= createLexicalAnalysis(module));
 	if (lexical.resolveBinding(lexical.nodeScopes.get(tag), tag.name)?.scope !== lexical.rootScope)
 		return false;
-	ctx.mapConstTags ??= new Set(
+	ctx.mapImmutableTags ??= new Set(
 		module.body.flatMap((statement) => {
+			if (statement.type === 'ImportDeclaration') {
+				return statement.importKind === 'type'
+					? []
+					: statement.specifiers.flatMap((specifier) =>
+							specifier.importKind === 'type' ? [] : [specifier.local.name],
+						);
+			}
 			const declaration =
 				statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
 			return declaration?.type === 'VariableDeclaration' && declaration.kind === 'const'
@@ -9489,7 +9499,7 @@ function isModuleConstTag(tag, ctx) {
 				: [];
 		}),
 	);
-	return ctx.mapConstTags.has(tag.name);
+	return ctx.mapImmutableTags.has(tag.name);
 }
 
 function mapPatternExpressionNeedsOriginalCallback(expression) {

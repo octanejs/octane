@@ -5116,17 +5116,33 @@ describe('compiler-owned component-region memoization', () => {
 	);
 
 	it('preserves keyed component state and effects across native and custom map receivers', () => {
-		const compiled = compile(
-			`function Row(props) { return <li>{props.label}</li>; }
-			export function App(props) {
-				const rows = props.rows;
-				return <ul>{rows.map((item, index) => <Row key={item.id} label={index} />)}</ul>;
-			}`,
-			'tsx-mapped-component-roundtrip.tsx',
-			{ hmr: false, dev: false },
-		).code;
-		expect(compiled).toContain('mapSlot');
-		expect(compiled).toContain('componentSlot');
+		// A module function and every import shape are immutable row tags, so each
+		// keeps the native keyed list.
+		for (const row of [
+			'function Row(props) { return <li>{props.label}</li>; }',
+			`import { Row } from './row';`,
+			`import { MemoRow as Row } from './row';`,
+			`import Row from './row';`,
+		]) {
+			const source = `${row}
+				export function App(props) {
+					const rows = props.rows;
+					return <ul>{rows.map((item, index) => <Row key={item.id} label={index} />)}</ul>;
+				}`;
+			const compiled = compile(source, 'tsx-mapped-component-roundtrip.tsx', {
+				hmr: false,
+				dev: false,
+			}).code;
+			expect(compiled).toContain('mapSlot');
+			expect(compiled).toContain('componentSlot');
+			// The server must lower the same map, or hydration would meet a different list.
+			const server = compile(source, 'tsx-mapped-component-roundtrip.tsx', {
+				hmr: false,
+				dev: false,
+				mode: 'server',
+			}).code;
+			expect(server).toContain('mapSlot');
+		}
 
 		const items = [
 			{ id: 1, label: 'first' },
