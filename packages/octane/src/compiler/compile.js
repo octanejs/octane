@@ -11115,8 +11115,8 @@ function analyzeServerModule(ast, filename) {
  * stubs also calls `_$__serverRpcPreload()` from `octane/internal/server-rpc`,
  * so only builds with server functions load the response reader.
  *
- * `exports` instead names the block exports to stub, for the `x.tsrx?server`
- * module that serves every export of the block.
+ * `exports` instead lists the `[exported, local]` pairs to stub, for the
+ * `x.tsrx?server` module that serves every export of the block.
  */
 function emitServerModuleClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
@@ -11151,7 +11151,7 @@ function emitServerModuleClientStubs(info, ctx, exports = null) {
 			}
 		}
 	} else {
-		for (const name of exports) stub(name, name, info.declaration);
+		for (const [exported, local] of exports) stub(exported, local, info.declaration);
 	}
 	if (nodes.length !== 0) {
 		ctx.runtimeNeeded.add('__serverRpcPreload');
@@ -11186,7 +11186,6 @@ export function compileServerExports(source, filename, mode) {
 	const origin = info.declaration;
 	const basename = filename.split(/[\\/]/).pop();
 	const ctx = { runtimeNeeded: new Set(), mapSource: source, mapSourceName: basename };
-	// The block rejects default exports, so every name is a binding.
 	const names = [...info.exports.keys()];
 	for (const name of names) {
 		if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
@@ -11196,22 +11195,29 @@ export function compileServerExports(source, filename, mode) {
 			);
 		}
 	}
+	// A re-export may name a reserved word (`export { load as delete }`), which
+	// is a valid export name but not a binding. `_$s_` cannot collide with the
+	// runtime imports, which all start `_$_`.
+	const exports = names.map((name) => [name, '_$s_' + name]);
 	let body;
 	if (mode === 'server') {
 		body = [b.imports([['_$_server_$_', '_$_server_$_']], './' + basename)];
-		for (const name of names) {
+		for (const [exported, local] of exports) {
 			body.push(
-				b.const(name, b.member(b.id('_$_server_$_'), b.literal(name, JSON.stringify(name)), true)),
+				b.const(
+					local,
+					b.member(b.id('_$_server_$_'), b.literal(exported, JSON.stringify(exported)), true),
+				),
 			);
 		}
 	} else {
-		body = emitServerModuleClientStubs(info, ctx, names);
+		body = emitServerModuleClientStubs(info, ctx, exports);
 		body.unshift(...buildRuntimeImportNodes(ctx, 'octane', origin));
 	}
 	body.push(
 		b.export(
 			null,
-			names.map((name) => b.export_specifier(name, name)),
+			exports.map(([exported, local]) => b.export_specifier(local, exported)),
 		),
 	);
 	const program = {

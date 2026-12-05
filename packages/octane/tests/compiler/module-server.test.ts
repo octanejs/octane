@@ -215,6 +215,18 @@ export function App() @{
 		expect(transform('/src/App.tsrx', 'server').code).toContain('export const _$_server_$_');
 	});
 
+	it.each(['client', 'server'] as const)(
+		'exports a block re-export named by a reserved word (%s)',
+		(environment) => {
+			// `delete` is a valid export name but not a binding.
+			const source =
+				'module server {\n\tasync function remove(id: string) {\n\t\treturn id;\n\t}\n\texport { remove as delete };\n}\n';
+			const { code } = compiler.transform(source, '/src/App.tsrx?server', { environment })!;
+			expect(exportedNames(code)).toEqual(['delete']);
+			if (environment === 'client') expect(code).toContain(`"${hash('delete')}"`);
+		},
+	);
+
 	it('leaves other queries and files without a block to their own handling', () => {
 		expect(transform('/src/App.tsrx?raw', 'client').kind).toBe('compile');
 		expect(() =>
