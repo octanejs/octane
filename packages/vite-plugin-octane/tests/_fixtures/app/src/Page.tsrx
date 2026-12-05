@@ -63,6 +63,11 @@ export function Page(props: { params: Record<string, string>; url: string }) @{
 			<button onClick={() => setGuardedVisible((visible) => !visible)}>Toggle guarded const</button>
 			<GuardedConst visible={guardedVisible} />
 			<button onClick={() => fixtureRpc('browser')}>Call server</button>
+			<button
+				onClick={() => import('./thread.route.ts').then((route) => route.loadThread('browser'))}
+			>
+				Load lazy thread
+			</button>
 			<RpcProbe />
 			<Canvas>
 				<Scene />

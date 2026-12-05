@@ -796,6 +796,29 @@ import { saveName } from 'server';
 Only named imports/exports are supported. Arguments and results use devalue, so
 Dates, Maps, Sets, `undefined`, and cyclic values survive the round trip.
 
+Another module calls a file's server functions by importing the file with a
+`?server` query. It receives every export of the `module server` block and none
+of the component, so a route's loader module can call them before the
+component's chunk loads:
+
+```ts
+// src/routes/thread.route.ts
+import { getThread } from './thread.tsrx?server';
+```
+
+The browser gets the same RPC stubs, under the same ids, as the file's own
+`import … from 'server'`. On the server the import re-exports the plain
+module's functions, so the block still evaluates once.
+
+TypeScript can't resolve a query, so the Vite and Rspack plugins write
+`src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+the block's functions as the file's own `import … from 'server'` sees them.
+Commit it, so a typecheck that runs before any build reads it. It declares one
+ambient module per imported file name, such as `'*/thread.tsrx?server'`, so two
+imported files that share a name can't both be typed: neither is, and the build
+warns until one is renamed. An alias such as `@/routes/thread.tsrx?server` is
+declared by its exact name and resolves through your tsconfig `paths`.
+
 ### Serving `octane/data` through a server function
 
 An `octane/data` store can send every read and write through one server

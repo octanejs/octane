@@ -11,6 +11,7 @@ import {
 	INDEPENDENT_HYDRATION_MANIFEST_FILENAME,
 	createClientReferenceManifest,
 	createDataProgram,
+	createServerImportTypes,
 	createOctaneCompiler,
 	formatDataDiagnostic,
 } from 'octane/compiler/bundler';
@@ -728,6 +729,8 @@ export class OctaneRspackPlugin {
 		// The octane/data contract check. `data: false` turns it off; otherwise
 		// importing the generated manifest turns it on.
 		const dataProgram = this.options.data === false ? null : createDataProgram(root);
+		// TypeScript cannot resolve `x.tsrx?server`; keep its generated declaration current.
+		const serverImportTypes = createServerImportTypes(root);
 		if (dataProgram !== null) {
 			compiler.options.module.rules.push(
 				{ resolve: { alias: { [`${DATA_MANIFEST_MODULE}$`]: dataManifestPath } } },
@@ -776,10 +779,17 @@ export class OctaneRspackPlugin {
 		compiler.hooks.watchRun?.tap(PLUGIN_NAME, () => {
 			for (const current of discoveryCompilers) current.invalidate();
 			discovery = undefined;
-			for (const file of [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])])
+			for (const file of [...(compiler.modifiedFiles ?? []), ...(compiler.removedFiles ?? [])]) {
 				dataProgram?.invalidate(file);
+				serverImportTypes.invalidate(file);
+			}
 		});
 		compiler.hooks.thisCompilation?.tap(PLUGIN_NAME, (compilation) => {
+			const collisions = serverImportTypes.write();
+			if (environment === 'client') {
+				for (const message of collisions)
+					compilation.warnings.push(new compiler.webpack.WebpackError(message));
+			}
 			const current = discover();
 			addDependencies(compilation.fileDependencies, current.dependencies);
 			addDependencies(compilation.missingDependencies, current.missingDependencies);

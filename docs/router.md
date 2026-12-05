@@ -260,10 +260,11 @@ carries a key, which `location.key`, scroll restoration and snapshots use.
 These parts of the RFC are still planned:
 
 - **Build integration (Phase 4):** file routes and `routeTree.gen.ts`, the
-  tiered build with `module server` stubs through a `?server` import, the
-  route-boundary compiler diagnostics, the chunk manifest and modulepreload,
-  for Vite and Rspack. Until then, routes are code routes, and boundaries come
-  from `octane/router/boundary` rather than generated code.
+  route-boundary compiler diagnostics, the chunk manifest and modulepreload, for
+  Vite and Rspack. Until then, routes are code routes, and boundaries come
+  from `octane/router/boundary` rather than generated code. The `?server`
+  import, which calls a route's `module server` functions without loading its
+  component, is available now; see [SSR](./ssr.md).
 - **app-core integration:** `octane.config.ts` `router`, the catch-all render
   route and its route-data endpoint, islands interplay, and `<Hydrate>` per
   match.
