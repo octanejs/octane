@@ -34,6 +34,8 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 		'deferred',
 		'deferred-list',
 		'transition-list',
+		'suspense-transition-list',
+		'activity-prerender',
 	] as const) {
 		it(`preserves trusted input and every ${scenario} result`, async () => {
 			const result = await measureBacklog(browser, server.url, scenario);
@@ -42,9 +44,19 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 				scenario !== 'actions' &&
 				scenario !== 'deferred' &&
 				scenario !== 'deferred-list' &&
-				scenario !== 'transition-list'
+				scenario !== 'transition-list' &&
+				scenario !== 'suspense-transition-list' &&
+				scenario !== 'activity-prerender'
 			)
 				expect(result.inputsDuringWork).toBeGreaterThan(0);
+			if (
+				scenario === 'deferred-list' ||
+				scenario === 'transition-list' ||
+				scenario === 'suspense-transition-list' ||
+				scenario === 'activity-prerender'
+			) {
+				expect(result.inputsBeforeCompletion).toBeGreaterThan(1);
+			}
 			expect(result.completionMs).toBeGreaterThan(0);
 			console.info(JSON.stringify(result));
 		});
@@ -59,7 +71,14 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 			results.push(await measureBacklog(browser, server.url, scenario, 'octane', options));
 		});
 	}
-	for (const scenario of ['actions', 'deferred', 'deferred-list', 'transition-list'] as const)
+	for (const scenario of [
+		'actions',
+		'deferred',
+		'deferred-list',
+		'transition-list',
+		'suspense-transition-list',
+		'activity-prerender',
+	] as const)
 		it(`runs the equivalent ${scenario} workload in React`, async () => {
 			const result = await measureBacklog(browser, server.url, scenario, 'react');
 			results.push(result);

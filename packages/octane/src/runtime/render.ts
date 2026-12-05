@@ -1905,11 +1905,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0 ? OPS_CHECKPOINT : 0;
 	const previousCapture = WIP_CAPTURE;
 	const sliceIsolated =
-		TRANSITION_ROOT_DRIVER &&
-		SLICE_ACTIVE &&
-		journalCheckpoint >= 0 &&
-		previousCapture !== null &&
-		!NATIVE_READ_DRIVER;
+		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0 && previousCapture !== null;
 	// The window records into its enclosing capture and checkpoints it: success
 	// costs nothing, a drop truncates (dropCaptureWindow). Native reads still
 	// validate per window, in a capture of its own. Sliced boundaries also keep

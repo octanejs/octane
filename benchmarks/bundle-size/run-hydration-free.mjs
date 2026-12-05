@@ -88,6 +88,8 @@ const clients = [
 		['prop-attributes', 'tsrx'],
 		['context', 'tsrx'],
 		['suspense-transition', 'tsrx'],
+		['activity-only', 'tsrx'],
+		['activity-transition', 'tsrx'],
 	].map(([id, extension]) => ({
 		name: `${id}-vite`,
 		bundler: 'vite',

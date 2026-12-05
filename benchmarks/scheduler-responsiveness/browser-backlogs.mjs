@@ -209,6 +209,21 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 				queryOutput: document.querySelector('#query-output')?.textContent,
 				rowCount: document.querySelectorAll('#rows li').length,
 				lastRow: document.querySelector('#rows li:last-child')?.textContent,
+				fallbackPresent: document.querySelector('#fallback') !== null,
+				allRowsHidden: (() => {
+					const rows = Array.from(document.querySelectorAll('#rows li'));
+					return (
+						rows.length > 0 &&
+						rows.every((node) => {
+							let cur = node;
+							while (cur !== null) {
+								if (getComputedStyle(cur).display === 'none') return true;
+								cur = cur.parentElement;
+							}
+							return false;
+						})
+					);
+				})(),
 			};
 		});
 		assert.deepEqual(failures, []);
@@ -220,7 +235,11 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			result.inputs.length === result.value.length && result.inputs.every((entry) => entry.trusted),
 		);
 		const singlePublication =
-			scenario === 'deferred' || scenario === 'deferred-list' || scenario === 'transition-list';
+			scenario === 'deferred' ||
+			scenario === 'deferred-list' ||
+			scenario === 'transition-list' ||
+			scenario === 'suspense-transition-list' ||
+			scenario === 'activity-prerender';
 		for (const publications of result.publications)
 			assert.deepEqual(
 				publications,
@@ -239,15 +258,26 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			);
 		} else {
 			assert.equal(result.output, String(result.count));
-			if (scenario === 'actions' || scenario === 'transition-list')
+			if (
+				scenario === 'actions' ||
+				scenario === 'transition-list' ||
+				scenario === 'suspense-transition-list' ||
+				scenario === 'activity-prerender'
+			)
 				assert.equal(result.pending, 'false');
 			if (scenario === 'deferred-list') {
 				assert.equal(result.rowCount, result.count);
 				assert.equal(result.lastRow, `${result.count}:${result.count - 1}`);
-			} else if (scenario === 'transition-list') {
+			} else if (scenario === 'transition-list' || scenario === 'suspense-transition-list') {
 				assert.equal(result.queryOutput, 'responsive input');
 				assert.equal(result.rowCount, result.count);
 				assert.equal(result.lastRow, `responsive input:${result.count - 1}`);
+				if (scenario === 'suspense-transition-list') assert.equal(result.fallbackPresent, false);
+			} else if (scenario === 'activity-prerender') {
+				assert.equal(result.queryOutput, 'responsive input');
+				assert.equal(result.rowCount, result.count);
+				assert.equal(result.lastRow, `responsive input:${result.count - 1}`);
+				assert.equal(result.allRowsHidden, true);
 			}
 		}
 
@@ -383,10 +413,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 			'deferred',
 			'deferred-list',
 			'transition-list',
+			'suspense-transition-list',
+			'activity-prerender',
 		]) {
-			for (const target of ['actions', 'deferred', 'deferred-list', 'transition-list'].includes(
-				scenario,
-			)
+			for (const target of [
+				'actions',
+				'deferred',
+				'deferred-list',
+				'transition-list',
+				'suspense-transition-list',
+				'activity-prerender',
+			].includes(scenario)
 				? ['octane', 'react']
 				: ['octane']) {
 				for (const mode of matrix ? ['ready', 'cold'] : ['ready']) {

@@ -158,6 +158,7 @@ export const BENCHMARK_SUITES = [
 	'body-ownership',
 	'dom-attributes',
 	'transition-hooks',
+	'time-slicing',
 	'template-call-memo',
 	'dom-template-mount',
 	'compiler-throughput',
