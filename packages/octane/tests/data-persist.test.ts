@@ -557,6 +557,7 @@ describe('octane/data persistent cache', () => {
 		await store.dispose();
 		const reopened = createDataStore({ transport, persist: cache(storage, 'ada') });
 		expect((await value<Book[]>(reopened, shelf)).value).toEqual([]);
+		expect(transport).toHaveBeenCalledTimes(2);
 		await reopened.dispose();
 	});
 
