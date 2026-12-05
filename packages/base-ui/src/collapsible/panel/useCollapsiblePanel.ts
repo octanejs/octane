@@ -2,11 +2,9 @@
 'use client';
 import * as React from 'octane';
 import { addEventListener } from '@octanejs/base-ui-utils/addEventListener';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useMergedRefs } from '@octanejs/base-ui-utils/useMergedRefs';
 import { AnimationFrame } from '@octanejs/base-ui-utils/useAnimationFrame';
 import { useStableCallback } from '@octanejs/base-ui-utils/useStableCallback';
-import { useValueAsRef } from '@octanejs/base-ui-utils/useValueAsRef';
 import { warn } from '@octanejs/base-ui-utils/warn';
 import { ownerWindow } from '@octanejs/base-ui-utils/owner';
 import type { HTMLProps } from '../../internals/types';
@@ -29,6 +27,28 @@ const EMPTY_DIMENSIONS: Dimensions = {
 	height: undefined,
 	width: undefined,
 };
+
+interface PanelMotion {
+	/** The panel opens without motion, so it reports `idle` while the root is `starting`. */
+	forceIdle: boolean;
+	/** The panel animates with CSS keyframes. */
+	keyframes: boolean;
+	lastMeasured: Dimensions;
+}
+
+const INITIAL_MOTION: PanelMotion = {
+	forceIdle: false,
+	keyframes: false,
+	lastMeasured: EMPTY_DIMENSIONS,
+};
+
+function samePanelMotion(previous: PanelMotion, next: PanelMotion) {
+	return (
+		previous.forceIdle === next.forceIdle &&
+		previous.keyframes === next.keyframes &&
+		previous.lastMeasured === next.lastMeasured
+	);
+}
 
 export function useCollapsiblePanel(
 	parameters: UseCollapsiblePanelParameters,
@@ -56,42 +76,60 @@ export function useCollapsiblePanel(
 	// Keyframe mount animations on initially open panels cause a visible layout
 	// shift during the server-rendered first paint, so suppress that first open
 	// lifecycle until the panel has been closed once.
-	const shouldPreventMountAnimationRef = React.useRef(open);
+	const [preventMountAnimation] = React.useLinkedState<boolean, boolean>(
+		open,
+		(isOpen, previous) => (previous === undefined ? isOpen : isOpen && previous.value),
+	);
 	// React.Activity tears down Effects while preserving state, so revealing an
 	// already-open panel would otherwise replay its CSS keyframe open animation.
-	const shouldPreventActivityResumeAnimationRef = React.useRef(false);
+	// Closing ends the suppressed lifecycle.
+	const [preventActivityResumeAnimation, setPreventActivityResumeAnimation] = React.useLinkedState<
+		boolean,
+		boolean
+	>(open, (isOpen, previous) => isOpen && (previous?.value ?? false));
 	// Some open paths intentionally bypass motion, but the shared root transition
 	// status still advances asynchronously. Override the panel to idle so its data
 	// attributes and dimension cleanup reflect the immediate open state.
-	const [forcePanelIdle, setForcePanelIdle] = React.useState(false);
+	const forcePanelIdleRef = React.useRef(false);
 	const pendingTemporaryStyleRestoreRef = React.useRef<(() => void) | null>(null);
 
 	const mergedPanelRef = useMergedRefs(externalRef, panelRef);
-	const latestOpenRef = useValueAsRef(open);
+	// The latest committed `open`, for callbacks that settle after a later render.
+	const isOpen = React.useEffectEvent(() => open);
 	// Only used to handle panel close
 	const runOnceCloseAnimationsFinish = useAnimationsFinished(panelRef);
 
 	const hidden = !open && !mounted;
-	const panelTransitionStatus = forcePanelIdle ? 'idle' : transitionStatus;
 	const shouldPreventOpenAnimation =
-		open &&
-		// These 2 refs are safe to read in render, they are only written from committed
-		// layout/effect paths and gate one-shot motion suppression for the next open
-		// lifecycle. They intentionally expose the last committed motion snapshot.
-		(shouldPreventMountAnimationRef.current || shouldPreventActivityResumeAnimationRef.current);
+		open && (preventMountAnimation || preventActivityResumeAnimation);
+	// The layout effect below measures the panel between temporary style writes, so it
+	// keeps its results in refs. This snapshot publishes what render needs from them
+	// after every commit that can run that effect.
+	const motion = React.useTrackedLayoutSnapshot(
+		() => {
+			void [mounted, open, shouldPreventOpenAnimation, transitionStatus];
+			const keyframes = animationTypeRef.current === 'css-animation';
+			return {
+				forceIdle: forcePanelIdleRef.current,
+				keyframes,
+				// The last measured size only matters to keyframe closes.
+				lastMeasured: keyframes ? lastMeasuredDimensionsRef.current : EMPTY_DIMENSIONS,
+			};
+		},
+		{ initial: INITIAL_MOTION, equal: samePanelMotion },
+	);
+	const panelTransitionStatus = motion.forceIdle ? 'idle' : transitionStatus;
 	const renderedDimensions =
 		!open &&
 		mounted &&
-		// These 2 refs are also safe to read in render, both hold the last committed
-		// animation mode and measurement. This fallback only restores a previously
-		// measured pixel size after the live dimensions state has been reset back to `auto`.
-		animationTypeRef.current === 'css-animation' &&
+		// This fallback only restores a previously measured pixel size after the live
+		// dimensions state has been reset back to `auto`.
+		motion.keyframes &&
 		dimensions.height === undefined &&
 		dimensions.width === undefined
-			? lastMeasuredDimensionsRef.current
+			? motion.lastMeasured
 			: dimensions;
-	const shouldPersistHiddenTransitionStyles =
-		hiddenUntilFound && hidden && animationTypeRef.current !== 'css-animation';
+	const shouldPersistHiddenTransitionStyles = hiddenUntilFound && hidden && !motion.keyframes;
 
 	// Most measured dimensions are reused later when CSS keyframe closes need a
 	// pixel size after the rendered dimensions have been reset back to `auto`.
@@ -124,29 +162,25 @@ export function useCollapsiblePanel(
 	// to suppress the replayed open animation on the next committed reveal.
 	const markActivityResumeAnimationSuppressed = useStableCallback(() => {
 		if (open && mounted && animationTypeRef.current === 'css-animation') {
-			shouldPreventActivityResumeAnimationRef.current = true;
+			setPreventActivityResumeAnimation(true);
 		}
 	});
-
-	useIsoLayoutEffect(() => {
-		// `forcePanelIdle` is only a temporary override for open paths that skip
-		// motion. Keep it active while the shared root still reports `starting`,
-		// then drop it once the root transition state catches up.
-		if (!forcePanelIdle || transitionStatus === 'starting') {
-			return;
-		}
-
-		setForcePanelIdle(false);
-	}, [forcePanelIdle, transitionStatus]);
 
 	React.useEffect(() => {
 		return () => {
 			markActivityResumeAnimationSuppressed();
 			restorePendingTemporaryStyle();
 		};
-	}, [markActivityResumeAnimationSuppressed, restorePendingTemporaryStyle]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
+		// The idle override is temporary for open paths that skip motion. Keep it
+		// while the shared root still reports `starting`, then drop it once the root
+		// transition state catches up.
+		if (transitionStatus !== 'starting') {
+			forcePanelIdleRef.current = false;
+		}
+
 		const panel = panelRef.current;
 		if (!panel) {
 			return undefined;
@@ -169,7 +203,7 @@ export function useCollapsiblePanel(
 		if (
 			open &&
 			transitionStatus === 'idle' &&
-			shouldPreventMountAnimationRef.current &&
+			preventMountAnimation &&
 			animationType === 'css-animation'
 		) {
 			lastMeasuredDimensionsRef.current = getDimensions(panel);
@@ -186,7 +220,7 @@ export function useCollapsiblePanel(
 
 			if (animationType === 'none') {
 				setDimensions(getDimensions(panel));
-				setForcePanelIdle(true);
+				forcePanelIdleRef.current = true;
 				return undefined;
 			}
 
@@ -200,7 +234,7 @@ export function useCollapsiblePanel(
 
 				const restoreTransitionDuration = setTemporaryStyle(panel, 'transition-duration', '0s');
 				setPendingTemporaryStyleRestore(restoreTransitionDuration);
-				setForcePanelIdle(true);
+				forcePanelIdleRef.current = true;
 				return restoreLayoutStyles;
 			}
 
@@ -216,7 +250,7 @@ export function useCollapsiblePanel(
 
 			restoreAnimationName();
 			setPendingTemporaryStyleRestore(restoreAnimationDuration);
-			setForcePanelIdle(true);
+			forcePanelIdleRef.current = true;
 
 			return undefined;
 		}
@@ -225,9 +259,6 @@ export function useCollapsiblePanel(
 		// deferred ending phase applies closed styles. This keeps close transitions
 		// starting from a measured pixel value, including interrupted opens.
 		if (!open && mounted && (transitionStatus === 'idle' || transitionStatus === 'starting')) {
-			shouldPreventMountAnimationRef.current = false;
-			shouldPreventActivityResumeAnimationRef.current = false;
-
 			if (animationType === 'none') {
 				setDimensions(EMPTY_DIMENSIONS, false);
 				setMounted(false);
@@ -266,18 +297,9 @@ export function useCollapsiblePanel(
 		}
 
 		return undefined;
-	}, [
-		mounted,
-		open,
-		restorePendingTemporaryStyle,
-		setDimensions,
-		setMounted,
-		setPendingTemporaryStyleRestore,
-		shouldPreventOpenAnimation,
-		transitionStatus,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		if (
 			!open &&
 			mounted &&
@@ -290,7 +312,7 @@ export function useCollapsiblePanel(
 			// Octane can commit that update before the browser's next style flush.
 			panelRef.current?.getBoundingClientRect();
 		}
-	}, [open, mounted, transitionStatus, dimensions]);
+	});
 
 	useOpenChangeComplete({
 		enabled: open && mounted && panelTransitionStatus === 'idle',
@@ -333,7 +355,7 @@ export function useCollapsiblePanel(
 			// Same post-paint race as the `useOpenChangeComplete` callback above, except `open` is
 			// captured by this effect's closure and always `false` here, so read the latest value from
 			// a ref. Unmounting a panel that has already reopened would drop it from the DOM.
-			if (latestOpenRef.current) {
+			if (isOpen()) {
 				return;
 			}
 
@@ -349,17 +371,9 @@ export function useCollapsiblePanel(
 			AnimationFrame.cancel(endingStyleFrame);
 			abortController.abort();
 		};
-	}, [
-		latestOpenRef,
-		mounted,
-		open,
-		panelTransitionStatus,
-		runOnceCloseAnimationsFinish,
-		setDimensions,
-		setMounted,
-	]);
+	});
 
-	useIsoLayoutEffect(() => {
+	React.useLayoutEffect(() => {
 		const panel = panelRef.current;
 
 		if (!panel || !hiddenUntilFound || !hidden) {
@@ -370,32 +384,29 @@ export function useCollapsiblePanel(
 		// legit string values to booleans so we have to force it back in the DOM
 		// when necessary: https://github.com/react/react/issues/24740
 		panel.setAttribute('hidden', 'until-found');
-	}, [hidden, hiddenUntilFound]);
+	});
 
-	React.useEffect(
-		function registerBeforeMatchListener() {
-			const panel = panelRef.current;
-			if (!panel) {
-				return undefined;
+	React.useEffect(function registerBeforeMatchListener() {
+		const panel = panelRef.current;
+		if (!panel) {
+			return undefined;
+		}
+
+		function handleBeforeMatch(event: Event) {
+			const eventDetails = createChangeEventDetails(REASONS.none, event);
+
+			onOpenChange(true, eventDetails);
+
+			if (eventDetails.isCanceled) {
+				return;
 			}
 
-			function handleBeforeMatch(event: Event) {
-				const eventDetails = createChangeEventDetails(REASONS.none, event);
+			shouldSkipNextOpenRef.current = true;
+			setOpen(true);
+		}
 
-				onOpenChange(true, eventDetails);
-
-				if (eventDetails.isCanceled) {
-					return;
-				}
-
-				shouldSkipNextOpenRef.current = true;
-				setOpen(true);
-			}
-
-			return addEventListener(panel, 'beforematch', handleBeforeMatch);
-		},
-		[onOpenChange, setOpen],
-	);
+		return addEventListener(panel, 'beforematch', handleBeforeMatch);
+	});
 
 	const shouldRender = keepMounted || hiddenUntilFound || mounted || open;
 

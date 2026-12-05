@@ -1,7 +1,25 @@
-import { Combobox, Dialog, Drawer, Menu, NavigationMenu, Select, Toast } from '@octanejs/base-ui';
+import {
+	Accordion,
+	Collapsible,
+	Combobox,
+	Dialog,
+	Drawer,
+	Menu,
+	NavigationMenu,
+	Select,
+	Toast,
+} from '@octanejs/base-ui';
 
 export type Lane =
-	'select' | 'menu' | 'combobox' | 'dialog' | 'drawer' | 'navigation-menu' | 'toast';
+	| 'select'
+	| 'menu'
+	| 'combobox'
+	| 'dialog'
+	| 'drawer'
+	| 'navigation-menu'
+	| 'collapsible'
+	| 'accordion'
+	| 'toast';
 export type ToastManager = ReturnType<typeof Toast.createToastManager>;
 
 export interface AppProps {
@@ -107,6 +125,37 @@ function DrawerRow({ index, generation, open }: RowProps) @{
 	</Drawer.Root>
 }
 
+function CollapsibleRow({ index, generation, open }: RowProps) @{
+	<Collapsible.Root open={open}>
+		<Collapsible.Trigger data-row={index} data-generation={generation}>
+			{'Section ' + index}
+		</Collapsible.Trigger>
+		<Collapsible.Panel data-popup={index}>{'Details for section ' + index}</Collapsible.Panel>
+	</Collapsible.Root>
+}
+
+const ACCORDION_OPEN = ['first'];
+const ACCORDION_CLOSED: string[] = [];
+
+function AccordionRow({ index, generation, open }: RowProps) @{
+	<Accordion.Root value={open ? ACCORDION_OPEN : ACCORDION_CLOSED}>
+		<Accordion.Item value="first">
+			<Accordion.Header>
+				<Accordion.Trigger data-row={index} data-generation={generation}>
+					{'Question ' + index}
+				</Accordion.Trigger>
+			</Accordion.Header>
+			<Accordion.Panel data-popup={index}>{'Answer ' + index}</Accordion.Panel>
+		</Accordion.Item>
+		<Accordion.Item value="second">
+			<Accordion.Header>
+				<Accordion.Trigger>{'Follow-up ' + index}</Accordion.Trigger>
+			</Accordion.Header>
+			<Accordion.Panel>{'More about ' + index}</Accordion.Panel>
+		</Accordion.Item>
+	</Accordion.Root>
+}
+
 function NavigationMenuRow({ index, generation, open }: RowProps) @{
 	<NavigationMenu.Root value={open ? 'links' : null}>
 		<NavigationMenu.List>
@@ -172,6 +221,16 @@ export function App({ lane, indices, generation, open, manager }: AppProps) @{
 			@case 'drawer': {
 				@for (const index of indices; key index) {
 					<DrawerRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'collapsible': {
+				@for (const index of indices; key index) {
+					<CollapsibleRow index={index} generation={generation} open={open} />
+				}
+			}
+			@case 'accordion': {
+				@for (const index of indices; key index) {
+					<AccordionRow index={index} generation={generation} open={open} />
 				}
 			}
 			@case 'navigation-menu': {

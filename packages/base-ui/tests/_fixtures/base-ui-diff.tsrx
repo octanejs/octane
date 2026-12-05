@@ -6,6 +6,8 @@ import { Meter } from '@octanejs/base-ui/meter';
 import { NumberField } from '@octanejs/base-ui/number-field';
 import { Progress } from '@octanejs/base-ui/progress';
 import { Tabs } from '@octanejs/base-ui/tabs';
+import { Collapsible } from '@octanejs/base-ui/collapsible';
+import { Accordion } from '@octanejs/base-ui/accordion';
 import { Toggle } from '@octanejs/base-ui/toggle';
 import { ToggleGroup } from '@octanejs/base-ui/toggle-group';
 import { Avatar } from '@octanejs/base-ui/avatar';
@@ -1850,4 +1852,40 @@ export function DrawerSwipeOpen(props: { disabled: boolean }) @{
 			</Drawer.Viewport>
 		</Drawer.Portal>
 	</Drawer.Root>
+}
+
+// jsdom reports no transition or animation for these panels, so they open without motion.
+export function CollapsibleNoMotion() @{
+	<Collapsible.Root>
+		<Collapsible.Trigger className="collapsible-trigger">{'Toggle'}</Collapsible.Trigger>
+		<Collapsible.Panel>{'Body'}</Collapsible.Panel>
+	</Collapsible.Root>
+}
+
+// An initially open panel that stays in the DOM when closed. Pass its motion as inline
+// styles: jsdom's getComputedStyle resolves those, though not stylesheet rules.
+export function CollapsibleHiddenUntilFound(props: { motion: Record<string, string> }) @{
+	<Collapsible.Root defaultOpen>
+		<Collapsible.Trigger className="collapsible-trigger">{'Toggle'}</Collapsible.Trigger>
+		<Collapsible.Panel className="collapsible-panel" hiddenUntilFound style={props.motion}>
+			{'Body'}
+		</Collapsible.Panel>
+	</Collapsible.Root>
+}
+
+export function AccordionNoMotion() @{
+	<Accordion.Root>
+		<Accordion.Item value="a">
+			<Accordion.Header>
+				<Accordion.Trigger className="accordion-a">{'A'}</Accordion.Trigger>
+			</Accordion.Header>
+			<Accordion.Panel>{'Panel A'}</Accordion.Panel>
+		</Accordion.Item>
+		<Accordion.Item value="b">
+			<Accordion.Header>
+				<Accordion.Trigger className="accordion-b">{'B'}</Accordion.Trigger>
+			</Accordion.Header>
+			<Accordion.Panel>{'Panel B'}</Accordion.Panel>
+		</Accordion.Item>
+	</Accordion.Root>
 }

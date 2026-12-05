@@ -816,4 +816,57 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 		await stepComparingSubtree(d, 'mount (both open)', '.submenu-positioner');
 		d.unmount();
 	});
+
+	it('Collapsible: a panel without motion opens straight to idle, and closes', async () => {
+		const d = await mountDifferential(FIXTURE, 'CollapsibleNoMotion', undefined, CACHE);
+		await d.step('mount (closed)', () => {});
+		await d.step('click → open', async (i, r) => {
+			await i.click('.collapsible-trigger');
+			await r.click('.collapsible-trigger');
+		});
+		await d.step('settled open', () => waitForEntrancePaint());
+		await d.step('click → closed', async (i, r) => {
+			await i.click('.collapsible-trigger');
+			await r.click('.collapsible-trigger');
+		});
+		await d.step('settled closed', () => waitForEntrancePaint());
+		d.unmount();
+	});
+
+	// The close completes on each renderer's own animation frame, so the steps compare the DOM
+	// right after each click rather than after a frame. tests/collapsible.test.ts checks the
+	// settled closed state.
+	it('Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens', async () => {
+		const d = await mountDifferential(
+			FIXTURE,
+			'CollapsibleHiddenUntilFound',
+			{ motion: { animationName: 'panel-slide', animationDuration: '100ms' } },
+			CACHE,
+		);
+		await d.step('mount (open, first keyframe suppressed)', () => {});
+		await d.step('click → closed', async (i, r) => {
+			await i.click('.collapsible-trigger');
+			await r.click('.collapsible-trigger');
+		});
+		await d.step('click → reopened', async (i, r) => {
+			await i.click('.collapsible-trigger');
+			await r.click('.collapsible-trigger');
+		});
+		d.unmount();
+	});
+
+	it('Accordion: opening one panel without motion, then the other', async () => {
+		const d = await mountDifferential(FIXTURE, 'AccordionNoMotion', undefined, CACHE);
+		await d.step('mount (closed)', () => {});
+		await d.step('click A → open', async (i, r) => {
+			await i.click('.accordion-a');
+			await r.click('.accordion-a');
+		});
+		await d.step('click B → B open, A closed', async (i, r) => {
+			await i.click('.accordion-b');
+			await r.click('.accordion-b');
+		});
+		await d.step('settled', () => waitForEntrancePaint());
+		d.unmount();
+	});
 });

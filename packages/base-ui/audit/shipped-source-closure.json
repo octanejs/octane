@@ -983,7 +983,7 @@
     {
       "path": "src/collapsible/panel/useCollapsiblePanel.ts",
       "origin": "adapted",
-      "sha256": "7935bffe3a26566c118b9757454b84774eec760eb0b235ac0427cb15f3d6cded",
+      "sha256": "def0564bea9850a979b15764aa79b84d788b358d74076b6ff9473a032c841fef",
       "packageName": "@base-ui/react"
     },
     {

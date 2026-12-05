@@ -11,6 +11,8 @@ one component family into a fresh root:
 | `dialog` | non-modal `Dialog.Root` with a trigger, title, description, and close button |
 | `drawer` | non-modal `Drawer.Root` with a trigger, title, description, and close button |
 | `navigation-menu` | `NavigationMenu.Root` with one trigger whose content holds eight links |
+| `collapsible` | `Collapsible.Root` with a trigger and a panel |
+| `accordion` | `Accordion.Root` with two items, each with a header, trigger, and panel |
 | `toast` | one `Toast.Provider` and viewport holding 24 toasts |
 
 Operations:
@@ -18,7 +20,7 @@ Operations:
 - `mount`: render all 24 closed instances (for `toast`, add 24 toasts to a mounted provider).
 - `rerender`: ten parent re-renders whose `generation` prop reaches every Root and Trigger.
 - `open`: open every popup through its controlled `open` prop, or `value` for `navigation-menu`
-  (not `toast`).
+  and `accordion` (not `toast`). A Collapsible or Accordion panel counts as the popup.
 
 Each sample runs in one browser task and is verified there before the task ends: every row
 shows the latest `generation`, and `open` finds all 24 popups in the document. Work a

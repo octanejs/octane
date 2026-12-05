@@ -32,6 +32,11 @@
       "reason": "Exercises Octane Activity integration and is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/collapsible.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Pins the Collapsible panel's settled hidden-until-found state through Octane's Strong rewrite to a tracked layout snapshot and is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/collapsible-diagnostics.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises Octane diagnostics and is not counted as React parity."
