@@ -343,6 +343,7 @@ export {
 	setStyleProperties,
 	snapshotSpread,
 	setInputProps,
+	enableOrderedInputProps,
 	enableOrderedInputSources,
 	enableFormSources,
 	setHostPropSources,
@@ -364,12 +365,14 @@ export {
 	createScopedElement,
 	nativeCreateScopedElement,
 	createElement,
+	__createElement,
 	createHostElement,
 	createElementAt,
 	createElementFromConfig,
 	componentSlotFromConfig,
 	isValidElement,
 	cloneElement,
+	__cloneElement,
 	Children,
 } from './runtime/elements.js';
 export type { OctaneNode } from './runtime/elements.js';
