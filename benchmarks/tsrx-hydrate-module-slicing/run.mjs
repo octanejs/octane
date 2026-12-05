@@ -130,20 +130,20 @@ function validateFixture(fixture) {
 		const request = `./App.tsrx?octane-hydrate=${index}`;
 		assert.ok(requests.has(request), `${fixture.name} omitted ${request}`);
 		const child = compileChild(fixture.source, String(index));
-		const marker = `data-slice=\\"${index}\\"`;
+		// Client templates drop attribute quotes the HTML parser does not need
+		// (`<span data-slice=7>`), so accept either form. The digit lookahead keeps
+		// index 1 from matching Item10's template.
+		const marker = new RegExp(`data-slice=(?:\\\\?")?${index}(?![0-9])`);
 		if (fixture.movable) {
-			assert.ok(child.code.includes(marker), `${fixture.name} child ${index} lost its declaration`);
+			assert.ok(marker.test(child.code), `${fixture.name} child ${index} lost its declaration`);
 			assert.ok(
-				!root.code.includes(marker),
+				!marker.test(root.code),
 				`${fixture.name} root retained moved declaration ${index}`,
 			);
 		} else {
+			assert.ok(marker.test(root.code), `${fixture.name} root lost retained declaration ${index}`);
 			assert.ok(
-				root.code.includes(marker),
-				`${fixture.name} root lost retained declaration ${index}`,
-			);
-			assert.ok(
-				!child.code.includes(marker),
+				!marker.test(child.code),
 				`${fixture.name} child copied retained declaration ${index}`,
 			);
 		}
