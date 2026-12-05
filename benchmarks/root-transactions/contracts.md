@@ -88,6 +88,16 @@ attribute writes. A previous authored binding cannot prove the current DOM
 value or distinguish an external removal from an empty attribute. The journal
 does not add an external-mutation cache or an ownership promise.
 
+## Since commit-time DOM writes
+
+Since #2043, a root render queues its text and attribute writes as commit ops,
+so a held or dropped render never touches the DOM and the journal records no DOM
+value. The two invalid alternatives above replace journal sites that no longer
+exist. Against such a runtime, `contracts.mjs` runs every hold scenario on the
+unmodified bundle in both compile modes and requires each one to keep the
+immediately preceding DOM, external edits included. A baseline that still
+journals DOM values runs the original three variants.
+
 ## Correctness and deliberate failures
 
 The existing public `suspense-preserves-dom.test.ts` suite protects first raw

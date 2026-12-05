@@ -60,6 +60,8 @@ export function Row({item, environment}) @{
  <button data-row={item.id} onClick={() => setCount(count + 1)}>{item.label + ':' + environment + ':' + count}</button>
 }`;
 const compiled = compile(source, 'root-inputs-row.tsrx', { dev: false, hmr: false }).code;
+// Keeping `use` installs the root journal at load, as in any app that can
+// suspend; without such an entry (#2043) no root render journals anything.
 const adapter = `import {bag1, clone, forBlock, template} from 'octane/internal/client';
 const hostTemplate = template('<section></section>');
 const key = item => item.id;
@@ -69,7 +71,7 @@ export function App(props, scope) {
  if (bindings === undefined) { const host = clone(hostTemplate); bindings = bag1(scope, host, host); }
  forBlock(scope, 1, bindings.a, props.rows, key, rowBody, 8, props.environment);
 }
-export {createRoot, flushSync} from 'octane';`;
+export {createRoot, flushSync, use} from 'octane';`;
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'octane-root-inputs-'));
 const window = new Window();
 for (const name of [
@@ -156,6 +158,8 @@ try {
 			globalThis.__inputJournalSlots = 0;
 			flushSync(() => root.render(App, { rows: nextRows, environment: nextEnvironment }));
 			const slots = globalThis.__inputJournalSlots;
+			if (observed && mode !== 'unchanged')
+				assert.ok(slots > 0, `${mode}: the armed journal records changed survivor inputs`);
 			const current = Array.from(container.querySelectorAll('button'));
 			assert.equal(current.length, rows.length);
 			for (let id = 0; id < rows.length; id++) {

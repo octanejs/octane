@@ -322,8 +322,14 @@ const results = [];
 const reads = [];
 const nativeArtifact = await bundle('native', false);
 for (const app of ['App', 'DescriptorApp']) reads.push(await exerciseReads(nativeArtifact, app));
+// Since #2043 a root render queues its DOM writes as commit ops, so a held or
+// dropped render leaves the DOM untouched and the journal records no DOM value:
+// the live-read sites the invalid alternatives replace no longer exist. Such a
+// runtime runs every hold scenario unmodified and must preserve each one.
+const journalsDom = /\bJOURNAL_TEXT\b|function journalText\(/.test(runtimeSource);
+const variants = journalsDom ? ['live', 'delayed-driver', 'binding-cache'] : ['native'];
 for (const dev of process.argv.includes('--reads-only') ? [] : [true, false]) {
-	for (const variant of ['live', 'delayed-driver', 'binding-cache']) {
+	for (const variant of variants) {
 		const artifact = await bundle(variant, dev);
 		const scenarios =
 			variant === 'delayed-driver'
@@ -333,7 +339,9 @@ for (const dev of process.argv.includes('--reads-only') ? [] : [true, false]) {
 			const result = await exercise(artifact, scenario);
 			assert.equal(
 				result.preserved,
-				variant === 'live' || (variant === 'binding-cache' && scenario === 'first-raw-throw'),
+				variant === 'live' ||
+					variant === 'native' ||
+					(variant === 'binding-cache' && scenario === 'first-raw-throw'),
 			);
 			results.push({ mode: dev ? 'development' : 'production', variant, scenario, ...result });
 		}
