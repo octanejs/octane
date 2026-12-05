@@ -76,16 +76,17 @@ export function useCollapsiblePanel(
 	// Keyframe mount animations on initially open panels cause a visible layout
 	// shift during the server-rendered first paint, so suppress that first open
 	// lifecycle until the panel has been closed once.
-	const [preventMountAnimation] = React.useLinkedState(open, (isOpen, previous) =>
-		previous === undefined ? isOpen : isOpen && previous.value,
+	const [preventMountAnimation] = React.useLinkedState<boolean, boolean>(
+		open,
+		(isOpen, previous) => (previous === undefined ? isOpen : isOpen && previous.value),
 	);
 	// React.Activity tears down Effects while preserving state, so revealing an
 	// already-open panel would otherwise replay its CSS keyframe open animation.
 	// Closing ends the suppressed lifecycle.
-	const [preventActivityResumeAnimation, setPreventActivityResumeAnimation] = React.useLinkedState(
-		open,
-		(isOpen, previous) => isOpen && (previous?.value ?? false),
-	);
+	const [preventActivityResumeAnimation, setPreventActivityResumeAnimation] = React.useLinkedState<
+		boolean,
+		boolean
+	>(open, (isOpen, previous) => isOpen && (previous?.value ?? false));
 	// Some open paths intentionally bypass motion, but the shared root transition
 	// status still advances asynchronously. Override the panel to idle so its data
 	// attributes and dimension cleanup reflect the immediate open state.
