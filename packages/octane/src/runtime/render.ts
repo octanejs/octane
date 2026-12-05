@@ -1963,7 +1963,6 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 				capture,
 				window,
 				effectDeps,
-				refDetachCheckpoint,
 				transaction,
 				opsFrom,
 				retiredFrom,
@@ -1993,7 +1992,6 @@ function wrapVisibleTrySlice(
 	capture: OffscreenCapture | null,
 	window: ReturnType<typeof openCaptureWindow> | null,
 	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
-	refDetachCheckpoint: number,
 	transaction: RootRenderTransaction | null,
 	opsFrom: number,
 	retiredFrom: number,
@@ -2041,15 +2039,22 @@ function wrapVisibleTrySlice(
 		() => {
 			WIP_CAPTURE = prevCapture;
 			if (transaction !== null) {
-				if (!finished) {
+				if (!finished && !transaction.aborted) {
 					if (logEnd >= 0 && transaction.log !== null) logEnd = transaction.log.length;
 					if (opsEnd >= 0) opsEnd = transaction.ops.length;
 					if (transaction.retired !== null) retiredEnd = transaction.retired.size;
 				}
+				const aborted = transaction.aborted;
+				const logRollbackFrom = aborted && transaction.log !== null ? transaction.log.length : -1;
+				const opsRollbackFrom = aborted ? transaction.ops.length : -1;
+				const retiredRollbackFrom = aborted ? (transaction.retired?.size ?? 0) : 0;
 				if (siblingLog !== null && transaction.log !== null) {
 					for (let i = 0; i < siblingLog.length; i++) transaction.log.push(siblingLog[i]);
 					siblingLog = null;
+					if (aborted)
+						rollbackTransitionJournal(logRollbackFrom, transaction.owner.current ?? block);
 				}
+				const hadSiblingOps = siblingOps !== null || siblingRetired !== null;
 				if (siblingOps !== null) {
 					for (let i = 0; i < siblingOps.length; i++) transaction.ops.push(siblingOps[i]);
 					siblingOps = null;
@@ -2059,6 +2064,8 @@ function wrapVisibleTrySlice(
 						transaction.retired.add(siblingRetired[i]);
 					siblingRetired = null;
 				}
+				if (aborted && hadSiblingOps)
+					dropRootOps(transaction, opsRollbackFrom, retiredRollbackFrom);
 			}
 			disarmTransitionJournal(journalCheckpoint);
 		},
@@ -2075,7 +2082,6 @@ function wrapVisibleTrySlice(
 			finished = true;
 			WIP_CAPTURE = prevCapture;
 			if (capture !== null || window !== null) {
-				if (refDetachQueue.length > refDetachCheckpoint) refDetachQueue.splice(refDetachCheckpoint);
 				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
 				if (window !== null) dropCaptureWindow(window);
 				else discardOffscreenCapture(capture);

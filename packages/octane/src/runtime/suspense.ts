@@ -3406,7 +3406,7 @@ function forwardFallbackSuspension(fallbackBlock: Block, error: unknown): boolea
 	// and retry it. Only an application error tears down a failed fallback.
 	// Unwind active render frames before an outer boundary changes their DOM;
 	// detached retries and finite-timeout fallbacks have no render stack to unwind.
-	if (CURRENT_BLOCK !== null) throw error;
+	if (CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) throw error;
 	// Fallback blocks have no handlers of their own. Start from the block that
 	// actually rendered, so a timeout does not inherit an old transition priority.
 	handleResumeError(fallbackBlock, error);
