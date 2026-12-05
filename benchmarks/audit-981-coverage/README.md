@@ -48,8 +48,11 @@ counter contract, now reachable through the unified CLI and ratio system.
 TSRX renders one Block per row since #2008 ran the proven hookless imported
 `Row` through a lite edge (it was two). JSX updates render two Blocks per row
 since #2459 kept a keyed `items.map` of an imported component tag as a
-descriptor array instead of a keyed loop (it was three); its mount still
-renders three. Style work is unchanged. All operations retain zero style
+descriptor array (the de-opt list) instead of a keyed loop (it was three).
+Mounting a row renders three: the list item (`deoptItemBody`), the `Row`
+component under its child slot, and the single-root fragment `Row` returns. An
+update skips the item Block, because `updateDeoptComponent` re-renders the
+`Row` Block directly. Style work is unchanged. All operations retain zero style
 removals. The adapter reports additional
 `applyStyleValue`, `applyStyleProperty`, `setStyleProperty`, row-body and named
 CSS-property counts from the original driver. The 32 new ratios cover the four
@@ -93,12 +96,14 @@ or absent probe from silently satisfying zero-work ratios.
 | Settle odd rows | 0 | 64 | 0 | 32 | 0 | 0 |
 | Settle even rows | 0 | 64 | 0 | 32 | 0 | 0 |
 | Unrelated heading update | 0 | 1 | 0 | 0 | 0 | 0 |
-| Reverse settled rows | 0 | 1 | 0 | 0 | 1 | 2 |
+| Reverse settled rows | 0 | 1 | 0 | 0 | 1 | 1 |
 | Unmount | 0 | 0 | 0 | 0 | 0 | 0 |
 
-Reversing enters `reconcileKeyed` twice since #2528: in a bundle that can
-suspend, the first entry hands the list to the row-suspension collector, which
-re-enters it for the single reconciliation. Since #3282 the exports
+`reconcileKeyed` counts logical reconciliations. Since #2528, in a bundle that
+can suspend, its first entry calls the row-suspension collector `collectRows`,
+which re-enters it once to reconcile; the collector subtracts `collectRows`
+entries from `reconcileKeyed` entries and asserts there are no more hops than
+entries, so a second real reconciliation still counts. Since #3282 the exports
 `forBlock` and `reconcileKeyed` are `focusEntry(forBlockImpl)` and
 `focusEntry(reconcileKeyedImpl)`; `focusEntry` returns its argument, so the
 collector counts the `Impl` entries under the export names.

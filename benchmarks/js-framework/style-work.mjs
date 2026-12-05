@@ -224,11 +224,15 @@ try {
 			applyStyleProperty: operation.writes,
 			setStyleProperty: TSRX ? operation.writes : 0,
 			Row: ROWS,
-			// Row Block renders, plus the app's own. TSRX: one per row since #2008
+			// Block renders per row, plus the app's own. TSRX: one per row since #2008
 			// runs the proven hookless imported Row through a lite edge (a Scope, no
-			// Block), was two. JSX: since #2459 a keyed `items.map` of an imported
-			// component tag stays a descriptor array instead of a keyed for-loop, so
-			// an update renders two Blocks per row, was three; mount still renders three.
+			// Block); it was two. JSX: since #2459 a keyed `items.map` of an imported
+			// component tag stays a descriptor array (the de-opt list) instead of a
+			// keyed for-loop. Mounting a row renders three Blocks: the list item
+			// (deoptItemBody), the Row component under its childSlot, and the
+			// single-root fragment Row returns (componentSlot). An update skips the
+			// item Block: updateDeoptComponent (the list's plainDeopt) re-renders the
+			// Row Block directly, so two per row; it was three.
 			renderBlockInner: TSRX ? 1001 : operation.action === 'mount' ? 3002 : 2002,
 			styleSets: operation.writes,
 			styleRemoves: 0,
