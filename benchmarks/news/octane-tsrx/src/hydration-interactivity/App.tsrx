@@ -1,4 +1,4 @@
-import { Hydrate, useState } from 'octane';
+import { Hydrate, useLayoutEffect, useState } from 'octane';
 import { interaction } from 'octane/hydration';
 import {
 	CARDS,
@@ -12,10 +12,19 @@ type HydrationBenchmarkProps = {
 };
 
 function Editor(props: HydrationBenchmarkProps) @{
-	const [draft, setDraft] = useState(readHydrationDraft());
+	// Hydrate with the server's draft, then adopt what the user typed before
+	// hydration. Starting from the typed text would make the client render
+	// different <output> text than the server did, which hydration treats as a
+	// mismatch (as React 19 does) and renders the nearest <Hydrate> island or
+	// the whole root on the client.
+	const hydrationDraft = readHydrationDraft();
+	const [draft, setDraft] = useState(INITIAL_VALUE);
 	const [clicks, setClicks] = useState(0);
 	const [focuses, setFocuses] = useState(0);
 	const [submitted, setSubmitted] = useState(INITIAL_VALUE);
+	useLayoutEffect(() => {
+		if (hydrationDraft !== INITIAL_VALUE) setDraft(hydrationDraft);
+	}, []);
 	const onInput = (event: Event) => setDraft((event.currentTarget as HTMLInputElement).value);
 	const onSend = () => {
 		const input = document.querySelector<HTMLInputElement>('#hydration-input');
