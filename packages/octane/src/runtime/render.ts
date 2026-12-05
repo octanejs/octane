@@ -2121,11 +2121,12 @@ function wrapVisibleTrySlice(
 				switchToCatch(state, error, true);
 			}
 		},
-		capture !== null
+		capture !== null || (EFFECT_HOOKS && effectDeps !== null)
 			? () => {
 					if (!finished) {
 						finished = true;
-						discardOffscreenCapture(capture);
+						if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+						if (capture !== null) discardOffscreenCapture(capture);
 					}
 				}
 			: null,
@@ -2997,26 +2998,14 @@ export function renderHiddenActivity(
 	}
 }
 
-function handleHiddenActivityThrow(
+function withholdHiddenActivityInsertions(
 	state: ActivitySlot,
 	block: Block,
 	entries: PendingEffect[],
 	from: number,
 	insertionQueue: PendingEffect[],
 	insertionDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
-	error: unknown,
 ): void {
-	if (!isSuspenseException(error)) throw error;
-	// An independently scheduled descendant still belongs to its nearest
-	// Suspense boundary. Only capture here when this Activity owns the throw;
-	// nested Suspense keeps its normal fallback/retry transaction.
-	for (
-		let current: Block | null = block;
-		current !== null && current !== state.block;
-		current = current.parentBlock
-	) {
-		if (current.rare?.suspenseHandler) throw error;
-	}
 	let rolledBack: Set<EffectSlot> | null = null;
 	if (entries.length > from) {
 		const next: InsertionEffectReplays = new Map();
@@ -3037,15 +3026,48 @@ function handleHiddenActivityThrow(
 		// failed attempt. Its pending body now owns those entries; an ancestor
 		// memo/context-refresh walk must not replay them before this one resolves.
 		for (const effect of next.keys()) invalidateInsertionReplay(effect);
-		if (state.pendingInsertions === null) state.pendingInsertions = next.size === 0 ? null : next;
-		else
-			for (const [effect, replayEntries] of next)
-				state.pendingInsertions.set(effect, replayEntries);
+		if (next.size > 0) {
+			if (
+				ROOT_RENDER_TRANSACTION !== null &&
+				!ROOT_RENDER_TRANSACTION.aborted &&
+				!ROOT_RENDER_ROLLBACK
+			)
+				journalRootProperty(state, 'pendingInsertions', state.pendingInsertions);
+			if (state.pendingInsertions === null) state.pendingInsertions = next;
+			else {
+				const merged = new Map(state.pendingInsertions);
+				for (const [effect, replayEntries] of next) merged.set(effect, replayEntries);
+				state.pendingInsertions = merged;
+			}
+		}
 	}
 	if (EFFECT_HOOKS && (insertionDeps !== null || state.pendingInsertions !== null)) {
 		restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
 	}
 	if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
+}
+
+function handleHiddenActivityThrow(
+	state: ActivitySlot,
+	block: Block,
+	entries: PendingEffect[],
+	from: number,
+	insertionQueue: PendingEffect[],
+	insertionDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	error: unknown,
+): void {
+	if (!isSuspenseException(error)) throw error;
+	// An independently scheduled descendant still belongs to its nearest
+	// Suspense boundary. Only capture here when this Activity owns the throw;
+	// nested Suspense keeps its normal fallback/retry transaction.
+	for (
+		let current: Block | null = block;
+		current !== null && current !== state.block;
+		current = current.parentBlock
+	) {
+		if (current.rare?.suspenseHandler) throw error;
+	}
+	withholdHiddenActivityInsertions(state, block, entries, from, insertionQueue, insertionDeps);
 	suspendHiddenActivity(state, error.thenable);
 }
 
@@ -3092,6 +3114,13 @@ function wrapHiddenActivitySlice(
 				}
 				capturedInsertions.length = 0;
 			}
+			if (
+				state.pendingInsertions !== null &&
+				ROOT_RENDER_TRANSACTION !== null &&
+				!ROOT_RENDER_TRANSACTION.aborted &&
+				!ROOT_RENDER_ROLLBACK
+			)
+				journalRootProperty(state, 'pendingInsertions', state.pendingInsertions);
 			state.pendingThenable = null;
 			state.pendingInsertions = null;
 			if (rehide) rehideActivityAfterDescendantRender(state);
@@ -3115,19 +3144,33 @@ function wrapHiddenActivitySlice(
 				);
 			} catch (propagated) {
 				if (!ROOT_RENDER_TRANSACTION?.aborted) {
-					for (let i = 0; i < capturedInsertions.length; i++)
-						insertionQueue.push(capturedInsertions[i]);
+					withholdHiddenActivityInsertions(
+						state,
+						block,
+						capturedInsertions,
+						0,
+						insertionQueue,
+						insertionDeps,
+					);
+					if (rehide) rehideActivityAfterDescendantRender(state);
 				}
 				throw propagated;
 			}
 			if (rehide) rehideActivityAfterDescendantRender(state);
 		},
 		() => {
+			if (finished) return;
 			finished = true;
-			if (capturedInsertions.length > 0 && !ROOT_RENDER_TRANSACTION?.aborted) {
-				for (let i = 0; i < capturedInsertions.length; i++)
-					insertionQueue.push(capturedInsertions[i]);
-				capturedInsertions.length = 0;
+			if (!ROOT_RENDER_TRANSACTION?.aborted) {
+				withholdHiddenActivityInsertions(
+					state,
+					block,
+					capturedInsertions,
+					0,
+					insertionQueue,
+					insertionDeps,
+				);
+				if (rehide) rehideActivityAfterDescendantRender(state);
 			}
 		},
 	);

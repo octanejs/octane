@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, createRoot, startTransition, type Root } from '../src/index.js';
 import {
 	FreshHiddenActivityApp,
+	HiddenYieldThenErrorBoundaryApp,
 	InsideHiddenActivityApp,
 	NestedYieldThenOuterSuspendApp,
 	RevealActivityApp,
@@ -10,6 +11,7 @@ import {
 	SimpleVisibleRootApp,
 	YieldThenSuspendHiddenActivityApp,
 	type HiddenActivityMountControls,
+	type HiddenYieldThenErrorControls,
 	type InsideHiddenActivityControls,
 	type NestedYieldOuterSuspendControls,
 	type RevealActivityControls,
@@ -689,5 +691,31 @@ describe('interruptible <Activity> transitions', () => {
 		expect(tail.style.display).toBe('none');
 		expect(leadInsertions).toEqual(['nested']);
 		expect(rowInsertions.length).toBe(20);
+	});
+
+	it('does not leak withheld hidden <Activity> insertion effects when an enclosing @try/@catch truncates a yielded slice', async () => {
+		let controls!: HiddenYieldThenErrorControls;
+		const leadInsertions: string[] = [];
+		const rowInsertions: string[] = [];
+
+		const { container } = mount(HiddenYieldThenErrorBoundaryApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onLeadInsertion: (label) => leadInsertions.push(label),
+			onRowInsertion: (id, label) => rowInsertions.push(`${label}:${id}`),
+		});
+
+		expect(container.querySelector('#ok')!.textContent).toBe('ok');
+
+		controls.startCrash();
+		await waitFor(
+			() =>
+				container.querySelector('#caught')?.textContent === 'sibling-boom' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		expect(leadInsertions).toEqual([]);
+		expect(rowInsertions).toEqual([]);
 	});
 });

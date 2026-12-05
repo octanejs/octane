@@ -536,3 +536,59 @@ export function NestedYieldThenOuterSuspendApp(props: {
 		<span id="after">{`after:${label}`}</span>
 	</section>
 }
+
+export interface HiddenYieldThenErrorControls {
+	startCrash: () => void;
+}
+
+function AlwaysThrow() @{
+	throw new Error('sibling-boom');
+	<span />
+}
+
+/**
+ * Inside a @try/@catch boundary, a hidden <Activity> runs a lead insertion effect and
+ * yields in Slice 1, then a later sibling throws a JS error caught by @catch.
+ */
+export function HiddenYieldThenErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: HiddenYieldThenErrorControls) => void;
+	onLeadInsertion: (label: string) => void;
+	onRowInsertion: (id: number, label: string) => void;
+}) @{
+	const [isPending, start] = useTransition();
+	const [armed, setArmed] = useState(false);
+
+	props.expose({
+		startCrash: () => start(() => setArmed(true)),
+	});
+
+	const items = Array.from({ length: props.count }, (_, id) => ({ id, label: 'boom' }));
+
+	<section>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		@try {
+			@if (armed) {
+				<ul id="crash-host">
+					<Activity mode="hidden">
+						<HiddenInsertionLead label="boom" onInsertion={props.onLeadInsertion} />
+						@for (const item of items; key item.id) {
+							<SlowActivityRow
+								id={item.id}
+								label={item.label}
+								workMs={props.workMs}
+								onInsertion={props.onRowInsertion}
+							/>
+						}
+					</Activity>
+					<AlwaysThrow />
+				</ul>
+			} @else {
+				<span id="ok">ok</span>
+			}
+		} @catch (err) {
+			<span id="caught">{(err as Error).message}</span>
+		}
+	</section>
+}
