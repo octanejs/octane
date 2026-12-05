@@ -73,12 +73,30 @@ export function routeTreeSource(files, from) {
 				throw new Error(
 					`octane/router: the pathless layout ${node.segments.join('.')} needs a route file for ${own.slice(0, -1).join('.')}`,
 				);
-			node.path = own.at(-1);
+			node.path = own.join('/');
 		} else node.path = own.filter((segment) => !segment.startsWith('_')).join('/') || '/';
 		const declared = node.segments.slice(0, isIndex(node) ? -1 : undefined).join('/');
 		node.fullPath = isIndex(node) ? (declared === '' ? '/' : `/${declared}/`) : `/${declared}`;
 		const url = node.segments.filter((segment) => !segment.startsWith('_') && segment !== 'index');
 		node.url = node.path.startsWith('_') ? null : '/' + url.join('/');
+	}
+
+	const urlOwner = new Map();
+	for (const node of nodes.values()) {
+		if (node.url !== null) {
+			const existing = urlOwner.get(node.url);
+			if (existing !== undefined) {
+				const a =
+					isIndex(node) && existing.segments.join('/') === node.segments.slice(0, -1).join('/');
+				const b =
+					isIndex(existing) && node.segments.join('/') === existing.segments.slice(0, -1).join('/');
+				if (!a && !b)
+					throw new Error(
+						`octane/router: ${node.segments.join('.')} and ${existing.segments.join('.')} both resolve to ${node.url}`,
+					);
+			}
+			urlOwner.set(node.url, node);
+		}
 	}
 
 	const specifier = (file) =>
