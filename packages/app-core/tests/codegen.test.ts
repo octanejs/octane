@@ -25,7 +25,7 @@ import {
 	type IndependentHydrateActivationContext,
 	type IndependentHydrateBootstrapOptions,
 } from '../../octane/src/hydration/index.js';
-import { RenderRoute } from '../src/routes.js';
+import { RenderRoute, RouterRoute } from '../src/routes.js';
 import {
 	SERVER_ONLY_ADAPTER_IDS,
 	create_client_entry_source,
@@ -761,6 +761,29 @@ describe('bundler-neutral app codegen', () => {
 		expect(source).not.toContain("readFileSync(join(__dirname, './index.html')");
 		expect(source).not.toContain('isMainModule');
 		await expect(transform(source, { loader: 'js' })).resolves.toBeDefined();
+	});
+
+	it('gives the handler a router route tree and the router server it renders with', async () => {
+		for (const mode of ['handler', 'manifest'] as const) {
+			const source = generateServerEntry({
+				routes: [new RouterRoute({ path: '/', routes: '/src/routes.ts' })],
+				octaneConfigPath: '/workspace/octane.config.ts',
+				moduleImports: { '/src/routes.ts': '/workspace/src/routes.ts' },
+				mode,
+			});
+			expect(source).toContain('from "/workspace/src/routes.ts"');
+			expect(source).toMatch(/"\/src\/routes\.ts": _page_\d+/);
+			expect(source).toContain('from "octane/router/server"');
+			expect(source).toMatch(/\brouter: _routerServer,/);
+			await expect(transform(source, { loader: 'js' })).resolves.toBeDefined();
+		}
+		// An app without a router route never loads the router.
+		expect(
+			generateServerEntry({
+				routes: [new RenderRoute({ path: '/', entry: '/src/Page.tsrx' })],
+				octaneConfigPath: '/workspace/octane.config.ts',
+			}),
+		).not.toContain('octane/router');
 	});
 
 	it('emits a platform-neutral Web Worker handler factory', async () => {

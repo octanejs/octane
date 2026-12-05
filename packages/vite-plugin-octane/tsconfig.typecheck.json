@@ -10,6 +10,8 @@
     "resolveJsonModule": true,
     "allowSyntheticDefaultImports": true,
     "types": ["node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "octane",
     "allowJs": true,
     "checkJs": false
   },

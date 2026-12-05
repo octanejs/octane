@@ -14,6 +14,7 @@
 /**
  * @typedef {Object} CompiledRoute
  * @property {Route} route
+ * @property {string} path - The compiled path; a RouterRoute compiles its prefix and `prefix/*_splat`
  * @property {string | RegExp} pattern
  * @property {string[]} paramNames
  * @property {number} specificity - Higher = more specific (static > param > catch-all)
@@ -161,14 +162,23 @@ export function createRouter(routes) {
 	const compiledRoutes = [];
 	for (let i = 0; i < routes.length; i++) {
 		const route = routes[i];
-		const compiled = compilePath(route.path);
-		compiledRoutes.push({
-			route,
-			pattern: compiled.pattern,
-			paramNames: compiled.paramNames,
-			specificity: compiled.specificity,
-			order: i,
-		});
+		// A route tree serves its prefix and every path below it; a bare `/*`
+		// pattern would miss the prefix itself.
+		const paths =
+			route.type === 'router'
+				? [route.path, route.path.replace(/\/$/, '') + '/*_splat']
+				: [route.path];
+		for (const path of paths) {
+			const compiled = compilePath(path);
+			compiledRoutes.push({
+				route,
+				path,
+				pattern: compiled.pattern,
+				paramNames: compiled.paramNames,
+				specificity: compiled.specificity,
+				order: compiledRoutes.length,
+			});
+		}
 	}
 
 	// Sort by specificity (higher first) for correct matching order
@@ -198,7 +208,7 @@ export function createRouter(routes) {
 			else existing.push(compiled);
 			continue;
 		}
-		const last = lastStaticSegment(compiled.route.path);
+		const last = lastStaticSegment(compiled.path);
 		if (last === null) {
 			dynamicNoStatic.push(compiled);
 			continue;

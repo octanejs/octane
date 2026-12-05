@@ -167,7 +167,9 @@ function configSignature(config, strongOverride) {
 						status: route.status,
 						hydrate: route.hydrate,
 					}
-				: { type: route.type, path: route.path, methods: route.methods },
+				: route.type === 'router'
+					? { type: route.type, path: route.path, routes: route.routes }
+					: { type: route.type, path: route.path, methods: route.methods },
 		),
 		preHydrate: config.router.preHydrate,
 		rootBoundary: config.rootBoundary,
@@ -522,6 +524,7 @@ export function pluginOctane(inlineOptions = {}) {
 							data: Boolean(loaded.config.data),
 							dataRootModuleId: localRequire.resolve('@octanejs/app-core/data-root'),
 							seedsModuleId: localRequire.resolve('@octanejs/app-core/seeds'),
+							router: loaded.config.router.routes.some((route) => route.type === 'router'),
 						});
 					},
 				);

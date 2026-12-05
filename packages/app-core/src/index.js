@@ -2,6 +2,7 @@ export { DEFAULT_OUTDIR, ENTRY_FILENAME, OCTANE_NONCE_STATE_KEY } from './consta
 export { defineConfig, resolveOctaneConfig } from './config.js';
 export {
 	RenderRoute,
+	RouterRoute,
 	ServerRoute,
 	createRouter,
 	get_component_export,

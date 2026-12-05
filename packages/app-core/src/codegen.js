@@ -401,6 +401,8 @@ async function bootstrapDocumentLifecycle() {}
  *   data?: boolean,
  *   dataRootModuleId?: string,
  *   seedsModuleId?: string,
+ *   router?: boolean,
+ *   routerModuleId?: string,
  *   voidRoot?: boolean,
  *   independentHydration?: boolean,
  *   streamedSignals?: boolean,
@@ -412,6 +414,7 @@ export function create_client_entry_source(options = {}) {
 		options.runtimeModuleId ?? fileURLToPath(new URL('./client-entry-runtime.js', import.meta.url));
 	const rootBoundary = options.rootBoundary !== false;
 	const data = options.data === true;
+	const router = options.router === true;
 	const dataImports = data
 		? `import { DataRoot } from ${JSON.stringify(
 				options.dataRootModuleId ??
@@ -425,11 +428,16 @@ import { readRouteSeed } from ${JSON.stringify(
 		options.voidRoot && !data ? '__hydrateVoidRoot as hydrateRoot' : 'hydrateRoot',
 		'initializeHydrationEventCapture',
 		...(rootBoundary ? ['Suspense', 'ErrorBoundary', 'createElement'] : []),
+		...(router ? ['batchServerCalls'] : []),
 	];
+	const routerImport = router
+		? `\nimport { createRouter, RouterProvider } from ${JSON.stringify(options.routerModuleId ?? 'octane/router')};`
+		: '';
 	return (
 		client_entry_prelude(
 			options,
 			`import { ${imports.join(', ')} } from ${JSON.stringify(runtimeModuleId)};` +
+				routerImport +
 				(dataImports === '' ? '' : '\n' + dataImports),
 		) +
 		`function getComponentExport(module, exportName) {
@@ -440,8 +448,27 @@ import { readRouteSeed } from ${JSON.stringify(
   return Object.entries(module).find(([key, value]) => typeof value === 'function' && /^[A-Z]/.test(key))?.[1];
 }
 ${
-	rootBoundary
+	router
 		? `
+// A RouterRoute's module default-exports its routes, or router options with
+// them. The router adopts the server's matches from its hydration script.
+function routerComponent(module, id) {
+  const routes = module.default;
+  const router = createRouter({
+    ...(Array.isArray(routes) ? { routes } : routes),
+    hydrate: true,
+    buildId: clientBuildId ?? undefined,
+    // Same-tick \`module server\` reads of one set of loaders share a request.
+    batchLoaders: (start) =>
+      batchServerCalls({ kind: 'independent-reads', authority: 'octane:router', document: id }, start),
+  });
+  return (_props, scope, extra) => RouterProvider({ router }, scope, extra);
+}
+`
+		: ''
+}${
+			rootBoundary
+				? `
 function withRootBoundary(content, boundary) {
   let body = content;
   // Keep ErrorBoundary closest to the route. Suspense may retain its pending
@@ -466,8 +493,8 @@ function withRootBoundary(content, boundary) {
   return body;
 }
 `
-		: ''
-}
+				: ''
+		}
 (async () => {
   try {
     const el = document.getElementById('__octane_data');
@@ -504,7 +531,7 @@ ${
       await bootstrapDocumentLifecycle();`
 }
     }
-    if (!data.entry) {
+    if (!data.entry${router ? ' && !data.router' : ''}) {
       console.error('[octane] Unable to hydrate: no route entry in #__octane_data.');
       return;
     }
@@ -513,10 +540,10 @@ ${
     if (incompatibleBuild) return;
     if (documentLifecycle && !await documentLifecycle.whenActive()) return;
 
-    const pageMod = await importModule(data.entry);
+    const pageMod = await importModule(${router ? 'data.router ?? data.entry' : 'data.entry'});
     if (incompatibleBuild) return;
     if (documentLifecycle && !await documentLifecycle.whenActive()) return;
-    const Component = getComponentExport(pageMod, data.exportName ?? undefined);
+    const Component = ${router ? 'data.router ? routerComponent(pageMod, data.router) : ' : ''}getComponentExport(pageMod, data.exportName ?? undefined);
     if (!Component) {
       console.error('[octane] Unable to hydrate: no component export for', data.entry);
       return;

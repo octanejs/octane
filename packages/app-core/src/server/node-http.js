@@ -505,9 +505,15 @@ function serveStaticFileFromRoot(req, res, staticDir, configuredRoot) {
 	const method = (req.method || 'GET').toUpperCase();
 	if (method !== 'GET' && method !== 'HEAD') return false;
 
-	const pathname = decodeURIComponent(
-		resolveRequestTarget(req.url || '/', 'http://localhost').pathname,
-	);
+	let pathname;
+	try {
+		pathname = decodeURIComponent(
+			resolveRequestTarget(req.url || '/', 'http://localhost').pathname,
+		);
+	} catch {
+		// No file has a name with a malformed escape: the handler answers it.
+		return false;
+	}
 	// Resolve inside staticDir only — a `..` escape must not leave the client dir.
 	const filePath = path.normalize(path.join(staticDir, pathname));
 	if (!filePath.startsWith(path.normalize(staticDir + path.sep))) return false;

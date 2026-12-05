@@ -52,7 +52,7 @@ import { patch_global_fetch, is_rpc_request } from '@ripple-ts/adapter/rpc';
 import { get_route_entry_export_name, get_route_entry_path } from './routes.js';
 
 // Re-export route classes + config helpers (public API surface).
-export { RenderRoute, ServerRoute } from './routes.js';
+export { RenderRoute, RouterRoute, ServerRoute } from './routes.js';
 export { OCTANE_NONCE_STATE_KEY } from './constants.js';
 export {
 	DEFAULT_OUTDIR,
@@ -240,7 +240,7 @@ function has_islands_route(config) {
  * @returns {boolean}
  */
 function has_only_islands_routes(config) {
-	const routes = config?.router.routes.filter((route) => route.type === 'render') ?? [];
+	const routes = config?.router.routes.filter((route) => route.type !== 'server') ?? [];
 	return routes.length > 0 && routes.every((route) => route.hydrate === 'islands');
 }
 
@@ -394,9 +394,13 @@ function createIslandsShellWarnings(server, projectRoot) {
 function collect_hydrate_module_paths(config) {
 	if (!has_route_config(config)) return [];
 	const cfg = /** @type {ResolvedOctaneConfig} */ (config);
-	const entries = cfg.router.routes
-		.filter((r) => r.type === 'render')
-		.flatMap((r) => [get_route_entry_path(/** @type {RenderRoute} */ (r).entry), r.layout]);
+	const entries = cfg.router.routes.flatMap((r) =>
+		r.type === 'render'
+			? [get_route_entry_path(r.entry), r.layout]
+			: r.type === 'router'
+				? [r.routes]
+				: [],
+	);
 	if (cfg.router.preHydrate) entries.push(cfg.router.preHydrate);
 	if (cfg.data) entries.push(cfg.data);
 	entries.push(
@@ -451,10 +455,12 @@ async function hydrate_entry_features(context, config, entries, clientBuild, pro
 		rootBoundary,
 		independentHydration: clientBuild.metadata().capabilities.independentHydration,
 		streamedSignals: clientBuild.hasStreamedSignals,
-		// A root boundary or the data module's DataRoot wraps the route in a body no proof covers.
+		// A root boundary, the data module's DataRoot, or a RouterRoute's provider
+		// wraps the route in a body no proof covers.
 		voidRoot:
 			!rootBoundary &&
 			!config.data &&
+			!config.router.routes.some((route) => route.type === 'router') &&
 			imports.length > 0 &&
 			(await provenVoidImports(context, RESOLVED_VIRTUAL_HYDRATE_ID, imports)).length ===
 				imports.length,
@@ -917,6 +923,7 @@ export function octane(inlineOptions = {}) {
 						devClientBuild: !isBuild,
 						...features,
 						data: Boolean(loaded?.data),
+						router: loaded?.router.routes.some((route) => route.type === 'router') ?? false,
 					}),
 				);
 				return fs.readFileSync(file, 'utf-8');
@@ -1062,7 +1069,7 @@ export function octane(inlineOptions = {}) {
 						return;
 					}
 
-					// A catch-all RenderRoute ('/*splat') also matches every module /
+					// A catch-all RenderRoute ('/*splat') or RouterRoute also matches every module /
 					// asset / Vite-internal request. Those belong to Vite's transform
 					// middleware, not SSR — skip them BEFORE the (per-request) config
 					// reload below so module requests stay cheap. ServerRoutes are not
@@ -1073,7 +1080,7 @@ export function octane(inlineOptions = {}) {
 					if (typeof config.publicDir === 'string' && config.publicDir !== '') {
 						fileRoots.push(config.publicDir);
 					}
-					if (match.route.type === 'render' && isViteOwnedUrl(url, fileRoots)) {
+					if (match.route.type !== 'server' && isViteOwnedUrl(url, fileRoots)) {
 						next();
 						return;
 					}
@@ -1123,14 +1130,15 @@ export function octane(inlineOptions = {}) {
 							},
 							signalOwners,
 							async () => {
-								if (freshMatch.route.type === 'render') {
+								const route = freshMatch.route;
+								if (route.type !== 'server') {
 									return runMiddlewareChain(
 										context,
 										globalMiddlewares,
-										freshMatch.route.before || [],
+										route.before,
 										async () =>
 											handleRenderRoute(
-												/** @type {RenderRoute} */ (freshMatch.route),
+												route,
 												context,
 												vite,
 												octaneConfig ?? undefined,
@@ -1140,7 +1148,7 @@ export function octane(inlineOptions = {}) {
 										[],
 									);
 								}
-								return handleServerRoute(freshMatch.route, context, globalMiddlewares);
+								return handleServerRoute(route, context, globalMiddlewares);
 							},
 						);
 

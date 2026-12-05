@@ -3,6 +3,7 @@
  * @typedef {import('@octanejs/app-core').Context} Context
  * @typedef {import('@octanejs/app-core').Middleware} Middleware
  * @typedef {import('@octanejs/app-core').RenderRouteOptions} RenderRouteOptions
+ * @typedef {import('@octanejs/app-core').RouterRouteOptions} RouterRouteOptions
  * @typedef {import('@octanejs/app-core').ServerRouteOptions} ServerRouteOptions
  */
 
@@ -99,6 +100,46 @@ export class RenderRoute {
 		this.before = options.before ?? [];
 		this.status = options.status;
 		this.hydrate = options.hydrate ?? 'full';
+	}
+}
+
+/**
+ * Route that serves an octane/router route tree: every path at and below
+ * `path`. Its `routes` module default-exports the route list, or router
+ * options that include it.
+ */
+export class RouterRoute {
+	/** @type {'router'} */
+	type = 'router';
+
+	/** @type {string} */
+	path;
+
+	/** @type {string} */
+	routes;
+
+	/** @type {Middleware[]} */
+	before;
+
+	/** @type {'full'} */
+	hydrate = 'full';
+
+	/**
+	 * @param {RouterRouteOptions} options
+	 */
+	constructor(options) {
+		if (typeof options.routes !== 'string' || !options.routes.startsWith('/')) {
+			throw new Error(
+				"RouterRoute requires `routes`, a project-root module ID (e.g. '/src/routes.ts').",
+			);
+		}
+		if (options.hydrate !== undefined && options.hydrate !== 'full') {
+			throw new Error("RouterRoute hydrates fully: `hydrate` can only be 'full'.");
+		}
+
+		this.path = options.path;
+		this.routes = options.routes;
+		this.before = options.before ?? [];
 	}
 }
 

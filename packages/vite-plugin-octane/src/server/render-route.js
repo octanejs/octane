@@ -19,6 +19,7 @@ import {
 	createRootBoundaryWrapper,
 	provideRouteData,
 } from './component-wrappers.js';
+import { loadRouterRoute } from './production.js';
 import {
 	get_component_export,
 	get_route_entry_export_name,
@@ -31,6 +32,7 @@ const DATA_ROOT_MODULE = createRequire(import.meta.url).resolve('@octanejs/app-c
 /**
  * @typedef {import('@octanejs/vite-plugin').Context} Context
  * @typedef {import('@octanejs/vite-plugin').RenderRoute} RenderRoute
+ * @typedef {import('@octanejs/vite-plugin').RouterRoute} RouterRoute
  * @typedef {import('@octanejs/vite-plugin').ResolvedOctaneConfig} ResolvedOctaneConfig
  * @typedef {import('vite').ViteDevServer} ViteDevServer
  */
@@ -135,7 +137,7 @@ function createShellWitnessReporter(vite, route) {
 }
 
 /**
- * @param {RenderRoute} route
+ * @param {RenderRoute | RouterRoute} route
  * @param {Context} context
  * @param {ViteDevServer} vite
  * @param {ResolvedOctaneConfig} [octaneConfig]
@@ -165,43 +167,70 @@ export async function handleRenderRoute(
 		const serverRuntime = await vite.ssrLoadModule('octane/server');
 		const { renderToReadableStream } = serverRuntime;
 
-		// Load the page component (compiled in server mode by octane()).
-		const entryPath = get_route_entry_path(route.entry);
-		const pageModule = await vite.ssrLoadModule(/** @type {string} */ (entryPath));
-		const PageComponent = get_component_export(
-			pageModule,
-			get_route_entry_export_name(route.entry),
-		);
-
-		if (!PageComponent) {
-			throw new Error(`No component found for route ${route.path}`);
-		}
-
-		// Build the component tree (with optional layout). Every RenderRoute
-		// component receives the request `url` (pathname + search — origin-free so
-		// the identical string re-renders on the client) alongside its `params`,
-		// so an app-level router can match without baking the URL into per-route
-		// entry exports.
 		let RootComponent;
 		const requestUrl = context.url.pathname + context.url.search;
-		const pageProps = { params: context.params, url: requestUrl, state: context.state };
 		const nonce = getContextNonce(context);
+		/** @type {string | undefined} */
+		let entryPath;
+		let status;
+		let routerHead = '';
+		if (route.type === 'router') {
+			// The route tree, its router, and the app share one SSR module graph.
+			entryPath = route.routes;
+			const routerServer = await vite.ssrLoadModule('octane/router/server');
+			const loaded = await loadRouterRoute(
+				/** @type {any} */ (routerServer),
+				await vite.ssrLoadModule(entryPath),
+				route,
+				context,
+				{
+					buildId: getClientBuild?.().buildId,
+					nonce: nonce ?? undefined,
+					trustProxy: octaneConfig?.server.trustProxy ?? false,
+					allowedOrigins: octaneConfig?.server.rpc.allowedOrigins ?? [],
+				},
+			);
+			if (loaded instanceof Response) return loaded;
+			RootComponent = createPropsWrapper(routerServer.RouterProvider, { router: loaded.router });
+			status = loaded.status;
+			routerHead = loaded.head;
+		} else {
+			// Load the page component (compiled in server mode by octane()).
+			entryPath = get_route_entry_path(route.entry);
+			const pageModule = await vite.ssrLoadModule(/** @type {string} */ (entryPath));
+			const PageComponent = get_component_export(
+				pageModule,
+				get_route_entry_export_name(route.entry),
+			);
 
-		if (route.layout) {
-			const layoutModule = await vite.ssrLoadModule(route.layout);
-			const LayoutComponent = get_component_export(layoutModule, undefined);
-
-			if (!LayoutComponent) {
-				throw new Error(`No default export found in ${route.layout}`);
+			if (!PageComponent) {
+				throw new Error(`No component found for route ${route.path}`);
 			}
 
-			RootComponent = createLayoutWrapper(
-				/** @type {any} */ (LayoutComponent),
-				/** @type {any} */ (PageComponent),
-				pageProps,
-			);
-		} else {
-			RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			// Build the component tree (with optional layout). Every RenderRoute
+			// component receives the request `url` (pathname + search — origin-free so
+			// the identical string re-renders on the client) alongside its `params`,
+			// so an app-level router can match without baking the URL into per-route
+			// entry exports.
+			const pageProps = { params: context.params, url: requestUrl, state: context.state };
+
+			if (route.layout) {
+				const layoutModule = await vite.ssrLoadModule(route.layout);
+				const LayoutComponent = get_component_export(layoutModule, undefined);
+
+				if (!LayoutComponent) {
+					throw new Error(`No default export found in ${route.layout}`);
+				}
+
+				RootComponent = createLayoutWrapper(
+					/** @type {any} */ (LayoutComponent),
+					/** @type {any} */ (PageComponent),
+					pageProps,
+				);
+			} else {
+				RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			}
+			status = route.status ?? 200;
 		}
 
 		const pendingEntry = octaneConfig?.rootBoundary.pending;
@@ -240,10 +269,12 @@ export async function handleRenderRoute(
 		// entry awaits before hydrateRoot. routeIndex stays for debugging /
 		// Phase-2 static maps.
 		const routeData = serializeRouteData({
-			entry: entryPath,
-			exportName: get_route_entry_export_name(route.entry) ?? null,
-			layout: route.layout ?? null,
-			routeIndex: getRenderRouteIndex(octaneConfig, route),
+			entry: route.type === 'render' ? entryPath : undefined,
+			router: route.type === 'router' ? entryPath : undefined,
+			exportName:
+				route.type === 'render' ? (get_route_entry_export_name(route.entry) ?? null) : null,
+			layout: (route.type === 'render' && route.layout) || null,
+			routeIndex: route.type === 'render' ? getRenderRouteIndex(octaneConfig, route) : undefined,
 			params: context.params,
 			url: requestUrl,
 			preHydrate: octaneConfig?.router.preHydrate ?? null,
@@ -255,7 +286,7 @@ export async function handleRenderRoute(
 			clientBuild,
 			streamedSignals,
 		});
-		const islands = route.hydrate === 'islands';
+		const islands = route.type === 'render' && route.hydrate === 'islands';
 		// An islands-only shell never runs its module in the browser, so the CSS it
 		// imports must be linked like a production route's stylesheets.
 		const shellStyles = islands
@@ -265,7 +296,8 @@ export async function handleRenderRoute(
 			: '';
 		const headContent =
 			(shellStyles === '' ? '' : shellStyles + '\n') +
-			`<script id="__octane_data" type="application/json"${nonceAttribute(nonce)}>${routeData}</script>`;
+			`<script id="__octane_data" type="application/json"${nonceAttribute(nonce)}>${routeData}</script>` +
+			routerHead;
 
 		// Load and process index.html template.
 		const templatePath = join(vite.config.root, 'index.html');
@@ -308,7 +340,9 @@ export async function handleRenderRoute(
 			onHeadReady(/** @type {string} */ head) {
 				hoistedHead = head;
 			},
-			...(islands ? { shellWitness: createShellWitnessReporter(vite, route) } : {}),
+			...(islands
+				? { shellWitness: createShellWitnessReporter(vite, /** @type {RenderRoute} */ (route)) }
+				: {}),
 			signal: context.request.signal,
 			onError(/** @type {unknown} */ error) {
 				if (error instanceof Error) vite.ssrFixStacktrace(error);
@@ -316,7 +350,6 @@ export async function handleRenderRoute(
 			},
 		});
 
-		const status = route.status ?? 200;
 		const headers = { 'Content-Type': 'text/html; charset=utf-8' };
 
 		// Function replacement, so `$&`/`` $` ``/`$'`/`$1` inside the route data or
@@ -398,7 +431,7 @@ function getRenderRouteIndex(config, route) {
  * Generate an error HTML page for development.
  *
  * @param {unknown} error
- * @param {RenderRoute} route
+ * @param {RenderRoute | RouterRoute} route
  * @returns {string}
  */
 function generateErrorHtml(error, route) {
@@ -420,7 +453,7 @@ pre { background: #2d2d2d; padding: 1rem; border-radius: 4px; overflow-x: auto; 
 </head>
 <body>
 <h1>SSR Render Error</h1>
-<p class="route">Route: ${route.path} → ${get_route_entry_path(route.entry)}</p>
+<p class="route">Route: ${route.path} → ${route.type === 'router' ? route.routes : get_route_entry_path(route.entry)}</p>
 <pre>${escapeHtml(message)}</pre>
 ${stack ? `<pre>${escapeHtml(stack)}</pre>` : ''}
 </body>

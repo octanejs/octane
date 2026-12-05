@@ -1,5 +1,11 @@
 // @ts-check
-export { hydrateRoot, initializeHydrationEventCapture, Suspense, ErrorBoundary } from 'octane';
+export {
+	batchServerCalls,
+	hydrateRoot,
+	initializeHydrationEventCapture,
+	Suspense,
+	ErrorBoundary,
+} from 'octane';
 export { __hydrateVoidRoot } from 'octane/internal/client';
 import { createElementFromConfig } from 'octane/internal/client';
 

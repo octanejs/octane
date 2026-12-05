@@ -54,6 +54,13 @@ export interface ClientEntryOptions {
 	dataRootModuleId?: string;
 	/** App-core's browser-safe seeds module. */
 	seedsModuleId?: string;
+	/**
+	 * The config has a RouterRoute: hydrate a document whose route data names a
+	 * `router` module through `octane/router`. Off by default.
+	 */
+	router?: boolean;
+	/** `octane/router`, compiled for the client. */
+	routerModuleId?: string;
 }
 
 export function create_client_entry_source(options?: ClientEntryOptions): string;
@@ -88,6 +95,8 @@ export interface ServerEntryOptions {
 	/** Server module shape emitted for the active adapter target. @default 'handler' */
 	mode?: 'handler' | 'manifest' | 'webworker';
 	serverRuntimeModuleId?: string;
+	/** `octane/router/server`, imported when a RouterRoute exists. */
+	routerServerModuleId?: string;
 	staticRuntimeModuleId?: string;
 	productionModuleId?: string;
 	configModuleId?: string;
