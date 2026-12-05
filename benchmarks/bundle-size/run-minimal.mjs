@@ -559,8 +559,18 @@ const featureControls = {
 		kept: ['useContextInternal'],
 	},
 	'memo-context': {
-		dropped: ['hostStringTagBody', ...orderedInputDeclarations],
-		kept: [...contextDependencyDeclarations, ...memoBailDeclarations],
+		dropped: [
+			'childSlot',
+			'componentSlotFunction',
+			'reconcileKeyed',
+			'markWarm',
+			'registerWarmPlan',
+			'warmChild',
+			'hostStringTagBody',
+			...hostDescriptorRenderer,
+			...orderedInputDeclarations,
+		],
+		kept: [...contextDependencyDeclarations, ...memoBailDeclarations, 'componentSlotVoid'],
 	},
 	'host-spread': {
 		dropped: [
@@ -957,6 +967,9 @@ const declarationSources = {
 	createHydrateBoundaryBody: 'runtime/hydrate-boundary.ts',
 	hydrateBoundaryRange: 'runtime/hydrate-boundary.ts',
 	activateHydrateBoundary: 'runtime/render.ts',
+	markWarm: 'runtime/use.ts',
+	registerWarmPlan: 'runtime/use.ts',
+	warmChild: 'runtime/use.ts',
 	delegatedEventFlags: 'event-names.js',
 	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),

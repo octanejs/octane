@@ -6921,6 +6921,16 @@ function warmCallsiteOwnsRequiredProps(info, props) {
 	return true;
 }
 
+function resolveWarmComponentInfo(ctx, compName) {
+	if (compName === null || compName === undefined) return undefined;
+	const direct = ctx.componentInfo.get(compName);
+	if (direct !== undefined) return direct;
+	const inline = ctx.inlineMemoWarmInfo?.get(compName);
+	if (inline !== undefined) return inline;
+	const target = getMemoTargetBindings(ctx)?.targets.get(compName);
+	return target !== undefined ? ctx.componentInfo.get(target) : undefined;
+}
+
 // A child warm plan is useful only if that child can reach an async creation.
 // Same-module declarations are the only closed call graph we can prove: an
 // imported/dynamic component, custom hook, helper call, or lazy state initializer
@@ -6930,7 +6940,19 @@ function warmCallsiteOwnsRequiredProps(info, props) {
 // Flat props destructuring and direct props reads are also synchronous when
 // every traversed call site proves those keys are compiler-owned data fields.
 function classifySameModuleWarmPotential(ctx) {
-	for (const [, info] of ctx.componentInfo) {
+	const memoBindings = getMemoTargetBindings(ctx);
+	if (memoBindings !== null && memoBindings.inlineNodes.size > 0) {
+		ctx.inlineMemoWarmInfo = new Map();
+		for (const [name, node] of memoBindings.inlineNodes) {
+			ctx.inlineMemoWarmInfo.set(name, {
+				node,
+				warmPotential: false,
+				warmRequiredProps: null,
+				warmDependencies: null,
+			});
+		}
+	}
+	const classifyNode = (info, isStableBinding) => {
 		const component = info.node;
 		const statements = component.body.body || [];
 		const locals = collectComponentLocals(component);
@@ -6943,7 +6965,7 @@ function classifySameModuleWarmPotential(ctx) {
 		// A reassigned function binding can point at an async component by the
 		// time its warm edge runs. Defaults, computed/rest/nested patterns, and
 		// unknown parameters may invoke user code before its body is reached.
-		let opaque = !ctx.moduleFunctionDeclarations.has(component.id?.name);
+		let opaque = !isStableBinding;
 		for (let index = 0; !opaque && index < parameters.length; index++) {
 			const parameter = parameters[index];
 			if (parameter.type === 'Identifier') {
@@ -7000,7 +7022,7 @@ function classifySameModuleWarmPotential(ctx) {
 					name === null ||
 					locals.has(name) ||
 					ctx._octaneBoundaryNames.has(name) ||
-					(!contextProvider && !ctx.componentInfo.has(name))
+					(!contextProvider && resolveWarmComponentInfo(ctx, name) === undefined)
 				) {
 					opaque = true;
 					return;
@@ -7122,6 +7144,14 @@ function classifySameModuleWarmPotential(ctx) {
 		info.warmPotential = opaque;
 		info.warmRequiredProps = requiredProps;
 		info.warmDependencies = dependencies;
+	};
+	for (const [, info] of ctx.componentInfo) {
+		classifyNode(info, ctx.moduleFunctionDeclarations.has(info.node.id?.name));
+	}
+	if (ctx.inlineMemoWarmInfo !== undefined) {
+		for (const [, info] of ctx.inlineMemoWarmInfo) {
+			classifyNode(info, true);
+		}
 	}
 
 	// Propagate async reachability through forward references and recursive
@@ -7130,14 +7160,18 @@ function classifySameModuleWarmPotential(ctx) {
 	// Resolve seeds and declaration-order-friendly chains first. All-synchronous
 	// graphs return before reverse-graph allocation, and already-linear graphs
 	// leave that graph empty.
+	const allInfos =
+		ctx.inlineMemoWarmInfo !== undefined
+			? [...ctx.componentInfo.values(), ...ctx.inlineMemoWarmInfo.values()]
+			: [...ctx.componentInfo.values()];
 	const queue = [];
-	for (const [, info] of ctx.componentInfo) {
+	for (const info of allInfos) {
 		if (info.warmPotential) {
 			queue.push(info);
 			continue;
 		}
 		for (const dependency of info.warmDependencies) {
-			const target = ctx.componentInfo.get(tagBindingName(dependency));
+			const target = resolveWarmComponentInfo(ctx, tagBindingName(dependency));
 			if (
 				target?.warmPotential !== false ||
 				!warmCallsiteOwnsRequiredProps(
@@ -7154,10 +7188,10 @@ function classifySameModuleWarmPotential(ctx) {
 	if (queue.length === 0) return;
 
 	const dependents = new Map();
-	for (const [, info] of ctx.componentInfo) {
+	for (const info of allInfos) {
 		if (info.warmPotential) continue;
 		for (const dependency of info.warmDependencies) {
-			const target = ctx.componentInfo.get(tagBindingName(dependency));
+			const target = resolveWarmComponentInfo(ctx, tagBindingName(dependency));
 			if (target === undefined) continue;
 			let targetDependents = dependents.get(target);
 			if (targetDependents === undefined) dependents.set(target, (targetDependents = []));
@@ -13485,6 +13519,23 @@ function compileInternal(
 		for (const info of ctx.componentInfo.values())
 			if (info.voidOutput && authoredVoidRootIds.has(info.node.id) && !writes.has(info.node.id))
 				stableComponents.add(info.node.id.name);
+		const memoBindings = getMemoTargetBindings(ctx);
+		if (memoBindings !== null) {
+			for (const name of memoBindings.inlineNodes.keys()) stableComponents.add(name);
+			for (const [name, target] of memoBindings.targets) {
+				if (stableComponents.has(target)) {
+					stableComponents.add(name);
+					continue;
+				}
+				const targetImport = ctx.importedComponentBindings?.get(target);
+				if (
+					targetImport !== undefined &&
+					ctx.isVoidComponentImport?.(targetImport.request, targetImport.imported) === true
+				) {
+					stableComponents.add(name);
+				}
+			}
+		}
 		const components = new Set([...ctx.componentInfo.values()].map((info) => info.node));
 		// Component lowering still holds each authored body in componentInfo;
 		// a late COW rewrite must not replace nodes inside those bodies.
@@ -13496,7 +13547,7 @@ function compileInternal(
 		);
 		let loweredElements = null;
 		if (
-			authoredVoidRootIds.size > 0 ||
+			stableComponents.size > 0 ||
 			(ctx.isVoidComponentImport !== null && ctx.importedComponentBindings.size > 0)
 		) {
 			for (const root of proveVoidRoots(ast, {
@@ -22677,16 +22728,17 @@ function buildWarmArtifacts(node, ctx, componentName, creations, warmChildren) {
 	const warmMemos = creations.filter(
 		(c) => guardOk(c.guards, c.locals) && isWarmSafeExpr(c.expr, paramNames, locals, c.locals),
 	);
-	const warmKids = warmChildren.filter(
-		(w) =>
+	const warmKids = warmChildren.filter((w) => {
+		const warmTarget = resolveWarmComponentInfo(ctx, w.compName);
+		return (
 			guardOk(w.guards, w.locals) &&
 			// Server and universal-renderer warm plans have independent compilation
 			// contexts. Only the DOM client's closed same-module graph can prove
 			// that this edge and every descendant are synchronously render-only.
 			(ctx.mode === 'server' ||
 				ctx._universalRuntimeUnit != null ||
-				ctx.componentInfo.get(w.compName)?.warmPotential !== false ||
-				!warmCallsiteOwnsRequiredProps(ctx.componentInfo.get(w.compName), w.props)) &&
+				warmTarget?.warmPotential !== false ||
+				!warmCallsiteOwnsRequiredProps(warmTarget, w.props)) &&
 			!paramNames.has(w.compName) &&
 			!(locals && locals.has(w.compName)) &&
 			!(w.locals && w.locals.has(w.compName)) &&
@@ -22694,8 +22746,9 @@ function buildWarmArtifacts(node, ctx, componentName, creations, warmChildren) {
 			// puMemo wrapper only adds compiler-owned module-scope names.
 			w.props.every((p) =>
 				isWarmSafeExpr(p.memo ? p.memo.expr : p.value, paramNames, locals, w.locals),
-			),
-	);
+			)
+		);
+	});
 	if (warmKids.length === 0 && warmMemos.length === 0) return { thunk: null, warmNode: null };
 	// A component whose only warm edge is recursion back to itself and which has
 	// no creation of its own can never discover async work through that plan: each
@@ -38244,6 +38297,140 @@ function collectWrappedComponentBindings(ctx, lexical) {
 	return names;
 }
 
+function hasOctaneMemoImport(ctx) {
+	if (!ctx.octaneImportLocals) return false;
+	for (const imported of ctx.octaneImportLocals.values()) {
+		if (imported === 'memo') return true;
+	}
+	return false;
+}
+
+/**
+ * Top-level immutable `const Name = memo(Target[, compare])` bindings using
+ * `'octane'`'s root-scope `memo` import, transitively unwrapped to either an
+ * immutable root-scope target identifier (`targets`) or an inline void
+ * `JSXCodeBlock` function/arrow AST node (`inlineNodes`).
+ */
+function getMemoTargetBindings(ctx) {
+	if (ctx.memoTargetBindings !== undefined) return ctx.memoTargetBindings;
+	if (!ctx.activityModuleAst || !hasOctaneMemoImport(ctx)) {
+		ctx.memoTargetBindings = null;
+		return null;
+	}
+	const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+	const reassigned = collectReassignedBindings(ctx.activityModuleAst);
+	const reassignedRootNames = new Set();
+	const markReassignedPattern = (pattern) => {
+		if (!pattern) return;
+		if (pattern.type === 'Identifier') {
+			if (reassigned.has(pattern)) reassignedRootNames.add(pattern.name);
+		} else if (pattern.type === 'ObjectPattern') {
+			for (const prop of pattern.properties || []) {
+				markReassignedPattern(prop.type === 'RestElement' ? prop.argument : prop.value);
+			}
+		} else if (pattern.type === 'ArrayPattern') {
+			for (const elem of pattern.elements || []) markReassignedPattern(elem);
+		} else if (pattern.type === 'AssignmentPattern') {
+			markReassignedPattern(pattern.left);
+		} else if (pattern.type === 'RestElement') {
+			markReassignedPattern(pattern.argument);
+		}
+	};
+	for (const statement of ctx.activityModuleAst.body) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+				? statement.declaration
+				: statement;
+		if (!declaration) continue;
+		if (
+			(declaration.type === 'FunctionDeclaration' || declaration.type === 'ClassDeclaration') &&
+			declaration.id &&
+			reassigned.has(declaration.id)
+		) {
+			reassignedRootNames.add(declaration.id.name);
+		} else if (declaration.type === 'VariableDeclaration') {
+			for (const item of declaration.declarations) markReassignedPattern(item.id);
+		}
+	}
+
+	const directEdges = new Map();
+	const directInlineNodes = new Map();
+
+	const unwrapMemoCall = (expr) => {
+		let cur = unwrapTsExpr(expr);
+		let wrapped = false;
+		while (cur?.type === 'CallExpression' && !cur.optional) {
+			const callee = unwrapTsExpr(cur.callee);
+			if (
+				callee?.type !== 'Identifier' ||
+				ctx.octaneImportLocals.get(callee.name) !== 'memo' ||
+				(cur.arguments?.length !== 1 && cur.arguments?.length !== 2) ||
+				cur.arguments[0]?.type === 'SpreadElement' ||
+				cur.arguments[1]?.type === 'SpreadElement'
+			) {
+				break;
+			}
+			const binding = lexical.resolveBinding(lexical.nodeScopes.get(callee), callee.name);
+			if (binding?.scope !== lexical.rootScope || binding.importSource?.value !== 'octane') {
+				break;
+			}
+			wrapped = true;
+			cur = unwrapTsExpr(cur.arguments[0]);
+		}
+		return wrapped ? cur : null;
+	};
+
+	for (const statement of ctx.activityModuleAst.body) {
+		const declaration =
+			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+		if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+		for (const item of declaration.declarations) {
+			if (item.id?.type !== 'Identifier' || reassigned.has(item.id)) continue;
+			const target = unwrapMemoCall(item.init);
+			if (target === null) continue;
+			if (target.type === 'Identifier') {
+				const targetBinding = lexical.resolveBinding(lexical.nodeScopes.get(target), target.name);
+				if (targetBinding?.scope === lexical.rootScope && !reassignedRootNames.has(target.name)) {
+					directEdges.set(item.id.name, target.name);
+				}
+			} else if (
+				(target.type === 'FunctionExpression' || target.type === 'ArrowFunctionExpression') &&
+				isVoidJsxCodeBlockFunction(target)
+			) {
+				directInlineNodes.set(item.id.name, target);
+			}
+		}
+	}
+
+	if (directEdges.size === 0 && directInlineNodes.size === 0) {
+		ctx.memoTargetBindings = null;
+		return null;
+	}
+
+	const targets = new Map();
+	const inlineNodes = new Map(directInlineNodes);
+	for (const name of directEdges.keys()) {
+		let cur = name;
+		const seen = new Set([cur]);
+		while (directEdges.has(cur)) {
+			const next = directEdges.get(cur);
+			if (seen.has(next)) {
+				cur = null;
+				break;
+			}
+			seen.add(next);
+			cur = next;
+		}
+		if (cur === null) continue;
+		const inlineNode = directInlineNodes.get(cur);
+		if (inlineNode !== undefined) inlineNodes.set(name, inlineNode);
+		else targets.set(name, cur);
+	}
+
+	ctx.memoTargetBindings = { targets, inlineNodes };
+	return ctx.memoTargetBindings;
+}
+
 function collectLazyVoidBindings(ctx, lexical) {
 	const bindings = new Map();
 	for (const statement of ctx.activityModuleAst.body) {
@@ -38919,6 +39106,46 @@ function makeCompCall(
 			(ctx.privateCompiledContexts?.has(compName) || isPrivateSplitContextProvider(node, ctx))
 		)
 			voidComponent = true;
+		if (!voidComponent && !ctx.hmr && !ctx.currentComponentLocals?.has(compName)) {
+			const memoBindings = getMemoTargetBindings(ctx);
+			if (memoBindings !== null) {
+				const tag = node.openingElement?.name ?? node.id;
+				const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+				const scope = lexical.nodeScopes.get(tag);
+				if (
+					scope !== undefined &&
+					lexical.resolveBinding(scope, compName)?.scope === lexical.rootScope
+				) {
+					if (memoBindings.inlineNodes.has(compName)) {
+						voidComponent = true;
+					} else {
+						const target = memoBindings.targets.get(compName);
+						if (target !== undefined) {
+							if (ctx.componentInfo?.get(target)?.voidOutput === true) {
+								voidComponent = true;
+							} else if (!ctx.dev && !ctx.profile && ctx.isVoidComponentImport !== null) {
+								const targetImport = ctx.importedComponentBindings?.get(target);
+								if (
+									targetImport !== undefined &&
+									ctx.isVoidComponentImport(targetImport.request, targetImport.imported) === true
+								) {
+									voidComponent = true;
+								} else {
+									ctx.lazyVoidBindings ??= collectLazyVoidBindings(ctx, lexical);
+									const lazyRequest = ctx.lazyVoidBindings.get(target);
+									if (
+										lazyRequest !== undefined &&
+										ctx.isVoidComponentImport(lazyRequest, 'default') === true
+									) {
+										voidComponent = true;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 		if (
 			!voidComponent &&
 			!ctx.hmr &&
