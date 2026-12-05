@@ -60,8 +60,8 @@ they are distinct from executed test counts. Regenerate it with
 `node packages/base-ui/scripts/build-registration-crosswalk.mjs --source-checkout <Base-UI-git-checkout>`.
 
 The complete pristine and adapted runtime, Chromium, and type lanes pass.
-Chromium executes 8,726 pristine and 8,709 native tests; unit execution passes
-7,775 pristine and 7,758 native tests. All 98 same-fixture differential cases pass.
+Chromium executes 8,726 pristine and 8,708 native tests; unit execution passes
+7,775 pristine and 7,757 native tests. All 101 same-fixture differential cases pass.
 The reports account separately for every declared skip and todo. Native SSR,
 hydration, focus, keyboard, portal, and identity regressions also pass.
 
@@ -77,6 +77,10 @@ hydration, focus, keyboard, portal, and identity regressions also pass.
   inspected the evaluated element's children with `isValidElement`, which Strong mode rejects, so
   a `render` function that supplied its own children made an otherwise empty part render. It no
   longer does.
+- Strong mode rejects state updates in effect setup and ref reads during render, so state that
+  upstream copied from a prop or a measurement in an effect is linked state, an Effect Event, a
+  store subscription, or a layout snapshot. The Collapsible panel keeps upstream's measuring layout
+  effect and publishes its results with `useTrackedLayoutSnapshot`.
 - Octane does not replay mount effects or render functions in Strict Mode.
 - React Server Components and the private Flight format are unsupported.
 - Object styles are preserved through Base UI composition; CSS text is rejected.
