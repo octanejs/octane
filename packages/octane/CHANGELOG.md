@@ -1,5 +1,31 @@
 # octane
 
+## 0.31.1
+
+### Patch Changes
+
+- b5e19ba: Read a changed `createElement` text child's DOM value once per update instead of
+  twice. Since commits started applying a render's DOM writes, a root render
+  compared the new text with the live `nodeValue` and its commit read
+  `nodeValue` again before writing. The commit now writes the text its render
+  found different, as compiled text bindings do. Rendered text, Text node
+  identity, and held, dropped, and externally edited renders end with the same
+  DOM as before. One edge differs: if the DOM changes to exactly the new text
+  between render and commit, the commit rewrites the same text, which a
+  `MutationObserver` sees. The `root-transactions` audit's changed descriptor
+  text reads drop from 256 to 128 for 128 updates.
+- 984ab78: Compile a keyed `.map()` whose row is an imported component, such as
+  `items.map((item) => <Row key={item.id} />)` with `import { Row } from './rows'`
+  or `import Row from './Row'`, to the native keyed list again. Since the
+  mapped-row key fix (#2459), these lists built an element descriptor for every
+  row on every render, so a parent update revisited and compared every memoized
+  row even when nothing changed. The row tag is still read before its key, and a
+  local binding that shadows an import keeps the descriptor path.
+- 30abd69: Decouple optional `<Hydrate>` capabilities (interaction capture and replay, prefetch and split-chunk loading, stream-boundary waiting, permanent-static preservation, and dormant context snapshotting) behind optional drivers so non-interaction and non-prefetch `<Hydrate split={false}>` bundles omit unused hydration machinery.
+- daf54b9: Decouple Fragment descriptor refs (`FragmentInstance`), positional list reconciliation, descriptor-only return/spread helpers, and catch-only boundary `requestReset` behind optional capability guards so bundles drop unused Fragment, keyed-reorder, and component-slot machinery.
+- 26a845f: Eliminate top-level constant-folding barriers for optional capability flags and tighten client-only hydration, list-journal, portal-teardown, and `mapSlot` reachability guards to reduce production client bundle sizes.
+- 0a7cdc4: Fix two cooperative time-slicing edge cases surfaced by browser and Node responsiveness benchmarks: allow `<Suspense>` / `@try` boundaries to time-slice when native signal read collection (`NATIVE_READ_DRIVER`) is enabled, and check `checkSliceYield()` between resumed tasks in `resumePausedTransitions` and `wrapSliceBoundary` so multi-slice updates of existing keyed lists yield cleanly across every subsequent 5 ms slice.
+
 ## 0.31.0
 
 ### Minor Changes
