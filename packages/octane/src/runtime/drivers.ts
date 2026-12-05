@@ -694,6 +694,7 @@ export let HOST_PLACE_UPGRADED: typeof placeUpgradedList | null = null;
 export function enableHostDescriptors(): void {
 	// The public factories install on every call; later calls stay one check.
 	if (HOST_BODY) return;
+	DESCRIPTOR_HOSTS_USED = true;
 	HOST_BODY = hostElementBody;
 	HOST_RECONCILE = reconcileDeoptHost;
 	HOST_ADOPTS = adoptsPureHost;
@@ -713,6 +714,12 @@ export let ELEMENT_DESCRIPTORS = false;
 /** @internal */
 export function enableElementDescriptors(): void {
 	ELEMENT_DESCRIPTORS = true;
+}
+/** Set by host descriptors (`enableHostDescriptors`) and dynamic string tags (`hostStringTagBody`). */
+export let DESCRIPTOR_HOSTS_USED = false;
+/** @internal */
+export function enableDescriptorHosts(): void {
+	DESCRIPTOR_HOSTS_USED = true;
 }
 /** Set by `@for`, keyed `mapSlot`, and portals so positional-only child lists drop LIS/reorder machinery. */
 export let KEYED_LISTS_USED = false;

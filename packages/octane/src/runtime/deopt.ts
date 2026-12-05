@@ -30,6 +30,8 @@ import {
 	HOST_ADOPT_QUEUE,
 	HOST_PLACE_UPGRADED,
 	ELEMENT_DESCRIPTORS,
+	DESCRIPTOR_HOSTS_USED,
+	enableDescriptorHosts,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -2129,6 +2131,7 @@ export function hostElementBody(d: ElementDescriptor, block: Block): void {
 // pair stays aligned.
 export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 	HOST_TAG_BODY = hostStringTagBody;
+	if (!DESCRIPTOR_HOSTS_USED) enableDescriptorHosts();
 	const tag = d.type as string;
 	let el = block.deoptNode as Element | null;
 	let desc: ElementDescriptor | null = null;

@@ -5101,5 +5101,29 @@ export function run(container) {
 		);
 		expect(await run(catchOnlyChunk)).toEqual({ before: 'retry', after: 'ok', empty: true });
 		expect(catchOnlyRetained.has('requestReset')).toBe(true);
+
+		// 5. Soundness: a dynamic string tag `<Tag ref={...} />` with no element
+		//    descriptors still enables DESCRIPTOR_HOSTS_USED so its ref detaches
+		//    on tag flip and unmount.
+		const { chunk: stringTagRefChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function DynamicTag(props) @{
+	const Tag = props.tag;
+	<Tag ref={props.onRef}>{'hi'}</Tag>
+}
+export function run(container) {
+	const root = createRoot(container);
+	const log = [];
+	const onRef = (el) => log.push(el ? el.tagName : null);
+	flushSync(() => root.render(DynamicTag, { tag: 'b', onRef }));
+	flushSync(() => root.render(DynamicTag, { tag: 'i', onRef }));
+	root.unmount();
+	return { log, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(stringTagRefChunk)).toEqual({
+			log: ['B', null, 'I', null],
+			empty: true,
+		});
 	});
 });
