@@ -275,10 +275,12 @@ both import it. The browser learns its ID from the page, never from the config.
   `handleRouterRequest`: a native form post gets its `303`, a single-flight post
   its JSON, and a post from another origin `403`, under the same
   `server.rpc.allowedOrigins` as server functions. Otherwise `load()` gives the
-  response its status, any redirect and the head. The router script goes into
-  the `<head>`, so the browser router finds it whenever it starts.
-- **The browser** creates its router with `hydrate: true`, so hydration runs no
-  loader, and renders `RouterProvider`. The route hydrates fully; `hydrate:
+  response its status, any redirect and the head. Once the page has rendered,
+  the router's dehydrated state follows it as a route seed before `</body>`, so
+  it includes what the render added to the match scopes.
+- **The browser** waits for the document, then creates its router with
+  `hydrate` set to that state, so hydration runs no loader, and renders
+  `RouterProvider`. The route hydrates fully; `hydrate:
   'islands'` is rejected.
 - **Server calls batch:** the app passes `batchLoaders`, which starts each set
   of loaders inside `batchServerCalls`. Contextual `module server` reads (those

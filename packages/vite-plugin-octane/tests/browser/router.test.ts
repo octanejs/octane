@@ -52,15 +52,21 @@ export default defineConfig({
 	export async function readTopic(id: string, _call: ServerCallContext) {
 		return { title: 'Topic ' + id };
 	}
+
+	// Still pending when load() returns: it settles while the page streams.
+	export async function countReplies(_call: ServerCallContext) {
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		return replies.length;
+	}
 }
 
-import { addReply, readBoard, readReplies, readTopic } from 'server';
+import { addReply, countReplies, readBoard, readReplies, readTopic } from 'server';
 
-export { addReply, readBoard, readReplies, readTopic };
+export { addReply, countReplies, readBoard, readReplies, readTopic };
 `,
 	'src/routes.ts': `import { fail, notFound, redirect, route } from 'octane/router';
-import { addReply, readBoard, readReplies, readTopic } from './server.tsrx';
-import { Board, Home, Missing, Shell, Topic } from './views.tsrx';
+import { addReply, countReplies, readBoard, readReplies, readTopic } from './server.tsrx';
+import { Board, Home, Missing, Shell, Stats, Topic } from './views.tsrx';
 
 const fixture = globalThis as typeof globalThis & { __loaderCalls?: string[] };
 /** Loaders the browser ran. */
@@ -107,6 +113,15 @@ export default {
 			children: [
 				home,
 				board,
+				route('stats', {
+					defer: {
+						count: () => {
+							ran('count');
+							return countReplies();
+						},
+					},
+					component: Stats,
+				}),
 				route('old', {
 					beforeLoad: () => {
 						throw redirect('/board/1');
@@ -124,7 +139,14 @@ export default {
 	singleFlight: true,
 };
 `,
-	'src/views.tsrx': `import { Form, Link, Outlet, useActionData, useLoaderData } from 'octane/router';
+	'src/views.tsrx': `import {
+	Form,
+	Link,
+	Outlet,
+	useActionData,
+	useDeferred$,
+	useLoaderData,
+} from 'octane/router';
 
 export function Shell() @{
 	<div>
@@ -167,6 +189,21 @@ export function Topic() @{
 	<p data-topic="">{topic.title as string}</p>
 }
 
+export function Stats() @{
+	<section>
+		@try {
+			<Count />
+		} @pending {
+			<p data-counting="">{'Counting'}</p>
+		}
+	</section>
+}
+
+function Count() @{
+	const count = useDeferred$<number>('count').get();
+	<p data-count="">{String(count) as string}</p>
+}
+
 export function Missing() @{
 	<p data-missing="">{'Missing'}</p>
 }
@@ -201,8 +238,6 @@ async function expectServedRoutes(origin: string) {
 	const html = await home.text();
 	const head = html.slice(0, html.indexOf('</head>'));
 	expect(head).toContain('<title>Replies</title>');
-	// The browser's router reads its seed from the head when the entry creates it.
-	expect(head).toContain('<script type="application/json" data-octane-router>');
 	expect(html).toContain('<li>First</li>');
 
 	const gone = await fetch(origin + '/gone');
@@ -264,9 +299,18 @@ async function expectRouterInBrowser(origin: string, browser: Browser) {
 	const seen = track(page);
 	await page.goto(origin + '/', { waitUntil: 'networkidle' });
 	expect(await page.locator('[data-replies] li').first().textContent()).toBe('First');
+	const replies = await page.locator('[data-replies] li').count();
 	// Every match was seeded, so the browser ran no loader and called no server function.
 	expect(await seen.loaderCalls()).toBeUndefined();
 	expect(seen.rpc).toEqual([]);
+
+	// The router's state is written after the page has rendered, so it carries
+	// the deferred value that settled while the page streamed.
+	await page.goto(origin + '/stats', { waitUntil: 'networkidle' });
+	expect(await page.locator('[data-count]').textContent()).toBe(String(replies));
+	expect(await seen.loaderCalls()).toBeUndefined();
+	expect(seen.rpc).toEqual([]);
+	await page.goto(origin + '/', { waitUntil: 'networkidle' });
 
 	// The board and its topic load together; their server calls share one request.
 	await page.click('#to-board');

@@ -1013,7 +1013,7 @@ document.querySelector('#root')!.textContent = typeof Counter;
 		const html = await response.text();
 		expect(response.status).toBe(200);
 		expect(html).toContain('<title>Home</title>');
-		expect(html).toContain('data-octane-router');
+		expect(html).toContain('id="__octane_seed:router"');
 		const moved = await server.handler(new Request('http://example.test/old'));
 		expect(moved.status).toBe(307);
 		expect(moved.headers.get('location')).toBe('http://example.test/board/1');

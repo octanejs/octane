@@ -185,7 +185,6 @@ export async function handleRenderRoute(
 				context,
 				{
 					buildId: getClientBuild?.().buildId,
-					nonce: nonce ?? undefined,
 					trustProxy: octaneConfig?.server.trustProxy ?? false,
 					allowedOrigins: octaneConfig?.server.rpc.allowedOrigins ?? [],
 				},

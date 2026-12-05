@@ -446,7 +446,7 @@ export function createHandler(manifest, deps) {
 				return await runMiddlewareChain(
 					context,
 					globalMiddlewares,
-					route.before,
+					route.before || [],
 					async () => renderRoute(route, context),
 					[],
 				);
@@ -508,7 +508,6 @@ export function createHandler(manifest, deps) {
 			}
 			const loaded = await loadRouterRoute(routerServer, module, route, context, {
 				buildId: clientBuild?.buildId,
-				nonce: nonce ?? undefined,
 				trustProxy,
 				allowedOrigins: rpcPolicy?.allowedOrigins ?? [],
 			});

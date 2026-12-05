@@ -56,7 +56,8 @@ export interface ClientEntryOptions {
 	seedsModuleId?: string;
 	/**
 	 * The config has a RouterRoute: hydrate a document whose route data names a
-	 * `router` module through `octane/router`. Off by default.
+	 * `router` module through `octane/router`, from the `router` route seed.
+	 * Off by default.
 	 */
 	router?: boolean;
 	/** `octane/router`, compiled for the client. */

@@ -12,13 +12,13 @@ specific routes.
 
 Each request gets its own router. A POST goes through `handleRouterRequest`
 (a native form's 303, a single-flight JSON response, or 403 from another
-origin), and `router.load()` sets the status, redirect and head. The router's
-hydration script goes into the `<head>`. The browser creates its router with
-`hydrate: true`, so hydration runs no loader, and starts each set of loaders
-inside `batchServerCalls`: contextual `module server` reads made in the same
-tick go out as one request. A `RouterRoute` hydrates fully; `hydrate: 'islands'`
-is rejected. The production handler, the Vite dev server and Rsbuild all serve
-it.
+origin), and `router.load()` sets the status, redirect and head. Once the page
+has rendered, the router's dehydrated state is written after it, and the
+browser hydrates its router from that state, so hydration runs no loader. The
+browser router starts each set of loaders inside `batchServerCalls`:
+contextual `module server` reads made in the same tick go out as one request.
+A `RouterRoute` hydrates fully; `hydrate: 'islands'` is rejected. The
+production handler, the Vite dev server and Rsbuild all serve it.
 
 A request path with a malformed percent escape now gets 400 from the
 production handler instead of failing the request, and the built-in Node

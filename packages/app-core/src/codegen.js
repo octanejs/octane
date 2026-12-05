@@ -415,13 +415,16 @@ export function create_client_entry_source(options = {}) {
 	const rootBoundary = options.rootBoundary !== false;
 	const data = options.data === true;
 	const router = options.router === true;
+	const seedImport =
+		data || router
+			? `\nimport { readRouteSeed } from ${JSON.stringify(
+					options.seedsModuleId ?? fileURLToPath(new URL('./seeds.js', import.meta.url)),
+				)};`
+			: '';
 	const dataImports = data
-		? `import { DataRoot } from ${JSON.stringify(
+		? `\nimport { DataRoot } from ${JSON.stringify(
 				options.dataRootModuleId ??
 					fileURLToPath(new URL('../templates/data-root.tsrx', import.meta.url)),
-			)};
-import { readRouteSeed } from ${JSON.stringify(
-				options.seedsModuleId ?? fileURLToPath(new URL('./seeds.js', import.meta.url)),
 			)};`
 		: '';
 	const imports = [
@@ -438,7 +441,8 @@ import { readRouteSeed } from ${JSON.stringify(
 			options,
 			`import { ${imports.join(', ')} } from ${JSON.stringify(runtimeModuleId)};` +
 				routerImport +
-				(dataImports === '' ? '' : '\n' + dataImports),
+				dataImports +
+				seedImport,
 		) +
 		`function getComponentExport(module, exportName) {
   // Explicit export name requires an exact match; do NOT fall back, so a
@@ -451,12 +455,13 @@ ${
 	router
 		? `
 // A RouterRoute's module default-exports its routes, or router options with
-// them. The router adopts the server's matches from its hydration script.
+// them. The router adopts the server's matches from its seed.
 function routerComponent(module, id) {
   const routes = module.default;
+  const seed = readRouteSeed('router');
   const router = createRouter({
     ...(Array.isArray(routes) ? { routes } : routes),
-    hydrate: true,
+    hydrate: seed === null ? false : JSON.parse(seed),
     buildId: clientBuildId ?? undefined,
     // Same-tick \`module server\` reads of one set of loaders share a request.
     batchLoaders: (start) =>
@@ -540,7 +545,15 @@ ${
     if (incompatibleBuild) return;
     if (documentLifecycle && !await documentLifecycle.whenActive()) return;
 
-    const pageMod = await importModule(${router ? 'data.router ?? data.entry' : 'data.entry'});
+    const pageMod = await importModule(${router ? 'data.router ?? data.entry' : 'data.entry'});${
+			router
+				? `
+    if (data.router && document.readyState === 'loading') {
+      // The router's seed follows the page's content, so wait for the whole document.
+      await new Promise((ready) => document.addEventListener('DOMContentLoaded', ready, { once: true }));
+    }`
+				: ''
+		}
     if (incompatibleBuild) return;
     if (documentLifecycle && !await documentLifecycle.whenActive()) return;
     const Component = ${router ? 'data.router ? routerComponent(pageMod, data.router) : ' : ''}getComponentExport(pageMod, data.exportName ?? undefined);

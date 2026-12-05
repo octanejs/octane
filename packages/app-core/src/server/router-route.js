@@ -6,7 +6,7 @@
  * the app's routes share one instance.
  */
 
-import { onRouteEnd } from '../seeds.js';
+import { onRouteEnd, routeSeed } from '../seeds.js';
 import { allowedRequestOrigin } from './rpc.js';
 
 /**
@@ -36,15 +36,15 @@ function routerOptions(module, id) {
  * then runs `load()`. Returns the finished Response for a POST (303, or a
  * single-flight body), a forbidden cross-origin POST and a redirect. Otherwise
  * returns what the page renders with: the router, `load()`'s status, and the
- * head HTML, which ends with the router's hydration script so the browser's
- * router can read it whenever it is created. The router is disposed when the
- * route ends.
+ * head HTML. The router's state is seeded as `router` once the page has
+ * rendered, so it carries what the render added to the match scopes, and the
+ * router is disposed when the route ends.
  *
  * @param {RouterServer} server
  * @param {Record<string, unknown>} module
  * @param {import('@octanejs/app-core').RouterRoute} route
  * @param {import('@octanejs/app-core').Context} context
- * @param {{ buildId?: string, nonce?: string, trustProxy: boolean, allowedOrigins: readonly string[] }} options
+ * @param {{ buildId?: string, trustProxy: boolean, allowedOrigins: readonly string[] }} options
  * @returns {Promise<Response | { router: Router, status: number, head: string }>}
  */
 export async function loadRouterRoute(server, module, route, context, options) {
@@ -74,11 +74,10 @@ export async function loadRouterRoute(server, module, route, context, options) {
 				headers: { Location: new URL(loaded.redirect.to, url).href },
 			});
 		}
-		const head =
-			server.renderHead(loaded.head) + server.routerScript(router, { nonce: options.nonce });
 		rendering = true;
+		routeSeed(context, 'router', () => JSON.stringify(router.dehydrate()));
 		onRouteEnd(context, () => router.dispose());
-		return { router, status: loaded.status, head };
+		return { router, status: loaded.status, head: server.renderHead(loaded.head) };
 	} finally {
 		if (!rendering) router.dispose();
 	}
