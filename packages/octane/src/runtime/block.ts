@@ -67,6 +67,7 @@ import {
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
 	CATCH_ARM_ENABLED,
+	ELEMENT_DESCRIPTORS,
 } from './drivers.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
@@ -661,6 +662,7 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		// so the DOM is byte-identical to `@{}`'s inline render (no extra markers).
 		// Anything else (multi-root, arrays, strings, conditionals) → childSlot.
 		const isComponentDescriptor =
+			ELEMENT_DESCRIPTORS &&
 			out !== null &&
 			(out as any).$$kind === ELEMENT_TAG &&
 			(out as any).key == null &&
@@ -712,7 +714,8 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		// componentSlotSlot and crash).
 		if (
 			existingRet !== undefined &&
-			existingRet.__kind !== (useSingleRoot ? 'componentSlotSlot' : 'childSlot')
+			existingRet.__kind !==
+				(ELEMENT_DESCRIPTORS && useSingleRoot ? 'componentSlotSlot' : 'childSlot')
 		) {
 			if (
 				ROOT_RENDER_TRANSACTION !== null &&
@@ -758,7 +761,7 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		const sliceInhibited = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && frontier !== null;
 		if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 		try {
-			if (useSingleRoot) {
+			if (ELEMENT_DESCRIPTORS && useSingleRoot) {
 				const d = out as ElementDescriptor;
 				// A value-position mount, as childSlot's are: the body may return one it
 				// received (`return props.content`), which a cached region skips with the

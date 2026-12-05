@@ -493,6 +493,20 @@ const phase5jDeferredHydrationDeclarations = [
 	'__PermanentStaticHydrate',
 	'preservePermanentStaticHydrationRange',
 ];
+const phase5kPositionalListDeclarations = [
+	'lis',
+	'moveBlockBefore',
+	'moveFocusedNodeBefore',
+	'refreshMatchingRowBindings',
+	'sweepAdoptedLeftovers',
+];
+const phase5kDescriptorFreeDeclarations = [
+	...phase5kPositionalListDeclarations,
+	'componentSlotImpl',
+	'noteDeoptRef',
+	'markInputCheckedness',
+	'isHostBlock',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -553,7 +567,7 @@ const featureControls = {
 	// A runtime-chosen component under a typeof-function guard cannot be a host
 	// string, so it skips the generic slot's host-tag renderer.
 	'guarded-component-tag': {
-		dropped: ['hostStringTagBody', ...hostDescriptorRenderer],
+		dropped: ['hostStringTagBody', ...hostDescriptorRenderer, ...phase5kPositionalListDeclarations],
 		kept: ['componentSlotFunction'],
 	},
 	context: {
@@ -591,10 +605,15 @@ const featureControls = {
 			...orderedInputDeclarations,
 			...signalOwnerDeclarations,
 			...phase5fNonFormSpreadDeclarations,
+			...phase5kDescriptorFreeDeclarations,
 			'bindCompiledSignalHostPropSources',
 			'bindImplicitSignalChild',
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
+	},
+	'root-static': {
+		dropped: [...phase5kDescriptorFreeDeclarations],
+		kept: ['childSlot', 'renderReturnedValue'],
 	},
 	// Only a controlled select value installs the select projection, and static
 	// restore flags keep dynamic event classification out of text-input bundles.
@@ -738,7 +757,7 @@ const featureControls = {
 	// boundary, an uncaught error and a failed root replacement need none. A
 	// catch-only @try is an error boundary, so it ships no tryBlock either.
 	'suspense-transition': {
-		dropped: [],
+		dropped: ['requestReset'],
 		kept: [
 			...RENDER_ROLLBACK_NAMES,
 			'tryBlockCore',
@@ -992,6 +1011,17 @@ const declarationSources = {
 	__PermanentStaticHydrate: 'runtime/hydrate-boundary.ts',
 	preservePermanentStaticHydrationRange: 'runtime/hydrate-boundary.ts',
 	activateHydrateBoundary: 'runtime/render.ts',
+	lis: 'runtime/lists.ts',
+	moveBlockBefore: 'runtime/lists.ts',
+	moveFocusedNodeBefore: 'runtime/lists.ts',
+	refreshMatchingRowBindings: 'runtime/lists.ts',
+	sweepAdoptedLeftovers: 'runtime/deopt.ts',
+	componentSlotImpl: 'runtime/component-slots.ts',
+	noteDeoptRef: 'runtime/deopt.ts',
+	markInputCheckedness: 'runtime/deopt.ts',
+	isHostBlock: 'runtime/deopt.ts',
+	renderReturnedValue: 'runtime/block.ts',
+	requestReset: 'runtime/suspense.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

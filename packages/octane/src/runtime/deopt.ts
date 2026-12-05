@@ -10,7 +10,7 @@ import { moveNativeNodeBefore } from '../dom-focused-move.js';
 import { childrenIterator, textareaChildText } from '../shared-value-helpers.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
+import { ELEMENT_TAG, FRAGMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import type {
 	ComponentBody,
 	Scope,
@@ -30,6 +30,8 @@ import {
 	HOST_ADOPT_QUEUE,
 	HOST_PLACE_UPGRADED,
 	ELEMENT_DESCRIPTORS,
+	DESCRIPTOR_HOSTS_USED,
+	enableDescriptorHosts,
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -104,7 +106,7 @@ import {
 	enableOrderedInputProps,
 } from './host-props.js';
 import {
-	Fragment,
+	FRAGMENT_USED,
 	activityDescriptorDispatch,
 	ELEMENTS_MISSING_LIST_KEY,
 	SCOPED_CHILDREN_RESOLVER,
@@ -652,7 +654,12 @@ interface PreparedDeoptList {
 }
 
 function isFragmentDescriptor(value: any): value is ElementDescriptor {
-	return ELEMENT_DESCRIPTORS && isElementDescriptor(value) && value.type === Fragment;
+	return (
+		ELEMENT_DESCRIPTORS &&
+		FRAGMENT_USED &&
+		isElementDescriptor(value) &&
+		(value.type as unknown) === FRAGMENT_TAG
+	);
 }
 
 function fragmentDescriptorChildren(value: ElementDescriptor): any[] {
@@ -818,7 +825,7 @@ function flattenReactChildContainer(
 	let keyPrefix: string | null | undefined = count > 1 ? undefined : null;
 	for (let i = 0; i < count; i++) {
 		const item = children[i];
-		if (ELEMENT_DESCRIPTORS && isFragmentDescriptor(item)) {
+		if (ELEMENT_DESCRIPTORS && FRAGMENT_USED && isFragmentDescriptor(item)) {
 			if (item.ref != null || hasOwnProp.call(item.props, 'ref')) {
 				outItems.push(DESCRIPTOR_FRAGMENT_REF!(item));
 				keyPrefix = appendScopedDeoptKey(
@@ -882,7 +889,7 @@ export function prepareDeoptList(
 	// childSlot calls this for EVERY renderable hole on every render, and the
 	// non-list answer (a lone component descriptor, text, null) is the common one
 	// — build the two output arrays only once a list regime is established.
-	if (ELEMENT_DESCRIPTORS && elementType === Fragment) {
+	if (ELEMENT_DESCRIPTORS && FRAGMENT_USED && elementType === FRAGMENT_TAG) {
 		if (value.ref != null || hasOwnProp.call(value.props, 'ref')) {
 			return {
 				items: [DESCRIPTOR_FRAGMENT_REF!(value)],
@@ -1898,7 +1905,7 @@ export const descNeedsBlocks = function descNeedsBlocks(value: any): boolean {
 		// path. If it appears below a host descriptor, keep that host on the Block
 		// path so the Fragment boundary is not mistaken for a raw host node.
 		if (
-			value.type === Fragment ||
+			(FRAGMENT_USED && value.type === FRAGMENT_TAG) ||
 			(activityDescriptorDispatch !== null && value.type === activityDescriptorDispatch.type)
 		)
 			return true;
@@ -2124,6 +2131,7 @@ export function hostElementBody(d: ElementDescriptor, block: Block): void {
 // pair stays aligned.
 export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 	HOST_TAG_BODY = hostStringTagBody;
+	if (!DESCRIPTOR_HOSTS_USED) enableDescriptorHosts();
 	const tag = d.type as string;
 	let el = block.deoptNode as Element | null;
 	let desc: ElementDescriptor | null = null;
@@ -2745,7 +2753,8 @@ export function renderPreparedChildList(
 		);
 		if (pure && CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.skippedRows(state.forSlot, parentBlock);
 	}
-	if (state.forSlot.adopt !== null) sweepAdoptedLeftovers(state, forSlot, adoptByKey);
+	if (HOST_ADOPT_QUEUE && state.forSlot.adopt !== null)
+		sweepAdoptedLeftovers(state, forSlot, adoptByKey);
 	if (passthroughList && !hydration!.passthroughRanges) {
 		// Once this list consumed the selected owner, its containing item must
 		// end after the entire list, including its own closing marker.

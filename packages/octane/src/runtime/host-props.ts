@@ -54,6 +54,7 @@ import {
 	markCommitErrorReported,
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
+	DESCRIPTOR_HOSTS_USED,
 	bagRecord,
 } from './drivers.js';
 import { queueRefDetach, attachRef } from './refs.js';
@@ -2277,12 +2278,13 @@ export function setHostProps(
 	flags: number,
 ): unknown[] | null {
 	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
-	const descriptor = (flags & DESCRIPTOR_HOST) !== 0;
+	const descriptor = DESCRIPTOR_HOSTS_USED && (flags & DESCRIPTOR_HOST) !== 0;
 	const input =
 		ORDERED_INPUT_PROPS && el.localName === 'input' && el.namespaceURI === HTML_NS
 			? (el as HTMLInputElement)
 			: null;
-	let needsCheckedInitialization = descriptor && prev === undefined && input !== null;
+	let needsCheckedInitialization =
+		DESCRIPTOR_HOSTS_USED && descriptor && prev === undefined && input !== null;
 	let inputWrites: unknown[] | null = null;
 	if (process.env.NODE_ENV !== 'production' && value != null) {
 		devValidateAriaProps(el, Object(value) as Record<string, unknown>);
@@ -2358,7 +2360,7 @@ export function setHostProps(
 			needsCheckedInitialization = false;
 		if (k === 'ref') {
 			if (v === pv) continue;
-			if (descriptor) {
+			if (DESCRIPTOR_HOSTS_USED && descriptor) {
 				if (v == null) continue;
 				noteDeoptRef(mountScope as Block);
 			}
@@ -2383,7 +2385,7 @@ export function setHostProps(
 			if (v === pv && !initialHydration) continue;
 			// Hydration-aware + SVG-safe class write (suppress/warn parity with a
 			// direct class binding); nullish/false removes the attribute.
-			if (descriptor) setClassAttr(el, v);
+			if (DESCRIPTOR_HOSTS_USED && descriptor) setClassAttr(el, v);
 			else setHostPropClassAttr(el, v, pv);
 			continue;
 		}
@@ -2440,7 +2442,7 @@ export function setHostProps(
 	}
 	if (inputWrites !== null && (flags & COLLECT_INPUT_PROPS) === 0)
 		ORDERED_INPUT_PROPS!.write(input!, inputWrites, undefined, setAttribute);
-	if (needsCheckedInitialization) markInputCheckedness(input!);
+	if (DESCRIPTOR_HOSTS_USED && needsCheckedInitialization) markInputCheckedness(input!);
 	if (process.env.NODE_ENV !== 'production') queueDevFormDiagnostic(el, mountScope);
 	return inputWrites;
 }
