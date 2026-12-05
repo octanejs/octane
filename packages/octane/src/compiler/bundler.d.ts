@@ -134,10 +134,19 @@ export interface OctaneTransformResult
 	 * `compile`: full Octane compilation. `slots`: hook slotting of a plain
 	 * module. `client-only-stub`: an export-preserving server stub.
 	 * `runtime-requests`: only runtime requests were rewritten. `data-client`:
-	 * a `*.data.ts` module without the functions serving its contracts. `none`: the
-	 * source is unchanged and returned only to report watch dependencies.
+	 * a `*.data.ts` module without the functions serving its contracts.
+	 * `server-stubs`: an `x.tsrx?server` module holding only the exports of the
+	 * file's `module server` block. `none`: the source is unchanged and returned
+	 * only to report watch dependencies.
 	 */
-	kind: 'compile' | 'slots' | 'client-only-stub' | 'runtime-requests' | 'data-client' | 'none';
+	kind:
+		| 'compile'
+		| 'slots'
+		| 'client-only-stub'
+		| 'runtime-requests'
+		| 'data-client'
+		| 'server-stubs'
+		| 'none';
 	diagnostics?: readonly CompileDiagnostic[];
 	renderer?: OctaneResolvedRenderer;
 	clientReference?: OctaneClientReference;
@@ -282,6 +291,9 @@ export function resolveOctaneRuntimeRequest(
 /** Strip bundler query/hash suffixes without changing the underlying path. */
 export function cleanModuleId(id: string): string;
 
+/** Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file (`x.tsrx?server`)? */
+export function isServerExportsRequest(id: string): boolean;
+
 /** The stable module ID embedded in compiler output: root-relative POSIX inside the root. */
 export function canonicalModuleId(id: string, projectRoot?: string): string;
 
@@ -335,6 +347,22 @@ export function createDataProgram(
 	manifest(): { code: string; files: string[] };
 	/** Returns whether `file` is a contract module, whose change the manifest sees. */
 	invalidate(file?: string): boolean;
+};
+
+/**
+ * Types the `x.tsrx?server` imports under `<root>/src` through a generated
+ * declaration, `src/serverImports.gen.d.ts`, since TypeScript cannot resolve a
+ * query. The build plugins keep it current.
+ */
+export function createServerImportTypes(root: string): {
+	/** Note a changed, added, or deleted file. Returns whether `write()` has work to do. */
+	invalidate(file: string): boolean;
+	/**
+	 * Bring the declaration up to date, writing it only when its text changed.
+	 * Returns a message for each file name two `?server` imports share, which
+	 * leaves both untyped.
+	 */
+	write(): string[];
 };
 
 /** Direct function exports whose authored body never returns a renderable value. */

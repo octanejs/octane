@@ -11114,41 +11114,126 @@ function analyzeServerModule(ast, filename) {
  * whose calls all stream never loads the legacy devalue encoder. A module with
  * stubs also calls `_$__serverRpcPreload()` from `octane/internal/server-rpc`,
  * so only builds with server functions load the response reader.
+ *
+ * `exports` instead names the block exports to stub, for the `x.tsrx?server`
+ * module that serves every export of the block.
  */
-function emitServerModuleClientStubs(info, ctx) {
+function emitServerModuleClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
 	const nodes = [];
-	for (const node of info.imports) {
-		for (const specifier of node.specifiers) {
-			if (specifier.importKind === 'type') continue;
-			const imported = identifierName(specifier.imported);
-			const local = specifier.local?.name;
-			if (!imported || !local) continue;
-			const hash = strongHash(info.filename + '#' + imported);
-			const contextIndex = info.contexts.get(imported);
-			const target = contextIndex === undefined ? '__serverRpc' : '__serverRpcStream';
-			ctx.runtimeNeeded.add(target);
-			const rpcArgs =
-				contextIndex === undefined
-					? [b.literal(hash, JSON.stringify(hash)), b.id('args')]
-					: [
-							b.literal(hash, JSON.stringify(hash)),
-							b.call(b.member(b.id('args'), 'slice'), b.literal(0), b.literal(contextIndex)),
-							b.member(b.id('args'), b.literal(contextIndex), true),
-						];
-			nodes.push(
-				inheritOriginLoc(
-					b.const(local, b.arrow([b.rest(b.id('args'))], b.call('_$' + target, ...rpcArgs))),
-					specifier,
-				),
-			);
+	const stub = (imported, local, origin) => {
+		const hash = strongHash(info.filename + '#' + imported);
+		const contextIndex = info.contexts.get(imported);
+		const target = contextIndex === undefined ? '__serverRpc' : '__serverRpcStream';
+		ctx.runtimeNeeded.add(target);
+		const rpcArgs =
+			contextIndex === undefined
+				? [b.literal(hash, JSON.stringify(hash)), b.id('args')]
+				: [
+						b.literal(hash, JSON.stringify(hash)),
+						b.call(b.member(b.id('args'), 'slice'), b.literal(0), b.literal(contextIndex)),
+						b.member(b.id('args'), b.literal(contextIndex), true),
+					];
+		nodes.push(
+			inheritOriginLoc(
+				b.const(local, b.arrow([b.rest(b.id('args'))], b.call('_$' + target, ...rpcArgs))),
+				origin,
+			),
+		);
+	};
+	if (exports === null) {
+		for (const node of info.imports) {
+			for (const specifier of node.specifiers) {
+				if (specifier.importKind === 'type') continue;
+				const imported = identifierName(specifier.imported);
+				const local = specifier.local?.name;
+				if (imported && local) stub(imported, local, specifier);
+			}
 		}
+	} else {
+		for (const name of exports) stub(name, name, info.declaration);
 	}
 	if (nodes.length !== 0) {
 		ctx.runtimeNeeded.add('__serverRpcPreload');
-		nodes.push(inheritOriginLoc(b.stmt(b.call('_$__serverRpcPreload')), info.imports[0]));
+		nodes.push(
+			inheritOriginLoc(
+				b.stmt(b.call('_$__serverRpcPreload')),
+				exports === null ? info.imports[0] : info.declaration,
+			),
+		);
 	}
 	return nodes;
+}
+
+/**
+ * Compile `x.tsrx?server`: the exports of the file's `module server` block and
+ * nothing else, so a shared module such as a route's loader can call them
+ * without loading the component. The browser gets the same RPC stubs, under
+ * the same ids, as the file's own `import … from 'server'`. The server
+ * re-exports the plain module's `_$_server_$_` functions, so the block still
+ * evaluates once, in that module.
+ */
+export function compileServerExports(source, filename, mode) {
+	const parsed = adoptParserAst(parseModule(source, filename));
+	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
+	const info = analyzeServerModule(ast, filename);
+	if (info === null) {
+		throw codedError(
+			'OCTANE_SERVER_MODULE_IMPORT',
+			`Cannot import \`${filename}?server\` because it has no \`module server\` declaration.`,
+		);
+	}
+	const origin = info.declaration;
+	const basename = filename.split(/[\\/]/).pop();
+	const ctx = { runtimeNeeded: new Set(), mapSource: source, mapSourceName: basename };
+	// The block rejects default exports, so every name is a binding.
+	const names = [...info.exports.keys()];
+	for (const name of names) {
+		if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+			throw codedError(
+				'OCTANE_SERVER_MODULE_EXPORT',
+				`\`${filename}?server\` cannot export the string name ${JSON.stringify(name)}; use an identifier.`,
+			);
+		}
+	}
+	let body;
+	if (mode === 'server') {
+		body = [b.imports([['_$_server_$_', '_$_server_$_']], './' + basename)];
+		for (const name of names) {
+			body.push(
+				b.const(name, b.member(b.id('_$_server_$_'), b.literal(name, JSON.stringify(name)), true)),
+			);
+		}
+	} else {
+		body = emitServerModuleClientStubs(info, ctx, names);
+		body.unshift(...buildRuntimeImportNodes(ctx, 'octane', origin));
+	}
+	body.push(
+		b.export(
+			null,
+			names.map((name) => b.export_specifier(name, name)),
+		),
+	);
+	const program = {
+		type: 'Program',
+		sourceType: 'module',
+		body: body.map((node) => inheritOriginLoc(node, origin)),
+		metadata: { path: [] },
+		start: ast.start,
+		end: ast.end,
+		loc: ast.loc,
+	};
+	const printed = printNodeWithMap(program, ctx);
+	return {
+		code: printed.code,
+		map: {
+			version: 3,
+			sources: [basename],
+			sourcesContent: [source],
+			names: [],
+			mappings: encodeMappings(printed.mappings),
+		},
+	};
 }
 
 // Server-mode module-server namespace and local import bindings as statement

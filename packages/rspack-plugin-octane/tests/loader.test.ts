@@ -12,6 +12,7 @@ vi.mock('octane/compiler/bundler', () => ({
 	canonicalModuleId: mocks.canonicalModuleId,
 	cleanModuleId: mocks.cleanModuleId,
 	createOctaneCompiler: mocks.createOctaneCompiler,
+	isServerExportsRequest: () => false,
 }));
 
 import octaneLoader from '../src/loader.js';

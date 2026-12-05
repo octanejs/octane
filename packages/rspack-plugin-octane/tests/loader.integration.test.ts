@@ -25,6 +25,7 @@ function write(root: string, relativePath: string, content: string) {
 function transform({
 	root,
 	resourcePath,
+	resourceQuery = '',
 	source,
 	target = 'web',
 	hot = false,
@@ -34,6 +35,7 @@ function transform({
 }: {
 	root: string;
 	resourcePath: string;
+	resourceQuery?: string;
 	source: string;
 	target?: unknown;
 	hot?: boolean;
@@ -50,7 +52,7 @@ function transform({
 	octaneLoader.call(
 		{
 			rootContext: root,
-			resource: resourcePath,
+			resource: resourcePath + resourceQuery,
 			resourcePath,
 			target,
 			hot,
@@ -315,6 +317,48 @@ describe('loader with the neutral compiler', () => {
 
 		expect(String(result.content)).toContain('export const _$_server_$_');
 		expect(result.module.buildInfo.octane).toMatchObject({ serverRpc: true });
+	});
+
+	it('compiles `?server` imports to the block exports alone', () => {
+		const source = `import { useState } from 'octane';
+module server {
+	export async function load(id: string) { return 'loaded:' + id; }
+}
+export function Thread() @{
+	const [count] = useState(0);
+	<p>{'thread-component ' + count}</p>
+}
+`;
+		const resourcePath = write(root, 'src/thread.tsrx', source);
+		const plain = transform({ root, resourcePath, source, target: 'node22' });
+		const client = transform({ root, resourcePath, resourceQuery: '?server', source });
+		const server = transform({
+			root,
+			resourcePath,
+			resourceQuery: '?server',
+			source,
+			target: 'node22',
+		});
+
+		// The browser stubs call the id the plain server module registers.
+		const id = /"([a-f0-9]{8})", \["\/src\/thread\.tsrx", "load"\]/.exec(String(plain.content));
+		expect(id).not.toBeNull();
+		expect(String(client.content)).toContain(`_$__serverRpc("${id![1]}", args)`);
+		expect(String(client.content)).not.toContain('thread-component');
+		expect(getOctaneRspackBuildInfo(client.module)).toEqual({
+			canonicalId: '/src/thread.tsrx',
+			resourceQuery: '?server',
+			transformKind: 'server-stubs',
+			serverRpc: true,
+		});
+
+		// The server's `?server` module re-exports the plain module's block.
+		expect(String(server.content)).toContain("from './thread.tsrx'");
+		expect(String(server.content)).not.toContain('thread-component');
+		expect(getOctaneRspackBuildInfo(server.module)).toMatchObject({
+			transformKind: 'server-stubs',
+			serverRpc: false,
+		});
 	});
 
 	it('gates ownership behind requireDirective and reports forgotten pragmas', () => {
