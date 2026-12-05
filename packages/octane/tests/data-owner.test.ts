@@ -17,6 +17,7 @@ import {
 	listen,
 	memoryStorage,
 	read,
+	receive,
 	serveDataOwner,
 	sharedOwner,
 	feed,
@@ -629,6 +630,250 @@ const recordedAccount = () => accountStore('readonly', (store) => store.get(0));
 const recordedExplicitAccount = () =>
 	accountStore('readonly', (store) => store.get(0), 'octane-data-account-explicit');
 const recordAccount = (value: object) => accountStore('readwrite', (store) => store.put(value, 0));
+
+describe('saving shared replies', () => {
+	const item = read({ name: 'item', fresh: Infinity, output: Todo.one });
+	const other = read({ name: 'other', fresh: Infinity, output: Todo.one });
+	const row = { id: 'a', title: 'saved', done: false };
+
+	function cache(): PersistOptions {
+		return {
+			partition: 'tasks',
+			key: 'a session secret of at least sixteen bytes',
+			storage: memoryStorage(),
+			delay: 0,
+		};
+	}
+
+	function tab(
+		owner: DataOwner,
+		persist: PersistOptions,
+		contracts: Parameters<typeof createReplica>[1]['contracts'] = [item, other],
+	) {
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		const store = createReplica(port2, {
+			transport: unshared,
+			contracts,
+			persist,
+		});
+		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+		return { store, port1, port2 };
+	}
+
+	// Inspect the encrypted cache without writing the probe's access times into it.
+	async function restored(persist: PersistOptions, contract = item) {
+		const offline = createDataStore({
+			persist: { ...persist, storage: { ...persist.storage, async commit() {} } },
+			transport: async () => ({ ok: false, code: 'offline' }),
+		});
+		try {
+			await offline.prefetch(contract, undefined);
+			return offline.read(contract).getSnapshot();
+		} finally {
+			await offline.dispose();
+		}
+	}
+
+	async function saved(persist: PersistOptions, value: TodoItem, contract = item) {
+		await vi.waitFor(async () =>
+			expect(await restored(persist, contract)).toMatchObject({ value, stale: false }),
+		);
+	}
+
+	it('saves a large reply without sending it back after rejecting earlier replies', async () => {
+		const persist = cache();
+		const large = { ...row, title: 'large'.repeat(1000) };
+		let valid = false;
+		const owner = createDataOwner({
+			persist: () => persist,
+			transport: async () => ({ ok: true, value: valid ? large : {} }),
+		});
+		const { store, port2 } = tab(owner, persist);
+		const handle = store.read(item);
+		for (let i = 0; i < 2; i++) {
+			await handle.refresh();
+			expect(handle.getSnapshot().status).toBe('error');
+			await new Promise<void>((resolve) => postHostTask(resolve));
+		}
+
+		valid = true;
+		const sent = vi.spyOn(port2, 'postMessage');
+		await handle.refresh();
+		await store.dispose();
+		await saved(persist, large);
+		// Even all the tab's messages together should be smaller than the title alone.
+		expect(JSON.stringify(sent.mock.calls).length).toBeLessThan(large.title.length);
+	});
+
+	it('saves a shared reply when another window rejects it and closes', async () => {
+		const persist = cache();
+		const checking = Promise.withResolvers<void>(),
+			release = Promise.withResolvers<void>();
+		const accept = read({
+			name: 'item',
+			fresh: Infinity,
+			output: {
+				'~standard': {
+					version: 1 as const,
+					vendor: 'test',
+					async validate(value: unknown) {
+						checking.resolve();
+						await release.promise;
+						return Todo.one['~standard'].validate(value);
+					},
+				},
+			},
+		});
+		const reject = read({ name: 'item', fresh: Infinity, output: schema<TodoItem>(() => false) });
+		const owner = createDataOwner({
+			persist: () => persist,
+			transport: async () => ({ ok: true, value: row }),
+		});
+		const first = tab(owner, persist, [reject, other]).store;
+		const second = tab(owner, persist, [accept, other]).store;
+		const waiting = second.read(accept);
+		await second.prefetch(other, undefined);
+		const loaded = first.prefetch(reject, undefined);
+		await checking.promise;
+		try {
+			await loaded;
+			expect(first.read(reject).getSnapshot().status).toBe('error');
+			await first.dispose();
+		} finally {
+			release.resolve();
+		}
+		await vi.waitFor(() => expect(waiting.getSnapshot().value).toEqual(row));
+		await saved(persist, row, accept);
+	});
+
+	async function peers() {
+		const persist = cache();
+		const reply = { ...row, title: 'reply' };
+		let value = row;
+		const owner = createDataOwner({
+			contracts: [item, other],
+			persist: () => persist,
+			transport: async () => ({ ok: true, value }),
+		});
+		const first = tab(owner, persist).store;
+		const peer = tab(owner, persist);
+		await first.prefetch(item, undefined);
+		await saved(persist, row);
+		await peer.store.prefetch(item, undefined);
+		value = reply;
+		return { first, peer, persist, reply };
+	}
+
+	function whenClosed(port: MessagePort) {
+		return new Promise<void>((resolve) =>
+			port.addEventListener('close', () => resolve(), { once: true }),
+		);
+	}
+
+	it('keeps a newer feed value when a subscriber closes its tab during a delayed reply', async () => {
+		const { first, peer, persist, reply } = await peers();
+		const delayed = Promise.withResolvers<() => void>();
+		vi.spyOn(peer.port1, 'postMessage').mockImplementationOnce((message) => {
+			delayed.resolve(() => peer.port1.postMessage(message));
+		});
+		const closed = whenClosed(peer.port1);
+		const handle = peer.store.read(item);
+		handle.subscribe(() => {
+			if (handle.getSnapshot().value?.title === reply.title) void peer.store.dispose();
+		});
+
+		await first.read(item).refresh();
+		await saved(persist, reply);
+		const latest = { ...row, title: 'from the feed' };
+		receive(first, [{ read: item, input: undefined, value: latest }]);
+		await saved(persist, latest);
+		const deliver = await delayed.promise;
+		deliver();
+		await closed;
+
+		// Wait for a later save so the closing tab's final save has reached disk.
+		await first.publish(other, undefined, row);
+		await saved(persist, row, other);
+		expect((await restored(persist)).value).toEqual(latest);
+	});
+
+	it('keeps a newer feed value when a tab cancels and rejoins the same read', async () => {
+		const persist = cache();
+		const release = Promise.withResolvers<void>();
+		const cancellable = read({ name: 'item', fresh: Infinity, cancel: true, output: Todo.one });
+		const page = read({
+			name: 'page',
+			persist: false,
+			input: schema<number>(Number.isInteger),
+			output: Todo.one,
+		});
+		let loads = 0;
+		const owner = createDataOwner({
+			persist: () => persist,
+			async transport(request, _, preview) {
+				if (request.name === 'item') {
+					loads++;
+					preview?.(row);
+					await release.promise;
+				}
+				return { ok: true, value: row };
+			},
+		});
+		const first = tab(owner, persist, [cancellable, page, other]).store;
+		const peer = tab(owner, persist, [cancellable, page, other]);
+		const loading = first.prefetch(cancellable, undefined);
+		const handle = peer.store.read(cancellable);
+		const stop = handle.subscribe(() => {});
+		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+		stop();
+
+		// Page through enough other reads that the tab forgets asking and can join again.
+		await Promise.all(Array.from({ length: 512 }, (_, i) => peer.store.prefetch(page, i)));
+		const rejoined = peer.store.prefetch(cancellable, undefined);
+		await vi.waitFor(() => expect(handle.getSnapshot().preview).toBe(true));
+		expect(loads).toBe(1);
+
+		const held: unknown[] = [];
+		const delay = vi.spyOn(peer.port1, 'postMessage').mockImplementation((m) => {
+			held.push(m);
+		});
+		release.resolve();
+		await loading;
+		await saved(persist, row);
+		const latest = { ...row, title: 'from the feed' };
+		receive(first, [{ read: cancellable, input: undefined, value: latest }]);
+		await saved(persist, latest);
+		delay.mockRestore();
+		for (const message of held) peer.port1.postMessage(message);
+		await rejoined;
+		expect(handle.getSnapshot()).toMatchObject({ value: row, preview: false });
+		const closed = whenClosed(peer.port1);
+		await peer.store.dispose();
+		await closed;
+
+		await first.publish(other, undefined, row);
+		await saved(persist, row, other);
+		expect((await restored(persist)).value).toEqual(latest);
+	});
+
+	it('reports a subscriber error when releasing a shared reply', async () => {
+		const { first, peer, reply } = await peers();
+		const failure = new Error('subscriber failed');
+		const report = vi.fn();
+		vi.stubGlobal('reportError', report);
+		try {
+			const handle = peer.store.read(item);
+			handle.subscribe(() => {
+				if (handle.getSnapshot().value?.title === reply.title) throw failure;
+			});
+			await first.read(item).refresh();
+			await vi.waitFor(() => expect(report).toHaveBeenCalledExactlyOnceWith(failure));
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+});
 
 describe('octane/data replies validated by the owner', () => {
 	/** A meeting's start, sent as text and validated into whatever `into` makes of it. */
@@ -2166,8 +2411,8 @@ describe('octane/data in a SharedWorker', () => {
 		expect(server.log).toEqual(['list']);
 		await observed(open('grace').read(todos));
 		expect(workers.map((worker) => worker.name)).toEqual([
-			'octane-data:5:ada',
-			'octane-data:5:grace',
+			'octane-data:8:ada',
+			'octane-data:8:grace',
 		]);
 	});
 
@@ -2258,7 +2503,7 @@ describe('octane/data in a SharedWorker', () => {
 		try {
 			expect(sharedOwner('ada')).toBe(port);
 			expect(constructed).toEqual([
-				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:5:ada' }],
+				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:8:ada' }],
 			]);
 			vi.stubGlobal(
 				'SharedWorker',

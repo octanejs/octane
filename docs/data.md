@@ -538,8 +538,10 @@ dependency that shows every edit at once is not built in.
   silent tab's feed subscriptions; its writes keep going.
 - While a replica is fenced, `prefetch` waits for the fence to lift, so a
   suspended reader shows the confirmed value rather than none.
-- The owner protocol version (5) is part of the worker's name, so tabs on
-  another protocol never share an owner.
+- Rebuild the owner and replicas together for worker protocol 8.
+  `sharedOwner` includes the protocol version in the worker name, so older
+  tabs keep their own worker. If you supply ports yourself, connect only
+  owners and replicas that use the same protocol.
 - `createDataOwner({ persist: (account) => PersistOptions })`, which
   `serveDataOwner` passes through, makes the owner the only writer of the
   account's encrypted cache and write journal. A replica with `persist`
@@ -551,13 +553,11 @@ dependency that shows every edit at once is not built in.
 - The cache keeps a read's value from the newest request the owner made for
   it. A reply to an older request that lands later shows in the tab that asked
   for it, and is not saved over the newer value.
-- A read's value crosses to a tab once. Where the owner validated it, or the
-  tab's output validator returns the value it was given, the tab tells the
-  owner it validated and the owner saves its own copy; the tab sends the value back only where its
-  validator returned another representation, the value changed since, or two
-  earlier replies to that read were still waiting to be saved. A read with
-  `persist: false` is never kept by the owner. A view saves its rows as
-  before.
+- The owner usually keeps a copy of a reply until a tab saves it or every
+  recipient releases it. A tab that accepts the same object can then save
+  it without copying it back. The tab sends the value back if it changes or two earlier
+  replies are still waiting to be saved. The owner never keeps a read
+  with `persist: false`. A view saves its rows as before.
 - A durable write in flight to an owner that crashes settles by itself: once
   each tab reconnects, it looks up the receipt of every journaled write it
   shows as uncertain and keeps or rolls back the edit. The owner looks each
