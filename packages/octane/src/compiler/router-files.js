@@ -80,7 +80,8 @@ export function routeTreeSource(files, from) {
 		} else node.path = own.filter((segment) => !segment.startsWith('_')).join('/') || '/';
 		const declared = node.segments.slice(0, isIndex(node) ? -1 : undefined).join('/');
 		node.fullPath = isIndex(node) ? (declared === '' ? '/' : `/${declared}/`) : `/${declared}`;
-		const url = node.segments.filter((segment) => !segment.startsWith('_') && segment !== 'index');
+		const urlSegments = isIndex(node) ? node.segments.slice(0, -1) : node.segments;
+		const url = urlSegments.filter((segment) => !segment.startsWith('_'));
 		node.url = node.path.startsWith('_') ? null : '/' + url.join('/');
 	}
 
