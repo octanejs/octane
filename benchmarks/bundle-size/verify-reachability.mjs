@@ -147,6 +147,20 @@ const EXPECTED_SNAPSHOTS = Object.freeze({
 		transition: 'next',
 		cleaned: true,
 	},
+	'activity-only': {
+		initiallyHidden: true,
+		updatedWhileHidden: true,
+		revealedText: 'v2:1',
+		revealedVisible: true,
+		rehidden: true,
+		cleaned: true,
+	},
+	'activity-transition': {
+		initiallyHidden: true,
+		updatedHidden: true,
+		revealedText: 'v2:2',
+		cleaned: true,
+	},
 	'render-errors': {
 		mountedRows: 3,
 		clearedRows: 0,
