@@ -10,6 +10,7 @@
 export function serializeRouteData(data) {
 	return JSON.stringify({
 		entry: data.entry,
+		router: data.router,
 		exportName: data.exportName ?? null,
 		layout: data.layout ?? null,
 		routeIndex: data.routeIndex,

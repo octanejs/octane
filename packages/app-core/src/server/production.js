@@ -33,6 +33,7 @@ import { handleServerRoute } from './server-route.js';
 import { composeHtmlStream } from './html-stream.js';
 import { serializeRouteData } from './route-data.js';
 import { provideRouteData } from './data-route.js';
+import { loadRouterRoute } from './router-route.js';
 import { beforeBodyEnd, endRoute, failRoute, routeEnding, routeSeedScripts } from '../seeds.js';
 import {
 	applyHydrationNonce,
@@ -62,6 +63,7 @@ import { patch_global_fetch, build_rpc_lookup, is_rpc_request } from '@ripple-ts
 
 export { resolveOctaneConfig } from '../resolve-config.js';
 export { provideRouteData } from './data-route.js';
+export { loadRouterRoute } from './router-route.js';
 
 const HEAD_MARKER = '<!--ssr-head-->';
 const BODY_MARKER = '<!--ssr-body-->';
@@ -149,6 +151,7 @@ function prepareSsrTemplate(html, earlyHydration = false) {
 
 /**
  * @typedef {import('@octanejs/app-core').RenderRoute} RenderRoute
+ * @typedef {import('@octanejs/app-core').RouterRoute} RouterRoute
  * @typedef {import('@octanejs/app-core').Middleware} Middleware
  * @typedef {import('@octanejs/app-core').Context} Context
  */
@@ -158,7 +161,7 @@ function prepareSsrTemplate(html, earlyHydration = false) {
 
 /**
  * @typedef {Object} PreparedRenderRoute
- * @property {number} index
+ * @property {number | undefined} index
  * @property {string | undefined} assetHead
  */
 
@@ -170,13 +173,14 @@ function prepareSsrTemplate(html, earlyHydration = false) {
  * never serve.
  *
  * @param {import('@octanejs/app-core').Route[]} routes
- * @returns {Map<RenderRoute, PreparedRenderRoute>}
+ * @returns {Map<RenderRoute | RouterRoute, PreparedRenderRoute>}
  */
 function prepareRenderRoutes(routes) {
-	/** @type {Map<RenderRoute, PreparedRenderRoute>} */
+	/** @type {Map<RenderRoute | RouterRoute, PreparedRenderRoute>} */
 	const prepared = new Map();
 	let index = 0;
 	for (const route of routes) {
+		if (route.type === 'router') prepared.set(route, { index: undefined, assetHead: undefined });
 		if (route.type !== 'render') continue;
 		// Preserve Array#indexOf semantics if a caller reuses one route object.
 		if (!prepared.has(route)) prepared.set(route, { index, assetHead: undefined });
@@ -279,8 +283,8 @@ function createTemplateSet(template) {
 
 /**
  * @param {ServerManifest} manifest
- * @param {RenderRoute} route
- * @param {string | undefined} entryPath
+ * @param {RenderRoute | RouterRoute} route
+ * @param {string | undefined} entryPath The page module, or a router route's `routes` module
  * @returns {string}
  */
 function prepareRouteAssetHead(manifest, route, entryPath) {
@@ -292,7 +296,7 @@ function prepareRouteAssetHead(manifest, route, entryPath) {
 		const stylesheets = new Set();
 		for (const modulePath of [
 			entryPath,
-			route.layout,
+			route.type === 'render' ? route.layout : undefined,
 			manifest.rootBoundary?.pending ? manifest.rootBoundaryEntries?.pending?.path : undefined,
 			manifest.rootBoundary?.catch ? manifest.rootBoundaryEntries?.catch?.path : undefined,
 		]) {
@@ -414,7 +418,13 @@ export function createHandler(manifest, deps) {
 			});
 		}
 
-		const match = router.match(method, url.pathname);
+		let match;
+		try {
+			match = router.match(method, url.pathname);
+		} catch {
+			// A route parameter with a malformed percent escape cannot be decoded.
+			return new Response('Bad Request', { status: 400 });
+		}
 		if (!match) {
 			// Static assets never reach here (the static layer — the built-in Node
 			// server, or the platform's file serving — runs first); an app with a
@@ -429,16 +439,17 @@ export function createHandler(manifest, deps) {
 			Object.defineProperty(context, 'clientAssets', { value: manifest.clientAssets });
 		const run = async () => {
 			try {
-				if (match.route.type === 'render') {
-					return await runMiddlewareChain(
-						context,
-						globalMiddlewares,
-						match.route.before || [],
-						async () => renderRoute(/** @type {RenderRoute} */ (match.route), context),
-						[],
-					);
+				const route = match.route;
+				if (route.type === 'server') {
+					return await handleServerRoute(route, context, globalMiddlewares);
 				}
-				return await handleServerRoute(match.route, context, globalMiddlewares);
+				return await runMiddlewareChain(
+					context,
+					globalMiddlewares,
+					route.before || [],
+					async () => renderRoute(route, context),
+					[],
+				);
 			} catch (error) {
 				failRoute(context);
 				console.error('[octane] Request error:', error);
@@ -468,42 +479,71 @@ export function createHandler(manifest, deps) {
 	if (fetchCoordinator) fetchCoordinator.handler = handler;
 
 	/**
-	 * Render a RenderRoute — the production twin of dev's `handleRenderRoute`.
+	 * Render a RenderRoute or RouterRoute — the production twin of dev's
+	 * `handleRenderRoute`.
 	 *
-	 * @param {RenderRoute} route
+	 * @param {RenderRoute | RouterRoute} route
 	 * @param {Context} context
 	 * @returns {Promise<Response>}
 	 */
 	async function renderRoute(route, context) {
 		const preparedRoute = preparedRenderRoutes.get(route);
-		const entryPath = get_route_entry_path(route.entry);
-		const exportName = get_route_entry_export_name(route.entry);
-		const PageComponent = entryPath
-			? get_component_export(manifest.components[entryPath] ?? {}, exportName)
-			: null;
-		if (!PageComponent) {
-			throw new Error(`Component not found for route ${route.path}`);
-		}
-
 		// Identical props to dev: `{ params, url }`, url origin-free so the client
 		// re-renders the exact string.
 		const requestUrl = context.url.pathname + context.url.search;
-		const pageProps = { params: context.params, url: requestUrl, state: context.state };
 		const nonce = getContextNonce(context);
-
+		/** @type {string | undefined} */
+		let entryPath;
+		/** @type {string | undefined} */
+		let exportName;
 		let RootComponent;
-		if (route.layout) {
-			const LayoutComponent = get_component_export(manifest.layouts[route.layout] ?? {}, undefined);
-			if (!LayoutComponent) {
-				throw new Error(`No layout component found for ${route.layout}`);
+		let status;
+		let routerHead = '';
+		if (route.type === 'router') {
+			entryPath = route.routes;
+			const routerServer = deps.router;
+			const module = manifest.components[entryPath];
+			if (!routerServer || !module) {
+				throw new Error(`Route module ${entryPath} not found for route ${route.path}`);
 			}
-			RootComponent = createLayoutWrapper(
-				/** @type {any} */ (LayoutComponent),
-				/** @type {any} */ (PageComponent),
-				pageProps,
-			);
+			const loaded = await loadRouterRoute(routerServer, module, route, context, {
+				buildId: clientBuild?.buildId,
+				trustProxy,
+				allowedOrigins: rpcPolicy?.allowedOrigins ?? [],
+			});
+			if (loaded instanceof Response) return loaded;
+			RootComponent = createPropsWrapper(/** @type {any} */ (routerServer.RouterProvider), {
+				router: loaded.router,
+			});
+			status = loaded.status;
+			routerHead = loaded.head;
 		} else {
-			RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			entryPath = get_route_entry_path(route.entry);
+			exportName = get_route_entry_export_name(route.entry);
+			const PageComponent = entryPath
+				? get_component_export(manifest.components[entryPath] ?? {}, exportName)
+				: null;
+			if (!PageComponent) {
+				throw new Error(`Component not found for route ${route.path}`);
+			}
+			const pageProps = { params: context.params, url: requestUrl, state: context.state };
+			if (route.layout) {
+				const LayoutComponent = get_component_export(
+					manifest.layouts[route.layout] ?? {},
+					undefined,
+				);
+				if (!LayoutComponent) {
+					throw new Error(`No layout component found for ${route.layout}`);
+				}
+				RootComponent = createLayoutWrapper(
+					/** @type {any} */ (LayoutComponent),
+					/** @type {any} */ (PageComponent),
+					pageProps,
+				);
+			} else {
+				RootComponent = createPropsWrapper(/** @type {any} */ (PageComponent), pageProps);
+			}
+			status = route.status ?? 200;
 		}
 		RootComponent = createRootBoundaryWrapper(
 			RootComponent,
@@ -524,9 +564,10 @@ export function createHandler(manifest, deps) {
 						documentId: crypto.randomUUID(),
 					};
 		const routeData = serializeRouteData({
-			entry: entryPath,
+			entry: route.type === 'render' ? entryPath : undefined,
+			router: route.type === 'router' ? entryPath : undefined,
 			exportName: exportName ?? null,
-			layout: route.layout ?? null,
+			layout: (route.type === 'render' && route.layout) || null,
 			routeIndex: preparedRoute?.index,
 			params: context.params,
 			url: requestUrl,
@@ -547,12 +588,12 @@ export function createHandler(manifest, deps) {
 			assetHead = prepareRouteAssetHead(manifest, route, entryPath);
 			if (preparedRoute) preparedRoute.assetHead = assetHead;
 		}
-		const headContent = assetHead === '' ? dataScript : assetHead + '\n' + dataScript;
+		const headContent =
+			(assetHead === '' ? dataScript : assetHead + '\n' + dataScript) + routerHead;
 		const templates =
 			route.hydrate === 'islands' ? (islandsTemplate ?? fullTemplate) : fullTemplate;
 		const noncedTemplate = nonce === null ? null : applyHydrationNonce(templates.template, nonce);
 
-		const status = route.status ?? 200;
 		const headers = { 'Content-Type': 'text/html; charset=utf-8' };
 
 		// `headChannel: 'separate'` below: this handler renders the ROUTE into the

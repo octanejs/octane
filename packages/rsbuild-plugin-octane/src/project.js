@@ -162,9 +162,13 @@ export function toProjectModuleId(file, root) {
  * @param {import('@octanejs/app-core').ResolvedOctaneConfig} config
  */
 export function collectClientEntries(config) {
-	const entries = config.router.routes
-		.filter((route) => route.type === 'render')
-		.flatMap((route) => [get_route_entry_path(route.entry), route.layout]);
+	const entries = config.router.routes.flatMap((route) =>
+		route.type === 'render'
+			? [get_route_entry_path(route.entry), route.layout]
+			: route.type === 'router'
+				? [route.routes]
+				: [],
+	);
 	if (config.router.preHydrate) entries.push(config.router.preHydrate);
 	if (config.data) entries.push(config.data);
 	entries.push(
