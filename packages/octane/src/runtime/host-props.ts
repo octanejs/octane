@@ -116,6 +116,20 @@ export function updateTextValue(node: Text, value: string): void {
 	}
 }
 
+/**
+ * Text a render already found different from the DOM, written by its commit
+ * (#2043). A second read could only skip rewriting the same text, which reaches
+ * a MutationObserver and resets a selection inside the node but leaves the DOM
+ * as it was. That needs the DOM to change to this text after render: an edit
+ * outside Octane, or a later pass of the render reverting to the DOM's text.
+ * Compiled text commits the same way (commitSetText).
+ */
+export function writeComparedText(node: Text, value: string): void {
+	if (hiddenTextWriter !== null && hiddenTextWriter(node, value)) return;
+	if (TRANSITION_JOURNAL) journalBag();
+	node.nodeValue = value;
+}
+
 export function setText(node: Text | null, value: any, host?: Node): void {
 	// Unconditional writer: explicit text bindings guard cached raw values inline;
 	// textHoleUpdate and childTextHoleUpdate do the equivalent primitive check

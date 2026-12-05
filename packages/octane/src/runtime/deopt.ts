@@ -82,6 +82,7 @@ import { setEventHandler } from './hydration-presentation.js';
 import { pendingWrites } from './signal-bindings.js';
 import {
 	updateTextValue,
+	writeComparedText,
 	dangerHtmlChildrenError,
 	validateDangerouslySetInnerHTMLValue,
 	HTML_NS,
@@ -1400,7 +1401,11 @@ function queueDeoptOrder(
 	tx.ops.push(apply, order);
 }
 
-/** A committed Text's data, written at commit unless it already shows `data`. */
+/**
+ * A committed Text's data, queued for commit unless render finds it already
+ * shows `data`: the live DOM, or an earlier pass's pending write. Commit then
+ * writes without reading the DOM again (writeComparedText).
+ */
 function queueDeoptText(node: Text, data: string): void {
 	const pending = pendingDeoptOrder(node);
 	if (data !== (pending !== null ? pending.text : node.nodeValue))
@@ -1412,7 +1417,7 @@ function applyDeoptText(order: DeoptOrder): void {
 	// A later pass of this render superseded it.
 	if (node.$$deoptOrder !== order) return;
 	node.$$deoptOrder = undefined;
-	updateTextValue(node, order.text!);
+	writeComparedText(node, order.text!);
 }
 
 function applyDeoptOrder(order: DeoptOrder): void {

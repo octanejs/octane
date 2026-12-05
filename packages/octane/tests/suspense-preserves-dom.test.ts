@@ -297,6 +297,117 @@ describe('Suspense preserves committed host DOM', () => {
 		}
 	});
 
+	// A render compares descriptor text with the live DOM and its commit writes
+	// what that render chose. Whatever happens to the DOM while the render is
+	// held, the accepted render shows its own text on the same Text node.
+	it.each([
+		['urgent', 'no edit', null],
+		['urgent', 'an edit to other text', 'external text'],
+		['urgent', 'an edit to the replacement', 'replacement'],
+		['transition', 'no edit', null],
+		['transition', 'an edit to other text', 'external text'],
+		['transition', 'an edit to the replacement', 'replacement'],
+	] as const)(
+		'applies the newest descriptor text after a held %s update and %s',
+		async (priority, _edit, external) => {
+			const pending = deferred<string>();
+			let value: string | null = 'A';
+			const read = () => {
+				if (value === null) throw pending.promise;
+				return value;
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				const text = label.firstChild!;
+				value = null;
+				const update = () =>
+					root.root.render(DescriptorRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+				flushSync(priority === 'transition' ? () => startTransition(update) : update);
+				expect(text.nodeValue).toBe('original');
+				if (external !== null) text.nodeValue = external;
+
+				value = 'B';
+				await act(() => pending.resolve('ready'));
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe('replacement');
+				expect(label.getAttribute('title')).toBe('replacement');
+				expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:B');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	// The later sibling's render edits the label after the label's render read
+	// it, before the commit writes: the commit still lands the authored text.
+	it.each(['replacement', 'external text'])(
+		'applies descriptor text when the DOM changes to %s between render and commit',
+		(edit) => {
+			let text: Text | null = null;
+			const read = () => {
+				if (text !== null) text.nodeValue = edit;
+				return 'A';
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				text = label.firstChild as Text;
+				const node = text;
+				root.update(DescriptorRootSuspensionAfterSiblingApp, { label: 'replacement', read });
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(node);
+				expect(node.nodeValue).toBe('replacement');
+				expect(label.getAttribute('title')).toBe('replacement');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
+	it.each(['original', 'final'])(
+		'drops a held descriptor text change when an urgent update renders %s',
+		async (finalLabel) => {
+			const pending = deferred<string>();
+			let value: string | null = 'A';
+			const read = () => {
+				if (value === null) throw pending.promise;
+				return value;
+			};
+			const root = mount(DescriptorRootSuspensionAfterSiblingApp, { label: 'original', read });
+			try {
+				const label = root.find('#raw-root-suspension-label');
+				const text = label.firstChild!;
+				value = null;
+				flushSync(() =>
+					startTransition(() =>
+						root.root.render(DescriptorRootSuspensionAfterSiblingApp, {
+							label: 'replacement',
+							read,
+						}),
+					),
+				);
+				expect(text.nodeValue).toBe('original');
+
+				value = 'B';
+				flushSync(() =>
+					root.root.render(DescriptorRootSuspensionAfterSiblingApp, { label: finalLabel, read }),
+				);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe(finalLabel);
+
+				await act(() => pending.resolve('ready'));
+				expect(root.find('#raw-root-suspension-label')).toBe(label);
+				expect(label.firstChild).toBe(text);
+				expect(text.nodeValue).toBe(finalLabel);
+				expect(root.find('#raw-root-suspension-reader').textContent).toBe('resource:B');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
+
 	it('keeps committed siblings when a previously synchronous reader throws its first thenable', async () => {
 		const pending = deferred<string>();
 		let value: string | null = 'A';
