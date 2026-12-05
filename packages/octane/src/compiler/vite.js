@@ -36,6 +36,8 @@ import {
 	formatDataDiagnostic,
 	packageReachesCommonJs,
 	resolveRendererForFile,
+	ROUTE_FILES_DEFAULTS,
+	writeRouteTree,
 } from './bundler.js';
 import {
 	isPlainCssModuleId,
@@ -912,6 +914,13 @@ export function octane(options = {}) {
 		throw new TypeError('octane/compiler/vite: `data` must be a boolean when provided.');
 	}
 	if (
+		options.routes !== undefined &&
+		typeof options.routes !== 'boolean' &&
+		(options.routes === null || typeof options.routes !== 'object' || Array.isArray(options.routes))
+	) {
+		throw new TypeError('octane/compiler/vite: `routes` must be a boolean or { dir?, out? }.');
+	}
+	if (
 		options.textTypes !== undefined &&
 		(options.textTypes === null ||
 			typeof options.textTypes !== 'object' ||
@@ -1127,6 +1136,7 @@ export function octane(options = {}) {
 	const dataClientFile = () =>
 		nodePath.resolve(projectRoot, options.dataClient).replaceAll('\\', '/');
 	let dataProgram = options.data === false ? null : createDataProgram(projectRoot);
+	const routeFiles = options.routes === true ? {} : options.routes || null;
 	let manifestResolved = false;
 	let dataEnabled = null;
 	const dataOptedIn = () => dataProgram !== null && (options.data === true || manifestResolved);
@@ -1349,6 +1359,21 @@ export function octane(options = {}) {
 			}
 		},
 		configureServer(server) {
+			if (routeFiles !== null) {
+				// A new or deleted route file changes the route tree, whose rewrite the
+				// dev server then picks up as an edit.
+				const dir = nodePath.resolve(projectRoot, routeFiles.dir ?? ROUTE_FILES_DEFAULTS.dir);
+				const refresh = (file) => {
+					if (!nodePath.resolve(file).startsWith(dir + nodePath.sep)) return;
+					try {
+						writeRouteTree(projectRoot, routeFiles);
+					} catch (error) {
+						server.config.logger.error(error.message);
+					}
+				};
+				server.watcher.on('add', refresh);
+				server.watcher.on('unlink', refresh);
+			}
 			if (dataProgram !== null) {
 				// A new or deleted contract module changes the manifest's imports.
 				const refresh = (file) => {
@@ -1419,6 +1444,13 @@ export function octane(options = {}) {
 			}
 		},
 		buildStart() {
+			if (routeFiles !== null) {
+				try {
+					writeRouteTree(projectRoot, routeFiles);
+				} catch (error) {
+					this.error(error.message);
+				}
+			}
 			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 			const entry = dataWorkerEntry();
 			if (entry !== null && resolvedConfig?.command === 'build' && emitClientReferenceManifest) {

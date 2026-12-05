@@ -60,6 +60,7 @@ const PLUGIN_OPTION_KEYS = new Set([
 	'dataWorker',
 	'dataClient',
 	'data',
+	'routes',
 ]);
 const LAYER_SPECIALIZATION_KEYS = new Set(['runtime', 'renderers', 'universalRuntime']);
 
@@ -209,6 +210,14 @@ function normalizeOptions(value, plugin) {
 	if (plugin && options.dataClient !== undefined && options.dataWorker !== undefined) {
 		throw new TypeError('@octanejs/rspack-plugin: pass `dataClient` or `dataWorker`, not both.');
 	}
+	if (
+		plugin &&
+		options.routes !== undefined &&
+		typeof options.routes !== 'boolean' &&
+		(options.routes === null || typeof options.routes !== 'object' || Array.isArray(options.routes))
+	) {
+		throw new TypeError('@octanejs/rspack-plugin: `routes` must be a boolean or { dir?, out? }.');
+	}
 	if (plugin && options.dataClient !== undefined && options.data === false) {
 		throw new TypeError(
 			'@octanejs/rspack-plugin: `dataClient` needs the generated `octane/data/manifest`; drop `data: false`.',
@@ -309,6 +318,7 @@ function normalizeOptions(value, plugin) {
 		...(plugin && options.dataWorker !== undefined ? { dataWorker: options.dataWorker } : null),
 		...(plugin && options.dataClient !== undefined ? { dataClient: options.dataClient } : null),
 		...(plugin && options.data !== undefined ? { data: options.data } : null),
+		...(plugin && options.routes !== undefined ? { routes: options.routes } : null),
 		...(plugin && options.cssModuleConstants !== undefined
 			? { cssModuleConstants: options.cssModuleConstants }
 			: null),
