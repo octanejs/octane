@@ -37,7 +37,9 @@ function observe(node, kind) {
 for (const fn of ast.statements) {
 	if (!ts.isFunctionDeclaration(fn) || !fn.body) continue;
 	const name = fn.name?.text;
-	if (!['eventSlot', 'applyDeoptProp', 'applyHostProps'].includes(name)) continue;
+	// setHostProps writes descriptor host props since the runtime redesign (#2103);
+	// applyDeoptProp did before it. applyHostProps writes hostComponent props.
+	if (!['eventSlot', 'applyDeoptProp', 'setHostProps', 'applyHostProps'].includes(name)) continue;
 	function visit(node) {
 		if (name === 'eventSlot') {
 			if (ts.isObjectLiteralExpression(node)) {

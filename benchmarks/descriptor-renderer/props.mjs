@@ -17,13 +17,21 @@ const repo = path.resolve(import.meta.dirname, '../..');
 const runtimePath = path.join(repo, 'packages/octane/src/runtime.ts');
 const runtimeFile = path.resolve(process.argv[2] ?? runtimePath);
 const source = readClientRuntime(runtimeFile);
+const ast = ts.createSourceFile(runtimePath, source, ts.ScriptTarget.Latest, true);
+// Host classes reach setClassAttr since the runtime redesign (#2103) removed
+// setDeoptClass, which only dispatched to setClassAttr or setClassName. A runtime
+// that still declares it (a baseline before #2103) routes its classes through it.
+const classSetter = ast.statements.some(
+	(node) => ts.isFunctionDeclaration(node) && node.name?.text === 'setDeoptClass',
+)
+	? 'setDeoptClass'
+	: 'setClassAttr';
 const setters = {
 	setAttribute: 'attributes',
-	setDeoptClass: 'classes',
+	[classSetter]: 'classes',
 	setEventHandler: 'events',
 	setStyle: 'styles',
 };
-const ast = ts.createSourceFile(runtimePath, source, ts.ScriptTarget.Latest, true);
 const edits = [];
 for (const node of ast.statements) {
 	if (!ts.isFunctionDeclaration(node) || !node.body || !setters[node.name?.text]) continue;
