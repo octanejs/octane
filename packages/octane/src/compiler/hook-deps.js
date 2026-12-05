@@ -1165,8 +1165,16 @@ function identifierUses(ast) {
 // The inline memo tier passes such a dependency to its take and publish calls
 // directly instead of copying it to a temporary first. An import is excluded:
 // its exporter can reassign it while the memo factory runs.
+const stable = (binding) => binding != null && !binding.imported && !binding.reassigned;
+
+function markStableDependencyReads(dependencies) {
+	for (const dependency of dependencies ?? []) {
+		if (!dependency.method && dependency.node.type === 'Identifier' && stable(dependency.binding))
+			dependency.stable = true;
+	}
+}
+
 function markStableMemoDependencies(analysis, inferred) {
-	const stable = (binding) => binding != null && !binding.imported && !binding.reassigned;
 	for (const { call } of analysis.calls) {
 		const name = analysis.callAnnotations.get(call)?._octaneImportedHook;
 		if (name !== 'useMemo' && name !== 'useCallback') continue;
@@ -1181,12 +1189,7 @@ function markStableMemoDependencies(analysis, inferred) {
 			}
 		}
 	}
-	for (const result of inferred.values()) {
-		for (const dependency of result.dependencies ?? []) {
-			if (!dependency.method && dependency.node.type === 'Identifier' && stable(dependency.binding))
-				dependency.stable = true;
-		}
-	}
+	for (const result of inferred.values()) markStableDependencyReads(result.dependencies);
 }
 
 function collectPatternBindings(pattern, scope, into) {
@@ -3025,6 +3028,7 @@ export function analyzeStrongMemoCandidates(ast, options = {}) {
 			})
 		)
 			continue;
+		markStableDependencyReads(dependencies);
 		candidates.set(decl, callback ? 'useCallback' : 'useMemo');
 		candidateDependencies.set(decl, dependencies);
 	}

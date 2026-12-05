@@ -365,6 +365,78 @@ export function useValue(value) { return useMemo(() => value, [value]); }`;
 		expect(memoCalls(ordinary)).toBe(0);
 	});
 
+	it.each(['directive', 'package declaration'])(
+		'lowers explicit memos and declaration caches in a Strong module declared by %s',
+		(declaration) => {
+			const root = mkdtempSync(join(tmpdir(), 'octane-strong-memo-'));
+			try {
+				writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true }));
+				const packageRoot = join(root, 'packages', 'strong-hooks');
+				mkdirSync(join(packageRoot, 'src'), { recursive: true });
+				writeFileSync(
+					join(packageRoot, 'package.json'),
+					JSON.stringify({
+						name: '@example/strong-hooks',
+						dependencies: { octane: '*' },
+						...(declaration === 'directive' ? null : { octane: { strong: ['src'] } }),
+					}),
+				);
+				const source = `${declaration === 'directive' ? "'use strong';\n" : ''}import { useCallback, useEffect, useMemo } from 'octane';
+export function usePair(a: number, b: number, observe: (value: unknown) => void) {
+  const pair = useMemo(() => ({ a, b }), [a, b]);
+  const sum = useCallback(() => pair.a + pair.b, [pair]);
+  const report = () => observe(sum);
+  useEffect(() => report());
+  return { pair, sum };
+}`;
+				const id = join(packageRoot, 'src', 'use-pair.ts');
+				const compiler = createOctaneCompiler({ root });
+				// The memo hooks each compiled call still reaches at runtime, under any alias.
+				const memoHookCalls = (options: { inlineHookMemo?: boolean }) => {
+					const output = compiler.transform(source, id, {
+						environment: 'client',
+						dev: false,
+						...options,
+					});
+					const ast = ts.createSourceFile(id, output!.code, ts.ScriptTarget.Latest, true);
+					const hooks = new Map<string, string>();
+					for (const statement of ast.statements) {
+						if (
+							ts.isImportDeclaration(statement) &&
+							ts.isStringLiteral(statement.moduleSpecifier) &&
+							statement.moduleSpecifier.text === 'octane' &&
+							statement.importClause?.namedBindings &&
+							ts.isNamedImports(statement.importClause.namedBindings)
+						) {
+							for (const element of statement.importClause.namedBindings.elements) {
+								hooks.set(element.name.text, (element.propertyName ?? element.name).text);
+							}
+						}
+					}
+					const calls: string[] = [];
+					function visit(node: ts.Node) {
+						if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+							const hook = hooks.get(node.expression.text);
+							if (hook === 'useMemo' || hook === 'useCallback') calls.push(hook);
+						}
+						ts.forEachChild(node, visit);
+					}
+					visit(ast);
+					return calls;
+				};
+				// The surgical path shows Strong is active: `report` gains a declaration cache.
+				expect(memoHookCalls({ inlineHookMemo: false })).toEqual([
+					'useMemo',
+					'useCallback',
+					'useCallback',
+				]);
+				expect(memoHookCalls({})).toEqual([]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
+
 	it.each([false, true])('preserves manual slots and opt-outs (strong=%s)', (strong) => {
 		const root = mkdtempSync(join(tmpdir(), 'octane-manual-memo-'));
 		try {
