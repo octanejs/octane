@@ -148,9 +148,9 @@ export function isServerExportsRequest(id) {
 	const file = cleanModuleId(id);
 	if (id[file.length] !== '?' || !/\.(?:tsrx|tsx)$/.test(file)) return false;
 	const hash = id.indexOf('#', file.length);
-	return new URLSearchParams(id.slice(file.length + 1, hash === -1 ? id.length : hash)).has(
-		'server',
-	);
+	const query = new URLSearchParams(id.slice(file.length + 1, hash === -1 ? id.length : hash));
+	// A bare flag, as Vite reads `?raw`: `?server=1` is some other query.
+	return query.get('server') === '';
 }
 
 function isPathInside(root, file) {
