@@ -1429,6 +1429,10 @@ export function retainNativeRetryReads(block: Block, reads: NativeReadWitness): 
 	let retry = owner.nativeRetry;
 	if (retry === undefined) {
 		const next = createNativeReadRetry(() => {
+			// The root's own rollback releases the adoption frames it read. Their seeds
+			// stay for the next attempt, which reads the same values: retrying on that
+			// release would only suspend and roll back again, every microtask.
+			if (ROOT_RENDER_ROLLBACK) return;
 			const generation = next.generation;
 			queueMicrotask(() => {
 				if (
