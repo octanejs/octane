@@ -28,8 +28,55 @@ function replaceOnce(source, previous, next) {
 	return source.replace(previous, next);
 }
 
+// Which rollback mechanism the selected runtime has. Before #2043 a root render
+// wrote the DOM and journaled each previous text and attribute value. Since
+// then it queues those writes as commit ops, so a held or dropped render never
+// touches the DOM. The variants below patch one mechanism or the other.
+const journalsDom = /\bJOURNAL_TEXT\b|function journalText\(/.test(runtimeSource);
+const queuesDom = runtimeSource.includes('transaction.ops.push(commitSetText, [node, value]);');
+assert.ok(
+	journalsDom !== queuesDom,
+	'the runtime must either journal DOM values or queue DOM writes as commit ops',
+);
+const suspendSignature =
+	'function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>): boolean {';
+// Reports whether an entry that can drop a render armed the root journal, so
+// each population below is checked rather than assumed. It reads the flag only.
+const rollbackProbe = '\nglobalThis.__rootContractRollback = () => ROOT_ROLLBACK;\n';
+
 function instrument(variant) {
 	let source = runtimeSource;
+	if (queuesDom) {
+		if (variant === 'apply-at-suspend') {
+			// Invalid: land the render's queued DOM writes when it suspends, as a
+			// runtime that wrote during render and had no DOM journal would. Each op
+			// pair is (fn, target), applied as commitRootRenders applies it.
+			source = replaceOnce(
+				source,
+				suspendSignature,
+				`${suspendSignature}
+	{
+		const queued = block.idState.renderOwner?.transaction;
+		if (queued) for (let i = 0; i < queued.ops.length; i += 2) queued.ops[i](queued.ops[i + 1], true);
+	}`,
+			);
+		} else if (variant === 'delayed-journal') {
+			// Invalid: arm the root journal only after the first suspension, the
+			// commit-op analogue of the delayed driver below.
+			source = replaceOnce(
+				source,
+				'if (ROOT_ROLLBACK) enterRootJournal(transaction);',
+				'if (ROOT_ROLLBACK && AUDIT_JOURNAL_ARMED) enterRootJournal(transaction);',
+			);
+			source = replaceOnce(
+				source,
+				suspendSignature,
+				`${suspendSignature}\n\tAUDIT_JOURNAL_ARMED = true;`,
+			);
+			source = 'let AUDIT_JOURNAL_ARMED = false;\n' + source;
+		} else assert.equal(variant, 'native');
+		return source + rollbackProbe;
+	}
 	if (variant === 'native') return source;
 	if (variant === 'delayed-driver') {
 		source = replaceOnce(
@@ -100,8 +147,11 @@ async function bundle(variant, dev) {
 	const source = instrument(variant);
 	const built = await build({
 		stdin: {
+			// The contract covers apps that can drop a render. The fixture module
+			// already arms the root journal at load; keeping `use` states that
+			// rather than relying on which fixture components survive bundling.
 			contents: `export {RawRootSuspensionAfterSiblingApp as App, DescriptorRootSuspensionAfterSiblingApp as DescriptorApp} from ${JSON.stringify(fixtureFile)};
-export {createRoot, flushSync, act} from 'octane';`,
+export {createRoot, flushSync, act, use} from 'octane';`,
 			resolveDir: sourceRoot,
 		},
 		bundle: true,
@@ -236,14 +286,23 @@ async function exercise(path, scenario) {
 		const holdReads = { ...reads };
 		value = 'B';
 		await runtime.act(() => resolvePending('ready'));
-		assert.equal(label.textContent, 'replacement');
-		assert.equal(label.getAttribute('title'), 'replacement');
-		assert.equal(reader.textContent, 'resource:B');
-		assert.equal(container.querySelector('#raw-root-suspension-label'), label);
+		// The retry applies the newest authored values to the same element.
+		const resolved =
+			label.textContent === 'replacement' &&
+			label.getAttribute('title') === 'replacement' &&
+			reader.textContent === 'resource:B' &&
+			container.querySelector('#raw-root-suspension-label') === label;
 		return {
 			held,
 			expected,
 			preserved: JSON.stringify(held) === JSON.stringify(expected),
+			resolved,
+			after: {
+				text: label.textContent,
+				title: label.getAttribute('title'),
+				reader: reader.textContent,
+			},
+			rollback: globalThis.__rootContractRollback?.() ?? null,
 			reads: holdReads,
 		};
 	} finally {
@@ -322,12 +381,23 @@ const results = [];
 const reads = [];
 const nativeArtifact = await bundle('native', false);
 for (const app of ['App', 'DescriptorApp']) reads.push(await exerciseReads(nativeArtifact, app));
-// Since #2043 a root render queues its DOM writes as commit ops, so a held or
-// dropped render leaves the DOM untouched and the journal records no DOM value:
-// the live-read sites the invalid alternatives replace no longer exist. Such a
-// runtime runs every hold scenario unmodified and must preserve each one.
-const journalsDom = /\bJOURNAL_TEXT\b|function journalText\(/.test(runtimeSource);
-const variants = journalsDom ? ['live', 'delayed-driver', 'binding-cache'] : ['native'];
+// A commit-op runtime has no DOM journal for the invalid alternatives above to
+// patch; it gets its own (instrument).
+const variants = journalsDom
+	? ['live', 'delayed-driver', 'binding-cache']
+	: ['native', 'apply-at-suspend', 'delayed-journal'];
+// Valid variants hold the immediately preceding DOM and then resolve; the
+// deliberately invalid ones must fail to, or the audit cannot detect a defect.
+const expectation = (variant, scenario) =>
+	variant === 'live' || variant === 'native'
+		? { preserved: true, resolved: true }
+		: variant === 'binding-cache'
+			? { preserved: scenario === 'first-raw-throw', resolved: true }
+			: variant === 'delayed-driver'
+				? { preserved: false, resolved: true }
+				: variant === 'apply-at-suspend'
+					? { preserved: false, resolved: true }
+					: { preserved: true, resolved: false };
 for (const dev of process.argv.includes('--reads-only') ? [] : [true, false]) {
 	for (const variant of variants) {
 		const artifact = await bundle(variant, dev);
@@ -337,13 +407,19 @@ for (const dev of process.argv.includes('--reads-only') ? [] : [true, false]) {
 				: ['first-raw-throw', 'external-attribute', 'absent-attribute', 'empty-attribute'];
 		for (const scenario of scenarios) {
 			const result = await exercise(artifact, scenario);
-			assert.equal(
-				result.preserved,
-				variant === 'live' ||
-					variant === 'native' ||
-					(variant === 'binding-cache' && scenario === 'first-raw-throw'),
+			const label = `${dev ? 'development' : 'production'} ${variant} ${scenario}`;
+			if (queuesDom) assert.equal(result.rollback, true, `${label}: root journal armed`);
+			assert.deepEqual(
+				{ preserved: result.preserved, resolved: result.resolved },
+				expectation(variant, scenario),
+				label,
 			);
-			results.push({ mode: dev ? 'development' : 'production', variant, scenario, ...result });
+			results.push({
+				mode: dev ? 'development' : 'production',
+				variant,
+				scenario,
+				...result,
+			});
 		}
 	}
 }

@@ -19,9 +19,10 @@ const runtimeFile = path.resolve(
 );
 const runtimePath = path.join(repo, 'packages/octane/src/runtime.ts');
 const runtimeSource = readClientRuntime(runtimeFile);
-// Since #2043 the commit loop sits inside commitRootRenders' try block and a
-// transaction's log stays null until an entry that can drop a render arms the
-// journal. A baseline from before has the unindented loop and always a log.
+// Since #2103 the commit loop sits inside commitRootRenders' try block, and
+// since #2256 a transaction's log stays null until an entry that can drop a
+// render arms the journal. An older baseline has the unindented loop and
+// always a log.
 const commitSite = [
 	'if (transactions.length !== 0) ROOT_RENDER_TRANSACTIONS = [];\n\t\tfor (const transaction of transactions) {',
 	'ROOT_RENDER_TRANSACTIONS = [];\n\tfor (const transaction of transactions) {',
@@ -68,7 +69,7 @@ try {
 	const bundled = await build({
 		stdin: {
 			// Keeping `use` installs the root journal at load, as in any app that can
-			// suspend; without such an entry no root render journals anything.
+			// suspend; without such an entry (#2256) no root render journals anything.
 			contents: compiled + `\nexport {createRoot, flushSync, use} from 'octane';`,
 			resolveDir: repo,
 			loader: 'js',

@@ -61,7 +61,7 @@ export function Row({item, environment}) @{
 }`;
 const compiled = compile(source, 'root-inputs-row.tsrx', { dev: false, hmr: false }).code;
 // Keeping `use` installs the root journal at load, as in any app that can
-// suspend; without such an entry (#2043) no root render journals anything.
+// suspend; without such an entry (#2256) no root render journals anything.
 const adapter = `import {bag1, clone, forBlock, template} from 'octane/internal/client';
 const hostTemplate = template('<section></section>');
 const key = item => item.id;
