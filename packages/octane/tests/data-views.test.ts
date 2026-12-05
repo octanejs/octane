@@ -324,6 +324,36 @@ describe('octane/data views', () => {
 		expect(server.log).toEqual(['patch b0', 'books.library 0+24']);
 	});
 
+	it.each([false, true])(
+		'fills a shortened view from the bundled reply without asking again (refresh pending: %s)',
+		async (pending) => {
+			const server = libraryServer();
+			const transport = vi.fn(server.transport);
+			const store = createDataStore({ transport });
+			const tight = view({
+				name: bookmarks.name,
+				of: Book,
+				where: (book) => book.starred,
+				order: [['title', 'asc']],
+				limit: 3,
+				max: 3,
+			});
+			try {
+				const list = store.read(tight);
+				await ready(list);
+				server.log.length = 0;
+				if (pending) transport.mockImplementationOnce(() => new Promise(() => {}));
+				const refresh = pending ? list.refresh() : undefined;
+				await store.write(renameBlind, { id: 'b0', starred: false });
+				await refresh;
+				await vi.waitFor(() => expect(titles(list)).toEqual(['Book 02', 'Book 04', 'Book 06']));
+				expect(server.log).toEqual(['patch b0', 'books.bookmarks 0+3']);
+			} finally {
+				await store.dispose();
+			}
+		},
+	);
+
 	it('places a new record by its rule and replaces it with the server record on confirm', async () => {
 		const server = libraryServer();
 		const store = createDataStore({ transport: server.transport });

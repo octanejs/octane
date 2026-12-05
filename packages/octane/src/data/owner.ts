@@ -55,10 +55,13 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import {
+	answeredOffer,
+	canReceiveValue,
 	createDataStore,
 	DataRetiredError,
 	entryKey,
 	internals,
+	peerTime,
 	requestTimes,
 	ownerValidated,
 	validatedReplies,
@@ -66,6 +69,7 @@ import {
 	type DataStoreOptions,
 	type Entry,
 	type PersistenceFactory,
+	whenAttemptChanges,
 	withPersistence,
 } from './store.js';
 import {
@@ -122,8 +126,10 @@ type ToOwner =
 			readonly t: 'request';
 			readonly id: number;
 			readonly request: DataRequest;
-			/** A reload: it must not join a request already in flight. */
+			/** A reload must not join a request that may predate it. */
 			readonly fresh: boolean;
+			/** A seed check can join a request the owner started after this one. */
+			readonly after?: number | undefined;
 			/** A write's receipt, which every tab asking for it shares. */
 			readonly receipt: boolean;
 			/** This tab saves the read's value, so the owner keeps its reply to save for it. */
@@ -135,6 +141,7 @@ type ToOwner =
 	| { readonly t: 'unlisten'; readonly id: number }
 	/** A value this tab holds, loaded at `at`, for the others: a seed, or one newer than a seed offered. */
 	| Offer
+	| Recheck
 	| {
 			readonly t: 'settle';
 			readonly op: string;
@@ -150,6 +157,8 @@ type ToOwner =
  */
 interface Offer {
 	readonly t: 'offer';
+	/** For a restored bundle, freshness starts this many milliseconds before at. */
+	readonly validationDelay?: number;
 	readonly name: string;
 	readonly input: unknown;
 	readonly value: unknown;
@@ -159,6 +168,13 @@ interface Offer {
 	 * as it is. Every tab an owner serves runs one build, so another takes it as it came.
 	 */
 	readonly validated?: boolean;
+}
+
+/** The other tab could not answer this offer. Recheck it only if it is still current. */
+interface Recheck {
+	readonly t: 'recheck';
+	readonly key: string;
+	readonly at: number;
 }
 
 /** What an owner sends a replica. */
@@ -216,6 +232,7 @@ type ToReplica =
 	  }
 	/** A value another replica holds, which the owner passes on as it came. */
 	| Offer
+	| (Recheck & { readonly after?: number })
 	/** Another replica sent a write. */
 	| { readonly t: 'write'; readonly op: string; readonly name: string; readonly raw: unknown }
 	/** How a write another replica sent ended: its reply, or uncertain. */
@@ -798,7 +815,7 @@ export function createDataOwner(options: {
 
 	function request(
 		from: OwnerPort,
-		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
+		{ id, request: payload, fresh, after, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
@@ -821,7 +838,9 @@ export function createDataOwner(options: {
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
-		let shared = receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
+		let shared = receipt ? receipts.get(key) : reading.get(key);
+		if (!receipt && fresh && shared && (after === undefined || asked.get(shared)!.at <= after))
+			shared = undefined;
 		if (!shared) {
 			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
 			const asking: Asking = {
@@ -1060,6 +1079,7 @@ export function createDataOwner(options: {
 				} else if (message.t === 'disconnect') disconnect(port);
 				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
 				else if (message.t === 'persist') persist(port, message);
+				else if (message.t === 'recheck') others(port, { ...message, after: lastStart });
 				else if (message.t !== 'hello') others(port, message);
 			};
 			port.addEventListener('message', ({ data }) => {
@@ -1138,6 +1158,7 @@ export function createReplica(
 		}
 	>();
 	const feeds = new Map<number, { push(frame: FeedFrame): void; end(error?: unknown): void }>();
+	let sharedOrder = 0;
 	/** Other tabs' writes this tab shows and has not seen settle. */
 	const followed = new Set<string>();
 	const send = (message: ToOwner) => port?.postMessage(message);
@@ -1147,6 +1168,7 @@ export function createReplica(
 	 * the recent ones; a forgotten key's reload may share an in-flight request.
 	 */
 	const askedFor = new Set<string>();
+	const rechecks = new WeakMap<AbortSignal, { after?: number }>();
 
 	const receiptName = local.persist?.journal?.receipt.name;
 	/** The reads whose values this tab saves as loaded; a view saves its rows, not its reply. */
@@ -1170,6 +1192,7 @@ export function createReplica(
 		fresh: boolean,
 		signal: AbortSignal,
 		preview?: (value: unknown) => void,
+		after?: number,
 	) =>
 		new Promise<DataReply>((resolve, reject) => {
 			if (signal.aborted) return reject(signal.reason);
@@ -1187,7 +1210,11 @@ export function createReplica(
 			);
 			const receipt = request.kind === 'read' && request.name === receiptName;
 			const saves = request.kind === 'read' && saved.has(request.name);
-			send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			if (request.kind === 'write') {
+				const operation = inner.operation(request.operationId!);
+				if (operation) operation.sharedOrder = ++sharedOrder;
+			}
+			send({ t: 'request', id, request, fresh, after, receipt, keep: saves });
 		});
 
 	const transport: Transport = (request, signal, preview) => {
@@ -1199,7 +1226,8 @@ export function createReplica(
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
-		return ask(request, fresh, signal, preview);
+		const check = rechecks.get(signal);
+		return ask(request, fresh || !!check, signal, preview, check?.after);
 	};
 
 	const viaOwner: Listener = (request, signal) => ({
@@ -1473,13 +1501,15 @@ export function createReplica(
 	const identity = contractIdentity(contracts);
 
 	/** Show another replica's write, once its input validates here. */
-	async function follow(op: string, name: string, raw: unknown) {
+	async function follow(op: string, name: string, raw: unknown, order: number) {
 		const write = byName.get(name);
 		if (!write || store.retired) return;
 		const input = await parse(write.input, raw);
 		if (store.retired) return;
 		followed.add(op);
-		inner.follow(inner.operationFor(op, write, input, raw, 'pending'));
+		const operation = inner.operationFor(op, write, input, raw, 'pending');
+		operation.sharedOrder = order;
+		inner.follow(operation);
 	}
 	/** Followed writes in order, so an outcome never overtakes its write. */
 	let following: Promise<unknown> = Promise.resolve();
@@ -1488,7 +1518,7 @@ export function createReplica(
 	};
 
 	/** Settle another replica's write the way it settled. */
-	async function outcome(op: string, reply: DataReply | null) {
+	async function outcome(op: string, reply: DataReply | null, receivedAt: number) {
 		followed.delete(op);
 		const operation = inner.operation(op);
 		if (!operation || store.retired) return;
@@ -1507,7 +1537,7 @@ export function createReplica(
 			} catch {
 				output = undefined;
 			}
-			if (!store.retired) inner.confirm(operation, reply, output);
+			if (!store.retired) inner.confirm(operation, reply, output, receivedAt);
 		}
 	}
 
@@ -1522,32 +1552,56 @@ export function createReplica(
 		offer(entry);
 	});
 
+	const evicted = new WeakMap<Promise<void>, Set<number>>();
+
 	/**
 	 * Take a value another replica holds, if it loaded later than the one held
 	 * here; offer this one back if it loaded later.
 	 */
-	async function offered({ name, input, value, at, validated }: Offer) {
+	async function offered({ name, input, value, at, validated, validationDelay }: Offer) {
 		const key = entryKey(name, input);
-		let entry = inner.wireEntry(key);
-		// A load under way may finish older than the offer: judge the offer once it lands.
-		if (entry?.inflight) {
-			await entry.inflight;
-			entry = inner.wireEntry(key);
-		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
-		if (at < entry.fetchedAt) return offer(entry);
-		let parsed: unknown = value;
-		if (!validated) {
+		const entry = inner.wireEntry(key);
+		if (!entry) return;
+		const seen = sharedOrder;
+		// Check again after either wait. A newer answer may now be ours to offer back.
+		for (;;) {
+			if (store.retired || inner.entries.get(entry.key) !== entry) return;
+			if (!canReceiveValue(entry, at)) {
+				const loading = !!entry.abort;
+				const changed = whenAttemptChanges(entry.inflight!);
+				await changed;
+				// A replacement load answers earlier offers through the owner's broadcast.
+				// If it fails, leave that failure visible instead of taking an older seed.
+				if (loading && entry.abort && at <= hostDateNow()) return;
+				// A tab joining mid-write missed its start and cannot apply its outcome.
+				if (answeredOffer(entry, at, seen)) return;
+				if (!store.retired && !inner.entries.has(entry.key)) {
+					// One eviction wakes every offer. A second notice could split the shared request.
+					let sent = evicted.get(changed);
+					if (!sent) evicted.set(changed, (sent = new Set()));
+					if (!sent.has(at)) send({ t: 'recheck', key, at });
+					sent.add(at);
+				}
+				continue;
+			}
+			if (!entry.hasBase && !entry.inflight) return;
+			// A restored bundle is dated by validation end. Compare like times. An
+			// ordinary seed newer than receipt can still win unless an edit intervened.
+			if (at <= (validationDelay ? entry.peerAt : peerTime(entry))) {
+				if (at < entry.peerAt) return offer(entry);
+				return;
+			}
+			if (validated) break;
 			try {
-				parsed = await parse(entry.read.output, value);
+				value = await parse(entry.read.output, value);
 			} catch {
 				return;
 			}
+			validated = true;
 		}
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= entry.fetchedAt) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
+		if (!inner.rebase(entry, value, false, reload, at, undefined, validationDelay))
+			return offer(entry);
 		inner.finish(reload, [entry], entry.names);
 	}
 
@@ -1564,8 +1618,12 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
-		const older = () => entry!.hasBase && at < entry!.fetchedAt;
-		if (!entry || entry.inflight || store.retired || older()) return;
+		if (!entry) return;
+		const current = () =>
+			!store.retired &&
+			canReceiveValue(entry, at, 'reply') &&
+			(!entry.hasBase || at >= peerTime(entry));
+		if (!current()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -1575,10 +1633,9 @@ export function createReplica(
 			}
 		}
 		// Another value or offer may have landed while this one was validated.
-		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry || older())
-			return;
+		if (inner.entries.get(entry.key) !== entry || !current()) return;
 		const reload = new Set<Entry>();
-		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at), requestedAt);
+		if (!inner.rebase(entry, parsed, false, reload, at, requestedAt)) return;
 		inner.finish(reload, [entry], entry.names);
 	}
 
@@ -1643,13 +1700,26 @@ export function createReplica(
 				case 'offer':
 					void offered(message);
 					break;
-				case 'write':
-					inOrder(() => follow(message.op, message.name, message.raw));
+				case 'recheck': {
+					const entry = inner.entries.get(message.key);
+					if (entry?.hasBase && !entry.inflight && !entry.stale && entry.peerAt === message.at) {
+						askedFor.add(`read\n${message.key}`);
+						// Older owners forward the check unchanged. Ask them for a fresh read.
+						inner.recheck(entry, (signal) => rechecks.set(signal, message));
+					}
 					break;
-				case 'outcome':
+				}
+				case 'write': {
+					const order = ++sharedOrder;
+					inOrder(() => follow(message.op, message.name, message.raw, order));
+					break;
+				}
+				case 'outcome': {
+					const receivedAt = hostDateNow();
 					if (message.validated) trust(message.reply);
-					inOrder(() => outcome(message.op, message.reply));
+					inOrder(() => outcome(message.op, message.reply, receivedAt));
 					break;
+				}
 				case 'settle':
 					inOrder(() => {
 						followed.delete(message.op);

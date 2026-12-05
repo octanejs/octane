@@ -160,6 +160,8 @@ async function deviceHints(): Promise<DeviceHints> {
 export interface Stored {
 	readonly value: unknown;
 	readonly savedAt: number;
+	/** Milliseconds from savedAt to the end of bundled validation, independent of freshness. */
+	readonly validationDelay?: number;
 	readonly stale: boolean;
 	readonly span: unknown;
 	/** The read's tags and the entity names its value holds, which writes mark stale. */
