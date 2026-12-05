@@ -15,5 +15,5 @@
     "allowSyntheticDefaultImports": true
   },
   "include": ["./**/*.test-d.ts", "./**/*.test-d.tsx"],
-  "exclude": ["./exact-optional"]
+  "exclude": ["./exact-optional", "./router-paths"]
 }

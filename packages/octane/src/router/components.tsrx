@@ -20,6 +20,7 @@ import 'octane/signals';
 import type { Resource } from 'octane/signals';
 import type {
 	FetcherState,
+	Href,
 	Match,
 	MatchFrame,
 	NavigateOptions,
@@ -113,7 +114,7 @@ export function Outlet() @{
 }
 
 export interface LinkProps {
-	to: string;
+	to: Href;
 	replace?: boolean;
 	state?: unknown;
 	resetScroll?: boolean;

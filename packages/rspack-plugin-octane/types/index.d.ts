@@ -1,5 +1,6 @@
 import type { Compiler, RspackPluginInstance } from '@rspack/core';
 import type { KnownAttributeSpread, OctaneCssModuleConstants } from 'octane/compiler';
+import type { RouteFilesOptions } from 'octane/compiler/bundler';
 
 export type { OctaneCssModuleConstants } from 'octane/compiler';
 
@@ -200,6 +201,13 @@ export interface OctaneRspackPluginOptions extends OctaneRspackLoaderOptions {
 	 * without it, and `false` turns both off.
 	 */
 	data?: boolean;
+	/**
+	 * octane/router file routes: writes `src/routeTree.gen.ts` from the route
+	 * files under `src/routes` before each build, and watches that directory for
+	 * added and removed files. An object moves either path, resolved from the
+	 * compiler's context.
+	 */
+	routes?: boolean | RouteFilesOptions;
 	/** Build intent for SSR metadata; independent of optimization/HMR settings. */
 	clientBuildMode?: 'production' | 'development';
 	/**

@@ -5,6 +5,7 @@ import type { OctaneNode } from 'octane';
 import type { Resource } from 'octane/signals';
 import type {
 	FetcherState,
+	Href,
 	Match,
 	NavigateOptions,
 	NavigationEvent,
@@ -16,7 +17,7 @@ import type {
 } from './index.ts';
 
 export interface LinkProps {
-	to: string;
+	to: Href;
 	replace?: boolean;
 	state?: unknown;
 	resetScroll?: boolean;

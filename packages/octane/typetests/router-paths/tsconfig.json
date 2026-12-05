@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "jsxImportSource": "octane",
+    "allowImportingTsExtensions": true,
+    "plugins": [{ "name": "@tsrx/typescript-plugin" }]
+  },
+  "include": ["./**/*.ts", "./**/*.tsx", "./**/*.tsrx"],
+  "exclude": []
+}

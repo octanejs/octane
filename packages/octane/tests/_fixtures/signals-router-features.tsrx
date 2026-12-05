@@ -104,6 +104,22 @@ export function Secret() @{
 	<p class="secret">{'secret'}</p>
 }
 
+/** A pathless layout: it wraps its children and adds no path segment. */
+export function AuthLayout() @{
+	<div class="auth">
+		<Outlet />
+	</div>
+}
+
+export function Login() @{
+	<p class="login">{'login'}</p>
+}
+
+/** The component of a file route, imported on demand. */
+export function LazyPage() @{
+	<p class="lazy-page">{'lazy page'}</p>
+}
+
 /** A host that shows its own fallback while the router suspends on entry. */
 export function Hosted(props: { router: import('octane/router').Router }) @{
 	@try {
