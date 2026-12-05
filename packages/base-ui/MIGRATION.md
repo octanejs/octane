@@ -47,6 +47,31 @@ When the element set event handlers, `className`, or `style`, merge them with `m
 
 An element's own `ref` was merged with Base UI's. Pass it to the Base UI component's `ref` instead, or merge it inside the rendered component with `useMergedRefs` from `@octanejs/base-ui-utils/useMergedRefs`. A `ref={[props.ref, myRef]}` array written inside the render function is new on every render, so it detaches and reattaches both refs each time.
 
+## The package is Strong
+
+Every module is declared Strong in `package.json` (`"octane": { "strong": [...] }`). A Strong application can require Strong dependencies without allowing this package:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: { strong: true, strongDependencies: { require: true, allow: [] } },
+};
+```
+
+Collapsible and the Accordion panel use `useTrackedLayoutSnapshot`, which needs the Octane minor that adds it. The peer range names it.
+
+## Toast parts render from their content
+
+`Toast.Title`, `Toast.Description`, and `Toast.Action` render when their content is renderable: their `children`, or else the toast's `title`, `description`, or `actionProps.children`. A `render` function's own children no longer count, because reading them needs `isValidElement`, which Strong mode rejects. A part whose only content came from its `render` function now renders nothing. Give the content to the toast or pass it as `children`:
+
+```tsx
+// Before: rendered even when the toast has no title
+<Toast.Title render={(props) => <h2 {...props}>Saved</h2>} />
+
+// After
+<Toast.Title render={(props) => <h2 {...props} />}>Saved</Toast.Title>
+```
+
 ## `getReactElementRef` is removed
 
 `@octanejs/base-ui-utils/getReactElementRef` is no longer exported. Its only caller was the element form of `render`, and reading a ref off an element needs `isValidElement`, which Strong mode rejects. Pass the ref as a prop instead. Code that still inspects an element reads the ref from its props, where Octane keeps it:

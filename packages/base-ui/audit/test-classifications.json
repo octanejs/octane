@@ -177,6 +177,11 @@
       "reason": "Exercises the Octane server renderer and is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/strong-consumer.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Compiles each entry point in a Strong application that requires Strong dependencies, an Octane build contract that is not counted as React parity."
+    },
+    {
       "path": "packages/base-ui/tests/tabs.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Pins the Tabs selection policy through Octane's Strong rewrite and is not counted as React parity."

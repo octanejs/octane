@@ -103,7 +103,8 @@
         "Host handlers receive native DOM events; text edits use onInput. Refs are ordinary props and class values use Octane composition.",
         "Octane does not replay renders or mount effects in Strict Mode and does not support the React Server Components Flight format.",
         "Base UI style composition accepts object styles, including functions returning objects.",
-        "`render` takes only a function: an element throws and names the function form, which merges an element's props with `mergeProps(props, { ... })`."
+        "`render` takes only a function: an element throws and names the function form, which merges an element's props with `mergeProps(props, { ... })`.",
+        "Toast's Title, Description, and Action render from their content: their children, or the toast's title, description, or action children. A render function's own children do not count."
       ],
       "ssr": "Native SSR/hydration, initial suspended hydration, focus and portal regressions pass, including installed Select/Combobox server form rendering.",
       "verified": "2026-09-06",

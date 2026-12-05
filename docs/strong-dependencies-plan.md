@@ -236,12 +236,18 @@ Where the work is, by files that must change:
 | i18next | redesign | 5 | 0 | 13 | 9 |
 
 The redesign packages are aria, radix, recharts, transition-group, i18next,
-remix-router, select, streamdown, visx, draggable, html-react-parser, base-ui,
+remix-router, select, streamdown, visx, draggable, html-react-parser,
 apollo-client (only its `MockedProvider` test helper), calendar,
 testing-library, waypoint, wouter, and zag, plus the six guard-only packages
 named above. The rest of the element-API work is in plain `.ts` files that
 build descriptors by hand: 489 `createElement` sites in radix's 46 modules,
 for example. Converting them is mechanical but large.
+
+base-ui was in the redesign group when the scan ran and has since left it
+(octanejs/octane#3259). Its `render` takes only a function, its Toast parts
+decide from their content instead of inspecting elements, and it declares
+every module Strong. A Strong application can set `require: true` without
+allowing it.
 
 The 58 packages in the none group are the first candidates for the
 declaration. Most are hook and store bindings (zustand, jotai, tanstack-query,
