@@ -430,10 +430,22 @@ function forBlockImpl<T>(
 			state.emptyBlock = b;
 			renderBlock(b);
 			if (sentinel !== null) {
-				// Its root slots insert where its content lands; its bound is the list's.
-				releaseFrontierSentinel(b, frag!, sentinel, state.end);
-				b.startMarker = state.start;
-				b.endMarker = state.end;
+				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+					const emptyFrag = frag!;
+					const emptySentinel = sentinel;
+					TRANSITION_ROOT_DRIVER.defer(() => {
+						if (b.disposed) return;
+						if (emptySentinel.parentNode === emptyFrag)
+							releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
+						b.startMarker = state.start;
+						b.endMarker = state.end;
+					});
+				} else {
+					// Its root slots insert where its content lands; its bound is the list's.
+					releaseFrontierSentinel(b, frag!, sentinel, state.end);
+					b.startMarker = state.start;
+					b.endMarker = state.end;
+				}
 			}
 		}
 		// Advance the cursor past the whole @for so the next sibling's clone()

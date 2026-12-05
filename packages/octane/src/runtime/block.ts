@@ -47,6 +47,7 @@ import {
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
 	schedulePassiveFlush,
 	COMMIT_WORK,
 	NATIVE_READ_DRIVER,
@@ -754,6 +755,8 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 				if (block.disposed) return;
 			}
 		}
+		const sliceInhibited = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && frontier !== null;
+		if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 		try {
 			if (useSingleRoot) {
 				const d = out as ElementDescriptor;
@@ -807,6 +810,8 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 				dropRootOps(ROOT_RENDER_TRANSACTION!, opsAt, retiredAt);
 			}
 			throw error;
+		} finally {
+			if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(-1);
 		}
 		if (replacedStart !== null) {
 			const incoming = block.slots[0] as any;

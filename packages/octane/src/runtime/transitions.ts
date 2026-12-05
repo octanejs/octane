@@ -28,7 +28,6 @@ import {
 	TRANSITION_FALL_RENDER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	EFFECT_EVENT_INVOCATION_DEPTH,
-	TRANSITION_JOURNAL_DEPTH,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	setSliceState,
@@ -863,6 +862,7 @@ const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
 const SLICE_UNWIND: Array<() => void> = [];
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
+let inhibitedYielded = false;
 let sliceDeadline = 0;
 let sliceChecks = 0;
 
@@ -890,6 +890,7 @@ export function beginTransitionSlice(startedAt: number): number {
 	const now = sliceNow();
 	const start = startedAt === 0 ? now : startedAt;
 	SLICE_UNWIND.length = 0;
+	inhibitedYielded = false;
 	if (now - start >= SLICE_EXPIRATION_MS) {
 		// Prevent starvation under continuous unrelated urgent input on the same root.
 		setSliceState(false, false);
@@ -902,23 +903,86 @@ export function beginTransitionSlice(startedAt: number): number {
 }
 
 export function inhibitSlice(delta: 1 | -1): void {
-	SLICE_INHIBIT += delta;
+	if (delta === 1) {
+		if (SLICE_INHIBIT++ === 0 && SLICE_YIELDED) {
+			inhibitedYielded = true;
+			setSliceState(SLICE_ACTIVE, false);
+		}
+	} else if (--SLICE_INHIBIT === 0 && inhibitedYielded) {
+		inhibitedYielded = false;
+		if (SLICE_ACTIVE) setSliceState(true, true);
+	}
 }
 
 export function checkSliceYield(): boolean {
-	if (!SLICE_ACTIVE) return false;
-	if (SLICE_YIELDED) return true;
 	if (
+		!SLICE_ACTIVE ||
 		SLICE_INHIBIT > 0 ||
-		TRANSITION_JOURNAL_DEPTH > 1 ||
 		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
 	)
 		return false;
+	if (SLICE_YIELDED) return true;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;
 	}
 	return false;
+}
+
+export function sliceUnwindLength(): number {
+	return SLICE_UNWIND.length;
+}
+
+export function wrapSliceBoundary(
+	mark: number,
+	onEnter: (() => void) | null,
+	onExit: (() => void) | null,
+	onDone: (() => void) | null,
+	onThrow: (error: unknown) => void,
+): void {
+	const boundaryWork: Array<() => void> = [];
+	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
+	const resume = (): void => {
+		onEnter?.();
+		try {
+			const baseMark = SLICE_UNWIND.length;
+			let threw = false;
+			try {
+				while (boundaryWork.length !== 0 && !SLICE_YIELDED) {
+					const task = boundaryWork.pop()!;
+					const subMark = SLICE_UNWIND.length;
+					task();
+					while (SLICE_UNWIND.length > subMark) boundaryWork.push(SLICE_UNWIND.pop()!);
+					if (
+						ROOT_RENDER_TRANSACTION !== null &&
+						(ROOT_RENDER_TRANSACTION.aborted || ROOT_RENDER_TRANSACTION.holders !== null)
+					)
+						break;
+				}
+			} catch (error) {
+				threw = true;
+				SLICE_UNWIND.length = baseMark;
+				boundaryWork.length = 0;
+				inhibitSlice(1);
+				try {
+					onThrow(error);
+				} finally {
+					inhibitSlice(-1);
+				}
+			}
+			if (
+				!threw &&
+				(ROOT_RENDER_TRANSACTION === null ||
+					(!ROOT_RENDER_TRANSACTION.aborted && ROOT_RENDER_TRANSACTION.holders === null))
+			) {
+				if (boundaryWork.length !== 0) SLICE_UNWIND.push(resume);
+				else onDone?.();
+			}
+		} finally {
+			onExit?.();
+		}
+	};
+	SLICE_UNWIND.push(resume);
 }
 
 export function deferSliceWork(fn: () => void): void {

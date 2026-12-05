@@ -454,6 +454,21 @@ export function openJournalWindow(): number {
 	return checkpoint;
 }
 
+/** Re-enter a yielded boundary's existing journal window without pushing a duplicate JOURNAL_OPS. */
+export function reenterJournalWindow(
+	checkpoint: number,
+	bagWindow: number,
+	opsCheckpoint: number,
+): void {
+	TRANSITION_JOURNAL_WINDOWS.push(TRANSITION_JOURNAL_CHECKPOINT);
+	TRANSITION_JOURNAL_BAG_WINDOWS.push(TRANSITION_JOURNAL_BAG_WINDOW);
+	OPS_CHECKPOINTS.push(OPS_CHECKPOINT);
+	TRANSITION_JOURNAL_CHECKPOINT = checkpoint;
+	TRANSITION_JOURNAL_BAG_WINDOW = bagWindow;
+	OPS_CHECKPOINT = opsCheckpoint;
+	TRANSITION_JOURNAL_DEPTH++;
+}
+
 /** Close the window openJournalWindow opened (disarmTransitionJournal). */
 export function closeJournalWindow(): void {
 	TRANSITION_JOURNAL_CHECKPOINT = TRANSITION_JOURNAL_WINDOWS.pop()!;

@@ -58,6 +58,7 @@ import {
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
+	SLICE_YIELDED,
 	SCHEDULED_VISIBILITY_DRIVER,
 	ROOT_ERROR_HANDLERS,
 	reportCaughtError,
@@ -88,6 +89,7 @@ import {
 	renderBlock,
 } from './signal-owners.js';
 import { blockSubtreeDisposed } from './refs.js';
+import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	inFlush,
@@ -1191,17 +1193,47 @@ export function errorBlock(
 		const current = state.block;
 		current.body = state.tryBody;
 		current.extra = state.env;
-		try {
-			if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, current, true);
-			else renderBlock(current);
-		} catch (error) {
-			if (
-				isHostContextRequest(error) ||
-				(ROOT_SUSPENSE && isSuspenseException(error)) ||
-				isAdoptionControl(error)
-			)
-				throw error;
-			switchErrorToCatch(state, error, true);
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			SLICE_YIELDED &&
+			(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+		) {
+			const mode = current.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+			const deferred = current.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+			TRANSITION_ROOT_DRIVER.defer(() => {
+				if (state.parentBlock.disposed || state.branch !== 1 || state.block !== current) return;
+				current.pendingMode = mode;
+				current.pendingDeferred = deferred;
+				const mark = sliceUnwindLength();
+				try {
+					renderBlock(current);
+					if (SLICE_YIELDED && sliceUnwindLength() > mark) {
+						wrapSliceBoundary(mark, null, null, null, (error) =>
+							handleErrorBoundaryThrow(state, error),
+						);
+					}
+				} catch (error) {
+					handleErrorBoundaryThrow(state, error);
+				}
+			});
+		} else {
+			const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+			try {
+				if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, current, true);
+				else renderBlock(current);
+				if (
+					TRANSITION_ROOT_DRIVER &&
+					unwindMark >= 0 &&
+					SLICE_YIELDED &&
+					sliceUnwindLength() > unwindMark
+				) {
+					wrapSliceBoundary(unwindMark, null, null, null, (error) =>
+						handleErrorBoundaryThrow(state, error),
+					);
+				}
+			} catch (error) {
+				handleErrorBoundaryThrow(state, error);
+			}
 		}
 	} else mountErrorBoundary(state, hydration);
 	// Hydration: park past the boundary's range, as every slot does, so a
@@ -1263,23 +1295,45 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	else renderErrorBody(state, body, hydration);
 }
 
+function handleErrorBoundaryThrow(state: ErrorSlot, error: unknown): void {
+	if (
+		isHostContextRequest(error) ||
+		(ROOT_SUSPENSE && isSuspenseException(error)) ||
+		isAdoptionControl(error)
+	)
+		throw error;
+	switchErrorToCatch(state, error, true);
+}
+
 function renderErrorBody(
 	state: ErrorSlot,
 	body: Block,
 	hydration: HydrationCapability | null,
 ): void {
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
 		if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, body, true);
 		else renderBlock(body);
-		state.hasResolved = true;
-	} catch (error) {
 		if (
-			isHostContextRequest(error) ||
-			(ROOT_SUSPENSE && isSuspenseException(error)) ||
-			isAdoptionControl(error)
-		)
-			throw error;
-		switchErrorToCatch(state, error, true);
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		) {
+			wrapSliceBoundary(
+				unwindMark,
+				null,
+				null,
+				() => {
+					state.hasResolved = true;
+				},
+				(error) => handleErrorBoundaryThrow(state, error),
+			);
+		} else {
+			state.hasResolved = true;
+		}
+	} catch (error) {
+		handleErrorBoundaryThrow(state, error);
 	}
 }
 
@@ -2171,14 +2225,22 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	}
 	const b = createTryBody(state, bStart, bEnd, armParent);
 	state.block = b;
-	const inhibited = TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
-	if (TRANSITION_ROOT_DRIVER && inhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
 		if (hydration !== null)
 			ensureHydrationSuspense().renderTryBody(hydration, b, state.catchBody !== null);
 		else renderBlock(b);
-		state.hasResolved = true;
-		if (wasPending) recordSuspenseCommit(state);
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		) {
+			wrapMountTrySlice(state, b, adopting, wasPending, unwindMark);
+		} else {
+			state.hasResolved = true;
+			if (wasPending) recordSuspenseCommit(state);
+		}
 	} catch (err) {
 		// §6.3 control signal — bypass the local boundary (see the try-body
 		// re-render catch above); the renderer-region owner handles it.
@@ -2196,9 +2258,39 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 			}
 			switchToCatch(state, err, true);
 		}
-	} finally {
-		if (TRANSITION_ROOT_DRIVER && inhibited) TRANSITION_ROOT_DRIVER.inhibit(-1);
 	}
+}
+
+function wrapMountTrySlice(
+	state: TrySlot,
+	b: Block,
+	adopting: boolean,
+	wasPending: boolean,
+	unwindMark: number,
+): void {
+	wrapSliceBoundary(
+		unwindMark,
+		null,
+		null,
+		() => {
+			state.hasResolved = true;
+			if (wasPending) recordSuspenseCommit(state);
+		},
+		(err) => {
+			if (isHostContextRequest(err) || isAdoptionControl(err)) throw err;
+			if (isSuspenseException(err)) {
+				if (state.propagateSuspense) throw err;
+				handleSuspense(state, err.thenable, b);
+			} else {
+				if (state.tryBlock) {
+					unmountBlock(state.tryBlock, !adopting);
+					state.tryBlock = null;
+					state.block = null;
+				}
+				switchToCatch(state, err, true);
+			}
+		},
+	);
 }
 
 /**
@@ -3314,7 +3406,7 @@ function forwardFallbackSuspension(fallbackBlock: Block, error: unknown): boolea
 	// and retry it. Only an application error tears down a failed fallback.
 	// Unwind active render frames before an outer boundary changes their DOM;
 	// detached retries and finite-timeout fallbacks have no render stack to unwind.
-	if (CURRENT_BLOCK !== null) throw error;
+	if (CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) throw error;
 	// Fallback blocks have no handlers of their own. Start from the block that
 	// actually rendered, so a timeout does not inherit an old transition priority.
 	handleResumeError(fallbackBlock, error);
@@ -3432,7 +3524,7 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 		// rendering into the swept range (stale anchors → NotFoundError, and the
 		// bookkeeping error would REPLACE the original). The rethrow unwinds
 		// them; the outer boundary catches it at its own tryBlock frame.
-		if (CURRENT_BLOCK !== null) {
+		if (CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) {
 			throw err;
 		}
 		// Detached context (resume microtask, effect commit): no render frames
@@ -3513,7 +3605,11 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 		// error must not escape to the render caller: fall through to the
 		// console.error surface below (the boundary's content is already torn
 		// down — no content, no fallback).
-		if (CURRENT_BLOCK !== null && findTryHandler(state.parentBlock) !== null) throw nextError;
+		if (
+			(CURRENT_BLOCK !== null || (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE)) &&
+			findTryHandler(state.parentBlock) !== null
+		)
+			throw nextError;
 		const parent = findTryHandler(state.parentBlock);
 		if (parent !== null) parent(nextError);
 		else console.error('catch body threw, no outer tryBlock:', nextError);

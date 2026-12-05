@@ -1453,10 +1453,14 @@ export function slotHooks(source, id, options) {
 		inferred = annotated.inferred;
 	}
 	const getterCalls = importInfo.importsHook ? collectStateGetterCalls(ast) : new WeakSet();
+	// Strong declaration caches by declarator offset, which annotation preserves.
+	const strongMemos = new Map(
+		[...(strongPlan?.candidates ?? [])].map(([node, hook]) => [
+			node.start,
+			{ hook, dependencies: strongPlan.candidateDependencies.get(node) },
+		]),
+	);
 	if (
-		// Manual Strong modules already reject generated declaration caches above,
-		// so their authored memo calls can keep the existing production lowering.
-		(!strongAnalysis?.enabled || options?.manualSlots === true) &&
 		// The whole-AST memo path does not apply declaration identity edits.
 		!signalLowering.usesSignals &&
 		canPrint &&
@@ -1472,6 +1476,7 @@ export function slotHooks(source, id, options) {
 		const inlined = inlinePlainHookMemos(ast, source, id, {
 			hookLocals: importInfo.locals,
 			manualSlots: options?.manualSlots === true,
+			strongMemos,
 			hookNames:
 				options?.nativeReads === true
 					? new Set([...HOOK_NAMES, ...NATIVE_SIGNAL_HOOK_NAMES])
@@ -1490,12 +1495,7 @@ export function slotHooks(source, id, options) {
 	}
 	const st = {
 		strong: strongAnalysis?.enabled === true,
-		strongMemos: new Map(
-			[...(strongPlan?.candidates ?? [])].map(([node, hook]) => [
-				node.start,
-				{ hook, dependencies: strongPlan.candidateDependencies.get(node) },
-			]),
-		),
+		strongMemos,
 		manualSlots: options?.manualSlots === true,
 		nativeReads: options?.nativeReads === true,
 		domRuntime,
