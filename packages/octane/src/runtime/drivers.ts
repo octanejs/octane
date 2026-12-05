@@ -230,7 +230,6 @@ import {
 	markPassiveEffectsUsed,
 	enableDescriptorHosts,
 	markActivitySlotsUsed,
-	ROOT_SIGNAL_OPTIONS,
 	markRootSignalOptions,
 	markSignalBindingsEnabled,
 } from '../capability-flags.js';
