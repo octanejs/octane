@@ -33,7 +33,8 @@ slot invocation, including empty branches and branch changes.
 
 `branches.mjs` compiles 32 mixed `@if`/`@switch` slots through the public compiler
 and drives public roots and state updates. It counts the three branch-owned
-`activeHydration` call sites after clean tree shaking. The observed build must
+hydration capability reads (`hydrating ? CURSOR : null`, formerly
+`activeHydration()`) after clean tree shaking. The observed build must
 match a separate clean build's output, captures, identities, and effect lifetime.
 The clean minified build owns timing; observer timings are never used.
 

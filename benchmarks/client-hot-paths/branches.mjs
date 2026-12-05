@@ -76,17 +76,25 @@ function observe(code) {
 				result[key] = next;
 			}
 		}
+		// The runtime reads its hydration capability as `hydrating ? CURSOR : null`
+		// (hydration-flag.ts); it replaced the `hydrating ? activeHydration() : null`
+		// call. Count the capability read itself, the conditional's consequent, so a
+		// lookup is still only counted when a hydration pass reaches it.
 		if (
 			branchFunctions.has(current) &&
-			node.type === 'CallExpression' &&
-			node.callee.type === 'Identifier' &&
-			node.callee.name === 'activeHydration'
+			node.type === 'ConditionalExpression' &&
+			node.test.type === 'Identifier' &&
+			node.test.name === 'hydrating' &&
+			node.consequent.type === 'Identifier' &&
+			node.consequent.name === 'CURSOR'
 		) {
 			sites++;
-			return b.sequence([
+			if (result === node) result = { ...node };
+			result.consequent = b.sequence([
 				b.update('++', b.member(b.member(b.id('globalThis'), observer), 'hydrationLookups')),
-				result,
+				result.consequent,
 			]);
+			return result;
 		}
 		return result;
 	}
