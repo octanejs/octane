@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/cli",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"
