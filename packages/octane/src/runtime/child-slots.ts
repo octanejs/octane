@@ -45,6 +45,8 @@ import {
 	HOST_UNCHANGED,
 	ELEMENT_DESCRIPTORS,
 	ROOT_RENDER_ROLLBACK,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
 	bagRecord,
 } from './drivers.js';
 import {
@@ -1304,7 +1306,12 @@ export function childSlot(
 				return;
 			if (state.block.props !== props) journalRootProperty(state.block, 'props', state.block.props);
 			state.block.props = props;
-			renderBlock(state.block);
+			if (
+				!TRANSITION_ROOT_DRIVER ||
+				!SLICE_ACTIVE ||
+				!TRANSITION_ROOT_DRIVER.deferIfYielded(state.block)
+			)
+				renderBlock(state.block);
 			return;
 		}
 		let signalInstanceKey: SignalInstanceKey | undefined;
@@ -1516,7 +1523,11 @@ export function childSlot(
 			// The server may have rendered more in the range, for another value.
 			// (claimRange already settled a host's.)
 			ensureHydrationSlots().renderClaimed(hydration!, b, parentScope, slotKey);
-		} else {
+		} else if (
+			!TRANSITION_ROOT_DRIVER ||
+			!SLICE_ACTIVE ||
+			!TRANSITION_ROOT_DRIVER.deferIfYielded(b)
+		) {
 			renderBlock(b);
 		}
 		// Advance the cursor past this child's adopted range so a following sibling

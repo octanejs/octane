@@ -416,43 +416,11 @@ export abstract class Descriptor<T, H extends SignalHandle<T>> implements OwnerB
 	}
 
 	/**
-	 * A body declares its derived$ and query$ again on every render, so a closure
-	 * that captures one captures a new descriptor each time. It still reads the
-	 * cell the committed closure reads, unless this render presents a redeclared
-	 * definition of that cell through a private view. Compared by identity, every
-	 * such closure would run again on every render, and a result that never
-	 * compares equal (a pending read, a new error or object) would make its
-	 * readers render, and declare it, again without end.
-	 */
-	[SIGNAL_SAME_CAPTURE](committed: unknown, owner: object): boolean {
-		if (
-			this.site === undefined ||
-			!(committed instanceof Descriptor) ||
-			committed.constructor !== this.constructor ||
-			committed.key !== this.key ||
-			committed.site !== this.site ||
-			committed.owner !== this.owner
-		)
-			return false;
-		try {
-			const token = readerOwner(this.owner, owner as OwnerScope);
-			const target = resolveDescriptorOwner(this.site, token) as ScopeImpl;
-			// An alias may have read the cell even if this descriptor did not.
-			// Without a cell, reevaluate the closure: it may still guard this read,
-			// and keeping its old capture would select stale props on first use.
-			if (!target.nodes.has(this.key)) return false;
-			return !isDeclarationView(this.resolvedCell(target, token));
-		} catch {
-			return false;
-		}
-	}
-
-	/**
 	 * `token` is the owner the reader resolved. Only the declaring owner's cell
 	 * belongs to the render that evaluated this declaration; a component that
 	 * received the handle declares its own cell in its own render.
 	 */
-	private resolvedCell(target: OwnerScope, token: SignalOwner): H {
+	protected resolvedCell(target: OwnerScope, token: SignalOwner): H {
 		let cell = this.cells.get(target);
 		if (!cell) {
 			// An accepted view resolves to its canonical cell from now on. A render
@@ -600,6 +568,55 @@ class SignalDescriptor<T> extends Descriptor<T, WritableSignal<T>> implements Wr
 	}
 }
 
+let descriptorSameCaptureInstalled = false;
+
+/**
+ * @internal A body declares derived$ and query$ again on every render, so a
+ * closure capturing any Descriptor (including a SignalDescriptor) compares
+ * cell identity instead of descriptor identity. Installed only when a
+ * redeclarable descriptor is created, so signal$-only bundles omit it.
+ */
+export function installDescriptorSameCapture(): void {
+	if (descriptorSameCaptureInstalled) return;
+	descriptorSameCaptureInstalled = true;
+	(
+		Descriptor.prototype as unknown as {
+			[SIGNAL_SAME_CAPTURE](committed: unknown, owner: object): boolean;
+		}
+	)[SIGNAL_SAME_CAPTURE] = function (
+		this: Descriptor<unknown, SignalHandle<unknown>>,
+		committed: unknown,
+		owner: object,
+	): boolean {
+		if (
+			this.site === undefined ||
+			!(committed instanceof Descriptor) ||
+			committed.constructor !== this.constructor ||
+			committed.key !== this.key ||
+			committed.site !== this.site ||
+			committed.owner !== this.owner
+		)
+			return false;
+		try {
+			const token = readerOwner(this.owner, owner as OwnerScope);
+			const target = resolveDescriptorOwner(this.site, token) as ScopeImpl;
+			// An alias may have read the cell even if this descriptor did not.
+			// Without a cell, reevaluate the closure: it may still guard this read,
+			// and keeping its old capture would select stale props on first use.
+			if (!target.nodes.has(this.key)) return false;
+			return !isDeclarationView(
+				(
+					this as unknown as {
+						resolvedCell(target: OwnerScope, token: SignalOwner): SignalHandle<unknown>;
+					}
+				).resolvedCell(target, token),
+			);
+		} catch {
+			return false;
+		}
+	};
+}
+
 /** @internal Scalar and general derivations share the same public handle. */
 export class DerivedDescriptor<T>
 	extends Descriptor<T, DerivedSignal<T>>
@@ -700,6 +717,7 @@ export function __derivedScalarAt<T>(
 	const explicit = signalOptionsKey(options);
 	site ??= explicit;
 	const key = declarationKey(site, descriptorKey(site, explicit));
+	installDescriptorSameCapture();
 	const sequence = signalDeclarationSequence(site);
 	return new DerivedDescriptor(
 		key,

@@ -7,6 +7,8 @@ export * from '../runtime.js';
 export { isContext } from '../context-identity.js';
 export {
 	__captureHydrationInput,
+	__observeForwardedInputs,
+	__sameForwardedInputs,
 	__hydrationComponentSlot,
 	__registerHydrationInputComponent,
 	__ownedHydrationInputs,

@@ -48,7 +48,9 @@ import {
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
 	schedulePassiveFlush,
+	COMMIT_WORK,
 	NATIVE_READ_DRIVER,
+	NATIVE_READ_PUBLICATIONS,
 	reportCaughtError,
 	reportUncaughtError,
 	ROOT_SIGNAL_OPTIONS,
@@ -1164,7 +1166,11 @@ function unmountBlockInner(block: Block, detachDom: boolean): void {
 					block.startMarker.parentNode !== null));
 		// Depth-first cleanup of all scopes reachable from this block.
 		unmountScope(block, detachDom && !removesOwnDom);
-		if (NATIVE_READ_DRIVER && owner?.current === block) NATIVE_READ_DRIVER.clearDeferredRefs(owner);
+		if (NATIVE_READ_DRIVER && owner?.current === block) {
+			owner.hasNativePublication = false;
+			if (COMMIT_WORK && NATIVE_READ_PUBLICATIONS)
+				NATIVE_READ_PUBLICATIONS.clearDeferredRefs(owner);
+		}
 		if (!detachDom) return;
 		// Remove DOM range.
 		if (block.startMarker && block.endMarker) {

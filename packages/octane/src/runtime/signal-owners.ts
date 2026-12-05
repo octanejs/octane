@@ -7,9 +7,15 @@
 import {
 	TRANSITION_ROOT_DRIVER,
 	NATIVE_READ_DRIVER,
+	NATIVE_READ_PUBLICATIONS,
+	NATIVE_READ_WITNESSES,
+	COMMIT_WORK,
+	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	SIGNAL_BINDINGS_ENABLED,
 	ensureNativeReadDriver,
+	ensureNativeReadPublications,
+	ensureNativeReadWitnesses,
 	ensureHydrationSuspense,
 	ROOT_SIGNAL_OPTIONS,
 	ROOT_RENDER_ROLLBACK,
@@ -23,6 +29,10 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import { BOUNDARY_CLIENT, boundaryIdCount } from '../hydration-protocol.js';
 import { CONTEXT_TAG } from '../runtime-tags.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
+import {
+	nativeReadEnclosingInvocation,
+	nativeReadInvocation,
+} from '../signals/native-read-client.js';
 import { type NativeReadRetry, createNativeReadRetry } from '../signals/native-read-retry.js';
 import {
 	earlySignalValuesEnabled,
@@ -1252,14 +1262,14 @@ export function currentSignalDeclarationStage(
 	const declared =
 		declaring === undefined || !NATIVE_READ_DRIVER
 			? undefined
-			: NATIVE_READ_DRIVER.enclosingInvocation(declaring);
+			: nativeReadEnclosingInvocation(NATIVE_READ_DRIVER, declaring);
 	const capture =
 		declared === undefined ? WIP_CAPTURE : (declared.capture as OffscreenCapture | null);
 	// Outside a render, or in a render that publishes without a capture, a
 	// declaration applies immediately.
 	if (block === null || capture === null || ROOT_RENDER_ROLLBACK) return undefined;
 	const invocation =
-		declared ?? (NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.invocation(block) : undefined);
+		declared ?? (NATIVE_READ_DRIVER ? nativeReadInvocation(NATIVE_READ_DRIVER, block) : undefined);
 	const current = invocation?.invocationData as SignalDeclarationRenderStage | null | undefined;
 	if (current != null && !current.settled && current.capture === capture) return current;
 	const callbacks: Array<(discarded: boolean) => void> = [];
@@ -1311,12 +1321,16 @@ export function acceptNativeCapture(
 	replayRootRefs = false,
 ): boolean {
 	if (!NATIVE_READ_DRIVER) return false;
-	const driver = NATIVE_READ_DRIVER;
-	const native = driver.acceptCapture(capture);
+	const native = NATIVE_READ_DRIVER.acceptCapture(capture);
 	if (owner === undefined) return false;
-	const replays = replayRootRefs && driver.replayDeferredRefs(capture, owner);
-	if (native || replays || driver.hasPublication(owner)) {
-		driver.stampPublication(owner, [
+	if (native) owner.hasNativePublication = true;
+	if (!COMMIT_WORK) return false;
+	const replays =
+		replayRootRefs && REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS
+			? NATIVE_READ_PUBLICATIONS.replayDeferredRefs(capture, owner)
+			: false;
+	if (native || replays || owner.hasNativePublication) {
+		ensureNativeReadPublications().stampPublication(owner, [
 			capture.effects[INSERTION],
 			capture.effects[LAYOUT],
 			capture.effects[PASSIVE],
@@ -1332,8 +1346,8 @@ export function replayNativeUnpublishedRefs(
 	capture: OffscreenCapture,
 	owner: RootRenderOwner,
 ): boolean {
-	const driver = NATIVE_READ_DRIVER!;
-	const pending = driver.deferredRefEntries(owner);
+	const publications = NATIVE_READ_PUBLICATIONS!;
+	const pending = publications.deferredRefEntries(owner);
 	if (pending === undefined || owner.current === null || owner.disposed) return false;
 	const queued = new Set(capture.refs.map((entry) => entry.el));
 	const current: SuspenseRefEntry[] = [];
@@ -1354,7 +1368,8 @@ export function replayNativeUnpublishedRefs(
 		queued.add(entry.el);
 	}
 	for (const [target, receipt] of pending) {
-		if (blockSubtreeDisposed((receipt as RefAttach).block)) driver.forgetUnpublishedRef(target);
+		if (blockSubtreeDisposed((receipt as RefAttach).block))
+			publications.forgetUnpublishedRef(target);
 	}
 	return true;
 }
@@ -1367,9 +1382,9 @@ export function endNativeReadScope(token: number, _completed: boolean): void {
 /** @internal Automatic caches preserve read evidence without changing useMemo. */
 export function beginNativeReadWitness(detached = false): number {
 	return detached
-		? ensureNativeReadDriver().beginWitness(true)
+		? ensureNativeReadWitnesses().beginWitness(true)
 		: NATIVE_READ_DRIVER
-			? NATIVE_READ_DRIVER.beginWitness()
+			? ensureNativeReadWitnesses().beginWitness()
 			: -1;
 }
 
@@ -1378,12 +1393,12 @@ export function finishNativeReadWitness(
 	token: number,
 	completed: boolean,
 ): NativeReadWitness | null {
-	return token < 0 ? null : NATIVE_READ_DRIVER!.finishWitness(token, completed);
+	return token < 0 ? null : NATIVE_READ_WITNESSES!.finishWitness(token, completed);
 }
 
 /** @internal A cache hit reattaches its native dependencies to this attempt. */
 export function replayNativeReadWitness(witness: NativeReadWitness | null | undefined): void {
-	if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.replay(witness);
+	if (NATIVE_READ_WITNESSES) NATIVE_READ_WITNESSES.replay(witness);
 }
 
 export function retainNativeRetryReads(block: Block, reads: NativeReadWitness): void {

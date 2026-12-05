@@ -40156,11 +40156,6 @@
       "fullName": "<Toast.Title /> wires aria-labelledby to a title rendered through the render prop"
     },
     {
-      "id": "runtime:7defa30117950319",
-      "file": "packages/base-ui/tests/upstream/src/toast/utils/isRenderableNode.test.ts",
-      "fullName": "hasRenderableChildren requires an element whose children are renderable"
-    },
-    {
       "id": "runtime:34330bdc0a99b4a0",
       "file": "packages/base-ui/tests/upstream/src/toast/utils/isRenderableNode.test.ts",
       "fullName": "isRenderableNode recurses into arrays"

@@ -38,6 +38,11 @@ import {
 	enableForSlots,
 	CHILD_SLOTS_USED,
 	enableChildSlots,
+	DYNAMIC_HOST_PROPS_USED,
+	markDynamicHostPropsUsed,
+	TRANSITION_ROOT_DRIVER,
+	SLICE_ACTIVE,
+	SLICE_YIELDED,
 } from './drivers.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -122,6 +127,7 @@ import {
 	depsEqual,
 	readListKey,
 	mountItemsLinear,
+	setSliceUpgradeDone,
 	reconcileKeyed,
 	batchClearItems,
 	moveBlockBefore,
@@ -424,6 +430,7 @@ function commitHostComponent(next: any[]): void {
 // target (foreign edits and mutable values included), while the ref is attached once
 // and only re-attached when it changes.
 function applyHostProps(state: HostComponentSlot, props: any, scope: Scope): void {
+	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
 	const el = state.el;
 	const prev = state.props;
 	const compareLive =
@@ -2669,6 +2676,17 @@ export function renderPreparedChildList(
 					if (!adoptByKey.has(key)) adoptByKey.set(key, i);
 				}
 			}
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				SLICE_ACTIVE &&
+				adopt !== null &&
+				!hydrating &&
+				!passthroughList
+			) {
+				setSliceUpgradeDone((finalWraps) =>
+					finishPreparedUpgrade(state, forSlot, parentBlock, domParent, adoptByKey, finalWraps),
+				);
+			}
 			const wraps = mountItemsLinear(
 				parentBlock,
 				forSlot,
@@ -2683,6 +2701,9 @@ export function renderPreparedChildList(
 				adopt !== null ? domParent : null,
 				adoptByKey,
 			);
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+				if ((adopt !== null && !hydrating && !passthroughList) || SLICE_YIELDED) return;
+			}
 			if (adoptByKey !== null && HOST_PLACE_UPGRADED)
 				ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
 					forSlot,
@@ -2721,30 +2742,52 @@ export function renderPreparedChildList(
 		);
 		if (pure && CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.skippedRows(state.forSlot, parentBlock);
 	}
-	// Upgrade adoption: nodes the empty→fill mount didn't consume (old
-	// children whose keys have no new item) are orphans inside the range —
-	// sweep them now.
-	if (state.forSlot.adopt !== null) {
-		const leftovers = state.forSlot.adopt;
-		const consumed = state.forSlot === forSlot ? adoptByKey : null;
-		for (let i = 0; i < leftovers.length; i++) {
-			if (consumed?.get(leftovers[i].key) === -i - 1) continue;
-			const n = leftovers[i].node;
-			if (n.parentNode !== null) {
-				if (ROOT_RENDER_TRANSACTION !== null) {
-					queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
-				} else {
-					if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
-					n.parentNode!.removeChild(n);
-				}
-			}
-		}
-		state.forSlot.adopt = null;
-	}
+	if (state.forSlot.adopt !== null) sweepAdoptedLeftovers(state, forSlot, adoptByKey);
 	if (passthroughList && !hydration!.passthroughRanges) {
 		// Once this list consumed the selected owner, its containing item must
 		// end after the entire list, including its own closing marker.
 		hydration!.node = getNextSibling(state.forSlot.end);
 	}
 	return;
+}
+
+function sweepAdoptedLeftovers(
+	state: ChildSlot,
+	forSlot: ForSlot,
+	adoptByKey: Map<any, number> | null,
+): void {
+	const leftovers = state.forSlot!.adopt!;
+	const consumed = state.forSlot === forSlot ? adoptByKey : null;
+	for (let i = 0; i < leftovers.length; i++) {
+		if (consumed?.get(leftovers[i].key) === -i - 1) continue;
+		const n = leftovers[i].node;
+		if (n.parentNode !== null) {
+			if (ROOT_RENDER_TRANSACTION !== null) {
+				queueRootDeletion(DEOPT_REF_DETACH ? () => DEOPT_REF_DETACH!(n, null) : null, n, n);
+			} else {
+				if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(n, null);
+				n.parentNode!.removeChild(n);
+			}
+		}
+	}
+	state.forSlot!.adopt = null;
+}
+
+function finishPreparedUpgrade(
+	state: ChildSlot,
+	forSlot: ForSlot,
+	parentBlock: Block,
+	domParent: Node,
+	adoptByKey: Map<any, number> | null,
+	wraps: any[] | null,
+): void {
+	if (adoptByKey !== null && HOST_PLACE_UPGRADED)
+		ROOT_RENDER_TRANSACTION!.ops.push(HOST_PLACE_UPGRADED, [
+			forSlot,
+			parentBlock,
+			domParent,
+			wraps,
+		]);
+	if (state.forSlot !== null && state.forSlot.adopt !== null)
+		sweepAdoptedLeftovers(state, forSlot, adoptByKey);
 }

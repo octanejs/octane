@@ -1064,7 +1064,7 @@ export function Panel({ title, children }: { title: string; children: OctaneNode
 
 ### Keep the current screen during a transition
 
-When someone opens the weekly report, they can keep reading the daily report while the new one loads. Wrap the update in a transition and Octane keeps the current UI visible without switching to `@pending`. Octane schedules work at two priorities and runs it without time-slicing. The report still takes just as much work to render, but you get to choose what's on screen in the meantime. Keep typing urgent. If a view is slow to update as the user types, let it lag behind the input with `useDeferredValue`.
+When someone opens the weekly report, they can keep reading the daily report while the new one loads. Wrap the update in a transition and Octane keeps the current UI visible without switching to `@pending`. Octane schedules work at two priorities and cooperatively time-slices transition and deferred renders across components and `@for` lists (~5 ms slices), preempting cleanly if urgent input arrives. The report still takes just as much total work to render, but input stays responsive and you choose what's on screen in the meantime. Keep typing urgent. If a view is slow to update as the user types, let it lag behind the input with `useDeferredValue`.
 
 ```tsrx
 import { useState, useTransition } from 'octane';

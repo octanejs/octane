@@ -1,6 +1,12 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import { createResourceCellWith, signalDeclarationSequence } from './engine.js';
-import { declarationKey, Descriptor, descriptorKey, signalOptionsKey } from './facade.js';
+import {
+	declarationKey,
+	Descriptor,
+	descriptorKey,
+	installDescriptorSameCapture,
+	signalOptionsKey,
+} from './facade.js';
 import { runWithSignalOwner } from './owner-context.js';
 import { initializeResource, query as createQueryRequest } from './requests.js';
 import {
@@ -58,6 +64,7 @@ export function __queryAt<A, T>(
 		) => (selection: A) => import('./types.js').QueryRequest<T>
 	)(key, load as unknown as (selection: A, context: QueryContext) => unknown, options);
 	// A render that declares this site again may capture new values in select.
+	installDescriptorSameCapture();
 	const sequence = signalDeclarationSequence(site);
 	return new QueryDescriptor(
 		key,

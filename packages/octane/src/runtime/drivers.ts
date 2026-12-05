@@ -14,10 +14,13 @@ import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	type NativeReadDriver,
-	type NativeReadRefTracker,
+	type NativeReadPublications,
+	attachClientNativeReadWitnesses,
 	createNativeReadDriver,
+	createNativeReadPublications,
 	createNativeReadRefTracker,
 } from '../signals/native-read-client.js';
+import type { NativeReadWitnessController } from '../signals/native-read-collector.js';
 import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
@@ -110,6 +113,17 @@ import {
 	publishTransitionHookBatch,
 	fallTransitionHook,
 	markTransitionCue,
+	beginTransitionSlice,
+	finishTransitionSlice,
+	resumePausedTransitions,
+	checkSliceYield,
+	deferSliceWork,
+	deferBlockIfYielded,
+	inhibitSlice,
+	hasPausedTransitions,
+	preemptPausedTransition,
+	preemptQueuedPausedTransitions,
+	preemptAllPausedTransitions,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { hideTryContentAndMountPending, findScheduledVisibilityOwner } from './suspense.js';
@@ -308,6 +322,15 @@ export function setAbortedUnmountRoot(root: Scope | null): void {
 export let TRANSITION_TASK_DRIVER: TransitionTaskDriver | null = null;
 export let TRANSITION_ROOT_DRIVER: TransitionRootDriver | null = null;
 export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
+// Time-slicing state for transition host tasks. Only transitions.ts writes
+// these via setSliceState, so bundles without transitions fold every
+// `if (SLICE_ACTIVE)` / `if (SLICE_YIELDED)` guard to false.
+export let SLICE_ACTIVE = false;
+export let SLICE_YIELDED = false;
+export function setSliceState(active: boolean, yielded: boolean): void {
+	SLICE_ACTIVE = active;
+	SLICE_YIELDED = yielded;
+}
 
 interface HostedRefDriver {
 	readonly skipped: RefAttach[] | null;
@@ -509,6 +532,9 @@ export function installPassiveEffectDrivers(): void {
 // Alien graph, consumer maps, callbacks, or per-Scope fields are allocated by
 // the default runtime.
 export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
+let NATIVE_READ_PUBLICATIONS_FACTORY: (() => NativeReadPublications) | null = null;
+export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
+export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
@@ -528,6 +554,12 @@ export let CONTROLLED_RESTORE_DRIVER: {
 	finish: typeof maybeFlushDiscrete;
 	restore: typeof restoreControlledStates;
 } | null = null;
+// Dynamic host prop paths (setHostProps / setAttribute / applyHostProps) can
+// arm the first controlled input inside a native listener after root capture.
+export let DYNAMIC_HOST_PROPS_USED = false;
+export function markDynamicHostPropsUsed(): void {
+	DYNAMIC_HOST_PROPS_USED = true;
+}
 // Install before queued work drains or a submit transition publishes pending status.
 // Keep the call targets stable after installation, including after rollback.
 export let drainControlledSyncs: typeof drainQueuedControlledSyncs = noop;
@@ -847,7 +879,13 @@ export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (!potentialOnly) enableSignalDocument(abi);
 }
 
-let nativeReadRefTracker: NativeReadRefTracker | null = null;
+export function ensureNativeReadPublications(): NativeReadPublications {
+	return (NATIVE_READ_PUBLICATIONS ??= NATIVE_READ_PUBLICATIONS_FACTORY!());
+}
+
+export function ensureNativeReadWitnesses(): NativeReadWitnessController {
+	return (NATIVE_READ_WITNESSES ??= attachClientNativeReadWitnesses(ensureNativeReadDriver()));
+}
 
 export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
@@ -862,6 +900,23 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		upgrade: upgradeTransitionBlock,
 	};
 	registerSignalDeclarationStage(currentSignalDeclarationStage);
+	// Installed through this factory so signal-free esbuild bundles never pull
+	// publication or deferred-ref helpers from acceptNativeCapture/drainRefAttaches.
+	NATIVE_READ_PUBLICATIONS_FACTORY ??= () =>
+		COMMIT_WORK
+			? createNativeReadPublications(() =>
+					REF_ATTACH_DRIVER
+						? createNativeReadRefTracker({
+								replayRefs: (capture, owner) =>
+									replayNativeUnpublishedRefs(
+										capture as OffscreenCapture,
+										owner as RootRenderOwner,
+									),
+								refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
+							})
+						: null,
+				)
+			: null!;
 	NATIVE_READ_DRIVER = createNativeReadDriver({
 		capture: () => WIP_CAPTURE,
 		cleanup: registerHookCleanup,
@@ -869,16 +924,6 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		suspended: (block, reads) => {
 			if (ROOT_SUSPENSE) retainNativeRetryReads(block, reads);
 		},
-		refs: (create) =>
-			REF_ATTACH_DRIVER
-				? create
-					? (nativeReadRefTracker ??= createNativeReadRefTracker({
-							replayRefs: (capture, owner) =>
-								replayNativeUnpublishedRefs(capture as OffscreenCapture, owner as RootRenderOwner),
-							refDisposed: (entry) => blockSubtreeDisposed((entry as RefAttach).block),
-						}))
-					: nativeReadRefTracker
-				: null,
 	});
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__devtoolsSetNativeReadInspector(inspectNativeReadScope);
@@ -887,6 +932,7 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 
 export function ensureTransitionDrivers(): void {
 	if (!TRANSITION_ROOT_DRIVER) {
+		installRootRollback();
 		TRANSITION_ROOT_DRIVER = {
 			fold: foldTransitionUpdate,
 			queue: queueTransitionUpdate,
@@ -902,6 +948,18 @@ export function ensureTransitionDrivers(): void {
 			wake: wakeHeldTransitions,
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
+			drainYielded: false,
+			beginSlice: beginTransitionSlice,
+			finishSlice: finishTransitionSlice,
+			resumePaused: resumePausedTransitions,
+			checkYield: checkSliceYield,
+			defer: deferSliceWork,
+			deferIfYielded: deferBlockIfYielded,
+			inhibit: inhibitSlice,
+			hasPaused: hasPausedTransitions,
+			preempt: preemptPausedTransition,
+			preemptQueued: preemptQueuedPausedTransitions,
+			preemptAll: preemptAllPausedTransitions,
 		};
 		installPendingSignalHost();
 	}
@@ -950,9 +1008,9 @@ export function queueRefAttach(scope: Scope, ref: any, el: Element | FragmentIns
 		op: transaction !== null ? transaction.ops.length : COMMIT_OP,
 	};
 	(WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue).push(entry);
-	if (WIP_CAPTURE === null && NATIVE_READ_DRIVER) {
+	if (WIP_CAPTURE === null && NATIVE_READ_PUBLICATIONS) {
 		const owner = scope.block.idState.renderOwner;
-		if (owner !== undefined) NATIVE_READ_DRIVER.stampQueuedPublication(owner, entry);
+		if (owner !== undefined) NATIVE_READ_PUBLICATIONS.stampQueuedPublication(owner, entry);
 	}
 }
 // Only manual-slot provider invocations install this capability. Ordinary custom

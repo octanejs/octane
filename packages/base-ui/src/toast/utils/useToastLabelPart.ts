@@ -1,10 +1,10 @@
 /** @jsxImportSource octane */
 'use client';
+import { useLayoutEffect } from 'octane';
 import type * as React from 'octane';
 import { useId } from '@octanejs/base-ui-utils/useId';
-import { useIsoLayoutEffect } from '@octanejs/base-ui-utils/useIsoLayoutEffect';
 import { useToastRootContext } from '../root/ToastRootContext';
-import { hasRenderableChildren } from './isRenderableNode';
+import { isRenderableNode } from './isRenderableNode';
 
 /**
  * Shared logic for `Toast.Title` and `Toast.Description`, which only differ by the rendered tag,
@@ -27,18 +27,22 @@ export function useToastLabelPart(
 }
 
 /**
- * Mounts the evaluated label element only when it carries renderable content (so a `render` prop's
- * own children count, while a childless styling-only `render` stays conditional), registering the
+ * Mounts the evaluated label element only when its resolved content is renderable, registering the
  * generated id with the root while the part renders.
  */
 export function useToastLabelElement(
 	element: React.ReactElement | null,
+	content: React.OctaneNode,
 	id: string | undefined,
 	setId: React.Dispatch<React.SetStateAction<string | undefined>>,
 ): React.ReactElement | null {
-	const shouldRender = hasRenderableChildren(element);
+	// OCTANE DIVERGENCE[toast-content-renderability][ordinary:base-ui-toast-content-renderability]:
+	// upstream inspected the evaluated element's children with `isValidElement`, which Strong mode
+	// rejects, so a `render` function's own children also counted. The part now renders when its
+	// resolved content is renderable.
+	const shouldRender = isRenderableNode(content);
 
-	useIsoLayoutEffect(() => {
+	useLayoutEffect(() => {
 		if (!shouldRender) {
 			return undefined;
 		}
@@ -47,7 +51,7 @@ export function useToastLabelElement(
 		return () => {
 			setId((currentId) => (currentId === id ? undefined : currentId));
 		};
-	}, [shouldRender, id, setId]);
+	});
 
 	return shouldRender ? element : null;
 }

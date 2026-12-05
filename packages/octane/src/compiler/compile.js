@@ -1698,6 +1698,8 @@ function requireRuntimeForContext(ctx, name) {
 		name === '__sameHydrationOptionalInput' ||
 		name === '__observeHydrationOptionalInput' ||
 		name === '__captureHydrationInput' ||
+		name === '__observeForwardedInputs' ||
+		name === '__sameForwardedInputs' ||
 		name === '__beginHydrationQueryRead' ||
 		name === '__readHydrationQueryInput' ||
 		name === '__hydrationSignalRevision' ||
@@ -39118,6 +39120,58 @@ function hoistHydrationInputsEqual(ctx, bodies, envNames, origin, componentName)
 	return { name, capture, optional: plan?.optional, query: plan?.query };
 }
 
+// A nested boundary may follow arbitrary setup that exposed the props record.
+// Refine it only when its entire primary forwards direct fields to one child.
+function forwardedHydrationInputs(ctx, bodies, envNames, origin) {
+	if (ctx.mode !== 'client' || ctx._universalRuntimeUnit != null || envNames?.length !== 1)
+		return null;
+	const statements = bodies[0].stmts;
+	if (statements.length !== 1) return null;
+	const child = statements[0].expression ?? statements[0];
+	if (child.type !== 'Element' && child.type !== 'JSXElement') return null;
+	const tag = child.openingElement?.name ?? child.id;
+	if (
+		!isComponentTag(child) ||
+		!ctx.moduleTopLevelBindings.all.has(tag?.name) ||
+		tag.name === envNames[0] ||
+		child.children?.length
+	)
+		return null;
+	const fields = new Set();
+	let firstRead;
+	for (const attr of child.attributes ?? child.openingElement.attributes) {
+		if (attr.type !== 'Attribute' && attr.type !== 'JSXAttribute') return null;
+		if ((attr.name?.name ?? attr.name) === 'key') return null;
+		const raw = attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+		const value = unwrapTsExpr(raw);
+		if (!value || isInvariantLiteral(value)) continue;
+		const name = staticDepMemberName(value);
+		if (name === null || depPathRoot(depPathMember(value))?.name !== envNames[0]) return null;
+		fields.add(name);
+		firstRead ??= value;
+	}
+	if (!fields.size || unionEnv(ctx, bodies.slice(1), ctx.mayHaveHoistedVars)?.length) return null;
+	const plan = allocCompilerName(ctx, '__forwardedFields');
+	ctx.hoistedHelpers.push(
+		inheritOriginLoc(
+			b.const(plan, b.array(Array.from(fields, (field) => b.literal(field)))),
+			origin,
+		),
+	);
+	const observe = b.call(
+		requireRuntimeForContext(ctx, '__observeForwardedInputs'),
+		b.id('__extra'),
+		b.id(tag.name),
+		b.id(plan),
+	);
+	return {
+		name: requireRuntimeForContext(ctx, '__sameForwardedInputs'),
+		primary: mapAst(statements[0], (node) =>
+			node === firstRead ? b.sequence([observe, node]) : null,
+		),
+	};
+}
+
 function tryBodies(node, ctx) {
 	// node.block = try BlockStatement, node.handler = CatchClause (param, resetParam, body),
 	// node.pending = optional BlockStatement (TSRX `pending { ... }`)
@@ -39200,7 +39254,10 @@ function makeTryCall(
 	const catchParams = bodies[2]?.params;
 	const envNames = unionEnv(ctx, bodies, ctx.mayHaveHoistedVars);
 	const hydrationInputsEqual =
-		pendingStmts && hoistHydrationInputsEqual(ctx, bodies, envNames, node, componentName);
+		pendingStmts &&
+		(hoistHydrationInputsEqual(ctx, bodies, envNames, node, componentName) ??
+			forwardedHydrationInputs(ctx, bodies, envNames, node));
+	if (hydrationInputsEqual?.primary) tryStmts = [hydrationInputsEqual.primary];
 	if (hydrationInputsEqual?.optional) {
 		const { propsName, field } = hydrationInputsEqual.optional;
 		const call = b.call(

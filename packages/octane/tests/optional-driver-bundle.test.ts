@@ -278,6 +278,21 @@ const PHASE5D_OPTIONAL_DECLARATIONS = [
 	{ name: 'ACTIVE_WARM_PLANS', source: 'runtime/engine.ts' },
 	{ name: 'isSuspenseException', source: 'runtime/use.ts' },
 ];
+const PHASE5E_OPTIONAL_DECLARATIONS = [
+	{ name: 'frontierRootMount', source: 'runtime/roots.ts' },
+	{ name: 'finishCaptureDispatch', source: 'runtime/events.ts' },
+	{ name: 'createNativeReadPublications', source: 'signals/native-read-client.ts' },
+	{ name: 'nativeReadInvocation', source: 'signals/native-read-client.ts' },
+	{ name: 'nativeReadEnclosingInvocation', source: 'signals/native-read-client.ts' },
+	{ name: 'attachClientNativeReadWitnesses', source: 'signals/native-read-client.ts' },
+	{ name: 'attachNativeReadWitnesses', source: 'signals/native-read-collector.ts' },
+	{ name: 'installDescriptorSameCapture', source: 'signals/facade.ts' },
+	{ name: 'setNodeQueuedAt', source: 'signals/graph.ts' },
+	{ name: 'getNodeWakeup', source: 'signals/graph.ts' },
+	{ name: 'setNodeWakeup', source: 'signals/graph.ts' },
+	{ name: 'setNodeInvalidateAttempt', source: 'signals/graph.ts' },
+	{ name: 'setNodeRetryRequest', source: 'signals/graph.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -310,6 +325,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5B_OPTIONAL_DECLARATIONS,
 		...PHASE5C_OPTIONAL_DECLARATIONS,
 		...PHASE5D_OPTIONAL_DECLARATIONS,
+		...PHASE5E_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -3547,5 +3563,226 @@ export function run(container) {
 		});
 		expect(warmFreeRetained.has('ACTIVE_WARM_PLANS')).toBe(false);
 		expect(warmFreeRetained.has('recordRealWarmMemo')).toBe(false);
+	});
+
+	it('splits native-read publications, witnesses, invocation lookup, and cold ScopedNode accessors, and gates frontierRootMount and capture restore', async () => {
+		// 1. A module-signal counter (no effects, refs, derived$, query$, memo
+		// witnesses, Suspense, or transitions) drops publication tracking, witness
+		// collection, declaration-invocation lookup, Descriptor same-capture, cold
+		// ScopedNode helpers, and frontierRootMount while keeping reactive updates live.
+		const { retained: signalOnlyRetained, chunk: signalOnlyChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function Counter() @{
+	<button onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Counter));
+		const before = container.textContent;
+		flushSync(() => container.querySelector('button').click());
+		return { before, after: container.textContent };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(signalOnlyChunk)).toEqual({ before: '1', after: '2' });
+		for (const name of [
+			'frontierRootMount',
+			'createNativeReadPublications',
+			'nativeReadInvocation',
+			'nativeReadEnclosingInvocation',
+			'attachClientNativeReadWitnesses',
+			'attachNativeReadWitnesses',
+			'installDescriptorSameCapture',
+			'setNodeQueuedAt',
+			'getNodeWakeup',
+			'setNodeWakeup',
+			'setNodeInvalidateAttempt',
+			'setNodeRetryRequest',
+		]) {
+			expect(signalOnlyRetained.has(name), `signal$-only app should drop ${name}`).toBe(false);
+		}
+
+		// 2. A signal app with derived$, useMemo witness, useEffect, and useRef
+		// retains and exercises publications, witnesses, same-capture, and
+		// declaration-invocation lookup end to end.
+		const { retained: fullSignalRetained, chunk: fullSignalChunk } = await buildApp(
+			`import { createRoot, flushSync, useEffect, useMemo, useRef, useState } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const events = [];
+function FullSignal() @{
+	const [factor, setFactor] = useState(2);
+	const count$ = signal$(3);
+	const scaled$ = derived$(() => count$.get() * factor);
+	const label = useMemo(() => 'v=' + scaled$.get());
+	const ref = useRef(null);
+	useEffect(() => {
+		events.push('effect:' + (ref.current?.tagName ?? 'none') + ':' + label);
+		return () => events.push('cleanup:' + label);
+	}, [label]);
+	<div>
+		<span ref={ref}>{label as string}</span>
+		<button id="sig" onClick={() => count$.set(count$.get() + 1)}>{'sig'}</button>
+		<button id="fac" onClick={() => setFactor((v) => v + 1)}>{'fac'}</button>
+	</div>
+}
+export async function run(container) {
+	events.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(FullSignal));
+		await Promise.resolve();
+		const first = container.querySelector('span')?.textContent;
+		flushSync(() => container.querySelector('#sig').click());
+		await Promise.resolve();
+		const second = container.querySelector('span')?.textContent;
+		flushSync(() => container.querySelector('#fac').click());
+		await new Promise((r) => setTimeout(r, 20));
+		const third = container.querySelector('span')?.textContent;
+		return { first, second, third, events: [...events] };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(fullSignalChunk)).toEqual({
+			first: 'v=6',
+			second: 'v=8',
+			third: 'v=12',
+			events: [
+				'effect:SPAN:v=6',
+				'cleanup:v=6',
+				'effect:SPAN:v=8',
+				'cleanup:v=8',
+				'effect:SPAN:v=12',
+			],
+		});
+		for (const name of [
+			'createNativeReadPublications',
+			'attachNativeReadWitnesses',
+			'installDescriptorSameCapture',
+			'nativeReadInvocation',
+		]) {
+			expect(fullSignalRetained.has(name), `full signal app should retain ${name}`).toBe(true);
+		}
+
+		// 3. A capture-handler app without controlled inputs runs capture+bubble in
+		// order while dropping finishCaptureDispatch; a transition initial mount
+		// retains frontierRootMount and commits its root cleanly.
+		const { retained: captureRetained, chunk: captureChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+const order = [];
+function App() @{
+	<div onClickCapture={() => order.push('capture')} onClick={() => order.push('bubble')}>
+		<button>{'tap'}</button>
+	</div>
+}
+export function run(container) {
+	order.length = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		container.querySelector('button').click();
+		return [...order];
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(captureChunk)).toEqual(['capture', 'bubble']);
+		expect(captureRetained.has('finishCaptureDispatch')).toBe(false);
+		expect(captureRetained.has('frontierRootMount')).toBe(false);
+
+		const { retained: transitionRetained, chunk: transitionChunk } = await buildApp(
+			`import { createRoot, startTransition } from 'octane';
+function App() @{
+	<p>{'transition-root'}</p>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		startTransition(() => root.render(App));
+		await Promise.resolve();
+		await new Promise((r) => setTimeout(r, 20));
+		return container.textContent;
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(transitionChunk)).toBe('transition-root');
+		expect(transitionRetained.has('frontierRootMount')).toBe(true);
+
+		// 4. Writable-only signal$ (derivedRefresh === null) inside startTransition
+		// releases pending ScopedNode shadows without corrupting the observer queue,
+		// and preserves root native publication tracking across a render before
+		// COMMIT_WORK activates.
+		const { chunk: pendingWritableChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, useEffect, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const count$ = signal$(1);
+const log = [];
+let lateRenders = 0;
+function LateEffect() @{
+	const rev = ++lateRenders;
+	useEffect(() => {
+		log.push('effect:' + rev);
+	}, []);
+	<em>{'late'}</em>
+}
+function Toggle() @{
+	const [show, setShow] = useState(false);
+	<div>
+		<button id="show" onClick={() => setShow(true)}>{'show'}</button>
+		@if (show) {
+			<LateEffect />
+		}
+	</div>
+}
+function App() @{
+	<div>
+		<span id="val">{String(count$.get()) as string}</span>
+		<Toggle />
+	</div>
+}
+export async function run(container) {
+	log.length = 0;
+	lateRenders = 0;
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const initial = container.querySelector('#val')?.textContent;
+		startTransition(() => {
+			count$.set(2);
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		const afterTransition = container.querySelector('#val')?.textContent;
+		flushSync(() => container.querySelector('#show').click());
+		// Advance the root generation before passive effects flush so the stamped
+		// publication rejects the stale effect and re-renders LateEffect.
+		count$.set(3);
+		root.render(App);
+		await new Promise((r) => setTimeout(r, 30));
+		return {
+			initial,
+			afterTransition,
+			afterSync: container.querySelector('#val')?.textContent,
+			log: [...log],
+		};
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(pendingWritableChunk)).toEqual({
+			initial: '1',
+			afterTransition: '2',
+			afterSync: '3',
+			log: ['effect:2'],
+		});
 	});
 });

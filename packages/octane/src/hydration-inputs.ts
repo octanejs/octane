@@ -14,6 +14,8 @@ type HydrationInputPlan = readonly [methodCount: number, ...required: string[]];
 let hydrationInputComponents: WeakMap<object, HydrationInputPlan> | undefined;
 let currentHydrationProps: object | null = null;
 let currentHydrationPlan: HydrationInputPlan | null = null;
+// A streamed primary can reach its first field read after the writer returns.
+let materializedProps: WeakSet<object> | undefined;
 
 const UNSAFE_OPTIONAL_INPUT = /* @__PURE__ */ Symbol();
 const ABSENT_OPTIONAL_INPUT = /* @__PURE__ */ Symbol();
@@ -43,6 +45,7 @@ export function __hydrationComponentSlot(
 ): void {
 	let plan = localPlan;
 	if (hydrating || pendingInitialHydrations > 0) {
+		(materializedProps ??= new WeakSet()).add(props);
 		if (plan === undefined) {
 			plan = hydrationInputComponents?.get(component as object);
 			if (plan !== undefined) {
@@ -158,18 +161,66 @@ export function __sameHydrationInput(
 	return !method || isHydrationArrow(left.value);
 }
 
-function optionalInputValue(props: object, name: string): unknown {
+// null records a declined first read. A retry cannot establish its value retroactively.
+let forwardedInputs: WeakMap<object, unknown[] | null> | undefined;
+
+/** @internal Snapshot the first invocation, then validate it immediately before every retry. */
+export function __observeForwardedInputs(
+	env: object[],
+	component: unknown,
+	fields: string[],
+): void {
+	if (!hydrating) return;
+	const props = env[0]!;
+	if (!materializedProps?.has(props)) return;
+	const snapshots = (forwardedInputs ??= new WeakMap());
+	const previous = snapshots.get(env);
+	if (previous === null) return;
+	if (previous && previous[0] !== component) throw INITIAL_ADOPTION_INPUT_CHANGED;
+	const inputs = previous ?? [component];
+	for (let index = 0; index < fields.length; index++) {
+		const value = dataInputValue(props, fields[index]!);
+		const input = value === ABSENT_OPTIONAL_INPUT ? undefined : value;
+		if (previous) {
+			if (!Object.is(previous[index + 1], input)) throw INITIAL_ADOPTION_INPUT_CHANGED;
+		} else {
+			if (value === UNSAFE_OPTIONAL_INPUT) {
+				snapshots.set(env, null);
+				return;
+			}
+			inputs.push(input);
+		}
+	}
+	if (!previous) snapshots.set(env, inputs);
+}
+
+/** @internal Pass the snapshot to a trusted receiver for validation at the child invocation. */
+export function __sameForwardedInputs(previous: object[], next: object[]): boolean {
+	const inputs = forwardedInputs?.get(previous);
+	if (!Object.is(previous[0], next[0]) && (!inputs || !materializedProps?.has(next[0]!)))
+		return false;
+	if (inputs !== undefined) forwardedInputs!.set(next, inputs);
+	return true;
+}
+
+function dataInputValue(props: object, name: string): unknown {
 	const descriptor = Object.getOwnPropertyDescriptor(props, name);
 	if (descriptor !== undefined) {
 		if (!hasOwnProp.call(descriptor, 'value')) return UNSAFE_OPTIONAL_INPUT;
-		const value = descriptor.value;
-		return value == null || isHydrationArrow(value) ? value : UNSAFE_OPTIONAL_INPUT;
+		return descriptor.value;
 	}
 	const prototype = Object.getPrototypeOf(props);
 	return prototype === null ||
 		(prototype === Object.prototype &&
 			Object.getOwnPropertyDescriptor(prototype, name) === undefined)
 		? ABSENT_OPTIONAL_INPUT
+		: UNSAFE_OPTIONAL_INPUT;
+}
+
+function optionalInputValue(props: object, name: string): unknown {
+	const value = dataInputValue(props, name);
+	return value === ABSENT_OPTIONAL_INPUT || value == null || isHydrationArrow(value)
+		? value
 		: UNSAFE_OPTIONAL_INPUT;
 }
 

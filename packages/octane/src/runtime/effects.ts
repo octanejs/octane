@@ -56,7 +56,7 @@ import {
 	EFFECT_EVENT_UPDATES_USED,
 	EFFECT_EVENT_ACTIONS_USED,
 	CONTROLLED_SYNCS_USED,
-	NATIVE_READ_DRIVER,
+	NATIVE_READ_PUBLICATIONS,
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	RENDERER_REGION_OWNER_COUNT,
@@ -276,7 +276,7 @@ export function drainQueuedEffectEventUpdates(): void {
 		const block = entry.block;
 		if (
 			!entry.cell.active ||
-			(NATIVE_READ_DRIVER && !NATIVE_READ_DRIVER.publicationCurrent(entry)) ||
+			(NATIVE_READ_PUBLICATIONS && !NATIVE_READ_PUBLICATIONS.publicationCurrent(entry)) ||
 			blockSubtreeDisposed(block)
 		)
 			continue;
@@ -434,7 +434,7 @@ function fireCurrentEffectCleanup(e: PendingEffect, slot: EffectSlot): void {
 }
 
 export function nativeEffectPublicationCurrent(entry: PendingEffect, slot: EffectSlot): boolean {
-	if (!NATIVE_READ_DRIVER || NATIVE_READ_DRIVER.publicationCurrent(entry)) return true;
+	if (!NATIVE_READ_PUBLICATIONS || NATIVE_READ_PUBLICATIONS.publicationCurrent(entry)) return true;
 	// A skipped setup still belongs to the next render, even with an unchanged
 	// explicit dependency array or a memoized parent. Preserve any connected
 	// cleanup until that render decides whether the call site remains present.

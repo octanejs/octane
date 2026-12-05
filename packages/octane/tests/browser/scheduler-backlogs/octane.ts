@@ -6,6 +6,7 @@ import {
 	startTransition,
 	useState,
 	useActionState,
+	useTransition,
 	useLayoutEffect,
 	useEffect,
 	memo,
@@ -27,6 +28,7 @@ import {
 import { registerIndependentHydrationIsland } from '../../../src/hydration/independent-island.js';
 import { createIndependentHydrateManifest } from '../../../src/independent-hydration-protocol.js';
 import {
+	EXPECTED_INPUT,
 	buffered,
 	cold,
 	blocked,
@@ -203,6 +205,38 @@ const Slow = memo(function Slow({ value }: { value: number }) {
 	useEffect(effect, null, Symbol.for('effect'));
 	return h('output', { id: 'result' }, String(value));
 });
+function SlowRow({ index, label }: { index: number; label: string }) {
+	burn(workMs);
+	return h('li', null, `${label}:${index}`);
+}
+const SlowDeferredList = memo(function SlowDeferredList({ value }: { value: number }) {
+	useLayoutEffect(
+		() => {
+			if (value) {
+				observe(value);
+				completeSource();
+			}
+			commit(value);
+		},
+		null,
+		layoutSlot,
+	);
+	useEffect(effect, null, Symbol.for('effect'));
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, String(value)),
+		h(
+			'ul',
+			{ id: 'rows' },
+			value
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: String(value) }),
+					)
+				: null,
+		),
+	);
+});
 function Deferred() {
 	const [value, setValue] = useState(0, Symbol.for('value'));
 	const deferred = useDeferredValue(value, Symbol.for('deferred'));
@@ -214,7 +248,66 @@ function Deferred() {
 				void (cold ? task() : Promise.resolve()).then(() => setValue(count));
 			},
 		}),
-		h(Slow, { value: deferred }),
+		scenario === 'deferred-list'
+			? h(SlowDeferredList, { value: deferred })
+			: h(Slow, { value: deferred }),
+	);
+}
+const SlowQueryList = memo(function SlowQueryList({ query }: { query: string }) {
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, query ? String(count) : '0'),
+		h('output', { id: 'query-output' }, query),
+		h(
+			'ul',
+			{ id: 'rows' },
+			query
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: query }),
+					)
+				: null,
+		),
+	);
+});
+let observedTransitionFinal = false;
+function TransitionList() {
+	const [draft, setDraft] = useState('', draftSlot);
+	const [query, setQuery] = useState('', Symbol.for('query'));
+	const [isPending, start] = useTransition(Symbol.for('transition'));
+	useLayoutEffect(
+		() => {
+			const complete = query === EXPECTED_INPUT && !isPending;
+			if (complete && !observedTransitionFinal) {
+				observedTransitionFinal = true;
+				observe(count);
+				completeSource();
+			}
+			commit(query ? count : 0, isPending, complete);
+		},
+		null,
+		layoutSlot,
+	);
+	useEffect(effect, null, Symbol.for('effect'));
+	return h(
+		'main',
+		null,
+		h(
+			'section',
+			null,
+			h('input', {
+				id: 'draft',
+				value: draft,
+				onInput: (event: Event) => {
+					const next = input(event, () => {});
+					setDraft(next);
+					start(() => setQuery(next));
+				},
+			}),
+			h('output', { id: 'draft-output' }, draft),
+		),
+		h('span', { id: 'pending' }, String(isPending)),
+		h(SlowQueryList, { query }),
 	);
 }
 const payloadBytes = Number(new URL(location.href).searchParams.get('payloadBytes') ?? 0);
@@ -344,15 +437,17 @@ disposals.push(() => root.unmount());
 root.render(
 	scenario === 'actions'
 		? h(Actions, null)
-		: scenario === 'deferred'
+		: scenario === 'deferred' || scenario === 'deferred-list'
 			? h(Deferred, null)
-			: h(
-					'main',
-					null,
-					h(Draft, { start: release }),
-					...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
-					...(['rpc', 'renderer'].includes(scenario) ? [h('output', { id: 'result' }, '0')] : []),
-				),
+			: scenario === 'transition-list'
+				? h(TransitionList, null)
+				: h(
+						'main',
+						null,
+						h(Draft, { start: release }),
+						...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
+						...(['rpc', 'renderer'].includes(scenario) ? [h('output', { id: 'result' }, '0')] : []),
+					),
 );
 if (manyRoots)
 	for (let index = 0; index < readers.length; index++) {
