@@ -60,6 +60,7 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `const [value] = useState(initial)` | `const value = useInitialValue(initial)` (`initial-value`) | `OCTANE_STRONG_READ_ONLY_STATE` |
 | `if (ref.current === null) ref.current = create()` | `const ref = useLazyRef(() => create())` (`lazy-ref`) | `OCTANE_STRONG_RENDER_REF_READ`, `OCTANE_STRONG_RENDER_REF_WRITE` |
 | `useLayoutEffect(() => setWidth(el.current.offsetWidth))` | `const width = useLayoutSnapshot(() => el.current?.offsetWidth ?? 0, { initial: 0 })` (`layout-measurement`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
+| `useLayoutEffect(() => setLeft(tabFor(selected).offsetLeft), [selected])` | `const left = useTrackedLayoutSnapshot(() => tabFor(selected)?.offsetLeft ?? 0, { initial: 0 })` (`tracked-layout-measurement`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `ref={(el) => { if (el) setWidth(el.offsetWidth); }}` | `ref={el}` and `const width = useLayoutSnapshot(() => el.current?.offsetWidth ?? 0, { initial: 0 })` (`ref-measurement`) | `OCTANE_STRONG_REF_STATE_UPDATE` |
 | `latest.current = onTick` read from an effect | `const tick = useEffectEvent(onTick)` (`latest-ref`) | `OCTANE_STRONG_RENDER_REF_WRITE` |
 | `useEffect(() => setName(user.name))` | `useLinkedState(user.id, () => user.name)` (`prop-state`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
