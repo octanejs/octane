@@ -1,5 +1,7 @@
 import { Island } from './island.js';
 import {
+	Activity,
+	Suspense,
 	createElement as h,
 	createRoot,
 	hydrateRoot,
@@ -7,6 +9,7 @@ import {
 	useState,
 	useActionState,
 	useTransition,
+	useInsertionEffect,
 	useLayoutEffect,
 	useEffect,
 	memo,
@@ -307,7 +310,76 @@ function TransitionList() {
 			h('output', { id: 'draft-output' }, draft),
 		),
 		h('span', { id: 'pending' }, String(isPending)),
-		h(SlowQueryList, { query }),
+		scenario === 'suspense-transition-list'
+			? h(Suspense, {
+					fallback: h('span', { id: 'fallback' }, 'loading'),
+					children: h(SlowQueryList, { query }),
+				})
+			: h(SlowQueryList, { query }),
+	);
+}
+const SlowHiddenRows = memo(function SlowHiddenRows({ query }: { query: string }) {
+	useInsertionEffect(
+		() => {
+			if (query === EXPECTED_INPUT && !observedTransitionFinal) {
+				observedTransitionFinal = true;
+				queueMicrotask(() => {
+					observe(count);
+					completeSource();
+					commit(count, false, true);
+				});
+			}
+		},
+		[query],
+		Symbol.for('activity-insertion'),
+	);
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, query ? String(count) : '0'),
+		h('output', { id: 'query-output' }, query),
+		h(
+			'ul',
+			{ id: 'rows' },
+			query
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: query }),
+					)
+				: null,
+		),
+	);
+});
+function ActivityPrerender() {
+	const [draft, setDraft] = useState('', draftSlot);
+	const [query, setQuery] = useState('', Symbol.for('query'));
+	const [isPending, start] = useTransition(Symbol.for('transition'));
+	useLayoutEffect(
+		() => {
+			commit(query ? count : 0, isPending, false);
+		},
+		null,
+		layoutSlot,
+	);
+	useEffect(effect, null, Symbol.for('effect'));
+	return h(
+		'main',
+		null,
+		h(
+			'section',
+			null,
+			h('input', {
+				id: 'draft',
+				value: draft,
+				onInput: (event: Event) => {
+					const next = input(event, () => {});
+					setDraft(next);
+					start(() => setQuery(next));
+				},
+			}),
+			h('output', { id: 'draft-output' }, draft),
+		),
+		h('span', { id: 'pending' }, String(isPending)),
+		h(Activity, { mode: 'hidden' }, h(SlowHiddenRows, { query })),
 	);
 }
 const payloadBytes = Number(new URL(location.href).searchParams.get('payloadBytes') ?? 0);
@@ -439,15 +511,19 @@ root.render(
 		? h(Actions, null)
 		: scenario === 'deferred' || scenario === 'deferred-list'
 			? h(Deferred, null)
-			: scenario === 'transition-list'
+			: scenario === 'transition-list' || scenario === 'suspense-transition-list'
 				? h(TransitionList, null)
-				: h(
-						'main',
-						null,
-						h(Draft, { start: release }),
-						...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
-						...(['rpc', 'renderer'].includes(scenario) ? [h('output', { id: 'result' }, '0')] : []),
-					),
+				: scenario === 'activity-prerender'
+					? h(ActivityPrerender, null)
+					: h(
+							'main',
+							null,
+							h(Draft, { start: release }),
+							...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
+							...(['rpc', 'renderer'].includes(scenario)
+								? [h('output', { id: 'result' }, '0')]
+								: []),
+						),
 );
 if (manyRoots)
 	for (let index = 0; index < readers.length; index++) {

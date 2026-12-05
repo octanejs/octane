@@ -1,8 +1,11 @@
 import {
+	Activity,
+	Suspense,
 	createElement as h,
 	startTransition,
 	useActionState,
 	useTransition,
+	useInsertionEffect,
 	useLayoutEffect,
 	useState,
 	useEffect,
@@ -171,7 +174,69 @@ function TransitionList() {
 			h('output', { id: 'draft-output' }, draft),
 		),
 		h('span', { id: 'pending' }, String(isPending)),
-		h(SlowQueryList, { query }),
+		scenario === 'suspense-transition-list'
+			? h(
+					Suspense,
+					{ fallback: h('span', { id: 'fallback' }, 'loading') },
+					h(SlowQueryList, { query }),
+				)
+			: h(SlowQueryList, { query }),
+	);
+}
+const SlowHiddenRows = memo(function SlowHiddenRows({ query }: { query: string }) {
+	useInsertionEffect(() => {
+		if (query === EXPECTED_INPUT && !observedTransitionFinal) {
+			observedTransitionFinal = true;
+			queueMicrotask(() => {
+				observe(count);
+				completeSource();
+				commit(count, false, true);
+			});
+		}
+	}, [query]);
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, query ? String(count) : '0'),
+		h('output', { id: 'query-output' }, query),
+		h(
+			'ul',
+			{ id: 'rows' },
+			query
+				? Array.from({ length: count }, (_, index) =>
+						h(SlowRow, { key: index, index, label: query }),
+					)
+				: null,
+		),
+	);
+});
+function ActivityPrerender() {
+	const [draft, setDraft] = useState('');
+	const [query, setQuery] = useState('');
+	const [isPending, start] = useTransition();
+	useLayoutEffect(() => {
+		commit(query ? count : 0, isPending, false);
+	});
+	useEffect(effect);
+	return h(
+		'main',
+		null,
+		h(
+			'section',
+			null,
+			h('input', {
+				id: 'draft',
+				value: draft,
+				onInput: (event: FormEvent<HTMLInputElement>) => {
+					const next = input(event.nativeEvent, () => {});
+					setDraft(next);
+					start(() => setQuery(next));
+				},
+			}),
+			h('output', { id: 'draft-output' }, draft),
+		),
+		h('span', { id: 'pending' }, String(isPending)),
+		h(Activity, { mode: 'hidden', children: h(SlowHiddenRows, { query }) }),
 	);
 }
 const root = createRoot(document.querySelector('#root')!);
@@ -179,9 +244,11 @@ root.render(
 	h(
 		scenario === 'deferred' || scenario === 'deferred-list'
 			? Deferred
-			: scenario === 'transition-list'
+			: scenario === 'transition-list' || scenario === 'suspense-transition-list'
 				? TransitionList
-				: App,
+				: scenario === 'activity-prerender'
+					? ActivityPrerender
+					: App,
 	),
 );
 window.__schedulerDispose = () => root.unmount();

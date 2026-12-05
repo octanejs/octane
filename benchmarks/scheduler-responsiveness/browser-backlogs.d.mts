@@ -34,5 +34,6 @@ export function measureBacklog(
 	effects: number;
 	completionMs: number;
 	inputsDuringWork: number;
+	inputsBeforeCompletion: number;
 	[metric: string]: unknown;
 }>;

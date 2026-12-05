@@ -63,6 +63,8 @@ const existingScenarios = [
 	['deferred-hydration', 'tsrx'],
 	['hydrate-frame', 'ts'],
 	['suspense-transition', 'tsrx'],
+	['activity-only', 'tsrx'],
+	['activity-transition', 'tsrx'],
 	['render-errors', 'tsrx'],
 	['server-hooks', 'ts'],
 	['server-render', 'ts'],
@@ -86,6 +88,8 @@ const streamClaimFreeClientScenarios = new Set([
 	'prop-attributes',
 	'context',
 	'suspense-transition',
+	'activity-only',
+	'activity-transition',
 ]);
 const signalFreeClientScenarios = new Set([
 	'cli-spa-starter',
@@ -100,6 +104,8 @@ const signalFreeClientScenarios = new Set([
 	'hydrate-root',
 	'deferred-hydration',
 	'suspense-transition',
+	'activity-only',
+	'activity-transition',
 	'render-errors',
 ]);
 // Renderer clients that never hydrate and render no binding view. A dynamic
@@ -765,6 +771,30 @@ const featureControls = {
 			'handleSuspense',
 			'renderVisibleTry',
 			'attemptHiddenReveal',
+		],
+	},
+	'activity-only': {
+		dropped: [
+			'wrapHiddenActivitySlice',
+			'wrapSliceBoundary',
+			'truncateSliceUnwind',
+			'beginTransitionSlice',
+			'finishTransitionSlice',
+			'resumePausedTransitions',
+		],
+		kept: ['activityBlockImpl', 'renderHiddenActivity'],
+	},
+	'activity-transition': {
+		dropped: ['requestReset'],
+		kept: [
+			'activityBlockImpl',
+			'renderHiddenActivity',
+			'wrapHiddenActivitySlice',
+			'wrapSliceBoundary',
+			'truncateSliceUnwind',
+			'beginTransitionSlice',
+			'finishTransitionSlice',
+			'resumePausedTransitions',
 		],
 	},
 	'deferred-hydration': {

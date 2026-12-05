@@ -1280,6 +1280,20 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: () => [] }],
 	},
 	{
+		// Cooperative time-slicing: head-to-head Octane vs. React 19 Chromium
+		// responsiveness under 6x CPU throttling (deferred-list, transition-list,
+		// suspense-transition-list, activity-prerender) plus deterministic Node
+		// slice-allocation counts (work.mjs).
+		name: 'time-slicing',
+		cwd: 'time-slicing',
+		servers: [],
+		iter: { normal: 5, quick: 1 },
+		runs: [
+			{ label: 'browser', script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'work', script: 'work.mjs', args: () => [] },
+		],
+	},
+	{
 		// Strong-mode keyed row reuse, with receiver calls observed outside the
 		// compiled source and DOM/event controls for every dependency change.
 		name: 'template-call-memo',
