@@ -4,7 +4,7 @@
 compiler rejects it:
 
 ```text
-src/App.tsrx:9:3: [OCTANE_STRONG_EFFECT_STATE_UPDATE] Strong mode does not allow synchronous state updates inside effect setup. This effect copies a DOM measurement into state. Render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes. See https://octanejs.dev/docs/strong-mode#octane-strong-effect-state-update
+src/App.tsrx:9:3: [OCTANE_STRONG_EFFECT_STATE_UPDATE] Strong mode does not allow synchronous state updates inside effect setup. This effect copies a DOM measurement into state. Render from the measurement with useLayoutSnapshot(() => measure(), { initial }) instead: it measures after layout and re-renders before paint only when the value changes. To measure only when the values the measurement reads change, use useTrackedLayoutSnapshot. See https://octanejs.dev/docs/strong-mode#octane-strong-effect-state-update
 ```
 
 Fix the component so it compiles in Strong mode and meets these requirements:

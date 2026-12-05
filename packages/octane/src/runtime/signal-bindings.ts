@@ -524,7 +524,7 @@ export function queueDirectSignalControlAdoption(
 	// Use the render attempt's existing commit queue: failed/WIP attempts discard
 	// this publication, and committed actions run outside the native read guard.
 	// Ignore edits already published by an offered owner when fencing a restored value.
-	enqueueEffectEventCommitAction(() => {
+	const adopt = () => {
 		if (binding.disposed || binding.scope.block.disposed || !binding.pendingControl) return;
 		withCommittedSignals(() =>
 			runWithBlockSignalOwner(binding.scope, () => {
@@ -542,14 +542,15 @@ export function queueDirectSignalControlAdoption(
 				// A synchronous subscriber can dispatch a newer native edit. Leave the
 				// DOM authoritative until that exact revision has also been published.
 				if (!consumeHydrationControl(element, snapshot.revision)) {
-					queueDirectSignalControlAdoption(binding, priorEditRevision);
+					enqueueEffectEventCommitAction(adopt);
 					return;
 				}
 				binding.pendingControl = false;
 				writeDirectSignalBinding(binding, readSignalBinding(binding.handle!));
 			}),
 		);
-	});
+	};
+	enqueueEffectEventCommitAction(adopt);
 }
 
 export function activateDirectSignalBinding(
@@ -1175,7 +1176,7 @@ function queueSignalHostControlAdoption(
 	binding: SignalHostPropSourcesBinding,
 	priorValue: unknown,
 ): void {
-	enqueueEffectEventCommitAction(() => {
+	const adopt = () => {
 		if (binding.disposed || binding.scope.block.disposed || !binding.pendingControl) return;
 		withCommittedSignals(() =>
 			runWithBlockSignalOwner(binding.scope, () => {
@@ -1194,14 +1195,15 @@ function queueSignalHostControlAdoption(
 				}
 				if (binding.disposed || binding.scope.block.disposed) return;
 				if (!consumeHydrationControl(binding.element, snapshot.revision)) {
-					queueSignalHostControlAdoption(binding, priorValue);
+					enqueueEffectEventCommitAction(adopt);
 					return;
 				}
 				binding.pendingControl = false;
 				updateSignalHostPropSources(binding);
 			}),
 		);
-	});
+	};
+	enqueueEffectEventCommitAction(adopt);
 }
 
 function createSignalHostPropSourcesBinding(

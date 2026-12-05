@@ -1564,6 +1564,30 @@ export let RESUME_REPLAY = false;
  * its plain props (setHostPropSources). Compiled form mounts install their
  * capabilities before recording the first committed props.
  */
+export function commitPlainHostSources(
+	scope: Scope,
+	binding: unknown,
+	el: Element,
+	sources: readonly HostPropSource[],
+	hasNestedChildren: boolean,
+	readStyle?: (value: unknown) => unknown,
+): unknown {
+	const previous = CURRENT_SCOPE;
+	CURRENT_SCOPE = scope;
+	try {
+		return setCompiledHostPropSources(
+			el,
+			sources,
+			binding as Record<string, unknown> | undefined,
+			scope,
+			hasNestedChildren,
+			readStyle,
+		);
+	} finally {
+		CURRENT_SCOPE = previous;
+	}
+}
+
 export function commitCompiledHostSources(
 	scope: Scope,
 	binding: unknown,
@@ -1573,18 +1597,11 @@ export function commitCompiledHostSources(
 	hasNestedChildren: boolean,
 	readStyle?: (value: unknown) => unknown,
 ): unknown {
+	if ((!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled) || site === null)
+		return commitPlainHostSources(scope, binding, el, sources, hasNestedChildren, readStyle);
 	const previous = CURRENT_SCOPE;
 	CURRENT_SCOPE = scope;
 	try {
-		if ((!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled) || site === null)
-			return setCompiledHostPropSources(
-				el,
-				sources,
-				binding as Record<string, unknown> | undefined,
-				scope,
-				hasNestedChildren,
-				readStyle,
-			);
 		return signalDocumentEnabled || scope.block.idState.renderOwner?.signalOwner !== undefined
 			? runWithBlockSignalOwner(scope, () =>
 					bindCompiledSignalHostPropSources(
