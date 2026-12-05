@@ -50,8 +50,7 @@ TSRX renders one Block per row since #2008 ran the proven hookless imported
 mount and on update: its keyed `items.map` of the imported `Row` lowers to the
 keyed for-block. Between #2459 and the imported-tag lowering fix, that map
 stayed a descriptor array and updates rendered two. Style work is unchanged.
-All operations retain zero style
-removals. The adapter reports additional
+All operations retain zero style removals. The adapter reports additional
 `applyStyleValue`, `applyStyleProperty`, `setStyleProperty`, row-body and named
 CSS-property counts from the original driver. The 32 new ratios cover the four
 columns of work represented by `setStyle`, `renderBlockInner`, `styleSets`, and

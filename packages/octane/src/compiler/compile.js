@@ -9381,8 +9381,9 @@ function mapCallToForOf(expr, ctx) {
 			const tag = body.openingElement?.name || body.id;
 			if (descriptorTagKind(ctx, tag, componentTag) === 'dynamic') {
 				if (!isImmutableModuleTag(tag, ctx)) return null;
-				// The module binding cannot change. Read it at the authored point so
-				// a TDZ error still precedes the key's effects.
+				// This module cannot reassign the binding (imports are trusted as in
+				// isImmutableComponentTag). Read it at the authored point so a TDZ
+				// error still precedes the key's effects.
 				keyExpr = inheritOriginLoc(b.sequence([jsxNameToExpr(tag), keyExpr]), keyExpr);
 				keyReadsTag = true;
 			}

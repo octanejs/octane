@@ -5124,17 +5124,24 @@ describe('compiler-owned component-region memoization', () => {
 			`import { MemoRow as Row } from './row';`,
 			`import Row from './row';`,
 		]) {
-			const compiled = compile(
-				`${row}
+			const source = `${row}
 				export function App(props) {
 					const rows = props.rows;
 					return <ul>{rows.map((item, index) => <Row key={item.id} label={index} />)}</ul>;
-				}`,
-				'tsx-mapped-component-roundtrip.tsx',
-				{ hmr: false, dev: false },
-			).code;
+				}`;
+			const compiled = compile(source, 'tsx-mapped-component-roundtrip.tsx', {
+				hmr: false,
+				dev: false,
+			}).code;
 			expect(compiled).toContain('mapSlot');
 			expect(compiled).toContain('componentSlot');
+			// The server must lower the same map, or hydration would meet a different list.
+			const server = compile(source, 'tsx-mapped-component-roundtrip.tsx', {
+				hmr: false,
+				dev: false,
+				mode: 'server',
+			}).code;
+			expect(server).toContain('mapSlot');
 		}
 
 		const items = [
