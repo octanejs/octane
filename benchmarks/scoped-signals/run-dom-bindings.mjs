@@ -104,8 +104,11 @@ try {
 							loader: 'js',
 							resolveDir: here,
 						}));
+						// Native style bindings live in runtime/signal-owners.ts since the
+						// runtime split (#2103); runtime.ts is only the facade. The 'direct'
+						// probe asserts both observers fire, so a move fails loudly.
 						if (observed)
-							plugin.onLoad({ filter: /\/runtime\.ts$/ }, ({ path: file }) => ({
+							plugin.onLoad({ filter: /\/runtime\/signal-owners\.ts$/ }, ({ path: file }) => ({
 								contents: observeStyles(fs.readFileSync(file, 'utf8')),
 								loader: 'ts',
 								resolveDir: path.dirname(file),
