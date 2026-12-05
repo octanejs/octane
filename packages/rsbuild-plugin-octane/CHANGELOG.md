@@ -1,5 +1,13 @@
 # @octanejs/rsbuild-plugin
 
+## 0.2.15
+
+### Patch Changes
+
+- Updated dependencies [7b46bbd]
+  - @octanejs/app-core@0.3.15
+  - @octanejs/rspack-plugin@0.3.6
+
 ## 0.2.14
 
 ### Patch Changes
