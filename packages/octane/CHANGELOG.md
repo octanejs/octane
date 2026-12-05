@@ -1,5 +1,22 @@
 # octane
 
+## 0.31.0
+
+### Minor Changes
+
+- a3a30cd: Cooperatively time-slice transition-priority `<Activity>` renders (offscreen hidden prerendering, updates triggered inside hidden `<Activity>` subtrees, hiding, and revealing) across ~5 ms frame slices with urgent-input preemption, per-slice insertion-effect isolation on hidden suspension, and deferred post-slice DOM hiding and ref/effect reconnection.
+- d1cf1c5: Extend cooperative transition time-slicing inside `<Suspense>`, `@try`/`@pending`, and `<ErrorBoundary>`/`@try`/`@catch` subtrees, including transitions triggered inside visible Suspense boundaries, fresh Suspense route mounts, nested boundaries, and later-slice suspensions or error catches.
+- a893f98: Add `useTrackedLayoutSnapshot(measure, options, inputs?)`, a `useLayoutSnapshot` that measures only after a commit where one of its inputs changed. Unchanged inputs skip the measurement entirely. Omitted inputs are inferred from the values the measurement reads, as an effect's are; an explicit array is compared entry by entry with `Object.is` and never rewritten; `null` measures after every commit. It runs in the same batched read pass as `useLayoutSnapshot`, Strong mode applies the same measurement checks and owns its inputs as it does an effect's, and the server and first hydration render return `initial`. `useLayoutSnapshot` is unchanged.
+
+### Patch Changes
+
+- 2da5028: Show how to key an editable draft by item id in Strong errors for prop-derived state and synchronous effect updates.
+- 26ab695: Gate form-action, controlled-form attribute, `autoFocus`, and signal-host binding installers by tag on compiled host spreads and value-position descriptors, and break dead self-recursive closure cycles in hydration control adoption so non-form spread bundles omit form actions, transitions, time-slicing, controlled-form helpers, and hydration control capture.
+- 35599c1: Move `enableOrderedInputProps` out of `enableHostDescriptors` so non-`<input>` JSX and descriptor bundles drop ordered input writers (`forms.ts`), and classify direct `createElement`/`cloneElement` calls imported from `'octane'` across `.ts`, `.js`, `.tsx`, and `.tsrx` modules so they install only the descriptor capabilities their static types and props can select.
+- 95456af: Decouple Suspense-free inline `<Hydrate>` boundaries and independent islands from `runtime/suspense.ts` via an optional hydrate-suspense driver and dedicated `__HydrateSplit` entry, dropping unused Suspense, try-block, and hidden-reveal runtime code from deferred-hydration bundles.
+- 1100da2: Propagate same-file `memo(...)` void-component, void-root, and warm-plan proofs in the `.tsrx` compiler so memoized void components emit `componentSlotVoid`, specialize void roots, and skip unused warm-plan registrations when their wrapped target cannot suspend.
+- 5e0e039: Production client builds now inline `useMemo`, `useCallback`, and Strong's declaration caches in Strong `.ts`/`.js` modules, as they already did in ordinary modules, instead of leaving them as runtime hook calls.
+
 ## 0.30.0
 
 ### Minor Changes

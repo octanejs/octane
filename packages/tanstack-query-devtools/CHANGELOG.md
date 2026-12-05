@@ -1,5 +1,21 @@
 # @octanejs/tanstack-query-devtools
 
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [2da5028]
+- Updated dependencies [26ab695]
+- Updated dependencies [35599c1]
+- Updated dependencies [95456af]
+- Updated dependencies [1100da2]
+- Updated dependencies [a3a30cd]
+- Updated dependencies [d1cf1c5]
+- Updated dependencies [5e0e039]
+- Updated dependencies [a893f98]
+  - octane@0.31.0
+  - @octanejs/tanstack-query@0.1.83
+
 ## 0.0.20
 
 ### Patch Changes

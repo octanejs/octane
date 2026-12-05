@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/base-ui@0.2.0",
+    "@octanejs/base-ui@0.2.1",
     "class-variance-authority",
     "cn"
   ]

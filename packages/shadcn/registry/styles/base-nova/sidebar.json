@@ -12,8 +12,8 @@
     }
   ],
   "dependencies": [
-    "@octanejs/base-ui@0.2.0",
-    "@octanejs/lucide@0.1.76",
+    "@octanejs/base-ui@0.2.1",
+    "@octanejs/lucide@0.1.77",
     "class-variance-authority",
     "cn"
   ],

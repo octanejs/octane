@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/select",
-  "version": "0.1.33",
+  "version": "0.1.34",
   "license": "MIT",
   "type": "module",
   "description": "React Select bindings for the Octane renderer.",
@@ -47,7 +47,7 @@
     "memoize-one": "6.0.0"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.30.0"
+    "octane": "workspace:^0.31.0"
   },
   "devDependencies": {
     "@babel/core": "7.19.6",
