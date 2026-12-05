@@ -118,6 +118,13 @@ arms the root journal, and the fixture module already arms it at load. The
 bundle also keeps `use` to state this explicitly, and every scenario asserts
 the journal was armed. The read counts above use the same bundle.
 
+The commit-op runtime first brought back the duplicate read the table above
+removed: a changed descriptor text compared the live `nodeValue` at render, and
+its commit read it again before writing (256 reads for 128 updates). The commit
+now writes the text its render found different without a second read, as
+compiled text does, so the changed descriptor count is 128 again and the
+`changed_reads` guard holds at 1.
+
 ## Correctness and deliberate failures
 
 The existing public `suspense-preserves-dom.test.ts` suite protects first raw

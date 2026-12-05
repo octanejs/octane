@@ -45,6 +45,7 @@ export const WRITERS = new Map(
 		dropHydrateIdCount: 'commit',
 		placeKeptIsland: 'commit',
 		commitTextValue: 'commit',
+		writeComparedText: 'commit',
 		adoptCheckedness: 'commit',
 		placeMarker: 'commit',
 		placeAtCommit: 'commit',
