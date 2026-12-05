@@ -1034,15 +1034,24 @@ function descriptorBranchRanges(source: string) {
 		(test?.type === 'LogicalExpression' &&
 			test.operator === '&&' &&
 			(enables(test.left) || enables(test.right)));
+	const requiresMapSlots = (test: any): boolean =>
+		(test?.type === 'Identifier' && test.name === 'MAP_SLOTS_USED') ||
+		(test?.type === 'LogicalExpression' &&
+			test.operator === '&&' &&
+			(requiresMapSlots(test.left) || requiresMapSlots(test.right)));
 	const ranges: DeclarationRange[] = [];
 	const visit = (node: any) => {
 		if (node === null || typeof node !== 'object') return;
 		if (Array.isArray(node)) return node.forEach(visit);
-		// A descriptor-only declaration is checked whole; `mappedDeoptItemBody` is
-		// only retained when `mapSlot` itself is present in the bundle.
+		// A descriptor-only declaration is checked whole; `mappedDeoptItemBody` and
+		// `MAP_SLOTS_USED`-guarded branches are only retained when `mapSlot` itself
+		// is present in the bundle.
 		if (
-			node.type === 'FunctionDeclaration' &&
-			(DESCRIPTOR_DECLARATIONS.includes(node.id?.name) || node.id?.name === 'mappedDeoptItemBody')
+			(node.type === 'FunctionDeclaration' &&
+				(DESCRIPTOR_DECLARATIONS.includes(node.id?.name) ||
+					node.id?.name === 'mappedDeoptItemBody')) ||
+			((node.type === 'IfStatement' || node.type === 'ConditionalExpression') &&
+				requiresMapSlots(node.test))
 		)
 			return;
 		const branch =
