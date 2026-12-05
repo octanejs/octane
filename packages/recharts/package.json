@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/recharts",
-  "version": "0.1.82",
+  "version": "0.1.83",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -49,7 +49,7 @@
     "victory-vendor": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.30.0"
+    "octane": "workspace:^0.31.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

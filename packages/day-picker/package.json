@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/day-picker",
-  "version": "0.0.48",
+  "version": "0.0.49",
   "license": "MIT",
   "type": "module",
   "sideEffects": [
@@ -59,7 +59,7 @@
     "date-fns": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.30.0"
+    "octane": "workspace:^0.31.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/cmdk",
-  "version": "0.1.68",
+  "version": "0.1.69",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -37,7 +37,7 @@
     "@octanejs/radix": "workspace:*"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.30.0"
+    "octane": "workspace:^0.31.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",
