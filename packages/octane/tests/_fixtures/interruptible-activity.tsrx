@@ -340,3 +340,137 @@ export function SiblingHiddenActivitiesApp(props: {
 		</ul>
 	</section>
 }
+
+export interface YieldThenSuspendControls {
+	startMount: (label: string, promise: Promise<string>) => void;
+}
+
+/**
+ * Inside one hidden <Activity>, @for yields in Slice 1 and a direct later sibling
+ * suspends synchronously in that same slice via use(promise).
+ */
+export function YieldThenSuspendHiddenActivityApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: YieldThenSuspendControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onRowInsertion?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [mounted, setMounted] = useState(false);
+	const [label, setLabel] = useState('init');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		startMount: (nextLabel: string, nextPromise: Promise<string>) => {
+			start(() => {
+				setMounted(true);
+				setLabel(nextLabel);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items = Array.from({ length: props.count }, (_, id) => ({ id, label }));
+
+	<section>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="label">{label as string}</span>
+		<ul id="yield-suspend-host">
+			@if (mounted) {
+				<Activity mode="hidden">
+					@for (const item of items; key item.id) {
+						<SlowActivityRow
+							id={item.id}
+							label={item.label}
+							workMs={props.workMs}
+							onRender={props.onRowRender}
+							onInsertion={props.onRowInsertion}
+						/>
+					}
+					@if (promise) {
+						<li id="tail">{use(promise) as string}</li>
+					}
+				</Activity>
+			}
+		</ul>
+		<span id="after">{`after:${label}`}</span>
+	</section>
+}
+
+export interface SameRootHiddenAndYieldControls {
+	startBoth: (nextLabel: string) => void;
+}
+
+function FastHiddenChild(props: { exposeSet: (fn: (label: string) => void) => void }) @{
+	const [label, setLabel] = useState('h0');
+	props.exposeSet(setLabel);
+	<>
+		@if (label !== 'h0') {
+			<li id="fast-hidden-added">{label as string}</li>
+		}
+		<li id="fast-hidden-base">{label as string}</li>
+	</>
+}
+
+function SlowVisibleSibling(props: {
+	count: number;
+	workMs: number;
+	exposeSet: (fn: (label: string) => void) => void;
+}) @{
+	const [label, setLabel] = useState('v0');
+	props.exposeSet(setLabel);
+	const items =
+		label === 'v0'
+			? [{ id: 0, label: 'v0' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label }));
+	<ul id="visible-slow-list">
+		@for (const item of items; key item.id) {
+			<SlowActivityRow id={item.id} label={item.label} workMs={props.workMs} />
+		}
+	</ul>
+}
+
+/**
+ * Queues a synchronous hidden-<Activity> child update BEFORE a slow visible sibling
+ * on the same root in one transition, so the hidden update completes in Slice 1 and
+ * the later visible sibling yields.
+ */
+export function SameRootHiddenThenYieldApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: SameRootHiddenAndYieldControls) => void;
+}) @{
+	let setHidden: ((label: string) => void) | null = null;
+	let setVisible: ((label: string) => void) | null = null;
+
+	props.expose({
+		startBoth: (nextLabel: string) => {
+			startTransition(() => {
+				setHidden?.(nextLabel);
+				setVisible?.(nextLabel);
+			});
+		},
+	});
+
+	<section>
+		<ul id="hidden-fast-host">
+			<Activity mode="hidden">
+				<FastHiddenChild exposeSet={(fn) => (setHidden = fn)} />
+			</Activity>
+		</ul>
+		<SlowVisibleSibling
+			count={props.count}
+			workMs={props.workMs}
+			exposeSet={(fn) => (setVisible = fn)}
+		/>
+	</section>
+}
+
+export function SimpleVisibleRootApp(props: {
+	expose: (setLabel: (label: string) => void) => void;
+}) @{
+	const [label, setLabel] = useState('r0');
+	props.expose(setLabel);
+	<div id="other-root">{label as string}</div>
+}

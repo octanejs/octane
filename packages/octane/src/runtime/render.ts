@@ -162,7 +162,7 @@ import {
 	renderBlock,
 } from './signal-owners.js';
 import { createOffscreenCapture, refDetachQueue, blockSubtreeDisposed } from './refs.js';
-import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
+import { sliceUnwindLength, truncateSliceUnwind, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	DEFERRED_LAYOUT_DRIVER,
@@ -1950,6 +1950,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
+			if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark);
 			if (capture !== null || window !== null) {
 				refDetachQueue.splice(refDetachCheckpoint);
 				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
@@ -2972,6 +2973,7 @@ export function renderHiddenActivity(
 		state.pendingInsertions = null;
 		return false;
 	} catch (error) {
+		if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark);
 		handleHiddenActivityThrow(
 			state,
 			block,

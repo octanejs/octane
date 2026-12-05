@@ -293,6 +293,7 @@ import {
 	reportTransitionError,
 	type DeferredSlot,
 	postDeferredSwaps,
+	truncateSliceUnwind,
 } from './transitions.js';
 import { CURSOR } from './hydration.js';
 import { type PortalSlot, installPortalEvents } from './portals.js';
@@ -2881,6 +2882,7 @@ function drainQueue(): { err: any } | null {
 				request(mode);
 			} else render(block);
 		} catch (err) {
+			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0);
 			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
 			// render error before letting it escape. If no boundary catches it (or
 			// the boundary rethrows), handleRenderError throws the unhandled error;
@@ -2945,6 +2947,22 @@ function drainQueue(): { err: any } | null {
 				transaction.holders !== null
 			)
 				TRANSITION_ROOT_DRIVER.drop(transaction);
+			// A descendant render can replace an Activity's direct host root. The
+			// Activity itself did not render, so reapply its visual hide after the
+			// complete attempt (including a captured error or Suspense retry).
+			// Attach to this root's open transaction when one exists so another
+			// root's commit or a later slice yield on this root cannot run rehide
+			// prematurely or drop it.
+			if (
+				ACTIVITY_SLOTS_USED &&
+				hiddenActivity !== null &&
+				!didSliceYield &&
+				uncaughtRoot === null
+			) {
+				if (transaction !== null) {
+					if (!transaction.aborted) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+				} else (activitiesToRehide ??= new Set()).add(hiddenActivity);
+			}
 			TRANSITION_ORIGIN = null;
 			endRootRender(rootFrame);
 			// The failed attempt writes nothing while its frame is open: the
@@ -2959,11 +2977,6 @@ function drainQueue(): { err: any } | null {
 					DOM_ROOT_DISPOSERS.get(uncaughtRoot)?.();
 				} else unmountBlock(uncaughtRoot);
 			}
-			// A descendant render can replace an Activity's direct host root. The
-			// Activity itself did not render, so reapply its visual hide after the
-			// complete attempt (including a captured error or Suspense retry).
-			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
-				(activitiesToRehide ??= new Set()).add(hiddenActivity);
 		}
 		if (TRANSITION_ROOT_DRIVER && didSliceYield) {
 			const hadOtherCommits = ROOT_RENDER_TRANSACTIONS.length !== 0;

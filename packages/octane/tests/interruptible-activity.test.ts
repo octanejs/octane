@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { act, createRoot, type Root } from '../src/index.js';
+import { act, createRoot, startTransition, type Root } from '../src/index.js';
 import {
 	FreshHiddenActivityApp,
 	InsideHiddenActivityApp,
 	RevealActivityApp,
+	SameRootHiddenThenYieldApp,
 	SiblingHiddenActivitiesApp,
+	SimpleVisibleRootApp,
+	YieldThenSuspendHiddenActivityApp,
 	type HiddenActivityMountControls,
 	type InsideHiddenActivityControls,
 	type RevealActivityControls,
+	type SameRootHiddenAndYieldControls,
 	type SiblingHiddenActivitiesControls,
+	type YieldThenSuspendControls,
 } from './_fixtures/interruptible-activity.tsrx';
 
 const RealMessageChannel = globalThis.MessageChannel;
@@ -500,5 +505,131 @@ describe('interruptible <Activity> transitions', () => {
 		for (const row of rowsB) expect(row.style.display).toBe('none');
 		expect(insertions).toContain('B-lead:v1');
 		expect(insertions.filter((e) => e.startsWith('B:v1:')).length).toBe(16);
+	});
+
+	it('drops yielded child slice work when a later sibling inside the same hidden <Activity> suspends in the same slice', async () => {
+		let controls!: YieldThenSuspendControls;
+		let resolveTail!: (value: string) => void;
+		const promise = new Promise<string>((r) => (resolveTail = r));
+		const rendered: number[] = [];
+		const insertions: string[] = [];
+
+		const { container } = mount(YieldThenSuspendHiddenActivityApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => rendered.push(id),
+			onRowInsertion: (id, label) => insertions.push(`${label}:${id}`),
+		});
+
+		controls.startMount('ys', promise);
+		await waitFor(
+			() =>
+				container.querySelector('#label')!.textContent === 'ys' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		// Slice 1 rendered a partial prefix before @for yielded and the sibling tail
+		// suspended synchronously in that same slice. Wait several tasks and prove the
+		// discarded @for continuation NEVER resumes while suspended.
+		const countAtSuspend = rendered.length;
+		expect(countAtSuspend).toBeGreaterThan(0);
+		expect(countAtSuspend).toBeLessThan(20);
+		expect(container.querySelector('#after')!.textContent).toBe('after:ys');
+		expect(insertions).toEqual([]);
+
+		for (let i = 0; i < 6; i++) await nextTask();
+		expect(rendered.length).toBe(countAtSuspend);
+		expect(insertions).toEqual([]);
+
+		// Resolving the tail promise retries cleanly, mounts all 20 rows + tail,
+		// hides every direct child, and fires all 20 hidden insertion effects.
+		await act(async () => {
+			resolveTail('ready');
+		});
+		const rows = Array.from(
+			container.querySelectorAll('#yield-suspend-host li[data-id]'),
+		) as HTMLElement[];
+		expect(rows.length).toBe(20);
+		for (const row of rows) expect(row.style.display).toBe('none');
+		const tail = container.querySelector('#tail') as HTMLElement;
+		expect(tail.textContent).toBe('ready');
+		expect(tail.style.display).toBe('none');
+		expect(insertions.length).toBe(20);
+	});
+
+	it('preserves rehide when a fast hidden <Activity> update completes before a later sibling on the same root yields', async () => {
+		let controls!: SameRootHiddenAndYieldControls;
+
+		const { container } = mount(SameRootHiddenThenYieldApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+		});
+
+		expect((container.querySelector('#fast-hidden-base') as HTMLElement).style.display).toBe(
+			'none',
+		);
+
+		controls.startBoth('h1');
+		await waitFor(() => container.querySelectorAll('#visible-slow-list li').length === 20);
+
+		const added = container.querySelector('#fast-hidden-added') as HTMLElement | null;
+		const base = container.querySelector('#fast-hidden-base') as HTMLElement;
+		expect(added).not.toBeNull();
+		expect(added!.textContent).toBe('h1');
+		expect(added!.style.display).toBe('none');
+		expect(base.textContent).toBe('h1');
+		expect(base.style.display).toBe('none');
+	});
+
+	it('does not prematurely rehide a yielded hidden <Activity> when another root commits in the same drain', async () => {
+		let setOtherRoot!: (label: string) => void;
+		let hiddenControls!: InsideHiddenActivityControls;
+		const timeline: string[] = [];
+		let otherRootCommittedMidSlice = false;
+		let armed = false;
+
+		const { container: otherContainer } = mount(SimpleVisibleRootApp, {
+			expose: (fn) => (setOtherRoot = fn),
+		});
+		const { container: hiddenContainer } = mount(InsideHiddenActivityApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (hiddenControls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'cross') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!otherContainer.isConnected || !hiddenContainer.isConnected) return;
+						timeline.push(`task:rows=${hiddenContainer.querySelectorAll('li').length}`);
+						if (
+							otherContainer.querySelector('#other-root')!.textContent === 'r1' &&
+							hiddenContainer.querySelectorAll('li').length === 1
+						) {
+							otherRootCommittedMidSlice = true;
+						}
+					});
+				}
+			},
+		});
+
+		// Queue both roots in one transition: Root 1 commits in Slice 1 while Root 2's
+		// hidden <Activity> transition yields and commits in a later slice.
+		startTransition(() => {
+			setOtherRoot('r1');
+			hiddenControls.startHiddenUpdate('cross');
+		});
+
+		await waitFor(() => hiddenContainer.querySelectorAll('li').length === 20);
+
+		expect(otherRootCommittedMidSlice).toBe(true);
+		const rows = Array.from(hiddenContainer.querySelectorAll('li')) as HTMLElement[];
+		expect(rows.length).toBe(20);
+		for (const row of rows) {
+			expect(row.style.display).toBe('none');
+		}
 	});
 });

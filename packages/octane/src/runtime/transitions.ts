@@ -933,6 +933,10 @@ export function sliceUnwindLength(): number {
 	return SLICE_UNWIND.length;
 }
 
+export function truncateSliceUnwind(mark: number): void {
+	if (SLICE_UNWIND.length > mark) SLICE_UNWIND.length = mark;
+}
+
 export function wrapSliceBoundary(
 	mark: number,
 	onEnter: (() => void) | null,
