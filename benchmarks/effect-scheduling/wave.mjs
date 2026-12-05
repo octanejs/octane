@@ -23,9 +23,12 @@ function instantiate(source, counted = true) {
 	assert.ok(start >= 0 && end > start);
 	const code = stripTypeScriptTypes(source.slice(start, end));
 	const counts = { maps: 0, sets: 0 };
+	// The workloads queue only urgent blocks, so the transition driver that
+	// startTransition installs stays null and its urgent placement never runs.
 	const run = Function(
 		'Map',
 		'Set',
+		'TRANSITION_ROOT_DRIVER',
 		`${code}\nreturn ${name};`,
 	)(
 		counted
@@ -44,6 +47,7 @@ function instantiate(source, counted = true) {
 					}
 				}
 			: Set,
+		null,
 	);
 	return { run, counts };
 }

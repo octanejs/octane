@@ -38,7 +38,11 @@ function instantiate(source) {
 		class MaximumUpdateDepthError extends Error {}
 		let refAttachQueue = new CountedQueue();
 		let REF_CALLBACK_DEPTH = 0;
+		// Optional drivers stay uninstalled: no native reads, no React-hosted
+		// islands. NATIVE_READ_DRIVER is the name before the publications split.
 		let NATIVE_READ_DRIVER = null;
+		let NATIVE_READ_PUBLICATIONS = null;
+		let HOSTED_REF_DRIVER = null;
 		let activityRefState = null;
 		const log = [];
 		// Stand-in hosts carry compareDocumentPosition themselves.
