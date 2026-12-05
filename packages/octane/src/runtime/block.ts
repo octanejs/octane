@@ -755,7 +755,7 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 				if (block.disposed) return;
 			}
 		}
-		const sliceInhibited = frontier !== null && TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+		const sliceInhibited = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && frontier !== null;
 		if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 		try {
 			if (useSingleRoot) {

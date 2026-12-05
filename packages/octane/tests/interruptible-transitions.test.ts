@@ -8,9 +8,11 @@ import {
 	InsideSuspenseTransitionApp,
 	NestedSuspenseSliceApp,
 	OuterOriginErrorBoundaryApp,
+	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
 	SuspenseSlicedUpdateApp,
 	SuspenseWithCatchSiblingApp,
+	TwoSiblingSuspenseApp,
 	UrgentPeerApp,
 	type SlicedListControls,
 	type SuspenseSliceControls,
@@ -843,5 +845,70 @@ describe('interruptible transitions', () => {
 		expect(container.querySelector('#caught')!.textContent).toBe('row 12 boom');
 		expect(container.querySelector('#before')!.textContent).toBe('before:boom');
 		expect(container.querySelector('#after')!.textContent).toBe('after:boom');
+	});
+
+	it('discards failed-body captured effects/refs and mounts slow @catch atomically after a slice yield', async () => {
+		let trigger!: (label: string) => void;
+		const effects: string[] = [];
+		const refEvents: string[] = [];
+
+		const { container } = mount(SlicedCatchCapturedWorkApp, {
+			count: 20,
+			workMs: 2,
+			failAt: 12,
+			expose: (fn) => (trigger = fn),
+			onLeadEffect: (label) => effects.push(label),
+			onLeadRef: (event) => refEvents.push(event),
+		});
+
+		await Promise.resolve();
+		expect(container.querySelector('#lead')!.textContent).toBe('init');
+		expect({ effects, refEvents }).toEqual({ effects: ['init'], refEvents: ['init:attach'] });
+
+		trigger('boom');
+		await waitFor(() => container.querySelector('#caught') !== null);
+
+		// Failed try body's Slice 1 layout effect and ref attach must never commit.
+		expect(effects).toEqual(['init']);
+		expect(refEvents).not.toContain('boom:attach');
+		// Slow @catch fallback mounts atomically in full, and outer sibling updates commit.
+		expect(container.querySelector('#caught')!.textContent).toBe('row 12 boom');
+		expect(container.querySelectorAll('#caught-box li').length).toBe(12);
+		expect(container.querySelector('#before')!.textContent).toBe('before:boom');
+		expect(container.querySelector('#after')!.textContent).toBe('after:boom');
+	});
+
+	it('defers a second sibling Suspense boundary after the first yields and holds cleanly on second-boundary suspension', async () => {
+		let controls!: SuspenseSliceControls;
+		let resolveSecond!: (value: string) => void;
+		const deferred = new Promise<string>((r) => (resolveSecond = r));
+
+		const { container } = mount(TwoSiblingSuspenseApp, {
+			count: 20,
+			workMs: 2,
+			suspendSecondAt: 12,
+			expose: (c) => (controls = c),
+		});
+
+		controls.startQuery('duo', deferred);
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+		await nextTask();
+
+		expect(container.querySelector('#status')!.textContent).toBe('pending');
+		expect(container.querySelectorAll('#first-list li').length).toBe(1);
+		expect(container.querySelectorAll('#second-list li').length).toBe(1);
+
+		resolveSecond('ok');
+		await waitFor(
+			() =>
+				container.querySelectorAll('#first-list li').length === 20 &&
+				container.querySelectorAll('#second-list li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+		expect(container.querySelectorAll('#second-list li')[12]!.textContent).toBe('second:duo:12:ok');
 	});
 });

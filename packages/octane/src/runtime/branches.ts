@@ -268,7 +268,7 @@ function renderMarkerlessArm(
 	}
 	const before = pendingArmBefore(block, parent);
 	state.unfinalized = true;
-	const sliceInhibited = parent !== domParent && TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+	const sliceInhibited = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && parent !== domParent;
 	if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 	try {
 		if (scope === block) renderBlock(block);
@@ -746,15 +746,10 @@ let SPARE_SENTINEL: Comment | null = null;
 
 /** Append an end sentinel to `frag`, reusing the spare one; its data is `data`. */
 export function frontierSentinel(frag: DocumentFragment, data: string): Comment {
-	let end: Comment | null;
-	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
-		end = document.createComment(data);
-	} else {
-		end = SPARE_SENTINEL;
-		SPARE_SENTINEL = null;
-		if (end === null) end = document.createComment(data);
-		else end.data = data;
-	}
+	let end = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? null : SPARE_SENTINEL;
+	if (!TRANSITION_ROOT_DRIVER || !SLICE_ACTIVE) SPARE_SENTINEL = null;
+	if (end === null) end = document.createComment(data);
+	else end.data = data;
 	frag.appendChild(end);
 	return end;
 }

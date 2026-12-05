@@ -148,8 +148,6 @@ export interface TransitionRootDriver {
 	defer: typeof deferSliceWork;
 	deferIfYielded: typeof deferBlockIfYielded;
 	inhibit: typeof inhibitSlice;
-	unwindMark: typeof sliceUnwindLength;
-	wrapBoundary: typeof wrapSliceBoundary;
 	hasPaused: typeof hasPausedTransitions;
 	preempt: typeof preemptPausedTransition;
 	preemptQueued: typeof preemptQueuedPausedTransitions;
@@ -864,6 +862,7 @@ const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
 const SLICE_UNWIND: Array<() => void> = [];
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
+let inhibitedYielded = false;
 let sliceDeadline = 0;
 let sliceChecks = 0;
 
@@ -891,6 +890,7 @@ export function beginTransitionSlice(startedAt: number): number {
 	const now = sliceNow();
 	const start = startedAt === 0 ? now : startedAt;
 	SLICE_UNWIND.length = 0;
+	inhibitedYielded = false;
 	if (now - start >= SLICE_EXPIRATION_MS) {
 		// Prevent starvation under continuous unrelated urgent input on the same root.
 		setSliceState(false, false);
@@ -903,14 +903,25 @@ export function beginTransitionSlice(startedAt: number): number {
 }
 
 export function inhibitSlice(delta: 1 | -1): void {
-	SLICE_INHIBIT += delta;
+	if (delta === 1) {
+		if (SLICE_INHIBIT++ === 0 && SLICE_YIELDED) {
+			inhibitedYielded = true;
+			setSliceState(SLICE_ACTIVE, false);
+		}
+	} else if (--SLICE_INHIBIT === 0 && inhibitedYielded) {
+		inhibitedYielded = false;
+		if (SLICE_ACTIVE) setSliceState(true, true);
+	}
 }
 
 export function checkSliceYield(): boolean {
-	if (!SLICE_ACTIVE) return false;
-	if (SLICE_YIELDED) return true;
-	if (SLICE_INHIBIT > 0 || (WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true))
+	if (
+		!SLICE_ACTIVE ||
+		SLICE_INHIBIT > 0 ||
+		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
+	)
 		return false;
+	if (SLICE_YIELDED) return true;
 	if (sliceNow() >= sliceDeadline || ((++sliceChecks & 7) === 0 && hasPendingHostInput())) {
 		setSliceState(true, true);
 		return true;
@@ -952,11 +963,11 @@ export function wrapSliceBoundary(
 				threw = true;
 				SLICE_UNWIND.length = baseMark;
 				boundaryWork.length = 0;
-				SLICE_INHIBIT++;
+				inhibitSlice(1);
 				try {
 					onThrow(error);
 				} finally {
-					SLICE_INHIBIT--;
+					inhibitSlice(-1);
 				}
 			}
 			if (

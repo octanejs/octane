@@ -162,6 +162,7 @@ import {
 	renderBlock,
 } from './signal-owners.js';
 import { createOffscreenCapture, refDetachQueue, blockSubtreeDisposed } from './refs.js';
+import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	DEFERRED_LAYOUT_DRIVER,
@@ -1849,20 +1850,46 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		block.pendingDeferred = source.pendingDeferred;
 		invalidateRender(source, block);
 	}
-	const unwindMark =
-		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? TRANSITION_ROOT_DRIVER.unwindMark() : -1;
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_YIELDED &&
+		(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+	) {
+		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+		TRANSITION_ROOT_DRIVER.defer(() => {
+			if (state.parentBlock.disposed || state.branch !== 1 || state.tryBlock !== block) return;
+			block.pendingMode = mode;
+			block.pendingDeferred = deferred;
+			renderVisibleTry(state, source);
+		});
+		return;
+	}
+	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	const journalCheckpoint = armTransitionJournal(state);
-	const bagWindow = journalCheckpoint >= 0 ? TRANSITION_JOURNAL_BAG_WINDOW : 0;
-	const opsCheckpoint = journalCheckpoint >= 0 ? OPS_CHECKPOINT : 0;
+	const bagWindow =
+		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0
+			? TRANSITION_JOURNAL_BAG_WINDOW
+			: 0;
+	const opsCheckpoint =
+		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0 ? OPS_CHECKPOINT : 0;
 	const previousCapture = WIP_CAPTURE;
+	const sliceIsolated =
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		journalCheckpoint >= 0 &&
+		previousCapture !== null &&
+		!NATIVE_READ_DRIVER;
 	// The window records into its enclosing capture and checkpoints it: success
 	// costs nothing, a drop truncates (dropCaptureWindow). Native reads still
-	// validate per window, in a capture of its own.
+	// validate per window, in a capture of its own. Sliced boundaries also keep
+	// a private capture so post-boundary sibling work cannot interleave with rollback.
 	const window =
-		journalCheckpoint < 0 || previousCapture === null || NATIVE_READ_DRIVER
+		journalCheckpoint < 0 || previousCapture === null || NATIVE_READ_DRIVER || sliceIsolated
 			? null
 			: openCaptureWindow(previousCapture);
 	const capture = journalCheckpoint < 0 || window !== null ? null : createOffscreenCapture();
+	if (TRANSITION_ROOT_DRIVER && sliceIsolated && capture !== null) capture.rootTransaction = true;
 	// A transition hold replays the root journal, including touched effect cells.
 	// An urgent update superseding an existing hold can instead show @pending
 	// without replaying that journal; a propagating boundary may do likewise in
@@ -1905,9 +1932,34 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
-			handleVisibleTryThrow(
+			if (capture !== null || window !== null) {
+				refDetachQueue.splice(refDetachCheckpoint);
+				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+				if (window !== null) dropCaptureWindow(window);
+				else discardOffscreenCapture(capture);
+			}
+			if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
+			if (isSuspenseException(renderError)) {
+				if (state.propagateSuspense) throw renderError;
+				handleSuspense(state, renderError.thenable, block, journalCheckpoint);
+			} else {
+				// The catch arm replaces the body, so none of the work its render queued
+				// reaches the page: its bag writes, structure and resources (#2043).
+				// Hints it requested went in when it requested them, as React's do.
+				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+					dropRootOps(transaction, opsFrom, retiredFrom);
+				switchToCatch(state, renderError, true);
+			}
+		} else if (
+			TRANSITION_ROOT_DRIVER &&
+			unwindMark >= 0 &&
+			SLICE_YIELDED &&
+			sliceUnwindLength() > unwindMark
+		) {
+			wrapVisibleTrySlice(
 				state,
 				block,
+				previousCapture,
 				capture,
 				window,
 				effectDeps,
@@ -1916,59 +1968,28 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 				opsFrom,
 				retiredFrom,
 				journalCheckpoint,
-				renderError,
-				false,
-			);
-		} else if (
-			TRANSITION_ROOT_DRIVER &&
-			unwindMark >= 0 &&
-			SLICE_YIELDED &&
-			TRANSITION_ROOT_DRIVER.unwindMark() > unwindMark
-		) {
-			TRANSITION_ROOT_DRIVER.wrapBoundary(
+				bagWindow,
+				opsCheckpoint,
 				unwindMark,
-				journalCheckpoint >= 0
-					? () => reenterJournalWindow(journalCheckpoint, bagWindow, opsCheckpoint)
-					: null,
-				journalCheckpoint >= 0 ? () => disarmTransitionJournal(journalCheckpoint) : null,
-				() => finishVisibleTry(state, capture),
-				(error) =>
-					handleVisibleTryThrow(
-						state,
-						block,
-						capture,
-						window,
-						effectDeps,
-						refDetachCheckpoint,
-						transaction,
-						opsFrom,
-						retiredFrom,
-						journalCheckpoint,
-						error,
-						true,
-					),
 			);
 		} else {
-			finishVisibleTry(state, capture);
+			if (capture !== null) spliceOffscreenCapture(capture);
+			// Ready content supersedes the old wakeable. A render that skipped the
+			// batches this boundary holds is still the prior screen and keeps the hold.
+			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+				releaseHeldTransition(state);
+				state.pendingThenable = null;
+			}
 		}
 	} finally {
 		disarmTransitionJournal(journalCheckpoint);
 	}
 }
 
-function finishVisibleTry(state: TrySlot, capture: OffscreenCapture | null): void {
-	if (capture !== null) spliceOffscreenCapture(capture);
-	// Ready content supersedes the old wakeable. A render that skipped the
-	// batches this boundary holds is still the prior screen and keeps the hold.
-	if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
-		releaseHeldTransition(state);
-		state.pendingThenable = null;
-	}
-}
-
-function handleVisibleTryThrow(
+function wrapVisibleTrySlice(
 	state: TrySlot,
 	block: Block,
+	enclosingCapture: OffscreenCapture | null,
 	capture: OffscreenCapture | null,
 	window: ReturnType<typeof openCaptureWindow> | null,
 	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
@@ -1977,37 +1998,99 @@ function handleVisibleTryThrow(
 	opsFrom: number,
 	retiredFrom: number,
 	journalCheckpoint: number,
-	error: unknown,
-	resumed: boolean,
+	bagWindow: number,
+	opsCheckpoint: number,
+	unwindMark: number,
 ): void {
-	const suspense = isSuspenseException(error);
-	if (capture !== null || window !== null) {
-		if (!resumed || (suspense && !state.propagateSuspense)) {
-			if (refDetachQueue.length > refDetachCheckpoint) refDetachQueue.splice(refDetachCheckpoint);
-			if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-			if (window !== null) dropCaptureWindow(window);
-			else discardOffscreenCapture(capture);
-		}
+	let logEnd = journalCheckpoint >= 0 && transaction?.log ? transaction.log.length : -1;
+	let opsEnd = transaction !== null ? transaction.ops.length : -1;
+	let retiredEnd = transaction?.retired ? transaction.retired.size : 0;
+	let siblingLog: any[] | null = null;
+	let siblingOps: any[] | null = null;
+	let siblingRetired: Block[] | null = null;
+	let prevCapture: OffscreenCapture | null = null;
+	let finished = false;
+	if (capture !== null && enclosingCapture !== null) {
+		(enclosingCapture.renderCleanups ??= []).push((discarded) => {
+			if (discarded && !finished) discardOffscreenCapture(capture);
+		});
 	}
-	if (isHostContextRequest(error) || isAdoptionControl(error)) throw error;
-	if (suspense) {
-		if (state.propagateSuspense) throw error;
-		handleSuspense(state, error.thenable, block, journalCheckpoint);
-	} else {
-		// The catch arm replaces the body, so none of the work its render queued
-		// reaches the page: its bag writes, structure and resources (#2043).
-		// Hints it requested went in when it requested them, as React's do.
-		// On a resumed slice, switchToCatchInner's dropBodyOps drops this body's
-		// ops without truncating sibling ops queued after the yield.
-		if (
-			!resumed &&
-			transaction !== null &&
-			transaction === ROOT_RENDER_TRANSACTION &&
-			!transaction.aborted
-		)
-			dropRootOps(transaction, opsFrom, retiredFrom);
-		switchToCatch(state, error, true);
-	}
+	wrapSliceBoundary(
+		unwindMark,
+		() => {
+			if (transaction !== null) {
+				if (logEnd >= 0 && transaction.log !== null && transaction.log.length > logEnd)
+					siblingLog = transaction.log.splice(logEnd);
+				if (opsEnd >= 0 && transaction.ops.length > opsEnd)
+					siblingOps = transaction.ops.splice(opsEnd);
+				if (transaction.retired !== null && transaction.retired.size > retiredEnd) {
+					siblingRetired = [];
+					let idx = 0;
+					for (const retiredBlock of transaction.retired) {
+						if (idx++ >= retiredEnd) {
+							siblingRetired.push(retiredBlock);
+							transaction.retired.delete(retiredBlock);
+						}
+					}
+				}
+			}
+			if (journalCheckpoint >= 0) reenterJournalWindow(journalCheckpoint, bagWindow, opsCheckpoint);
+			prevCapture = WIP_CAPTURE;
+			if (capture !== null) WIP_CAPTURE = capture;
+		},
+		() => {
+			WIP_CAPTURE = prevCapture;
+			if (transaction !== null) {
+				if (!finished) {
+					if (logEnd >= 0 && transaction.log !== null) logEnd = transaction.log.length;
+					if (opsEnd >= 0) opsEnd = transaction.ops.length;
+					if (transaction.retired !== null) retiredEnd = transaction.retired.size;
+				}
+				if (siblingLog !== null && transaction.log !== null) {
+					for (let i = 0; i < siblingLog.length; i++) transaction.log.push(siblingLog[i]);
+					siblingLog = null;
+				}
+				if (siblingOps !== null) {
+					for (let i = 0; i < siblingOps.length; i++) transaction.ops.push(siblingOps[i]);
+					siblingOps = null;
+				}
+				if (siblingRetired !== null && transaction.retired !== null) {
+					for (let i = 0; i < siblingRetired.length; i++)
+						transaction.retired.add(siblingRetired[i]);
+					siblingRetired = null;
+				}
+			}
+			disarmTransitionJournal(journalCheckpoint);
+		},
+		() => {
+			finished = true;
+			WIP_CAPTURE = prevCapture;
+			if (capture !== null) spliceOffscreenCapture(capture);
+			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+				releaseHeldTransition(state);
+				state.pendingThenable = null;
+			}
+		},
+		(error) => {
+			finished = true;
+			WIP_CAPTURE = prevCapture;
+			if (capture !== null || window !== null) {
+				if (refDetachQueue.length > refDetachCheckpoint) refDetachQueue.splice(refDetachCheckpoint);
+				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+				if (window !== null) dropCaptureWindow(window);
+				else discardOffscreenCapture(capture);
+			}
+			if (isHostContextRequest(error) || isAdoptionControl(error)) throw error;
+			if (isSuspenseException(error)) {
+				if (state.propagateSuspense) throw error;
+				handleSuspense(state, error.thenable, block, journalCheckpoint);
+			} else {
+				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+					dropRootOps(transaction, opsFrom, retiredFrom);
+				switchToCatch(state, error, true);
+			}
+		},
+	);
 }
 
 function acceptInitialHydrationQuery(
@@ -2369,7 +2452,7 @@ export function commitResumeInner(state: TrySlot): void {
 				const prevReplay = RESUME_REPLAY;
 				RESUME_REPLAY = true;
 				WIP_CAPTURE = resumeCapture;
-				const sliceInhibited = TRANSITION_ROOT_DRIVER ? SLICE_ACTIVE : false;
+				const sliceInhibited = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE;
 				if (TRANSITION_ROOT_DRIVER && sliceInhibited) TRANSITION_ROOT_DRIVER.inhibit(1);
 				let didThrow = false;
 				let renderError: unknown = null;

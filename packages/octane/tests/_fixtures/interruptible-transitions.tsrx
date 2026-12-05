@@ -548,3 +548,112 @@ export function SuspenseWithCatchSiblingApp(props: {
 		<span id="after">{`after:${label}`}</span>
 	</section>
 }
+
+function EffectfulLead(props: {
+	label: string;
+	onEffect: (label: string) => void;
+	onRefEvent: (event: string) => void;
+}) @{
+	useLayoutEffect(() => {
+		props.onEffect(props.label);
+	}, [props.label]);
+
+	const refFn = (el: HTMLDivElement | null) => {
+		props.onRefEvent(`${props.label}:${el ? 'attach' : 'detach'}`);
+	};
+
+	<div id="lead" ref={refFn}>
+		{props.label as string}
+	</div>
+}
+
+export function SlicedCatchCapturedWorkApp(props: {
+	count: number;
+	workMs: number;
+	failAt: number;
+	expose: (trigger: (label: string) => void) => void;
+	onLeadEffect: (label: string) => void;
+	onLeadRef: (event: string) => void;
+}) @{
+	const [label, setLabel] = useState('init');
+	props.expose((next: string) => startTransition(() => setLabel(next)));
+	const items =
+		label === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label }));
+	const catchItems = Array.from({ length: 12 }, (_, id) => ({ id, label: 'fallback' }));
+
+	<section>
+		<span id="before">{`before:${label}`}</span>
+		@try {
+			<div>
+				<EffectfulLead label={label} onEffect={props.onLeadEffect} onRefEvent={props.onLeadRef} />
+				<SlowForList items={items} workMs={props.workMs} failAt={props.failAt} />
+			</div>
+		} @pending {
+			<p id="pending">loading</p>
+		} @catch (error) {
+			<div id="caught-box">
+				<p id="caught">{(error as Error).message}</p>
+				<SlowForList items={catchItems} workMs={2} />
+			</div>
+		}
+		<span id="after">{`after:${label}`}</span>
+	</section>
+}
+
+export function TwoSiblingSuspenseApp(props: {
+	count: number;
+	workMs: number;
+	suspendSecondAt?: number | undefined;
+	expose: (controls: SuspenseSliceControls) => void;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [query, setQuery] = useState('init');
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		setUrgent,
+		startQuery: (next: string, nextPromise: Promise<string> | null = null) => {
+			start(() => {
+				setQuery(next);
+				setPromise(nextPromise);
+			});
+		},
+	});
+
+	const items =
+		query === 'init'
+			? [{ id: 0, label: 'init' }]
+			: Array.from({ length: props.count }, (_, id) => ({ id, label: query }));
+
+	<section>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		@try {
+			<ul id="first-list">
+				@for (const item of items; key item.id) {
+					<SuspendableRow id={item.id} label={`first:${item.label}`} workMs={props.workMs} />
+				}
+			</ul>
+		} @pending {
+			<p id="pending-1">loading-1</p>
+		}
+		@try {
+			<ul id="second-list">
+				@for (const item of items; key item.id) {
+					<SuspendableRow
+						id={item.id}
+						label={`second:${item.label}`}
+						workMs={props.workMs}
+						suspendAt={props.suspendSecondAt}
+						promise={promise}
+					/>
+				}
+			</ul>
+		} @pending {
+			<p id="pending-2">loading-2</p>
+		}
+	</section>
+}
