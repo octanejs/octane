@@ -151,6 +151,29 @@ function slotBaseHooks(ast, state, options) {
 	function visit(node) {
 		if (node === null || typeof node !== 'object') return node;
 		if (Array.isArray(node)) return mapChildren(node, visit);
+		const cache =
+			node.type === 'VariableDeclarator' ? options.strongMemos.get(node.start) : undefined;
+		if (cache !== undefined) {
+			// The surgical pass's emitStrongMemo as an inferred, slotted memo call,
+			// which the lowering below inlines like an authored one.
+			const init = visit(node.init);
+			const native = options.nativeReads && cache.hook === 'useMemo';
+			const call = inheritHookMemoOrigin(
+				b.call(
+					native
+						? requireHelper(state, 'nativePuMemo')
+						: requireHelper(state, cache.hook, 'octane'),
+					cache.hook === 'useMemo' ? b.arrow([], init) : init,
+					inferredDependencyList(cache, state, node.init),
+					allocateHookSlot(state, node.init),
+				),
+				node.init,
+			);
+			return {
+				...node,
+				init: { ...call, _octaneImportedHook: cache.hook, _octaneNativeInferredMemo: native },
+			};
+		}
 		if (!options.manualSlots) {
 			const deleting = node.type === 'UnaryExpression' && node.operator === 'delete';
 			const lowered = lowerHookMethodChain(
@@ -410,7 +433,7 @@ export function inlinePlainHookMemos(ast, source, id, options) {
 	// Even a sibling function's eval can observe newly added module imports.
 	// Keep the entire rare-eval module on the unchanged surgical path.
 	if (source.startsWith('#!') || hasInlineMemoDirectEval(ast)) return null;
-	let hasMemo = false;
+	let hasMemo = options.strongMemos.size > 0;
 	let hasUse = false;
 	walkNodes(ast, (node) => {
 		if (node.type !== 'CallExpression') return;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { flushSync } from 'octane';
 import { slotHooks } from '../src/compiler/slot-hooks.js';
-import { act, mount } from './_helpers';
-import { loadPlainHookFixtureSource } from './_server-fixture';
+import { act, flushEffects, mount } from './_helpers';
+import { loadCompiledFixtureSource, loadPlainHookFixtureSource } from './_server-fixture';
 
 describe('memo hooks in plain modules', () => {
 	for (const inlineHookMemo of [false, true]) {
@@ -524,6 +524,55 @@ describe('memo hooks in plain modules', () => {
 			root.update(App, { ...props, kind: 'raw' });
 			expect(root.find('button').textContent).toBe('\\n2');
 			root.unmount();
+		});
+
+		it(`keeps Strong memos and declaration caches stable until their inputs change (inline=${inlineHookMemo})`, () => {
+			// Strong rejects createElement, so a component module renders the hook.
+			const hook = load(`
+				'use strong';
+				import { useCallback, useEffect, useMemo } from 'octane';
+				export function usePair(a: number, b: number, log: (entry: unknown) => void) {
+					const pair = useMemo(() => ({ a, b }), [a, b]);
+					const sum = useCallback(() => pair.a + pair.b);
+					const report = () => log({ pair, sum });
+					useEffect(() => report());
+					return sum();
+				}
+			`);
+			const { App } = loadCompiledFixtureSource(
+				`import { usePair } from './hook';
+				export function App(props) @{ const total = usePair(props.a, props.b, props.log); <p>{total + ':' + props.noise as string}</p> }`,
+				{ id: '/src/StrongPair.tsrx', mode: 'client', runtimeModules: { './hook': hook } },
+			);
+			// The effect reruns only when the cached \`report\` does, which follows
+			// the memoized pair and callback rather than every render.
+			const reports: Array<{ pair: { a: number; b: number }; sum: () => number }> = [];
+			const log = (entry: (typeof reports)[number]) => reports.push(entry);
+			const root = mount(App, { a: 1, b: 2, log, noise: 'one' });
+			try {
+				flushEffects();
+				expect(root.html()).toBe('<p>3:one</p>');
+				expect(reports).toHaveLength(1);
+				const [first] = reports;
+				root.update(App, { a: 1, b: 2, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>3:two</p>');
+				expect(reports).toEqual([first]);
+				root.update(App, { a: 2, b: 2, log, noise: 'two' });
+				flushEffects();
+				expect(root.html()).toBe('<p>4:two</p>');
+				expect(reports).toHaveLength(2);
+				expect(reports[1].pair).toEqual({ a: 2, b: 2 });
+				expect(reports[1].pair).not.toBe(first.pair);
+				expect(reports[1].sum).not.toBe(first.sum);
+				expect(first.sum()).toBe(3);
+				expect(reports[1].sum()).toBe(4);
+				root.update(App, { a: 2, b: 2, log, noise: 'three' });
+				flushEffects();
+				expect(reports).toHaveLength(2);
+			} finally {
+				root.unmount();
+			}
 		});
 
 		it(`short-circuits an optional chain that continues through a non-null assertion (inline=${inlineHookMemo})`, () => {
