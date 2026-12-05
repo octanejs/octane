@@ -1,5 +1,90 @@
 # @octanejs/base-ui
 
+## 0.2.0
+
+### Minor Changes
+
+- ec59977: **Breaking:** `render` takes only a function. Passing an element, as in `render={<a href="/x" />}`, now throws an error that names the function form, and the `render` prop types no longer accept elements. Cloning an element needs `isValidElement` and `cloneElement`, which Strong mode rejects, and every component renders through the hook that did it.
+
+  To migrate, rewrite `render={<Button variant="outline" />}` as `render={(props) => <Button {...props} variant="outline" />}`. When the element sets event handlers, `className`, or `style`, merge them with `mergeProps(props, { ... })` from `@octanejs/base-ui/merge-props`, which is how the element form merged them. Pass an element's own `ref` to the Base UI component's `ref`, or merge it inside the rendered component with `useMergedRefs`. `MIGRATION.md` has examples.
+
+  The default element now renders through JSX, and the merged ref is built on the server too. The shared render hook and the components of every family that is now Strong-clean join the Strong declaration, which grows from 200 to 378 modules.
+- 4f04a0e: Make Toast Strong-ready and declare it Strong. The viewport renders its high-priority announcements as a keyed list and reads the store through `store.select`, and a retained toast root resets its swipe state through linked state when a new lifecycle starts. The Strong declaration grows from 779 to 790 modules.
+
+  **Behavior change:** Toast's Title, Description, and Action now render when their resolved content is renderable: their `children`, or else the toast's `title`, `description`, or `actionProps.children`. A `render` function that supplies its own children no longer makes an otherwise empty part render, because inspecting the element it returns needs `isValidElement`, which Strong mode rejects. Pass that content as `children` or on the toast instead.
+
+### Patch Changes
+
+- 29289ae: Make anchor positioning Strong-ready and declare the Popover, Preview Card, Toast, and Tooltip positioners Strong. A Combobox's lazily flipped side is read from the committed position with `useLayoutSnapshot` instead of copied into state from a layout effect, and it still resets when the popup unmounts.
+- 9698e37: Declare `useAnimationsFinished` and `useOpenChangeComplete` as Strong. Strong now accepts the `flushSync` calls that commit finished callbacks, because they run in animation promise callbacks and microtasks rather than during render or an effect (octanejs/octane#3277). Neither module's source changes.
+- cd255ac: Make Combobox and Autocomplete Strong-ready and declare them Strong. A multiple Combobox renders its hidden form inputs as a keyed list without suppressing hydration warnings, its highlighted chip clears through linked state, and its effects read store values through `store.select` or Effect Events. Autocomplete seeds its uncontrolled value with a lazy initializer and clears its inline value through linked state. The Strong declaration grows from 749 to 764 modules.
+- fe50f16: Make Drawer Strong-ready and declare it Strong. Drawer keeps its stores with `useInitialValue`, resets its popup height and its swipe state through linked state, writes the swipe reset function from a layout effect instead of during render, and reads its store refs through Effect Events. The Strong declaration grows from 770 to 779 modules.
+- 9343b25: Make the floating portal and the floating delay group Strong-ready, and declare the popup roots and triggers that were waiting on them. `FloatingPortal` reads its container and portal node with `useLayoutSnapshot` and takes the portal id from the mounted node, instead of copying them into state from effects and reading the rendered element. The delay group keeps which tooltips are in the instant phase in a store each tooltip reads, instead of one tooltip setting another's state from a layout effect. The Strong declaration grows from 667 to 710 modules.
+- 9343b25: Make `useFloating` and the floating focus manager Strong-ready, and declare `useFloating` Strong. The floating tree keeps each node's floating context by id, so `useFloating` writes it only when the context changes instead of after every commit. The focus manager's initial-focus and return-focus effects run their bodies as Effect Events.
+- 3f88a84: Make the first batch of form controls Strong-ready: Avatar, Field, Form, Fieldset, Checkbox, CheckboxGroup, Radio, RadioGroup, Switch, and Toggle.
+
+  - Their hooks and contexts join the Strong declaration.
+  - The native inputs of Checkbox, Radio, and Switch no longer set `suppressHydrationWarning`. In Octane it hid nothing: a browser-restored `checked` is not reported.
+  - Form errors and the avatar fallback follow their props through linked state.
+  - The avatar image's loading status comes from a loader store, which keeps the cached-image fast path.
+  - `Field.Error` renders its message list with a keyed `@for`.
+- cbb4e42: Make Menu Strong-ready and declare Menu and Context Menu Strong. The patient-click flag, which keeps a hover-opened menu open when its trigger is pressed right away, is now held in the menu store and armed when a hover opens the menu, as Popover's store does, instead of being set from each trigger's layout effect. The menu's effects infer their inputs instead of listing them. The Strong declaration grows from 727 to 739 modules.
+- ab8d223: Make Navigation Menu Strong-ready and declare it Strong. The viewport's inert flag, the trigger's pointer type, and the latch that keeps `keepMounted` content in the portal follow their sources through linked state, and the trigger's content observer and size sync read their refs through Effect Events. The Strong declaration grows from 764 to 770 modules.
+- 3f88a84: Make NumberField's root and input Strong-ready. Whether typing owns the input text is now state read through its getter, and the text is linked to the formatted value instead of being re-synced by a layout effect after every commit. The iOS input mode comes from an external store with a server snapshot, the paste caret restore runs when the text changes, and the hidden form input drops its no-op `suppressHydrationWarning`. `NumberField.ScrubArea` stays outside the declaration for now. NumberField's contexts, data attributes, and utilities join the Strong declaration.
+- febb707: Make the popup roots and shared popup utilities Strong-ready: Popover, Tooltip, Preview Card, Dialog, Context Menu, Menubar, NumberField's scrub area, and the popup store, client-point, focus, and typeahead hooks. Listeners that read refs or store state at event time are now Effect Events, effects keep their trigger-only inputs as explicit reads, and forwarded trigger state is memoized on its values. Every module with no Strong errors whose imports are all Strong now joins the Strong declaration, which grows from 378 to 661 modules.
+- febb707: Make the hover, dismiss, and list-navigation hooks Strong-ready and declare them Strong. The hover and list-navigation effects run their bodies as Effect Events and re-run on the same inputs as upstream's dependency arrays, so their listeners attach and re-attach on the same changes as before.
+- ba84165: Make the popup viewport Strong-ready and declare the Popover, Preview Card, Tooltip, and Menu viewports and the Popover, Preview Card, and Tooltip entry points Strong. The viewport now follows the store's trigger and payload changes from a store subscription, which copies the outgoing content when the trigger changes, instead of copying the content DOM after every commit and starting the transition from layout effects. The Strong declaration grows from 716 to 727 modules.
+- 9b17370: Make Select Strong-ready and declare it Strong. A multiple Select renders its hidden form inputs as a keyed list, the hidden input no longer suppresses hydration warnings, the positioner follows `alignItemWithTrigger` with linked state while the popup is unmounted, and the popup and item effects read store values through `store.select`. The Strong declaration grows from 739 to 749 modules.
+- b9012ac: Declare 108 of Base UI's shared-layer modules (`direction-provider`, `floating-ui-react`, `internals`, and `utils`) as Strong. They call Octane's `useLayoutEffect` directly instead of the `useIsoLayoutEffect` alias.
+
+  - `useTransitionStatus`, the lazily flipped side in anchor positioning, and similar prop-following state use linked state. They update in the render that sees the change, instead of through render-phase setters or effects.
+  - DOM measurements and platform checks render from layout snapshots or external stores.
+  - Composite lists flush once per registration change.
+
+  Modules that reach `useRenderElement` or the popup store utilities stay outside the declaration for now.
+- 3f88a84: Make Slider Strong-ready and fix `PrehydrationScript` (D6). The script is marked with `trustHTML()` and no longer sets `suppressHydrationWarning`, because hydration keeps the server's script without comparing it. The slider thumb's native input drops its no-op suppression as well. The thumb re-measures its inset position on each value change through an explicit effect input. `PrehydrationScript` and Slider's context and utilities join the Strong declaration.
+- c3402d6: Make Tabs, ScrollArea, and `useMediaQuery` Strong-ready. The Tabs activation direction is state linked to the selected value and the registered tabs instead of a snapshot copied by a layout effect, and the automatic selection fallback runs when the tab list reports new registrations instead of in a layout effect. ScrollArea's effects read the inputs they re-run for, and `useMediaQuery` looks up `matchMedia` from its store instead of reading `window` during render. Their contexts, data attributes, utilities, and the media query hook join the Strong declaration.
+- 6ab7498: Make `@octanejs/base-ui-utils` a Strong package. It declares its modules in `"octane": { "strong": [...] }`, and its helpers now use Octane hooks the Strong compiler checks. `useIsoLayoutEffect` is Octane's `useLayoutEffect`. `useStableCallback` publishes the latest callback from an insertion effect, `useValueAsRef` updates from a layout effect, and `usePreviousValue` uses linked state. `ReactStore` publishes context callbacks at commit and infers the dependencies of its synced-value effects. Each `store.useState` subscribes on its own.
+
+  Breaking: `fastComponent`, `fastComponentRef`, and the `./fastHooks` entry are removed, because they set a module-level instance during render. Render components directly. Base UI's Dialog, Menu, Popover, PreviewCard, and Tooltip roots and triggers now do.
+- Updated dependencies [e3441b3]
+- Updated dependencies [7d565a7]
+- Updated dependencies [6ab7498]
+- Updated dependencies [ef3d4bd]
+- Updated dependencies [ef3d5b2]
+- Updated dependencies [6d770a9]
+- Updated dependencies [474ab8f]
+- Updated dependencies [2e9817f]
+- Updated dependencies [fc6cb19]
+- Updated dependencies [b804675]
+- Updated dependencies [07734ca]
+- Updated dependencies [ac471ad]
+- Updated dependencies [9427d0f]
+- Updated dependencies [40cfb0e]
+- Updated dependencies [ed339ed]
+- Updated dependencies [5dddd8b]
+- Updated dependencies [8e2c523]
+- Updated dependencies [485a1b8]
+- Updated dependencies [87f554f]
+- Updated dependencies [7610158]
+- Updated dependencies [f364aef]
+- Updated dependencies [2d573e4]
+- Updated dependencies [417c50d]
+- Updated dependencies [dd75681]
+- Updated dependencies [266ef48]
+- Updated dependencies [11cbcc0]
+- Updated dependencies [3a9b924]
+- Updated dependencies [7838acb]
+- Updated dependencies [b4a5a99]
+- Updated dependencies [8c9bcf3]
+- Updated dependencies [aa579bc]
+- Updated dependencies [7d026c4]
+- Updated dependencies [5aae7f4]
+- Updated dependencies [bc5996e]
+  - octane@0.30.0
+  - @octanejs/base-ui-utils@0.2.0
+  - @octanejs/floating-ui@0.1.83
+
 ## 0.1.83
 
 ### Patch Changes

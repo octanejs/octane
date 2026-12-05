@@ -12,7 +12,7 @@
     }
   ],
   "dependencies": [
-    "@octanejs/base-ui@0.1.83",
+    "@octanejs/base-ui@0.2.0",
     "cn"
   ]
 }

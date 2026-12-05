@@ -1,5 +1,31 @@
 # @octanejs/cli
 
+## 0.4.3
+
+### Patch Changes
+
+- b4a5a99: Strong mode no longer lets a deferral hide a state update or signal write from
+  the effect setup check. Effect setup and callback refs now report
+  `OCTANE_STRONG_EFFECT_STATE_UPDATE` and `OCTANE_STRONG_REF_STATE_UPDATE` for a
+  write in a callback they schedule with `setTimeout` at any delay,
+  `requestAnimationFrame`, or `requestIdleCallback`, as they already did for
+  `queueMicrotask` and a zero-delay `setTimeout`. This covers `window.` and bound or
+  destructured aliases, nested frames, and self-rescheduling timer and frame loops.
+  The diagnostics now point the write at the event handler that causes the change,
+  or the reducer or transition that handler starts, which also starts any delay.
+  `setInterval` callbacks and timers scheduled from an event handler are unchanged.
+- 8c9bcf3: Strong mode now checks Octane's built-in hooks when a module reaches them through another module that only re-exports or renames them, such as `export { useLayoutEffect as useIsoLayoutEffect } from 'octane'`, `export const useX = React.useLayoutEffect`, or an SSR guard whose server branch is a function that does nothing. A call through such an import reports exactly what a direct call reports. Hooks with bodies of their own stay trusted.
+
+  - The bundler compiler follows each `use*` import of a Strong module through re-exports, `export *`, and module `const` aliases, in the same package or another one, and passes what it proves to the compiler as `builtinHookImports`. Vite, Rspack, and Rsbuild builds get the checks without configuration, and every module the walk reads is watched.
+  - `octane analyze` passes the same facts, so `--strong-preview` and Strong runs report these findings too.
+  - `compile`, `collectDiagnostics`, `slotHooks`, and `compileToVolarMappings` accept `builtinHookImports` directly. A single module compiled without it, or an import that goes through a bundler alias, is still trusted.
+  - Only Strong diagnostics read these facts, so compiled output does not change.
+- 7d026c4: Strong mode now accepts `flushSync` where it does its job: in event handlers, interval and external subscription callbacks, and pending promise callbacks, where later code in the same task must observe an update. It no longer reports `OCTANE_STRONG_COMPAT_IMPORT` for a `flushSync` import or namespace access. `unstable_batchedUpdates` and `StrictMode` are still compatibility imports.
+
+  The new `OCTANE_STRONG_FLUSH_SYNC` error reports a `flushSync` call that runs during render, including in updaters, reducers, and render callbacks, or in effect setup or cleanup or a callback ref. These are the places where the runtime already reports the call in development. Callbacks that setup defers with `startTransition`, `queueMicrotask`, `Promise.resolve().then`, `setTimeout`, `requestAnimationFrame`, or `requestIdleCallback` count as setup, as they do for state updates. The check follows local helpers, aliases, and Effect Events.
+
+  Updates inside a `flushSync` callback are checked as if the callback ran where `flushSync` is called. A continuation of pending work in an effect therefore still needs the cleanup proof that `OCTANE_STRONG_EFFECT_DATA_FETCH` asks for, and the callback cannot hide it. Compiled output does not change.
+
 ## 0.4.2
 
 ### Patch Changes

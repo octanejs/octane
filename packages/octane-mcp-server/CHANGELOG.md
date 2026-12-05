@@ -1,5 +1,26 @@
 # @octanejs/mcp-server
 
+## 0.3.17
+
+### Patch Changes
+
+- 6cdd6a0: Expose the base-ui-components benchmark through the MCP benchmark tool.
+- b4a5a99: Strong mode no longer lets a deferral hide a state update or signal write from
+  the effect setup check. Effect setup and callback refs now report
+  `OCTANE_STRONG_EFFECT_STATE_UPDATE` and `OCTANE_STRONG_REF_STATE_UPDATE` for a
+  write in a callback they schedule with `setTimeout` at any delay,
+  `requestAnimationFrame`, or `requestIdleCallback`, as they already did for
+  `queueMicrotask` and a zero-delay `setTimeout`. This covers `window.` and bound or
+  destructured aliases, nested frames, and self-rescheduling timer and frame loops.
+  The diagnostics now point the write at the event handler that causes the change,
+  or the reducer or transition that handler starts, which also starts any delay.
+  `setInterval` callbacks and timers scheduled from an event handler are unchanged.
+- 7d026c4: Strong mode now accepts `flushSync` where it does its job: in event handlers, interval and external subscription callbacks, and pending promise callbacks, where later code in the same task must observe an update. It no longer reports `OCTANE_STRONG_COMPAT_IMPORT` for a `flushSync` import or namespace access. `unstable_batchedUpdates` and `StrictMode` are still compatibility imports.
+
+  The new `OCTANE_STRONG_FLUSH_SYNC` error reports a `flushSync` call that runs during render, including in updaters, reducers, and render callbacks, or in effect setup or cleanup or a callback ref. These are the places where the runtime already reports the call in development. Callbacks that setup defers with `startTransition`, `queueMicrotask`, `Promise.resolve().then`, `setTimeout`, `requestAnimationFrame`, or `requestIdleCallback` count as setup, as they do for state updates. The check follows local helpers, aliases, and Effect Events.
+
+  Updates inside a `flushSync` callback are checked as if the callback ran where `flushSync` is called. A continuation of pending work in an effect therefore still needs the cleanup proof that `OCTANE_STRONG_EFFECT_DATA_FETCH` asks for, and the callback cannot hide it. Compiled output does not change.
+
 ## 0.3.16
 
 ### Patch Changes
