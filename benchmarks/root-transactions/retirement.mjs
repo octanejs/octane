@@ -21,22 +21,39 @@ const runtimeFile = path.resolve(
 const runtimeSource = readClientRuntime(runtimeFile);
 const runtimePath = path.join(repo, 'packages/octane/src/runtime.ts');
 const ast = ts.createSourceFile(runtimePath, runtimeSource, ts.ScriptTarget.Latest, true);
-const retire = ast.statements.find(
-	(node) => ts.isFunctionDeclaration(node) && node.name?.text === 'retireRootBlock',
-);
+const declaration = (name) =>
+	ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === name);
+const retire = declaration('retireRootBlock');
 assert.ok(retire?.body, 'retireRootBlock body');
+// Since #2043, retireRootBlock delegates to retireBlocks, which the owned-list
+// bulk clear also calls, so the Set insertion and every closure literal on the
+// retirement path live there. A baseline from before keeps both in
+// retireRootBlock.
+const retireMany = declaration('retireBlocks');
+const delegated = retireMany?.body !== undefined;
+const site = delegated ? retireMany : retire;
+const addition = delegated
+	? '(transaction.retired ??= new Set()).add(block);'
+	: 'retired.add(block);';
+if (delegated)
+	assert.match(
+		runtimeSource.slice(retire.body.pos, retire.body.end),
+		/\bretireBlocks\(block, transaction, true\);/,
+		'retireRootBlock retires through retireBlocks',
+	);
 let closures = 0;
 const walk = (node) => {
 	if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) closures++;
 	ts.forEachChild(node, walk);
 };
 walk(retire.body);
-const body = runtimeSource.slice(retire.body.pos, retire.body.end);
-assert.equal(body.split('retired.add(block);').length, 2, 'one new-retirement site');
+if (delegated) walk(retireMany.body);
+const body = runtimeSource.slice(site.body.pos, site.body.end);
+assert.equal(body.split(addition).length, 2, 'one new-retirement site');
 const observedRuntime =
-	runtimeSource.slice(0, retire.body.pos) +
-	body.replace('retired.add(block);', 'retired.add(block); globalThis.__retirementCount++;') +
-	runtimeSource.slice(retire.body.end);
+	runtimeSource.slice(0, site.body.pos) +
+	body.replace(addition, `${addition} globalThis.__retirementCount++;`) +
+	runtimeSource.slice(site.body.end);
 const source = `import { useLayoutEffect } from 'octane';
 function Row(props) @{
   useLayoutEffect(() => () => props.cleanup(props.id), []);

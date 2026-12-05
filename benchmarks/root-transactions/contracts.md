@@ -88,6 +88,36 @@ attribute writes. A previous authored binding cannot prove the current DOM
 value or distinguish an external removal from an empty attribute. The journal
 does not add an external-mutation cache or an ownership promise.
 
+## Since commit-time DOM writes
+
+Since #2043, a root render queues its text and attribute writes as commit ops,
+so a held or dropped render never touches the DOM and the journal records no DOM
+value. The `delayed-driver` and `binding-cache` alternatives above replace
+journal sites that no longer exist. `contracts.mjs` picks the variants from the
+mechanism it finds: DOM journal sites, or `transaction.ops.push(commitSetText,
+...)`. It fails if it finds neither or both.
+
+Against the commit-op runtime it runs every hold scenario in both compile modes:
+
+| Variant | Held DOM | After resolution |
+| --- | --- | --- |
+| `native`, unmodified | Immediately preceding DOM, external edits included | Replacement applied |
+| `apply-at-suspend`, invalid | `replacement` text and title in every scenario | Replacement applied |
+| `delayed-journal`, invalid | Immediately preceding DOM | Replacement never applied |
+
+`apply-at-suspend` lands the render's queued ops when it suspends, as a runtime
+that wrote the DOM during render without a DOM journal would. `delayed-journal`
+is the commit-op analogue of `delayed-driver`: it arms the root journal only
+after the first suspension. The DOM survives because nothing wrote it, but the
+dropped render's scope records are not undone, so the retry treats the
+replacement as already written and never applies it. Each expectation is
+asserted, so a control that unexpectedly passes fails the audit.
+
+The contract covers apps that can drop a render. Since #2256, only such an app
+arms the root journal, and the fixture module already arms it at load. The
+bundle also keeps `use` to state this explicitly, and every scenario asserts
+the journal was armed. The read counts above use the same bundle.
+
 ## Correctness and deliberate failures
 
 The existing public `suspense-preserves-dom.test.ts` suite protects first raw
