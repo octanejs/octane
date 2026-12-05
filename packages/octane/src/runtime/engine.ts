@@ -2882,7 +2882,7 @@ function drainQueue(): { err: any } | null {
 				request(mode);
 			} else render(block);
 		} catch (err) {
-			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0);
+			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
 			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
 			// render error before letting it escape. If no boundary catches it (or
 			// the boundary rethrows), handleRenderError throws the unhandled error;

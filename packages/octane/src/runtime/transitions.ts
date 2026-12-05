@@ -949,8 +949,8 @@ export function sliceUnwindLength(): number {
 	return SLICE_UNWIND.length;
 }
 
-export function truncateSliceUnwind(mark: number, suspense = false): void {
-	discardSliceTasks(SLICE_UNWIND, mark, suspense);
+export function truncateSliceUnwind(mark: number, error?: unknown): void {
+	discardSliceTasks(SLICE_UNWIND, mark, isSuspenseException(error));
 }
 
 export function wrapSliceBoundary(
@@ -1231,8 +1231,9 @@ export function resumePausedTransitions(
 				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
 			}
 		} catch (err) {
-			discardSliceTasks(SLICE_UNWIND, 0, false);
-			discardSliceTasks(paused.work, 0, false);
+			const suspense = isSuspenseException(err);
+			discardSliceTasks(SLICE_UNWIND, 0, suspense);
+			discardSliceTasks(paused.work, 0, suspense);
 			uncaughtRoot = onError(paused.origin, err);
 		} finally {
 			setSliceState(false, false);
