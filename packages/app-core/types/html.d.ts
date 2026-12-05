@@ -36,6 +36,8 @@ export interface RouteEnding {
 	/** Handed the composed stream, so a failed request can cancel it. */
 	hold?(stream: ReadableStream<Uint8Array>): void;
 }
+/** Insert `html` just before the last `</body>` in `document`, or at its end when it has none. */
+export function beforeBodyEnd(document: string, html: string): string;
 /** A route's seeds go before `</body>`, and the route ends with the stream. */
 export function routeEnding(context: object, nonceAttribute: string): RouteEnding;
 /** End a route whose response failed before streaming: release what it opened. */

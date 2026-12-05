@@ -36,9 +36,10 @@ function routerOptions(module, id) {
  * then runs `load()`. Returns the finished Response for a POST (303, or a
  * single-flight body), a forbidden cross-origin POST and a redirect. Otherwise
  * returns what the page renders with: the router, `load()`'s status, and the
- * head HTML, which ends with the router's hydration script so the browser's
- * router can read it whenever it is created. The router is disposed when the
- * route ends.
+ * head HTML (`<title>`/`<meta>`/`<link>`). The caller renders
+ * `routerScript(router)` after the app HTML so `dehydrate()` captures scope
+ * state that settles during the render. The router is disposed when the route
+ * ends.
  *
  * @param {RouterServer} server
  * @param {Record<string, unknown>} module
@@ -74,8 +75,7 @@ export async function loadRouterRoute(server, module, route, context, options) {
 				headers: { Location: new URL(loaded.redirect.to, url).href },
 			});
 		}
-		const head =
-			server.renderHead(loaded.head) + server.routerScript(router, { nonce: options.nonce });
+		const head = server.renderHead(loaded.head);
 		rendering = true;
 		onRouteEnd(context, () => router.dispose());
 		return { router, status: loaded.status, head };

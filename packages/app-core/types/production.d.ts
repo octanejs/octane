@@ -169,8 +169,10 @@ export function provideRouteData(
  * Serve a RouterRoute's route tree for one request: answer a POST (a native
  * form's 303 or a single-flight body), forbid a cross-origin one, and return
  * `load()`'s redirect. Otherwise return the router to render, `load()`'s
- * status, and the head HTML ending with the router's hydration script. The
- * router is disposed when the route ends.
+ * status, and the head HTML (`<title>`/`<meta>`/`<link>`). The caller renders
+ * `routerScript(router)` after the app HTML so `dehydrate()` captures scope
+ * state that settles during the render. The router is disposed when the route
+ * ends.
  */
 export function loadRouterRoute(
 	server: typeof import('octane/router/server'),

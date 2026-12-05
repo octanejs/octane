@@ -1,1 +1,1 @@
-export { composeHtmlStream, endRoute, routeEnding } from '@octanejs/app-core/html';
+export { beforeBodyEnd, composeHtmlStream, endRoute, routeEnding } from '@octanejs/app-core/html';

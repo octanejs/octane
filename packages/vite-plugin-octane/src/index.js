@@ -1135,7 +1135,7 @@ export function octane(inlineOptions = {}) {
 									return runMiddlewareChain(
 										context,
 										globalMiddlewares,
-										route.before,
+										route.before ?? [],
 										async () =>
 											handleRenderRoute(
 												route,

@@ -446,7 +446,7 @@ export function createHandler(manifest, deps) {
 				return await runMiddlewareChain(
 					context,
 					globalMiddlewares,
-					route.before,
+					route.before ?? [],
 					async () => renderRoute(route, context),
 					[],
 				);
@@ -499,6 +499,8 @@ export function createHandler(manifest, deps) {
 		let RootComponent;
 		let status;
 		let routerHead = '';
+		/** @type {(() => string) | null} */
+		let routerScriptFn = null;
 		if (route.type === 'router') {
 			entryPath = route.routes;
 			const routerServer = deps.router;
@@ -518,6 +520,8 @@ export function createHandler(manifest, deps) {
 			});
 			status = loaded.status;
 			routerHead = loaded.head;
+			routerScriptFn = () =>
+				routerServer.routerScript(loaded.router, { nonce: nonce ?? undefined });
 		} else {
 			entryPath = get_route_entry_path(route.entry);
 			exportName = get_route_entry_export_name(route.entry);
@@ -637,9 +641,10 @@ export function createHandler(manifest, deps) {
 				},
 			});
 			const [prefix, suffix] = splitAroundBody(head ?? '');
+			const routerScriptHtml = routerScriptFn ? routerScriptFn() : '';
 			const seeds = await routeSeedScripts(context, nonceAttribute(nonce));
 			endRoute(context);
-			return new Response(prefix + css + body + beforeBodyEnd(suffix, seeds), {
+			return new Response(prefix + css + body + beforeBodyEnd(suffix, routerScriptHtml + seeds), {
 				status,
 				headers,
 			});
@@ -670,12 +675,15 @@ export function createHandler(manifest, deps) {
 		});
 
 		const [prefix, suffix, afterShell] = splitAroundBody(hoistedHead, earlyHydration);
+		const ending = routeEnding(context, nonceAttribute(nonce));
 		const body = composeHtmlStream(
 			prefix,
 			renderStream,
 			suffix,
 			afterShell,
-			routeEnding(context, nonceAttribute(nonce)),
+			routerScriptFn
+				? { ...ending, tail: (s) => ending.tail(beforeBodyEnd(s, routerScriptFn())) }
+				: ending,
 		);
 
 		return new Response(body, { status, headers });

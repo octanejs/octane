@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createRpcRegistry } from '@octanejs/app-core';
 import { createRequire } from 'node:module';
-import { composeHtmlStream, endRoute, routeEnding } from './html-stream.js';
+import { beforeBodyEnd, composeHtmlStream, endRoute, routeEnding } from './html-stream.js';
 import {
 	getContextNonce,
 	injectHydrationEntry,
@@ -174,6 +174,8 @@ export async function handleRenderRoute(
 		let entryPath;
 		let status;
 		let routerHead = '';
+		/** @type {(() => string) | null} */
+		let routerScriptFn = null;
 		if (route.type === 'router') {
 			// The route tree, its router, and the app share one SSR module graph.
 			entryPath = route.routes;
@@ -194,6 +196,8 @@ export async function handleRenderRoute(
 			RootComponent = createPropsWrapper(routerServer.RouterProvider, { router: loaded.router });
 			status = loaded.status;
 			routerHead = loaded.head;
+			routerScriptFn = () =>
+				routerServer.routerScript(loaded.router, { nonce: nonce ?? undefined });
 		} else {
 			// Load the page component (compiled in server mode by octane()).
 			entryPath = get_route_entry_path(route.entry);
@@ -363,12 +367,15 @@ export async function handleRenderRoute(
 
 		// Feature-bearing documents activate after the complete shell and its
 		// selection authority; open result channels must not hold input hostage.
+		const ending = routeEnding(context, nonceAttribute(nonce));
 		const body = composeHtmlStream(
 			prefix,
 			renderStream,
 			suffix,
 			preparedTemplate.afterShell,
-			routeEnding(context, nonceAttribute(nonce)),
+			routerScriptFn
+				? { ...ending, tail: (s) => ending.tail(beforeBodyEnd(s, routerScriptFn())) }
+				: ending,
 		);
 
 		return new Response(body, { status, headers });
