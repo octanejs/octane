@@ -616,6 +616,58 @@ export function setCustomElementListener(el: Element, name: string, value: unkno
 	return false;
 }
 
+// Generic setAttribute routes form-control props (`value`/`checked`/`defaultValue`/
+// `defaultChecked`) and `autoFocus` only when a spread, descriptor, or dynamic
+// factory can target a form control or button. Declared above setAttribute so
+// oxc folds these arms away in non-form spread bundles (`<div {...props} />`).
+let FORM_CONTROL_ATTR: typeof setFormControlAttr | null = null;
+let AUTO_FOCUS_ATTR: typeof setAutoFocus | null = null;
+
+function setFormControlAttr(el: Element, name: string, value: unknown): boolean {
+	const t = el.localName;
+	if (name === 'value') {
+		if (t === 'input' || t === 'textarea') {
+			setValue(el, value);
+			return true;
+		}
+		if (t === 'select') {
+			setSelectValue(el, value);
+			return true;
+		}
+		return false;
+	}
+	if (name === 'checked') {
+		if (t === 'input') {
+			setChecked(el, value);
+			return true;
+		}
+		return false;
+	}
+	if (name === 'defaultValue') {
+		if (t === 'input' || t === 'textarea' || t === 'select') {
+			setDefaultValue(el, value);
+			return true;
+		}
+		return false;
+	}
+	if (t === 'input') {
+		setDefaultChecked(el, value);
+		return true;
+	}
+	return false;
+}
+
+/** @internal Installed by button/form-control spreads, descriptors, and public createElement. */
+export function enableAutoFocusAttr(): void {
+	AUTO_FOCUS_ATTR = setAutoFocus;
+}
+
+/** @internal Installed by form-control spreads, descriptors, and public createElement. */
+export function enableFormControlAttrs(): void {
+	enableAutoFocusAttr();
+	FORM_CONTROL_ATTR = setFormControlAttr;
+}
+
 export function setAttribute(el: Element, name: string, value: any): void {
 	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
 	if (name === 'innerText' || name === 'textContent') return;
@@ -668,9 +720,7 @@ export function setAttribute(el: Element, name: string, value: any): void {
 	switch (name.length) {
 		case 5:
 			if (name === 'value') {
-				const t = el.localName;
-				if (t === 'input' || t === 'textarea') return setValue(el, value);
-				if (t === 'select') return setSelectValue(el, value);
+				if (FORM_CONTROL_ATTR && FORM_CONTROL_ATTR(el, name, value)) return;
 			} else if (name === 'muted' && !isHtmlCustomElement(el)) {
 				// mustUseProperty (React parity): the muted ATTRIBUTE doesn't
 				// reflect to the live property post-creation — a dynamic write
@@ -680,7 +730,7 @@ export function setAttribute(el: Element, name: string, value: any): void {
 			}
 			break;
 		case 7:
-			if (name === 'checked' && el.localName === 'input') return setChecked(el, value);
+			if (FORM_CONTROL_ATTR && name === 'checked' && FORM_CONTROL_ATTR(el, name, value)) return;
 			break;
 		case 8:
 			if ((name === 'multiple' || name === 'selected') && !isHtmlCustomElement(el)) {
@@ -707,7 +757,8 @@ export function setAttribute(el: Element, name: string, value: any): void {
 			if (name === 'autoFocus' && !isHtmlCustomElement(el)) {
 				// React parity: never an attribute — the element is focused in
 				// the commit phase on mount (see setAutoFocus).
-				return setAutoFocus(el, value);
+				if (AUTO_FOCUS_ATTR) AUTO_FOCUS_ATTR(el, value);
+				return;
 			}
 			if (
 				process.env.NODE_ENV !== 'production' &&
@@ -723,10 +774,7 @@ export function setAttribute(el: Element, name: string, value: any): void {
 			break;
 		case 12:
 			if (name === 'defaultValue') {
-				const t = el.localName;
-				if (t === 'input' || t === 'textarea' || t === 'select') {
-					return setDefaultValue(el, value);
-				}
+				if (FORM_CONTROL_ATTR && FORM_CONTROL_ATTR(el, name, value)) return;
 			} else if (
 				process.env.NODE_ENV !== 'production' &&
 				name === 'defaultvalue' &&
@@ -740,9 +788,8 @@ export function setAttribute(el: Element, name: string, value: any): void {
 			}
 			break;
 		case 14:
-			if (name === 'defaultChecked' && el.localName === 'input') {
-				return setDefaultChecked(el, value);
-			}
+			if (FORM_CONTROL_ATTR && name === 'defaultChecked' && FORM_CONTROL_ATTR(el, name, value))
+				return;
 			if (
 				process.env.NODE_ENV !== 'production' &&
 				name === 'defaultchecked' &&
@@ -1930,11 +1977,14 @@ export function enableOrderedInputProps(): void {
 export function enableOrderedInputSources(): void {
 	if (APPLY_INPUT_SOURCES) return;
 	enableOrderedInputProps();
+	enableFormControlAttrs();
+	enableDescriptorFormActions();
 	APPLY_INPUT_SOURCES = applyInputSources;
 }
 
 /** @internal Used by source-resolved textarea and select elements. */
 export function enableFormSources(): void {
+	enableFormControlAttrs();
 	APPLY_FORM_SOURCES ||= applyFormControlValues;
 }
 
@@ -1942,6 +1992,7 @@ export function enableHostFormSources(el: Element): void {
 	const tag = el.localName;
 	if (tag === 'input') enableOrderedInputSources();
 	else if (tag === 'textarea' || tag === 'select') enableFormSources();
+	else if (tag === 'form' || tag === 'button') enableDescriptorFormActions();
 }
 
 function setHostPropSources(
@@ -2105,10 +2156,11 @@ function setSpread(
 	skipDangerouslySetInnerHTML = false,
 	skipFormControls: boolean | 'input' = false,
 ): unknown[] | null {
-	// Spread-only capabilities stay out of descriptor-only bundles: a function
-	// form action (descriptor factories install it themselves, see
-	// DESCRIPTOR_FORM_ACTION) and the keys the host's own bindings write.
-	DESCRIPTOR_FORM_ACTION = setFormAction;
+	// Spread-only key skipping stays out of descriptor-only bundles. Form-action
+	// and controlled-form capabilities are installed by tag-aware installers
+	// (enableOrderedInputSources, enableFormSources, enableDescriptorFormActions)
+	// and dynamic factories so compiled non-form spreads (`<div {...props} />`)
+	// drop form actions, transitions, and controlled-input machinery.
 	SKIP_SPREAD_KEY = skipSpreadKey;
 	if (!skipDangerouslySetInnerHTML) {
 		if (value != null && Object.prototype.propertyIsEnumerable.call(Object(value), 'children')) {
@@ -2142,6 +2194,8 @@ function setDynamicSpread(
 	skipDangerouslySetInnerHTML = false,
 	skipFormControls: boolean | 'input' = false,
 ): unknown[] | null {
+	enableDescriptorFormActions();
+	enableFormControlAttrs();
 	if (el.localName === 'input') enableOrderedInputProps();
 	return setSpread(el, value, prev, mountScope, skipDangerouslySetInnerHTML, skipFormControls);
 }
@@ -2402,5 +2456,6 @@ export let DESCRIPTOR_FORM_ACTION: (el: any, name: string, value: unknown, prev:
 
 /** @internal Installed by every element factory that can carry a function form action. */
 export function enableDescriptorFormActions(): void {
+	enableAutoFocusAttr();
 	DESCRIPTOR_FORM_ACTION = setFormAction;
 }

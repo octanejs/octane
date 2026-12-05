@@ -100,6 +100,7 @@ import {
 	setHostProps,
 	DESCRIPTOR_FORM_ACTION,
 	enableDescriptorFormActions,
+	enableFormControlAttrs,
 	enableOrderedInputProps,
 } from './host-props.js';
 import {
@@ -337,8 +338,10 @@ export function hostComponent(
 	const block = scope.block;
 	let state = scope.slots[slot] as HostComponentSlot | undefined;
 	if (state === undefined) {
-		// Its props are arbitrary, so any of them can be a function form action.
+		// Its props are arbitrary, so any of them can be a function form action
+		// or a controlled form-control attribute.
 		enableDescriptorFormActions();
+		enableFormControlAttrs();
 		// `motion.circle` and friends: inherit the destination's namespace, as
 		// hostStringTagBody does for a component tag that resolves to a host string.
 		const elNs = inferTagNs(tag, deoptChildNamespace(block.parentNode));

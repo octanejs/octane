@@ -454,6 +454,19 @@ const phase5eSignalOnlyDeclarations = [
 	'setNodeInvalidateAttempt',
 	'setNodeRetryRequest',
 ];
+const phase5fNonFormSpreadDeclarations = [
+	'setFormAction',
+	'handleFormSubmit',
+	'startTransition',
+	'ensureTransitionDrivers',
+	'beginTransitionSlice',
+	'setFormControlAttr',
+	'setAutoFocus',
+	'queueSignalHostControlAdoption',
+	'snapshotHydrationControl',
+	'consumeHydrationControl',
+	'installEarlyControlBridge',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -537,10 +550,11 @@ const featureControls = {
 		dropped: [
 			...orderedInputDeclarations,
 			...signalOwnerDeclarations,
+			...phase5fNonFormSpreadDeclarations,
 			'bindCompiledSignalHostPropSources',
 			'bindImplicitSignalChild',
 		],
-		kept: ['setHostProps'],
+		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
 	// Only a controlled select value installs the select projection, and static
 	// restore flags keep dynamic event classification out of text-input bundles.
@@ -887,6 +901,18 @@ const declarationSources = {
 	setNodeWakeup: 'signals/graph.ts',
 	setNodeInvalidateAttempt: 'signals/graph.ts',
 	setNodeRetryRequest: 'signals/graph.ts',
+	setFormAction: 'runtime/actions.ts',
+	handleFormSubmit: 'runtime/actions.ts',
+	startTransition: 'runtime/transitions.ts',
+	ensureTransitionDrivers: 'runtime/drivers.ts',
+	beginTransitionSlice: 'runtime/transitions.ts',
+	setFormControlAttr: 'runtime/host-props.ts',
+	commitPlainHostSources: 'runtime/render.ts',
+	setAutoFocus: 'runtime/forms.ts',
+	queueSignalHostControlAdoption: 'runtime/signal-bindings.ts',
+	snapshotHydrationControl: 'hydration/control-capture.ts',
+	consumeHydrationControl: 'hydration/control-capture.ts',
+	installEarlyControlBridge: 'signals/early-values.ts',
 	delegatedEventFlags: 'event-names.js',
 	DISCRETE_EVENTS: 'event-names.js',
 	...Object.fromEntries(layoutQueueDeclarations.map((name) => [name, 'layout-phases.ts'])),
