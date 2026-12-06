@@ -7,6 +7,7 @@ import {
 	hydrateRoot,
 	startTransition,
 	useState,
+	use,
 	useActionState,
 	useTransition,
 	useInsertionEffect,
@@ -387,6 +388,61 @@ function ActivityPrerender() {
 		h(Activity, { mode: 'hidden' }, h(SlowHiddenRows, { query })),
 	);
 }
+let resolveReveal!: (value: string) => void;
+const revealPromise = new Promise<string>((resolve) => {
+	resolveReveal = resolve;
+});
+const SlowRevealList = memo(function SlowRevealList({ resource }: { resource: Promise<string> }) {
+	const value = use(resource);
+	useLayoutEffect(
+		() => {
+			if (!observedTransitionFinal) {
+				observedTransitionFinal = true;
+				observe(count);
+				completeSource();
+			}
+			commit(count, false, true);
+		},
+		null,
+		layoutSlot,
+	);
+	useEffect(effect, null, Symbol.for('effect'));
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, String(count)),
+		h(
+			'ul',
+			{ id: 'rows' },
+			Array.from({ length: count }, (_, index) => h(SlowRow, { key: index, index, label: value })),
+		),
+	);
+});
+function SuspenseReveal() {
+	const [resource, setResource] = useState<Promise<string> | null>(null, Symbol.for('reveal-res'));
+	useEffect(
+		() => {
+			startTransition(() => setResource(revealPromise));
+		},
+		[],
+		Symbol.for('reveal-mount'),
+	);
+	return h(
+		'main',
+		null,
+		h(Draft, {
+			start: () => {
+				resolveReveal('revealed');
+			},
+		}),
+		resource
+			? h(Suspense, {
+					fallback: h('span', { id: 'fallback', 'data-suspended': 'true' }, 'loading'),
+					children: h(SlowRevealList, { resource }),
+				})
+			: h('span', { id: 'pre-fallback' }, 'init'),
+	);
+}
 const payloadBytes = Number(new URL(location.href).searchParams.get('payloadBytes') ?? 0);
 function payload(value: number) {
 	return payloadBytes ? { value, padding: String(value).padEnd(payloadBytes, 'x') } : value;
@@ -522,15 +578,17 @@ root.render(
 				? h(TransitionList, null)
 				: scenario === 'activity-prerender'
 					? h(ActivityPrerender, null)
-					: h(
-							'main',
-							null,
-							h(Draft, { start: release }),
-							...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
-							...(['rpc', 'renderer'].includes(scenario)
-								? [h('output', { id: 'result' }, '0')]
-								: []),
-						),
+					: scenario === 'suspense-reveal'
+						? h(SuspenseReveal, null)
+						: h(
+								'main',
+								null,
+								h(Draft, { start: release }),
+								...(manyRoots ? [] : readers.map((_, index) => h(Reader, { index, key: index }))),
+								...(['rpc', 'renderer'].includes(scenario)
+									? [h('output', { id: 'result' }, '0')]
+									: []),
+							),
 );
 if (manyRoots)
 	for (let index = 0; index < readers.length; index++) {

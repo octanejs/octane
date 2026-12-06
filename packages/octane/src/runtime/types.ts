@@ -802,6 +802,8 @@ export interface SuspenseRefEntry {
 export interface OffscreenCapture {
 	/** Root journals already record render validity without a second subtree set. */
 	rootTransaction: boolean;
+	/** Whether cooperative time-slicing may yield while this capture is active. */
+	sliceable: boolean;
 	/** Executed bodies whose output/commit work is reusable only if this capture survives. */
 	renderRoot: Block | null;
 	renderedBlocks: Set<Block> | null;

@@ -657,3 +657,182 @@ export function TwoSiblingSuspenseApp(props: {
 		}
 	</section>
 }
+
+export interface HiddenRevealSliceControls {
+	setUrgent: (value: string) => void;
+	openRoute: (
+		route: string,
+		promise1: Promise<string> | null,
+		promise2?: Promise<string> | null,
+	) => void;
+	startRoute: (
+		route: string,
+		promise1: Promise<string> | null,
+		promise2?: Promise<string> | null,
+	) => void;
+}
+
+function RevealedRows(props: {
+	route: string;
+	count: number;
+	workMs: number;
+	promise1: Promise<string> | null;
+	promise2: Promise<string> | null;
+	suspend2At?: number | undefined;
+	failAt?: number | undefined;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onLeadEffect?: ((label: string) => void) | undefined;
+	onLeadRef?: ((event: string) => void) | undefined;
+}) @{
+	const first = props.promise1 ? use(props.promise1) : 'sync';
+	const label = `${props.route}:${first}`;
+	const items = Array.from({ length: props.count }, (_, id) => ({ id, label }));
+
+	<div id="revealed-box">
+		<EffectfulLead
+			label={label}
+			onEffect={(l) => props.onLeadEffect?.(l)}
+			onRefEvent={(e) => props.onLeadRef?.(e)}
+		/>
+		<ul id="revealed-list">
+			@for (const item of items; key item.id) {
+				@if (props.failAt !== undefined && item.id === props.failAt) {
+					<SlowRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						failAt={props.failAt}
+						onRender={props.onRowRender}
+					/>
+				} @else {
+					<SuspendableRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						suspendAt={props.suspend2At}
+						promise={props.promise2}
+						onRender={props.onRowRender}
+					/>
+				}
+			}
+		</ul>
+	</div>
+}
+
+export function SuspenseHiddenRevealApp(props: {
+	count: number;
+	workMs: number;
+	suspend2At?: number | undefined;
+	failAt?: number | undefined;
+	expose: (controls: HiddenRevealSliceControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onLeadEffect?: ((label: string) => void) | undefined;
+	onLeadRef?: ((event: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [urgent, setUrgent] = useState('u0');
+	const [route, setRoute] = useState('home');
+	const [promise1, setPromise1] = useState<Promise<string> | null>(null);
+	const [promise2, setPromise2] = useState<Promise<string> | null>(null);
+
+	props.expose({
+		setUrgent,
+		openRoute: (next, p1, p2 = null) => {
+			setRoute(next);
+			setPromise1(p1);
+			setPromise2(p2);
+		},
+		startRoute: (next, p1, p2 = null) => {
+			start(() => {
+				setRoute(next);
+				setPromise1(p1);
+				setPromise2(p2);
+			});
+		},
+	});
+
+	<section>
+		<span id="urgent">{urgent as string}</span>
+		<span id="status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="route">{route as string}</span>
+		@if (route === 'home') {
+			<p id="home">home</p>
+		} @else {
+			@try {
+				<RevealedRows
+					route={route}
+					count={props.count}
+					workMs={props.workMs}
+					promise1={promise1}
+					promise2={promise2}
+					suspend2At={props.suspend2At}
+					failAt={props.failAt}
+					onRowRender={props.onRowRender}
+					onLeadEffect={props.onLeadEffect}
+					onLeadRef={props.onLeadRef}
+				/>
+			} @pending {
+				<p id="pending">{`loading:${route}`}</p>
+			} @catch (error) {
+				<p id="caught">{(error as Error).message}</p>
+			}
+		}
+	</section>
+}
+
+function SlowSingleRootPanel(props: {
+	id: string;
+	promise: Promise<string>;
+	workMs: number;
+	onRender?: (() => void) | undefined;
+}) @{
+	const value = use(props.promise);
+	if (props.workMs > 0) burn(props.workMs);
+	props.onRender?.();
+	<span id={props.id}>{value as string}</span>
+}
+
+function SlowSingleRootPanels(props: {
+	first: Promise<string>;
+	second: Promise<string>;
+	workMs: number;
+	onFirst?: (() => void) | undefined;
+	onSecond?: (() => void) | undefined;
+}) @{
+	<main id="pair-main">
+		<SlowSingleRootPanel
+			id="lead-single-root"
+			promise={props.first}
+			workMs={props.workMs}
+			onRender={props.onFirst}
+		/>
+		<SlowSingleRootPanel
+			id="tail-single-root"
+			promise={props.second}
+			workMs={0}
+			onRender={props.onSecond}
+		/>
+	</main>
+}
+
+export function SlowSingleRootPairApp(props: {
+	first: Promise<string>;
+	second: Promise<string>;
+	workMs: number;
+	onFirst?: (() => void) | undefined;
+	onSecond?: (() => void) | undefined;
+}) @{
+	<section>
+		@try {
+			<SlowSingleRootPanels
+				first={props.first}
+				second={props.second}
+				workMs={props.workMs}
+				onFirst={props.onFirst}
+				onSecond={props.onSecond}
+			/>
+		} @pending {
+			<p id="pair-pending">pair-loading</p>
+		}
+	</section>
+}

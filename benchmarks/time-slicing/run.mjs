@@ -18,6 +18,7 @@ const SCENARIOS = [
 	'transition-list',
 	'transition-list-update',
 	'suspense-transition-list',
+	'suspense-reveal',
 	'activity-prerender',
 ];
 const TARGETS = ['octane', 'react'];

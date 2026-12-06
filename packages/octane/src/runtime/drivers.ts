@@ -123,6 +123,10 @@ import {
 	preemptPausedTransition,
 	preemptQueuedPausedTransitions,
 	preemptAllPausedTransitions,
+	setPendingPausedReveal,
+	hasDeferredHiddenReveal,
+	takeDeferredHiddenReveal,
+	clearDeferredHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { findScheduledVisibilityOwner } from './suspense.js';
@@ -880,6 +884,10 @@ export function ensureTransitionDrivers(): void {
 			preempt: preemptPausedTransition,
 			preemptQueued: preemptQueuedPausedTransitions,
 			preemptAll: preemptAllPausedTransitions,
+			setPausedReveal: setPendingPausedReveal,
+			hasDeferredReveal: hasDeferredHiddenReveal,
+			takeDeferredReveal: takeDeferredHiddenReveal,
+			clearDeferredReveal: clearDeferredHiddenReveal,
 		};
 		installPendingSignalHost();
 	}

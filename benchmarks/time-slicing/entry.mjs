@@ -1,2 +1,7 @@
 export { createRoot } from 'octane';
-export { ActivityPrerenderBench, ListTransitionBench, SuspenseTransitionBench } from './cases.tsrx';
+export {
+	ActivityPrerenderBench,
+	ListTransitionBench,
+	SuspenseRevealBench,
+	SuspenseTransitionBench,
+} from './cases.tsrx';

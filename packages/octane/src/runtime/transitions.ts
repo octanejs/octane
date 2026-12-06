@@ -152,6 +152,10 @@ export interface TransitionRootDriver {
 	preempt: typeof preemptPausedTransition;
 	preemptQueued: typeof preemptQueuedPausedTransitions;
 	preemptAll: typeof preemptAllPausedTransitions;
+	setPausedReveal: typeof setPendingPausedReveal;
+	hasDeferredReveal: typeof hasDeferredHiddenReveal;
+	takeDeferredReveal: typeof takeDeferredHiddenReveal;
+	clearDeferredReveal: typeof clearDeferredHiddenReveal;
 }
 
 /**
@@ -848,6 +852,12 @@ const SLICE_EXPIRATION_MS = 5000;
 
 type SliceTask = (() => void) | Block | number;
 
+export interface PendingHiddenReveal {
+	state: TrySlot;
+	mode: 'urgent' | 'transition' | undefined;
+	reason: 'update' | 'parent' | 'retry';
+}
+
 interface PausedTransition {
 	owner: RootRenderOwner;
 	transaction: RootRenderTransaction;
@@ -857,10 +867,31 @@ interface PausedTransition {
 	deferredSameRoot: Block[] | null;
 	warmEpisode: number;
 	startedAt: number;
+	requeueReveal: PendingHiddenReveal | null;
 }
 
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
+let DEFERRED_HIDDEN_REVEALS: WeakMap<TrySlot, PendingHiddenReveal> | null = null;
+let PENDING_PAUSED_REVEAL: PendingHiddenReveal | null = null;
 const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
+
+export function setPendingPausedReveal(reveal: PendingHiddenReveal | null): void {
+	PENDING_PAUSED_REVEAL = reveal;
+}
+
+export function hasDeferredHiddenReveal(state: TrySlot): boolean {
+	return DEFERRED_HIDDEN_REVEALS?.has(state) === true;
+}
+
+export function takeDeferredHiddenReveal(state: TrySlot): PendingHiddenReveal | undefined {
+	const reveal = DEFERRED_HIDDEN_REVEALS?.get(state);
+	if (reveal !== undefined) DEFERRED_HIDDEN_REVEALS!.delete(state);
+	return reveal;
+}
+
+export function clearDeferredHiddenReveal(state: TrySlot): void {
+	DEFERRED_HIDDEN_REVEALS?.delete(state);
+}
 const SLICE_UNWIND: SliceTask[] = [];
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
@@ -920,7 +951,7 @@ export function checkSliceYield(): boolean {
 	if (
 		!SLICE_ACTIVE ||
 		SLICE_INHIBIT > 0 ||
-		(WIP_CAPTURE !== null && WIP_CAPTURE.rootTransaction !== true)
+		(WIP_CAPTURE !== null && WIP_CAPTURE.sliceable !== true)
 	)
 		return false;
 	if (SLICE_YIELDED) return true;
@@ -1032,7 +1063,8 @@ export function wrapSliceBoundary(
 	SLICE_UNWIND.push(resume);
 }
 
-export function deferSliceWork(fn: () => void): void {
+export function deferSliceWork(fn: () => void, onDiscard?: (suspense: boolean) => void): void {
+	if (onDiscard !== undefined) (SLICE_DISCARDS ??= new WeakMap()).set(fn, onDiscard);
 	SLICE_UNWIND.push(fn);
 }
 
@@ -1183,6 +1215,8 @@ export function finishTransitionSlice(
 	hadUncaught: boolean,
 ): boolean {
 	const yielded = SLICE_YIELDED;
+	const requeueReveal = PENDING_PAUSED_REVEAL;
+	PENDING_PAUSED_REVEAL = null;
 	setSliceState(false, false);
 	if (
 		yielded &&
@@ -1192,24 +1226,26 @@ export function finishTransitionSlice(
 		transaction.holders === null &&
 		!hadUncaught
 	) {
-		const deferredSameRoot = deferUnreadQueueToTask(queueIndex + 1, owner);
+		const deferredSameRoot = queueIndex >= 0 ? deferUnreadQueueToTask(queueIndex + 1, owner) : null;
 		const work: SliceTask[] = [];
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
+		const effectiveOrigin = requeueReveal?.state.tryBlock ?? origin;
 		parkPausedTransition({
 			owner,
 			transaction,
 			work,
-			origin,
+			origin: effectiveOrigin,
 			originDeferred,
 			deferredSameRoot,
-			warmEpisode: (origin as any).__warmEpisode ?? 0,
+			warmEpisode: (effectiveOrigin as any).__warmEpisode ?? 0,
 			startedAt,
+			requeueReveal,
 		});
 		return true;
 	}
-	SLICE_UNWIND.length = 0;
+	discardSliceTasks(SLICE_UNWIND, 0, transaction?.holders !== null);
 	return false;
 }
 
@@ -1223,6 +1259,7 @@ export function resumePausedTransitions(
 		const owner = paused.owner;
 		if (owner.disposed) {
 			if (!paused.transaction.aborted) rollbackRootRender(paused.transaction);
+			discardSliceTasks(paused.work, 0, false);
 			if (owner.transaction === paused.transaction) owner.transaction = null;
 			releasePausedArmedFalls(owner, true);
 			continue;
@@ -1269,8 +1306,10 @@ export function resumePausedTransitions(
 				parkPausedTransition(paused);
 				yieldedPaused = true;
 			} else {
-				SLICE_UNWIND.length = 0;
-				if (tx.holders !== null) dropTransitionRender(tx);
+				const suspended = tx.holders !== null;
+				discardSliceTasks(SLICE_UNWIND, 0, suspended);
+				discardSliceTasks(paused.work, 0, suspended);
+				if (suspended) dropTransitionRender(tx);
 				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				endRootRender(rootFrame);
@@ -1337,6 +1376,7 @@ export function preemptPausedTransition(
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
 	restoreTransitionMemos(tx, requeue);
 	if (!tx.aborted) rollbackRootRender(tx, true);
+	discardSliceTasks(paused.work, 0, false);
 	if (owner.transaction === tx) owner.transaction = null;
 	if (!requeue || owner.disposed) {
 		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))
@@ -1345,6 +1385,12 @@ export function preemptPausedTransition(
 	}
 	const origin = paused.origin;
 	if (!origin.disposed) {
+		if (paused.requeueReveal !== null) {
+			(DEFERRED_HIDDEN_REVEALS ??= new WeakMap()).set(
+				paused.requeueReveal.state,
+				paused.requeueReveal,
+			);
+		}
 		CONSUMED_TRANSITION_BLOCKS?.delete(origin);
 		if (intoActiveDrain) {
 			if (!origin.pending) {

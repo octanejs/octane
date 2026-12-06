@@ -32,7 +32,8 @@ import {
 	showTryBlock,
 	releaseHeldTransition,
 	handleSuspense,
-	inBoundaryRender,
+	beginDetachedBoundaryRender,
+	refreshPendingBody,
 	findSuspenseHiddenTry,
 	findHiddenActivity,
 	snapshotSubtreeEffectDeps,
@@ -174,6 +175,8 @@ import {
 	ACTIVE_WARM_PLANS,
 	QUEUE_REINDEX_EPOCH,
 	inFlush,
+	syncFlush,
+	HOLDING_ROOT_COMMITS,
 	ARMED_TRANSITION_FALLS,
 	type RootRenderFrame,
 	ROOT_RENDER_TRANSACTIONS,
@@ -187,6 +190,7 @@ import {
 	scheduleRender,
 	drainHydrationRenderPhaseUpdates,
 	commitEffects,
+	endDetachedBoundaryRender,
 	discardHydratePresentation,
 } from './engine.js';
 import {
@@ -738,14 +742,20 @@ export function renderBlockInner(block: Block): true | undefined {
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
 	if (ROOT_SUSPENSE) {
 		if (!continuesParentTree) {
-			// A true Suspense retry enters from no ambient block and resumes its saved
-			// episode. A synchronously nested independent root has an ambient block but
-			// no ancestry relationship, so it starts its own episode even while the
-			// caller happens to be replaying.
-			const replayEpisode =
-				prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
-			CURRENT_WARM_EPISODE =
-				typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
+			if (prevBlock === null && CURRENT_WARM_EPISODE !== 0) {
+				// Resuming a paused slice whose warm episode was restored by
+				// resumePausedTransitions — keep it so deferred children adopt
+				// the warm cache populated on an earlier slice.
+			} else {
+				// A true Suspense retry enters from no ambient block and resumes its saved
+				// episode. A synchronously nested independent root has an ambient block but
+				// no ancestry relationship, so it starts its own episode even while the
+				// caller happens to be replaying.
+				const replayEpisode =
+					prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
+				CURRENT_WARM_EPISODE =
+					typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
+			}
 		} else if (CURRENT_WARM_EPISODE === 0) {
 			CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
 		}
@@ -1043,7 +1053,7 @@ export function componentSlotLite<P>(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentScope.block.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentScope.block, host, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, host, anchor);
 		if (end !== null) {
 			try {
 				componentSlotLite(parentScope, slotKey, end.parentNode!, comp, props, invocationSite, end);
@@ -1898,7 +1908,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		SLICE_YIELDED &&
-		(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+		(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
 	) {
 		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
@@ -1910,7 +1920,13 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		});
 		return;
 	}
-	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	const unwindMark =
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		!ROOT_RENDER_TRANSACTION.aborted
+			? sliceUnwindLength()
+			: -1;
 	const journalCheckpoint = armTransitionJournal(state);
 	const bagWindow =
 		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0
@@ -1930,7 +1946,10 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 			? null
 			: openCaptureWindow(previousCapture);
 	const capture = journalCheckpoint < 0 || window !== null ? null : createOffscreenCapture();
-	if (TRANSITION_ROOT_DRIVER && sliceIsolated && capture !== null) capture.rootTransaction = true;
+	if (TRANSITION_ROOT_DRIVER && sliceIsolated && capture !== null) {
+		capture.rootTransaction = true;
+		capture.sliceable = true;
+	}
 	// A transition hold replays the root journal, including touched effect cells.
 	// An urgent update superseding an existing hold can instead show @pending
 	// without replaying that journal; a propagating boundary may do likewise in
@@ -2705,33 +2724,108 @@ export function attemptHiddenReveal(
 	state: TrySlot,
 	scheduledMode?: 'urgent' | 'transition',
 	reason: 'update' | 'parent' | 'retry' = 'update',
-): void {
+	refreshPending = false,
+): boolean {
 	const hiddenActivity = findHiddenActivity(state.tryBlock);
+	const frame = ROOT_RENDER_TRANSACTION === null ? beginDetachedBoundaryRender(state) : null;
+	const sliceArmed =
+		TRANSITION_ROOT_DRIVER &&
+		frame !== null &&
+		!syncFlush &&
+		!hydrating &&
+		!HOLDING_ROOT_COMMITS &&
+		!inFlush &&
+		!deferringStagedRevealEffects;
+	const sliceStartedAt =
+		TRANSITION_ROOT_DRIVER && sliceArmed ? TRANSITION_ROOT_DRIVER.beginSlice(0) : 0;
 	const previousReplay = RESUME_REPLAY;
 	if (reason === 'retry') RESUME_REPLAY = true;
+	let yielded = false;
+	let didSliceYield = false;
 	try {
-		inBoundaryRender(state, attemptHiddenRevealInner, scheduledMode, reason);
+		yielded = attemptHiddenRevealInner(
+			state,
+			scheduledMode,
+			reason,
+			hiddenActivity,
+			refreshPending,
+		);
+	} catch (error) {
+		if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, error);
+		if (frame !== null) rollbackRootRender(frame.transaction);
+		throw error;
 	} finally {
 		RESUME_REPLAY = previousReplay;
-		if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+		if (TRANSITION_ROOT_DRIVER && sliceArmed) {
+			didSliceYield = TRANSITION_ROOT_DRIVER.finishSlice(
+				frame!.transaction.owner,
+				frame!.transaction,
+				state.tryBlock ?? state.parentBlock,
+				false,
+				-1,
+				sliceStartedAt,
+				false,
+			);
+		}
+		if (frame !== null) {
+			if (didSliceYield) endRootRender(frame);
+			else endDetachedBoundaryRender(frame);
+		}
+		if (!yielded && hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
 	}
+	if (frame !== null && !didSliceYield && !deferringStagedRevealEffects) commitEffects();
+	return yielded;
 }
 
 function attemptHiddenRevealInner(
 	state: TrySlot,
 	scheduledMode?: 'urgent' | 'transition',
 	reason: 'update' | 'parent' | 'retry' = 'update',
-): void {
+	hiddenActivity: ActivitySlot | null = null,
+	refreshPending = false,
+): boolean {
 	const retryOnly = reason === 'retry';
 	let tryBlock = state.tryBlock;
-	if (tryBlock === null || tryBlock.disposed || state.hiddenDom === null) return;
+	if (tryBlock === null || tryBlock.disposed || state.hiddenDom === null) return false;
 	// A nested boundary cannot reveal independently through an ancestor's hidden
 	// primary. Retry the outer transaction; its render will revisit this boundary
 	// and either reveal both atomically or keep the whole subtree hidden.
 	const hiddenAncestor = findSuspenseHiddenTry(tryBlock.parentBlock);
 	if (hiddenAncestor !== null) {
-		attemptHiddenRevealInner(hiddenAncestor, scheduledMode, reason);
-		return;
+		return attemptHiddenRevealInner(hiddenAncestor, scheduledMode, reason, hiddenActivity, false);
+	}
+	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.clearDeferredReveal(state);
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_YIELDED &&
+		(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
+	) {
+		const deferredTryBlock = tryBlock;
+		const mode =
+			scheduledMode ??
+			deferredTryBlock.pendingMode ??
+			CURRENT_BLOCK?.currentRenderMode ??
+			'transition';
+		const deferred =
+			deferredTryBlock.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+		TRANSITION_ROOT_DRIVER.defer(() => {
+			if (
+				state.parentBlock.disposed ||
+				state.branch !== 2 ||
+				state.tryBlock !== deferredTryBlock ||
+				state.hiddenDom === null
+			)
+				return;
+			deferredTryBlock.pendingMode = mode;
+			deferredTryBlock.pendingDeferred = deferred;
+			if (
+				!attemptHiddenReveal(state, scheduledMode, reason, refreshPending) &&
+				refreshPending &&
+				state.branch === 2
+			)
+				refreshPendingBody(state);
+		});
+		return true;
 	}
 	cancelSuspenseRetry(state);
 	// A fresh retry invalidates any readiness proved by an earlier attempt even
@@ -2774,13 +2868,16 @@ function attemptHiddenRevealInner(
 		}
 		if (uncommitted) {
 			tryBlock = restartUncommittedTry(state);
-			if (tryBlock === null) return;
+			if (tryBlock === null) return false;
 			effectDeps?.clear();
 		}
 	}
+	const pausedHidden = state.hiddenDom;
 	showTryBlock(state);
 	tryBlock.body = state.tryBody;
 	tryBlock.extra = state.env;
+	if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
+		journalRootProperty(tryBlock, 'inactive', tryBlock.inactive);
 	tryBlock.inactive = false;
 	const retryMode =
 		scheduledMode ??
@@ -2793,8 +2890,15 @@ function attemptHiddenRevealInner(
 	// sibling suspends, and must not leak while the fallback remains visible.
 	// A hidden retry reconnects effects against its own queues, so it keeps a
 	// capture of its own rather than a window into its render's.
+	const unwindMark =
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		!ROOT_RENDER_TRANSACTION.aborted
+			? sliceUnwindLength()
+			: -1;
 	const hiddenCapture = createOffscreenCapture();
-	let deferredNativeAcceptance = false;
+	if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) hiddenCapture.sliceable = true;
 	const previousCapture = WIP_CAPTURE;
 	const refDetachCheckpoint = refDetachQueue.length;
 	WIP_CAPTURE = hiddenCapture;
@@ -2814,37 +2918,85 @@ function attemptHiddenRevealInner(
 	refDetachQueue.splice(refDetachCheckpoint);
 	hiddenCapture.refs.length = 0;
 	if (didThrow) {
-		// A suspended/errored retry did not commit. Its captured effect/ref/store
-		// work and ref-identity detaches belong to that abandoned attempt, so none
-		// may escape into the parent commit while the fallback remains visible.
-		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
-		discardOffscreenCapture(hiddenCapture);
-		if (isSuspenseException(thrown)) {
-			if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
-			// Still suspended — hide the try DOM again (the pending arm never moved)
-			// and keep/refresh the resume wiring for the (possibly new) thenable.
-			hideTryBlock(state);
-			tryBlock.inactive = true;
-			attachResume(state, thrown.thenable);
-		} else if (retryOnly) {
-			// A rejected wakeable or render error is still a retry-only commit.
-			// Keep its exact reason, error UI and report private until the budget
-			// expires. Newer urgent inputs can supersede the failed attempt.
-			hideTryBlock(state);
-			tryBlock.inactive = true;
-			state.pendingThenable = null;
-			queueSuspenseRetry(state, { error: thrown });
-		} else {
-			handleResumeError(tryBlock, thrown);
-			// A saved-DOM retry can run directly from a thenable microtask, outside
-			// the scheduler's normal render→commit drain. Its terminal catch arm is a
-			// real commit and must publish refs/effects now. Parent/drain-driven hidden
-			// attempts already have an enclosing commit and leave it there, as does a
-			// framed retry (inBoundaryRender).
-			if (!inFlush && CURRENT_BLOCK === null && ROOT_RENDER_TRANSACTION === null) commitEffects();
-		}
-		return;
+		if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, thrown);
+		failHiddenReveal(state, tryBlock, hiddenCapture, effectDeps, retryOnly, thrown);
+		return false;
 	}
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		unwindMark >= 0 &&
+		SLICE_YIELDED &&
+		sliceUnwindLength() > unwindMark
+	) {
+		if (CURRENT_BLOCK === null)
+			TRANSITION_ROOT_DRIVER.setPausedReveal({ state, mode: scheduledMode, reason });
+		wrapHiddenRevealSlice(
+			state,
+			tryBlock,
+			pausedHidden,
+			previousCapture,
+			hiddenCapture,
+			effectDeps,
+			stagesHeldTransition,
+			retryOnly,
+			hiddenActivity,
+			refreshPending,
+			unwindMark,
+		);
+		return true;
+	}
+	finishHiddenReveal(state, tryBlock, hiddenCapture, effectDeps, stagesHeldTransition, retryOnly);
+	return false;
+}
+
+function failHiddenReveal(
+	state: TrySlot,
+	tryBlock: Block,
+	hiddenCapture: OffscreenCapture,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	retryOnly: boolean,
+	thrown: unknown,
+): void {
+	// A suspended/errored retry did not commit. Its captured effect/ref/store
+	// work and ref-identity detaches belong to that abandoned attempt, so none
+	// may escape into the parent commit while the fallback remains visible.
+	if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
+	discardOffscreenCapture(hiddenCapture);
+	if (isSuspenseException(thrown)) {
+		if (EFFECT_HOOKS) deactivateScope(tryBlock, false);
+		// Still suspended — hide the try DOM again (the pending arm never moved)
+		// and keep/refresh the resume wiring for the (possibly new) thenable.
+		hideTryBlock(state);
+		tryBlock.inactive = true;
+		attachResume(state, thrown.thenable);
+	} else if (retryOnly) {
+		// A rejected wakeable or render error is still a retry-only commit.
+		// Keep its exact reason, error UI and report private until the budget
+		// expires. Newer urgent inputs can supersede the failed attempt.
+		hideTryBlock(state);
+		tryBlock.inactive = true;
+		state.pendingThenable = null;
+		queueSuspenseRetry(state, { error: thrown });
+	} else {
+		handleResumeError(tryBlock, thrown);
+		// A saved-DOM retry can run directly from a thenable microtask, outside
+		// the scheduler's normal render→commit drain. Its terminal catch arm is a
+		// real commit and must publish refs/effects now. Parent/drain-driven hidden
+		// attempts already have an enclosing commit and leave it there, as does a
+		// framed retry (inBoundaryRender).
+		if (!inFlush && CURRENT_BLOCK === null && ROOT_RENDER_TRANSACTION === null) commitEffects();
+	}
+}
+
+function finishHiddenReveal(
+	state: TrySlot,
+	tryBlock: Block,
+	hiddenCapture: OffscreenCapture,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	stagesHeldTransition: boolean,
+	retryOnly: boolean,
+): void {
+	let deferredNativeAcceptance = false;
 	// A transition-priority update can supersede the inputs of one member of
 	// an entangled group after the timeout has already exposed its fallback.
 	// Rendering the fresh inputs proves this boundary is data-ready, but it
@@ -2929,6 +3081,96 @@ function attemptHiddenRevealInner(
 	}
 }
 
+function wrapHiddenRevealSlice(
+	state: TrySlot,
+	tryBlock: Block,
+	pausedHidden: TrySlot['hiddenDom'],
+	enclosingCapture: OffscreenCapture | null,
+	hiddenCapture: OffscreenCapture,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	stagesHeldTransition: boolean,
+	retryOnly: boolean,
+	hiddenActivity: ActivitySlot | null,
+	refreshPending: boolean,
+	unwindMark: number,
+): void {
+	let prevCapture: OffscreenCapture | null = null;
+	let prevReplay = false;
+	let sliceRefDetachCheckpoint = 0;
+	let finished = false;
+	// Keep state.hiddenDom reflecting the still-hidden committed DOM between host
+	// tasks so nested boundaries inspecting findSuspenseHiddenTry still see this
+	// boundary as hidden until the final slice commits.
+	if (pausedHidden !== null && state.hiddenDom === null) state.hiddenDom = pausedHidden;
+	const releaseCapture = (): void => {
+		WIP_CAPTURE = prevCapture;
+		refDetachQueue.splice(sliceRefDetachCheckpoint);
+		hiddenCapture.refs.length = 0;
+	};
+	const tx = ROOT_RENDER_TRANSACTION;
+	const discard = (): void => {
+		if (finished) return;
+		finished = true;
+		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
+		discardOffscreenCapture(hiddenCapture);
+		if ((tx === null || !tx.aborted) && !tryBlock.disposed && state.branch === 2) {
+			if (state.hiddenDom === pausedHidden) state.hiddenDom = null;
+			if (state.hiddenDom === null) hideTryBlock(state);
+			tryBlock.inactive = true;
+		}
+	};
+	if (enclosingCapture !== null) {
+		(enclosingCapture.renderCleanups ??= []).push((discarded) => {
+			if (discarded) discard();
+		});
+	}
+	wrapSliceBoundary(
+		unwindMark,
+		() => {
+			if (pausedHidden !== null && state.hiddenDom === pausedHidden) state.hiddenDom = null;
+			prevCapture = WIP_CAPTURE;
+			WIP_CAPTURE = hiddenCapture;
+			prevReplay = RESUME_REPLAY;
+			if (retryOnly) RESUME_REPLAY = true;
+			sliceRefDetachCheckpoint = refDetachQueue.length;
+		},
+		() => {
+			if (!finished) {
+				releaseCapture();
+				if (pausedHidden !== null && !tx?.aborted && state.hiddenDom === null)
+					state.hiddenDom = pausedHidden;
+			}
+			RESUME_REPLAY = prevReplay;
+		},
+		() => {
+			finished = true;
+			releaseCapture();
+			finishHiddenReveal(
+				state,
+				tryBlock,
+				hiddenCapture,
+				effectDeps,
+				stagesHeldTransition,
+				retryOnly,
+			);
+			if (refreshPending && state.branch === 2) refreshPendingBody(state);
+			if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+		},
+		(thrown) => {
+			finished = true;
+			releaseCapture();
+			failHiddenReveal(state, tryBlock, hiddenCapture, effectDeps, retryOnly, thrown);
+			if (refreshPending && state.branch === 2) refreshPendingBody(state);
+			if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+		},
+		() => {
+			if (finished) return;
+			discard();
+			if (hiddenActivity !== null) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+		},
+	);
+}
+
 /** Rebase speculative effect enqueue order onto final source/tree commit order. */
 export function rebaseOffscreenEffectSeq(capture: OffscreenCapture): void {
 	const effects = capture.effects[INSERTION].concat(
@@ -2961,7 +3203,7 @@ export function renderHiddenActivity(
 		TRANSITION_ROOT_DRIVER &&
 		SLICE_YIELDED &&
 		!replay &&
-		(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+		(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
 	) {
 		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
@@ -3112,6 +3354,7 @@ function wrapHiddenActivitySlice(
 	const capturedInsertions =
 		insertionQueue.length > insertionCheckpoint ? insertionQueue.splice(insertionCheckpoint) : [];
 	let sliceCheckpoint = insertionQueue.length;
+	const tx = ROOT_RENDER_TRANSACTION;
 	let finished = false;
 	wrapSliceBoundary(
 		unwindMark,
@@ -3195,7 +3438,7 @@ function wrapHiddenActivitySlice(
 		(suspense: boolean) => {
 			if (finished) return;
 			finished = true;
-			if (!ROOT_RENDER_TRANSACTION?.aborted) {
+			if (tx === null ? !ROOT_RENDER_TRANSACTION?.aborted : !tx.aborted) {
 				if (EFFECT_HOOKS) {
 					withholdHiddenActivityInsertions(
 						state,

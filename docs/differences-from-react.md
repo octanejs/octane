@@ -1605,14 +1605,15 @@ UI commits only once. The render-admission guarantee does not bound Action bodie
 that arrive before the task runs only change the value it renders, so a fast typist's
 skipped values never render deferred. Once a transition or deferred render starts,
 it yields between components, `@for` items, and dynamic child branches — including
-inside `<Suspense>`, `@try`/`@pending`, `<ErrorBoundary>`/`@catch`, and `<Activity>`
+inside `<Suspense>` (updates, mounts, and hidden-reveal replays), `@try`/`@pending`,
+`<ErrorBoundary>`/`@catch`, and `<Activity>`
 (offscreen hidden prerendering, updates inside hidden subtrees, hiding, and revealing) —
 when its ~5 ms slice expires (or `navigator.scheduling.isInputPending()` signals
 waiting input), committing atomically only once the full pass finishes. An urgent
 update, controlled input, `flushSync`, or newer transition targeting the same root
 rolls back the paused transaction cleanly and lets urgent work commit immediately
 before resuming or restarting the transition; a single atomic component body (or a
-hydration / hidden-reveal replay) still runs to completion within its slice, and a
+hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
 
 Ready query and asynchronous `derived$` publications coalesce native component

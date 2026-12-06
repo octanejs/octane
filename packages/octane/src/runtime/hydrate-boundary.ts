@@ -455,7 +455,7 @@ export function hydrateBoundaryRange(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentBlock, domParent, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (end !== null) {
 			try {
 				hydrateBoundaryRange(parentScope, slotKey, end.parentNode!, contentBody, pendingBody, end);

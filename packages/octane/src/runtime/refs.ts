@@ -86,6 +86,7 @@ export function placeCommitRefs(from: number, split: number): void {
 function createRawOffscreenCapture(): OffscreenCapture {
 	return {
 		rootTransaction: false,
+		sliceable: false,
 		renderRoot: null,
 		renderedBlocks: null,
 		effects: [[], [], []],
@@ -102,6 +103,7 @@ function createRawOffscreenCapture(): OffscreenCapture {
 export function createRootOffscreenCapture(): OffscreenCapture {
 	const capture = createRawOffscreenCapture();
 	capture.rootTransaction = true;
+	capture.sliceable = true;
 	return capture;
 }
 

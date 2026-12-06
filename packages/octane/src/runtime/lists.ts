@@ -244,7 +244,7 @@ function forBlockImpl<T>(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const fresh = freshSlotEnd(parentBlock, domParent, anchor);
+		const fresh = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (fresh !== null) {
 			try {
 				forBlockImpl(

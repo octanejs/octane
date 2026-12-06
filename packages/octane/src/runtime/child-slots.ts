@@ -596,7 +596,7 @@ export function childSlot(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentScope.block.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentScope.block, domParent, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (end !== null) {
 			try {
 				childSlot(

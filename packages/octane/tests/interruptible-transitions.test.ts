@@ -1,6 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, createRoot, flushSync, type Root } from '../src/index.js';
-import { enableNativeReadCollection } from '../src/runtime.js';
+import {
+	Suspense,
+	act,
+	createElement as h,
+	createRoot,
+	flushSync,
+	memo,
+	startTransition,
+	use,
+	useState,
+	type Root,
+} from '../src/index.js';
+import {
+	enableNativeReadCollection,
+	getTransitionFallbackTimeout,
+	setTransitionFallbackTimeout,
+} from '../src/runtime.js';
 import {
 	ComponentTreeApp,
 	DeferredListApp,
@@ -11,10 +26,13 @@ import {
 	OuterOriginErrorBoundaryApp,
 	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
+	SlowSingleRootPairApp,
+	SuspenseHiddenRevealApp,
 	SuspenseSlicedUpdateApp,
 	SuspenseWithCatchSiblingApp,
 	TwoSiblingSuspenseApp,
 	UrgentPeerApp,
+	type HiddenRevealSliceControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
 } from './_fixtures/interruptible-transitions.tsrx';
@@ -29,6 +47,13 @@ function postTask(fn: () => void): void {
 		fn();
 	};
 	channel.port2.postMessage(undefined);
+}
+
+function burnMs(ms: number): void {
+	const end = performance.now() + ms;
+	while (performance.now() < end) {
+		// deliberate CPU work to cross the 5 ms cooperative slice budget
+	}
 }
 
 function nextTask(): Promise<void> {
@@ -1040,5 +1065,584 @@ describe('interruptible transitions', () => {
 				container.querySelector('#status')!.textContent === 'idle',
 		);
 		expect((container.querySelector('#search') as HTMLInputElement).value).toBe('fast-keystroke');
+	});
+
+	it('time-slices a Suspense hidden-reveal replay when its promise resolves without tearing DOM', async () => {
+		let controls!: HiddenRevealSliceControls;
+		const timeline: string[] = [];
+		const leadEffects: string[] = [];
+		const leadRefs: string[] = [];
+		let armed = false;
+
+		let resolveFirst!: (value: string) => void;
+		const p1 = new Promise<string>((r) => (resolveFirst = r));
+
+		const { container } = mount(SuspenseHiddenRevealApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(
+							`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}:effects=${leadEffects.length}`,
+						);
+					});
+				}
+			},
+			onLeadEffect: (label) => leadEffects.push(label),
+			onLeadRef: (ev) => leadRefs.push(ev),
+		});
+
+		// Transition mounts the fresh Suspense boundary, which suspends into @pending.
+		controls.startRoute('feed', p1);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:feed');
+		expect(leadEffects).toEqual([]);
+		expect(leadRefs).toEqual([]);
+
+		// Resolving the promise triggers attemptHiddenReveal; it must yield across slices.
+		resolveFirst('ok');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pending')).toBeNull();
+			expect(container.querySelectorAll('#revealed-list li').length).toBe(20);
+		});
+
+		const taskIndex = timeline.findIndex((entry) => entry.startsWith('task:'));
+		const lastRowIndex = timeline.lastIndexOf('row:19');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(lastRowIndex);
+		expect(timeline[taskIndex]).toBe('task:pending=loading:feed:effects=0');
+		expect(container.querySelectorAll('#revealed-list li')[19]!.textContent).toBe('feed:ok:19');
+		await vi.waitFor(() => expect(leadEffects).toEqual(['feed:ok']));
+		expect(leadRefs).toEqual(['feed:ok:attach']);
+	});
+
+	it('preempts a paused Suspense hidden-reveal replay for urgent parent input without stalling', async () => {
+		let controls!: HiddenRevealSliceControls;
+		let preempted = false;
+		let urgentDom: { urgent: string | null; pending: string | null } | null = null;
+		let urgentRowRenders = 0;
+		let trackingUrgent = false;
+
+		let resolveFirst!: (value: string) => void;
+		const p1 = new Promise<string>((r) => (resolveFirst = r));
+
+		const { container } = mount(SuspenseHiddenRevealApp, {
+			count: 24,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: () => {
+				if (trackingUrgent) urgentRowRenders++;
+				if (!preempted) {
+					preempted = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						trackingUrgent = true;
+						controls.setUrgent('typed-urgent');
+						queueMicrotask(() => {
+							trackingUrgent = false;
+							urgentDom = {
+								urgent: container.querySelector('#urgent')?.textContent ?? null,
+								pending: container.querySelector('#pending')?.textContent ?? null,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startRoute('feed', p1);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:feed');
+
+		resolveFirst('ready');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pending')).toBeNull();
+			expect(container.querySelectorAll('#revealed-list li').length).toBe(24);
+			expect(container.querySelector('#urgent')?.textContent).toBe('typed-urgent');
+		});
+
+		expect(preempted).toBe(true);
+		expect(urgentDom).toEqual({ urgent: 'typed-urgent', pending: 'loading:feed' });
+		expect(urgentRowRenders).toBe(0);
+		expect(container.querySelectorAll('#revealed-list li')[23]!.textContent).toBe('feed:ready:23');
+	});
+
+	it('handles re-suspension on a later slice of a hidden-reveal replay without leaking effects or stale bailouts', async () => {
+		let controls!: HiddenRevealSliceControls;
+		const leadEffects: string[] = [];
+		const leadRefs: string[] = [];
+		const timeline: string[] = [];
+		let armedFirst = false;
+
+		let resolveFirst!: (value: string) => void;
+		let resolveSecond!: (value: string) => void;
+		const p1 = new Promise<string>((r) => (resolveFirst = r));
+		const p2 = new Promise<string>((r) => (resolveSecond = r));
+
+		const { container } = mount(SuspenseHiddenRevealApp, {
+			count: 16,
+			workMs: 2,
+			suspend2At: 10,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				timeline.push(`row:${id}`);
+				if (!armedFirst) {
+					armedFirst = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(
+							`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}`,
+						);
+					});
+				}
+			},
+			onLeadEffect: (label) => leadEffects.push(label),
+			onLeadRef: (ev) => leadRefs.push(ev),
+		});
+
+		controls.startRoute('waterfall', p1, p2);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:waterfall');
+
+		resolveFirst('v1');
+		// Wait until slice 1 yielded and slice 2 reached row 10 and re-suspended.
+		await waitFor(() => timeline.includes('row:9'));
+		await nextTask();
+		await nextTask();
+
+		expect(container.querySelector('#pending')?.textContent).toBe('loading:waterfall');
+		expect(leadEffects).toEqual([]);
+		expect(leadRefs).toEqual([]);
+		const taskIndex = timeline.findIndex((entry) => entry.startsWith('task:'));
+		const row9Index = timeline.indexOf('row:9');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(row9Index);
+		expect(timeline[taskIndex]).toBe('task:pending=loading:waterfall');
+
+		// Resolving the second promise completes the reveal and runs lead effect & ref once.
+		resolveSecond('v2');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pending')).toBeNull();
+			expect(container.querySelectorAll('#revealed-list li').length).toBe(16);
+		});
+
+		expect(container.querySelectorAll('#revealed-list li')[10]!.textContent).toBe(
+			'waterfall:v1:10:v2',
+		);
+		await vi.waitFor(() => expect(leadEffects).toEqual(['waterfall:v1']));
+		expect(leadRefs[leadRefs.length - 1]).toBe('waterfall:v1:attach');
+	});
+
+	it('catches an error thrown on a later slice of a hidden-reveal replay without leaking earlier effects', async () => {
+		let controls!: HiddenRevealSliceControls;
+		const leadEffects: string[] = [];
+		const leadRefs: string[] = [];
+		const timeline: string[] = [];
+		let armed = false;
+
+		let resolveFirst!: (value: string) => void;
+		const p1 = new Promise<string>((r) => (resolveFirst = r));
+
+		const { container } = mount(SuspenseHiddenRevealApp, {
+			count: 16,
+			workMs: 2,
+			failAt: 10,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(
+							`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}`,
+						);
+					});
+				}
+			},
+			onLeadEffect: (label) => leadEffects.push(label),
+			onLeadRef: (ev) => leadRefs.push(ev),
+		});
+
+		controls.startRoute('broken', p1);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:broken');
+
+		resolveFirst('boom');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#caught')?.textContent).toBe('row 10 boom');
+		});
+
+		const taskIndex = timeline.findIndex((entry) => entry.startsWith('task:'));
+		const row9Index = timeline.indexOf('row:9');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(row9Index);
+		expect(timeline[taskIndex]).toBe('task:pending=loading:broken');
+		expect(container.querySelector('#pending')).toBeNull();
+		expect(leadEffects).toEqual([]);
+		expect(leadRefs).toEqual([]);
+	});
+
+	it('time-slices a parent transition updating an already-suspended Suspense boundary and refreshes fallback if still pending', async () => {
+		let controls!: HiddenRevealSliceControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		let resolveFirst!: (value: string) => void;
+		let resolveSecond!: (value: string) => void;
+		const p1 = new Promise<string>((r) => (resolveFirst = r));
+		const p2 = new Promise<string>((r) => (resolveSecond = r));
+
+		const { container } = mount(SuspenseHiddenRevealApp, {
+			count: 16,
+			workMs: 2,
+			suspend2At: 10,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (!label.startsWith('next:')) return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(
+							`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}`,
+						);
+					});
+				}
+			},
+		});
+
+		controls.startRoute('first', p1);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:first');
+
+		// Parent transition updates the suspended boundary with new inputs that still suspend at row 10.
+		controls.startRoute('next', null, p2);
+		await waitFor(() => container.querySelector('#pending')?.textContent === 'loading:next');
+
+		const taskIndex = timeline.findIndex((entry) => entry.startsWith('task:'));
+		const row9Index = timeline.indexOf('row:9');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(row9Index);
+		expect(timeline[taskIndex]).toBe('task:pending=loading:first');
+
+		// Now resolve p2 and confirm final reveal.
+		resolveSecond('done');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pending')).toBeNull();
+			expect(container.querySelectorAll('#revealed-list li').length).toBe(16);
+		});
+		expect(container.querySelectorAll('#revealed-list li')[10]!.textContent).toBe(
+			'next:sync:10:done',
+		);
+		// Keep resolveFirst referenced so GC doesn't collect p1 prematurely.
+		resolveFirst('unused');
+	});
+
+	it('time-slices and preempts a descriptor (h/Suspense) hidden-reveal replay cleanly', async () => {
+		let setUrgent!: (v: string) => void;
+		let setResource!: (p: Promise<string> | null) => void;
+		let preempted = false;
+		let urgentDom: { urgent: string | null; pending: string | null } | null = null;
+		const timeline: string[] = [];
+
+		function burn(ms: number): void {
+			const end = performance.now() + ms;
+			while (performance.now() < end) {}
+		}
+
+		function SlowJsxRow({ id, label }: { id: number; label: string }) {
+			burn(2);
+			timeline.push(`row:${id}`);
+			if (!preempted) {
+				preempted = true;
+				postTask(() => {
+					setUrgent('jsx-urgent');
+					queueMicrotask(() => {
+						urgentDom = {
+							urgent: container.querySelector('#jsx-urgent')?.textContent ?? null,
+							pending: container.querySelector('#jsx-pending')?.textContent ?? null,
+						};
+					});
+				});
+			}
+			return h('li', null, `${label}:${id}`);
+		}
+
+		const SlowJsxBody = memo(function SlowJsxBody({
+			resource,
+		}: {
+			resource: Promise<string> | null;
+		}) {
+			if (!resource) return h('p', { id: 'jsx-idle' }, 'idle');
+			const value = use(resource);
+			return h(
+				'ul',
+				{ id: 'jsx-list' },
+				Array.from({ length: 20 }, (_, id) => h(SlowJsxRow, { key: id, id, label: value })),
+			);
+		});
+
+		const UrgentSibling = function UrgentSibling() {
+			const [urgent, _setUrgent] = useState('u0', Symbol.for('jsx-urgent'));
+			setUrgent = _setUrgent;
+			return h('span', { id: 'jsx-urgent' }, urgent);
+		};
+
+		function JsxRevealApp() {
+			const [resource, _setResource] = useState<Promise<string> | null>(
+				null,
+				Symbol.for('jsx-resource'),
+			);
+			setResource = _setResource;
+			return h(
+				'section',
+				null,
+				h(UrgentSibling, null),
+				resource
+					? h(Suspense, {
+							fallback: h('p', { id: 'jsx-pending' }, 'jsx-loading'),
+							children: h(SlowJsxBody, { resource }),
+						})
+					: h('p', { id: 'jsx-idle' }, 'idle'),
+			);
+		}
+
+		let resolveResource!: (v: string) => void;
+		const promise = new Promise<string>((r) => (resolveResource = r));
+
+		const { container } = mount(JsxRevealApp, {});
+		expect(container.querySelector('#jsx-idle')?.textContent).toBe('idle');
+
+		startTransition(() => setResource(promise));
+		await waitFor(() => container.querySelector('#jsx-pending')?.textContent === 'jsx-loading');
+
+		resolveResource('jsx-ok');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#jsx-pending')).toBeNull();
+			expect(container.querySelectorAll('#jsx-list li').length).toBe(20);
+			expect(container.querySelector('#jsx-urgent')?.textContent).toBe('jsx-urgent');
+		});
+
+		expect(preempted).toBe(true);
+		expect(urgentDom).toEqual({ urgent: 'jsx-urgent', pending: 'jsx-loading' });
+		expect(container.querySelectorAll('#jsx-list li')[19]!.textContent).toBe('jsx-ok:19');
+	});
+
+	it('time-slices a held-transition hidden-reveal replay after fallback timeout', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(15);
+		try {
+			let controls!: HiddenRevealSliceControls;
+			const timeline: string[] = [];
+			let armed = false;
+
+			let resolveNext!: (v: string) => void;
+			const nextPromise = new Promise<string>((r) => (resolveNext = r));
+
+			const { container } = mount(SuspenseHiddenRevealApp, {
+				count: 20,
+				workMs: 2,
+				expose: (c) => (controls = c),
+				onRowRender: (id, label) => {
+					if (!label.startsWith('page2:')) return;
+					timeline.push(`row:${id}`);
+					if (!armed) {
+						armed = true;
+						postTask(() => {
+							if (!container.isConnected) return;
+							const list = container.querySelector('#revealed-list') as HTMLElement | null;
+							timeline.push(
+								`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}:display=${list?.parentElement?.style.display ?? 'absent'}`,
+							);
+						});
+					}
+				},
+			});
+
+			// Resolve initial boundary so a subsequent transition enters HELD_TRANSITIONS.
+			controls.openRoute('page1', null);
+			await vi.waitFor(() => {
+				expect(container.querySelectorAll('#revealed-list li').length).toBe(20);
+			});
+
+			// Transition suspends on nextPromise; finite timeout swaps to @pending while held.
+			controls.startRoute('page2', nextPromise);
+			await vi.waitFor(() => {
+				expect(container.querySelector('#pending')?.textContent).toBe('loading:page2');
+			});
+			expect(container.querySelector('#status')?.textContent).toBe('pending');
+
+			resolveNext('loaded');
+			await vi.waitFor(() => {
+				expect(container.querySelector('#pending')).toBeNull();
+				expect(container.querySelector('#status')?.textContent).toBe('idle');
+				expect(container.querySelectorAll('#revealed-list li')[19]?.textContent).toBe(
+					'page2:loaded:19',
+				);
+			});
+
+			const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+			const lastRowIndex = timeline.lastIndexOf('row:19');
+			expect(taskIndex).toBeGreaterThan(0);
+			expect(taskIndex).toBeLessThan(lastRowIndex);
+			expect(timeline[taskIndex]).toBe('task:pending=loading:page2:display=none');
+		} finally {
+			setTransitionFallbackTimeout(previousTimeout);
+		}
+	});
+
+	it('cleans up deferred single-root slots when a later slice of a hidden reveal re-suspends', async () => {
+		let resolveFirst!: (v: string) => void;
+		let resolveSecond!: (v: string) => void;
+		const firstPromise = new Promise<string>((r) => (resolveFirst = r));
+		const secondPromise = new Promise<string>((r) => (resolveSecond = r));
+		let firstCount = 0;
+		let secondCount = 0;
+
+		const { container } = mount(SlowSingleRootPairApp, {
+			first: firstPromise,
+			second: secondPromise,
+			workMs: 7,
+			onFirst: () => firstCount++,
+			onSecond: () => secondCount++,
+		});
+		expect(container.querySelector('#pair-pending')?.textContent).toBe('pair-loading');
+
+		// Settling firstPromise lets the first single-root panel render (>5ms budget) so
+		// the second single-root panel is deferred to slice 2, where it suspends on secondPromise.
+		resolveFirst('first-ok');
+		await vi.waitFor(() => {
+			expect(firstCount).toBeGreaterThanOrEqual(1);
+		});
+		expect(secondCount).toBe(0);
+		expect(container.querySelector('#pair-pending')?.textContent).toBe('pair-loading');
+
+		// Settling secondPromise must reveal both siblings without a detached-anchor NotFoundError.
+		resolveSecond('second-ok');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pair-pending')).toBeNull();
+			expect(container.querySelector('#lead-single-root')?.textContent).toBe('first-ok');
+			expect(container.querySelector('#tail-single-root')?.textContent).toBe('second-ok');
+		});
+	});
+
+	it('preserves a preempted held-transition hidden reveal when a descendant transition drains first', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(15);
+		try {
+			let setRoute!: (v: { name: string; p: Promise<string> | null }) => void;
+			let setSibling!: (v: string) => void;
+			let setUrgent!: (v: string) => void;
+			let setDescendant!: (v: number) => void;
+			let preempted = false;
+			let resolveMain!: (v: string) => void;
+			let resolveOther!: (v: string) => void;
+			const mainPromise = new Promise<string>((r) => (resolveMain = r));
+			const otherPromise = new Promise<string>((r) => (resolveOther = r));
+
+			const descSlot = Symbol('desc-badge');
+			const routeSlot = Symbol('entangled-route');
+			const otherSlot = Symbol('entangled-other');
+			const urgentSlot = Symbol('entangled-urgent');
+
+			function DescendantBadge() {
+				const [n, updateN] = useState(0, descSlot);
+				setDescendant = updateN;
+				return h('span', { id: 'desc-badge' }, String(n));
+			}
+
+			function MainContent({ name, p }: { name: string; p: Promise<string> | null }) {
+				const val = p !== null ? use(p) : 'ready';
+				if (name === 'v2') {
+					burnMs(7);
+					if (!preempted) {
+						preempted = true;
+						// Queue an urgent parent update (preempts the sliced reveal) alongside a
+						// descendant transition inside the same hidden boundary.
+						postTask(() => {
+							setUrgent('u1');
+							startTransition(() => setDescendant(1));
+						});
+					}
+				}
+				return h(
+					'section',
+					{ id: 'main-content' },
+					h(DescendantBadge, null),
+					...Array.from({ length: 12 }, (_, i) => {
+						if (name === 'v2') burnMs(1);
+						return h('span', { key: i, className: 'main-row' }, `${name}:${val}:${i}`);
+					}),
+				);
+			}
+
+			function OtherContent({ p }: { p: Promise<string> | null }) {
+				const val = p !== null ? use(p) : 'init';
+				return h('span', { id: 'other-content' }, val);
+			}
+
+			function EntangledRevealApp() {
+				const [route, updateRoute] = useState<{ name: string; p: Promise<string> | null }>(
+					{ name: 'v1', p: null },
+					routeSlot,
+				);
+				const [other, updateOther] = useState<Promise<string> | null>(null, otherSlot);
+				const [urgent, updateUrgent] = useState('u0', urgentSlot);
+				setRoute = updateRoute;
+				setSibling = (v) => updateOther(v === 'hold' ? otherPromise : null);
+				setUrgent = updateUrgent;
+				return h(
+					'div',
+					null,
+					h('span', { id: 'entangled-urgent' }, urgent),
+					h(Suspense, {
+						fallback: h('p', { id: 'main-pending' }, 'main-loading'),
+						children: h(MainContent, { name: route.name, p: route.p }),
+					}),
+					h(Suspense, {
+						fallback: h('p', { id: 'other-pending' }, 'other-loading'),
+						children: h(OtherContent, { p: other }),
+					}),
+				);
+			}
+
+			const { container } = mount(EntangledRevealApp, {});
+			expect(container.querySelector('#main-content')).not.toBeNull();
+			expect(container.querySelector('#other-content')?.textContent).toBe('init');
+
+			// Entangle both boundaries in one transition; after fallback timeout both show @pending.
+			startTransition(() => {
+				setRoute({ name: 'v2', p: mainPromise });
+				setSibling('hold');
+			});
+			await vi.waitFor(() => {
+				expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
+				expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
+			});
+
+			// Resolve only mainPromise; preemption + descendant transition must NOT cause
+			// main to bypass the entangled barrier while otherPromise is still pending.
+			resolveMain('loaded');
+			await vi.waitFor(() => {
+				expect(container.querySelector('#entangled-urgent')?.textContent).toBe('u1');
+			});
+			// Give the re-queued descendant + main reveal time to settle into STAGED_REVEALS.
+			await new Promise((r) => setTimeout(r, 40));
+			expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
+			expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
+
+			// Once otherPromise resolves, both boundaries reveal together with the descendant update.
+			resolveOther('other-ok');
+			await vi.waitFor(() => {
+				expect(container.querySelector('#main-pending')).toBeNull();
+				expect(container.querySelector('#other-pending')).toBeNull();
+				expect(container.querySelector('#other-content')?.textContent).toBe('other-ok');
+				expect(container.querySelector('#desc-badge')?.textContent).toBe('1');
+			});
+		} finally {
+			setTransitionFallbackTimeout(previousTimeout);
+		}
 	});
 });
