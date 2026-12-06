@@ -915,19 +915,23 @@ describe('octane/router features', () => {
 			expect($('.lazy-page')).not.toBeNull();
 		});
 
-		it('reports a failed import through the route that renders it', async () => {
+		it('reports a failed import through the route that renders it, without importing again', async () => {
+			const log: string[] = [];
 			const page = fileRoute(route('/lazy', { catch: views.RouteCatch }), {
 				lazy,
 				path: 'lazy',
 				fullPath: '/lazy',
 				component: async () => {
-					throw new Error('offline');
+					log.push('import');
+					if (log.length === 1) throw new Error('offline');
+					return { default: views.LazyPage };
 				},
 			});
 			await mount('/', { routes: [page] });
 			await act(() => router!.navigate('/lazy'));
 			await settle();
 			expect($('.route-catch')?.textContent).toBe('offline');
+			expect(log).toEqual(['import']);
 		});
 
 		it('checks the route against its sidecar', () => {

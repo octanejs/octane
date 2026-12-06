@@ -560,22 +560,27 @@ export function fileRoute<R extends Route<string, any, any, any>>(r: R, files: R
 				`octane/router: ${files.fullPath} has a ${kind} in its sidecar and a ${kind} file; keep one`,
 			);
 		let module: unknown;
-		let loading: Promise<unknown> | null = null;
 		// Callers share one attempt; a failed one is forgotten, so the next caller imports again.
+		let loading: Promise<unknown> | null = null;
+		// The render takes the latest attempt, failed or not: the one its navigation started.
+		let latest: Promise<unknown> | null = null;
 		const start: FileStart = () =>
 			module !== undefined
 				? null
-				: (loading ??= file().then(
-						(m) => (module = m),
-						(error) => {
-							loading = null;
-							throw error;
-						},
-					));
+				: (loading ??= latest =
+						file().then(
+							(m) => (module = m),
+							(error) => {
+								loading = null;
+								throw error;
+							},
+						));
 		starts.push(start);
 		// Once loaded, the module is handed to lazy() synchronously, so it renders without suspending.
-		r.options[kind] = files.lazy(
-			() => start() ?? ({ then: (resolve: (m: unknown) => void) => resolve(module) } as any),
+		r.options[kind] = files.lazy(() =>
+			module !== undefined
+				? ({ then: (resolve: (m: unknown) => void) => resolve(module) } as any)
+				: (latest ?? start()),
 		);
 	}
 	(r as { path: string }).path = files.path;
