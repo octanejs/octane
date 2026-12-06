@@ -27,12 +27,14 @@ import {
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	ensureHydrationSlots,
+	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
 import {
 	EFFECT_HOOKS,
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
 	PORTAL_EVENTS_USED,
+	CATCH_ARM_ENABLED,
 } from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -357,6 +359,7 @@ export function suspendHiddenActivity(
 }
 
 function setActivitySuspenseHandler(state: ActivitySlot, hidden: boolean): void {
+	if (!ROOT_SUSPENSE) return;
 	const block = state.block!;
 	if (hidden) {
 		state.suspend ??= (thenable) => suspendHiddenActivity(state, thenable);
@@ -386,15 +389,15 @@ function queueActivityDeactivation(state: ActivitySlot, block: Block, commitVers
 			// boundary after this Activity completed. Its outer Suspense
 			// deactivation already tore the effects down using the old committed
 			// Event body; retain the pending bit for the eventual Activity replay.
-			findSuspenseHiddenTry(block) !== null
+			(ROOT_SUSPENSE && findSuspenseHiddenTry(block) !== null)
 		) {
 			return;
 		}
 		// Event bodies were published before commit actions drain. Destroy while
 		// the DOM is still connected, then hide the preserved range.
-		deactivateScope(block, !state.keepPassive);
+		if (EFFECT_HOOKS) deactivateScope(block, !state.keepPassive);
 		if (blockSubtreeDisposed(block) || state.block !== block) return;
-		hideActivityRefs(state);
+		if (REF_ATTACH_DRIVER) hideActivityRefs(state);
 		if (blockSubtreeDisposed(block) || state.block !== block) return;
 		hideActivityRange(state);
 		state.deactivationPending = false;
@@ -612,13 +615,13 @@ function activityBlockImpl(
 				TRANSITION_ROOT_DRIVER.defer(() => {
 					if (b.disposed || state.hidden) return;
 					state.pendingInsertions = null;
-					queueCurrentActivityRefs(state);
+					if (REF_ATTACH_DRIVER) queueCurrentActivityRefs(state);
 					publishHiddenRevealActions(state);
 				});
 				return;
 			}
 			state.pendingInsertions = null;
-			queueCurrentActivityRefs(state);
+			if (REF_ATTACH_DRIVER) queueCurrentActivityRefs(state);
 		} else {
 			// visible → visible: ordinary re-render in place.
 			renderBlock(b);
@@ -891,7 +894,8 @@ export const deactivateScope = function deactivateScope(
 					runEffectCleanupCallback(cleanup, e.phase, scope);
 				} catch (err) {
 					if (err instanceof MaximumUpdateDepthError) throw err;
-					const handler = findTryHandler(scope.block);
+					const handler =
+						CATCH_ARM_ENABLED || RENDERER_REGION_OWNER_COUNT ? findTryHandler(scope.block) : null;
 					if (handler !== null) handler(err);
 					else console.error(err);
 				}

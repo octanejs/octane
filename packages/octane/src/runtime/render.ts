@@ -2982,7 +2982,7 @@ export function renderHiddenActivity(
 	const insertionDeps =
 		EFFECT_HOOKS && state.hasInsertionEffects ? snapshotSubtreeEffectDeps(block, INSERTION) : null;
 	try {
-		if (state.pendingInsertions === null) renderBlock(block);
+		if (!EFFECT_HOOKS || state.pendingInsertions === null) renderBlock(block);
 		else renderWithEffectReconnect(block, WIP_CAPTURE, state.pendingInsertions);
 		if (
 			TRANSITION_ROOT_DRIVER &&
@@ -3006,6 +3006,7 @@ export function renderHiddenActivity(
 		return false;
 	} catch (error) {
 		if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, error);
+		if (!ROOT_SUSPENSE) throw error;
 		handleHiddenActivityThrow(
 			state,
 			block,
@@ -3161,6 +3162,7 @@ function wrapHiddenActivitySlice(
 				insertionQueue.length = sliceCheckpoint;
 			}
 			try {
+				if (!ROOT_SUSPENSE) throw error;
 				handleHiddenActivityThrow(
 					state,
 					block,
@@ -3172,16 +3174,18 @@ function wrapHiddenActivitySlice(
 				);
 			} catch (propagated) {
 				if (!ROOT_RENDER_TRANSACTION?.aborted) {
-					const suspense = isSuspenseException(propagated);
-					withholdHiddenActivityInsertions(
-						state,
-						block,
-						capturedInsertions,
-						0,
-						insertionQueue,
-						insertionDeps,
-						suspense,
-					);
+					const suspense = ROOT_SUSPENSE && isSuspenseException(propagated);
+					if (EFFECT_HOOKS) {
+						withholdHiddenActivityInsertions(
+							state,
+							block,
+							capturedInsertions,
+							0,
+							insertionQueue,
+							insertionDeps,
+							suspense,
+						);
+					}
 					if (suspense && rehide) rehideActivityAfterDescendantRender(state);
 				} else capturedInsertions.length = 0;
 				throw propagated;
@@ -3192,15 +3196,17 @@ function wrapHiddenActivitySlice(
 			if (finished) return;
 			finished = true;
 			if (!ROOT_RENDER_TRANSACTION?.aborted) {
-				withholdHiddenActivityInsertions(
-					state,
-					block,
-					capturedInsertions,
-					0,
-					insertionQueue,
-					insertionDeps,
-					suspense,
-				);
+				if (EFFECT_HOOKS) {
+					withholdHiddenActivityInsertions(
+						state,
+						block,
+						capturedInsertions,
+						0,
+						insertionQueue,
+						insertionDeps,
+						suspense,
+					);
+				}
 				if (suspense && rehide) rehideActivityAfterDescendantRender(state);
 			} else capturedInsertions.length = 0;
 		},

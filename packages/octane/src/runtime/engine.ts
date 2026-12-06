@@ -145,7 +145,7 @@ import {
 	reportUncaughtError,
 	publishInlineCaughtErrorReports,
 	ensureTransitionDrivers,
-	ensureScheduledVisibilityDriver,
+	installActivityVisibilityDriver,
 	MANUAL_HOOK_DRIVER,
 	noop,
 	TRANSITION_JOURNAL,
@@ -310,7 +310,6 @@ import {
 	resetScopeChildren,
 } from './block.js';
 import {
-	type hideTryContentAndMountPending,
 	type findScheduledVisibilityOwner,
 	findHiddenActivity,
 	findTryHandler,
@@ -498,7 +497,9 @@ export function scheduleNativeRead(target: Block): void {
 	// the user's transition like an urgent hook/store update.
 	// `X && X.y` rather than `X?.y`: a minifier folds the guard when the driver is unused.
 	const retainPriority =
+		ROOT_SUSPENSE &&
 		SCHEDULED_VISIBILITY_DRIVER &&
+		SCHEDULED_VISIBILITY_DRIVER.holdsNativeRead !== null &&
 		TRANSITION_ROOT_DRIVER &&
 		SCHEDULED_VISIBILITY_DRIVER.holdsNativeRead(target)
 			? true
@@ -1525,11 +1526,12 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 					for (const { state, capture } of transaction.hostEventReveals) {
 						if (owner.disposed || owner.generation !== recoveryGeneration) break;
 						if (
+							ROOT_SUSPENSE &&
 							state.branch === 2 &&
 							state.stagedCapture === capture &&
 							state.pendingThenable === null
 						)
-							SCHEDULED_VISIBILITY_DRIVER!.reveal(state, 'urgent');
+							SCHEDULED_VISIBILITY_DRIVER!.reveal!(state, 'urgent');
 					}
 				}
 			}
@@ -2618,10 +2620,9 @@ function compareWaveOrder(a: Block, b: Block): number {
 // Activity must not retain either feature's concrete reveal implementation.
 export interface ScheduledVisibilityDriver {
 	find: typeof findScheduledVisibilityOwner;
-	holdsNativeRead: typeof holdsNativeRead;
-	reveal: typeof attemptHiddenReveal;
-	hidePending: typeof hideTryContentAndMountPending;
-	visible: typeof renderVisibleTry;
+	holdsNativeRead: typeof holdsNativeRead | null;
+	reveal: typeof attemptHiddenReveal | null;
+	visible: typeof renderVisibleTry | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
 	// (ensureActivityVisibilityDriver) before it hides one. A Suspense boundary
 	// reaches them only through a hidden Activity it found, so roots that never
@@ -2630,12 +2631,17 @@ export interface ScheduledVisibilityDriver {
 	retryActivity: typeof renderHiddenActivity | null;
 }
 
+function findActivityVisibilityOwner(block: Block | null, includeActivity: boolean) {
+	return includeActivity ? findHiddenActivity(block) : null;
+}
+
 /** activityBlock only: it is the one place an Activity becomes hidden. */
 export function ensureActivityVisibilityDriver(): void {
-	ensureScheduledVisibilityDriver();
-	const driver = SCHEDULED_VISIBILITY_DRIVER!;
-	driver.rehide = rehideActivityAfterDescendantRender;
-	driver.retryActivity = renderHiddenActivity;
+	installActivityVisibilityDriver(
+		findActivityVisibilityOwner as typeof findScheduledVisibilityOwner,
+		rehideActivityAfterDescendantRender,
+		renderHiddenActivity,
+	);
 }
 
 export function holdsNativeRead(block: Block): boolean {
@@ -2811,10 +2817,11 @@ function drainQueue(): { err: any } | null {
 		let hiddenTry: TrySlot | null = null;
 		let visibleTry: TrySlot | null = null;
 		if (visibilityOwner !== null) {
-			if (visibilityOwner.__kind === 'trySlotSlot') {
+			if (ROOT_SUSPENSE && visibilityOwner.__kind === 'trySlotSlot') {
 				if (visibilityOwner.hiddenDom === null) visibleTry = visibilityOwner;
 				else hiddenTry = visibilityOwner;
-			} else if (ACTIVITY_SLOTS_USED) hiddenActivity = visibilityOwner;
+			} else if (ACTIVITY_SLOTS_USED && visibilityOwner.__kind === 'activityBlockSlot')
+				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
 		const rootFrame = beginRootRender(owner);
@@ -2863,8 +2870,8 @@ function drainQueue(): { err: any } | null {
 			// one transaction. React parity: setState on a suspended component
 			// retries the render; if it no longer suspends (an external store flipped
 			// before the suspending promise resolved), the boundary reveals now.
-			if (hiddenTry !== null) {
-				SCHEDULED_VISIBILITY_DRIVER!.reveal(hiddenTry, block.pendingMode ?? 'urgent');
+			if (ROOT_SUSPENSE && hiddenTry !== null) {
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, block.pendingMode ?? 'urgent');
 				continue;
 			}
 			if (
@@ -2891,7 +2898,8 @@ function drainQueue(): { err: any } | null {
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block, true);
-			else if (visibleTry !== null) SCHEDULED_VISIBILITY_DRIVER!.visible(visibleTry, block);
+			else if (ROOT_SUSPENSE && visibleTry !== null)
+				SCHEDULED_VISIBILITY_DRIVER!.visible!(visibleTry, block);
 			else if (owner !== undefined && owner.current === block && owner.request !== null) {
 				const request = owner.request;
 				owner.request = null;
