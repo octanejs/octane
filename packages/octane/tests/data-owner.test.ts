@@ -1954,12 +1954,6 @@ describe('octane/data in a SharedWorker', () => {
 
 	it('keeps the new account’s reply for saving even when retired reads finish late', async () => {
 		const storage = memoryStorage();
-		const saved = Promise.withResolvers<void>();
-		const commit = storage.commit.bind(storage);
-		vi.spyOn(storage, 'commit').mockImplementation(async (...args) => {
-			await commit(...args);
-			if (args[1].some((row) => row.value !== undefined)) saved.resolve();
-		});
 		const persist = (account: string) => ({
 			storage,
 			partition: account,
@@ -1990,8 +1984,16 @@ describe('octane/data in a SharedWorker', () => {
 		first.store.invalidate(['items']);
 		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
 
-		// Two late replies would fill the slots for values awaiting a save.
 		await owner.activate('grace');
+		// Ada’s invalidation can also commit a value. Wait only for Grace’s save.
+		const saved = Promise.withResolvers<void>();
+		const commit = storage.commit.bind(storage);
+		vi.spyOn(storage, 'commit').mockImplementation(async (...args) => {
+			await commit(...args);
+			if (args[1].some((row) => row.value !== undefined)) saved.resolve();
+		});
+
+		// Two late replies would fill the slots for values awaiting a save.
 		old.resolve({ ok: true, value: [] });
 		const next = tab('grace');
 		expect((await observed(next.handle))()).toEqual(value);
