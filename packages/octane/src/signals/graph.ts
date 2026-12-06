@@ -3,11 +3,13 @@ import { installRootSuspense } from '../rollback-flag.js';
 import {
 	candidateHooks,
 	graphBridge,
+	pendingHostRegistered,
 	pendingSignals,
 	pendingWorld,
 	registerGraphBridge,
 	withCommittedSignals,
 	type CandidateContext,
+	type GraphBridge,
 	type PendingSlotLike,
 } from './transition-state.js';
 import {
@@ -318,9 +320,29 @@ let derivedRecordOwners: typeof recordOwners | null = null;
 let derivedWithOwners: typeof withOwners | null = null;
 let derivedSameOwners: typeof sameOwners | null = null;
 let untrackActive: typeof runWithoutActive | null = null;
+let derivedBridgePatch: ((bridge: GraphBridge) => void) | null = null;
+
+function applyDerivedBridge(bridge: GraphBridge): void {
+	bridge.propagate = propagate;
+	bridge.shallowPropagate = shallowPropagate;
+	bridge.releaseRetainedOwners = releaseRetainedOwners;
+	bridge.retainOwners = retainOwners;
+	bridge.declarationViewFork = declarationViewFork;
+	bridge.isDeclarationView = isDeclarationView;
+}
+
+// Set when any non-value-only live ScopedNode can exist (derived/async cells,
+// pending transition shadows, historical/seeded states, or publishNode).
+// Writable-only bundles keep every live ScopedNode value-only and fold
+// publishNode, commitState, sameState, isPlainReady, and releaseRetention away.
+let STORED_STATE_USED = false;
+export function enableStoredStates(): void {
+	STORED_STATE_USED = true;
+}
 
 export function installDerivedGraph(): void {
 	if (derivedRefresh !== null) return;
+	STORED_STATE_USED = true;
 	installRootSuspense();
 	propagateSubs = propagate;
 	derivedNotify = notifyScoped;
@@ -333,13 +355,9 @@ export function installDerivedGraph(): void {
 	derivedWithOwners = withOwners;
 	derivedSameOwners = sameOwners;
 	untrackActive = runWithoutActive;
-	if (graphBridge !== undefined) {
-		graphBridge.propagate = propagate;
-		graphBridge.shallowPropagate = shallowPropagate;
-		graphBridge.releaseRetainedOwners = releaseRetainedOwners;
-		graphBridge.retainOwners = retainOwners;
-		graphBridge.declarationViewFork = declarationViewFork;
-		graphBridge.isDeclarationView = isDeclarationView;
+	derivedBridgePatch = applyDerivedBridge;
+	if (pendingHostRegistered && graphBridge !== undefined) {
+		applyDerivedBridge(graphBridge);
 	}
 }
 
@@ -817,6 +835,7 @@ export function assertWritable(): void {
 export function setHistoricalReader(
 	read: ((node: ScopedNode, read: SignalReadMode) => NodeState | undefined) | undefined,
 ): typeof read {
+	if (read !== undefined) STORED_STATE_USED = true;
 	const previous = historicalReader ?? undefined;
 	historicalReader = read ?? null;
 	setSignalMode(READ_HISTORICAL, read !== undefined);
@@ -1480,7 +1499,10 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 		startSignalBatch();
 		try {
 			refresh(this);
-			const previous = this.valueOnly ? (this.last as T) : strictValue(this.state!, this.key);
+			const previous =
+				STORED_STATE_USED && !this.valueOnly
+					? strictValue(this.state!, this.key)
+					: (this.last as T);
 			const next =
 				typeof value === 'function'
 					? untrack(() => pure(() => (value as (previous: T) => T)(previous)))
@@ -1911,7 +1933,7 @@ function dropStates(node: ScopedNode): void {
 
 /** publishNode(node, readyState(value)) for a writable cell, which stays value-only. */
 function writeValue<T>(node: ScopedNode<T>, value: T): void {
-	if (!node.valueOnly) {
+	if (STORED_STATE_USED && !node.valueOnly) {
 		publishNode(node, readyState(value));
 		dropStates(node);
 		return;
@@ -2640,21 +2662,25 @@ function observeScoped(observer: SignalObserver, node: ScopedNode): boolean {
 		fresh(node)
 	))
 		refresh(node);
-	if (node.valueOnly) {
-		const value = node.last;
-		if (observer.plain ? Object.is(observer.value, value) : isPlainReady(observer.previous, value))
+	if (STORED_STATE_USED && !node.valueOnly) {
+		const state = node.state!;
+		if (observer.plain ? isPlainReady(state, observer.value) : sameState(observer.previous, state))
 			return true;
-		observer.plain = true;
-		observer.value = value;
-		observer.previous = undefined;
+		observer.plain = false;
+		observer.value = undefined;
+		observer.previous = state;
 		return false;
 	}
-	const state = node.state!;
-	if (observer.plain ? isPlainReady(state, observer.value) : sameState(observer.previous, state))
+	const value = node.last;
+	if (
+		observer.plain
+			? Object.is(observer.value, value)
+			: STORED_STATE_USED && isPlainReady(observer.previous, value)
+	)
 		return true;
-	observer.plain = false;
-	observer.value = undefined;
-	observer.previous = state;
+	observer.plain = true;
+	observer.value = value;
+	observer.previous = undefined;
 	return false;
 }
 
@@ -3065,8 +3091,8 @@ function restore(entries: readonly JournalEntry[], mode: 'undo' | 'redo' | 'roll
 			const value = redo ? entry.next : entry.previous;
 			if (key instanceof PlainCell || isScopedNode(key)) {
 				if (!key.owner.retired) key.set(() => value);
-			} else {
-				keyed!.restorePending(key, value);
+			} else if (keyed !== undefined) {
+				restorePending(key, value);
 			}
 		}
 	} finally {
@@ -4357,7 +4383,6 @@ let keyed:
 	| {
 			Node: typeof ScopedNode;
 			observe: typeof observeScoped;
-			restorePending: typeof restorePending;
 	  }
 	| undefined;
 
@@ -4407,18 +4432,9 @@ function installKeyedBindings(prototype: ScopedNode): void {
 	};
 }
 
-export function installKeyedGraph(): void {
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-		GraphReadSource.prototype.inspect = function (this: GraphReadSource) {
-			return this.canonicalSource()?.inspect!() ?? inspectNativeNode(this.node, this.read);
-		};
-	installKeyedBindings(ScopedNode.prototype);
-	keyed = {
-		Node: ScopedNode,
-		observe: observeScoped,
-		restorePending,
-	};
-	registerGraphBridge({
+function buildGraphBridge(): GraphBridge {
+	STORED_STATE_USED = true;
+	const bridge: GraphBridge = {
 		ScopedNode,
 		unlink,
 		propagateWritable: (subs) => propagateDirty(subs, false),
@@ -4447,7 +4463,22 @@ export function installKeyedGraph(): void {
 		attachObserver,
 		declarationViewFork: undefined,
 		isDeclarationView: undefined,
-	});
+	};
+	if (derivedBridgePatch !== null) derivedBridgePatch(bridge);
+	return bridge;
+}
+
+export function installKeyedGraph(): void {
+	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		GraphReadSource.prototype.inspect = function (this: GraphReadSource) {
+			return this.canonicalSource()?.inspect!() ?? inspectNativeNode(this.node, this.read);
+		};
+	installKeyedBindings(ScopedNode.prototype);
+	keyed = {
+		Node: ScopedNode,
+		observe: observeScoped,
+	};
+	registerGraphBridge(() => (pendingHostRegistered ? buildGraphBridge() : null!));
 }
 
 function restorePending(slot: PendingSlotLike, value: unknown): void {

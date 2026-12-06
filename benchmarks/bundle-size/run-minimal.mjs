@@ -580,6 +580,20 @@ const optionalSignalGraphDeclarations = [
 	'finishTransitionHookBatch',
 	'placeMarker',
 ];
+const phase5pSignalTransitionFreeDeclarations = [
+	'attachNativeReadWitnesses',
+	'buildGraphBridge',
+	'restorePending',
+];
+const phase5pWritableOnlySignalDeclarations = [
+	...phase5pSignalTransitionFreeDeclarations,
+	'publishNode',
+	'commitState',
+	'sameState',
+	'isPlainReady',
+	'releaseRetention',
+	'invalidateNode',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -721,8 +735,13 @@ const featureControls = {
 			...optionalSignalGraphDeclarations,
 			...writableOnlySignalDeclarations,
 			...phase5eSignalOnlyDeclarations,
+			...phase5pWritableOnlySignalDeclarations,
 		],
 		kept: ['enableSignalBindings'],
+	},
+	'signal-instance-derived': {
+		dropped: [...phase5pSignalTransitionFreeDeclarations],
+		kept: ['enableSignalBindings', 'installDerivedGraph'],
 	},
 	'root-static-specialized': {
 		dropped: [
@@ -1154,6 +1173,16 @@ const declarationSources = {
 	deactivateScope: 'runtime/activity.ts',
 	suspendHiddenActivity: 'runtime/activity.ts',
 	withholdHiddenActivityInsertions: 'runtime/render.ts',
+	attachNativeReadWitnesses: 'signals/native-read-collector.ts',
+	buildGraphBridge: 'signals/graph.ts',
+	restorePending: 'signals/graph.ts',
+	publishNode: 'signals/graph.ts',
+	commitState: 'signals/graph.ts',
+	sameState: 'signals/graph.ts',
+	isPlainReady: 'signals/graph.ts',
+	releaseRetention: 'signals/graph.ts',
+	invalidateNode: 'signals/graph.ts',
+	installDerivedGraph: 'signals/graph.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

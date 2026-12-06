@@ -396,6 +396,16 @@ const PHASE5N_OPTIONAL_DECLARATIONS = [
 	{ name: 'suspendHiddenActivity', source: 'runtime/activity.ts' },
 	{ name: 'withholdHiddenActivityInsertions', source: 'runtime/render.ts' },
 ];
+const PHASE5P_OPTIONAL_DECLARATIONS = [
+	{ name: 'buildGraphBridge', source: 'signals/graph.ts' },
+	{ name: 'restorePending', source: 'signals/graph.ts' },
+	{ name: 'publishNode', source: 'signals/graph.ts' },
+	{ name: 'commitState', source: 'signals/graph.ts' },
+	{ name: 'sameState', source: 'signals/graph.ts' },
+	{ name: 'isPlainReady', source: 'signals/graph.ts' },
+	{ name: 'releaseRetention', source: 'signals/graph.ts' },
+	{ name: 'invalidateNode', source: 'signals/graph.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -438,6 +448,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5L_OPTIONAL_DECLARATIONS,
 		...PHASE5M_OPTIONAL_DECLARATIONS,
 		...PHASE5N_OPTIONAL_DECLARATIONS,
+		...PHASE5P_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -5868,5 +5879,121 @@ export function run(container) {
 			empty: true,
 		});
 		expect(mapBindingsRetained.has('refreshMatchingRowBindings')).toBe(true);
+	});
+
+	it('drops native-read witnesses on read-free signal declarations, lazy graphBridge, and stored-state helpers in writable-only signal bundles while keeping witnessed initializers, transitions, and derived/transaction graphs sound', async () => {
+		// 1. Writable-only signal$(0) without transitions drops witness attachment,
+		//    graphBridge, restorePending, and stored-state machinery while keeping
+		//    handle identity across re-renders and reactive updates.
+		const { retained: writableRetained, chunk: writableChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const seenHandles = [];
+function Counter(props) @{
+	const count$ = signal$(0);
+	seenHandles.push(count$);
+	<button id="p5p-btn" onClick={() => count$.set(count$.get() + 1)}>
+		{props.prefix + ':' + count$.get()}
+	</button>
+}
+export function run(container) {
+	seenHandles.length = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(Counter, { prefix: 'a' }));
+	const before = container.querySelector('#p5p-btn').textContent;
+	flushSync(() => container.querySelector('#p5p-btn').click());
+	const afterClick = container.querySelector('#p5p-btn').textContent;
+	flushSync(() => root.render(Counter, { prefix: 'b' }));
+	const afterProp = container.querySelector('#p5p-btn').textContent;
+	const sameHandle = seenHandles.length >= 2 && seenHandles[0] === seenHandles[seenHandles.length - 1];
+	root.unmount();
+	return { before, afterClick, afterProp, sameHandle, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(writableChunk)).toEqual({
+			before: 'a:0',
+			afterClick: 'a:1',
+			afterProp: 'b:1',
+			sameHandle: true,
+			empty: true,
+		});
+		for (const name of [
+			'attachNativeReadWitnesses',
+			'buildGraphBridge',
+			'restorePending',
+			'publishNode',
+			'commitState',
+			'sameState',
+			'isPlainReady',
+			'releaseRetention',
+			'invalidateNode',
+		]) {
+			expect(writableRetained.has(name), `writable-only signal app should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 2. Soundness: auto-calculated expression reading a signal under Strong
+		//    mode retains attachNativeReadWitnesses and stays reactive when the
+		//    source signal updates.
+		const { retained: witnessedRetained, chunk: witnessedChunk } = await buildApp(
+			`'use strong';
+import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+const source$ = signal$(10);
+function readDoubled$() {
+	return source$.get() * 2;
+}
+function App() @{
+	const doubled = readDoubled$();
+	<div id="p5p-w">
+		<span id="p5p-wval">{String(doubled) as string}</span>
+		<button id="p5p-wbtn" onClick={() => source$.set(source$.get() + 5)}>{'inc'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5p-wval').textContent;
+	flushSync(() => container.querySelector('#p5p-wbtn').click());
+	const after = container.querySelector('#p5p-wval').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(witnessedChunk)).toEqual({ before: '20', after: '30', empty: true });
+		expect(witnessedRetained.has('attachNativeReadWitnesses')).toBe(true);
+
+		// 3. Soundness: signal$ + derived$ + startTransition lazily installs graphBridge
+		//    and stored states, and forks/commits transition signal writes cleanly.
+		const { retained: txRetained, chunk: txChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+function App() @{
+	const count$ = signal$(1);
+	const doubled$ = derived$(() => count$.get() * 2);
+	<button id="p5p-tx" onClick={() => startTransition(() => count$.set(count$.get() + 1))}>
+		{String(doubled$.get()) as string}
+	</button>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5p-tx').textContent;
+	container.querySelector('#p5p-tx').click();
+	const deadline = performance.now() + 2000;
+	while (container.querySelector('#p5p-tx').textContent === before && performance.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const after = container.querySelector('#p5p-tx').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(txChunk)).toEqual({ before: '2', after: '4', empty: true });
+		expect(txRetained.has('buildGraphBridge')).toBe(true);
+		expect(txRetained.has('publishNode')).toBe(true);
+		expect(txRetained.has('sameState')).toBe(true);
+		expect(txRetained.has('attachNativeReadWitnesses')).toBe(false);
 	});
 });

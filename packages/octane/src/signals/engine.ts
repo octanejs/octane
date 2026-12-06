@@ -21,6 +21,7 @@ import {
 	assertWritable,
 	computeEqual,
 	derivedState,
+	enableStoredStates,
 	endSignalBatch,
 	historicalBindingRead,
 	initializeValue,
@@ -751,6 +752,7 @@ export function installPublicScope(): void {
 	if (publicScope) return;
 	publicScope = true;
 	scopeAdoption = true;
+	enableStoredStates();
 	const prototype = ScopeImpl.prototype;
 	const plainSignal: (
 		this: ScopeImpl,
@@ -889,6 +891,7 @@ export function createOwnerScope(scopeKey: string): OwnerScope {
 /** @internal A runtime-created owner scope holding the initial response's seed. */
 export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): OwnerScope {
 	scopeAdoption = true;
+	enableStoredStates();
 	registerNativeSignalHydration();
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);
 }

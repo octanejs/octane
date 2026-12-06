@@ -4,7 +4,6 @@ import { encodeSignalValue } from './encoding.js';
 import { assertAlive, ScopeDisposedError, SignalFrameError } from './errors.js';
 import type { ScopedNode, SignalReadMode } from './graph.js';
 import { isNativeAdoptionMiss, type NativeSerializedScope } from './read-protocol.js';
-import { graphBridge } from './transition-state.js';
 import type { SignalSeedEntry } from './types.js';
 
 // Kept out of native-read-seeds.ts, which every hydrating client imports. It
@@ -76,13 +75,14 @@ export function serializeScopeRead(
 	const owners = new Map<ScopeImpl, SignalSeedEntry[]>();
 	const keys = new Map<string, ScopeImpl>();
 	const seen = new Set<ScopedNode>();
+	const ScopedNodeCtor = root.constructor;
 	const pending = [root];
 	while (pending.length) {
 		const node = pending.pop()!;
 		if (seen.has(node)) continue;
 		seen.add(node);
 		const owner = node.owner as ScopeImpl;
-		graphBridge.assertAlive(owner);
+		assertAlive(owner);
 		if (!owner.seedable) continue;
 		const other = keys.get(owner.scopeKey);
 		if (other && other !== owner) {
@@ -96,7 +96,7 @@ export function serializeScopeRead(
 			entries.push(entry);
 		}
 		for (let link = node.deps; link; link = link.nextDep) {
-			if (link.dep instanceof graphBridge.ScopedNode) pending.push(link.dep);
+			if (link.dep instanceof ScopedNodeCtor) pending.push(link.dep as ScopedNode);
 		}
 	}
 	return [...owners].map(([owner, entries]) => ({
