@@ -277,12 +277,15 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 				replace.set(source, value);
 				continue;
 			}
-			const at = source.findIndex((item) => entity.id(item) === id);
-			if (at < 0) continue;
-			const next = source.slice();
-			if (value === null) next.splice(at, 1);
-			else next[at] = value;
-			replace.set(source, next);
+			let next: unknown[] | undefined;
+			for (let at = 0; at < source.length; at++) {
+				const item = source[at];
+				if (entity.id(item) === id) {
+					next ??= source.slice(0, at);
+					if (value !== null) next.push(value);
+				} else next?.push(item);
+			}
+			if (next) replace.set(source, next);
 		}
 		if (replace.size === 0) return;
 		rebase(entry, rewrite(entry.base, replace), true, reload);
