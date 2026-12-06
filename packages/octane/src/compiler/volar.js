@@ -344,8 +344,12 @@ function projectComponentChildren(ast, comments) {
  * Project only those boundary value imports before the shared type-only print;
  * the namespace and ordinary function/type aliases retain their authored types.
  * Recognition is shared with runtime registration so editor and wire arity agree.
+ *
+ * The same caller-side signatures are exported as the type `_$_server_$_`,
+ * through which the generated declaration types another module's
+ * `x.tsrx?server` import (`compiler/server-imports.js`).
  */
-function projectServerContextCalls(ast, filename) {
+function projectServerBoundary(ast, filename) {
 	const declaration = ast.body.find(
 		(node) =>
 			node.type === 'TSModuleDeclaration' &&
@@ -358,7 +362,9 @@ function projectServerContextCalls(ast, filename) {
 	const functions = collectServerFunctionNodes(statements);
 	const imports = serverContextTypeImports(statements);
 	const contextExports = new Set();
+	const exportedNames = new Set();
 	const add = (exported, local) => {
+		exportedNames.add(exported);
 		const fn = functions.get(local);
 		if (fn === undefined) return;
 		try {
@@ -381,26 +387,31 @@ function projectServerContextCalls(ast, filename) {
 			}
 		}
 	}
-	if (contextExports.size === 0) return ast;
-	const names = new Set();
-	const collectNames = (node) => {
-		if (!node || typeof node !== 'object') return;
-		if (Array.isArray(node)) {
-			for (const child of node) collectNames(child);
-			return;
-		}
-		if (node.type === 'Identifier') names.add(node.name);
-		for (const key in node) {
-			if (key !== 'metadata' && key !== 'loc' && key !== 'parent') collectNames(node[key]);
-		}
-	};
-	collectNames(ast);
-	let helper = '__octane_ServerFunction';
-	while (names.has(helper)) helper += '_';
-	let changed = false;
+	if (exportedNames.size === 0) return ast;
+	let helper = null;
+	if (contextExports.size > 0) {
+		const names = new Set();
+		const collectNames = (node) => {
+			if (!node || typeof node !== 'object') return;
+			if (Array.isArray(node)) {
+				for (const child of node) collectNames(child);
+				return;
+			}
+			if (node.type === 'Identifier') names.add(node.name);
+			for (const key in node) {
+				if (key !== 'metadata' && key !== 'loc' && key !== 'parent') collectNames(node[key]);
+			}
+		};
+		collectNames(ast);
+		helper = '__octane_ServerFunction';
+		while (names.has(helper)) helper += '_';
+	}
+	const callerType = (type) =>
+		b.ts_type_reference(b.id(helper), b.ts_type_parameter_instantiation([type]));
 	const body = [];
 	for (const statement of ast.body) {
 		if (
+			helper === null ||
 			statement.type !== 'ImportDeclaration' ||
 			statement.source.value !== 'server' ||
 			statement.importKind === 'type'
@@ -418,7 +429,6 @@ function projectServerContextCalls(ast, filename) {
 				retained.push(specifier);
 				continue;
 			}
-			changed = true;
 			const reference = () =>
 				b.member(
 					b.id('server'),
@@ -431,10 +441,7 @@ function projectServerContextCalls(ast, filename) {
 						{ ...specifier.local },
 						b.ts_as(
 							b.ts_as(reference(), b.ts_keyword_type('unknown')),
-							b.ts_type_reference(
-								b.id(helper),
-								b.ts_type_parameter_instantiation([b.ts_type_query(reference())]),
-							),
+							callerType(b.ts_type_query(reference())),
 						),
 					),
 					specifier,
@@ -443,12 +450,23 @@ function projectServerContextCalls(ast, filename) {
 		}
 		if (retained.length > 0) body.push({ ...statement, specifiers: retained });
 	}
-	return changed
-		? {
-				...ast,
-				body: [b.imports([['ServerFunction', helper]], 'octane/server', [], 'type'), ...body],
-			}
-		: ast;
+	// `?server` imports take only identifier names (the runtime rejects others).
+	const members = [];
+	for (const name of exportedNames) {
+		if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
+		const type = b.ts_type_query(b.member(b.id('server'), b.id(name)));
+		members.push(
+			b.ts_property_signature(
+				b.id(name),
+				b.ts_type_annotation(contextExports.has(name) ? callerType(type) : type),
+			),
+		);
+	}
+	body.push(b.export(b.ts_type_alias(b.id('_$_server_$_'), b.ts_type_literal(members))));
+	if (helper !== null) {
+		body.unshift(b.imports([['ServerFunction', helper]], 'octane/server', [], 'type'));
+	}
+	return { ...ast, body };
 }
 
 // What the shared transform reports for a return in a directive arm: an `@for`,
@@ -800,7 +818,7 @@ export function compileToVolarMappings(source, filename, options) {
 	// original parse, and replacement nodes keep authored locations so
 	// mappings/hover still work.
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
-	const projected = projectServerContextCalls(
+	const projected = projectServerBoundary(
 		renderer.target === 'dom'
 			? projectComponentChildren(
 					projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
@@ -1069,7 +1087,7 @@ export function compileTypesInspection(source, filename, options) {
 		renderer.target === 'valdi' ? dynamicJsxTypes.ast : projectArmExits(dynamicJsxTypes.ast);
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
 	const transformed = transform(
-		projectServerContextCalls(
+		projectServerBoundary(
 			renderer.target === 'dom'
 				? projectComponentChildren(projectNativeDomReads(transformAst), comments)
 				: projectValdiRuntimeImports(transformAst, renderer, true),

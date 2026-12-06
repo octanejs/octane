@@ -376,10 +376,12 @@ carries a key, which `location.key`, scroll restoration and snapshots use.
 
 These parts of the RFC are still planned:
 
-- **Build integration (Phase 4):** the tiered build with `module server` stubs
-  through a `?server` import, the route-boundary compiler diagnostics, and the
-  chunk manifest and modulepreload, for Vite and Rspack. File routes generate
-  the route tree, and boundaries still come from `octane/router/boundary`.
+- **Build integration (Phase 4):** the route-boundary compiler diagnostics, and
+  the chunk manifest and modulepreload, for Vite and Rspack. File routes
+  generate the route tree, and boundaries still come from
+  `octane/router/boundary`. The `?server` import, which calls a route's
+  `module server` functions without loading its component, is available now;
+  see [SSR](./ssr.md).
 - **app-core integration, the rest:** islands interplay and `<Hydrate>` per
   match. A `RouterRoute` hydrates fully.
 - **`OCTANE_STRONG_EFFECT_NAVIGATION`**, per-route `pendingMs`/`pendingMinMs`

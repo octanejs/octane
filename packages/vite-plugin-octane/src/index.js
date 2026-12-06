@@ -14,6 +14,7 @@ import {
 	analyzeIslandsShell,
 } from 'octane/compiler/bundler';
 import {
+	createRpcRegistry,
 	createServerCallHost,
 	handleRpcRequest as handleServerRpcRequest,
 	runServerRequest,
@@ -87,6 +88,9 @@ const requireFromPlugin = createRequire(import.meta.url);
 // Mirrors octane/compiler/vite's full-compiler surface. Keeping this list in
 // sync is especially important for production `module server` discovery.
 const OCTANE_EXTENSIONS = ['.tsrx', '.tsx'];
+const RPC_PATH_PREFIX = '/_$_ripple_rpc_$_/';
+// The id each compiled browser stub sends: `_$__serverRpc("<id>", …)`.
+const SERVER_RPC_ID = /_\$__serverRpc(?:Stream)?\("([a-f0-9]{8})"/g;
 
 /** Preserve Vite's HTML asset URL contract for the separately emitted entry.
  * @param {string} filename @param {string} htmlFile @param {ResolvedConfig} config
@@ -528,6 +532,8 @@ export function octane(inlineOptions = {}) {
 	let islandsEntryFile = null;
 	/** @type {Set<string>} Vite-root paths of modules containing `module server` */
 	const serverModuleModules = new Set();
+	/** @type {Map<string, string>} Dev: server function id → the Vite-root path declaring it */
+	const serverFunctionModules = new Map();
 	/** @type {ViteDevServer | undefined} */
 	let devServer;
 	const clientBuild = createClientBuildState((buildId) => {
@@ -953,17 +959,25 @@ export function octane(inlineOptions = {}) {
 		/**
 		 * Observe the compiler's client output after the pre-transform. A generated
 		 * __serverRpc or __serverRpcStream call is an exact, syntax-level signal that
-		 * this source owns a `module server`; production uses the collected paths as
-		 * static SSR imports.
+		 * this source owns a `module server`, including through its `?server`
+		 * stubs. Production uses the collected paths as static SSR imports; dev
+		 * RPC loads a function's module on its first call.
 		 */
 		transform(code, id, options) {
-			if (!isBuild || options?.ssr || !is_octane_module_path(id.split('?')[0])) return null;
+			if (options?.ssr || !is_octane_module_path(id.split('?')[0])) return null;
 			if (!code.includes('_$__serverRpc')) return null;
 			const file = id.split('?')[0];
 			const relative = path.relative(root, file);
 			const isWithinRoot =
 				relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
-			serverModuleModules.add(isWithinRoot ? '/' + relative.split(path.sep).join('/') : file);
+			const moduleId = isWithinRoot ? '/' + relative.split(path.sep).join('/') : file;
+			if (isBuild) {
+				serverModuleModules.add(moduleId);
+			} else {
+				for (const [, hash] of code.matchAll(SERVER_RPC_ID)) {
+					serverFunctionModules.set(hash, moduleId);
+				}
+			}
 			return null;
 		},
 
@@ -1059,7 +1073,14 @@ export function octane(inlineOptions = {}) {
 
 					// RPC requests for `module server` declarations.
 					if (is_rpc_request(url.pathname)) {
-						await handleRpcRequest(req, res, vite, octaneConfig.server.trustProxy, octaneConfig);
+						await handleRpcRequest(
+							req,
+							res,
+							vite,
+							octaneConfig.server.trustProxy,
+							octaneConfig,
+							serverFunctionModules,
+						);
 						return;
 					}
 
@@ -1584,12 +1605,25 @@ export function defineConfig(/** @type {OctaneConfigOptions} */ options) {
  * @param {import('vite').ViteDevServer} vite
  * @param {boolean} trustProxy
  * @param {OctaneConfigOptions | null} config
+ * @param {Map<string, string>} serverFunctionModules
  */
-async function handleRpcRequest(req, res, vite, trustProxy, config) {
+async function handleRpcRequest(req, res, vite, trustProxy, config, serverFunctionModules) {
 	try {
 		const webRequest = nodeRequestToWebRequest(req, res, { trustProxy });
 		const asyncContext = getDevAsyncContext(config);
 		const signalOwners = await loadDevSignalRequestHooks(vite);
+		// A function registers when its module evaluates. Load a module only the
+		// browser has reached, such as a lazy route's `?server` import, before
+		// middleware asks which function a call names.
+		/** @param {string} hash */
+		const loadServerFunction = async (hash) => {
+			const moduleId = serverFunctionModules.get(hash);
+			if (moduleId === undefined) return;
+			const rpcModules = /** @type {any} */ (globalThis).rpc_modules ?? createRpcRegistry();
+			/** @type {any} */ (globalThis).rpc_modules = rpcModules;
+			if (!rpcModules.has(hash)) await vite.ssrLoadModule(moduleId);
+		};
+		await loadServerFunction(new URL(webRequest.url).pathname.slice(RPC_PATH_PREFIX.length));
 
 		const response = await handleServerRpcRequest(webRequest, {
 			async resolveFunction(hash) {
@@ -1620,7 +1654,12 @@ async function handleRpcRequest(req, res, vite, trustProxy, config) {
 			},
 			async batchServerFunctions(body, invoke, limits) {
 				const { executeServerFunctionBatch } = await vite.ssrLoadModule('octane/server');
-				return executeServerFunctionBatch(body, invoke, limits);
+				return executeServerFunctionBatch(
+					body,
+					(/** @type {Parameters<typeof invoke>[0]} */ member, /** @type {AbortSignal} */ signal) =>
+						loadServerFunction(member.hash).then(() => invoke(member, signal)),
+					limits,
+				);
 			},
 			resultLimits: config?.server?.rpc?.resultLimits,
 			asyncContext,

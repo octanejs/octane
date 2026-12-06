@@ -356,7 +356,8 @@ export function getOctaneRspackBuildInfo(module) {
 		typeof value.canonicalId === 'string' &&
 		(value.transformKind === 'compile' ||
 			value.transformKind === 'slots' ||
-			value.transformKind === 'client-only-stub') &&
+			value.transformKind === 'client-only-stub' ||
+			value.transformKind === 'server-stubs') &&
 		typeof value.serverRpc === 'boolean' &&
 		(value.resourceQuery === undefined || typeof value.resourceQuery === 'string') &&
 		(value.independentWidgets === undefined || Array.isArray(value.independentWidgets)) &&

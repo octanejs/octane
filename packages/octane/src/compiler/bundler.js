@@ -19,6 +19,7 @@ export { DOM_BINDING_COMPILER_ABI_VERSION } from './dom-bindings.js';
 import {
 	compile,
 	compileForBundler,
+	compileServerExports,
 	createJsxReturnBranchClassifier,
 	hasOnlyLowerableNullishExits,
 	isVoidJsxCodeBlockFunction,
@@ -75,6 +76,7 @@ export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
 export { createDataProgram, DATA_MANIFEST_MODULE, formatDataDiagnostic } from './data-contracts.js';
 export { ROUTE_FILES_DEFAULTS, routeTreeSource, writeRouteTree } from './router-files.js';
+export { createServerImportTypes } from './server-imports.js';
 export { DATA_CLIENT_MODULE, dataClientModule, dataClientWorker } from './data-client.js';
 import { stripDataImplementations } from './data-contracts.js';
 export { analyzeIslandsShell } from './islands-shell.js';
@@ -136,6 +138,20 @@ export function cleanModuleId(id) {
 	if (query !== -1) end = query;
 	if (hash !== -1 && hash < end) end = hash;
 	return id.slice(0, end);
+}
+
+/**
+ * Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file?
+ * Shared modules, such as a route's loader, import `x.tsrx?server` to call
+ * the block without loading the component.
+ */
+export function isServerExportsRequest(id) {
+	const file = cleanModuleId(id);
+	if (id[file.length] !== '?' || !/\.(?:tsrx|tsx)$/.test(file)) return false;
+	const hash = id.indexOf('#', file.length);
+	const query = new URLSearchParams(id.slice(file.length + 1, hash === -1 ? id.length : hash));
+	// A bare flag, as Vite reads `?raw`: `?server=1` is some other query.
+	return query.get('server') === '';
 }
 
 function isPathInside(root, file) {
@@ -1915,6 +1931,13 @@ class OctaneBundlerCompiler {
 		const passThrough = () => {
 			return targetRuntimeRequests(code, 'runtime-requests') ?? this._passThrough(code, collected);
 		};
+		if (isServerExportsRequest(id)) {
+			if (hydrateBoundaryPath !== null || bindingRequest !== null || islandRequest !== null) {
+				throw new Error('Octane `?server` imports cannot be combined with other Octane queries.');
+			}
+			const out = compileServerExports(code, filename, environment);
+			return { code: out.code, map: out.map, kind: 'server-stubs', ...finishMetadata(collected) };
+		}
 		// The browser's copy of a contract module keeps its contracts, never the functions serving them.
 		const dataClient = environment === 'client' ? stripDataImplementations(code, file) : null;
 		if (dataClient !== null)

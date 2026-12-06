@@ -28,12 +28,14 @@ import {
 	createClientReferenceManifest,
 	createDataProgram,
 	createOctaneCompiler,
+	createServerImportTypes,
 	discoverOctaneSourceDependencies,
 	findDescriptorChildrenExports,
 	findDescriptorChildrenImports,
 	findNamedReexports,
 	findVoidComponentImports,
 	formatDataDiagnostic,
+	isServerExportsRequest,
 	packageReachesCommonJs,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
@@ -1137,6 +1139,8 @@ export function octane(options = {}) {
 		nodePath.resolve(projectRoot, options.dataClient).replaceAll('\\', '/');
 	let dataProgram = options.data === false ? null : createDataProgram(projectRoot);
 	const routeFiles = options.routes === true ? {} : options.routes || null;
+	/** @type {ReturnType<typeof createServerImportTypes> | null} */
+	let serverImportTypes = null;
 	let manifestResolved = false;
 	let dataEnabled = null;
 	const dataOptedIn = () => dataProgram !== null && (options.data === true || manifestResolved);
@@ -1161,6 +1165,7 @@ export function octane(options = {}) {
 		proofWaitGraphs.clear();
 		projectRoot = nodePath.resolve(root);
 		if (dataProgram !== null) dataProgram = createDataProgram(projectRoot);
+		serverImportTypes = null;
 		dataEnabled = null;
 		compiler = createOctaneCompiler({
 			_descriptorPreflightAuthority: DESCRIPTOR_PREFLIGHT_AUTHORITY,
@@ -1374,6 +1379,14 @@ export function octane(options = {}) {
 				server.watcher.on('add', refresh);
 				server.watcher.on('unlink', refresh);
 			}
+			// An edit can add or drop a `?server` import, or the file it names.
+			const refreshServerImportTypes = (file) => {
+				if (!serverImportTypes?.invalidate(file)) return;
+				for (const message of serverImportTypes.write()) logger?.warn(message);
+			};
+			server.watcher.on('add', refreshServerImportTypes);
+			server.watcher.on('change', refreshServerImportTypes);
+			server.watcher.on('unlink', refreshServerImportTypes);
 			if (dataProgram !== null) {
 				// A new or deleted contract module changes the manifest's imports.
 				const refresh = (file) => {
@@ -1450,6 +1463,12 @@ export function octane(options = {}) {
 				} catch (error) {
 					this.error(error.message);
 				}
+			}
+			// TypeScript cannot resolve `x.tsrx?server`; keep its generated declaration current.
+			serverImportTypes ??= createServerImportTypes(projectRoot);
+			const collisions = serverImportTypes.write();
+			if (this.environment === undefined || this.environment.config.consumer === 'client') {
+				for (const message of collisions) this.warn(message);
 			}
 			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 			const entry = dataWorkerEntry();
@@ -1662,6 +1681,12 @@ export function octane(options = {}) {
 					? forceSsr
 					: transformOptions?.ssr === true || this.environment?.config?.consumer === 'server';
 			const environment = server ? 'server' : 'client';
+			// `x.tsrx?server` holds only the block's exports, so none of the
+			// component preflight below applies.
+			if (isServerExportsRequest(id)) {
+				const result = compiler.transform(code, id, { environment });
+				return { code: result.code, map: result.map };
+			}
 			const preflight = preflightFor(
 				code,
 				id,

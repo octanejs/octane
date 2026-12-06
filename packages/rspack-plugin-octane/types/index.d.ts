@@ -263,7 +263,8 @@ export interface OctaneRspackBuildInfo {
 	canonicalId: string;
 	/** Resource query retained separately from the canonical source identity. */
 	resourceQuery?: string;
-	transformKind: 'compile' | 'slots' | 'client-only-stub';
+	/** `server-stubs`: an `x.tsrx?server` module, only the file's `module server` exports. */
+	transformKind: 'compile' | 'slots' | 'client-only-stub' | 'server-stubs';
 	streamedSignals?: true;
 	serverRpc: boolean;
 	/** Strict-independent Hydrate templates completed into the emitted client manifest. */

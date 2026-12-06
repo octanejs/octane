@@ -352,6 +352,45 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(existsSync(join(root, 'dist-server/_octane'))).toBe(false);
 	});
 
+	it('types `?server` imports through a generated declaration, warning when two share a file name', async () => {
+		const owner = (name: string) =>
+			`module server {\n\texport async function ${name}(id: string) {\n\t\treturn id;\n\t}\n}\n`;
+		write(root, 'src/routes/thread.tsrx', owner('loadThread'));
+		write(
+			root,
+			'src/routes/thread.route.ts',
+			"export { loadThread } from './thread.tsrx?server';\n",
+		);
+		const build = (name: string) =>
+			compile({
+				context: root,
+				mode: 'development',
+				target: 'web',
+				entry: './src/index.js',
+				output: { path: join(root, `dist-${name}`), filename: 'bundle.js' },
+				plugins: [new OctaneRspackPlugin({ parallel: false })],
+			});
+		const declaration = join(root, 'src/serverImports.gen.d.ts');
+
+		// TypeScript reads the declaration whether or not the build reaches the import.
+		await build('typed');
+		expect(readFileSync(declaration, 'utf8')).toContain(
+			"declare module '*/thread.tsrx?server' {\n\tconst server: import('./routes/thread.tsrx')._$_server_$_;",
+		);
+
+		write(root, 'src/archive/thread.tsrx', owner('loadArchived'));
+		write(
+			root,
+			'src/archive/thread.route.ts',
+			"export { loadArchived } from './thread.tsrx?server';\n",
+		);
+		const warnings = (await build('collision')).toJson({ all: false, warnings: true }).warnings;
+		expect(warnings.map((warning: { message: string }) => warning.message)).toEqual([
+			expect.stringContaining('src/archive/thread.tsrx and src/routes/thread.tsrx'),
+		]);
+		expect(readFileSync(declaration, 'utf8')).not.toContain('*/thread.tsrx?server');
+	});
+
 	it('retains Lynx worklet feature installation through a production re-export', async () => {
 		const lynxPackage = join(repositoryRoot, 'packages/lynx');
 		const featureEntry = join(lynxPackage, 'src/core/main-thread-worklet-feature.ts');

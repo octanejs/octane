@@ -655,7 +655,7 @@ export function createDataProgram(root, files) {
 	// Modules being analyzed, so contract modules that import each other terminate.
 	const active = new Set();
 
-	const list = () => (listed ??= scan(root));
+	const list = () => (listed ??= scanSourceFiles(root));
 	const read = (file) => {
 		let stamp = -1;
 		try {
@@ -960,7 +960,7 @@ export function createDataProgram(root, files) {
 }
 
 /** Project sources under `root`, outside dependencies, build output, and dot directories. */
-function scan(root) {
+export function scanSourceFiles(root) {
 	const found = [];
 	const queue = [root];
 	while (queue.length > 0) {
