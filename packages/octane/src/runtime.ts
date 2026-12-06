@@ -377,6 +377,7 @@ export {
 	createHostElement,
 	createElementAt,
 	createElementFromConfig,
+	enableKeyedDescriptors,
 	componentSlotFromConfig,
 	isValidElement,
 	cloneElement,

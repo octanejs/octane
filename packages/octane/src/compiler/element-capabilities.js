@@ -1,3 +1,4 @@
+import { inputValueConstraintType } from '../dom-tables.js';
 import {
 	createLexicalAnalysis,
 	forEachRuntimeAstChild,
@@ -10,7 +11,13 @@ const ELEMENT_FACTORY_HELPERS = {
 };
 
 const COMPONENT_WRAPPER_IMPORTS = new Set(['memo', 'lazy', 'createContext', 'forwardRef']);
-const COMPONENT_SENTINEL_IMPORTS = new Set(['Suspense', 'Activity']);
+const COMPONENT_SENTINEL_IMPORTS = new Set([
+	'Suspense',
+	'Activity',
+	'ViewTransition',
+	'ErrorBoundary',
+	'Hydrate',
+]);
 
 function unwrapRuntimeExpr(node) {
 	let current = node;
@@ -32,12 +39,22 @@ function unwrapRuntimeExpr(node) {
  * runtime capability installers it requires.
  */
 export function collectHostPropCapabilities(kind, hostTag, flags, add) {
+	const { spread, key, action, controlAttr, orderedInputProp, autoFocusAttr, ref } = flags;
+	if (kind !== 'componentSlot' && (key || spread)) {
+		add('enableKeyedDescriptors');
+	}
 	if (kind === 'component') return;
 	if (kind === 'host' || kind === 'dynamic') {
 		add('enableHostDescriptors');
-		if (kind === 'dynamic' || hostTag === 'input') add('enableOrderedInputProps');
+		if (
+			hostTag === 'input' ||
+			(kind === 'dynamic' && (spread || controlAttr || orderedInputProp))
+		) {
+			add('enableOrderedInputProps');
+		}
+	} else if (kind === 'clone' && (spread || controlAttr || orderedInputProp)) {
+		add('enableOrderedInputProps');
 	}
-	const { spread, action, controlAttr, autoFocusAttr, ref } = flags;
 	if (!spread && !action && !controlAttr && !autoFocusAttr && !ref) return;
 	if (
 		kind !== 'fragment' &&
@@ -69,8 +86,9 @@ export function collectHostPropCapabilities(kind, hostTag, flags, add) {
 	}
 }
 
-function classifyPropName(name, flags) {
-	if (name === 'action' || name === 'formAction' || name === 'formaction') flags.action = true;
+export function classifyDescriptorPropName(name, flags) {
+	if (name === 'key') flags.key = true;
+	else if (name === 'action' || name === 'formAction' || name === 'formaction') flags.action = true;
 	else if (
 		name === 'value' ||
 		name === 'checked' ||
@@ -80,6 +98,17 @@ function classifyPropName(name, flags) {
 		flags.controlAttr = true;
 	} else if (name === 'autoFocus') flags.autoFocusAttr = true;
 	else if (name === 'ref') flags.ref = true;
+	else {
+		const lower = name.toLowerCase();
+		if (
+			lower === 'name' ||
+			lower === 'type' ||
+			lower === 'form' ||
+			inputValueConstraintType(lower) !== null
+		) {
+			flags.orderedInputProp = true;
+		}
+	}
 }
 
 function collectObjectPropFlags(node, analysis, flags) {
@@ -121,7 +150,7 @@ function collectObjectPropFlags(node, analysis, flags) {
 			name = prop.key.value;
 		}
 		if (name === null) flags.spread = true;
-		else classifyPropName(name, flags);
+		else classifyDescriptorPropName(name, flags);
 	}
 }
 
@@ -151,14 +180,24 @@ function collectPatternIdentifiers(pattern, out) {
 
 function collectReassignedRootNames(ast, analysis) {
 	const reassigned = new Set();
+	let hasOpaqueScope = false;
 	const mark = (id) => {
 		if (id?.type !== 'Identifier') return;
 		const binding = analysis.resolveBinding(analysis.nodeScopes.get(id), id.name);
 		if (binding?.scope === analysis.rootScope) reassigned.add(id.name);
 	};
-	const visit = (node) => {
+	const visit = (node, parent, key) => {
 		if (!node || typeof node !== 'object') return;
-		if (node.type === 'AssignmentExpression') {
+		if (node.type === 'WithStatement') {
+			hasOpaqueScope = true;
+		} else if (
+			node.type === 'Identifier' &&
+			node.name === 'eval' &&
+			isIdentifierReference(node, parent, key, analysis) &&
+			analysis.resolveBinding(analysis.nodeScopes.get(node), 'eval') === null
+		) {
+			hasOpaqueScope = true;
+		} else if (node.type === 'AssignmentExpression') {
 			const ids = [];
 			collectPatternIdentifiers(node.left, ids);
 			for (const id of ids) mark(id);
@@ -172,10 +211,68 @@ function collectReassignedRootNames(ast, analysis) {
 			collectPatternIdentifiers(node.left, ids);
 			for (const id of ids) mark(id);
 		}
-		forEachRuntimeAstChild(node, visit);
+		forEachRuntimeAstChild(node, (child, childKey) => visit(child, node, childKey));
 	};
-	visit(ast);
-	return reassigned;
+	visit(ast, null, null);
+	return { reassigned, hasOpaqueScope };
+}
+
+/**
+ * Collect root-scope bindings that provably hold a component function or
+ * built-in component sentinel (never a host tag string).
+ */
+export function collectImmutableComponentNames(ast, analysis, octaneLocals) {
+	const { reassigned, hasOpaqueScope } = collectReassignedRootNames(ast, analysis);
+	const isRootOctaneImport = (id) => {
+		if (id?.type !== 'Identifier') return false;
+		const binding = analysis.resolveBinding(analysis.nodeScopes.get(id), id.name);
+		return binding?.scope === analysis.rootScope && binding.importSource?.value === 'octane';
+	};
+	const immutableComponents = new Set();
+	if (octaneLocals) {
+		for (const [local, imported] of octaneLocals) {
+			if (COMPONENT_SENTINEL_IMPORTS.has(imported)) immutableComponents.add(local);
+		}
+	}
+	const registerTopLevelDeclaration = (decl) => {
+		if (!decl) return;
+		if (
+			!hasOpaqueScope &&
+			(decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') &&
+			decl.id?.name &&
+			!decl.metadata?.octaneMutableComponent &&
+			!reassigned.has(decl.id.name)
+		) {
+			immutableComponents.add(decl.id.name);
+		} else if (decl.type === 'VariableDeclaration' && decl.kind === 'const') {
+			for (const declarator of decl.declarations || []) {
+				if (declarator.id?.type !== 'Identifier') continue;
+				const init = unwrapRuntimeExpr(declarator.init);
+				if (!init) continue;
+				if (init.type === 'FunctionExpression' || init.type === 'ArrowFunctionExpression') {
+					immutableComponents.add(declarator.id.name);
+				} else if (
+					init.type === 'CallExpression' &&
+					init.optional !== true &&
+					init.callee?.type === 'Identifier' &&
+					octaneLocals &&
+					COMPONENT_WRAPPER_IMPORTS.has(octaneLocals.get(init.callee.name)) &&
+					isRootOctaneImport(init.callee)
+				) {
+					immutableComponents.add(declarator.id.name);
+				}
+			}
+		}
+	};
+	for (const statement of ast.body || []) {
+		if (
+			statement.type === 'ExportNamedDeclaration' ||
+			statement.type === 'ExportDefaultDeclaration'
+		)
+			registerTopLevelDeclaration(statement.declaration);
+		else registerTopLevelDeclaration(statement);
+	}
+	return immutableComponents;
 }
 
 /**
@@ -214,47 +311,7 @@ export function findSpecializedElementCalls(ast, { skip } = {}) {
 		const binding = analysis.resolveBinding(analysis.nodeScopes.get(id), id.name);
 		return binding?.scope === analysis.rootScope && binding.importSource?.value === 'octane';
 	};
-
-	const reassigned = collectReassignedRootNames(ast, analysis);
-	const immutableComponents = new Set();
-	for (const [local, imported] of octaneLocals) {
-		if (COMPONENT_SENTINEL_IMPORTS.has(imported)) immutableComponents.add(local);
-	}
-	const registerTopLevelDeclaration = (decl) => {
-		if (!decl) return;
-		if (
-			(decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') &&
-			decl.id?.name &&
-			!reassigned.has(decl.id.name)
-		) {
-			immutableComponents.add(decl.id.name);
-		} else if (decl.type === 'VariableDeclaration' && decl.kind === 'const') {
-			for (const declarator of decl.declarations || []) {
-				if (declarator.id?.type !== 'Identifier') continue;
-				const init = unwrapRuntimeExpr(declarator.init);
-				if (!init) continue;
-				if (init.type === 'FunctionExpression' || init.type === 'ArrowFunctionExpression') {
-					immutableComponents.add(declarator.id.name);
-				} else if (
-					init.type === 'CallExpression' &&
-					init.optional !== true &&
-					init.callee?.type === 'Identifier' &&
-					COMPONENT_WRAPPER_IMPORTS.has(octaneLocals.get(init.callee.name)) &&
-					isRootOctaneImport(init.callee)
-				) {
-					immutableComponents.add(declarator.id.name);
-				}
-			}
-		}
-	};
-	for (const statement of ast.body || []) {
-		if (
-			statement.type === 'ExportNamedDeclaration' ||
-			statement.type === 'ExportDefaultDeclaration'
-		)
-			registerTopLevelDeclaration(statement.declaration);
-		else registerTopLevelDeclaration(statement);
-	}
+	const immutableComponents = collectImmutableComponentNames(ast, analysis, octaneLocals);
 
 	const capabilities = new Set();
 	const addCapability = (name) => capabilities.add(name);
@@ -280,7 +337,10 @@ export function findSpecializedElementCalls(ast, { skip } = {}) {
 				return;
 			}
 		}
-		if (expr.type === 'FunctionExpression' || expr.type === 'ArrowFunctionExpression') return;
+		if (expr.type === 'FunctionExpression' || expr.type === 'ArrowFunctionExpression') {
+			collectHostPropCapabilities('component', null, flags, addCapability);
+			return;
+		}
 		if (expr.type === 'Identifier') {
 			const binding = analysis.resolveBinding(analysis.nodeScopes.get(expr), expr.name);
 			if (binding?.scope === analysis.rootScope) {
@@ -291,7 +351,10 @@ export function findSpecializedElementCalls(ast, { skip } = {}) {
 					collectHostPropCapabilities('fragment', null, flags, addCapability);
 					return;
 				}
-				if (immutableComponents.has(expr.name)) return;
+				if (immutableComponents.has(expr.name)) {
+					collectHostPropCapabilities('component', null, flags, addCapability);
+					return;
+				}
 			}
 		}
 		collectHostPropCapabilities('dynamic', null, flags, addCapability);
@@ -331,8 +394,10 @@ export function findSpecializedElementCalls(ast, { skip } = {}) {
 				) {
 					const flags = {
 						spread: false,
+						key: false,
 						action: false,
 						controlAttr: false,
+						orderedInputProp: false,
 						autoFocusAttr: false,
 						ref: false,
 					};

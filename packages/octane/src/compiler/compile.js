@@ -179,7 +179,9 @@ import {
 	proveVoidRoots,
 } from './void-roots.js';
 import {
+	classifyDescriptorPropName,
 	collectHostPropCapabilities,
+	collectImmutableComponentNames,
 	findSpecializedElementCalls,
 } from './element-capabilities.js';
 import {
@@ -19647,6 +19649,7 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		'enableDescriptorFormActions',
 		'enableFormControlAttrs',
 		'enableAutoFocusAttr',
+		'enableKeyedDescriptors',
 	]);
 	if (proof.structural) {
 		preparation.add('snapshotSpread');
@@ -27579,8 +27582,10 @@ function descriptorTagKind(ctx, nameNode, componentTag) {
 function classifyHostPropCapabilities(ctx, kind, hostTag, attrs) {
 	const flags = {
 		spread: false,
+		key: false,
 		action: false,
 		controlAttr: false,
+		orderedInputProp: false,
 		autoFocusAttr: false,
 		ref: false,
 	};
@@ -27588,16 +27593,7 @@ function classifyHostPropCapabilities(ctx, kind, hostTag, attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') flags.spread = true;
 		else if (attr.type === 'Attribute' || attr.type === 'JSXAttribute') {
 			const name = attr.name?.name ?? attr.name;
-			if (name === 'action' || name === 'formAction' || name === 'formaction') flags.action = true;
-			else if (
-				name === 'value' ||
-				name === 'checked' ||
-				name === 'defaultValue' ||
-				name === 'defaultChecked'
-			)
-				flags.controlAttr = true;
-			else if (name === 'autoFocus') flags.autoFocusAttr = true;
-			else if (name === 'ref') flags.ref = true;
+			if (typeof name === 'string') classifyDescriptorPropName(name, flags);
 		}
 	}
 	collectHostPropCapabilities(kind, hostTag, flags, (installer) => {
@@ -27610,8 +27606,26 @@ function classifyHostPropCapabilities(ctx, kind, hostTag, attrs) {
 
 function classifyDescriptorCapabilities(ctx, nameNode, componentTag, attrs) {
 	if (ctx.mode === 'server') return; // the server renders descriptors without installers
-	const kind = descriptorTagKind(ctx, nameNode, componentTag);
-	if (kind === 'component') return; // props reach a component, never a host or Fragment
+	let kind = descriptorTagKind(ctx, nameNode, componentTag);
+	if (
+		kind === 'dynamic' &&
+		(nameNode?.type === 'Identifier' || nameNode?.type === 'JSXIdentifier') &&
+		ctx.activityModuleAst != null
+	) {
+		const lexical = (ctx.activityLexical ??= createLexicalAnalysis(ctx.activityModuleAst));
+		const scope = lexical.nodeScopes.get(nameNode);
+		if (
+			scope !== undefined &&
+			lexical.resolveBinding(scope, nameNode.name)?.scope === lexical.rootScope
+		) {
+			const components = (ctx.immutableDescriptorComponents ??= collectImmutableComponentNames(
+				ctx.activityModuleAst,
+				lexical,
+				ctx.octaneImportLocals,
+			));
+			if (components.has(nameNode.name)) kind = 'component';
+		}
+	}
 	const hostTag = kind === 'host' ? (nameNode?.name ?? null) : null;
 	classifyHostPropCapabilities(ctx, kind, hostTag, attrs);
 }

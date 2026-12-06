@@ -43,6 +43,7 @@ import {
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
+	MAP_SLOTS_USED,
 } from '../capability-flags.js';
 import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
@@ -125,6 +126,11 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 type ForRowBindings = Record<number, readonly unknown[]>;
 type ForEnvironment = any[] & { __rowBindings?: ForRowBindings };
+// Set by `forBlockImpl` (compiled `@for`). Together with `MAP_SLOTS_USED`
+// (compiled `.map()` via `mapSlot`), these are the only producers of
+// `env.__rowBindings`; keeps `refreshMatchingRowBindings` out of keyed
+// descriptor and portal bundles that never compile `@for` or `.map()`.
+let FOR_BLOCK_USED = false;
 
 export interface ForSlot {
 	__kind: 'forBlockSlot';
@@ -305,6 +311,7 @@ function forBlockImpl<T>(
 				domParent.insertBefore(end, anchor ?? null);
 			}
 		}
+		FOR_BLOCK_USED = true;
 		if (!FOR_SLOTS_USED) enableForSlots();
 		if (!KEYED_LISTS_USED) enableKeyedLists();
 		state = {
@@ -1670,7 +1677,9 @@ export function reconcileKeyed<T>(
 		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
 	const preparedEnv =
-		KEYED_LISTS_USED && pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
+		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
+			? state.env
+			: undefined;
 	const oldSize = state.size;
 	const newLen = items.length;
 	const parentNode = state.end.parentNode!;
@@ -2059,7 +2068,7 @@ export function reconcileKeyed<T>(
 				else state.tail = previous;
 			} else {
 				sources[newRelIdx] = oldIdx;
-				if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && newRelIdx < lastIdx) moved = true;
+				if (KEYED_LISTS_USED && newRelIdx < lastIdx) moved = true;
 				else lastIdx = newRelIdx;
 				patched++;
 				const newIdx = prefixLen + newRelIdx;
@@ -2119,7 +2128,7 @@ export function reconcileKeyed<T>(
 		//
 		// Bail cost on a true large-shuffle permutation: K_DISP + 1 source
 		// compares before falling through to the LIS path, which is sub-µs.
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
+		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
 			let dCount = 0;
 			for (let i = 0; i < newMidLen; i++) {
 				if (sources[i] !== i) {
@@ -2195,7 +2204,7 @@ export function reconcileKeyed<T>(
 		// Place survivors first, then mount new rows in authored order. Reversing
 		// mounts reverses their ref/layout/effect order even when the DOM is right.
 		const middleEndAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
+		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
 			// A pure reorder has no mount callbacks to sequence. Move and relink
 			// in one backward walk, keeping the established reorder cost.
 			const seq = lis(sources, newMidLen);
@@ -2218,7 +2227,7 @@ export function reconcileKeyed<T>(
 			else state.head = nextBlock;
 			return;
 		}
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved) {
+		if (KEYED_LISTS_USED && moved) {
 			const seq = lis(sources, newMidLen);
 			let seqIdx = seq.length - 1;
 			let nextBlock = afterMiddle;

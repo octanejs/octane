@@ -39,6 +39,7 @@ import { HOST_BODY, enableHostDescriptors } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	enableElementDescriptors,
+	enableKeyedLists,
 	FRAGMENT_USED,
 	markFragmentUsed,
 } from '../capability-flags.js';
@@ -272,10 +273,7 @@ function scopedElementRecord<P>(
 	resolve: () => unknown,
 	invocationSite?: string,
 ): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) {
-		enableElementDescriptors();
-		installFocusPreservation();
-	}
+	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
 	if (typeof type === 'string' && !HOST_BODY) enableHostDescriptors();
 	const descriptor = { $$kind: ELEMENT_TAG, type, props, key, ref } as ElementDescriptor<P>;
 	if (invocationSite !== undefined) descriptor.__octaneInvocationSite = invocationSite;
@@ -388,10 +386,7 @@ export function nativeCreateScopedValue<P>(
 }
 
 function scopedValueDescriptor<P>(resolve: () => ElementDescriptor<P>): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) {
-		enableElementDescriptors();
-		installFocusPreservation();
-	}
+	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
 	const descriptor = { $$kind: ELEMENT_TAG } as ElementDescriptor<P>;
 	Object.defineProperty(descriptor, SCOPED_VALUE_RECORD, { value: resolve });
 	// Different renderer copies can share the initial { $$kind } V8 map. Seed
@@ -508,6 +503,19 @@ function enableDescriptorCapabilities(): void {
 	enableOrderedInputProps();
 	enableDescriptorFragmentRefs();
 	enableHostDescriptors();
+	enableKeyedDescriptors();
+}
+
+/**
+ * @internal Installed when an element descriptor can carry a `key` (or spread)
+ * or when Children.map/toArray synthesizes element keys. Unkeyed component
+ * descriptors never reorder rows in `reconcileKeyed` and never move focused
+ * DOM nodes, so bundles with only unkeyed component descriptors omit keyed
+ * list reordering (LIS/moves) and focus preservation.
+ */
+export function enableKeyedDescriptors(): void {
+	enableKeyedLists();
+	installFocusPreservation();
 }
 
 /** @internal Compiler-classified createElement: capabilities installed statically at module init. */
@@ -595,10 +603,7 @@ export function createElementFromConfig<P>(
 	props: P | null | undefined,
 	children: any[] = EMPTY_ARGS,
 ): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) {
-		enableElementDescriptors();
-		installFocusPreservation();
-	}
+	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
 	if (typeof type === 'function' && isRendererContext(type)) {
 		registerClientRendererBridge(renderClientContextProvider, flushSync);
 	}
@@ -833,6 +838,7 @@ function cloneElementImpl<P>(
 }
 
 function cloneAndReplaceElementKey(element: ElementDescriptor, key: string): ElementDescriptor {
+	enableKeyedDescriptors();
 	const scoped = SCOPED_ELEMENT_PROPS.has(element.props);
 	let descriptor: ElementDescriptor;
 	if (scoped) {
