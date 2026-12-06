@@ -143,6 +143,8 @@ import {
 	CATCH_ARM_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
 	WARM_EVER,
+	BRANCH_SLOTS_USED,
+	enableBranchSlots,
 } from '../capability-flags.js';
 import {
 	NATIVE_BLOCK_RETRIES,
@@ -1090,6 +1092,7 @@ export function componentSlotLite<P>(
 				hydration.node = getNextSibling(adoptedOpen);
 			}
 		}
+		if (!BRANCH_SLOTS_USED) enableBranchSlots();
 		scope.block = new LiteBlockImpl(host, endMarker, parentScope.block) as unknown as Block;
 		if (host.nodeType === 11) noteFrontierMember(host, scope);
 		if (process.env.NODE_ENV !== 'production') {

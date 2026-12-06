@@ -522,6 +522,13 @@ const phase5lClientChildListDeclarations = [
 	'forSlotLinks',
 	'depsEqual',
 ];
+const phase5mContextFreeDeclarations = [
+	'promoteMemoAncestry',
+	'forEachSubtreeChild',
+	'drainStoreSyncs',
+];
+const phase5mNoDynamicHostPropsDeclarations = ['dangerouslySetInnerHTMLOwnsChild'];
+const phase5mBranchFreeDeclarations = ['markerlessBranchRoots'];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -567,11 +574,17 @@ const featureControls = {
 			'rendererRegionOwnerForBlock',
 			'collectRetiredSignalRetryOwners',
 			...phase5lClientChildListDeclarations,
+			...phase5mContextFreeDeclarations,
 		],
 		kept: ['childSlot', 'tryImplicitBail', 'isElementDescriptor', ...hostDescriptorRenderer],
 	},
 	'renderable-holes': {
-		dropped: [...hostDescriptorRenderer, ...phase5lClientChildListDeclarations],
+		dropped: [
+			...hostDescriptorRenderer,
+			...phase5lClientChildListDeclarations,
+			...phase5mContextFreeDeclarations,
+			...phase5mNoDynamicHostPropsDeclarations,
+		],
 		kept: ['childSlot', 'renderPreparedChildList'],
 	},
 	// Components imported through a plain `.ts` re-export index keep their void
@@ -586,8 +599,11 @@ const featureControls = {
 		dropped: [
 			'hostStringTagBody',
 			...hostDescriptorRenderer,
+			...focusPreservationDeclarations,
 			...phase5kPositionalListDeclarations,
 			...phase5lClientChildListDeclarations,
+			...phase5mContextFreeDeclarations,
+			...phase5mNoDynamicHostPropsDeclarations,
 		],
 		kept: ['componentSlotFunction'],
 	},
@@ -630,16 +646,26 @@ const featureControls = {
 		dropped: [
 			...orderedInputDeclarations,
 			...signalOwnerDeclarations,
+			...focusPreservationDeclarations,
 			...phase5fNonFormSpreadDeclarations,
 			...phase5kDescriptorFreeDeclarations,
 			...phase5lClientChildListDeclarations,
+			...phase5mContextFreeDeclarations,
+			...phase5mBranchFreeDeclarations,
 			'bindCompiledSignalHostPropSources',
 			'bindImplicitSignalChild',
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
 	'root-static': {
-		dropped: [...phase5kDescriptorFreeDeclarations, ...phase5lClientChildListDeclarations],
+		dropped: [
+			...focusPreservationDeclarations,
+			...phase5kDescriptorFreeDeclarations,
+			...phase5lClientChildListDeclarations,
+			...phase5mContextFreeDeclarations,
+			...phase5mNoDynamicHostPropsDeclarations,
+			...phase5mBranchFreeDeclarations,
+		],
 		kept: ['childSlot', 'renderReturnedValue'],
 	},
 	// Only a controlled select value installs the select projection, and static
@@ -1085,6 +1111,10 @@ const declarationSources = {
 	ensureHydrationSlots: 'runtime/drivers.ts',
 	forSlotLinks: 'runtime/commit.ts',
 	depsEqual: 'runtime/lists.ts',
+	promoteMemoAncestry: 'runtime/context.ts',
+	markerlessBranchRoots: 'runtime/branches.ts',
+	dangerouslySetInnerHTMLOwnsChild: 'runtime/host-props.ts',
+	drainStoreSyncs: 'runtime/engine.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

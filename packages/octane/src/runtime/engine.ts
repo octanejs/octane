@@ -169,6 +169,8 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	COMMIT_ERROR_REPORTED,
+	STORE_SYNC_ENABLED,
+	markStoreSyncEnabled,
 } from '../capability-flags.js';
 import {
 	clearSignalRetryOwners,
@@ -467,10 +469,8 @@ let HOLDING_ROOT_COMMITS = false;
 let drainStoreSyncs: typeof drainQueuedStoreSyncs = noop;
 // Set at module load when `useSyncExternalStore` is retained, so bundles
 // without it drop storeSyncQueue, DISCRETE_EVENTS, and discrete-flush checks.
-export let STORE_SYNC_ENABLED = false;
-
 function storeSyncEntry<T>(entry: T): T {
-	STORE_SYNC_ENABLED = true;
+	markStoreSyncEnabled();
 	return entry;
 }
 // Hydration-only state: client paths read it behind `hydrationStarted`.

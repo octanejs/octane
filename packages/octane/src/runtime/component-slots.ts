@@ -69,6 +69,11 @@ import {
 	FOR_SLOTS_USED,
 	CHILD_SLOTS_USED,
 	PORTAL_EVENTS_USED,
+	STORE_SYNC_ENABLED,
+	BRANCH_SLOTS_USED,
+	enableBranchSlots,
+	CONTEXT_USED,
+	markContextUsed,
 } from '../capability-flags.js';
 import {
 	type SignalInstanceKey,
@@ -86,7 +91,6 @@ import {
 	retireRootBlock,
 	isCreatedInRootRender,
 	refAttachQueue,
-	STORE_SYNC_ENABLED,
 	scheduleRender,
 	CURRENT_WARM,
 	runActiveWarmPlans,
@@ -168,6 +172,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
  * propagation.)
  */
 export function provideContext<T>(scope: Scope, context: Context<T>, value: T): void {
+	if (!CONTEXT_USED) markContextUsed();
 	if (scope.$$ctxValues === null) scope.$$ctxValues = new Map();
 	const values = scope.$$ctxValues;
 	const had = values.has(context);
@@ -589,7 +594,7 @@ export function lazy<C extends ComponentBody<any>>(
 			// The Block was created while the payload was unresolved, before it could
 			// inherit memo metadata. Arm context dependency stamping before executing
 			// the resolved memo body.
-			if (!scope.block.memoInChain) promoteMemoAncestry(scope);
+			if (CONTEXT_USED && !scope.block.memoInChain) promoteMemoAncestry(scope);
 		}
 		if (
 			profiledComponent !== comp &&
@@ -1127,6 +1132,7 @@ export function componentSlotImpl(
 				domParent.insertBefore(start, anchor ?? null);
 				domParent.insertBefore(end, anchor ?? null);
 			}
+			if (!BRANCH_SLOTS_USED) enableBranchSlots();
 			state = {
 				__kind: 'componentSlotSlot',
 				start,
@@ -2285,7 +2291,13 @@ export function compilerCacheContext(
  */
 export function armCompilerContext(scope: Scope): void {
 	const block = CURRENT_BLOCK;
-	if (block !== null && scope === block && scope !== SHARED_BODY_SCOPE && !block.memoInChain)
+	if (
+		CONTEXT_USED &&
+		block !== null &&
+		scope === block &&
+		scope !== SHARED_BODY_SCOPE &&
+		!block.memoInChain
+	)
 		promoteMemoAncestry(block);
 }
 
@@ -2299,7 +2311,7 @@ export function armCompilerContext(scope: Scope): void {
  * @internal
  */
 export function compilerOpaqueTag<T>(scope: Scope, tag: T): T {
-	if (!scope.block.memoInChain) promoteMemoAncestry(scope);
+	if (CONTEXT_USED && !scope.block.memoInChain) promoteMemoAncestry(scope);
 	return tag;
 }
 
@@ -2412,6 +2424,7 @@ export function memo<P>(
 		// Arm only the Block this wrapper actually owns, never a direct call that
 		// happens to execute inside another component's render scope.
 		if (
+			CONTEXT_USED &&
 			scope === CURRENT_SCOPE &&
 			scope !== null &&
 			!scope.block.memoInChain &&

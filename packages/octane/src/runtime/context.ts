@@ -7,6 +7,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './transitions.js';
 import { hydrating } from '../hydration-flag.js';
+import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -269,6 +270,7 @@ export function CompiledContext<T>(
 }
 
 function initializeContext<T>(ctx: Context<T>, defaultValue: T): Context<T> {
+	if (!CONTEXT_USED) markContextUsed();
 	CONTEXT_CHILD = useContextInternal;
 	ctx.$$kind = CONTEXT_TAG;
 	ctx.defaultValue = defaultValue;
@@ -609,6 +611,7 @@ function bindRendererRegionOwnerImpl(props: unknown): void {
 		throw new Error(formatClientError(21));
 	}
 	const root = CURRENT_BLOCK;
+	if (!CONTEXT_USED) markContextUsed();
 	// hydrateRoot() runs its adoption pass BEFORE the Root object (and its
 	// disposer) exists, so a hydrating owned root is bound with a LAZY disposer
 	// lookup; every other caller must already have a live root.
@@ -691,12 +694,18 @@ export function isHostContextRequest(err: unknown): err is HostContextRequestSig
 // memoInChain flag. True is conservative and remains valid after
 // rollback or a later body change, so this metadata needs no journal entry.
 export function promoteMemoAncestry(scope: Scope): void {
-	const block = scope.block;
-	if (scope === block && block.memoInChain) return;
-	block.memoInChain = true;
-	// A host child Scope can borrow the already-promoted Block. Its own children
-	// still need visiting; only an actual Block owns the subtree proof above.
-	forEachSubtreeChild(scope, promoteMemoAncestry);
+	// Nested helper keeps the exported declaration non-self-recursive so
+	// reference-counting minifiers drop it and forEachSubtreeChild when
+	// CONTEXT_USED folds false.
+	const visit = (current: Scope): void => {
+		const block = current.block;
+		if (current === block && block.memoInChain) return;
+		block.memoInChain = true;
+		// A host child Scope can borrow the already-promoted Block. Its own children
+		// still need visiting; only an actual Block owns the subtree proof above.
+		forEachSubtreeChild(current, visit);
+	};
+	visit(scope);
 }
 
 export type DirectContextRead = number | { version: number; owner: Scope; value: unknown };

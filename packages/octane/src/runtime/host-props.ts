@@ -58,6 +58,8 @@ import {
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
 	DESCRIPTOR_HOSTS_USED,
+	DANGER_HTML_EVER_ACTIVE,
+	markDangerHtmlEverActive,
 } from '../capability-flags.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
@@ -388,10 +390,6 @@ function commitScriptText(write: [Element, string]): void {
 
 const DANGER_HTML_VALUE = /* @__PURE__ */ Symbol('octane.dangerHTMLValue');
 export const DANGER_HTML_ACTIVE = '__oct_dangerHTML';
-// Latched the first time any host actually takes ownership of its children via
-// dangerouslySetInnerHTML. Every childSlot call has to ask whether raw HTML owns
-// its parent; an app that never uses the feature skips the DOM read entirely.
-let DANGER_HTML_EVER_ACTIVE = false;
 export const DANGER_HTML_STATIC_CHILD = '__oct_dangerChild';
 export const DANGER_HTML_SPREAD_CHILD = '__oct_dangerSpreadChild';
 const DANGER_HTML_RESOLVED_VALUE = '__oct_dangerResolved';
@@ -439,7 +437,7 @@ export function setDangerouslySetInnerHTML(el: Element, value: any): void {
 		throw dangerHtmlChildrenError();
 	}
 	(el as any)[DANGER_HTML_ACTIVE] = true;
-	DANGER_HTML_EVER_ACTIVE = true;
+	if (!DANGER_HTML_EVER_ACTIVE) markDangerHtmlEverActive();
 	setHTML(el, value.__html);
 }
 

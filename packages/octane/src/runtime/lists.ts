@@ -363,7 +363,7 @@ function forBlockImpl<T>(
 	if (isEmpty && emptyBody) {
 		if (state.size > 0) {
 			// had items last render, now we're empty — tear down the chain.
-			reconcileKeyedImpl(parentBlock, state, items, getKey, itemBody as any, false, false);
+			reconcileKeyed(parentBlock, state, items, getKey, itemBody as any, false, false);
 		}
 		if (state.emptyBlock) {
 			// keep the existing empty branch mounted, but re-render in case the
@@ -536,7 +536,7 @@ function forBlockImpl<T>(
 		if (hydration !== null)
 			ensureHydrationSlots().settle(hydration, state.end, parentScope, slotKey);
 	} else {
-		reconcileKeyedImpl(
+		reconcileKeyed(
 			parentBlock,
 			state,
 			items,
@@ -1098,7 +1098,7 @@ function collectRows<T>(
 	const from = ROWS_FROM;
 	ROWS_ENTRY = state;
 	try {
-		reconcileKeyedImpl(
+		reconcileKeyed(
 			parentBlock,
 			state,
 			items,
@@ -1627,7 +1627,7 @@ function refreshMatchingRowBindings(env: ForEnvironment, block: Block, index: nu
 	return true;
 }
 
-function reconcileKeyedImpl<T>(
+export function reconcileKeyed<T>(
 	parentBlock: Block,
 	state: ForSlot,
 	items: ArrayLike<T>,
@@ -2119,7 +2119,7 @@ function reconcileKeyedImpl<T>(
 		//
 		// Bail cost on a true large-shuffle permutation: K_DISP + 1 source
 		// compares before falling through to the LIS path, which is sub-µs.
-		if (moved && patched === newMidLen) {
+		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
 			let dCount = 0;
 			for (let i = 0; i < newMidLen; i++) {
 				if (sources[i] !== i) {
@@ -2195,7 +2195,7 @@ function reconcileKeyedImpl<T>(
 		// Place survivors first, then mount new rows in authored order. Reversing
 		// mounts reverses their ref/layout/effect order even when the DOM is right.
 		const middleEndAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		if (moved && patched === newMidLen) {
+		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
 			// A pure reorder has no mount callbacks to sequence. Move and relink
 			// in one backward walk, keeping the established reorder cost.
 			const seq = lis(sources, newMidLen);
@@ -2218,7 +2218,7 @@ function reconcileKeyedImpl<T>(
 			else state.head = nextBlock;
 			return;
 		}
-		if (moved) {
+		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved) {
 			const seq = lis(sources, newMidLen);
 			let seqIdx = seq.length - 1;
 			let nextBlock = afterMiddle;
@@ -2288,9 +2288,6 @@ function reconcileKeyedImpl<T>(
 		}
 	}
 }
-
-export const reconcileKeyed: typeof reconcileKeyedImpl =
-	/* @__PURE__ */ focusEntry(reconcileKeyedImpl);
 
 /**
  * How many items a SHARED-parent clear needs before the scoped Range beats

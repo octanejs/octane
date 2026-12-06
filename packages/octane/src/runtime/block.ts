@@ -70,6 +70,8 @@ import {
 	PASSIVE_EFFECTS,
 	CATCH_ARM_ENABLED,
 	ELEMENT_DESCRIPTORS,
+	BRANCH_SLOTS_USED,
+	CONTEXT_USED,
 } from '../capability-flags.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import { explicitSignalOwners } from '../signals/owner-context.js';
@@ -770,7 +772,7 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 				// A value-position mount, as childSlot's are: the body may return one it
 				// received (`return props.content`), which a cached region skips with the
 				// body. Arm it as childSlot does, through the Block it inherits from.
-				if (!block.memoInChain) promoteMemoAncestry(block);
+				if (CONTEXT_USED && !block.memoInChain) promoteMemoAncestry(block);
 				if (
 					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
 					__OCTANE_PROFILE_ENABLED__ &&
@@ -837,7 +839,7 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 		if (frontier !== null) {
 			// A single-root call that rendered at the fragment's end inserts before
 			// the Block's end, as an in-place mount does.
-			markerlessBranchRoots(block, domParent, anchor, block.endMarker);
+			if (BRANCH_SLOTS_USED) markerlessBranchRoots(block, domParent, anchor, block.endMarker);
 			domParent.removeChild(anchor!);
 		}
 		const state = block.slots[0] as any;

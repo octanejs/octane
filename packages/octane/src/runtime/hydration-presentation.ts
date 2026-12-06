@@ -46,6 +46,8 @@ import {
 	HYDRATE_DISCARD_TRACKING,
 	SIGNAL_BINDINGS_ENABLED,
 	markCommitErrorReported,
+	SIGNAL_EVENT_OWNERS_RECORDED,
+	markSignalEventOwnersRecorded,
 } from '../capability-flags.js';
 import {
 	runWithBlockSignalOwner,
@@ -1169,7 +1171,7 @@ export function presentationWrite<T>(
 		preparePresentationOperation(frame, prepared[0], 'event:' + prepared[1], () => {
 			writer(...prepared);
 			if (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled) {
-				SIGNAL_EVENT_OWNERS_RECORDED = true;
+				if (!SIGNAL_EVENT_OWNERS_RECORDED) markSignalEventOwnersRecorded();
 				prepared[0].$$signalOwner = frame.scope as ScopeImpl;
 			}
 		});
@@ -1296,11 +1298,6 @@ export function setBindingClassIfChanged(
 	if (value !== previous) setBindingClass(element, receipt, value);
 	return value;
 }
-// Event authority lives on the host beside its handler slots, so publishing it
-// for each mounted row is a property write rather than a weak-map insertion.
-// The flag keeps documents that never record authority off the dispatch read.
-export let SIGNAL_EVENT_OWNERS_RECORDED = false;
-
 /** Publish a native handler; compiled bundle updates omit the key to refresh only authority. */
 export function setEventHandler(el: Element, key?: string, handler?: any, foreign?: boolean): void {
 	const staged =
@@ -1360,7 +1357,7 @@ export function setEventHandler(el: Element, key?: string, handler?: any, foreig
 					owner.signalTokenEscaped = true;
 				// Later writers must replace explicit authority with the usual scope
 				// token, including when both writers are still waiting for publication.
-				SIGNAL_EVENT_OWNERS_RECORDED = true;
+				if (!SIGNAL_EVENT_OWNERS_RECORDED) markSignalEventOwnersRecorded();
 				// Compare queued writes at publication: an earlier preparation may
 				// replace even the authority that is currently committed.
 				const transaction = ROOT_RENDER_TRANSACTION;

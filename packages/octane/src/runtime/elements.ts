@@ -36,8 +36,14 @@ import { componentSlot } from './component-slots.js';
 import { type FragmentProps, renderActivityDescriptor } from './activity.js';
 import { EMPTY_ARGS } from './events.js';
 import { HOST_BODY, enableHostDescriptors } from './drivers.js';
-import { ELEMENT_DESCRIPTORS, enableElementDescriptors } from '../capability-flags.js';
+import {
+	ELEMENT_DESCRIPTORS,
+	enableElementDescriptors,
+	FRAGMENT_USED,
+	markFragmentUsed,
+} from '../capability-flags.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
+import { installFocusPreservation } from '../focus-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -51,10 +57,8 @@ declare const process: { env: { NODE_ENV?: string } };
 // which is the export's entire purpose (see above). Importing public `Fragment`
 // arms `FRAGMENT_USED` so descriptor/dynamic-tag bundles that never import
 // `Fragment` drop `FragmentInstance` and its ref/activity helpers.
-export let FRAGMENT_USED = false;
-
 function initializeFragmentSentinel(): symbol {
-	FRAGMENT_USED = true;
+	markFragmentUsed();
 	return FRAGMENT_TAG;
 }
 
@@ -268,7 +272,10 @@ function scopedElementRecord<P>(
 	resolve: () => unknown,
 	invocationSite?: string,
 ): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
+	if (!ELEMENT_DESCRIPTORS) {
+		enableElementDescriptors();
+		installFocusPreservation();
+	}
 	if (typeof type === 'string' && !HOST_BODY) enableHostDescriptors();
 	const descriptor = { $$kind: ELEMENT_TAG, type, props, key, ref } as ElementDescriptor<P>;
 	if (invocationSite !== undefined) descriptor.__octaneInvocationSite = invocationSite;
@@ -381,7 +388,10 @@ export function nativeCreateScopedValue<P>(
 }
 
 function scopedValueDescriptor<P>(resolve: () => ElementDescriptor<P>): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
+	if (!ELEMENT_DESCRIPTORS) {
+		enableElementDescriptors();
+		installFocusPreservation();
+	}
 	const descriptor = { $$kind: ELEMENT_TAG } as ElementDescriptor<P>;
 	Object.defineProperty(descriptor, SCOPED_VALUE_RECORD, { value: resolve });
 	// Different renderer copies can share the initial { $$kind } V8 map. Seed
@@ -585,7 +595,10 @@ export function createElementFromConfig<P>(
 	props: P | null | undefined,
 	children: any[] = EMPTY_ARGS,
 ): ElementDescriptor<P> {
-	if (!ELEMENT_DESCRIPTORS) enableElementDescriptors();
+	if (!ELEMENT_DESCRIPTORS) {
+		enableElementDescriptors();
+		installFocusPreservation();
+	}
 	if (typeof type === 'function' && isRendererContext(type)) {
 		registerClientRendererBridge(renderClientContextProvider, flushSync);
 	}

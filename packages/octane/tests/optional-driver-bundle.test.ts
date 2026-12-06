@@ -377,6 +377,12 @@ const PHASE5L_OPTIONAL_DECLARATIONS = [
 	{ name: 'forSlotLinks', source: 'runtime/commit.ts' },
 	{ name: 'depsEqual', source: 'runtime/lists.ts' },
 ];
+const PHASE5M_OPTIONAL_DECLARATIONS = [
+	{ name: 'promoteMemoAncestry', source: 'runtime/context.ts' },
+	{ name: 'markerlessBranchRoots', source: 'runtime/branches.ts' },
+	{ name: 'dangerouslySetInnerHTMLOwnsChild', source: 'runtime/host-props.ts' },
+	{ name: 'drainStoreSyncs', source: 'runtime/engine.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -417,6 +423,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5J_OPTIONAL_DECLARATIONS,
 		...PHASE5K_OPTIONAL_DECLARATIONS,
 		...PHASE5L_OPTIONAL_DECLARATIONS,
+		...PHASE5M_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -5287,5 +5294,178 @@ export async function run(container) {
 			empty: true,
 		});
 		expect(rollbackRetained.has('forSlotLinks')).toBe(true);
+	});
+
+	it('drops focus preservation, keyed reorder, memo-ancestry promotion, branch retargeting, raw-HTML, and store-sync paths from non-keyed childSlot bundles while keeping each capability sound when used', async () => {
+		// 1. Non-keyed client-only childSlot app with flat + nested arrays drops
+		//    focus preservation, LIS/moveBlockBefore, promoteMemoAncestry/forEachSubtreeChild,
+		//    markerlessBranchRoots, dangerouslySetInnerHTMLOwnsChild, and drainStoreSyncs
+		//    while reconciling updates, append/pop, nested insert/remove, and empty<->fill cleanly.
+		const { retained: plainRetained, chunk: plainChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function App(props) @{
+	<div id="p5m-box">{props.content}</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { content: [['a', 'b'], ['c']] }));
+	const step1 = container.querySelector('#p5m-box').textContent;
+	flushSync(() => root.render(App, { content: [['a'], ['c', 'd']] }));
+	const step2 = container.querySelector('#p5m-box').textContent;
+	flushSync(() => root.render(App, { content: [] }));
+	const step3 = container.querySelector('#p5m-box').textContent;
+	flushSync(() => root.render(App, { content: ['x', 'y'] }));
+	const step4 = container.querySelector('#p5m-box').textContent;
+	root.unmount();
+	return { step1, step2, step3, step4, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(plainChunk)).toEqual({
+			step1: 'abc',
+			step2: 'acd',
+			step3: '',
+			step4: 'xy',
+			empty: true,
+		});
+		for (const name of [
+			'captureFocusSelection',
+			'captureContentEditableSelection',
+			'restoreFocusSelection',
+			'lis',
+			'moveBlockBefore',
+			'promoteMemoAncestry',
+			'forEachSubtreeChild',
+			'markerlessBranchRoots',
+			'dangerouslySetInnerHTMLOwnsChild',
+			'drainStoreSyncs',
+		]) {
+			expect(plainRetained.has(name), `plain childSlot app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Soundness: keyed component descriptor array installs focus preservation
+		//    and retains lis/moveBlockBefore, preserving focus on an input across a reorder.
+		const { retained: keyedRetained, chunk: keyedChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { createRoot, flushSync, useState } from 'octane';
+function Row(props) @{
+	<input id={'p5m-' + props.id} value={props.id as string} />
+}
+function App() {
+	const [order, setOrder] = useState(['a', 'b', 'c']);
+	return (
+		<div>
+			<button id="p5m-rev" onClick={() => setOrder(['c', 'b', 'a'])}>rev</button>
+			<div id="p5m-rows">{order.map((id) => <Row key={id} id={id} />)}</div>
+		</div>
+	);
+}
+export function run(container) {
+	const root = createRoot(container);
+	document.body.appendChild(container);
+	try {
+		flushSync(() => root.render(<App />));
+		const inputA = container.querySelector('#p5m-a');
+		inputA.focus();
+		const focusedBefore = document.activeElement === inputA;
+		flushSync(() => container.querySelector('#p5m-rev').click());
+		const focusedAfter = document.activeElement === inputA;
+		const ids = [...container.querySelectorAll('#p5m-rows input')].map((el) => el.id);
+		root.unmount();
+		return { focusedBefore, focusedAfter, ids, empty: container.childNodes.length === 0 };
+	} finally {
+		container.remove();
+	}
+}`,
+			{},
+			'entry.tsx',
+		);
+		expect(await run(keyedChunk)).toEqual({
+			focusedBefore: true,
+			focusedAfter: true,
+			ids: ['p5m-c', 'p5m-b', 'p5m-a'],
+			empty: true,
+		});
+		expect(keyedRetained.has('captureFocusSelection')).toBe(true);
+		expect(keyedRetained.has('restoreFocusSelection')).toBe(true);
+		expect(keyedRetained.has('lis')).toBe(true);
+		expect(keyedRetained.has('moveBlockBefore')).toBe(true);
+
+		// 3. Soundness: Context + memo retains promoteMemoAncestry and forEachSubtreeChild
+		//    and propagates context updates through a memoized boundary.
+		const { retained: ctxRetained, chunk: ctxChunk } = await buildApp(
+			`import { createContext, createRoot, flushSync, memo, useContext, useState } from 'octane';
+const Theme = createContext('light');
+function Leaf() @{
+	const theme = useContext(Theme);
+	<span id="p5m-theme">{theme as string}</span>
+}
+const Wall = memo(function Wall() @{
+	<Leaf />
+});
+function App() @{
+	const [theme, setTheme] = useState('light');
+	<div>
+		<button id="p5m-toggle" onClick={() => setTheme('dark')}>{'go'}</button>
+		<Theme value={theme}><Wall /></Theme>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5m-theme').textContent;
+	flushSync(() => container.querySelector('#p5m-toggle').click());
+	const after = container.querySelector('#p5m-theme').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(ctxChunk)).toEqual({ before: 'light', after: 'dark', empty: true });
+		expect(ctxRetained.has('promoteMemoAncestry')).toBe(true);
+		expect(ctxRetained.has('forEachSubtreeChild')).toBe(true);
+
+		// 4. Soundness: dangerouslySetInnerHTML and useSyncExternalStore arm their
+		//    hoisted flags and retain dangerouslySetInnerHTMLOwnsChild / drainStoreSyncs.
+		const { retained: capRetained, chunk: capChunk } = await buildApp(
+			`import { createRoot, flushSync, useSyncExternalStore } from 'octane';
+import { drainPassiveEffects } from 'octane/internal/client';
+let value = 'v1';
+const listeners = new Set();
+const subscribe = (cb) => {
+	listeners.add(cb);
+	return () => listeners.delete(cb);
+};
+function App() @{
+	const snap = useSyncExternalStore(subscribe, () => value);
+	<div>
+		<span id="p5m-snap">{snap as string}</span>
+		<div id="p5m-html" dangerouslySetInnerHTML={{ __html: '<b>' + snap + '</b>' }} />
+	</div>
+}
+export function run(container) {
+	value = 'v1';
+	listeners.clear();
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	drainPassiveEffects();
+	const beforeSnap = container.querySelector('#p5m-snap').textContent;
+	const beforeHtml = container.querySelector('#p5m-html').innerHTML;
+	value = 'v2';
+	flushSync(() => {
+		for (const cb of listeners) cb();
+	});
+	const afterSnap = container.querySelector('#p5m-snap').textContent;
+	const afterHtml = container.querySelector('#p5m-html').innerHTML;
+	root.unmount();
+	return { beforeSnap, beforeHtml, afterSnap, afterHtml, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(capChunk)).toEqual({
+			beforeSnap: 'v1',
+			beforeHtml: '<b>v1</b>',
+			afterSnap: 'v2',
+			afterHtml: '<b>v2</b>',
+			empty: true,
+		});
+		expect(capRetained.has('drainStoreSyncs')).toBe(true);
 	});
 });

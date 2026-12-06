@@ -50,12 +50,16 @@ import {
 	enableChildSlots,
 	SIGNAL_BINDINGS_ENABLED,
 	ELEMENT_DESCRIPTORS,
+	DESCRIPTOR_HOSTS_USED,
 	KEYED_LISTS_USED,
 	enableKeyedLists,
 	MAP_SLOTS_USED,
 	enableMapSlots,
 	ROOT_SIGNAL_OPTIONS,
+	CONTEXT_USED,
+	DANGER_HTML_EVER_ACTIVE,
 } from '../capability-flags.js';
+import { installFocusPreservation } from '../focus-flag.js';
 import {
 	type SignalInstanceKey,
 	RENDERER_INVOCATION_SITE,
@@ -394,7 +398,10 @@ export function mapSlot(
 	if (process.env.NODE_ENV !== 'production' && ((flags ?? 0) & 64) !== 0 && items?.length > 0)
 		warnMissingListKey((scopeOrItems as Scope).block);
 	if (ownEnd === 1) ownEnd = true;
-	if (!KEYED_LISTS_USED) enableKeyedLists();
+	if (!KEYED_LISTS_USED) {
+		enableKeyedLists();
+		installFocusPreservation();
+	}
 	if (!MAP_SLOTS_USED) enableMapSlots();
 	if (native === true) {
 		const previous = ((scopeOrItems as Scope).slots[slotOrMethod] as ChildSlot | undefined)
@@ -668,7 +675,7 @@ export function childSlot(
 	) {
 		throw new Error(formatClientError(26, (domParent as Element).localName));
 	}
-	if (dangerouslySetInnerHTMLOwnsChild(domParent, value)) return;
+	if (DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value)) return;
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
 	// React 19 treats Contexts and thenables as renderable Usable nodes. Resolve
@@ -676,7 +683,7 @@ export function childSlot(
 	// such as Promise<Context<T>> while preserving the normal Suspense route for
 	// a pending thenable and the normal context dependency tracking for Context.
 	while (value !== null && (typeof value === 'object' || typeof value === 'function')) {
-		if (CONTEXT_CHILD && (value as any).$$kind === CONTEXT_TAG) {
+		if (CONTEXT_USED && CONTEXT_CHILD && (value as any).$$kind === CONTEXT_TAG) {
 			value = CONTEXT_CHILD(value as Context<unknown>);
 			continue;
 		}
@@ -1070,7 +1077,7 @@ export function childSlot(
 			mappedFallbackBody,
 		);
 		// Past the list's adopted range, as after a component's (below).
-		if (hydration !== null && !state.borrowed && state.end !== null)
+		if (hydrating && hydration !== null && !state.borrowed && state.end !== null)
 			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 		return;
 	}
@@ -1085,7 +1092,7 @@ export function childSlot(
 	// or the nested upgrade branch takes it over for host-with-components).
 	// Multiple or incompatible leftover raw children can't be adopted by a
 	// single-value slot — sweep them so the fresh mount starts clean.
-	if (upgradeArmed && state.hostNode === null && state.block === null) {
+	if (DESCRIPTOR_HOSTS_USED && upgradeArmed && state.hostNode === null && state.block === null) {
 		const first = getFirstChild(domParent);
 		if (
 			first !== null &&
@@ -1277,7 +1284,7 @@ export function childSlot(
 				// The slot previously hosted an arbitrary render function. Arm before
 				// rendering the tagged body so its context reads stamp this block.
 				state.block.$$implicitBail = true;
-				if (!state.block.memoInChain) promoteMemoAncestry(state.block);
+				if (CONTEXT_USED && !state.block.memoInChain) promoteMemoAncestry(state.block);
 			}
 			if (
 				wasImplicitlyArmed &&
@@ -1403,7 +1410,10 @@ export function childSlot(
 		}
 		// An upgraded host's component child that adopted nothing above replaces
 		// the host's raw children the same way.
-		if ((rootShapeChanged || upgradeArmed) && usesFrontier(parentBlock, domParent)) {
+		if (
+			(rootShapeChanged || (DESCRIPTOR_HOSTS_USED && upgradeArmed)) &&
+			usesFrontier(parentBlock, domParent)
+		) {
 			// The incoming Block renders in the slot's fragment, between a pair of
 			// its own, and lands where the outgoing content stands at commit.
 			const owned = state.ownerHost !== null || (state.borrowed && state.start === null);
@@ -1544,7 +1554,7 @@ export function childSlot(
 		// Advance the cursor past this child's adopted range so a following sibling
 		// hole adopts the right node (mirrors componentSlot's post-render advance).
 		// (Hydration always adopts a marker pair, so `state.end` is non-null here.)
-		if (hydration !== null && !state.borrowed && state.end !== null) {
+		if (hydrating && hydration !== null && !state.borrowed && state.end !== null) {
 			ensureHydrationSlots().parkPast(hydration, state.end, parentScope);
 		}
 		return;
@@ -1633,7 +1643,7 @@ export function textSlot(
 	ownEnd?: boolean,
 	compactable?: boolean,
 ): void {
-	if (dangerouslySetInnerHTMLOwnsChild(domParent, value)) return;
+	if (DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value)) return;
 	const vt = typeof value;
 	if (vt === 'object' || vt === 'function') {
 		childSlot(parentScope, slotKey, domParent, value, anchor, ownEnd, undefined, compactable);
@@ -1927,7 +1937,7 @@ export function childTextHole(
 	) {
 		throw new Error(formatClientError(26, (domParent as Element).localName));
 	}
-	if (dangerouslySetInnerHTMLOwnsChild(domParent, value)) return null;
+	if (DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value)) return null;
 	let vt = typeof value;
 	const state = parentScope.slots[slotKey] as ChildSlot | undefined;
 	// A <textarea>'s children are text (see textareaText); a `children` prop from
