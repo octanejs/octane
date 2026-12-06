@@ -19,6 +19,8 @@ import {
 import {
 	ComponentTreeApp,
 	DeferredListApp,
+	DisjointSuspenseRevealApp,
+	DisjointWorkReuseApp,
 	FreshSuspenseRouteApp,
 	GuardedSlicedListApp,
 	InsideSuspenseTransitionApp,
@@ -32,6 +34,7 @@ import {
 	SuspenseWithCatchSiblingApp,
 	TwoSiblingSuspenseApp,
 	UrgentPeerApp,
+	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
@@ -1644,5 +1647,187 @@ describe('interruptible transitions', () => {
 		} finally {
 			setTransitionFallbackTimeout(previousTimeout);
 		}
+	});
+
+	it('commits urgent updates on a disjoint sibling without preempting or re-rendering a paused transition', async () => {
+		let controls!: DisjointWorkReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshots: Array<{ text: string | null; status: string | null; rows: number }> = [];
+		let sentUrgent = false;
+
+		const { container } = mount(DisjointWorkReuseApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#disjoint-input') as HTMLInputElement;
+						input.value = 'a';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshots.push({
+							text: container.querySelector('#disjoint-text')!.textContent,
+							status: container.querySelector('#disjoint-status')!.textContent,
+							rows: container.querySelectorAll('#disjoint-rows li').length,
+						});
+						postTask(() => {
+							input.value = 'ab';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							urgentSnapshots.push({
+								text: container.querySelector('#disjoint-text')!.textContent,
+								status: container.querySelector('#disjoint-status')!.textContent,
+								rows: container.querySelectorAll('#disjoint-rows li').length,
+							});
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('alpha');
+		await waitFor(
+			() =>
+				container.querySelector('#disjoint-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#disjoint-rows li').length === 16,
+		);
+
+		expect(urgentSnapshots).toEqual([
+			{ text: 'a', status: 'pending', rows: 0 },
+			{ text: 'ab', status: 'pending', rows: 0 },
+		]);
+		expect(container.querySelector('#disjoint-text')!.textContent).toBe('ab');
+		expect(container.querySelector('#disjoint-query')!.textContent).toBe('alpha');
+		expect(container.querySelectorAll('#disjoint-rows li')[15]!.textContent).toBe('alpha:15');
+		// Disjoint urgent commits must reuse all already-completed slice work: every row renders once.
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('defers discrete-event hidden reveals off the input microtask and reuses reveal work across disjoint typing', async () => {
+		let resolvePromise!: (v: string) => void;
+		const promise = new Promise<string>((r) => {
+			resolvePromise = r;
+		});
+		const rowCounts = new Array<number>(16).fill(0);
+		let typedSecond = false;
+		let secondKeySnapshot: { text: string | null; pending: boolean; rows: number } | null = null;
+
+		const { container } = mount(DisjointSuspenseRevealApp, {
+			count: 16,
+			workMs: 2,
+			promise,
+			onFirstInput: () => {
+				resolvePromise('ready');
+			},
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!typedSecond && id === 0) {
+					typedSecond = true;
+					postTask(() => {
+						const input = container.querySelector('#disjoint-input') as HTMLInputElement;
+						input.value = 'ab';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						secondKeySnapshot = {
+							text: container.querySelector('#disjoint-text')!.textContent,
+							pending: container.querySelector('#disjoint-pending') !== null,
+							rows: container.querySelectorAll('li').length,
+						};
+					});
+				}
+			},
+		});
+
+		expect(container.querySelector('#disjoint-pending')?.textContent).toBe('loading');
+		// Install transition drivers (mimicking an app that uses transitions) before discrete input.
+		startTransition(() => {});
+		await nextTask();
+
+		const input = container.querySelector('#disjoint-input') as HTMLInputElement;
+		input.value = 'a';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		expect(container.querySelector('#disjoint-text')!.textContent).toBe('a');
+		// Drain microtasks only: the hidden reveal must defer to the host task, not burn slice #1 on the input microtask.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(rowCounts[0]).toBe(0);
+
+		await vi.waitFor(() => {
+			expect(container.querySelector('#disjoint-pending')).toBeNull();
+			expect(container.querySelectorAll('li').length).toBe(16);
+		});
+
+		expect(typedSecond).toBe(true);
+		expect(secondKeySnapshot).toEqual({ text: 'ab', pending: true, rows: 0 });
+		expect(container.querySelector('#disjoint-text')!.textContent).toBe('ab');
+		expect(container.querySelectorAll('li')[15]!.textContent).toBe('details:ready:15');
+		// Disjoint typing must not restart the sliced hidden reveal: every row renders once.
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('preempts a paused transition when a disjoint sibling layout effect updates the paused subtree', async () => {
+		let controls!: DisjointWorkReuseControls;
+		let triggered = false;
+
+		const { container } = mount(DisjointWorkReuseApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (!triggered && label === 'stale' && id === 0) {
+					triggered = true;
+					postTask(() => controls.setUrgent('trigger'));
+				}
+			},
+			onDraftLayout: (value) => {
+				if (value === 'trigger') controls.setPanelUrgent!('fresh');
+			},
+		});
+
+		controls.startQuery('stale');
+		await waitFor(
+			() =>
+				container.querySelector('#disjoint-query')!.textContent === 'fresh' &&
+				container.querySelectorAll('#disjoint-rows li').length === 16,
+		);
+
+		expect(triggered).toBe(true);
+		expect(container.querySelector('#disjoint-text')!.textContent).toBe('trigger');
+		expect(container.querySelectorAll('#disjoint-rows li')[0]!.textContent).toBe('fresh:0');
+		expect(container.querySelectorAll('#disjoint-rows li')[15]!.textContent).toBe('fresh:15');
+	});
+
+	it('preempts and rolls back a paused transition when a disjoint sibling throws into a shared error boundary', async () => {
+		let controls!: DisjointWorkReuseControls;
+		let rowsAfterThrow = 0;
+		let threw = false;
+
+		const { container } = mount(DisjointWorkReuseApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			throwOnDraft: 'explode',
+			onRowRender: (id) => {
+				if (threw) {
+					rowsAfterThrow++;
+					return;
+				}
+				if (id === 0) {
+					postTask(() => {
+						threw = true;
+						controls.setUrgent('explode');
+					});
+				}
+			},
+		});
+
+		controls.startQuery('alpha');
+		await waitFor(() => container.querySelector('#disjoint-caught') !== null);
+		await nextTask();
+		await nextTask();
+
+		expect(container.querySelector('#disjoint-caught')!.textContent).toBe('boom:explode');
+		expect(container.querySelector('#disjoint-panel')).toBeNull();
+		expect(rowsAfterThrow).toBe(0);
 	});
 });

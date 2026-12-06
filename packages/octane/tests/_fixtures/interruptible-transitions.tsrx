@@ -5,6 +5,7 @@ import {
 	useDeferredValue,
 	useEffect,
 	useLayoutEffect,
+	useRef,
 	useState,
 	useTransition,
 } from 'octane';
@@ -833,6 +834,145 @@ export function SlowSingleRootPairApp(props: {
 			/>
 		} @pending {
 			<p id="pair-pending">pair-loading</p>
+		}
+	</section>
+}
+
+export interface DisjointWorkReuseControls {
+	startQuery: (query: string) => void;
+	setUrgent: (value: string) => void;
+	setPanelUrgent?: ((query: string) => void) | undefined;
+}
+
+function DisjointDraftSibling(props: {
+	exposeSet: (set: (v: string) => void) => void;
+	onFirstInput?: (() => void) | undefined;
+	onLayout?: ((value: string) => void) | undefined;
+	throwOn?: string | undefined;
+}) @{
+	const [text, setText] = useState('');
+	props.exposeSet(setText);
+	if (props.throwOn !== undefined && text === props.throwOn) {
+		throw new Error(`boom:${text}`);
+	}
+	useLayoutEffect(() => {
+		props.onLayout?.(text);
+	}, [text]);
+	const firedRef = useRef(false);
+	<div id="disjoint-draft">
+		<input
+			id="disjoint-input"
+			value={text}
+			onInput={(e) => {
+				const next = (e.target as HTMLInputElement).value;
+				setText(next);
+				if (!firedRef.current) {
+					firedRef.current = true;
+					props.onFirstInput?.();
+				}
+			}}
+		/>
+		<span id="disjoint-text">{text as string}</span>
+	</div>
+}
+
+function DisjointSlicedListPanel(props: {
+	count: number;
+	workMs: number;
+	exposeStart: (start: (q: string) => void, setUrgent: (q: string) => void) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	props.exposeStart(
+		(next: string) => start(() => setQuery(next)),
+		(next: string) => setQuery(next),
+	);
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<div id="disjoint-panel">
+		<span id="disjoint-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="disjoint-query">{query as string}</span>
+		<ul id="disjoint-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</div>
+}
+
+export function DisjointWorkReuseApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: DisjointWorkReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onDraftLayout?: ((value: string) => void) | undefined;
+	throwOnDraft?: string | undefined;
+}) @{
+	let startQuery: ((q: string) => void) | undefined;
+	let setPanelUrgent: ((q: string) => void) | undefined;
+	let setUrgent: ((v: string) => void) | undefined;
+	const publish = () => {
+		if (startQuery !== undefined && setUrgent !== undefined) {
+			props.expose({ startQuery, setUrgent, setPanelUrgent });
+		}
+	};
+	<section>
+		@try {
+			<>
+				<DisjointDraftSibling
+					exposeSet={(fn) => {
+						setUrgent = fn;
+						publish();
+					}}
+					onLayout={props.onDraftLayout}
+					throwOn={props.throwOnDraft}
+				/>
+				<DisjointSlicedListPanel
+					count={props.count}
+					workMs={props.workMs}
+					exposeStart={(startFn, urgentFn) => {
+						startQuery = startFn;
+						setPanelUrgent = urgentFn;
+						publish();
+					}}
+					onRowRender={props.onRowRender}
+				/>
+			</>
+		} @catch (err) {
+			<p id="disjoint-caught">{(err as Error).message}</p>
+		}
+	</section>
+}
+
+export function DisjointSuspenseRevealApp(props: {
+	count: number;
+	workMs: number;
+	promise: Promise<string>;
+	onFirstInput?: (() => void) | undefined;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	exposeSet?: ((set: (v: string) => void) => void) | undefined;
+}) @{
+	<section>
+		<DisjointDraftSibling
+			exposeSet={(fn) => props.exposeSet?.(fn)}
+			onFirstInput={props.onFirstInput}
+		/>
+		@try {
+			<RevealedRows
+				route="details"
+				count={props.count}
+				workMs={props.workMs}
+				promise1={props.promise}
+				promise2={null}
+				onRowRender={props.onRowRender}
+			/>
+		} @pending {
+			<p id="disjoint-pending">loading</p>
 		}
 	</section>
 }

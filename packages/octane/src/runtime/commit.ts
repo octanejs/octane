@@ -27,6 +27,8 @@ import {
 	invalidateRender,
 	type LiteBlockImpl,
 	unmountBlock,
+	unmountScope,
+	unmountScopeChildrenAndSlotsOnly,
 	unmountSlot,
 	SLOTS_REGISTERED,
 	releaseLiteArm,
@@ -104,6 +106,10 @@ export const JOURNAL_INPUTS = 8;
 export const JOURNAL_EVENT_OWNER = 9;
 /** A nested window's start in its root's commit ops; replay drops what follows (dropRootOps). */
 export const JOURNAL_OPS = 10;
+/** Frontier first mount on an existing scope: resets markers and uncommitted child slots on rollback. */
+export const JOURNAL_FRONTIER_MOUNT = 11;
+/** Fresh slot mounted into a committed parent's frontier: trims uncommitted slot/child entries on rollback. */
+export const JOURNAL_FRESH_SLOT = 12;
 /** Undo updates the prepared host projection without publishing rollback writes. */
 let TRANSITION_JOURNAL_REPLAYING = false;
 
@@ -1215,6 +1221,42 @@ export function rollbackTransitionJournal(
 				case JOURNAL_EVENT_OWNER:
 					target.$$signalOwner = a;
 					break;
+				case JOURNAL_FRONTIER_MOUNT: {
+					const scope = target as Scope;
+					const block = scope.block;
+					if (block.disposed) break;
+					scope.mounted = false;
+					if (scope === block) {
+						block.startMarker = a;
+						block.endMarker = b;
+					}
+					if (scope.slots.length !== 0 || scope._slots !== null || scope.children !== null) {
+						unmountScopeChildrenAndSlotsOnly(scope, false);
+						scope.slots = [];
+						scope._slots = null;
+						scope.children = null;
+						scope.refFields = null;
+					}
+					break;
+				}
+				case JOURNAL_FRESH_SLOT: {
+					const parentScope = target as Scope;
+					if (parentScope.block.disposed || parentScope.slots[a] === undefined) break;
+					parentScope.slots[a] = undefined;
+					const slotsLen = Math.floor(b / 0x100000);
+					const childrenLen = b - slotsLen * 0x100000;
+					if (parentScope._slots !== null && parentScope._slots.length > slotsLen) {
+						for (let k = parentScope._slots.length - 1; k >= slotsLen; k--)
+							unmountSlot(parentScope._slots[k], false);
+						parentScope._slots.length = slotsLen;
+					}
+					if (parentScope.children !== null && parentScope.children.length > childrenLen) {
+						for (let k = parentScope.children.length - 1; k >= childrenLen; k--)
+							unmountScope(parentScope.children[k].scope, false);
+						parentScope.children.length = childrenLen;
+					}
+					break;
+				}
 				default:
 					// Spread snapshots include enumerable symbols as well as strings.
 					// Leave non-enumerable state outside the snapshot, including an

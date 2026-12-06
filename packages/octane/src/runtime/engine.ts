@@ -1620,7 +1620,12 @@ export function commitRootRenders(): void {
 					owner.wakeable = null;
 					owner.generation++;
 				}
-				if (owner.wakeable === null) {
+				if (
+					owner.wakeable === null &&
+					(!TRANSITION_ROOT_DRIVER ||
+						!TRANSITION_ROOT_DRIVER.paused ||
+						!TRANSITION_ROOT_DRIVER.isPaused(owner))
+				) {
 					owner.retryKey = null;
 					owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
@@ -2806,6 +2811,7 @@ function drainQueue(): { err: any } | null {
 		}
 		const crossRenderUpdate = block.crossRenderUpdate;
 		block.crossRenderUpdate = false;
+		const wasTransition = block.pendingMode === 'transition';
 		// A pending cue whose transition work waits for the task renders alone.
 		const render =
 			(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.splitCue(block, i) : undefined) ??
@@ -2824,7 +2830,21 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
+		const freshRootTx = owner !== undefined && owner.transaction === null;
+		const disjointBypass =
+			TRANSITION_ROOT_DRIVER &&
+			TRANSITION_ROOT_DRIVER.paused &&
+			owner !== undefined &&
+			!wasTransition &&
+			!TRANSITION_TASK_ACTIVE &&
+			!syncFlush &&
+			!hydrating &&
+			!HOLDING_ROOT_COMMITS &&
+			!VT_DRAIN &&
+			TRANSITION_ROOT_DRIVER.canBypassPaused(owner, block, visibilityOwner);
+		if (disjointBypass && TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setDisjointOwner(owner);
 		const rootFrame = beginRootRender(owner);
+		if (disjointBypass && TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setDisjointOwner(null);
 		// The root an error no boundary handled tears down, once its frame closes.
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
@@ -2921,6 +2941,8 @@ function drainQueue(): { err: any } | null {
 			} else render(block);
 		} catch (err) {
 			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
+			if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.paused && owner !== undefined)
+				TRANSITION_ROOT_DRIVER.preempt(owner);
 			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
 			// render error before letting it escape. If no boundary catches it (or
 			// the boundary rethrows), handleRenderError throws the unhandled error;
@@ -2969,6 +2991,8 @@ function drainQueue(): { err: any } | null {
 					owner!,
 					transaction,
 					block,
+					hiddenTry?.tryBlock ?? visibleTry?.tryBlock ?? hiddenActivity?.block ?? block,
+					freshRootTx,
 					originDeferred,
 					i,
 					sliceStartedAt,

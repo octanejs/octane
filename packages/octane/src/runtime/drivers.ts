@@ -120,6 +120,9 @@ import {
 	deferBlockIfYielded,
 	inhibitSlice,
 	hasPausedTransitions,
+	isOwnerPaused,
+	canBypassPausedForBlock,
+	setDisjointUrgentOwner,
 	preemptPausedTransition,
 	preemptQueuedPausedTransitions,
 	preemptAllPausedTransitions,
@@ -127,6 +130,8 @@ import {
 	hasDeferredHiddenReveal,
 	takeDeferredHiddenReveal,
 	clearDeferredHiddenReveal,
+	markDiscreteMicrotask,
+	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { findScheduledVisibilityOwner } from './suspense.js';
@@ -873,6 +878,7 @@ export function ensureTransitionDrivers(): void {
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
+			paused: false,
 			beginSlice: beginTransitionSlice,
 			finishSlice: finishTransitionSlice,
 			resumePaused: resumePausedTransitions,
@@ -881,6 +887,9 @@ export function ensureTransitionDrivers(): void {
 			deferIfYielded: deferBlockIfYielded,
 			inhibit: inhibitSlice,
 			hasPaused: hasPausedTransitions,
+			isPaused: isOwnerPaused,
+			canBypassPaused: canBypassPausedForBlock,
+			setDisjointOwner: setDisjointUrgentOwner,
 			preempt: preemptPausedTransition,
 			preemptQueued: preemptQueuedPausedTransitions,
 			preemptAll: preemptAllPausedTransitions,
@@ -888,6 +897,8 @@ export function ensureTransitionDrivers(): void {
 			hasDeferredReveal: hasDeferredHiddenReveal,
 			takeDeferredReveal: takeDeferredHiddenReveal,
 			clearDeferredReveal: clearDeferredHiddenReveal,
+			markDiscrete: markDiscreteMicrotask,
+			deferDiscreteReveal: deferDiscreteHiddenReveal,
 		};
 		installPendingSignalHost();
 	}

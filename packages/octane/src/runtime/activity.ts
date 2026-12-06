@@ -907,5 +907,13 @@ export const deactivateScope = function deactivateScope(
 			if (e.connectedFn !== null) e.disconnected = true;
 		}
 	}
-	forEachSubtreeChild(scope, (child) => deactivateScope(child, disconnectPassive));
+	forEachSubtreeChild(scope, disconnectPassive ? deactivateScopeAll : deactivateScopeLayout);
 };
+
+function deactivateScopeAll(scope: Scope): void {
+	deactivateScope(scope, true);
+}
+
+function deactivateScopeLayout(scope: Scope): void {
+	deactivateScope(scope, false);
+}
