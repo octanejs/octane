@@ -1923,6 +1923,39 @@ describe('octane/data in a SharedWorker', () => {
 		return ports;
 	}
 
+	it('admits a peer joining the new account when an old read is aborted', async () => {
+		const old = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>().mockReturnValueOnce(old.promise).mockResolvedValue({
+			ok: true,
+			value: [],
+		});
+		const owner = createDataOwner({ fence: true, transport });
+		serveTabs(owner);
+		const tab = (account: string) => {
+			const store = createReplica(sharedOwner(account), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const first = tab('ada');
+		closers.push(first.read(todos).subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+
+		const joined = Promise.withResolvers<unknown>();
+		const peer: OwnerPort = {
+			postMessage: joined.resolve,
+			addEventListener(_, receive) {
+				closers.push(() => receive({ data: { t: 'disconnect' } }));
+				receive({ data: { t: 'hello', account: 'grace', identity: contractIdentity(contracts) } });
+			},
+		};
+		const signal = transport.mock.calls[0]![1];
+		signal.addEventListener('abort', () => owner.connect(peer));
+		expect((await observed(tab('grace').read(todos)))()).toEqual([]);
+		old.resolve({ ok: true, value: [] });
+		expect(signal.aborted).toBe(true);
+		expect(await joined.promise).toEqual({ t: 'live' });
+	});
+
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {
 		const reply = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>((_, _signal, show) => {
