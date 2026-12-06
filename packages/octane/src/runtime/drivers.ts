@@ -125,7 +125,7 @@ import {
 	preemptAllPausedTransitions,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
-import { hideTryContentAndMountPending, findScheduledVisibilityOwner } from './suspense.js';
+import { findScheduledVisibilityOwner } from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -891,15 +891,40 @@ export function ensureTransitionDrivers(): void {
 }
 
 export function ensureScheduledVisibilityDriver(): void {
-	SCHEDULED_VISIBILITY_DRIVER ??= {
+	const driver = (SCHEDULED_VISIBILITY_DRIVER ??= {
 		find: findScheduledVisibilityOwner,
-		holdsNativeRead,
-		reveal: attemptHiddenReveal,
-		hidePending: hideTryContentAndMountPending,
-		visible: renderVisibleTry,
+		holdsNativeRead: null,
+		reveal: null,
+		visible: null,
 		rehide: null,
 		retryActivity: null,
-	};
+	});
+	if (driver.reveal === null) {
+		driver.find = findScheduledVisibilityOwner;
+		driver.holdsNativeRead = holdsNativeRead;
+		driver.reveal = attemptHiddenReveal;
+		driver.visible = renderVisibleTry;
+	}
+}
+
+export function installActivityVisibilityDriver(
+	find: ScheduledVisibilityDriver['find'],
+	rehide: NonNullable<ScheduledVisibilityDriver['rehide']>,
+	retryActivity: NonNullable<ScheduledVisibilityDriver['retryActivity']>,
+): void {
+	if (SCHEDULED_VISIBILITY_DRIVER === null) {
+		SCHEDULED_VISIBILITY_DRIVER = {
+			find,
+			holdsNativeRead: null,
+			reveal: null,
+			visible: null,
+			rehide,
+			retryActivity,
+		};
+	} else {
+		SCHEDULED_VISIBILITY_DRIVER.rehide = rehide;
+		SCHEDULED_VISIBILITY_DRIVER.retryActivity = retryActivity;
+	}
 }
 
 /**

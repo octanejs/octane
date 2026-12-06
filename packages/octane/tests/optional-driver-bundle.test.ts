@@ -383,6 +383,19 @@ const PHASE5M_OPTIONAL_DECLARATIONS = [
 	{ name: 'dangerouslySetInnerHTMLOwnsChild', source: 'runtime/host-props.ts' },
 	{ name: 'drainStoreSyncs', source: 'runtime/engine.ts' },
 ];
+const PHASE5N_OPTIONAL_DECLARATIONS = [
+	{ name: 'switchToCatchInner', source: 'runtime/suspense.ts' },
+	{ name: 'commitResumeInner', source: 'runtime/render.ts' },
+	{ name: 'attemptHiddenRevealInner', source: 'runtime/render.ts' },
+	{ name: 'wrapVisibleTrySlice', source: 'runtime/render.ts' },
+	{ name: 'hideTryContentAndMountPending', source: 'runtime/suspense.ts' },
+	{ name: 'findSuspenseHiddenTry', source: 'runtime/suspense.ts' },
+	{ name: 'dropCaptureWindow', source: 'runtime/component-slots.ts' },
+	{ name: 'rollbackTransitionJournal', source: 'runtime/commit.ts' },
+	{ name: 'hideActivityRefs', source: 'runtime/engine.ts' },
+	{ name: 'suspendHiddenActivity', source: 'runtime/activity.ts' },
+	{ name: 'withholdHiddenActivityInsertions', source: 'runtime/render.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -424,6 +437,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5K_OPTIONAL_DECLARATIONS,
 		...PHASE5L_OPTIONAL_DECLARATIONS,
 		...PHASE5M_OPTIONAL_DECLARATIONS,
+		...PHASE5N_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -5467,5 +5481,180 @@ export function run(container) {
 			empty: true,
 		});
 		expect(capRetained.has('drainStoreSyncs')).toBe(true);
+	});
+
+	it('decouples Activity visibility and lazy ref/portal/effect tracking from Suspense while keeping both initialization orders and full Activity capabilities sound', async () => {
+		// 1. Activity-only bundle drops the Suspense/Try/Catch visibility driver,
+		//    rollbackTransitionJournal, and unused ref/portal/insertion-effect registration
+		//    while toggling hidden<->visible and updating state while hidden.
+		const { retained: activityRetained, chunk: activityChunk } = await buildApp(
+			`import { Activity, createRoot, flushSync, useState } from 'octane';
+function Body(props) @{
+	const [n, setN] = useState(0);
+	<div id="p5n-body">
+		<span id="p5n-val">{props.label + ':' + n}</span>
+		<button id="p5n-inc" onClick={() => setN((v) => v + 1)}>{'+'}</button>
+	</div>
+}
+function App() @{
+	const [mode, setMode] = useState('hidden');
+	const [label, setLabel] = useState('a');
+	<div>
+		<button id="p5n-mode" onClick={() => setMode((m) => (m === 'hidden' ? 'visible' : 'hidden'))}>{'m'}</button>
+		<button id="p5n-lbl" onClick={() => setLabel('b')}>{'l'}</button>
+		<Activity mode={mode}><Body label={label} /></Activity>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const body = container.querySelector('#p5n-body');
+	const hidden1 = body.style.display === 'none';
+	flushSync(() => container.querySelector('#p5n-lbl').click());
+	const hiddenUpdated = container.querySelector('#p5n-val').textContent === 'b:0' && body.style.display === 'none';
+	flushSync(() => container.querySelector('#p5n-mode').click());
+	const shown = body.style.display === '';
+	flushSync(() => container.querySelector('#p5n-inc').click());
+	const afterInc = container.querySelector('#p5n-val').textContent;
+	flushSync(() => container.querySelector('#p5n-mode').click());
+	const rehidden = body.style.display === 'none';
+	root.unmount();
+	return { hidden1, hiddenUpdated, shown, afterInc, rehidden, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(activityChunk)).toEqual({
+			hidden1: true,
+			hiddenUpdated: true,
+			shown: true,
+			afterInc: 'b:1',
+			rehidden: true,
+			empty: true,
+		});
+		for (const name of [
+			'tryBlockCore',
+			'mountTry',
+			'handleSuspense',
+			'switchToCatch',
+			'switchToCatchInner',
+			'commitResumeInner',
+			'attemptHiddenReveal',
+			'attemptHiddenRevealInner',
+			'renderVisibleTry',
+			'wrapVisibleTrySlice',
+			'hideTryContentAndMountPending',
+			'findScheduledVisibilityOwner',
+			'findSuspenseHiddenTry',
+			'findTryHandler',
+			'dropCaptureWindow',
+			'rollbackTransitionJournal',
+			'hideActivityRefs',
+			'deactivateScope',
+			'suspendHiddenActivity',
+			'withholdHiddenActivityInsertions',
+		]) {
+			expect(activityRetained.has(name), `activity-only app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Soundness: Activity hides FIRST, then Suspense mounts, suspends, and reveals
+		//    (ensures ensureScheduledVisibilityDriver upgrades the Activity driver in place
+		//    without losing rehide/retryActivity).
+		const { retained: orderARetained, chunk: orderAChunk } = await buildApp(
+			`import { Activity, Suspense, createRoot, flushSync, use, useState } from 'octane';
+let resolveGate;
+const gate = new Promise((r) => { resolveGate = r; });
+function AsyncLeaf() @{
+	const text = use(gate);
+	<span id="p5n-async">{text as string}</span>
+}
+function HiddenPanel(props) @{
+	<div id="p5n-panel">{props.msg as string}</div>
+}
+function App() @{
+	const [showSuspense, setShowSuspense] = useState(false);
+	const [msg, setMsg] = useState('v1');
+	<div>
+		<button id="p5n-open" onClick={() => setShowSuspense(true)}>{'open'}</button>
+		<button id="p5n-msg" onClick={() => setMsg('v2')}>{'msg'}</button>
+		<Activity mode="hidden"><HiddenPanel msg={msg} /></Activity>
+		@if (showSuspense) {
+			<Suspense fallback={<span id="p5n-fb">{'loading'}</span>}>
+				<AsyncLeaf />
+			</Suspense>
+		}
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	flushSync(() => container.querySelector('#p5n-open').click());
+	const fallback = container.querySelector('#p5n-fb')?.textContent ?? null;
+	resolveGate('ready');
+	await gate;
+	await new Promise((r) => setTimeout(r, 20));
+	const resolved = container.querySelector('#p5n-async')?.textContent ?? null;
+	flushSync(() => container.querySelector('#p5n-msg').click());
+	const panel = container.querySelector('#p5n-panel');
+	const stillHidden = panel.textContent === 'v2' && panel.style.display === 'none';
+	root.unmount();
+	return { fallback, resolved, stillHidden, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(orderAChunk)).toEqual({
+			fallback: 'loading',
+			resolved: 'ready',
+			stillHidden: true,
+			empty: true,
+		});
+		expect(orderARetained.has('attemptHiddenReveal')).toBe(true);
+		expect(orderARetained.has('findScheduledVisibilityOwner')).toBe(true);
+
+		// 3. Soundness: Activity with ref, useInsertionEffect, useLayoutEffect, and createPortal
+		//    lazily activates ref/portal/effect tracking and disconnects/reconnects cleanly.
+		const { retained: fullActRetained, chunk: fullActChunk } = await buildApp(
+			`import { Activity, createPortal, createRoot, flushSync, useInsertionEffect, useLayoutEffect, useState } from 'octane';
+const log = [];
+function Inner(props) @{
+	useInsertionEffect(() => {
+		log.push('ins+');
+		return () => log.push('ins-');
+	}, []);
+	useLayoutEffect(() => {
+		log.push('lay+');
+		return () => log.push('lay-');
+	}, []);
+	<div id="p5n-inner" ref={(el) => log.push(el ? 'ref+' : 'ref-')}>
+		{createPortal(<em id="p5n-portal">{'p'}</em>, props.portalHost)}
+	</div>
+}
+function App(props) @{
+	const [mode, setMode] = useState('visible');
+	<div>
+		<button id="p5n-tog" onClick={() => setMode((m) => (m === 'visible' ? 'hidden' : 'visible'))}>{'t'}</button>
+		<Activity mode={mode}><Inner portalHost={props.portalHost} /></Activity>
+	</div>
+}
+export function run(container) {
+	log.length = 0;
+	const portalHost = document.createElement('div');
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { portalHost }));
+	const portalVisibleBefore = portalHost.querySelector('#p5n-portal').style.display === '';
+	flushSync(() => container.querySelector('#p5n-tog').click());
+	const portalHidden = portalHost.querySelector('#p5n-portal').style.display === 'none';
+	flushSync(() => container.querySelector('#p5n-tog').click());
+	const portalShownAgain = portalHost.querySelector('#p5n-portal').style.display === '';
+	root.unmount();
+	return { portalVisibleBefore, portalHidden, portalShownAgain, log: [...log], empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(fullActChunk)).toEqual({
+			portalVisibleBefore: true,
+			portalHidden: true,
+			portalShownAgain: true,
+			log: ['ins+', 'ref+', 'lay+', 'lay-', 'ref-', 'ref+', 'lay+', 'ins-', 'lay-', 'ref-'],
+			empty: true,
+		});
+		expect(fullActRetained.has('hideActivityRefs')).toBe(true);
+		expect(fullActRetained.has('deactivateScope')).toBe(true);
 	});
 });
