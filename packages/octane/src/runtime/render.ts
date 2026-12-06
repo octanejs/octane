@@ -2872,6 +2872,7 @@ function attemptHiddenRevealInner(
 			effectDeps?.clear();
 		}
 	}
+	const pausedHidden = state.hiddenDom;
 	showTryBlock(state);
 	tryBlock.body = state.tryBody;
 	tryBlock.extra = state.env;
@@ -2932,6 +2933,7 @@ function attemptHiddenRevealInner(
 		wrapHiddenRevealSlice(
 			state,
 			tryBlock,
+			pausedHidden,
 			previousCapture,
 			hiddenCapture,
 			effectDeps,
@@ -3082,6 +3084,7 @@ function finishHiddenReveal(
 function wrapHiddenRevealSlice(
 	state: TrySlot,
 	tryBlock: Block,
+	pausedHidden: TrySlot['hiddenDom'],
 	enclosingCapture: OffscreenCapture | null,
 	hiddenCapture: OffscreenCapture,
 	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
@@ -3095,6 +3098,10 @@ function wrapHiddenRevealSlice(
 	let prevReplay = false;
 	let sliceRefDetachCheckpoint = 0;
 	let finished = false;
+	// Keep state.hiddenDom reflecting the still-hidden committed DOM between host
+	// tasks so nested boundaries inspecting findSuspenseHiddenTry still see this
+	// boundary as hidden until the final slice commits.
+	if (pausedHidden !== null && state.hiddenDom === null) state.hiddenDom = pausedHidden;
 	const releaseCapture = (): void => {
 		WIP_CAPTURE = prevCapture;
 		refDetachQueue.splice(sliceRefDetachCheckpoint);
@@ -3106,13 +3113,9 @@ function wrapHiddenRevealSlice(
 		finished = true;
 		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 		discardOffscreenCapture(hiddenCapture);
-		if (
-			(tx === null || !tx.aborted) &&
-			!tryBlock.disposed &&
-			state.branch === 2 &&
-			state.hiddenDom === null
-		) {
-			hideTryBlock(state);
+		if ((tx === null || !tx.aborted) && !tryBlock.disposed && state.branch === 2) {
+			if (state.hiddenDom === pausedHidden) state.hiddenDom = null;
+			if (state.hiddenDom === null) hideTryBlock(state);
 			tryBlock.inactive = true;
 		}
 	};
@@ -3124,6 +3127,7 @@ function wrapHiddenRevealSlice(
 	wrapSliceBoundary(
 		unwindMark,
 		() => {
+			if (pausedHidden !== null && state.hiddenDom === pausedHidden) state.hiddenDom = null;
 			prevCapture = WIP_CAPTURE;
 			WIP_CAPTURE = hiddenCapture;
 			prevReplay = RESUME_REPLAY;
@@ -3131,7 +3135,11 @@ function wrapHiddenRevealSlice(
 			sliceRefDetachCheckpoint = refDetachQueue.length;
 		},
 		() => {
-			if (!finished) releaseCapture();
+			if (!finished) {
+				releaseCapture();
+				if (pausedHidden !== null && !tx?.aborted && state.hiddenDom === null)
+					state.hiddenDom = pausedHidden;
+			}
 			RESUME_REPLAY = prevReplay;
 		},
 		() => {
