@@ -159,6 +159,8 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 		});
 		await page.goto(`${url}/?${new URLSearchParams({ target, scenario, ...options })}`);
 		await page.waitForSelector('#draft');
+		if (scenario === 'suspense-reveal')
+			await page.waitForSelector('#fallback[data-suspended="true"]');
 		let heapBefore;
 		if (options.memory) {
 			await cdp.send('HeapProfiler.collectGarbage');
@@ -240,6 +242,7 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			scenario === 'transition-list' ||
 			scenario === 'transition-list-update' ||
 			scenario === 'suspense-transition-list' ||
+			scenario === 'suspense-reveal' ||
 			scenario === 'activity-prerender';
 		for (const publications of result.publications)
 			assert.deepEqual(
@@ -279,6 +282,10 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 				assert.equal(result.rowCount, result.count);
 				assert.equal(result.lastRow, `responsive input:${result.count - 1}`);
 				if (scenario === 'suspense-transition-list') assert.equal(result.fallbackPresent, false);
+			} else if (scenario === 'suspense-reveal') {
+				assert.equal(result.rowCount, result.count);
+				assert.equal(result.lastRow, `revealed:${result.count - 1}`);
+				assert.equal(result.fallbackPresent, false);
 			} else if (scenario === 'activity-prerender') {
 				assert.equal(result.queryOutput, 'responsive input');
 				assert.equal(result.rowCount, result.count);

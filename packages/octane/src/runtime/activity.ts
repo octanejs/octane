@@ -438,7 +438,7 @@ function activityBlockImpl(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentBlock, domParent, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (end !== null) {
 			try {
 				activityBlockImpl(parentScope, slotKey, end.parentNode!, mode, body, end, env);

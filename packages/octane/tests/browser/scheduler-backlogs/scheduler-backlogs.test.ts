@@ -36,6 +36,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 		'transition-list',
 		'transition-list-update',
 		'suspense-transition-list',
+		'suspense-reveal',
 		'activity-prerender',
 	] as const) {
 		it(`preserves trusted input and every ${scenario} result`, async () => {
@@ -48,6 +49,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 				scenario !== 'transition-list' &&
 				scenario !== 'transition-list-update' &&
 				scenario !== 'suspense-transition-list' &&
+				scenario !== 'suspense-reveal' &&
 				scenario !== 'activity-prerender'
 			)
 				expect(result.inputsDuringWork).toBeGreaterThan(0);
@@ -56,6 +58,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 				scenario === 'transition-list' ||
 				scenario === 'transition-list-update' ||
 				scenario === 'suspense-transition-list' ||
+				scenario === 'suspense-reveal' ||
 				scenario === 'activity-prerender'
 			) {
 				expect(result.inputsBeforeCompletion).toBeGreaterThan(1);
@@ -81,6 +84,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 		'transition-list',
 		'transition-list-update',
 		'suspense-transition-list',
+		'suspense-reveal',
 		'activity-prerender',
 	] as const)
 		it(`runs the equivalent ${scenario} workload in React`, async () => {

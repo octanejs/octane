@@ -8,6 +8,7 @@ import {
 	useInsertionEffect,
 	useLayoutEffect,
 	useState,
+	use,
 	useEffect,
 	useDeferredValue,
 	memo,
@@ -239,6 +240,54 @@ function ActivityPrerender() {
 		h(Activity, { mode: 'hidden', children: h(SlowHiddenRows, { query }) }),
 	);
 }
+let resolveReveal!: (value: string) => void;
+const revealPromise = new Promise<string>((resolve) => {
+	resolveReveal = resolve;
+});
+const SlowRevealList = memo(function SlowRevealList({ resource }: { resource: Promise<string> }) {
+	const value = use(resource);
+	useLayoutEffect(() => {
+		if (!observedTransitionFinal) {
+			observedTransitionFinal = true;
+			observe(count);
+			completeSource();
+		}
+		commit(count, false, true);
+	});
+	useEffect(effect);
+	return h(
+		'section',
+		null,
+		h('output', { id: 'result' }, String(count)),
+		h(
+			'ul',
+			{ id: 'rows' },
+			Array.from({ length: count }, (_, index) => h(SlowRow, { key: index, index, label: value })),
+		),
+	);
+});
+function SuspenseReveal() {
+	const [resource, setResource] = useState<Promise<string> | null>(null);
+	useEffect(() => {
+		startTransition(() => setResource(revealPromise));
+	}, []);
+	return h(
+		'main',
+		null,
+		h(Draft, {
+			start: () => {
+				resolveReveal('revealed');
+			},
+		}),
+		resource
+			? h(
+					Suspense,
+					{ fallback: h('span', { id: 'fallback', 'data-suspended': 'true' }, 'loading') },
+					h(SlowRevealList, { resource }),
+				)
+			: h('span', { id: 'pre-fallback' }, 'init'),
+	);
+}
 const root = createRoot(document.querySelector('#root')!);
 root.render(
 	h(
@@ -250,7 +299,9 @@ root.render(
 				? TransitionList
 				: scenario === 'activity-prerender'
 					? ActivityPrerender
-					: App,
+					: scenario === 'suspense-reveal'
+						? SuspenseReveal
+						: App,
 	),
 );
 window.__schedulerDispose = () => root.unmount();

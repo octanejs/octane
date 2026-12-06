@@ -1258,7 +1258,7 @@ export function registerSlot(scope: Scope, slot: any): void {
 // not retained by the application bundle.
 export const SLOT_FLAG_TEARDOWN = 1 << 0;
 
-function unmountScope(scope: Scope, detachDom: boolean = true): void {
+export function unmountScope(scope: Scope, detachDom: boolean = true): void {
 	// Fire THIS scope's teardown BEFORE recursing into children, so deletion
 	// cleanups run parent → child — matching React's commitDeletionEffects
 	// pre-order walk (ReactEffectOrdering-test.js:37/:64). The DOM range is
@@ -1375,7 +1375,7 @@ function unmountScopeChildrenAndSlots(
 // Split from the current scope's own cleanup list so HMR can preserve the
 // component's hook-owned subscriptions while fully deleting rendered children.
 // Ordinary unmount still calls both halves above in the established order.
-function unmountScopeChildrenAndSlotsOnly(scope: Scope, detachDom: boolean): void {
+export function unmountScopeChildrenAndSlotsOnly(scope: Scope, detachDom: boolean): void {
 	// Then recurse into child scopes and slot-stashed child Blocks (ifBlock /
 	// forBlock / componentSlot / portal), parent → child, siblings in the order
 	// they registered (ChildScope.at), so their teardown follows the tree.

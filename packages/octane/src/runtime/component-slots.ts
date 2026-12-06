@@ -995,7 +995,7 @@ export function componentSlotImpl(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		freshEnd = freshSlotEnd(parentBlock, domParent, anchor);
+		freshEnd = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (freshEnd !== null) {
 			// A sole root mints its own pair there: the range it would borrow is
 			// committed, and the client renders it the same either way.

@@ -210,6 +210,15 @@ async function runSuite(mod, countAllocations) {
 			stepMs: SLICE_STEP_MS,
 			preempt: false,
 			hidden: false,
+			reveal: false,
+		},
+		{
+			id: 'sliced_suspense_reveal',
+			component: mod.SuspenseRevealBench,
+			stepMs: SLICE_STEP_MS,
+			preempt: false,
+			hidden: false,
+			reveal: true,
 		},
 		{
 			id: 'sliced_activity',
@@ -217,6 +226,7 @@ async function runSuite(mod, countAllocations) {
 			stepMs: SLICE_STEP_MS,
 			preempt: false,
 			hidden: true,
+			reveal: false,
 		},
 	];
 
@@ -259,12 +269,13 @@ async function runSuite(mod, countAllocations) {
 		await hostTask();
 
 		// Prime first-time lazy drivers with 1 warmup cycle before measuring CYCLES steady-state cycles.
-		virtualClock += 10;
+		virtualClock += 150;
 		activeCycleLabel = 'warmup';
 		armedPreempt = true;
 		controls.startLabel('warmup');
 		await waitForCondition(
 			() =>
+				container.querySelector('#fallback') === null &&
 				container.querySelector('#label')?.textContent === 'warmup' &&
 				container.querySelector('#status')?.textContent === 'idle',
 		);
@@ -289,18 +300,36 @@ async function runSuite(mod, countAllocations) {
 			currentUrgent = `u${cycle}`;
 			armedPreempt = false;
 			preemptedMidSlice = false;
-			virtualClock += 10;
-
-			controls.startLabel(nextLabel);
 			let tasks = 0;
-			await waitForCondition(() => {
-				tasks++;
-				return (
-					container.querySelector('#label')?.textContent === nextLabel &&
-					container.querySelector('#status')?.textContent === 'idle' &&
-					(!spec.preempt || container.querySelector('#urgent')?.textContent === currentUrgent)
-				);
-			});
+			if (spec.reveal) {
+				let resolveReveal;
+				const pending = new Promise((r) => {
+					resolveReveal = r;
+				});
+				controls.openPending(pending);
+				await waitForCondition(() => container.querySelector('#fallback') !== null);
+				virtualClock += 150;
+				resolveReveal(nextLabel);
+				await waitForCondition(() => {
+					tasks++;
+					return (
+						container.querySelector('#fallback') === null &&
+						container.querySelector('#label')?.textContent === nextLabel &&
+						container.querySelector('#status')?.textContent === 'idle'
+					);
+				});
+			} else {
+				virtualClock += 10;
+				controls.startLabel(nextLabel);
+				await waitForCondition(() => {
+					tasks++;
+					return (
+						container.querySelector('#label')?.textContent === nextLabel &&
+						container.querySelector('#status')?.textContent === 'idle' &&
+						(!spec.preempt || container.querySelector('#urgent')?.textContent === currentUrgent)
+					);
+				});
+			}
 			sliceTasks += tasks;
 
 			// Semantic controls on every cycle.

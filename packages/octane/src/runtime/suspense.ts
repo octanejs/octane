@@ -96,6 +96,7 @@ import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	inFlush,
+	syncFlush,
 	type RootRenderFrame,
 	journalUndo,
 	journalRootProperty,
@@ -901,7 +902,7 @@ function teardownErrorSlot(state: ErrorSlot, detachDom: boolean): void {
  * Their arms build off-document (insertArmPair), so a dropped render restores
  * only the slot's record.
  */
-function beginDetachedBoundaryRender(state: TrySlot | ErrorSlot): RootRenderFrame | null {
+export function beginDetachedBoundaryRender(state: TrySlot | ErrorSlot): RootRenderFrame | null {
 	const frame =
 		WIP_CAPTURE === null ? beginRootRender(state.parentBlock.idState.renderOwner) : null;
 	if (!TRANSITION_JOURNAL || ROOT_RENDER_TRANSACTION === null || ROOT_RENDER_ROLLBACK) return frame;
@@ -1145,7 +1146,7 @@ export function errorBlock(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentBlock, domParent, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (end !== null) {
 			try {
 				return errorBlock(parentScope, slotKey, end.parentNode!, tryBody, catchBody, end, env);
@@ -1230,7 +1231,7 @@ export function errorBlock(
 		if (
 			TRANSITION_ROOT_DRIVER &&
 			SLICE_YIELDED &&
-			(WIP_CAPTURE === null || WIP_CAPTURE.rootTransaction === true)
+			(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
 		) {
 			const mode = current.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 			const deferred = current.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
@@ -1452,7 +1453,7 @@ function tryBlockCore(
 		ROOT_RENDER_TRANSACTION !== null &&
 		parentBlock.createdStamp !== ROOT_RENDER_TRANSACTION.createdStamp
 	) {
-		const end = freshSlotEnd(parentBlock, domParent, anchor);
+		const end = freshSlotEnd(parentScope, slotKey, domParent, anchor);
 		if (end !== null) {
 			try {
 				return tryBlockCore(
@@ -1643,13 +1644,27 @@ function tryBlockCore(
 		s.block!.extra = s.env;
 		renderBlock(s.block!);
 	} else if (s.branch === 2 && s.tryBlock && !s.tryBlock.disposed && s.hiddenDom) {
-		// Changed parent inputs replace an uncommitted primary; unchanged inputs
-		// retry its preserved tree and native query owners without restarting them.
-		attemptHiddenReveal(s, undefined, supersedesInputs ? 'parent' : 'update');
-		// The fresh attempt may still be pending. Keep the already-mounted fallback
-		// block (and its local state/focus), but render it with the latest helper and
-		// captured environment so fallback text and actions cannot lag the request.
-		if (s.branch === 2) refreshPendingBody(s);
+		if (
+			!supersedesInputs &&
+			!syncFlush &&
+			CURRENT_BLOCK?.currentRenderMode !== 'transition' &&
+			TRANSITION_ROOT_DRIVER &&
+			TRANSITION_ROOT_DRIVER.hasDeferredReveal(s)
+		) {
+			refreshPendingBody(s);
+		} else {
+			// Changed parent inputs replace an uncommitted primary; unchanged inputs
+			// retry its preserved tree and native query owners without restarting them.
+			if (
+				!attemptHiddenReveal(s, undefined, supersedesInputs ? 'parent' : 'update', true) &&
+				s.branch === 2
+			) {
+				// The fresh attempt may still be pending. Keep the already-mounted fallback
+				// block (and its local state/focus), but render it with the latest helper and
+				// captured environment so fallback text and actions cannot lag the request.
+				refreshPendingBody(s);
+			}
+		}
 	} else if (s.branch === 2) {
 		// First-attempt hydration intentionally discards its adopted try block rather
 		// than parking server DOM. A later prop update therefore has no hidden block
@@ -2856,7 +2871,7 @@ function mountPendingBody(state: TrySlot): boolean {
 }
 
 /** Re-render an already-visible @pending arm with the latest parent environment. */
-function refreshPendingBody(state: TrySlot): void {
+export function refreshPendingBody(state: TrySlot): void {
 	if (state.branch !== 2) return;
 	const pendingBlock = state.block !== state.tryBlock ? state.block : null;
 	if (state.pendingBody === null) {

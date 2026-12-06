@@ -14,13 +14,19 @@ import type { ComponentBody, Scope, SignalRetryLocation, Block, SlotNext } from 
 import {
 	NATIVE_READ_DRIVER,
 	ROOT_RENDER_ROLLBACK,
+	TRANSITION_JOURNAL,
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	ensureHydrationSlots,
 } from './drivers.js';
 import { SIGNAL_RETRY_LOCATIONS, renderBlock } from './signal-owners.js';
-import { journalRootProperty, journalRootSlot, isCreatedInRootRender } from './engine.js';
+import {
+	journalRootProperty,
+	journalRootSlot,
+	journalUndo,
+	isCreatedInRootRender,
+} from './engine.js';
 import { isSuspenseException } from './use.js';
 import { SHARED_BODY_SCOPE } from './context.js';
 import { CURSOR, END_OF_CONTENT } from './hydration.js';
@@ -34,6 +40,8 @@ import {
 	setReturnedOutputOwner,
 	LiteBlockImpl,
 	unmountBlock,
+	unmountScope,
+	unmountSlot,
 	registerSlot,
 	releaseLiteArm,
 } from './block.js';
@@ -788,11 +796,31 @@ export function releaseFrontierSentinel(
  * then (settleFreshSlot). Null when the parent's DOM is fresh.
  */
 export function freshSlotEnd(
-	parentBlock: Block,
+	parentScope: Scope,
+	slotKey: number,
 	domParent: Node,
 	anchor: Node | null | undefined,
 ): Comment | null {
+	const parentBlock = parentScope.block;
 	if (hydrating || !usesFrontier(parentBlock, domParent)) return null;
+	if (TRANSITION_JOURNAL) {
+		const slotsLen = parentScope._slots !== null ? parentScope._slots.length : 0;
+		const childrenLen = parentScope.children !== null ? parentScope.children.length : 0;
+		journalUndo(() => {
+			if (parentBlock.disposed || parentScope.slots[slotKey] === undefined) return;
+			parentScope.slots[slotKey] = undefined;
+			if (parentScope._slots !== null && parentScope._slots.length > slotsLen) {
+				for (let i = parentScope._slots.length - 1; i >= slotsLen; i--)
+					unmountSlot(parentScope._slots[i], false);
+				parentScope._slots.length = slotsLen;
+			}
+			if (parentScope.children !== null && parentScope.children.length > childrenLen) {
+				for (let i = parentScope.children.length - 1; i >= childrenLen; i--)
+					unmountScope(parentScope.children[i].scope, false);
+				parentScope.children.length = childrenLen;
+			}
+		});
+	}
 	return frontierSentinel(queueFrontier(parentBlock, domParent, anchor ?? null), '');
 }
 

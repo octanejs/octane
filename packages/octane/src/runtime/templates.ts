@@ -27,13 +27,14 @@ import type { Block, Scope } from './types.js';
 import {
 	type PresentationHydrationDriver,
 	PRESENTATION_HYDRATION_DRIVER,
+	TRANSITION_JOURNAL,
 	ensureHydrationOptionalDom,
 } from './drivers.js';
 import type { TrackedThenable } from './use.js';
 import { HYDRATION_PASS, CURSOR, type HydrationCapability } from './hydration.js';
-import { BlockImpl } from './block.js';
+import { BlockImpl, unmountScopeChildrenAndSlotsOnly } from './block.js';
 import { CURRENT_SCOPE, ROOT_RENDER_TRANSACTION } from './render.js';
-import { sourceComponents } from './engine.js';
+import { sourceComponents, journalUndo } from './engine.js';
 import { __devtoolsSetSourceComponents } from '../devtools-hook.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
@@ -593,6 +594,33 @@ export function startsWithHost(template: Node): boolean {
  * "wrapper" is clone()'s virtual stand-in for server content that is ALREADY
  * in place — nothing to move.
  */
+/**
+ * A resumed uncommitted Scope mounting its first template into a frontier writes
+ * fresh DOM and slots belonging to this transaction. If the transaction rolls back,
+ * clear those uncommitted slots while preserving hook state so the next retry mounts fresh.
+ */
+function journalFrontierFirstMount(scope: Scope, block: Block): void {
+	if (!TRANSITION_JOURNAL) return;
+	const isBlock = scope === block;
+	const prevStart = isBlock ? block.startMarker : null;
+	const prevEnd = isBlock ? block.endMarker : null;
+	journalUndo(() => {
+		if (block.disposed) return;
+		scope.mounted = false;
+		if (isBlock) {
+			block.startMarker = prevStart;
+			block.endMarker = prevEnd;
+		}
+		if (scope.slots.length !== 0 || scope._slots !== null || scope.children !== null) {
+			unmountScopeChildrenAndSlotsOnly(scope, false);
+			scope.slots = [];
+			scope._slots = null;
+			scope.children = null;
+			scope.refFields = null;
+		}
+	});
+}
+
 export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {
 	if (hydrating && CURSOR !== null && (root as any).__oct_vfrag === true) return;
 	if (PRESENTATION_HYDRATION_DRIVER && PRESENTATION_HYDRATION?.revision !== undefined)
@@ -600,7 +628,8 @@ export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {
 	// A committed Block's first mount (a resumed body's) lands at commit, as
 	// commitBag's single root does.
 	const transaction = ROOT_RENDER_TRANSACTION;
-	const block = CURRENT_SCOPE?.block;
+	const scope = CURRENT_SCOPE;
+	const block = scope?.block;
 	if (
 		transaction !== null &&
 		block !== undefined &&
@@ -611,6 +640,7 @@ export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {
 	) {
 		parent = queueFrontier(block, parent, anchor);
 		anchor = null;
+		if (TRANSITION_JOURNAL && scope!.slots.length === 0) journalFrontierFirstMount(scope!, block);
 	}
 	if (root.nodeType === 11) {
 		parent.insertBefore(root, anchor);
@@ -666,9 +696,10 @@ function commitBag<T>(scope: Scope, root: Node | null, bag: T): T {
 				block instanceof BlockImpl &&
 				(block.startMarker === null || block.startMarker !== end) &&
 				usesFrontier(block, parent)
-			)
+			) {
 				queueFrontier(block, parent, end).appendChild(root);
-			else parent.insertBefore(root, end);
+				if (TRANSITION_JOURNAL) journalFrontierFirstMount(scope, block);
+			} else parent.insertBefore(root, end);
 		}
 	}
 	scope.slots[0] = bag;

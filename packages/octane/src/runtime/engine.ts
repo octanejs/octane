@@ -464,7 +464,7 @@ export function setLayoutSnapshotTiming(timing: LayoutSnapshotTiming): void {
 
 // A ViewTransition's drain renders without committing: its root transactions
 // commit inside the native update callback (vtFlush).
-let HOLDING_ROOT_COMMITS = false;
+export let HOLDING_ROOT_COMMITS = false;
 let drainStoreSyncs: typeof drainQueuedStoreSyncs = noop;
 // Set at module load when `useSyncExternalStore` is retained, so bundles
 // without it drop storeSyncQueue, DISCRETE_EVENTS, and discrete-flush checks.
@@ -2864,16 +2864,6 @@ function drainQueue(): { err: any } | null {
 				block.drainStamp = drainId;
 				block.drainRenders = 1;
 			}
-			// An update to a block inside a SUSPENSE-HIDDEN subtree (its boundary's
-			// committed host content is hidden while the fallback shows) must retry
-			// the WHOLE boundary. The hidden render and fallback/reveal decision stay
-			// one transaction. React parity: setState on a suspended component
-			// retries the render; if it no longer suspends (an external store flipped
-			// before the suspending promise resolved), the boundary reveals now.
-			if (ROOT_SUSPENSE && hiddenTry !== null) {
-				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, block.pendingMode ?? 'urgent');
-				continue;
-			}
 			if (
 				ACTIVITY_SLOTS_USED &&
 				hiddenActivity !== null &&
@@ -2895,6 +2885,28 @@ function drainQueue(): { err: any } | null {
 			) {
 				sliceArmed = true;
 				sliceStartedAt = TRANSITION_ROOT_DRIVER.beginSlice(0);
+			}
+			// An update to a block inside a SUSPENSE-HIDDEN subtree (its boundary's
+			// committed host content is hidden while the fallback shows) must retry
+			// the WHOLE boundary. The hidden render and fallback/reveal decision stay
+			// one transaction. React parity: setState on a suspended component
+			// retries the render; if it no longer suspends (an external store flipped
+			// before the suspending promise resolved), the boundary reveals now.
+			if (ROOT_SUSPENSE && hiddenTry !== null) {
+				let revealMode: 'urgent' | 'transition' | undefined = block.pendingMode ?? 'urgent';
+				let revealReason: 'update' | 'parent' | 'retry' = 'update';
+				if (TRANSITION_ROOT_DRIVER) {
+					const deferred =
+						block === hiddenTry.tryBlock && block.pendingMode === 'transition'
+							? TRANSITION_ROOT_DRIVER.takeDeferredReveal(hiddenTry)
+							: (TRANSITION_ROOT_DRIVER.clearDeferredReveal(hiddenTry), undefined);
+					if (deferred !== undefined) {
+						revealMode = deferred.mode;
+						revealReason = deferred.reason;
+					}
+				}
+				SCHEDULED_VISIBILITY_DRIVER!.reveal!(hiddenTry, revealMode, revealReason);
+				continue;
 			}
 			if (ACTIVITY_SLOTS_USED && hiddenActivity !== null)
 				SCHEDULED_VISIBILITY_DRIVER!.retryActivity!(hiddenActivity, false, block, true);

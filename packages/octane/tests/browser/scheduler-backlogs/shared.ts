@@ -11,6 +11,7 @@ export type Scenario =
 	| 'transition-list'
 	| 'transition-list-update'
 	| 'suspense-transition-list'
+	| 'suspense-reveal'
 	| 'activity-prerender';
 export const EXPECTED_INPUT = 'responsive input';
 const params = new URL(location.href).searchParams;
@@ -60,6 +61,7 @@ export function observe(value: number, producer = 0): void {
 		scenario !== 'transition-list' &&
 		scenario !== 'transition-list-update' &&
 		scenario !== 'suspense-transition-list' &&
+		scenario !== 'suspense-reveal' &&
 		scenario !== 'activity-prerender'
 	)
 		burn(workMs);
