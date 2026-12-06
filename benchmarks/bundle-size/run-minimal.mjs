@@ -596,6 +596,7 @@ const featureControls = {
 			'collectRetiredSignalRetryOwners',
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
+			'refreshMatchingRowBindings',
 		],
 		kept: ['childSlot', 'tryImplicitBail', 'isElementDescriptor', ...hostDescriptorRenderer],
 	},

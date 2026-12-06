@@ -125,6 +125,10 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 type ForRowBindings = Record<number, readonly unknown[]>;
 type ForEnvironment = any[] & { __rowBindings?: ForRowBindings };
+// Set only by `forBlockImpl` (compiled `@for`), which is the sole producer of
+// `env.__rowBindings`. Keeps `refreshMatchingRowBindings` out of keyed
+// descriptor, mapSlot, and portal bundles that never compile `@for`.
+let FOR_BLOCK_USED = false;
 
 export interface ForSlot {
 	__kind: 'forBlockSlot';
@@ -305,6 +309,7 @@ function forBlockImpl<T>(
 				domParent.insertBefore(end, anchor ?? null);
 			}
 		}
+		FOR_BLOCK_USED = true;
 		if (!FOR_SLOTS_USED) enableForSlots();
 		if (!KEYED_LISTS_USED) enableKeyedLists();
 		state = {
@@ -1670,7 +1675,7 @@ export function reconcileKeyed<T>(
 		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
 	const preparedEnv =
-		KEYED_LISTS_USED && pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
+		FOR_BLOCK_USED && pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
 	const oldSize = state.size;
 	const newLen = items.length;
 	const parentNode = state.end.parentNode!;
