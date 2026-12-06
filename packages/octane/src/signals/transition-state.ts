@@ -154,7 +154,6 @@ export function registerPendingSignals(create: () => PendingSignals): void {
 export function registerPendingHost(value: PendingHost): void {
 	pendingHostRegistered = true;
 	host = value;
-	if (graphBridge === undefined && graphBridgeFactory !== null) graphBridge = graphBridgeFactory();
 	if (implementationFactory) activate();
 }
 
