@@ -406,6 +406,16 @@ const PHASE5P_OPTIONAL_DECLARATIONS = [
 	{ name: 'releaseRetention', source: 'signals/graph.ts' },
 	{ name: 'invalidateNode', source: 'signals/graph.ts' },
 ];
+const PHASE5Q_OPTIONAL_DECLARATIONS = [
+	{ name: 'registerActivityPortal', source: 'runtime/activity.ts' },
+	{ name: 'registerActivityRef', source: 'runtime/activity.ts' },
+	{ name: 'findActivityRefOwners', source: 'runtime/activity.ts' },
+	{ name: 'registerActivityInsertionEffect', source: 'runtime/activity.ts' },
+	{ name: 'nodeAfterPortalRange', source: 'runtime/deopt.ts' },
+	{ name: 'drainQueueWithFocus', source: 'runtime/engine.ts' },
+	{ name: 'isAggregatedFormControlProp', source: 'runtime/host-props.ts' },
+	{ name: 'isInputControlProp', source: 'runtime/host-props.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -449,6 +459,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5M_OPTIONAL_DECLARATIONS,
 		...PHASE5N_OPTIONAL_DECLARATIONS,
 		...PHASE5P_OPTIONAL_DECLARATIONS,
+		...PHASE5Q_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -5995,5 +6006,163 @@ export async function run(container) {
 		expect(txRetained.has('publishNode')).toBe(true);
 		expect(txRetained.has('sameState')).toBe(true);
 		expect(txRetained.has('attachNativeReadWitnesses')).toBe(false);
+	});
+
+	it('drops focus, Activity tracking/portal helpers, drainCommitRefs, and form-control spread checks when unused while keeping ref commits, Activity unmount/remount, and form spreads sound', async () => {
+		// 1. Plain Activity (no @for, refs, insertion effects, or portals) drops focus
+		//    preservation, Activity tracking/portal helpers, and drainCommitRefs while
+		//    preserving state across visible -> hidden -> visible toggles.
+		const { retained: actRetained, chunk: actChunk } = await buildApp(
+			`import { Activity, createRoot, flushSync, useState } from 'octane';
+function Panel() @{
+	const [n, setN] = useState(0);
+	<button id="p5q-inc" onClick={() => setN((v) => v + 1)}>{String(n) as string}</button>
+}
+function App() @{
+	const [mode, setMode] = useState('visible');
+	<div>
+		<button id="p5q-tog" onClick={() => setMode((m) => (m === 'visible' ? 'hidden' : 'visible'))}>{'t'}</button>
+		<Activity mode={mode}><Panel /></Activity>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	flushSync(() => container.querySelector('#p5q-inc').click());
+	flushSync(() => container.querySelector('#p5q-tog').click());
+	const hiddenDisplay = container.querySelector('#p5q-inc').style.display;
+	flushSync(() => container.querySelector('#p5q-tog').click());
+	const shownDisplay = container.querySelector('#p5q-inc').style.display;
+	const count = container.querySelector('#p5q-inc').textContent;
+	root.unmount();
+	return { hiddenDisplay, shownDisplay, count, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(actChunk)).toEqual({
+			hiddenDisplay: 'none',
+			shownDisplay: '',
+			count: '1',
+			empty: true,
+		});
+		for (const name of [
+			'captureFocusSelection',
+			'restoreFocusSelection',
+			'drainQueueWithFocus',
+			'registerActivityPortal',
+			'registerActivityRef',
+			'findActivityRefOwners',
+			'registerActivityInsertionEffect',
+			'nodeAfterPortalRange',
+			'drainCommitRefs',
+		]) {
+			expect(actRetained.has(name), `plain Activity app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Soundness: callback ref calling setState during commit retains drainCommitRefs
+		//    and flushes the ref-caused state update cleanly, and detaches on unmount.
+		const { retained: refRetained, chunk: refChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+const events = [];
+function App() @{
+	const [tag, setTag] = useState('none');
+	<div id="p5q-ref" ref={(el) => {
+		events.push(el ? el.tagName : 'null');
+		if (el && tag === 'none') setTag(el.tagName);
+	}}>{tag as string}</div>
+}
+export function run(container) {
+	events.length = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const text = container.querySelector('#p5q-ref').textContent;
+	root.unmount();
+	return { text, events: [...events], empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(refChunk)).toEqual({
+			text: 'DIV',
+			events: ['DIV', 'null', 'DIV', 'null'],
+			empty: true,
+		});
+		expect(refRetained.has('drainCommitRefs')).toBe(true);
+
+		// 3. Soundness: <Activity> unmount + same-tick remount preserves lazy ref tracking
+		//    and portal/insertion-effect registration cleanly.
+		const { retained: actFullRetained, chunk: actFullChunk } = await buildApp(
+			`import { Activity, createPortal, createRoot, flushSync, useInsertionEffect } from 'octane';
+const log = [];
+function Leaf(props) @{
+	useInsertionEffect(() => {
+		log.push('ins+');
+		return () => log.push('ins-');
+	}, []);
+	<div ref={(el) => log.push(el ? 'ref+' : 'ref-')}>
+		{createPortal(<span id="p5q-p">{'ok'}</span>, props.portalHost)}
+	</div>
+}
+function App(props) @{
+	@if (props.show) {
+		<Activity mode={props.mode}><Leaf portalHost={props.portalHost} /></Activity>
+	}
+}
+export async function run(container) {
+	log.length = 0;
+	const portalHost = document.createElement('div');
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { show: true, mode: 'visible', portalHost }));
+	flushSync(() => root.render(App, { show: false, mode: 'visible', portalHost }));
+	flushSync(() => root.render(App, { show: true, mode: 'visible', portalHost }));
+	await Promise.resolve();
+	flushSync(() => root.render(App, { show: true, mode: 'hidden', portalHost }));
+	const portalHidden = portalHost.querySelector('#p5q-p').style.display === 'none';
+	root.unmount();
+	return { portalHidden, log: [...log], empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(actFullChunk)).toEqual({
+			portalHidden: true,
+			log: ['ins+', 'ref+', 'ins-', 'ref-', 'ins+', 'ref+', 'ref-', 'ins-'],
+			empty: true,
+		});
+		expect(actFullRetained.has('registerActivityRef')).toBe(true);
+		expect(actFullRetained.has('registerActivityInsertionEffect')).toBe(true);
+		expect(actFullRetained.has('registerActivityPortal')).toBe(true);
+		expect(actFullRetained.has('nodeAfterPortalRange')).toBe(true);
+
+		// 4. Soundness: non-form spread drops isAggregatedFormControlProp/isInputControlProp
+		//    while an input spread retains them and applies controlled value cleanly.
+		const { retained: divSpreadRetained, chunk: divSpreadChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Box(props) @{
+	<div id="p5q-div" {...props.attrs} />
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(Box, { attrs: { 'data-x': '1' } }));
+	const val = container.querySelector('#p5q-div').getAttribute('data-x');
+	root.unmount();
+	return { val, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(divSpreadChunk)).toEqual({ val: '1', empty: true });
+		expect(divSpreadRetained.has('isAggregatedFormControlProp')).toBe(false);
+		expect(divSpreadRetained.has('isInputControlProp')).toBe(false);
+
+		const { retained: inputSpreadRetained, chunk: inputSpreadChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Field(props) @{
+	<input id="p5q-in" {...props.attrs} />
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(Field, { attrs: { type: 'text', value: 'hello' } }));
+	const val = container.querySelector('#p5q-in').value;
+	root.unmount();
+	return { val, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(inputSpreadChunk)).toEqual({ val: 'hello', empty: true });
+		expect(inputSpreadRetained.has('isAggregatedFormControlProp')).toBe(true);
+		expect(inputSpreadRetained.has('isInputControlProp')).toBe(true);
 	});
 });

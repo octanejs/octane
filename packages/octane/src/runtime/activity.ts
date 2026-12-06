@@ -19,7 +19,8 @@ import {
 	FRAGMENT_REF_TRAMPOLINE,
 	DEOPT_REF_DETACH,
 	activityRefState,
-	activityRefOwners,
+	ensureActivityRefState,
+	ensureActivityRefOwners,
 	retainActivityTracking,
 	releaseActivityTracking,
 	ROOT_RENDER_ROLLBACK,
@@ -36,7 +37,6 @@ import {
 	PORTAL_EVENTS_USED,
 	CATCH_ARM_ENABLED,
 } from '../capability-flags.js';
-import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import {
 	queueRefDetach,
@@ -164,9 +164,9 @@ function findActivityRefOwners(block: Block): boolean {
 }
 
 export function registerActivityRef(block: Block, target: Element | FragmentInstance): void {
-	const refs = activityRefState!;
+	const refs = ensureActivityRefState();
 	if (refs.has(target)) return;
-	const owners = activityRefOwners!;
+	const owners = ensureActivityRefOwners();
 	let owned = owners.get(block);
 	if (owned === undefined) {
 		// A Block's logical parent is immutable. Cache both positive and negative
@@ -205,7 +205,9 @@ function hideActivityHostRange(block: Block, hidden: ActivityHiddenDom): void {
 	while (node !== null && node !== block.endMarker) {
 		// A foreign portal may target this same physical range. Its logical owner
 		// decides visibility; owned portal ranges are visited separately below.
-		const foreignEnd = (node as any).$$portalEnd as Node | undefined;
+		const foreignEnd = PORTAL_EVENTS_USED
+			? ((node as any).$$portalEnd as Node | undefined)
+			: undefined;
 		if (foreignEnd !== undefined) {
 			node = nodeAfterPortalRange(node, foreignEnd) as ChildNode | null;
 			continue;
@@ -254,7 +256,7 @@ function hideActivityRange(state: ActivitySlot): void {
 		(b.cleanups ??= []).push(() => releaseActivityRange(state, false));
 	}
 	hideActivityHostRange(b, hidden);
-	if (state.portals !== null) {
+	if (PORTAL_EVENTS_USED && state.portals !== null) {
 		for (const portal of state.portals) {
 			if (!portal.disposed) hideActivityHostRange(portal, hidden);
 		}
@@ -321,11 +323,11 @@ function releaseActivityRange(state: ActivitySlot, restore: boolean): void {
 
 /** Reconnect current visible manifests, not stale attaches from hidden renders. */
 function queueCurrentActivityRefs(activity: ActivitySlot): void {
-	if (!REF_ATTACH_DRIVER || !activity.hasRefs) return;
+	if (!REF_ATTACH_DRIVER || !activity.hasRefs || activityRefState === null) return;
 	const block = activity.block!;
 	if (inInactiveSubtree(block)) return;
 	discardSubtreeRefAttaches(block);
-	const state = activityRefState!;
+	const state = activityRefState;
 	const refs: SuspenseRefEntry[] = [];
 	const seen = new Set<Element | FragmentInstance>();
 	collectVisibleSubtreeRefs(block, refs);
@@ -630,8 +632,7 @@ function activityBlockImpl(
 	}
 }
 
-export const activityBlock: typeof activityBlockImpl =
-	/* @__PURE__ */ focusEntry(activityBlockImpl);
+export const activityBlock: typeof activityBlockImpl = activityBlockImpl;
 
 /**
  * Enumerate the LIVE child scopes reachable from `scope` — component children plus
@@ -827,7 +828,9 @@ export function detachDeoptTreeRefs(
 				? null
 				: getFirstChild(node);
 		while (c !== null) {
-			const rangeEnd = (c as any).$$portalEnd as Node | undefined;
+			const rangeEnd = PORTAL_EVENTS_USED
+				? ((c as any).$$portalEnd as Node | undefined)
+				: undefined;
 			if (rangeEnd != null) {
 				c = nodeAfterPortalRange(c, rangeEnd);
 				continue;
