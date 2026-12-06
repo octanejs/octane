@@ -396,4 +396,17 @@ describe.each(['buffered', 'streaming'] as const)('%s production route assets', 
 		expect(assetHrefs(unstyled, 'stylesheet')).toEqual([]);
 		expect(assetHrefs(unstyled, 'modulepreload')).toEqual([]);
 	});
+
+	it('renders a plain-object route that declares no before middleware', async () => {
+		const manifest = makeManifest(render);
+		// A config may write a route as a plain object, which can leave `before` out.
+		const route = { type: 'render', path: '/plain', entry: ['Other', '/src/Other.tsrx'] } as const;
+		manifest.routes = [route as Omit<RenderRoute, 'before'> as RenderRoute];
+		const response = await createHandler(
+			manifest,
+			renderOptions,
+		)(new Request('https://octane.test/plain'));
+		expect(response.status).toBe(200);
+		expect(await response.text()).toContain('<main class="other">other</main>');
+	});
 });

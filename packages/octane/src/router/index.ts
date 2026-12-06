@@ -316,6 +316,17 @@ export interface RouterOptions {
 	 * so an app without view transitions does not ship their runtime.
 	 */
 	addTransitionType?: (type: string) => void;
+	/**
+	 * Wraps each set of loader starts (a navigation's, a preload's, a
+	 * revalidation's) and must call `start` once, synchronously, so a transport
+	 * can join their same-tick requests: `(start) => batchServerCalls(policy,
+	 * start)` sends their `module server` calls as one request. A call made
+	 * after an `await`, such as after `parentData()`, is not in it. Deferred
+	 * values start right after, outside the batch, since one may be a
+	 * subscription. Passed in, so an app that does not batch ships no batching
+	 * runtime.
+	 */
+	batchLoaders?: (start: () => void) => void;
 	/** Compared with every single-flight response's; a mismatch reloads the document. */
 	buildId?: string;
 	/** Sees every loader, action and beforeLoad error; may return an HTTP status. */
@@ -566,6 +577,8 @@ function readSeeds(hydrate: RouterOptions['hydrate']): RouterDehydration | null 
 export function createRouter(options: RouterOptions): Router {
 	const history = options.history ?? createBrowserHistory();
 	const isServer = options.isServer ?? typeof document === 'undefined';
+	// A server router answers the post itself; only a browser posts to the server.
+	const singleFlight = options.singleFlight === true && !isServer;
 	const rootContext = options.context ?? {};
 	const compiled: CompiledRoute[] = [];
 	// Matching is by full path; an index child (path '' or '/') takes its
@@ -1009,6 +1022,39 @@ export function createRouter(options: RouterOptions): Router {
 
 	let staged: readonly Match[] = [];
 
+	/** Deferred starts held while `options.batchLoaders` runs; null outside it. */
+	let held: (() => void)[] | null = null;
+
+	/**
+	 * Runs `start`, which starts loaders, inside `options.batchLoaders`, then the
+	 * deferred values it started, outside it: a deferred value may be a
+	 * subscription, which a finite batch rejects. Both happen in this tick.
+	 */
+	function startLoads(start: () => void): void {
+		const batch = options.batchLoaders;
+		if (!batch || held) return start();
+		const later: (() => void)[] = (held = []);
+		try {
+			batch(start);
+		} finally {
+			held = null;
+			for (const run of later) run();
+		}
+	}
+
+	/** Starts deferred values now, or after the loader batch in progress. */
+	function startDeferred(run: () => void): void {
+		if (held) held.push(run);
+		else run();
+	}
+
+	function retryDeferred(e: Entry): void {
+		if (e.deferred.size !== 0)
+			startDeferred(() => {
+				for (const d of e.deferred.values()) d.retry();
+			});
+	}
+
 	/**
 	 * Creates or revives a match's entry; creating its resources starts its loads.
 	 * A match that stays on screen, such as a layout over a sibling navigation,
@@ -1051,11 +1097,14 @@ export function createRouter(options: RouterOptions): Router {
 			(fresh as { data$: Resource<unknown> | null }).data$ = load
 				? createResource(scope, 'loader', () => load(argument))
 				: null;
-			for (const [key, q] of c.deferred)
-				fresh.deferred.set(
-					key,
-					createResource(scope, `defer:${key}`, () => q(argument)),
-				);
+			if (c.deferred.size !== 0)
+				startDeferred(() => {
+					for (const [key, q] of c.deferred)
+						fresh.deferred.set(
+							key,
+							createResource(scope, `defer:${key}`, () => q(argument)),
+						);
+				});
 			e = fresh;
 		} else {
 			e.match = m;
@@ -1069,11 +1118,11 @@ export function createRouter(options: RouterOptions): Router {
 				e.redirect = null;
 				e.loadedAt = t;
 				e.data$?.retry();
-				for (const d of e.deferred.values()) d.retry();
+				retryDeferred(e);
 			} else if (!shown && !fresh) {
 				e.loadedAt = t;
 				e.data$?.retry(); // quiet: the cached value stays on screen
-				for (const d of e.deferred.values()) d.retry();
+				retryDeferred(e);
 			}
 		}
 		clearTimeout(e.gc);
@@ -1108,10 +1157,12 @@ export function createRouter(options: RouterOptions): Router {
 		// Loaders may ask for parentData() while their entries are created.
 		staged = matches;
 		let ready = true;
-		for (const m of matches) {
-			const data$ = ensure(m, location, cause, !refresh && onScreen(m))?.data$;
-			if (data$ && data$.snapshot().status !== 'ready') ready = false;
-		}
+		startLoads(() => {
+			for (const m of matches) {
+				const data$ = ensure(m, location, cause, !refresh && onScreen(m))?.data$;
+				if (data$ && data$.snapshot().status !== 'ready') ready = false;
+			}
+		});
 		hold(matches);
 		return ready;
 	}
@@ -1288,19 +1339,21 @@ export function createRouter(options: RouterOptions): Router {
 		ctx: ShouldReloadContext,
 	): Promise<void> {
 		const waits: Promise<void>[] = [];
-		for (const e of new Set(entries.values())) {
-			if (!pick(e.match, e.route)) continue;
-			if (e.route.route.options.shouldReload?.(ctx) === false) continue;
-			e.loadedAt = -Infinity;
-			e.preloadUntil = 0;
-			if (!active.includes(e.match)) continue;
-			e.loadedAt = now();
-			if (e.data$) {
-				e.data$.retry();
-				waits.push(loaded(e));
+		startLoads(() => {
+			for (const e of new Set(entries.values())) {
+				if (!pick(e.match, e.route)) continue;
+				if (e.route.route.options.shouldReload?.(ctx) === false) continue;
+				e.loadedAt = -Infinity;
+				e.preloadUntil = 0;
+				if (!active.includes(e.match)) continue;
+				e.loadedAt = now();
+				if (e.data$) {
+					e.data$.retry();
+					waits.push(loaded(e));
+				}
+				retryDeferred(e);
 			}
-			for (const d of e.deferred.values()) d.retry();
-		}
+		});
 		return Promise.all(waits).then(() => {});
 	}
 
@@ -1319,7 +1372,7 @@ export function createRouter(options: RouterOptions): Router {
 		const leaf = [...resolution.matches]
 			.reverse()
 			.find((m) => m.id !== NOT_FOUND_ID && m.route.options.action);
-		if (!leaf && !options.singleFlight)
+		if (!leaf && !singleFlight)
 			throw new Error(`octane/router: no route action handles ${to.pathname}`);
 		const set = (state: FetcherState['state'], data?: unknown) => {
 			if (fetcher !== undefined)
@@ -1345,7 +1398,7 @@ export function createRouter(options: RouterOptions): Router {
 		const answered = new Map<string, unknown>();
 		const skipped = new Set<string>();
 		try {
-			if (options.singleFlight) {
+			if (singleFlight) {
 				const response = await fetch(to.href, {
 					method: 'POST',
 					body: formData,
@@ -1593,18 +1646,21 @@ export function createRouter(options: RouterOptions): Router {
 			let resolution = resolve(location, 'preload');
 			if (isThenable(resolution)) resolution = await resolution;
 			const waits: Promise<void>[] = [];
-			for (const m of resolution.matches) {
-				const shown = onScreen(m);
-				const e = ensure(m, location, 'preload', shown);
-				if (!e) continue;
-				if (!shown) {
-					const hold = m.route.options.preloadStaleTime ?? 30_000;
-					if (e.preloadUntil < now()) e.loadedAt = now();
-					e.preloadUntil = now() + hold;
-					release(e, Math.max(hold, m.route.options.gcTime ?? 300_000));
+			const matches = resolution.matches;
+			startLoads(() => {
+				for (const m of matches) {
+					const shown = onScreen(m);
+					const e = ensure(m, location, 'preload', shown);
+					if (!e) continue;
+					if (!shown) {
+						const hold = m.route.options.preloadStaleTime ?? 30_000;
+						if (e.preloadUntil < now()) e.loadedAt = now();
+						e.preloadUntil = now() + hold;
+						release(e, Math.max(hold, m.route.options.gcTime ?? 300_000));
+					}
+					waits.push(loaded(e));
 				}
-				waits.push(loaded(e));
-			}
+			});
 			await Promise.all(waits);
 		},
 		invalidate(filter = {}) {

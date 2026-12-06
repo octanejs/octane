@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import * as ServerRuntime from 'octane/server';
 import { act, createElement, flushSync, hydrateRoot, startTransition } from '../src/index.js';
-import { ELEMENT_DESCRIPTORS } from '../src/runtime/drivers.js';
+import { ELEMENT_DESCRIPTORS } from '../src/capability-flags.js';
 import { mount } from './_helpers.js';
 import { loadServerFixture } from './_server-fixture.js';
 import { SoleChild, Siblings, Suspending } from './_fixtures/array-text-children.tsrx';

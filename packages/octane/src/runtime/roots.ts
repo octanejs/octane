@@ -79,20 +79,22 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
-	ELEMENT_DESCRIPTORS,
-	GENERIC_ROOTS_USED,
-	installGenericRoot,
 	ROOT_ERROR_HANDLERS,
 	registerRootOptions,
-	ROOT_SIGNAL_OPTIONS,
 	installRootErrorOptions,
 	installRootOptions,
 	reportUncaughtError,
 	installHydrationDriver,
 	PRESENTATION_HYDRATION_DRIVER,
 	installPresentationHydrationDriver,
-	ACTIVITY_SLOTS_USED,
 } from './drivers.js';
+import {
+	ELEMENT_DESCRIPTORS,
+	GENERIC_ROOTS_USED,
+	installGenericRoot,
+	ROOT_SIGNAL_OPTIONS,
+	ACTIVITY_SLOTS_USED,
+} from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { rootSignalInstanceKey, stampSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {

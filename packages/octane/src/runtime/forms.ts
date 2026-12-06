@@ -24,9 +24,9 @@ import {
 	queueControlledCommit,
 	queueDevFormCheck,
 	armControlledBase,
-	CAPTURE_EVENTS_USED,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
+import { CAPTURE_EVENTS_USED } from '../capability-flags.js';
 import {
 	DEFERRED_LAYOUT_DRIVER,
 	QUEUE,

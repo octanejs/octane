@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createRoot, flushSync, type Root } from '../src/index.js';
+import { enableNativeReadCollection } from '../src/runtime.js';
 import {
 	ComponentTreeApp,
 	DeferredListApp,
@@ -910,5 +911,84 @@ describe('interruptible transitions', () => {
 				container.querySelector('#status')!.textContent === 'idle',
 		);
 		expect(container.querySelectorAll('#second-list li')[12]!.textContent).toBe('second:duo:12:ok');
+	});
+
+	it('continues yielding across every subsequent slice when updating an existing large keyed list', async () => {
+		let controls!: SlicedListControls;
+		const sliceBoundaries: number[] = [];
+		let pendingBoundary = false;
+
+		const { container } = mount(SlicedTransitionApp, {
+			count: 30,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'v2') return;
+				if (!pendingBoundary) {
+					pendingBoundary = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						pendingBoundary = false;
+						sliceBoundaries.push(id);
+					});
+				}
+			},
+		});
+
+		// First mount all 30 rows so the second transition updates an existing keyed list.
+		controls.startQuery('v1');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 30 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		controls.startQuery('v2');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li')[29]?.textContent === 'v2:29' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		// 30 rows x 2 ms = 60 ms across 5 ms slices must yield multiple times after Slice 1,
+		// not dump all remaining leaf rows into Slice 2.
+		expect(sliceBoundaries.length).toBeGreaterThanOrEqual(4);
+	});
+
+	it('time-slices <Suspense> transitions even when native signal read collection is enabled', async () => {
+		enableNativeReadCollection();
+		let controls!: SuspenseSliceControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(SuspenseSlicedUpdateApp, {
+			count: 20,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'signals-on') return;
+				timeline.push(`row:${id}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(`task:rows=${container.querySelectorAll('li').length}`);
+					});
+				}
+			},
+		});
+
+		controls.startQuery('signals-on');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li').length === 20 &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		const taskIndex = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIndex = timeline.indexOf('row:19');
+		expect(taskIndex).toBeGreaterThan(0);
+		expect(taskIndex).toBeLessThan(lastRowIndex);
+		expect(timeline[taskIndex]).toBe('task:rows=1');
 	});
 });

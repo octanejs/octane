@@ -63,6 +63,8 @@ const existingScenarios = [
 	['deferred-hydration', 'tsrx'],
 	['hydrate-frame', 'ts'],
 	['suspense-transition', 'tsrx'],
+	['activity-only', 'tsrx'],
+	['activity-transition', 'tsrx'],
 	['render-errors', 'tsrx'],
 	['server-hooks', 'ts'],
 	['server-render', 'ts'],
@@ -86,6 +88,8 @@ const streamClaimFreeClientScenarios = new Set([
 	'prop-attributes',
 	'context',
 	'suspense-transition',
+	'activity-only',
+	'activity-transition',
 ]);
 const signalFreeClientScenarios = new Set([
 	'cli-spa-starter',
@@ -100,6 +104,8 @@ const signalFreeClientScenarios = new Set([
 	'hydrate-root',
 	'deferred-hydration',
 	'suspense-transition',
+	'activity-only',
+	'activity-transition',
 	'render-errors',
 ]);
 // Renderer clients that never hydrate and render no binding view. A dynamic
@@ -507,6 +513,15 @@ const phase5kDescriptorFreeDeclarations = [
 	'markInputCheckedness',
 	'isHostBlock',
 ];
+const phase5lClientOnlyHydrationDeclarations = [
+	'ensureHydrationChildSlots',
+	'ensureHydrationSlots',
+];
+const phase5lClientChildListDeclarations = [
+	...phase5lClientOnlyHydrationDeclarations,
+	'forSlotLinks',
+	'depsEqual',
+];
 const optionalSignalGraphDeclarations = [
 	'AdoptionFrameImpl',
 	'decodeSeed',
@@ -551,11 +566,12 @@ const featureControls = {
 			'mountFragmentRef',
 			'rendererRegionOwnerForBlock',
 			'collectRetiredSignalRetryOwners',
+			...phase5lClientChildListDeclarations,
 		],
 		kept: ['childSlot', 'tryImplicitBail', 'isElementDescriptor', ...hostDescriptorRenderer],
 	},
 	'renderable-holes': {
-		dropped: hostDescriptorRenderer,
+		dropped: [...hostDescriptorRenderer, ...phase5lClientChildListDeclarations],
 		kept: ['childSlot', 'renderPreparedChildList'],
 	},
 	// Components imported through a plain `.ts` re-export index keep their void
@@ -567,7 +583,12 @@ const featureControls = {
 	// A runtime-chosen component under a typeof-function guard cannot be a host
 	// string, so it skips the generic slot's host-tag renderer.
 	'guarded-component-tag': {
-		dropped: ['hostStringTagBody', ...hostDescriptorRenderer, ...phase5kPositionalListDeclarations],
+		dropped: [
+			'hostStringTagBody',
+			...hostDescriptorRenderer,
+			...phase5kPositionalListDeclarations,
+			...phase5lClientChildListDeclarations,
+		],
 		kept: ['componentSlotFunction'],
 	},
 	context: {
@@ -583,7 +604,12 @@ const featureControls = {
 	// A provider in a directive arm is as private as one in the template, so it
 	// needs neither the generic child slot nor the host descriptor renderer.
 	'context-arms': {
-		dropped: ['childSlot', ...hostDescriptorRenderer],
+		dropped: [
+			'childSlot',
+			...hostDescriptorRenderer,
+			...phase5lClientOnlyHydrationDeclarations,
+			'forSlotLinks',
+		],
 		kept: ['useContextInternal'],
 	},
 	'memo-context': {
@@ -606,13 +632,14 @@ const featureControls = {
 			...signalOwnerDeclarations,
 			...phase5fNonFormSpreadDeclarations,
 			...phase5kDescriptorFreeDeclarations,
+			...phase5lClientChildListDeclarations,
 			'bindCompiledSignalHostPropSources',
 			'bindImplicitSignalChild',
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
 	'root-static': {
-		dropped: [...phase5kDescriptorFreeDeclarations],
+		dropped: [...phase5kDescriptorFreeDeclarations, ...phase5lClientChildListDeclarations],
 		kept: ['childSlot', 'renderReturnedValue'],
 	},
 	// Only a controlled select value installs the select projection, and static
@@ -671,7 +698,13 @@ const featureControls = {
 		kept: ['renderBlockInner'],
 	},
 	'cli-spa-starter': {
-		dropped: [...eventDelegationDeclarations, ...catchHandlerDeclarations, 'DISCRETE_EVENTS'],
+		dropped: [
+			...eventDelegationDeclarations,
+			...catchHandlerDeclarations,
+			...phase5lClientOnlyHydrationDeclarations,
+			'forSlotLinks',
+			'DISCRETE_EVENTS',
+		],
 		kept: ['captureFocusSelection', 'restoreFocusSelection'],
 	},
 	'hydrate-root': {
@@ -757,7 +790,7 @@ const featureControls = {
 	// boundary, an uncaught error and a failed root replacement need none. A
 	// catch-only @try is an error boundary, so it ships no tryBlock either.
 	'suspense-transition': {
-		dropped: ['requestReset'],
+		dropped: ['requestReset', ...phase5lClientOnlyHydrationDeclarations],
 		kept: [
 			...RENDER_ROLLBACK_NAMES,
 			'tryBlockCore',
@@ -765,6 +798,30 @@ const featureControls = {
 			'handleSuspense',
 			'renderVisibleTry',
 			'attemptHiddenReveal',
+		],
+	},
+	'activity-only': {
+		dropped: [
+			'wrapHiddenActivitySlice',
+			'wrapSliceBoundary',
+			'truncateSliceUnwind',
+			'beginTransitionSlice',
+			'finishTransitionSlice',
+			'resumePausedTransitions',
+		],
+		kept: ['activityBlockImpl', 'renderHiddenActivity'],
+	},
+	'activity-transition': {
+		dropped: ['requestReset'],
+		kept: [
+			'activityBlockImpl',
+			'renderHiddenActivity',
+			'wrapHiddenActivitySlice',
+			'wrapSliceBoundary',
+			'truncateSliceUnwind',
+			'beginTransitionSlice',
+			'finishTransitionSlice',
+			'resumePausedTransitions',
 		],
 	},
 	'deferred-hydration': {
@@ -775,6 +832,8 @@ const featureControls = {
 		dropped: [
 			...RENDER_ROLLBACK_NAMES,
 			...signalOwnerDeclarations,
+			...phase5lClientOnlyHydrationDeclarations,
+			'forSlotLinks',
 			'stampSignalInstanceKey',
 			'isSuspenseException',
 			'ROOT_RENDERABLE_BODY',
@@ -1022,6 +1081,10 @@ const declarationSources = {
 	isHostBlock: 'runtime/deopt.ts',
 	renderReturnedValue: 'runtime/block.ts',
 	requestReset: 'runtime/suspense.ts',
+	ensureHydrationChildSlots: 'runtime/drivers.ts',
+	ensureHydrationSlots: 'runtime/drivers.ts',
+	forSlotLinks: 'runtime/commit.ts',
+	depsEqual: 'runtime/lists.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

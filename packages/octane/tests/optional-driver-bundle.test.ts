@@ -371,6 +371,12 @@ const PHASE5K_OPTIONAL_DECLARATIONS = [
 	{ name: 'isHostBlock', source: 'runtime/deopt.ts' },
 	{ name: 'requestReset', source: 'runtime/suspense.ts' },
 ];
+const PHASE5L_OPTIONAL_DECLARATIONS = [
+	{ name: 'ensureHydrationChildSlots', source: 'runtime/drivers.ts' },
+	{ name: 'ensureHydrationSlots', source: 'runtime/drivers.ts' },
+	{ name: 'forSlotLinks', source: 'runtime/commit.ts' },
+	{ name: 'depsEqual', source: 'runtime/lists.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -410,6 +416,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5I_OPTIONAL_DECLARATIONS,
 		...PHASE5J_OPTIONAL_DECLARATIONS,
 		...PHASE5K_OPTIONAL_DECLARATIONS,
+		...PHASE5L_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -1027,15 +1034,24 @@ function descriptorBranchRanges(source: string) {
 		(test?.type === 'LogicalExpression' &&
 			test.operator === '&&' &&
 			(enables(test.left) || enables(test.right)));
+	const requiresMapSlots = (test: any): boolean =>
+		(test?.type === 'Identifier' && test.name === 'MAP_SLOTS_USED') ||
+		(test?.type === 'LogicalExpression' &&
+			test.operator === '&&' &&
+			(requiresMapSlots(test.left) || requiresMapSlots(test.right)));
 	const ranges: DeclarationRange[] = [];
 	const visit = (node: any) => {
 		if (node === null || typeof node !== 'object') return;
 		if (Array.isArray(node)) return node.forEach(visit);
-		// A descriptor-only declaration is checked whole; `mappedDeoptItemBody` is
-		// only retained when `mapSlot` itself is present in the bundle.
+		// A descriptor-only declaration is checked whole; `mappedDeoptItemBody` and
+		// `MAP_SLOTS_USED`-guarded branches are only retained when `mapSlot` itself
+		// is present in the bundle.
 		if (
-			node.type === 'FunctionDeclaration' &&
-			(DESCRIPTOR_DECLARATIONS.includes(node.id?.name) || node.id?.name === 'mappedDeoptItemBody')
+			(node.type === 'FunctionDeclaration' &&
+				(DESCRIPTOR_DECLARATIONS.includes(node.id?.name) ||
+					node.id?.name === 'mappedDeoptItemBody')) ||
+			((node.type === 'IfStatement' || node.type === 'ConditionalExpression') &&
+				requiresMapSlots(node.test))
 		)
 			return;
 		const branch =
@@ -5125,5 +5141,151 @@ export function run(container) {
 			log: ['B', null, 'I', null],
 			empty: true,
 		});
+	});
+
+	it('drops client-only hydration sub-drivers, forSlotLinks, and mapSlot depsEqual while keeping hydrating, mapSlot, and rollback paths sound', async () => {
+		// 1. Client-only childSlot + positional list bundle drops hydration sub-drivers,
+		//    forSlotLinks, and mapSlot depsEqual while rendering/updating cleanly.
+		const { retained: clientRetained, chunk: clientChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Host(props) @{
+	<div id="phase5l-host">{props.children}</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(Host, { children: ['a', 'b'] }));
+	const first = container.querySelector('#phase5l-host').textContent;
+	flushSync(() => root.render(Host, { children: ['a', 'c', 'd'] }));
+	const second = container.querySelector('#phase5l-host').textContent;
+	flushSync(() => root.render(Host, { children: 'plain' }));
+	const third = container.querySelector('#phase5l-host').textContent;
+	root.unmount();
+	return { first, second, third, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(clientChunk)).toEqual({
+			first: 'ab',
+			second: 'acd',
+			third: 'plain',
+			empty: true,
+		});
+		for (const name of [
+			'ensureHydrationChildSlots',
+			'ensureHydrationSlots',
+			'forSlotLinks',
+			'depsEqual',
+		]) {
+			expect(clientRetained.has(name), `client-only childSlot bundle should drop ${name}`).toBe(
+				false,
+			);
+		}
+
+		// 2. Soundness: hydrating a childSlot with an array and component still retains
+		//    the hydration sub-drivers and adopts server DOM without rebuilding.
+		const { retained: hydrateRetained, chunk: hydrateChunk } = await buildApp(
+			`import { hydrateRoot, flushSync } from 'octane';
+function Item(props) @{
+	<span class="p5l-item">{props.text as string}</span>
+}
+function App(props) @{
+	<div id="phase5l-ssr">{props.content}</div>
+}
+export function run(container) {
+	container.innerHTML = '<!--3--><div id="phase5l-ssr"><!--[--><!--[--><span class="p5l-item">one</span><!--]--><!--[--><span class="p5l-item">two</span><!--]--><!--]--></div>';
+	const firstSpan = container.querySelector('.p5l-item');
+	const root = hydrateRoot(container, App, {
+		content: [(_p, s) => Item({ text: 'one' }, s), (_p, s) => Item({ text: 'two' }, s)],
+	});
+	const adopted = container.querySelector('.p5l-item') === firstSpan;
+	flushSync(() => root.render(App, { content: 'updated' }));
+	const after = container.querySelector('#phase5l-ssr').textContent;
+	root.unmount();
+	return { adopted, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(hydrateChunk)).toEqual({ adopted: true, after: 'updated', empty: true });
+		expect(hydrateRetained.has('ensureHydrationChildSlots')).toBe(true);
+		expect(hydrateRetained.has('ensureHydrationSlots')).toBe(true);
+
+		// 3. Soundness: compiled JSX array.map() (`mapSlot`) with closed-over deps enables
+		//    MAP_SLOTS_USED, retains depsEqual, and updates rows when deps change.
+		const { retained: mapRetained, chunk: mapChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { createRoot, flushSync, useState } from 'octane';
+function App() {
+	const [prefix, setPrefix] = useState('p1');
+	const [items, setItems] = useState([{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]);
+	return (
+		<div>
+			<button id="p5l-dep" onClick={() => setPrefix('p2')}>dep</button>
+			<button id="p5l-rev" onClick={() => setItems([...items].reverse())}>rev</button>
+			<ul id="p5l-map">{items.map((item) => <li key={item.id}>{prefix}:{item.label}</li>)}</ul>
+		</div>
+	);
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(<App />));
+	const initial = container.querySelector('#p5l-map').textContent;
+	flushSync(() => container.querySelector('#p5l-dep').click());
+	const afterDep = container.querySelector('#p5l-map').textContent;
+	flushSync(() => container.querySelector('#p5l-rev').click());
+	const afterRev = container.querySelector('#p5l-map').textContent;
+	root.unmount();
+	return { initial, afterDep, afterRev, empty: container.childNodes.length === 0 };
+}`,
+			{},
+			'entry.tsx',
+		);
+		expect(await run(mapChunk)).toEqual({
+			initial: 'p1:Ap1:B',
+			afterDep: 'p2:Ap2:B',
+			afterRev: 'p2:Bp2:A',
+			empty: true,
+		});
+		expect(mapRetained.has('depsEqual')).toBe(true);
+
+		// 4. Soundness: keyed list inside a transition that suspends retains forSlotLinks
+		//    and rolls back a middle insertion cleanly until the suspension resolves.
+		const { retained: rollbackRetained, chunk: rollbackChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition, Suspense, use, useState } from 'octane';
+let resolveGate;
+const gate = new Promise((r) => { resolveGate = r; });
+function Row(props) @{
+	if (props.item === 'B') use(gate);
+	<li>{props.item as string}</li>
+}
+function App() @{
+	const [items, setItems] = useState(['A', 'C']);
+	<div>
+		<button id="p5l-ins" onClick={() => startTransition(() => setItems(['A', 'B', 'C']))}>{'ins'}</button>
+		<Suspense fallback={<span>{'loading'}</span>}>
+			<ul id="p5l-list">@for (const item of items; key item) { <Row item={item} /> }</ul>
+		</Suspense>
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5l-list').textContent;
+	container.querySelector('#p5l-ins').click();
+	await Promise.resolve();
+	await new Promise((r) => setTimeout(r, 20));
+	const whileHeld = container.querySelector('#p5l-list').textContent;
+	resolveGate('ok');
+	await gate;
+	await new Promise((r) => setTimeout(r, 20));
+	const afterResolve = container.querySelector('#p5l-list').textContent;
+	root.unmount();
+	return { before, whileHeld, afterResolve, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(rollbackChunk)).toEqual({
+			before: 'AC',
+			whileHeld: 'AC',
+			afterResolve: 'ABC',
+			empty: true,
+		});
+		expect(rollbackRetained.has('forSlotLinks')).toBe(true);
 	});
 });

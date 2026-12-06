@@ -8,15 +8,8 @@ import { __profileTrackComponent } from '../profiling.js';
 import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import { profilePortalComponent } from './profile-probes.js';
 import type { ComponentBody, Scope, Block, ElementDescriptor, OutputHandler } from './types.js';
-import {
-	noop,
-	activityPortalCreated,
-	MEMO_BAIL,
-	ROOT_RENDER_ROLLBACK,
-	enablePortalEvents,
-	KEYED_LISTS_USED,
-	enableKeyedLists,
-} from './drivers.js';
+import { noop, activityPortalCreated, MEMO_BAIL, ROOT_RENDER_ROLLBACK } from './drivers.js';
+import { enablePortalEvents, KEYED_LISTS_USED, enableKeyedLists } from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import { type FragmentInstance, FRAGMENT_REFS, fragmentDirectNodes } from './refs.js';

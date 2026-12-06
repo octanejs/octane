@@ -36,12 +36,16 @@ function rpcError(status, message, headers) {
 }
 
 /**
+ * The request's own origin when its browser origin is that origin or an
+ * allowed one, else `null`. A request without an `Origin` header passes unless
+ * the browser marked it cross-site.
+ *
  * @param {Request} request
  * @param {boolean} trustProxy
  * @param {readonly string[]} allowedOrigins
  * @returns {string | null}
  */
-function allowedRequestOrigin(request, trustProxy, allowedOrigins) {
+export function allowedRequestOrigin(request, trustProxy, allowedOrigins) {
 	let requestOrigin;
 	try {
 		requestOrigin = new URL(derive_origin(request, trustProxy)).origin;

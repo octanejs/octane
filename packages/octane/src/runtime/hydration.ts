@@ -46,13 +46,8 @@ import type {
 	TrySlot,
 	RootContainer,
 } from './types.js';
-import {
-	HOST_BODY,
-	ELEMENT_DESCRIPTORS,
-	installHydrationDriver,
-	ROOT_RENDER_ROLLBACK,
-	FOR_SLOTS_USED,
-} from './drivers.js';
+import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
+import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED } from '../capability-flags.js';
 import { renderBlock } from './signal-owners.js';
 import {
 	QUEUE,

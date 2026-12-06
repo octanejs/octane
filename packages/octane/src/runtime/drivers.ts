@@ -217,6 +217,20 @@ import {
 	createHydrationSlots,
 } from './hydration.js';
 import { ROOT_SUSPENSE, installRootRollback, installRootSuspense } from '../rollback-flag.js';
+import {
+	COMMIT_WORK,
+	markCommitWork,
+	enableCatchArm,
+	markEffectEventUpdatesUsed,
+	markEffectEventActionsUsed,
+	markControlledSyncsUsed,
+	markMutationEffectsUsed,
+	markPassiveEffectsUsed,
+	enableDescriptorHosts,
+	markActivitySlotsUsed,
+	markRootSignalOptions,
+	markSignalBindingsEnabled,
+} from '../capability-flags.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -233,7 +247,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 export let RENDERER_REGION_OWNER_COUNT = 0;
 export function updateRendererRegionOwnerCount(delta: 1 | -1): void {
 	RENDERER_REGION_OWNER_COUNT += delta;
-	if (delta > 0) CATCH_ARM_ENABLED = true;
+	if (delta > 0) enableCatchArm();
 }
 
 // Every producer of commit-phase callbacks installs this before its first
@@ -242,9 +256,8 @@ export function updateRendererRegionOwnerCount(delta: 1 | -1): void {
 // attaches and detaches (Fragment refs queue one), and controlled forms. A
 // bundle with none never writes it, so a commit, and the capture that carries
 // its work, skips those phases.
-export let COMMIT_WORK = false;
 export function installCommitWork(): void {
-	COMMIT_WORK = true;
+	markCommitWork();
 	installCapture();
 }
 
@@ -258,15 +271,6 @@ export interface CaptureDriver {
 	discard(capture: OffscreenCapture | null): void;
 }
 export let CAPTURE_DRIVER: CaptureDriver | null = null;
-// Only non-root offscreen captures (Suspense/ErrorBoundary/Hydrate) populate
-// `capture.renderedBlocks`. Root-transaction captures learn rendered blocks
-// from JOURNAL_RENDER instead, so apps without boundaries fold out
-// `recordCapturedRender` and `invalidateRender`.
-export let NON_ROOT_CAPTURE = false;
-
-export function markNonRootCapture(): void {
-	NON_ROOT_CAPTURE = true;
-}
 
 export function installCapture(): void {
 	if (!CAPTURE_DRIVER) {
@@ -341,27 +345,6 @@ export let HOSTED_REF_DRIVER: HostedRefDriver | null = null;
 
 export function installHostedRefDriver(driver: HostedRefDriver): void {
 	HOSTED_REF_DRIVER ??= driver;
-}
-
-/** Set by ErrorBoundary, errorBlock, and tryBlock when given a catch arm. */
-export let CATCH_ARM_ENABLED = false;
-export function enableCatchArm(): void {
-	CATCH_ARM_ENABLED = true;
-}
-
-/** Set on first hook-queue fold so hook-free apps drop commitHookCells. */
-export let HOOK_CELLS_USED = false;
-export function enableHookCells(): void {
-	HOOK_CELLS_USED = true;
-}
-
-/** Set on first staged binding bag so static-template apps drop commitQueuedBag. */
-export let BAGS_STAGED = false;
-
-/** Set by non-effect, non-bag commit error producers (styles, presentation writes). */
-export let COMMIT_ERROR_REPORTED = false;
-export function markCommitErrorReported(): void {
-	COMMIT_ERROR_REPORTED = true;
 }
 
 // The root render journal. A root render updates its scopes' records in place
@@ -491,27 +474,10 @@ export function markRootRenderRollback(rolling: boolean): boolean {
 export let activityRefState: WeakMap<Element | FragmentInstance, ActivityRefState> | null = null;
 // Cells install their own commit drains so apps without these hooks can omit them.
 // Captured updates already passed cell creation and use the same live drains.
-export let EFFECT_EVENT_UPDATES_USED = false;
-export let EFFECT_EVENT_ACTIONS_USED = false;
 export function installEffectEventActions(): void {
-	EFFECT_EVENT_ACTIONS_USED = true;
+	markEffectEventActionsUsed();
 	installCommitWork();
 }
-// Installed once when the first portal mounts, so portal-free bundles drop
-// portal event owner resolution and path rebasing.
-export let PORTAL_EVENTS_USED = false;
-export function enablePortalEvents(): void {
-	PORTAL_EVENTS_USED = true;
-}
-// Installed once when the first capture handler is registered, so capture-free
-// form bundles drop _delegatedCapture and capture-delivery ownership checks.
-export let CAPTURE_EVENTS_USED = false;
-export function enableCaptureEvents(): void {
-	CAPTURE_EVENTS_USED = true;
-}
-// Installed once when autofocus, select syncs, or dev form checks are queued,
-// so text-input-only bundles drop hasControlledSyncs and drainControlledSyncs.
-export let CONTROLLED_SYNCS_USED = false;
 export let drainEffectEventUpdates: typeof drainQueuedEffectEventUpdates = noop;
 // Only effect hooks publish effect slots, so each phase family installs only
 // its own commit drains, keeping layout-only and passive-only apps separate.
@@ -522,19 +488,14 @@ export let drainDeferredPassiveUnmounts: typeof drainRegisteredPassiveUnmounts =
 export let schedulePassiveFlush: typeof scheduleRegisteredPassiveFlush = noop;
 // Only an effect slot queues effects, passive unmounts or a render's effect
 // retirement, and every scope.effectSlots comes from enqueueEffect.
-export let EFFECT_HOOKS = false;
-export let MUTATION_EFFECTS = false;
-export let PASSIVE_EFFECTS = false;
 export function installMutationEffectDrivers(): void {
-	EFFECT_HOOKS = true;
-	MUTATION_EFFECTS = true;
+	markMutationEffectsUsed();
 	installCommitWork();
 	drainMutationEffects = drainRegisteredMutationEffects;
 	runLayoutEffects = runRegisteredLayoutEffects;
 }
 export function installPassiveEffectDrivers(): void {
-	EFFECT_HOOKS = true;
-	PASSIVE_EFFECTS = true;
+	markPassiveEffectsUsed();
 	installCommitWork();
 	drainPassivePhase = drainRegisteredPassivePhase;
 	drainDeferredPassiveUnmounts = drainRegisteredPassiveUnmounts;
@@ -568,12 +529,6 @@ export let CONTROLLED_RESTORE_DRIVER: {
 	finish: typeof maybeFlushDiscrete;
 	restore: typeof restoreControlledStates;
 } | null = null;
-// Dynamic host prop paths (setHostProps / setAttribute / applyHostProps) can
-// arm the first controlled input inside a native listener after root capture.
-export let DYNAMIC_HOST_PROPS_USED = false;
-export function markDynamicHostPropsUsed(): void {
-	DYNAMIC_HOST_PROPS_USED = true;
-}
 // Install before queued work drains or a submit transition publishes pending status.
 // Keep the call targets stable after installation, including after rollback.
 export let drainControlledSyncs: typeof drainQueuedControlledSyncs = noop;
@@ -598,12 +553,6 @@ export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;
 export function installFormResetDriver(): void {
 	installTransitionFallRender();
 	FORM_RESET_DRIVER = flushFormResets;
-}
-/** Flips true forever on first warm — gates useMemo's ancestor walk so apps
- * that never warm never pay for it. */
-export let WARM_EVER = false;
-export function markWarmEver(): void {
-	WARM_EVER = true;
 }
 /** Installed when a warm plan registers so apps without warm plans drop recordRealWarmMemo. */
 export let WARM_RECORD: typeof recordRealWarmMemo | null = null;
@@ -694,7 +643,7 @@ export let HOST_PLACE_UPGRADED: typeof placeUpgradedList | null = null;
 export function enableHostDescriptors(): void {
 	// The public factories install on every call; later calls stay one check.
 	if (HOST_BODY) return;
-	DESCRIPTOR_HOSTS_USED = true;
+	enableDescriptorHosts();
 	HOST_BODY = hostElementBody;
 	HOST_RECONCILE = reconcileDeoptHost;
 	HOST_ADOPTS = adoptsPureHost;
@@ -704,29 +653,6 @@ export function enableHostDescriptors(): void {
 	HOST_PLACE_UPGRADED = placeUpgradedList;
 }
 
-/**
- * Element descriptors as renderable values. Every factory that builds one sets
- * this first (enableElementDescriptors), so the child slots and lists of a
- * bundle without one keep no descriptor dispatch: no component, Fragment or
- * keyed-element handling, and no descriptor list-item updates.
- */
-export let ELEMENT_DESCRIPTORS = false;
-/** @internal */
-export function enableElementDescriptors(): void {
-	ELEMENT_DESCRIPTORS = true;
-}
-/** Set by host descriptors (`enableHostDescriptors`) and dynamic string tags (`hostStringTagBody`). */
-export let DESCRIPTOR_HOSTS_USED = false;
-/** @internal */
-export function enableDescriptorHosts(): void {
-	DESCRIPTOR_HOSTS_USED = true;
-}
-/** Set by `@for`, keyed `mapSlot`, and portals so positional-only child lists drop LIS/reorder machinery. */
-export let KEYED_LISTS_USED = false;
-/** @internal */
-export function enableKeyedLists(): void {
-	KEYED_LISTS_USED = true;
-}
 // Only memo() marks a memo boundary, so it installs the bail that compares the
 // boundary's props, and applications without memo() skip that call per update.
 export let MEMO_BAIL: typeof tryMemoBail | null = null;
@@ -797,12 +723,6 @@ export function installPresentationHydrationDriver(): void {
 	};
 }
 
-/** Set by `<Hydrate>` when discarded server nodes must be tracked for intent replay. */
-export let HYDRATE_DISCARD_TRACKING = false;
-export function enableHydrateDiscardTracking(): void {
-	HYDRATE_DISCARD_TRACKING = true;
-}
-
 // Double-keyed feature hydration sub-drivers. `installHydrationDriver()` (only
 // reachable from hydration entry points) supplies each factory, while each
 // feature module calls `ensureHydration*()` behind its hydration guard:
@@ -851,53 +771,27 @@ export function ensureHydrationSlots(): HydrationSlots {
 	return (HYDRATION_SLOTS ??= HYDRATION_SLOTS_FACTORY!());
 }
 
-// Slot-kind presence flags written once when each slot kind is first created
-// (or installed for Activity), so teardown, subtree walks, and hydration drop
-// unused slot-kind branches. Portals reuse PORTAL_EVENTS_USED.
-export let FOR_SLOTS_USED = false;
-export function enableForSlots(): void {
-	FOR_SLOTS_USED = true;
-}
-export let CHILD_SLOTS_USED = false;
-export function enableChildSlots(): void {
-	CHILD_SLOTS_USED = true;
-}
-export let ACTIVITY_SLOTS_USED = false;
-
 // Only root entry points whose ABI permits options install these. Plain-option
 // entries (error callbacks / identifierPrefix only) install error handlers
 // without setting ROOT_SIGNAL_OPTIONS, so signal-free apps drop signal-owner
 // and presentation-lease machinery even when passing onUncaughtError/etc.
 export let ROOT_ERROR_HANDLERS: WeakMap<Block, RootErrorHandlers> | null = null;
 export let registerRootOptions: typeof registerEnabledRootErrorHandlers | null = null;
-export let ROOT_SIGNAL_OPTIONS = false;
-// Set by non-void root entry points (createRoot/hydrateRoot and their generic
-// option specializations) whose render targets may be non-function renderables
-// rather than statically proven void `@{}` components.
-export let GENERIC_ROOTS_USED = false;
-export function installGenericRoot(): void {
-	GENERIC_ROOTS_USED = true;
-}
 export function installRootErrorOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
 }
 export function installRootOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
-	ROOT_SIGNAL_OPTIONS = true;
+	markRootSignalOptions();
 }
 export let reportCaughtError: typeof registeredReportCaughtError = noop;
 export let reportUncaughtError: typeof registeredReportUncaughtError = () => false;
 export let publishInlineCaughtErrorReports: typeof registeredPublishInlineCaughtErrorReports = noop;
 
-// Potential bindings retain invocation identities before a late signal module
-// arrives. They do not create document/instance owners until a genuine facade or
-// handle enables the shared document capability.
-export let SIGNAL_BINDINGS_ENABLED = false;
-
 /** @internal Compiler/runtime module-signal capability version 1. */
 export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (abi !== 1) throw new TypeError(formatClientError(74));
-	SIGNAL_BINDINGS_ENABLED = true;
+	markSignalBindingsEnabled();
 	installCapture();
 	signalOwnerUse.active = true;
 	SIGNAL_CHILD = bindImplicitSignalChild;
@@ -1134,7 +1028,7 @@ export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: 
 	if (rare.eventRender === 0) rare.eventRender = 1;
 	let s = scope.hooks?.get(slot) as EffectEventCell | undefined;
 	if (s === undefined) {
-		EFFECT_EVENT_UPDATES_USED = true;
+		markEffectEventUpdatesUsed();
 		installCommitWork();
 		drainEffectEventUpdates = drainQueuedEffectEventUpdates;
 		s = { impl: fn, active: true };
@@ -1202,8 +1096,8 @@ export function noop(): void {}
 
 export function queueControlledCommit<T>(queue: T[], item: T): void {
 	if (drainControlledSyncs === noop) {
-		COMMIT_WORK = true;
-		CONTROLLED_SYNCS_USED = true;
+		markCommitWork();
+		markControlledSyncsUsed();
 		drainControlledSyncs = drainQueuedControlledSyncs;
 	}
 	queue.push(item);
@@ -1245,8 +1139,8 @@ function devFormLifetime(owner: Scope): { active: boolean } {
 
 export function queueDevFormCheck(queue: DevFormCheck[], el: Element, owner: Scope | null): void {
 	if (drainControlledSyncs === noop) {
-		COMMIT_WORK = true;
-		CONTROLLED_SYNCS_USED = true;
+		markCommitWork();
+		markControlledSyncsUsed();
 		drainControlledSyncs = drainQueuedControlledSyncs;
 	}
 	const check = { element: el, lifetime: owner === null ? null : devFormLifetime(owner) };
@@ -1302,7 +1196,7 @@ export function armControlledBase(el: Element): ControlledState {
 export let activityPortalCreated: ((block: Block) => void) | null = null;
 
 export function retainActivityTracking(): void {
-	ACTIVITY_SLOTS_USED = true;
+	markActivitySlotsUsed();
 	liveActivityCount++;
 	activityPortalCreated ??= registerActivityPortal;
 	activityRefCreated ??= registerActivityRef;
@@ -1349,6 +1243,8 @@ function registerEnabledRootErrorHandlers(root: Block, options: RootOptions | un
 		onRecoverableError,
 	});
 }
+
+export let BAGS_STAGED = false;
 
 /**
  * Record one binding the compiled template found changed, or any binding of a

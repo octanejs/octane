@@ -979,6 +979,7 @@ export function wrapSliceBoundary(
 						(ROOT_RENDER_TRANSACTION.aborted || ROOT_RENDER_TRANSACTION.holders !== null)
 					)
 						break;
+					if (boundaryWork.length !== 0 && checkSliceYield()) break;
 				}
 			} catch (error) {
 				threw = true;
@@ -1229,6 +1230,7 @@ export function resumePausedTransitions(
 				task();
 				flushSliceUnwind(paused.work);
 				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
+				if (paused.work.length !== 0 && checkSliceYield()) break;
 			}
 		} catch (err) {
 			const suspense = isSuspenseException(err);

@@ -47,7 +47,20 @@ export class ServerRoute {
 	constructor(options: ServerRouteOptions);
 }
 
-export type Route = RenderRoute | ServerRoute;
+/**
+ * Serves an octane/router route tree at `path` and every path below it. See
+ * {@link RouterRouteOptions}.
+ */
+export class RouterRoute {
+	readonly type: 'router';
+	path: string;
+	routes: string;
+	before: Middleware[];
+	readonly hydrate: 'full';
+	constructor(options: RouterRouteOptions);
+}
+
+export type Route = RenderRoute | RouterRoute | ServerRoute;
 
 export interface RouteMatch {
 	route: Route;
@@ -91,6 +104,27 @@ export interface RenderRouteOptions {
 	 * Defaults to `'full'`.
 	 */
 	hydrate?: RenderRouteHydration;
+}
+
+export interface RouterRouteOptions {
+	/**
+	 * The prefix the route tree serves: the route matches it and every path
+	 * below it, and more specific routes win. The tree's own paths are full
+	 * paths, prefix included.
+	 */
+	path: string;
+	/**
+	 * Project-root module ID (e.g. '/src/routes.ts') shared by the server and the
+	 * browser. Its default export is the octane/router route list, or router
+	 * options with `routes`, such as `boundary`, `notFound` and `singleFlight`.
+	 * app-core supplies `history`, `isServer`, `hydrate`, `buildId` and
+	 * `batchLoaders`.
+	 */
+	routes: string;
+	/** Middleware to run before rendering or handling a POST */
+	before?: Middleware[];
+	/** A router route always hydrates fully. */
+	hydrate?: 'full';
 }
 
 export interface ServerRouteOptions {

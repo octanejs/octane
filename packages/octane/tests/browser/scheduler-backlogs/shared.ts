@@ -8,7 +8,9 @@ export type Scenario =
 	| 'renderer'
 	| 'deferred'
 	| 'deferred-list'
-	| 'transition-list';
+	| 'transition-list'
+	| 'suspense-transition-list'
+	| 'activity-prerender';
 export const EXPECTED_INPUT = 'responsive input';
 const params = new URL(location.href).searchParams;
 export const scenario = params.get('scenario') as Scenario;
@@ -54,7 +56,9 @@ export function observe(value: number, producer = 0): void {
 		scenario !== 'actions' &&
 		scenario !== 'deferred' &&
 		scenario !== 'deferred-list' &&
-		scenario !== 'transition-list'
+		scenario !== 'transition-list' &&
+		scenario !== 'suspense-transition-list' &&
+		scenario !== 'activity-prerender'
 	)
 		burn(workMs);
 	else if (scenario === 'actions' && actionWorkMs) burn(actionWorkMs);

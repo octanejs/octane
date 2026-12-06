@@ -85,6 +85,30 @@ function validate_render_route(route) {
 }
 
 /**
+ * @param {unknown} route
+ * @returns {void}
+ */
+function validate_router_route(route) {
+	if (
+		!route ||
+		typeof route !== 'object' ||
+		/** @type {{ type?: unknown }} */ (route).type !== 'router'
+	) {
+		return;
+	}
+	const { routes, hydrate } = /** @type {{ routes?: unknown, hydrate?: unknown }} */ (route);
+	// The browser imports it too, by its project-root ID.
+	if (typeof routes !== 'string' || !routes.startsWith('/')) {
+		throw new Error(
+			"[octane] RouterRoute `routes` must be a project-root module ID (e.g. '/src/routes.ts').",
+		);
+	}
+	if (hydrate !== undefined && hydrate !== 'full') {
+		throw new Error("[octane] RouterRoute hydrates fully: `hydrate` can only be 'full'.");
+	}
+}
+
+/**
  * @param {unknown} rootBoundary
  * @returns {void}
  */
@@ -227,6 +251,7 @@ export function resolveOctaneConfig(raw, options = {}) {
 
 	for (const route of raw.router?.routes ?? []) {
 		validate_render_route(route);
+		validate_router_route(route);
 	}
 
 	validate_root_boundary(raw.rootBoundary);

@@ -312,6 +312,91 @@ export default defineConfig({
 	);
 }
 
+function writeRouterApp(root: string) {
+	write(
+		root,
+		'index.html',
+		`<!doctype html>
+<html>
+	<head><!--ssr-head--></head>
+	<body><div id="root"><!--ssr-body--></div></body>
+</html>
+`,
+	);
+	write(
+		root,
+		'src/routes.ts',
+		`import { redirect, route } from 'octane/router';
+import { Board, Home, Shell } from './views.tsrx';
+
+const fixture = globalThis as typeof globalThis & { __loaderCalls?: string[] };
+function ran(name: string) {
+	if (typeof window !== 'undefined') (fixture.__loaderCalls ??= []).push(name);
+}
+
+export default [
+	route('/', {
+		component: Shell,
+		children: [
+			route('/', {
+				loader: () => {
+					ran('home');
+					return 'Home';
+				},
+				head: () => ({ title: 'Home' }),
+				component: Home,
+			}),
+			route('board/$id', {
+				loader: ({ params }) => {
+					ran('board');
+					return 'Board ' + params.id;
+				},
+				component: Board,
+			}),
+			route('old', {
+				beforeLoad: () => {
+					throw redirect('/board/1');
+				},
+			}),
+		],
+	}),
+];
+`,
+	);
+	write(
+		root,
+		'src/views.tsrx',
+		`import { Link, Outlet, useLoaderData } from 'octane/router';
+
+export function Shell() @{
+	<div>
+		<Link id="to-board" to="/board/1" preload={false}>{'Board'}</Link>
+		<Outlet />
+	</div>
+}
+
+export function Home() @{
+	<h1 data-home="">{useLoaderData<string>()}</h1>
+}
+
+export function Board() @{
+	<h1 data-board="">{useLoaderData<string>()}</h1>
+}
+`,
+	);
+	write(
+		root,
+		'octane.config.ts',
+		`import { defineConfig, RouterRoute } from '@octanejs/rsbuild-plugin';
+
+export default defineConfig({
+	build: { outDir: 'build', minify: false },
+	router: { routes: [new RouterRoute({ path: '/', routes: '/src/routes.ts' })] },
+});
+`,
+	);
+}
+
 function writeClientOnlyRendererApp(root: string) {
 	write(
 		root,
@@ -909,6 +994,59 @@ document.querySelector('#root')!.textContent = typeof Counter;
 					() => (globalThis as { __fixtureDataRequests?: string[] }).__fixtureDataRequests,
 				),
 			).toBeUndefined();
+			expect(errors).toEqual([]);
+		} finally {
+			await page?.close();
+			await started.server.close();
+		}
+	}, 180_000);
+
+	it('serves a RouterRoute from the production handler and hydrates it in dev', async () => {
+		writeRouterApp(root);
+		await build(root, { plugins: [pluginOctane({ hmr: false })] });
+		const entry = pathToFileURL(join(root, 'build/server/entry.js'));
+		entry.searchParams.set('router-test', String(Date.now()));
+		const server = (await import(entry.href)) as {
+			handler: (request: Request) => Promise<Response>;
+		};
+		const response = await server.handler(new Request('http://example.test/'));
+		const html = await response.text();
+		expect(response.status).toBe(200);
+		expect(html).toContain('<title>Home</title>');
+		expect(html).toContain('id="__octane_seed:router"');
+		const moved = await server.handler(new Request('http://example.test/old'));
+		expect(moved.status).toBe(307);
+		expect(moved.headers.get('location')).toBe('http://example.test/board/1');
+
+		const instance = await createRsbuild({
+			cwd: root,
+			rsbuildConfig: {
+				plugins: [pluginOctane({ hmr: false })],
+				dev: { lazyCompilation: false },
+				mode: 'development',
+				server: { host: '127.0.0.1' },
+			} as any,
+		});
+		const started = await instance.startDevServer({ getPortSilently: true });
+		let page: import('playwright').Page | undefined;
+		try {
+			const browser = await getBrowser();
+			page = await browser.newPage();
+			const errors: string[] = [];
+			page.on('console', (message) => {
+				if (message.type() === 'error') errors.push(message.text());
+			});
+			page.on('pageerror', (error) => errors.push('pageerror: ' + String(error)));
+			const loaderCalls = () =>
+				page!.evaluate(() => (globalThis as { __loaderCalls?: string[] }).__loaderCalls);
+			await page.goto(`http://127.0.0.1:${started.port}/`, { waitUntil: 'networkidle' });
+			expect(await page.locator('[data-home]').textContent()).toBe('Home');
+			// Hydration was seeded: the browser ran no loader.
+			expect(await loaderCalls()).toBeUndefined();
+			// Hydrated, so the link navigates in place and runs only the board's loader.
+			await page.locator('#to-board').click();
+			await page.locator('[data-board]', { hasText: 'Board 1' }).waitFor({ timeout: 30_000 });
+			expect(await loaderCalls()).toEqual(['board']);
 			expect(errors).toEqual([]);
 		} finally {
 			await page?.close();

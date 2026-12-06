@@ -32,6 +32,8 @@
 // so no bundler's order can reach a binding before its declaration.
 
 export {} from './hydration-flag.js';
+export {} from './rollback-flag.js';
+export {} from './capability-flags.js';
 export {} from './hydrate-suspense-driver.js';
 export {} from './hydrate-capability-drivers.js';
 export {} from './render-slice.js';
