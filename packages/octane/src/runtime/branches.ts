@@ -35,8 +35,6 @@ import {
 	setReturnedOutputOwner,
 	LiteBlockImpl,
 	unmountBlock,
-	unmountScope,
-	unmountSlot,
 	registerSlot,
 	releaseLiteArm,
 } from './block.js';

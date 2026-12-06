@@ -1245,7 +1245,11 @@ export function rollbackTransitionJournal(
 					parentScope.slots[a] = undefined;
 					const slotsLen = Math.floor(b / 0x100000);
 					const childrenLen = b - slotsLen * 0x100000;
-					if (parentScope._slots !== null && parentScope._slots.length > slotsLen) {
+					if (
+						SLOTS_REGISTERED &&
+						parentScope._slots !== null &&
+						parentScope._slots.length > slotsLen
+					) {
 						for (let k = parentScope._slots.length - 1; k >= slotsLen; k--)
 							unmountSlot(parentScope._slots[k], false);
 						parentScope._slots.length = slotsLen;
