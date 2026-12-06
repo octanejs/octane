@@ -487,6 +487,57 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(server.calls).toHaveLength(1);
 	});
 
+	it.each(['before', 'after'])(
+		'shows a cursor refresh answered %s the owner confirms the resumed tab',
+		async (when) => {
+			const server = catalog();
+			const store = tabs(server.transport, 1)[0]!;
+			const input = { q: 'fern' };
+			const list = pages(store, search, input, byCursor);
+			let shown = list.getSnapshot();
+			list.subscribe(() => (shown = list.getSnapshot()));
+			(await server.call(0)).finish(shelf(['Fern Atlas']));
+			await loaded(list);
+
+			const refresh = list.refresh();
+			const request = await server.call(1);
+			const reply = store.prefetch(search, input);
+			document.dispatchEvent(new Event('freeze'));
+			if (when === 'before') {
+				request.finish(shelf(['Bracken']));
+				await reply;
+			}
+			document.dispatchEvent(new Event('resume'));
+			await loaded(store.read(search, input));
+			if (when === 'after') request.finish(shelf(['Bracken']));
+			await refresh;
+			expect(shown.value).toEqual(shelf(['Bracken']).books);
+			expect(shown).toMatchObject({ refreshing: false, more: false, error: undefined });
+			expect(server.calls).toHaveLength(2);
+		},
+	);
+
+	it('releases a detached cursor refresh when the frozen tab closes without confirmation', async () => {
+		const server = catalog();
+		const store = tabs(server.transport, 1)[0]!;
+		const input = { q: 'fern' };
+		const list = pages(store, lookup, input, byCursor);
+		const stop = list.subscribe(() => {});
+		(await server.call(0)).finish(shelf(['Fern Atlas']));
+		await loaded(list);
+		stop();
+
+		const refresh = list.refresh();
+		const request = await server.call(1);
+		const reply = store.prefetch(lookup, input);
+		document.dispatchEvent(new Event('freeze'));
+		request.finish(shelf(['Bracken']));
+		await reply;
+		await store.dispose();
+		await refresh;
+		expect(list.getSnapshot()).toMatchObject({ status: 'pending', value: undefined });
+	});
+
 	it('keeps the owner’s request while one tab waits on it, and stops it when the last lets go', async () => {
 		const server = catalog();
 		const [first, second] = tabs(server.transport, 2);
