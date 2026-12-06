@@ -2387,6 +2387,7 @@ export function scheduleTransitionTask(): void {
 	const id = (transitionTask = ++transitionTaskIds);
 	postHostTask(() => {
 		if (transitionTask !== id) return;
+		transitionTask = 0;
 		TRANSITION_TASK_ACTIVE = true;
 		try {
 			if (
