@@ -6,6 +6,7 @@
 export {} from './child-slots.js';
 import { hydrating } from '../hydration-flag.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
+import { BRANCH_SLOTS_USED, enableBranchSlots } from '../capability-flags.js';
 import { __profileCount, ProfileCounter, __profileArm } from '../profiling.js';
 import { BINDING_OPEN_PREFIX } from '../dom-binding-protocol.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
@@ -143,52 +144,61 @@ export function markerlessBranchRoots(
 	after: Node | null,
 	end?: Node | null,
 ): number {
-	let roots = 0;
-	const slots = scope._slots;
-	if (slots !== null) {
-		// Nested template directives have distinct anchors. Appended component
-		// children can share null anchors, so also check their owning host.
-		for (let i = 0; i < slots.length; i++) {
-			const slot = slots[i];
-			if (
-				slot.anchor === after &&
-				(slot.__kind === 'ifBlockSlot' ||
-					slot.__kind === 'switchBlockSlot' ||
-					(slot.__kind === 'componentSlotSlot' && slot.block?.parentNode === domParent))
-			) {
-				roots++;
-				if (end !== undefined) {
-					journalRootProperty(slot, 'anchor', slot.anchor);
-					slot.anchor = end;
-					// A single-root call that has not rendered its root yet inserts
-					// before its Block's end, which is the same anchor.
-					const block = slot.block;
-					if (block != null && block.endMarker === after) {
+	// Nested helper keeps the exported declaration non-self-recursive so
+	// reference-counting minifiers drop it when BRANCH_SLOTS_USED folds false.
+	const walk = (current: Scope): number => {
+		let roots = 0;
+		const slots = current._slots;
+		if (slots !== null) {
+			// Nested template directives have distinct anchors. Appended component
+			// children can share null anchors, so also check their owning host.
+			for (let i = 0; i < slots.length; i++) {
+				const slot = slots[i];
+				if (
+					slot.anchor === after &&
+					(slot.__kind === 'ifBlockSlot' ||
+						slot.__kind === 'switchBlockSlot' ||
+						(slot.__kind === 'componentSlotSlot' && slot.block?.parentNode === domParent))
+				) {
+					roots++;
+					if (end !== undefined) {
+						journalRootProperty(slot, 'anchor', slot.anchor);
+						slot.anchor = end;
+						// A single-root call that has not rendered its root yet inserts
+						// before its Block's end, which is the same anchor.
+						const block = slot.block;
+						if (block != null && block.endMarker === after) {
+							journalRootProperty(block, 'endMarker', block.endMarker);
+							block.endMarker = end;
+						}
+					}
+				}
+			}
+		}
+		// Lite components retain their insertion context and may themselves contain
+		// empty root slots. Nested host children have a different parent, even when
+		// both insertion anchors are null, and must keep that host's context.
+		const children = current.children;
+		if (children !== null) {
+			for (let i = 0; i < children.length; i++) {
+				const child = children[i].scope;
+				const block = child.block;
+				if (
+					block !== current.block &&
+					block.parentNode === domParent &&
+					block.endMarker === after
+				) {
+					roots += walk(child) || 1;
+					if (end !== undefined) {
 						journalRootProperty(block, 'endMarker', block.endMarker);
 						block.endMarker = end;
 					}
 				}
 			}
 		}
-	}
-	// Lite components retain their insertion context and may themselves contain
-	// empty root slots. Nested host children have a different parent, even when
-	// both insertion anchors are null, and must keep that host's context.
-	const children = scope.children;
-	if (children !== null) {
-		for (let i = 0; i < children.length; i++) {
-			const child = children[i].scope;
-			const block = child.block;
-			if (block !== scope.block && block.parentNode === domParent && block.endMarker === after) {
-				roots += markerlessBranchRoots(child, domParent, after, end) || 1;
-				if (end !== undefined) {
-					journalRootProperty(block, 'endMarker', block.endMarker);
-					block.endMarker = end;
-				}
-			}
-		}
-	}
-	return roots;
+		return roots;
+	};
+	return walk(scope);
 }
 
 /**
@@ -1197,6 +1207,7 @@ export function ifBlock(
 			start = open;
 			end = hydration!.close(open);
 		}
+		if (!BRANCH_SLOTS_USED) enableBranchSlots();
 		state = {
 			__kind: 'ifBlockSlot',
 			anchor: anchor ?? null,
@@ -1304,6 +1315,7 @@ export function switchBlock(
 			start = open;
 			end = hydration!.close(open);
 		}
+		if (!BRANCH_SLOTS_USED) enableBranchSlots();
 		state = {
 			__kind: 'switchBlockSlot',
 			anchor: anchor ?? null,

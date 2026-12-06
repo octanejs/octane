@@ -18,7 +18,13 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 } from './drivers.js';
-import { COMMIT_WORK, SIGNAL_BINDINGS_ENABLED, ROOT_SIGNAL_OPTIONS } from '../capability-flags.js';
+import {
+	COMMIT_WORK,
+	SIGNAL_BINDINGS_ENABLED,
+	ROOT_SIGNAL_OPTIONS,
+	SIGNAL_RETRY_OWNERS_RETAINED,
+	markSignalRetryOwnersRetained,
+} from '../capability-flags.js';
 import { hydrating } from '../hydration-flag.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { __normalizeBindingStyle } from '../dom-binding-styles.js';
@@ -149,14 +155,10 @@ export interface SignalRetryNode {
 // A replacement renders before the live slot may publish it. Only signal-owned
 // WIPs need this prospective location; the weak metadata never owns their life.
 export const SIGNAL_RETRY_LOCATIONS = /* @__PURE__ */ new WeakMap<Scope, SignalRetryLocation>();
-// Set once any attempt has retained an owner for its retry. Until then no scope
-// can claim one, so owner resolution skips the boundary walk.
-let SIGNAL_RETRY_OWNERS_RETAINED = false;
-
 function signalRetryOwners(holder: {
 	retrySignalOwners?: SignalRetryOwners | undefined;
 }): SignalRetryOwners {
-	SIGNAL_RETRY_OWNERS_RETAINED = true;
+	if (!SIGNAL_RETRY_OWNERS_RETAINED) markSignalRetryOwnersRetained();
 	return (holder.retrySignalOwners ??= { paths: {}, owners: new Set() });
 }
 

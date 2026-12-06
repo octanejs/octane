@@ -45,7 +45,8 @@ import {
 	runWithBlockSignalOwner,
 	type NativeStyleBinding,
 } from './signal-owners.js';
-import { queueOwnRefDetach, FRAGMENT_REFS } from './refs.js';
+import { queueOwnRefDetach } from './refs.js';
+import { FRAGMENT_REFS, DANGER_HTML_EVER_ACTIVE } from '../capability-flags.js';
 import { journalUndo, journalRootProperty, activeFragments, scheduleRender } from './engine.js';
 import { registerHookCleanup } from './hooks.js';
 import { CURSOR, type HydrationCapability } from './hydration.js';
@@ -1534,7 +1535,11 @@ function bindSignalChildWith(
 	// primitive then does nothing, as childTextHoleUpdate's raw-value guard does,
 	// without a DOM read. Raw HTML still claims the host first.
 	const textToken = onlyChild && previous != null && typeof previous !== 'object';
-	if (textToken && previous === value && !dangerouslySetInnerHTMLOwnsChild(domParent, value))
+	if (
+		textToken &&
+		previous === value &&
+		!(DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value))
+	)
 		return value;
 	const prior =
 		typeof previous === 'object' &&
@@ -1570,7 +1575,7 @@ function bindSignalChildWith(
 				state!.hostNode === null &&
 				state!.portal === null &&
 				state!.implicitSignal === undefined &&
-				!dangerouslySetInnerHTMLOwnsChild(domParent, value)
+				!(DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value))
 			) {
 				if (previous !== value) setRenderText(node, value === true ? '' : value);
 				return value;

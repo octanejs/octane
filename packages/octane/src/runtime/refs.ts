@@ -31,7 +31,7 @@ import {
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
-import { markNonRootCapture } from '../capability-flags.js';
+import { markNonRootCapture, FRAGMENT_REFS, enableFragmentRefs } from '../capability-flags.js';
 import {
 	journalRootProperty,
 	refAttachQueue,
@@ -487,11 +487,6 @@ export const applyRefValue = function applyRefValue(
 // resolution later.
 // ─────────────────────────────────────────────────────────────────────────────
 
-// A portal's range can belong to a Fragment ref only once an instance exists,
-// so portals register Fragment owners only after the first one, and bundles
-// without Fragment refs omit that registration.
-export let FRAGMENT_REFS = false;
-
 /** Fragment ref forms (fragment-refs parity): callback, object, or arrays. */
 export type FragmentRefValue =
 	| ((instance: FragmentInstance | null) => void | (() => void))
@@ -560,7 +555,7 @@ export class FragmentInstance {
 			this._children.add(child);
 			this._attachChild(child);
 		}
-		FRAGMENT_REFS = true;
+		if (!FRAGMENT_REFS) enableFragmentRefs();
 		activeFragments.add(this);
 	}
 

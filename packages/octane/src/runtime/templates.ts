@@ -6,6 +6,7 @@
 import { queueFrontier, usesFrontier, DETACHED_ROOT, BINDING_BAG_ARITY } from './commit.js';
 import { hydrating } from '../hydration-flag.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
+import { OPAQUE_TEMPLATES, markOpaqueTemplates } from '../capability-flags.js';
 import { HYDRATION_END } from '../constants.js';
 import { describeTextareaChild, textareaChildText } from '../shared-value-helpers.js';
 import { formatClientError } from '../error-codes.client.generated.js';
@@ -243,10 +244,9 @@ function parseTemplate(html: string, ns: 0 | 1 | 2, frag: number): Node {
 // Only a compiled module with an opaque template installs the destination
 // lookup below (enableOpaqueTemplates), so a bundle whose templates all name
 // their namespace keeps none of it.
-let OPAQUE_TEMPLATES = false;
 /** @internal */
 export function enableOpaqueTemplates(): void {
-	OPAQUE_TEMPLATES = true;
+	if (!OPAQUE_TEMPLATES) markOpaqueTemplates();
 }
 
 /* @__NO_SIDE_EFFECTS__ */

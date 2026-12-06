@@ -48,6 +48,7 @@ import {
 	enableChildSlots,
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
+	FRAGMENT_USED,
 } from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -110,7 +111,6 @@ import {
 	enableOrderedInputProps,
 } from './host-props.js';
 import {
-	FRAGMENT_USED,
 	activityDescriptorDispatch,
 	ELEMENTS_MISSING_LIST_KEY,
 	SCOPED_CHILDREN_RESOLVER,
@@ -221,7 +221,7 @@ export function warnMissingListKey(owner: Block | null): void {
 function ownListKey(item: any, warnMissing: boolean): any {
 	if (item == null) return null;
 	const kind = item.$$kind;
-	if (kind !== ELEMENT_TAG && kind !== PORTAL_TAG) return null;
+	if (!(ELEMENT_DESCRIPTORS && kind === ELEMENT_TAG) && kind !== PORTAL_TAG) return null;
 	const key = item.key;
 	// React parity: unkeyed array children fall back to the index, with a deduplicated
 	// dev warning. Only ELEMENTS need keys: empty slots, primitives, and nested
@@ -1000,7 +1000,7 @@ export function reconcileDeoptNode(prev: Node | null, value: any, ownerBlock: Bl
 		const s = String(value);
 		if (prev !== null && prev.nodeType === 3 /* Text */) {
 			const hydration = hydrating ? CURSOR : null;
-			if (hydration !== null) {
+			if (hydrating && hydration !== null) {
 				return ensureHydrationOptionalDom().htextSwap(hydration, prev, s);
 			}
 			if (usesFrontier(ownerBlock, prev)) queueDeoptText(prev as Text, s);
@@ -1126,7 +1126,7 @@ function reconcileDeoptChildren(
 			(firstChild as any).$$portalEnd == null
 		) {
 			const hydration = hydrating ? CURSOR : null;
-			if (hydration !== null) {
+			if (hydrating && hydration !== null) {
 				ensureHydrationOptionalDom().htextSwap(hydration, firstChild, String(children));
 			} else if (defer) {
 				queueDeoptText(firstChild as Text, String(children));
@@ -1650,7 +1650,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		// pair is the server's one range for the item, which mountItem adopted
 		// and the slot's first render claims (lentSlot). Above a passthrough
 		// owner the item's pair is the client's (mountPassthroughListItem).
-		const lent = hydration !== null && stale === null && !hydration.passthroughRanges;
+		const lent = hydrating && hydration !== null && stale === null && !hydration.passthroughRanges;
 		if (
 			(hydration === null || lent) &&
 			scope.slots[0] === undefined &&
@@ -1684,7 +1684,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 			if (lent) hydration!.lentSlot = borrowed;
 			scope.slots[0] = borrowed;
 			registerSlot(scope, borrowed);
-		} else if (transfer !== null && transfer.parentNode !== null) {
+		} else if (DESCRIPTOR_HOSTS_USED && transfer !== null && transfer.parentNode !== null) {
 			// The borrowed-slot preconditions didn't hold (no marker pair) — the
 			// transfer has no receiving slot; fall back to the old teardown.
 			if (DEOPT_REF_DETACH) DEOPT_REF_DETACH(transfer, null);
@@ -1712,7 +1712,7 @@ export function deoptItemBody(item: any, scope: Scope): void {
 	// render under hydration it's instead the server node in the item range (adopt it).
 	const endM = itemEnd;
 	let prev = block.deoptNode;
-	if (prev === null && hydration !== null) {
+	if (hydrating && prev === null && hydration !== null) {
 		const startM = itemStart;
 		prev = startM != null ? getNextSibling(startM) : null;
 		if (prev === endM) prev = null; // empty item range → nothing to adopt
@@ -1770,13 +1770,15 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		// The keyed list's own commit entry, which runs first, still moves or
 		// removes the item by the node it shows now. (A non-host new value never
 		// reaches here self-marked — the promotion above minted a pair first.)
-		if (landing !== null && itemStart === prev) {
-			setSlotBound(landing, block, prev, prev, node, node);
-		} else if (prev !== null && itemStart === prev) {
-			journalRootProperty(block, 'startMarker', block.startMarker);
-			journalRootProperty(block, 'endMarker', block.endMarker);
-			block.startMarker = node;
-			block.endMarker = node;
+		if (DESCRIPTOR_HOSTS_USED) {
+			if (landing !== null && itemStart === prev) {
+				setSlotBound(landing, block, prev, prev, node, node);
+			} else if (prev !== null && itemStart === prev) {
+				journalRootProperty(block, 'startMarker', block.startMarker);
+				journalRootProperty(block, 'endMarker', block.endMarker);
+				block.startMarker = node;
+				block.endMarker = node;
+			}
 		}
 	}
 	block.deoptNode = node;
@@ -2512,7 +2514,7 @@ export function renderPreparedChildList(
 		// hydrateNode chain) the de-opt list is about to adopt. The pure-host →
 		// blocks upgrade adopts the SAME way (the element's raw children ARE the
 		// incoming items), so it must not sweep either.
-		if (hydration === null && !upgradeArmed) clearChildContent(state);
+		if (hydration === null && !(DESCRIPTOR_HOSTS_USED && upgradeArmed)) clearChildContent(state);
 		// A text-mode sole-child write wiped the host wholesale and took the
 		// minted markers with it. Anchoring the new list on those detached
 		// comments would insert into a null parent — drop them and re-mint.
@@ -2551,7 +2553,7 @@ export function renderPreparedChildList(
 			// render places the list's markers in the server DOM at commit, also where
 			// it builds the list with adoption suspended; a committed host's new list
 			// builds off-document, and its commit appends it.
-			if (upgradeArmed) {
+			if (DESCRIPTOR_HOSTS_USED && upgradeArmed) {
 				// placeUpgradedList puts it at the host's end.
 			} else if (hydrating && (hydration !== null || domParent.isConnected))
 				placeAtCommit(domParent, state.end, anchor);
@@ -2564,7 +2566,7 @@ export function renderPreparedChildList(
 			state.start = document.createComment('');
 			const cursor = passthroughList ? hydration!.node : null;
 			const before = cursor !== null && cursor.parentNode === domParent ? cursor : state.end;
-			if (upgradeArmed) {
+			if (DESCRIPTOR_HOSTS_USED && upgradeArmed) {
 				// placeUpgradedList puts it before the host's first row.
 			} else if (hydrating && (hydration !== null || domParent.isConnected))
 				placeAtCommit(domParent, state.start, before);
@@ -2601,7 +2603,7 @@ export function renderPreparedChildList(
 			next: null,
 		};
 		// Only a host descriptor's Block upgrades its raw children (childSlot).
-		if (upgradeArmed && HOST_ADOPT_QUEUE)
+		if (DESCRIPTOR_HOSTS_USED && upgradeArmed && HOST_ADOPT_QUEUE)
 			state.forSlot.adopt = HOST_ADOPT_QUEUE(upgradeChildren, getFirstChild(domParent));
 	}
 	const { items, keys } = preparedList;

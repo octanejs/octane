@@ -45,6 +45,7 @@ import {
 	SIGNAL_BINDINGS_ENABLED,
 	PORTAL_EVENTS_USED,
 	enableCaptureEvents,
+	SIGNAL_EVENT_OWNERS_RECORDED,
 } from '../capability-flags.js';
 import {
 	inFlush,
@@ -65,7 +66,7 @@ import {
 	fireEventSlot,
 	closeNativeEventBatch,
 } from './render.js';
-import { SIGNAL_EVENT_OWNERS_RECORDED, setEventHandler } from './hydration-presentation.js';
+import { setEventHandler } from './hydration-presentation.js';
 import { isHtmlCustomElement } from './host-props.js';
 import { JOURNAL_PROP, journalObjectOnce } from './commit.js';
 import { getNextSibling, seedExpando, initDomOperations } from './templates.js';

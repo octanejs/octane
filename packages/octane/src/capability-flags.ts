@@ -132,3 +132,48 @@ export let SIGNAL_BINDINGS_ENABLED = false;
 export function markSignalBindingsEnabled(): void {
 	SIGNAL_BINDINGS_ENABLED = true;
 }
+
+export let FRAGMENT_USED = false;
+export function markFragmentUsed(): void {
+	FRAGMENT_USED = true;
+}
+
+export let STORE_SYNC_ENABLED = false;
+export function markStoreSyncEnabled(): void {
+	STORE_SYNC_ENABLED = true;
+}
+
+export let FRAGMENT_REFS = false;
+export function enableFragmentRefs(): void {
+	FRAGMENT_REFS = true;
+}
+
+export let DANGER_HTML_EVER_ACTIVE = false;
+export function markDangerHtmlEverActive(): void {
+	DANGER_HTML_EVER_ACTIVE = true;
+}
+
+export let OPAQUE_TEMPLATES = false;
+export function markOpaqueTemplates(): void {
+	OPAQUE_TEMPLATES = true;
+}
+
+export let SIGNAL_RETRY_OWNERS_RETAINED = false;
+export function markSignalRetryOwnersRetained(): void {
+	SIGNAL_RETRY_OWNERS_RETAINED = true;
+}
+
+export let SIGNAL_EVENT_OWNERS_RECORDED = false;
+export function markSignalEventOwnersRecorded(): void {
+	SIGNAL_EVENT_OWNERS_RECORDED = true;
+}
+
+export let BRANCH_SLOTS_USED = false;
+export function enableBranchSlots(): void {
+	BRANCH_SLOTS_USED = true;
+}
+
+export let CONTEXT_USED = false;
+export function markContextUsed(): void {
+	CONTEXT_USED = true;
+}
