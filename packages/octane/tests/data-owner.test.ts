@@ -1751,6 +1751,61 @@ describe('octane/data in a SharedWorker', () => {
 		expect(earlier.heard.some((data) => typeof data === 'string')).toBe(false);
 	});
 
+	it.each(['reply', 'rejection'])('keeps a delayed write %s within its grant', async (end) => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const owner = createDataOwner({
+			fence: 'explicit',
+			transport: async (request) => {
+				if (request.operationId === 'first') {
+					await gate;
+					if (end === 'rejection') throw new Error('offline');
+				}
+				return { ok: true, value: true };
+			},
+		});
+		const tab = () => {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			closers.push(() => (channel.port1.close(), channel.port2.close()));
+			const messages: { t: string; id?: number; op?: string }[] = [];
+			channel.port2.onmessage = ({ data }) => messages.push(data);
+			return { port: channel.port2, messages };
+		};
+		const writer = tab();
+		const peer = tab();
+		const activate = async () => {
+			await owner.activate('ada');
+			for (const { port, messages } of [writer, peer]) {
+				messages.length = 0;
+				port.postMessage({ t: 'hello', account: 'ada', identity: contractIdentity(contracts) });
+			}
+			await vi.waitFor(() => {
+				for (const { messages } of [writer, peer]) expect(messages).toContainEqual({ t: 'live' });
+			});
+		};
+		const send = (id: number, operationId: string) =>
+			writer.port.postMessage({
+				t: 'request',
+				id,
+				request: { kind: 'write', name: setDone.name, input: { id: 'a', done: true }, operationId },
+			});
+		await activate();
+		send(1, 'first');
+		await vi.waitFor(() =>
+			expect(peer.messages).toContainEqual(expect.objectContaining({ t: 'write', op: 'first' })),
+		);
+		await activate();
+		release();
+		send(2, 'second');
+		await vi.waitFor(() => {
+			expect(writer.messages).toContainEqual(expect.objectContaining({ t: 'reply', id: 2 }));
+			expect(peer.messages).toContainEqual(expect.objectContaining({ t: 'outcome', op: 'second' }));
+		});
+		expect(writer.messages.some((message) => message.id === 1)).toBe(false);
+		expect(peer.messages.some((message) => message.op === 'first')).toBe(false);
+	});
+
 	it('does not restore a delayed prior-grant commit into a new same-account grant', async () => {
 		const oldServer = createServer();
 		oldServer.rows[0]!.title = 'old grant';
