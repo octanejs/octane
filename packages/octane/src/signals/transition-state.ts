@@ -57,9 +57,13 @@ export interface GraphBridge {
 	isDeclarationView: ((node: unknown) => boolean) | undefined;
 }
 
+/** Set by registerPendingHost so bundles without transitions fold pending.ts and graphBridge away. */
+export let pendingHostRegistered = false;
 export let graphBridge: GraphBridge;
-export function registerGraphBridge(graph: GraphBridge): void {
-	graphBridge = graph;
+let graphBridgeFactory: (() => GraphBridge) | null = null;
+export function registerGraphBridge(create: () => GraphBridge): void {
+	graphBridgeFactory ??= create;
+	if (pendingHostRegistered && graphBridge === undefined) graphBridge = create();
 }
 
 /**
@@ -125,18 +129,18 @@ export interface PendingSignals {
 export let pendingSignals: PendingSignals | null = null;
 /** pendingSignals while any node is pending: reads consult it only then. */
 export let pendingWorld: PendingSignals | null = null;
-/** Set by registerPendingHost so bundles without transitions fold createPendingSignals away. */
-export let pendingHostRegistered = false;
 let implementationFactory: (() => PendingSignals) | null = null;
 let implementation: PendingSignals | null = null;
 let host: PendingHost | null = null;
 
 // Signals can load before or after the renderer's first transition. Deferring
-// `createPendingSignals()` behind a factory guarded by `pendingHostRegistered`
-// lets single-bundle builds without transitions drop pending.ts completely,
-// while multi-chunk and esbuild builds still activate whichever side loads second.
+// `createPendingSignals()` and `graphBridge` behind factories guarded by
+// `pendingHostRegistered` lets single-bundle builds without transitions drop
+// pending.ts and transition-only graph bridge operations completely, while
+// multi-chunk and esbuild builds still activate whichever side loads second.
 function activate(): void {
 	if (!implementationFactory || !host) return;
+	if (graphBridge === undefined && graphBridgeFactory !== null) graphBridge = graphBridgeFactory();
 	const impl = (implementation ??= implementationFactory());
 	impl.host = host;
 	pendingSignals = impl;

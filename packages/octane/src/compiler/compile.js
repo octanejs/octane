@@ -3919,6 +3919,53 @@ function closeCalculationReads(
 	return renderReadNames;
 }
 
+function isNativeReadFreeExpr(node) {
+	const expr = unwrapTsExpr(node);
+	if (!expr || expr.type === 'SpreadElement') return false;
+	if (
+		expr.type === 'Literal' ||
+		expr.type === 'Identifier' ||
+		expr.type === 'ArrowFunctionExpression' ||
+		expr.type === 'FunctionExpression'
+	) {
+		return true;
+	}
+	if (expr.type === 'UnaryExpression') {
+		if (expr.operator === 'void' || expr.operator === '!' || expr.operator === 'typeof') {
+			return isNativeReadFreeExpr(expr.argument);
+		}
+		if (expr.operator === '+' || expr.operator === '-' || expr.operator === '~') {
+			return unwrapTsExpr(expr.argument)?.type === 'Literal';
+		}
+		return false;
+	}
+	if (expr.type === 'ArrayExpression') {
+		return (expr.elements || []).every((el) => el === null || isNativeReadFreeExpr(el));
+	}
+	if (expr.type === 'ObjectExpression') {
+		return (expr.properties || []).every(
+			(prop) =>
+				prop.type === 'Property' &&
+				prop.kind === 'init' &&
+				!prop.computed &&
+				isNativeReadFreeExpr(prop.value),
+		);
+	}
+	return false;
+}
+
+// Lowered pure signal declarations (`__signalAt`, `__derivedAt`, `__queryAt`
+// marked `__octanePure` by signal-declarations.js) allocate descriptors without
+// reading any signal when their arguments themselves perform no reads.
+function isNativeReadFreeAutoCalculation(expr) {
+	const node = unwrapTsExpr(expr);
+	return (
+		node?.type === 'CallExpression' &&
+		node.__octanePure === true &&
+		(node.arguments || []).every((arg) => isNativeReadFreeExpr(arg))
+	);
+}
+
 function rewriteAutoCalculation(
 	stmt,
 	componentLocals,
@@ -3944,6 +3991,7 @@ function rewriteAutoCalculation(
 				requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
 			)
 		: deps.map((n) => b.id(n));
+	const nativeReadFree = ctx.nativeReads && isNativeReadFreeAutoCalculation(init);
 	return {
 		...stmt,
 		declarations: [
@@ -3955,6 +4003,7 @@ function rewriteAutoCalculation(
 							...b.id('useMemo'),
 							_octaneGenerated: true,
 							...(ctx.nativeReads ? { _octaneNativeAutoCalculation: true } : null),
+							...(nativeReadFree ? { _octaneNativeReadFree: true } : null),
 							...(immutableProjection === null
 								? null
 								: { _octaneImmutableArrayFilter: immutableProjection }),
@@ -4323,6 +4372,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 	const expression = call.arguments[0].body;
 	const dependencies = call.arguments[1].elements;
 	const immutable = call.callee._octaneImmutableArrayFilter;
+	const readFree = call.callee._octaneNativeReadFree === true;
 	const immutableGuard = () =>
 		b.call(
 			requireRuntimeForContext(ctx, 'compilerCacheImmutableArrayFilter'),
@@ -4345,7 +4395,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		);
 		const deps = b.array(dependencies);
 		const init = b.call(
-			requireRuntimeForContext(ctx, 'nativePuMemo'),
+			requireRuntimeForContext(ctx, readFree ? 'useMemo' : 'nativePuMemo'),
 			b.arrow([], withoutInferredMemoName(expression)),
 			immutable === undefined ? deps : b.conditional(immutableGuard(), deps, b.void0),
 			b.id(rawSlot),
@@ -4359,24 +4409,21 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 	const depDeclarations = dependencies.map((dependency, index) =>
 		b.const(depNames[index], dependency),
 	);
-	const capture = captureNativeReadWitness(
-		[b.stmt(b.assignment('=', result, withoutInferredMemoName(expression)))],
-		nativeReadNames(ctx),
-	);
-	const validate = requireRuntimeForContext(ctx, 'validateNativeReadWitness');
-	const replay = requireRuntimeForContext(ctx, 'replayNativeReadWitness');
+	const assignResult = [b.stmt(b.assignment('=', result, withoutInferredMemoName(expression)))];
+	const capture = readFree ? null : captureNativeReadWitness(assignResult, nativeReadNames(ctx));
+	const computeStatements = capture === null ? assignResult : capture.statements;
+	const validate = readFree ? null : requireRuntimeForContext(ctx, 'validateNativeReadWitness');
+	const replay = readFree ? null : requireRuntimeForContext(ctx, 'replayNativeReadWitness');
 	const rebuilt = { ...statement, declarations: [{ ...declaration, init: result }] };
 	let region;
 	if (scoped) {
-		const cell = allocAutoMemoCell(ctx, dependencies.length + 2);
+		const cell = allocAutoMemoCell(ctx, dependencies.length + (readFree ? 1 : 2));
 		const cache = ctx.currentAutoMemoCacheName;
 		const at = (index) => b.member(b.id(cache), b.literal(index), true);
-		const witness = at(cell.base + dependencies.length);
-		const value = at(cell.base + dependencies.length + 1);
-		const misses = [
-			b.binary('!==', at(cell.init), b.literal(true)),
-			b.unary('!', b.call(validate, witness)),
-		];
+		const witness = readFree ? null : at(cell.base + dependencies.length);
+		const value = at(cell.base + dependencies.length + (readFree ? 0 : 1));
+		const misses = [b.binary('!==', at(cell.init), b.literal(true))];
+		if (validate !== null) misses.push(b.unary('!', b.call(validate, witness)));
 		for (let index = 0; index < depNames.length; index++)
 			misses.push(b.unary('!', hkObjectIs(ctx, at(cell.base + index), b.id(depNames[index]))));
 		if (immutable !== undefined) misses.push(b.unary('!', immutableGuard()));
@@ -4385,7 +4432,7 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 			b.if(
 				orChain(misses),
 				b.block([
-					...capture.statements,
+					...computeStatements,
 					b.if(
 						b.binary('===', b.id(cache), b.id(ctx.currentAutoMemoCommittedName)),
 						b.stmt(b.assignment('=', b.id(cache), b.call(b.member(b.id(cache), 'slice')))),
@@ -4394,11 +4441,14 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 					...depNames.map((name, index) =>
 						b.stmt(b.assignment('=', at(cell.base + index), b.id(name))),
 					),
-					b.stmt(b.assignment('=', witness, capture.witness)),
+					...(capture === null ? [] : [b.stmt(b.assignment('=', witness, capture.witness))]),
 					b.stmt(b.assignment('=', value, result)),
 					b.stmt(b.assignment('=', at(cell.init), b.literal(true))),
 				]),
-				b.block([b.stmt(b.call(replay, witness)), b.stmt(b.assignment('=', result, value))]),
+				b.block([
+					...(replay === null ? [] : [b.stmt(b.call(replay, witness))]),
+					b.stmt(b.assignment('=', result, value)),
+				]),
 			),
 		]);
 	} else {
@@ -4416,11 +4466,9 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 		const slot = b.id(allocCompilerName(ctx, '__nativeMemoSlot'));
 		const previous = b.id(allocCompilerName(ctx, '__nativePrevious'));
 		const previousPayload = b.member(previous, 'value');
-		const previousWitness = b.member(previousPayload, b.literal(1), true);
-		const misses = [
-			b.binary('===', previous, b.literal(null)),
-			b.unary('!', b.call(validate, previousWitness)),
-		];
+		const previousWitness = readFree ? null : b.member(previousPayload, b.literal(1), true);
+		const misses = [b.binary('===', previous, b.literal(null))];
+		if (validate !== null) misses.push(b.unary('!', b.call(validate, previousWitness)));
 		if (immutable !== undefined) misses.push(b.unary('!', immutableGuard()));
 		region = b.block([
 			...depDeclarations,
@@ -4436,19 +4484,25 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 			b.if(
 				orChain(misses),
 				b.block([
-					...capture.statements,
+					...computeStatements,
 					b.stmt(
 						b.call(
 							requireRuntimeForContext(ctx, 'memoPublish'),
 							slot,
-							b.array([result, capture.witness]),
+							capture === null ? result : b.array([result, capture.witness]),
 							...depNames.map((name) => b.id(name)),
 						),
 					),
 				]),
 				b.block([
-					b.stmt(b.call(replay, previousWitness)),
-					b.stmt(b.assignment('=', result, b.member(previousPayload, b.literal(0), true))),
+					...(replay === null ? [] : [b.stmt(b.call(replay, previousWitness))]),
+					b.stmt(
+						b.assignment(
+							'=',
+							result,
+							readFree ? previousPayload : b.member(previousPayload, b.literal(0), true),
+						),
+					),
 				]),
 			),
 		]);
