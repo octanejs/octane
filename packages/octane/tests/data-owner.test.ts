@@ -44,6 +44,7 @@ import {
 	todos,
 	type TodoItem,
 } from './_data-todos.js';
+import { collectGarbage } from './_helpers.js';
 
 const closers: Array<() => void> = [];
 afterEach(() => {
@@ -115,6 +116,50 @@ describe('octane/data owner and replicas', () => {
 		expect(one()[0]!.title).toBe('Atoll');
 		await vi.waitFor(() => expect(two()[0]!.title).toBe('Atoll'));
 		expect(server.log).toEqual(['list', 'list']);
+	});
+
+	it('releases a departed tab’s copy of the input while a shared read is pending', async () => {
+		const answer = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>(() => answer.promise);
+		const owner = createDataOwner({ transport });
+		const search = read({
+			name: 'search',
+			input: schema<{ query: string }>(() => true),
+			output: schema<number>(() => true),
+		});
+		function tab() {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const store = createReplica(port2, { transport: unshared, contracts: [search] });
+			closers.push(() => {
+				void store.dispose();
+				port1.close();
+				port2.close();
+			});
+			return { store, port1 };
+		}
+
+		const first = tab();
+		const input = { query: 'reef' };
+		const loaded = first.store.prefetch(search, input);
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+
+		// Watch the copy received by the owner, not the input still held by the tab.
+		const peer = tab();
+		const copy = Promise.withResolvers<WeakRef<object>>();
+		peer.port1.addEventListener('message', ({ data }) => {
+			if (data.t === 'request') copy.resolve(new WeakRef(data.request.input));
+		});
+		void peer.store.prefetch(search, input).catch(() => {});
+		const ref = await copy.promise;
+		await peer.store.dispose();
+		await collectGarbage();
+		expect(ref.deref()).toBeUndefined();
+		expect(transport).toHaveBeenCalledTimes(1);
+
+		answer.resolve({ ok: true, value: 3 });
+		await loaded;
+		expect(first.store.read(search, input).getSnapshot().value).toBe(3);
 	});
 
 	it.each([
