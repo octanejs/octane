@@ -4,6 +4,8 @@ import type { ClientBuildManifest, ServerManifest } from '@octanejs/app-core/pro
 /** Request-local inputs to the script-safe dev/production hydration payload. */
 export interface RouteHydrationData {
 	entry: string | undefined;
+	/** A RouterRoute's `routes` module, which the client entry creates its router from. */
+	router?: string;
 	exportName?: string | null;
 	layout?: string | null;
 	routeIndex?: number;

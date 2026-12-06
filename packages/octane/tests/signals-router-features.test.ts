@@ -242,6 +242,38 @@ describe('octane/router features', () => {
 		expect(a.log).toEqual(['item:1']);
 	});
 
+	it('starts each set of loaders inside batchLoaders, and deferred values right after it', async () => {
+		const a = api();
+		const batches: { loads: string[]; deferredStarted: boolean }[] = [];
+		router = createRouter({
+			history: createMemoryHistory('/'),
+			scopeKey: 'router-batch',
+			boundary: RouteBoundary,
+			routes: routes(a),
+			batchLoaders(start) {
+				const from = a.log.length;
+				const deferred = a.comments;
+				start();
+				batches.push({ loads: a.log.slice(from), deferredStarted: a.comments !== deferred });
+			},
+		});
+		// A navigation, a preload and a revalidation each start their loaders in
+		// one batch; the item's deferred comments start after it, in the same tick.
+		const navigated = router.navigate('/items/1');
+		expect(batches.at(-1)).toEqual({ loads: ['item:1'], deferredStarted: false });
+		expect(a.comments).not.toBeNull();
+		await act(() => navigated);
+		await settle();
+		const preloaded = router.preloadRoute('/list?page=2');
+		expect(batches.at(-1)).toEqual({ loads: ['list:2'], deferredStarted: false });
+		await act(() => preloaded);
+		const comments = a.comments;
+		const revalidated = router.invalidate();
+		expect(batches.at(-1)).toEqual({ loads: ['item:1'], deferredStarted: false });
+		expect(a.comments).not.toBe(comments);
+		await act(() => revalidated);
+	});
+
 	it('preloads on intent after the link’s delay', async () => {
 		const { a } = await mount('/');
 		const link = $('#to-item') as HTMLElement;
@@ -807,8 +839,9 @@ describe('octane/router server', () => {
 		return name ? (serverViews as any)[name] : view;
 	}
 
-	async function serverRequest(url: string, a = api()) {
+	async function serverRequest(url: string, a = api(), shared: { singleFlight?: boolean } = {}) {
 		const router = createRouter({
+			...shared,
 			history: createMemoryHistory(url),
 			scopeKey: 'router-server',
 			boundary: serverBoundary['RouteBoundary'],
@@ -931,7 +964,9 @@ describe('octane/router server', () => {
 	it('answers a single-flight submission with the action data and the refreshed loaders', async () => {
 		const server = { a: api() };
 		vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-			const { router } = await serverRequest(url, server.a);
+			// The server shares the browser's options, as one routes module does for
+			// both; its router runs the action rather than posting it again.
+			const { router } = await serverRequest(url, server.a, { singleFlight: true });
 			const response = await handleRouterRequest(
 				router,
 				new Request('http://app.test' + url, init),

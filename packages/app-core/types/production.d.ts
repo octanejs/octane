@@ -49,7 +49,10 @@ export interface ClientBuildManifest {
 
 export interface ServerManifest {
 	routes: Route[];
-	/** RenderRoute entry module path → module namespace (export picked per-route) */
+	/**
+	 * RenderRoute entry module path → module namespace (export picked per-route),
+	 * and each RouterRoute's `routes` module path → its namespace.
+	 */
 	components: Record<string, Record<string, unknown>>;
 	/** Layout module path → module namespace */
 	layouts: Record<string, Record<string, unknown>>;
@@ -120,6 +123,8 @@ export interface HandlerOptions {
 	Suspense: Component;
 	ErrorBoundary: Component;
 	createElement: Function;
+	/** 'octane/router/server', from the app's module graph. Required when a RouterRoute exists. */
+	router?: typeof import('octane/router/server');
 }
 
 /**
@@ -159,3 +164,22 @@ export function provideRouteData(
 	data: RouteDataEntry | null | undefined,
 	Root: Component,
 ): Component;
+
+/**
+ * Serve a RouterRoute's route tree for one request: answer a POST (a native
+ * form's 303 or a single-flight body), forbid a cross-origin one, and return
+ * `load()`'s redirect. Otherwise return the router to render, `load()`'s
+ * status, and the head HTML. The router's state is seeded as `router` once the
+ * page has rendered, and the router is disposed when the route ends.
+ */
+export function loadRouterRoute(
+	server: typeof import('octane/router/server'),
+	module: Record<string, unknown>,
+	route: import('@octanejs/app-core').RouterRoute,
+	context: import('@octanejs/app-core').Context,
+	options: {
+		buildId?: string;
+		trustProxy: boolean;
+		allowedOrigins: readonly string[];
+	},
+): Promise<Response | { router: import('octane/router').Router; status: number; head: string }>;

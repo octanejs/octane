@@ -3,6 +3,7 @@ export {
 	ENTRY_FILENAME,
 	OCTANE_NONCE_STATE_KEY,
 	RenderRoute,
+	RouterRoute,
 	ServerRoute,
 	defineConfig,
 	resolveOctaneConfig,
@@ -31,5 +32,6 @@ export type {
 	ResolvedOctaneConfig,
 	RootBoundaryOptions,
 	Route,
+	RouterRouteOptions,
 	ServerRouteOptions,
 } from '@octanejs/app-core';

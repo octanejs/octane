@@ -53,6 +53,7 @@ import { get_route_entry_export_name, get_route_entry_path } from '../routes.js'
  * @property {string} [configImportPath] - Bundler import specifier for octane.config.ts
  * @property {'handler' | 'manifest' | 'webworker'} [mode] - Emit a bootable handler, template-free manifest, or Web Worker factory module
  * @property {string} [serverRuntimeModuleId] - Renderer server runtime module ID
+ * @property {string} [routerServerModuleId] - `octane/router/server`, imported when a RouterRoute exists
  * @property {string} [staticRuntimeModuleId] - Renderer static runtime module ID
  * @property {string} [productionModuleId] - App-core production runtime module ID
  * @property {string} [configModuleId] - App-core config runtime module ID
@@ -84,6 +85,7 @@ export function generateServerEntry(options) {
 		configImportPath,
 		mode = 'handler',
 		serverRuntimeModuleId = 'octane/server',
+		routerServerModuleId = 'octane/router/server',
 		staticRuntimeModuleId = 'octane/static',
 		productionModuleId = '@octanejs/app-core/production',
 		configModuleId = '@octanejs/app-core/config',
@@ -105,7 +107,16 @@ export function generateServerEntry(options) {
 	/** @type {Map<string, string>} */
 	const boundary_imports = new Map();
 
+	let has_router = false;
 	for (const route of routes) {
+		if (route.type === 'router') {
+			// createHandler reads the route tree from `components` by its module ID.
+			has_router = true;
+			if (!page_imports.has(route.routes)) {
+				page_imports.set(route.routes, `_page_${page_imports.size}`);
+			}
+			continue;
+		}
 		if (route.type !== 'render') continue;
 		const entryPath = get_route_entry_path(route.entry);
 		if (entryPath && !page_imports.has(entryPath)) {
@@ -160,6 +171,10 @@ export function generateServerEntry(options) {
 			`import { DataRoot } from ${JSON.stringify(dataRootModuleId)};`,
 		);
 	}
+	if (has_router) {
+		import_lines.push(`import * as _routerServer from ${JSON.stringify(routerServerModuleId)};`);
+	}
+	const router_dep = has_router ? '\trouter: _routerServer,\n' : '';
 	const data_entry = data
 		? `{ path: ${JSON.stringify(data)}, open: _data.default, Root: DataRoot }`
 		: 'null';
@@ -357,7 +372,7 @@ export const rendererDeps = {
 	Suspense,
 	ErrorBoundary,
 	createElement,
-};
+${router_dep}};
 ${workerFactory}
 `;
 	}
@@ -481,7 +496,7 @@ export const handler = createHandler(
 		Suspense,
 		ErrorBoundary,
 		createElement,
-	},
+${router_dep && '\t' + router_dep}	},
 );
 
 const nodeRequestOptions = { trustProxy: octaneConfig.server.trustProxy };
