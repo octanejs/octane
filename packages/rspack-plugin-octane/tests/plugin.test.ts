@@ -15,6 +15,8 @@ vi.mock('octane/compiler/bundler', () => ({
 	createDataProgram: () => null,
 	DATA_MANIFEST_MODULE: 'octane/data/manifest',
 	formatDataDiagnostic: () => '',
+	// No `?server` imports; tests/rspack.test.ts writes their declaration for real.
+	createServerImportTypes: () => ({ invalidate: () => false, write: () => [] }),
 }));
 
 import { OctaneRspackPlugin, octaneRspack } from '../src/index.js';

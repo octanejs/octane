@@ -1197,6 +1197,56 @@ describe('production SSR build', { timeout: 30_000 }, () => {
 		expect(encoded[encoded[0].value]).toBe('rpc:dev');
 	});
 
+	it('serves a lazy route module `?server` import through production RPC', async () => {
+		const { handler } = await import(pathToFileURL(path.join(distDir, 'server/entry.js')).href);
+		const hash = createHash('sha256')
+			.update('/src/thread.tsrx#lazyThread')
+			.digest('hex')
+			.slice(0, 8);
+		// Its browser stubs ship in the lazy route chunk, without the component.
+		const stubChunk = findBuiltAsset(path.join(distDir, 'client'), '.js', hash);
+		expect(stubChunk).toBeDefined();
+		const stubCode = fs.readFileSync(path.join(distDir, 'client', stubChunk!), 'utf8');
+		expect(stubCode).not.toContain('lazy-thread-component');
+		expect(stubCode).not.toContain('lazy-thread:');
+		const response = await handler(
+			new Request(`http://localhost/_$_ripple_rpc_$_/${hash}`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: '[[1],"prod"]',
+			}),
+		);
+		expect(response.status).toBe(200);
+		const encoded = JSON.parse(await response.text());
+		expect(encoded[encoded[0].value]).toBe('lazy-thread:prod');
+	});
+
+	it('loads a `?server` owner on its first dev RPC, before SSR evaluates it', async () => {
+		const hash = createHash('sha256')
+			.update('/src/thread.tsrx#lazyThread')
+			.digest('hex')
+			.slice(0, 8);
+		// The browser reaches the owner only through the lazy route's `?server` import.
+		const route = await (await fetch(`${devOrigin}/src/thread.route.ts`)).text();
+		const stubsUrl = /from ["']([^"']*thread\.tsrx\?[^"']*\bserver\b[^"']*)["']/.exec(route)?.[1];
+		expect(stubsUrl).toBeDefined();
+		const stubs = await fetch(new URL(stubsUrl!, devOrigin));
+		expect(stubs.status).toBe(200);
+		expect(await stubs.text()).toContain(`"${hash}"`);
+		const response = await fetch(`${devOrigin}/_$_ripple_rpc_$_/${hash}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: '[[1],"dev"]',
+		});
+		expect(response.status).toBe(200);
+		const encoded = JSON.parse(await response.text());
+		expect(encoded[encoded[0].value]).toBe('lazy-thread:dev');
+		// On the server, `?server` is the plain module's block, evaluated once.
+		const facade = await devServer!.ssrLoadModule('/src/thread.tsrx?server');
+		const owner = await devServer!.ssrLoadModule('/src/thread.tsrx');
+		expect(facade.lazyThread).toBe(owner._$_server_$_.lazyThread);
+	});
+
 	it('enforces the same server-function security policy in dev and production', async () => {
 		await fetch(devOrigin + '/');
 		const { handler } = await import(pathToFileURL(path.join(distDir, 'server/entry.js')).href);

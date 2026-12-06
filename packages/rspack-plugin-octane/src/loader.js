@@ -1,7 +1,12 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import remapping from '@jridgewell/remapping';
-import { canonicalModuleId, cleanModuleId, createOctaneCompiler } from 'octane/compiler/bundler';
+import {
+	canonicalModuleId,
+	cleanModuleId,
+	createOctaneCompiler,
+	isServerExportsRequest,
+} from 'octane/compiler/bundler';
 import { resolveRendererForFile } from 'octane/compiler/renderers';
 import {
 	clearCssModuleBuildInfo,
@@ -148,8 +153,15 @@ export default function octaneLoader(source, inputSourceMap) {
 		});
 		const id = realModuleId(this.resource ?? this.resourcePath);
 		const authoredSource = String(source);
+		// `x.tsrx?server` holds only the block's exports, so none of the
+		// component preparation below applies.
+		const serverExports = isServerExportsRequest(id);
 		const textTypeCandidate =
-			options.textTypes !== undefined && this.mode === 'production' && !dev && this.hot !== true;
+			!serverExports &&
+			options.textTypes !== undefined &&
+			this.mode === 'production' &&
+			!dev &&
+			this.hot !== true;
 		let textTypeFilename;
 		if (textTypeCandidate) {
 			const file = cleanModuleId(id);
@@ -184,19 +196,21 @@ export default function octaneLoader(source, inputSourceMap) {
 			this._compiler?.watchMode !== true &&
 			this._compiler?.options?.watch !== true;
 		const cssModuleConstants =
-			this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
+			!serverExports && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
 				? prepareCssModuleConstants(this, compiler, authoredSource, id, {
 						environment,
 						hmr,
 						dev,
 					})
 				: null;
-		const voidComponents = prepareVoidComponents(this, authoredSource, id, {
-			environment,
-			hmr,
-			dev,
-			profile,
-		});
+		const voidComponents = serverExports
+			? null
+			: prepareVoidComponents(this, authoredSource, id, {
+					environment,
+					hmr,
+					dev,
+					profile,
+				});
 		const finish = (clientOnlyImports, isDescriptorChildrenImport, textTypeFacts, callback) => {
 			try {
 				const result = compiler.transform(authoredSource, id, {
@@ -229,7 +243,7 @@ export default function octaneLoader(source, inputSourceMap) {
 					transformKind: result.kind,
 					...(result.streamedSignals === true ? { streamedSignals: true } : null),
 					serverRpc:
-						result.kind === 'compile' &&
+						(result.kind === 'compile' || result.kind === 'server-stubs') &&
 						(result.code.includes('_$__serverRpc') ||
 							result.code.includes('export const _$_server_$_')),
 					...(Array.isArray(result.independentWidgets) && result.independentWidgets.length > 0
@@ -256,6 +270,7 @@ export default function octaneLoader(source, inputSourceMap) {
 				? compiler.clientReferenceForFile(id)
 				: null;
 		const needsServerImports =
+			!serverExports &&
 			environment === 'server' &&
 			currentReference === null &&
 			typeof this.getResolve === 'function';
@@ -263,6 +278,7 @@ export default function octaneLoader(source, inputSourceMap) {
 			? compiler.findServerImportRequests(authoredSource, id)
 			: [];
 		const mayUseDescriptorImports =
+			!serverExports &&
 			typeof this.getResolve === 'function' &&
 			(environment !== 'server' || currentReference === null) &&
 			/\.(?:tsrx|tsx)$/.test(cleanModuleId(id)) &&
