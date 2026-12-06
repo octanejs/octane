@@ -802,18 +802,23 @@ export function createDataOwner(options: {
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
+			// Posting to a port can retire the grant, even before the transport starts.
+			const grant = serving;
 			const op = payload.operationId!;
 			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
+			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
 					const reply = await checkWrite(payload.name, raw);
+					if (serving !== grant) return;
 					const checked = validated.has(reply);
 					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
+					if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
 				},
 				(error) => {
+					if (serving !== grant) return;
 					fail(error);
-					others(from, { t: 'outcome', op, reply: null });
+					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
 				},
 			);
 			return;
