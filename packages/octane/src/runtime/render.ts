@@ -2413,6 +2413,17 @@ function recoverHydrationEvent(state: TrySlot, error: unknown): void {
 
 export function commitResumeInner(state: TrySlot): void {
 	if (state.parentBlock.disposed) return;
+	if (state.tryBlock !== null && !state.tryBlock.disposed) {
+		const hiddenAncestor = findSuspenseHiddenTry(state.tryBlock.parentBlock);
+		if (hiddenAncestor !== null) {
+			attemptHiddenReveal(
+				hiddenAncestor,
+				HELD_TRANSITIONS.has(hiddenAncestor) ? 'transition' : 'urgent',
+				HELD_TRANSITIONS.has(hiddenAncestor) ? 'update' : 'retry',
+			);
+			return;
+		}
+	}
 	let deferredNativeAcceptance = false;
 	if (NATIVE_READ_DRIVER && state.hiddenDom !== null) {
 		const staged = state.stagedCapture;
