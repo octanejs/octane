@@ -1,6 +1,7 @@
 import type { Plugin } from 'vite';
 import type { KnownAttributeSpread, OctaneCssModuleConstants } from './index.js';
 import type { OctaneRendererConfigOptions } from './renderers.js';
+import type { RouteFilesOptions } from './bundler.js';
 
 export type { OctaneCssModuleConstants } from './index.js';
 export type {
@@ -101,6 +102,12 @@ export interface OctaneVitePluginOptions {
 	 * without it, and `false` turns both off.
 	 */
 	data?: boolean;
+	/**
+	 * octane/router file routes: generates `src/routeTree.gen.ts` from the route
+	 * files under `src/routes` before a build, and again in dev when one is added
+	 * or removed. An object moves either path, resolved from the Vite project root.
+	 */
+	routes?: boolean | RouteFilesOptions;
 	/** @experimental Declarative renderer selection for this compiler instance. */
 	renderers?: OctaneRendererConfigOptions;
 	/**

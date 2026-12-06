@@ -23,6 +23,9 @@ export function Root() @{
 			<Link id="to-item" to="/items/1" preloadDelay={10}>
 				{'Item 1'}
 			</Link>
+			<Link id="to-lazy" to="/lazy" preloadDelay={10}>
+				{'Lazy'}
+			</Link>
 		</nav>
 		@try {
 			<Outlet />
@@ -102,6 +105,22 @@ export function AppNotFound() @{
 
 export function Secret() @{
 	<p class="secret">{'secret'}</p>
+}
+
+/** A pathless layout: it wraps its children and adds no path segment. */
+export function AuthLayout() @{
+	<div class="auth">
+		<Outlet />
+	</div>
+}
+
+export function Login() @{
+	<p class="login">{'login'}</p>
+}
+
+/** The component of a file route, imported on demand. */
+export function LazyPage() @{
+	<p class="lazy-page">{'lazy page'}</p>
 }
 
 /** A host that shows its own fallback while the router suspends on entry. */

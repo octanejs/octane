@@ -53,6 +53,10 @@ Matching ranks static segments above parameters, parameters above optional
 parameters, and those above a splat, at every depth, and backtracks, so
 `/blog/new` wins over `/blog/$slug`. A route whose children include an index
 route (`'/'` or `''`) is a layout; its index child renders at the same path.
+A route whose path is only `_name` segments is a pathless layout: it wraps its
+children and adds nothing to their URL, so
+`route('_auth', { component: AuthLayout, children: [route('login', …)] })`
+matches `/login`, and `/_auth` matches nothing.
 
 Route options:
 
@@ -93,9 +97,82 @@ Route options:
 `thread.useLoaderData()`, `thread.useSearch()`, `thread.useParams()`,
 `thread.useActionData()` and `thread.useDeferred$(key)`. They work in the
 route's own component and in any component below it. `ParamsOf<'/thread/$id'>`
-gives `{ id: string }`. `Register` is declared for
-`declare module 'octane/router' { interface Register { router: typeof router } }`;
-typed `Link` targets that use it are still planned.
+gives `{ id: string }`.
+
+Augment `Register` to type the router for the whole app:
+`declare module 'octane/router' { interface Register { router: typeof router; paths: '/' | '/thread/$id' } }`.
+`router` types `useRouter()`. `paths` checks the targets of `Link`, `navigate`
+and `preloadRoute`: each must match a registered path, with an optional search
+or hash, or be relative (`./x`, `?page=2`, `#top`). `'/thread/$id'` accepts
+`/thread/` followed by any string. File routes register `paths` for you.
+
+## File routes
+
+The Vite plugin (`octane({ routes: true })` from `octane/compiler/vite`) and
+the Rspack plugin (`new OctaneRspackPlugin({ routes: true })`) generate the
+route tree from the files under `src/routes`. They write it to
+`src/routeTree.gen.ts` before a build, and again when a route file is added or
+removed. `routes: { dir, out }` moves either path. Pass the tree to the router:
+
+```ts
+import { createRouter } from 'octane/router';
+import { routeTree } from './routeTree.gen.ts';
+
+export const router = createRouter({ routes: routeTree });
+```
+
+File names follow TanStack Router's flat routes. A `.` or a directory nests a
+segment, so `thread.$id.tsrx` and `thread/$id.tsrx` are the same route.
+
+| File | Route |
+| --- | --- |
+| `__root.tsrx` | The root layout, around every route |
+| `index.tsrx`, `thread/index.tsrx` | `/`, `/thread` (its parent's index) |
+| `thread.tsrx` | `/thread`, the layout of the routes below it |
+| `thread.$id.tsrx` | `/thread/$id` |
+| `{-$lang}.about.tsrx` | `/about` and `/fr/about` |
+| `files/$.tsrx` | `/files/…`, the rest of the path in `params._splat` |
+| `_auth.tsrx`, `_auth.login.tsrx` | A pathless layout around `/login` |
+| `-components/Button.tsrx` | Nothing: a `-` prefix leaves a file or directory out |
+
+A route nests under the nearest route file above it. When there is none, the
+missing segments join its own path: `thread.$id.tsrx` with no `thread.tsrx` is
+a child of the root at `thread/$id`. A `_name` segment without its own file
+only groups files. Two route files that match the same URL are an error,
+unless one is inside the other, as an index is inside its layout. Tests and
+declaration files are not routes.
+
+Each route file default-exports its component, and the tree imports every
+component on demand, the root's included. A navigation starts a route's
+imports beside its loaders and holds the current screen until both are ready;
+`preloadRoute` and `Link`'s preloading start them too, and a server `load()`
+waits for them, so the server render does not suspend on them. Hydration
+keeps the server's nodes until the browser's imports arrive.
+
+Beside a route file, `thread.$id.pending.tsrx`, `thread.$id.catch.tsrx` and
+`thread.$id.notFound.tsrx` give the route its boundary components, also
+imported on demand; they need `boundary: RouteBoundary`, as in code routes.
+`thread.$id.route.ts` holds the route's other options:
+
+```ts
+// src/routes/thread.$id.route.ts
+import { route } from 'octane/router';
+
+export const Route = route('/thread/$id', {
+	loader: ({ params, signal }) => fetchThread(params.id, { signal }),
+});
+```
+
+It declares the route's full path, with its `_name` segments, and ends in `/`
+for an index route: `route('/thread/')` for `thread/index.tsrx`. A path that
+does not match the file name throws when the tree loads. The generated tree
+attaches the components and children to this same `Route`, so the component
+reads `Route.useLoaderData()`. A component given in the `.route.ts` file and
+in its own file throws as well.
+
+The generated file follows no formatter's style, so leave `routeTree.gen.ts`
+out of formatting and linting. TanStack's `[.]` escapes, directory `route.tsx`
+layouts and `posts_` un-nesting are not supported.
 
 ## Render
 
@@ -299,16 +376,14 @@ carries a key, which `location.key`, scroll restoration and snapshots use.
 
 These parts of the RFC are still planned:
 
-- **Build integration (Phase 4):** file routes and `routeTree.gen.ts`, the
-  route-boundary compiler diagnostics, the chunk manifest and modulepreload, for
-  Vite and Rspack. Until then, routes are code routes, and boundaries come
-  from `octane/router/boundary` rather than generated code. The `?server`
-  import, which calls a route's `module server` functions without loading its
-  component, is available now; see [SSR](./ssr.md).
+- **Build integration (Phase 4):** the route-boundary compiler diagnostics, and
+  the chunk manifest and modulepreload, for Vite and Rspack. File routes
+  generate the route tree, and boundaries still come from
+  `octane/router/boundary`. The `?server` import, which calls a route's
+  `module server` functions without loading its component, is available now;
+  see [SSR](./ssr.md).
 - **app-core integration, the rest:** islands interplay and `<Hydrate>` per
   match. A `RouterRoute` hydrates fully.
-- **Typed links:** `Link` and `navigate` targets are not yet checked against
-  `Register`.
 - **`OCTANE_STRONG_EFFECT_NAVIGATION`**, per-route `pendingMs`/`pendingMinMs`
   (RFC Q4), devalue-typed loader data (Q3), `prerender` loaders, a devtools
   panel over `router.inspect()`, and migration guides from the React Router and

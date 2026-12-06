@@ -19,5 +19,5 @@
     "./**/*.test-d.tsx",
     "./server-imports/src/serverImports.gen.d.ts"
   ],
-  "exclude": ["./exact-optional"]
+  "exclude": ["./exact-optional", "./router-paths"]
 }

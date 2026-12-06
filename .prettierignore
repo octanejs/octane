@@ -5,6 +5,9 @@ pnpm-workspace.yaml
 # Changesets
 .changeset/
 
+# The route tree generator's golden output, compared byte for byte with what it writes.
+packages/octane/typetests/router-paths/routeTree.gen.ts
+
 # Build outputs
 packages/shadcn/registry/
 # Private, hash-recorded React DOM experiment output (never authored source).

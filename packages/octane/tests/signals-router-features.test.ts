@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createRoot, hydrateRoot, type Root } from 'octane';
-import { renderToString } from 'octane/server';
+import { act, createRoot, hydrateRoot, lazy, type Root } from 'octane';
+import { lazy as serverLazy, renderToString } from 'octane/server';
 import * as RouterModule from 'octane/router';
 import {
 	RouterProvider,
 	createBrowserHistory,
 	createMemoryHistory,
 	createRouter,
+	fileRoute,
 	notFound,
 	redirect,
 	route,
@@ -793,6 +794,160 @@ describe('octane/router features', () => {
 		expect(router!.location$.get().pathname).toBe('/draft');
 		expect(draft).toBe('hello');
 	});
+
+	it('wraps children in a pathless layout that claims no path', async () => {
+		const auth = route('_auth', {
+			component: views.AuthLayout,
+			children: [route('login', { component: views.Login })],
+		});
+		await mount('/', { routes: [auth] });
+		// The root's index keeps `/`; the layout did not take its parent's path.
+		expect($('.home')).not.toBeNull();
+		await act(() => router!.navigate('/login'));
+		await settle();
+		expect($('.auth .login')).not.toBeNull();
+		expect(router!.matchesOf(router!.matchKeys$.get()).map((m) => m.id)).toEqual([
+			'__root__',
+			'/_auth',
+			'/login',
+		]);
+		await act(() => router!.navigate('/_auth'));
+		await settle();
+		expect($('.app-not-found')).not.toBeNull();
+	});
+
+	it('keeps the grouping segments of a pathless path in its id, and none in the URL', async () => {
+		const layout = (path: string, child: string) =>
+			route(path, {
+				component: views.AuthLayout,
+				children: [route(child, { component: views.Login })],
+			});
+		await mount('/', { routes: [layout('_shell', 'login'), layout('/_admin/_shell', 'settings')] });
+		await act(() => router!.navigate('/settings'));
+		await settle();
+		expect($('.auth .login')).not.toBeNull();
+		expect(router!.matchesOf(router!.matchKeys$.get()).map((m) => m.id)).toEqual([
+			'__root__',
+			'/_admin/_shell',
+			'/settings',
+		]);
+		await act(() => router!.navigate('/login'));
+		await settle();
+		expect(router!.matchesOf(router!.matchKeys$.get()).map((m) => m.id)).toEqual([
+			'__root__',
+			'/_shell',
+			'/login',
+		]);
+		await act(() => router!.navigate('/_admin/_shell'));
+		await settle();
+		expect($('.app-not-found')).not.toBeNull();
+	});
+
+	describe('file routes', () => {
+		const lazyFile = (log: string[], gate?: Promise<void>) => async () => {
+			log.push('import');
+			await gate;
+			return { default: views.LazyPage };
+		};
+
+		it('holds a navigation until the component arrives, even with no data to wait for', async () => {
+			let open!: () => void;
+			const gate = new Promise<void>((resolve) => (open = resolve));
+			const log: string[] = [];
+			const page = fileRoute(route('/lazy'), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: lazyFile(log, gate),
+			});
+			await mount('/', { routes: [page] });
+			expect(log).toEqual([]);
+			const home = $('.home');
+			await act(() => router!.navigate('/lazy'));
+			await settle();
+			expect(log).toEqual(['import']);
+			expect($('.home')).toBe(home);
+			expect($('.root-pending')).toBeNull();
+			expect(router!.navigation$.get().state).toBe('loading');
+			open();
+			await settle();
+			expect($('.lazy-page')).not.toBeNull();
+			expect(router!.navigation$.get().state).toBe('idle');
+		});
+
+		it('preloads the import, then renders without suspending', async () => {
+			const log: string[] = [];
+			const page = fileRoute(route('/lazy'), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: lazyFile(log),
+			});
+			await mount('/', { routes: [page] });
+			await act(() => router!.preloadRoute('/lazy'));
+			expect(log).toEqual(['import']);
+			await act(() => router!.navigate('/lazy'));
+			expect($('.lazy-page')).not.toBeNull();
+			expect(log).toEqual(['import']);
+		});
+
+		it('forgets a failed import: a preload reports it, a hover drops it, and the click imports again', async () => {
+			const log: string[] = [];
+			const page = fileRoute(route('/lazy'), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: async () => {
+					log.push('import');
+					if (log.length < 3) throw new Error('offline');
+					return { default: views.LazyPage };
+				},
+			});
+			await mount('/', { routes: [page] });
+			await expect(router!.preloadRoute('/lazy')).rejects.toThrow('offline');
+			await act(() => $('#to-lazy')!.dispatchEvent(new PointerEvent('pointerenter')));
+			await act(() => clock.advance(10));
+			await settle();
+			expect(log).toEqual(['import', 'import']);
+			await act(() => router!.navigate('/lazy'));
+			await settle();
+			expect(log).toEqual(['import', 'import', 'import']);
+			expect($('.lazy-page')).not.toBeNull();
+		});
+
+		it('reports a failed import through the route that renders it, without importing again', async () => {
+			const log: string[] = [];
+			const page = fileRoute(route('/lazy', { catch: views.RouteCatch }), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: async () => {
+					log.push('import');
+					if (log.length === 1) throw new Error('offline');
+					return { default: views.LazyPage };
+				},
+			});
+			await mount('/', { routes: [page] });
+			await act(() => router!.navigate('/lazy'));
+			await settle();
+			expect($('.route-catch')?.textContent).toBe('offline');
+			expect(log).toEqual(['import']);
+		});
+
+		it('checks the route against its sidecar', () => {
+			expect(() => fileRoute(route('/a'), { lazy, path: 'b', fullPath: '/b' })).toThrow(
+				"declares route('/a'); declare route('/b')",
+			);
+			expect(() =>
+				fileRoute(route('/a', { component: views.Home }), {
+					lazy,
+					path: 'a',
+					fullPath: '/a',
+					component: lazyFile([]),
+				}),
+			).toThrow('has a component in its sidecar and a component file');
+		});
+	});
 });
 
 describe('octane/router server', () => {
@@ -872,6 +1027,108 @@ describe('octane/router server', () => {
 		const { html } = renderToString(serverRouter.RouterProvider, { router });
 		expect(html).toContain('Item 7');
 		router.dispose();
+	});
+
+	it('lets the next request import a route file that failed for an earlier one', async () => {
+		let imports = 0;
+		const page = fileRoute(route('/lazy'), {
+			lazy: serverLazy,
+			path: 'lazy',
+			fullPath: '/lazy',
+			component: async () => {
+				if (++imports === 1) throw new Error('offline');
+				return { default: serverViews.LazyPage };
+			},
+		});
+		// Both requests share the module-level route tree.
+		const tree = [route('/', { children: [page] })];
+		const request = () =>
+			createRouter({
+				history: createMemoryHistory('/lazy'),
+				scopeKey: 'router-server-retry',
+				isServer: true,
+				routes: tree,
+			});
+		const first = request();
+		await expect(first.load()).rejects.toThrow('offline');
+		first.dispose();
+		const second = request();
+		await second.load();
+		expect(renderToString(serverRouter.RouterProvider, { router: second }).html).toContain(
+			'lazy page',
+		);
+		second.dispose();
+		expect(imports).toBe(2);
+	});
+
+	it('imports file routes in load(), so the render does not suspend on them', async () => {
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => (open = resolve));
+		const page = fileRoute(route('/lazy'), {
+			lazy: serverLazy,
+			path: 'lazy',
+			fullPath: '/lazy',
+			component: async () => {
+				await gate;
+				return { default: serverViews.LazyPage };
+			},
+		});
+		const router = createRouter({
+			history: createMemoryHistory('/lazy'),
+			scopeKey: 'router-server-files',
+			isServer: true,
+			routes: [route('/', { children: [page] })],
+		});
+		let loaded = false;
+		const loading = router.load().then(() => (loaded = true));
+		await act(() => clock.advance(0));
+		expect(loaded).toBe(false);
+		open();
+		await loading;
+		const { html } = renderToString(serverRouter.RouterProvider, { router });
+		expect(html).toContain('lazy page');
+		const script = routerScript(router);
+		router.dispose();
+
+		// The browser's import is still on its way when hydration starts: the
+		// server's nodes stay, and are adopted once it arrives.
+		const container = document.createElement('div');
+		container.innerHTML = html + script;
+		document.body.append(container);
+		const serverNode = container.querySelector('.lazy-page');
+		let arrive!: () => void;
+		const arrived = new Promise<void>((resolve) => (arrive = resolve));
+		const client = createRouter({
+			history: createMemoryHistory('/lazy'),
+			scopeKey: 'router-server-files',
+			hydrate: true,
+			routes: [
+				route('/', {
+					children: [
+						fileRoute(route('/lazy'), {
+							lazy,
+							path: 'lazy',
+							fullPath: '/lazy',
+							component: async () => {
+								await arrived;
+								return { default: views.LazyPage };
+							},
+						}),
+					],
+				}),
+			],
+		});
+		let root: Root | undefined;
+		await act(() => {
+			root = hydrateRoot(container, RouterProvider, { router: client });
+		});
+		expect(container.querySelector('.lazy-page')).toBe(serverNode);
+		arrive();
+		await act(() => clock.advance(0));
+		expect(container.querySelector('.lazy-page')).toBe(serverNode);
+		root!.unmount();
+		client.dispose();
+		container.remove();
 	});
 
 	it('hydrates from the router script without running a loader', async () => {

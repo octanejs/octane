@@ -14,6 +14,7 @@ import {
 	createServerImportTypes,
 	createOctaneCompiler,
 	formatDataDiagnostic,
+	writeRouteTree,
 } from 'octane/compiler/bundler';
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
@@ -740,6 +741,20 @@ export class OctaneRspackPlugin {
 					use: [{ loader: dataManifestPath, options: { root } }],
 				},
 			);
+		}
+		// octane/router file routes: the route tree is written before each build,
+		// and a route file added to or removed from its directory starts another.
+		const routeFiles = this.options.routes === true ? {} : this.options.routes || null;
+		if (routeFiles !== null) {
+			let dir;
+			const generate = () => {
+				dir = writeRouteTree(root, routeFiles).dir;
+			};
+			compiler.hooks.beforeRun.tap(PLUGIN_NAME, generate);
+			compiler.hooks.watchRun.tap(PLUGIN_NAME, generate);
+			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.contextDependencies.add(dir);
+			});
 		}
 		const layerRuntimeAliases = [];
 		for (const [layer, specialization] of Object.entries(this.options.layerSpecializations ?? {})) {

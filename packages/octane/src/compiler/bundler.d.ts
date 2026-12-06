@@ -329,6 +329,36 @@ export const DATA_MANIFEST_MODULE: 'octane/data/manifest';
 export const DATA_CLIENT_MODULE: 'octane/data/client';
 /** The data worker's source, for the data client module at `file`. */
 export function dataClientWorker(file: string): string;
+/** Where a project's route files live, and the module generated from them. */
+export declare const ROUTE_FILES_DEFAULTS: {
+	readonly dir: 'src/routes';
+	readonly out: 'src/routeTree.gen.ts';
+};
+
+/** Where `writeRouteTree` reads route files and writes the route tree, resolved from the root. */
+export interface RouteFilesOptions {
+	/** The routes directory. Default `src/routes`. */
+	dir?: string;
+	/** The generated module. Default `src/routeTree.gen.ts`. */
+	out?: string;
+}
+
+/**
+ * The octane/router route tree module for `files`, paths relative to the
+ * routes directory with `/` separators; `from` is that directory relative to
+ * the generated module, such as `./routes`.
+ */
+export function routeTreeSource(files: readonly string[], from: string): string;
+
+/**
+ * Generates the route tree from the route files under `root` and writes it
+ * only when it changed.
+ */
+export function writeRouteTree(
+	root: string,
+	options?: RouteFilesOptions,
+): { dir: string; file: string; changed: boolean };
+
 /** `octane/data/client`'s source, for the data client module at `file`. */
 export function dataClientModule(file: string): string;
 

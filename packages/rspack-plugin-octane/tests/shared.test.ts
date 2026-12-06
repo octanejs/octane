@@ -110,6 +110,17 @@ describe('declarative options', () => {
 		expect(() => normalizeLoaderOptions({ parallel: true })).toThrow(/unknown option `parallel`/);
 	});
 
+	it('accepts plugin-only file routes as a boolean or { dir, out }', () => {
+		expect(normalizePluginOptions({ routes: true })).toEqual({ routes: true });
+		expect(normalizePluginOptions({ routes: { dir: 'app/routes' } })).toEqual({
+			routes: { dir: 'app/routes' },
+		});
+		expect(() => normalizePluginOptions({ routes: 'src/routes' })).toThrow(
+			'`routes` must be a boolean or { dir?, out? }',
+		);
+		expect(() => normalizeLoaderOptions({ routes: true })).toThrow(/unknown option `routes`/);
+	});
+
 	it('preserves explicit Strong-mode choices for the plugin and standalone loader', () => {
 		expect(normalizePluginOptions({ strong: true })).toEqual({ strong: true });
 		expect(normalizeLoaderOptions({ strong: false })).toEqual({ strong: false });
