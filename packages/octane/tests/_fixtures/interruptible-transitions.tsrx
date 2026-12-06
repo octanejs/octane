@@ -779,3 +779,60 @@ export function SuspenseHiddenRevealApp(props: {
 		}
 	</section>
 }
+
+function SlowSingleRootPanel(props: {
+	id: string;
+	promise: Promise<string>;
+	workMs: number;
+	onRender?: (() => void) | undefined;
+}) @{
+	const value = use(props.promise);
+	if (props.workMs > 0) burn(props.workMs);
+	props.onRender?.();
+	<span id={props.id}>{value as string}</span>
+}
+
+function SlowSingleRootPanels(props: {
+	first: Promise<string>;
+	second: Promise<string>;
+	workMs: number;
+	onFirst?: (() => void) | undefined;
+	onSecond?: (() => void) | undefined;
+}) @{
+	<main id="pair-main">
+		<SlowSingleRootPanel
+			id="lead-single-root"
+			promise={props.first}
+			workMs={props.workMs}
+			onRender={props.onFirst}
+		/>
+		<SlowSingleRootPanel
+			id="tail-single-root"
+			promise={props.second}
+			workMs={0}
+			onRender={props.onSecond}
+		/>
+	</main>
+}
+
+export function SlowSingleRootPairApp(props: {
+	first: Promise<string>;
+	second: Promise<string>;
+	workMs: number;
+	onFirst?: (() => void) | undefined;
+	onSecond?: (() => void) | undefined;
+}) @{
+	<section>
+		@try {
+			<SlowSingleRootPanels
+				first={props.first}
+				second={props.second}
+				workMs={props.workMs}
+				onFirst={props.onFirst}
+				onSecond={props.onSecond}
+			/>
+		} @pending {
+			<p id="pair-pending">pair-loading</p>
+		}
+	</section>
+}

@@ -26,6 +26,7 @@ import {
 	OuterOriginErrorBoundaryApp,
 	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
+	SlowSingleRootPairApp,
 	SuspenseHiddenRevealApp,
 	SuspenseSlicedUpdateApp,
 	SuspenseWithCatchSiblingApp,
@@ -46,6 +47,13 @@ function postTask(fn: () => void): void {
 		fn();
 	};
 	channel.port2.postMessage(undefined);
+}
+
+function burnMs(ms: number): void {
+	const end = performance.now() + ms;
+	while (performance.now() < end) {
+		// deliberate CPU work to cross the 5 ms cooperative slice budget
+	}
 }
 
 function nextTask(): Promise<void> {
@@ -1444,8 +1452,9 @@ describe('interruptible transitions', () => {
 						armed = true;
 						postTask(() => {
 							if (!container.isConnected) return;
+							const list = container.querySelector('#revealed-list') as HTMLElement | null;
 							timeline.push(
-								`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}`,
+								`task:pending=${container.querySelector('#pending')?.textContent ?? 'none'}:display=${list?.parentElement?.style.display ?? 'absent'}`,
 							);
 						});
 					}
@@ -1478,7 +1487,160 @@ describe('interruptible transitions', () => {
 			const lastRowIndex = timeline.lastIndexOf('row:19');
 			expect(taskIndex).toBeGreaterThan(0);
 			expect(taskIndex).toBeLessThan(lastRowIndex);
-			expect(timeline[taskIndex]).toBe('task:pending=loading:page2');
+			expect(timeline[taskIndex]).toBe('task:pending=loading:page2:display=none');
+		} finally {
+			setTransitionFallbackTimeout(previousTimeout);
+		}
+	});
+
+	it('cleans up deferred single-root slots when a later slice of a hidden reveal re-suspends', async () => {
+		let resolveFirst!: (v: string) => void;
+		let resolveSecond!: (v: string) => void;
+		const firstPromise = new Promise<string>((r) => (resolveFirst = r));
+		const secondPromise = new Promise<string>((r) => (resolveSecond = r));
+		let firstCount = 0;
+		let secondCount = 0;
+
+		const { container } = mount(SlowSingleRootPairApp, {
+			first: firstPromise,
+			second: secondPromise,
+			workMs: 7,
+			onFirst: () => firstCount++,
+			onSecond: () => secondCount++,
+		});
+		expect(container.querySelector('#pair-pending')?.textContent).toBe('pair-loading');
+
+		// Settling firstPromise lets the first single-root panel render (>5ms budget) so
+		// the second single-root panel is deferred to slice 2, where it suspends on secondPromise.
+		resolveFirst('first-ok');
+		await vi.waitFor(() => {
+			expect(firstCount).toBeGreaterThanOrEqual(1);
+		});
+		expect(secondCount).toBe(0);
+		expect(container.querySelector('#pair-pending')?.textContent).toBe('pair-loading');
+
+		// Settling secondPromise must reveal both siblings without a detached-anchor NotFoundError.
+		resolveSecond('second-ok');
+		await vi.waitFor(() => {
+			expect(container.querySelector('#pair-pending')).toBeNull();
+			expect(container.querySelector('#lead-single-root')?.textContent).toBe('first-ok');
+			expect(container.querySelector('#tail-single-root')?.textContent).toBe('second-ok');
+		});
+	});
+
+	it('preserves a preempted held-transition hidden reveal when a descendant transition drains first', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(15);
+		try {
+			let setRoute!: (v: { name: string; p: Promise<string> | null }) => void;
+			let setSibling!: (v: string) => void;
+			let setUrgent!: (v: string) => void;
+			let setDescendant!: (v: number) => void;
+			let preempted = false;
+			let resolveMain!: (v: string) => void;
+			let resolveOther!: (v: string) => void;
+			const mainPromise = new Promise<string>((r) => (resolveMain = r));
+			const otherPromise = new Promise<string>((r) => (resolveOther = r));
+
+			const descSlot = Symbol('desc-badge');
+			const routeSlot = Symbol('entangled-route');
+			const otherSlot = Symbol('entangled-other');
+			const urgentSlot = Symbol('entangled-urgent');
+
+			function DescendantBadge() {
+				const [n, updateN] = useState(0, descSlot);
+				setDescendant = updateN;
+				return h('span', { id: 'desc-badge' }, String(n));
+			}
+
+			function MainContent({ name, p }: { name: string; p: Promise<string> | null }) {
+				const val = p !== null ? use(p) : 'ready';
+				if (name === 'v2') {
+					burnMs(7);
+					if (!preempted) {
+						preempted = true;
+						// Queue an urgent parent update (preempts the sliced reveal) alongside a
+						// descendant transition inside the same hidden boundary.
+						postTask(() => {
+							setUrgent('u1');
+							startTransition(() => setDescendant(1));
+						});
+					}
+				}
+				return h(
+					'section',
+					{ id: 'main-content' },
+					h(DescendantBadge, null),
+					...Array.from({ length: 12 }, (_, i) => {
+						if (name === 'v2') burnMs(1);
+						return h('span', { key: i, className: 'main-row' }, `${name}:${val}:${i}`);
+					}),
+				);
+			}
+
+			function OtherContent({ p }: { p: Promise<string> | null }) {
+				const val = p !== null ? use(p) : 'init';
+				return h('span', { id: 'other-content' }, val);
+			}
+
+			function EntangledRevealApp() {
+				const [route, updateRoute] = useState<{ name: string; p: Promise<string> | null }>(
+					{ name: 'v1', p: null },
+					routeSlot,
+				);
+				const [other, updateOther] = useState<Promise<string> | null>(null, otherSlot);
+				const [urgent, updateUrgent] = useState('u0', urgentSlot);
+				setRoute = updateRoute;
+				setSibling = (v) => updateOther(v === 'hold' ? otherPromise : null);
+				setUrgent = updateUrgent;
+				return h(
+					'div',
+					null,
+					h('span', { id: 'entangled-urgent' }, urgent),
+					h(Suspense, {
+						fallback: h('p', { id: 'main-pending' }, 'main-loading'),
+						children: h(MainContent, { name: route.name, p: route.p }),
+					}),
+					h(Suspense, {
+						fallback: h('p', { id: 'other-pending' }, 'other-loading'),
+						children: h(OtherContent, { p: other }),
+					}),
+				);
+			}
+
+			const { container } = mount(EntangledRevealApp, {});
+			expect(container.querySelector('#main-content')).not.toBeNull();
+			expect(container.querySelector('#other-content')?.textContent).toBe('init');
+
+			// Entangle both boundaries in one transition; after fallback timeout both show @pending.
+			startTransition(() => {
+				setRoute({ name: 'v2', p: mainPromise });
+				setSibling('hold');
+			});
+			await vi.waitFor(() => {
+				expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
+				expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
+			});
+
+			// Resolve only mainPromise; preemption + descendant transition must NOT cause
+			// main to bypass the entangled barrier while otherPromise is still pending.
+			resolveMain('loaded');
+			await vi.waitFor(() => {
+				expect(container.querySelector('#entangled-urgent')?.textContent).toBe('u1');
+			});
+			// Give the re-queued descendant + main reveal time to settle into STAGED_REVEALS.
+			await new Promise((r) => setTimeout(r, 40));
+			expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
+			expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
+
+			// Once otherPromise resolves, both boundaries reveal together with the descendant update.
+			resolveOther('other-ok');
+			await vi.waitFor(() => {
+				expect(container.querySelector('#main-pending')).toBeNull();
+				expect(container.querySelector('#other-pending')).toBeNull();
+				expect(container.querySelector('#other-content')?.textContent).toBe('other-ok');
+				expect(container.querySelector('#desc-badge')?.textContent).toBe('1');
+			});
 		} finally {
 			setTransitionFallbackTimeout(previousTimeout);
 		}

@@ -1390,25 +1390,33 @@ function deferSingleRootSlot(
 	b.endMarker = tmp;
 	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
-	TRANSITION_ROOT_DRIVER!.defer(() => {
-		if (b.disposed) {
-			tmp.remove();
-			return;
-		}
-		const beforeMount = tmp.previousSibling;
-		try {
-			b.pendingMode = mode;
-			b.pendingDeferred = deferred;
-			renderBlock(b);
-		} finally {
-			const last = tmp.previousSibling;
-			tmp.remove();
-			if (last !== null && last !== beforeMount) {
-				b.startMarker = last;
-				b.endMarker = last;
+	TRANSITION_ROOT_DRIVER!.defer(
+		() => {
+			if (b.disposed) {
+				tmp.remove();
+				return;
 			}
-		}
-	});
+			const beforeMount = tmp.previousSibling;
+			try {
+				b.pendingMode = mode;
+				b.pendingDeferred = deferred;
+				renderBlock(b);
+			} finally {
+				const last = tmp.previousSibling;
+				tmp.remove();
+				if (last !== null && last !== beforeMount) {
+					b.startMarker = last;
+					b.endMarker = last;
+				} else if (b.endMarker === tmp) {
+					b.endMarker = state.anchor;
+				}
+			}
+		},
+		() => {
+			tmp.remove();
+			if (!b.disposed && b.endMarker === tmp) b.endMarker = state.anchor;
+		},
+	);
 	return true;
 }
 

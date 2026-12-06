@@ -3407,6 +3407,10 @@ export function attachResume(state: TrySlot, thenable: TrackedThenable<any>): vo
 			clearHostTimeout(state.transitionTimeoutId);
 			state.transitionTimeoutId = null;
 		}
+		if (TRANSITION_ROOT_DRIVER) {
+			const owner = state.parentBlock.idState.renderOwner;
+			if (owner !== undefined) TRANSITION_ROOT_DRIVER.preempt(owner);
+		}
 		const persistent = state.tryBlock;
 		if (persistent !== null && !persistent.disposed) {
 			const hiddenAncestor = findSuspenseHiddenTry(persistent.parentBlock);

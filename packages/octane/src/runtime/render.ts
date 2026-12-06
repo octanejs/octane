@@ -742,14 +742,20 @@ export function renderBlockInner(block: Block): true | undefined {
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
 	if (ROOT_SUSPENSE) {
 		if (!continuesParentTree) {
-			// A true Suspense retry enters from no ambient block and resumes its saved
-			// episode. A synchronously nested independent root has an ambient block but
-			// no ancestry relationship, so it starts its own episode even while the
-			// caller happens to be replaying.
-			const replayEpisode =
-				prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
-			CURRENT_WARM_EPISODE =
-				typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
+			if (prevBlock === null && CURRENT_WARM_EPISODE !== 0) {
+				// Resuming a paused slice whose warm episode was restored by
+				// resumePausedTransitions — keep it so deferred children adopt
+				// the warm cache populated on an earlier slice.
+			} else {
+				// A true Suspense retry enters from no ambient block and resumes its saved
+				// episode. A synchronously nested independent root has an ambient block but
+				// no ancestry relationship, so it starts its own episode even while the
+				// caller happens to be replaying.
+				const replayEpisode =
+					prevBlock === null && RESUME_REPLAY ? (block as any).__warmEpisode : undefined;
+				CURRENT_WARM_EPISODE =
+					typeof replayEpisode === 'number' ? replayEpisode : NEXT_WARM_EPISODE++;
+			}
 		} else if (CURRENT_WARM_EPISODE === 0) {
 			CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
 		}
@@ -1914,7 +1920,13 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		});
 		return;
 	}
-	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	const unwindMark =
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		!ROOT_RENDER_TRANSACTION.aborted
+			? sliceUnwindLength()
+			: -1;
 	const journalCheckpoint = armTransitionJournal(state);
 	const bagWindow =
 		TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && journalCheckpoint >= 0
@@ -2877,7 +2889,13 @@ function attemptHiddenRevealInner(
 	// sibling suspends, and must not leak while the fallback remains visible.
 	// A hidden retry reconnects effects against its own queues, so it keeps a
 	// capture of its own rather than a window into its render's.
-	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	const unwindMark =
+		TRANSITION_ROOT_DRIVER &&
+		SLICE_ACTIVE &&
+		ROOT_RENDER_TRANSACTION !== null &&
+		!ROOT_RENDER_TRANSACTION.aborted
+			? sliceUnwindLength()
+			: -1;
 	const hiddenCapture = createOffscreenCapture();
 	if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) hiddenCapture.sliceable = true;
 	const previousCapture = WIP_CAPTURE;
@@ -3082,11 +3100,21 @@ function wrapHiddenRevealSlice(
 		refDetachQueue.splice(sliceRefDetachCheckpoint);
 		hiddenCapture.refs.length = 0;
 	};
+	const tx = ROOT_RENDER_TRANSACTION;
 	const discard = (): void => {
 		if (finished) return;
 		finished = true;
 		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(tryBlock, effectDeps);
 		discardOffscreenCapture(hiddenCapture);
+		if (
+			(tx === null || !tx.aborted) &&
+			!tryBlock.disposed &&
+			state.branch === 2 &&
+			state.hiddenDom === null
+		) {
+			hideTryBlock(state);
+			tryBlock.inactive = true;
+		}
 	};
 	if (enclosingCapture !== null) {
 		(enclosingCapture.renderCleanups ??= []).push((discarded) => {
@@ -3318,6 +3346,7 @@ function wrapHiddenActivitySlice(
 	const capturedInsertions =
 		insertionQueue.length > insertionCheckpoint ? insertionQueue.splice(insertionCheckpoint) : [];
 	let sliceCheckpoint = insertionQueue.length;
+	const tx = ROOT_RENDER_TRANSACTION;
 	let finished = false;
 	wrapSliceBoundary(
 		unwindMark,
@@ -3401,7 +3430,7 @@ function wrapHiddenActivitySlice(
 		(suspense: boolean) => {
 			if (finished) return;
 			finished = true;
-			if (!ROOT_RENDER_TRANSACTION?.aborted) {
+			if (tx === null ? !ROOT_RENDER_TRANSACTION?.aborted : !tx.aborted) {
 				if (EFFECT_HOOKS) {
 					withholdHiddenActivityInsertions(
 						state,

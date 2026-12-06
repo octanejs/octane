@@ -832,12 +832,13 @@ export function settleFreshSlot(
 ): void {
 	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
 		const before = anchor ?? null;
-		TRANSITION_ROOT_DRIVER.defer(() => {
+		const release = (): void => {
 			if (parentScope.block.disposed) return;
 			const frag = end.parentNode;
 			if (frag !== null)
 				releaseFrontierSentinel(parentScope, frag as DocumentFragment, end, before);
-		});
+		};
+		TRANSITION_ROOT_DRIVER.defer(release, release);
 		return;
 	}
 	const frag = end.parentNode;

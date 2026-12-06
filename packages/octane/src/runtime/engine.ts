@@ -2897,7 +2897,7 @@ function drainQueue(): { err: any } | null {
 				let revealReason: 'update' | 'parent' | 'retry' = 'update';
 				if (TRANSITION_ROOT_DRIVER) {
 					const deferred =
-						block === hiddenTry.tryBlock && block.pendingMode === 'transition'
+						block.pendingMode !== 'urgent'
 							? TRANSITION_ROOT_DRIVER.takeDeferredReveal(hiddenTry)
 							: (TRANSITION_ROOT_DRIVER.clearDeferredReveal(hiddenTry), undefined);
 					if (deferred !== undefined) {

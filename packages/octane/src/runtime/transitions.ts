@@ -1063,7 +1063,8 @@ export function wrapSliceBoundary(
 	SLICE_UNWIND.push(resume);
 }
 
-export function deferSliceWork(fn: () => void): void {
+export function deferSliceWork(fn: () => void, onDiscard?: (suspense: boolean) => void): void {
+	if (onDiscard !== undefined) (SLICE_DISCARDS ??= new WeakMap()).set(fn, onDiscard);
 	SLICE_UNWIND.push(fn);
 }
 
@@ -1244,7 +1245,7 @@ export function finishTransitionSlice(
 		});
 		return true;
 	}
-	SLICE_UNWIND.length = 0;
+	discardSliceTasks(SLICE_UNWIND, 0, transaction?.holders !== null);
 	return false;
 }
 
@@ -1258,6 +1259,7 @@ export function resumePausedTransitions(
 		const owner = paused.owner;
 		if (owner.disposed) {
 			if (!paused.transaction.aborted) rollbackRootRender(paused.transaction);
+			discardSliceTasks(paused.work, 0, false);
 			if (owner.transaction === paused.transaction) owner.transaction = null;
 			releasePausedArmedFalls(owner, true);
 			continue;
@@ -1304,8 +1306,10 @@ export function resumePausedTransitions(
 				parkPausedTransition(paused);
 				yieldedPaused = true;
 			} else {
-				SLICE_UNWIND.length = 0;
-				if (tx.holders !== null) dropTransitionRender(tx);
+				const suspended = tx.holders !== null;
+				discardSliceTasks(SLICE_UNWIND, 0, suspended);
+				discardSliceTasks(paused.work, 0, suspended);
+				if (suspended) dropTransitionRender(tx);
 				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				endRootRender(rootFrame);
@@ -1372,6 +1376,7 @@ export function preemptPausedTransition(
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
 	restoreTransitionMemos(tx, requeue);
 	if (!tx.aborted) rollbackRootRender(tx, true);
+	discardSliceTasks(paused.work, 0, false);
 	if (owner.transaction === tx) owner.transaction = null;
 	if (!requeue || owner.disposed) {
 		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))
