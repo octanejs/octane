@@ -16,6 +16,7 @@ import { measureBacklog, serveBacklogs } from '../scheduler-responsiveness/brows
 const SCENARIOS = [
 	'deferred-list',
 	'transition-list',
+	'transition-list-update',
 	'suspense-transition-list',
 	'activity-prerender',
 ];

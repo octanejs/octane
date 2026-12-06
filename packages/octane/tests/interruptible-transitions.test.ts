@@ -991,4 +991,54 @@ describe('interruptible transitions', () => {
 		expect(taskIndex).toBeLessThan(lastRowIndex);
 		expect(timeline[taskIndex]).toBe('task:rows=1');
 	});
+
+	it('preserves memo bailout on urgent preemption of a paused update to an existing list', async () => {
+		let controls!: SlicedListControls;
+		let preempted = false;
+		let urgentRenderedV1 = 0;
+		let trackingUrgent = false;
+
+		const { container } = mount(SlicedTransitionApp, {
+			count: 30,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (_id, label) => {
+				if (trackingUrgent && label === 'v1') urgentRenderedV1++;
+				if (label === 'v2' && !preempted) {
+					preempted = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						trackingUrgent = true;
+						controls.setUrgent('fast-keystroke');
+					});
+				}
+			},
+		});
+
+		// Commit 30 rows so the subsequent transition updates an existing mounted list.
+		controls.startQuery('v1');
+		await waitFor(
+			() =>
+				container.querySelectorAll('li')[29]?.textContent === 'v1:29' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+
+		controls.startQuery('v2');
+		await waitFor(
+			() => (container.querySelector('#search') as HTMLInputElement).value === 'fast-keystroke',
+		);
+		trackingUrgent = false;
+
+		// Preempting the paused v2 slice must roll back cleanly without invalidating
+		// the already-committed memo(SlowForList) for v1, so the urgent keystroke
+		// never synchronously re-renders all 30 existing v1 rows.
+		expect(urgentRenderedV1).toBe(0);
+
+		await waitFor(
+			() =>
+				container.querySelectorAll('li')[29]?.textContent === 'v2:29' &&
+				container.querySelector('#status')!.textContent === 'idle',
+		);
+		expect((container.querySelector('#search') as HTMLInputElement).value).toBe('fast-keystroke');
+	});
 });

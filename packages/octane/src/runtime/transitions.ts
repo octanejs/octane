@@ -846,10 +846,12 @@ export function discardHeldRoot(owner: RootRenderOwner): void {
 const SLICE_BUDGET_MS = 5;
 const SLICE_EXPIRATION_MS = 5000;
 
+type SliceTask = (() => void) | Block | number;
+
 interface PausedTransition {
 	owner: RootRenderOwner;
 	transaction: RootRenderTransaction;
-	work: Array<() => void>;
+	work: SliceTask[];
 	origin: Block;
 	originDeferred: boolean;
 	deferredSameRoot: Block[] | null;
@@ -859,7 +861,7 @@ interface PausedTransition {
 
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
 const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
-const SLICE_UNWIND: Array<() => void> = [];
+const SLICE_UNWIND: SliceTask[] = [];
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
 let inhibitedYielded = false;
@@ -931,10 +933,11 @@ export function checkSliceYield(): boolean {
 
 let SLICE_DISCARDS: WeakMap<() => void, (suspense: boolean) => void> | null = null;
 
-function discardSliceTasks(tasks: Array<() => void>, from: number, suspense: boolean): void {
+function discardSliceTasks(tasks: SliceTask[], from: number, suspense: boolean): void {
 	if (SLICE_DISCARDS !== null) {
 		for (let i = tasks.length - 1; i >= from; i--) {
 			const task = tasks[i];
+			if (typeof task !== 'function') continue;
 			const cleanup = SLICE_DISCARDS.get(task);
 			if (cleanup !== undefined) {
 				SLICE_DISCARDS.delete(task);
@@ -943,6 +946,20 @@ function discardSliceTasks(tasks: Array<() => void>, from: number, suspense: boo
 		}
 	}
 	if (tasks.length > from) tasks.length = from;
+}
+
+function runSliceTask(work: SliceTask[]): void {
+	const item = work.pop()!;
+	if (typeof item === 'function') {
+		item();
+		return;
+	}
+	const flags = work.pop() as number;
+	const block = item as Block;
+	if (block.disposed) return;
+	block.pendingMode = (flags & 2) !== 0 ? 'urgent' : 'transition';
+	block.pendingDeferred = (flags & 1) !== 0;
+	renderBlock(block);
 }
 
 export function sliceUnwindLength(): number {
@@ -961,7 +978,7 @@ export function wrapSliceBoundary(
 	onThrow: (error: unknown) => void,
 	onDiscard?: ((suspense: boolean) => void) | null,
 ): void {
-	const boundaryWork: Array<() => void> = [];
+	const boundaryWork: SliceTask[] = [];
 	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
 	const resume = (): void => {
 		onEnter?.();
@@ -970,9 +987,8 @@ export function wrapSliceBoundary(
 			let threw = false;
 			try {
 				while (boundaryWork.length !== 0 && !SLICE_YIELDED) {
-					const task = boundaryWork.pop()!;
 					const subMark = SLICE_UNWIND.length;
-					task();
+					runSliceTask(boundaryWork);
 					while (SLICE_UNWIND.length > subMark) boundaryWork.push(SLICE_UNWIND.pop()!);
 					if (
 						ROOT_RENDER_TRANSACTION !== null &&
@@ -1022,18 +1038,14 @@ export function deferSliceWork(fn: () => void): void {
 
 export function deferBlockIfYielded(block: Block): boolean {
 	if (hydrating || !checkSliceYield()) return false;
-	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
-	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
-	SLICE_UNWIND.push(() => {
-		if (block.disposed) return;
-		block.pendingMode = mode;
-		block.pendingDeferred = deferred;
-		renderBlock(block);
-	});
+	const flags =
+		(CURRENT_BLOCK?.currentRenderMode === 'urgent' ? 2 : 0) |
+		(CURRENT_BLOCK?.currentRenderDeferred ? 1 : 0);
+	SLICE_UNWIND.push(block, flags);
 	return true;
 }
 
-function flushSliceUnwind(work: Array<() => void>): void {
+function flushSliceUnwind(work: SliceTask[]): void {
 	while (SLICE_UNWIND.length !== 0) work.push(SLICE_UNWIND.pop()!);
 }
 
@@ -1181,7 +1193,7 @@ export function finishTransitionSlice(
 		!hadUncaught
 	) {
 		const deferredSameRoot = deferUnreadQueueToTask(queueIndex + 1, owner);
-		const work: Array<() => void> = [];
+		const work: SliceTask[] = [];
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
@@ -1226,8 +1238,7 @@ export function resumePausedTransitions(
 		let yieldedPaused = false;
 		try {
 			while (paused.work.length !== 0 && !SLICE_YIELDED) {
-				const task = paused.work.pop()!;
-				task();
+				runSliceTask(paused.work);
 				flushSliceUnwind(paused.work);
 				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
 				if (paused.work.length !== 0 && checkSliceYield()) break;
@@ -1325,7 +1336,7 @@ export function preemptPausedTransition(
 	const tx = paused.transaction;
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
 	restoreTransitionMemos(tx, requeue);
-	if (!tx.aborted) rollbackRootRender(tx);
+	if (!tx.aborted) rollbackRootRender(tx, true);
 	if (owner.transaction === tx) owner.transaction = null;
 	if (!requeue || owner.disposed) {
 		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))

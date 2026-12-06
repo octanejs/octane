@@ -332,6 +332,12 @@ async function runSuite(mod, countAllocations) {
 		}
 
 		const afterCounters = countAllocations ? snapshotRuntime() : null;
+		if (spec.preempt) {
+			assert.ok(
+				rowRenders < CYCLES * ROWS * 1.5,
+				`${spec.id}: urgent preemption triggered redundant full-list re-renders (${rowRenders} rows across ${CYCLES} x ${ROWS})`,
+			);
+		}
 		metrics[spec.id] = {
 			rowRenders,
 			sliceTasks,

@@ -34,6 +34,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 		'deferred',
 		'deferred-list',
 		'transition-list',
+		'transition-list-update',
 		'suspense-transition-list',
 		'activity-prerender',
 	] as const) {
@@ -45,6 +46,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 				scenario !== 'deferred' &&
 				scenario !== 'deferred-list' &&
 				scenario !== 'transition-list' &&
+				scenario !== 'transition-list-update' &&
 				scenario !== 'suspense-transition-list' &&
 				scenario !== 'activity-prerender'
 			)
@@ -52,6 +54,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 			if (
 				scenario === 'deferred-list' ||
 				scenario === 'transition-list' ||
+				scenario === 'transition-list-update' ||
 				scenario === 'suspense-transition-list' ||
 				scenario === 'activity-prerender'
 			) {
@@ -76,6 +79,7 @@ describe.sequential('production backlog responsiveness under 6x CPU throttling',
 		'deferred',
 		'deferred-list',
 		'transition-list',
+		'transition-list-update',
 		'suspense-transition-list',
 		'activity-prerender',
 	] as const)

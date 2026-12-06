@@ -6,9 +6,9 @@ preemption across `startTransition`, `useDeferredValue`, `<Suspense>` / `@try`, 
 
 1. **`run.mjs` — Browser responsiveness (Octane vs. React 19.2.7)** in production headless
    Chromium under 6× CPU throttling, driving 16 trusted keystrokes (`"responsive input"`,
-   10 ms apart) into a controlled `<input>` while rendering 100 × 2 ms rows across 4
-   workloads (`deferred-list`, `transition-list`, `suspense-transition-list`,
-   `activity-prerender`).
+   10 ms apart) into a controlled `<input>` while rendering 100 × 2 ms rows across 5
+   workloads (`deferred-list`, `transition-list`, `transition-list-update`,
+   `suspense-transition-list`, `activity-prerender`).
 2. **`work.mjs` — Deterministic Node allocation & slice-count probe** using a virtual
    `performance.now()` step clock (`1.5 ms` per row against the `5 ms` cooperative slice
    budget) and post-tree-shake AST instrumentation (`benchmarks/hook-memo/instrument.mjs`)
@@ -42,29 +42,31 @@ warmup + 3 measured samples, 6× CPU throttling, 100 rows × 2 ms):
 
 | Scenario | Target | Completion (ms) | Max RunTask (ms) | Event Timing p99 (ms) | Max Input Gap (ms) | Inputs Before Done | Frames / Paints |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `deferred-list` | octane | 543.9 | 12.4 | 16.0 | 25.5 | 16 | 65 / 32 |
-| `deferred-list` | react | 541.0 | 9.7 | 16.0 | 26.1 | 16 | 65 / 32 |
-| `transition-list` | octane | 563.7 | 15.9 | 16.0 | 28.4 | 16 | 67 / 32 |
-| `transition-list` | react | 544.9 | 9.3 | 16.0 | 25.4 | 16 | 65 / 32 |
-| `suspense-transition-list` | octane | 558.6 | 13.5 | 16.0 | 28.1 | 16 | 66 / 32 |
-| `suspense-transition-list` | react | 537.0 | 8.2 | <16.0 | 25.3 | 16 | 65 / 32 |
-| `activity-prerender` | octane | 552.1 | 15.7 | 16.0 | 28.4 | 16 | 65 / 32 |
-| `activity-prerender` | react | 541.3 | 11.0 | 16.0 | 27.5 | 16 | 66 / 62 |
+| `deferred-list` | octane | 561.2 | 12.3 | 16.0 | 27.9 | 16 | 67 / 32 |
+| `deferred-list` | react | 515.0 | 9.2 | 16.0 | 23.9 | 16 | 63 / 32 |
+| `transition-list` | octane | 534.1 | 12.6 | 16.0 | 27.8 | 16 | 64 / 32 |
+| `transition-list` | react | 515.6 | 8.0 | <16.0 | 24.6 | 16 | 62 / 32 |
+| `transition-list-update` | octane | 546.7 | 14.8 | 16.0 | 25.3 | 16 | 65 / 32 |
+| `transition-list-update` | react | 547.1 | 8.9 | 16.0 | 26.5 | 16 | 66 / 32 |
+| `suspense-transition-list` | octane | 553.6 | 15.2 | 16.0 | 30.9 | 16 | 66 / 32 |
+| `suspense-transition-list` | react | 528.6 | 9.0 | 16.0 | 25.3 | 16 | 64 / 32 |
+| `activity-prerender` | octane | 534.6 | 12.8 | 16.0 | 28.2 | 16 | 64 / 32 |
+| `activity-prerender` | react | 515.4 | 8.4 | 16.0 | 26.5 | 16 | 62 / 60 |
 
 Deterministic Node slice-allocation counts (8 steady-state cycles × 40 rows, virtual clock
 `1.5 ms`/row for sliced cases, `0 ms` for `no_yield_list`):
 
 | Scenario | Row Renders | Host Tasks | Runtime Functions | Runtime Arrays | Runtime Objects | Runtime Constructors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `no_yield_list` | 320 | 16 | 16 | 145 | 48 | 24 |
-| `sliced_list` | 320 | 88 | 592 | 153 | 128 | 96 |
-| `preempted_list` | 672 | 96 | 896 | 265 | 176 | 120 |
-| `sliced_suspense` | 320 | 88 | 664 | 361 | 152 | 96 |
-| `sliced_activity` | 320 | 88 | 648 | 297 | 144 | 96 |
+| `no_yield_list` | 320 | 16 | 8 | 145 | 48 | 24 |
+| `sliced_list` | 320 | 88 | 80 | 153 | 128 | 96 |
+| `preempted_list` | 352 | 96 | 88 | 265 | 176 | 120 |
+| `sliced_suspense` | 320 | 88 | 152 | 361 | 152 | 96 |
+| `sliced_activity` | 320 | 88 | 136 | 297 | 144 | 96 |
 
 Minimal `<Activity>` reachability bundles (`benchmarks/bundle-size/run-minimal.mjs`):
 
 | Scenario | Raw (B) | Gzip (B) | Brotli (B) | Slicing helpers |
 | --- | ---: | ---: | ---: | --- |
-| `activity-only` | 76,923 | 25,845 | 23,406 | Dropped (0 B) |
-| `activity-transition` | 119,635 | 39,531 | 35,315 | Retained |
+| `activity-only` | 76,885 | 25,813 | 23,313 | Dropped (0 B) |
+| `activity-transition` | 119,849 | 39,558 | 35,421 | Retained |

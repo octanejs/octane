@@ -209,7 +209,9 @@ const Slow = memo(function Slow({ value }: { value: number }) {
 	return h('output', { id: 'result' }, String(value));
 });
 function SlowRow({ index, label }: { index: number; label: string }) {
-	burn(workMs);
+	// Skip burn on the initial pre-populated mount of transition-list-update,
+	// but burn normally once typing begins so any urgent bailout regression stalls visibly.
+	if (label !== 'initial' || state.startedAt > 0) burn(workMs);
 	return h('li', null, `${label}:${index}`);
 }
 const SlowDeferredList = memo(function SlowDeferredList({ value }: { value: number }) {
@@ -276,7 +278,10 @@ const SlowQueryList = memo(function SlowQueryList({ query }: { query: string }) 
 let observedTransitionFinal = false;
 function TransitionList() {
 	const [draft, setDraft] = useState('', draftSlot);
-	const [query, setQuery] = useState('', Symbol.for('query'));
+	const [query, setQuery] = useState(
+		scenario === 'transition-list-update' ? 'initial' : '',
+		Symbol.for('query'),
+	);
 	const [isPending, start] = useTransition(Symbol.for('transition'));
 	useLayoutEffect(
 		() => {
@@ -511,7 +516,9 @@ root.render(
 		? h(Actions, null)
 		: scenario === 'deferred' || scenario === 'deferred-list'
 			? h(Deferred, null)
-			: scenario === 'transition-list' || scenario === 'suspense-transition-list'
+			: scenario === 'transition-list' ||
+				  scenario === 'transition-list-update' ||
+				  scenario === 'suspense-transition-list'
 				? h(TransitionList, null)
 				: scenario === 'activity-prerender'
 					? h(ActivityPrerender, null)
