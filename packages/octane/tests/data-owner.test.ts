@@ -97,6 +97,46 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	it.each(['store', 'replica without an owner'])(
+		'skips a local read replaced before dispatch in a %s',
+		async (mode) => {
+			const server = createServer();
+			const store =
+				mode === 'store'
+					? createDataStore({ transport: server.transport })
+					: createReplica(null, { transport: server.transport, contracts });
+			const handle = store.read(todos);
+			await Promise.all([handle.refresh(), handle.refresh()]);
+			expect(server.log).toEqual(['list']);
+			expect(handle.getSnapshot().value).toEqual(server.rows);
+			await store.dispose();
+		},
+	);
+
+	it('requests a fresh value when a tab replaces its first read before dispatch', async () => {
+		const server = createServer();
+		const release = Promise.withResolvers<void>();
+		const transport = vi.fn(server.transport).mockImplementationOnce(async (request, signal) => {
+			const reply = await server.transport(request, signal);
+			await release.promise;
+			return reply;
+		});
+		const [first, second] = tabs(transport, 2);
+		try {
+			closers.push(first!.read(todos).subscribe(() => {}));
+			await vi.waitFor(() => expect(server.log).toEqual(['list']));
+			server.rows[0]!.title = 'Atoll';
+			const handle = second!.read(todos);
+			closers.push(handle.subscribe(() => {}));
+			const refresh = handle.refresh();
+			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll'));
+			await refresh;
+			expect(server.log).toEqual(['list', 'list']);
+		} finally {
+			release.resolve();
+		}
+	});
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
