@@ -2677,7 +2677,11 @@ export function renderPreparedChildList(
 	let pure = MAP_SLOTS_USED ? (fastFlags & 1) !== 0 : false;
 	let lite = false;
 	if (MAP_SLOTS_USED && compiledMapBody !== undefined) {
-		if (ROOT_RENDER_TRANSACTION !== null && state.forSlot.env !== compiledMapDeps)
+		if (
+			TRANSITION_JOURNAL &&
+			ROOT_RENDER_TRANSACTION !== null &&
+			state.forSlot.env !== compiledMapDeps
+		)
 			journalRootProperty(state.forSlot, 'env', state.forSlot.env);
 		state.forSlot.env = compiledMapDeps;
 		if ((fastFlags & 4) !== 0 && compiledMapDeps !== undefined) {
@@ -2689,7 +2693,11 @@ export function renderPreparedChildList(
 			} else {
 				lite = true;
 			}
-			if (ROOT_RENDER_TRANSACTION !== null && state.forSlot.cachedDeps !== compiledMapDeps)
+			if (
+				TRANSITION_JOURNAL &&
+				ROOT_RENDER_TRANSACTION !== null &&
+				state.forSlot.cachedDeps !== compiledMapDeps
+			)
 				journalRootProperty(state.forSlot, 'cachedDeps', state.forSlot.cachedDeps);
 			state.forSlot.cachedDeps = compiledMapDeps;
 		}

@@ -23,7 +23,7 @@ import { hydrationStarted, hydrating } from '../hydration-flag.js';
 import { renderSlice } from '../render-slice.js';
 import { type BindingHandoff, releaseBindingHandoff } from '../dom-binding-handoff.js';
 import { bumpContextEpoch } from '../context-epoch.js';
-import { HOST_CLOCK, type HostClockTimer, postHostTask, setHostTimeout } from '../host-task.js';
+import { HOST_CLOCK, postHostTask, setHostTimeout } from '../host-task.js';
 // Only setLayoutSnapshotTiming names the queue's functions, so bundles that
 // never call it drop them; bundle-size/run-minimal.mjs checks that.
 import {
@@ -736,14 +736,11 @@ export const TRANSITION_QUEUE: Block[] = [];
 // microtask flush renders them at urgent priority (splitTransitionCue). They hold
 // until a drain empties or reindexes QUEUE, while TRANSITION_CUE_EPOCH is current.
 export const TRANSITION_CUES: Block[] = [];
-// 1 while a live transition task is armed, 0 otherwise. A flush that absorbs the
-// queue retires that task so transitions scheduled afterwards post a fresh task
-// rather than joining one posted before input that arrived in between. Real hosts
-// drain posted tasks FIFO (`transitionTaskSkipped`); an installed test clock
-// cancels its timer directly (`transitionTaskTimer`).
+// The live posted task's id, or 0. A flush that absorbs the queue retires that
+// task, so transitions scheduled afterwards post a task of their own rather than
+// joining one posted before input that arrived in between.
 let transitionTask = 0;
-let transitionTaskSkipped = 0;
-let transitionTaskTimer: HostClockTimer | null = null;
+let transitionTaskIds = 0;
 // Transition completions waiting for the drain that renders their work
 // (queueTransitionFall), as pairs: the batch, then its synchronous callback's
 // submit record (or null), or undefined for an async Action, whose settle
@@ -1359,7 +1356,7 @@ export function createdInRootRender(block: Block): void {
  */
 export function rollbackRootRender(
 	transaction: RootRenderTransaction,
-	preserveValid = false,
+	preserveValid?: boolean,
 ): void {
 	if (transaction.aborted) return;
 	transaction.aborted = true;
@@ -2385,37 +2382,24 @@ export function upgradeTransitionBlock(
 	}
 }
 
-function runTransitionTask(): void {
-	if (transitionTaskTimer !== null) {
-		transitionTaskTimer = null;
-	} else if (transitionTaskSkipped !== 0) {
-		transitionTaskSkipped--;
-		return;
-	}
-	if (transitionTask === 0) return;
-	transitionTask = 0;
-	TRANSITION_TASK_ACTIVE = true;
-	try {
-		if (
-			TRANSITION_ROOT_DRIVER &&
-			(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
-		)
-			retryWokenTransitions();
-		adoptTransitionQueue(true);
-		flush();
-	} finally {
-		TRANSITION_TASK_ACTIVE = false;
-	}
-}
-
 export function scheduleTransitionTask(): void {
 	if (transitionTask !== 0) return;
-	transitionTask = 1;
-	if (HOST_CLOCK !== null) {
-		transitionTaskTimer = HOST_CLOCK.schedule(runTransitionTask, 0, false);
-	} else {
-		postHostTask(runTransitionTask);
-	}
+	const id = (transitionTask = ++transitionTaskIds);
+	postHostTask(() => {
+		if (transitionTask !== id) return;
+		TRANSITION_TASK_ACTIVE = true;
+		try {
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
+			)
+				retryWokenTransitions();
+			adoptTransitionQueue(true);
+			flush();
+		} finally {
+			TRANSITION_TASK_ACTIVE = false;
+		}
+	});
 }
 
 /**
@@ -2426,15 +2410,7 @@ export function scheduleTransitionTask(): void {
  * keeps `setPending(false)` in the transition lane.
  */
 export function adoptTransitionQueue(drain?: boolean): void {
-	if (transitionTask !== 0) {
-		transitionTask = 0;
-		if (transitionTaskTimer !== null) {
-			transitionTaskTimer.callback = null;
-			transitionTaskTimer = null;
-		} else {
-			transitionTaskSkipped++;
-		}
-	}
+	transitionTask = 0;
 	for (let i = 0; i < TRANSITION_QUEUE.length; i++) QUEUE.push(TRANSITION_QUEUE[i]);
 	TRANSITION_QUEUE.length = 0;
 	// Rendered-cue marks only matter while their blocks wait; release the blocks.
@@ -2763,18 +2739,15 @@ function drainQueue(): { err: any } | null {
 		!HOLDING_ROOT_COMMITS &&
 		TRANSITION_ROOT_DRIVER.hasPaused()
 	) {
-		const prevPendingError = resumePendingError;
-		const prevUncaught = resumeUncaught;
 		resumePendingError = pendingError;
 		resumeUncaught = undefined;
-		let yielded = false;
-		try {
-			yielded = TRANSITION_ROOT_DRIVER.resumePaused(onResumePausedError, onResumePausedTeardown);
-			pendingError = resumePendingError;
-		} finally {
-			resumePendingError = prevPendingError;
-			resumeUncaught = prevUncaught;
-		}
+		const yielded = TRANSITION_ROOT_DRIVER.resumePaused(
+			onResumePausedError,
+			onResumePausedTeardown,
+		);
+		pendingError = resumePendingError;
+		resumePendingError = null;
+		resumeUncaught = undefined;
 		if (yielded) {
 			QUEUE_REINDEX_EPOCH++;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)

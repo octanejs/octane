@@ -1170,7 +1170,7 @@ function restoreForSlot(state: ForSlot, snapshot: any, chain: Block[] | null): v
 export function rollbackTransitionJournal(
 	checkpoint: number,
 	owner: Block,
-	preserveValid = false,
+	preserveValid?: boolean,
 ): void {
 	if (checkpoint < 0) return;
 	const log = TRANSITION_JOURNAL;

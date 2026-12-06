@@ -673,7 +673,7 @@ export function renderBlockInner(block: Block): true | undefined {
 	// fresh invalidation during this attempt replaces RETRYING, so successful
 	// hidden renders cannot erase work still waiting for their reveal.
 	if (block.renderStatus === RENDER_INVALID) {
-		if (ROOT_RENDER_TRANSACTION !== null)
+		if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
 			journalRootProperty(block, 'renderStatus', RENDER_INVALID);
 		block.renderStatus = RENDER_RETRYING;
 	}
@@ -893,7 +893,11 @@ export function renderBlockInner(block: Block): true | undefined {
 		// still lands the full path on the render that registered it.
 		if (EFFECT_HOOKS && block.effectSlots !== null) finishEffectRender(block);
 		if (!block.mounted) {
-			if (ROOT_RENDER_TRANSACTION !== null && block.createdStamp !== ROOT_DISCARD_STAMP)
+			if (
+				TRANSITION_JOURNAL &&
+				ROOT_RENDER_TRANSACTION !== null &&
+				block.createdStamp !== ROOT_DISCARD_STAMP
+			)
 				journalRootProperty(block, 'mounted', false);
 			block.mounted = true;
 		}

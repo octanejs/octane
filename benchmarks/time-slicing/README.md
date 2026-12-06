@@ -58,15 +58,15 @@ Deterministic Node slice-allocation counts (8 steady-state cycles × 40 rows, vi
 
 | Scenario | Row Renders | Host Tasks | Runtime Functions | Runtime Arrays | Runtime Objects | Runtime Constructors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `no_yield_list` | 320 | 16 | 8 | 145 | 48 | 24 |
-| `sliced_list` | 320 | 88 | 80 | 153 | 128 | 96 |
-| `preempted_list` | 352 | 96 | 88 | 265 | 176 | 120 |
-| `sliced_suspense` | 320 | 88 | 152 | 361 | 152 | 96 |
-| `sliced_activity` | 320 | 88 | 136 | 297 | 144 | 96 |
+| `no_yield_list` | 320 | 16 | 16 | 145 | 48 | 24 |
+| `sliced_list` | 320 | 88 | 160 | 153 | 128 | 96 |
+| `preempted_list` | 352 | 96 | 176 | 265 | 176 | 120 |
+| `sliced_suspense` | 320 | 88 | 232 | 361 | 152 | 96 |
+| `sliced_activity` | 320 | 88 | 216 | 297 | 144 | 96 |
 
 Minimal `<Activity>` reachability bundles (`benchmarks/bundle-size/run-minimal.mjs`):
 
 | Scenario | Raw (B) | Gzip (B) | Brotli (B) | Slicing helpers |
 | --- | ---: | ---: | ---: | --- |
-| `activity-only` | 76,885 | 25,813 | 23,313 | Dropped (0 B) |
-| `activity-transition` | 119,849 | 39,558 | 35,421 | Retained |
+| `activity-only` | 76,750 | 25,746 | 23,251 | Dropped (0 B) |
+| `activity-transition` | 119,714 | 39,529 | 35,277 | Retained |
