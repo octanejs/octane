@@ -637,6 +637,9 @@ export function createDataOwner(options: {
 
 	/** Every replica of the account hears it is retired, and nothing in flight reaches one. */
 	function retireAll(): Promise<void> {
+		// A silent replica may still share a read. Capture this grant's requests
+		// before notifying ports or aborting transports, which can reenter the owner.
+		const retiring = [...flying];
 		// Signing out, or another account signing in, leaves nothing of this one on the device.
 		const clearing = persistence?.clear() ?? Promise.resolve();
 		clearing.catch(() => {});
@@ -654,9 +657,22 @@ export function createDataOwner(options: {
 		upstreams.clear();
 		reading.clear();
 		newest.clear();
-		for (const port of replicas) port.postMessage(RETIRED);
+		// Report a broken port after the other waiters and transports are released.
+		let failure: { error: unknown } | undefined;
+		for (const port of replicas) {
+			try {
+				port.postMessage(RETIRED);
+			} catch (error) {
+				failure ??= { error };
+			}
+		}
 		replicas.clear();
 		for (const port of heard.keys()) disconnect(port);
+		for (const asking of retiring) {
+			asking.waiting.length = 0;
+			asking.abort.abort();
+		}
+		if (failure) throw failure.error;
 		return clearing;
 	}
 
@@ -818,6 +834,7 @@ export function createDataOwner(options: {
 			);
 			return;
 		}
+		const grant = serving;
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -833,6 +850,7 @@ export function createDataOwner(options: {
 				previewing: Promise.resolve(),
 			};
 			const show = (value: unknown, validated: boolean) => {
+				if (serving !== grant) return;
 				asking.preview = { value, validated };
 				for (const [port, member] of asking.waiting)
 					post(port, { t: 'preview', id: member, value, validated });
@@ -867,16 +885,18 @@ export function createDataOwner(options: {
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then(
-					(reply) => reply.ok || receipts.delete(key),
-					() => receipts.delete(key),
-				);
+				const forget = () => {
+					if (receipts.get(key) === started) receipts.delete(key);
+				};
+				started.then((reply) => {
+					if (!reply.ok) forget();
+				}, forget);
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
 					(reply) => {
-						if (!reply.ok) return;
+						if (!reply.ok || serving !== grant) return;
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
@@ -912,7 +932,8 @@ export function createDataOwner(options: {
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
 		shared.then(
-			(reply) =>
+			(reply) => {
+				if (serving !== grant) return;
 				post(from, {
 					t: 'reply',
 					id,
@@ -920,8 +941,11 @@ export function createDataOwner(options: {
 					at,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
-				}),
-			fail,
+				});
+			},
+			(error) => {
+				if (serving === grant) fail(error);
+			},
 		);
 	}
 
