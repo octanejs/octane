@@ -23,6 +23,9 @@ export function Root() @{
 			<Link id="to-item" to="/items/1" preloadDelay={10}>
 				{'Item 1'}
 			</Link>
+			<Link id="to-lazy" to="/lazy" preloadDelay={10}>
+				{'Lazy'}
+			</Link>
 		</nav>
 		@try {
 			<Outlet />

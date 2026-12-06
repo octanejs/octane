@@ -891,6 +891,45 @@ describe('octane/router features', () => {
 			expect(log).toEqual(['import']);
 		});
 
+		it('forgets a failed import: a preload reports it, a hover drops it, and the click imports again', async () => {
+			const log: string[] = [];
+			const page = fileRoute(route('/lazy'), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: async () => {
+					log.push('import');
+					if (log.length < 3) throw new Error('offline');
+					return { default: views.LazyPage };
+				},
+			});
+			await mount('/', { routes: [page] });
+			await expect(router!.preloadRoute('/lazy')).rejects.toThrow('offline');
+			await act(() => $('#to-lazy')!.dispatchEvent(new PointerEvent('pointerenter')));
+			await act(() => clock.advance(10));
+			await settle();
+			expect(log).toEqual(['import', 'import']);
+			await act(() => router!.navigate('/lazy'));
+			await settle();
+			expect(log).toEqual(['import', 'import', 'import']);
+			expect($('.lazy-page')).not.toBeNull();
+		});
+
+		it('reports a failed import through the route that renders it', async () => {
+			const page = fileRoute(route('/lazy', { catch: views.RouteCatch }), {
+				lazy,
+				path: 'lazy',
+				fullPath: '/lazy',
+				component: async () => {
+					throw new Error('offline');
+				},
+			});
+			await mount('/', { routes: [page] });
+			await act(() => router!.navigate('/lazy'));
+			await settle();
+			expect($('.route-catch')?.textContent).toBe('offline');
+		});
+
 		it('checks the route against its sidecar', () => {
 			expect(() => fileRoute(route('/a'), { lazy, path: 'b', fullPath: '/b' })).toThrow(
 				"declares route('/a'); declare route('/b')",
@@ -984,6 +1023,38 @@ describe('octane/router server', () => {
 		const { html } = renderToString(serverRouter.RouterProvider, { router });
 		expect(html).toContain('Item 7');
 		router.dispose();
+	});
+
+	it('lets the next request import a route file that failed for an earlier one', async () => {
+		let imports = 0;
+		const page = fileRoute(route('/lazy'), {
+			lazy: serverLazy,
+			path: 'lazy',
+			fullPath: '/lazy',
+			component: async () => {
+				if (++imports === 1) throw new Error('offline');
+				return { default: serverViews.LazyPage };
+			},
+		});
+		// Both requests share the module-level route tree.
+		const tree = [route('/', { children: [page] })];
+		const request = () =>
+			createRouter({
+				history: createMemoryHistory('/lazy'),
+				scopeKey: 'router-server-retry',
+				isServer: true,
+				routes: tree,
+			});
+		const first = request();
+		await expect(first.load()).rejects.toThrow('offline');
+		first.dispose();
+		const second = request();
+		await second.load();
+		expect(renderToString(serverRouter.RouterProvider, { router: second }).html).toContain(
+			'lazy page',
+		);
+		second.dispose();
+		expect(imports).toBe(2);
 	});
 
 	it('imports file routes in load(), so the render does not suspend on them', async () => {

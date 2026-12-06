@@ -134,6 +134,9 @@ export interface LinkProps {
 	children?: OctaneNode;
 }
 
+/** A preload a Link starts on its own: its failure is the navigation's to report. */
+const ignore = (): void => {};
+
 function followsInPlace(event: MouseEvent, target: string | undefined): boolean {
 	return (
 		!event.defaultPrevented &&
@@ -158,7 +161,7 @@ export function Link(props: LinkProps) @{
 	const mode = props.preload ?? 'intent';
 	const to = props.to;
 	useEffect(() => {
-		if (mode === 'render') void router.preloadRoute(to);
+		if (mode === 'render') router.preloadRoute(to).catch(ignore);
 		else if (mode === 'viewport' && element.current)
 			return router.preloadWhenVisible(element.current, to);
 		return undefined;
@@ -168,7 +171,7 @@ export function Link(props: LinkProps) @{
 		const delay = props.preloadDelay ?? router.options.defaultPreloadDelay ?? 50;
 		timer.current = setTimeout(() => {
 			timer.current = undefined;
-			void router.preloadRoute(to);
+			router.preloadRoute(to).catch(ignore);
 		}, delay);
 	};
 	const leave = () => {

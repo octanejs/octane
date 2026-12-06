@@ -561,8 +561,17 @@ export function fileRoute<R extends Route<string, any, any, any>>(r: R, files: R
 			);
 		let module: unknown;
 		let loading: Promise<unknown> | null = null;
+		// Callers share one attempt; a failed one is forgotten, so the next caller imports again.
 		const start: FileStart = () =>
-			module !== undefined ? null : (loading ??= file().then((m) => (module = m)));
+			module !== undefined
+				? null
+				: (loading ??= file().then(
+						(m) => (module = m),
+						(error) => {
+							loading = null;
+							throw error;
+						},
+					));
 		starts.push(start);
 		// Once loaded, the module is handed to lazy() synchronously, so it renders without suspending.
 		r.options[kind] = files.lazy(
@@ -649,6 +658,7 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
 	typeof value === 'object' && value !== null && typeof (value as any).then === 'function';
 
 const now = () => (typeof performance === 'object' ? performance.now() : Date.now());
+const ignore = (): void => {};
 
 /** Resolves once `data$` holds a settled value or error and is not refreshing. */
 /** Whether `data$` holds a settled value or error and is not refreshing. */
@@ -1277,7 +1287,10 @@ export function createRouter(options: RouterOptions): Router {
 			}
 		});
 		// Route files import beside the loaders; a navigation holds for them as for data.
-		if (loadFiles(matches).length) ready = false;
+		// A failed import is reported by the lazy() component that renders it, not here.
+		const files = loadFiles(matches);
+		for (const file of files) file.catch(ignore);
+		if (files.length) ready = false;
 		hold(matches);
 		return ready;
 	}
@@ -1748,7 +1761,8 @@ export function createRouter(options: RouterOptions): Router {
 					if (!record.isIntersecting || target === undefined) continue;
 					viewport!.unobserve(record.target);
 					visible.delete(record.target);
-					void this.preloadRoute(target);
+					// A failed preload is the click's to report.
+					this.preloadRoute(target).catch(ignore);
 				}
 			});
 			visible.set(element, href);
