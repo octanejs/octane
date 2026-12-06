@@ -1244,10 +1244,12 @@ export function createReplica(
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
+	// A skipped erase must not tell the caller that the durable copy is gone.
+	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	const persistAsk = (op: PersistOp, args: readonly unknown[]): Promise<any> =>
 		served.then(() =>
 			disposed
-				? nothing(op)
+				? skipped(op)
 				: port
 					? new Promise((resolve) => {
 							const id = ++next;
@@ -1314,7 +1316,13 @@ export function createReplica(
 			invalidated: (tags) => persistTell('invalidated', [tags]),
 			cursor: (key) => persistAsk('cursor', [key]),
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
-			forget: (key) => persistAsk('forget', [key]),
+			async forget(key) {
+				const result = await persistAsk('forget', [key]);
+				if (result === ERASE_SKIPPED)
+					throw store.retired
+						? new DataRetiredError()
+						: new Error('octane/data: could not erase saved read');
+			},
 			dispose: () => own?.dispose() ?? Promise.resolve(),
 			clear: () => persistAsk('clear', []),
 		};
@@ -1357,7 +1365,7 @@ export function createReplica(
 		decide(false);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
-		for (const call of asked.values()) call.resolve(nothing(call.op));
+		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
 		return disposeHere();
@@ -1409,7 +1417,7 @@ export function createReplica(
 		void disposeHere();
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
-		for (const call of asked.values()) call.resolve(nothing(call.op));
+		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
 	}
@@ -1688,6 +1696,7 @@ export function createReplica(
  */
 const PROTOCOL = 5;
 const RETIRED: ToReplica = { t: 'retired' };
+const ERASE_SKIPPED = Symbol();
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */
 const nothing = (op: PersistOp) => (op === 'recover' ? [] : op === 'cursor' ? null : undefined);
 /** The persistence calls a replica forwards, by method name; `save` carries what `mark` would collect. */
