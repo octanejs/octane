@@ -11,7 +11,7 @@
  * ('@octanejs/vite-plugin/production', '/node') are not affected by the alias.
  */
 
-export { RenderRoute, ServerRoute } from './routes.js';
+export { RenderRoute, RouterRoute, ServerRoute } from './routes.js';
 export { resolveOctaneConfig } from './resolve-config.js';
 export { OCTANE_NONCE_STATE_KEY } from './constants.js';
 export {

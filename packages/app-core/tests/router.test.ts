@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RenderRoute, ServerRoute, createRouter } from '../src/routes.js';
+import { RenderRoute, RouterRoute, ServerRoute, createRouter } from '../src/routes.js';
 
 describe('app-core request router', () => {
 	it('preserves static, parameter, catch-all, and method matching contracts', () => {
@@ -173,5 +173,30 @@ describe('app-core request router', () => {
 			route: docs,
 			params: { slug: 'guides/setup/' },
 		});
+	});
+
+	it('serves a route tree at its prefix and below, behind more specific routes', function () {
+		const app = new RouterRoute({ path: '/', routes: '/src/routes.ts' });
+		const admin = new RouterRoute({ path: '/admin', routes: '/src/admin.ts' });
+		const about = new RenderRoute({ path: '/about', entry: '/src/about.tsrx' });
+		const api = new ServerRoute({ path: '/api/*rest', handler: () => new Response() });
+		const router = createRouter([app, admin, about, api]);
+
+		expect(router.match('GET', '/')?.route).toBe(app);
+		expect(router.match('POST', '/threads/1')?.route).toBe(app);
+		expect(router.match('GET', '/admin')?.route).toBe(admin);
+		expect(router.match('GET', '/admin/users/2')?.route).toBe(admin);
+		expect(router.match('GET', '/administrator')?.route).toBe(app);
+		expect(router.match('GET', '/about')?.route).toBe(about);
+		expect(router.match('GET', '/api/x')?.route).toBe(api);
+	});
+
+	it('rejects a router route that is not a fully hydrated project-root module', function () {
+		expect(() => new RouterRoute({ path: '/', routes: './src/routes.ts' })).toThrow(
+			/project-root module ID/,
+		);
+		expect(
+			() => new RouterRoute({ path: '/', routes: '/src/routes.ts', hydrate: 'islands' as 'full' }),
+		).toThrow(/hydrate/);
 	});
 });

@@ -326,6 +326,46 @@ const { html } = renderToString(RouterProvider, { router });
 - `onError(error, { phase, routeId })` sees every `beforeLoad`, loader and
   action error and may return an HTTP status.
 
+## In an app
+
+`@octanejs/vite-plugin` and `@octanejs/rsbuild-plugin` serve a route tree with
+a `RouterRoute` in `octane.config.ts`:
+
+```ts
+import { defineConfig, RouterRoute } from '@octanejs/vite-plugin';
+
+export default defineConfig({
+	router: { routes: [new RouterRoute({ path: '/', routes: '/src/routes.ts' })] },
+});
+```
+
+`routes` is a project-root module ID. The module default-exports the route
+list, or router options that include it, such as
+`{ routes, notFound, boundary, singleFlight: true }`. The server and the browser
+both import it. The browser learns its ID from the page, never from the config.
+
+- **Paths:** the route answers its own path and every path below it, so
+  `path: '/'` serves the whole site. Other `RenderRoute`s and `ServerRoute`s
+  win where they are more specific. The route tree's paths are full paths: a
+  `RouterRoute` at `/admin` matches tree paths that start with `/admin`.
+- **Each request** gets a router over a memory history. A POST goes through
+  `handleRouterRequest`: a native form post gets its `303`, a single-flight post
+  its JSON, and a post from another origin `403`, under the same
+  `server.rpc.allowedOrigins` as server functions. Otherwise `load()` gives the
+  response its status, any redirect and the head. Once the page has rendered,
+  the router's dehydrated state follows it as a route seed before `</body>`, so
+  it includes what the render added to the match scopes.
+- **The browser** waits for the document, then creates its router with
+  `hydrate` set to that state, so hydration runs no loader, and renders
+  `RouterProvider`. The route hydrates fully; `hydrate:
+  'islands'` is rejected.
+- **Server calls batch:** the app passes `batchLoaders`, which starts each set
+  of loaders inside `batchServerCalls`. Contextual `module server` reads (those
+  taking a `ServerCallContext`) that loaders make in the same tick, such as a
+  layout's and its page's, go out as one request. A call made after an
+  `await`, including after `parentData()`, is not in that batch. Neither are
+  `defer` values, since one may be a stream.
+
 ## History
 
 `createRouter` uses the browser history by default. Pass
@@ -338,11 +378,10 @@ These parts of the RFC are still planned:
 
 - **Build integration (Phase 4):** the tiered build with `module server` stubs
   through a `?server` import, the route-boundary compiler diagnostics, and the
-  chunk manifest and modulepreload. File routes generate the route tree, and
-  boundaries still come from `octane/router/boundary`.
-- **app-core integration:** `octane.config.ts` `router`, the catch-all render
-  route and its route-data endpoint, islands interplay, and `<Hydrate>` per
-  match.
+  chunk manifest and modulepreload, for Vite and Rspack. File routes generate
+  the route tree, and boundaries still come from `octane/router/boundary`.
+- **app-core integration, the rest:** islands interplay and `<Hydrate>` per
+  match. A `RouterRoute` hydrates fully.
 - **`OCTANE_STRONG_EFFECT_NAVIGATION`**, per-route `pendingMs`/`pendingMinMs`
   (RFC Q4), devalue-typed loader data (Q3), `prerender` loaders, a devtools
   panel over `router.inspect()`, and migration guides from the React Router and

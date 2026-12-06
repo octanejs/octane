@@ -122,6 +122,12 @@ describe('built-in Node static file containment', () => {
 		},
 	);
 
+	it('leaves a path with a malformed escape to the handler', async () => {
+		const response = await fetch(origin + '/assets/%E0%A4%A');
+		expect(response.status).toBe(404);
+		expect(await response.text()).toBe('Not Found');
+	});
+
 	it('still serves direct files and symlinks whose targets remain inside the static root', async () => {
 		for (const pathname of ['/assets/safe.txt', '/inside-link.txt']) {
 			const response = await fetch(origin + pathname);

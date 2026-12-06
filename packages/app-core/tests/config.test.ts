@@ -173,3 +173,24 @@ describe('server-function security configuration', () => {
 		).toThrow('server.rpc.allowedOrigins must be an array');
 	});
 });
+
+describe('router route configuration', () => {
+	// A config built without the class (a plain object, or a JSON-shaped config)
+	// meets the same rules as `new RouterRoute()`.
+	it.each([
+		[{ routes: './src/routes.ts' }, 'RouterRoute `routes` must be a project-root module ID'],
+		[
+			{ routes: '/src/routes.ts', hydrate: 'islands' },
+			"RouterRoute hydrates fully: `hydrate` can only be 'full'",
+		],
+	])('rejects the router route %j', (options, message) => {
+		expect(() =>
+			resolveOctaneConfig({
+				router: {
+					// @ts-expect-error JavaScript configuration still receives runtime validation.
+					routes: [{ type: 'router', path: '/', before: [], ...options }],
+				},
+			}),
+		).toThrow(message);
+	});
+});

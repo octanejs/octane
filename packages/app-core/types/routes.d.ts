@@ -1,5 +1,6 @@
 export {
 	RenderRoute,
+	RouterRoute,
 	ServerRoute,
 	createRouter,
 	get_component_export,
@@ -14,5 +15,6 @@ export type {
 	Route,
 	RouteMatch,
 	Router,
+	RouterRouteOptions,
 	ServerRouteOptions,
 } from '@octanejs/app-core';
