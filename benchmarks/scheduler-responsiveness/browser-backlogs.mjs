@@ -238,6 +238,7 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			scenario === 'deferred' ||
 			scenario === 'deferred-list' ||
 			scenario === 'transition-list' ||
+			scenario === 'transition-list-update' ||
 			scenario === 'suspense-transition-list' ||
 			scenario === 'activity-prerender';
 		for (const publications of result.publications)
@@ -261,6 +262,7 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			if (
 				scenario === 'actions' ||
 				scenario === 'transition-list' ||
+				scenario === 'transition-list-update' ||
 				scenario === 'suspense-transition-list' ||
 				scenario === 'activity-prerender'
 			)
@@ -268,7 +270,11 @@ export async function measureBacklog(browser, url, scenario, target = 'octane', 
 			if (scenario === 'deferred-list') {
 				assert.equal(result.rowCount, result.count);
 				assert.equal(result.lastRow, `${result.count}:${result.count - 1}`);
-			} else if (scenario === 'transition-list' || scenario === 'suspense-transition-list') {
+			} else if (
+				scenario === 'transition-list' ||
+				scenario === 'transition-list-update' ||
+				scenario === 'suspense-transition-list'
+			) {
 				assert.equal(result.queryOutput, 'responsive input');
 				assert.equal(result.rowCount, result.count);
 				assert.equal(result.lastRow, `responsive input:${result.count - 1}`);

@@ -81,7 +81,7 @@ const Slow = memo(function Slow({ value }: { value: number }) {
 	return h('output', { id: 'result' }, String(value));
 });
 function SlowRow({ index, label }: { index: number; label: string }) {
-	burn(workMs);
+	if (label !== 'initial' || state.startedAt > 0) burn(workMs);
 	return h('li', null, `${label}:${index}`);
 }
 const SlowDeferredList = memo(function SlowDeferredList({ value }: { value: number }) {
@@ -144,7 +144,7 @@ const SlowQueryList = memo(function SlowQueryList({ query }: { query: string }) 
 let observedTransitionFinal = false;
 function TransitionList() {
 	const [draft, setDraft] = useState('');
-	const [query, setQuery] = useState('');
+	const [query, setQuery] = useState(scenario === 'transition-list-update' ? 'initial' : '');
 	const [isPending, start] = useTransition();
 	useLayoutEffect(() => {
 		const complete = query === EXPECTED_INPUT && !isPending;
@@ -244,7 +244,9 @@ root.render(
 	h(
 		scenario === 'deferred' || scenario === 'deferred-list'
 			? Deferred
-			: scenario === 'transition-list' || scenario === 'suspense-transition-list'
+			: scenario === 'transition-list' ||
+				  scenario === 'transition-list-update' ||
+				  scenario === 'suspense-transition-list'
 				? TransitionList
 				: scenario === 'activity-prerender'
 					? ActivityPrerender

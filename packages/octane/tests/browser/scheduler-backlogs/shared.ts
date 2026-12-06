@@ -9,6 +9,7 @@ export type Scenario =
 	| 'deferred'
 	| 'deferred-list'
 	| 'transition-list'
+	| 'transition-list-update'
 	| 'suspense-transition-list'
 	| 'activity-prerender';
 export const EXPECTED_INPUT = 'responsive input';
@@ -57,6 +58,7 @@ export function observe(value: number, producer = 0): void {
 		scenario !== 'deferred' &&
 		scenario !== 'deferred-list' &&
 		scenario !== 'transition-list' &&
+		scenario !== 'transition-list-update' &&
 		scenario !== 'suspense-transition-list' &&
 		scenario !== 'activity-prerender'
 	)

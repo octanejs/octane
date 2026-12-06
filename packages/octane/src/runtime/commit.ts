@@ -1167,7 +1167,11 @@ function restoreForSlot(state: ForSlot, snapshot: any, chain: Block[] | null): v
 }
 
 /** Undo writes and invalidate their rendered owners since `checkpoint`, newest first. */
-export function rollbackTransitionJournal(checkpoint: number, owner: Block): void {
+export function rollbackTransitionJournal(
+	checkpoint: number,
+	owner: Block,
+	preserveValid?: boolean,
+): void {
 	if (checkpoint < 0) return;
 	const log = TRANSITION_JOURNAL;
 	if (log === null) return;
@@ -1197,7 +1201,11 @@ export function rollbackTransitionJournal(checkpoint: number, owner: Block): voi
 					dropRootOps(target as RootRenderTransaction, a, b);
 					break;
 				case JOURNAL_RENDER:
-					if (!target.disposed && (target === owner || blockIsAncestorOf(owner, target))) {
+					if (
+						!preserveValid &&
+						!target.disposed &&
+						(target === owner || blockIsAncestorOf(owner, target))
+					) {
 						invalidateRender(target, owner);
 					}
 					break;

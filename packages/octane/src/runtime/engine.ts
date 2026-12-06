@@ -1354,7 +1354,10 @@ export function createdInRootRender(block: Block): void {
  * what it changed needs no restoring: it commits nothing, and what it created
  * goes now.
  */
-export function rollbackRootRender(transaction: RootRenderTransaction): void {
+export function rollbackRootRender(
+	transaction: RootRenderTransaction,
+	preserveValid?: boolean,
+): void {
 	if (transaction.aborted) return;
 	transaction.aborted = true;
 	// Its hook-cell folds never publish: their updates stay queued.
@@ -1375,7 +1378,7 @@ export function rollbackRootRender(transaction: RootRenderTransaction): void {
 		const log = transaction.log;
 		if (ROOT_ROLLBACK && log !== null) {
 			const owner = transaction.owner.current;
-			if (owner !== null) rollbackTransitionJournal(0, owner);
+			if (owner !== null) rollbackTransitionJournal(0, owner, preserveValid);
 			else {
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 					__profileJournalRolledBack(log.length / 4);
@@ -2384,6 +2387,7 @@ export function scheduleTransitionTask(): void {
 	const id = (transitionTask = ++transitionTaskIds);
 	postHostTask(() => {
 		if (transitionTask !== id) return;
+		transitionTask = 0;
 		TRANSITION_TASK_ACTIVE = true;
 		try {
 			if (
@@ -2700,6 +2704,20 @@ function teardownUncaughtRoot(uncaughtRoot: Block, uncaught: unknown): void {
 	} else unmountBlock(uncaughtRoot);
 }
 
+let resumePendingError: { err: any; all: any[] } | null = null;
+let resumeUncaught: unknown;
+
+function onResumePausedError(origin: Block, err: unknown): Block | null {
+	const r = captureDrainError(origin, err, resumePendingError);
+	resumePendingError = r.pendingError;
+	resumeUncaught = r.uncaught;
+	return r.uncaughtRoot;
+}
+
+function onResumePausedTeardown(root: Block): void {
+	teardownUncaughtRoot(root, resumeUncaught);
+}
+
 // Drain QUEUE. Order ancestors before descendants so a parent's cascade coalesces
 // queued descendants regardless of the order their setStates ran. The flush is
 // synchronous, so we sort and drain the LIVE array in place — no per-flush snapshot
@@ -2722,18 +2740,16 @@ function drainQueue(): { err: any } | null {
 		!HOLDING_ROOT_COMMITS &&
 		TRANSITION_ROOT_DRIVER.hasPaused()
 	) {
-		let resumeUncaught: unknown;
-		if (
-			TRANSITION_ROOT_DRIVER.resumePaused(
-				(origin, err) => {
-					const r = captureDrainError(origin, err, pendingError);
-					pendingError = r.pendingError;
-					resumeUncaught = r.uncaught;
-					return r.uncaughtRoot;
-				},
-				(root) => teardownUncaughtRoot(root, resumeUncaught),
-			)
-		) {
+		resumePendingError = pendingError;
+		resumeUncaught = undefined;
+		const yielded = TRANSITION_ROOT_DRIVER.resumePaused(
+			onResumePausedError,
+			onResumePausedTeardown,
+		);
+		pendingError = resumePendingError;
+		resumePendingError = null;
+		resumeUncaught = undefined;
+		if (yielded) {
 			QUEUE_REINDEX_EPOCH++;
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileDrainEnd();
