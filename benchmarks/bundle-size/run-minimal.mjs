@@ -602,6 +602,9 @@ const featureControls = {
 	'renderable-holes': {
 		dropped: [
 			...hostDescriptorRenderer,
+			...focusPreservationDeclarations,
+			...phase5kPositionalListDeclarations,
+			...orderedInputDeclarations,
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,

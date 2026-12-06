@@ -59,7 +59,7 @@ import * as React from 'react';
 import { hasOwnProp } from '../has-own.js';
 import { installHostedRefDriver } from '../runtime/drivers.js';
 import { SUSPENSE_HIDDEN_MODE } from '../runtime/activity.js';
-import { createElementFromConfig } from '../runtime/elements.js';
+import { createElementFromConfig, enableKeyedDescriptors } from '../runtime/elements.js';
 import { attachLiveFragmentRef } from '../runtime/engine.js';
 import { discardSubtreeRefAttachesFrom, type FragmentInstance } from '../runtime/refs.js';
 import type { RefAttach } from '../runtime/types.js';
@@ -200,6 +200,7 @@ function sameIdentity(a: TransportedChild, b: TransportedChild): boolean {
 function transportedElement(props: EnvelopeProps): unknown {
 	// The transported key rides the octane element so a key change replaces the
 	// island subtree (octane's keyed identity semantics), never updates in place.
+	if (props.bodyKey !== null) enableKeyedDescriptors();
 	const config =
 		props.bodyKey === null
 			? props.bodyProps

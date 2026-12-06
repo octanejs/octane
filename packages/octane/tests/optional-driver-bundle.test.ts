@@ -5657,4 +5657,180 @@ export function run(container) {
 		expect(fullActRetained.has('hideActivityRefs')).toBe(true);
 		expect(fullActRetained.has('deactivateScope')).toBe(true);
 	});
+
+	it('drops focus, keyed-reorder, and ordered-input paths from unkeyed descriptors and non-input dynamic tags while keeping keyed, spread, Children, and input-prop paths sound', async () => {
+		// 1. Unkeyed component descriptors in renderable holes drop focus preservation,
+		//    keyed list reordering (lis/moveBlockBefore), and ordered input props.
+		const { retained: unkeyedRetained, chunk: unkeyedChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+function Badge(props) @{
+	<em id="p5o-badge">{props.label as string}</em>
+}
+function Status(props) {
+	return props.ready ? <Badge label="ready" /> : 'pending';
+}
+function App(props) @{
+	<section id="p5o-box">
+		<p>{props.items}</p>
+		<Status ready={props.items.length > 1} />
+	</section>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { items: ['a'] }));
+	const before = container.textContent;
+	flushSync(() => root.render(App, { items: ['a', 'b'] }));
+	const after = container.textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(unkeyedChunk)).toEqual({
+			before: 'apending',
+			after: 'abready',
+			empty: true,
+		});
+		for (const name of [
+			'captureFocusSelection',
+			'captureContentEditableSelection',
+			'restoreFocusSelection',
+			'lis',
+			'moveBlockBefore',
+			'setInputProps',
+			'isOrderedInputProp',
+		]) {
+			expect(unkeyedRetained.has(name), `unkeyed descriptor app should drop ${name}`).toBe(false);
+		}
+
+		// 2. JSX component wrappers/sentinels (Suspense, lazy, const arrow) and a
+		//    dynamic tag with no ordered input props omit ordered input props and
+		//    keyed list reordering.
+		const { retained: jsxWrapperRetained, chunk: jsxWrapperChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { Suspense, createRoot, flushSync, lazy } from 'octane';
+const LazyLeaf = lazy(() => Promise.resolve({ default: Leaf }));
+function Leaf(props) {
+	return <span id="p5o-leaf">{props.text}</span>;
+}
+const Shell = (props) => {
+	const Tag = props.tag;
+	return (
+		<Suspense fallback={<p>loading</p>}>
+			<Tag id="p5o-dyn">
+				<Leaf text={props.text} />
+			</Tag>
+		</Suspense>
+	);
+};
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(<Shell tag="section" text="hello" />));
+	const tag = container.querySelector('#p5o-dyn')?.tagName;
+	const text = container.querySelector('#p5o-leaf')?.textContent;
+	void LazyLeaf;
+	root.unmount();
+	return { tag, text, empty: container.childNodes.length === 0 };
+}`,
+			{},
+			'entry.tsx',
+		);
+		expect(await run(jsxWrapperChunk)).toEqual({
+			tag: 'SECTION',
+			text: 'hello',
+			empty: true,
+		});
+		for (const name of ['setInputProps', 'isOrderedInputProp', 'lis']) {
+			expect(
+				jsxWrapperRetained.has(name),
+				`non-input unkeyed JSX wrapper app should drop ${name}`,
+			).toBe(false);
+		}
+
+		// 3. Soundness: spread component descriptor, Children.toArray synthesized keys,
+		//    and dynamic tag with ordered input props all retain their capabilities.
+		const { retained: spreadKeyRetained, chunk: spreadKeyChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { createRoot, flushSync, useState } from 'octane';
+function Row(props) @{
+	<input id={'p5o-s-' + props.id} value={props.id as string} />
+}
+function App() {
+	const [order, setOrder] = useState(['a', 'b', 'c']);
+	return (
+		<div>
+			<button id="p5o-rev" onClick={() => setOrder(['c', 'b', 'a'])}>rev</button>
+			<div id="p5o-rows">
+				{order.map((id) => {
+					const rowProps = { key: id, id };
+					return <Row {...rowProps} />;
+				})}
+			</div>
+		</div>
+	);
+}
+export function run(container) {
+	const root = createRoot(container);
+	document.body.appendChild(container);
+	try {
+		flushSync(() => root.render(<App />));
+		const inputA = container.querySelector('#p5o-s-a');
+		inputA.focus();
+		const focusedBefore = document.activeElement === inputA;
+		flushSync(() => container.querySelector('#p5o-rev').click());
+		const focusedAfter = document.activeElement === inputA;
+		const ids = [...container.querySelectorAll('#p5o-rows input')].map((el) => el.id);
+		root.unmount();
+		return { focusedBefore, focusedAfter, ids, empty: container.childNodes.length === 0 };
+	} finally {
+		container.remove();
+	}
+}`,
+			{},
+			'entry.tsx',
+		);
+		expect(await run(spreadKeyChunk)).toEqual({
+			focusedBefore: true,
+			focusedAfter: true,
+			ids: ['p5o-s-c', 'p5o-s-b', 'p5o-s-a'],
+			empty: true,
+		});
+		expect(spreadKeyRetained.has('captureFocusSelection')).toBe(true);
+		expect(spreadKeyRetained.has('lis')).toBe(true);
+		expect(spreadKeyRetained.has('moveBlockBefore')).toBe(true);
+
+		const { retained: dynamicInputRetained, chunk: dynamicInputChunk } = await buildApp(
+			`/** @jsxImportSource octane */
+import { Children, createRoot, flushSync, useState } from 'octane';
+function App() {
+	const [checked, setChecked] = useState(true);
+	const Tag = 'input';
+	const items = Children.toArray([<span key="1">one</span>, <span key="2">two</span>]);
+	return (
+		<div>
+			<Tag id="p5o-check" type="checkbox" checked={checked} onChange={() => setChecked((v) => !v)} />
+			<div id="p5o-items">{items}</div>
+		</div>
+	);
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(<App />));
+	const input = container.querySelector('#p5o-check');
+	const initialChecked = input.checked;
+	const text = container.querySelector('#p5o-items').textContent;
+	root.unmount();
+	return { initialChecked, text, empty: container.childNodes.length === 0 };
+}`,
+			{},
+			'entry.tsx',
+		);
+		expect(await run(dynamicInputChunk)).toEqual({
+			initialChecked: true,
+			text: 'onetwo',
+			empty: true,
+		});
+		expect(dynamicInputRetained.has('setInputProps')).toBe(true);
+		expect(dynamicInputRetained.has('lis')).toBe(true);
+		expect(dynamicInputRetained.has('captureFocusSelection')).toBe(true);
+	});
 });

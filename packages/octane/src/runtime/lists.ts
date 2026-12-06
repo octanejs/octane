@@ -2059,7 +2059,7 @@ export function reconcileKeyed<T>(
 				else state.tail = previous;
 			} else {
 				sources[newRelIdx] = oldIdx;
-				if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && newRelIdx < lastIdx) moved = true;
+				if (KEYED_LISTS_USED && newRelIdx < lastIdx) moved = true;
 				else lastIdx = newRelIdx;
 				patched++;
 				const newIdx = prefixLen + newRelIdx;
@@ -2119,7 +2119,7 @@ export function reconcileKeyed<T>(
 		//
 		// Bail cost on a true large-shuffle permutation: K_DISP + 1 source
 		// compares before falling through to the LIS path, which is sub-µs.
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
+		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
 			let dCount = 0;
 			for (let i = 0; i < newMidLen; i++) {
 				if (sources[i] !== i) {
@@ -2195,7 +2195,7 @@ export function reconcileKeyed<T>(
 		// Place survivors first, then mount new rows in authored order. Reversing
 		// mounts reverses their ref/layout/effect order even when the DOM is right.
 		const middleEndAnchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved && patched === newMidLen) {
+		if (KEYED_LISTS_USED && moved && patched === newMidLen) {
 			// A pure reorder has no mount callbacks to sequence. Move and relink
 			// in one backward walk, keeping the established reorder cost.
 			const seq = lis(sources, newMidLen);
@@ -2218,7 +2218,7 @@ export function reconcileKeyed<T>(
 			else state.head = nextBlock;
 			return;
 		}
-		if ((KEYED_LISTS_USED || ELEMENT_DESCRIPTORS) && moved) {
+		if (KEYED_LISTS_USED && moved) {
 			const seq = lis(sources, newMidLen);
 			let seqIdx = seq.length - 1;
 			let nextBlock = afterMiddle;
