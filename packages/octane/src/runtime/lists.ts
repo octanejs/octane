@@ -43,6 +43,7 @@ import {
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
+	MAP_SLOTS_USED,
 } from '../capability-flags.js';
 import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
@@ -125,9 +126,10 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 type ForRowBindings = Record<number, readonly unknown[]>;
 type ForEnvironment = any[] & { __rowBindings?: ForRowBindings };
-// Set only by `forBlockImpl` (compiled `@for`), which is the sole producer of
-// `env.__rowBindings`. Keeps `refreshMatchingRowBindings` out of keyed
-// descriptor, mapSlot, and portal bundles that never compile `@for`.
+// Set by `forBlockImpl` (compiled `@for`). Together with `MAP_SLOTS_USED`
+// (compiled `.map()` via `mapSlot`), these are the only producers of
+// `env.__rowBindings`; keeps `refreshMatchingRowBindings` out of keyed
+// descriptor and portal bundles that never compile `@for` or `.map()`.
 let FOR_BLOCK_USED = false;
 
 export interface ForSlot {
@@ -1675,7 +1677,9 @@ export function reconcileKeyed<T>(
 		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
 	const preparedEnv =
-		FOR_BLOCK_USED && pure && state.env?.__rowBindings !== undefined ? state.env : undefined;
+		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
+			? state.env
+			: undefined;
 	const oldSize = state.size;
 	const newLen = items.length;
 	const parentNode = state.end.parentNode!;

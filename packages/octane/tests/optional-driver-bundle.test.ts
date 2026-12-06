@@ -5832,5 +5832,41 @@ export function run(container) {
 		expect(dynamicInputRetained.has('setInputProps')).toBe(true);
 		expect(dynamicInputRetained.has('lis')).toBe(true);
 		expect(dynamicInputRetained.has('captureFocusSelection')).toBe(true);
+
+		// 4. Soundness: compiled `.map()` with destructured row bindings (no `@for`)
+		//    retains `refreshMatchingRowBindings` via `MAP_SLOTS_USED` so surviving
+		//    rows with stable item identity refresh mutated destructured fields.
+		const { retained: mapBindingsRetained, chunk: mapBindingsChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function App() @{
+	const [rows, setRows] = useState([
+		{ id: 1, label: 'old' },
+		{ id: 2, label: 'keep' },
+	]);
+	<div id="p5o-map">
+		<button id="p5o-mut" onClick={() => setRows((prev) => { prev[0].label = 'new'; return prev.slice(); })}>
+			{'mut'}
+		</button>
+		<ul id="p5o-list">
+			{rows.map(({ id, label }) => <li key={id}>{label as string}</li>)}
+		</ul>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5o-list').textContent;
+	flushSync(() => container.querySelector('#p5o-mut').click());
+	const after = container.querySelector('#p5o-list').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(mapBindingsChunk)).toEqual({
+			before: 'oldkeep',
+			after: 'newkeep',
+			empty: true,
+		});
+		expect(mapBindingsRetained.has('refreshMatchingRowBindings')).toBe(true);
 	});
 });
