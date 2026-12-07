@@ -119,9 +119,16 @@ function anchorCount(template) {
 }
 
 function findTemplate(analysis, witness) {
-	const matches = analysis.templates.filter((template) => template.includes(witness));
-	assert.equal(matches.length, 1, `expected one compiled template containing ${witness}`);
+	const matches = analysis.templates.filter((template) => witness.test(template));
+	assert.equal(matches.length, 1, `expected one compiled template matching ${witness}`);
 	return matches[0];
+}
+
+// Client templates drop attribute quotes the HTML parser does not need
+// (`data-anchorless-probe=chain-0`), so accept either form. An unquoted value
+// must end at whitespace or the tag's end, so `chain-1` cannot match `chain-10`.
+function attributeWitness(name, value) {
+	return new RegExp(`${name}=(?:"${value}"|${value}(?=[\\s/>]))`);
 }
 
 const anchorlessOracleGraphs = [
@@ -210,29 +217,6 @@ const anchorlessOracleGraphs = [
 	},
 ];
 
-// Deliberately independent of the compiler worklist: bounded controls use the
-// old, simple repeated fixed point as their reference model.
-function solveAnchorlessSafety(components) {
-	const byName = new Map(components.map((component) => [component.name, component]));
-	const safe = new Map(components.map((component) => [component.name, component.localSafe]));
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const component of components) {
-			if (safe.get(component.name) !== true) continue;
-			for (const calleeName of component.edges) {
-				const callee = byName.get(calleeName);
-				if (callee !== undefined && callee.eligible !== false && safe.get(calleeName) !== true) {
-					safe.set(component.name, false);
-					changed = true;
-					break;
-				}
-			}
-		}
-	}
-	return safe;
-}
-
 function oracleComponentSource(component) {
 	const setup = component.eligible === false ? 'const [state] = useState(0); ' : '';
 	if (!component.localSafe) {
@@ -277,7 +261,6 @@ function anchorlessOracleSource(graph, reverse) {
 function assertAnchorlessControls() {
 	const controls = [];
 	for (const graph of anchorlessOracleGraphs) {
-		const expectedSafety = solveAnchorlessSafety(graph.components);
 		for (const reverse of [false, true]) {
 			const order = reverse ? 'dependency-first' : 'dependent-first';
 			const name = `${graph.name}-${order}`;
@@ -290,10 +273,18 @@ function assertAnchorlessControls() {
 			const analysis = analyzeCompiledOutput(parseModule, result.code, `${name}.compiled.js`);
 			const probes = [];
 			for (const [index, component] of graph.components.entries()) {
-				const safe = expectedSafety.get(component.name);
+				// Safety is local: a component arm holds its position whatever its
+				// callee renders, because the runtime follows a lite callee's branch
+				// when it empties or swaps. Call edges must not add anchors.
+				const safe = component.localSafe;
 				const expectedAnchors = component.eligible !== false && !safe ? 2 : 0;
 				assert.equal(
-					anchorCount(findTemplate(analysis, `data-anchorless-probe="${graph.name}-${index}"`)),
+					anchorCount(
+						findTemplate(
+							analysis,
+							attributeWitness('data-anchorless-probe', `${graph.name}-${index}`),
+						),
+					),
 					expectedAnchors,
 					`${name} changed ${component.name}'s anchorless probe behavior`,
 				);
@@ -363,12 +354,14 @@ function validateExistingVariant(variant, result) {
 function validateAnchorlessVariant(variant, result) {
 	assert.equal(result.diagnostics.length, 0, `${variant.name} emitted compiler diagnostics`);
 	const analysis = analyzeCompiledOutput(parseModule, result.code, `${variant.name}.compiled.js`);
-	const template = findTemplate(analysis, 'data-anchorless-benchmark');
+	const template = findTemplate(analysis, /data-anchorless-benchmark/);
 	const anchors = anchorCount(template);
 	const { warmPlans } = analysis;
 	const hoistedDeclarations = result.code.match(/^function AnchorlessChain\d+\(/gm)?.length ?? 0;
 	const expectedHoistedDeclarations = variant.reverse ? 0 : variant.components - 1;
-	assert.equal(anchors, 2, `${variant.name} lost the unsafe-chain positional anchors`);
+	// The chain root's own arms are exhaustive, so the terminal's missing @else
+	// must not reach the app's call site as positional anchors.
+	assert.equal(anchors, 0, `${variant.name} propagated the unsafe leaf to the chain root`);
 	assert.equal(
 		warmPlans,
 		0,
@@ -388,7 +381,6 @@ function validateAnchorlessVariant(variant, result) {
 		components: variant.components,
 		callEdges: variant.components - 1,
 		locallyUnsafeRoots: 1,
-		transitivelyUnsafeRoots: variant.components,
 		appTemplateAnchors: anchors,
 		singleRootCapabilities: analysis.singleRootCapabilities,
 		warmPlans,
