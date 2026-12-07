@@ -6,6 +6,8 @@
 
 import {
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
+	ensureTransitionSuspense,
 	NATIVE_READ_DRIVER,
 	NATIVE_READ_PUBLICATIONS,
 	NATIVE_READ_WITNESSES,
@@ -1462,7 +1464,11 @@ export function retainNativeRetryReads(block: Block, reads: NativeReadWitness): 
 					return;
 				owner.wakeable = null;
 				owner.generation++;
-				if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.retry(owner)) owner.retry();
+				if (
+					!TRANSITION_ROOT_DRIVER ||
+					!(TRANSITION_SUSPENSE_DRIVER ?? ensureTransitionSuspense())?.retry(owner)
+				)
+					owner.retry();
 			});
 		});
 		owner.nativeRetry = retry = next;

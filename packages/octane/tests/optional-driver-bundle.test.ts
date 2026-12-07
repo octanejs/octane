@@ -54,9 +54,9 @@ const TRANSITION_HOOK_DECLARATIONS = [
 	'queueTransitionUpdate',
 	'transitionMemoCells',
 	'dropTransitionRender',
-	'retryTransitionHolder',
 	'keepTransitionWork',
 ];
+const TRANSITION_SUSPENSE_DECLARATIONS = ['retryTransitionHolder'];
 const COMMIT_DECLARATIONS = ['drainQueuedEffectEventUpdates', 'drainQueuedStoreSyncs'];
 const FORM_COMMIT_DECLARATIONS = [
 	'drainQueuedControlledSyncs',
@@ -471,6 +471,7 @@ const ranges = resolveDeclarationRanges(
 			...ROOT_ERROR_DECLARATIONS,
 			...CAPTURE_DECLARATIONS,
 			...TRANSITION_HOOK_DECLARATIONS,
+			...TRANSITION_SUSPENSE_DECLARATIONS,
 			...COMMIT_DECLARATIONS,
 			...FORM_COMMIT_DECLARATIONS,
 			...REF_DECLARATIONS,
@@ -1502,6 +1503,7 @@ export function run(container) {
 				...ROOT_ERROR_DECLARATIONS,
 				...CAPTURE_DECLARATIONS,
 				...TRANSITION_HOOK_DECLARATIONS,
+				...TRANSITION_SUSPENSE_DECLARATIONS,
 				...COMMIT_DECLARATIONS,
 				...FORM_COMMIT_DECLARATIONS,
 			].filter((name) => retained.has(name)),
@@ -1576,6 +1578,7 @@ export function run(container) {
 				empty: true,
 			});
 			expect(TRANSITION_HOOK_DECLARATIONS.filter((name) => !retained.has(name))).toEqual([]);
+			expect(TRANSITION_SUSPENSE_DECLARATIONS.filter((name) => retained.has(name))).toEqual([]);
 		},
 	);
 
@@ -6900,6 +6903,102 @@ export async function run(container) {
 			whileSuspended: true,
 			afterFast: 'go|fast:go',
 			empty: true,
+		});
+	});
+
+	it('drops Suspense-only transition hold and discrete-reveal helpers from Suspense-free transition apps while keeping both init orders sound with Suspense', async () => {
+		const { retained: noSuspenseRetained, chunk: noSuspenseChunk } = await buildApp(
+			`import { Activity, createRoot, startTransition, useState } from 'octane';
+function Rows(props) @{
+	@for (const id of props.items; key id) {
+		<li>{(props.label + ':' + id) as string}</li>
+	}
+}
+function App() @{
+	const [label, setLabel] = useState('v1');
+	const items = label === 'v1' ? [0] : [0, 1, 2];
+	<div>
+		<button id="go" onClick={() => startTransition(() => setLabel('v2'))}>{'go'}</button>
+		<ul id="list"><Activity mode="hidden"><Rows label={label} items={items} /></Activity></ul>
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	root.render(App);
+	container.querySelector('#go').click();
+	const deadline = performance.now() + 2000;
+	while (container.querySelectorAll('#list li').length !== 3) {
+		if (performance.now() > deadline) throw new Error('transition timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const texts = Array.from(container.querySelectorAll('#list li'), (el) => el.textContent);
+	root.unmount();
+	return texts;
+}`,
+		);
+		expect(await run(noSuspenseChunk)).toEqual(['v2:0', 'v2:1', 'v2:2']);
+		for (const dropped of [
+			'retryTransitionHolder',
+			'unsuspendTransitionHolder',
+			'holdsUnrenderedTransition',
+			'wakeHeldTransitions',
+			'deferDiscreteHiddenReveal',
+			'markDiscreteMicrotask',
+		]) {
+			expect(noSuspenseRetained.has(dropped), `unexpectedly retained ${dropped}`).toBe(false);
+		}
+
+		// Transition initialized before Suspense, and Suspense initialized before transition:
+		// both must install TRANSITION_SUSPENSE_DRIVER and hold/reveal cleanly.
+		const { chunk: bothOrdersChunk } = await buildApp(
+			`import { createRoot, use, useState, useTransition } from 'octane';
+function Reader(props) @{
+	const val = use(props.resource);
+	<span class="val">{val as string}</span>
+}
+function TransitionFirst(props) @{
+	const [isPending, start] = useTransition();
+	const [res, setRes] = useState(props.initial);
+	<div id="tf">
+		<span class="pending">{String(isPending) as string}</span>
+		<button class="go" onClick={() => start(() => setRes(props.next))}>{'go'}</button>
+		@try {
+			<Reader resource={res} />
+		} @pending {
+			<span class="fb">{'loading'}</span>
+		}
+	</div>
+}
+export async function run(container) {
+	let resolveNext;
+	const initial = Promise.resolve('first');
+	const next = new Promise((r) => { resolveNext = () => r('second'); });
+	const root = createRoot(container);
+	root.render(TransitionFirst, { initial, next });
+	await new Promise((r) => setTimeout(r, 30));
+	const before = container.querySelector('#tf .val')?.textContent;
+	container.querySelector('#tf .go').click();
+	await new Promise((r) => setTimeout(r, 30));
+	const heldVal = container.querySelector('#tf .val')?.textContent;
+	const heldPending = container.querySelector('#tf .pending')?.textContent;
+	resolveNext();
+	const deadline = performance.now() + 2000;
+	while (container.querySelector('#tf .val')?.textContent !== 'second' || container.querySelector('#tf .pending')?.textContent !== 'false') {
+		if (performance.now() > deadline) throw new Error('reveal timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const afterVal = container.querySelector('#tf .val')?.textContent;
+	const afterPending = container.querySelector('#tf .pending')?.textContent;
+	root.unmount();
+	return { before, heldVal, heldPending, afterVal, afterPending };
+}`,
+		);
+		expect(await run(bothOrdersChunk)).toEqual({
+			before: 'first',
+			heldVal: 'first',
+			heldPending: 'true',
+			afterVal: 'second',
+			afterPending: 'false',
 		});
 	});
 });

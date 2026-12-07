@@ -1263,10 +1263,93 @@ function checkedListKey<T>(
 	};
 }
 
-// Cold completion hook for pure-host -> blocks upgrades when mountItemsSliced yields.
+// Cold completion hook for pure-host -> blocks upgrades when mountItemsLinear yields.
 let SLICE_UPGRADE_DONE: ((wraps: any[] | null) => void) | null = null;
 export function setSliceUpgradeDone(fn: ((wraps: any[] | null) => void) | null): void {
 	SLICE_UPGRADE_DONE = fn;
+}
+
+type MountSliceState = [
+	index: number,
+	prev: Block | null,
+	run: DocumentFragment | null,
+	wraps: any[] | null,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	onSliceDone: ((wraps: any[] | null) => void) | null,
+	resume: () => void,
+];
+let MOUNT_SLICE_RESUME: MountSliceState | null = null;
+
+function deferListSlice(
+	parentBlock: Block,
+	target: ForSlot | ForSliceRange,
+	run: () => void,
+): () => void {
+	const mode = CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
+	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
+	const resume = () => {
+		if (parentBlock.disposed) return;
+		parentBlock.currentRenderMode = mode;
+		parentBlock.currentRenderDeferred = deferred;
+		const prevBlock = setCurrentBlock(parentBlock);
+		try {
+			run();
+		} finally {
+			setCurrentBlock(prevBlock);
+		}
+	};
+	TRANSITION_ROOT_DRIVER!.defer(resume, undefined, target);
+	return resume;
+}
+
+function deferMountSlice<T>(
+	slice: MountSliceState | null,
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	singleRoot: boolean | 2,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	upgradeHost: Node | null,
+	adoptByKey: Map<any, number> | null,
+	index: number,
+	prev: Block | null,
+	run: DocumentFragment | null,
+	wraps: any[] | null,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	onSliceDone: ((wraps: any[] | null) => void) | null,
+): void {
+	if (slice !== null) {
+		slice[0] = index;
+		slice[1] = prev;
+		slice[2] = run;
+		slice[3] = wraps;
+		TRANSITION_ROOT_DRIVER!.defer(slice[6], undefined, state);
+		return;
+	}
+	const nextSlice: MountSliceState = [index, prev, run, wraps, observeKey, onSliceDone, null!];
+	nextSlice[6] = deferListSlice(parentBlock, state, () => {
+		MOUNT_SLICE_RESUME = nextSlice;
+		try {
+			mountItemsLinear(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				singleRoot,
+				ssrMarkerless,
+				normalizeKey,
+				false,
+				upgradeHost,
+				adoptByKey,
+			);
+		} finally {
+			MOUNT_SLICE_RESUME = null;
+		}
+	});
 }
 
 export function mountItemsLinear<T>(
@@ -1286,41 +1369,54 @@ export function mountItemsLinear<T>(
 	// its node cannot be adopted twice, and the original queue survives a retry.
 	adoptByKey: Map<any, number> | null = null,
 ): any[] | null {
-	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && !hydrating && !passthroughList) {
-		const onDone = SLICE_UPGRADE_DONE;
-		SLICE_UPGRADE_DONE = null;
-		return mountItemsSliced(
-			parentBlock,
-			state,
-			items,
-			keySource,
-			itemBody,
-			singleRoot,
-			ssrMarkerless,
-			normalizeKey,
-			upgradeHost,
-			adoptByKey,
-			onDone,
-		);
-	}
+	const slice = TRANSITION_ROOT_DRIVER ? MOUNT_SLICE_RESUME : null;
+	if (slice !== null) MOUNT_SLICE_RESUME = null;
 	const newLen = items.length;
-	const observeKey =
-		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-		ROOT_SUSPENSE &&
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (newLen === 0) return null;
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
+	let startIndex: number;
+	let prev: Block | null;
+	let run: DocumentFragment | null;
+	let wraps: any[] | null;
+	let observeKey: ((index: number, key: unknown) => void) | undefined;
+	let onSliceDone: ((wraps: any[] | null) => void) | null;
+	if (slice !== null) {
+		startIndex = slice[0];
+		prev = slice[1];
+		run = slice[2];
+		wraps = slice[3];
+		observeKey = slice[4];
+		onSliceDone = slice[5];
+	} else {
+		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+			onSliceDone = SLICE_UPGRADE_DONE;
+			SLICE_UPGRADE_DONE = null;
+		} else {
+			onSliceDone = null;
+		}
+		observeKey =
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			ROOT_SUSPENSE &&
+			parentBlock.idState.renderOwner?.signalOwner !== undefined
+				? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
+				: undefined;
+		if (newLen === 0) {
+			if (onSliceDone !== null) onSliceDone(null);
+			return null;
+		}
+		if (process.env.NODE_ENV !== 'production') {
+			keySource = checkedListKey(keySource, normalizeKey);
+			normalizeKey = false;
+		}
+		// Every 0 -> N fill funnels through here (forBlock, the value-position array
+		// path, and reconcileKeyed's own empty branch). An empty list is still a
+		// shape to go back to: a fill during a render that may yet hold must come
+		// back out — rows, scopes and queued effects together — or the held boundary
+		// shows fresh rows with their bindings half rolled back underneath them.
+		if (TRANSITION_JOURNAL) journalForSlot(state);
+		startIndex = 0;
+		prev = null;
+		run = null;
+		wraps = null;
 	}
-	// Every 0 -> N fill funnels through here (forBlock, the value-position array
-	// path, and reconcileKeyed's own empty branch). An empty list is still a
-	// shape to go back to: a fill during a render that may yet hold must come
-	// back out — rows, scopes and queued effects together — or the held boundary
-	// shows fresh rows with their bindings half rolled back underneath them.
-	if (TRANSITION_JOURNAL) journalForSlot(state);
 	const oldItems = state.items;
 	// A hydrating list's end may still be to place (placeAtCommit).
 	const parentNode = upgradeHost ?? markerParent(state.end)!;
@@ -1330,16 +1426,41 @@ export function mountItemsLinear<T>(
 			? null
 			: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
 	const adopt = HOST_BODY ? state.adopt : null;
-	// A staged upgrade's new rows, off-document, and its adopted rows whose pair
-	// wraps their node at commit.
-	let run: DocumentFragment | null = null;
-	let wraps: any[] | null = null;
-	let prev: Block | null = null;
 	// A bundle that cannot suspend never collects (rollback-flag.ts).
 	const outer = ROOT_SUSPENSE ? openRows() : -1;
 	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	try {
-		for (let i = 0; i < newLen; i++) {
+		for (let i = startIndex; i < newLen; i++) {
+			if (
+				TRANSITION_ROOT_DRIVER &&
+				SLICE_ACTIVE &&
+				!passthroughList &&
+				shouldSliceYield(i > startIndex)
+			) {
+				state.tail = prev;
+				state.size = i;
+				if (ROOT_SUSPENSE) closeRows(outer, from, null);
+				deferMountSlice(
+					slice,
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					singleRoot,
+					ssrMarkerless,
+					normalizeKey,
+					upgradeHost,
+					adoptByKey,
+					i,
+					prev,
+					run,
+					wraps,
+					observeKey,
+					onSliceDone,
+				);
+				return null;
+			}
 			const item = items[i];
 			const key = readListKey(keySource, item, i, normalizeKey);
 			if (observeKey !== undefined) observeKey(i, key);
@@ -1404,6 +1525,7 @@ export function mountItemsLinear<T>(
 		}
 		state.tail = prev;
 		state.size = newLen;
+		if (onSliceDone !== null) onSliceDone(wraps);
 	} catch (thrown) {
 		const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
 		// Adopted nodes still belong to the committed raw host tree and the cleanup
@@ -1444,155 +1566,6 @@ export function mountItemsLinear<T>(
 		throw error;
 	}
 	return wraps;
-}
-
-// Cold sliced 0 -> N fill: keeps mountItemsLinear's hot loop untouched and uses
-// an inner `step` closure so the outer function has no self-reference and OXC
-// drops it completely when transitions are absent.
-function mountItemsSliced<T>(
-	parentBlock: Block,
-	state: ForSlot,
-	items: ArrayLike<T>,
-	keySource: ListKeySource<T>,
-	itemBody: (item: T, scope: Scope) => void,
-	singleRoot: boolean | 2,
-	ssrMarkerless: boolean | 2,
-	normalizeKey: boolean,
-	upgradeHost: Node | null,
-	adoptByKey: Map<any, number> | null,
-	onSliceDone: ((wraps: any[] | null) => void) | null,
-): any[] | null {
-	const newLen = items.length;
-	const observeKey =
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (newLen === 0) {
-		if (onSliceDone !== null) onSliceDone(null);
-		return null;
-	}
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
-	}
-	if (TRANSITION_JOURNAL) journalForSlot(state);
-	const oldItems = state.items;
-	const parentNode = upgradeHost ?? markerParent(state.end)!;
-	const adopt = state.adopt;
-	let index = 0;
-	let prev: Block | null = null;
-	let run: DocumentFragment | null = null;
-	let wraps: any[] | null = null;
-	let resume: (() => void) | null = null;
-	const resumeMode =
-		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
-	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-	function step(): any[] | null {
-		const startIndex = index;
-		const next =
-			ROOT_RENDER_TRANSACTION === null
-				? null
-				: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
-		const outer = ROOT_SUSPENSE ? openRows() : -1;
-		const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
-		try {
-			for (let i = startIndex; i < newLen; i++) {
-				if (
-					(i > startIndex || SLICE_YIELDED) &&
-					(!ROOT_SUSPENSE || SUSPENDED_ROWS.length === from) &&
-					TRANSITION_ROOT_DRIVER!.checkYield()
-				) {
-					state.tail = prev;
-					state.size = index = i;
-					if (ROOT_SUSPENSE) closeRows(outer, from, null);
-					resume ??= () => {
-						if (parentBlock.disposed) return;
-						parentBlock.currentRenderMode = resumeMode;
-						parentBlock.currentRenderDeferred = resumeDeferred;
-						const prevBlock = setCurrentBlock(parentBlock);
-						try {
-							step();
-						} finally {
-							setCurrentBlock(prevBlock);
-						}
-					};
-					TRANSITION_ROOT_DRIVER!.defer(resume, undefined, state);
-					return null;
-				}
-				const item = items[i];
-				const key = readListKey(keySource, item, i, normalizeKey);
-				if (observeKey !== undefined) observeKey(i, key);
-				let adoptNode: Node | null = null;
-				let anchor: Node | null = state.end;
-				let into = parentNode;
-				if (HOST_BODY && adoptByKey !== null) {
-					const candidate = adoptByKey.get(key);
-					anchor = null;
-					if (candidate !== undefined && candidate >= 0) {
-						adoptNode = adopt![candidate].node;
-						adoptByKey.set(key, -candidate - 1);
-					} else into = run ??= queueFrontier(parentBlock, parentNode, null);
-				}
-				let block: Block;
-				try {
-					block = mountItem(
-						parentBlock,
-						into,
-						anchor,
-						item,
-						i,
-						key,
-						itemBody,
-						state,
-						singleRoot,
-						ssrMarkerless,
-						adoptNode,
-						false,
-						next,
-					);
-				} catch (error) {
-					if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
-					throw error;
-				}
-				if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
-					(wraps ??= []).push(block, adoptNode);
-				oldItems.set(key, block);
-				block.prevSibling = prev;
-				block.nextSibling = null;
-				if (prev) prev.nextSibling = block;
-				else state.head = block;
-				prev = block;
-			}
-			if (ROOT_SUSPENSE) {
-				const suspended = closeRows(outer, from, null);
-				if (suspended !== null) throw suspended;
-			}
-			state.tail = prev;
-			state.size = newLen;
-			if (onSliceDone !== null) onSliceDone(wraps);
-		} catch (thrown) {
-			const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
-			while (prev !== null) {
-				const block = prev;
-				prev = block.prevSibling;
-				oldItems.delete(block.key);
-				if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
-				if (
-					ROOT_SUSPENSE &&
-					(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-					block.idState.renderOwner?.signalOwner !== undefined
-				)
-					discardSignalRetryItem(block, error);
-				else unmountBlock(block, !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
-			}
-			state.head = null;
-			state.tail = null;
-			state.size = 0;
-			throw error;
-		}
-		return wraps;
-	}
-	return step();
 }
 
 // A list above a selected hydration owner has no server list frames in the
@@ -1719,19 +1692,6 @@ function shouldSliceYield(afterFirst: boolean): boolean {
 	);
 }
 
-function keyedSliceDisposed(slice: KeyedSliceState): boolean {
-	const phase = slice[0];
-	if (phase === KeyedSlicePhase.PREFIX) return slice[2]!.disposed;
-	const extra = slice[10]!;
-	if (phase === KeyedSlicePhase.SUFFIX)
-		return extra[0].disposed || (slice[2] !== null && slice[2].disposed);
-	return (
-		(extra[0] !== null && extra[0].disposed) ||
-		(extra[1] !== null && extra[1].disposed) ||
-		(extra[4] !== null && extra[4].disposed)
-	);
-}
-
 // Cold helper: parks the unvisited remainder of reconcileKeyed (prefix, suffix,
 // pure-insert, middle walk, or middle insert) in a single reused continuation so
 // yielding after a heavy row exits in O(1) and multi-slice lists allocate one
@@ -1774,9 +1734,6 @@ function deferKeyedSlice<T>(
 		TRANSITION_ROOT_DRIVER!.defer(slice[9], undefined, slice[1] ?? state);
 		return;
 	}
-	const resumeMode =
-		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
-	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
 	const range: ForSliceRange | null =
 		phase === KeyedSlicePhase.PREFIX
 			? { __kind: 'forRange', slot: state, owner: parentBlock, from: prefixLen }
@@ -1791,50 +1748,55 @@ function deferKeyedSlice<T>(
 		record,
 		next,
 		observeKey,
-		() => {
-			if (parentBlock.disposed || keyedSliceDisposed(nextSlice)) {
-				if (nextSlice[0] >= KeyedSlicePhase.MIDDLE_WALK) {
-					const src = nextSlice[10]![6] as Int32Array | null;
-					if (src !== null) {
-						if (
-							src.length <= MAX_KEYED_REORDER_SCRATCH &&
-							(keyedReorderSources === null || keyedReorderSources.length < src.length)
-						) {
-							keyedReorderSources = src;
-						}
-						nextSlice[10]![6] = null;
-					}
-				}
-				if (parentBlock.disposed) return;
-				SLICE_RESUME = null;
-			} else {
-				SLICE_RESUME = nextSlice;
-			}
-			parentBlock.currentRenderMode = resumeMode;
-			parentBlock.currentRenderDeferred = resumeDeferred;
-			const prevBlock = setCurrentBlock(parentBlock);
-			try {
-				reconcileKeyed(
-					parentBlock,
-					state,
-					items,
-					keySource,
-					itemBody,
-					pure,
-					singleRoot,
-					lite,
-					indexIndependent,
-					ssrMarkerless,
-					normalizeKey,
-				);
-			} finally {
-				SLICE_RESUME = null;
-				setCurrentBlock(prevBlock);
-			}
-		},
+		null!,
 		extra,
 	];
-	TRANSITION_ROOT_DRIVER!.defer(nextSlice[9], undefined, range ?? state);
+	nextSlice[9] = deferListSlice(parentBlock, range ?? state, () => {
+		const p = nextSlice[0];
+		const ex = nextSlice[10];
+		const stale =
+			p === KeyedSlicePhase.PREFIX
+				? nextSlice[2]!.disposed
+				: p === KeyedSlicePhase.SUFFIX
+					? ex![0].disposed || (nextSlice[2] !== null && nextSlice[2].disposed)
+					: (ex![0] !== null && ex![0].disposed) ||
+						(ex![1] !== null && ex![1].disposed) ||
+						(ex![4] !== null && ex![4].disposed);
+		if (stale) {
+			if (p >= KeyedSlicePhase.MIDDLE_WALK) {
+				const src = ex![6] as Int32Array | null;
+				if (src !== null) {
+					if (
+						src.length <= MAX_KEYED_REORDER_SCRATCH &&
+						(keyedReorderSources === null || keyedReorderSources.length < src.length)
+					) {
+						keyedReorderSources = src;
+					}
+					ex![6] = null;
+				}
+			}
+			SLICE_RESUME = null;
+		} else {
+			SLICE_RESUME = nextSlice;
+		}
+		try {
+			reconcileKeyed(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				pure,
+				singleRoot,
+				lite,
+				indexIndependent,
+				ssrMarkerless,
+				normalizeKey,
+			);
+		} finally {
+			SLICE_RESUME = null;
+		}
+	});
 }
 
 export function reconcileKeyed<T>(
@@ -2808,9 +2770,6 @@ function deferUnkeyedSlice<T>(
 		TRANSITION_ROOT_DRIVER!.defer(slice[7], undefined, state);
 		return;
 	}
-	const resumeMode =
-		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
-	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
 	const nextSlice: UnkeyedSliceState = [
 		index,
 		cur,
@@ -2819,25 +2778,90 @@ function deferUnkeyedSlice<T>(
 		next,
 		journalShape,
 		observeKey,
-		() => {
-			if (parentBlock.disposed) return;
-			parentBlock.currentRenderMode = resumeMode;
-			parentBlock.currentRenderDeferred = resumeDeferred;
-			const prevBlock = setCurrentBlock(parentBlock);
-			UNKEYED_SLICE_RESUME =
-				(nextSlice[1] !== null && nextSlice[1].disposed) ||
-				(nextSlice[2] !== null && nextSlice[2].disposed)
-					? null
-					: nextSlice;
-			try {
-				reconcileUnkeyed(parentBlock, state, items, keys, itemBody);
-			} finally {
-				UNKEYED_SLICE_RESUME = null;
-				setCurrentBlock(prevBlock);
-			}
-		},
+		null!,
 	];
-	TRANSITION_ROOT_DRIVER!.defer(nextSlice[7], undefined, state);
+	nextSlice[7] = deferListSlice(parentBlock, state, () => {
+		UNKEYED_SLICE_RESUME =
+			(nextSlice[1] !== null && nextSlice[1].disposed) ||
+			(nextSlice[2] !== null && nextSlice[2].disposed)
+				? null
+				: nextSlice;
+		try {
+			reconcileUnkeyed(parentBlock, state, items, keys, itemBody);
+		} finally {
+			UNKEYED_SLICE_RESUME = null;
+		}
+	});
+}
+
+// Cold helpers for unkeyed removals and mounts so the in-order survivor loop
+// stays small for V8 lazy compilation and avoids Map lookups on aligned lists.
+function removeUnkeyedRun(
+	parentBlock: Block,
+	state: ForSlot,
+	cur: Block | null,
+	prev: Block | null,
+	stop: Block | null,
+	next: SlotNext | null,
+): boolean {
+	const oldItems = state.items;
+	while (cur !== stop) {
+		const removed = cur!;
+		const following: Block | null = removed.nextSibling!;
+		oldItems.delete(removed.key);
+		state.size--;
+		if (prev) prev.nextSibling = following;
+		else state.head = following;
+		if (following) following.prevSibling = prev;
+		else state.tail = prev;
+		cur = following;
+		if (next !== null) queueRootUnmount(removed, false, next.out);
+		else {
+			unmountBlock(removed);
+			if (parentBlock.disposed) return true;
+		}
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			__profileCount(ProfileCounter.LIST_REMOVE);
+	}
+	return false;
+}
+
+function mountUnkeyedRow<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	item: T,
+	index: number,
+	key: unknown,
+	itemBody: (item: T, scope: Scope) => void,
+	cur: Block | null,
+	prev: Block | null,
+	next: SlotNext | null,
+): Block {
+	if (cur !== null) state.inOrder = false;
+	const block = mountItem(
+		parentBlock,
+		state.end.parentNode!,
+		cur ? cur.startMarker! : state.end,
+		item,
+		index,
+		key,
+		itemBody,
+		state,
+		2,
+		false,
+		null,
+		true,
+		next,
+	);
+	state.items.set(key, block);
+	state.size++;
+	block.prevSibling = prev;
+	block.nextSibling = cur;
+	if (prev) prev.nextSibling = block;
+	else state.head = block;
+	if (cur) cur.prevSibling = block;
+	else state.tail = block;
+	return block;
 }
 
 export function reconcileUnkeyed<T>(
@@ -2849,9 +2873,7 @@ export function reconcileUnkeyed<T>(
 ): void {
 	const slice = TRANSITION_ROOT_DRIVER ? UNKEYED_SLICE_RESUME : null;
 	if (slice !== null) UNKEYED_SLICE_RESUME = null;
-	const oldItems = state.items;
 	const newLen = items.length;
-	const parentNode = state.end.parentNode!;
 	let at: number;
 	let next: SlotNext | null | undefined;
 	let journalShape: boolean;
@@ -2881,7 +2903,7 @@ export function reconcileUnkeyed<T>(
 		if (newLen === 0) {
 			next = listNext(state, parentBlock, at);
 			if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
-			batchClearItems(state, oldItems, next);
+			batchClearItems(state, state.items, next);
 			state.head = null;
 			state.tail = null;
 			state.size = 0;
@@ -2895,7 +2917,7 @@ export function reconcileUnkeyed<T>(
 	const outer = ROOT_SUSPENSE ? openRows() : -1;
 	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	try {
-		for (let i = startIndex; i <= newLen; i++) {
+		for (let i = startIndex; i < newLen; i++) {
 			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startIndex)) {
 				if (ROOT_SUSPENSE) closeRows(outer, from, null);
 				deferUnkeyedSlice(
@@ -2915,78 +2937,42 @@ export function reconcileUnkeyed<T>(
 				);
 				return;
 			}
-			const existing = i < newLen ? oldItems.get(keys[i]) : null;
-			if (existing !== undefined) {
-				if (cur !== existing) {
-					if (TRANSITION_JOURNAL && journalShape) {
-						journalForSlot(state);
-						journalShape = false;
-					}
-					if (next === undefined) next = listNext(state, parentBlock, at);
-					while (cur !== existing) {
-						const removed = cur!;
-						const following: Block | null = removed.nextSibling!;
-						oldItems.delete(removed.key);
-						state.size--;
-						if (prev) prev.nextSibling = following;
-						else state.head = following;
-						if (following) following.prevSibling = prev;
-						else state.tail = prev;
-						cur = following;
-						if (next !== null) queueRootUnmount(removed, false, next.out);
-						else {
-							unmountBlock(removed);
-							if (parentBlock.disposed) {
-								if (ROOT_SUSPENSE) closeRows(outer, from, null);
-								return;
-							}
-						}
-						if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-							__profileCount(ProfileCounter.LIST_REMOVE);
-					}
-				}
-				if (existing === null) break;
-				if (observeKey !== undefined) observeKey(i, keys[i]);
-				if (TRANSITION_JOURNAL && journalShape && existing.itemIndex !== i) {
-					journalForSlot(state);
-					journalShape = false;
-				}
-				updateSurvivor(existing, items[i], i, itemBody, false, false, false, undefined);
-				prev = existing;
-				cur = existing.nextSibling;
-			} else {
-				const key = keys[i];
-				if (observeKey !== undefined) observeKey(i, key);
+			const key = keys[i];
+			let block: Block | undefined = cur !== null && cur.key === key ? cur : undefined;
+			if (block === undefined) {
 				if (TRANSITION_JOURNAL && journalShape) {
 					journalForSlot(state);
 					journalShape = false;
 				}
-				if (cur !== null) state.inOrder = false;
 				if (next === undefined) next = listNext(state, parentBlock, at);
-				const block = mountItem(
-					parentBlock,
-					parentNode,
-					cur ? cur.startMarker! : state.end,
-					items[i],
-					i,
-					key,
-					itemBody,
-					state,
-					2,
-					false,
-					null,
-					true,
-					next,
-				);
-				oldItems.set(key, block);
-				state.size++;
-				block.prevSibling = prev;
-				block.nextSibling = cur;
-				if (prev) prev.nextSibling = block;
-				else state.head = block;
-				if (cur) cur.prevSibling = block;
-				else state.tail = block;
-				prev = block;
+				block = state.items.get(key);
+				if (block !== undefined) {
+					if (removeUnkeyedRun(parentBlock, state, cur, prev, block, next)) {
+						if (ROOT_SUSPENSE) closeRows(outer, from, null);
+						return;
+					}
+					cur = block;
+				} else {
+					if (observeKey !== undefined) observeKey(i, key);
+					prev = mountUnkeyedRow(parentBlock, state, items[i], i, key, itemBody, cur, prev, next);
+					continue;
+				}
+			}
+			if (observeKey !== undefined) observeKey(i, key);
+			if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== i) {
+				journalForSlot(state);
+				journalShape = false;
+			}
+			updateSurvivor(block, items[i], i, itemBody, false, false, false, undefined);
+			prev = block;
+			cur = block.nextSibling;
+		}
+		if (cur !== null) {
+			if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+			if (next === undefined) next = listNext(state, parentBlock, at);
+			if (removeUnkeyedRun(parentBlock, state, cur, prev, null, next)) {
+				if (ROOT_SUSPENSE) closeRows(outer, from, null);
+				return;
 			}
 		}
 	} catch (error) {

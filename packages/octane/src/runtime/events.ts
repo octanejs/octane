@@ -6,6 +6,7 @@
 import { FORM_SUBMIT_DRIVER, clearCurrentTarget, type SubmitDispatchRec } from './actions.js';
 import { beginBindingEvent, consumeBindingEvent } from '../dom-binding-handoff.js';
 import { hydrating } from '../hydration-flag.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { setHostTimeout } from '../host-task.js';
 import { CURSOR } from './hydration.js';
 import {
@@ -36,7 +37,7 @@ import {
 	CONTROLLED_RESTORE_DRIVER,
 	HYDRATION_DRIVER,
 	SUBMIT_DISPATCH_DRIVER,
-	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -548,6 +549,11 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		return;
 	}
+	return prepareComplexDelegatedEvent(event, listener);
+}
+
+// Cold path: multi-root or portal-bearing capture preparation.
+function prepareComplexDelegatedEvent(event: Event, listener: Node): EventTarget[] {
 	const path = event.composedPath();
 	if (PORTAL_EVENTS_USED && _delegationTargets.size === 1) {
 		beginBindingEvent(event);
@@ -1496,8 +1502,13 @@ function dispatchDelegated(this: Node, event: Event): void {
 			if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 				DISCRETE_DISPATCH_COUNT++;
 			if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.finish(type);
-			if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
-				TRANSITION_ROOT_DRIVER.markDiscrete();
+			if (
+				ROOT_SUSPENSE &&
+				_dispatchDepth === 0 &&
+				(type.flags & EVENT_DISCRETE) !== 0 &&
+				TRANSITION_SUSPENSE_DRIVER
+			)
+				TRANSITION_SUSPENSE_DRIVER.markDiscrete();
 		}
 	}
 }
@@ -1577,8 +1588,13 @@ function runCaptureDispatch(
 		if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 			DISCRETE_DISPATCH_COUNT++;
 		finishCaptureDispatch(event, type);
-		if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
-			TRANSITION_ROOT_DRIVER.markDiscrete();
+		if (
+			ROOT_SUSPENSE &&
+			_dispatchDepth === 0 &&
+			(type.flags & EVENT_DISCRETE) !== 0 &&
+			TRANSITION_SUSPENSE_DRIVER
+		)
+			TRANSITION_SUSPENSE_DRIVER.markDiscrete();
 	}
 	return stopped;
 }

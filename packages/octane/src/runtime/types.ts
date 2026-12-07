@@ -1123,7 +1123,7 @@ export interface ActivitySlot {
 	/** Monotone gate: ref-free Activities never walk host-ref manifests. */
 	hasRefs: boolean;
 	/** Insertion-effect rollback is paid only by Activities that contain them. */
-	hasInsertionEffects: boolean;
+	insertionEffects: Set<EffectSlot> | null;
 	pendingInsertions: InsertionEffectReplays | null;
 	/** Allocated on first hide; scratch sets are reused across visibility updates. */
 	hiddenDom: ActivityHiddenDom | null;

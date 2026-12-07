@@ -13,6 +13,7 @@ import type {
 	SuspenseRefEntry,
 	UncommittedRefAttaches,
 	ActivitySlot,
+	EffectSlot,
 } from './types.js';
 import {
 	REF_ATTACH_DRIVER,
@@ -50,6 +51,7 @@ import {
 import {
 	runEffectCleanupCallback,
 	journalRootProperty,
+	journalUndo,
 	activeFragments,
 	MaximumUpdateDepthError,
 	scheduleRender,
@@ -177,10 +179,22 @@ export function registerActivityRef(block: Block, target: Element | FragmentInst
 	if (owned) refs.set(target, { connected: null, hidden: false });
 }
 
-export function registerActivityInsertionEffect(block: Block): void {
+export function registerActivityInsertionEffect(block: Block, effect: EffectSlot): void {
+	let owners: ActivitySlot[] | null = null;
 	for (let current: Block | null = block; current !== null; current = current.parentBlock) {
 		const owner: ActivitySlot | undefined = current.rare?.activitySlot;
-		if (owner !== undefined && owner.block === current) owner.hasInsertionEffects = true;
+		if (owner !== undefined && owner.block === current) {
+			(owner.insertionEffects ??= new Set()).add(effect);
+			(owners ??= []).push(owner);
+		}
+	}
+	if (owners !== null) {
+		const retained = owners;
+		const remove = () => {
+			for (let i = 0; i < retained.length; i++) retained[i].insertionEffects!.delete(effect);
+		};
+		if (ROOT_RENDER_TRANSACTION !== null) journalUndo(remove);
+		(block.cleanups ??= []).push(remove);
 	}
 }
 
@@ -492,7 +506,7 @@ function activityBlockImpl(
 			pendingThenable: null,
 			suspend: null,
 			hasRefs: false,
-			hasInsertionEffects: false,
+			insertionEffects: null,
 			pendingInsertions: null,
 			hiddenDom: null,
 			portals: null,
@@ -588,7 +602,13 @@ function activityBlockImpl(
 			if (state.deactivationPending) {
 				queueActivityDeactivation(state, b, commitVersion);
 			}
-			if (!renderHiddenActivity(state, false, b, true)) {
+			const opsBefore = transaction !== null ? transaction.ops.length : -1;
+			if (
+				!renderHiddenActivity(state, false, b, true) &&
+				(transaction === null ||
+					b.createdStamp === transaction.createdStamp ||
+					transaction.ops.length !== opsBefore)
+			) {
 				rehideActivityAfterDescendantRender(state);
 			}
 		}

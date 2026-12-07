@@ -7,6 +7,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './view-transition.js';
 import { resolveHookPath } from '../hook-slot-cache.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type {
 	LayoutSnapshotOptionsWithInitial,
 	LayoutSnapshotOptions,
@@ -29,6 +30,8 @@ import type {
 } from './types.js';
 import {
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
+	ensureTransitionSuspense,
 	resolveSlot,
 	MANUAL_HOOK_DRIVER,
 	invokeManualHook,
@@ -420,7 +423,8 @@ export function queueHookUpdate(
 			__profileSchedule(block, type, slot);
 		scheduleRender(block);
 	} else TRANSITION_ROOT_DRIVER!.queue(cell, batch, block, type, slot);
-	if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0) markRootUpdated(block);
+	if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+		markRootUpdated(block);
 }
 
 /**
@@ -429,7 +433,8 @@ export function queueHookUpdate(
  * with nothing held makes no call.
  */
 export function markRootUpdated(block: Block): void {
-	if (CURRENT_BLOCK === null) TRANSITION_ROOT_DRIVER!.wake(block);
+	if (ROOT_SUSPENSE && CURRENT_BLOCK === null)
+		(TRANSITION_SUSPENSE_DRIVER ?? ensureTransitionSuspense())?.wake(block);
 }
 
 export function useState<T = undefined>(): StateTuple<T | undefined>;
@@ -679,7 +684,8 @@ export function useLinkedState<Source, Value>(
 					__profileSchedule(block, 'state', slot);
 				state!.value = computed;
 				scheduleRender(block);
-				if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0) markRootUpdated(block);
+				if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+					markRootUpdated(block);
 			},
 		};
 		ensureHooks(scope).set(slot, state);

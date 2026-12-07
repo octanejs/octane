@@ -41,6 +41,7 @@ import type {
 	UncommittedRefAttaches,
 	SuspenseRefEntry,
 	OffscreenCapture,
+	EffectSlot,
 } from './types.js';
 import {
 	currentSignalDeclarationStage,
@@ -96,6 +97,7 @@ import {
 } from './hooks.js';
 import {
 	type TransitionRootDriver,
+	type TransitionSuspenseDriver,
 	installPendingSignalHost,
 	transitionMemoCells,
 	foldTransitionUpdate,
@@ -338,6 +340,7 @@ export function setAbortedUnmountRoot(root: Scope | null): void {
 export let TRANSITION_TASK_DRIVER: TransitionTaskDriver | null = null;
 export let TRANSITION_TASK_FACTORY: (() => TransitionTaskDriver | null) | null = null;
 export let TRANSITION_ROOT_DRIVER: TransitionRootDriver | null = null;
+export let TRANSITION_SUSPENSE_DRIVER: TransitionSuspenseDriver | null = null;
 export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
 // Time-slicing state for transition host tasks. Only transitions.ts writes
 // these via setSliceState, so bundles without transitions fold every
@@ -884,10 +887,6 @@ export function ensureTransitionDrivers(): void {
 			armFalls: armTransitionFalls,
 			settleFalls: settleTransitionFalls,
 			drop: dropTransitionRender,
-			retry: retryTransitionHolder,
-			unsuspend: unsuspendTransitionHolder,
-			holdsUnrendered: holdsUnrenderedTransition,
-			wake: wakeHeldTransitions,
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
@@ -907,20 +906,31 @@ export function ensureTransitionDrivers(): void {
 			preempt: preemptPausedTransition,
 			preemptQueued: preemptQueuedPausedTransitions,
 			preemptAll: preemptAllPausedTransitions,
-			setPausedReveal: setPendingPausedReveal,
-			hasDeferredReveal: hasDeferredHiddenReveal,
-			takeDeferredReveal: takeDeferredHiddenReveal,
-			clearDeferredReveal: clearDeferredHiddenReveal,
-			markDiscrete: markDiscreteMicrotask,
-			deferDiscreteReveal: deferDiscreteHiddenReveal,
 		};
 		installPendingSignalHost();
+		if (ROOT_SUSPENSE && SCHEDULED_VISIBILITY_DRIVER?.reveal != null) ensureTransitionSuspense();
 	}
 	TRANSITION_TASK_DRIVER ??= {
 		queue: queueTransitionBlock,
 		adopt: adoptTransitionQueue,
 		upgrade: upgradeTransitionBlock,
 	};
+}
+
+export function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
+	if (!ROOT_SUSPENSE || !TRANSITION_ROOT_DRIVER) return null;
+	return (TRANSITION_SUSPENSE_DRIVER ??= {
+		retry: retryTransitionHolder,
+		unsuspend: unsuspendTransitionHolder,
+		holdsUnrendered: holdsUnrenderedTransition,
+		wake: wakeHeldTransitions,
+		setPausedReveal: setPendingPausedReveal,
+		hasDeferredReveal: hasDeferredHiddenReveal,
+		takeDeferredReveal: takeDeferredHiddenReveal,
+		clearDeferredReveal: clearDeferredHiddenReveal,
+		markDiscrete: markDiscreteMicrotask,
+		deferDiscreteReveal: deferDiscreteHiddenReveal,
+	});
 }
 
 export function ensureScheduledVisibilityDriver(): void {
@@ -937,6 +947,7 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.holdsNativeRead = holdsNativeRead;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
+		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
 	}
 }
 
@@ -1146,7 +1157,8 @@ export function installHydrationDriver(): void {
 }
 
 let activityRefCreated: ((block: Block, target: Element | FragmentInstance) => void) | null = null;
-export let activityInsertionEffectCreated: ((block: Block) => void) | null = null;
+export let activityInsertionEffectCreated: ((block: Block, effect: EffectSlot) => void) | null =
+	null;
 export let activityRefOwners: WeakMap<Block, boolean> | null = null;
 let liveActivityCount = 0;
 
