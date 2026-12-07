@@ -43,6 +43,8 @@ function instantiate(code) {
 		let CURRENT_WARM = initialCache;
 		let CURRENT_WARM_CLAIMS = initialClaims;
 		let WARM_EVER = false;
+		// capability-flags.ts's setter: an importing module cannot assign the flag.
+		function markWarmEver() { WARM_EVER = true; }
 		const caches = new Map();
 		const owners = [];
 		function warmCacheForOwner(owner) {
@@ -68,7 +70,8 @@ function instantiate(code) {
 				CURRENT_WARM_CLAIMS.add(token);
 				return had;
 			},
-			restored() { return CURRENT_WARM === initialCache && CURRENT_WARM_CLAIMS === initialClaims; }
+			restored() { return CURRENT_WARM === initialCache && CURRENT_WARM_CLAIMS === initialClaims; },
+			warmEver() { return WARM_EVER; },
 		};
 	`)();
 }
@@ -124,6 +127,8 @@ function exercise(code, shape) {
 				: [planCount ? 'root' : 'child'],
 	);
 	assert.equal(runtime.restored(), true);
+	// Any invoked plan or local warm marks the runtime as having warmed.
+	assert.equal(runtime.warmEver(), shape !== 'empty');
 	return log;
 }
 
