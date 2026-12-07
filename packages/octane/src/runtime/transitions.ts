@@ -34,6 +34,7 @@ import {
 	SLICE_YIELDED,
 	setSliceState,
 	resolveSlot,
+	ensureTransitionDrivers,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import type { ScheduledVisibilityOwner } from './suspense.js';
@@ -2218,6 +2219,7 @@ export function useDeferredValue<T>(
 	const hidden = inInactiveSubtree(block);
 	let s = scope.hooks?.get(slot) as DeferredSlot<T> | undefined;
 	if (s === undefined) {
+		ensureTransitionDrivers();
 		if (hasInitial && !block.currentRenderDeferred) {
 			// First render returns the user's initialValue; if it differs from
 			// `value`, schedule a deferred re-render to swap to `value`. Mirrors

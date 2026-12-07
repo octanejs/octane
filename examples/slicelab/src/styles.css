@@ -613,3 +613,20 @@ body {
 	color: var(--red);
 	font-weight: 600;
 }
+
+.row-item-composer {
+	list-style: none;
+	padding: 12px 14px;
+	border-radius: 10px;
+	border: 1px solid var(--accent);
+	background: linear-gradient(180deg, var(--accent-soft), var(--surface-2) 65%);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.mixed-stage {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}

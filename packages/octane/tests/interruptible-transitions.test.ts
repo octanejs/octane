@@ -9,6 +9,7 @@ import {
 	startTransition,
 	use,
 	useState,
+	useTransition,
 	type Root,
 } from '../src/index.js';
 import {
@@ -25,6 +26,7 @@ import {
 	GuardedSlicedListApp,
 	InsideSuspenseTransitionApp,
 	IntraForMixedListApp,
+	IntraForTryBoundaryApp,
 	KeyedPrefixEdgeApp,
 	NestedSuspenseSliceApp,
 	OuterOriginErrorBoundaryApp,
@@ -2476,5 +2478,385 @@ describe('interruptible transitions', () => {
 				expect(li).toBe(beforeNodes.get(key));
 			}
 		}
+	});
+
+	it('yields in O(1) across keyed suffix walks (prepend) and preserves survivor DOM identity', async () => {
+		const initial = Array.from({ length: 18 }, (_, i) => ({ key: `k${i}`, label: 'init' }));
+		let controls!: KeyedPrefixEdgeControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRender: (key, label) => {
+				if (label !== 'v2') return;
+				timeline.push(`row:${key}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:count=${container.querySelectorAll('#edge-rows li').length}`);
+					});
+				}
+			},
+		});
+
+		const beforeNodes = new Map<string, Element>();
+		for (const li of container.querySelectorAll('#edge-rows li')) {
+			beforeNodes.set(li.getAttribute('data-row-key')!, li);
+		}
+
+		// Prepend 3 new keys so prefixLen === 0 and all 18 survivors walk backwards in the suffix loop.
+		const nextItems = [
+			{ key: 'pre0', label: 'v2' },
+			{ key: 'pre1', label: 'v2' },
+			{ key: 'pre2', label: 'v2' },
+			...Array.from({ length: 18 }, (_, i) => ({ key: `k${i}`, label: 'v2' })),
+		];
+		controls.startItems(nextItems);
+		await waitFor(
+			() =>
+				container.querySelector('#edge-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#edge-rows li').length === nextItems.length,
+		);
+
+		const taskIdx = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIdx = timeline.lastIndexOf('row:pre2');
+		expect(taskIdx).toBeGreaterThan(0);
+		expect(taskIdx).toBeLessThan(lastRowIdx);
+		expect(timeline[taskIdx]).toBe('task:count=18');
+
+		const afterLis = Array.from(container.querySelectorAll('#edge-rows li'));
+		expect(afterLis.map((li) => li.textContent)).toEqual(
+			nextItems.map((item) => `${item.label}:${item.key}`),
+		);
+		for (const li of afterLis) {
+			const key = li.getAttribute('data-row-key')!;
+			if (beforeNodes.has(key)) {
+				expect(li).toBe(beforeNodes.get(key));
+			}
+		}
+	});
+
+	it('yields in O(1) during keyed pure-insert appends and rolls back cleanly on urgent preemption', async () => {
+		const initial = [
+			{ key: 'k0', label: 'init' },
+			{ key: 'k1', label: 'init' },
+		];
+		let controls!: KeyedPrefixEdgeControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRender: (key, label) => {
+				if (label !== 'append') return;
+				timeline.push(`row:${key}`);
+				if (!armed && key === 'add0') {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:count=${container.querySelectorAll('#edge-rows li').length}`);
+					});
+				}
+			},
+		});
+
+		const k0Node = container.querySelector('#edge-rows li[data-row-key="k0"]')!;
+		const nextItems = [
+			{ key: 'k0', label: 'append' },
+			{ key: 'k1', label: 'append' },
+			...Array.from({ length: 16 }, (_, i) => ({ key: `add${i}`, label: 'append' })),
+		];
+		controls.startItems(nextItems);
+		await waitFor(
+			() =>
+				container.querySelector('#edge-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#edge-rows li').length === nextItems.length,
+		);
+
+		const taskIdx = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIdx = timeline.lastIndexOf('row:add15');
+		expect(taskIdx).toBeGreaterThan(0);
+		expect(taskIdx).toBeLessThan(lastRowIdx);
+		expect(timeline[taskIdx]).toBe('task:count=2');
+		expect(container.querySelector('#edge-rows li[data-row-key="k0"]')).toBe(k0Node);
+		expect(
+			Array.from(container.querySelectorAll('#edge-rows li')).map((li) => li.textContent),
+		).toEqual(nextItems.map((item) => `${item.label}:${item.key}`));
+
+		// Preempt mid-pure-insert with an urgent replacement and confirm no leaked rows.
+		let preempted = false;
+		const urgentItems = [
+			{ key: 'k0', label: 'urgent' },
+			{ key: 'k1', label: 'urgent' },
+		];
+		let controls2!: KeyedPrefixEdgeControls;
+		const { container: c2 } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls2 = c),
+			onRender: (key, label) => {
+				if (label === 'append2' && !preempted && key === 'more1') {
+					preempted = true;
+					postTask(() => controls2.setUrgentItems!(urgentItems));
+				}
+			},
+		});
+		controls2.startItems([
+			{ key: 'k0', label: 'append2' },
+			{ key: 'k1', label: 'append2' },
+			...Array.from({ length: 16 }, (_, i) => ({ key: `more${i}`, label: 'append2' })),
+		]);
+		await waitFor(
+			() =>
+				c2.querySelector('span')!.textContent === 'idle' &&
+				c2.querySelector('ul li')?.textContent === 'urgent:k0',
+		);
+		expect(preempted).toBe(true);
+		expect(Array.from(c2.querySelectorAll('ul li')).map((li) => li.textContent)).toEqual([
+			'urgent:k0',
+			'urgent:k1',
+		]);
+	});
+
+	it('yields in O(1) on keyed full-replace and preserves paused work across disjoint urgent updates', async () => {
+		const initial = Array.from({ length: 16 }, (_, i) => ({ key: `old${i}`, label: 'init' }));
+		let controls!: KeyedPrefixEdgeControls;
+		const counts = new Map<string, number>();
+		const timeline: string[] = [];
+		let sentUrgent = false;
+
+		const { container } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRender: (key, label) => {
+				if (label !== 'fresh') return;
+				counts.set(key, (counts.get(key) ?? 0) + 1);
+				timeline.push(`row:${key}`);
+				if (!sentUrgent) {
+					sentUrgent = true;
+					postTask(() => {
+						controls.setDisjointUrgent!('u1');
+						queueMicrotask(() => {
+							timeline.push(
+								`urgent:${container.querySelector('#edge-disjoint')!.textContent}:first=${container.querySelector('#edge-rows li')!.textContent}`,
+							);
+						});
+					});
+				}
+			},
+		});
+
+		const freshItems = Array.from({ length: 16 }, (_, i) => ({ key: `new${i}`, label: 'fresh' }));
+		controls.startItems(freshItems);
+		await waitFor(
+			() =>
+				container.querySelector('#edge-status')!.textContent === 'idle' &&
+				container.querySelector('#edge-rows li')?.textContent === 'fresh:new0',
+		);
+
+		const urgentIdx = timeline.findIndex((e) => e.startsWith('urgent:'));
+		const lastRowIdx = timeline.lastIndexOf('row:new15');
+		expect(urgentIdx).toBeGreaterThan(0);
+		expect(urgentIdx).toBeLessThan(lastRowIdx);
+		expect(timeline[urgentIdx]).toBe('urgent:u1:first=init:old0');
+		// Every fresh row rendered exactly once (0 wasted rows across the disjoint urgent commit).
+		expect(counts.size).toBe(16);
+		for (const c of counts.values()) expect(c).toBe(1);
+		expect(
+			Array.from(container.querySelectorAll('#edge-rows li')).map((li) => li.textContent),
+		).toEqual(freshItems.map((item) => `${item.label}:${item.key}`));
+	});
+
+	it('yields in O(1) across keyed middle survivor walk and middle inserts while preserving identity and @try routing', async () => {
+		const initial = Array.from({ length: 18 }, (_, i) => ({ key: `k${i}`, label: 'init' }));
+		let controls!: KeyedPrefixEdgeControls;
+		const timeline: string[] = [];
+		let armed = false;
+
+		const { container } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRender: (key, label) => {
+				if (label !== 'mid') return;
+				timeline.push(`row:${key}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:first=${container.querySelector('#edge-rows li')!.textContent}`);
+					});
+				}
+			},
+		});
+
+		const beforeNodes = new Map<string, Element>();
+		for (const li of container.querySelectorAll('#edge-rows li')) {
+			beforeNodes.set(li.getAttribute('data-row-key')!, li);
+		}
+
+		// Reverse entire list, drop odd keys above 10, and interleave 12 brand-new keys so BOTH
+		// middle survivor walk AND middle insert loop span multiple 5 ms slices.
+		const nextItems: Array<{ key: string; label: string }> = [
+			{ key: 'k16', label: 'mid' },
+			...Array.from({ length: 6 }, (_, i) => ({ key: `insA${i}`, label: 'mid' })),
+			...Array.from({ length: 10 }, (_, i) => ({ key: `k${9 - i}`, label: 'mid' })),
+			...Array.from({ length: 6 }, (_, i) => ({ key: `insB${i}`, label: 'mid' })),
+			{ key: 'k14', label: 'mid' },
+			{ key: 'k12', label: 'mid' },
+		];
+		controls.startItems(nextItems);
+		await waitFor(
+			() =>
+				container.querySelector('#edge-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#edge-rows li').length === nextItems.length,
+		);
+
+		const taskIdx = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastInsIdx = timeline.lastIndexOf('row:insB5');
+		expect(taskIdx).toBeGreaterThan(0);
+		expect(taskIdx).toBeLessThan(lastInsIdx);
+		expect(timeline[taskIdx]).toBe('task:first=init:k0');
+
+		const afterLis = Array.from(container.querySelectorAll('#edge-rows li'));
+		expect(afterLis.map((li) => li.textContent)).toEqual(
+			nextItems.map((item) => `${item.label}:${item.key}`),
+		);
+		for (const li of afterLis) {
+			const key = li.getAttribute('data-row-key')!;
+			if (beforeNodes.has(key)) {
+				expect(li).toBe(beforeNodes.get(key));
+			}
+		}
+
+		// Error thrown in a later slice of middle insert routes cleanly to @catch.
+		let errControls!: KeyedPrefixEdgeControls;
+		const { container: errContainer } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			throwKey: 'insB4',
+			expose: (c) => (errControls = c),
+		});
+		errControls.startItems(nextItems);
+		await waitFor(() => errContainer.querySelector('#edge-caught')?.textContent === 'boom:insB4');
+		expect(errContainer.querySelector('#edge-status')!.textContent).toBe('idle');
+	});
+
+	it('yields in O(1) for unkeyed descriptor lists (reconcileUnkeyed) and supports unkeyed-to-keyed upgrades', async () => {
+		const timeline: string[] = [];
+		let armed = false;
+		let trigger!: (nextLabel: string, nextCount: number, keyed?: boolean) => void;
+
+		function SlowUnkeyedRow({ index, label }: { index: number; label: string }) {
+			if (label !== 'init') {
+				burnMs(2);
+				timeline.push(`row:${index}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						timeline.push(`task:first=${container.querySelector('#unkeyed-rows li')!.textContent}`);
+					});
+				}
+			}
+			return h('li', { 'data-index': String(index) }, `${label}:${index}`);
+		}
+
+		function UnkeyedSliceApp() {
+			const [isPending, start] = useTransition(Symbol.for('unkeyed-tr'));
+			const [state, setState] = useState(
+				{ label: 'init', count: 14, keyed: false },
+				Symbol.for('unkeyed-state'),
+			);
+			trigger = (label: string, count: number, keyed = false) =>
+				start(() => setState({ label, count, keyed }));
+			const rows = Array.from({ length: state.count }, (_, index) =>
+				h(
+					SlowUnkeyedRow,
+					state.keyed
+						? { key: `k:${state.count - 1 - index}`, index, label: state.label }
+						: { index, label: state.label },
+				),
+			);
+			return h(
+				'section',
+				null,
+				h('span', { id: 'unkeyed-status' }, isPending ? 'pending' : 'idle'),
+				h('ul', { id: 'unkeyed-rows' }, rows),
+			);
+		}
+
+		const { container } = mount(UnkeyedSliceApp, {});
+		const initialFirst = container.querySelector('#unkeyed-rows li')!;
+		expect(container.querySelectorAll('#unkeyed-rows li').length).toBe(14);
+
+		// Update + grow unkeyed list from 14 → 20 rows across multiple 5 ms slices.
+		trigger('v2', 20, false);
+		await waitFor(
+			() =>
+				container.querySelector('#unkeyed-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#unkeyed-rows li').length === 20,
+		);
+
+		const taskIdx = timeline.findIndex((e) => e.startsWith('task:'));
+		const lastRowIdx = timeline.lastIndexOf('row:19');
+		expect(taskIdx).toBeGreaterThan(0);
+		expect(taskIdx).toBeLessThan(lastRowIdx);
+		expect(timeline[taskIdx]).toBe('task:first=init:0');
+		expect(container.querySelector('#unkeyed-rows li')).toBe(initialFirst);
+		expect(container.querySelector('#unkeyed-rows li:last-child')!.textContent).toBe('v2:19');
+
+		// Upgrade the same slot from unkeyed positional rows to explicit keyed rows seamlessly.
+		trigger('keyed', 6, true);
+		await waitFor(
+			() =>
+				container.querySelector('#unkeyed-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#unkeyed-rows li').length === 6 &&
+				container.querySelector('#unkeyed-rows li')!.textContent === 'keyed:0',
+		);
+		expect(container.querySelector('#unkeyed-rows li:last-child')!.textContent).toBe('keyed:5');
+	});
+
+	it('preempts intra-@for reuse when the @for sits inside an enclosing @try/@catch error boundary', async () => {
+		let controls!: IntraForControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { urgent: string | null; label: string | null } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(IntraForTryBoundaryApp, {
+			updateCount: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'v2') return;
+				rowCounts[id]++;
+				if (!sentUrgent) {
+					sentUrgent = true;
+					postTask(() => {
+						controls.setUrgent('u1');
+						queueMicrotask(() => {
+							urgentSnapshot = {
+								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
+								label: container.querySelector('#try-intra-label')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startLabel('v2');
+		await waitFor(
+			() =>
+				container.querySelector('#try-intra-status')!.textContent === 'idle' &&
+				container.querySelector('#try-intra-label')!.textContent === 'v2',
+		);
+
+		expect(urgentSnapshot).toEqual({ urgent: 'u1', label: 'init' });
+		expect(rowCounts.some((c) => c >= 2)).toBe(true);
+		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('u1');
 	});
 });

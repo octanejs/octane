@@ -1,5 +1,6 @@
 export type LabMode = 'blocking' | 'preempt' | 'reuse';
-export type LabScenario = 'catalog' | 'suspense';
+export type LabScenario = 'catalog' | 'suspense' | 'mixed';
+export type MixedMutation = 'in-place' | 'prepend' | 'reorder';
 
 export interface CatalogPreset {
 	id: string;

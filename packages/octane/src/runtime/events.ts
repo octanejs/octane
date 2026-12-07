@@ -1163,6 +1163,27 @@ function buildDelegatedPath(event: Event, listener: Node, path = event.composedP
 		if (i === listenerIndex) return output.length - base;
 		output.length = base;
 	}
+	return buildComplexDelegatedPath(
+		listener,
+		path,
+		output,
+		base,
+		epoch,
+		mayHavePortal,
+		listenerIndex,
+	);
+}
+
+// Cold path: multi-root or portal-crossed delegated event routing.
+function buildComplexDelegatedPath(
+	listener: Node,
+	path: EventTarget[],
+	output: DelegatedNode[],
+	base: number,
+	epoch: number,
+	mayHavePortal: boolean,
+	listenerIndex: number,
+): number {
 	let start = eventPathNode(path[0]);
 	if (start === null) return 0;
 	let startIndex = 0;

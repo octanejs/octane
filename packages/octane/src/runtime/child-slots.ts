@@ -730,7 +730,7 @@ export function childSlot(
 	if (iterable !== null) value = iterable;
 	const preparedList =
 		compiledMapBody !== undefined
-			? { items: value as any[], keys: null }
+			? { items: value as any[], keys: null, keyed: true }
 			: prepareDeoptList(value, false, includeKeyedSingle, elementType);
 	// A LONE PURE-HOST descriptor (host/text-only subtree — no components, no
 	// portals, no render functions). Computed once per call: the slot init below

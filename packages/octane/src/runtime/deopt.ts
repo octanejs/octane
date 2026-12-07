@@ -660,6 +660,7 @@ type DeoptWrapperKind = 'array' | 'fragment';
 interface PreparedDeoptList {
 	items: any[];
 	keys: any[];
+	keyed: boolean;
 }
 
 function isFragmentDescriptor(value: any): value is ElementDescriptor {
@@ -828,27 +829,25 @@ function flattenReactChildContainer(
 	children: any[],
 	kind: DeoptWrapperKind,
 	path: readonly (string | number)[],
-): void {
+): boolean {
 	const warnMissing = kind !== 'fragment';
 	const count = children.length;
 	let keyPrefix: string | null | undefined = count > 1 ? undefined : null;
+	let keyed = false;
 	for (let i = 0; i < count; i++) {
 		const item = children[i];
 		if (ELEMENT_DESCRIPTORS && FRAGMENT_USED && isFragmentDescriptor(item)) {
 			if (item.ref != null || hasOwnProp.call(item.props, 'ref')) {
 				outItems.push(DESCRIPTOR_FRAGMENT_REF!(item));
-				keyPrefix = appendScopedDeoptKey(
-					outKeys,
-					path,
-					ownListKey(item, warnMissing),
-					i,
-					keyPrefix,
-				);
+				const k = ownListKey(item, warnMissing);
+				if (KEYED_LISTS_USED && k !== null) keyed = true;
+				keyPrefix = appendScopedDeoptKey(outKeys, path, k, i, keyPrefix);
 				continue;
 			}
 			const nested = fragmentDescriptorChildren(item);
 			const key = item.key;
 			if (key != null) {
+				if (KEYED_LISTS_USED) keyed = true;
 				flattenReactChildContainer(outItems, outKeys, nested, 'fragment', [
 					...path,
 					'keyed-fragment',
@@ -861,7 +860,8 @@ function flattenReactChildContainer(
 						: count === 1
 							? path
 							: [...path, 'position', i, 'fragment'];
-				flattenReactChildContainer(outItems, outKeys, nested, 'fragment', nestedPath);
+				if (flattenReactChildContainer(outItems, outKeys, nested, 'fragment', nestedPath))
+					keyed = true;
 			}
 			continue;
 		}
@@ -873,12 +873,15 @@ function flattenReactChildContainer(
 					: count === 1
 						? path
 						: [...path, 'position', i, nestedKind];
-			flattenReactChildContainer(outItems, outKeys, item, nestedKind, nestedPath);
+			if (flattenReactChildContainer(outItems, outKeys, item, nestedKind, nestedPath)) keyed = true;
 			continue;
 		}
 		outItems.push(item);
-		keyPrefix = appendScopedDeoptKey(outKeys, path, ownListKey(item, warnMissing), i, keyPrefix);
+		const k = ownListKey(item, warnMissing);
+		if (KEYED_LISTS_USED && k !== null) keyed = true;
+		keyPrefix = appendScopedDeoptKey(outKeys, path, k, i, keyPrefix);
 	}
+	return keyed;
 }
 
 function singleDeoptKey(item: any, key: any): string | number {
@@ -905,27 +908,41 @@ export function prepareDeoptList(
 			return {
 				items: [DESCRIPTOR_FRAGMENT_REF!(value)],
 				keys: [singleDeoptKey(value, value.key ?? 0)],
+				keyed: KEYED_LISTS_USED && value.key != null,
 			};
 		}
 		const items: any[] = [];
 		const keys: any[] = [];
 		const key = value.key;
 		const path = key == null ? [] : ['keyed-fragment', key];
-		flattenReactChildContainer(items, keys, fragmentDescriptorChildren(value), 'fragment', path);
-		return { items, keys };
+		const keyed =
+			flattenReactChildContainer(
+				items,
+				keys,
+				fragmentDescriptorChildren(value),
+				'fragment',
+				path,
+			) ||
+			(KEYED_LISTS_USED && key != null);
+		return { items, keys, keyed };
 	}
 	if (Array.isArray(value)) {
 		const items: any[] = [];
 		const keys: any[] = [];
-		flattenReactChildContainer(items, keys, value, deoptWrapperKind(value), []);
-		return { items, keys };
+		const keyed = flattenReactChildContainer(items, keys, value, deoptWrapperKind(value), []);
+		return { items, keys, keyed };
 	}
 	if (KEYED_LISTS_USED && ELEMENT_DESCRIPTORS && includeKeyedSingle && isElementDescriptor(value)) {
 		const key = value.key;
-		if (key != null) return { items: [value], keys: ['k' + String(key)] };
+		if (key != null) return { items: [value], keys: ['k' + String(key)], keyed: true };
 	}
 	if (forceSingle) {
-		return { items: [value], keys: [singleDeoptKey(value, ownListKey(value, false) ?? 0)] };
+		const k = ownListKey(value, false);
+		return {
+			items: [value],
+			keys: [singleDeoptKey(value, k ?? 0)],
+			keyed: KEYED_LISTS_USED && k !== null,
+		};
 	}
 	return null;
 }
@@ -1469,8 +1486,8 @@ function placeDeoptChildren(el: Element, result: Node[], skip: boolean, adopt: b
 		const want = result[i];
 		const at = skip ? nextDeoptOwnedChild(cursor, adopt) : cursor;
 		if (at !== want) {
-			if (renderingFocus === null || want.parentNode === null)
-				moveNativeNodeBefore(el, want, at, null, false);
+			if (want.parentNode === null) el.insertBefore(want, at);
+			else if (renderingFocus === null) moveNativeNodeBefore(el, want, at, null, false);
 			else {
 				captureFocusedMovement(el, renderingFocus);
 				moveFocusedNodeBefore(el, want, at, renderingFocus);
@@ -2493,7 +2510,7 @@ export function renderPreparedChildList(
 	state: ChildSlot,
 	parentBlock: Block,
 	domParent: Node,
-	preparedList: { items: any[]; keys: any[] | null },
+	preparedList: { items: any[]; keys: any[] | null; keyed: boolean },
 	hydration: HydrationCapability | null,
 	upgradeArmed: boolean,
 	upgradeChildren: any,
@@ -2783,7 +2800,13 @@ export function renderPreparedChildList(
 		// Only first-fill adoption consumes unowned server items, as in forBlock.
 		if (hydrating && hydration !== null && !passthroughList)
 			ensureHydrationSlots().settle(hydration, state.forSlot.end, parentBlock);
-	} else if (KEYED_RECONCILER) {
+	} else if (
+		KEYED_RECONCILER &&
+		(preparedList.keyed ||
+			compiledMapBody !== undefined ||
+			mappedFallbackBody !== undefined ||
+			hydrating)
+	) {
 		KEYED_RECONCILER(
 			parentBlock,
 			state.forSlot,

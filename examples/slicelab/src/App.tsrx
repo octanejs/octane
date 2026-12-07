@@ -26,6 +26,7 @@ import {
 	type CatalogRowData,
 	type LabMode,
 	type LabScenario,
+	type MixedMutation,
 	type RunTelemetry,
 } from './data.ts';
 
@@ -323,6 +324,278 @@ function SuspenseReportRows(props: {
 }
 
 const MemoSuspenseReportRows = memo(SuspenseReportRows);
+
+interface MixedListEntry {
+	key: string;
+	kind: 'composer' | 'row';
+	row?: CatalogRowData | undefined;
+}
+
+function IntraComposerRowBase(props: ComposerProps) @{
+	const [draft, setDraft] = useState('');
+	const [keyCount, setKeyCount] = useState(0);
+
+	<li class="row-item-composer" data-testid="intra-composer-row">
+		<div class="panel-head">
+			<strong>Pinned Composer Row (inside the same @for list)</strong>
+			<span class="status-pill" data-testid="composer-isolation">
+				{props.parentSyncTag === undefined ? 'Intra-@for Memo (0 waste)' : 'Coupled Row (preempts)'}
+			</span>
+		</div>
+		<input
+			id="composer-input"
+			data-testid="composer-input"
+			class="composer-input"
+			type="text"
+			placeholder="Type inside row #0 while rows #1..N slice..."
+			value={draft}
+			onInput={(event) => {
+				const started = performance.now();
+				const next = (event.currentTarget as HTMLInputElement).value;
+				setDraft(next);
+				setKeyCount((c) => c + 1);
+				requestAnimationFrame(() => {
+					recordHandlerRaf(props.telemetry, performance.now() - started);
+				});
+			}}
+		/>
+		<div class="composer-meta">
+			<span class="composer-echo" data-testid="composer-echo">
+				{draft.length > 0 ? draft : 'Waiting for keystrokes...'}
+			</span>
+			<span data-testid="composer-key-count">{`Keystrokes: ${keyCount}`}</span>
+			<span>{props.modeLabel as string}</span>
+			@if (props.parentSyncTag !== undefined) {
+				<span data-testid="composer-coupled-tag">{`Sync: ${props.parentSyncTag}`}</span>
+			}
+		</div>
+	</li>
+}
+
+const MemoIntraComposerRow = memo(IntraComposerRowBase);
+
+function MixedListBoundary(props: {
+	entries: MixedListEntry[];
+	mode: LabMode;
+	modeLabel: string;
+	parentSyncTag: string;
+	rowCostMs: number;
+	failAtRow: number;
+	telemetry: RunTelemetry;
+	onRecover: () => void;
+}) @{
+	<ul class="row-list" data-testid="mixed-rows">
+		@for (const entry of props.entries; key entry.key) {
+			@if (entry.kind === 'composer') {
+				@if (props.mode === 'preempt') {
+					<IntraComposerRowBase
+						telemetry={props.telemetry}
+						modeLabel={props.modeLabel}
+						parentSyncTag={props.parentSyncTag}
+					/>
+				} @else {
+					<MemoIntraComposerRow telemetry={props.telemetry} modeLabel={props.modeLabel} />
+				}
+			} @else {
+				@try {
+					<HeavyRow
+						row={entry.row!}
+						rowCostMs={props.rowCostMs}
+						failAtRow={props.failAtRow}
+						telemetry={props.telemetry}
+					/>
+				} @catch (err) {
+					<li class="error-box" data-testid="slice-error-boundary">
+						<strong>Row fault caught by @try/@catch</strong>
+						<span>{err instanceof Error ? err.message : String(err)}</span>
+						<button
+							type="button"
+							class="action-btn"
+							data-testid="recover-fault-btn"
+							onClick={props.onRecover}
+						>
+							Clear Fault &amp; Recover
+						</button>
+					</li>
+				}
+			}
+		}
+	</ul>
+}
+
+const MemoMixedListBoundary = memo(MixedListBoundary);
+
+interface MixedStageProps {
+	mode: LabMode;
+	rowCount: number;
+	rowCostMs: number;
+	injectFault: boolean;
+	telemetry: RunTelemetry;
+	burstBusy: boolean;
+	onRunBurst: () => void;
+	onCompareAll: () => void;
+	onClearFault: () => void;
+	onRunSettled: () => void;
+	exposeTrigger: (fn: (presetId: string) => void) => void;
+}
+
+function MixedListStage(props: MixedStageProps) @{
+	const [isPending, start] = useTransition();
+	const [presetId, setPresetId] = useState('edge');
+	const [revision, setRevision] = useState(0);
+	const [mutation, setMutation] = useState<MixedMutation>('in-place');
+	const [prependedCount, setPrependedCount] = useState(0);
+	const [reversed, setReversed] = useState(false);
+	const [errorResetKey, setErrorResetKey] = useState(0);
+	const settledRunRef = useRef(0);
+
+	const triggerMixed = (nextPreset: string, nextMutation: MixedMutation = 'in-place') => {
+		const nextPrepended = nextMutation === 'prepend' ? prependedCount + 6 : 0;
+		const expectedRows = props.rowCount + nextPrepended;
+		beginTelemetryRun(props.telemetry, expectedRows);
+		const apply = () => {
+			setPresetId(nextPreset);
+			setMutation(nextMutation);
+			setPrependedCount(nextPrepended);
+			setReversed((prev) => (nextMutation === 'reorder' ? !prev : false));
+			setRevision((r) => r + 1);
+		};
+		if (props.mode === 'blocking') {
+			apply();
+		} else {
+			start(apply);
+		}
+	};
+
+	props.exposeTrigger((nextPreset) => triggerMixed(nextPreset, 'in-place'));
+
+	useEffect(() => {
+		if (props.telemetry.active && props.telemetry.runId !== settledRunRef.current && !isPending) {
+			settledRunRef.current = props.telemetry.runId;
+			finishTelemetryRun(props.telemetry);
+			props.onRunSettled();
+		}
+	}, [presetId, revision, isPending]);
+
+	const entries = useMemo<MixedListEntry[]>(() => {
+		const baseRows = buildCatalogRows(presetId, props.rowCount);
+		const orderedBase = reversed ? [...baseRows].reverse() : baseRows;
+		const prependedRows: MixedListEntry[] = [];
+		if (prependedCount > 0) {
+			const extra = buildCatalogRows(presetId, prependedCount);
+			for (let i = 0; i < prependedCount; i++) {
+				const row = extra[i]!;
+				const id = -(prependedCount - i);
+				prependedRows.push({
+					key: `prepend:${id}`,
+					kind: 'row',
+					row: {
+						...row,
+						id,
+						sku: `NEW-${String(prependedCount - i).padStart(3, '0')}`,
+						title: `Prepended · ${row.title}`,
+					},
+				});
+			}
+		}
+		const list: MixedListEntry[] = [
+			...prependedRows,
+			{ key: 'composer', kind: 'composer' },
+			...orderedBase.map((row): MixedListEntry => ({
+				key: `row:${row.id}`,
+				kind: 'row',
+				row: { ...row, title: `${row.title} · rev ${revision}` },
+			})),
+		];
+		return list;
+	}, [presetId, props.rowCount, revision, prependedCount, reversed]);
+
+	const handleRecover = useCallback(() => {
+		props.onClearFault();
+		setErrorResetKey((k) => k + 1);
+		finishTelemetryRun(props.telemetry);
+	}, [props.onClearFault, props.telemetry]);
+
+	const failAtRow = props.injectFault ? Math.floor(props.rowCount / 2) : -1;
+	const modeLabel = MODE_META[props.mode].shortLabel;
+
+	<div class="mixed-stage">
+		<div class="panel" data-testid="mixed-panel">
+			<div class="panel-head">
+				<h2 class="panel-title">Intra-@for Mixed List &amp; Keyed Slicing</h2>
+				<span
+					class="status-pill"
+					data-testid="mixed-status"
+					data-state={isPending ? 'pending' : 'idle'}
+				>
+					{isPending ? 'rendering slices...' : `idle · ${mutation} · ${presetId} (#${revision})`}
+				</span>
+			</div>
+			<p class="mode-desc">
+				The pinned composer lives inside the exact same @for list as the heavy rows. In-place
+				updates reuse 100% of paused rows (0 waste via ForSliceRange), while Prepend and Reorder
+				exercise O(1) suffix, pure-insert, and middle-walk slicing.
+			</p>
+
+			<div class="preset-row">
+				<button
+					type="button"
+					class="preset-btn"
+					data-testid="mixed-action-in-place"
+					onClick={() => triggerMixed(presetId === 'edge' ? 'compute' : 'edge', 'in-place')}
+				>
+					Update In-Place (0 Waste)
+				</button>
+				<button
+					type="button"
+					class="preset-btn"
+					data-testid="mixed-action-prepend"
+					onClick={() => triggerMixed('storage', 'prepend')}
+				>
+					Prepend 6 Rows (O(1) Suffix)
+				</button>
+				<button
+					type="button"
+					class="preset-btn"
+					data-testid="mixed-action-reorder"
+					onClick={() => triggerMixed('search', 'reorder')}
+				>
+					Reorder Middle (O(1) LIS)
+				</button>
+				<button
+					type="button"
+					class="action-btn"
+					data-testid="mixed-burst-btn"
+					disabled={props.burstBusy}
+					onClick={() => props.onRunBurst()}
+				>
+					Run 6-Keystroke Burst
+				</button>
+				<button
+					type="button"
+					class="action-btn primary"
+					data-testid="mixed-compare-all-btn"
+					disabled={props.burstBusy}
+					onClick={() => props.onCompareAll()}
+				>
+					Compare All 3 Modes
+				</button>
+			</div>
+
+			<MemoMixedListBoundary
+				key={errorResetKey}
+				entries={entries}
+				mode={props.mode}
+				modeLabel={modeLabel}
+				parentSyncTag={`${presetId}#${revision}`}
+				rowCostMs={props.rowCostMs}
+				failAtRow={failAtRow}
+				telemetry={props.telemetry}
+				onRecover={handleRecover}
+			/>
+		</div>
+	</div>
+}
 
 interface SuspenseStageProps {
 	mode: LabMode;
@@ -811,6 +1084,16 @@ export function App() @{
 				>
 					Suspense Reveal
 				</button>
+				<button
+					type="button"
+					role="tab"
+					class="scenario-tab"
+					data-testid="tab-mixed"
+					aria-selected={scenario === 'mixed' ? 'true' : 'false'}
+					onClick={() => setScenario('mixed')}
+				>
+					Intra-@for Mixed List
+				</button>
 			</div>
 		</header>
 
@@ -944,6 +1227,20 @@ export function App() @{
 
 		@if (scenario === 'catalog') {
 			<CatalogStage
+				mode={mode}
+				rowCount={rowCount}
+				rowCostMs={rowCostMs}
+				injectFault={injectFault}
+				telemetry={telemetryRef.current}
+				burstBusy={burstBusy}
+				onRunBurst={handleRunSingleBurst}
+				onCompareAll={handleCompareAllModes}
+				onClearFault={handleClearFault}
+				onRunSettled={handleRunSettled}
+				exposeTrigger={handleExposeTrigger}
+			/>
+		} @else if (scenario === 'mixed') {
+			<MixedListStage
 				mode={mode}
 				rowCount={rowCount}
 				rowCostMs={rowCostMs}
