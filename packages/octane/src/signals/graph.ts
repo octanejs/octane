@@ -4,14 +4,13 @@ import {
 	NATIVE_ADOPTION_ENABLED,
 	PRESENT_DURING_FLUSH_USED,
 	SIGNAL_PENDING_USED,
-	SIGNAL_PUBLIC_SCOPE_USED,
 	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
 	SIGNAL_WATCHED_USED,
 	markSignalEffectsUsed,
 	markSignalStoredStateUsed,
 	markSignalWatchedUsed,
 } from './signal-flags.js';
-import { ROOT_SUSPENSE } from '../rollback-flag.js';
+import { installRootSuspense } from '../rollback-flag.js';
 import {
 	candidateHooks,
 	graphBridge,
@@ -353,6 +352,7 @@ export function enableStoredStates(): void {
 export function installDerivedGraph(): void {
 	if (derivedRefresh !== null) return;
 	markSignalStoredStateUsed();
+	installRootSuspense();
 	propagateSubs = propagate;
 	derivedNotify = notifyScoped;
 	derivedRefresh = refreshDerived;
@@ -4187,12 +4187,10 @@ function retireDeclarationView(view: ScopedNode, record: DeclarationView): void 
 	dequeue(view);
 	// A retired view never evaluates again. Its readers still wake when the
 	// thenable it threw settles, without that thenable retaining the view.
-	if (ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED) {
-		const wakeup = getNodeWakeup(view);
-		if (wakeup) wakeup.node = undefined;
-	}
+	const wakeup = getNodeWakeup(view);
+	if (wakeup) wakeup.node = undefined;
 	view.compute = undefined;
-	if (ROOT_SUSPENSE) setNodeInvalidateAttempt(view, undefined);
+	setNodeInvalidateAttempt(view, undefined);
 	while (view.deps) unlink(view.deps, view);
 	view.flags =
 		REACTIVE_MUTABLE | REACTIVE_WATCHING | REACTIVE_SLOW | (view.flags & REACTIVE_SCOPED_STATIC);
@@ -4214,7 +4212,6 @@ function sameViewResult(node: ScopedNode, view: ScopedNode, state: NodeState): b
 	const committed = getNodeState(node);
 	if (committed === undefined) return false;
 	if (sameState(committed, state)) return true;
-	if (!ROOT_SUSPENSE && !SIGNAL_PUBLIC_SCOPE_USED) return false;
 	if (
 		committed.snapshot.status !== 'pending' ||
 		state.snapshot.status !== 'pending' ||
@@ -4249,9 +4246,8 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	const state = getNodeState(view);
 	// A settled view waiter cannot represent a current pending result. Re-read
 	// the accepted definition before presenting it to committed consumers.
-	const viewWakeup = ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED ? getNodeWakeup(view) : undefined;
+	const viewWakeup = getNodeWakeup(view);
 	const settledPending =
-		(ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED) &&
 		state?.snapshot.status === 'pending' &&
 		viewWakeup !== undefined &&
 		viewWakeup.promise === state.waiting &&
@@ -4274,14 +4270,9 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	// Transfer the accepted view waiter and wake readers of the displaced state.
 	// The cell then waits on what the view's evaluation threw.
 	if (currentChanged) {
-		const previousWakeup =
-			ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED ? getNodeWakeup(node) : undefined;
+		const previousWakeup = getNodeWakeup(node);
 		commitState(node, state);
-		if (
-			(ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED) &&
-			state.snapshot.status === 'pending' &&
-			previousWakeup?.promise !== state.waiting
-		) {
+		if (state.snapshot.status === 'pending' && previousWakeup?.promise !== state.waiting) {
 			previousWakeup?.resolve();
 			const nextWakeup = viewWakeup?.promise === state.waiting ? viewWakeup : undefined;
 			setNodeWakeup(node, nextWakeup);
@@ -4290,7 +4281,7 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 				nextWakeup.node = node;
 			}
 		}
-	} else if (ROOT_SUSPENSE || SIGNAL_PUBLIC_SCOPE_USED) {
+	} else {
 		const nodeState = getNodeState(node);
 		if (
 			state?.snapshot.status === 'pending' &&

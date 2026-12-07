@@ -7011,10 +7011,10 @@ export async function run(container) {
 		});
 	});
 
-	it('Phase 5U: sync-only scalar derived$ drops DerivedBinding, Suspense retry, pending derived hooks, and scope adoption while preserving async throws, transitions, and lifecycle freeze/resume', async () => {
+	it('Phase 5U: sync-only scalar derived$ drops DerivedBinding, pending derived hooks, and scope adoption while preserving thrown thenables, Scope.derived$ suspension, transitions, and lifecycle freeze/resume', async () => {
 		// 1. Scalar derived$ (using +, multi-statement scalar block, ++, and sequence expressions)
 		//    updates across signal writes and prop-driven redeclarations while dropping async derived,
-		//    Suspense retry, pending transition hooks, and scope adoption.
+		//    pending transition hooks, and scope adoption.
 		const { retained: scalarRetained, chunk: scalarChunk } = await buildApp(
 			`import { createRoot, flushSync } from 'octane';
 import { derived$, signal$ } from 'octane/signals';
@@ -7054,15 +7054,10 @@ export function run(container) {
 		});
 		expect(scalarRetained.has('presentScalarView')).toBe(true);
 		expect(scalarRetained.has('promoteDeclarationView')).toBe(true);
+		expect(scalarRetained.has('suspendRootRender')).toBe(true);
 		for (const dropped of [
 			'DerivedBinding',
 			'presentDerivedView',
-			'suspendRootRender',
-			'retainNativeRetryReads',
-			'signalRetryBoundary',
-			'takeSignalRetryVisit',
-			'discardSignalRetryItem',
-			'clearSignalRetryOwners',
 			'installPendingDerived',
 			'CandidateUnsupportedError',
 			'applyDerivedBridge',
@@ -7075,8 +7070,87 @@ export function run(container) {
 			expect(scalarRetained.has(dropped), `scalar derived$ should drop ${dropped}`).toBe(false);
 		}
 
-		// 2. Explicit throw inside a derived$ block stays on DerivedBinding and suspends/resumes
-		//    a root render cleanly even without <Suspense>.
+		// 2a. A helper call throwing a raw thenable inside a scalar derived$ (+ and block)
+		//     still drops DerivedBinding while suspending and resuming a Suspense-free root cleanly.
+		const { retained: helperThrowRetained, chunk: helperThrowChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const ready$ = signal$(false);
+let release;
+const gate = new Promise((r) => { release = r; });
+function readCache$() {
+	if (!ready$.get()) throw gate;
+	return 41;
+}
+function App(props) @{
+	const plus$ = derived$(() => readCache$() + props.delta);
+	const block$ = derived$(() => {
+		const n = readCache$();
+		return n + props.delta + 1;
+	});
+	<span id="p5u-helper-throw">{(plus$.get() + '|' + block$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App, { delta: 1 }));
+		const whilePending = container.querySelector('#p5u-helper-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-helper-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(helperThrowChunk)).toEqual({
+			whilePending: true,
+			afterResume: '42|43',
+		});
+		expect(helperThrowRetained.has('DerivedBinding')).toBe(false);
+		expect(helperThrowRetained.has('suspendRootRender')).toBe(true);
+
+		// 2b. Keyed Scope.derived$ throwing a raw thenable in a Suspense-free root suspends and resumes cleanly.
+		const { retained: scopeThrowRetained, chunk: scopeThrowChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { createScope } from 'octane/signals';
+const scope = createScope({ scopeKey: 'p5u-plain-derived' });
+const ready$ = scope.signal$('ready', false);
+let release;
+const gate = new Promise((r) => { release = r; });
+const val$ = scope.derived$('val', () => {
+	if (!ready$.get()) throw gate;
+	return 99;
+});
+function App() @{
+	<span id="p5u-scope-throw">{String(val$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const whilePending = container.querySelector('#p5u-scope-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-scope-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+		scope.dispose();
+	}
+}`,
+		);
+		expect(await run(scopeThrowChunk)).toEqual({
+			whilePending: true,
+			afterResume: '99',
+		});
+		expect(scopeThrowRetained.has('suspendRootRender')).toBe(true);
+
+		// 2c. Explicit throw inside a derived$ block stays on DerivedBinding and suspends/resumes
+		//     a root render cleanly even without <Suspense>.
 		const { retained: throwRetained, chunk: throwChunk } = await buildApp(
 			`import { createRoot, flushSync } from 'octane';
 import { derived$, signal$ } from 'octane/signals';

@@ -7,7 +7,6 @@ import {
 } from './keyless-scope.js';
 import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
-import { installRootSuspense } from '../rollback-flag.js';
 import { REACTIVE_SLOW } from './graph-flags.js';
 import {
 	NATIVE_ADOPTION_ENABLED,
@@ -1002,7 +1001,6 @@ export function createResourceCellWith<T>(
 ): Resource<T> {
 	if (!(owner instanceof ScopeImpl)) throw new TypeError(formatClientError(150));
 	if (typeof describe !== 'function') throw new TypeError(formatClientError(137));
-	installRootSuspense();
 	installDerivedGraph();
 	installDerivedSignalActions();
 	let node: ScopedNode<T>;
