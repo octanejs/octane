@@ -174,6 +174,7 @@ type ToReplica =
 			readonly id: number;
 			readonly value: unknown;
 			readonly validated?: boolean;
+			readonly eraseFailed?: true;
 	  }
 	| {
 			readonly t: 'reply';
@@ -630,7 +631,12 @@ export function createDataOwner(options: {
 					);
 				answer(value);
 			},
-			() => answer(nothing(op)),
+			() => {
+				// Storage errors need not be cloneable. Older tabs ignore the flag.
+				if (op === 'forget' && id)
+					post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
+				else answer(nothing(op));
+			},
 		);
 	}
 
@@ -1358,6 +1364,7 @@ export function createReplica(
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
 				const result = await persistAsk('forget', [key]);
+				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)
 					throw store.retired
 						? new DataRetiredError()
@@ -1653,7 +1660,13 @@ export function createReplica(
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);
-					asked.get(message.id)?.resolve(message.value);
+					asked
+						.get(message.id)
+						?.resolve(
+							message.eraseFailed
+								? new Error('octane/data: could not erase saved read')
+								: message.value,
+						);
 					asked.delete(message.id);
 					break;
 				case 'retired':

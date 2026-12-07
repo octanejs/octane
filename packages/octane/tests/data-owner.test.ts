@@ -635,6 +635,42 @@ describe('octane/data owner and replicas', () => {
 		expect((await observed(offline.read(todos)))()[0]!.title).toBe('Latest');
 	});
 
+	it('reports a failed cache erase through the owner and lets the caller retry', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const [store] = tabs(createServer().transport, 1, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await store!.prefetch(todos, undefined);
+		await vi.waitFor(async () => expect((await saved())?.[0]?.title).toBe('Tides'));
+		// The failure itself cannot cross a message port.
+		const commit = storage.commit.bind(storage);
+		const fail = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (remove.length) return Promise.reject(Symbol());
+			return commit(partition, put, remove);
+		});
+		try {
+			await expect(store!.forget(todos, undefined)).rejects.toThrow(/erase/);
+		} finally {
+			fail.mockRestore();
+		}
+		expect((await saved())?.[0]?.title).toBe('Tides');
+		await store!.forget(todos, undefined);
+		expect(await saved()).toBeUndefined();
+	});
+
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
