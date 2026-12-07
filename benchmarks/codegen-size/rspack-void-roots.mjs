@@ -16,6 +16,7 @@ import { brotliCompressSync, constants as zc, gzipSync } from 'node:zlib';
 import rspack from '@rspack/core';
 import { OctaneRspackPlugin } from '@octanejs/rspack-plugin';
 import { JSDOM } from 'jsdom';
+import { HYDRATION_PROTOCOL_VERSION } from '../../packages/octane/src/hydration-protocol.ts';
 
 const require = createRequire(import.meta.url);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -26,6 +27,10 @@ const VOID_ROOT_HELPERS = {
 	hydrateRoot: '__hydrateVoidRootDefaultOptions',
 };
 const REEXPORT = './root-reexport.js';
+// SSR opens every hydratable root's output with the protocol-version comment,
+// and a root without it renders on the client instead of adopting the server
+// DOM. The comment stays in place after hydration.
+const PROTOCOL_MARK = `<!--${HYDRATION_PROTOCOL_VERSION}-->`;
 
 // A post loader over the entry, after SWC. The control passes it the root's
 // import request to rewrite; the proven variant runs it as a no-op, so the two
@@ -60,8 +65,8 @@ export function start(container: HTMLElement) {
 		},
 		root: './Greeting.tsrx',
 		factory: 'hydrateRoot',
-		serverHtml: '<p>Hello</p>',
-		expected: ['<p>Hello</p>'],
+		serverHtml: `${PROTOCOL_MARK}<p>Hello</p>`,
+		expected: [`${PROTOCOL_MARK}<p>Hello</p>`],
 	},
 	// A created root over a tree of imported void components with props.
 	tree: {
@@ -280,12 +285,12 @@ async function render(fixture, code) {
 	dom.virtualConsole.on('jsdomError', (error) => errors.push(String(error)));
 	try {
 		const container = dom.window.document.getElementById('root');
-		const adopted = container.firstChild;
+		const adopted = container.firstElementChild;
 		dom.window.eval(code.toString('utf8'));
 		const api = dom.window.voidRootSentinel;
 		const mounted = api.start(container);
 		const html = [container.innerHTML];
-		const identity = adopted === null ? null : container.firstChild === adopted;
+		const identity = adopted === null ? null : container.firstElementChild === adopted;
 		if (mounted.update !== undefined) {
 			// Only the first render() mounts synchronously; let the update commit.
 			mounted.update();
