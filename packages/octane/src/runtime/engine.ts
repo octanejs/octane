@@ -1620,7 +1620,12 @@ export function commitRootRenders(): void {
 					owner.wakeable = null;
 					owner.generation++;
 				}
-				if (owner.wakeable === null) {
+				if (
+					owner.wakeable === null &&
+					(!TRANSITION_ROOT_DRIVER ||
+						!TRANSITION_ROOT_DRIVER.paused ||
+						!TRANSITION_ROOT_DRIVER.isPaused(owner))
+				) {
 					owner.retryKey = null;
 					owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
@@ -1646,7 +1651,7 @@ export function commitRootRenders(): void {
 				let acceptedGeneration = owner.generation;
 				const ops = transaction.ops;
 				// A ref a commit op queues joins the render's at the op's place.
-				const refsAt = refAttachQueue.length;
+				const refsAt = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
@@ -1704,7 +1709,7 @@ export function commitRootRenders(): void {
 					if (CAPTURE_DRIVER) CAPTURE_DRIVER.discard(capture);
 					continue;
 				}
-				const split = refAttachQueue.length;
+				const split = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
 				if (REF_ATTACH_DRIVER && split > refsAt) placeCommitRefs(refsAt, split);
@@ -2806,6 +2811,7 @@ function drainQueue(): { err: any } | null {
 		}
 		const crossRenderUpdate = block.crossRenderUpdate;
 		block.crossRenderUpdate = false;
+		const wasTransition = block.pendingMode === 'transition';
 		// A pending cue whose transition work waits for the task renders alone.
 		const render =
 			(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.splitCue(block, i) : undefined) ??
@@ -2824,7 +2830,21 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
+		const freshRootTx = owner !== undefined && owner.transaction === null;
+		const disjointBypass =
+			TRANSITION_ROOT_DRIVER &&
+			TRANSITION_ROOT_DRIVER.paused &&
+			owner !== undefined &&
+			!wasTransition &&
+			!TRANSITION_TASK_ACTIVE &&
+			!syncFlush &&
+			!hydrating &&
+			!HOLDING_ROOT_COMMITS &&
+			!VT_DRAIN &&
+			TRANSITION_ROOT_DRIVER.canBypassPaused(owner, block, visibilityOwner);
+		if (disjointBypass && TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setDisjointOwner(owner);
 		const rootFrame = beginRootRender(owner);
+		if (disjointBypass && TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setDisjointOwner(null);
 		// The root an error no boundary handled tears down, once its frame closes.
 		let uncaughtRoot: Block | null = null;
 		let uncaught: unknown;
@@ -2921,6 +2941,8 @@ function drainQueue(): { err: any } | null {
 			} else render(block);
 		} catch (err) {
 			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
+			if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.paused && owner !== undefined)
+				TRANSITION_ROOT_DRIVER.preempt(owner);
 			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
 			// render error before letting it escape. If no boundary catches it (or
 			// the boundary rethrows), handleRenderError throws the unhandled error;
@@ -2969,6 +2991,8 @@ function drainQueue(): { err: any } | null {
 					owner!,
 					transaction,
 					block,
+					hiddenTry?.tryBlock ?? visibleTry?.tryBlock ?? hiddenActivity?.block ?? block,
+					freshRootTx,
 					originDeferred,
 					i,
 					sliceStartedAt,
@@ -4374,7 +4398,7 @@ function drainCommitRefs(
 	refStateUpdates = initialUpdates;
 	collectingRefStateUpdates = true;
 	try {
-		drainRefDetaches();
+		if (drainRefDetaches) drainRefDetaches();
 		drainRefAttaches();
 	} finally {
 		const updates = refStateUpdates as Map<StateSlot<unknown>, RefStateUpdate> | null;
@@ -4521,7 +4545,7 @@ function deferCommitLayout(
 	refStateUpdates = capture.refUpdates;
 	collectingRefStateUpdates = true;
 	try {
-		drainRefDetaches();
+		if (drainRefDetaches) drainRefDetaches();
 	} finally {
 		capture.refUpdates = refStateUpdates;
 		refStateUpdates = previousUpdates;
@@ -4617,16 +4641,20 @@ function completeDeferredLayouts(capture: DeferredLayoutCapture, interrupted = f
 		ACTIVE_TRANSITION_ACTION_BATCH = null;
 		EFFECT_COMMIT_DEPTH++;
 		try {
-			// A direct root commit can arrive while readiness was pending. Its live
-			// ref attaches must stay after those from the already committed mutation.
-			const laterRefs = refAttachQueue.splice(0);
-			for (const ref of capture.refs) refAttachQueue.push(ref);
-			capture.refs.length = 0;
-			try {
-				drainCommitRefs(capture.refUpdates);
-			} finally {
-				capture.refUpdates = null;
-				for (const ref of laterRefs) refAttachQueue.push(ref);
+			if (REF_ATTACH_DRIVER || drainRefDetaches) {
+				// A direct root commit can arrive while readiness was pending. Its live
+				// ref attaches must stay after those from the already committed mutation.
+				const laterRefs = REF_ATTACH_DRIVER ? refAttachQueue.splice(0) : null;
+				if (REF_ATTACH_DRIVER) {
+					for (const ref of capture.refs) refAttachQueue.push(ref);
+					capture.refs.length = 0;
+				}
+				try {
+					drainCommitRefs(capture.refUpdates);
+				} finally {
+					capture.refUpdates = null;
+					if (laterRefs !== null) for (const ref of laterRefs) refAttachQueue.push(ref);
+				}
 			}
 			if (FRAGMENT_REF_TRAMPOLINE) reapplyFragmentBindings();
 			for (const commit of capture.commits) {
@@ -4817,7 +4845,7 @@ export function commitEffects(): void {
 			return;
 		// Teardown ref detaches fire before this commit's attaches (mutation → layout),
 		// so a ref moving between elements cycles null → new-node in one commit.
-		drainCommitRefs();
+		if (REF_ATTACH_DRIVER || drainRefDetaches) drainCommitRefs();
 		if (FRAGMENT_REF_TRAMPOLINE) reapplyFragmentBindings();
 		// Layout phase (React's commitLayoutEffects): bodies only — every layout
 		// cleanup already fired in the mutation walk, ref attaches just landed, so a
@@ -5063,7 +5091,7 @@ export function reportEffectError(
 		unmountBlock(root);
 		// Layout/passive failures can occur after this commit's normal ref drain.
 		// Complete deletion before the error callback observes the failed root.
-		drainRefDetaches();
+		if (drainRefDetaches) drainRefDetaches();
 	}
 	if (!reportUncaughtError(block, error)) console.error(error);
 }
@@ -6067,9 +6095,9 @@ function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 
 /** Disconnect the committed identities, including refs replaced by this render. */
 export function hideActivityRefs(activity: ActivitySlot): void {
-	if (!activity.hasRefs) return;
+	if (!activity.hasRefs || activityRefState === null) return;
 	const block = activity.block!;
-	const state = activityRefState!;
+	const state = activityRefState;
 	const refs: SuspenseRefEntry[] = [];
 	// A render can clear a ref prop before disappearance commits. Include its
 	// still-connected identity even when the current manifest now says null.
@@ -6594,7 +6622,7 @@ export function makeRoot(
 					else unmountBlock(rootBlock!, false);
 					// Root unmount runs outside any flush, so no commit follows — drain the
 					// teardown ref detaches queued above directly.
-					drainRefDetaches();
+					if (drainRefDetaches) drainRefDetaches();
 					if (!renderOwner.preservePresentation) clearRootContainer(container);
 					// Public unmount ends the subscription lifetime synchronously.
 					// Normal reconciler deletions retain their deferred passive phase.
