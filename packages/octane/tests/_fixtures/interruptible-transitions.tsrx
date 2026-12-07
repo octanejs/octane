@@ -1500,3 +1500,151 @@ export function ParentOwnedEnclosingErrorBoundaryApp(props: {
 		}
 	</section>
 }
+
+export interface IntraForControls {
+	startLabel: (label: string, reorder?: boolean) => void;
+	setUrgent: (value: string) => void;
+}
+
+const IntraForMemoRow = memo(function IntraForMemoRow(props: {
+	id: number;
+	exposeSet?: ((fn: (v: string) => void) => void) | undefined;
+}) @{
+	const [urgent, setUrgent] = useState('m0');
+	if (props.exposeSet !== undefined) props.exposeSet(setUrgent);
+	<li data-memo-id={String(props.id)} id={props.id === 0 ? 'intra-memo-urgent' : undefined}>
+		{props.id === 0 ? (urgent as string) : `m:${props.id}`}
+	</li>
+});
+
+const IntraForUpdatingRow = memo(function IntraForUpdatingRow(props: {
+	id: number;
+	label: string;
+	workMs: number;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	burn(props.workMs);
+	props.onRowRender?.(props.id, props.label);
+	<li data-update-id={String(props.id)}>{`${props.label}:${props.id}`}</li>
+});
+
+export function IntraForMixedListApp(props: {
+	memoCount: number;
+	updateCount: number;
+	workMs: number;
+	memoAfter?: boolean | undefined;
+	expose: (controls: IntraForControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [state, setState] = useState({ label: 'init', reorder: false });
+	const urgentRef = useRef<((v: string) => void) | null>(null);
+	const stableExpose = useRef((fn: (v: string) => void) => {
+		urgentRef.current = fn;
+	}).current;
+	const memoItems = Array.from({ length: props.memoCount }, (_, id) => ({
+		key: `m:${id}`,
+		id,
+		updating: false,
+	}));
+	const updateItems = Array.from({ length: props.updateCount }, (_, id) => ({
+		key: `u:${id}`,
+		id,
+		updating: true,
+	}));
+	const items = state.reorder
+		? [memoItems[0]!, updateItems[0]!, ...memoItems.slice(1), ...updateItems.slice(1)]
+		: props.memoAfter
+			? [...updateItems, ...memoItems]
+			: [...memoItems, ...updateItems];
+	props.expose({
+		startLabel: (label: string, reorder = false) => start(() => setState({ label, reorder })),
+		setUrgent: (v: string) => urgentRef.current?.(v),
+	});
+	<section>
+		<span id="intra-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="intra-label">{state.label as string}</span>
+		<ul id="intra-rows">
+			@for (const item of items; key item.key) {
+				@if (item.updating) {
+					<IntraForUpdatingRow
+						id={item.id}
+						label={state.label}
+						workMs={props.workMs}
+						onRowRender={props.onRowRender}
+					/>
+				} @else {
+					<IntraForMemoRow id={item.id} exposeSet={item.id === 0 ? stableExpose : undefined} />
+				}
+			}
+		</ul>
+	</section>
+}
+
+export interface KeyedPrefixEdgeControls {
+	startItems: (
+		items: Array<{ key: string; label: string }>,
+		promise?: Promise<string> | null,
+	) => void;
+}
+
+const KeyedPrefixEdgeRow = memo(function KeyedPrefixEdgeRow(props: {
+	rowKey: string;
+	label: string;
+	workMs: number;
+	throwKey?: string | undefined;
+	suspendKey?: string | undefined;
+	promise?: Promise<string> | null | undefined;
+	onRender?: ((key: string, label: string) => void) | undefined;
+}) @{
+	burn(props.workMs);
+	props.onRender?.(props.rowKey, props.label);
+	if (props.throwKey === props.rowKey && props.label !== 'init') {
+		throw new Error(`boom:${props.rowKey}`);
+	}
+	const resolved =
+		props.suspendKey === props.rowKey && props.promise != null ? use(props.promise) : '';
+	<li data-row-key={props.rowKey}>
+		{resolved ? `${props.label}:${props.rowKey}:${resolved}` : `${props.label}:${props.rowKey}`}
+	</li>
+});
+
+export function KeyedPrefixEdgeApp(props: {
+	initial: Array<{ key: string; label: string }>;
+	workMs: number;
+	throwKey?: string | undefined;
+	suspendKey?: string | undefined;
+	expose: (controls: KeyedPrefixEdgeControls) => void;
+	onRender?: ((key: string, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [state, setState] = useState<{
+		items: Array<{ key: string; label: string }>;
+		promise: Promise<string> | null;
+	}>({ items: props.initial, promise: null });
+	props.expose({
+		startItems: (items, promise = null) => start(() => setState({ items, promise })),
+	});
+	<section>
+		<span id="edge-status">{isPending ? 'pending' : 'idle'}</span>
+		@try {
+			<ul id="edge-rows">
+				@for (const item of state.items; key item.key) {
+					<KeyedPrefixEdgeRow
+						rowKey={item.key}
+						label={item.label}
+						workMs={props.workMs}
+						throwKey={props.throwKey}
+						suspendKey={props.suspendKey}
+						promise={state.promise}
+						onRender={props.onRender}
+					/>
+				}
+			</ul>
+		} @pending {
+			<p id="edge-pending">loading</p>
+		} @catch (err) {
+			<p id="edge-caught">{(err as Error).message}</p>
+		}
+	</section>
+}

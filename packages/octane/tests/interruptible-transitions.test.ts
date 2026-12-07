@@ -24,6 +24,8 @@ import {
 	FreshSuspenseRouteApp,
 	GuardedSlicedListApp,
 	InsideSuspenseTransitionApp,
+	IntraForMixedListApp,
+	KeyedPrefixEdgeApp,
 	NestedSuspenseSliceApp,
 	OuterOriginErrorBoundaryApp,
 	ParentOwnedAutoMemoApp,
@@ -45,6 +47,8 @@ import {
 	UrgentPeerApp,
 	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
+	type IntraForControls,
+	type KeyedPrefixEdgeControls,
 	type ParentReuseControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
@@ -2242,5 +2246,235 @@ describe('interruptible transitions', () => {
 		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
 		expect(container.querySelector('#parent-text')!.textContent).toBe('guard');
 		expect(container.querySelector('#parent-query')!.textContent).toBe('wrapped');
+	});
+
+	it('reuses paused work for a bailed memoized row before updating rows in the same @for', async () => {
+		let controls!: IntraForControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: {
+			urgent: string | null;
+			label: string | null;
+			status: string | null;
+		} | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(IntraForMixedListApp, {
+			memoCount: 8,
+			updateCount: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'next') return;
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						controls.setUrgent('fast');
+						queueMicrotask(() => {
+							urgentSnapshot = {
+								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
+								label: container.querySelector('#intra-label')!.textContent,
+								status: container.querySelector('#intra-status')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startLabel('next');
+		await waitFor(
+			() =>
+				container.querySelector('#intra-status')!.textContent === 'idle' &&
+				container.querySelector('#intra-label')!.textContent === 'next',
+		);
+
+		expect(urgentSnapshot).toEqual({ urgent: 'fast', label: 'init', status: 'pending' });
+		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('fast');
+		expect(container.querySelectorAll('#intra-rows li[data-update-id]')[15]!.textContent).toBe(
+			'next:15',
+		);
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('preempts when an urgent edit targets a memoized row after the deferred prefix yield point', async () => {
+		let controls!: IntraForControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { urgent: string | null; label: string | null } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(IntraForMixedListApp, {
+			memoCount: 4,
+			updateCount: 16,
+			workMs: 2,
+			memoAfter: true,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'after') return;
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						controls.setUrgent('late');
+						queueMicrotask(() => {
+							urgentSnapshot = {
+								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
+								label: container.querySelector('#intra-label')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startLabel('after');
+		await waitFor(
+			() =>
+				container.querySelector('#intra-status')!.textContent === 'idle' &&
+				container.querySelector('#intra-label')!.textContent === 'after',
+		);
+
+		expect(urgentSnapshot).toEqual({ urgent: 'late', label: 'init' });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('late');
+	});
+
+	it('preempts intra-@for reuse when the list structurally reorders around the bailed row', async () => {
+		let controls!: IntraForControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { urgent: string | null; label: string | null } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(IntraForMixedListApp, {
+			memoCount: 4,
+			updateCount: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id, label) => {
+				if (label !== 'reordered') return;
+				rowCounts[id]++;
+				if (!sentUrgent) {
+					sentUrgent = true;
+					postTask(() => {
+						controls.setUrgent('moved');
+						queueMicrotask(() => {
+							urgentSnapshot = {
+								urgent: container.querySelector('#intra-memo-urgent')!.textContent,
+								label: container.querySelector('#intra-label')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startLabel('reordered', true);
+		await waitFor(
+			() =>
+				container.querySelector('#intra-status')!.textContent === 'idle' &&
+				container.querySelector('#intra-label')!.textContent === 'reordered',
+		);
+
+		expect(urgentSnapshot).toEqual({ urgent: 'moved', label: 'init' });
+		expect(rowCounts.some((c) => c >= 2)).toBe(true);
+		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('moved');
+		const lis = container.querySelectorAll('#intra-rows li');
+		expect(lis[0]!.getAttribute('data-memo-id')).toBe('0');
+		expect(lis[1]!.getAttribute('data-update-id')).toBe('0');
+		expect(lis[1]!.textContent).toBe('reordered:0');
+	});
+
+	it('routes errors and suspensions thrown in a resumed keyed-prefix slice through @try boundaries', async () => {
+		const initial = Array.from({ length: 16 }, (_, i) => ({ key: `k${i}`, label: 'init' }));
+
+		let errorControls!: KeyedPrefixEdgeControls;
+		const { container: errContainer } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			throwKey: 'k12',
+			expose: (c) => (errorControls = c),
+		});
+
+		errorControls.startItems(
+			Array.from({ length: 16 }, (_, i) => ({ key: `k${i}`, label: 'boom' })),
+		);
+		await waitFor(() => errContainer.querySelector('#edge-caught')?.textContent === 'boom:k12');
+		expect(errContainer.querySelector('#edge-status')!.textContent).toBe('idle');
+
+		let resolvePending!: (v: string) => void;
+		const pending = new Promise<string>((r) => (resolvePending = r));
+		let suspControls!: KeyedPrefixEdgeControls;
+		const { container: suspContainer } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			suspendKey: 'k12',
+			expose: (c) => (suspControls = c),
+		});
+
+		suspControls.startItems(
+			Array.from({ length: 16 }, (_, i) => ({ key: `k${i}`, label: 'async' })),
+			pending,
+		);
+		await waitFor(() => suspContainer.querySelector('#edge-status')!.textContent === 'pending');
+		await new Promise<void>((r) => setTimeout(r, 40));
+		expect(suspContainer.querySelector('#edge-pending')).toBeNull();
+		expect(suspContainer.querySelector('#edge-rows li')!.textContent).toBe('init:k0');
+
+		resolvePending('ok');
+		await waitFor(
+			() =>
+				suspContainer.querySelector('#edge-status')!.textContent === 'idle' &&
+				suspContainer.querySelector('#edge-rows li[data-row-key="k12"]')?.textContent ===
+					'async:k12:ok',
+		);
+		expect(suspContainer.querySelectorAll('#edge-rows li').length).toBe(16);
+		expect(suspContainer.querySelector('#edge-rows li[data-row-key="k15"]')!.textContent).toBe(
+			'async:k15',
+		);
+	});
+
+	it('preserves survivor DOM identity when a sliced prefix yields before a tail reorder, remove, and insert', async () => {
+		const initial = Array.from({ length: 18 }, (_, i) => ({ key: `k${i}`, label: 'init' }));
+		let controls!: KeyedPrefixEdgeControls;
+		const { container } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (controls = c),
+		});
+
+		const beforeNodes = new Map<string, Element>();
+		for (const li of container.querySelectorAll('#edge-rows li')) {
+			beforeNodes.set(li.getAttribute('data-row-key')!, li);
+		}
+
+		// Keep prefix k0..k11 matching in order (spanning multiple 5 ms slices),
+		// drop k12, reverse k13..k17, and append k18..k19.
+		const nextItems = [
+			...Array.from({ length: 12 }, (_, i) => ({ key: `k${i}`, label: 'v2' })),
+			{ key: 'k17', label: 'v2' },
+			{ key: 'k16', label: 'v2' },
+			{ key: 'k15', label: 'v2' },
+			{ key: 'k14', label: 'v2' },
+			{ key: 'k13', label: 'v2' },
+			{ key: 'k18', label: 'v2' },
+			{ key: 'k19', label: 'v2' },
+		];
+		controls.startItems(nextItems);
+		await waitFor(
+			() =>
+				container.querySelector('#edge-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#edge-rows li').length === nextItems.length,
+		);
+
+		const afterLis = Array.from(container.querySelectorAll('#edge-rows li'));
+		expect(afterLis.map((li) => li.textContent)).toEqual(
+			nextItems.map((item) => `${item.label}:${item.key}`),
+		);
+		for (const li of afterLis) {
+			const key = li.getAttribute('data-row-key')!;
+			if (beforeNodes.has(key)) {
+				expect(li).toBe(beforeNodes.get(key));
+			}
+		}
 	});
 });
