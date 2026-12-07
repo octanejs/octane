@@ -84,6 +84,19 @@ if (process.env.BENCH_SCOPE === undefined) {
 	try {
 		const scope = process.env.BENCH_SCOPE;
 		const modules = [[scope, await import(scope === 'client' ? clientUrl : serverUrl)]];
+		// Every hydratable root's SSR output opens with a comment naming the
+		// hydration range protocol version (HYDRATION_PROTOCOL_VERSION in
+		// hydration-protocol.ts). Read it from the runtime under test so a protocol
+		// bump does not break the expected HTML; a frozen baseline built before the
+		// protocol mark existed ships no such module and emits no mark.
+		const protocolMark =
+			scope === 'server'
+				? await import(new URL('./hydration-protocol.js', serverUrl).href).then(
+						({ HYDRATION_PROTOCOL_VERSION: version }) =>
+							version === undefined ? '' : `<!--${version}-->`,
+						() => '',
+					)
+				: '';
 		const scenarios = [];
 		const warmupSamples = 5;
 
@@ -305,7 +318,7 @@ if (process.env.BENCH_SCOPE === undefined) {
 						['plain', plain],
 					]) {
 						const root = createElement('ul', { id: 'rows' }, children);
-						const expectedHtml = `<!--[--><ul id="rows">${rows
+						const expectedHtml = `${protocolMark}<!--[--><ul id="rows">${rows
 							.map(
 								(row) =>
 									`<span id="${row.id}" title="${row.title}" data-kind="entry">${row.child}</span>`,

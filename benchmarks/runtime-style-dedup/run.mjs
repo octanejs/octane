@@ -70,13 +70,17 @@ function instrument(source) {
 }
 
 async function bundle(root, observed, label) {
+	// #3073 took `injectStyle` off the public `octane/server` entry; the seeded workloads
+	// call it directly, so re-export it from the internal entry the fixture also uses.
+	// Both entries re-export runtime.server.ts, so it is the same instrumented binding.
+	const internalServer = path.join(root, 'packages/octane/src/internal/server.ts');
 	const runtimeSource = fs.readFileSync(
 		path.join(root, 'packages/octane/src/runtime.server.ts'),
 		'utf8',
 	);
 	const output = await build({
 		stdin: {
-			contents: `export * from ${JSON.stringify(path.join(root, 'packages/octane/src/server/index.ts'))}; export * as fixture from ${JSON.stringify(path.join(temp, 'fixture.js'))}; export { registerTheme } from ${JSON.stringify(path.join(temp, 'theme.js'))}; export * as applied from ${JSON.stringify(path.join(temp, 'applied.js'))};`,
+			contents: `export * from ${JSON.stringify(path.join(root, 'packages/octane/src/server/index.ts'))}; export { injectStyle } from ${JSON.stringify(internalServer)}; export * as fixture from ${JSON.stringify(path.join(temp, 'fixture.js'))}; export { registerTheme } from ${JSON.stringify(path.join(temp, 'theme.js'))}; export * as applied from ${JSON.stringify(path.join(temp, 'applied.js'))};`,
 			resolveDir: repo,
 			sourcefile: 'style-entry.js',
 		},
