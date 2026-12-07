@@ -324,11 +324,14 @@ A publisher is the server code that reads and sends snapshots. For each
 group with subscribers, it remembers whether a read is running and whether
 another pass is needed. It does not need a job per write.
 
-1. Register the subscription and start receiving invalidations **before**
-   taking the initial snapshot. A change during setup must trigger another pass.
-2. When work arrives, set “changed again”. If a pass is running, let it
-   finish. Otherwise capture the active reads and clear that flag before
-   opening a fresh snapshot.
+1. Register each subscription and start receiving invalidations **before**
+   taking its initial snapshot. Registration itself requests a pass. So does
+   adding a page or changing the inputs a subscriber watches.
+2. On a subscription request, refresh or invalidation, set “changed again”.
+   If a pass is running, let it finish. A subscriber that joined after the
+   pass captured its reads waits for the next complete batch. It must receive
+   that batch even if nobody writes again. When starting a pass, capture the
+   active reads and clear the flag before opening a fresh snapshot.
 3. Run the read handlers inside that snapshot. Close the database transaction
    before sending. Enqueue a complete result for each authorized subscription
    on its ordered stream. A slow connection must not hold the transaction open.
@@ -446,7 +449,8 @@ not cap sustained load across many groups.
 
 An ordered database change stream is another option. It can deliver exact
 transaction results or deltas. Combining that stream with an independent
-HTTP snapshot requires a reliable boundary, such as an end marker ordered
+HTTP snapshot requires a reliable boundary, such as a
+[read end marker](https://github.com/octanejs/octane/issues/3391) ordered
 with the commits the snapshot observed. A marker sent after an arbitrary
 handler returns cannot establish commit order. This proposal avoids that
 merge by sending the initial snapshot and subsequent snapshots on the same
@@ -480,6 +484,7 @@ an unwatched group.
 | Fiction → Returns → Display commits before the first notification arrives | A subscriber watching all three shelves sees Dune exactly once. |
 | Ada returns Dune while Ben and Cleo wait | Availability stays at zero. Ben sees a pickup and Cleo moves to first. Neither receives the other's private data. |
 | Ten writes and two refreshes arrive during one pass | One follow-up pass covers them when no more work arrives. Neither refresh completes from the first pass. |
+| A second tab opens a new page while the publisher reads the first page | The next pass includes both pages even if no further writes occur. |
 | Two independent library writes finish in the same tick | Each can publish as soon as its own reads finish. |
 | One move spans several awaits and calls `invalidate` once with three targets | Both shelves and the book update together. A rolled-back move sends nothing. |
 | One count fails validation or an old HTTP reply arrives | Observers see no partial update. The last complete snapshot stays intact. |
