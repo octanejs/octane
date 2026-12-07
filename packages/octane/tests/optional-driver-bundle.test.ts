@@ -6841,5 +6841,65 @@ export function run(container) {
 		expect(await run(controlledChunk)).toEqual({ accepted: 'ok', restored: 'ok' });
 		expect(controlledRetained.has('presentNativeBatch')).toBe(true);
 		expect(controlledRetained.has('presentQueued')).toBe(true);
+
+		// 5. NativeReadDriver installed while ROOT_SUSPENSE is still false still forwards
+		//    suspended reads to retainNativeRetryReads once derived$ enables ROOT_SUSPENSE
+		//    later, and lite parent stand-ins normalize cleanly.
+		const { chunk: lateSuspenseChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const mode$ = signal$('wait');
+const show$ = signal$(false);
+let release;
+function LazyReader() @{
+	const mode = mode$.get();
+	const data$ = derived$(() => {
+		if (mode$.get() === 'wait') return new Promise((r) => { release = () => r('resolved'); });
+		return 'fast:' + mode$.get();
+	});
+	<span id="p5t-late-out">{(mode + '|' + data$.get()) as string}</span>
+}
+function LiteWrap(props) @{
+	<div id="p5t-lite">
+		@if (props.show) {
+			<LazyReader />
+		}
+	</div>
+}
+function App() @{
+	const local$ = signal$(0);
+	<div>
+		<button id="p5t-show" onClick={() => show$.set(true)}>{String(show$.get()) as string}</button>
+		<button id="p5t-fast" onClick={() => mode$.set('go')}>{String(local$.get()) as string}</button>
+		<LiteWrap show={show$.get()} />
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	// Initial mount reads only writable signals while ROOT_SUSPENSE is still false.
+	flushSync(() => root.render(App));
+	const initialOut = container.querySelector('#p5t-late-out');
+	// Showing LazyReader installs derived$ (flipping ROOT_SUSPENSE true) and suspends.
+	flushSync(() => container.querySelector('#p5t-show').click());
+	const whileSuspended = container.querySelector('#p5t-late-out');
+	// Mutating the writable signal read before suspension triggers retry via retainNativeRetryReads.
+	flushSync(() => container.querySelector('#p5t-fast').click());
+	await new Promise((r) => setTimeout(r, 40));
+	const afterFast = container.querySelector('#p5t-late-out')?.textContent ?? null;
+	root.unmount();
+	return {
+		initialOut: initialOut === null,
+		whileSuspended: whileSuspended === null,
+		afterFast,
+		empty: container.childNodes.length === 0,
+	};
+}`,
+		);
+		expect(await run(lateSuspenseChunk)).toEqual({
+			initialOut: true,
+			whileSuspended: true,
+			afterFast: 'go|fast:go',
+			empty: true,
+		});
 	});
 });

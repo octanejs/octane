@@ -815,7 +815,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 				parent =
 					scope.signalInstanceSite === TEMPLATE_INVOCATION_SITE ? scope.signalInstanceParent : null;
 			// A stand-in records the scope its component is registered on.
-			if (STRUCTURAL_SIGNAL_INSTANCE_KEY_USED && parent !== null && !parent.block)
+			if (parent !== null && !parent.block)
 				parent =
 					(parent as unknown as LiteBlockImpl).signalInstanceParent?.children?.find(
 						(child) => child.scope.block === parent,
