@@ -895,7 +895,7 @@ export function journalBag(): void {
 }
 
 /** Record every own value of `obj`, once per window, so it can be put back. */
-export function journalObjectOnce(obj: object, ownerBlock: Block | null = null): void {
+export function journalObjectOnce(obj: object, ownerBlock?: Block | null): void {
 	if (!TRANSITION_JOURNAL) return;
 	const seen = TRANSITION_JOURNAL_BAGS!;
 	if ((seen.get(obj) ?? -1) >= TRANSITION_JOURNAL_CHECKPOINT) return;

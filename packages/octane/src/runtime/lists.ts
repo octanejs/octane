@@ -57,6 +57,7 @@ import {
 import {
 	discardSignalRetryItem,
 	CURRENT_BLOCK,
+	setCurrentBlock,
 	ROOT_RENDER_TRANSACTION,
 	preserveRootCreatedDom,
 	mountFastHostItems,
@@ -201,6 +202,23 @@ export interface ForSlot {
 	 */
 	next: SlotNext | null;
 }
+
+export interface ForSliceRange {
+	__kind: 'forRange';
+	slot: ForSlot;
+	owner: Block;
+	from: number;
+}
+
+type KeyedSliceState = [
+	ForSliceRange,
+	Block,
+	number,
+	boolean,
+	ForSlotRecord | null,
+	((index: number, key: unknown) => void) | undefined,
+	() => void,
+];
 
 function forBlockImpl<T>(
 	parentScope: Scope,
@@ -580,6 +598,16 @@ export function refreshSkippedRows(list: ForSlot, owner: Block): void {
 	const epoch = EPOCH_CELL.value;
 	const refresh = list.ctxEpoch !== epoch;
 	if (!refresh && !owner.memoInChain) return;
+	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+		TRANSITION_ROOT_DRIVER.defer(
+			() => {
+				if (!owner.disposed) refreshSkippedRows(list, owner);
+			},
+			undefined,
+			list,
+		);
+		return;
+	}
 	for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 		if (item._slots === null && item.children === null) continue;
 		if (refresh && item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
@@ -1421,12 +1449,16 @@ function mountItemsSliced<T>(
 	const oldItems = state.items;
 	const parentNode = upgradeHost ?? markerParent(state.end)!;
 	const adopt = state.adopt;
-	function step(
-		startIndex: number,
-		prev: Block | null,
-		run: DocumentFragment | null,
-		wraps: any[] | null,
-	): any[] | null {
+	let index = 0;
+	let prev: Block | null = null;
+	let run: DocumentFragment | null = null;
+	let wraps: any[] | null = null;
+	let resume: (() => void) | null = null;
+	const resumeMode =
+		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
+	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
+	function step(): any[] | null {
+		const startIndex = index;
 		const next =
 			ROOT_RENDER_TRANSACTION === null
 				? null
@@ -1441,26 +1473,20 @@ function mountItemsSliced<T>(
 					TRANSITION_ROOT_DRIVER!.checkYield()
 				) {
 					state.tail = prev;
-					state.size = i;
+					state.size = index = i;
 					if (ROOT_SUSPENSE) closeRows(outer, from, null);
-					const resumeIndex = i;
-					const resumePrev = prev;
-					const resumeRun = run;
-					const resumeWraps = wraps;
-					const resumeMode =
-						CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
-					const resumeDeferred =
-						CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-					TRANSITION_ROOT_DRIVER!.defer(
-						() => {
-							if (parentBlock.disposed) return;
-							parentBlock.currentRenderMode = resumeMode;
-							parentBlock.currentRenderDeferred = resumeDeferred;
-							step(resumeIndex, resumePrev, resumeRun, resumeWraps);
-						},
-						undefined,
-						state,
-					);
+					resume ??= () => {
+						if (parentBlock.disposed) return;
+						parentBlock.currentRenderMode = resumeMode;
+						parentBlock.currentRenderDeferred = resumeDeferred;
+						const prevBlock = setCurrentBlock(parentBlock);
+						try {
+							step();
+						} finally {
+							setCurrentBlock(prevBlock);
+						}
+					};
+					TRANSITION_ROOT_DRIVER!.defer(resume, undefined, state);
 					return null;
 				}
 				const item = items[i];
@@ -1536,7 +1562,7 @@ function mountItemsSliced<T>(
 		}
 		return wraps;
 	}
-	return step(0, null, null, null);
+	return step();
 }
 
 // A list above a selected hydration owner has no server list frames in the
@@ -1650,6 +1676,86 @@ function refreshMatchingRowBindings(env: ForEnvironment, block: Block, index: nu
 	return true;
 }
 
+// Resumed prefix state for cold keyed-list time-slicing. Cleared on entry to
+// reconcileKeyed before any item body can run so nested lists never observe it.
+let SLICE_RESUME: KeyedSliceState | null = null;
+
+// Cold helper: parks the unvisited remainder of reconcileKeyed's prefix walk in
+// a single reused continuation so yielding after a heavy row exits in O(1) and
+// multi-slice lists allocate one closure and range object instead of one per slice.
+function deferKeyedPrefix<T>(
+	slice: KeyedSliceState | null,
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	pure: boolean,
+	singleRoot: boolean | 2,
+	lite: boolean,
+	indexIndependent: boolean,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	oldFirst: Block,
+	prefixLen: number,
+	at: number,
+	journalShape: boolean,
+	record: ForSlotRecord | null,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+): void {
+	if (slice !== null) {
+		slice[0].from = prefixLen;
+		slice[1] = oldFirst;
+		slice[3] = journalShape;
+		slice[4] = record;
+		TRANSITION_ROOT_DRIVER!.defer(slice[6], undefined, slice[0]);
+		return;
+	}
+	const resumeMode =
+		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
+	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
+	const range: ForSliceRange = {
+		__kind: 'forRange',
+		slot: state,
+		owner: parentBlock,
+		from: prefixLen,
+	};
+	const nextSlice: KeyedSliceState = [
+		range,
+		oldFirst,
+		at,
+		journalShape,
+		record,
+		observeKey,
+		() => {
+			if (parentBlock.disposed || nextSlice[1].disposed) return;
+			parentBlock.currentRenderMode = resumeMode;
+			parentBlock.currentRenderDeferred = resumeDeferred;
+			const prevBlock = setCurrentBlock(parentBlock);
+			SLICE_RESUME = nextSlice;
+			try {
+				reconcileKeyed(
+					parentBlock,
+					state,
+					items,
+					keySource,
+					itemBody,
+					pure,
+					singleRoot,
+					lite,
+					indexIndependent,
+					ssrMarkerless,
+					normalizeKey,
+				);
+			} finally {
+				SLICE_RESUME = null;
+				setCurrentBlock(prevBlock);
+			}
+		},
+	];
+	TRANSITION_ROOT_DRIVER!.defer(nextSlice[6], undefined, range);
+}
+
 export function reconcileKeyed<T>(
 	parentBlock: Block,
 	state: ForSlot,
@@ -1689,8 +1795,6 @@ export function reconcileKeyed<T>(
 		}
 		ROWS_ENTRY = null;
 	}
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-		__profileCount(ProfileCounter.LIST_RECONCILE);
 	const oldItems = state.items;
 	const preparedEnv =
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
@@ -1701,7 +1805,6 @@ export function reconcileKeyed<T>(
 	const parentNode = state.end.parentNode!;
 	// Where this reconcile's commit entry goes if it changes the list's structure
 	// (listNext), and that entry's pending structure once it does.
-	const at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
 	let next: SlotNext | null | undefined;
 	// Scalar survivor updates journal their own bindings. Capture the chain and
 	// key map only if reconciliation actually changes membership or order, so
@@ -1711,58 +1814,108 @@ export function reconcileKeyed<T>(
 	// Index writes and the bounded relinks (inserts, removals, a small
 	// displacement) take the link form and record the rows they relink; a
 	// wholesale relink takes the full form (journalForSlot).
-	let journalShape = TRANSITION_JOURNAL ? true : false;
-	let record: ForSlotRecord | null = null;
-
-	// Fast path: empty → fill — the linear first-fill pass (callers on the
-	// first-mount path dispatch to it directly and skip this function entirely).
-	if (oldSize === 0) {
-		mountItemsLinear(
-			parentBlock,
-			state,
-			items,
-			keySource,
-			itemBody,
-			singleRoot,
-			ssrMarkerless,
-			normalizeKey,
-		);
-		return;
-	}
-	const observeKey =
-		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-		ROOT_SUSPENSE &&
-		parentBlock.idState.renderOwner?.signalOwner !== undefined
-			? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
-			: undefined;
-	if (process.env.NODE_ENV !== 'production') {
-		keySource = checkedListKey(keySource, normalizeKey);
-		normalizeKey = false;
-	}
-	// Fast path: clear all.
-	if (newLen === 0) {
-		next = listNext(state, parentBlock, at);
-		// A committed list's rows change nothing before its commit clears them.
-		if (
-			TRANSITION_JOURNAL &&
-			next !== null &&
-			(TRANSITION_JOURNAL_BAGS!.get(state) ?? -1) < TRANSITION_JOURNAL_CHECKPOINT
-		)
-			journalForListClear(state);
-		else if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
-		// The undo holds the old key map; clear only the one the list now has.
-		batchClearItems(state, state.items, next);
-		state.head = null;
-		state.tail = null;
-		state.size = 0;
-		state.inOrder = true;
-		return;
+	const slice = TRANSITION_ROOT_DRIVER ? SLICE_RESUME : null;
+	if (slice !== null) SLICE_RESUME = null;
+	let at: number;
+	let journalShape: boolean;
+	let record: ForSlotRecord | null;
+	let observeKey: ((index: number, key: unknown) => void) | undefined;
+	let oldFirst: Block | null;
+	let prefixLen: number;
+	let startPrefix: number;
+	if (slice !== null) {
+		oldFirst = slice[1];
+		prefixLen = startPrefix = slice[0].from;
+		at = slice[2];
+		journalShape = slice[3];
+		record = slice[4];
+		observeKey = slice[5];
+	} else {
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			__profileCount(ProfileCounter.LIST_RECONCILE);
+		at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
+		journalShape = TRANSITION_JOURNAL ? true : false;
+		record = null;
+		// Fast path: empty → fill — the linear first-fill pass (callers on the
+		// first-mount path dispatch to it directly and skip this function entirely).
+		if (oldSize === 0) {
+			mountItemsLinear(
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				singleRoot,
+				ssrMarkerless,
+				normalizeKey,
+			);
+			return;
+		}
+		observeKey =
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			ROOT_SUSPENSE &&
+			parentBlock.idState.renderOwner?.signalOwner !== undefined
+				? trackSignalRetryListKeys(parentBlock, state, newLen, keySource)
+				: undefined;
+		if (process.env.NODE_ENV !== 'production') {
+			keySource = checkedListKey(keySource, normalizeKey);
+			normalizeKey = false;
+		}
+		// Fast path: clear all.
+		if (newLen === 0) {
+			next = listNext(state, parentBlock, at);
+			// A committed list's rows change nothing before its commit clears them.
+			if (
+				TRANSITION_JOURNAL &&
+				next !== null &&
+				(TRANSITION_JOURNAL_BAGS!.get(state) ?? -1) < TRANSITION_JOURNAL_CHECKPOINT
+			)
+				journalForListClear(state);
+			else if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+			// The undo holds the old key map; clear only the one the list now has.
+			batchClearItems(state, state.items, next);
+			state.head = null;
+			state.tail = null;
+			state.size = 0;
+			state.inOrder = true;
+			return;
+		}
+		oldFirst = state.head;
+		prefixLen = 0;
+		startPrefix = 0;
 	}
 
 	// ── Prefix walk: advance head cursor while keys match new[i] at position i.
-	let oldFirst: Block | null = state.head;
-	let prefixLen = 0;
 	while (oldFirst !== null && prefixLen < newLen) {
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			SLICE_ACTIVE &&
+			(SLICE_YIELDED || (prefixLen > startPrefix && TRANSITION_ROOT_DRIVER.checkYield())) &&
+			!hydrating &&
+			(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM)
+		) {
+			deferKeyedPrefix(
+				slice,
+				parentBlock,
+				state,
+				items,
+				keySource,
+				itemBody,
+				pure,
+				singleRoot,
+				lite,
+				indexIndependent,
+				ssrMarkerless,
+				normalizeKey,
+				oldFirst,
+				prefixLen,
+				at,
+				journalShape,
+				record,
+				observeKey,
+			);
+			return;
+		}
 		const newItem = items[prefixLen];
 		const newKey = readListKey(keySource, newItem, prefixLen, normalizeKey);
 		if (oldFirst.key !== newKey) break;

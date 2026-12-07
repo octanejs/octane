@@ -347,6 +347,12 @@ export function discardSignalRetryItem(block: Block, error: unknown): void {
 
 export let CURRENT_SCOPE: Scope | null = null;
 export let CURRENT_BLOCK: Block | null = null;
+
+export function setCurrentBlock(block: Block | null): Block | null {
+	const prev = CURRENT_BLOCK;
+	CURRENT_BLOCK = block;
+	return prev;
+}
 // Conditional effects need to distinguish "deps unchanged" from "the call site
 // was not reached". Effect-less components keep this at zero and pay no counter
 // increment; a render of an existing effect-owning scope allocates its token up
