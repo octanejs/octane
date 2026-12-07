@@ -660,6 +660,85 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(saved).toBe(1), { timeout: 1_000 });
 	});
 
+	it('does not erase a newer saved value when an owner is lost after an erase rejected', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const store = createReplica(port2, { ...replicaOptions, persist });
+		async function savedTitle() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		try {
+			await store.prefetch(todos, undefined);
+			await vi.waitFor(async () => expect(await savedTitle()).toBe('Tides'));
+			const failure = new Error('send failed');
+			vi.spyOn(port2, 'postMessage').mockImplementationOnce(() => {
+				throw failure;
+			});
+			await expect(store.forget(todos, undefined)).rejects.toBe(failure);
+			await store.forget(todos, undefined);
+			expect(await savedTitle()).toBeUndefined();
+			await store.publish(todos, undefined, [{ id: 'a', title: 'Newer', done: false }]);
+			await vi.waitFor(async () => expect(await savedTitle()).toBe('Newer'));
+			port1.close();
+			await vi.advanceTimersByTimeAsync(21_000);
+			// Wait for the fallback store to finish its earlier persistence calls.
+			await store.forget({ ...todos, name: 'unrelated' }, undefined);
+			expect(await savedTitle()).toBe('Newer');
+		} finally {
+			vi.useRealTimers();
+			await store.dispose();
+			port1.close();
+			port2.close();
+		}
+	});
+
+	it('does not replay an erase if the port refuses the replica during a failed send', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const seed = createDataStore({ transport: createServer().transport, persist });
+		await seed.prefetch(todos, undefined);
+		await seed.dispose();
+		let reply!: Parameters<OwnerPort['addEventListener']>[1];
+		const failure = new Error('port unavailable');
+		const port: OwnerPort = {
+			addEventListener(_, listener) {
+				reply = listener;
+			},
+			postMessage(message) {
+				if ((message as { op?: string }).op === 'forget') {
+					reply({ data: { t: 'refused' } });
+					throw failure;
+				}
+			},
+		};
+		const store = createReplica(port, { ...replicaOptions, persist });
+		reply({ data: { t: 'live' } });
+		await expect(store.forget(todos, undefined)).rejects.toBe(failure);
+		await store.forget({ ...todos, name: 'unrelated' }, undefined);
+		await store.dispose();
+		const offline = createDataStore({ transport: unshared, persist });
+		await offline.prefetch(todos, undefined);
+		expect(offline.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
+		await offline.dispose();
+	});
+
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
 		const server = createServer();
 		const connections: Array<{ signal: AbortSignal; send(frame: FeedFrame): void }> = [];

@@ -1260,10 +1260,13 @@ export function createReplica(
 	// calls there, and keeps its own only once it is a local store.
 	let decide!: (shared: boolean) => void;
 	const served = new Promise<boolean>((resolve) => (decide = resolve));
-	const asked = new Map<
-		number,
-		{ readonly op: PersistOp; readonly args: readonly unknown[]; resolve(value: any): void }
-	>();
+	interface PersistCall {
+		readonly op: PersistOp;
+		readonly args: readonly unknown[];
+		resolve(value: any): void;
+		failed: boolean;
+	}
+	const asked = new Map<number, PersistCall>();
 	let own: Persistence | null = null;
 	let disposed = false;
 	let collect!: Parameters<PersistenceFactory>[0];
@@ -1271,15 +1274,23 @@ export function createReplica(
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
-	const persistAsk = (op: PersistOp, args: readonly unknown[]): Promise<any> =>
+	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			disposed
+			disposed || retry?.failed
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
 							const id = ++next;
-							asked.set(id, { op, args, resolve });
-							send({ t: 'persist', id, op, args });
+							const call = { op, args, resolve, failed: false };
+							asked.set(id, call);
+							try {
+								send({ t: 'persist', id, op, args });
+							} catch (error) {
+								asked.delete(id);
+								// A synchronous owner loss may already have scheduled its retry.
+								call.failed = true;
+								throw error;
+							}
 						})
 					: (ownPersistence() as any)[op](...args),
 		);
@@ -1415,7 +1426,7 @@ export function createReplica(
 		// Persistence calls are asked again of whatever serves this tab now.
 		const persisting = [...asked.values()];
 		asked.clear();
-		for (const call of persisting) void persistAsk(call.op, call.args).then(call.resolve);
+		for (const call of persisting) void persistAsk(call.op, call.args, call).then(call.resolve);
 		// Another tab's write in flight may still settle; its tab settles it once it knows.
 		for (const op of followed) {
 			const operation = inner.operation(op);
