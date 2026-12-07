@@ -24,7 +24,6 @@ import {
 	installFragmentRefTrampoline,
 	ABORTED_UNMOUNT_ROOT,
 	queueRefAttach,
-	noop,
 	installCommitWork,
 	installCapture,
 	ROOT_RENDER_ROLLBACK,
@@ -58,7 +57,7 @@ declare const process: { env: { NODE_ENV?: string } };
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
-export let drainRefDetaches: typeof drainQueuedRefDetaches = noop;
+export let drainRefDetaches: typeof drainQueuedRefDetaches | null = null;
 
 // Pending store-syncs to reconcile at the next commit (drained in commitEffects
 // after runLayoutEffects). Populated at RENDER time, so — like effects — pushes
@@ -140,7 +139,7 @@ export const refDetachQueue: any[] = [];
  * callback ref shared across elements releases ITS element's React-19 cleanup.
  */
 export function queueRefDetach(ref: any, el: Element | FragmentInstance | null): void {
-	if (drainRefDetaches === noop) {
+	if (drainRefDetaches === null) {
 		installCommitWork();
 		drainRefDetaches = drainQueuedRefDetaches;
 	}

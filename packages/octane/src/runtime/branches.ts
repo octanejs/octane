@@ -21,12 +21,7 @@ import {
 	ensureHydrationSlots,
 } from './drivers.js';
 import { SIGNAL_RETRY_LOCATIONS, renderBlock } from './signal-owners.js';
-import {
-	journalRootProperty,
-	journalRootSlot,
-	journalUndo,
-	isCreatedInRootRender,
-} from './engine.js';
+import { journalRootProperty, journalRootSlot, isCreatedInRootRender } from './engine.js';
 import { isSuspenseException } from './use.js';
 import { SHARED_BODY_SCOPE } from './context.js';
 import { CURSOR, END_OF_CONTENT } from './hydration.js';
@@ -40,8 +35,6 @@ import {
 	setReturnedOutputOwner,
 	LiteBlockImpl,
 	unmountBlock,
-	unmountScope,
-	unmountSlot,
 	registerSlot,
 	releaseLiteArm,
 } from './block.js';
@@ -65,6 +58,7 @@ import {
 	DETACHED_ROOT,
 	newDetachedRoot,
 	journalObjectOnce,
+	JOURNAL_FRESH_SLOT,
 } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 
@@ -806,20 +800,12 @@ export function freshSlotEnd(
 	if (TRANSITION_JOURNAL) {
 		const slotsLen = parentScope._slots !== null ? parentScope._slots.length : 0;
 		const childrenLen = parentScope.children !== null ? parentScope.children.length : 0;
-		journalUndo(() => {
-			if (parentBlock.disposed || parentScope.slots[slotKey] === undefined) return;
-			parentScope.slots[slotKey] = undefined;
-			if (parentScope._slots !== null && parentScope._slots.length > slotsLen) {
-				for (let i = parentScope._slots.length - 1; i >= slotsLen; i--)
-					unmountSlot(parentScope._slots[i], false);
-				parentScope._slots.length = slotsLen;
-			}
-			if (parentScope.children !== null && parentScope.children.length > childrenLen) {
-				for (let i = parentScope.children.length - 1; i >= childrenLen; i--)
-					unmountScope(parentScope.children[i].scope, false);
-				parentScope.children.length = childrenLen;
-			}
-		});
+		TRANSITION_JOURNAL.push(
+			JOURNAL_FRESH_SLOT,
+			parentScope,
+			slotKey,
+			slotsLen * 0x100000 + childrenLen,
+		);
 	}
 	return frontierSentinel(queueFrontier(parentBlock, domParent, anchor ?? null), '');
 }
