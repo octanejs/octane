@@ -418,8 +418,6 @@ const PHASE5Q_OPTIONAL_DECLARATIONS = [
 ];
 const PHASE5R_OPTIONAL_DECLARATIONS = [
 	{ name: 'reconcileUnkeyed', source: 'runtime/lists.ts' },
-	{ name: 'batchClearItems', source: 'runtime/lists.ts' },
-	{ name: 'clearItems', source: 'runtime/block.ts' },
 	{ name: 'renderLiteListItem', source: 'runtime/render.ts' },
 ];
 const ranges = resolveDeclarationRanges(
@@ -6177,7 +6175,7 @@ export function run(container) {
 		expect(inputSpreadRetained.has('isInputControlProp')).toBe(true);
 	});
 
-	it('splits reconcileKeyed, batchClearItems, clearItems, placeRoots, and renderLiteListItem out of unkeyed childSlot bundles while keeping nested arrays, component state, keyed reorders, and portal children sound', async () => {
+	it('splits reconcileKeyed, placeRoots, and renderLiteListItem out of unkeyed childSlot bundles while keeping nested arrays, component state, safe list clears, suspending newly-mounted rows, keyed reorders, and portal children sound', async () => {
 		// 1. Unkeyed array + nested array + mode switch to text drops keyed reconciler
 		//    and batch-clear machinery while preserving unkeyed component state.
 		const { retained: unkeyedRetained, chunk: unkeyedChunk } = await buildApp(
@@ -6215,19 +6213,12 @@ export function run(container) {
 			s5: 'plain',
 			empty: true,
 		});
-		for (const name of [
-			'reconcileKeyed',
-			'batchClearItems',
-			'clearItems',
-			'placeRoots',
-			'renderLiteListItem',
-		]) {
+		for (const name of ['reconcileKeyed', 'placeRoots', 'renderLiteListItem']) {
 			expect(unkeyedRetained.has(name), `unkeyed childSlot app should drop ${name}`).toBe(false);
 		}
 		expect(unkeyedRetained.has('reconcileUnkeyed')).toBe(true);
 
-		// 2. Keyed descriptor list retains reconcileKeyed/batchClearItems/clearItems
-		//    and preserves component state across reorders.
+		// 2. Keyed descriptor list retains reconcileKeyed and preserves state across reorders.
 		const { retained: keyedRetained, chunk: keyedChunk } = await buildApp(
 			`import { createRoot, flushSync, useState } from 'octane';
 let nextId = 0;
@@ -6255,8 +6246,6 @@ export function run(container) {
 			empty: true,
 		});
 		expect(keyedRetained.has('reconcileKeyed')).toBe(true);
-		expect(keyedRetained.has('batchClearItems')).toBe(true);
-		expect(keyedRetained.has('clearItems')).toBe(true);
 
 		// 3. Portal descriptors inside arrays/host descriptors keep working when
 		//    createPortal runs before any portal slot has mounted (PORTAL_CHILD guard).
@@ -6282,5 +6271,103 @@ export function run(container) {
 			targetEmpty: true,
 			empty: true,
 		});
+
+		// 4. Unkeyed teardown/clear uses safe batch clear (clearItems teardown bracket:
+		//    a throwing row cleanup still runs later rows' cleanups with DOM attached)
+		//    and a newly mounted unkeyed row suspending under Suspense stops reconciling
+		//    cleanly until resolved.
+		const { chunk: clearBracketChunk } = await buildApp(
+			`import { createRoot, flushSync, useLayoutEffect } from 'octane';
+const log = [];
+const errors = [];
+function Row(props) @{
+	useLayoutEffect(() => () => {
+		const el = document.querySelector('#p5r-row-' + props.label);
+		log.push('clean:' + props.label + ':' + Boolean(el && el.isConnected));
+		if (props.fail) throw new Error('cleanup-' + props.label);
+	}, []);
+	<span id={'p5r-row-' + props.label as string}>{props.label as string}</span>
+}
+function App(props) @{
+	<div id="p5r-clear">{props.items}</div>
+}
+export function run(container) {
+	log.length = 0;
+	errors.length = 0;
+	document.body.appendChild(container);
+	try {
+		const root = createRoot(container, { onUncaughtError: (err) => errors.push(err.message) });
+		flushSync(() => root.render(App, { items: [<Row label="a" fail={true} />, <Row label="b" fail={false} />] }));
+		flushSync(() => root.render(App, { items: [] }));
+		const afterEmpty = container.querySelector('#p5r-clear').textContent;
+		flushSync(() => root.render(App, { items: [<Row label="c" fail={true} />, <Row label="d" fail={false} />] }));
+		flushSync(() => root.render(App, { items: 'done' }));
+		const afterSwitch = container.querySelector('#p5r-clear').textContent;
+		root.unmount();
+		return { afterEmpty, afterSwitch, log: [...log], errors: [...errors], empty: container.childNodes.length === 0 };
+	} finally {
+		container.remove();
+	}
+}`,
+		);
+		expect(await run(clearBracketChunk)).toEqual({
+			afterEmpty: '',
+			afterSwitch: 'done',
+			log: ['clean:a:true', 'clean:b:true', 'clean:c:true', 'clean:d:true'],
+			errors: ['cleanup-a', 'cleanup-c'],
+			empty: true,
+		});
+
+		const { retained: suspenseUnkeyedRetained, chunk: suspenseUnkeyedChunk } = await buildApp(
+			`import { Suspense, createRoot, flushSync, use } from 'octane';
+const mounted = [];
+function Row(props) @{
+	mounted.push(props.label);
+	<span>{props.label as string}</span>
+}
+function AsyncRow(props) @{
+	const text = use(props.promise);
+	<em>{text as string}</em>
+}
+function App(props) @{
+	<div id="p5r-s">
+		<Suspense fallback={<i id="p5r-fb">{'loading'}</i>}>
+			{props.items}
+		</Suspense>
+	</div>
+}
+export async function run(container) {
+	mounted.length = 0;
+	let resolveRow;
+	const p = new Promise((r) => { resolveRow = r; });
+	const root = createRoot(container);
+	flushSync(() => root.render(App, { items: [<Row label="a" />, <Row label="b" />] }));
+	const s1 = container.querySelector('#p5r-s').textContent;
+	flushSync(() => root.render(App, { items: [<Row label="a" />, <Row label="b" />, <AsyncRow promise={p} />, <Row label="d" />] }));
+	const dMountedWhileSuspended = mounted.includes('d');
+	const hasFallback = container.querySelector('#p5r-fb') !== null;
+	resolveRow('ready');
+	await p;
+	const deadline = performance.now() + 2000;
+	while (container.querySelector('#p5r-fb') !== null && performance.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	flushSync(() => {});
+	const fallbackGone = container.querySelector('#p5r-fb') === null;
+	const resolved = container.querySelector('#p5r-s').textContent;
+	root.unmount();
+	return { s1, dMountedWhileSuspended, hasFallback, fallbackGone, resolved, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(suspenseUnkeyedChunk)).toEqual({
+			s1: 'ab',
+			dMountedWhileSuspended: false,
+			hasFallback: true,
+			fallbackGone: true,
+			resolved: 'abreadyd',
+			empty: true,
+		});
+		expect(suspenseUnkeyedRetained.has('reconcileKeyed')).toBe(false);
+		expect(suspenseUnkeyedRetained.has('reconcileUnkeyed')).toBe(true);
 	});
 });

@@ -37,7 +37,6 @@ import {
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	KEYED_RECONCILER,
-	KEYED_CLEAR_ITEMS,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -140,6 +139,7 @@ import {
 	mountItemsLinear,
 	setSliceUpgradeDone,
 	reconcileUnkeyed,
+	batchClearItems,
 	moveBlockBefore,
 	moveFocusedNodeBefore,
 } from './lists.js';
@@ -2354,16 +2354,7 @@ function landHostTagChildren(state: HostTagChildrenSlot): void {
 // bookkeeping reset because the whole slot is being discarded.)
 export function teardownChildForSlot(state: ChildSlot): void {
 	const fs = state.forSlot!;
-	if (KEYED_CLEAR_ITEMS) {
-		KEYED_CLEAR_ITEMS(fs, fs.items);
-	} else {
-		for (let b = fs.head; b !== null;) {
-			const next = b.nextSibling;
-			unmountBlock(b);
-			b = next;
-		}
-		fs.items.clear();
-	}
+	batchClearItems(fs, fs.items);
 	fs.head = null;
 	fs.tail = null;
 	fs.size = 0;

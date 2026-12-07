@@ -600,13 +600,7 @@ const phase5qActivityTrackingDeclarations = [
 	'registerActivityInsertionEffect',
 	'nodeAfterPortalRange',
 ];
-const phase5rUnkeyedChildListDeclarations = [
-	'reconcileKeyed',
-	'batchClearItems',
-	'clearItems',
-	'placeRoots',
-	'renderLiteListItem',
-];
+const phase5rUnkeyedChildListDeclarations = ['reconcileKeyed', 'placeRoots', 'renderLiteListItem'];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -1224,8 +1218,6 @@ const declarationSources = {
 	isAggregatedFormControlProp: 'runtime/host-props.ts',
 	isInputControlProp: 'runtime/host-props.ts',
 	reconcileUnkeyed: 'runtime/lists.ts',
-	batchClearItems: 'runtime/lists.ts',
-	clearItems: 'runtime/block.ts',
 	renderLiteListItem: 'runtime/render.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',

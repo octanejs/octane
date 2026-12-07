@@ -2308,7 +2308,7 @@ export function reconcileKeyed<T>(
  * increasing tree-path order so surviving rows never reorder. Operates on the
  * same `ForSlot` chain/Map as `reconcileKeyed`, keeping mid-life lazy keyed
  * upgrades seamless while letting unkeyed `childSlot` bundles drop
- * `reconcileKeyed`, `batchClearItems`, and `clearItems`.
+ * `reconcileKeyed`.
  */
 export function reconcileUnkeyed<T>(
 	parentBlock: Block,
@@ -2331,6 +2331,16 @@ export function reconcileUnkeyed<T>(
 		parentBlock.idState.renderOwner?.signalOwner !== undefined
 			? trackSignalRetryListKeys(parentBlock, state, newLen, keys)
 			: undefined;
+	if (newLen === 0) {
+		next = listNext(state, parentBlock, at);
+		if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+		batchClearItems(state, oldItems, next);
+		state.head = null;
+		state.tail = null;
+		state.size = 0;
+		state.inOrder = true;
+		return;
+	}
 	const outer = ROOT_SUSPENSE ? openRows() : -1;
 	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	let cur: Block | null = state.head;
@@ -2346,19 +2356,26 @@ export function reconcileUnkeyed<T>(
 					}
 					if (next === undefined) next = listNext(state, parentBlock, at);
 					while (cur !== existing) {
-						const following: Block | null = cur!.nextSibling!;
-						if (next !== null) queueRootUnmount(cur!, false, next.out);
-						else unmountBlock(cur!);
+						const removed = cur!;
+						const following: Block | null = removed.nextSibling!;
+						oldItems.delete(removed.key);
+						state.size--;
+						if (prev) prev.nextSibling = following;
+						else state.head = following;
+						if (following) following.prevSibling = prev;
+						else state.tail = prev;
+						cur = following;
+						if (next !== null) queueRootUnmount(removed, false, next.out);
+						else {
+							unmountBlock(removed);
+							if (parentBlock.disposed) {
+								if (ROOT_SUSPENSE) closeRows(outer, from, null);
+								return;
+							}
+						}
 						if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 							__profileCount(ProfileCounter.LIST_REMOVE);
-						oldItems.delete(cur!.key);
-						state.size--;
-						cur = following;
 					}
-					if (prev) prev.nextSibling = existing;
-					else state.head = existing;
-					if (existing) existing.prevSibling = prev;
-					else state.tail = prev;
 				}
 				if (existing === null) break;
 				if (observeKey !== undefined) observeKey(i, keys[i]);
@@ -2378,27 +2395,21 @@ export function reconcileUnkeyed<T>(
 				}
 				if (cur !== null) state.inOrder = false;
 				if (next === undefined) next = listNext(state, parentBlock, at);
-				let block: Block;
-				try {
-					block = mountItem(
-						parentBlock,
-						parentNode,
-						cur ? cur.startMarker! : state.end,
-						items[i],
-						i,
-						key,
-						itemBody,
-						state,
-						2,
-						false,
-						null,
-						true,
-						next,
-					);
-				} catch (error) {
-					if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
-					throw error;
-				}
+				const block = mountItem(
+					parentBlock,
+					parentNode,
+					cur ? cur.startMarker! : state.end,
+					items[i],
+					i,
+					key,
+					itemBody,
+					state,
+					2,
+					false,
+					null,
+					true,
+					next,
+				);
 				oldItems.set(key, block);
 				state.size++;
 				block.prevSibling = prev;
@@ -2410,7 +2421,6 @@ export function reconcileUnkeyed<T>(
 				prev = block;
 			}
 		}
-		if (state.size === 0) state.inOrder = true;
 	} catch (error) {
 		if (ROOT_SUSPENSE) throw closeRows(outer, from, error);
 		throw error;
