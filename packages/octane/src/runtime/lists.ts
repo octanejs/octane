@@ -218,46 +218,30 @@ const enum KeyedSlicePhase {
 	MIDDLE_INSERT = 4,
 }
 
-interface KeyedSliceResume {
-	phase: KeyedSlicePhase;
-	range: ForSliceRange | null;
-	oldFirst: Block | null;
-	prefixLen: number;
-	oldLast: Block | null;
-	newEnd: number;
-	oldRemain: number;
-	beforeMiddle: Block | null;
-	afterMiddle: Block | null;
-	newMidLen: number;
-	newKeys: any[] | null;
-	newKeysToIdx: Map<any, number> | null;
-	hasStableKeys: boolean;
-	sources: Int32Array | null;
-	cur: Block | null;
-	oldIdx: number;
-	moved: boolean;
-	lastIdx: number;
-	patched: number;
-	insertIdx: number;
-	nextSurvivor: number;
-	at: number;
-	journalShape: boolean;
-	record: ForSlotRecord | null;
-	next: SlotNext | null | undefined;
-	observeKey: ((index: number, key: unknown) => void) | undefined;
-	resume: () => void;
-}
+type KeyedSliceState = [
+	phase: KeyedSlicePhase,
+	range: ForSliceRange | null,
+	oldFirst: Block | null,
+	prefixLen: number,
+	at: number,
+	journalShape: boolean,
+	record: ForSlotRecord | null,
+	next: SlotNext | null | undefined,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	resume: () => void,
+	extra: any[] | null,
+];
 
-interface UnkeyedSliceResume {
-	index: number;
-	cur: Block | null;
-	prev: Block | null;
-	at: number;
-	next: SlotNext | null | undefined;
-	journalShape: boolean;
-	observeKey: ((index: number, key: unknown) => void) | undefined;
-	resume: () => void;
-}
+type UnkeyedSliceState = [
+	index: number,
+	cur: Block | null,
+	prev: Block | null,
+	at: number,
+	next: SlotNext | null | undefined,
+	journalShape: boolean,
+	observeKey: ((index: number, key: unknown) => void) | undefined,
+	resume: () => void,
+];
 
 function forBlockImpl<T>(
 	parentScope: Scope,
@@ -1722,30 +1706,30 @@ function refreshMatchingRowBindings(env: ForEnvironment, block: Block, index: nu
 	return true;
 }
 
-// Resumed state for cold keyed-list time-slicing. Cleared on entry to
-// reconcileKeyed before any item body can run so nested lists never observe it.
-let SLICE_RESUME: KeyedSliceResume | null = null;
-let UNKEYED_SLICE_RESUME: UnkeyedSliceResume | null = null;
+// Resumed state for cold list time-slicing. Cleared on entry to reconcileKeyed
+// / reconcileUnkeyed before any item body can run so nested lists never see it.
+let SLICE_RESUME: KeyedSliceState | null = null;
+let UNKEYED_SLICE_RESUME: UnkeyedSliceState | null = null;
 
-function releaseKeyedSources(sources: Int32Array): void {
-	if (
-		sources.length <= MAX_KEYED_REORDER_SCRATCH &&
-		(keyedReorderSources === null || keyedReorderSources.length < sources.length)
-	) {
-		keyedReorderSources = sources;
-	}
+function shouldSliceYield(afterFirst: boolean): boolean {
+	return (
+		!hydrating &&
+		(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
+		(SLICE_YIELDED || (afterFirst && TRANSITION_ROOT_DRIVER!.checkYield()))
+	);
 }
 
-function keyedSliceDisposed(slice: KeyedSliceResume): boolean {
-	if (slice.phase === KeyedSlicePhase.PREFIX) return slice.oldFirst!.disposed;
-	if (slice.phase === KeyedSlicePhase.SUFFIX)
-		return slice.oldLast!.disposed || (slice.oldFirst !== null && slice.oldFirst.disposed);
-	if (
-		(slice.beforeMiddle !== null && slice.beforeMiddle.disposed) ||
-		(slice.afterMiddle !== null && slice.afterMiddle.disposed)
-	)
-		return true;
-	return slice.cur !== null && slice.cur.disposed;
+function keyedSliceDisposed(slice: KeyedSliceState): boolean {
+	const phase = slice[0];
+	if (phase === KeyedSlicePhase.PREFIX) return slice[2]!.disposed;
+	const extra = slice[10]!;
+	if (phase === KeyedSlicePhase.SUFFIX)
+		return extra[0].disposed || (slice[2] !== null && slice[2].disposed);
+	return (
+		(extra[0] !== null && extra[0].disposed) ||
+		(extra[1] !== null && extra[1].disposed) ||
+		(extra[4] !== null && extra[4].disposed)
+	);
 }
 
 // Cold helper: parks the unvisited remainder of reconcileKeyed (prefix, suffix,
@@ -1753,10 +1737,9 @@ function keyedSliceDisposed(slice: KeyedSliceResume): boolean {
 // yielding after a heavy row exits in O(1) and multi-slice lists allocate one
 // closure across phases. Prefix yields target a ForSliceRange so intra-@for
 // bailed rows commit without preempting later rows; structural phases target the
-// ForSlot. Callers stamp phase-specific fields onto the returned record before
-// returning to the scheduler.
+// ForSlot.
 function deferKeyedSlice<T>(
-	slice: KeyedSliceResume | null,
+	slice: KeyedSliceState | null,
 	phase: KeyedSlicePhase,
 	parentBlock: Block,
 	state: ForSlot,
@@ -1776,21 +1759,20 @@ function deferKeyedSlice<T>(
 	record: ForSlotRecord | null,
 	next: SlotNext | null | undefined,
 	observeKey: ((index: number, key: unknown) => void) | undefined,
-): KeyedSliceResume {
+	extra: any[] | null,
+): void {
 	if (slice !== null) {
-		slice.phase = phase;
-		if (phase === KeyedSlicePhase.PREFIX) {
-			slice.range!.from = prefixLen;
-		} else {
-			slice.range = null;
-		}
-		slice.oldFirst = oldFirst;
-		slice.prefixLen = prefixLen;
-		slice.journalShape = journalShape;
-		slice.record = record;
-		slice.next = next;
-		TRANSITION_ROOT_DRIVER!.defer(slice.resume, undefined, slice.range ?? state);
-		return slice;
+		slice[0] = phase;
+		if (phase === KeyedSlicePhase.PREFIX) slice[1]!.from = prefixLen;
+		else slice[1] = null;
+		slice[2] = oldFirst;
+		slice[3] = prefixLen;
+		slice[5] = journalShape;
+		slice[6] = record;
+		slice[7] = next;
+		slice[10] = extra;
+		TRANSITION_ROOT_DRIVER!.defer(slice[9], undefined, slice[1] ?? state);
+		return;
 	}
 	const resumeMode =
 		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
@@ -1799,53 +1781,38 @@ function deferKeyedSlice<T>(
 		phase === KeyedSlicePhase.PREFIX
 			? { __kind: 'forRange', slot: state, owner: parentBlock, from: prefixLen }
 			: null;
-	const nextSlice: KeyedSliceResume = {
+	const nextSlice: KeyedSliceState = [
 		phase,
 		range,
 		oldFirst,
 		prefixLen,
-		oldLast: null,
-		newEnd: 0,
-		oldRemain: 0,
-		beforeMiddle: null,
-		afterMiddle: null,
-		newMidLen: 0,
-		newKeys: null,
-		newKeysToIdx: null,
-		hasStableKeys: false,
-		sources: null,
-		cur: null,
-		oldIdx: 0,
-		moved: false,
-		lastIdx: 0,
-		patched: 0,
-		insertIdx: 0,
-		nextSurvivor: 0,
 		at,
 		journalShape,
 		record,
 		next,
 		observeKey,
-		resume: () => {
-			if (parentBlock.disposed) {
-				if (nextSlice.sources !== null) {
-					releaseKeyedSources(nextSlice.sources);
-					nextSlice.sources = null;
+		() => {
+			if (parentBlock.disposed || keyedSliceDisposed(nextSlice)) {
+				if (nextSlice[0] >= KeyedSlicePhase.MIDDLE_WALK) {
+					const src = nextSlice[10]![6] as Int32Array | null;
+					if (src !== null) {
+						if (
+							src.length <= MAX_KEYED_REORDER_SCRATCH &&
+							(keyedReorderSources === null || keyedReorderSources.length < src.length)
+						) {
+							keyedReorderSources = src;
+						}
+						nextSlice[10]![6] = null;
+					}
 				}
-				return;
-			}
-			parentBlock.currentRenderMode = resumeMode;
-			parentBlock.currentRenderDeferred = resumeDeferred;
-			const prevBlock = setCurrentBlock(parentBlock);
-			if (keyedSliceDisposed(nextSlice)) {
-				if (nextSlice.sources !== null) {
-					releaseKeyedSources(nextSlice.sources);
-					nextSlice.sources = null;
-				}
+				if (parentBlock.disposed) return;
 				SLICE_RESUME = null;
 			} else {
 				SLICE_RESUME = nextSlice;
 			}
+			parentBlock.currentRenderMode = resumeMode;
+			parentBlock.currentRenderDeferred = resumeDeferred;
+			const prevBlock = setCurrentBlock(parentBlock);
 			try {
 				reconcileKeyed(
 					parentBlock,
@@ -1865,9 +1832,9 @@ function deferKeyedSlice<T>(
 				setCurrentBlock(prevBlock);
 			}
 		},
-	};
-	TRANSITION_ROOT_DRIVER!.defer(nextSlice.resume, undefined, range ?? state);
-	return nextSlice;
+		extra,
+	];
+	TRANSITION_ROOT_DRIVER!.defer(nextSlice[9], undefined, range ?? state);
 }
 
 export function reconcileKeyed<T>(
@@ -1930,7 +1897,7 @@ export function reconcileKeyed<T>(
 	// wholesale relink takes the full form (journalForSlot).
 	const slice = TRANSITION_ROOT_DRIVER ? SLICE_RESUME : null;
 	if (slice !== null) SLICE_RESUME = null;
-	const slicePhase = slice !== null ? slice.phase : KeyedSlicePhase.PREFIX;
+	const slicePhase = slice !== null ? slice[0] : KeyedSlicePhase.PREFIX;
 	let at: number;
 	let journalShape: boolean;
 	let record: ForSlotRecord | null;
@@ -1939,13 +1906,13 @@ export function reconcileKeyed<T>(
 	let prefixLen: number;
 	let startPrefix: number;
 	if (slice !== null) {
-		oldFirst = slice.oldFirst;
-		prefixLen = startPrefix = slice.prefixLen;
-		at = slice.at;
-		journalShape = slice.journalShape;
-		record = slice.record;
-		next = slice.next;
-		observeKey = slice.observeKey;
+		oldFirst = slice[2];
+		prefixLen = startPrefix = slice[3];
+		at = slice[4];
+		journalShape = slice[5];
+		record = slice[6];
+		next = slice[7];
+		observeKey = slice[8];
 	} else {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.LIST_RECONCILE);
@@ -2004,13 +1971,7 @@ export function reconcileKeyed<T>(
 	// ── Prefix walk: advance head cursor while keys match new[i] at position i.
 	if (slicePhase === KeyedSlicePhase.PREFIX) {
 		while (oldFirst !== null && prefixLen < newLen) {
-			if (
-				TRANSITION_ROOT_DRIVER &&
-				SLICE_ACTIVE &&
-				!hydrating &&
-				(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-				(SLICE_YIELDED || (prefixLen > startPrefix && TRANSITION_ROOT_DRIVER.checkYield()))
-			) {
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(prefixLen > startPrefix)) {
 				deferKeyedSlice(
 					slice,
 					KeyedSlicePhase.PREFIX,
@@ -2032,6 +1993,7 @@ export function reconcileKeyed<T>(
 					record,
 					next,
 					observeKey,
+					null,
 				);
 				return;
 			}
@@ -2082,16 +2044,17 @@ export function reconcileKeyed<T>(
 	}
 
 	// ── Suffix walk: retreat tail cursor while keys match new[newEnd].
-	let oldLast: Block | null;
-	let newEnd: number;
-	let oldRemain: number;
+	let newEnd = 0;
+	let oldRemain = 0;
 	let beforeMiddle: Block | null;
 	let afterMiddle: Block | null;
 	if (slicePhase <= KeyedSlicePhase.SUFFIX) {
+		let oldLast: Block | null;
 		if (slicePhase === KeyedSlicePhase.SUFFIX) {
-			oldLast = slice!.oldLast;
-			newEnd = slice!.newEnd;
-			oldRemain = slice!.oldRemain;
+			const extra = slice![10]!;
+			oldLast = extra[0];
+			newEnd = extra[1];
+			oldRemain = extra[2];
 		} else {
 			oldLast = state.tail;
 			newEnd = newLen - 1;
@@ -2099,14 +2062,8 @@ export function reconcileKeyed<T>(
 		}
 		const startEnd = newEnd;
 		while (oldLast !== null && oldRemain > 0 && newEnd >= prefixLen) {
-			if (
-				TRANSITION_ROOT_DRIVER &&
-				SLICE_ACTIVE &&
-				!hydrating &&
-				(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-				(SLICE_YIELDED || (newEnd < startEnd && TRANSITION_ROOT_DRIVER.checkYield()))
-			) {
-				const parked = deferKeyedSlice(
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(newEnd < startEnd)) {
+				deferKeyedSlice(
 					slice,
 					KeyedSlicePhase.SUFFIX,
 					parentBlock,
@@ -2127,10 +2084,8 @@ export function reconcileKeyed<T>(
 					record,
 					next,
 					observeKey,
+					[oldLast, newEnd, oldRemain],
 				);
-				parked.oldLast = oldLast;
-				parked.newEnd = newEnd;
-				parked.oldRemain = oldRemain;
 				return;
 			}
 			const newItem = items[newEnd];
@@ -2190,21 +2145,25 @@ export function reconcileKeyed<T>(
 			afterMiddle = oldLast!.nextSibling!;
 		}
 	} else {
-		oldLast = slice!.oldLast;
-		newEnd = slice!.newEnd;
-		oldRemain = slice!.oldRemain;
-		beforeMiddle = slice!.beforeMiddle;
-		afterMiddle = slice!.afterMiddle;
+		const extra = slice![10]!;
+		beforeMiddle = extra[0];
+		afterMiddle = extra[1];
 	}
 
 	// Case: old middle empty, new middle non-empty → only inserts.
-	if (oldRemain === 0 || slicePhase === KeyedSlicePhase.PURE_INSERT) {
+	if (
+		slicePhase === KeyedSlicePhase.PURE_INSERT ||
+		(slicePhase <= KeyedSlicePhase.SUFFIX && oldRemain === 0)
+	) {
 		let prev: Block | null;
 		let startInsert: number;
-		const precomputedKeys = slicePhase === KeyedSlicePhase.PURE_INSERT ? slice!.newKeys : null;
+		let precomputedKeys: any[] | null = null;
 		if (slicePhase === KeyedSlicePhase.PURE_INSERT) {
-			prev = slice!.cur;
-			startInsert = slice!.insertIdx;
+			const extra = slice![10]!;
+			newEnd = extra[2];
+			precomputedKeys = extra[3];
+			prev = extra[4];
+			startInsert = extra[5];
 		} else {
 			if (TRANSITION_JOURNAL) {
 				if (journalShape) record = journalForSlot(state, true);
@@ -2222,14 +2181,8 @@ export function reconcileKeyed<T>(
 		}
 		const anchor: Node = afterMiddle ? afterMiddle.startMarker! : state.end;
 		for (let i = startInsert; i <= newEnd; i++) {
-			if (
-				TRANSITION_ROOT_DRIVER &&
-				SLICE_ACTIVE &&
-				!hydrating &&
-				(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-				(SLICE_YIELDED || (i > startInsert && TRANSITION_ROOT_DRIVER.checkYield()))
-			) {
-				const parked = deferKeyedSlice(
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startInsert)) {
+				deferKeyedSlice(
 					slice,
 					KeyedSlicePhase.PURE_INSERT,
 					parentBlock,
@@ -2250,15 +2203,8 @@ export function reconcileKeyed<T>(
 					record,
 					next,
 					observeKey,
+					[beforeMiddle, afterMiddle, newEnd, precomputedKeys, prev, i],
 				);
-				parked.oldLast = oldLast;
-				parked.newEnd = newEnd;
-				parked.oldRemain = 0;
-				parked.beforeMiddle = beforeMiddle;
-				parked.afterMiddle = afterMiddle;
-				parked.newKeys = precomputedKeys;
-				parked.cur = prev;
-				parked.insertIdx = i;
 				return;
 			}
 			const item = items[i];
@@ -2334,17 +2280,16 @@ export function reconcileKeyed<T>(
 	// ── General case: both middles non-empty. Partition + LIS-move.
 	let newMidLen: number;
 	let newKeys: any[];
-	let newKeysToIdx: Map<any, number>;
-	let hasStableKeys: boolean;
+	let newKeysToIdx: Map<any, number> | null = null;
+	let hasStableKeys = false;
 	let sources: Int32Array;
 	let yieldedMiddle = false;
 	if (slicePhase >= KeyedSlicePhase.MIDDLE_WALK) {
-		newMidLen = slice!.newMidLen;
-		newKeys = slice!.newKeys!;
-		newKeysToIdx = slice!.newKeysToIdx!;
-		hasStableKeys = slice!.hasStableKeys;
-		sources = slice!.sources!;
-		slice!.sources = null;
+		const extra = slice![10]!;
+		newMidLen = extra[2];
+		newKeys = extra[3];
+		sources = extra[6];
+		extra[6] = null;
 	} else {
 		newMidLen = newEnd - prefixLen + 1;
 		newKeys = [];
@@ -2399,14 +2344,8 @@ export function reconcileKeyed<T>(
 				state.size = 0;
 				let prev: Block | null = null;
 				for (let i = 0; i < newLen; i++) {
-					if (
-						TRANSITION_ROOT_DRIVER &&
-						SLICE_ACTIVE &&
-						!hydrating &&
-						(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-						(SLICE_YIELDED || (i > 0 && TRANSITION_ROOT_DRIVER.checkYield()))
-					) {
-						const parked = deferKeyedSlice(
+					if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > 0)) {
+						deferKeyedSlice(
 							slice,
 							KeyedSlicePhase.PURE_INSERT,
 							parentBlock,
@@ -2427,15 +2366,8 @@ export function reconcileKeyed<T>(
 							null,
 							next,
 							observeKey,
+							[null, null, newLen - 1, newKeys, prev, i],
 						);
-						parked.oldLast = null;
-						parked.newEnd = newLen - 1;
-						parked.oldRemain = 0;
-						parked.beforeMiddle = null;
-						parked.afterMiddle = null;
-						parked.newKeys = newKeys;
-						parked.cur = prev;
-						parked.insertIdx = i;
 						return;
 					}
 					const item = items[i];
@@ -2487,11 +2419,14 @@ export function reconcileKeyed<T>(
 			let cur: Block | null;
 			let oldIdx: number;
 			if (slicePhase === KeyedSlicePhase.MIDDLE_WALK) {
-				moved = slice!.moved;
-				lastIdx = slice!.lastIdx;
-				patched = slice!.patched;
-				cur = slice!.cur;
-				oldIdx = slice!.oldIdx;
+				const extra = slice![10]!;
+				cur = extra[4];
+				oldIdx = extra[5];
+				newKeysToIdx = extra[7];
+				hasStableKeys = extra[8];
+				moved = extra[9];
+				lastIdx = extra[10];
+				patched = extra[11];
 			} else {
 				moved = false;
 				lastIdx = 0;
@@ -2503,15 +2438,9 @@ export function reconcileKeyed<T>(
 
 			// Walk old middle (linked-list traversal): re-render survivors, unmount removed.
 			while (cur !== afterMiddle) {
-				if (
-					TRANSITION_ROOT_DRIVER &&
-					SLICE_ACTIVE &&
-					!hydrating &&
-					(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-					(SLICE_YIELDED || (oldIdx > startOldIdx && TRANSITION_ROOT_DRIVER.checkYield()))
-				) {
+				if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(oldIdx > startOldIdx)) {
 					yieldedMiddle = true;
-					const parked = deferKeyedSlice(
+					deferKeyedSlice(
 						slice,
 						KeyedSlicePhase.MIDDLE_WALK,
 						parentBlock,
@@ -2532,27 +2461,26 @@ export function reconcileKeyed<T>(
 						record,
 						next,
 						observeKey,
+						[
+							beforeMiddle,
+							afterMiddle,
+							newMidLen,
+							newKeys,
+							cur,
+							oldIdx,
+							sources,
+							newKeysToIdx,
+							hasStableKeys,
+							moved,
+							lastIdx,
+							patched,
+						],
 					);
-					parked.oldLast = oldLast;
-					parked.newEnd = newEnd;
-					parked.oldRemain = oldRemain;
-					parked.beforeMiddle = beforeMiddle;
-					parked.afterMiddle = afterMiddle;
-					parked.newMidLen = newMidLen;
-					parked.newKeys = newKeys;
-					parked.newKeysToIdx = newKeysToIdx;
-					parked.hasStableKeys = hasStableKeys;
-					parked.sources = sources;
-					parked.cur = cur;
-					parked.oldIdx = oldIdx;
-					parked.moved = moved;
-					parked.lastIdx = lastIdx;
-					parked.patched = patched;
 					return;
 				}
 				const following: Block | null = cur!.nextSibling!;
 				const newRelIdx =
-					hasStableKeys && newKeys[oldIdx] === cur!.key ? oldIdx : newKeysToIdx.get(cur!.key);
+					hasStableKeys && newKeys[oldIdx] === cur!.key ? oldIdx : newKeysToIdx!.get(cur!.key);
 				if (newRelIdx === undefined) {
 					if (TRANSITION_JOURNAL && (journalShape || record !== null)) {
 						journalForSlot(state);
@@ -2761,23 +2689,23 @@ export function reconcileKeyed<T>(
 				else state.head = nextBlock;
 			}
 		}
-		let previous = slicePhase === KeyedSlicePhase.MIDDLE_INSERT ? slice!.cur : beforeMiddle;
-		let nextSurvivor = slicePhase === KeyedSlicePhase.MIDDLE_INSERT ? slice!.nextSurvivor : 0;
-		const startMidInsert = slicePhase === KeyedSlicePhase.MIDDLE_INSERT ? slice!.insertIdx : 0;
+		let previous: Block | null = beforeMiddle;
+		let nextSurvivor = 0;
+		let startMidInsert = 0;
+		if (slicePhase === KeyedSlicePhase.MIDDLE_INSERT) {
+			const extra = slice![10]!;
+			previous = extra[4];
+			startMidInsert = extra[5];
+			nextSurvivor = extra[7];
+		}
 		let mountedInSlice = false;
 		for (let i = startMidInsert; i < newMidLen; i++) {
 			const key = newKeys[i];
 			let block: Block;
 			if (sources[i] === -1) {
-				if (
-					TRANSITION_ROOT_DRIVER &&
-					SLICE_ACTIVE &&
-					!hydrating &&
-					(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
-					(SLICE_YIELDED || (mountedInSlice && TRANSITION_ROOT_DRIVER.checkYield()))
-				) {
+				if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(mountedInSlice)) {
 					yieldedMiddle = true;
-					const parked = deferKeyedSlice(
+					deferKeyedSlice(
 						slice,
 						KeyedSlicePhase.MIDDLE_INSERT,
 						parentBlock,
@@ -2798,18 +2726,8 @@ export function reconcileKeyed<T>(
 						null,
 						next,
 						observeKey,
+						[beforeMiddle, afterMiddle, newMidLen, newKeys, previous, i, sources, nextSurvivor],
 					);
-					parked.oldLast = oldLast;
-					parked.newEnd = newEnd;
-					parked.oldRemain = oldRemain;
-					parked.beforeMiddle = beforeMiddle;
-					parked.afterMiddle = afterMiddle;
-					parked.newMidLen = newMidLen;
-					parked.newKeys = newKeys;
-					parked.sources = sources;
-					parked.cur = previous;
-					parked.insertIdx = i;
-					parked.nextSurvivor = nextSurvivor;
 					return;
 				}
 				if (nextSurvivor <= i) {
@@ -2848,7 +2766,13 @@ export function reconcileKeyed<T>(
 			previous = block;
 		}
 	} finally {
-		if (!yieldedMiddle) releaseKeyedSources(sources);
+		if (
+			!yieldedMiddle &&
+			sources.length <= MAX_KEYED_REORDER_SCRATCH &&
+			(keyedReorderSources === null || keyedReorderSources.length < sources.length)
+		) {
+			keyedReorderSources = sources;
+		}
 	}
 }
 
@@ -2860,94 +2784,8 @@ export function reconcileKeyed<T>(
  * upgrades seamless while letting unkeyed `childSlot` bundles drop
  * `reconcileKeyed`.
  */
-function clearUnkeyedList(
-	parentBlock: Block,
-	state: ForSlot,
-	oldItems: Map<any, Block>,
-	at: number,
-	journalShape: boolean,
-): void {
-	const next = listNext(state, parentBlock, at);
-	if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
-	batchClearItems(state, oldItems, next);
-	state.head = null;
-	state.tail = null;
-	state.size = 0;
-	state.inOrder = true;
-}
-
-function removeUnkeyedRange(
-	parentBlock: Block,
-	state: ForSlot,
-	oldItems: Map<any, Block>,
-	cur: Block | null,
-	prev: Block | null,
-	existing: Block | null,
-	next: SlotNext | null,
-): boolean {
-	while (cur !== existing) {
-		const removed = cur!;
-		const following: Block | null = removed.nextSibling!;
-		oldItems.delete(removed.key);
-		state.size--;
-		if (prev) prev.nextSibling = following;
-		else state.head = following;
-		if (following) following.prevSibling = prev;
-		else state.tail = prev;
-		cur = following;
-		if (next !== null) queueRootUnmount(removed, false, next.out);
-		else {
-			unmountBlock(removed);
-			if (parentBlock.disposed) return true;
-		}
-		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-			__profileCount(ProfileCounter.LIST_REMOVE);
-	}
-	return false;
-}
-
-function mountUnkeyedItem<T>(
-	parentBlock: Block,
-	parentNode: Node,
-	state: ForSlot,
-	oldItems: Map<any, Block>,
-	item: T,
-	index: number,
-	key: unknown,
-	itemBody: (item: T, scope: Scope) => void,
-	cur: Block | null,
-	prev: Block | null,
-	next: SlotNext | null,
-): Block {
-	if (cur !== null) state.inOrder = false;
-	const block = mountItem(
-		parentBlock,
-		parentNode,
-		cur ? cur.startMarker! : state.end,
-		item,
-		index,
-		key,
-		itemBody,
-		state,
-		2,
-		false,
-		null,
-		true,
-		next,
-	);
-	oldItems.set(key, block);
-	state.size++;
-	block.prevSibling = prev;
-	block.nextSibling = cur;
-	if (prev) prev.nextSibling = block;
-	else state.head = block;
-	if (cur) cur.prevSibling = block;
-	else state.tail = block;
-	return block;
-}
-
 function deferUnkeyedSlice<T>(
-	slice: UnkeyedSliceResume | null,
+	slice: UnkeyedSliceState | null,
 	parentBlock: Block,
 	state: ForSlot,
 	items: ArrayLike<T>,
@@ -2962,18 +2800,18 @@ function deferUnkeyedSlice<T>(
 	observeKey: ((index: number, key: unknown) => void) | undefined,
 ): void {
 	if (slice !== null) {
-		slice.index = index;
-		slice.cur = cur;
-		slice.prev = prev;
-		slice.next = next;
-		slice.journalShape = journalShape;
-		TRANSITION_ROOT_DRIVER!.defer(slice.resume, undefined, state);
+		slice[0] = index;
+		slice[1] = cur;
+		slice[2] = prev;
+		slice[4] = next;
+		slice[5] = journalShape;
+		TRANSITION_ROOT_DRIVER!.defer(slice[7], undefined, state);
 		return;
 	}
 	const resumeMode =
 		CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
 	const resumeDeferred = CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-	const nextSlice: UnkeyedSliceResume = {
+	const nextSlice: UnkeyedSliceState = [
 		index,
 		cur,
 		prev,
@@ -2981,14 +2819,14 @@ function deferUnkeyedSlice<T>(
 		next,
 		journalShape,
 		observeKey,
-		resume: () => {
+		() => {
 			if (parentBlock.disposed) return;
 			parentBlock.currentRenderMode = resumeMode;
 			parentBlock.currentRenderDeferred = resumeDeferred;
 			const prevBlock = setCurrentBlock(parentBlock);
 			UNKEYED_SLICE_RESUME =
-				(nextSlice.cur !== null && nextSlice.cur.disposed) ||
-				(nextSlice.prev !== null && nextSlice.prev.disposed)
+				(nextSlice[1] !== null && nextSlice[1].disposed) ||
+				(nextSlice[2] !== null && nextSlice[2].disposed)
 					? null
 					: nextSlice;
 			try {
@@ -2998,8 +2836,8 @@ function deferUnkeyedSlice<T>(
 				setCurrentBlock(prevBlock);
 			}
 		},
-	};
-	TRANSITION_ROOT_DRIVER!.defer(nextSlice.resume, undefined, state);
+	];
+	TRANSITION_ROOT_DRIVER!.defer(nextSlice[7], undefined, state);
 }
 
 export function reconcileUnkeyed<T>(
@@ -3022,13 +2860,13 @@ export function reconcileUnkeyed<T>(
 	let prev: Block | null;
 	let startIndex: number;
 	if (slice !== null) {
-		startIndex = slice.index;
-		cur = slice.cur;
-		prev = slice.prev;
-		at = slice.at;
-		next = slice.next;
-		journalShape = slice.journalShape;
-		observeKey = slice.observeKey;
+		startIndex = slice[0];
+		cur = slice[1];
+		prev = slice[2];
+		at = slice[3];
+		next = slice[4];
+		journalShape = slice[5];
+		observeKey = slice[6];
 	} else {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.LIST_RECONCILE);
@@ -3041,7 +2879,13 @@ export function reconcileUnkeyed<T>(
 				? trackSignalRetryListKeys(parentBlock, state, newLen, keys)
 				: undefined;
 		if (newLen === 0) {
-			clearUnkeyedList(parentBlock, state, oldItems, at, journalShape);
+			next = listNext(state, parentBlock, at);
+			if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+			batchClearItems(state, oldItems, next);
+			state.head = null;
+			state.tail = null;
+			state.size = 0;
+			state.inOrder = true;
 			return;
 		}
 		startIndex = 0;
@@ -3052,13 +2896,7 @@ export function reconcileUnkeyed<T>(
 	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	try {
 		for (let i = startIndex; i <= newLen; i++) {
-			if (
-				TRANSITION_ROOT_DRIVER &&
-				SLICE_ACTIVE &&
-				!hydrating &&
-				(!ROOT_SUSPENSE || SUSPENDED_ROWS.length === from) &&
-				(SLICE_YIELDED || (i > startIndex && TRANSITION_ROOT_DRIVER.checkYield()))
-			) {
+			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startIndex)) {
 				if (ROOT_SUSPENSE) closeRows(outer, from, null);
 				deferUnkeyedSlice(
 					slice,
@@ -3085,11 +2923,27 @@ export function reconcileUnkeyed<T>(
 						journalShape = false;
 					}
 					if (next === undefined) next = listNext(state, parentBlock, at);
-					if (removeUnkeyedRange(parentBlock, state, oldItems, cur, prev, existing, next)) {
-						if (ROOT_SUSPENSE) closeRows(outer, from, null);
-						return;
+					while (cur !== existing) {
+						const removed = cur!;
+						const following: Block | null = removed.nextSibling!;
+						oldItems.delete(removed.key);
+						state.size--;
+						if (prev) prev.nextSibling = following;
+						else state.head = following;
+						if (following) following.prevSibling = prev;
+						else state.tail = prev;
+						cur = following;
+						if (next !== null) queueRootUnmount(removed, false, next.out);
+						else {
+							unmountBlock(removed);
+							if (parentBlock.disposed) {
+								if (ROOT_SUSPENSE) closeRows(outer, from, null);
+								return;
+							}
+						}
+						if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+							__profileCount(ProfileCounter.LIST_REMOVE);
 					}
-					cur = existing;
 				}
 				if (existing === null) break;
 				if (observeKey !== undefined) observeKey(i, keys[i]);
@@ -3107,20 +2961,32 @@ export function reconcileUnkeyed<T>(
 					journalForSlot(state);
 					journalShape = false;
 				}
+				if (cur !== null) state.inOrder = false;
 				if (next === undefined) next = listNext(state, parentBlock, at);
-				prev = mountUnkeyedItem(
+				const block = mountItem(
 					parentBlock,
 					parentNode,
-					state,
-					oldItems,
+					cur ? cur.startMarker! : state.end,
 					items[i],
 					i,
 					key,
 					itemBody,
-					cur,
-					prev,
+					state,
+					2,
+					false,
+					null,
+					true,
 					next,
 				);
+				oldItems.set(key, block);
+				state.size++;
+				block.prevSibling = prev;
+				block.nextSibling = cur;
+				if (prev) prev.nextSibling = block;
+				else state.head = block;
+				if (cur) cur.prevSibling = block;
+				else state.tail = block;
+				prev = block;
 			}
 		}
 	} catch (error) {
