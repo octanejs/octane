@@ -7,12 +7,14 @@ import {
 	createRoot,
 	ErrorBoundary,
 	flushSync,
+	startTransition,
 	useEffect,
 	useLayoutEffect,
 	useState,
 } from '../src/index.js';
 import {
 	ActivityHost,
+	EarlyStopSiblingReplacingActivity,
 	HiddenBailAndInsertActivity,
 	InsertionActivityHost,
 	NestedActivity,
@@ -21,6 +23,7 @@ import {
 	OrderActivity,
 	ReplacingRootActivity,
 	SiblingReplacingRowsActivity,
+	SuspendingReplacementRoot,
 	SuspenseHideOwnershipActivity,
 	SuspenseInActivity,
 	TextActivityHost,
@@ -329,6 +332,45 @@ describe('<Activity> — toggling visibility', () => {
 		expect(display('#row-fallback')).toBe('');
 		expect(display('#last-after')).toBe('');
 		r.unmount();
+	});
+
+	it('still hides an inserted hidden root if a later commit op stops the commit early', () => {
+		let setFirst!: (value: boolean) => void;
+		let setTrigger!: (value: boolean) => void;
+		let setLast!: (value: boolean) => void;
+		const never = new Promise<string>(() => {});
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		const root = createRoot(container);
+		let detached = false;
+		root.render(EarlyStopSiblingReplacingActivity, {
+			exposeFirst: (setter: typeof setFirst) => (setFirst = setter),
+			exposeTrigger: (setter: typeof setTrigger) => (setTrigger = setter),
+			exposeLast: (setter: typeof setLast) => (setLast = setter),
+			onDetach: () => {
+				detached = true;
+				startTransition(() => {
+					root.render(SuspendingReplacementRoot, { promise: never });
+				});
+			},
+		});
+		flushEffects();
+
+		flushSync(() => {
+			setFirst(false);
+			setTrigger(false);
+			setLast(false);
+		});
+		flushEffects();
+
+		expect(detached).toBe(true);
+		const firstAfter = container.querySelector('#first-after') as HTMLElement | null;
+		expect(firstAfter).not.toBeNull();
+		expect(container.querySelector('#last-after')).toBeNull();
+		expect(firstAfter!.style.display).toBe('none');
+
+		root.unmount();
+		container.remove();
 	});
 });
 
