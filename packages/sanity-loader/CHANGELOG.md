@@ -1,5 +1,48 @@
 # @octanejs/sanity-loader
 
+## 0.1.33
+
+### Patch Changes
+
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+
 ## 0.1.32
 
 ### Patch Changes

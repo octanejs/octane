@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/livestore",
-  "version": "0.0.53",
+  "version": "0.0.54",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -55,7 +55,7 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0",
-    "octane": "workspace:^0.31.0"
+    "octane": "workspace:^0.32.0"
   },
   "devDependencies": {
     "@livestore/adapter-web": "catalog:default",
