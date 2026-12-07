@@ -1290,6 +1290,7 @@ const SUITES = [
 		iter: { normal: 5, quick: 1 },
 		runs: [
 			{ label: 'browser', script: 'run.mjs', args: (n) => [String(n)] },
+			{ label: 'mixed-list', script: 'mixed-list.mjs', args: (n) => [String(n)] },
 			{ label: 'work', script: 'work.mjs', args: () => [] },
 		],
 	},

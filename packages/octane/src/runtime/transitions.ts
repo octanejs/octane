@@ -1423,14 +1423,7 @@ export function deferSliceWork(
 
 export function deferBlockIfYielded(block: Block): boolean {
 	if (hydrating || !checkSliceYield()) return false;
-	if (SLICE_BAILED_BLOCKS !== null) {
-		SLICE_BAILED_BLOCKS.delete(block);
-		if (SLICE_BAILED_BLOCKS.size !== 0) {
-			for (const bailed of SLICE_BAILED_BLOCKS) {
-				if (blockIsAncestorOf(block, bailed)) SLICE_BAILED_BLOCKS.delete(bailed);
-			}
-		}
-	}
+	if (SLICE_BAILED_BLOCKS !== null) SLICE_BAILED_BLOCKS.delete(block);
 	const flags =
 		(CURRENT_BLOCK?.currentRenderMode === 'urgent' ? 2 : 0) |
 		(CURRENT_BLOCK?.currentRenderDeferred ? 1 : 0);
