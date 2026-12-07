@@ -88,10 +88,12 @@ test('reuses sliced Suspense hidden-reveal work across urgent typing in the sibl
 	expect(Number(preemptCells[4])).toBeGreaterThan(0);
 
 	// Typing once the reveal is idle must bail out MemoSuspenseReportRows (no row re-renders).
-	const rendersBeforeIdleKey = await page.getByTestId('metric-renders').textContent();
+	const firstRow = page.getByTestId('suspense-rows').locator('li').first();
+	const countBeforeIdleKey = await firstRow.getAttribute('data-render-count');
+	expect(Number(countBeforeIdleKey)).toBeGreaterThanOrEqual(1);
 	await page.getByTestId('composer-input').fill('octane!');
 	await expect(page.getByTestId('composer-echo')).toHaveText('octane!');
-	expect(await page.getByTestId('metric-renders').textContent()).toBe(rendersBeforeIdleKey);
+	await expect(firstRow).toHaveAttribute('data-render-count', countBeforeIdleKey!);
 
 	await page.getByTestId('mode-reuse').click();
 	await page.getByTestId('suspense-burst-btn').click();

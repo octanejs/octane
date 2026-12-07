@@ -101,13 +101,19 @@ interface HeavyRowProps {
 }
 
 function HeavyRow(props: HeavyRowProps) @{
+	const renderCountRef = useRef(0);
 	if (props.failAtRow >= 0 && props.row.id === props.failAtRow) {
 		throw new Error(`Telemetry shard fault at row #${props.row.id + 1} (${props.row.sku})`);
 	}
+	renderCountRef.current++;
 	burnCpu(props.rowCostMs);
 	recordRowRender(props.telemetry, props.row.id);
 
-	<li class="row-item" data-row-id={String(props.row.id)}>
+	<li
+		class="row-item"
+		data-row-id={String(props.row.id)}
+		data-render-count={String(renderCountRef.current)}
+	>
 		<span class="row-sku">{props.row.sku as string}</span>
 		<span class="row-title">{props.row.title as string}</span>
 		<span class="row-region">{props.row.region as string}</span>
