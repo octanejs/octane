@@ -1361,8 +1361,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
+		selected = selections(entry.read, value),
 	): void {
-		const selected = selections(entry.read, value);
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
 			const before = entry.hasBase ? selections(entry.read, entry.base) : [];
@@ -1733,7 +1733,19 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					adopt(entry, value, startedSeq, hostDateNow() - startedAt);
+					const age = hostDateNow() - startedAt;
+					let selected: EntitySelection[];
+					try {
+						selected = selections(read, value);
+					} catch (error) {
+						// No records changed. Finish the failed read before rejecting its callers.
+						if (current()) {
+							entry.error = error === undefined ? new Error('Entity selection failed') : error;
+							finish();
+						}
+						throw error;
+					}
+					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
 					save(entry);
 				},
@@ -1744,17 +1756,18 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					entry.error = error;
 				},
 			)
-			.then(() => {
-				if (!current()) return;
-				if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
-				fly(entry, null);
-				entry.abort = null;
-				if (startup) {
-					startup.live = true;
-					finishStartup(entry, startup);
-				} else commitReached([entry]);
-				idle(entry);
-			});
+			.then(finish);
+		function finish(): void {
+			if (!current()) return;
+			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
+			fly(entry, null);
+			entry.abort = null;
+			if (startup) {
+				startup.live = true;
+				finishStartup(entry, startup);
+			} else commitReached([entry]);
+			idle(entry);
+		}
 		fly(entry, done);
 		touch(entry);
 		if (startup) {

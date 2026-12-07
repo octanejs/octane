@@ -672,6 +672,39 @@ describe('octane/data cursor pages', () => {
 		expect(list.getSnapshot().error).toBeUndefined();
 	});
 
+	it('removes the preview and lets the list retry when a page’s entity selector throws', async () => {
+		const error = new Error('Missing books');
+		const { server, list, seen, stop } = await firstPage({
+			...search,
+			entities(page) {
+				if (page.books.length === 0) throw error;
+				return [];
+			},
+		});
+		const more = list.loadMore();
+		const request = await server.call(1);
+		request.preview(shelf(['Tree Ferns']));
+		expect(list.getSnapshot().preview).toBe(true);
+		request.finish(shelf([]));
+		await expect(more).rejects.toBe(error);
+		expect(list.getSnapshot()).toMatchObject({
+			error,
+			preview: false,
+			loadingMore: false,
+			more: true,
+		});
+		expect(seen.at(-1)).toEqual(['Fern Atlas', 'Fern Gardens']);
+
+		const retry = list.loadMore();
+		const again = await server.call(2);
+		expect(again.input).toEqual(request.input);
+		again.finish(shelf(['Water Ferns']));
+		await retry;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens', 'Water Ferns']);
+		expect(list.getSnapshot().error).toBeUndefined();
+		stop();
+	});
+
 	it('goes on past an empty page with a new cursor, and stops at one it has followed', async () => {
 		const { server, list } = await firstPage();
 		const empty = list.loadMore();
