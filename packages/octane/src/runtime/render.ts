@@ -393,8 +393,9 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 	)
 		return null;
 	let transaction = owner.transaction;
-	// A render can't join a paused transition slice on this root: preempt and roll back first.
-	if (TRANSITION_ROOT_DRIVER && transaction !== null) {
+	// A render can't join a paused transition slice on this root unless drainQueue
+	// explicitly verified it is a disjoint urgent update on an unrelated subtree.
+	if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.paused) {
 		TRANSITION_ROOT_DRIVER.preempt(owner);
 		transaction = owner.transaction;
 	}
@@ -404,7 +405,12 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 		transaction = owner.transaction;
 	}
 	if (transaction === null) {
-		owner.nativeRetry?.clear();
+		if (
+			!TRANSITION_ROOT_DRIVER ||
+			!TRANSITION_ROOT_DRIVER.paused ||
+			!TRANSITION_ROOT_DRIVER.isPaused(owner)
+		)
+			owner.nativeRetry?.clear();
 		const capture = CAPTURE_DRIVER ? CAPTURE_DRIVER.createRoot() : null;
 		transaction = {
 			owner,
@@ -2726,7 +2732,36 @@ export function attemptHiddenReveal(
 	reason: 'update' | 'parent' | 'retry' = 'update',
 	refreshPending = false,
 ): boolean {
-	const hiddenActivity = findHiddenActivity(state.tryBlock);
+	let effectiveState = state;
+	for (
+		let outer =
+			effectiveState.tryBlock !== null
+				? findSuspenseHiddenTry(effectiveState.tryBlock.parentBlock)
+				: null;
+		outer !== null;
+		outer = outer.tryBlock !== null ? findSuspenseHiddenTry(outer.tryBlock.parentBlock) : null
+	) {
+		effectiveState = outer;
+	}
+	if (
+		TRANSITION_ROOT_DRIVER &&
+		ROOT_RENDER_TRANSACTION === null &&
+		!syncFlush &&
+		!hydrating &&
+		!HOLDING_ROOT_COMMITS &&
+		!inFlush &&
+		!deferringStagedRevealEffects &&
+		state.hiddenDom !== null
+	) {
+		if (TRANSITION_ROOT_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason))
+			return true;
+	}
+	const hiddenActivity = findHiddenActivity(effectiveState.tryBlock);
+	const revealOwner = state.parentBlock.idState.renderOwner;
+	const freshRootTx =
+		ROOT_RENDER_TRANSACTION === null &&
+		revealOwner !== undefined &&
+		revealOwner.transaction === null;
 	const frame = ROOT_RENDER_TRANSACTION === null ? beginDetachedBoundaryRender(state) : null;
 	const sliceArmed =
 		TRANSITION_ROOT_DRIVER &&
@@ -2757,10 +2792,13 @@ export function attemptHiddenReveal(
 	} finally {
 		RESUME_REPLAY = previousReplay;
 		if (TRANSITION_ROOT_DRIVER && sliceArmed) {
+			const revealOrigin = effectiveState.tryBlock ?? effectiveState.parentBlock;
 			didSliceYield = TRANSITION_ROOT_DRIVER.finishSlice(
 				frame!.transaction.owner,
 				frame!.transaction,
-				state.tryBlock ?? state.parentBlock,
+				revealOrigin,
+				revealOrigin,
+				freshRootTx,
 				false,
 				-1,
 				sliceStartedAt,
