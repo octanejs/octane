@@ -2752,8 +2752,8 @@ describe('octane/data in a SharedWorker', () => {
 		expect(server.log).toEqual(['list']);
 		await observed(open('grace').read(todos));
 		expect(workers.map((worker) => worker.name)).toEqual([
-			'octane-data:6:ada',
-			'octane-data:6:grace',
+			'octane-data:7:ada',
+			'octane-data:7:grace',
 		]);
 	});
 
@@ -2844,7 +2844,7 @@ describe('octane/data in a SharedWorker', () => {
 		try {
 			expect(sharedOwner('ada')).toBe(port);
 			expect(constructed).toEqual([
-				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:6:ada' }],
+				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:7:ada' }],
 			]);
 			vi.stubGlobal(
 				'SharedWorker',

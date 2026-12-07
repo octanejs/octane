@@ -109,6 +109,9 @@ its own entity's schema. `where` and `order` see the view's own record only.
   refresh callers wait for the replacement. If no fetching subscriber remains,
   the store can cancel the request without retrying. A write that replaces
   a pending refresh still gets a new snapshot for its callers.
+  A complete replacement from an ordinary feed can predate a pending
+  refresh. The store shows it immediately and keeps the refresh pending
+  for a request sent after the event. Multiple events can share that request.
 - As before, a transport or validation failure appears in `getSnapshot().error`.
   The refresh promise resolves on these failures and on cancellation of a
   pending attempt. An exception from the app's entity selector still rejects
@@ -466,6 +469,11 @@ cannot expose an older event. An explicit `forget()` discards the marker,
 the buffered changes and the timer. The store can resume a server-rendered
 value from its saved cursor and marker.
 
+When the last listener leaves, the store closes the connection and pauses
+marker timers. It keeps the cursor and pending markers. Reads made while
+disconnected can still request a marker. When a listener returns, the feed
+resumes in order. A value supplied by the feed alone needs no extra read.
+
 Resume all frames after the last cursor, including markers. Report a gap
 with a new cursor when history is missing. The store discards uncertain
 changes and reloads observed reads. After 30 seconds without a marker for
@@ -521,6 +529,12 @@ starts, the store resynchronizes observed values that lack a usable marker.
 
 - `createDataOwner({ transport, listen?, contracts? })` makes every request and
   holds every feed connection for its replicas; `connect(port)` serves one.
+- When a tab publishes shared records during a pending entity read,
+  `publish()` waits for the worker to acknowledge the publication on that
+  tab’s port. The worker receives only an ordering token. A request started
+  after that acknowledgement can update the records, even when another
+  tab joined the queue. A late start notice for an earlier request cannot
+  undo the publication.
 - With `contracts`, every read, write and feed the app uses (the data worker
   imports them from `octane/data/manifest`), the owner validates what the
   server sends with the build's schemas when its contracts' identity is the

@@ -111,6 +111,8 @@ type ToOwner =
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
 	| { readonly t: 'ping' }
+	/** Echo to this port to order a local publication against worker dispatches. */
+	| { readonly t: 'order'; readonly id: number }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
 			readonly t: 'persist';
@@ -192,6 +194,7 @@ type ToReplica =
 			/** The owner validated the value with the tab's own output schema. */
 			readonly validated?: boolean;
 	  }
+	| { readonly t: 'order'; readonly id: number }
 	| { readonly t: 'started'; readonly id: number }
 	| { readonly t: 'queued'; readonly id: number; readonly joined: boolean }
 	| { readonly t: 'marker'; readonly id: number; readonly marker: string }
@@ -1118,6 +1121,7 @@ export function createDataOwner(options: {
 				}
 				heard.set(port, hostDateNow());
 				if (message.t === 'request') request(port, message);
+				else if (message.t === 'order') post(port, message);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message.id, message.request);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
@@ -1264,7 +1268,7 @@ export function createReplica(
 				groups.set(flight.entry, group);
 			}
 			const order = !!flight?.entry.read.entities;
-			if (flight && order) inner.reserve(flight, replies.size);
+			if (flight && order) flight.startedSeq = inner.reserve(replies.size);
 			send({ t: 'request', id, request, fresh, receipt, keep: saves, group, order });
 		});
 
@@ -1435,6 +1439,32 @@ export function createReplica(
 	);
 	const inner = internals.get(store)!;
 	inner.shared = () => port !== null;
+	// Only this tab knows when it published a record. An echo on the same
+	// port as the start notices puts subsequent dispatches after that change,
+	// even when a different tab joins a queued read. No record leaves the tab.
+	const publications = new Map<number, () => void>();
+	function releasePublications() {
+		for (const resolve of publications.values()) resolve();
+		publications.clear();
+	}
+	inner.retired.addEventListener('abort', releasePublications, { once: true });
+	function hasOrderedRead() {
+		for (const { request } of replies.values())
+			if (forwardedReads.get(request)?.entry.read.entities) return true;
+		return false;
+	}
+	inner.publishing = () => {
+		if (!port || !hasOrderedRead()) return;
+		const id = inner.reserve(replies.size);
+		const done = new Promise<void>((resolve) => publications.set(id, resolve));
+		try {
+			send({ t: 'order', id });
+		} catch (error) {
+			publications.delete(id);
+			throw error;
+		}
+		return done;
+	};
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
 
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
@@ -1476,6 +1506,7 @@ export function createReplica(
 	 * this tab now.
 	 */
 	function abandon(again: typeof ask, refused: boolean) {
+		releasePublications();
 		const pending = [...replies.values()];
 		replies.clear();
 		for (const item of pending) {
@@ -1753,6 +1784,15 @@ export function createReplica(
 					} else pending?.reject(message.error);
 					break;
 				}
+				case 'order': {
+					const resolve = publications.get(message.id);
+					if (resolve) {
+						publications.delete(message.id);
+						inner.queued(message.id);
+						resolve();
+					}
+					break;
+				}
 				case 'started':
 				case 'queued':
 				case 'marker': {
@@ -1762,11 +1802,13 @@ export function createReplica(
 					if (message.t === 'started') inner.dispatched(flight);
 					else if (message.t === 'marker') flight.marker?.share(message.marker);
 					else {
-						if (flight.entry.read.entities) inner.queued(flight);
+						if (flight.entry.read.entities) inner.queued(flight.startedSeq!);
 						if (!message.joined) break;
 						let active = flight.entry.load;
 						while (active?.next && active.next !== flight) active = active.next;
 						if (active?.next !== flight) break;
+						// The shared dispatch also satisfies the later reservation.
+						active.overtaken = flight.overtaken;
 						active.next = flight.next;
 						flight.marker?.finish(false);
 						flight.controller.abort();
@@ -1837,8 +1879,9 @@ export function createReplica(
  * and each side checks the other is still there. 4: the owner keeps the
  * account's cache and journal, which tabs reach through `persist`.
  * 6: the owner groups queued refreshes and shares their read marker.
+ * 7: a replica can order a publication against dispatches on its own port.
  */
-const PROTOCOL = 6;
+const PROTOCOL = 7;
 const RETIRED: ToReplica = { t: 'retired' };
 const ERASE_SKIPPED = Symbol();
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */

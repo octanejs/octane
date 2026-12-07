@@ -249,14 +249,16 @@ export interface ReadMarker {
 export interface StoreInternals {
 	seedMarker(entry: Entry): string | undefined;
 	shared?(): boolean;
-	reserve(flight: Load, pending: number): void;
-	queued(flight: Load): void;
+	reserve(pending: number): number;
+	queued(sequence: number): void;
+	publishing?(): Promise<void> | undefined;
 	dispatched(flight: Load): void;
 	requeue(flight: Load): void;
 	/** Only an established feed can order a read against its events. */
 	markers?: Map<
 		string,
 		{
+			readonly listening: boolean;
 			begin(entry: Entry): ReadMarker;
 			forget(entry: Entry): void;
 			invalidate(entry: Entry): void;
@@ -414,6 +416,8 @@ interface Load {
 	sent: boolean;
 	refresh: Refresh | undefined;
 	next: Load | undefined;
+	/** A complete replacement arrived while this request was out. */
+	overtaken?: boolean | undefined;
 	reserved?: Promise<DataReply> | undefined;
 	startedSeq?: number;
 	startedAt?: number;
@@ -1781,7 +1785,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		function preview(raw: unknown) {
 			const order = ++sent;
 			const show = (value: unknown) => {
-				if (flight.settled || controller.signal.aborted || order < shown) return;
+				if (flight.settled || flight.overtaken || controller.signal.aborted || order < shown)
+					return;
 				shown = order;
 				flight.preview = { value };
 				if (entry.load !== flight) return;
@@ -1836,7 +1841,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			.then(
 				(value) => {
 					flight.settled = true;
-					if (!current()) return;
+					if (!current() || flight.overtaken) return;
 					entry.preview = null;
 					const age = hostDateNow() - flight.startedAt!;
 					let selected: EntitySelection[];
@@ -1868,7 +1873,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				},
 				(error) => {
 					flight.settled = true;
-					if (!current()) return;
+					if (!current() || flight.overtaken) return;
 					entry.preview = null;
 					entry.error = error === undefined ? new Error('Read failed') : error;
 				},
@@ -1887,7 +1892,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
 			fly(entry, null);
 			entry.load = null;
-			if (selectorFailed) flight.refresh?.reject(entry.error);
+			if (flight.overtaken && flight.next && flight.refresh)
+				flight.next.refresh!.promise.then(flight.refresh.resolve, flight.refresh.reject);
+			else if (selectorFailed) flight.refresh?.reject(entry.error);
 			else flight.refresh?.resolve();
 			if (flight.next) {
 				if (startup) stopStartup(entry);
@@ -1914,6 +1921,26 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			void disk!.then(restored, restored);
 		}
 		return done;
+	}
+
+	function queueRefresh(active: Load, replaced = false): Refresh {
+		// The owner can start another read while this tab is still validating a reply.
+		// Only the owner knows whether a reservation has already been dispatched.
+		let last = active;
+		while (last.next) {
+			if (replaced) last.overtaken = true;
+			last = last.next;
+		}
+		if (last.sent) {
+			if (replaced) last.overtaken = true;
+			const next = (last.next = attemptFor(active.entry, waiter()));
+			// Tell the owner now so another tab's queued refresh can include this one.
+			if (forwarded && internals.get(store)!.shared?.()) {
+				next.reserved = sendRead(next);
+				void next.reserved.catch(() => {});
+			}
+		}
+		return last.next?.refresh ?? (last.refresh ??= waiter());
 	}
 
 	function startRefresh(entry: Entry, pending: Load, handoff = false): void {
@@ -2082,19 +2109,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					if (active) {
 						current.wanted = current.inflight;
 						current.stale = true;
-						// The owner can start another read while this tab is still validating a reply.
-						// Only the owner knows whether a reservation has already been dispatched.
-						let last = active;
-						while (last.next) last = last.next;
-						if (last.sent) {
-							const next = (last.next = attemptFor(current, waiter()));
-							// Tell the owner now so another tab's queued refresh can include this one.
-							if (forwarded && internals.get(store)!.shared?.()) {
-								next.reserved = sendRead(next);
-								void next.reserved.catch(() => {});
-							}
-						}
-						const pending = last.next?.refresh ?? (last.refresh ??= waiter());
+						const pending = queueRefresh(active);
 						touch(current);
 						return pending.promise;
 					}
@@ -2265,7 +2280,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const unknown = !entry.hasBase && entry.read.entities && tags.length > 0;
 			if (refreshed.has(entry)) continue;
 			// While connected, the complete feed carries this write in commit order.
-			if (entry.read.markers && internals.get(store)!.markers?.has(entry.read.markers)) continue;
+			if (entry.read.markers && internals.get(store)!.markers?.get(entry.read.markers)?.listening)
+				continue;
 			if (unknown || affects(entry, viewTags(entry, own, tags, local))) reload.add(entry);
 		}
 		reloadAll(reload, true);
@@ -2635,10 +2651,16 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					'octane/data: a view needs its fetched window, so it cannot be published',
 				);
 			}
-			const entry = entryFor(read, input);
-			const attempt = supersede(entry);
 			// Taken now, as a load does: a write confirmed while this validates is newer.
 			const startedSeq = ++sequence;
+			let ordered: Promise<void> | undefined;
+			try {
+				if (read.entities) ordered = internals.get(store)!.publishing?.();
+			} catch (error) {
+				return Promise.reject(error);
+			}
+			const entry = entryFor(read, input);
+			const attempt = supersede(entry);
 			const current = () => !retired && entry.attempt === attempt;
 			let refused = false;
 			let reason: unknown;
@@ -2673,6 +2695,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			touch(entry);
 			return done.then(() => {
 				if (refused) throw reason;
+				return ordered;
 			});
 		},
 		forget(read, input) {
@@ -2727,16 +2750,16 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		},
 	};
 	internals.set(store, {
-		reserve(flight, pending) {
+		reserve(pending) {
 			// Any older reservation still waiting in the worker could start after this one.
 			// Leave room for all of them before the next local publish or write.
-			flight.startedSeq = sequence + 1;
+			const first = sequence + 1;
 			sequence += pending;
+			return first;
 		},
-		queued(flight) {
-			// The owner accepted this caller before the next dispatch. All later
-			// starts on this port follow the updates the caller already saw.
-			nextDispatch = Math.max(nextDispatch, flight.startedSeq!);
+		queued(first) {
+			// The owner saw this reservation or publication before the next dispatch.
+			nextDispatch = Math.max(nextDispatch, first);
 		},
 		dispatched(flight) {
 			// A delayed start message cannot overtake a newer local change.
@@ -2804,6 +2827,15 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				({ requestedAt } = entry);
 				adopt(entry, value, entry.baseSeq, hostDateNow() - entry.fetchedAt, reload);
 				entry.stale = stale;
+			} else if (entry.load && (entry.load.refresh || entry.load.next)) {
+				// An unmarked event can predate the caller. Show it now and let the
+				// next dispatch answer the refresh, without overlapping the old read.
+				const active = entry.load;
+				adopt(entry, value, ++sequence, age, reload);
+				entry.preview = null;
+				entry.stale = true;
+				if (!active.sent) active.startedSeq = ++sequence;
+				queueRefresh(active, true);
 			} else {
 				supersede(entry);
 				adopt(entry, value, ++sequence, age, reload);

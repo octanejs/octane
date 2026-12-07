@@ -81,6 +81,7 @@ interface Window extends ReadMarker {
 	ended: boolean;
 	timer?: unknown;
 	close(): void;
+	wait(): void;
 }
 
 interface Buffer {
@@ -97,6 +98,7 @@ function readMarkers(source: StoreInternals, name: string) {
 	const pending = new Map<string, Window>();
 	const buffers = new WeakMap<Entry, Buffer>();
 	let stopped = false;
+	let listening = true;
 
 	function drop(window: Window) {
 		clearHostTimeout(window.timer);
@@ -161,15 +163,19 @@ function readMarkers(source: StoreInternals, name: string) {
 					state.blocked = state.retried = false;
 					return held.last;
 				}
-				held.timer = setHostTimeout(() => {
-					drop(held);
+				held.wait();
+				return undefined;
+			},
+			wait() {
+				if (!listening || state.active.size || state.previous !== window) return;
+				window.timer = setHostTimeout(() => {
+					drop(window);
 					state.previous = undefined;
 					state.blocked = true;
 					const retry = !state.retried;
 					state.retried = true;
 					source.resync(entry, retry);
 				}, 30_000);
-				return undefined;
 			},
 		};
 		state.active.add(window);
@@ -177,7 +183,17 @@ function readMarkers(source: StoreInternals, name: string) {
 		return window;
 	}
 
+	function stop() {
+		stopped = true;
+		source.retired.removeEventListener('abort', stop);
+		source.markers?.delete(name);
+		for (const window of pending.values()) drop(window);
+	}
+	source.retired.addEventListener('abort', stop, { once: true });
 	(source.markers ??= new Map()).set(name, {
+		get listening() {
+			return listening;
+		},
 		begin,
 		forget(entry: Entry) {
 			const state = buffers.get(entry);
@@ -224,11 +240,17 @@ function readMarkers(source: StoreInternals, name: string) {
 			}
 			return false;
 		},
-		stop() {
-			stopped = true;
-			source.markers?.delete(name);
-			for (const window of pending.values()) drop(window);
+		// A later subscriber resumes the same cursor, including any pending markers.
+		// Time with no listener says nothing about whether a marker is missing.
+		pause() {
+			listening = false;
+			for (const window of pending.values()) clearHostTimeout(window.timer);
 		},
+		resume() {
+			listening = true;
+			for (const window of pending.values()) window.wait();
+		},
+		stop,
 	};
 }
 
@@ -304,7 +326,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	async function run(stop: AbortSignal): Promise<void> {
 		const connect = source.listen!;
 		const signal = AbortSignal.any([stop, source.retired]);
-		signal.addEventListener('abort', reset, { once: true });
+		markers?.resume();
 		if (!restored && source.persisted) {
 			const saved = await source.persisted.cursor(key);
 			if (signal.aborted) return;
@@ -366,6 +388,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			}
 			return () => {
 				if (!observers.delete(notify) || observers.size > 0) return;
+				markers?.pause();
 				running?.abort();
 				running = null;
 				snapshot = CONNECTING;
