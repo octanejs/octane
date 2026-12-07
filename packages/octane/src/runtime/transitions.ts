@@ -109,7 +109,16 @@ import {
 	armTransitionFall,
 } from './render.js';
 import { owningBlock } from './branches.js';
-import { journalObjectOnce } from './commit.js';
+import {
+	journalObjectOnce,
+	JOURNAL_PROP,
+	JOURNAL_CREATED,
+	JOURNAL_RENDER,
+	JOURNAL_INPUTS,
+	JOURNAL_FRONTIER_MOUNT,
+	JOURNAL_FRESH_SLOT,
+} from './commit.js';
+import { EPOCH_CELL } from '../context-epoch.js';
 import type { SubmitDispatchRec } from './actions.js';
 import { _dispatchDepth, reportListenerError } from './events.js';
 
@@ -152,6 +161,7 @@ export interface TransitionRootDriver {
 	checkYield: typeof checkSliceYield;
 	defer: typeof deferSliceWork;
 	deferIfYielded: typeof deferBlockIfYielded;
+	recordBailout: typeof recordSliceBailout;
 	inhibit: typeof inhibitSlice;
 	hasPaused: typeof hasPausedTransitions;
 	isPaused: typeof isOwnerPaused;
@@ -880,6 +890,8 @@ interface PausedTransition {
 	warmEpisode: number;
 	startedAt: number;
 	requeueReveal: PendingHiddenReveal | null;
+	bailedBlocks: Set<Block> | null;
+	contextMutated: boolean;
 }
 
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
@@ -903,6 +915,80 @@ function isDisjointBlock(a: Block, b: Block): boolean {
 function visibilityOwnerBlock(owner: ScheduledVisibilityOwner | null): Block | null {
 	if (owner === null) return null;
 	return owner.__kind === 'trySlotSlot' ? owner.tryBlock : owner.block;
+}
+
+function logTouchesSubtree(log: any[] | null, root: Block): boolean {
+	if (log === null) return false;
+	for (let i = 0; i < log.length; i += 4) {
+		const tag = log[i];
+		const target = log[i + 1];
+		let b: Block | null = null;
+		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS || tag === JOURNAL_CREATED) {
+			b = target as Block;
+		} else if (tag === JOURNAL_FRONTIER_MOUNT || tag === JOURNAL_FRESH_SLOT) {
+			b = (target as Scope).block;
+		} else if (
+			tag === JOURNAL_PROP &&
+			target !== null &&
+			typeof target === 'object' &&
+			'parentBlock' in target
+		) {
+			b = target as Block;
+		}
+		if (b !== null && (b === root || blockIsAncestorOf(root, b))) return true;
+	}
+	return false;
+}
+
+function findBailedDescendant(paused: PausedTransition, urgentRoot: Block): Block | null {
+	const bailedBlocks = paused.bailedBlocks;
+	const subtree = paused.subtreeRoot;
+	if (
+		bailedBlocks === null ||
+		bailedBlocks.size === 0 ||
+		paused.contextMutated ||
+		!blockIsAncestorOf(subtree, urgentRoot)
+	)
+		return null;
+	let bailed: Block | null = null;
+	for (let p: Block | null = urgentRoot; p !== null && p !== subtree; p = p.parentBlock) {
+		if (bailedBlocks.has(p)) bailed = p;
+	}
+	if (bailed === null || bailed.disposed) return null;
+	const tx = paused.transaction;
+	if (tx.retired !== null && tx.retired.size !== 0) {
+		for (const retired of tx.retired) {
+			if (
+				retired === bailed ||
+				blockIsAncestorOf(retired, bailed) ||
+				blockIsAncestorOf(bailed, retired)
+			)
+				return null;
+		}
+	}
+	if (logTouchesSubtree(tx.log, bailed)) return null;
+	for (let i = 0; i < paused.work.length; i++) {
+		const item = paused.work[i];
+		if (typeof item === 'object' && item !== null) {
+			const wb = item as Block;
+			if (wb === bailed || blockIsAncestorOf(bailed, wb) || blockIsAncestorOf(wb, bailed))
+				return null;
+		}
+	}
+	return bailed;
+}
+
+function isSafeArmedBlock(
+	other: Block,
+	urgentRoot: Block,
+	subtree: Block,
+	bailed: Block | null,
+): boolean {
+	if (isDisjointBlock(urgentRoot, other)) return true;
+	return (
+		bailed !== null &&
+		(other === subtree || (blockIsAncestorOf(subtree, other) && blockIsAncestorOf(other, bailed)))
+	);
 }
 
 function canBypassPausedEntry(
@@ -934,7 +1020,11 @@ function canBypassPausedEntry(
 	if (visibilityOwner !== null && visBlock === null) return false;
 	const urgentRoot = visBlock ?? block;
 	const subtree = paused.subtreeRoot;
-	if (!isDisjointBlock(urgentRoot, subtree)) return false;
+	let bailed: Block | null = null;
+	if (!isDisjointBlock(urgentRoot, subtree)) {
+		bailed = findBailedDescendant(paused, urgentRoot);
+		if (bailed === null) return false;
+	}
 	if (paused.deferredSameRoot !== null) {
 		for (let k = 0; k < paused.deferredSameRoot.length; k++) {
 			if (!isDisjointBlock(urgentRoot, paused.deferredSameRoot[k])) return false;
@@ -946,16 +1036,17 @@ function canBypassPausedEntry(
 			if (
 				batch.hook !== null &&
 				batch.hook.tentative &&
-				!isDisjointBlock(urgentRoot, batch.hook.block)
+				!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, bailed)
 			)
 				return false;
 			if (batch.hooks !== null) {
 				for (const hook of batch.hooks) {
-					if (hook.tentative && !isDisjointBlock(urgentRoot, hook.block)) return false;
+					if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, bailed))
+						return false;
 				}
 			}
 			for (let j = 0; j < batch.blocks.length; j++) {
-				if (!isDisjointBlock(urgentRoot, batch.blocks[j])) return false;
+				if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, bailed)) return false;
 			}
 		}
 	}
@@ -965,7 +1056,11 @@ function canBypassPausedEntry(
 	if (
 		FLUSHED_TRANSITION_BATCHES.length !== 0 &&
 		(hasQueuedTransitionCells(block) ||
-			(urgentRoot !== block && hasQueuedTransitionCells(urgentRoot)))
+			(urgentRoot !== block && hasQueuedTransitionCells(urgentRoot)) ||
+			(bailed !== null &&
+				bailed !== block &&
+				bailed !== urgentRoot &&
+				hasQueuedTransitionCells(bailed)))
 	)
 		return false;
 	return true;
@@ -1036,6 +1131,8 @@ export function deferDiscreteHiddenReveal(
 	return true;
 }
 const SLICE_UNWIND: SliceTask[] = [];
+let SLICE_BAILED_BLOCKS: Set<Block> | null = null;
+let sliceStartCtxEpoch = 0;
 let RESUMING_SLICE_OWNER: RootRenderOwner | null = null;
 let SLICE_INHIBIT = 0;
 let inhibitedYielded = false;
@@ -1062,10 +1159,15 @@ function hasPendingHostInput(): boolean {
 	return hostScheduling !== null && hostScheduling.isInputPending!();
 }
 
-export function beginTransitionSlice(startedAt: number): number {
+export function beginTransitionSlice(
+	startedAt: number,
+	existingBailed: Set<Block> | null = null,
+): number {
 	const now = sliceNow();
 	const start = startedAt === 0 ? now : startedAt;
 	SLICE_UNWIND.length = 0;
+	SLICE_BAILED_BLOCKS = existingBailed;
+	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
 	if (now - start >= SLICE_EXPIRATION_MS) {
 		// Prevent starvation under continuous unrelated urgent input on the same root.
@@ -1076,6 +1178,19 @@ export function beginTransitionSlice(startedAt: number): number {
 	sliceChecks = 0;
 	setSliceState(true, false);
 	return start;
+}
+
+export function recordSliceBailout(block: Block): void {
+	if (
+		!SLICE_ACTIVE ||
+		SLICE_INHIBIT > 0 ||
+		block === CURRENT_BLOCK ||
+		block.disposed ||
+		!block.mounted ||
+		(WIP_CAPTURE !== null && !WIP_CAPTURE.rootTransaction)
+	)
+		return;
+	(SLICE_BAILED_BLOCKS ??= new Set()).add(block);
 }
 
 export function inhibitSlice(delta: 1 | -1): void {
@@ -1213,6 +1328,14 @@ export function deferSliceWork(fn: () => void, onDiscard?: (suspense: boolean) =
 
 export function deferBlockIfYielded(block: Block): boolean {
 	if (hydrating || !checkSliceYield()) return false;
+	if (SLICE_BAILED_BLOCKS !== null) {
+		SLICE_BAILED_BLOCKS.delete(block);
+		if (SLICE_BAILED_BLOCKS.size !== 0) {
+			for (const bailed of SLICE_BAILED_BLOCKS) {
+				if (blockIsAncestorOf(block, bailed)) SLICE_BAILED_BLOCKS.delete(bailed);
+			}
+		}
+	}
 	const flags =
 		(CURRENT_BLOCK?.currentRenderMode === 'urgent' ? 2 : 0) |
 		(CURRENT_BLOCK?.currentRenderDeferred ? 1 : 0);
@@ -1363,7 +1486,10 @@ export function finishTransitionSlice(
 ): boolean {
 	const yielded = SLICE_YIELDED;
 	const requeueReveal = PENDING_PAUSED_REVEAL;
+	const bailedBlocks = SLICE_BAILED_BLOCKS;
+	const contextMutated = EPOCH_CELL.value !== sliceStartCtxEpoch;
 	PENDING_PAUSED_REVEAL = null;
+	SLICE_BAILED_BLOCKS = null;
 	setSliceState(false, false);
 	if (
 		yielded &&
@@ -1392,6 +1518,8 @@ export function finishTransitionSlice(
 			warmEpisode: (effectiveOrigin as any).__warmEpisode ?? 0,
 			startedAt,
 			requeueReveal,
+			bailedBlocks,
+			contextMutated,
 		});
 		return true;
 	}
@@ -1472,7 +1600,7 @@ export function resumePausedTransitions(
 		const prevWarmEpisode = CURRENT_WARM_EPISODE;
 		setCurrentWarmEpisode(paused.warmEpisode);
 		setTransitionOrigin(paused.origin);
-		beginTransitionSlice(paused.startedAt);
+		beginTransitionSlice(paused.startedAt, paused.bailedBlocks);
 		let uncaughtRoot: Block | null = null;
 		let yieldedPaused = false;
 		try {
@@ -1488,11 +1616,16 @@ export function resumePausedTransitions(
 			discardSliceTasks(paused.work, 0, suspense);
 			uncaughtRoot = onError(paused.origin, err);
 		} finally {
+			const bailedBlocks = SLICE_BAILED_BLOCKS;
+			const contextMutated = paused.contextMutated || EPOCH_CELL.value !== sliceStartCtxEpoch;
+			SLICE_BAILED_BLOCKS = null;
 			setSliceState(false, false);
 			setTransitionOrigin(null);
 			setCurrentWarmEpisode(prevWarmEpisode);
 			const tx = paused.transaction;
 			if (!tx.aborted && tx.holders === null && uncaughtRoot === null && paused.work.length !== 0) {
+				paused.bailedBlocks = bailedBlocks;
+				paused.contextMutated = contextMutated;
 				flushSliceUnwind(paused.work);
 				endRootRender(rootFrame);
 				const moreSameRoot = deferUnreadQueueToTask(0, owner);

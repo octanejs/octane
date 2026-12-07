@@ -1679,18 +1679,14 @@ export function reconcileKeyed<T>(
 	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.LIST_RECONCILE);
-	const oldItems = state.items;
 	const preparedEnv =
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
 			? state.env
 			: undefined;
-	const oldSize = state.size;
 	const newLen = items.length;
-	const parentNode = state.end.parentNode!;
 	// Where this reconcile's commit entry goes if it changes the list's structure
 	// (listNext), and that entry's pending structure once it does.
 	const at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
-	let next: SlotNext | null | undefined;
 	// Scalar survivor updates journal their own bindings. Capture the chain and
 	// key map only if reconciliation actually changes membership or order, so
 	// unchanged lists do not allocate a second O(N) representation every render.
@@ -1704,7 +1700,7 @@ export function reconcileKeyed<T>(
 
 	// Fast path: empty → fill — the linear first-fill pass (callers on the
 	// first-mount path dispatch to it directly and skip this function entirely).
-	if (oldSize === 0) {
+	if (state.size === 0) {
 		mountItemsLinear(
 			parentBlock,
 			state,
@@ -1729,7 +1725,7 @@ export function reconcileKeyed<T>(
 	}
 	// Fast path: clear all.
 	if (newLen === 0) {
-		next = listNext(state, parentBlock, at);
+		const next = listNext(state, parentBlock, at);
 		// A committed list's rows change nothing before its commit clears them.
 		if (
 			TRANSITION_JOURNAL &&
@@ -1795,6 +1791,58 @@ export function reconcileKeyed<T>(
 
 	// Both lists fully consumed by prefix? Identical → done.
 	if (prefixLen === newLen && oldFirst === null) return;
+
+	// Split the structural diff (suffix, inserts, removes, LIS reorder) out of
+	// the prefix fast path so in-place container updates stay small to compile.
+	reconcileKeyedDiff(
+		parentBlock,
+		state,
+		items,
+		keySource,
+		itemBody,
+		pure,
+		singleRoot,
+		lite,
+		indexIndependent,
+		ssrMarkerless,
+		normalizeKey,
+		observeKey,
+		at,
+		journalShape,
+		record,
+		oldFirst,
+		prefixLen,
+	);
+}
+
+function reconcileKeyedDiff<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keySource: ListKeySource<T>,
+	itemBody: (item: T, scope: Scope) => void,
+	pure: boolean,
+	singleRoot: boolean | 2,
+	lite: boolean,
+	indexIndependent: boolean,
+	ssrMarkerless: boolean | 2,
+	normalizeKey: boolean,
+	observeKey: ((index: number, key: any) => void) | undefined,
+	at: number,
+	journalShape: boolean,
+	record: ForSlotRecord | null,
+	oldFirst: Block | null,
+	prefixLen: number,
+): void {
+	const preparedEnv =
+		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
+			? state.env
+			: undefined;
+	const oldItems = state.items;
+	const oldSize = state.size;
+	const newLen = items.length;
+	const parentNode = state.end.parentNode!;
+	let next: SlotNext | null | undefined;
 
 	// ── Suffix walk: retreat tail cursor while keys match new[newEnd].
 	let oldLast: Block | null = state.tail;

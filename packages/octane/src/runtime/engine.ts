@@ -2943,43 +2943,10 @@ function drainQueue(): { err: any } | null {
 			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
 			if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.paused && owner !== undefined)
 				TRANSITION_ROOT_DRIVER.preempt(owner);
-			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
-			// render error before letting it escape. If no boundary catches it (or
-			// the boundary rethrows), handleRenderError throws the unhandled error;
-			// surface it AFTER the other roots in this flush have committed, and
-			// tear down the failed root (React unmounts the root tree on uncaught
-			// render errors).
-			try {
-				handleRenderError(block, err);
-			} catch (unhandled) {
-				const transaction = block.idState.renderOwner?.transaction;
-				if (transaction != null) {
-					rollbackRootRender(transaction);
-					transaction.holders = null;
-				}
-				const reported =
-					PRESENTATION_HYDRATION_DRIVER &&
-					PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(unhandled) &&
-					Object.prototype.hasOwnProperty.call(unhandled, 'failure')
-						? unhandled.failure
-						: unhandled;
-				if (!reportUncaughtError(block, reported)) {
-					if (pendingError === null) pendingError = { err: reported, all: [reported] };
-					else {
-						pendingError.all.push(reported);
-						pendingError.err =
-							typeof AggregateError === 'function'
-								? new AggregateError(pendingError.all, formatClientError(13))
-								: pendingError.all[0];
-					}
-				}
-				let root: Block = block;
-				while (root.parentBlock !== null) root = root.parentBlock;
-				if (root.kind === 'root' && !root.disposed) {
-					uncaughtRoot = root;
-					uncaught = unhandled;
-				}
-			}
+			const handled = handleDrainError(block, err, pendingError);
+			pendingError = handled.pendingError;
+			uncaughtRoot = handled.uncaughtRoot;
+			uncaught = handled.uncaught;
 		} finally {
 			// A transition render that suspended into a hold drops its transaction
 			// before the drain settles its completions (dropTransitionRender).
@@ -3076,6 +3043,57 @@ function drainQueue(): { err: any } | null {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileDrainEnd();
 	return pendingError;
+}
+
+function handleDrainError(
+	block: Block,
+	err: unknown,
+	pendingError: { err: any; all: any[] } | null,
+): {
+	pendingError: { err: any; all: any[] } | null;
+	uncaughtRoot: Block | null;
+	uncaught: unknown;
+} {
+	let uncaughtRoot: Block | null = null;
+	let uncaught: unknown;
+	// Give the nearest ErrorBoundary / @try @catch a chance to handle the
+	// render error before letting it escape. If no boundary catches it (or
+	// the boundary rethrows), handleRenderError throws the unhandled error;
+	// surface it AFTER the other roots in this flush have committed, and
+	// tear down the failed root (React unmounts the root tree on uncaught
+	// render errors).
+	try {
+		handleRenderError(block, err);
+	} catch (unhandled) {
+		const transaction = block.idState.renderOwner?.transaction;
+		if (transaction != null) {
+			rollbackRootRender(transaction);
+			transaction.holders = null;
+		}
+		const reported =
+			PRESENTATION_HYDRATION_DRIVER &&
+			PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(unhandled) &&
+			Object.prototype.hasOwnProperty.call(unhandled, 'failure')
+				? unhandled.failure
+				: unhandled;
+		if (!reportUncaughtError(block, reported)) {
+			if (pendingError === null) pendingError = { err: reported, all: [reported] };
+			else {
+				pendingError.all.push(reported);
+				pendingError.err =
+					typeof AggregateError === 'function'
+						? new AggregateError(pendingError.all, formatClientError(13))
+						: pendingError.all[0];
+			}
+		}
+		let root: Block = block;
+		while (root.parentBlock !== null) root = root.parentBlock;
+		if (root.kind === 'root' && !root.disposed) {
+			uncaughtRoot = root;
+			uncaught = unhandled;
+		}
+	}
+	return { pendingError, uncaughtRoot, uncaught };
 }
 
 export function flushDiscrete(): void {
@@ -5903,36 +5921,7 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 		return;
 	}
 	if (result != null && typeof (result as { then?: unknown }).then === 'function') {
-		// React 19 Actions parity: an async callback returns a promise. Keep the
-		// transition pending until that promise settles — the awaited
-		// continuation (and any setters after `await`) resumes on a later
-		// microtask, AFTER a fixed queueMicrotask decrement would have already
-		// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
-		// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
-		// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
-		// is already 0 by then — the synchronous slice has returned).
-		ASYNC_TRANSITION_COUNT++;
-		let settled = false;
-		const settle = () => {
-			if (settled) return;
-			settled = true;
-			actionBatch.pendingActions--;
-			flushTransitionActionBatchIfReady(actionBatch);
-			// Notify pending listeners while the async priority window is still
-			// active, so their render cannot upgrade the just-promoted Action batch
-			// to urgent before a suspending transition render gets to hold its DOM.
-			tickTransitionCount(-1);
-			ASYNC_TRANSITION_COUNT--;
-			if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
-			// The action window (may have) closed — apply queued requestFormReset()s.
-			if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
-			// isPending falls with the render of the Action's promoted updates.
-			queueTransitionFall(actionBatch, undefined);
-		};
-		(result as Promise<unknown>).then(settle, (error) => {
-			settle();
-			reportTransitionError(error, hook);
-		});
+		attachAsyncTransition(result as Promise<unknown>, actionBatch, submitRec, hook);
 	} else {
 		// Synchronous callback: decrement once the drain that renders the queued
 		// work this transition produced has decided its holds — a render that held
@@ -5940,6 +5929,44 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 		// handleSuspense, so the net count stays > 0 (settleTransitionFalls).
 		queueTransitionFall(actionBatch, submitRec);
 	}
+}
+
+function attachAsyncTransition(
+	promise: Promise<unknown>,
+	actionBatch: TransitionActionBatch,
+	submitRec: SubmitDispatchRec | null,
+	hook?: TransitionHookSlot,
+): void {
+	// React 19 Actions parity: an async callback returns a promise. Keep the
+	// transition pending until that promise settles — the awaited
+	// continuation (and any setters after `await`) resumes on a later
+	// microtask, AFTER a fixed queueMicrotask decrement would have already
+	// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
+	// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
+	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
+	// is already 0 by then — the synchronous slice has returned).
+	ASYNC_TRANSITION_COUNT++;
+	let settled = false;
+	const settle = () => {
+		if (settled) return;
+		settled = true;
+		actionBatch.pendingActions--;
+		flushTransitionActionBatchIfReady(actionBatch);
+		// Notify pending listeners while the async priority window is still
+		// active, so their render cannot upgrade the just-promoted Action batch
+		// to urgent before a suspending transition render gets to hold its DOM.
+		tickTransitionCount(-1);
+		ASYNC_TRANSITION_COUNT--;
+		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
+		// The action window (may have) closed — apply queued requestFormReset()s.
+		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
+		// isPending falls with the render of the Action's promoted updates.
+		queueTransitionFall(actionBatch, undefined);
+	};
+	promise.then(settle, (error) => {
+		settle();
+		reportTransitionError(error, hook);
+	});
 }
 
 export function useTransition(
