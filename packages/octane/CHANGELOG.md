@@ -1,5 +1,11 @@
 # octane
 
+## 0.32.1
+
+### Patch Changes
+
+- edf9b0d: Reduce transition bundle size by unifying sliced list mounting and splitting Suspense-only transition helpers onto a lazy driver, and trim first-keystroke time-slicing latency in `Activity`, `Suspense`, event delegation, and unkeyed list reconciliation.
+
 ## 0.32.0
 
 ### Minor Changes
