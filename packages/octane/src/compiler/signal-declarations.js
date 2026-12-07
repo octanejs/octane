@@ -45,6 +45,7 @@ function viewInstallers(declarations, trustedFactory) {
 
 const SCALAR_UNARY_OPERATORS = new Set(['!', '+', '-', '~', 'typeof', 'void']);
 const SCALAR_BINARY_OPERATORS = new Set([
+	'+',
 	'-',
 	'*',
 	'/',
@@ -93,7 +94,11 @@ function isScalarResult(expression) {
 	}
 	if (node.type === 'TemplateLiteral') return true;
 	if (node.type === 'UnaryExpression') return SCALAR_UNARY_OPERATORS.has(node.operator);
+	if (node.type === 'UpdateExpression') return true;
 	if (node.type === 'BinaryExpression') return SCALAR_BINARY_OPERATORS.has(node.operator);
+	if (node.type === 'SequenceExpression') {
+		return node.expressions.length > 0 && isScalarResult(node.expressions.at(-1));
+	}
 	if (node.type === 'ConditionalExpression') {
 		return isScalarResult(node.consequent) && isScalarResult(node.alternate);
 	}
@@ -101,6 +106,40 @@ function isScalarResult(expression) {
 		return isScalarResult(node.left) && isScalarResult(node.right);
 	}
 	return false;
+}
+
+// A non-async, non-generator block returns a scalar when it contains no
+// explicit throw (which could throw a raw thenable without Suspense) and every
+// reachable return statement in this function body produces a scalar or void.
+function isScalarBlock(block) {
+	const stack = [...block.body];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (node === null || typeof node !== 'object') continue;
+		if (
+			node.type === 'FunctionDeclaration' ||
+			node.type === 'FunctionExpression' ||
+			node.type === 'ArrowFunctionExpression' ||
+			node.type === 'ClassDeclaration' ||
+			node.type === 'ClassExpression'
+		)
+			continue;
+		if (node.type === 'ThrowStatement') return false;
+		if (node.type === 'ReturnStatement') {
+			if (node.argument != null && !isScalarResult(node.argument)) return false;
+			continue;
+		}
+		for (const key in node) {
+			if (key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
+			const child = node[key];
+			if (Array.isArray(child)) {
+				for (let i = 0; i < child.length; i++) stack.push(child[i]);
+			} else if (child !== null && typeof child === 'object' && typeof child.type === 'string') {
+				stack.push(child);
+			}
+		}
+	}
+	return true;
 }
 
 function hasCellOptions(call, index) {
@@ -157,13 +196,10 @@ function derivedDeclarationHelper(call) {
 		if (seen.has('sync')) return sync === true ? '__derivedScalarAt' : '__derivedAt';
 	}
 	if (compute.async || compute.generator) return '__derivedAt';
-	const result =
-		compute.body.type === 'BlockStatement'
-			? compute.body.body.length === 1 && compute.body.body[0].type === 'ReturnStatement'
-				? compute.body.body[0].argument
-				: undefined
-			: compute.body;
-	return isScalarResult(result) ? '__derivedScalarAt' : '__derivedAt';
+	if (compute.body.type === 'BlockStatement') {
+		return isScalarBlock(compute.body) ? '__derivedScalarAt' : '__derivedAt';
+	}
+	return isScalarResult(compute.body) ? '__derivedScalarAt' : '__derivedAt';
 }
 
 function validLiteralKey(value) {

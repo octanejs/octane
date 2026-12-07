@@ -1,5 +1,6 @@
 import { yieldForHostBudget } from '../host-budget.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import { installRootSuspense } from '../rollback-flag.js';
 import { createDerivedCellWith } from './engine.js';
 import {
 	ScopedNode,
@@ -61,6 +62,7 @@ export function createDeclaredDerivedCell<T>(
 	declaring?: number,
 ): DerivedSignal<T> {
 	// Only a bundle that creates these cells carries their candidate producer.
+	installRootSuspense();
 	installDerivedCandidates();
 	return createDerivedCellWith(
 		owner,

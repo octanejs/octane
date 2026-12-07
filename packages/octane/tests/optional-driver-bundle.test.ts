@@ -511,6 +511,15 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5S_OPTIONAL_DECLARATIONS,
 		...PHASE5T_CORE_OPTIONAL_DECLARATIONS,
 		...PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS,
+		{ name: 'DerivedBinding', source: 'signals/computations.ts' },
+		{ name: 'presentDerivedView', source: 'signals/computations.ts' },
+		{ name: 'presentScalarView', source: 'signals/scalar-computations.ts' },
+		{ name: 'promoteDeclarationView', source: 'signals/graph.ts' },
+		{ name: 'installPendingDerived', source: 'signals/pending.ts' },
+		{ name: 'CandidateUnsupportedError', source: 'signals/transition-state.ts' },
+		{ name: 'applyDerivedBridge', source: 'signals/graph.ts' },
+		{ name: 'declarationViewFork', source: 'signals/graph.ts' },
+		{ name: 'initializeScopeRetention', source: 'signals/engine.ts' },
 	],
 );
 
@@ -6999,6 +7008,194 @@ export async function run(container) {
 			heldPending: 'true',
 			afterVal: 'second',
 			afterPending: 'false',
+		});
+	});
+
+	it('Phase 5U: sync-only scalar derived$ drops DerivedBinding, Suspense retry, pending derived hooks, and scope adoption while preserving async throws, transitions, and lifecycle freeze/resume', async () => {
+		// 1. Scalar derived$ (using +, multi-statement scalar block, ++, and sequence expressions)
+		//    updates across signal writes and prop-driven redeclarations while dropping async derived,
+		//    Suspense retry, pending transition hooks, and scope adoption.
+		const { retained: scalarRetained, chunk: scalarChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function Card(props) @{
+	const sum$ = derived$(() => count$.get() + props.step);
+	const block$ = derived$(() => {
+		let n = sum$.get();
+		if (n > 5) return ++n;
+		return (count$.get(), n + 10);
+	});
+	<div id="p5u-scalar">
+		<span class="sum">{String(sum$.get()) as string}</span>
+		<span class="block">{String(block$.get()) as string}</span>
+		<button id="p5u-inc" onClick={() => count$.set((v) => v + 1)}>{'inc'}</button>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(Card, { step: 2 }));
+		const initial = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		flushSync(() => container.querySelector('#p5u-inc').click());
+		const afterClick = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		flushSync(() => root.render(Card, { step: 5 }));
+		const afterProp = container.querySelector('.sum').textContent + '|' + container.querySelector('.block').textContent;
+		return { initial, afterClick, afterProp };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(scalarChunk)).toEqual({
+			initial: '3|13',
+			afterClick: '4|14',
+			afterProp: '7|8',
+		});
+		expect(scalarRetained.has('presentScalarView')).toBe(true);
+		expect(scalarRetained.has('promoteDeclarationView')).toBe(true);
+		for (const dropped of [
+			'DerivedBinding',
+			'presentDerivedView',
+			'suspendRootRender',
+			'retainNativeRetryReads',
+			'signalRetryBoundary',
+			'takeSignalRetryVisit',
+			'discardSignalRetryItem',
+			'clearSignalRetryOwners',
+			'installPendingDerived',
+			'CandidateUnsupportedError',
+			'applyDerivedBridge',
+			'declarationViewFork',
+			'initializeScopeRetention',
+			'consumeScopeSeed',
+			'initialScopeSeed',
+			'retainedScopeSeed',
+		]) {
+			expect(scalarRetained.has(dropped), `scalar derived$ should drop ${dropped}`).toBe(false);
+		}
+
+		// 2. Explicit throw inside a derived$ block stays on DerivedBinding and suspends/resumes
+		//    a root render cleanly even without <Suspense>.
+		const { retained: throwRetained, chunk: throwChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const ready$ = signal$(false);
+let release;
+const gate = new Promise((r) => { release = r; });
+function App() @{
+	const val$ = derived$(() => {
+		if (!ready$.get()) throw gate;
+		return 42;
+	});
+	<span id="p5u-throw">{String(val$.get()) as string}</span>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	try {
+		flushSync(() => root.render(App));
+		const whilePending = container.querySelector('#p5u-throw');
+		ready$.set(true);
+		release();
+		await new Promise((r) => setTimeout(r, 40));
+		const afterResume = container.querySelector('#p5u-throw')?.textContent ?? null;
+		return { whilePending: whilePending === null, afterResume };
+	} finally {
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(throwChunk)).toEqual({
+			whilePending: true,
+			afterResume: '42',
+		});
+		expect(throwRetained.has('DerivedBinding')).toBe(true);
+		expect(throwRetained.has('suspendRootRender')).toBe(true);
+
+		// 3. Scalar derived$ created before startTransition activates pending host still installs
+		//    installPendingDerived + applyDerivedBridge and keeps committed DOM during async transition.
+		const { retained: transRetained, chunk: transChunk } = await buildApp(
+			`import { createRoot, flushSync, startTransition } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+function App(props) @{
+	const doubled$ = derived$(() => count$.get() + props.bias);
+	<main><span id="p5u-t">{String(doubled$.get()) as string}</span></main>
+}
+export async function run(container) {
+	let release;
+	const gate = new Promise((r) => { release = r; });
+	const root = createRoot(container);
+	try {
+		// Initial mount creates the scalar derived$ BEFORE startTransition registers pending host.
+		flushSync(() => root.render(App, { bias: 10 }));
+		const before = container.querySelector('#p5u-t').textContent;
+		startTransition(async () => {
+			count$.set((v) => v + 5);
+			await gate;
+		});
+		const during = container.querySelector('#p5u-t').textContent;
+		flushSync(() => count$.set((v) => v + 1));
+		const afterUrgent = container.querySelector('#p5u-t').textContent;
+		release();
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		flushSync(() => {});
+		return {
+			before,
+			during,
+			afterUrgent,
+			settled: container.querySelector('#p5u-t').textContent,
+		};
+	} finally {
+		release?.();
+		root.unmount();
+	}
+}`,
+		);
+		expect(await run(transChunk)).toEqual({
+			before: '11',
+			during: '11',
+			afterUrgent: '12',
+			settled: '17',
+		});
+		expect(transRetained.has('installPendingDerived')).toBe(true);
+		expect(transRetained.has('applyDerivedBridge')).toBe(true);
+
+		// 4. Scalar derived$ with installSignalDocumentLifecycle freezes on persisted pagehide and resumes live updates on pageshow.
+		const { chunk: lifecycleChunk } = await buildApp(
+			`import { installSignalDocumentLifecycle } from 'octane/hydration/streamed-signals';
+import { derived$, runWithSignalOwner, signal$ } from 'octane/signals';
+const count$ = signal$(1);
+const plusOne$ = derived$(() => count$.get() + 1);
+export function run() {
+	const lifecycle = installSignalDocumentLifecycle({
+		document,
+		buildId: 'b1',
+		documentId: 'd1',
+		readIdentity: () => ({ buildId: 'b1', documentId: 'd1' }),
+	});
+	try {
+		const owner = lifecycle.signalOwner;
+		const initial = runWithSignalOwner(owner, () => plusOne$.get());
+		const hide = new Event('pagehide');
+		Object.defineProperty(hide, 'persisted', { value: true });
+		window.dispatchEvent(hide);
+		runWithSignalOwner(owner, () => count$.set(10));
+		const whileFrozen = runWithSignalOwner(owner, () => plusOne$.get());
+		const show = new Event('pageshow');
+		Object.defineProperty(show, 'persisted', { value: true });
+		window.dispatchEvent(show);
+		const afterResume = runWithSignalOwner(owner, () => plusOne$.get());
+		return { initial, whileFrozen, afterResume };
+	} finally {
+		lifecycle.dispose();
+	}
+}`,
+		);
+		expect(await run(lifecycleChunk)).toEqual({
+			initial: 2,
+			whileFrozen: 2,
+			afterResume: 11,
 		});
 	});
 });
