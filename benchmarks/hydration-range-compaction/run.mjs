@@ -88,41 +88,25 @@ async function setupDom() {
 	return dom;
 }
 
-function hydrationMarker(data) {
-	if (data === '[' || data === '[f0' || data === '[f1') {
-		return { kind: 'open', multiplicity: 1 };
-	}
-	if (data === ']') return { kind: 'close', multiplicity: 1 };
-	const match = /^(\[|\])([1-9]\d*)$/.exec(data);
-	if (match === null) return null;
-	const multiplicity = Number(match[2]);
-	if (!Number.isSafeInteger(multiplicity) || multiplicity < 2) return null;
-	return { kind: match[1] === '[' ? 'open' : 'close', multiplicity };
-}
-
-function hydrationMarkers(container) {
+// Hydration protocol version 3 (packages/octane/src/hydration-protocol.ts):
+// every range is one comment pair. An open's data starts with `[` (any kind
+// and payload may follow) and a close is exactly `]`.
+function hydrationRanges(container) {
 	const iterator = document.createNodeIterator(container, NodeFilter.SHOW_COMMENT);
-	const stack = [];
-	let logicalPairs = 0;
-	let physicalPairs = 0;
+	let depth = 0;
+	let pairs = 0;
 	for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
-		const marker = hydrationMarker(node.data);
-		if (marker === null) continue;
-		if (marker.kind === 'open') {
-			stack.push(marker.multiplicity);
-			logicalPairs += marker.multiplicity;
-			physicalPairs++;
-			continue;
-		}
-		const openMultiplicity = stack.pop();
-		if (openMultiplicity !== marker.multiplicity) {
-			throw new Error(
-				`Unbalanced hydration close marker ${node.data}; matching open multiplicity was ${String(openMultiplicity)}.`,
-			);
+		if (node.data.startsWith('[')) {
+			depth++;
+			pairs++;
+		} else if (node.data === ']') {
+			if (depth-- === 0) throw new Error('Unbalanced hydration close marker.');
+		} else if (node.data.startsWith(']')) {
+			throw new Error(`Unknown hydration close marker ${node.data}.`);
 		}
 	}
-	if (stack.length !== 0) throw new Error('Hydration left unclosed marker pairs.');
-	return { logicalPairs, physicalPairs };
+	if (depth !== 0) throw new Error('Hydration left unclosed marker pairs.');
+	return pairs;
 }
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octane-hydration-range-'));
@@ -145,18 +129,15 @@ try {
 		const container = document.createElement('main');
 		document.body.appendChild(container);
 		container.innerHTML = serverHtml.get(depth);
-		const before = hydrationMarkers(container);
+		const before = hydrationRanges(container);
 		const result = client.hydrateCase(container, depth);
-		const after = hydrationMarkers(container);
-		const expectedPairs = depth + 2;
-		if (
-			before.logicalPairs !== expectedPairs ||
-			before.physicalPairs !== expectedPairs ||
-			after.logicalPairs !== expectedPairs ||
-			after.physicalPairs !== before.physicalPairs
-		) {
+		const after = hydrationRanges(container);
+		// A component's returned value renders inside the caller's range, so the
+		// whole wrapper chain shares the one range the root's returned value
+		// opens, at any depth. Hydration must adopt it without adding anchors.
+		if (before !== 1 || after !== before) {
 			throw new Error(
-				`${depth}-wrapper hydration did not retain its server ranges: ` +
+				`${depth}-wrapper hydration did not retain its single server range: ` +
 					JSON.stringify({ before, after }),
 			);
 		}
@@ -188,9 +169,8 @@ try {
 			},
 			meta: {
 				correctness: 'pass',
-				logicalRanges: control.after.logicalPairs,
-				physicalPairsBefore: control.before.physicalPairs,
-				physicalPairsAfter: control.after.physicalPairs,
+				serverRanges: control.before,
+				rangesAfterHydration: control.after,
 				serverLeafAdopted: true,
 				interactionHandled: true,
 				unmountClean: true,
