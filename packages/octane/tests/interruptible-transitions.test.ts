@@ -2670,6 +2670,64 @@ describe('interruptible transitions', () => {
 		expect(
 			Array.from(container.querySelectorAll('#edge-rows li')).map((li) => li.textContent),
 		).toEqual(freshItems.map((item) => `${item.label}:${item.key}`));
+
+		// A later-slice suspension during a full-replace must keep the old rows visible
+		// until the promise resolves, and urgent preemption must roll back to the old rows.
+		let resolveSusp!: (v: string) => void;
+		const suspPromise = new Promise<string>((r) => (resolveSusp = r));
+		let suspControls!: KeyedPrefixEdgeControls;
+		const { container: suspContainer } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			suspendKey: 'new10',
+			expose: (c) => (suspControls = c),
+		});
+		const oldFirstNode = suspContainer.querySelector('ul li')!;
+		suspControls.startItems(freshItems, suspPromise);
+		await waitFor(() => suspContainer.querySelector('span')!.textContent === 'pending');
+		await new Promise<void>((r) => setTimeout(r, 40));
+		expect(suspContainer.querySelectorAll('ul li').length).toBe(16);
+		expect(suspContainer.querySelector('ul li')).toBe(oldFirstNode);
+		expect(suspContainer.querySelector('ul li')!.textContent).toBe('init:old0');
+
+		resolveSusp('ok');
+		await waitFor(
+			() =>
+				suspContainer.querySelector('span')!.textContent === 'idle' &&
+				suspContainer.querySelector('ul li')?.textContent === 'fresh:new0',
+		);
+		expect(suspContainer.querySelectorAll('ul li').length).toBe(16);
+		expect(suspContainer.querySelector('ul li[data-row-key="new10"]')!.textContent).toBe(
+			'fresh:new10:ok',
+		);
+
+		let preemptedFull = false;
+		let pControls!: KeyedPrefixEdgeControls;
+		const { container: pContainer } = mount(KeyedPrefixEdgeApp, {
+			initial,
+			workMs: 2,
+			expose: (c) => (pControls = c),
+			onRender: (key, label) => {
+				if (label === 'fresh' && !preemptedFull && key === 'new3') {
+					preemptedFull = true;
+					postTask(() =>
+						pControls.setUrgentItems!(
+							Array.from({ length: 16 }, (_, i) => ({ key: `old${i}`, label: 'kept' })),
+						),
+					);
+				}
+			},
+		});
+		const pOldFirst = pContainer.querySelector('ul li')!;
+		pControls.startItems(freshItems);
+		await waitFor(
+			() =>
+				pContainer.querySelector('span')!.textContent === 'idle' &&
+				pContainer.querySelector('ul li')?.textContent === 'kept:old0',
+		);
+		expect(preemptedFull).toBe(true);
+		expect(pContainer.querySelectorAll('ul li').length).toBe(16);
+		expect(pContainer.querySelector('ul li')).toBe(pOldFirst);
 	});
 
 	it('yields in O(1) across keyed middle survivor walk and middle inserts while preserving identity and @try routing', async () => {

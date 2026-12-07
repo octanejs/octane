@@ -2201,6 +2201,7 @@ export function reconcileKeyed<T>(
 	if (oldRemain === 0 || slicePhase === KeyedSlicePhase.PURE_INSERT) {
 		let prev: Block | null;
 		let startInsert: number;
+		const precomputedKeys = slicePhase === KeyedSlicePhase.PURE_INSERT ? slice!.newKeys : null;
 		if (slicePhase === KeyedSlicePhase.PURE_INSERT) {
 			prev = slice!.cur;
 			startInsert = slice!.insertIdx;
@@ -2255,13 +2256,17 @@ export function reconcileKeyed<T>(
 				parked.oldRemain = 0;
 				parked.beforeMiddle = beforeMiddle;
 				parked.afterMiddle = afterMiddle;
+				parked.newKeys = precomputedKeys;
 				parked.cur = prev;
 				parked.insertIdx = i;
 				return;
 			}
 			const item = items[i];
-			const key = readListKey(keySource, item, i, normalizeKey);
-			if (observeKey !== undefined) observeKey(i, key);
+			const key =
+				precomputedKeys !== null
+					? precomputedKeys[i]
+					: readListKey(keySource, item, i, normalizeKey);
+			if (precomputedKeys === null && observeKey !== undefined) observeKey(i, key);
 			const block = mountItem(
 				parentBlock,
 				parentNode,
@@ -2392,29 +2397,47 @@ export function reconcileKeyed<T>(
 				state.head = null;
 				state.tail = null;
 				state.size = 0;
-				if (
-					TRANSITION_ROOT_DRIVER &&
-					SLICE_ACTIVE &&
-					!hydrating &&
-					(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM)
-				) {
-					mountItemsSliced(
-						parentBlock,
-						state,
-						items,
-						newKeys,
-						itemBody,
-						singleRoot,
-						ssrMarkerless,
-						false,
-						null,
-						null,
-						null,
-					);
-					return;
-				}
 				let prev: Block | null = null;
 				for (let i = 0; i < newLen; i++) {
+					if (
+						TRANSITION_ROOT_DRIVER &&
+						SLICE_ACTIVE &&
+						!hydrating &&
+						(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
+						(SLICE_YIELDED || (i > 0 && TRANSITION_ROOT_DRIVER.checkYield()))
+					) {
+						const parked = deferKeyedSlice(
+							slice,
+							KeyedSlicePhase.PURE_INSERT,
+							parentBlock,
+							state,
+							items,
+							keySource,
+							itemBody,
+							pure,
+							singleRoot,
+							lite,
+							indexIndependent,
+							ssrMarkerless,
+							normalizeKey,
+							null,
+							0,
+							at,
+							false,
+							null,
+							next,
+							observeKey,
+						);
+						parked.oldLast = null;
+						parked.newEnd = newLen - 1;
+						parked.oldRemain = 0;
+						parked.beforeMiddle = null;
+						parked.afterMiddle = null;
+						parked.newKeys = newKeys;
+						parked.cur = prev;
+						parked.insertIdx = i;
+						return;
+					}
 					const item = items[i];
 					const key = newKeys[i]; // prefixLen === 0, so newKeys spans the full list
 					const block = mountItem(
