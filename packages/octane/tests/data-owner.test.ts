@@ -1824,6 +1824,85 @@ describe('octane/data in a SharedWorker', () => {
 		expect(earlier.heard.some((data) => typeof data === 'string')).toBe(false);
 	});
 
+	it.each([
+		['eviction', 'rejection'],
+		['eviction', 'error reply'],
+		['reactivation', 'rejection'],
+		['reactivation', 'error reply'],
+	])('shares a newer receipt after %s and a late %s', async (replacement, failure) => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+		});
+		const persist = {
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			storage: memoryStorage(),
+			journal: { writes: [setDone], receipt },
+		};
+		const old = Promise.withResolvers<DataReply>();
+		let lookups = 0;
+		const owner = createDataOwner({
+			fence: 'explicit',
+			persist: () => persist,
+			transport: async ({ input }) => {
+				if ((input as { operationId: string }).operationId === 'edit') {
+					if (++lookups === 1) return old.promise;
+					if (lookups > 2) throw new Error('offline');
+				}
+				return { ok: true, value: { applied: true } };
+			},
+		});
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const channel = new MessageChannel();
+					owner.connect(channel.port1);
+					this.port = channel.port2;
+					closers.push(() => (channel.port1.close(), channel.port2.close()));
+				}
+			},
+		);
+		const open = () => {
+			const tab = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [setDone, receipt],
+				persist,
+			});
+			closers.push(() => void tab.dispose());
+			return tab;
+		};
+		await owner.activate('ada');
+		const first = open();
+		const edit = { operationId: 'edit' };
+		void first.read(receipt, edit).refresh();
+		await vi.waitFor(() => expect(lookups).toBe(1));
+		if (replacement === 'eviction') {
+			// Fill the owner's recent receipt history while the oldest lookup is still pending.
+			await Promise.all(
+				Array.from({ length: 256 }, (_, i) =>
+					first.read(receipt, { operationId: String(i) }).refresh(),
+				),
+			);
+		} else {
+			await owner.activate('ada');
+		}
+		const newer = open().read(receipt, edit);
+		await newer.refresh();
+		expect(newer.getSnapshot().value).toEqual({ applied: true });
+
+		if (failure === 'rejection') old.reject(new Error('offline'));
+		else old.resolve({ ok: false, code: 'unavailable' });
+		const later = open().read(receipt, edit);
+		await later.refresh();
+		expect(later.getSnapshot().value).toEqual({ applied: true });
+		expect(lookups).toBe(2);
+	});
+
 	it('does not restore a delayed prior-grant commit into a new same-account grant', async () => {
 		const oldServer = createServer();
 		oldServer.rows[0]!.title = 'old grant';
