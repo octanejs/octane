@@ -1733,11 +1733,11 @@ function deferKeyedPrefix<T>(
 		record,
 		observeKey,
 		() => {
-			if (parentBlock.disposed || nextSlice[1].disposed) return;
+			if (parentBlock.disposed) return;
 			parentBlock.currentRenderMode = resumeMode;
 			parentBlock.currentRenderDeferred = resumeDeferred;
 			const prevBlock = setCurrentBlock(parentBlock);
-			SLICE_RESUME = nextSlice;
+			SLICE_RESUME = nextSlice[1].disposed ? null : nextSlice;
 			try {
 				reconcileKeyed(
 					parentBlock,

@@ -907,7 +907,7 @@ export function journalObjectOnce(obj: object, ownerBlock?: Block | null): void 
 		JOURNAL_BAG,
 		obj,
 		{ ...obj },
-		Array.isArray(obj) ? obj.length : ownerBlock,
+		Array.isArray(obj) ? obj.length : (ownerBlock ?? null),
 	);
 }
 
