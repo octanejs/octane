@@ -815,24 +815,28 @@ export function createDataOwner(options: {
 		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
+		const grant = serving;
 		if (payload.kind === 'write') {
+			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
 			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
+			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
 					const reply = await checkWrite(payload.name, raw);
+					if (serving !== grant) return;
 					const checked = validated.has(reply);
 					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
+					if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
 				},
 				(error) => {
+					if (serving !== grant) return;
 					fail(error);
-					others(from, { t: 'outcome', op, reply: null });
+					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
 				},
 			);
 			return;
 		}
-		const grant = serving;
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
