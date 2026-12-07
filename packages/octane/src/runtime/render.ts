@@ -113,6 +113,8 @@ import {
 	ABORTED_UNMOUNT_ROOT,
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
+	ensureTransitionSuspense,
 	TRANSITION_HOOK_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	schedulePassiveFlush,
@@ -565,7 +567,11 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 		queueMicrotask(() => {
 			if (owner.disposed || owner.generation !== generation || owner.wakeable !== wakeable) return;
 			owner.wakeable = null;
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.retry(owner)) owner.retry();
+			if (
+				!TRANSITION_ROOT_DRIVER ||
+				!(TRANSITION_SUSPENSE_DRIVER ?? ensureTransitionSuspense())?.retry(owner)
+			)
+				owner.retry();
 		});
 	};
 	resumeOnSettle(wakeable, ping);
@@ -1297,10 +1303,7 @@ export function enqueueEffect(
 ): void {
 	const scope = CURRENT_SCOPE!;
 	const prev = scope.hooks?.get(slot) as EffectSlot | undefined;
-	if (phase === INSERTION) {
-		if (prev === undefined) activityInsertionEffectCreated?.(scope.block);
-		else invalidateInsertionReplay(prev);
-	}
+	if (phase === INSERTION && prev !== undefined) invalidateInsertionReplay(prev);
 	const renderVersion = ensureEffectRenderVersion();
 	const firstReach = prev !== undefined && prev.renderVersion !== renderVersion;
 	if (firstReach) {
@@ -1381,6 +1384,7 @@ export function enqueueEffect(
 		if (scope.effectSlots === null) {
 			scope.effectSlots = [slotObj];
 		} else scope.effectSlots.push(slotObj);
+		if (phase === INSERTION) activityInsertionEffectCreated?.(scope.block, slotObj);
 		effect = slotObj;
 	} else {
 		prev.deps = deps;
@@ -1904,6 +1908,52 @@ export function updateDeoptComponent(block: Block, item: any, index: number): bo
 	}
 }
 
+function deferVisibleTry(state: TrySlot, block: Block, source?: Block): void {
+	const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
+	const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
+	TRANSITION_ROOT_DRIVER!.defer(() => {
+		if (state.parentBlock.disposed || state.branch !== 1 || state.tryBlock !== block) return;
+		block.pendingMode = mode;
+		block.pendingDeferred = deferred;
+		renderVisibleTry(state, source);
+	});
+}
+
+function handleVisibleTryThrow(
+	state: TrySlot,
+	block: Block,
+	renderError: unknown,
+	unwindMark: number,
+	capture: OffscreenCapture | null,
+	window: ReturnType<typeof openCaptureWindow> | null,
+	refDetachCheckpoint: number,
+	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
+	journalCheckpoint: number,
+	transaction: RootRenderTransaction | null,
+	opsFrom: number,
+	retiredFrom: number,
+): void {
+	if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, renderError);
+	if (capture !== null || window !== null) {
+		refDetachQueue.splice(refDetachCheckpoint);
+		if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
+		if (window !== null) dropCaptureWindow(window);
+		else discardOffscreenCapture(capture);
+	}
+	if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
+	if (isSuspenseException(renderError)) {
+		if (state.propagateSuspense) throw renderError;
+		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
+	} else {
+		// The catch arm replaces the body, so none of the work its render queued
+		// reaches the page: its bag writes, structure and resources (#2043).
+		// Hints it requested went in when it requested them, as React's do.
+		if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
+			dropRootOps(transaction, opsFrom, retiredFrom);
+		switchToCatch(state, renderError, true);
+	}
+}
+
 /** A visible primary accepts its DOM and captured work as one boundary. */
 export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	const block = state.tryBlock!;
@@ -1922,14 +1972,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 		SLICE_YIELDED &&
 		(WIP_CAPTURE === null || WIP_CAPTURE.sliceable === true)
 	) {
-		const mode = block.pendingMode ?? CURRENT_BLOCK?.currentRenderMode ?? 'transition';
-		const deferred = block.pendingDeferred || (CURRENT_BLOCK?.currentRenderDeferred ?? false);
-		TRANSITION_ROOT_DRIVER.defer(() => {
-			if (state.parentBlock.disposed || state.branch !== 1 || state.tryBlock !== block) return;
-			block.pendingMode = mode;
-			block.pendingDeferred = deferred;
-			renderVisibleTry(state, source);
-		});
+		deferVisibleTry(state, block, source);
 		return;
 	}
 	const unwindMark =
@@ -2004,25 +2047,20 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	}
 	try {
 		if (didThrow) {
-			if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, renderError);
-			if (capture !== null || window !== null) {
-				refDetachQueue.splice(refDetachCheckpoint);
-				if (EFFECT_HOOKS && effectDeps !== null) restoreSubtreeEffectDeps(block, effectDeps);
-				if (window !== null) dropCaptureWindow(window);
-				else discardOffscreenCapture(capture);
-			}
-			if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
-			if (isSuspenseException(renderError)) {
-				if (state.propagateSuspense) throw renderError;
-				handleSuspense(state, renderError.thenable, block, journalCheckpoint);
-			} else {
-				// The catch arm replaces the body, so none of the work its render queued
-				// reaches the page: its bag writes, structure and resources (#2043).
-				// Hints it requested went in when it requested them, as React's do.
-				if (transaction !== null && transaction === ROOT_RENDER_TRANSACTION && !transaction.aborted)
-					dropRootOps(transaction, opsFrom, retiredFrom);
-				switchToCatch(state, renderError, true);
-			}
+			handleVisibleTryThrow(
+				state,
+				block,
+				renderError,
+				unwindMark,
+				capture,
+				window,
+				refDetachCheckpoint,
+				effectDeps,
+				journalCheckpoint,
+				transaction,
+				opsFrom,
+				retiredFrom,
+			);
 		} else if (
 			TRANSITION_ROOT_DRIVER &&
 			unwindMark >= 0 &&
@@ -2048,7 +2086,13 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 			if (capture !== null) spliceOffscreenCapture(capture);
 			// Ready content supersedes the old wakeable. A render that skipped the
 			// batches this boundary holds is still the prior screen and keeps the hold.
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+			if (
+				(state.transitionHeld ||
+					state.transitionTimeoutId !== null ||
+					state.pendingThenable !== null ||
+					HELD_TRANSITIONS.has(state)) &&
+				(!TRANSITION_SUSPENSE_DRIVER || !TRANSITION_SUSPENSE_DRIVER.holdsUnrendered(state))
+			) {
 				releaseHeldTransition(state);
 				state.pendingThenable = null;
 			}
@@ -2144,7 +2188,7 @@ function wrapVisibleTrySlice(
 			finished = true;
 			WIP_CAPTURE = prevCapture;
 			if (capture !== null) spliceOffscreenCapture(capture);
-			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.holdsUnrendered(state)) {
+			if (!TRANSITION_SUSPENSE_DRIVER || !TRANSITION_SUSPENSE_DRIVER.holdsUnrendered(state)) {
 				releaseHeldTransition(state);
 				state.pendingThenable = null;
 			}
@@ -2759,7 +2803,10 @@ export function attemptHiddenReveal(
 		!deferringStagedRevealEffects &&
 		state.hiddenDom !== null
 	) {
-		if (TRANSITION_ROOT_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason))
+		if (
+			TRANSITION_SUSPENSE_DRIVER &&
+			TRANSITION_SUSPENSE_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason)
+		)
 			return true;
 	}
 	const hiddenActivity = findHiddenActivity(effectiveState.tryBlock);
@@ -2838,7 +2885,7 @@ function attemptHiddenRevealInner(
 	if (hiddenAncestor !== null) {
 		return attemptHiddenRevealInner(hiddenAncestor, scheduledMode, reason, hiddenActivity, false);
 	}
-	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.clearDeferredReveal(state);
+	if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.clearDeferredReveal(state);
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		SLICE_YIELDED &&
@@ -2973,7 +3020,8 @@ function attemptHiddenRevealInner(
 		sliceUnwindLength() > unwindMark
 	) {
 		if (CURRENT_BLOCK === null)
-			TRANSITION_ROOT_DRIVER.setPausedReveal({ state, mode: scheduledMode, reason });
+			if (TRANSITION_SUSPENSE_DRIVER)
+				TRANSITION_SUSPENSE_DRIVER.setPausedReveal({ state, mode: scheduledMode, reason });
 		wrapHiddenRevealSlice(
 			state,
 			tryBlock,
@@ -3237,6 +3285,20 @@ export function renderLiteArm(scope: Scope, body: ComponentBody, env: any[] | un
 }
 
 /** Hidden content is its own suspense boundary; visible content still propagates. */
+function snapshotActivityInsertionDeps(
+	effects: Set<EffectSlot>,
+): ReturnType<typeof snapshotSubtreeEffectDeps> {
+	const snapshot: NonNullable<ReturnType<typeof snapshotSubtreeEffectDeps>> = new Map();
+	for (const effect of effects) {
+		snapshot.set(effect, {
+			deps: effect.deps,
+			revision: effect.revision,
+			active: effect.active,
+		});
+	}
+	return snapshot;
+}
+
 export function renderHiddenActivity(
 	state: ActivitySlot,
 	replay = false,
@@ -3266,7 +3328,12 @@ export function renderHiddenActivity(
 	const insertionQueue = (WIP_CAPTURE === null ? effectQueues : WIP_CAPTURE.effects)[INSERTION];
 	const insertionCheckpoint = insertionQueue.length;
 	const insertionDeps =
-		EFFECT_HOOKS && state.hasInsertionEffects ? snapshotSubtreeEffectDeps(block, INSERTION) : null;
+		EFFECT_HOOKS &&
+		ROOT_SUSPENSE &&
+		state.insertionEffects !== null &&
+		state.insertionEffects.size > 0
+			? snapshotActivityInsertionDeps(state.insertionEffects)
+			: null;
 	try {
 		if (!EFFECT_HOOKS || state.pendingInsertions === null) renderBlock(block);
 		else renderWithEffectReconnect(block, WIP_CAPTURE, state.pendingInsertions);
@@ -3355,9 +3422,21 @@ function withholdHiddenActivityInsertions(
 	}
 	if (
 		EFFECT_HOOKS &&
+		state.insertionEffects !== null &&
 		(insertionDeps !== null || state.pendingInsertions !== null || !storePending)
 	) {
-		restoreSubtreeEffectDeps(block, insertionDeps ?? new Map(), INSERTION);
+		for (const effect of state.insertionEffects) {
+			const previous = insertionDeps?.get(effect);
+			if (previous === undefined) {
+				effect.deps = undefined;
+				effect.revision = 0;
+				effect.active = false;
+			} else {
+				effect.deps = previous.deps;
+				effect.revision = previous.revision;
+				effect.active = previous.active;
+			}
+		}
 	}
 	if (rolledBack !== null) forgetEffectReconnectQueued(rolledBack, INSERTION, insertionQueue);
 }

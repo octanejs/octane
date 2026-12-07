@@ -56,6 +56,7 @@ import type {
 import {
 	REF_ATTACH_DRIVER,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
 	SCHEDULED_VISIBILITY_DRIVER,
@@ -1649,8 +1650,8 @@ function tryBlockCore(
 			!supersedesInputs &&
 			!syncFlush &&
 			CURRENT_BLOCK?.currentRenderMode !== 'transition' &&
-			TRANSITION_ROOT_DRIVER &&
-			TRANSITION_ROOT_DRIVER.hasDeferredReveal(s)
+			TRANSITION_SUSPENSE_DRIVER &&
+			TRANSITION_SUSPENSE_DRIVER.hasDeferredReveal(s)
 		) {
 			refreshPendingBody(s);
 		} else {
@@ -2503,7 +2504,7 @@ export function releaseHeldTransition(state: TrySlot): void {
 		tickTransitionCount(-1);
 		// An urgent supersede, error or unmount ends this boundary's hold. Its
 		// transition work stays queued, and renders again without it.
-		if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.retry(state);
+		if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.retry(state);
 	}
 	// This boundary stopped holding without a normal reveal (urgent supersede): drop it
 	// from the entangled group so siblings staged behind it aren't left waiting.
@@ -2915,7 +2916,7 @@ function swapToPendingFallback(state: TrySlot): void {
 	// boundary: the held transition renders next, so the shell commits the new
 	// values around the opted-in fallback, and the hidden primary retries
 	// against the data in flight. isPending stays raised until it reveals.
-	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.unsuspend(state);
+	if (TRANSITION_SUSPENSE_DRIVER) TRANSITION_SUSPENSE_DRIVER.unsuspend(state);
 	hideTryContentAndMountPending(state);
 }
 
@@ -3312,10 +3313,10 @@ function flushStagedReveals(group: TrySlot[]): void {
 	// the batches' Blocks re-render at transition priority and reach every held
 	// boundary in one flush. A boundary the timeout already hid keeps the
 	// hidden-retry path instead.
-	if (TRANSITION_ROOT_DRIVER) {
+	if (TRANSITION_SUSPENSE_DRIVER) {
 		let retried = false;
 		for (const state of group)
-			if (state.hiddenDom === null && TRANSITION_ROOT_DRIVER.retry(state)) retried = true;
+			if (state.hiddenDom === null && TRANSITION_SUSPENSE_DRIVER.retry(state)) retried = true;
 		if (retried) {
 			for (const state of group) STAGED_REVEALS.delete(state);
 			flush();
@@ -3392,10 +3393,10 @@ export function attachResume(state: TrySlot, thenable: TrackedThenable<any>): vo
 			// fallback timeout. Behind a fallback the holds no longer suspend, and the
 			// hidden primary reveals only once its fresher thenable settles.
 			if (
-				TRANSITION_ROOT_DRIVER &&
+				TRANSITION_SUSPENSE_DRIVER &&
 				state.hiddenDom === null &&
 				HELD_TRANSITIONS.has(state) &&
-				TRANSITION_ROOT_DRIVER.retry(state)
+				TRANSITION_SUSPENSE_DRIVER.retry(state)
 			)
 				flush();
 			return;

@@ -1,4 +1,12 @@
-import { Activity, use, useState, useEffect, useLayoutEffect, useInsertionEffect } from 'octane';
+import {
+	Activity,
+	memo,
+	use,
+	useState,
+	useEffect,
+	useLayoutEffect,
+	useInsertionEffect,
+} from 'octane';
 
 // Child logs render + effect mount/unmount, exposes its setState so the test can
 // bump state, and renders its count so state preservation is observable.
@@ -227,5 +235,33 @@ export function OrderActivity(props) @{
 		<Activity mode={props.mode}>
 			<OrderParent log={props.log} />
 		</Activity>
+	</div>
+}
+
+function InsertionRows(props) @{
+	useInsertionEffect(() => {
+		props.log(`ins:${props.query}`);
+		return () => props.log(`ins-clean:${props.query}`);
+	}, [props.query]);
+	if (props.promise) use(props.promise);
+	@for (const id of props.items; key id) {
+		<li class="ins-row">{`${props.query}:${id}`}</li>
+	}
+}
+const MemoInsertionRows = memo(InsertionRows);
+
+export function HiddenBailAndInsertActivity(props) @{
+	<div id="host">
+		<span id="urgent-out">{props.urgent as string}</span>
+		<ul id="ins-rows">
+			<Activity mode="hidden">
+				<MemoInsertionRows
+					query={props.query}
+					items={props.items}
+					promise={props.promise}
+					log={props.log}
+				/>
+			</Activity>
+		</ul>
 	</div>
 }

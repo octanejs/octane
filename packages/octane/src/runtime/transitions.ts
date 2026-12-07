@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
@@ -154,10 +155,6 @@ export interface TransitionRootDriver {
 	armFalls: typeof armTransitionFalls;
 	settleFalls: typeof settleTransitionFalls;
 	drop: typeof dropTransitionRender;
-	retry: typeof retryTransitionHolder;
-	unsuspend: typeof unsuspendTransitionHolder;
-	holdsUnrendered: typeof holdsUnrenderedTransition;
-	wake: typeof wakeHeldTransitions;
 	discard: typeof discardHeldRoot;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
 	drainYielded: boolean;
@@ -177,6 +174,14 @@ export interface TransitionRootDriver {
 	preempt: typeof preemptPausedTransition;
 	preemptQueued: typeof preemptQueuedPausedTransitions;
 	preemptAll: typeof preemptAllPausedTransitions;
+}
+
+/** Suspense-only transition holds and deferred hidden reveals (dropped without ROOT_SUSPENSE). */
+export interface TransitionSuspenseDriver {
+	retry: typeof retryTransitionHolder;
+	unsuspend: typeof unsuspendTransitionHolder;
+	holdsUnrendered: typeof holdsUnrenderedTransition;
+	wake: typeof wakeHeldTransitions;
 	setPausedReveal: typeof setPendingPausedReveal;
 	hasDeferredReveal: typeof hasDeferredHiddenReveal;
 	takeDeferredReveal: typeof takeDeferredHiddenReveal;
@@ -855,7 +860,7 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 /** A replaced or unmounted root abandons what it held. */
 export function discardHeldRoot(owner: RootRenderOwner): void {
 	preemptPausedTransition(owner, false);
-	if (TRANSITION_HOLDERS?.has(owner) !== true) return;
+	if (!ROOT_SUSPENSE || TRANSITION_HOLDERS?.has(owner) !== true) return;
 	tickTransitionCount(-1);
 	releaseTransitionHookHolder(owner, false);
 }
@@ -1607,10 +1612,10 @@ export function finishTransitionSlice(
 	hadUncaught: boolean,
 ): boolean {
 	const yielded = SLICE_YIELDED;
-	const requeueReveal = PENDING_PAUSED_REVEAL;
+	const requeueReveal = ROOT_SUSPENSE ? PENDING_PAUSED_REVEAL : null;
 	const bailedBlocks = SLICE_BAILED_BLOCKS;
 	const contextMutated = EPOCH_CELL.value !== sliceStartCtxEpoch;
-	PENDING_PAUSED_REVEAL = null;
+	if (ROOT_SUSPENSE) PENDING_PAUSED_REVEAL = null;
 	SLICE_BAILED_BLOCKS = null;
 	setSliceState(false, false);
 	if (
@@ -1666,7 +1671,7 @@ function rollbackPausedTx(
 function requeuePausedOrigin(paused: PausedTransition, intoActiveDrain: boolean): void {
 	const origin = paused.origin;
 	if (origin.disposed) return;
-	if (paused.requeueReveal !== null) {
+	if (ROOT_SUSPENSE && paused.requeueReveal !== null) {
 		(DEFERRED_HIDDEN_REVEALS ??= new WeakMap()).set(
 			paused.requeueReveal.state,
 			paused.requeueReveal,

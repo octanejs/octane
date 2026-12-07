@@ -119,6 +119,7 @@ import {
 	TRANSITION_TASK_FACTORY,
 	setTransitionTaskDriver,
 	TRANSITION_ROOT_DRIVER,
+	TRANSITION_SUSPENSE_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	HOSTED_REF_DRIVER,
 	RENDERER_REGION_OWNER_COUNT,
@@ -2404,6 +2405,7 @@ export function scheduleTransitionTask(): void {
 		TRANSITION_TASK_ACTIVE = true;
 		try {
 			if (
+				ROOT_SUSPENSE &&
 				TRANSITION_ROOT_DRIVER &&
 				(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
 			)
@@ -2435,6 +2437,7 @@ export function adoptTransitionQueue(drain?: boolean): void {
 	}
 	// Woken holds retry in a task of their own, after this drain's commit.
 	if (
+		ROOT_SUSPENSE &&
 		TRANSITION_ROOT_DRIVER &&
 		(WOKEN_TRANSITION_HOLDERS || RETRIED_TRANSITION_BATCHES || RETRIED_ROOT_REQUESTS)
 	)
@@ -2921,11 +2924,11 @@ function drainQueue(): { err: any } | null {
 			if (ROOT_SUSPENSE && hiddenTry !== null) {
 				let revealMode: 'urgent' | 'transition' | undefined = block.pendingMode ?? 'urgent';
 				let revealReason: 'update' | 'parent' | 'retry' = 'update';
-				if (TRANSITION_ROOT_DRIVER) {
+				if (TRANSITION_SUSPENSE_DRIVER) {
 					const deferred =
 						block.pendingMode === 'transition'
-							? TRANSITION_ROOT_DRIVER.takeDeferredReveal(hiddenTry)
-							: (TRANSITION_ROOT_DRIVER.clearDeferredReveal(hiddenTry), undefined);
+							? TRANSITION_SUSPENSE_DRIVER.takeDeferredReveal(hiddenTry)
+							: (TRANSITION_SUSPENSE_DRIVER.clearDeferredReveal(hiddenTry), undefined);
 					if (deferred !== undefined) {
 						revealMode = deferred.mode;
 						revealReason = deferred.reason;
@@ -3164,7 +3167,7 @@ function drainQueueWithFocus(snapshots: FocusSelectionBatch): { err: any } | nul
 		return drainQueue();
 	} finally {
 		try {
-			restoreFocusedMovements();
+			if (renderingFocusMoves !== null) restoreFocusedMovements();
 		} finally {
 			renderingFocusMoves = previousMoves;
 			renderingFocus = previous;
@@ -3506,7 +3509,7 @@ function commitHeldRootRenders(held: RootRenderTransaction[], layout: DeferredLa
 		commitRootRenders();
 	} finally {
 		try {
-			restoreFocusedMovements();
+			if (renderingFocusMoves !== null) restoreFocusedMovements();
 		} finally {
 			renderingFocusMoves = previousMoves;
 			renderingFocus = previous;
@@ -5296,6 +5299,23 @@ export function __useCommittedState<T>(
 }
 
 /** Both tuple forms consume the same resolved cell without a second hook lookup. */
+function recordRefStateUpdate<T>(
+	cell: StateSlot<T>,
+	block: Block,
+	computed: T,
+	slot: HookSlot,
+): void {
+	const updates = (refStateUpdates ??= new Map());
+	const state = cell as StateSlot<unknown>;
+	if (!updates.has(state)) {
+		const update: RefStateUpdate = { block, previous: cell.value };
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			update.profileSlot = slot;
+		updates.set(state, update);
+	}
+	cell.value = computed;
+}
+
 export function readStateHook<T>(
 	initial: T | (() => T) | undefined,
 	slot: HookSlot | undefined,
@@ -5361,15 +5381,7 @@ export function readStateHook<T>(
 					if (Object.is(computed, cell.value)) return;
 					if (batch === null) {
 						if (collectingRefStateUpdates && REF_CALLBACK_DEPTH > 0) {
-							const updates = (refStateUpdates ??= new Map());
-							const state = cell as StateSlot<unknown>;
-							if (!updates.has(state)) {
-								const update: RefStateUpdate = { block, previous: cell.value };
-								if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-									update.profileSlot = slot;
-								updates.set(state, update);
-							}
-							cell.value = computed;
+							recordRefStateUpdate(cell, block, computed, slot);
 							return;
 						}
 						if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);
@@ -5381,7 +5393,7 @@ export function readStateHook<T>(
 						)
 							__profileSchedule(block, 'state', slot);
 						scheduleRender(block);
-						if (TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
+						if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
 							markRootUpdated(block);
 						return;
 					}
@@ -5849,6 +5861,23 @@ export function endDetachedBoundaryRender(frame: RootRenderFrame | null): void {
 	}
 }
 
+function failSyncTransition(
+	err: unknown,
+	actionBatch: TransitionActionBatch,
+	submitRec: SubmitDispatchRec | null,
+	hook?: TransitionHookSlot,
+): void {
+	tickTransitionCount(-1);
+	if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
+	// Don't strand resets queued before the throw — they'd fire on an unrelated
+	// later transition's settle otherwise. (flushFormResets self-guards if an
+	// outer transition window is still open.)
+	if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
+	actionBatch.workComplete = true;
+	finishTransitionHookBatch(actionBatch);
+	reportTransitionError(err, hook);
+}
+
 export function runTransition(fn: () => void | Promise<unknown>, hook?: TransitionHookSlot): void {
 	// Install the optional off-screen swap graph before any listener or user
 	// update can observe transition priority.
@@ -5897,15 +5926,7 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 			TRANSITION_DEPTH--;
 		}
 	} catch (err) {
-		tickTransitionCount(-1);
-		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
-		// Don't strand resets queued before the throw — they'd fire on an unrelated
-		// later transition's settle otherwise. (flushFormResets self-guards if an
-		// outer transition window is still open.)
-		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
-		actionBatch.workComplete = true;
-		finishTransitionHookBatch(actionBatch);
-		reportTransitionError(err, hook);
+		failSyncTransition(err, actionBatch, submitRec, hook);
 		return;
 	}
 	if (result != null && typeof (result as { then?: unknown }).then === 'function') {
