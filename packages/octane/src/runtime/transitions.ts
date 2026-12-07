@@ -901,6 +901,7 @@ interface PausedTransition {
 let PAUSED_TRANSITIONS: Map<RootRenderOwner, PausedTransition> | null = null;
 let DEFERRED_HIDDEN_REVEALS: WeakMap<TrySlot, PendingHiddenReveal> | null = null;
 let PENDING_PAUSED_REVEAL: PendingHiddenReveal | null = null;
+let SLICE_TASK_TARGETS: WeakMap<() => void, SliceTaskTarget> | null = null;
 const PAUSED_ARMED_FALLS: typeof ARMED_TRANSITION_FALLS = [];
 let DISJOINT_URGENT_OWNER: RootRenderOwner | null = null;
 
@@ -1309,7 +1310,6 @@ export function checkSliceYield(): boolean {
 }
 
 let SLICE_DISCARDS: WeakMap<() => void, (suspense: boolean) => void> | null = null;
-let SLICE_TASK_TARGETS: WeakMap<() => void, SliceTaskTarget> | null = null;
 
 function discardSliceTasks(tasks: SliceTask[], from: number, suspense: boolean): void {
 	if (SLICE_DISCARDS !== null) {
