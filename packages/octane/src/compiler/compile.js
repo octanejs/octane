@@ -92,7 +92,11 @@ import {
 	SETUP_PURE_GLOBAL_CALLEES,
 	SETUP_PURE_NAMESPACE_MEMBERS,
 } from './ambient-globals.js';
-import { compileValdi, VALDI_COMPILER_RUNTIME_IMPORTS } from './compile-valdi.js';
+import {
+	compileValdi,
+	routeValdiSignalImports,
+	VALDI_COMPILER_RUNTIME_IMPORTS,
+} from './compile-valdi.js';
 import { prepareWebTypeScript } from './typescript-output.js';
 import {
 	ARM_BREAK_MESSAGE,
@@ -140,6 +144,7 @@ import {
 	assertNativeReadDiagnostics,
 	assertNativeReadOptions,
 	nativeReadOptions,
+	rendererSupportsSignals,
 } from './native-read-diagnostics.js';
 import {
 	captureNativeReadWitness,
@@ -12667,7 +12672,10 @@ function compileAuthored(source, filename, options, bundlerMetadata, analyzed = 
 				: isKnownTextChildExpression,
 		),
 		cleanFilename,
-		{ hmr: mode === 'client' && Boolean(options?.hmr) },
+		{
+			hmr: mode === 'client' && Boolean(options?.hmr),
+			valdi: options?.renderer?.target === 'valdi',
+		},
 	);
 	if (bundlerMetadata !== null) bundlerMetadata.hydrateAst = signalAst;
 	const memoizedAst = strongModeEnabled
@@ -12776,6 +12784,9 @@ function compileInternal(
 						__hydratePrepared: true,
 						__rendererBoundariesLowered: true,
 						__valdiAbiGuard: abiGuard,
+						__valdiSignalsModule: rendererSupportsSignals(renderer)
+							? renderer.signalsModule
+							: undefined,
 						__hookRuntimeModules: [...(options.__hookRuntimeModules ?? []), renderer.module],
 						__runtimeImportRoutes: [
 							...(options.__runtimeImportRoutes ?? []),
@@ -13256,7 +13267,8 @@ function compileInternal(
 		opaqueSignalHandles:
 			options?.opaqueSignalHandles === true || options?.__signalModuleImport === true,
 		nativeModuleStyles: options?.nativeReads === true && hasModuleStyleMaps(ast.body),
-		domRuntime: domSignalTarget(options),
+		valdiSignals: options?.__valdiSignalsModule !== undefined,
+		domRuntime: options?.__valdiSignalsModule === undefined && domSignalTarget(options),
 		// A split Hydrate query module is invoked as the existing server-rendered
 		// boundary body. Its sole component child must therefore keep the server's
 		// own component marker pair instead of borrowing the Hydrate block range.
@@ -14776,6 +14788,7 @@ function compileInternal(
 	const signalBindingNodes = [];
 	if (
 		ctx.signalBindingsUsed &&
+		options?.__valdiSignalsModule === undefined &&
 		(ctx.signalBindingsEager || ctx.universalModule) &&
 		!doesRendererWork(ctx)
 	) {
@@ -14800,7 +14813,7 @@ function compileInternal(
 				moduleOrigin,
 			),
 		);
-	} else if (ctx.signalBindingsUsed) {
+	} else if (ctx.signalBindingsUsed && options?.__valdiSignalsModule === undefined) {
 		ctx.runtimeNeeded.add('enableSignalBindings');
 		signalBindingNodes.push(
 			inheritOriginLoc(
@@ -14880,7 +14893,10 @@ function compileInternal(
 		end: ast.end,
 		loc: ast.loc ?? moduleOrigin?.loc,
 	};
-	const printed = printNodeWithMap(program, ctx);
+	const printed = printNodeWithMap(
+		routeValdiSignalImports(program, options?.__valdiSignalsModule),
+		ctx,
+	);
 
 	/** @type {{ code: string, map: any, diagnostics: any, inspect?: any, streamedSignals?: true, __universalSourceMapComposed?: boolean }} */
 	const result = {
@@ -30250,7 +30266,7 @@ function nativeReadActivationNodes(ctx, origin) {
 	// after parameter evaluation inside a syntactically recognized component.
 	// Binding-only activation modules use their selected native adapters, not
 	// this renderer driver.
-	if (!ctx.nativeReads || !doesRendererWork(ctx)) return [];
+	if (ctx.valdiSignals || !ctx.nativeReads || !doesRendererWork(ctx)) return [];
 	return [
 		inheritOriginLoc(
 			b.stmt(b.call(requireRuntimeForContext(ctx, 'enableNativeReadCollection'), b.literal(1))),

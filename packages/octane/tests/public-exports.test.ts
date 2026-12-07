@@ -110,6 +110,7 @@ describe('published package export contract', () => {
 			['./data/server', './dist/cjs/data/server.cjs'],
 			['./signals', './dist/cjs/signals/index.cjs'],
 			['./signals/core', './dist/cjs/signals/core.cjs'],
+			['./signals/renderer', './dist/cjs/signals/renderer.cjs'],
 			['./signals/client', './dist/cjs/signals/client.cjs'],
 			['./signals/server', './dist/cjs/signals/server.cjs'],
 			['./signals/universal', './dist/cjs/signals/universal.cjs'],

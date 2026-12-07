@@ -38,6 +38,7 @@ export type OctaneRendererRegistryEntry =
 			firstScreenEvents?: readonly string[];
 			/** Optional cold module that owns compiler-emitted thread-function helpers. */
 			threadFunctionsModule?: string;
+			signalsModule?: string;
 			validation?: OctaneRendererValidationOptions;
 	  };
 
@@ -68,6 +69,7 @@ export interface OctaneResolvedRendererEntry {
 	readonly capabilities: readonly string[];
 	readonly firstScreenEvents?: readonly string[];
 	readonly threadFunctionsModule?: string;
+	readonly signalsModule?: string;
 	readonly validation?: Readonly<OctaneRendererValidationOptions>;
 }
 
