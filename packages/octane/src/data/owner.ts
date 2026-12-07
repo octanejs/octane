@@ -86,9 +86,38 @@ import { jsonExact } from './codec.js';
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
 	postMessage(message: unknown): void;
-	addEventListener(type: 'message', listener: (event: { readonly data: unknown }) => void): void;
+	addEventListener(type: 'message', listener: PortListener): void;
 	start?(): void;
 	close?(): void;
+}
+
+type PortListener = (event: { readonly data: unknown }) => void;
+
+/** Each admission belongs to one lifetime of the account, even if its recorded generation is reused. */
+interface Grant {
+	readonly account: string | null;
+	readonly ready: Promise<number>;
+}
+
+/** Pending work holds this record so disconnect can clear its reference to the port. */
+interface Connection {
+	port: OwnerPort | null;
+	receive: PortListener | null;
+	retry: PortListener | 'start' | null;
+	greeted: boolean;
+	/** Fenced ports handle one message per microtask, in order, after the account check. */
+	joined: Promise<void> | null;
+	pending: (ToOwner | null)[] | null;
+	next: number;
+	/** The grant for queued changes after close and for a silent tab that speaks again. */
+	grant: Grant | null;
+	/** An explicit account check can keep a matching read in flight until admission. */
+	checking: string | undefined;
+}
+
+// Even if the host keeps a closed port, its listener must release the owner.
+function listenerFor(connection: Connection): PortListener {
+	return (event) => connection.receive?.(event);
 }
 
 /** What a replica sends its owner. */
@@ -235,19 +264,26 @@ type ToReplica =
 export interface DataOwner {
 	/** Serve a replica connected through `port`. */
 	connect(port: OwnerPort): void;
+	/** Permanently release a closed port and its share of pending reads and feeds. */
+	disconnect(port: OwnerPort): void;
 	/** In explicit-fence mode, activate or revoke an account from trusted host code. */
 	activate(account: string | null): Promise<void>;
 }
 
 /** One request the owner made, shared by every replica that asked for it while it ran. */
 interface Asking {
+	readonly key: string;
 	/** When it started. */
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
-	readonly waiting: Array<readonly [OwnerPort, number]>;
+	waiting: Array<readonly [Connection, number]>;
+	/** A waiter disconnected. A queued peer can still take its place. */
+	departed: boolean;
+	/** A sent receipt stays with the owner if a waiter disconnects. */
+	receipt: 'queued' | 'sent' | null;
 	/** Whether a tab that asked saves the read's value. */
 	keep: boolean;
-	/** Aborts the transport once no replica waits. */
+	/** Aborts the transport when neither the replicas nor the owner need it. */
 	readonly abort: AbortController;
 	/** The newest preview sent, for a replica that joins after it. */
 	preview: { readonly value: unknown; readonly validated: boolean } | null;
@@ -256,9 +292,38 @@ interface Asking {
 }
 
 interface Upstream {
-	readonly members: Map<OwnerPort, number>;
+	readonly key: string;
+	readonly members: Map<Connection, number>;
 	readonly abort: AbortController;
 	cursor: string | null;
+}
+
+function readKey(request: DataRequest, key: string): string {
+	return `${request.kind}\n${key}`;
+}
+
+interface Interests {
+	/** Only the last joinable request matters. Once the queue passes it, no request remains. */
+	readonly latest: Map<string, number>;
+	/** Reuse the encoded inputs when dispatching the indexed messages. */
+	readonly keys: string[];
+}
+
+function indexInterest(index: Interests, message: ToOwner, at: number): void {
+	if (message.t === 'listen') {
+		const key = entryKey(message.request.name, message.request.params);
+		index.keys[at] = key;
+		index.latest.set(`listen\n${key}`, at);
+	} else if (
+		message.t === 'request' &&
+		message.request.kind !== 'write' &&
+		(message.receipt || !message.fresh)
+	) {
+		const key = entryKey(message.request.name, message.request.input);
+		index.keys[at] = key;
+		const read = readKey(message.request, key);
+		index.latest.set(message.receipt ? `receipt\n${read}` : read, at);
+	}
 }
 
 /**
@@ -432,7 +497,22 @@ export function createDataOwner(options: {
 	};
 	/** The replicas of the signed-in account. A replica of a retired one is never served again. */
 	const replicas = new Set<OwnerPort>();
-	/** Reads in flight, by wire key, so equal reads share one request. */
+	const connections = new WeakMap<OwnerPort, Connection>();
+	// Peers with requests waiting for their turn after the account check.
+	const joining = new Map<Connection, Interests | null>();
+	let deferred = false;
+	// An adapter may report closure from inside postMessage. Only that delivery can be ignored.
+	function sendTo(port: OwnerPort | null, message: ToReplica | string): void {
+		if (!port) return;
+		const connection = connections.get(port);
+		if (!connection?.port) return;
+		try {
+			port.postMessage(message);
+		} catch (error) {
+			if (connection.port) throw error;
+		}
+	}
+	/** The newest read in flight for each key. Only it can publish a value to the other tabs. */
 	const reading = new Map<string, Promise<DataReply>>();
 	const upstreams = new Map<string, Upstream>();
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
@@ -440,8 +520,8 @@ export function createDataOwner(options: {
 	const flying = new Set<Asking>();
 	/** When the last read started: each starts later than every read before it, so they have an order. */
 	let lastStart = 0;
-	/** The newest read started for each wire key: only its value is told to the others. */
-	const newest = new Map<string, Promise<DataReply>>();
+	/** A receipt can be joined before dispatch, but cannot yet replace a live read. */
+	const reserved = new Map<string, { latest: Promise<DataReply> }>();
 	/** Receipts looked up, by wire key, so every tab settles a write by the same answer. */
 	const receipts = new Map<string, Promise<DataReply>>();
 
@@ -456,7 +536,8 @@ export function createDataOwner(options: {
 	const sender = (message: ToReplica, proven = false) => {
 		let text: string | false | undefined;
 		return (port: OwnerPort) =>
-			port.postMessage(
+			sendTo(
+				port,
 				(readsText.has(port) &&
 					(text ??=
 						(proven || known(message) || jsonExact(message, new Set())) &&
@@ -464,19 +545,36 @@ export function createDataOwner(options: {
 					message,
 			);
 	};
-	const others = (from: OwnerPort, message: ToReplica) => {
+	const others = (from: OwnerPort | null, message: ToReplica) => {
 		const send = sender(message);
 		for (const port of replicas) if (port !== from) send(port);
 	};
 	/** Answer a replica, unless its account was retired since it asked. */
-	const post = (port: OwnerPort, message: ToReplica) => {
-		if (replicas.has(port)) sender(message)(port);
+	const post = (port: OwnerPort | null, message: ToReplica) => {
+		if (port && replicas.has(port)) sender(message)(port);
 	};
 
 	/** The contracts of the first build served; a tab of another build is refused. */
 	let identity: string | undefined;
 	const refused = new WeakSet<OwnerPort>();
-	const refuse = (port: OwnerPort) => (refused.add(port), port.postMessage(REFUSED));
+	const refuse = (connection: Connection) => {
+		if (!connection.port) return;
+		refused.add(connection.port);
+		sendTo(connection.port, REFUSED);
+	};
+	function register(connection: Connection): void {
+		connection.grant = serving;
+		if (!connection.port) return;
+		replicas.add(connection.port);
+		watch(connection.port);
+		try {
+			sendTo(connection.port, { t: 'live' });
+		} catch (error) {
+			if (!fence) throw error;
+			// Report a failed reply without rejecting admission and stranding the queue.
+			void Promise.reject(error);
+		}
+	}
 	/** When each replica was last heard from; one silent too long has gone, and is dropped. */
 	const heard = new Map<OwnerPort, number>();
 	let sweeping: unknown;
@@ -484,46 +582,79 @@ export function createDataOwner(options: {
 		heard.set(port, hostDateNow());
 		sweeping ??= setHostTimeout(sweep, HEARTBEAT_MS);
 	}
-	/**
-	 * Tabs dropped while silent, by the generation they were served under. A
-	 * frozen or throttled tab may speak again: under that generation it is
-	 * served again, and under any other it is told its account was retired.
-	 */
-	const dropped = new WeakMap<OwnerPort, number>();
 	function disconnect(port: OwnerPort): void {
+		const connection = connections.get(port);
+		if (!connection?.port) return;
+		// Explicit retirement already has a turn that releases this replica.
+		const retiring =
+			fence === 'explicit' && connection.pending?.some((item) => item?.t === 'retire');
+		detach(connection, !!retiring);
+	}
+	function detach(connection: Connection, ordered: boolean): void {
+		const port = connection.port!;
+		connection.port = null;
+		connection.receive = null;
+		connection.retry = null;
+		forget(port);
+		// An admitted replica can still join existing work before its ordered release.
+		// A closed replica waiting for its account check must hold nothing open.
+		if (!ordered || !connection.grant) finishJoining(connection);
+
+		// A replica releases its memberships in queue order. Host loss
+		// releases them now, except for cancellations that already have a turn.
+		const queue = connection.pending;
+		let cancels: Set<number> | undefined;
+		let unlistens: Set<number> | undefined;
+		if (queue) {
+			let end = connection.next;
+			for (let i = connection.next; i < queue.length; i++) {
+				const message = queue[i];
+				if (!ordered && message?.t === 'cancel') (cancels ??= new Set()).add(message.id);
+				if (!ordered && message?.t === 'unlisten') (unlistens ??= new Set()).add(message.id);
+				if (message && keepAfterClose(message, ordered)) end = i + 1;
+				else queue[i] = null;
+			}
+			queue.length = end;
+		}
+		if (!ordered) {
+			cancel(connection, undefined, cancels);
+			removeFeeds(connection, false, undefined, unlistens);
+		}
+	}
+	function forget(port: OwnerPort): void {
 		replicas.delete(port);
 		heard.delete(port);
-		dropped.delete(port);
-		for (const upstream of upstreams.values()) {
-			const id = upstream.members.get(port);
-			if (id !== undefined) unsubscribe(port, id);
-		}
 		if (heard.size === 0) {
 			clearHostTimeout(sweeping);
 			sweeping = undefined;
 		}
+	}
+	function release(connection: Connection): void {
+		if (connection.port) forget(connection.port);
+		cancel(connection);
+		removeFeeds(connection, true);
 	}
 	function sweep(): void {
 		sweeping = undefined;
 		for (const [port, at] of heard) {
 			if (replicas.has(port) && hostDateNow() - at <= HEARTBEAT_MS * 3) continue;
 			heard.delete(port);
-			if (replicas.delete(port)) dropped.set(port, generation);
+			replicas.delete(port);
 			// Its writes keep going; what it listened to stops, and connects again if it wakes.
+			const connection = connections.get(port)!;
 			for (const upstream of upstreams.values()) {
-				const id = upstream.members.get(port);
+				const id = upstream.members.get(connection);
 				if (id === undefined) continue;
-				unsubscribe(port, id);
-				port.postMessage({ t: 'end', id } satisfies ToReplica);
+				upstream.members.delete(connection);
+				stopFeedIfUnused(upstream, true);
+				sendTo(port, { t: 'end', id } satisfies ToReplica);
 			}
 		}
 		if (heard.size > 0) sweeping = setHostTimeout(sweep, HEARTBEAT_MS);
 	}
 
 	/** The account being served, once its generation is recorded; `null` once retired. */
-	let serving: { readonly account: string | null; readonly ready: Promise<number> } | null = fence
-		? null
-		: { account: null, ready: Promise.resolve(0) };
+	let serving: Grant | null = fence ? null : { account: null, ready: Promise.resolve(0) };
 	/** The generation this owner serves, and the newest any owner has announced. */
 	let generation = 0;
 	let announced = 0;
@@ -572,11 +703,14 @@ export function createDataOwner(options: {
 		}
 		return persistence;
 	}
-	function persist(port: OwnerPort, { id, op, args }: Extract<ToOwner, { t: 'persist' }>): void {
+	function persist(
+		connection: Connection,
+		{ id, op, args }: Extract<ToOwner, { t: 'persist' }>,
+	): void {
 		const answer = (value: unknown, validated = false) => {
 			if (id)
 				post(
-					port,
+					connection.port,
 					validated ? { t: 'persisted', id, value, validated } : { t: 'persisted', id, value },
 				);
 		};
@@ -646,6 +780,8 @@ export function createDataOwner(options: {
 		kept.clear();
 		shown.clear();
 		journaled.clear();
+		// Release pending receipts whose last waiter disconnected.
+		deferred ||= receipts.size > 0;
 		receipts.clear();
 		recovering = false;
 		serving = null;
@@ -653,10 +789,11 @@ export function createDataOwner(options: {
 		for (const upstream of upstreams.values()) upstream.abort.abort();
 		upstreams.clear();
 		reading.clear();
-		newest.clear();
-		for (const port of replicas) port.postMessage(RETIRED);
+		reserved.clear();
+		checkDeferred();
+		for (const port of replicas) sendTo(port, RETIRED);
 		replicas.clear();
-		for (const port of heard.keys()) disconnect(port);
+		for (const port of heard.keys()) release(connections.get(port)!);
 		return clearing;
 	}
 
@@ -674,13 +811,19 @@ export function createDataOwner(options: {
 	}
 
 	/** Explicit replicas can only join a grant already activated by trusted owner code. */
-	async function admit(port: OwnerPort, account: string): Promise<void> {
+	async function admit(connection: Connection, account: string): Promise<void> {
+		connection.checking = account;
+		const deny = () => {
+			connection.checking = undefined;
+			finishJoining(connection);
+			sendTo(connection.port, RETIRED);
+		};
 		await activating;
 		let record: Awaited<ReturnType<typeof accountRecord>>;
 		try {
 			record = await accountRecord();
 		} catch {
-			return port.postMessage(RETIRED);
+			return deny();
 		}
 		if (
 			!record ||
@@ -689,25 +832,27 @@ export function createDataOwner(options: {
 			announced > record.generation ||
 			(bound && (bound.account !== account || bound.generation !== record.generation))
 		)
-			return port.postMessage(RETIRED);
+			return deny();
 		if (serving && (serving.account !== account || generation !== record.generation))
 			await retireAll();
-		if (announced > record.generation) return port.postMessage(RETIRED);
+		if (announced > record.generation) return deny();
 		bound ??= { account, generation: record.generation };
 		serving ??= { account, ready: Promise.resolve(record.generation) };
 		generation = record.generation;
-		replicas.add(port);
-		watch(port);
-		port.postMessage({ t: 'live' } satisfies ToReplica);
+		connection.checking = undefined;
+		register(connection);
 	}
 
 	/** Serve `port` as a replica of `account`, signing it in if another account is recorded. */
-	function join(port: OwnerPort, account: string): Promise<void> {
+	function join(connection: Connection, account: string): Promise<void> {
 		if (serving?.account !== account) {
 			if (serving) retireAll();
 			serving = { account, ready: decide(account) };
 		}
 		const current = serving;
+		// Peers on this same decision can already have queued a shared read or feed
+		// when the first live reply closes its last member. Dispatch still waits for admission.
+		connection.grant = current;
 		return current.ready.then(
 			(recorded) => {
 				if (serving === current) {
@@ -715,16 +860,14 @@ export function createDataOwner(options: {
 					// Another account was signed in while this one was being recorded.
 					if (announced > recorded) retireAll();
 				}
-				if (serving !== current) return port.postMessage(RETIRED);
-				replicas.add(port);
-				watch(port);
-				port.postMessage({ t: 'live' } satisfies ToReplica);
+				if (serving !== current) return sendTo(connection.port, RETIRED);
+				register(connection);
 			},
 			() => {
 				// The account could not be recorded: this tab keeps its own store, and the next tab
 				// to connect tries again.
 				if (serving === current) serving = null;
-				refuse(port);
+				refuse(connection);
 			},
 		);
 	}
@@ -796,37 +939,83 @@ export function createDataOwner(options: {
 		}
 	}
 
+	function sharedRead(key: string, message: Extract<ToOwner, { t: 'request' }>) {
+		if (message.receipt) return receipts.get(key);
+		if (message.fresh) return;
+		const queued = reserved.get(key)?.latest;
+		if (queued && !asked.get(queued)!.abort.signal.aborted) return queued;
+		return reading.get(key);
+	}
+
+	function readReply(from: Connection, id: number, reply: DataReply, at: number, key: string) {
+		post(from.port, {
+			t: 'reply',
+			id,
+			reply,
+			at,
+			kept: kept.get(key)?.has(at) === true,
+			validated: validated.has(reply),
+		});
+	}
+
 	function request(
-		from: OwnerPort,
-		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
+		from: Connection,
+		message: Extract<ToOwner, { t: 'request' }>,
+		indexedKey?: string,
 	): void {
-		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
+		const { id, request: payload, receipt, keep } = message;
+		const fail = (error: unknown) => post(from.port, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
+			// A departed writer’s outcome still belongs to the replicas of its original account.
+			const grant = serving;
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
-			transport(payload, new AbortController().signal).then(
+			let sent: Promise<DataReply>;
+			try {
+				others(from.port, { t: 'write', op, name: payload.name, raw: payload.input });
+				// A synchronous port can sign in another account during delivery.
+				if (serving !== grant) return;
+				sent = transport(payload, new AbortController().signal);
+			} catch (error) {
+				sent = Promise.reject(error);
+			}
+			sent.then(
 				async (raw) => {
 					const reply = await checkWrite(payload.name, raw);
 					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
+					post(from.port, { t: 'reply', id, reply, validated: checked });
+					if (serving === grant) others(from.port, { t: 'outcome', op, reply, validated: checked });
 				},
 				(error) => {
 					fail(error);
-					others(from, { t: 'outcome', op, reply: null });
+					if (serving === grant) others(from.port, { t: 'outcome', op, reply: null });
 				},
 			);
 			return;
 		}
 		/** The key a tab saves the read under. */
-		const cacheKey = entryKey(payload.name, payload.input);
-		const key = `${payload.kind}\n${cacheKey}`;
-		let shared = receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
+		const cacheKey = indexedKey ?? entryKey(payload.name, payload.input);
+		const key = readKey(payload, cacheKey);
+		let shared = sharedRead(key, message);
+		if (!shared && !from.port) {
+			// A closed replica cannot start a read. Only an ordinary reload
+			// prevents later tabs from joining or receiving the old request.
+			if (!message.fresh || receipt) return;
+			const previous = reading.get(key);
+			reading.delete(key);
+			reserved.delete(key);
+			if (previous && deferred) stopReadIfUnused(asked.get(previous)!);
+			return;
+		}
+		let replaced: Promise<DataReply> | undefined;
+		let evicted: Promise<DataReply> | undefined;
 		if (!shared) {
 			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
 			const asking: Asking = {
+				key,
 				at,
 				waiting: [],
+				departed: false,
+				receipt: receipt ? 'queued' : null,
 				keep: false,
 				abort: new AbortController(),
 				preview: null,
@@ -834,49 +1023,86 @@ export function createDataOwner(options: {
 			};
 			const show = (value: unknown, validated: boolean) => {
 				asking.preview = { value, validated };
-				for (const [port, member] of asking.waiting)
-					post(port, { t: 'preview', id: member, value, validated });
+				for (const [connection, member] of asking.waiting)
+					post(connection.port, { t: 'preview', id: member, value, validated });
 			};
 			const read = outputs.get(payload.name);
-			const started = (shared = Promise.resolve()
-				.then(() =>
-					transport(payload, asking.abort.signal, (raw) => {
-						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
-						// Only an object can be marked as validated: the tab validates any other value itself.
-						asking.previewing = asking.previewing
-							.then(() => parsed(read.output, raw))
-							.then((value) =>
-								typeof value === 'object' && value !== null && survives(value, [value])
-									? show(value, true)
-									: show(raw, false),
-							);
-					}),
-				)
+			let reservation: { latest: Promise<DataReply> } | undefined;
+			const started: Promise<DataReply> = (shared = Promise.resolve()
+				.then(() => {
+					// Closed waiters keep their turn in the queue, but cannot start transport alone.
+					if (
+						!asking.abort.signal.aborted &&
+						!asking.waiting.some(([peer]) => peer.port) &&
+						!queuedRead(asking, true)
+					)
+						abortRead(asking);
+					let prior: Promise<DataReply> | undefined;
+					if (reservation && reserved.get(key) === reservation) {
+						if (reservation.latest === started) reserved.delete(key);
+						if (!asking.abort.signal.aborted) {
+							if (deferred) prior = reading.get(key);
+							reading.set(key, started);
+						}
+					}
+					reservation = undefined;
+					if (asking.abort.signal.aborted) throw asking.abort.signal.reason;
+					if (receipt) asking.receipt = 'sent';
+					try {
+						return transport(payload, asking.abort.signal, (raw) => {
+							if (!validating || !read || payload.kind !== 'read') return show(raw, false);
+							// Only an object can be marked as validated: the tab validates any other value itself.
+							asking.previewing = asking.previewing
+								.then(() => parsed(read.output, raw))
+								.then((value) =>
+									typeof value === 'object' && value !== null && survives(value, [value])
+										? show(value, true)
+										: show(raw, false),
+								);
+						});
+					} finally {
+						if (prior) stopReadIfUnused(asked.get(prior)!);
+					}
+				})
 				.then((reply) => check(payload.name, reply, payload.input)));
 			asked.set(started, asking);
 			flying.add(asking);
-			reading.set(key, started);
-			newest.set(key, started);
+			if (receipt) {
+				// Eviction can let another receipt for this key queue before the first
+				// sends. They dispatch in order unless an ordinary reload supersedes them.
+				reservation = reserved.get(key);
+				if (reservation) reservation.latest = started;
+				else reserved.set(key, (reservation = { latest: started }));
+			} else {
+				if (deferred) replaced = reading.get(key);
+				reserved.delete(key);
+				reading.set(key, started);
+			}
 			const done = () => {
 				flying.delete(asking);
 				if (reading.get(key) === started) reading.delete(key);
-				if (newest.get(key) === started) newest.delete(key);
 			};
 			// A request no replica waits on is no longer one to join.
 			asking.abort.signal.addEventListener('abort', done, { once: true });
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then(
-					(reply) => reply.ok || receipts.delete(key),
-					() => receipts.delete(key),
-				);
-				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
+				const forget = () => {
+					if (receipts.get(key) === started) receipts.delete(key);
+				};
+				started.then((reply) => {
+					if (!reply.ok) forget();
+				}, forget);
+				if (receipts.size > 256) {
+					const oldest = receipts.keys().next().value!;
+					evicted = receipts.get(oldest);
+					receipts.delete(oldest);
+				}
 			}
 			if (payload.kind === 'read') {
 				started.then(
 					(reply) => {
-						if (!reply.ok) return;
+						if (!reply.ok || asking.abort.signal.aborted) return;
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
@@ -885,7 +1111,7 @@ export function createDataOwner(options: {
 							else kept.set(cacheKey, new Map([[at, reply.value]]));
 						}
 						// A newer read has replaced this one; its value is the one to share.
-						if (newest.get(key) !== started) return;
+						if (reading.get(key) !== started) return;
 						// Every replica holding this read takes the value; the ones that asked already have it.
 						const value: ToReplica = {
 							t: 'value',
@@ -899,69 +1125,173 @@ export function createDataOwner(options: {
 						// Written once for them all; `exactBeside` holds a reply this owner proved with the input.
 						const send = sender(value, exactBeside.has(reply));
 						for (const port of replicas)
-							if (!asking.waiting.some(([asker]) => asker === port)) send(port);
+							if (!asking.waiting.some(([asker]) => asker.port === port)) send(port);
 					},
 					() => {},
 				);
 			}
-			started.then(done, done);
+			if (receipt) {
+				// Deliver in the settlement turn, before a later read can publish.
+				// Each call rejects independently if an open port throws.
+				const deliver = async (
+					peer: Connection,
+					member: number,
+					reply?: DataReply,
+					error?: unknown,
+				) => {
+					if (reply) readReply(peer, member, reply, at, cacheKey);
+					else post(peer.port, { t: 'failed', id: member, error });
+				};
+				// Retain only current waiters while a receipt is pending.
+				const finish = (reply?: DataReply, error?: unknown) => {
+					done();
+					const waiting = asking.waiting;
+					asking.waiting = [];
+					asking.receipt = null;
+					for (const [peer, member] of waiting) void deliver(peer, member, reply, error);
+				};
+				started.then(finish, (error) => finish(undefined, error));
+			} else started.then(done, done);
 		}
 		const asking = asked.get(shared)!;
+		// An ordinary cancellation can leave a receipt pending. Track its new
+		// waiter until it leaves or the transport answers.
+		if (asking.receipt === 'sent' && asking.abort.signal.aborted) flying.add(asking);
+		if (flying.has(asking)) asking.waiting.push([from, id]);
+		if (!from.port) return;
 		const { at } = asking;
-		asking.waiting.push([from, id]);
 		asking.keep ||= !!keep;
-		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
-		shared.then(
-			(reply) =>
-				post(from, {
-					t: 'reply',
-					id,
-					reply,
-					at,
-					kept: kept.get(cacheKey)?.has(at) === true,
-					validated: validated.has(reply),
-				}),
-			fail,
+		if (asking.preview) post(from.port, { t: 'preview', id, ...asking.preview });
+		if (!asking.receipt) shared.then((reply) => readReply(from, id, reply, at, cacheKey), fail);
+		// A waiting peer may no longer be able to join the previous request.
+		if (replaced) stopReadIfUnused(asked.get(replaced)!);
+		if (evicted) stopReadIfUnused(asked.get(evicted)!);
+	}
+
+	// The last member can leave while a peer's request still waits for admission or its turn.
+	function queued(key: string, asking?: Asking, starting = false): boolean {
+		if (!serving) return false;
+		for (const [peer, indexed] of joining) {
+			if (starting && !peer.port) continue;
+			if (peer.grant !== serving && !(asking && peer.checking === serving.account)) continue;
+			const queue = peer.pending!;
+			if (peer.next >= queue.length) continue;
+			let index = indexed;
+			if (!index) {
+				index = { latest: new Map(), keys: [] };
+				for (let i = peer.next; i < queue.length; i++) {
+					const message = queue[i];
+					if (message) indexInterest(index, message, i);
+				}
+				joining.set(peer, index);
+			}
+			const at = index.latest.get(key);
+			if (at === undefined || at < peer.next) continue;
+			// The request a queued read can join may have changed since it arrived.
+			if (asking) {
+				const message = queue[at]!;
+				if (message.t !== 'request') continue;
+				const shared = sharedRead(asking.key, message);
+				if (!shared || asked.get(shared) !== asking) continue;
+			}
+			deferred = true;
+			return true;
+		}
+		return false;
+	}
+
+	function queuedRead(asking: Asking, starting = false): boolean {
+		return (
+			joining.size > 0 &&
+			(queued(asking.key, asking, starting) || queued(`receipt\n${asking.key}`, asking, starting))
 		);
 	}
 
-	/** A replica let go of the request it sent as `id`, which ends once no replica waits on it. */
-	function cancel(from: OwnerPort, id: number): void {
+	// A transport that was cancelled may still return a receipt. Only an
+	// unsent lookup must be removed before the next request can join it.
+	function abortRead(asking: Asking): void {
+		if (asking.receipt === 'queued') {
+			const receipt = receipts.get(asking.key);
+			if (receipt && asked.get(receipt) === asking) receipts.delete(asking.key);
+		}
+		// A rejoined receipt will not get a second abort event.
+		if (asking.abort.signal.aborted) flying.delete(asking);
+		else asking.abort.abort();
+	}
+
+	// Count each membership until its turn to leave, even after detaching the port.
+	function stopReadIfUnused(asking: Asking, cancelledBy?: Connection): void {
+		if (!flying.has(asking) || asking.waiting.length) return;
+		if (asking.receipt === 'sent' && asking.departed) {
+			const receipt = receipts.get(asking.key);
+			if (receipt && asked.get(receipt) === asking) return;
+		}
+		if ((!cancelledBy || asking.departed) && queuedRead(asking)) return;
+		abortRead(asking);
+	}
+
+	function stopFeedIfUnused(upstream: Upstream, ordered: boolean): void {
+		const { key } = upstream;
+		if (upstreams.get(key) !== upstream || upstream.members.size) return;
+		if (!ordered && joining.size && queued(`listen\n${key}`)) return;
+		upstreams.delete(key);
+		upstream.abort.abort();
+	}
+
+	/** Release one request, or every request from a departing replica. */
+	function cancel(connection: Connection, id?: number, pending?: Set<number>): void {
+		const matches = ([from, member]: readonly [Connection, number]) =>
+			from === connection && (id === undefined || id === member);
 		for (const asking of flying) {
-			const index = asking.waiting.findIndex(([port, member]) => port === from && member === id);
-			if (index < 0) continue;
-			asking.waiting.splice(index, 1);
-			if (asking.waiting.length === 0) asking.abort.abort();
-			return;
+			if (!asking.waiting.some(matches)) continue;
+			// A preview may be iterating the old list when an adapter reports closure.
+			asking.waiting = asking.waiting.filter((waiter) => {
+				if (!matches(waiter) || pending?.has(waiter[1])) return true;
+				// A receipt's cancel and disconnect can arrive together before dispatch.
+				if (id === undefined || (asking.receipt && !connection.port)) asking.departed = true;
+				return false;
+			});
+			stopReadIfUnused(asking, id === undefined ? undefined : connection);
+			if (id !== undefined) return;
 		}
 	}
 
-	function subscribe(from: OwnerPort, id: number, payload: FeedRequest): void {
+	function subscribe(
+		from: Connection,
+		id: number,
+		payload: FeedRequest,
+		indexedKey?: string,
+	): void {
 		if (!listen) {
-			from.postMessage({
+			sendTo(from.port, {
 				t: 'end',
 				id,
 				error: new Error('octane/data: the owner has no `listen`'),
 			} satisfies ToReplica);
 			return;
 		}
-		const key = entryKey(payload.name, payload.params);
+		const key = indexedKey ?? entryKey(payload.name, payload.params);
 		let upstream = upstreams.get(key);
 		if (upstream) {
 			upstream.members.set(from, id);
+			if (!from.port) return;
 			// A replica joining a live connection hears it is open, and where it stands. One that
 			// stood elsewhere, such as a page whose server render read the feed's position, may
 			// have missed events in between.
 			const { cursor } = upstream;
 			const gap = payload.cursor !== null && payload.cursor !== cursor;
-			from.postMessage({
+			sendTo(from.port, {
 				t: 'frame',
 				id,
 				frame: cursor === null ? { gap } : { cursor, gap },
 			} satisfies ToReplica);
 			return;
 		}
+		// A disposing replica can overlap another listener in queue order.
+		// It can only join an existing stream.
+		if (!from.port) return;
 		upstream = {
+			key,
 			members: new Map([[from, id]]),
 			abort: new AbortController(),
 			cursor: payload.cursor,
@@ -978,8 +1308,8 @@ export function createDataOwner(options: {
 					if (current.abort.signal.aborted) return;
 					if (frame.cursor !== undefined) current.cursor = frame.cursor;
 					const checked = validated.has(frame);
-					for (const [port, member] of current.members)
-						post(port, { t: 'frame', id: member, frame, validated: checked });
+					for (const [peer, member] of current.members)
+						post(peer.port, { t: 'frame', id: member, frame, validated: checked });
 				}
 			} catch (cause) {
 				error = cause;
@@ -987,19 +1317,145 @@ export function createDataOwner(options: {
 			if (current.abort.signal.aborted) return;
 			upstreams.delete(key);
 			// Each replica's feed connects again, and the first to do so opens a new upstream.
-			for (const [port, member] of current.members) post(port, { t: 'end', id: member, error });
+			for (const [peer, member] of current.members)
+				post(peer.port, { t: 'end', id: member, error });
 		})();
 	}
 
-	function unsubscribe(from: OwnerPort, id: number): void {
-		for (const [key, upstream] of upstreams) {
-			if (upstream.members.get(from) !== id) continue;
-			upstream.members.delete(from);
-			if (upstream.members.size === 0) {
-				upstreams.delete(key);
-				upstream.abort.abort();
+	function removeFeeds(
+		from: Connection,
+		ordered: boolean,
+		id?: number,
+		pending?: Set<number>,
+	): void {
+		for (const upstream of upstreams.values()) {
+			const member = upstream.members.get(from);
+			if (member === undefined || (id !== undefined && id !== member)) continue;
+			if (!pending?.has(member)) upstream.members.delete(from);
+			stopFeedIfUnused(upstream, ordered);
+		}
+	}
+
+	function keepAfterClose(message: ToOwner, ordered: boolean): boolean {
+		if (message.t === 'cancel' || message.t === 'unlisten' || message.t === 'disconnect')
+			return true;
+		if (message.t === 'listen') return ordered;
+		if (message.t === 'request')
+			return ordered || message.request.kind === 'write' || (message.fresh && !message.receipt);
+		if (message.t === 'persist')
+			return message.op !== 'restore' && message.op !== 'recover' && message.op !== 'cursor';
+		return message.t === 'retire' || message.t === 'settle' || message.t === 'offer';
+	}
+
+	function handle(connection: Connection, message: ToOwner, indexedKey?: string): void {
+		const port = connection.port;
+		if (!port && (message.t === 'disconnect' || (fence === 'explicit' && message.t === 'retire'))) {
+			connection.grant = null;
+			return release(connection);
+		}
+		if (!port && message.t === 'cancel') return cancel(connection, message.id);
+		if (!port && message.t === 'unlisten') return removeFeeds(connection, true, message.id);
+		if (port && refused.has(port)) return sendTo(port, REFUSED);
+		if (!serving || connection.grant !== serving) return sendTo(port, RETIRED);
+		if (port && replicas.has(port)) heard.set(port, hostDateNow());
+		else if (port) {
+			replicas.add(port);
+			watch(port);
+		}
+		if (message.t === 'request') request(connection, message, indexedKey);
+		else if (message.t === 'persist') persist(connection, message);
+		else if (message.t === 'retire') {
+			if (fence === 'explicit') {
+				connection.grant = null;
+				release(connection);
+				sendTo(port, RETIRED);
+			} else signOut();
+		} else if (message.t === 'settle' || message.t === 'offer') others(port, message);
+		else if (message.t === 'listen') subscribe(connection, message.id, message.request, indexedKey);
+		else if (message.t === 'cancel') cancel(connection, message.id);
+		else if (message.t === 'unlisten') removeFeeds(connection, true, message.id);
+		else if (message.t === 'ping') sendTo(port, { t: 'live' });
+	}
+
+	async function startQueue(connection: Connection): Promise<void> {
+		try {
+			await connection.joined;
+		} catch (error) {
+			// A failed account check or refusal cannot authorize any queued work.
+			connection.checking = undefined;
+			connection.grant = null;
+			connection.joined = null;
+			connection.pending = null;
+			finishJoining(connection);
+			throw error;
+		}
+		drain(connection);
+	}
+
+	// Match the order across ports. Each message gets its own turn after
+	// admission, even if disconnect dropped its payload.
+	function drain(connection: Connection): void {
+		const queue = connection.pending!;
+		const at = connection.next++;
+		const message = queue[at];
+		try {
+			if (message) {
+				queue[at] = null;
+				handle(connection, message, joining.get(connection)?.keys[at]);
+			}
+		} finally {
+			if (connection.next < queue.length) queueMicrotask(() => drain(connection));
+			else {
+				connection.pending = null;
+				connection.next = 0;
+				finishJoining(connection);
 			}
 		}
+	}
+
+	function finishJoining(connection: Connection): void {
+		// Only an indexed queue could have kept a read or feed alive.
+		const indexed = joining.get(connection);
+		joining.delete(connection);
+		if (indexed) checkDeferred();
+	}
+
+	function checkDeferred(): void {
+		if (!deferred) return;
+		deferred = false;
+		for (const asking of flying) stopReadIfUnused(asking);
+		for (const upstream of upstreams.values()) stopFeedIfUnused(upstream, false);
+	}
+
+	function greet(connection: Connection, message: Extract<ToOwner, { t: 'hello' }>): void {
+		if (connection.greeted || !connection.port) return;
+		connection.greeted = true;
+		if (message.text) readsText.add(connection.port);
+		// The first build served decides which builds share this owner.
+		if (identity === undefined) {
+			identity = message.identity;
+			validating = outputs.size > 0 && contractIdentity(options.contracts!) === identity;
+		}
+		if (message.identity !== identity) connection.joined = Promise.resolve(refuse(connection));
+		else if (fence === 'explicit') connection.joined = admit(connection, message.account!);
+		else if (fence) connection.joined = join(connection, message.account!);
+		else if (serving) register(connection);
+	}
+
+	function receive(connection: Connection, message: ToOwner): void {
+		if (!connection.port) return;
+		if (message.t === 'disconnect' && !connection.joined) return disconnect(connection.port);
+		if (message.t === 'hello') return greet(connection, message);
+		if (!connection.joined) return handle(connection, message);
+		const at = (connection.pending ??= []).push(message) - 1;
+		if (at === 0) {
+			joining.set(connection, null);
+			void startQueue(connection);
+		} else {
+			const index = joining.get(connection);
+			if (index) indexInterest(index, message, at);
+		}
+		if (message.t === 'disconnect') detach(connection, true);
 	}
 
 	let activating: Promise<void> = Promise.resolve();
@@ -1035,54 +1491,37 @@ export function createDataOwner(options: {
 			activating = activation.catch(() => {});
 			return activation;
 		},
+		disconnect,
 		connect(port) {
-			/** A replica is served once its build matches and its account is recorded, in the order it asked. */
-			let joined: Promise<void> | null = null;
-			const handle = (message: ToOwner) => {
-				if (refused.has(port)) return port.postMessage(REFUSED);
-				// A replica of a retired account is told so, whatever it asks.
-				if (!replicas.has(port)) {
-					if (!serving || dropped.get(port) !== generation) return port.postMessage(RETIRED);
-					dropped.delete(port);
-					replicas.add(port);
-					watch(port);
-				}
-				heard.set(port, hostDateNow());
-				if (message.t === 'request') request(port, message);
-				else if (message.t === 'cancel') cancel(port, message.id);
-				else if (message.t === 'listen') subscribe(port, message.id, message.request);
-				else if (message.t === 'unlisten') unsubscribe(port, message.id);
-				else if (message.t === 'retire') {
-					if (fence === 'explicit') {
-						disconnect(port);
-						port.postMessage(RETIRED);
-					} else signOut();
-				} else if (message.t === 'disconnect') disconnect(port);
-				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
-				else if (message.t === 'persist') persist(port, message);
-				else if (message.t !== 'hello') others(port, message);
+			const existing = connections.get(port);
+			if (existing && (!existing.port || !existing.retry)) return;
+			const connection: Connection = existing ?? {
+				port,
+				receive: null,
+				retry: null,
+				greeted: false,
+				grant: null,
+				checking: undefined,
+				joined: null,
+				pending: null,
+				next: 0,
 			};
-			port.addEventListener('message', ({ data }) => {
-				const message = data as ToOwner;
-				if (message.t === 'hello') {
-					if (message.text) readsText.add(port);
-					// The first build served decides which builds share this owner.
-					if (identity === undefined) {
-						identity = message.identity;
-						validating = outputs.size > 0 && contractIdentity(options.contracts!) === identity;
-					}
-					if (message.identity !== identity) joined = Promise.resolve(refuse(port));
-					else if (fence === 'explicit') joined = admit(port, message.account!);
-					else if (fence) joined = join(port, message.account!);
-					else if (serving) {
-						replicas.add(port);
-						watch(port);
-						port.postMessage({ t: 'live' } satisfies ToReplica);
-					}
-				} else if (joined) joined = joined.then(() => handle(message));
-				else handle(message);
-			});
-			port.start?.();
+			if (!existing) {
+				connection.receive = ({ data }) => receive(connection, data as ToOwner);
+				connections.set(port, connection);
+			}
+			// A failed add may still deliver messages. Retry with the same listener
+			// so the port keeps the greeting and dispatches each message only once.
+			let step = connection.retry ?? listenerFor(connection);
+			connection.retry = null;
+			try {
+				if (step !== 'start') port.addEventListener('message', step);
+				step = 'start';
+				port.start?.();
+			} catch (error) {
+				if (connection.port) connection.retry = step;
+				throw error;
+			}
 		},
 	};
 }
