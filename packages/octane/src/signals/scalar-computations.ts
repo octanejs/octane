@@ -22,6 +22,7 @@ import {
 } from './graph.js';
 import { isThenable } from './handle-protocol.js';
 import { REACTIVE_SLOW } from './graph-flags.js';
+import { SIGNAL_LIFECYCLE_USED, SIGNAL_PENDING_USED } from './signal-flags.js';
 import { RedeclarableBinding } from './redeclaration.js';
 import type {
 	DerivedCompute,
@@ -69,7 +70,7 @@ class ScalarBinding<T>
 				? (previous: T, next: T) => canonical.isEqual(previous, next)
 				: undefined;
 		node.compute = (target) => {
-			if (owner.readBarrier !== undefined) {
+			if (SIGNAL_LIFECYCLE_USED && owner.readBarrier !== undefined) {
 				this.frozen = true;
 				const state = getNodeState(target);
 				return state?.snapshot.status === 'ready' ? state : pendingState(owner.readBarrier);
@@ -102,7 +103,7 @@ class ScalarBinding<T>
 		// The render already evaluated this computation against the same inputs.
 		const unchanged = probed?.compute === compute && readsMatch(this.node, probed.reads);
 		// A pending shadow may still cache the superseded declaration's result.
-		const shadow = ScopedNode.pendingSlotOf(this.node)?.shadow;
+		const shadow = SIGNAL_PENDING_USED ? ScopedNode.pendingSlotOf(this.node)?.shadow : undefined;
 		if (unchanged && shadow === undefined) return;
 		signalBatch(() => {
 			if (shadow !== undefined) invalidateNode(shadow);
@@ -111,6 +112,7 @@ class ScalarBinding<T>
 	}
 
 	forkCandidate(target: ScopedNode): undefined {
+		if (!SIGNAL_PENDING_USED) return;
 		if (this.frozen || this.owner.readBarrier || !this.compute) {
 			throw new CandidateUnsupportedError(formatClientError(205));
 		}
@@ -124,6 +126,7 @@ class ScalarBinding<T>
 	}
 
 	resume(): void {
+		if (!SIGNAL_LIFECYCLE_USED) return;
 		if (!this.frozen || this.owner.retired || this.owner.readBarrier !== undefined || !this.compute)
 			return;
 		this.frozen = false;
@@ -177,7 +180,8 @@ function presentScalarView<T>(
 ): ScopedNode | undefined {
 	// A frozen document keeps presenting committed values. The new closure is
 	// installed at acceptance and evaluated when reads resume.
-	if (this.frozen || this.owner.readBarrier !== undefined) return undefined;
+	if (SIGNAL_LIFECYCLE_USED && (this.frozen || this.owner.readBarrier !== undefined))
+		return undefined;
 	let probe: { value: T; reads: ScopedNode[] } | undefined;
 	try {
 		probe = readsDuring(this.owner, () => (compute as () => T)());
@@ -196,8 +200,9 @@ function presentScalarView<T>(
 		}
 	}
 	if (this.view) this.releaseView();
-	const node: ScopedNode<T> = createDeclarationView(this.node, (target) =>
-		binding.forkCandidate(target),
+	const node: ScopedNode<T> = createDeclarationView(
+		this.node,
+		SIGNAL_PENDING_USED ? (target) => binding.forkCandidate(target) : undefined,
 	);
 	const binding: ScalarBinding<T> = new ScalarBinding(
 		this.owner,
@@ -222,7 +227,7 @@ function acceptScalarView<T>(this: ScalarBinding<T>, node: ScopedNode, sequence:
 	this.compute = view.binding.compute;
 	this.sequence = sequence;
 	signalBatch(() => {
-		const shadow = ScopedNode.pendingSlotOf(this.node)?.shadow;
+		const shadow = SIGNAL_PENDING_USED ? ScopedNode.pendingSlotOf(this.node)?.shadow : undefined;
 		if (shadow !== undefined) invalidateNode(shadow);
 		promoteDeclarationView(node, this.node);
 	});

@@ -969,8 +969,10 @@ export function createDerivedCellWith<T>(
 	const binding = new Binding(owner, node, compute, options);
 	binding.declared(sequence, captures, declaring);
 	(owner.derivedBindings ??= new Map()).set(node, binding);
-	initializeScopeRetention(owner, node);
-	consumeScopeSeed(owner, key);
+	if (scopeAdoption) {
+		initializeScopeRetention(owner, node);
+		consumeScopeSeed(owner, key);
+	}
 	return node as DerivedSignal<T>;
 }
 

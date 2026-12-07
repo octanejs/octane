@@ -648,6 +648,18 @@ const phase5tSignalDeclarations = [
 	'presentNativeBatch',
 	'seedKey',
 ];
+const phase5uScalarDerivedDeclarations = [
+	'DerivedBinding',
+	'presentDerivedView',
+	'installPendingDerived',
+	'CandidateUnsupportedError',
+	'applyDerivedBridge',
+	'declarationViewFork',
+	'initializeScopeRetention',
+	'consumeScopeSeed',
+	'initialScopeSeed',
+	'retainedScopeSeed',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -806,15 +818,6 @@ const featureControls = {
 			'drainCommitRefs',
 		],
 		kept: ['enableSignalBindings'],
-	},
-	'signal-instance-derived': {
-		dropped: [
-			...phase5pSignalTransitionFreeDeclarations,
-			...phase5sRootOnlySignalDeclarations,
-			...phase5tCoreDeclarations,
-			...phase5tSignalDeclarations,
-		],
-		kept: ['enableSignalBindings', 'installDerivedGraph'],
 	},
 	'root-static-specialized': {
 		dropped: [
@@ -1004,11 +1007,18 @@ const featureControls = {
 	'signal-instance-derived': {
 		dropped: [
 			...nonTransitionSignalDeclarations,
+			...phase5pSignalTransitionFreeDeclarations,
+			...phase5sRootOnlySignalDeclarations,
+			...phase5tCoreDeclarations,
+			...phase5tSignalDeclarations,
+			...phase5uScalarDerivedDeclarations,
 			'createNativeReadPublications',
 			'setNodeRetryRequest',
 		],
 		kept: [
-			'presentDerivedView',
+			'enableSignalBindings',
+			'installDerivedGraph',
+			'presentScalarView',
 			'promoteDeclarationView',
 			'suspendRootRender',
 			'installDescriptorSameCapture',
@@ -1058,8 +1068,15 @@ const splitControls = {
 };
 // Feature controls declared outside runtime.ts, by their owning module.
 const declarationSources = {
+	DerivedBinding: 'signals/computations.ts',
 	presentDerivedView: 'signals/computations.ts',
+	presentScalarView: 'signals/scalar-computations.ts',
 	promoteDeclarationView: 'signals/graph.ts',
+	applyDerivedBridge: 'signals/graph.ts',
+	declarationViewFork: 'signals/graph.ts',
+	installPendingDerived: 'signals/pending.ts',
+	CandidateUnsupportedError: 'signals/transition-state.ts',
+	initializeScopeRetention: 'signals/engine.ts',
 	AdoptionFrameImpl: 'signals/engine.ts',
 	decodeSeed: 'signals/engine.ts',
 	PlainCell: 'signals/graph.ts',

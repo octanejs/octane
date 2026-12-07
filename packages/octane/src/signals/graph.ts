@@ -3,6 +3,7 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	NATIVE_ADOPTION_ENABLED,
 	PRESENT_DURING_FLUSH_USED,
+	SIGNAL_PENDING_USED,
 	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
 	SIGNAL_WATCHED_USED,
 	markSignalEffectsUsed,
@@ -329,7 +330,7 @@ let derivedRecordOwners: typeof recordOwners | null = null;
 let derivedWithOwners: typeof withOwners | null = null;
 let derivedSameOwners: typeof sameOwners | null = null;
 let untrackActive: typeof runWithoutActive | null = null;
-let derivedBridgePatch: ((bridge: GraphBridge) => void) | null = null;
+let derivedBridgePatch: (() => ((bridge: GraphBridge) => void) | null) | null = null;
 
 function applyDerivedBridge(bridge: GraphBridge): void {
 	bridge.propagate = propagate;
@@ -363,7 +364,7 @@ export function installDerivedGraph(): void {
 	derivedWithOwners = withOwners;
 	derivedSameOwners = sameOwners;
 	untrackActive = runWithoutActive;
-	derivedBridgePatch = applyDerivedBridge;
+	derivedBridgePatch = () => (pendingHostRegistered ? applyDerivedBridge : null);
 	if (pendingHostRegistered && graphBridge !== undefined) {
 		applyDerivedBridge(graphBridge);
 	}
@@ -4137,7 +4138,7 @@ export type DeclarationViewFork = (
 
 export function createDeclarationView<T>(
 	canonical: ScopedNode<T>,
-	fork: (target: ScopedNode<T>, context: CandidateContext) => CandidateProducer | undefined,
+	fork?: (target: ScopedNode<T>, context: CandidateContext) => CandidateProducer | undefined,
 ): ScopedNode<T> {
 	installDerivedGraph();
 	const view = new ScopedNode<T>(canonical.owner, canonical.key, canonical.kind);
@@ -4180,7 +4181,8 @@ export function isRetiredDeclarationView(node: unknown): boolean {
 
 function retireDeclarationView(view: ScopedNode, record: DeclarationView): void {
 	record.retired = true;
-	const pending = pendingSignals ? keyed!.Node.pendingSlotOf(view) : undefined;
+	const pending =
+		SIGNAL_PENDING_USED && pendingSignals ? keyed!.Node.pendingSlotOf(view) : undefined;
 	if (pending !== undefined) pendingSignals!.drop(pending);
 	dequeue(view);
 	// A retired view never evaluates again. Its readers still wake when the
@@ -4542,7 +4544,7 @@ function buildGraphBridge(): GraphBridge {
 		declarationViewFork: undefined,
 		isDeclarationView: undefined,
 	};
-	if (derivedBridgePatch !== null) derivedBridgePatch(bridge);
+	derivedBridgePatch?.()?.(bridge);
 	return bridge;
 }
 
