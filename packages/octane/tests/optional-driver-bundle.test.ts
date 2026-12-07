@@ -6585,5 +6585,80 @@ export async function run(container) {
 		});
 		expect(asyncRetained.has('retryNode')).toBe(true);
 		expect(asyncRetained.has('queueTransitionBlock')).toBe(true);
+
+		// 4. Hydrated writable-only app (NATIVE_ADOPTION_ENABLED without STORED_STATE_USED)
+		//    clears materialized stored snapshots on writes and retirement.
+		const { chunk: hydratedChunk } = await buildApp(
+			`import { createRoot, flushSync, hydrateRoot } from 'octane';
+import { signal$ } from 'octane/signals';
+const out = {};
+let checkRetired = false;
+function App() @{
+	const count$ = signal$(1);
+	<button
+		id="p5s-h-btn"
+		onClick={() => {
+			if (checkRetired) {
+				try {
+					out.retiredLatest = count$.latest(-1);
+				} catch {
+					out.retiredLatestThrew = true;
+				}
+				try {
+					out.retiredSnap = count$.snapshot();
+				} catch {
+					out.retiredSnapThrew = true;
+				}
+				return;
+			}
+			out.latestBefore = count$.latest(-1);
+			out.snapBefore = count$.snapshot().value;
+			count$.set((n) => n + 1);
+			out.latestAfter = count$.latest(-1);
+			out.snapAfter = count$.snapshot().value;
+		}}
+	>
+		{String(count$.get()) as string}
+	</button>
+}
+export async function run(container) {
+	checkRetired = false;
+	const warm = document.createElement('div');
+	const warmRoot = createRoot(warm);
+	flushSync(() => warmRoot.render(App));
+	warmRoot.unmount();
+	container.innerHTML =
+		'<!--3--><button id="p5s-h-btn">1</button><script type="application/json" data-octane-native-signals>{"version":1,"scopes":[]}</script>';
+	const btn = container.querySelector('#p5s-h-btn');
+	const root = hydrateRoot(container, <App />);
+	const adopted = container.querySelector('#p5s-h-btn') === btn;
+	flushSync(() => btn.click());
+	const afterText = btn.textContent;
+	const handler = btn.$oclick;
+	root.unmount();
+	checkRetired = true;
+	handler();
+	return {
+		adopted,
+		afterText,
+		latestBefore: out.latestBefore,
+		snapBefore: out.snapBefore,
+		latestAfter: out.latestAfter,
+		snapAfter: out.snapAfter,
+		retiredLatestThrew: out.retiredLatestThrew === true,
+		retiredSnapThrew: out.retiredSnapThrew === true,
+	};
+}`,
+		);
+		expect(await run(hydratedChunk)).toEqual({
+			adopted: true,
+			afterText: '2',
+			latestBefore: 1,
+			snapBefore: 1,
+			latestAfter: 2,
+			snapAfter: 2,
+			retiredLatestThrew: true,
+			retiredSnapThrew: true,
+		});
 	});
 });

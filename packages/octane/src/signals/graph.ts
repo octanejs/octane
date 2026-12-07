@@ -1954,7 +1954,8 @@ export function initializeValue<T>(node: ScopedNode<T>, value: T): void {
 /** commitState(node, readyState(value)) for a value-only node: no state to settle. */
 function storeValue(node: ScopedNode, value: unknown): void {
 	node.last = value;
-	if (STORED_STATE_USED && node.flags & REACTIVE_STORED_STATE) dropStoredStates(node);
+	if ((STORED_STATE_USED || NATIVE_ADOPTION_ENABLED) && node.flags & REACTIVE_STORED_STATE)
+		dropStoredStates(node);
 	node.revision++;
 }
 
@@ -4351,7 +4352,8 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 		if (derivedRevokeRetainedValues) derivedRevokeRetainedValues(owner);
 		const watched = !!watchDriver;
 		for (const node of nodes) {
-			if (STORED_STATE_USED || pendingSignals || derivedRefresh) retireNodeCold(node);
+			if (STORED_STATE_USED || NATIVE_ADOPTION_ENABLED || pendingSignals || derivedRefresh)
+				retireNodeCold(node);
 			node.revision++;
 			node.valueOnly = false;
 			node.last = undefined;
