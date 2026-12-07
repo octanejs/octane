@@ -609,6 +609,8 @@ function runSkippedRows(list: ForSlot, owner: Block): void {
 export function refreshSkippedRows(list: ForSlot, owner: Block): void {
 	if (list.ctxEpoch === EPOCH_CELL.value && !owner.memoInChain) return;
 	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+		// Target the whole ForSlot: runSkippedRows walks every row for context
+		// refresh/restamp, so an urgent update inside this list must preempt.
 		TRANSITION_ROOT_DRIVER.defer(
 			() => {
 				if (!owner.disposed) runSkippedRows(list, owner);
@@ -1895,9 +1897,9 @@ export function reconcileKeyed<T>(
 		if (
 			TRANSITION_ROOT_DRIVER &&
 			SLICE_ACTIVE &&
-			(SLICE_YIELDED || (prefixLen > startPrefix && TRANSITION_ROOT_DRIVER.checkYield())) &&
 			!hydrating &&
-			(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM)
+			(!ROOT_SUSPENSE || ROWS_FROM < 0 || SUSPENDED_ROWS.length === ROWS_FROM) &&
+			(SLICE_YIELDED || (prefixLen > startPrefix && TRANSITION_ROOT_DRIVER.checkYield()))
 		) {
 			deferKeyedPrefix(
 				slice,
