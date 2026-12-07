@@ -241,6 +241,8 @@ export interface DataOwner {
 
 /** One request the owner made, shared by every replica that asked for it while it ran. */
 interface Asking {
+	/** One encoded input shared by all replicas waiting for this read. */
+	readonly cacheKey: string;
 	/** When it started. */
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
@@ -820,7 +822,6 @@ export function createDataOwner(options: {
 		from: OwnerPort,
 		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
 	): void {
-		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		const grant = serving;
 		if (payload.kind === 'write') {
 			// Posting to a port can retire the grant, even before the transport starts.
@@ -837,7 +838,7 @@ export function createDataOwner(options: {
 				},
 				(error) => {
 					if (serving !== grant) return;
-					fail(error);
+					post(from, { t: 'failed', id, error });
 					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
 				},
 			);
@@ -850,6 +851,7 @@ export function createDataOwner(options: {
 		if (!shared) {
 			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
 			const asking: Asking = {
+				cacheKey,
 				at,
 				waiting: [],
 				keep: false,
@@ -934,8 +936,20 @@ export function createDataOwner(options: {
 			}
 			started.then(done, done);
 		}
+		waitForRead(shared, from, id, grant, keep);
+	}
+
+	// Keep reply callbacks out of the transport's scope so each replica's copy
+	// of the input and its encoded key can be collected while the read runs.
+	function waitForRead(
+		shared: Promise<DataReply>,
+		from: OwnerPort,
+		id: number,
+		grant: typeof serving,
+		keep?: boolean,
+	) {
 		const asking = asked.get(shared)!;
-		const { at } = asking;
+		const { at, cacheKey } = asking;
 		asking.waiting.push([from, id]);
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
@@ -952,7 +966,7 @@ export function createDataOwner(options: {
 				});
 			},
 			(error) => {
-				if (serving === grant) fail(error);
+				if (serving === grant) post(from, { t: 'failed', id, error });
 			},
 		);
 	}
