@@ -5967,6 +5967,7 @@ function useTransitionImpl(
 	let s = scope.hooks?.get(slot) as TransitionHookSlot | undefined;
 	if (s === undefined) {
 		installTransitionHookDriver();
+		ensureTransitionDrivers();
 		const hook: TransitionHookSlot = {
 			isPending: false,
 			block,

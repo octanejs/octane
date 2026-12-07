@@ -141,3 +141,81 @@ test('catches a mid-slice render fault cleanly via @try/@catch and recovers on r
 	await expect(page.getByTestId('slice-error-boundary')).toHaveCount(0);
 	await expect(page.getByTestId('catalog-rows').locator('li')).toHaveCount(40);
 });
+
+test('reuses paused work inside the same @for list and slices prepend and reorder transitions', async ({
+	page,
+}) => {
+	await page.goto('/');
+	await expect(page.getByTestId('slicelab-ready')).toBeVisible();
+
+	await page.getByTestId('rows-40').click();
+	await page.getByTestId('cost-2').click();
+	await page.getByTestId('tab-mixed').click();
+	await expect(page.getByTestId('mixed-panel')).toBeVisible();
+	await expect(page.getByTestId('mixed-rows').locator('li')).toHaveCount(41);
+
+	await page.getByTestId('mixed-compare-all-btn').click();
+	await expect(page.getByTestId('ledger-row-blocking')).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByTestId('ledger-row-preempt')).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByTestId('ledger-row-reuse')).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByTestId('mixed-compare-all-btn')).toBeEnabled({ timeout: 15_000 });
+
+	const parseRow = async (mode: string) => {
+		const row = page.getByTestId(`ledger-row-${mode}`);
+		const complete = (await row.getAttribute('data-complete')) === 'true';
+		const cells = await row.locator('td').allTextContents();
+		return {
+			scenario: cells[0],
+			complete,
+			renders: Number(cells[3]),
+			wasted: Number(cells[4]),
+			maxFrameGapMs: Number.parseFloat(cells[5]!),
+			maxKeyWaitMs: Number.parseFloat(cells[6]!),
+		};
+	};
+
+	const blocking = await parseRow('blocking');
+	const preempt = await parseRow('preempt');
+	const reuse = await parseRow('reuse');
+
+	expect(blocking.scenario).toBe('mixed');
+	expect(blocking.complete).toBe(true);
+	expect(blocking.maxFrameGapMs).toBeGreaterThan(60);
+	expect(blocking.maxKeyWaitMs).toBeGreaterThan(50);
+	expect(blocking.renders).toBe(40);
+
+	expect(preempt.scenario).toBe('mixed');
+	expect(preempt.complete).toBe(true);
+	expect(preempt.wasted).toBeGreaterThan(0);
+	expect(preempt.renders).toBeGreaterThan(40);
+
+	expect(reuse.scenario).toBe('mixed');
+	expect(reuse.complete).toBe(true);
+	expect(reuse.renders).toBe(40);
+	expect(reuse.wasted).toBe(0);
+	expect(reuse.maxFrameGapMs).toBeLessThan(blocking.maxFrameGapMs);
+	expect(reuse.maxKeyWaitMs).toBeLessThan(blocking.maxKeyWaitMs);
+	await expect(page.getByTestId('composer-echo')).toHaveText('octane');
+
+	// Exercise O(1) suffix + pure-insert slicing (prepend 6 rows) and O(1) middle-walk + LIS reorder.
+	await page.getByTestId('mixed-action-prepend').click();
+	await expect(page.getByTestId('mixed-status')).toContainText('idle · prepend', {
+		timeout: 10_000,
+	});
+	await expect(page.getByTestId('mixed-rows').locator('li')).toHaveCount(47);
+	await expect(page.getByTestId('mixed-rows').locator('li').first()).toContainText('NEW-006');
+
+	await page.getByTestId('mixed-action-reorder').click();
+	await expect(page.getByTestId('mixed-status')).toContainText('idle · reorder', {
+		timeout: 10_000,
+	});
+	await expect(page.getByTestId('mixed-rows').locator('li')).toHaveCount(41);
+	await expect(page.getByTestId('mixed-rows').locator('li').nth(1)).toHaveAttribute(
+		'data-row-id',
+		'39',
+	);
+	await expect(page.getByTestId('mixed-rows').locator('li').last()).toHaveAttribute(
+		'data-row-id',
+		'0',
+	);
+});

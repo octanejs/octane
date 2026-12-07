@@ -1586,6 +1586,8 @@ export interface KeyedPrefixEdgeControls {
 		items: Array<{ key: string; label: string }>,
 		promise?: Promise<string> | null,
 	) => void;
+	setUrgentItems?: ((items: Array<{ key: string; label: string }>) => void) | undefined;
+	setDisjointUrgent?: ((value: string) => void) | undefined;
 }
 
 const KeyedPrefixEdgeRow = memo(function KeyedPrefixEdgeRow(props: {
@@ -1609,6 +1611,14 @@ const KeyedPrefixEdgeRow = memo(function KeyedPrefixEdgeRow(props: {
 	</li>
 });
 
+const KeyedEdgeDisjointSibling = memo(function KeyedEdgeDisjointSibling(props: {
+	exposeSet: (set: (v: string) => void) => void;
+}) @{
+	const [val, setVal] = useState('u0');
+	props.exposeSet(setVal);
+	<span id="edge-disjoint">{val as string}</span>
+});
+
 export function KeyedPrefixEdgeApp(props: {
 	initial: Array<{ key: string; label: string }>;
 	workMs: number;
@@ -1622,11 +1632,18 @@ export function KeyedPrefixEdgeApp(props: {
 		items: Array<{ key: string; label: string }>;
 		promise: Promise<string> | null;
 	}>({ items: props.initial, promise: null });
+	const disjointRef = useRef<((v: string) => void) | null>(null);
+	const stableExpose = useRef((fn: (v: string) => void) => {
+		disjointRef.current = fn;
+	}).current;
 	props.expose({
 		startItems: (items, promise = null) => start(() => setState({ items, promise })),
+		setUrgentItems: (items) => setState({ items, promise: null }),
+		setDisjointUrgent: (v) => disjointRef.current?.(v),
 	});
 	<section>
 		<span id="edge-status">{isPending ? 'pending' : 'idle'}</span>
+		<KeyedEdgeDisjointSibling exposeSet={stableExpose} />
 		@try {
 			<ul id="edge-rows">
 				@for (const item of state.items; key item.key) {
@@ -1645,6 +1662,54 @@ export function KeyedPrefixEdgeApp(props: {
 			<p id="edge-pending">loading</p>
 		} @catch (err) {
 			<p id="edge-caught">{(err as Error).message}</p>
+		}
+	</section>
+}
+
+export function IntraForTryBoundaryApp(props: {
+	updateCount: number;
+	workMs: number;
+	expose: (controls: IntraForControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [label, setLabel] = useState('init');
+	const urgentRef = useRef<((v: string) => void) | null>(null);
+	const stableExpose = useRef((fn: (v: string) => void) => {
+		urgentRef.current = fn;
+	}).current;
+	const items = [
+		{ key: 'm:0', id: 0, updating: false },
+		...Array.from({ length: props.updateCount }, (_, id) => ({
+			key: `u:${id}`,
+			id,
+			updating: true,
+		})),
+	];
+	props.expose({
+		startLabel: (next: string) => start(() => setLabel(next)),
+		setUrgent: (v: string) => urgentRef.current?.(v),
+	});
+	<section>
+		<span id="try-intra-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="try-intra-label">{label as string}</span>
+		@try {
+			<ul id="try-intra-rows">
+				@for (const item of items; key item.key) {
+					@if (item.updating) {
+						<IntraForUpdatingRow
+							id={item.id}
+							label={label}
+							workMs={props.workMs}
+							onRowRender={props.onRowRender}
+						/>
+					} @else {
+						<IntraForMemoRow id={0} exposeSet={stableExpose} />
+					}
+				}
+			</ul>
+		} @catch (err) {
+			<p id="try-intra-caught">{(err as Error).message}</p>
 		}
 	</section>
 }

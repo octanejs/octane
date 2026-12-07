@@ -1539,20 +1539,8 @@ export function maybeEnqueueRestore(
 			inputEvent.isComposing === true ||
 			inputType === 'insertCompositionText' ||
 			inputType === 'deleteCompositionText';
-		if (composingInput) {
-			if (ctrl.compositionEndTask !== null) {
-				clearHostTimeout(ctrl.compositionEndTask);
-				ctrl.compositionEndTask = null;
-			}
-			if (!ctrl.composing) t.addEventListener('blur', onCtrlCompositionEnd);
-			ctrl.composing = true;
-		} else if (ctrl.composing && typeof inputEvent.isComposing === 'boolean') {
-			if (ctrl.compositionEndTask !== null) {
-				clearHostTimeout(ctrl.compositionEndTask);
-				ctrl.compositionEndTask = null;
-			}
-			t.removeEventListener('blur', onCtrlCompositionEnd);
-			ctrl.composing = false;
+		if (composingInput || (ctrl.composing && typeof inputEvent.isComposing === 'boolean')) {
+			updateCompositionRestore(t, ctrl, composingInput);
 		}
 	}
 	// A checkable's click never arms — its `input`/`change` follow-ups do
@@ -1562,48 +1550,13 @@ export function maybeEnqueueRestore(
 		? t.localName === 'input' && (t.type === 'checkbox' || t.type === 'radio')
 		: false;
 	if (event.type === 'click') {
-		if (CHECKED_RESTORE && checkable) {
-			// Mark the checkable whose ACTIVATION is in flight: the platform toggled
-			// `checked` before this click dispatch, and its `input`/`change` post-steps
-			// have not fired yet. A commit inside this window (a handler's flushSync —
-			// press-state machinery does this) must not reassert the still-uncommitted
-			// prop over the user's toggle: the checked binding switches to React's
-			// prop-diff semantics for the marked element (see setCheckedState).
-			if (ctrl.c !== -1) activationCheckable = t as Element;
-			// The platform dispatches click after pre-activation, then input/change.
-			// Remember that sequence so input does not restore before native change.
-			// The task fallback owns canceled activation and propagation starvation:
-			// after the browser finishes its post-click work, reassert the latest
-			// rendered state if delegated change did not complete the sequence.
-			t.$$checkableActivation = true;
-			setHostTimeout(() => {
-				if (t.$$checkableActivation === true) {
-					t.$$checkableActivation = false;
-					if (t === activationCheckable) activationCheckable = null;
-					restoreControlledElement(t);
-				}
-			}, 0);
-		}
+		if (CHECKED_RESTORE && checkable) enqueueCheckableClickRestore(t, ctrl);
 		return true;
 	}
 	// The activation's follow-up events have arrived — the write-guard window is over.
 	if (CHECKED_RESTORE && t === activationCheckable) activationCheckable = null;
 	if (SELECT_RESTORE && event.type === 'input' && t.localName === 'select') {
-		// A native select pick dispatches `input` and then `change` in SEPARATE
-		// tasks (popup commit, keyboard typeahead), with microtask checkpoints
-		// between them. Octane exposes native onChange, so restoring here — or in
-		// a microtask — would revert the user's pick before its `change` handler
-		// can read it. Mark the pick in flight instead: the `change` dispatch
-		// owns the after-handlers restore (the generic path below), and the task
-		// fallback settles a sequence `change` never completes (a stopped
-		// propagation below the root, or a synthetic lone `input`).
-		t.$$selectPick = true;
-		setHostTimeout(() => {
-			if (t.$$selectPick === true) {
-				t.$$selectPick = false;
-				restoreControlledElement(t);
-			}
-		}, 0);
+		enqueueSelectPickRestore(t);
 		return true;
 	}
 	if (CHECKED_RESTORE && event.type === 'input' && checkable && t.$$checkableActivation === true)
@@ -1616,4 +1569,59 @@ export function maybeEnqueueRestore(
 	if (index === -1) pendingRestores.push(t, duringFlush);
 	else pendingRestores[index + 1] = duringFlush;
 	return true;
+}
+
+function updateCompositionRestore(t: any, ctrl: ControlledState, composingInput: boolean): void {
+	if (ctrl.compositionEndTask !== null) {
+		clearHostTimeout(ctrl.compositionEndTask);
+		ctrl.compositionEndTask = null;
+	}
+	if (composingInput) {
+		if (!ctrl.composing) t.addEventListener('blur', onCtrlCompositionEnd);
+		ctrl.composing = true;
+	} else {
+		t.removeEventListener('blur', onCtrlCompositionEnd);
+		ctrl.composing = false;
+	}
+}
+
+function enqueueCheckableClickRestore(t: any, ctrl: ControlledState): void {
+	// Mark the checkable whose ACTIVATION is in flight: the platform toggled
+	// `checked` before this click dispatch, and its `input`/`change` post-steps
+	// have not fired yet. A commit inside this window (a handler's flushSync —
+	// press-state machinery does this) must not reassert the still-uncommitted
+	// prop over the user's toggle: the checked binding switches to React's
+	// prop-diff semantics for the marked element (see setCheckedState).
+	if (ctrl.c !== -1) activationCheckable = t as Element;
+	// The platform dispatches click after pre-activation, then input/change.
+	// Remember that sequence so input does not restore before native change.
+	// The task fallback owns canceled activation and propagation starvation:
+	// after the browser finishes its post-click work, reassert the latest
+	// rendered state if delegated change did not complete the sequence.
+	t.$$checkableActivation = true;
+	setHostTimeout(() => {
+		if (t.$$checkableActivation === true) {
+			t.$$checkableActivation = false;
+			if (t === activationCheckable) activationCheckable = null;
+			restoreControlledElement(t);
+		}
+	}, 0);
+}
+
+function enqueueSelectPickRestore(t: any): void {
+	// A native select pick dispatches `input` and then `change` in SEPARATE
+	// tasks (popup commit, keyboard typeahead), with microtask checkpoints
+	// between them. Octane exposes native onChange, so restoring here — or in
+	// a microtask — would revert the user's pick before its `change` handler
+	// can read it. Mark the pick in flight instead: the `change` dispatch
+	// owns the after-handlers restore (the generic path below), and the task
+	// fallback settles a sequence `change` never completes (a stopped
+	// propagation below the root, or a synthetic lone `input`).
+	t.$$selectPick = true;
+	setHostTimeout(() => {
+		if (t.$$selectPick === true) {
+			t.$$selectPick = false;
+			restoreControlledElement(t);
+		}
+	}, 0);
 }

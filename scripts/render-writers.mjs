@@ -99,6 +99,7 @@ export const WRITERS = new Map(
 		releaseHiddenText: 'primitive',
 		insertPrecedenced: 'primitive',
 		applyResourceAttrs: 'primitive',
+		placeDeoptChildren: 'primitive',
 		// fresh
 		renderReturnedValue: 'fresh',
 		fragmentTemplate: 'fresh',
@@ -171,7 +172,7 @@ export const WRITERS = new Map(
 		vtSyncScopeMarker: 'commit',
 		vtApplyStyles: 'native',
 		vtRevertNames: 'native',
-		restoreFocusSelection: 'native',
+		refocusMovedElement: 'native',
 		restoreScrollAncestors: 'native',
 		vtFinalizeGroup: 'native',
 		clearHmrRange: 'fresh',

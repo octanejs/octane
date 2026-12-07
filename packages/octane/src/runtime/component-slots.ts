@@ -2080,7 +2080,7 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (EFFECT_HOOKS && EFFECT_RECONNECT_CONTEXT) reconnectBailedEffects(block);
 	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, comp, 'memo-bailout');
@@ -2106,7 +2106,7 @@ export function tryImplicitBail(block: Block): boolean {
 		if (!CONTEXT_DEPENDENCIES.clean(block)) return false;
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
-	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (EFFECT_HOOKS && EFFECT_RECONNECT_CONTEXT) reconnectBailedEffects(block);
 	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, block.body, 'implicit-bailout');

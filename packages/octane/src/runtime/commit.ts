@@ -1321,31 +1321,37 @@ function activeElementForDocument(doc: Document): Element | null {
 			focused = focused?.shadowRoot?.activeElement ?? null;
 			if (focused === null) return null;
 		}
-		while (focused !== null) {
-			if (focused.localName === 'iframe') {
-				let nested: Document | null;
-				try {
-					const frameWindow = (focused as HTMLIFrameElement).contentWindow;
-					if (frameWindow === null || typeof frameWindow.location.href !== 'string') break;
-					nested = frameWindow.document;
-				} catch {
-					break;
-				}
-				if (nested === null) break;
-				const inner = nested.activeElement;
-				if (inner === null) break;
-				focused = inner;
-				continue;
-			}
-			const inner = focused.shadowRoot?.activeElement;
-			if (inner === null || inner === undefined) break;
-			focused = inner;
-		}
+		if (focused !== null && (focused.localName === 'iframe' || focused.shadowRoot !== null))
+			return descendActiveElement(focused);
 		return focused;
 	} catch {
 		// Reading activeElement on a torn-down document can throw.
 		return null;
 	}
+}
+
+function descendActiveElement(focused: Element): Element {
+	for (;;) {
+		if (focused.localName === 'iframe') {
+			let nested: Document | null;
+			try {
+				const frameWindow = (focused as HTMLIFrameElement).contentWindow;
+				if (frameWindow === null || typeof frameWindow.location.href !== 'string') break;
+				nested = frameWindow.document;
+			} catch {
+				break;
+			}
+			if (nested === null) break;
+			const inner = nested.activeElement;
+			if (inner === null) break;
+			focused = inner;
+			continue;
+		}
+		const inner = focused.shadowRoot?.activeElement;
+		if (inner === null || inner === undefined) break;
+		focused = inner;
+	}
+	return focused;
 }
 
 function hasTextSelection(element: HTMLElement): boolean {
@@ -1425,40 +1431,44 @@ export function captureFocusSelection(doc: Document): FocusSelectionSnapshot | n
 		};
 	}
 	if (focused.contentEditable === 'true' || focused.getAttribute('contenteditable') === 'true') {
-		const selection = focused.ownerDocument.getSelection();
-		if (
-			selection !== null &&
-			selection.anchorNode !== null &&
-			selection.focusNode !== null &&
-			focused.contains(selection.anchorNode) &&
-			focused.contains(selection.focusNode)
-		) {
-			const anchorNode = selection.anchorNode;
-			const focusNode = selection.focusNode;
-			if (
-				anchorNode === focusNode &&
-				anchorNode.nodeType === 3 &&
-				anchorNode === getFirstChild(focused)
-			) {
-				// A direct first text child has no preceding text to count.
-				return {
-					focused,
-					start: selection.anchorOffset,
-					end: selection.focusOffset,
-					contentEditable: true,
-				};
-			}
-			const snapshot = captureContentEditableSelection(
-				focused,
-				anchorNode,
-				selection.anchorOffset,
-				focusNode,
-				selection.focusOffset,
-			);
-			if (snapshot !== null) return snapshot;
-		}
+		const snapshot = captureContentEditableFocus(focused);
+		if (snapshot !== null) return snapshot;
 	}
 	return { focused, start: -1, end: -1, contentEditable: false };
+}
+
+function captureContentEditableFocus(focused: HTMLElement): FocusSelectionSnapshot | null {
+	const selection = focused.ownerDocument.getSelection();
+	if (
+		selection === null ||
+		selection.anchorNode === null ||
+		selection.focusNode === null ||
+		!focused.contains(selection.anchorNode) ||
+		!focused.contains(selection.focusNode)
+	)
+		return null;
+	const anchorNode = selection.anchorNode;
+	const focusNode = selection.focusNode;
+	if (
+		anchorNode === focusNode &&
+		anchorNode.nodeType === 3 &&
+		anchorNode === getFirstChild(focused)
+	) {
+		// A direct first text child has no preceding text to count.
+		return {
+			focused,
+			start: selection.anchorOffset,
+			end: selection.focusOffset,
+			contentEditable: true,
+		};
+	}
+	return captureContentEditableSelection(
+		focused,
+		anchorNode,
+		selection.anchorOffset,
+		focusNode,
+		selection.focusOffset,
+	);
 }
 
 /** Convert a content-editable text offset back into its current text-node position. */
@@ -1518,6 +1528,11 @@ function restoreFocusSelection(snapshot: FocusSelectionSnapshot | null): void {
 	const { focused } = snapshot;
 	const doc = focused.ownerDocument;
 	if (activeElementForDocument(doc) === focused || !focused.isConnected) return;
+	refocusMovedElement(snapshot, doc);
+}
+
+function refocusMovedElement(snapshot: FocusSelectionSnapshot, doc: Document): void {
+	const { focused } = snapshot;
 	if (snapshot.start !== -1) {
 		if (snapshot.contentEditable) {
 			restoreContentEditableRange(doc, focused, snapshot.start, snapshot.end, false);
