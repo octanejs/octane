@@ -298,3 +298,15 @@ export function SiblingReplacingRowsActivity(props) @{
 		</Activity>
 	</div>
 }
+
+// Two hidden Activities whose descendants replace their roots in one commit.
+export function TwoHiddenReplacingActivities(props) @{
+	<div id="host">
+		<Activity mode="hidden">
+			<ReplacingRow id="a" expose={props.exposeA} />
+		</Activity>
+		<Activity mode="hidden">
+			<ReplacingRow id="b" expose={props.exposeB} />
+		</Activity>
+	</div>
+}

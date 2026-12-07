@@ -1129,7 +1129,11 @@ export interface ActivitySlot {
 	hiddenDom: ActivityHiddenDom | null;
 	/** Logical portal descendants, including portals nested under host elements. */
 	portals: Set<Block> | null;
-	/** The commit-queue index of this Activity's latest queued re-hide. */
+	/**
+	 * Where this Activity's latest re-hide was queued: a hint, not a reference.
+	 * It may index another transaction's queue or a truncated one, so the commit
+	 * checks it against the queue it is running (rehideQueuedActivityRange).
+	 */
 	rehideAt: number;
 }
 
