@@ -2732,6 +2732,17 @@ export function attemptHiddenReveal(
 	reason: 'update' | 'parent' | 'retry' = 'update',
 	refreshPending = false,
 ): boolean {
+	let effectiveState = state;
+	for (
+		let outer =
+			effectiveState.tryBlock !== null
+				? findSuspenseHiddenTry(effectiveState.tryBlock.parentBlock)
+				: null;
+		outer !== null;
+		outer = outer.tryBlock !== null ? findSuspenseHiddenTry(outer.tryBlock.parentBlock) : null
+	) {
+		effectiveState = outer;
+	}
 	if (
 		TRANSITION_ROOT_DRIVER &&
 		ROOT_RENDER_TRANSACTION === null &&
@@ -2742,11 +2753,15 @@ export function attemptHiddenReveal(
 		!deferringStagedRevealEffects &&
 		state.hiddenDom !== null
 	) {
-		const target =
-			(state.tryBlock !== null ? findSuspenseHiddenTry(state.tryBlock.parentBlock) : null) ?? state;
-		if (TRANSITION_ROOT_DRIVER.deferDiscreteReveal(target, scheduledMode, reason)) return true;
+		if (TRANSITION_ROOT_DRIVER.deferDiscreteReveal(effectiveState, scheduledMode, reason))
+			return true;
 	}
-	const hiddenActivity = findHiddenActivity(state.tryBlock);
+	const hiddenActivity = findHiddenActivity(effectiveState.tryBlock);
+	const revealOwner = state.parentBlock.idState.renderOwner;
+	const freshRootTx =
+		ROOT_RENDER_TRANSACTION === null &&
+		revealOwner !== undefined &&
+		revealOwner.transaction === null;
 	const frame = ROOT_RENDER_TRANSACTION === null ? beginDetachedBoundaryRender(state) : null;
 	const sliceArmed =
 		TRANSITION_ROOT_DRIVER &&
@@ -2777,13 +2792,13 @@ export function attemptHiddenReveal(
 	} finally {
 		RESUME_REPLAY = previousReplay;
 		if (TRANSITION_ROOT_DRIVER && sliceArmed) {
-			const revealOrigin = state.tryBlock ?? state.parentBlock;
+			const revealOrigin = effectiveState.tryBlock ?? effectiveState.parentBlock;
 			didSliceYield = TRANSITION_ROOT_DRIVER.finishSlice(
 				frame!.transaction.owner,
 				frame!.transaction,
 				revealOrigin,
 				revealOrigin,
-				true,
+				freshRootTx,
 				false,
 				-1,
 				sliceStartedAt,

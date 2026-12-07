@@ -930,34 +930,44 @@ function canBypassPausedEntry(
 			(NATIVE_READ_DRIVER && NATIVE_READ_DRIVER.hasCapture(capture)))
 	)
 		return false;
-	const subtree = paused.subtreeRoot;
-	if (!isDisjointBlock(block, subtree)) return false;
 	const visBlock = visibilityOwnerBlock(visibilityOwner);
-	if (visBlock !== null && !isDisjointBlock(visBlock, subtree)) return false;
+	if (visibilityOwner !== null && visBlock === null) return false;
+	const urgentRoot = visBlock ?? block;
+	const subtree = paused.subtreeRoot;
+	if (!isDisjointBlock(urgentRoot, subtree)) return false;
 	if (paused.deferredSameRoot !== null) {
 		for (let k = 0; k < paused.deferredSameRoot.length; k++) {
-			if (!isDisjointBlock(block, paused.deferredSameRoot[k])) return false;
+			if (!isDisjointBlock(urgentRoot, paused.deferredSameRoot[k])) return false;
 		}
 	}
 	if (PAUSED_ARMED_FALLS.length !== 0) {
 		for (let k = 0; k < PAUSED_ARMED_FALLS.length; k += 2) {
 			const batch = PAUSED_ARMED_FALLS[k] as TransitionActionBatch;
-			if (batch.hook !== null && batch.hook.tentative && !isDisjointBlock(block, batch.hook.block))
+			if (
+				batch.hook !== null &&
+				batch.hook.tentative &&
+				!isDisjointBlock(urgentRoot, batch.hook.block)
+			)
 				return false;
 			if (batch.hooks !== null) {
 				for (const hook of batch.hooks) {
-					if (hook.tentative && !isDisjointBlock(block, hook.block)) return false;
+					if (hook.tentative && !isDisjointBlock(urgentRoot, hook.block)) return false;
 				}
 			}
 			for (let j = 0; j < batch.blocks.length; j++) {
-				if (!isDisjointBlock(block, batch.blocks[j])) return false;
+				if (!isDisjointBlock(urgentRoot, batch.blocks[j])) return false;
 			}
 		}
 	}
 	for (let k = 0; k < TRANSITION_QUEUE.length; k++) {
-		if (!isDisjointBlock(block, TRANSITION_QUEUE[k])) return false;
+		if (!isDisjointBlock(urgentRoot, TRANSITION_QUEUE[k])) return false;
 	}
-	if (FLUSHED_TRANSITION_BATCHES.length !== 0 && hasQueuedTransitionCells(block)) return false;
+	if (
+		FLUSHED_TRANSITION_BATCHES.length !== 0 &&
+		(hasQueuedTransitionCells(block) ||
+			(urgentRoot !== block && hasQueuedTransitionCells(urgentRoot)))
+	)
+		return false;
 	return true;
 }
 
@@ -1403,6 +1413,35 @@ function rollbackPausedTx(
 	}
 }
 
+function requeuePausedOrigin(paused: PausedTransition, intoActiveDrain: boolean): void {
+	const origin = paused.origin;
+	if (origin.disposed) return;
+	if (paused.requeueReveal !== null) {
+		(DEFERRED_HIDDEN_REVEALS ??= new WeakMap()).set(
+			paused.requeueReveal.state,
+			paused.requeueReveal,
+		);
+	}
+	CONSUMED_TRANSITION_BLOCKS?.delete(origin);
+	if (intoActiveDrain) {
+		if (!origin.pending) {
+			origin.pending = true;
+			origin.pendingMode = 'transition';
+			origin.pendingDeferred = paused.originDeferred;
+		}
+		if (QUEUE.indexOf(origin) === -1) QUEUE.push(origin);
+	} else {
+		if (!origin.pending) {
+			origin.pending = true;
+			origin.pendingMode = 'transition';
+			origin.pendingDeferred = paused.originDeferred;
+		} else if (paused.originDeferred && origin.pendingMode === 'transition') {
+			origin.pendingDeferred = true;
+		}
+		if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
+	}
+}
+
 export function resumePausedTransitions(
 	onError: (block: Block, err: unknown) => Block | null,
 	onTeardown: (root: Block) => void,
@@ -1412,15 +1451,18 @@ export function resumePausedTransitions(
 		PAUSED_TRANSITIONS.delete(paused.owner);
 		if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.paused = PAUSED_TRANSITIONS.size !== 0;
 		const owner = paused.owner;
-		if (
-			owner.disposed ||
-			paused.origin.disposed ||
-			paused.subtreeRoot.disposed ||
-			(owner.transaction !== null && owner.transaction !== paused.transaction)
-		) {
+		if (owner.disposed || paused.origin.disposed || paused.subtreeRoot.disposed) {
 			rollbackPausedTx(owner, paused.transaction);
 			discardSliceTasks(paused.work, 0, false);
 			releasePausedArmedFalls(owner, true);
+			continue;
+		}
+		if (owner.transaction !== null && owner.transaction !== paused.transaction) {
+			releasePausedArmedFalls(owner, true);
+			restoreTransitionMemos(paused.transaction, true);
+			rollbackPausedTx(owner, paused.transaction, true);
+			discardSliceTasks(paused.work, 0, false);
+			requeuePausedOrigin(paused, true);
 			continue;
 		}
 		RESUMING_SLICE_OWNER = owner;
@@ -1553,33 +1595,7 @@ export function preemptPausedTransition(
 			scheduleTransitionTask();
 		return;
 	}
-	const origin = paused.origin;
-	if (!origin.disposed) {
-		if (paused.requeueReveal !== null) {
-			(DEFERRED_HIDDEN_REVEALS ??= new WeakMap()).set(
-				paused.requeueReveal.state,
-				paused.requeueReveal,
-			);
-		}
-		CONSUMED_TRANSITION_BLOCKS?.delete(origin);
-		if (intoActiveDrain) {
-			if (!origin.pending) {
-				origin.pending = true;
-				origin.pendingMode = 'transition';
-				origin.pendingDeferred = paused.originDeferred;
-			}
-			if (QUEUE.indexOf(origin) === -1) QUEUE.push(origin);
-		} else {
-			if (!origin.pending) {
-				origin.pending = true;
-				origin.pendingMode = 'transition';
-				origin.pendingDeferred = paused.originDeferred;
-			} else if (paused.originDeferred && origin.pendingMode === 'transition') {
-				origin.pendingDeferred = true;
-			}
-			if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
-		}
-	}
+	requeuePausedOrigin(paused, intoActiveDrain);
 	if (!intoActiveDrain) scheduleTransitionTask();
 }
 
