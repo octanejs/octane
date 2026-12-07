@@ -30,6 +30,8 @@ import {
 	ParentOwnedChildrenPassthroughApp,
 	ParentOwnedContextMutationApp,
 	ParentOwnedDeferredMemoApp,
+	ParentOwnedEffectAndErrorBoundaryApp,
+	ParentOwnedEnclosingErrorBoundaryApp,
 	ParentOwnedRetiredMemoApp,
 	ParentOwnedTransitionMemoApp,
 	ParentOwnedUnmemoizedChildApp,
@@ -2153,5 +2155,92 @@ describe('interruptible transitions', () => {
 		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
 		expect(container.querySelector('#parent-draft')).toBeNull();
 		expect(container.querySelector('#parent-query')!.textContent).toBe('gone');
+	});
+
+	it('reuses paused parent-owned useTransition work alongside useEffect, event handlers, CompilerMemoRegion, and a sibling @try/@catch boundary', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		const effectQueries: string[] = [];
+		let urgentSnapshot: { text: string | null; status: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedEffectAndErrorBoundaryApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onEffect: (q) => effectQueries.push(q),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'live';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							status: container.querySelector('#parent-status')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('sigma');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+		await new Promise<void>((resolve) => requestAnimationFrame(() => postTask(() => resolve())));
+
+		expect(urgentSnapshot).toEqual({ text: 'live', status: 'pending', rows: 0 });
+		expect(container.querySelector('#parent-text')!.textContent).toBe('live');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('sigma');
+		expect(container.querySelector('#parent-action')!.textContent).toBe('ready:sigma');
+		expect(effectQueries).toEqual(['sigma']);
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('sigma:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('preempts a paused parent transition when an enclosing @try/@catch boundary wraps the bailed memo descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedEnclosingErrorBoundaryApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'guard';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('wrapped');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshot).toEqual({ text: 'guard', rows: 0 });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('guard');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('wrapped');
 	});
 });

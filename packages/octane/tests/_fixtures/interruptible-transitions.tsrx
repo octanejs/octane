@@ -1393,3 +1393,110 @@ export function ParentOwnedRetiredMemoApp(props: {
 		</ul>
 	</section>
 }
+
+export function ParentOwnedEffectAndErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onEffect?: ((query: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	useEffect(() => {
+		if (query !== '') props.onEffect?.(query);
+	}, [query]);
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<MemoLocalDraft label="sibling-try" exposeSet={stableExpose} />
+		<button type="button" id="parent-action" onClick={() => startQueryRef.current(`${query}!`)}>
+			{isPending ? 'pending' : `ready:${query}`}
+		</button>
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		@try {
+			<ul id="parent-rows">
+				@for (const item of items; key item.id) {
+					<SlowRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						onRender={props.onRowRender}
+					/>
+				}
+			</ul>
+		} @catch (err) {
+			<p id="parent-caught">{err instanceof Error ? err.message : String(err)}</p>
+		}
+	</section>
+}
+
+export function ParentOwnedEnclosingErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		@try {
+			<div>
+				<MemoLocalDraft label="inside-try" exposeSet={stableExpose} />
+				<ul id="parent-rows">
+					@for (const item of items; key item.id) {
+						<SlowRow
+							id={item.id}
+							label={item.label}
+							workMs={props.workMs}
+							onRender={props.onRowRender}
+						/>
+					}
+				</ul>
+			</div>
+		} @catch (err) {
+			<p id="parent-caught">{err instanceof Error ? err.message : String(err)}</p>
+		}
+	</section>
+}

@@ -1321,12 +1321,18 @@ function createCompilerMemoRegion(
 	first: CompilerMemoRegion | null,
 ): CompilerMemoRegion {
 	if (first === null)
-		return (scope.compilerMemo = { bodyId, auto: undefined, hooks: undefined, overflow: null });
+		return (scope.compilerMemo = {
+			bodyId,
+			block: scope.block,
+			auto: undefined,
+			hooks: undefined,
+			overflow: null,
+		});
 	let overflow = first.overflow;
 	if (overflow === null) first.overflow = overflow = new Map();
 	let region = overflow.get(bodyId);
 	if (region === undefined) {
-		region = { bodyId, auto: undefined, hooks: undefined, overflow: null };
+		region = { bodyId, block: scope.block, auto: undefined, hooks: undefined, overflow: null };
 		overflow.set(bodyId, region);
 	}
 	return region;
