@@ -26,6 +26,8 @@ import {
 	selections,
 	type DataStore,
 	type Entry,
+	type ReadMarker,
+	type StoreInternals,
 } from './store.js';
 
 export interface FeedSnapshot {
@@ -71,6 +73,200 @@ export function listen<P, E>(store: DataStore, feed: Feed<P, E>, params: P): Fee
 	return handle;
 }
 
+type Replacement = Extract<FeedChange, { read: unknown }>;
+
+interface Window extends ReadMarker {
+	id: string;
+	last?: Replacement | undefined;
+	ended: boolean;
+	timer?: unknown;
+	close(): void;
+	wait(): void;
+}
+
+interface Buffer {
+	readonly active: Set<Window>;
+	/** Last change since the last reconciled snapshot, across unsuccessful attempts. */
+	safe?: Replacement | undefined;
+	previous?: Window | undefined;
+	blocked: boolean;
+	retried: boolean;
+}
+
+/** Track each pending request and the last accepted reply still waiting for its marker. */
+function readMarkers(source: StoreInternals, name: string, ordered?: WeakMap<Entry, number>) {
+	const pending = new Map<string, Window>();
+	const buffers = new WeakMap<Entry, Buffer>();
+	let stopped = false;
+	let listening = true;
+
+	function drop(window: Window) {
+		clearHostTimeout(window.timer);
+		pending.delete(window.id);
+	}
+
+	function stateFor(entry: Entry): Buffer {
+		const existing = buffers.get(entry);
+		if (existing) return existing;
+		const state: Buffer = {
+			active: new Set(),
+			// Expiry hides the value but a delayed gap can still replay older events.
+			blocked: entry.baseSeq >= 0 && ordered?.get(entry) !== entry.baseSeq,
+			retried: false,
+		};
+		buffers.set(entry, state);
+		return state;
+	}
+
+	function begin(entry: Entry): ReadMarker {
+		const state = stateFor(entry);
+		if (state.previous) clearHostTimeout(state.previous.timer);
+		const window: Window = {
+			id: crypto.randomUUID(),
+			ended: false,
+			get current() {
+				return !stopped;
+			},
+			share(id) {
+				if (stopped) return;
+				pending.delete(window.id);
+				window.id = id;
+				window.ended = false;
+				pending.set(id, window);
+			},
+			close() {
+				window.ended = true;
+				if (state.active.size || state.previous !== window) return;
+				drop(window);
+				state.previous = undefined;
+				state.blocked = state.retried = false;
+				if (window.last) source.reconcile(entry, window.last.value);
+			},
+			finish(success) {
+				if (stopped) return;
+				state.active.delete(window);
+				if (success) {
+					if (state.previous) drop(state.previous);
+					state.safe = undefined;
+					state.previous = window;
+				} else drop(window);
+				// During B, A may close ahead of B's snapshot. Only a failed B needs A again.
+				const held = state.previous;
+				if (state.active.size) return;
+				if (!held) {
+					const change = state.safe;
+					state.safe = undefined;
+					return change;
+				}
+				if (held.ended) {
+					drop(held);
+					state.previous = undefined;
+					state.blocked = state.retried = false;
+					return held.last;
+				}
+				held.wait();
+				return undefined;
+			},
+			wait() {
+				if (!listening || state.active.size || state.previous !== window) return;
+				window.timer = setHostTimeout(() => {
+					drop(window);
+					state.previous = undefined;
+					state.blocked = true;
+					const retry = !state.retried;
+					state.retried = true;
+					source.resync(entry, retry);
+				}, 30_000);
+			},
+		};
+		state.active.add(window);
+		pending.set(window.id, window);
+		return window;
+	}
+
+	function stop() {
+		stopped = true;
+		source.retired.removeEventListener('abort', stop);
+		source.markers?.delete(name);
+		for (const window of pending.values()) drop(window);
+	}
+	source.retired.addEventListener('abort', stop, { once: true });
+	(source.markers ??= new Map()).set(name, {
+		get listening() {
+			return listening;
+		},
+		begin,
+		forget(entry: Entry) {
+			const state = buffers.get(entry);
+			if (state?.previous) drop(state.previous);
+			buffers.delete(entry);
+		},
+		invalidate(entry: Entry) {
+			const state = buffers.get(entry);
+			if (!state) return;
+			// Only a later replacement can satisfy this invalidation.
+			state.safe = undefined;
+			if (state.previous) state.previous.last = undefined;
+			for (const window of state.active) window.last = undefined;
+		},
+	});
+	// A seed or read that preceded the first cursor has no boundary in this stream.
+	for (const entry of source.entries.values()) {
+		if (entry.read.markers === name && (entry.baseSeq >= 0 || entry.load?.sent)) {
+			if (!entry.load?.sent && !stateFor(entry).blocked) continue;
+			const seed = source.seedMarker(entry);
+			if (seed && !entry.load) {
+				const marker = begin(entry);
+				marker.share(seed);
+				marker.finish(true);
+			} else {
+				stateFor(entry).blocked = true;
+				source.resync(entry, true);
+			}
+		}
+	}
+	return {
+		end(id: string) {
+			pending.get(id)?.close();
+		},
+		hold(entry: Entry, change: Replacement) {
+			const state = stateFor(entry);
+			if (!state.blocked && !state.previous && state.active.size) state.safe = change;
+			for (const window of state.active) window.last = change;
+			if (state.previous) state.previous.last = change;
+			if (state.active.size || state.previous || state.blocked) return true;
+			// An event just before dispatch must not cancel the promised refresh.
+			if (entry.load && !entry.load.sent) {
+				source.reconcile(entry, change.value);
+				return true;
+			}
+			return false;
+		},
+		// A later subscriber resumes the same cursor, including any pending markers.
+		// Time with no listener says nothing about whether a marker is missing.
+		pause() {
+			listening = false;
+			for (const window of pending.values()) clearHostTimeout(window.timer);
+		},
+		resume() {
+			listening = true;
+			for (const window of pending.values()) window.wait();
+		},
+		gap() {
+			// Only a base already ordered by this stream can take the next replacement.
+			// A read may replace it before we receive the new cursor.
+			const known = new WeakMap<Entry, number>();
+			for (const entry of source.entries.values()) {
+				const state = buffers.get(entry);
+				if (state && !state.blocked && !state.previous && !state.active.size && entry.baseSeq >= 0)
+					known.set(entry, entry.baseSeq);
+			}
+			stop();
+			return known;
+		},
+	};
+}
+
 function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: string): FeedHandle {
 	const source = internals.get(store)!;
 	const observers = new Set<() => void>();
@@ -90,13 +286,22 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 		for (const notify of [...observers]) notify();
 	}
 
+	let markers: ReturnType<typeof readMarkers> | undefined;
+	let ordered: WeakMap<Entry, number> | undefined;
 	function missed(): void {
+		if (markers) ordered = markers.gap();
+		markers = undefined;
 		if (!store.retired) store.invalidate(feed.covers);
 	}
 
 	async function apply(frame: FeedFrame, signal: AbortSignal): Promise<void> {
 		if (signal.aborted) return;
 		if (frame.gap) missed();
+		if (!markers && params === undefined && frame.cursor !== undefined && !signal.aborted) {
+			markers = readMarkers(source, feed.name, ordered);
+			ordered = undefined;
+		}
+		if (frame.marker !== undefined && !frame.gap) markers?.end(frame.marker);
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {
 				const event = ownerValidated(frame)
@@ -106,7 +311,12 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 				const changes = feed.changes(event, params);
 				// The connection signal also aborts synchronously when the store retires.
 				if (signal.aborted) return;
-				receive(store, Array.isArray(changes) ? changes : [changes as never]);
+				applyChanges(
+					store,
+					Array.isArray(changes) ? changes : [changes as never],
+					feed.name,
+					markers,
+				);
 			} catch {
 				if (signal.aborted) return;
 				// An event the store cannot read or apply is one it missed.
@@ -128,6 +338,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	async function run(stop: AbortSignal): Promise<void> {
 		const connect = source.listen!;
 		const signal = AbortSignal.any([stop, source.retired]);
+		markers?.resume();
 		if (!restored && source.persisted) {
 			const saved = await source.persisted.cursor(key);
 			if (signal.aborted) return;
@@ -189,6 +400,7 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 			}
 			return () => {
 				if (!observers.delete(notify) || observers.size > 0) return;
+				markers?.pause();
 				running?.abort();
 				running = null;
 				snapshot = CONNECTING;
@@ -206,6 +418,15 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
  * not validated, so pass only what a schema has already checked.
  */
 export function receive(store: DataStore, changes: readonly FeedChange[]): void {
+	applyChanges(store, changes);
+}
+
+function applyChanges(
+	store: DataStore,
+	changes: readonly FeedChange[],
+	feed?: string,
+	markers?: ReturnType<typeof readMarkers>,
+): void {
 	if (store.retired) throw new DataRetiredError();
 	const {
 		entries,
@@ -238,6 +459,11 @@ export function receive(store: DataStore, changes: readonly FeedChange[]): void 
 			const key = entryKey(change.read.name, change.input);
 			const entry = entries.get(key);
 			if (entry) {
+				if (
+					entry.read.markers &&
+					(entry.read.markers !== feed || !markers || markers.hold(entry, change))
+				)
+					continue;
 				rebase(entry, change.value, false, reload);
 				changed.push(entry);
 			} else {

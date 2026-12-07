@@ -49,7 +49,12 @@ const search = read({
 	cancel: true,
 });
 /** The same search, kept running whoever watches. */
-const lookup = read({ name: 'catalog.lookup', input: query, output: search.output });
+const lookup = read({
+	name: 'catalog.lookup',
+	input: query,
+	output: search.output,
+	tags: ['lookup'],
+});
 /** The same search again, whose values are current for a minute. */
 const settledSearch = read({
 	name: 'catalog.settled',
@@ -291,7 +296,7 @@ describe('octane/data previews', () => {
 
 		const first = await server.call(0);
 		first.preview(shelf(['Fern Atlas']));
-		store.invalidate([lookup.name]);
+		store.invalidate(['lookup']);
 		void found.refresh();
 		// The load that replaced it starts with no preview of its own.
 		expect(found.getSnapshot()).toMatchObject({ status: 'pending', preview: false });
@@ -577,7 +582,7 @@ describe('octane/data progressive reads through a shared owner', () => {
 		expect(request.signal.aborted).toBe(true);
 	});
 
-	it('stops the owner’s request for any read once the tab that asked replaces its load', async () => {
+	it('runs a tab’s refresh after the owner finishes its current read', async () => {
 		const server = catalog();
 		const [only] = tabs(server.transport, 1);
 		const found = only!.read(lookup, { q: 'fern' });
@@ -585,7 +590,11 @@ describe('octane/data progressive reads through a shared owner', () => {
 		const request = await server.call(0);
 
 		const reloading = found.refresh();
-		await vi.waitFor(() => expect(request.signal.aborted).toBe(true));
+		await quiet();
+		expect(request.signal.aborted).toBe(false);
+		expect(server.calls).toHaveLength(1);
+		request.finish(shelf(['Fern']));
+
 		(await server.call(1)).finish(shelf(['Fern Atlas']));
 		await reloading;
 		expect(titles(found)).toEqual(['Fern Atlas']);

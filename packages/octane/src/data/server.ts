@@ -116,6 +116,8 @@ export interface FormSession {
 }
 
 export interface DataCall {
+	/** For a marked read, append this ID to its feed after taking the snapshot. */
+	readonly marker?: string;
 	readonly request: Request;
 	readonly signal: AbortSignal;
 	/** The client's ID for this write; pass it to the store that deduplicates. Empty for a read. */
@@ -156,7 +158,13 @@ export type Implementation<C, T> =
 				? (
 						params: P,
 						call: C & DataCall & { readonly cursor: string | null },
-					) => AsyncIterable<{ event?: E; id?: string; cursor?: string; gap?: boolean }>
+					) => AsyncIterable<{
+						event?: E;
+						id?: string;
+						cursor?: string;
+						gap?: boolean;
+						marker?: string;
+					}>
 				: never;
 
 /** Pair a contract with the function that serves it. */
@@ -370,7 +378,16 @@ export function createDataHandler<C extends object = {}>(
 			if (payload.kind === 'position') {
 				return { ok: true, value: await position(payload.name, payload.input, call) };
 			}
-			const value = await run(payload.kind, payload.name, payload.input, call);
+			const marked =
+				payload.kind === 'read' &&
+				typeof payload.marker === 'string' &&
+				payload.marker.length <= 128;
+			const value = await run(
+				payload.kind,
+				payload.name,
+				payload.input,
+				marked ? { ...call, marker: payload.marker } : call,
+			);
 			if (payload.kind !== 'write' || !Array.isArray(payload.refresh)) return { ok: true, value };
 			// The write has committed. A read that fails here is left for the client to reload.
 			const refreshed = [];
@@ -433,10 +450,14 @@ export function createDataHandler<C extends object = {}>(
 			while (true) {
 				const next = await Promise.race([iterator.next(), timeUp]);
 				if (next === null || next.done) return;
-				const { event, id, cursor, gap } = next.value;
+				const { event, id, cursor, gap, marker } = next.value;
 				const position = typeof cursor === 'string' ? { cursor } : {};
 				if (!('event' in next.value)) {
-					yield gap === true ? { gap: true, ...position } : position;
+					yield gap === true
+						? { gap: true, ...position }
+						: typeof marker === 'string'
+							? { marker, ...position }
+							: position;
 					continue;
 				}
 				if (gap === true) yield { gap: true };

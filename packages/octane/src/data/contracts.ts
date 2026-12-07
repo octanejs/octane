@@ -140,6 +140,8 @@ export interface Read<Input, Output> {
 	readonly expire: number;
 	/** Whether a store with `persist` saves this read's value. */
 	readonly persist: boolean;
+	/** An unparameterized feed that supplies complete replacements and read end markers. */
+	readonly markers?: string | undefined;
 	/** Start a required live read alongside the first persistent restore. */
 	readonly restore?: 'concurrent' | undefined;
 	/** Whether a load is aborted once nothing observes the read or waits on it. */
@@ -519,6 +521,8 @@ interface ReadOptions<Input, Output> {
 	expire?: number;
 	/** Set to false to keep a value out of persistent storage, such as one holding secrets. */
 	persist?: boolean;
+	/** Name of the feed carrying end markers and whole values for this read. */
+	markers?: string;
 	/** Restore a cached value while starting a required live read, rather than waiting for storage. */
 	restore?: 'concurrent';
 	/**
@@ -543,18 +547,25 @@ export function read<Output, Input>(
 	options: ReadOptions<Input, Output>,
 	run?: (input: any, call: any) => unknown,
 ): Read<Input, Output> {
+	const entities =
+		options.entities ?? (holds.get(options.output)?.from as Read<Input, Output>['entities']);
+	if (options.markers !== undefined && (!options.markers || entities || options.persist)) {
+		throw new TypeError(
+			'octane/data: markers require a feed name and a non-persistent read without shared entities',
+		);
+	}
 	return serve(run, {
 		kind: 'read',
 		name: options.name,
 		input: options.input,
 		output: options.output,
-		entities:
-			options.entities ?? (holds.get(options.output)?.from as Read<Input, Output>['entities']),
+		entities,
+		markers: options.markers,
 		tags: options.tags ?? [],
 		fresh: options.fresh ?? 0,
 		keep: options.keep ?? 300_000,
 		expire: options.expire ?? Infinity,
-		persist: options.persist ?? true,
+		persist: options.persist ?? options.markers === undefined,
 		restore: options.restore,
 		cancel: options.cancel ?? false,
 		version: options.version ?? '',
@@ -706,6 +717,8 @@ export function feed<Event, Params>(
  * refresh. A `position` asks a feed for its cursor now, which its value is.
  */
 export interface DataRequest {
+	/** Correlation ID for a read's end marker. */
+	readonly marker?: string;
 	readonly kind: 'read' | 'write' | 'position';
 	readonly name: string;
 	readonly input: unknown;
@@ -759,6 +772,8 @@ export interface FeedRequest {
  * empty frame says the connection is open.
  */
 export interface FeedFrame {
+	/** A standalone frame ordered after the changes visible to this read. */
+	readonly marker?: string;
 	readonly event?: unknown;
 	readonly id?: string;
 	readonly cursor?: string;

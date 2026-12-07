@@ -215,10 +215,8 @@ for (const { name, path, serverRendered } of PAGES) {
 			await expect(status(page)).toHaveText('Saved');
 			await expect(page.getByText('3 books · 1 read')).toBeVisible();
 			await expect(finishedList(page).getByRole('listitem')).toHaveText(['Kindred']);
-			// The reply carried the saved book, which the views take, and the counts back.
-			await expect(network(page).getByRole('listitem').first()).toHaveText(
-				'write books.setRead + 1 read back',
-			);
+			// The write returns the book. The ordered feed supplies the counts.
+			await expect(network(page).getByRole('listitem').first()).toHaveText('write books.setRead');
 		});
 
 		test('adds and removes books by ID, and rolls back a refused add', async ({ page }) => {
@@ -417,7 +415,7 @@ async function dataWorker(keeper: Page, namespace: string) {
 			type: 'module',
 			name,
 		});
-	}, `octane-data:5:${namespace}:ada`);
+	}, `octane-data:7:${namespace}:ada`);
 	const cdp = await keeper.context().browser()!.newBrowserCDPSession();
 	let targetId = '';
 	await expect
@@ -516,10 +514,11 @@ for (const { name, path } of [PAGES[2]!, PAGES[0]!])
 		});
 		// Where each data call came from: a fetch's referrer is the page, or the worker's script.
 		const senders: Promise<string>[] = [];
-		page.on('request', (request) => {
+		const recordSender = (request: Request) => {
 			if (!isData(new URL(request.url()))) return;
 			senders.push(request.allHeaders().then(({ referer }) => new URL(referer!).pathname));
-		});
+		};
+		page.on('request', recordSender);
 		const ns = `${Date.now()}-${++namespace}`;
 		await page.goto(`${path}?ns=${ns}`);
 		await expect(page.getByText('3 books · 0 read')).toBeVisible();
@@ -532,6 +531,8 @@ for (const { name, path } of [PAGES[2]!, PAGES[0]!])
 		await expect(status(page)).toHaveText('Saved');
 		// The worker made every data call the tab needed, the write included.
 		await expect(network(page).getByText(/^write books\.setRead/)).toHaveCount(1);
+		// The reload starts another feed. Finish inspecting this page's requests first.
+		page.off('request', recordSender);
 		expect(new Set(await Promise.all(senders))).toEqual(new Set(['/_octane/data-worker.js']));
 		await page.reload();
 		await expect(book(page, 'Kindred').getByRole('checkbox')).toBeChecked();

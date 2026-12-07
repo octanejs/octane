@@ -62,9 +62,11 @@ Network panel are its own.
 - **Toggle a book.** The checkbox changes, and the book moves into or out of
   **Finished**, before the server replies. Both lists and the React island's
   list are views (`view()` in the contracts), so the store keeps each one
-  sorted and complete under any edit. The Network panel shows one request: the
-  write, whose reply carries the saved book for the views and the counts it
-  affected.
+  sorted and complete under any edit. The Network panel shows one write.
+  Its reply carries the saved book. The `books.changes` feed supplies the
+  complete counts for each edit. When the server reads `books.stats`, it
+  records the supplied marker in the same history as those edits. This lets
+  the page show the reply while older feed events are still on the way.
 - **Add a title already on the shelf.** The new row appears, then disappears
   when the server refuses it. The title stays in the box, with the reason
   under it.
@@ -79,7 +81,7 @@ Network panel are its own.
   online, shows it never arrived. Then it is removed.
 - **Reload `/mixed.html`.** The lists come from the store's encrypted
   IndexedDB cache (`persist` in [`session.ts`](src/shared/session.ts)), so only
-  the counts, which are never fresh, load again. A real app takes the cache key
+  the counts, which stay in memory, load again. A real app takes the cache key
   from its signed-in session.
 - **Go offline, toggle a book, then reload.** The writes are durable
   (`journal` in [`session.ts`](src/shared/session.ts)): the edit comes back
