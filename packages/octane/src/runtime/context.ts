@@ -75,6 +75,7 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling } from './templates.js';
 import { rollbackEntry } from '../rollback-flag.js';
+import { HOST_CONTEXT_REQUEST_USED, markHostContextRequestUsed } from '../capability-flags.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -612,6 +613,7 @@ function bindRendererRegionOwnerImpl(props: unknown): void {
 	}
 	const root = CURRENT_BLOCK;
 	if (!CONTEXT_USED) markContextUsed();
+	markHostContextRequestUsed();
 	// hydrateRoot() runs its adoption pass BEFORE the Root object (and its
 	// disposer) exists, so a hydrating owned root is bound with a LAZY disposer
 	// lookup; every other caller must already have a live root.
@@ -658,7 +660,7 @@ export const bindRendererRegionOwner: typeof bindRendererRegionOwnerImpl =
 // the authoritative host value has committed.
 // ---------------------------------------------------------------------------
 
-const HOST_CONTEXT_REQUEST_TAG = Symbol.for('octane.host-context-request');
+const HOST_CONTEXT_REQUEST_TAG = /* @__PURE__ */ Symbol.for('octane.host-context-request');
 
 interface HostContextRequestSignal {
 	$$kind: typeof HOST_CONTEXT_REQUEST_TAG;
@@ -671,12 +673,13 @@ interface HostContextRequestSignal {
  * requested foreign value; the owner then retries the owned root.
  * @internal owner-bridge ABI (octane/react and future hosts).
  */
-/* @__NO_SIDE_EFFECTS__ */
 export function createHostContextRequest(thenable: PromiseLike<unknown>): HostContextRequestSignal {
+	markHostContextRequestUsed();
 	return { $$kind: HOST_CONTEXT_REQUEST_TAG, thenable };
 }
 
 export function isHostContextRequest(err: unknown): err is HostContextRequestSignal {
+	if (!HOST_CONTEXT_REQUEST_USED) return false;
 	try {
 		return (
 			err !== null &&

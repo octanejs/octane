@@ -1,5 +1,12 @@
 import { formatClientError } from '../error-codes.client.generated.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type { Block, Scope } from '../runtime.js';
+import {
+	NATIVE_READ_REBASE_USED,
+	SIGNAL_PENDING_USED,
+	SIGNAL_WATCHED_USED,
+	nativeReadRebaseEntry,
+} from './signal-flags.js';
 import {
 	attachNativeReadWitnesses,
 	createNativeReadCollector,
@@ -106,7 +113,7 @@ interface Consumer {
 }
 
 /** Lets a release find the consumer behind a subscription (rebaseNativeRead). */
-const CONSUMER: unique symbol = Symbol();
+const CONSUMER: unique symbol = /* @__PURE__ */ Symbol();
 type ConsumerNotify = NativeTransitionNotify & { [CONSUMER]?: Consumer };
 
 interface Candidate extends NativeReadWitness {
@@ -183,7 +190,7 @@ function unlink(consumer: Consumer, candidate: Candidate): void {
  * successor, as if the render had read it live, and is not rendered again. A
  * pending attempt that shares the lease revalidates and renders instead.
  */
-export function rebaseNativeRead(notify: () => void, release: NativeReadRelease): boolean {
+function rebaseNativeReadImpl(notify: () => void, release: NativeReadRelease): boolean {
 	const consumer = (notify as ConsumerNotify)[CONSUMER];
 	if (consumer === undefined) return false;
 	const { historical } = release;
@@ -221,6 +228,9 @@ export function rebaseNativeRead(notify: () => void, release: NativeReadRelease)
 	subscription.dispose();
 	return true;
 }
+
+export const rebaseNativeRead: (notify: () => void, release: NativeReadRelease) => boolean =
+	/* @__PURE__ */ nativeReadRebaseEntry(rebaseNativeReadImpl);
 
 interface PublicationOwner {
 	generation: number;
@@ -374,10 +384,12 @@ export function createNativeReadDriver(host: NativeReadHost) {
 			};
 			consumers.set(scope, consumer);
 			const owned = consumer;
-			const notify = owned.notify as ConsumerNotify;
-			notify[CONSUMER] = owned;
-			// A transition that writes what this consumer reads renders its Block.
-			notify[NATIVE_TRANSITION_CONSUMER] = block;
+			if (NATIVE_READ_REBASE_USED || SIGNAL_PENDING_USED) {
+				const notify = owned.notify as ConsumerNotify;
+				if (NATIVE_READ_REBASE_USED) notify[CONSUMER] = owned;
+				// A transition that writes what this consumer reads renders its Block.
+				if (SIGNAL_PENDING_USED) notify[NATIVE_TRANSITION_CONSUMER] = block;
+			}
 			host.cleanup(scope, () => disposeConsumer(owned));
 		}
 		return consumer;
@@ -465,7 +477,7 @@ export function createNativeReadDriver(host: NativeReadHost) {
 	}
 
 	function fail(block: Block, candidate: Candidate, suspended: boolean): void {
-		if (suspended && candidate.active) host.suspended(block, candidate);
+		if (ROOT_SUSPENSE && suspended && candidate.active) host.suspended(block, candidate);
 		release(candidate);
 	}
 
@@ -504,13 +516,17 @@ export function createNativeReadDriver(host: NativeReadHost) {
 				}
 				lease(candidate);
 			}
-			for (const source of candidate.reads.keys())
-				if (!previous?.reads.has(source))
-					consumer.subscriptions.get(source)?.dispose.observation?.setObserved(true);
+			if (SIGNAL_WATCHED_USED) {
+				for (const source of candidate.reads.keys())
+					if (!previous?.reads.has(source))
+						consumer.subscriptions.get(source)?.dispose.observation?.setObserved(true);
+			}
 			if (previous !== null) {
-				for (const source of previous.reads.keys())
-					if (!candidate.reads.has(source))
-						consumer.subscriptions.get(source)?.dispose.observation?.setObserved(false);
+				if (SIGNAL_WATCHED_USED) {
+					for (const source of previous.reads.keys())
+						if (!candidate.reads.has(source))
+							consumer.subscriptions.get(source)?.dispose.observation?.setObserved(false);
+				}
 				release(previous);
 			}
 		}
@@ -614,6 +630,10 @@ export function createNativeReadDriver(host: NativeReadHost) {
 		},
 		_stack: stack,
 		_collector: collector,
+		_captures: captures,
+		_release: release,
+		_target: target,
+		_put: put,
 		beginScope(scope: Scope, block: Block): number {
 			if (collector.isDetached()) return collector.beginScope(scope);
 			if (host.capture() === null) throw new Error(formatClientError(168));
@@ -634,10 +654,6 @@ export function createNativeReadDriver(host: NativeReadHost) {
 		resumeLifecycle(token: number): void {
 			collector.resume(token, true);
 		},
-		hasCapture(capture: object): boolean {
-			const candidates = captures.get(capture);
-			return candidates !== undefined && candidates.length > 0;
-		},
 		validateCapture(capture: object): boolean {
 			return validate(captures.get(capture));
 		},
@@ -648,24 +664,36 @@ export function createNativeReadDriver(host: NativeReadHost) {
 			accept(candidates);
 			return candidates.length > 0;
 		},
-		spliceCapture(capture: object, parent: object | null): void {
-			const candidates = captures.get(capture);
-			if (candidates === undefined) return;
-			if (parent === null) throw new Error(formatClientError(169));
-			captures.delete(capture);
-			const destination = target(parent);
-			for (let index = 0; index < candidates.length; index++) put(destination, candidates[index]);
-		},
-		discardCapture(capture: object): void {
-			const candidates = captures.get(capture);
-			if (candidates === undefined) return;
-			captures.delete(capture);
-			for (let index = 0; index < candidates.length; index++) release(candidates[index]);
-		},
 	};
 }
 
 export type NativeReadDriver = ReturnType<typeof createNativeReadDriver>;
+
+export function hasNativeReadCapture(driver: NativeReadDriver, capture: object): boolean {
+	const candidates = driver._captures.get(capture);
+	return candidates !== undefined && candidates.length > 0;
+}
+
+export function spliceNativeReadCapture(
+	driver: NativeReadDriver,
+	capture: object,
+	parent: object | null,
+): void {
+	const candidates = driver._captures.get(capture);
+	if (candidates === undefined) return;
+	if (parent === null) throw new Error(formatClientError(169));
+	driver._captures.delete(capture);
+	const destination = driver._target(parent);
+	for (let index = 0; index < candidates.length; index++)
+		driver._put(destination, candidates[index]);
+}
+
+export function discardNativeReadCapture(driver: NativeReadDriver, capture: object): void {
+	const candidates = driver._captures.get(capture);
+	if (candidates === undefined) return;
+	driver._captures.delete(capture);
+	for (let index = 0; index < candidates.length; index++) driver._release(candidates[index]);
+}
 
 /**
  * The current invocation of `block`, or undefined outside its render. Standalone

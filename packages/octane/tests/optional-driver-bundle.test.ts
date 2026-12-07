@@ -445,6 +445,23 @@ const PHASE5S_OPTIONAL_DECLARATIONS = [
 	{ name: 'signalIdentityKey', source: 'runtime/signal-owners.ts' },
 	{ name: 'signalIdentityToken', source: 'runtime/signal-owners.ts' },
 ];
+const PHASE5T_CORE_OPTIONAL_DECLARATIONS = [
+	{ name: 'bumpContextEpoch', source: 'context-epoch.ts' },
+	{ name: 'beginBindingEvent', source: 'dom-binding-handoff.ts' },
+	{ name: 'markBindingEvent', source: 'dom-binding-handoff.ts' },
+	{ name: 'HOST_CONTEXT_REQUEST_TAG', source: 'runtime/context.ts' },
+	{ name: 'createHostContextRequest', source: 'runtime/context.ts' },
+];
+const PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS = [
+	{ name: 'setObserverObserved', source: 'signals/graph.ts' },
+	{ name: 'presentQueued', source: 'signals/graph.ts' },
+	{ name: 'stopScopeEffects', source: 'signals/graph.ts' },
+	{ name: 'hasNativeReadCapture', source: 'signals/native-read-client.ts' },
+	{ name: 'NATIVE_TRANSITION_CONSUMER', source: 'signals/read-protocol.ts' },
+	{ name: 'presentNativeBatch', source: 'signals/read-protocol.ts' },
+	{ name: 'seedKey', source: 'signals/engine.ts' },
+	{ name: 'retainNativeRetryReads', source: 'runtime/signal-owners.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -491,6 +508,8 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5Q_OPTIONAL_DECLARATIONS,
 		...PHASE5R_OPTIONAL_DECLARATIONS,
 		...PHASE5S_OPTIONAL_DECLARATIONS,
+		...PHASE5T_CORE_OPTIONAL_DECLARATIONS,
+		...PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -6659,6 +6678,228 @@ export async function run(container) {
 			snapAfter: 2,
 			retiredLatestThrew: true,
 			retiredSnapThrew: true,
+		});
+	});
+
+	it('Phase 5T: trims core host/epoch/handoff hooks and optional signal machinery while keeping watched, effects, children owners, transitions, and controlled presentation sound', async () => {
+		// 1. Minimal writable-only signal counter drops all Phase 5T core and signal declarations.
+		const { chunk: minimalChunk, retained: minimalRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function App() @{
+	const count$ = signal$(0);
+	<button id="p5t-min" onClick={() => count$.set(count$.get() + 1)}>{String(count$.get()) as string}</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#p5t-min').textContent;
+	flushSync(() => container.querySelector('#p5t-min').click());
+	const after = container.querySelector('#p5t-min').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(minimalChunk)).toEqual({ before: '0', after: '1', empty: true });
+		for (const { name } of [
+			...PHASE5T_CORE_OPTIONAL_DECLARATIONS,
+			...PHASE5T_SIGNAL_OPTIONAL_DECLARATIONS,
+		]) {
+			expect(
+				minimalRetained.has(name),
+				`${name} should drop from minimal writable-only signal app`,
+			).toBe(false);
+		}
+
+		// 2. Public scope with watched(), scope.effect(), and debug trace works end to end.
+		const { chunk: scopeChunk, retained: scopeRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { createScope } from 'octane/signals';
+export function run(container) {
+	const log = [];
+	const scope = createScope({ scopeKey: 'p5t-scope', debug: { traceLimit: 16 } });
+	const count$ = scope.signal$('count', 1, {
+		watched() {
+			log.push('watch');
+			return () => log.push('unwatch');
+		},
+	});
+	const seen = [];
+	scope.effect(() => {
+		seen.push(count$.get());
+		return () => log.push('effect-cleanup');
+	});
+	function View() @{
+		<button id="p5t-scope-btn" onClick={() => count$.set(count$.get() + 1)}>
+			{String(count$.get()) as string}
+		</button>
+	}
+	const root = createRoot(container);
+	flushSync(() => root.render(View));
+	const before = container.querySelector('#p5t-scope-btn').textContent;
+	flushSync(() => container.querySelector('#p5t-scope-btn').click());
+	const after = container.querySelector('#p5t-scope-btn').textContent;
+	const traceTypes = scope.inspect().trace.map((e) => e.type);
+	root.unmount();
+	scope.dispose();
+	return { before, after, seen, log, hasWriteTrace: traceTypes.includes('write') };
+}`,
+		);
+		expect(await run(scopeChunk)).toEqual({
+			before: '1',
+			after: '2',
+			seen: [1, 2],
+			log: ['watch', 'effect-cleanup', 'unwatch', 'effect-cleanup'],
+			hasWriteTrace: true,
+		});
+		expect(scopeRetained.has('setObserverObserved')).toBe(true);
+		expect(scopeRetained.has('stopScopeEffects')).toBe(true);
+
+		// 3. Compiled children through a wrapper + Context preserve declaring signal owner,
+		//    and startTransition updates a signal read before the first transition ran.
+		const { chunk: transitionChunk, retained: transitionRetained } = await buildApp(
+			`import { createContext, createRoot, flushSync, startTransition, useContext } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('light');
+function Wrapper(props) @{
+	<Theme value={props.theme}>
+		<section>{props.children}</section>
+	</Theme>
+}
+function Card(props) @{
+	const count$ = signal$(props.start);
+	const theme = useContext(Theme);
+	<Wrapper theme={props.theme}>
+		<button
+			id={'p5t-card-' + props.id as string}
+			onClick={() => startTransition(() => count$.set(count$.get() + 1))}
+		>
+			{(theme + ':' + count$.get()) as string}
+		</button>
+	</Wrapper>
+}
+function App() @{
+	<div>
+		<Card id="a" start={1} theme="dark" />
+		<Card id="b" start={10} theme="dark" />
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = [
+		container.querySelector('#p5t-card-a').textContent,
+		container.querySelector('#p5t-card-b').textContent,
+	];
+	container.querySelector('#p5t-card-a').click();
+	await new Promise((r) => setTimeout(r, 40));
+	const after = [
+		container.querySelector('#p5t-card-a').textContent,
+		container.querySelector('#p5t-card-b').textContent,
+	];
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(transitionChunk)).toEqual({
+			before: ['light:1', 'light:10'],
+			after: ['light:2', 'light:10'],
+			empty: true,
+		});
+		expect(transitionRetained.has('NATIVE_TRANSITION_CONSUMER')).toBe(true);
+		expect(transitionRetained.has('bumpContextEpoch')).toBe(true);
+
+		// 4. Controlled input + signal subscription dispatching an input event exercises
+		//    presentNativeBatch / presentQueued.
+		const { chunk: controlledChunk, retained: controlledRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function App() @{
+	const value$ = signal$('init');
+	<input
+		id="p5t-input"
+		value={value$.get()}
+		onInput={(e) => {
+			if (e.target.value !== 'blocked') value$.set(e.target.value);
+		}}
+	/>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const input = container.querySelector('#p5t-input');
+	input.value = 'ok';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	const accepted = input.value;
+	input.value = 'blocked';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	const restored = input.value;
+	root.unmount();
+	return { accepted, restored };
+}`,
+		);
+		expect(await run(controlledChunk)).toEqual({ accepted: 'ok', restored: 'ok' });
+		expect(controlledRetained.has('presentNativeBatch')).toBe(true);
+		expect(controlledRetained.has('presentQueued')).toBe(true);
+
+		// 5. NativeReadDriver installed while ROOT_SUSPENSE is still false still forwards
+		//    suspended reads to retainNativeRetryReads once derived$ enables ROOT_SUSPENSE
+		//    later, and lite parent stand-ins normalize cleanly.
+		const { chunk: lateSuspenseChunk } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const mode$ = signal$('wait');
+const show$ = signal$(false);
+let release;
+function LazyReader() @{
+	const mode = mode$.get();
+	const data$ = derived$(() => {
+		if (mode$.get() === 'wait') return new Promise((r) => { release = () => r('resolved'); });
+		return 'fast:' + mode$.get();
+	});
+	<span id="p5t-late-out">{(mode + '|' + data$.get()) as string}</span>
+}
+function LiteWrap(props) @{
+	<div id="p5t-lite">
+		@if (props.show) {
+			<LazyReader />
+		}
+	</div>
+}
+function App() @{
+	const local$ = signal$(0);
+	<div>
+		<button id="p5t-show" onClick={() => show$.set(true)}>{String(show$.get()) as string}</button>
+		<button id="p5t-fast" onClick={() => mode$.set('go')}>{String(local$.get()) as string}</button>
+		<LiteWrap show={show$.get()} />
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	// Initial mount reads only writable signals while ROOT_SUSPENSE is still false.
+	flushSync(() => root.render(App));
+	const initialOut = container.querySelector('#p5t-late-out');
+	// Showing LazyReader installs derived$ (flipping ROOT_SUSPENSE true) and suspends.
+	flushSync(() => container.querySelector('#p5t-show').click());
+	const whileSuspended = container.querySelector('#p5t-late-out');
+	// Mutating the writable signal read before suspension triggers retry via retainNativeRetryReads.
+	flushSync(() => container.querySelector('#p5t-fast').click());
+	await new Promise((r) => setTimeout(r, 40));
+	const afterFast = container.querySelector('#p5t-late-out')?.textContent ?? null;
+	root.unmount();
+	return {
+		initialOut: initialOut === null,
+		whileSuspended: whileSuspended === null,
+		afterFast,
+		empty: container.childNodes.length === 0,
+	};
+}`,
+		);
+		expect(await run(lateSuspenseChunk)).toEqual({
+			initialOut: true,
+			whileSuspended: true,
+			afterFast: 'go|fast:go',
+			empty: true,
 		});
 	});
 });

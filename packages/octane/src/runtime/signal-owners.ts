@@ -25,6 +25,7 @@ import {
 	FOR_SLOTS_USED,
 	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED,
 	markStructuralSignalInstanceKeyUsed,
+	CHILDREN_SIGNAL_OWNERS_USED,
 	SIGNAL_RETRY_OWNERS_RETAINED,
 	markSignalRetryOwnersRetained,
 } from '../capability-flags.js';
@@ -721,6 +722,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 	if (documentOwner === undefined) return;
 	let owner = scope.signalOwner;
 	if (
+		FOR_SLOTS_USED &&
 		(owner === undefined || owner === false) &&
 		!scope.block.forSlot &&
 		scope.signalInstanceParent === null &&
@@ -823,14 +825,18 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 			// provider renders them inline in its own block and declares nothing
 			// itself, so it links the same way. Only a block has a body; the recorded
 			// owner can be any owner, and only a renderer of this document links.
-			const body = (scope as Block).body as any;
-			let children = (body?.$$kind === CONTEXT_TAG ? (scope as Block).props?.children : body)?.[
-				CHILDREN_SIGNAL_OWNER
-			];
-			// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
-			if (children instanceof ScopeImpl || children instanceof BlockImpl)
-				children = scopeSignalOwner(children);
-			if (children?.documentOwner === documentOwner) identity.enclosingOwner = children;
+			let children: any;
+			if (CHILDREN_SIGNAL_OWNERS_USED) {
+				const body = (scope as Block).body as any;
+				children = (body?.$$kind === CONTEXT_TAG ? (scope as Block).props?.children : body)?.[
+					CHILDREN_SIGNAL_OWNER
+				];
+				// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
+				if (children instanceof ScopeImpl || children instanceof BlockImpl)
+					children = scopeSignalOwner(children);
+			}
+			if (CHILDREN_SIGNAL_OWNERS_USED && children?.documentOwner === documentOwner)
+				identity.enclosingOwner = children;
 			else if (parent !== null)
 				identity.enclosingOwner = scopeSignalOwner(parent) as SignalRendererOwnerIdentity;
 			// A retry owner must not keep an abandoned renderer tree alive. This

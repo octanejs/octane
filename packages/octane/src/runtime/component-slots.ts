@@ -7,6 +7,10 @@
 export {} from './diagnostics.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { bumpContextEpoch, EPOCH_CELL } from '../context-epoch.js';
+import {
+	discardNativeReadCapture,
+	spliceNativeReadCapture,
+} from '../signals/native-read-client.js';
 import { HYDRATION_RANGE_BOUNDARY } from '../constants.js';
 import { hasOwnProp } from '../has-own.js';
 import { resolveLazyDefaultProps as lazyResolvedProps } from '../shared-value-helpers.js';
@@ -74,6 +78,7 @@ import {
 	enableBranchSlots,
 	CONTEXT_USED,
 	markContextUsed,
+	markChildrenSignalOwnersUsed,
 } from '../capability-flags.js';
 import {
 	type SignalInstanceKey,
@@ -255,8 +260,10 @@ export function markChildrenBlock<T>(
 		// client output supplies a source-body token for auto-memo or Hydrate captures.
 		if (body !== undefined) (fn as any)[CHILDREN_BODY] = body;
 		if (captures !== undefined) (fn as any)[CHILDREN_CAPTURES] = captures;
-		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment)
+		if (activeSynchronousSignalOwner !== null || activeSignalOwnerEnvironment) {
+			markChildrenSignalOwnersUsed();
 			(fn as any)[CHILDREN_SIGNAL_OWNER] = deferredOwnerToken() ?? currentExplicitSignalOwner();
+		}
 	}
 	return fn;
 }
@@ -1620,7 +1627,7 @@ export function spliceOffscreenCapture(
 	// Keep that candidate on its original capture for the publication guard;
 	// there is no enclosing speculative capture to transfer it into here.
 	if (NATIVE_READ_DRIVER && (WIP_CAPTURE !== null || !deferredNativeAcceptance))
-		NATIVE_READ_DRIVER.spliceCapture(capture, WIP_CAPTURE);
+		spliceNativeReadCapture(NATIVE_READ_DRIVER, capture, WIP_CAPTURE);
 	if (NON_ROOT_CAPTURE) {
 		const rendered = capture.renderedBlocks;
 		capture.renderedBlocks = null;
@@ -1783,7 +1790,7 @@ export function discardOffscreenCapture(capture: OffscreenCapture | null): void 
 	capture.hostEvents = undefined;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCaptureDiscarded(capture);
-	if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.discardCapture(capture);
+	if (NATIVE_READ_DRIVER) discardNativeReadCapture(NATIVE_READ_DRIVER, capture);
 	if (NON_ROOT_CAPTURE) {
 		const rendered = capture.renderedBlocks;
 		const owner = capture.renderRoot;

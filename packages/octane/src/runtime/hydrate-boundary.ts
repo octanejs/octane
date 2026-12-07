@@ -90,7 +90,7 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import { ensureHydrationSlots, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { enableHydrateDiscardTracking } from '../capability-flags.js';
+import { enableHydrateDiscardTracking, markChildrenSignalOwnersUsed } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { ROOT_SUSPENSE, rollbackEntry, rollbackOnlyEntry } from '../rollback-flag.js';
 
@@ -547,6 +547,7 @@ export function hydrateBoundaryRange(
 }
 
 function attachHydrateContentSignalOwner(contentBody: ComponentBody, get: () => unknown): void {
+	markChildrenSignalOwnersUsed();
 	Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, { get });
 }
 

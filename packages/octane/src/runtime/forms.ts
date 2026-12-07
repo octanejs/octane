@@ -16,7 +16,7 @@ import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout, clearHostTimeout } from '../host-task.js';
 import { EVENT_DISCRETE, EVENT_CAPTURE, EVENT_RESTORE } from '../event-names.js';
 import { formAuthoringDiagnostics } from '../form-diagnostics.js';
-import { nativeBatchHooks } from '../signals/read-protocol.js';
+import { nativeBatchHooks, presentNativeBatch } from '../signals/read-protocol.js';
 import { hasHydrationControlSignalWriter } from '../signals/early-values.js';
 import type { Scope } from './types.js';
 import {
@@ -65,7 +65,7 @@ export function maybeFlushDiscrete(type: DelegatedEventType): void {
 		// compares the DOM against the values the handlers just rendered. Signal
 		// writes from an event a graph subscriber dispatched still wait in the
 		// graph's queue; admit their renders first.
-		if (nativeBatchHooks) runInDispatch(nativeBatchHooks.present);
+		if (nativeBatchHooks) runInDispatch(presentNativeBatch);
 		if (!inFlush && hasScheduledWork()) {
 			// Native events can fire from commit-phase DOM mutations or effects.
 			// The ambient flush already owns their updates; calling public flushSync

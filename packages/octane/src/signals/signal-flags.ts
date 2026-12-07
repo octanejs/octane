@@ -23,3 +23,53 @@ export let SCOPE_ADOPTION_USED = false;
 export function markScopeAdoptionUsed(): void {
 	SCOPE_ADOPTION_USED = true;
 }
+
+export let SIGNAL_WATCHED_USED = false;
+export function markSignalWatchedUsed(): void {
+	SIGNAL_WATCHED_USED = true;
+}
+
+export let SIGNAL_EFFECTS_USED = false;
+export function markSignalEffectsUsed(): void {
+	SIGNAL_EFFECTS_USED = true;
+}
+
+export let SIGNAL_LIFECYCLE_USED = false;
+export function markSignalLifecycleUsed(): void {
+	SIGNAL_LIFECYCLE_USED = true;
+}
+
+export let SIGNAL_PUBLIC_SCOPE_USED = false;
+export function markSignalPublicScopeUsed(): void {
+	SIGNAL_PUBLIC_SCOPE_USED = true;
+}
+
+export let NATIVE_DOM_VALUE_USED = false;
+export function markNativeDomValueUsed(): void {
+	NATIVE_DOM_VALUE_USED = true;
+}
+
+export let SIGNAL_PENDING_USED = false;
+export function markSignalPendingUsed(): void {
+	SIGNAL_PENDING_USED = true;
+}
+export function signalPendingEntry<T>(entry: T): T {
+	SIGNAL_PENDING_USED = true;
+	return entry;
+}
+
+export let PRESENT_DURING_FLUSH_USED = false;
+export function markPresentDuringFlushUsed(): void {
+	PRESENT_DURING_FLUSH_USED = true;
+}
+
+export let BINDING_HANDOFF_EVENTS_USED = false;
+export function markBindingHandoffEventsUsed(): void {
+	BINDING_HANDOFF_EVENTS_USED = true;
+}
+
+export let NATIVE_READ_REBASE_USED = false;
+export function nativeReadRebaseEntry<T>(entry: T): T {
+	NATIVE_READ_REBASE_USED = true;
+	return entry;
+}

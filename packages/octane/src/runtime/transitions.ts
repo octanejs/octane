@@ -8,8 +8,10 @@ import { isSuspenseException } from './use.js';
 import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
+import { hasNativeReadCapture } from '../signals/native-read-client.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
 import { type PendingHost, registerPendingHost } from '../signals/transition-state.js';
+import { signalPendingEntry } from '../signals/signal-flags.js';
 import { installRendererSignalActions } from '#octane/signal-actions/renderer';
 import type {
 	HookSlot,
@@ -1126,7 +1128,7 @@ function canBypassPausedEntry(
 		(capture.stores.length !== 0 ||
 			capture.presentations !== undefined ||
 			capture.hostEvents !== undefined ||
-			(NATIVE_READ_DRIVER && NATIVE_READ_DRIVER.hasCapture(capture)))
+			(NATIVE_READ_DRIVER && hasNativeReadCapture(NATIVE_READ_DRIVER, capture)))
 	)
 		return false;
 	const urgentRoot =
@@ -2125,9 +2127,12 @@ function raiseTransitionHook(hook: TransitionHookSlot): void {
 // tearing down the current view.
 // ---------------------------------------------------------------------------
 
-export function startTransition(fn: () => void | Promise<unknown>): void {
+function startTransitionImpl(fn: () => void | Promise<unknown>): void {
 	runTransition(fn);
 }
+
+export const startTransition: (fn: () => void | Promise<unknown>) => void =
+	/* @__PURE__ */ signalPendingEntry(startTransitionImpl);
 
 export interface TransitionHookSlot {
 	isPending: boolean;

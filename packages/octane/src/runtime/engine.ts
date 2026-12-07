@@ -72,7 +72,7 @@ import {
 	nativeBatchHooks,
 	runNativeBatch,
 } from '../signals/read-protocol.js';
-import { NATIVE_PRODUCER_PUBLICATION_USED } from '../signals/signal-flags.js';
+import { NATIVE_PRODUCER_PUBLICATION_USED, signalPendingEntry } from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
 import {
 	type NativeAdoptionState,
@@ -174,6 +174,7 @@ import {
 	COMMIT_ERROR_REPORTED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
+	CONTEXT_USED,
 } from '../capability-flags.js';
 import {
 	clearSignalRetryOwners,
@@ -1632,7 +1633,7 @@ export function commitRootRenders(): void {
 						!TRANSITION_ROOT_DRIVER.isPaused(owner))
 				) {
 					owner.retryKey = null;
-					owner.nativeRetry?.clear();
+					if (ROOT_SUSPENSE) owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
 					// an earlier pending attempt have no continuing consumer.
 					if (
@@ -5956,10 +5957,7 @@ function attachAsyncTransition(
 	});
 }
 
-export function useTransition(
-	slot?: HookSlot,
-): [boolean, (fn: () => void | Promise<unknown>) => void];
-export function useTransition(
+function useTransitionImpl(
 	slot?: HookSlot,
 ): [boolean, (fn: () => void | Promise<unknown>) => void] {
 	slot = resolveSlot(slot);
@@ -6008,6 +6006,11 @@ export function useTransition(
 	}
 	return [s.isPending, s.start];
 }
+
+export const useTransition: (
+	slot?: HookSlot,
+) => [boolean, (fn: () => void | Promise<unknown>) => void] =
+	/* @__PURE__ */ signalPendingEntry(useTransitionImpl);
 
 /**
  * Slots whose deferred swap waits for the posted host task, or null when none
@@ -6215,7 +6218,7 @@ export function makeRoot(
 		// commit). Upgrade: bump at the publish site (react/index.ts) so the
 		// epoch tracks only real bumps; kept here because src/react is out of
 		// scope and the catch-all also covers unknown external bumpers.
-		bumpContextEpoch();
+		if (CONTEXT_USED) bumpContextEpoch();
 		// Same component as the live root (incl. a just-hydrated root): update
 		// props in place and schedule. This is a NORMAL client render — `hydrating`
 		// is already false, so renderBlock reuses the adopted DOM, not rebuilds it.
@@ -6535,7 +6538,7 @@ export function makeRoot(
 				if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.refreshPendingOwner(renderOwner);
 				if (COMMITTING_OWNER === renderOwner) COMMITTING_GENERATION = renderOwner.generation;
 			}
-			renderOwner.nativeRetry?.clear();
+			if (ROOT_SUSPENSE) renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
@@ -6598,7 +6601,7 @@ export function makeRoot(
 			renderOwner.disposed = true;
 			if (PRESENTATION_HYDRATION_DRIVER)
 				PRESENTATION_HYDRATION_DRIVER.releaseRootLeases(renderOwner, rootBlock);
-			renderOwner.nativeRetry?.clear();
+			if (ROOT_SUSPENSE) renderOwner.nativeRetry?.clear();
 			if (
 				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 				ROOT_SUSPENSE &&
