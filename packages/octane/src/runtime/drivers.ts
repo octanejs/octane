@@ -120,6 +120,9 @@ import {
 	deferBlockIfYielded,
 	inhibitSlice,
 	hasPausedTransitions,
+	isOwnerPaused,
+	canBypassPausedForBlock,
+	setDisjointUrgentOwner,
 	preemptPausedTransition,
 	preemptQueuedPausedTransitions,
 	preemptAllPausedTransitions,
@@ -127,6 +130,8 @@ import {
 	hasDeferredHiddenReveal,
 	takeDeferredHiddenReveal,
 	clearDeferredHiddenReveal,
+	markDiscreteMicrotask,
+	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
 import { findScheduledVisibilityOwner } from './suspense.js';
@@ -873,6 +878,7 @@ export function ensureTransitionDrivers(): void {
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
+			paused: false,
 			beginSlice: beginTransitionSlice,
 			finishSlice: finishTransitionSlice,
 			resumePaused: resumePausedTransitions,
@@ -881,6 +887,9 @@ export function ensureTransitionDrivers(): void {
 			deferIfYielded: deferBlockIfYielded,
 			inhibit: inhibitSlice,
 			hasPaused: hasPausedTransitions,
+			isPaused: isOwnerPaused,
+			canBypassPaused: canBypassPausedForBlock,
+			setDisjointOwner: setDisjointUrgentOwner,
 			preempt: preemptPausedTransition,
 			preemptQueued: preemptQueuedPausedTransitions,
 			preemptAll: preemptAllPausedTransitions,
@@ -888,6 +897,8 @@ export function ensureTransitionDrivers(): void {
 			hasDeferredReveal: hasDeferredHiddenReveal,
 			takeDeferredReveal: takeDeferredHiddenReveal,
 			clearDeferredReveal: clearDeferredHiddenReveal,
+			markDiscrete: markDiscreteMicrotask,
+			deferDiscreteReveal: deferDiscreteHiddenReveal,
 		};
 		installPendingSignalHost();
 	}
@@ -1227,15 +1238,24 @@ export function armControlledBase(el: Element): ControlledState {
 
 // Only applications using Activity retain portal visibility bookkeeping.
 export let activityPortalCreated: ((block: Block) => void) | null = null;
+let activityTrackingGeneration = 0;
+
+export function ensureActivityRefState(): WeakMap<Element | FragmentInstance, ActivityRefState> {
+	return (activityRefState ??= new WeakMap());
+}
+
+export function ensureActivityRefOwners(): WeakMap<Block, boolean> {
+	return (activityRefOwners ??= new WeakMap());
+}
 
 export function retainActivityTracking(): void {
 	markActivitySlotsUsed();
-	liveActivityCount++;
-	activityPortalCreated ??= registerActivityPortal;
-	activityRefCreated ??= registerActivityRef;
-	activityInsertionEffectCreated ??= registerActivityInsertionEffect;
-	activityRefState ??= new WeakMap();
-	activityRefOwners ??= new WeakMap();
+	if (liveActivityCount++ === 0) {
+		activityTrackingGeneration++;
+		activityPortalCreated = registerActivityPortal;
+		activityRefCreated = registerActivityRef;
+		activityInsertionEffectCreated = registerActivityInsertionEffect;
+	}
 }
 
 export function releaseActivityTracking(): void {
@@ -1243,12 +1263,12 @@ export function releaseActivityTracking(): void {
 	activityRefCreated = null;
 	activityInsertionEffectCreated = null;
 	activityPortalCreated = null;
-	const refs = activityRefState;
+	const generation = activityTrackingGeneration;
 	// The block's cleanup runs before descendant ref teardowns. Keep their
 	// committed records until this synchronous deletion/commit finishes, then
 	// remove the optional hooks entirely. A new Activity cancels this release.
 	queueMicrotask(() => {
-		if (liveActivityCount === 0 && activityRefState === refs) {
+		if (liveActivityCount === 0 && activityTrackingGeneration === generation) {
 			activityRefState = null;
 			activityRefOwners = null;
 		}
