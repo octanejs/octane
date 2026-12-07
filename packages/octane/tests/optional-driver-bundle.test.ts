@@ -7272,4 +7272,97 @@ export function run() {
 			afterResume: 11,
 		});
 	});
+
+	it('preserves committed hidden Activity useInsertionEffect state when a Suspense-free transition slice is preempted', async () => {
+		const { chunk, retained } = await buildApp(
+			`import { Activity, createRoot, useInsertionEffect, useState, useTransition } from 'octane';
+let mounts = 0;
+let cleanups = 0;
+let v2FirstRenders = 0;
+let urgentQueued = false;
+let triggerUrgent;
+function StableEffect() @{
+	useInsertionEffect(() => {
+		mounts++;
+		return () => {
+			cleanups++;
+		};
+	}, []);
+	<span class="stable">{'ok'}</span>
+}
+function SlowRow(props) @{
+	if (props.label !== 'init') {
+		if (props.id === 0) v2FirstRenders++;
+		const end = performance.now() + 2;
+		while (performance.now() < end) {}
+		if (!urgentQueued) {
+			urgentQueued = true;
+			const ch = new MessageChannel();
+			ch.port1.onmessage = () => triggerUrgent();
+			ch.port2.postMessage(null);
+		}
+	}
+	<li>{(props.label + ':' + props.id) as string}</li>
+}
+function App() @{
+	const [urgent, setUrgent] = useState(0);
+	const [label, setLabel] = useState('init');
+	const [isPending, start] = useTransition();
+	triggerUrgent = () => setUrgent((u) => u + 1);
+	const items = Array.from({ length: 16 }, (_, id) => ({ id }));
+	<div>
+		<span id="urgent">{String(urgent) as string}</span>
+		<span id="status">{(isPending ? 'pending' : 'idle') as string}</span>
+		<button id="go" onClick={() => start(() => setLabel('v2'))}>{'go'}</button>
+		<Activity mode="hidden">
+			<StableEffect />
+			<ul id="rows">
+				@for (const item of items; key item.id) {
+					<SlowRow id={item.id} label={label} />
+				}
+			</ul>
+		</Activity>
+	</div>
+}
+export async function run(container) {
+	mounts = 0;
+	cleanups = 0;
+	v2FirstRenders = 0;
+	urgentQueued = false;
+	const root = createRoot(container);
+	root.render(App);
+	const mountDeadline = performance.now() + 2000;
+	while (mounts !== 1 || container.querySelectorAll('#rows li').length !== 16) {
+		if (performance.now() > mountDeadline) throw new Error('hidden activity initial prerender timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const initial = { mounts, cleanups };
+	container.querySelector('#go').click();
+	const deadline = performance.now() + 2000;
+	while (
+		container.querySelector('#urgent')?.textContent !== '1' ||
+		container.querySelector('#status')?.textContent !== 'idle' ||
+		container.querySelector('#rows li')?.textContent !== 'v2:0'
+	) {
+		if (performance.now() > deadline) throw new Error('preempted hidden activity transition timed out');
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const after = {
+		mounts,
+		cleanups,
+		preempted: v2FirstRenders >= 2,
+		urgent: container.querySelector('#urgent')?.textContent,
+		first: container.querySelector('#rows li')?.textContent,
+	};
+	root.unmount();
+	return { initial, after, unmountedCleanups: cleanups };
+}`,
+		);
+		expect(await run(chunk)).toEqual({
+			initial: { mounts: 1, cleanups: 0 },
+			after: { mounts: 1, cleanups: 0, preempted: true, urgent: '1', first: 'v2:0' },
+			unmountedCleanups: 1,
+		});
+		expect(retained.has('retryTransitionHolder')).toBe(false);
+	});
 });

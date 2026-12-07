@@ -2917,4 +2917,65 @@ describe('interruptible transitions', () => {
 		expect(rowCounts.some((c) => c >= 2)).toBe(true);
 		expect(container.querySelector('#intra-memo-urgent')!.textContent).toBe('u1');
 	});
+
+	it('yields before removing the truncated tail of an unkeyed list when the slice budget is exhausted', async () => {
+		let trigger!: (label: string, count: number) => void;
+		const timeline: string[] = [];
+		let armed = false;
+
+		function SlowTruncRow({ index, label }: { index: number; label: string }) {
+			if (label !== 'init') {
+				const end = performance.now() + 4;
+				while (performance.now() < end) {}
+				timeline.push(`row:${index}`);
+				if (!armed) {
+					armed = true;
+					postTask(() => {
+						if (!container.isConnected) return;
+						timeline.push(
+							`task:len=${container.querySelectorAll('#trunc-rows li').length},status=${container.querySelector('#trunc-status')!.textContent}`,
+						);
+					});
+				}
+			}
+			return h('li', null, `${label}:${index}`);
+		}
+
+		function UnkeyedTruncApp() {
+			const [isPending, start] = useTransition(Symbol.for('unkeyed-trunc-tr'));
+			const [state, setState] = useState(
+				{ label: 'init', count: 12 },
+				Symbol.for('unkeyed-trunc-state'),
+			);
+			trigger = (label: string, count: number) => start(() => setState({ label, count }));
+			const rows = Array.from({ length: state.count }, (_, index) =>
+				h(SlowTruncRow, { index, label: state.label }),
+			);
+			return h(
+				'section',
+				null,
+				h('span', { id: 'trunc-status' }, isPending ? 'pending' : 'idle'),
+				h('ul', { id: 'trunc-rows' }, rows),
+			);
+		}
+
+		const { container } = mount(UnkeyedTruncApp, {});
+		const firstLi = container.querySelector('#trunc-rows li')!;
+		expect(container.querySelectorAll('#trunc-rows li').length).toBe(12);
+
+		// Truncate from 12 → 2 rows; 2 surviving rows x 4 ms = 8 ms exhausts the 5 ms budget,
+		// so removing the 10 tail rows must yield to the next task rather than finishing in Slice 1.
+		trigger('short', 2);
+		await waitFor(
+			() =>
+				container.querySelector('#trunc-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#trunc-rows li').length === 2,
+		);
+
+		expect(timeline).toEqual(['row:0', 'row:1', 'task:len=12,status=pending']);
+		expect(container.querySelector('#trunc-rows li')).toBe(firstLi);
+		expect(
+			Array.from(container.querySelectorAll('#trunc-rows li'), (el) => el.textContent),
+		).toEqual(['short:0', 'short:1']);
+	});
 });

@@ -3324,7 +3324,7 @@ export function renderHiddenActivity(
 	const insertionCheckpoint = insertionQueue.length;
 	const insertionDeps =
 		EFFECT_HOOKS &&
-		ROOT_SUSPENSE &&
+		(ROOT_SUSPENSE || unwindMark >= 0) &&
 		state.insertionEffects !== null &&
 		state.insertionEffects.size > 0
 			? snapshotActivityInsertionDeps(state.insertionEffects)
