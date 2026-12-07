@@ -342,7 +342,7 @@ export function evt0(el: Element, key: string, fn: any): HandlerBundle {
 export function evt0u(d: HandlerBundle, fn: any): void {
 	if (d.fn !== fn) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block ?? null);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 	}
 	if (
@@ -376,7 +376,7 @@ export function evt1(el: Element, key: string, fn: any, a0: any): HandlerBundle 
 export function evt1u(d: HandlerBundle, fn: any, a0: any): void {
 	if (d.fn !== fn || !Object.is(d.a0, a0)) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block ?? null);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.a0 = a0;
 	}
@@ -411,7 +411,7 @@ export function evt2(el: Element, key: string, fn: any, a0: any, a1: any): Handl
 export function evt2u(d: HandlerBundle, fn: any, a0: any, a1: any): void {
 	if (d.fn !== fn || !Object.is(d.a0, a0) || !Object.is(d.a1, a1)) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block ?? null);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.a0 = a0;
 		d.a1 = a1;
@@ -478,7 +478,7 @@ export function evtN(el: Element, key: string, fn: any, args: any[]): HandlerBun
 export function evtNu(d: HandlerBundle, fn: any, args: any[]): void {
 	if (d.fn !== fn || d.args !== args) {
 		if (_dispatchDepth !== 0) preserveDispatchedBundle(d);
-		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block ?? null);
+		if (TRANSITION_JOURNAL) journalObjectOnce(d, CURRENT_SCOPE?.block);
 		d.fn = fn;
 		d.args = args;
 	}

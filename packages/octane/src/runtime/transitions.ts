@@ -21,7 +21,7 @@ import type {
 	RootRenderTransaction,
 	TrySlot,
 } from './types.js';
-import type { ForSlot } from './lists.js';
+import type { ForSlot, ForSliceRange } from './lists.js';
 import {
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
@@ -875,7 +875,7 @@ const SLICE_BUDGET_MS = 5;
 const SLICE_EXPIRATION_MS = 5000;
 
 type SliceTask = (() => void) | Block | number;
-type SliceTaskTarget = Block | ForSlot | SliceTask[];
+type SliceTaskTarget = Block | ForSlot | ForSliceRange | SliceTask[];
 
 export interface PendingHiddenReveal {
 	state: TrySlot;
@@ -914,24 +914,64 @@ export function isOwnerPaused(owner: RootRenderOwner): boolean {
 	return PAUSED_TRANSITIONS !== null && PAUSED_TRANSITIONS.has(owner);
 }
 
-function isDisjointBlock(a: Block, b: Block): boolean {
-	return a !== b && !blockIsAncestorOf(a, b) && !blockIsAncestorOf(b, a);
+function isBlockObj(v: any): v is Block {
+	return v?.parentBlock !== undefined;
 }
 
-function visibilityOwnerBlock(owner: ScheduledVisibilityOwner | null): Block | null {
-	if (owner === null) return null;
-	return owner.__kind === 'trySlotSlot' ? owner.tryBlock : owner.block;
+function blockInSubtree(b: Block | null | undefined, root: Block): boolean {
+	return b != null && (b === root || blockIsAncestorOf(root, b));
 }
 
 function blockOverlaps(a: Block | null | undefined, b: Block): boolean {
 	return a != null && (a === b || blockIsAncestorOf(a, b) || blockIsAncestorOf(b, a));
 }
 
-function blockInForSlot(block: Block, stopAt: Block, slot: ForSlot): boolean {
+function findRowInForSlot(block: Block, stopAt: Block, slot: ForSlot): Block | null {
 	for (let p: Block | null = block; p !== null && p !== stopAt; p = p.parentBlock) {
-		if (p.forSlot === slot) return true;
+		if (p.forSlot === slot) return p;
 	}
-	return false;
+	return null;
+}
+
+function slotTouchesSubtree(
+	target: any,
+	root: Block,
+	subtree: Block,
+	extra: any,
+	propKey?: any,
+): boolean {
+	const k = target.__kind;
+	if (k === 'componentSlot' || k === 'branchSlot') {
+		const b = target.block as Block | null | undefined;
+		const prev = propKey !== undefined ? extra : extra?.block;
+		return blockInSubtree(b, root) || (prev !== b && isBlockObj(prev) && blockOverlaps(prev, root));
+	}
+	if (k === 'trySlotSlot' || k === 'errorSlotSlot') {
+		return (
+			blockInSubtree(target.parentBlock, root) ||
+			blockOverlaps(target.block, root) ||
+			blockOverlaps(target.tryBlock, root) ||
+			(propKey !== undefined
+				? isBlockObj(extra) && blockOverlaps(extra, root)
+				: extra != null &&
+					(blockOverlaps(extra.block, root) || blockOverlaps(extra.tryBlock, root)))
+		);
+	}
+	if (propKey === undefined) return true;
+	if (k === 'forBlockSlot')
+		return (
+			propKey !== 'env' &&
+			propKey !== 'cachedDeps' &&
+			propKey !== 'selectionItems' &&
+			findRowInForSlot(root, subtree, target as ForSlot) !== null
+		);
+	return (
+		k !== 'childSlot' ||
+		blockInSubtree(target.block, root) ||
+		(target.forSlot != null &&
+			findRowInForSlot(root, subtree, target.forSlot as ForSlot) !== null) ||
+		blockInSubtree(target.portal?.block, root)
+	);
 }
 
 function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): boolean {
@@ -942,123 +982,46 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 		switch (tag) {
 			case JOURNAL_RENDER:
 			case JOURNAL_INPUTS:
-			case JOURNAL_CREATED: {
-				const b = target as Block;
-				if (b === root || blockIsAncestorOf(root, b)) return true;
+			case JOURNAL_CREATED:
+				if (blockInSubtree(target as Block, root)) return true;
 				break;
-			}
 			case JOURNAL_FRONTIER_MOUNT:
-			case JOURNAL_FRESH_SLOT: {
-				const b = (target as Scope).block;
-				if (b === root || blockIsAncestorOf(root, b)) return true;
+			case JOURNAL_FRESH_SLOT:
+				if (blockInSubtree((target as Scope).block, root)) return true;
 				break;
-			}
+			case JOURNAL_BAG:
+				if (isBlockObj(log[i + 3])) {
+					if (blockInSubtree(log[i + 3], root)) return true;
+					break;
+				}
+			// fall through
 			case JOURNAL_PROP: {
-				if (target === null || typeof target !== 'object') return true;
+				if (target == null || typeof target !== 'object') return true;
+				const isProp = tag === JOURNAL_PROP;
 				if ('__kind' in target) {
-					if (target.__kind === 'forBlockSlot') {
-						if (blockInForSlot(root, subtree, target as ForSlot)) return true;
-					} else if (target.__kind === 'childSlot') {
-						const b = target.block as Block | null | undefined;
-						if (b != null && (b === root || blockIsAncestorOf(root, b))) return true;
-						if (target.forSlot != null && blockInForSlot(root, subtree, target.forSlot as ForSlot))
-							return true;
-						const pb = target.portal?.block as Block | null | undefined;
-						if (pb != null && (pb === root || blockIsAncestorOf(root, pb))) return true;
-					} else if (target.__kind === 'componentSlot' || target.__kind === 'branchSlot') {
-						const b = target.block as Block | null | undefined;
-						const prev = log[i + 3];
-						if (
-							(b != null && (b === root || blockIsAncestorOf(root, b))) ||
-							(prev !== null &&
-								typeof prev === 'object' &&
-								'parentBlock' in prev &&
-								prev !== b &&
-								blockOverlaps(prev as Block, root))
+					if (
+						slotTouchesSubtree(
+							target,
+							root,
+							subtree,
+							isProp ? log[i + 3] : log[i + 2],
+							isProp ? log[i + 2] : undefined,
 						)
-							return true;
-					} else if (target.__kind === 'trySlotSlot' || target.__kind === 'errorSlotSlot') {
-						const prev = log[i + 3];
-						if (
-							target.parentBlock === root ||
-							blockIsAncestorOf(root, target.parentBlock as Block) ||
-							blockOverlaps(target.block as Block | null | undefined, root) ||
-							(target.__kind === 'trySlotSlot' &&
-								blockOverlaps((target as TrySlot).tryBlock, root)) ||
-							(prev !== null &&
-								typeof prev === 'object' &&
-								'parentBlock' in prev &&
-								blockOverlaps(prev as Block, root))
-						)
-							return true;
-					} else {
+					)
 						return true;
-					}
-				} else if ('parentBlock' in target) {
-					const b = target as Block;
-					if (b === root || blockIsAncestorOf(root, b)) return true;
-				} else if ('block' in target && target.block != null && 'parentBlock' in target.block) {
-					const b = target.block as Block;
-					if (b === root || blockIsAncestorOf(root, b)) return true;
+				} else if (isProp && 'parentBlock' in target) {
+					if (blockInSubtree(target as Block, root)) return true;
+				} else if (isBlockObj(target.block)) {
+					if (blockInSubtree(target.block, root)) return true;
 				} else {
 					return true;
 				}
 				break;
 			}
-			case JOURNAL_BAG: {
-				const owner = log[i + 3];
-				if (owner !== null && typeof owner === 'object' && 'parentBlock' in owner) {
-					const b = owner as Block;
-					if (b === root || blockIsAncestorOf(root, b)) return true;
-					break;
-				}
-				if (target !== null && typeof target === 'object') {
-					if ('__kind' in target) {
-						const snap = log[i + 2];
-						if (target.__kind === 'trySlotSlot' || target.__kind === 'errorSlotSlot') {
-							if (
-								target.parentBlock === root ||
-								blockIsAncestorOf(root, target.parentBlock as Block) ||
-								blockOverlaps(target.block as Block | null | undefined, root) ||
-								(target.__kind === 'trySlotSlot' &&
-									blockOverlaps((target as TrySlot).tryBlock, root)) ||
-								(snap != null &&
-									(blockOverlaps(snap.block as Block | null | undefined, root) ||
-										blockOverlaps(snap.tryBlock as Block | null | undefined, root)))
-							)
-								return true;
-							break;
-						}
-						if (target.__kind === 'branchSlot' || target.__kind === 'componentSlot') {
-							const b = target.block as Block | null | undefined;
-							const prev = snap?.block as Block | null | undefined;
-							if (
-								(b != null && (b === root || blockIsAncestorOf(root, b))) ||
-								(prev != null &&
-									prev !== b &&
-									(prev === root || blockIsAncestorOf(root, prev) || blockIsAncestorOf(prev, root)))
-							)
-								return true;
-							break;
-						}
-						return true;
-					}
-					if ('block' in target && target.block != null && 'parentBlock' in target.block) {
-						const b = target.block as Block;
-						if (b === root || blockIsAncestorOf(root, b)) return true;
-						break;
-					}
-				}
-				return true;
-			}
 			case JOURNAL_UNDO: {
 				const ownerSlot = log[i + 3];
-				if (
-					ownerSlot !== null &&
-					typeof ownerSlot === 'object' &&
-					ownerSlot.__kind === 'forBlockSlot'
-				) {
-					if (blockInForSlot(root, subtree, ownerSlot as ForSlot)) return true;
+				if (ownerSlot?.__kind === 'forBlockSlot') {
+					if (findRowInForSlot(root, subtree, ownerSlot as ForSlot) !== null) return true;
 					break;
 				}
 				return true;
@@ -1085,15 +1048,19 @@ function workTouchesSubtree(work: SliceTask[], root: Block, subtree: Block): boo
 			if (target === undefined) return true;
 			if (Array.isArray(target)) {
 				if (workTouchesSubtree(target, root, subtree)) return true;
-			} else if ('__kind' in target && target.__kind === 'forBlockSlot') {
-				if (blockInForSlot(root, subtree, target)) return true;
-			} else {
-				const wb = target as Block;
-				if (wb === root || blockIsAncestorOf(root, wb) || blockIsAncestorOf(wb, root)) return true;
+			} else if ('__kind' in target) {
+				if (target.__kind === 'forRange') {
+					if (blockInSubtree(target.owner, root)) return true;
+					const row = findRowInForSlot(root, subtree, target.slot);
+					if (row !== null && row.itemIndex >= target.from) return true;
+				} else if (target.__kind === 'forBlockSlot') {
+					if (findRowInForSlot(root, subtree, target) !== null) return true;
+				}
+			} else if (blockOverlaps(target as Block, root)) {
+				return true;
 			}
-		} else if (item !== null) {
-			const wb = item as Block;
-			if (wb === root || blockIsAncestorOf(root, wb) || blockIsAncestorOf(wb, root)) return true;
+		} else if (blockOverlaps(item as Block, root)) {
+			return true;
 		}
 	}
 	return false;
@@ -1117,12 +1084,7 @@ function findBailedDescendant(paused: PausedTransition, urgentRoot: Block): Bloc
 	const tx = paused.transaction;
 	if (tx.retired !== null && tx.retired.size !== 0) {
 		for (const retired of tx.retired) {
-			if (
-				retired === bailed ||
-				blockIsAncestorOf(retired, bailed) ||
-				blockIsAncestorOf(bailed, retired)
-			)
-				return null;
+			if (blockOverlaps(retired, bailed)) return null;
 		}
 	}
 	if (logTouchesSubtree(tx.log, bailed, subtree)) return null;
@@ -1136,10 +1098,9 @@ function isSafeArmedBlock(
 	subtree: Block,
 	bailed: Block | null,
 ): boolean {
-	if (isDisjointBlock(urgentRoot, other)) return true;
 	return (
-		bailed !== null &&
-		(other === subtree || (blockIsAncestorOf(subtree, other) && blockIsAncestorOf(other, bailed)))
+		!blockOverlaps(urgentRoot, other) ||
+		(bailed !== null && blockInSubtree(other, subtree) && blockIsAncestorOf(other, bailed))
 	);
 }
 
@@ -1168,42 +1129,44 @@ function canBypassPausedEntry(
 			(NATIVE_READ_DRIVER && NATIVE_READ_DRIVER.hasCapture(capture)))
 	)
 		return false;
-	const visBlock = visibilityOwnerBlock(visibilityOwner);
-	if (visibilityOwner !== null && visBlock === null) return false;
-	const urgentRoot = visBlock ?? block;
+	const urgentRoot =
+		visibilityOwner === null
+			? block
+			: visibilityOwner.__kind === 'trySlotSlot'
+				? visibilityOwner.tryBlock
+				: visibilityOwner.block;
+	if (urgentRoot === null) return false;
 	const subtree = paused.subtreeRoot;
 	let bailed: Block | null = null;
-	if (!isDisjointBlock(urgentRoot, subtree)) {
+	if (blockOverlaps(urgentRoot, subtree)) {
 		bailed = findBailedDescendant(paused, urgentRoot);
 		if (bailed === null) return false;
 	}
 	if (paused.deferredSameRoot !== null) {
 		for (let k = 0; k < paused.deferredSameRoot.length; k++) {
-			if (!isDisjointBlock(urgentRoot, paused.deferredSameRoot[k])) return false;
+			if (blockOverlaps(urgentRoot, paused.deferredSameRoot[k])) return false;
 		}
 	}
-	if (PAUSED_ARMED_FALLS.length !== 0) {
-		for (let k = 0; k < PAUSED_ARMED_FALLS.length; k += 2) {
-			const batch = PAUSED_ARMED_FALLS[k] as TransitionActionBatch;
-			if (
-				batch.hook !== null &&
-				batch.hook.tentative &&
-				!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, bailed)
-			)
-				return false;
-			if (batch.hooks !== null) {
-				for (const hook of batch.hooks) {
-					if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, bailed))
-						return false;
-				}
+	for (let k = 0; k < PAUSED_ARMED_FALLS.length; k += 2) {
+		const batch = PAUSED_ARMED_FALLS[k] as TransitionActionBatch;
+		if (
+			batch.hook !== null &&
+			batch.hook.tentative &&
+			!isSafeArmedBlock(batch.hook.block, urgentRoot, subtree, bailed)
+		)
+			return false;
+		if (batch.hooks !== null) {
+			for (const hook of batch.hooks) {
+				if (hook.tentative && !isSafeArmedBlock(hook.block, urgentRoot, subtree, bailed))
+					return false;
 			}
-			for (let j = 0; j < batch.blocks.length; j++) {
-				if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, bailed)) return false;
-			}
+		}
+		for (let j = 0; j < batch.blocks.length; j++) {
+			if (!isSafeArmedBlock(batch.blocks[j], urgentRoot, subtree, bailed)) return false;
 		}
 	}
 	for (let k = 0; k < TRANSITION_QUEUE.length; k++) {
-		if (!isDisjointBlock(urgentRoot, TRANSITION_QUEUE[k])) return false;
+		if (blockOverlaps(urgentRoot, TRANSITION_QUEUE[k])) return false;
 	}
 	if (
 		FLUSHED_TRANSITION_BATCHES.length !== 0 &&
@@ -1263,6 +1226,19 @@ export function markDiscreteMicrotask(): void {
 	}
 }
 
+function queuePausedBlock(block: Block, deferred: boolean, intoActiveDrain: boolean): void {
+	CONSUMED_TRANSITION_BLOCKS?.delete(block);
+	if (!block.pending) {
+		block.pending = true;
+		block.pendingMode = 'transition';
+		block.pendingDeferred = deferred;
+	} else if (!intoActiveDrain && deferred && block.pendingMode === 'transition') {
+		block.pendingDeferred = true;
+	}
+	const q = intoActiveDrain ? QUEUE : TRANSITION_QUEUE;
+	if (q.indexOf(block) === -1) q.push(block);
+}
+
 export function deferDiscreteHiddenReveal(
 	state: TrySlot,
 	mode: 'urgent' | 'transition' | undefined,
@@ -1272,13 +1248,7 @@ export function deferDiscreteHiddenReveal(
 	const tryBlock = state.tryBlock;
 	if (tryBlock === null || tryBlock.disposed || state.hiddenDom === null) return false;
 	(DEFERRED_HIDDEN_REVEALS ??= new WeakMap()).set(state, { state, mode, reason });
-	CONSUMED_TRANSITION_BLOCKS?.delete(tryBlock);
-	if (!tryBlock.pending) {
-		tryBlock.pending = true;
-		tryBlock.pendingMode = 'transition';
-		tryBlock.pendingDeferred = false;
-	}
-	if (TRANSITION_QUEUE.indexOf(tryBlock) === -1) TRANSITION_QUEUE.push(tryBlock);
+	queuePausedBlock(tryBlock, false, false);
 	scheduleTransitionTask();
 	return true;
 }
@@ -1478,7 +1448,7 @@ export function wrapSliceBoundary(
 export function deferSliceWork(
 	fn: () => void,
 	onDiscard?: (suspense: boolean) => void,
-	target?: Block | ForSlot,
+	target?: Block | ForSlot | ForSliceRange,
 ): void {
 	if (onDiscard !== undefined) (SLICE_DISCARDS ??= new WeakMap()).set(fn, onDiscard);
 	if (target !== undefined) (SLICE_TASK_TARGETS ??= new WeakMap()).set(fn, target);
@@ -1539,6 +1509,13 @@ function restoreNonPausedPendingHook(hook: TransitionHookSlot, owner: RootRender
 		restoreAbortedFallHook(hook);
 }
 
+function resetFallingBatch(batch: TransitionActionBatch): void {
+	if (!batch.falling) return;
+	batch.falling = false;
+	if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
+	batch.hooks?.forEach(restoreAbortedFallHook);
+}
+
 function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Block[] | null {
 	let deferredSameRoot: Block[] | null = null;
 	let urgentRemaining: Block[] | null = null;
@@ -1557,30 +1534,24 @@ function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Bloc
 		for (let k = 0; k < urgentRemaining.length; k++) QUEUE.push(urgentRemaining[k]);
 		requestFlush();
 	}
-	if (ARMED_TRANSITION_FALLS.length !== 0) {
-		for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
-			const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
-			const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
-			if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
-				// This batch belongs to a non-paused root whose blocks were just deferred
-				// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
-				// an urgent render on that root does not prematurely commit isPending=false.
-				if (batch.falling) {
-					batch.falling = false;
-					if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
-					batch.hooks?.forEach(restoreAbortedFallHook);
-				}
-				TRANSITION_FALLS.push(batch, submit);
-			} else {
-				if (batch.falling) {
-					if (batch.hook !== null) restoreNonPausedPendingHook(batch.hook, owner);
-					batch.hooks?.forEach((hook) => restoreNonPausedPendingHook(hook, owner));
-				}
-				PAUSED_ARMED_FALLS.push(batch, submit);
+	for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
+		const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
+		const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
+		if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
+			// This batch belongs to a non-paused root whose blocks were just deferred
+			// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
+			// an urgent render on that root does not prematurely commit isPending=false.
+			resetFallingBatch(batch);
+			TRANSITION_FALLS.push(batch, submit);
+		} else {
+			if (batch.falling) {
+				if (batch.hook !== null) restoreNonPausedPendingHook(batch.hook, owner);
+				batch.hooks?.forEach((hook) => restoreNonPausedPendingHook(hook, owner));
 			}
+			PAUSED_ARMED_FALLS.push(batch, submit);
 		}
-		ARMED_TRANSITION_FALLS.length = 0;
 	}
+	ARMED_TRANSITION_FALLS.length = 0;
 	return deferredSameRoot;
 }
 
@@ -1606,11 +1577,7 @@ function releasePausedArmedFalls(owner: RootRenderOwner, intoActiveDrain: boolea
 		const batch = PAUSED_ARMED_FALLS[i] as TransitionActionBatch;
 		const submit = PAUSED_ARMED_FALLS[i + 1] as SubmitDispatchRec | null | undefined;
 		if (releaseAll || batchTouchesOwner(batch, owner)) {
-			if (batch.falling) {
-				batch.falling = false;
-				if (batch.hook !== null) restoreAbortedFallHook(batch.hook);
-				batch.hooks?.forEach(restoreAbortedFallHook);
-			}
+			resetFallingBatch(batch);
 			if (intoActiveDrain) armTransitionFall(batch, submit);
 			else {
 				TRANSITION_FALLS.push(batch, submit);
@@ -1656,14 +1623,14 @@ export function finishTransitionSlice(
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
-		const effectiveOrigin = requeueReveal?.state.tryBlock ?? origin;
-		const effectiveSubtree = requeueReveal?.state.tryBlock ?? subtreeRoot;
+		const revealBlock = requeueReveal?.state.tryBlock;
+		const effectiveOrigin = revealBlock ?? origin;
 		parkPausedTransition({
 			owner,
 			transaction,
 			work,
 			origin: effectiveOrigin,
-			subtreeRoot: effectiveSubtree,
+			subtreeRoot: revealBlock ?? subtreeRoot,
 			singleOrigin,
 			originDeferred,
 			deferredSameRoot,
@@ -1702,24 +1669,22 @@ function requeuePausedOrigin(paused: PausedTransition, intoActiveDrain: boolean)
 			paused.requeueReveal,
 		);
 	}
-	CONSUMED_TRANSITION_BLOCKS?.delete(origin);
-	if (intoActiveDrain) {
-		if (!origin.pending) {
-			origin.pending = true;
-			origin.pendingMode = 'transition';
-			origin.pendingDeferred = paused.originDeferred;
-		}
-		if (QUEUE.indexOf(origin) === -1) QUEUE.push(origin);
-	} else {
-		if (!origin.pending) {
-			origin.pending = true;
-			origin.pendingMode = 'transition';
-			origin.pendingDeferred = paused.originDeferred;
-		} else if (paused.originDeferred && origin.pendingMode === 'transition') {
-			origin.pendingDeferred = true;
-		}
-		if (TRANSITION_QUEUE.indexOf(origin) === -1) TRANSITION_QUEUE.push(origin);
-	}
+	queuePausedBlock(origin, paused.originDeferred, intoActiveDrain);
+}
+
+function abortPausedEntry(
+	paused: PausedTransition,
+	requeue: boolean,
+	intoActiveDrain: boolean,
+): boolean {
+	const owner = paused.owner;
+	const tx = paused.transaction;
+	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
+	restoreTransitionMemos(tx, requeue);
+	rollbackPausedTx(owner, tx, true);
+	discardSliceTasks(paused.work, 0, false);
+	if (requeue && !owner.disposed) requeuePausedOrigin(paused, intoActiveDrain);
+	return returnedFalls;
 }
 
 export function resumePausedTransitions(
@@ -1738,11 +1703,7 @@ export function resumePausedTransitions(
 			continue;
 		}
 		if (owner.transaction !== null && owner.transaction !== paused.transaction) {
-			releasePausedArmedFalls(owner, true);
-			restoreTransitionMemos(paused.transaction, true);
-			rollbackPausedTx(owner, paused.transaction, true);
-			discardSliceTasks(paused.work, 0, false);
-			requeuePausedOrigin(paused, true);
+			abortPausedEntry(paused, true, true);
 			continue;
 		}
 		RESUMING_SLICE_OWNER = owner;
@@ -1870,18 +1831,12 @@ export function preemptPausedTransition(
 	if (paused === undefined) return;
 	PAUSED_TRANSITIONS.delete(owner);
 	if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.paused = PAUSED_TRANSITIONS.size !== 0;
-	const tx = paused.transaction;
-	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
-	restoreTransitionMemos(tx, requeue);
-	rollbackPausedTx(owner, tx, true);
-	discardSliceTasks(paused.work, 0, false);
-	if (!requeue || owner.disposed) {
-		if (!intoActiveDrain && (returnedFalls || TRANSITION_QUEUE.length !== 0))
-			scheduleTransitionTask();
-		return;
-	}
-	requeuePausedOrigin(paused, intoActiveDrain);
-	if (!intoActiveDrain) scheduleTransitionTask();
+	const returnedFalls = abortPausedEntry(paused, requeue, intoActiveDrain);
+	if (
+		!intoActiveDrain &&
+		((requeue && !owner.disposed) || returnedFalls || TRANSITION_QUEUE.length !== 0)
+	)
+		scheduleTransitionTask();
 }
 
 export function preemptAllPausedTransitions(requeue = true, intoActiveDrain = false): void {
