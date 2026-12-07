@@ -8,13 +8,14 @@ import { __profileTrackComponent } from '../profiling.js';
 import { ELEMENT_TAG, PORTAL_TAG } from '../runtime-tags.js';
 import { profilePortalComponent } from './profile-probes.js';
 import type { ComponentBody, Scope, Block, ElementDescriptor, OutputHandler } from './types.js';
-import { noop, activityPortalCreated, MEMO_BAIL, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import {
-	enablePortalEvents,
-	KEYED_LISTS_USED,
-	enableKeyedLists,
-	FRAGMENT_REFS,
-} from '../capability-flags.js';
+	noop,
+	activityPortalCreated,
+	MEMO_BAIL,
+	ROOT_RENDER_ROLLBACK,
+	installKeyedReconciler,
+} from './drivers.js';
+import { enablePortalEvents, KEYED_LISTS_USED, FRAGMENT_REFS } from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
 import { type FragmentInstance, fragmentDirectNodes } from './refs.js';
@@ -791,7 +792,7 @@ export function createPortal(
 ): PortalDescriptor {
 	if (target === 'body') target = document.body;
 	PORTAL_CHILD = renderPortalChild;
-	if (!KEYED_LISTS_USED) enableKeyedLists();
+	if (!KEYED_LISTS_USED) installKeyedReconciler();
 	const key = portalKey(props);
 	return { $$kind: PORTAL_TAG, body, target, key, props: key === null ? props : undefined };
 }

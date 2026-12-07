@@ -35,11 +35,10 @@ import {
 import { componentSlot } from './component-slots.js';
 import { type FragmentProps, renderActivityDescriptor } from './activity.js';
 import { EMPTY_ARGS } from './events.js';
-import { HOST_BODY, enableHostDescriptors } from './drivers.js';
+import { HOST_BODY, enableHostDescriptors, installKeyedReconciler } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	enableElementDescriptors,
-	enableKeyedLists,
 	FRAGMENT_USED,
 	markFragmentUsed,
 } from '../capability-flags.js';
@@ -514,7 +513,7 @@ function enableDescriptorCapabilities(): void {
  * list reordering (LIS/moves) and focus preservation.
  */
 export function enableKeyedDescriptors(): void {
-	enableKeyedLists();
+	installKeyedReconciler();
 	installFocusPreservation();
 }
 
