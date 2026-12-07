@@ -886,7 +886,10 @@ export function ensureTransitionDrivers(): void {
 			splitCue: splitTransitionCue,
 			armFalls: armTransitionFalls,
 			settleFalls: settleTransitionFalls,
-			drop: dropTransitionRender,
+			drop(transaction) {
+				if (ROOT_SUSPENSE) ensureTransitionSuspense();
+				return dropTransitionRender(transaction);
+			},
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
@@ -917,7 +920,7 @@ export function ensureTransitionDrivers(): void {
 	};
 }
 
-export function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
+function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
 	if (!ROOT_SUSPENSE || !TRANSITION_ROOT_DRIVER) return null;
 	return (TRANSITION_SUSPENSE_DRIVER ??= {
 		retry: retryTransitionHolder,
