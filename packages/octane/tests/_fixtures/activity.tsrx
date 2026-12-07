@@ -265,3 +265,36 @@ export function HiddenBailAndInsertActivity(props) @{
 		</ul>
 	</div>
 }
+
+function ReplacingRow(props) @{
+	const [before, setBefore] = useState(true);
+	props.expose(setBefore);
+	@if (before) {
+		<b id={`${props.id}-before`}>{'before'}</b>
+	} @else {
+		<i id={`${props.id}-after`}>{'after'}</i>
+	}
+}
+
+function FailingRow(props) @{
+	const [fail, setFail] = useState(false);
+	props.expose(setFail);
+	if (fail) throw new Error('row failed');
+	<u id="row-ok">{'ok'}</u>
+}
+
+// Sibling rows replace their own roots in one commit while a caught failure
+// between them swaps in its fallback. Every new root must stay hidden.
+export function SiblingReplacingRowsActivity(props) @{
+	<div id="host">
+		<Activity mode={props.mode}>
+			<ReplacingRow id="first" expose={props.exposeFirst} />
+			@try {
+				<FailingRow expose={props.exposeFail} />
+			} @catch (error, reset) {
+				<em id="row-fallback">{'failed'}</em>
+			}
+			<ReplacingRow id="last" expose={props.exposeLast} />
+		</Activity>
+	</div>
+}

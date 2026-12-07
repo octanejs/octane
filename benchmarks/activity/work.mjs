@@ -59,11 +59,15 @@ try {
 							'__activityConfirm',
 							'__activityCleanup',
 						],
-						metrics: [...METRICS, 'detachRegisteredSubtreeRefs'],
+						metrics: [...METRICS, 'detachRegisteredSubtreeRefs', 'rehideActivityRange'],
 					});
 					// Preserve the existing work key across the collector's ownership rename.
 					calls.detachSubtreeRefs += calls.detachRegisteredSubtreeRefs;
 					delete calls.detachRegisteredSubtreeRefs;
+					// The key counts re-hide passes after descendant renders. Each render
+					// now queues a request in O(1); the commit runs only the last as a pass.
+					calls.rehideActivityAfterDescendantRender = calls.rehideActivityRange;
+					delete calls.rehideActivityRange;
 					for (const [metric, value] of Object.entries(calls)) {
 						ops[`${operation}_${metric}`] = countStat(value);
 					}

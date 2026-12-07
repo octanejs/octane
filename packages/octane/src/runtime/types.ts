@@ -1129,6 +1129,8 @@ export interface ActivitySlot {
 	hiddenDom: ActivityHiddenDom | null;
 	/** Logical portal descendants, including portals nested under host elements. */
 	portals: Set<Block> | null;
+	/** The commit-queue index of this Activity's latest queued re-hide. */
+	rehideAt: number;
 }
 
 // One live public root owns a container at a time. React still returns a second
