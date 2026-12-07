@@ -3377,7 +3377,6 @@ export function renderHiddenActivity(
 
 function withholdHiddenActivityInsertions(
 	state: ActivitySlot,
-	block: Block,
 	entries: PendingEffect[],
 	from: number,
 	insertionQueue: PendingEffect[],
@@ -3461,7 +3460,7 @@ function handleHiddenActivityThrow(
 	) {
 		if (current.rare?.suspenseHandler) throw error;
 	}
-	withholdHiddenActivityInsertions(state, block, entries, from, insertionQueue, insertionDeps);
+	withholdHiddenActivityInsertions(state, entries, from, insertionQueue, insertionDeps);
 	suspendHiddenActivity(state, error.thenable);
 }
 
@@ -3544,7 +3543,6 @@ function wrapHiddenActivitySlice(
 					if (EFFECT_HOOKS) {
 						withholdHiddenActivityInsertions(
 							state,
-							block,
 							capturedInsertions,
 							0,
 							insertionQueue,
@@ -3565,7 +3563,6 @@ function wrapHiddenActivitySlice(
 				if (EFFECT_HOOKS) {
 					withholdHiddenActivityInsertions(
 						state,
-						block,
 						capturedInsertions,
 						0,
 						insertionQueue,
