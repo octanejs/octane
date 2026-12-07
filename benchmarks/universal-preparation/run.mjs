@@ -32,12 +32,16 @@ function observe(source) {
 		const updated = segment.replace(needle, `${needle}\nglobalThis.${counter}.${metric}++;`);
 		source = source.slice(0, start) + updated + source.slice(finish);
 	}
-	instrument(
-		'private tryCreateCompactTemplateUpdateTransaction(',
-		'private publishAcceptedCompactOwners(',
-		'for (const next of blueprints) {',
-		'templateNodes',
-	);
+	// The compact template trial is a module-level function behind the opt-in
+	// `universalHostTemplates` support; older baselines have it as a root
+	// method. The module-level form ends at its first column-0 closing brace.
+	const templateTrial = source.includes('private tryCreateCompactTemplateUpdateTransaction(')
+		? [
+				'private tryCreateCompactTemplateUpdateTransaction(',
+				'private publishAcceptedCompactOwners(',
+			]
+		: ['\nfunction tryCreateCompactTemplateUpdateTransaction(', '\n}\n'];
+	instrument(...templateTrial, 'for (const next of blueprints) {', 'templateNodes');
 	instrument(
 		'private tryCreateCompactLeafUpdateTransaction(',
 		'private tryCreateStableLeafUpdateTransaction(',
