@@ -47,7 +47,7 @@ the same task as the event that caused it.
 
 | Contract | Options | Notes |
 | --- | --- | --- |
-| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
+| `read` | `name`, `input?`, `output`, `entities?`, `tags?`, `markers?`, `fresh = 0`, `keep = 300000`, `expire = Infinity`, `persist = true`, `cancel = false`, `version = ''` | Times are milliseconds; a `keep` of 2³¹ ms or more (such as `Infinity`) keeps the value for the session. `entities(output)` returns `Entity.from(...)` selections. `tags` is a list, or `tags(input)` for each input. `cancel` aborts a load when its last fetching subscriber leaves and nothing else needs the result. |
 | `write` | `name`, `input`, `output?`, one of `creates`/`patches`/`removes`, `draft?`, `serverId?`, `record?`, `form?`, `invalidates?`, `version = ''` | `draft(input, id)` defaults to the input plus the new ID. `record(output)` locates the saved record so views take it without reloading. `invalidates` is a list, or `invalidates(input)` from the validated input. |
 | `entity` | `name`, `schema`, `key = 'id'` | `id(value)` is `String(value[key])`. `one` and `list` are output schemas of one record and of a list, validated by `schema`: a read whose `output` is one of them selects the entity without `entities`, and a `creates` or `patches` write to the entity whose `output` is `one` takes its reply as the saved record without `record`. An output of `schema` itself selects nothing. |
 | `view` | `name`, `of`, `order`, `where?`, `with?`, `input?`, `limit = 20`, `max = 500`, plus the read options | A read whose input is `{ ...params, offset, limit }` and whose value is that window's rows. `view.view.where` and `view.view.compare` are exposed for handlers. `with: { name: [Entity, key] }` joins each row to the record its `key` points at. |
@@ -100,6 +100,19 @@ its own entity's schema. `where` and `order` see the view's own record only.
 - Describing or snapshotting a read does no network work. By default,
   subscribing, prefetching and refreshing can start a load. Readers of one
   entry share it. Inputs are compared by value.
+- `handle.refresh()` waits for a read sent after the call. If request A
+  has already gone out, refreshes queue one request B. B starts when A
+  finishes, even if a feed marker for A is still due. Calls after B goes
+  out queue C. A shared worker groups calls as it receives them. Each group
+  waits for its own attempt. A disk restore cannot complete a refresh.
+  If a feed gap or invalidation replaces a request for a fetching subscriber,
+  refresh callers wait for the replacement. If no fetching subscriber remains,
+  the store can cancel the request without retrying. A write that replaces
+  a pending refresh still gets a new snapshot for its callers.
+- As before, a transport or validation failure appears in `getSnapshot().error`.
+  The refresh promise resolves on these failures and on cancellation of a
+  pending attempt. An exception from the app's entity selector still rejects
+  the promise. A handle on a retired store waits indefinitely.
 - `handle.subscribe(notify, { fetch: false })` observes the same entry while
   pausing automatic fetches for that subscriber. The store can restore a saved
   value and deliver updates from other subscribers, writes, feeds, `publish()`,
@@ -212,6 +225,7 @@ interface DataRequest {
 	kind: 'read' | 'write' | 'position';
 	name: string;
 	input: unknown;
+	marker?: string; // correlation ID for a marked read
 	operationId?: string; // writes
 	refresh?: Array<{ name: string; input: unknown }>; // reads on screen a write asks back
 }
@@ -237,7 +251,7 @@ write may ask for at most eight reads back; the rest reload on their own.
 error page.
 
 Feeds use a `Listener`, `(request: { name, params, cursor }, signal) =>
-AsyncIterable<FeedFrame>`, where a frame is `{ event?, id?, cursor?, gap? }`.
+AsyncIterable<FeedFrame>`, where a frame is `{ event?, id?, cursor?, gap?, marker? }`.
 An empty frame says the connection is open.
 
 ## Handler
@@ -421,6 +435,49 @@ dependency that shows every edit at once is not built in.
   can resume yields its position first when `call.cursor` is null.
 - `receive(store, changes)` applies changes without validation.
 
+### Read end markers
+
+Use a marker when a feed can lag behind a snapshot and has no per-value
+versions. For example, Shelf declares `markers: 'books.changes'` on its
+`books.stats` read. The feed sends the complete counts after every edit.
+An old count delivered late could otherwise undo a newer reply.
+
+Subscribe to one feed with no parameters. Include the read's tags in
+`covers`. Start the stream with its cursor. Before sending a read, the
+store starts collecting matching replacements and sends a unique
+`marker`. The read handler takes its snapshot and records `call.marker`
+in the same order as the commits the feed reports. Send a standalone
+`{ marker, cursor }` frame after every change visible in that snapshot.
+The handler can return as soon as it has arranged that ordering. It
+does not wait for the client to receive the frame.
+
+The snapshot must include all commits the client could already have seen.
+A lagging database replica or an independently ordered stream cannot give
+this guarantee. For each input, emit the whole replacement in commit order,
+including an explicit value for absence if the record can disappear.
+Relative edits such as increments cannot safely be replayed this way.
+
+The reply can show immediately. Once both the reply and its marker arrive,
+the last matching replacement wins, including any later events that arrived
+before the reply. If A's marker arrives during B, the store holds A's
+changes. A successful B takes over. If B fails, A can still reconcile.
+Expiry hides the snapshot but keeps its marker so that a failed reload
+cannot expose an older event. An explicit `forget()` discards the marker,
+the buffered changes and the timer. The store can resume a server-rendered
+value from its saved cursor and marker.
+
+Resume all frames after the last cursor, including markers. Report a gap
+with a new cursor when history is missing. The store discards uncertain
+changes and reloads observed reads. After 30 seconds without a marker for
+an accepted reply, it marks the read stale and retries once if observed.
+A second timeout leaves it stale until another refresh or resync.
+
+Marked reads do not select shared entities, use persistent storage or show
+previews. The feed supplies changes after writes. Direct `publish()` is
+unsupported and `receive()` cannot supply replacements for these reads.
+Without an established cursor, a read fetches normally. When the stream
+starts, the store resynchronizes observed values that lack a usable marker.
+
 ## Persistence
 
 `persist: { storage, partition, key, budget?, delay?, journal? }`.
@@ -437,7 +494,8 @@ dependency that shows every edit at once is not built in.
   `restore: 'concurrent'` on a read or view when it must start one live
   request immediately, even if storage is slow. A valid cached value can show
   while that request runs, but a late restore cannot replace its accepted live
-  value. Refresh joins that initial request. If it fails, a valid cached value
+  value. The cached value stays stale until a live read succeeds. A refresh
+  after dispatch waits for the next read. On failure, a valid cached value
   can still show alongside the error. `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
   marked.
@@ -527,7 +585,7 @@ dependency that shows every edit at once is not built in.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
   the owner, and shows them again only once the account is confirmed.
 - A tab's `hello` carries its contract identity: each contract's kind and
-  name, each contract's `version`, each read's output schema shape, whether
+  name, each contract's `version`, each read's output schema shape and marker feed, whether
   each write has an output schema and its shape, and each feed's event schema
   shape. The first build served sets the owner's;
   a tab of another build is refused and carries on as a local store.
@@ -538,7 +596,7 @@ dependency that shows every edit at once is not built in.
   silent tab's feed subscriptions; its writes keep going.
 - While a replica is fenced, `prefetch` waits for the fence to lift, so a
   suspended reader shows the confirmed value rather than none.
-- The owner protocol version (5) is part of the worker's name, so tabs on
+- The owner protocol version (6) is part of the worker's name, so tabs on
   another protocol never share an owner.
 - `createDataOwner({ persist: (account) => PersistOptions })`, which
   `serveDataOwner` passes through, makes the owner the only writer of the

@@ -11,11 +11,14 @@ import * as Shelf from './contracts.data.ts';
 type Book = Shelf.Book;
 type ShelfEvent = { kind: 'put'; book: Book } | { kind: 'removed'; id: string };
 
+type HistoryItem =
+	{ event: ShelfEvent & { counts: { total: number; read: number } } } | { marker: string };
+
 interface Account {
 	books: Book[];
 	applied: Set<string>;
 	/** The latest changes, so a listener that reconnects resumes after the last one it saw. */
-	history: Array<{ position: number; event: ShelfEvent }>;
+	history: Array<{ position: number; item: HistoryItem }>;
 	/** Wakes the listeners waiting for the next change. */
 	waiters: Set<() => void>;
 }
@@ -56,8 +59,12 @@ export function createShelfHandler(options: { latency?: number } = {}) {
 		if (shelf.applied.has(operationId)) return;
 		const event = effect();
 		shelf.applied.add(operationId);
+		append(shelf, { event: { ...event, counts: countsOf(shelf) } });
+	}
+
+	function append(shelf: Account, item: HistoryItem) {
 		const position = (shelf.history.at(-1)?.position ?? 0) + 1;
-		shelf.history = [...shelf.history, { position, event }].slice(-HISTORY);
+		shelf.history = [...shelf.history, { position, item }].slice(-HISTORY);
 		for (const wake of [...shelf.waiters]) wake();
 	}
 
@@ -101,7 +108,12 @@ export function createShelfHandler(options: { latency?: number } = {}) {
 			books: windowOf(Shelf.books.view),
 			finished: windowOf(Shelf.finished.view),
 			unread: windowOf(Shelf.unread.view),
-			stats: (_, { shelf }) => countsOf(shelf),
+			stats: (_, { shelf, marker }) => {
+				const counts = countsOf(shelf);
+				// The same synchronous log orders writes and markers for this account.
+				if (marker) append(shelf, { marker });
+				return counts;
+			},
 			addBook: async (input, { shelf, operationId }) => {
 				const title = input.title.toLowerCase();
 				if (shelf.books.some((book) => book.title.toLowerCase() === title)) {
@@ -133,21 +145,24 @@ export function createShelfHandler(options: { latency?: number } = {}) {
 			shelfChanges: async function* (_, { shelf, cursor, signal }) {
 				let seen = cursor === null ? (shelf.history.at(-1)?.position ?? 0) : Number(cursor);
 				const oldest = shelf.history[0]?.position ?? seen + 1;
-				if (!(seen >= oldest - 1)) {
+				if (!(seen >= oldest - 1 && seen <= (shelf.history.at(-1)?.position ?? 0))) {
 					seen = shelf.history.at(-1)?.position ?? 0;
 					yield { gap: true, cursor: String(seen) };
 				} else {
 					yield { cursor: String(seen) };
 				}
 				while (!signal.aborted) {
-					for (const { position, event } of shelf.history) {
+					if (seen < (shelf.history[0]?.position ?? seen + 1) - 1) {
+						seen = shelf.history.at(-1)!.position;
+						yield { gap: true, cursor: String(seen) };
+					}
+					for (const { position, item } of shelf.history) {
 						if (position <= seen) continue;
 						seen = position;
-						yield {
-							event: { ...event, counts: countsOf(shelf) },
-							id: String(position),
-							cursor: String(position),
-						};
+						const cursor = String(position);
+						yield 'marker' in item
+							? { marker: item.marker, cursor }
+							: { event: item.event, id: cursor, cursor };
 					}
 					// A change made while the last frame was being read is already in the history.
 					if ((shelf.history.at(-1)?.position ?? 0) > seen) continue;

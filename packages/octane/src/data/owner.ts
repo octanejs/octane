@@ -60,6 +60,7 @@ import {
 	entryKey,
 	internals,
 	requestTimes,
+	forwardedReads,
 	ownerValidated,
 	validatedReplies,
 	type DataStore,
@@ -123,6 +124,9 @@ type ToOwner =
 			readonly request: DataRequest;
 			/** A reload: it must not join a request already in flight. */
 			readonly fresh: boolean;
+			/** Local read handle. Two view windows can have the same wire input. */
+			readonly group?: number | undefined;
+			readonly order?: boolean;
 			/** A write's receipt, which every tab asking for it shares. */
 			readonly receipt: boolean;
 			/** This tab saves the read's value, so the owner keeps its reply to save for it. */
@@ -181,11 +185,16 @@ type ToReplica =
 			readonly reply: DataReply;
 			/** When a read's request started; a write's reply and an owner from an older build leave it out. */
 			readonly at?: number;
+			/** Wall time at dispatch, separate from the strictly increasing persistence timestamp. */
+			readonly startedAt?: number | undefined;
 			/** The owner kept the value: a tab that validates it unchanged saves it without sending it back. */
 			readonly kept?: boolean;
 			/** The owner validated the value with the tab's own output schema. */
 			readonly validated?: boolean;
 	  }
+	| { readonly t: 'started'; readonly id: number }
+	| { readonly t: 'queued'; readonly id: number; readonly joined: boolean }
+	| { readonly t: 'marker'; readonly id: number; readonly marker: string }
 	| { readonly t: 'failed'; readonly id: number; readonly error: unknown }
 	/** A provisional value of the read asked for as `id`, ahead of its reply. */
 	| {
@@ -238,8 +247,15 @@ export interface DataOwner {
 	activate(account: string | null): Promise<void>;
 }
 
-/** One request the owner made, shared by every replica that asked for it while it ran. */
+type ReadRequest = Extract<ToOwner, { t: 'request' }>;
+
+/** One upstream request, shared by every replica waiting for it. */
 interface Asking {
+	startedAt?: number;
+	/** Refreshes received after dispatch share the next upstream read. */
+	next?: Array<[OwnerPort, ReadRequest]>;
+	sent: boolean;
+	marker: string | undefined;
 	/** When it started. */
 	readonly at: number;
 	/** Each replica still waiting on it, with the ID it asked under; the rest are told a read's value. */
@@ -810,10 +826,8 @@ export function createDataOwner(options: {
 		}
 	}
 
-	function request(
-		from: OwnerPort,
-		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
-	): void {
+	function request(from: OwnerPort, message: ReadRequest): void {
+		const { id, request: payload, fresh, receipt, keep } = message;
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
 			const op = payload.operationId!;
@@ -836,10 +850,25 @@ export function createDataOwner(options: {
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
-		let shared = receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
+		let shared = receipt ? receipts.get(key) : reading.get(key);
+		if (shared && fresh && !receipt) {
+			const active = asked.get(shared)!;
+			if (active.sent) {
+				// This tab's prior request can itself still be waiting for dispatch.
+				const joined =
+					message.group !== undefined &&
+					!!active.next?.some(([port, queued]) => port === from && queued.group === message.group);
+				// Even distinct view windows can share the same upstream dispatch.
+				if (joined || message.order) post(from, { t: 'queued', id, joined });
+				if (!joined) (active.next ??= []).push([from, message]);
+				return;
+			}
+		}
 		if (!shared) {
 			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
 			const asking: Asking = {
+				sent: false,
+				marker: payload.marker,
 				at,
 				waiting: [],
 				keep: false,
@@ -855,8 +884,12 @@ export function createDataOwner(options: {
 			};
 			const read = outputs.get(payload.name);
 			const started = (shared = Promise.resolve()
-				.then(() =>
-					transport(payload, asking.abort.signal, (raw) => {
+				.then(() => {
+					asking.abort.signal.throwIfAborted();
+					asking.sent = true;
+					asking.startedAt = hostDateNow();
+					const request = asking.marker ? { ...payload, marker: asking.marker } : payload;
+					return transport(request, asking.abort.signal, (raw) => {
 						if (!validating || !read || payload.kind !== 'read') return show(raw, false);
 						// Only an object can be marked as validated: the tab validates any other value itself.
 						asking.previewing = asking.previewing
@@ -866,17 +899,20 @@ export function createDataOwner(options: {
 									? show(value, true)
 									: show(raw, false),
 							);
-					}),
-				)
+					});
+				})
 				.then((reply) => check(payload.name, reply, payload.input)));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
 			newest.set(key, started);
 			const done = () => {
-				flying.delete(asking);
+				if (!flying.delete(asking)) return;
 				if (reading.get(key) === started) reading.delete(key);
 				if (newest.get(key) === started) newest.delete(key);
+				if (asking.next && serving === grant) {
+					for (const [port, next] of asking.next) request(port, next);
+				}
 			};
 			// A request no replica waits on is no longer one to join.
 			asking.abort.signal.addEventListener('abort', done, { once: true });
@@ -894,7 +930,7 @@ export function createDataOwner(options: {
 			if (payload.kind === 'read') {
 				started.then(
 					(reply) => {
-						if (!reply.ok || serving !== grant) return;
+						if (!reply.ok || serving !== grant || asking.marker) return;
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
@@ -926,6 +962,11 @@ export function createDataOwner(options: {
 		}
 		const asking = asked.get(shared)!;
 		const { at } = asking;
+		// Coalesced requests share one physical marker. Tell each replica before dispatch.
+		if (!asking.sent) asking.marker ??= payload.marker;
+		if (asking.marker && asking.marker !== payload.marker && payload.marker)
+			post(from, { t: 'marker', id, marker: asking.marker });
+		if (message.order && !asking.sent) post(from, { t: 'started', id });
 		asking.waiting.push([from, id]);
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
@@ -937,6 +978,7 @@ export function createDataOwner(options: {
 					id,
 					reply,
 					at,
+					startedAt: asking.startedAt,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
 				});
@@ -950,6 +992,11 @@ export function createDataOwner(options: {
 	/** A replica let go of the request it sent as `id`, which ends once no replica waits on it. */
 	function cancel(from: OwnerPort, id: number): void {
 		for (const asking of flying) {
+			const queued = asking.next?.findIndex(([port, next]) => port === from && next.id === id);
+			if (queued !== undefined && queued >= 0) {
+				asking.next!.splice(queued, 1);
+				return;
+			}
 			const index = asking.waiting.findIndex(([port, member]) => port === from && member === id);
 			if (index < 0) continue;
 			asking.waiting.splice(index, 1);
@@ -1121,7 +1168,7 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
 	return contracts
 		.map((contract) =>
 			contract.kind === 'read'
-				? `read ${contract.name} ${contract.version} ${shape(contract)}`
+				? `read ${contract.name} ${contract.version} ${shape(contract)}${contract.markers ? ' markers ' + contract.markers : ''}`
 				: contract.kind === 'write'
 					? `write ${contract.name} ${contract.version} ${contract.output ? `output ${schemaShape(contract.output)}` : 'none'}`
 					: `feed ${contract.name} ${contract.version} ${schemaShape(contract.event)}`,
@@ -1169,6 +1216,7 @@ export function createReplica(
 	 * the recent ones; a forgotten key's reload may share an in-flight request.
 	 */
 	const askedFor = new Set<string>();
+	const groups = new WeakMap<Entry, number>();
 
 	const receiptName = local.persist?.journal?.receipt.name;
 	/** The reads whose values this tab saves as loaded; a view saves its rows, not its reply. */
@@ -1207,20 +1255,32 @@ export function createReplica(
 				},
 				{ once: true },
 			);
-			const receipt = request.kind === 'read' && request.name === receiptName;
+			const flight = forwardedReads.get(request);
+			const receipt = request.kind === 'read' && request.name === receiptName && !flight?.refresh;
 			const saves = request.kind === 'read' && saved.has(request.name);
-			send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			let group: number | undefined;
+			if (flight) {
+				group = groups.get(flight.entry) ?? id;
+				groups.set(flight.entry, group);
+			}
+			const order = !!flight?.entry.read.entities;
+			if (flight && order) inner.reserve(flight, replies.size);
+			send({ t: 'request', id, request, fresh, receipt, keep: saves, group, order });
 		});
 
 	const transport: Transport = (request, signal, preview) => {
 		if (!port) {
+			const flight = forwardedReads.get(request);
+			if (flight && flight.entry.load !== flight && !signal.aborted) inner.requeue(flight);
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
+			if (flight) flight.startedAt = hostDateNow();
 			return local.transport(request, signal, preview);
 		}
 		let fresh = false;
 		if (request.kind !== 'write') {
 			const key = `${request.kind}\n${entryKey(request.name, request.input)}`;
-			fresh = askedFor.delete(key);
+			const flight = forwardedReads.get(request);
+			fresh = askedFor.delete(key) || !!(flight?.refresh || flight?.marker);
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
 		}
@@ -1374,6 +1434,7 @@ export function createReplica(
 		forwarded,
 	);
 	const inner = internals.get(store)!;
+	inner.shared = () => port !== null;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
 
 	// Retiring signs the account out in every tab. Until the owner confirms it, ask again:
@@ -1418,9 +1479,20 @@ export function createReplica(
 		const pending = [...replies.values()];
 		replies.clear();
 		for (const item of pending) {
-			if (item.request.kind === 'write' && !refused) item.reject(new Error(LOST));
-			else
-				again(item.request, item.fresh, item.signal, item.preview).then(item.resolve, item.reject);
+			if (item.request.kind === 'write' && !refused) {
+				item.reject(new Error(LOST));
+				continue;
+			}
+			let request = item.request;
+			const flight = forwardedReads.get(request);
+			if (flight?.marker) {
+				// A delayed marker from the lost worker cannot close the retried read.
+				const marker = crypto.randomUUID();
+				flight.marker.share(marker);
+				request = { ...request, marker };
+				forwardedReads.set(request, flight);
+			}
+			again(request, item.fresh, item.signal, item.preview).then(item.resolve, item.reject);
 		}
 		for (const feed of feeds.values()) feed.end(new Error(LOST));
 		// Persistence calls are asked again of whatever serves this tab now.
@@ -1440,7 +1512,8 @@ export function createReplica(
 		decide(false);
 		clearHostTimeout(beat);
 		inner.fence(false);
-		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
+		// A local transport can throw before it returns a promise. Keep replaying the queue.
+		abandon(async (request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
@@ -1558,6 +1631,7 @@ export function createReplica(
 
 	/** Offer the others what this tab holds for `entry`. */
 	const offer = (entry: Entry) => {
+		if (entry.read.markers) return;
 		const held = inner.held(entry);
 		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
 	};
@@ -1579,7 +1653,14 @@ export function createReplica(
 			await entry.inflight;
 			entry = inner.wireEntry(key);
 		}
-		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
+		if (
+			!entry?.hasBase ||
+			entry.read.markers ||
+			entry.inflight ||
+			store.retired ||
+			at === entry.fetchedAt
+		)
+			return;
 		if (at < entry.fetchedAt) return offer(entry);
 		let parsed: unknown = value;
 		if (!validated) {
@@ -1610,7 +1691,7 @@ export function createReplica(
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
 		const older = () => entry!.hasBase && at < entry!.fetchedAt;
-		if (!entry || entry.inflight || store.retired || older()) return;
+		if (!entry || entry.read.markers || entry.inflight || store.retired || older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {
 			try {
@@ -1664,10 +1745,35 @@ export function createReplica(
 					replies.delete(message.id);
 					if (message.t === 'reply') {
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
+						const flight = pending && forwardedReads.get(pending.request);
+						if (flight && message.startedAt !== undefined) flight.startedAt = message.startedAt;
 						if (message.validated) trust(message.reply);
 						if (message.kept && message.reply.ok) ownerKept(message.reply.value, message.at!);
 						pending?.resolve(message.reply);
 					} else pending?.reject(message.error);
+					break;
+				}
+				case 'started':
+				case 'queued':
+				case 'marker': {
+					const pending = replies.get(message.id);
+					const flight = pending && forwardedReads.get(pending.request);
+					if (!flight) break;
+					if (message.t === 'started') inner.dispatched(flight);
+					else if (message.t === 'marker') flight.marker?.share(message.marker);
+					else {
+						if (flight.entry.read.entities) inner.queued(flight);
+						if (!message.joined) break;
+						let active = flight.entry.load;
+						while (active?.next && active.next !== flight) active = active.next;
+						if (active?.next !== flight) break;
+						active.next = flight.next;
+						flight.marker?.finish(false);
+						flight.controller.abort();
+						if (active.refresh)
+							active.refresh.promise.then(flight.refresh!.resolve, flight.refresh!.reject);
+						else active.refresh = flight.refresh;
+					}
 					break;
 				}
 				case 'preview':
@@ -1730,8 +1836,9 @@ export function createReplica(
  * protocol never shares it. 3: `hello` carries the build's contract identity,
  * and each side checks the other is still there. 4: the owner keeps the
  * account's cache and journal, which tabs reach through `persist`.
+ * 6: the owner groups queued refreshes and shares their read marker.
  */
-const PROTOCOL = 5;
+const PROTOCOL = 6;
 const RETIRED: ToReplica = { t: 'retired' };
 const ERASE_SKIPPED = Symbol();
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */

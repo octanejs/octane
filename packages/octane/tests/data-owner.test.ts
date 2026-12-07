@@ -129,12 +129,120 @@ describe('octane/data owner and replicas', () => {
 			const handle = second!.read(todos);
 			closers.push(handle.subscribe(() => {}));
 			const refresh = handle.refresh();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(server.log).toEqual(['list']);
+			release.resolve();
 			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll'));
 			await refresh;
 			expect(server.log).toEqual(['list', 'list']);
 		} finally {
 			release.resolve();
 		}
+	});
+
+	it('queues another refresh when the worker has dispatched B while this tab still validates A', async () => {
+		const release = Promise.withResolvers<void>();
+		const output: StandardSchema<unknown, number> = {
+			'~standard': {
+				version: 1,
+				vendor: 'test',
+				async validate(value) {
+					if (value === 1) await release.promise;
+					return { value: Number(value) };
+				},
+			},
+		};
+		const calls: PromiseWithResolvers<DataReply>[] = [];
+		const [tab] = tabs(() => {
+			const call = Promise.withResolvers<DataReply>();
+			calls.push(call);
+			return call.promise;
+		}, 1);
+		const handle = tab!.read(read({ name: 'count', output }));
+		const a = handle.refresh();
+		await vi.waitFor(() => expect(calls).toHaveLength(1));
+		const b = handle.refresh();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		calls[0]!.resolve({ ok: true, value: 1 });
+		await vi.waitFor(() => expect(calls).toHaveLength(2));
+		const c = handle.refresh();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		calls[1]!.resolve({ ok: true, value: 2 });
+		release.resolve();
+		await Promise.all([a, b]);
+		await vi.waitFor(() => expect(calls).toHaveLength(3));
+		calls[2]!.resolve({ ok: true, value: 3 });
+		await c;
+		expect(handle.getSnapshot().value).toBe(3);
+	});
+
+	it('shares one queued upstream refresh and its marker across replicas', async () => {
+		const output = schema<number>((value) => typeof value === 'number');
+		const total = read({ name: 'total', output, markers: 'counts', tags: ['counts'] });
+		const counts = feed({
+			name: 'counts',
+			event: output,
+			covers: ['counts'],
+			changes: (value) => ({ read: total, value }),
+		});
+		const frames = new TransformStream<FeedFrame, FeedFrame>();
+		const writer = frames.writable.getWriter();
+		const calls: Array<{ marker: string | undefined; reply: PromiseWithResolvers<DataReply> }> = [];
+		const stores = tabs(
+			(request) => {
+				const reply = Promise.withResolvers<DataReply>();
+				calls.push({ marker: request.marker, reply });
+				return reply.promise;
+			},
+			3,
+			async function* (_, signal) {
+				const reader = frames.readable.getReader();
+				signal.addEventListener('abort', () => void reader.cancel(), { once: true });
+				while (true) {
+					const frame = await reader.read();
+					if (frame.done) return;
+					yield frame.value;
+				}
+			},
+		);
+		const feeds = stores.map((store) => listen(store, counts));
+		for (const feed of feeds) closers.push(feed.subscribe(() => {}));
+		await writer.write({ cursor: '0' });
+		await vi.waitFor(() =>
+			expect(feeds.every((feed) => feed.getSnapshot().status === 'live')).toBe(true),
+		);
+		const handles = stores.map((store) => store.read(total));
+		const first = handles[0]!.refresh();
+		await vi.waitFor(() => expect(calls).toHaveLength(1));
+		const others = handles.map((handle) => handle.refresh());
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		others.push(handles[1]!.refresh());
+		await writer.write({ event: 0, cursor: '1' });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(calls).toHaveLength(1);
+		calls[0]!.reply.resolve({ ok: true, value: 1 });
+		await first;
+		await vi.waitFor(() => expect(calls).toHaveLength(2));
+		expect(calls[1]!.marker).toEqual(expect.any(String));
+		const third = handles[2]!.refresh();
+		await writer.write({ event: 1, cursor: '2' });
+		await writer.write({ marker: calls[0]!.marker!, cursor: '3' });
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(calls).toHaveLength(2);
+		calls[1]!.reply.resolve({ ok: true, value: 2 });
+		await Promise.all(others);
+		await vi.waitFor(() => expect(calls).toHaveLength(3));
+		expect(handles.map((h) => h.getSnapshot().value)).toEqual([2, 2, 2]);
+		await writer.write({ event: 3, cursor: '4' });
+		await writer.write({ marker: calls[1]!.marker!, cursor: '5' });
+		await vi.waitFor(() => expect(handles.map((h) => h.getSnapshot().value)).toEqual([3, 3, 2]));
+		calls[2]!.reply.resolve({ ok: true, value: 3 });
+		await third;
+		await writer.write({ event: 4, cursor: '6' });
+		await writer.write({ marker: calls[2]!.marker!, cursor: '7' });
+		await vi.waitFor(() => expect(handles.map((h) => h.getSnapshot().value)).toEqual([4, 4, 4]));
+		expect(new Set(calls.map((call) => call.marker)).size).toBe(3);
+		expect(calls).toHaveLength(3);
 	});
 
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
@@ -162,7 +270,7 @@ describe('octane/data owner and replicas', () => {
 		['view', todoPages, 0],
 		['read after many writes', todos, 600],
 	] as const)(
-		'reloads a %s with a new request even while an older one is in flight, and keeps the newer value',
+		'serializes refreshes of a %s across tabs and saves the newer value',
 		async (_, read, writes) => {
 			const server = createServer();
 			const held: Array<() => void> = [];
@@ -206,18 +314,16 @@ describe('octane/data owner and replicas', () => {
 			server.rows[0]!.title = 'Atoll';
 			// The second tab reloads after the change, so the first tab's request cannot answer it.
 			const newer = second!.read(read as typeof todos, undefined).refresh();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(held).toHaveLength(1);
+			held[0]!();
+			await older;
 			await vi.waitFor(() => expect(held).toHaveLength(2));
 			held[1]!();
 			await newer;
 			expect(two()[0]!.title).toBe('Atoll');
 			await vi.waitFor(async () => expect(await restoredTitle()).toBe('Atoll'));
-			held[0]!();
-			await older;
-			await new Promise((resolve) => setTimeout(resolve, 50));
-			// The older reply, finishing last, does not take the second tab back.
-			expect(two()[0]!.title).toBe('Atoll');
-			expect(one()[0]!.title).toBe('Tides');
-			// Nor does it take the cache back: the next session starts from the newer value.
+			await vi.waitFor(() => expect(one()[0]!.title).toBe('Atoll'));
 			expect(await restoredTitle()).toBe('Atoll');
 
 			// The first tab is not left behind: what it reloads next is the newest, and is saved.
@@ -506,6 +612,8 @@ describe('octane/data owner and replicas', () => {
 			const handle = second.read(list);
 			closers.push(handle.subscribe(() => {}));
 			closers.push(listen(second, todoChanges).subscribe(() => {}));
+			await vi.waitFor(() => expect(handle.getSnapshot().refreshing).toBe(true));
+			release();
 			await vi.waitFor(() => expect(server.log).toEqual(['list', 'list']));
 			release();
 			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]!.title).toBe('Atoll'));
@@ -927,8 +1035,13 @@ describe('octane/data replies validated by the owner', () => {
 		);
 		const [first, second] = stores as [DataStore, DataStore];
 		const day = { on: new Date('2026-11-24T00:00:00Z') };
-		const there = await observed(second.read(meeting, day));
-		const here = first.read(meeting, day);
+		const byDay = read({
+			name: meeting.name,
+			output: meeting.output,
+			input: schema<typeof day>(() => true),
+		});
+		const there = await observed(second.read(byDay, day));
+		const here = first.read(byDay, day);
 		await observed(here);
 		await here.refresh();
 		// The other tab finds the read by its input, so the message carries the Date as it came.
@@ -1998,28 +2111,32 @@ describe('octane/data in a SharedWorker', () => {
 		await owner.activate('ada');
 		const first = open();
 		const edit = { operationId: 'edit' };
-		void first.read(receipt, edit).refresh();
+		void first.prefetch(receipt, edit);
 		await vi.waitFor(() => expect(lookups).toBe(1));
 		if (replacement === 'eviction') {
 			// Fill the owner's recent receipt history while the oldest lookup is still pending.
 			await Promise.all(
-				Array.from({ length: 256 }, (_, i) =>
-					first.read(receipt, { operationId: String(i) }).refresh(),
-				),
+				Array.from({ length: 256 }, (_, i) => first.prefetch(receipt, { operationId: String(i) })),
 			);
 		} else {
 			await owner.activate('ada');
 		}
-		const newer = open().read(receipt, edit);
-		await newer.refresh();
+		const next = open();
+		const newer = next.read(receipt, edit);
+		await next.prefetch(receipt, edit);
 		expect(newer.getSnapshot().value).toEqual({ applied: true });
 
 		if (failure === 'rejection') old.reject(new Error('offline'));
 		else old.resolve({ ok: false, code: 'unavailable' });
-		const later = open().read(receipt, edit);
-		await later.refresh();
+		const last = open();
+		const later = last.read(receipt, edit);
+		await last.prefetch(receipt, edit);
 		expect(later.getSnapshot().value).toEqual({ applied: true });
 		expect(lookups).toBe(2);
+		// An explicit check needs a new answer even when recovery has a cached receipt.
+		await later.refresh();
+		expect(later.getSnapshot().error).toMatchObject({ message: 'offline' });
+		expect(lookups).toBe(3);
 	});
 
 	it('does not restore a delayed prior-grant commit into a new same-account grant', async () => {
@@ -2635,8 +2752,8 @@ describe('octane/data in a SharedWorker', () => {
 		expect(server.log).toEqual(['list']);
 		await observed(open('grace').read(todos));
 		expect(workers.map((worker) => worker.name)).toEqual([
-			'octane-data:5:ada',
-			'octane-data:5:grace',
+			'octane-data:6:ada',
+			'octane-data:6:grace',
 		]);
 	});
 
@@ -2727,7 +2844,7 @@ describe('octane/data in a SharedWorker', () => {
 		try {
 			expect(sharedOwner('ada')).toBe(port);
 			expect(constructed).toEqual([
-				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:5:ada' }],
+				['/_octane/data-worker.js', { type: 'module', name: 'octane-data:6:ada' }],
 			]);
 			vi.stubGlobal(
 				'SharedWorker',

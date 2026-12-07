@@ -328,11 +328,12 @@ describe('octane/data persistent cache', () => {
 		disk.resolve();
 		await waiting;
 		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual(books()));
-		expect(handle.getSnapshot().refreshing).toBe(true);
+		expect(handle.getSnapshot()).toMatchObject({ refreshing: true, stale: true });
+		expect(transport).toHaveBeenCalledTimes(1);
 		live.resolve({ ok: true, value: [] });
 		await refresh;
-		await vi.waitFor(() => expect(handle.getSnapshot().value).toEqual([]));
-		expect(transport).toHaveBeenCalledTimes(1);
+		expect(handle.getSnapshot().value).toEqual([]);
+		expect(transport).toHaveBeenCalledTimes(2);
 		stop();
 		await store.dispose();
 	});
@@ -998,6 +999,7 @@ describe('octane/data persistent cache', () => {
 			// Enough books that the saved text spans many encoding chunks, in titles beyond Latin-1.
 			const many = Array.from({ length: 2_000 }, (_, i) => ({
 				id: `b${i}`,
+				read: false,
 				title: `Ćwiczenia ${i} — 読書 ✓`,
 			}));
 			const storage = memoryStorage();
@@ -3082,11 +3084,13 @@ describe('octane/data persistence through a shared owner', () => {
 		const older = one.read(shelf).refresh();
 		await vi.waitFor(() => expect(held).toHaveLength(1));
 		const newer = two.read(shelf).refresh();
-		await vi.waitFor(() => expect(held).toHaveLength(2));
-		// Both replies land before either tab has saved; the newer one fails every tab's validation.
 		held[0]!({ ok: true, value: [{ id: 'a', title: 'Beloved', read: false }] });
+		await vi.waitFor(() => expect(held).toHaveLength(2), { interval: 1 });
+		// The next reply fails every tab's validation.
 		held[1]!({ ok: true, value: [{ id: 'a' }] });
-		await Promise.allSettled([older, newer]);
+		await older;
+		await newer;
+		expect(two.read(shelf).getSnapshot().error).toBeInstanceOf(Error);
 		await saved();
 		expect(shown.handle.getSnapshot().value![0]!.title).toBe('Beloved');
 
@@ -3118,9 +3122,8 @@ describe('octane/data persistence through a shared owner', () => {
 		const older = one.store.read(shelf).refresh();
 		await vi.waitFor(() => expect(held).toHaveLength(1));
 		const newer = two.store.read(shelf).refresh();
-		await vi.waitFor(() => expect(held).toHaveLength(2));
-		// Both replies land before either tab has saved; each tab validates them unchanged.
 		held[0]!({ ok: true, value: [{ id: 'a', title: 'Beloved', read: false }] });
+		await vi.waitFor(() => expect(held).toHaveLength(2), { interval: 1 });
 		held[1]!({ ok: true, value: [{ id: 'a', title: 'Jazz', read: false }] });
 		await Promise.all([older, newer]);
 		await vi.waitFor(() => expect(shown.handle.getSnapshot().value![0]!.title).toBe('Jazz'));

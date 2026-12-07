@@ -138,7 +138,7 @@ describe('octane/data replies on the wire', () => {
 });
 
 describe('octane/data feed frames on the wire', () => {
-	const ticks = feed({ name: 'ticks', event: any });
+	const ticks = feed({ name: 'ticks', event: any, covers: [], changes: () => [] });
 	/** A handler whose `ticks` feed sends `events`, then ends. */
 	const feeds = (events: unknown[]) =>
 		createDataHandler({}, (handle) => [
@@ -151,6 +151,28 @@ describe('octane/data feed frames on the wire', () => {
 	const format = (text: string) => (text.startsWith('json\n') ? 'JSON' : 'devalue');
 	const plain = { id: 'a', n: 1 };
 	const dated = { at: new Date(0) };
+
+	it('passes the read ID to the handler and carries its marker without an event', async () => {
+		let end: string | undefined;
+		const server = createDataHandler({}, (handle) => [
+			handle(value, (_, { marker }) => {
+				end = marker;
+				return 1;
+			}),
+			handle(ticks, async function* () {
+				if (end) yield { marker: end, cursor: 'resume' };
+			}),
+		]);
+		const transport = serverTransport((text) => server.serve(text, call));
+		expect(await transport({ ...request('x'), marker: 'r1' }, signal)).toEqual({
+			ok: true,
+			value: 1,
+		});
+		const frames = [];
+		for await (const frame of serverListener((text) => server.listen(text, call))(ask, signal))
+			frames.push(frame);
+		expect(frames).toEqual([{}, { marker: 'r1', cursor: 'resume' }]);
+	});
 
 	it('sends each frame through a server call as JSON where exact, and reads them back', async () => {
 		const server = feeds([plain, dated]);

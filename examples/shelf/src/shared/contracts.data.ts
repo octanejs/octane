@@ -45,9 +45,10 @@ export const unread = view({
 	fresh: 30_000,
 });
 
-/** Counts carry no entities, so writes reach them through the `shelf` tag. */
+/** The feed sends the full counts for each edit. A gap invalidates the shelf tag. */
 export const stats = read({
 	name: 'books.stats',
+	markers: 'books.changes',
 	output: z.object({ total: z.number().int(), read: z.number().int() }),
 	tags: ['shelf'],
 });

@@ -459,7 +459,7 @@ describe('octane/data store', () => {
 		expect(list.getSnapshot().value![0].done).toBe(true);
 	});
 
-	it('does not let a superseded reply overwrite a newer value', async () => {
+	it('takes a new snapshot after an already dispatched load finishes', async () => {
 		const server = createServer();
 		let releaseFirst!: () => void;
 		let reads = 0;
@@ -475,12 +475,73 @@ describe('octane/data store', () => {
 		await vi.waitFor(() => expect(releaseFirst).toBeDefined());
 
 		server.rows[0].title = 'Night tides';
-		await list.refresh();
-		expect(list.getSnapshot().value![0].title).toBe('Night tides');
-
-		releaseFirst();
+		const refresh = list.refresh();
 		await settled();
+		expect(reads).toBe(1);
+		releaseFirst();
+		await refresh;
+		expect(reads).toBe(2);
 		expect(list.getSnapshot().value![0].title).toBe('Night tides');
+	});
+
+	it('coalesces refreshes only until dispatch and reports each attempt’s own outcome', async () => {
+		const requests: Array<PromiseWithResolvers<{ ok: true; value: number }>> = [];
+		const store = createDataStore({
+			transport: () => {
+				const request = Promise.withResolvers<{ ok: true; value: number }>();
+				requests.push(request);
+				return request.promise;
+			},
+		});
+		const handle = store.read(read({ name: 'total', output: schema<number>(() => true) }));
+		const a = handle.refresh();
+		await settled();
+		const b = handle.refresh();
+		const joined = handle.refresh();
+		await settled();
+		expect(requests).toHaveLength(1);
+		requests[0]!.resolve({ ok: true, value: 1 });
+		await a;
+		await settled();
+		expect(requests).toHaveLength(2);
+		expect(handle.getSnapshot()).toMatchObject({ value: 1, refreshing: true, stale: true });
+		const c = handle.refresh();
+		const error = new Error('offline');
+		requests[1]!.reject(error);
+		await expect(b).resolves.toBeUndefined();
+		await expect(joined).resolves.toBeUndefined();
+		expect(handle.getSnapshot().error).toBe(error);
+		await settled();
+		expect(requests).toHaveLength(3);
+		requests[2]!.resolve({ ok: true, value: 3 });
+		await c;
+		expect(handle.getSnapshot()).toMatchObject({ value: 3, error: undefined, refreshing: false });
+		await store.dispose();
+	});
+
+	it('still rejects refresh when the application’s entity selector throws', async () => {
+		const failure = new Error('bad selector');
+		const store = createDataStore({ transport: async () => ({ ok: true, value: [] }) });
+		const handle = store.read({
+			...todos,
+			entities() {
+				throw failure;
+			},
+		});
+		await expect(handle.refresh()).rejects.toBe(failure);
+		expect(handle.getSnapshot().error).toBe(failure);
+		await store.dispose();
+	});
+
+	it('settles active and queued refreshes when a transport ignores cancellation', async () => {
+		const store = createDataStore({ transport: () => new Promise(() => {}) });
+		const handle = store.read(todos);
+		const active = handle.refresh();
+		await settled();
+		const queued = handle.refresh();
+		await store.dispose();
+		await expect(active).resolves.toBeUndefined();
+		await expect(queued).resolves.toBeUndefined();
 	});
 
 	it('serves a fresh value without reloading and keeps a stale one visible while it reloads', async () => {

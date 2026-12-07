@@ -112,6 +112,204 @@ afterEach(() => {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+describe('read end markers', () => {
+	function totals() {
+		const output = schema<number>((value) => typeof value === 'number');
+		const total = read({ name: 'total', output, markers: 'counts', tags: ['counts'] });
+		const counts = feed({
+			name: 'counts',
+			event: output,
+			covers: ['counts'],
+			changes: (value) => ({ read: total, value }),
+		});
+		const calls: Array<{
+			marker: string | undefined;
+			reply: PromiseWithResolvers<{ ok: true; value: number }>;
+		}> = [];
+		const { store, connections } = setup((request) => {
+			const reply = Promise.withResolvers<{ ok: true; value: number }>();
+			calls.push({ marker: request.marker, reply });
+			return reply.promise;
+		});
+		const handle = store.read(total);
+		const seen: number[] = [];
+		stops.push(() => void store.dispose());
+		stops.push(listen(store, counts).subscribe(() => {}));
+		const send = (frame: FeedFrame) => connections.at(-1)!.send(frame);
+		send({ cursor: 'start' });
+		const start = async () => {
+			await settle();
+			stops.push(
+				handle.subscribe(() => {
+					const value = handle.getSnapshot().value;
+					if (value !== undefined && seen.at(-1) !== value) seen.push(value);
+				}),
+			);
+			await settle();
+			expect(calls[0]!.marker).toEqual(expect.any(String));
+		};
+		return { start, calls, handle, seen, send, connections, store };
+	}
+
+	it('shows the response before its marker without replaying a delayed deletion', async () => {
+		const { start, calls, seen, send } = totals();
+		await start();
+		calls[0]!.reply.resolve({ ok: true, value: 1 });
+		await settle();
+		expect(seen).toEqual([1]);
+		send({ event: 0 });
+		await settle();
+		expect(seen).toEqual([1]);
+		send({ event: 1 });
+		send({ marker: calls[0]!.marker! });
+		send({ event: 2 });
+		await settle();
+		expect(seen).toEqual([1, 2]);
+	});
+
+	it('uses the latest complete event when the marker and a later deletion beat the response', async () => {
+		const { start, calls, seen, send } = totals();
+		await start();
+		send({ event: 2 });
+		send({ marker: calls[0]!.marker! });
+		send({ event: 0 });
+		await settle();
+		calls[0]!.reply.resolve({ ok: true, value: 1 });
+		await settle();
+		expect(seen).toEqual([0]);
+	});
+
+	it.each(['success', 'failure', 'late marker after failure', 'reordered'])(
+		'holds the first reconciliation during the next read (%s)',
+		async (outcome) => {
+			const { start, calls, handle, seen, send } = totals();
+			await start();
+			const second = handle.refresh();
+			calls[0]!.reply.resolve({ ok: true, value: 1 });
+			await settle();
+			expect(calls).toHaveLength(2);
+			const [a, b] = calls;
+			expect(b!.marker).not.toBe(a!.marker);
+			send({ event: 3 });
+			if (outcome === 'success' || outcome === 'failure') send({ marker: a!.marker! });
+			send({ event: 4 });
+			await settle();
+			expect(seen).toEqual([1]);
+			if (outcome === 'failure' || outcome === 'late marker after failure') {
+				b!.reply.reject(new Error('offline'));
+				await second;
+				expect(handle.getSnapshot().error).toMatchObject({ message: 'offline' });
+				if (outcome === 'late marker after failure') {
+					expect(seen).toEqual([1]);
+					send({ marker: a!.marker! });
+					await settle();
+				}
+				expect(seen).toEqual([1, 4]);
+				expect(handle.getSnapshot().error).toMatchObject({ message: 'offline' });
+			} else {
+				b!.reply.resolve({ ok: true, value: 2 });
+				await second;
+				expect(seen).toEqual([1, 2]);
+				send({ marker: b!.marker! });
+				await settle();
+				expect(seen).toEqual([1, 2, 4]);
+			}
+			send({ event: 5 });
+			send({ marker: a!.marker! });
+			await settle();
+			expect(seen.at(-1)).toBe(5);
+			expect(calls).toHaveLength(2);
+		},
+	);
+
+	it('resumes a server-rendered snapshot through its marker without loading it again', async () => {
+		const output = schema<number>((value) => typeof value === 'number');
+		const total = read({ name: 'total', output, markers: 'counts', tags: ['counts'] });
+		const counts = feed({
+			name: 'counts',
+			event: output,
+			covers: ['counts'],
+			changes: (value) => ({ read: total, value }),
+		});
+		let marker: string | undefined;
+		const server = createDataStore({
+			feeds: [counts],
+			transport: async (request) => {
+				if (request.kind === 'position') return { ok: true, value: 'before' };
+				marker = request.marker;
+				return { ok: true, value: 2 };
+			},
+		});
+		await server.prefetch(total, undefined);
+		expect(marker).toEqual(expect.any(String));
+		const { connections, listener } = scripted();
+		const transport = vi.fn<Transport>();
+		const client = createDataStore({ seed: server.dehydrate(), listen: listener, transport });
+		await server.dispose();
+		stops.push(() => void client.dispose());
+		const handle = client.read(total);
+		const seen: Array<number | undefined> = [];
+		stops.push(handle.subscribe(() => seen.push(handle.getSnapshot().value)));
+		stops.push(listen(client, counts).subscribe(() => {}));
+		expect(handle.getSnapshot().value).toBe(2);
+		const connection = connections[0]!;
+		expect(connection.request.cursor).toBe('before');
+		connection.send({ cursor: 'before' });
+		connection.send({ event: 0 });
+		connection.send({ event: 2 });
+		connection.send({ marker: marker! });
+		connection.send({ event: 3 });
+		await settle();
+		expect(seen).not.toContain(0);
+		expect(handle.getSnapshot().value).toBe(3);
+		expect(transport).not.toHaveBeenCalled();
+	});
+
+	it('retries a missing marker once and never releases an unproven change', async () => {
+		const { start, calls, seen, send, handle } = totals();
+		await start();
+		vi.useFakeTimers();
+		try {
+			calls[0]!.reply.resolve({ ok: true, value: 2 });
+			send({ event: 0 });
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(2);
+			calls[1]!.reply.resolve({ ok: true, value: 3 });
+			await vi.advanceTimersByTimeAsync(90_000);
+			send({ event: 1 });
+			send({ marker: calls[0]!.marker! });
+			await vi.advanceTimersByTimeAsync(1);
+			expect(calls).toHaveLength(2);
+			expect(seen).toEqual([2, 3]);
+			expect(handle.getSnapshot().stale).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('resumes a pending marker after reconnect and resynchronizes on a gap', async () => {
+		const { start, calls, seen, send, connections } = totals();
+		await start();
+		calls[0]!.reply.resolve({ ok: true, value: 1 });
+		await settle();
+		send({ event: 0, cursor: 'before' });
+		connections[0]!.end();
+		await settle();
+		expect(connections[1]!.request.cursor).toBe('before');
+		send({ event: 2 });
+		send({ marker: calls[0]!.marker! });
+		await settle();
+		expect(seen).toEqual([1, 2]);
+		send({ gap: true, cursor: 'after' });
+		await settle();
+		expect(calls).toHaveLength(2);
+		calls[1]!.reply.resolve({ ok: true, value: 5 });
+		send({ marker: calls[1]!.marker! });
+		await settle();
+		expect(seen).toEqual([1, 2, 5]);
+	});
+});
+
 describe('feeds', () => {
 	it.each([todos, todoPages])(
 		'keeps a rename from the feed when an earlier write returns $name',
@@ -123,7 +321,7 @@ describe('feeds', () => {
 				if (request.kind === 'write') await new Promise<void>((resolve) => (release = resolve));
 				return reply;
 			});
-			const list = await observed(store.read(read, undefined));
+			const list = await observed('view' in read ? store.read(read) : store.read(read, undefined));
 			const writing = store.write(setDone, { id: 'a', done: true });
 			await vi.waitFor(() => expect(release).toBeDefined());
 			server.rows[0].title = 'Atoll';
@@ -146,7 +344,7 @@ describe('feeds', () => {
 				if (request.kind === 'write') await new Promise<void>((resolve) => (release = resolve));
 				return reply;
 			});
-			const list = await observed(store.read(read, undefined));
+			const list = await observed('view' in read ? store.read(read) : store.read(read, undefined));
 			const add = write({ name: addTodo.name, input: addTodo.input, invalidates: ['todo'] });
 			const writing = store.write(add, { title: 'New row' });
 			await vi.waitFor(() => expect(release).toBeDefined());
