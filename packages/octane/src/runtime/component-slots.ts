@@ -2074,6 +2074,7 @@ export function tryMemoBail(block: Block, comp: any, props: any): boolean {
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
 	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, comp, 'memo-bailout');
 	return true;
@@ -2099,6 +2100,7 @@ export function tryImplicitBail(block: Block): boolean {
 		CONTEXT_DEPENDENCIES.restamp(block);
 	}
 	if (EFFECT_HOOKS) reconnectBailedEffects(block);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) TRANSITION_ROOT_DRIVER.recordBailout(block);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileBail(block, block.body, 'implicit-bailout');
 	return true;
@@ -2234,7 +2236,13 @@ export function compilerCacheContext(
 	// CURRENT_BLOCK is the real render owner even inside a compiler-lite scope.
 	// A retry is local: it must not stale every cache epoch in unrelated roots.
 	const retrying = CURRENT_BLOCK !== null && CURRENT_BLOCK.renderStatus !== RENDER_VALID;
-	if (previous === current && !reconnect && !restamp && !retrying) return current;
+	if (previous === current && !reconnect && !restamp && !retrying) {
+		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE) {
+			const bailedSlot = scope.slots[slotKey];
+			if (bailedSlot?.block) TRANSITION_ROOT_DRIVER.recordBailout(bailedSlot.block);
+		}
+		return current;
+	}
 	const slot = scope.slots[slotKey];
 	if (slot === undefined || slot === null) return current;
 	if (reconnect || retrying) {
@@ -2289,6 +2297,8 @@ export function compilerCacheContext(
 		}
 	}
 	if (CONTEXT_DEPENDENCIES && restamp) CONTEXT_DEPENDENCIES.restampSlot(slot);
+	if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && previous === current && slot.block)
+		TRANSITION_ROOT_DRIVER.recordBailout(slot.block);
 	return current;
 }
 

@@ -5903,36 +5903,7 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 		return;
 	}
 	if (result != null && typeof (result as { then?: unknown }).then === 'function') {
-		// React 19 Actions parity: an async callback returns a promise. Keep the
-		// transition pending until that promise settles — the awaited
-		// continuation (and any setters after `await`) resumes on a later
-		// microtask, AFTER a fixed queueMicrotask decrement would have already
-		// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
-		// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
-		// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
-		// is already 0 by then — the synchronous slice has returned).
-		ASYNC_TRANSITION_COUNT++;
-		let settled = false;
-		const settle = () => {
-			if (settled) return;
-			settled = true;
-			actionBatch.pendingActions--;
-			flushTransitionActionBatchIfReady(actionBatch);
-			// Notify pending listeners while the async priority window is still
-			// active, so their render cannot upgrade the just-promoted Action batch
-			// to urgent before a suspending transition render gets to hold its DOM.
-			tickTransitionCount(-1);
-			ASYNC_TRANSITION_COUNT--;
-			if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
-			// The action window (may have) closed — apply queued requestFormReset()s.
-			if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
-			// isPending falls with the render of the Action's promoted updates.
-			queueTransitionFall(actionBatch, undefined);
-		};
-		(result as Promise<unknown>).then(settle, (error) => {
-			settle();
-			reportTransitionError(error, hook);
-		});
+		attachAsyncTransition(result as Promise<unknown>, actionBatch, submitRec, hook);
 	} else {
 		// Synchronous callback: decrement once the drain that renders the queued
 		// work this transition produced has decided its holds — a render that held
@@ -5940,6 +5911,44 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 		// handleSuspense, so the net count stays > 0 (settleTransitionFalls).
 		queueTransitionFall(actionBatch, submitRec);
 	}
+}
+
+function attachAsyncTransition(
+	promise: Promise<unknown>,
+	actionBatch: TransitionActionBatch,
+	submitRec: SubmitDispatchRec | null,
+	hook?: TransitionHookSlot,
+): void {
+	// React 19 Actions parity: an async callback returns a promise. Keep the
+	// transition pending until that promise settles — the awaited
+	// continuation (and any setters after `await`) resumes on a later
+	// microtask, AFTER a fixed queueMicrotask decrement would have already
+	// dropped isPending. Decrement exactly once on settle (fulfil OR reject).
+	// ASYNC_TRANSITION_COUNT stays elevated across the same window so setters
+	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
+	// is already 0 by then — the synchronous slice has returned).
+	ASYNC_TRANSITION_COUNT++;
+	let settled = false;
+	const settle = () => {
+		if (settled) return;
+		settled = true;
+		actionBatch.pendingActions--;
+		flushTransitionActionBatchIfReady(actionBatch);
+		// Notify pending listeners while the async priority window is still
+		// active, so their render cannot upgrade the just-promoted Action batch
+		// to urgent before a suspending transition render gets to hold its DOM.
+		tickTransitionCount(-1);
+		ASYNC_TRANSITION_COUNT--;
+		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
+		// The action window (may have) closed — apply queued requestFormReset()s.
+		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
+		// isPending falls with the render of the Action's promoted updates.
+		queueTransitionFall(actionBatch, undefined);
+	};
+	promise.then(settle, (error) => {
+		settle();
+		reportTransitionError(error, hook);
+	});
 }
 
 export function useTransition(

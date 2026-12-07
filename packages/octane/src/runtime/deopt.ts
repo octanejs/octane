@@ -1469,7 +1469,8 @@ function placeDeoptChildren(el: Element, result: Node[], skip: boolean, adopt: b
 		const want = result[i];
 		const at = skip ? nextDeoptOwnedChild(cursor, adopt) : cursor;
 		if (at !== want) {
-			if (renderingFocus === null) moveNativeNodeBefore(el, want, at, null, false);
+			if (renderingFocus === null || want.parentNode === null)
+				moveNativeNodeBefore(el, want, at, null, false);
 			else {
 				captureFocusedMovement(el, renderingFocus);
 				moveFocusedNodeBefore(el, want, at, renderingFocus);

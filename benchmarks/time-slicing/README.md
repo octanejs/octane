@@ -1,6 +1,6 @@
 # Cooperative time-slicing benchmarks
 
-Two complementary benchmarks track Octane's cooperative time-slicing and urgent-input
+Three complementary benchmarks track Octane's cooperative time-slicing and urgent-input
 preemption across `startTransition`, `useDeferredValue`, `<Suspense>` / `@try`, and
 `<Activity mode="hidden">`:
 
@@ -9,7 +9,13 @@ preemption across `startTransition`, `useDeferredValue`, `<Suspense>` / `@try`, 
    10 ms apart) into a controlled `<input>` while rendering 100 × 2 ms rows across 6
    workloads (`deferred-list`, `transition-list`, `transition-list-update`,
    `suspense-transition-list`, `suspense-reveal`, `activity-prerender`).
-2. **`work.mjs` — Deterministic Node allocation & slice-count probe** using a virtual
+2. **`mixed-list.mjs` — Mixed-list post-yield scaling (400 / 800 / 1,600 rows per group)**
+   in production headless Chromium under 1× and 6× CPU throttling: mounts `N` unchanged
+   `memo` siblings before `N` updating rows under one parent, queues an urgent edit to the
+   first memoized sibling via `MessageChannel` from the first updating row while burning
+   ~5 ms to force a yield, measures transition-start → urgent text in the DOM, and checks
+   that the urgent edit survives the final commit.
+3. **`work.mjs` — Deterministic Node allocation & slice-count probe** using a virtual
    `performance.now()` step clock (`1.5 ms` per row against the `5 ms` cooperative slice
    budget) and post-tree-shake AST instrumentation (`benchmarks/hook-memo/instrument.mjs`)
    to count exact row renders, host tasks, and runtime creations (`functions`, `arrays`,
@@ -27,6 +33,10 @@ node benchmarks/bench.mjs time-slicing
 node benchmarks/time-slicing/run.mjs --quick
 node benchmarks/time-slicing/run.mjs 5 --cpu=6
 node benchmarks/time-slicing/run.mjs --quick --scenario=suspense-transition-list,activity-prerender
+
+# Mixed-list scaling (400 / 800 / 1,600 rows per group, 1x and 6x CPU)
+node benchmarks/time-slicing/mixed-list.mjs --quick
+node benchmarks/time-slicing/mixed-list.mjs 32 --cpu=1,6 --groups=400,800,1600
 
 # Deterministic Node slice-allocation probe only
 node benchmarks/time-slicing/work.mjs

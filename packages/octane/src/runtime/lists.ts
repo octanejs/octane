@@ -442,13 +442,17 @@ function forBlockImpl<T>(
 				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
 					const emptyFrag = frag!;
 					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(() => {
-						if (b.disposed) return;
-						if (emptySentinel.parentNode === emptyFrag)
-							releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-						b.startMarker = state.start;
-						b.endMarker = state.end;
-					});
+					TRANSITION_ROOT_DRIVER.defer(
+						() => {
+							if (b.disposed) return;
+							if (emptySentinel.parentNode === emptyFrag)
+								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
+							b.startMarker = state.start;
+							b.endMarker = state.end;
+						},
+						undefined,
+						b,
+					);
 				} else {
 					// Its root slots insert where its content lands; its bound is the list's.
 					releaseFrontierSentinel(b, frag!, sentinel, state.end);
@@ -999,9 +1003,13 @@ function deferSurvivor<T>(
 	)
 		return false;
 	if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
-		TRANSITION_ROOT_DRIVER!.defer(() => {
-			if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
-		});
+		TRANSITION_ROOT_DRIVER!.defer(
+			() => {
+				if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
+			},
+			undefined,
+			block,
+		);
 		return true;
 	}
 	return TRANSITION_ROOT_DRIVER!.deferIfYielded(block);
@@ -1443,12 +1451,16 @@ function mountItemsSliced<T>(
 						CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
 					const resumeDeferred =
 						CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-					TRANSITION_ROOT_DRIVER!.defer(() => {
-						if (parentBlock.disposed) return;
-						parentBlock.currentRenderMode = resumeMode;
-						parentBlock.currentRenderDeferred = resumeDeferred;
-						step(resumeIndex, resumePrev, resumeRun, resumeWraps);
-					});
+					TRANSITION_ROOT_DRIVER!.defer(
+						() => {
+							if (parentBlock.disposed) return;
+							parentBlock.currentRenderMode = resumeMode;
+							parentBlock.currentRenderDeferred = resumeDeferred;
+							step(resumeIndex, resumePrev, resumeRun, resumeWraps);
+						},
+						undefined,
+						state,
+					);
 					return null;
 				}
 				const item = items[i];
