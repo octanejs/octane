@@ -2712,7 +2712,7 @@
     "target": "octane-tsrx-work",
     "reference": "activity-work-model",
     "maxRatio": 1,
-    "note": "The 256 hidden descendant setters share one re-hide pass, not one pass per rendered row. Measured 256 calls before and 1 after; every row's state, visibility, DOM identity and reveal result are verified."
+    "note": "Each of the 256 hidden descendant renders requests a re-hide, an O(1) push onto the root's commit queue, so the work model allows one request per row; the commit runs only the last as a pass, and hidden_descendant_updates_hideActivityRange (budget 1) guards the single range scan. From #3334 until the commit skipped superseded entries, every request ran a full scan: 256 scans and 65,536 enforceHiddenDisplay calls. Every row's state, visibility, DOM identity and reveal result are verified."
   },
   {
     "suite": "activity",

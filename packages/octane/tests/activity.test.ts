@@ -20,6 +20,7 @@ import {
 	NestedRevealActivity,
 	OrderActivity,
 	ReplacingRootActivity,
+	SiblingReplacingRowsActivity,
 	SuspenseHideOwnershipActivity,
 	SuspenseInActivity,
 	TextActivityHost,
@@ -295,6 +296,38 @@ describe('<Activity> — toggling visibility', () => {
 		r.update(ReplacingRootActivity, { mode: 'visible', expose });
 		flushEffects();
 		expect((r.find('#activity-after') as HTMLElement).style.display).toBe('');
+		r.unmount();
+	});
+
+	it('keeps every root that sibling descendants replace in one commit hidden', () => {
+		let setFirst!: (value: boolean) => void;
+		let setFail!: (value: boolean) => void;
+		let setLast!: (value: boolean) => void;
+		const props = {
+			mode: 'hidden',
+			exposeFirst: (setter: typeof setFirst) => (setFirst = setter),
+			exposeFail: (setter: typeof setFail) => (setFail = setter),
+			exposeLast: (setter: typeof setLast) => (setLast = setter),
+		};
+		const r = mount(SiblingReplacingRowsActivity, props);
+		flushEffects();
+		const display = (selector: string) => (r.find(selector) as HTMLElement).style.display;
+
+		flushSync(() => {
+			setFirst(false);
+			setFail(true);
+			setLast(false);
+		});
+		flushEffects();
+		expect(display('#first-after')).toBe('none');
+		expect(display('#row-fallback')).toBe('none');
+		expect(display('#last-after')).toBe('none');
+
+		r.update(SiblingReplacingRowsActivity, { ...props, mode: 'visible' });
+		flushEffects();
+		expect(display('#first-after')).toBe('');
+		expect(display('#row-fallback')).toBe('');
+		expect(display('#last-after')).toBe('');
 		r.unmount();
 	});
 });
