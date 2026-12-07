@@ -94,7 +94,7 @@ interface Buffer {
 }
 
 /** Track each pending request and the last accepted reply still waiting for its marker. */
-function readMarkers(source: StoreInternals, name: string) {
+function readMarkers(source: StoreInternals, name: string, ordered?: WeakMap<Entry, number>) {
 	const pending = new Map<string, Window>();
 	const buffers = new WeakMap<Entry, Buffer>();
 	let stopped = false;
@@ -110,7 +110,7 @@ function readMarkers(source: StoreInternals, name: string) {
 		if (existing) return existing;
 		const state: Buffer = {
 			active: new Set(),
-			blocked: entry.hasBase,
+			blocked: entry.hasBase && ordered?.get(entry) !== entry.baseSeq,
 			retried: false,
 		};
 		buffers.set(entry, state);
@@ -212,6 +212,7 @@ function readMarkers(source: StoreInternals, name: string) {
 	// A seed or read that preceded the first cursor has no boundary in this stream.
 	for (const entry of source.entries.values()) {
 		if (entry.read.markers === name && (entry.hasBase || entry.load?.sent)) {
+			if (!entry.load?.sent && !stateFor(entry).blocked) continue;
 			const seed = source.seedMarker(entry);
 			if (seed && !entry.load) {
 				const marker = begin(entry);
@@ -250,7 +251,18 @@ function readMarkers(source: StoreInternals, name: string) {
 			listening = true;
 			for (const window of pending.values()) window.wait();
 		},
-		stop,
+		gap() {
+			// Only a base already ordered by this stream can take the next replacement.
+			// A read may replace it before we receive the new cursor.
+			const known = new WeakMap<Entry, number>();
+			for (const entry of source.entries.values()) {
+				const state = buffers.get(entry);
+				if (state && !state.blocked && !state.previous && !state.active.size && entry.hasBase)
+					known.set(entry, entry.baseSeq);
+			}
+			stop();
+			return known;
+		},
 	};
 }
 
@@ -274,21 +286,20 @@ function createFeed<P, E>(store: DataStore, feed: Feed<P, E>, params: P, key: st
 	}
 
 	let markers: ReturnType<typeof readMarkers> | undefined;
-	function reset() {
-		markers?.stop();
-		markers = undefined;
-	}
-
+	let ordered: WeakMap<Entry, number> | undefined;
 	function missed(): void {
-		reset();
+		if (markers) ordered = markers.gap();
+		markers = undefined;
 		if (!store.retired) store.invalidate(feed.covers);
 	}
 
 	async function apply(frame: FeedFrame, signal: AbortSignal): Promise<void> {
 		if (signal.aborted) return;
 		if (frame.gap) missed();
-		if (!markers && params === undefined && frame.cursor !== undefined && !signal.aborted)
-			markers = readMarkers(source, feed.name);
+		if (!markers && params === undefined && frame.cursor !== undefined && !signal.aborted) {
+			markers = readMarkers(source, feed.name, ordered);
+			ordered = undefined;
+		}
 		if (frame.marker !== undefined && !frame.gap) markers?.end(frame.marker);
 		if ('event' in frame && !(frame.id !== undefined && seen.has(frame.id))) {
 			try {

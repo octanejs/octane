@@ -60,6 +60,7 @@ import {
 	entryKey,
 	internals,
 	requestTimes,
+	writeSequences,
 	forwardedReads,
 	ownerValidated,
 	validatedReplies,
@@ -111,7 +112,7 @@ type ToOwner =
 	| { readonly t: 'disconnect' }
 	/** Is the account still signed in? Asked by a tab resuming from being frozen. */
 	| { readonly t: 'ping' }
-	/** Echo to this port to order a local publication against worker dispatches. */
+	/** Echo to this port to order a record change against worker dispatches. */
 	| { readonly t: 'order'; readonly id: number }
 	/** A call to the account's persistence, which the owner alone writes; `id` 0 wants no answer. */
 	| {
@@ -195,6 +196,7 @@ type ToReplica =
 			readonly validated?: boolean;
 	  }
 	| { readonly t: 'order'; readonly id: number }
+	| { readonly t: 'disconnected' }
 	| { readonly t: 'started'; readonly id: number }
 	| { readonly t: 'queued'; readonly id: number; readonly joined: boolean }
 	| { readonly t: 'marker'; readonly id: number; readonly marker: string }
@@ -512,6 +514,10 @@ export function createDataOwner(options: {
 		replicas.delete(port);
 		heard.delete(port);
 		dropped.delete(port);
+		// A queued refresh has no upstream request yet. Keep only the other tabs' callers.
+		for (const asking of flying) {
+			if (asking.next) asking.next = asking.next.filter(([caller]) => caller !== port);
+		}
 		for (const upstream of upstreams.values()) {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
@@ -1130,8 +1136,10 @@ export function createDataOwner(options: {
 						disconnect(port);
 						port.postMessage(RETIRED);
 					} else signOut();
-				} else if (message.t === 'disconnect') disconnect(port);
-				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
+				} else if (message.t === 'disconnect') {
+					disconnect(port);
+					port.postMessage({ t: 'disconnected' } satisfies ToReplica);
+				} else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
 				else if (message.t === 'persist') persist(port, message);
 				else if (message.t !== 'hello') others(port, message);
 			};
@@ -1453,6 +1461,18 @@ export function createReplica(
 			if (forwardedReads.get(request)?.entry.read.entities) return true;
 		return false;
 	}
+	// Write replies and read starts arrive in order on this port. Reserve the
+	// write's position now, even if this tab still has to validate the input or
+	// output. A queued read that starts next can then replace the saved record.
+	let afterWrite = 0;
+	function orderWrite(reply: DataReply) {
+		if (!reply.ok) return;
+		const at = inner.reserve(replies.size + 1);
+		writeSequences.set(reply, at);
+		afterWrite = at + 1;
+		// A start already in transit may still predate an unacknowledged publication.
+		if (!publications.size) inner.queued(afterWrite);
+	}
 	inner.publishing = () => {
 		if (!port || !hasOrderedRead()) return;
 		const id = inner.reserve(replies.size);
@@ -1481,14 +1501,39 @@ export function createReplica(
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};
+	// Messages from other ports can arrive first. When a refresh could be
+	// queued, wait for the owner to drop this tab's callers before resolving.
+	function disconnect(closing: OwnerPort): Promise<void> | undefined {
+		const message = { t: 'disconnect' } as const;
+		if (![...replies.values()].some(({ fresh, request }) => fresh && forwardedReads.has(request))) {
+			closing.postMessage(message);
+			closing.close?.();
+			return;
+		}
+		let done!: () => void;
+		const closed = new Promise<void>((resolve) => (done = resolve));
+		closing.addEventListener('message', ({ data }) => {
+			const type = (data as ToReplica).t;
+			if (type === 'disconnected' || type === 'retired' || type === 'refused') done();
+		});
+		closing.postMessage(message);
+		// A crashed worker cannot acknowledge the disconnect.
+		const timer = setHostTimeout(done, HEARTBEAT_MS);
+		return closed.then(() => {
+			clearHostTimeout(timer);
+			closing.close?.();
+		});
+	}
+
+	let disposal: Promise<void> | undefined;
 	store.dispose = () => {
+		if (disposal) return disposal;
 		if (store.retired) return disposeHere();
 		flush();
 		disposed = true;
-		send({ t: 'disconnect' });
+		const disconnected = port && disconnect(port);
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
-		port?.close?.();
 		port = null;
 		decide(false);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
@@ -1496,7 +1541,9 @@ export function createReplica(
 		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
-		return disposeHere();
+		const local = disposeHere();
+		disposal = disconnected ? Promise.all([local, disconnected]).then(() => {}) : local;
+		return disposal;
 	};
 
 	/**
@@ -1775,6 +1822,7 @@ export function createReplica(
 					const pending = replies.get(message.id);
 					replies.delete(message.id);
 					if (message.t === 'reply') {
+						if (pending?.request.kind === 'write') orderWrite(message.reply);
 						if (message.at !== undefined) requestTimes.set(message.reply, message.at);
 						const flight = pending && forwardedReads.get(pending.request);
 						if (flight && message.startedAt !== undefined) flight.startedAt = message.startedAt;
@@ -1788,7 +1836,7 @@ export function createReplica(
 					const resolve = publications.get(message.id);
 					if (resolve) {
 						publications.delete(message.id);
-						inner.queued(message.id);
+						inner.queued(publications.size ? message.id : Math.max(message.id, afterWrite));
 						resolve();
 					}
 					break;
@@ -1840,6 +1888,7 @@ export function createReplica(
 					inOrder(() => follow(message.op, message.name, message.raw));
 					break;
 				case 'outcome':
+					if (message.reply) orderWrite(message.reply);
 					if (message.validated) trust(message.reply);
 					inOrder(() => outcome(message.op, message.reply));
 					break;

@@ -6,6 +6,7 @@ import {
 	feed,
 	listen,
 	read,
+	write,
 	type DataOwner,
 	type DataReply,
 	type DataRequest,
@@ -13,7 +14,7 @@ import {
 	type Listener,
 	type Transport,
 } from '../src/data/index.js';
-import { schema, todoPages, todos, type TodoItem } from './_data-todos.js';
+import { schema, Todo, todoPages, todos, type TodoItem } from './_data-todos.js';
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -192,16 +193,73 @@ it('recovers on subscribe if an unobserved prefetch crossed the first feed curso
 	await vi.waitFor(() => expect(handle.getSnapshot().value).toBe(3));
 });
 
-it('applies every replacement when a paused read gets its first value from the feed', async () => {
-	const { handle, start, send, calls } = countsStore();
+it.each([false, true])(
+	'resumes paused feed replacements across gaps (shared=%s)',
+	async (shared) => {
+		const { handle, start, send, calls } = countsStore(shared);
+		cleanup.push(handle.subscribe(() => {}, { fetch: false }));
+		start();
+		await send({ cursor: '0' });
+		await send({ event: 1, cursor: '1' });
+		expect(handle.getSnapshot().value).toBe(1);
+		await send({ event: 2, cursor: '2' });
+		expect(calls).toHaveLength(0);
+		expect(handle.getSnapshot().value).toBe(2);
+		await send({ gap: true, cursor: '5' });
+		await send({ event: 6, cursor: '6' });
+		await send({ event: 7, cursor: '7' });
+		expect(handle.getSnapshot().value).toBe(7);
+		await send({ gap: true });
+		await send({ cursor: '10' });
+		await send({ event: 11, cursor: '11' });
+		expect(handle.getSnapshot().value).toBe(11);
+		expect(calls).toHaveLength(0);
+	},
+);
+
+it.each([false, true])(
+	'requires a new marker after a gap loses a paused snapshot boundary (shared=%s)',
+	async (shared) => {
+		const { handle, start, send, calls, call } = countsStore(shared);
+		cleanup.push(handle.subscribe(() => {}, { fetch: false }));
+		start();
+		await send({ cursor: '0' });
+		await send({ event: 1, cursor: '1' });
+		const pending = handle.refresh();
+		const first = await call(0);
+		first.answer(ok(8));
+		await pending;
+		await send({ gap: true, cursor: '5' });
+		await send({ event: 6, cursor: '6' });
+		await send({ marker: first.request.marker!, cursor: '7' });
+		expect(handle.getSnapshot().value).toBe(8);
+		expect(calls).toHaveLength(1);
+		const retry = handle.refresh();
+		const second = await call(1);
+		second.answer(ok(9));
+		await retry;
+		await send({ marker: second.request.marker!, cursor: '9' });
+		await send({ event: 10, cursor: '10' });
+		expect(handle.getSnapshot().value).toBe(10);
+		expect(calls).toHaveLength(2);
+	},
+);
+
+it('does not carry feed ordering across a snapshot fetched before the new cursor', async () => {
+	const { handle, start, send, call, calls } = countsStore();
 	cleanup.push(handle.subscribe(() => {}, { fetch: false }));
 	start();
 	await send({ cursor: '0' });
 	await send({ event: 1, cursor: '1' });
-	expect(handle.getSnapshot().value).toBe(1);
-	await send({ event: 2, cursor: '2' });
-	expect(calls).toHaveLength(0);
-	expect(handle.getSnapshot().value).toBe(2);
+	await send({ gap: true });
+	const refresh = handle.refresh();
+	const pending = await call(0);
+	pending.answer(ok(8));
+	await refresh;
+	await send({ cursor: '5' });
+	await send({ event: 6, cursor: '6' });
+	expect(handle.getSnapshot().value).toBe(8);
+	expect(calls).toHaveLength(1);
 });
 
 it('keeps the last safe feed change if two successive shared reads fail', async () => {
@@ -433,3 +491,106 @@ it('retains a valid preview that beats the preceding load’s validation', async
 	await b;
 	expect(handle.getSnapshot()).toMatchObject({ preview: false, value: 3 });
 });
+
+it.each([
+	{ shared: false, when: 'before', peer: false },
+	{ shared: true, when: 'before', peer: false },
+	{ shared: true, when: 'before', peer: true },
+	{ shared: false, when: 'after', peer: false },
+	{ shared: true, when: 'after', peer: false },
+	{ shared: true, when: 'after', peer: true },
+])(
+	'orders a write confirmed $when the queued view dispatch (shared=$shared, peer=$peer)',
+	async ({ shared, when, peer }) => {
+		const edit = write({ name: 'update', input: Todo.one, patches: Todo, output: Todo.one });
+		const ping = read({ name: 'ping', output: number });
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const sampled = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		cleanup.push(release.resolve, finish.resolve);
+		let title = 'initial';
+		const snapshots: string[] = [];
+		const transport: Transport = async (req) => {
+			if (req.name === ping.name) return ok(0);
+			if (req.kind === 'write') {
+				title = 'saved';
+				return ok(row(title)[0]);
+			}
+			const taken = title;
+			snapshots.push(taken);
+			if (snapshots.length === 2) {
+				started.resolve();
+				await release.promise;
+			}
+			if (snapshots.length === 3) {
+				sampled.resolve();
+				await finish.promise;
+			}
+			return ok(row(taken));
+		};
+		const owner = shared ? createDataOwner({ transport }) : undefined;
+		const options = { transport, contracts: [edit, todoPages, ping] };
+		const store = owner ? tab(owner, options) : createDataStore({ transport });
+		const writer = peer ? tab(owner!, options) : store;
+		if (!shared) cleanup.push(() => store.dispose());
+		const view = store.read(todoPages);
+		await view.refresh();
+		const a = view.refresh();
+		await started.promise;
+		const b = view.refresh();
+		await store.read(ping).refresh();
+		const save = () => writer.write(edit, row('saved')[0]!);
+		if (when === 'before') {
+			await save();
+			if (!peer) expect(view.getSnapshot().value?.[0]?.title).toBe('saved');
+		}
+		title = 'next';
+		release.resolve();
+		await sampled.promise;
+		if (when === 'after') await save();
+		finish.resolve();
+		await Promise.all([a, b]);
+		expect(snapshots).toEqual(['initial', 'initial', 'next']);
+		expect(view.getSnapshot().value?.[0]?.title).toBe(when === 'before' ? 'next' : 'saved');
+	},
+);
+
+it.each([false, true])(
+	'drops only the disposed tab’s queued refresh (another caller=%s)',
+	async (join) => {
+		const count = read({ name: 'count', output: number });
+		const ping = read({ name: 'ping', output: number });
+		const release = Promise.withResolvers<void>();
+		cleanup.push(release.resolve);
+		let reads = 0;
+		const start = Promise.withResolvers<void>();
+		const transport: Transport = async (req) => {
+			if (req.name === ping.name) return ok(0);
+			reads++;
+			start.resolve();
+			await release.promise;
+			return ok(reads);
+		};
+		const owner = createDataOwner({ transport });
+		const options = { transport, contracts: [count, ping] };
+		const a = tab(owner, options);
+		const b = tab(owner, options);
+		const h = a.read(count);
+		const first = h.refresh();
+		await start.promise;
+		const queued = h.refresh();
+		await a.read(ping).refresh();
+		const live = b.read(count);
+		const other = join ? live.refresh() : undefined;
+		await b.read(ping).refresh();
+		expect(reads).toBe(1);
+		await a.dispose();
+		await Promise.all([first, queued]);
+		release.resolve();
+		await b.read(ping).refresh();
+		await other;
+		expect(reads).toBe(join ? 2 : 1);
+		if (join) expect(live.getSnapshot().value).toBe(2);
+	},
+);

@@ -105,6 +105,8 @@ its own entity's schema. `where` and `order` see the view's own record only.
   finishes, even if a feed marker for A is still due. Calls after B goes
   out queue C. A shared worker groups calls as it receives them. Each group
   waits for its own attempt. A disk restore cannot complete a refresh.
+  For shared records, a read sent after a confirmed write or publication
+  can replace that value. An earlier read cannot undo the change.
   If a feed gap or invalidation replaces a request for a fetching subscriber,
   refresh callers wait for the replacement. If no fetching subscriber remains,
   the store can cancel the request without retrying. A write that replaces
@@ -476,8 +478,13 @@ resumes in order. A value supplied by the feed alone needs no extra read.
 
 Resume all frames after the last cursor, including markers. Report a gap
 with a new cursor when history is missing. The store discards uncertain
-changes and reloads observed reads. After 30 seconds without a marker for
-an accepted reply, it marks the read stale and retries once if observed.
+changes and reloads reads with fetching subscribers. A paused reader whose
+value came from the ordered feed can take the next complete replacement
+after the new cursor. A snapshot still waiting for its marker needs a new
+marked read before it can accept replacements.
+
+After 30 seconds without a marker for an accepted reply, the store marks
+the read stale and retries once if observed.
 A second timeout leaves it stale until another refresh or resync.
 
 Marked reads do not select shared entities, use persistent storage or show
@@ -591,7 +598,9 @@ starts, the store resynchronizes observed values that lack a usable marker.
   `hello` naming the account. A different account signing in retires every
   replica of the old one: values clear, pending requests reject with
   `DataRetiredError`, feeds end, and nothing in flight reaches a replica.
-- `dispose()` on a replica detaches only that window, stops its heartbeat and preserves its peers and owner persistence.
+- `dispose()` on a replica detaches only that window and stops its heartbeat.
+  The owner drops that window's queued refreshes and keeps requests that
+  other windows still need. Owner persistence stays intact.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
   request every 5 seconds until the owner confirms. A sign-out records only if
   its generation is still current, so it never undoes a newer sign-in.
@@ -610,7 +619,7 @@ starts, the store resynchronizes observed values that lack a usable marker.
   silent tab's feed subscriptions; its writes keep going.
 - While a replica is fenced, `prefetch` waits for the fence to lift, so a
   suspended reader shows the confirmed value rather than none.
-- The owner protocol version (6) is part of the worker's name, so tabs on
+- The owner protocol version (7) is part of the worker's name, so tabs on
   another protocol never share an owner.
 - `createDataOwner({ persist: (account) => PersistOptions })`, which
   `serveDataOwner` passes through, makes the owner the only writer of the

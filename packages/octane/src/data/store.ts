@@ -667,6 +667,9 @@ export function rewrite(value: unknown, replace: Map<unknown, unknown>): unknown
  */
 export const requestTimes = new WeakMap<DataReply, number>();
 
+/** @internal The position of a write reply among the owner's read dispatches, before validation. */
+export const writeSequences = new WeakMap<DataReply, number>();
+
 /**
  * @internal Replies, previews and feed frames whose values the shared owner
  * validated with this build's schemas, so the store adopts them as they came.
@@ -2194,7 +2197,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			}
 		}
 		operation.status = 'confirmed';
-		operation.settledSeq = ++sequence;
+		const position = reply && writeSequences.get(reply);
+		operation.settledSeq = position ?? ++sequence;
 		operation.gate?.resolve();
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
@@ -2232,7 +2236,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			refreshed.add(entry);
 			// The refreshed value supersedes any load that preceded this write.
 			const attempt = overtaken ? attemptOf(entry) : supersede(entry);
-			const startedSeq = ++sequence;
+			const startedSeq = position ?? ++sequence;
 			const current = () => {
 				if (retired || entries.get(entry.key) !== entry) return false;
 				if (attemptOf(entry) === attempt) return true;
@@ -2758,7 +2762,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			return first;
 		},
 		queued(first) {
-			// The owner saw this reservation or publication before the next dispatch.
+			// The owner saw this reservation, write reply or publication before the next dispatch.
 			nextDispatch = Math.max(nextDispatch, first);
 		},
 		dispatched(flight) {
