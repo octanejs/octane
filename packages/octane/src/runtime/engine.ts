@@ -1035,6 +1035,7 @@ export function harvestTransitionWarmValues(origin: Block): void {
 							value: entry.value,
 							taken: false,
 							owner,
+							hooks: undefined,
 						};
 						if (entry.nativeWitness !== undefined) harvested.nativeWitness = entry.nativeWitness;
 						(TRANSITION_HARVEST ??= []).push(harvested);
@@ -1096,6 +1097,7 @@ export function restoreTransitionMemos(transaction: RootRenderTransaction, harve
 				value: published.value,
 				taken: false,
 				owner: transaction.owner,
+				hooks: target,
 			};
 			if (published.nativeWitness !== undefined) harvested.nativeWitness = published.nativeWitness;
 			(TRANSITION_HARVEST ??= []).push(harvested);

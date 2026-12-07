@@ -78,7 +78,7 @@ import {
 	WIP_CAPTURE,
 	enqueueEffect,
 } from './render.js';
-import { HMR } from './component-slots.js';
+import { HMR, LAZY_BODY_CHECK } from './component-slots.js';
 import { NATIVE_REFLECT_APPLY } from './child-slots.js';
 import { JOURNAL_PROP } from './commit.js';
 import type { ReducerDispatch } from '../reducer-dispatch.js';
@@ -1131,12 +1131,26 @@ export function memoEntryHit<T>(slot: HookSlot, entry: MemoHookEntry<T>): MemoHo
 	return entry;
 }
 
+// Warming hands a render the creations another render started: a fetch, or a
+// lazy component whose load is in flight. Any other function closes over the
+// hooks of the scope that made it, so only that scope adopts it again. Another
+// scope, such as the one that replaces a discarded mount, would get a handler
+// reading a ref its own layout effect never set.
+function adoptableMemoValue(entry: { value: unknown; hooks?: unknown }): boolean {
+	const value = entry.value;
+	return (
+		typeof value !== 'function' ||
+		(value as any)[LAZY_BODY_CHECK] !== undefined ||
+		(entry.hooks !== undefined && entry.hooks === CURRENT_SCOPE!.hooks)
+	);
+}
+
 export function adoptMemoEntry<T>(
 	scope: Scope,
 	slot: HookSlot,
 	deps: any[],
 ): MemoHookEntry<T> | null {
-	const adopted = adoptWarmEntry(slot, deps);
+	const adopted = adoptWarmEntry(slot, deps, adoptableMemoValue);
 	if (adopted === WARM_MISS) return null;
 	const entry: MemoHookEntry<T> = {
 		deps,

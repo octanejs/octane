@@ -430,7 +430,7 @@ export function memoPublishAlways<T>(slot: HookSlot, value: T): T {
 // lazy — React's code-splitting component wrapper.
 // ---------------------------------------------------------------------------
 
-const LAZY_BODY_CHECK = Symbol.for('octane.lazyBodyCheck');
+export const LAZY_BODY_CHECK = Symbol.for('octane.lazyBodyCheck');
 type LazyBodyCheck = (scope: Scope) => boolean;
 
 function markLazyBodyCheck(body: ComponentBody<any>, check: LazyBodyCheck): void {

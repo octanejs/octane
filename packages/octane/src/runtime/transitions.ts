@@ -644,6 +644,8 @@ export interface WarmHarvestEntry {
 	taken: boolean;
 	/** Only the held root's own later renders adopt it. */
 	owner: RootRenderOwner | undefined;
+	/** The hook map of the scope that created it, when that scope survives the drop. */
+	hooks: Map<HookSlot, unknown> | undefined;
 	nativeWitness?: NativeReadWitness | null;
 }
 
