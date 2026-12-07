@@ -44,6 +44,7 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	bagRecord,
+	installKeyedReconciler,
 } from './drivers.js';
 import {
 	CHILD_SLOTS_USED,
@@ -52,7 +53,6 @@ import {
 	ELEMENT_DESCRIPTORS,
 	DESCRIPTOR_HOSTS_USED,
 	KEYED_LISTS_USED,
-	enableKeyedLists,
 	MAP_SLOTS_USED,
 	enableMapSlots,
 	ROOT_SIGNAL_OPTIONS,
@@ -399,7 +399,7 @@ export function mapSlot(
 		warnMissingListKey((scopeOrItems as Scope).block);
 	if (ownEnd === 1) ownEnd = true;
 	if (!KEYED_LISTS_USED) {
-		enableKeyedLists();
+		installKeyedReconciler();
 		installFocusPreservation();
 	}
 	if (!MAP_SLOTS_USED) enableMapSlots();

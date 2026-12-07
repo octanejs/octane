@@ -35,11 +35,10 @@ import {
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
 } from './use.js';
-import { ensureHydrationSlots } from './drivers.js';
+import { ensureHydrationSlots, installKeyedReconciler } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	KEYED_LISTS_USED,
-	enableKeyedLists,
 	ROOT_SIGNAL_OPTIONS,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -313,7 +312,7 @@ function forBlockImpl<T>(
 		}
 		FOR_BLOCK_USED = true;
 		if (!FOR_SLOTS_USED) enableForSlots();
-		if (!KEYED_LISTS_USED) enableKeyedLists();
+		if (!KEYED_LISTS_USED) installKeyedReconciler();
 		state = {
 			__kind: 'forBlockSlot',
 			start,
@@ -999,7 +998,7 @@ function deferSurvivor<T>(
 		!TRANSITION_ROOT_DRIVER!.checkYield()
 	)
 		return false;
-	if (lite) {
+	if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
 		TRANSITION_ROOT_DRIVER!.defer(() => {
 			if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
 		});
@@ -1042,7 +1041,12 @@ function updateSurvivor<T>(
 		? ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK
 		: false;
 	if (journal && block.body !== itemBody) journalRootProperty(block, 'body', block.body);
-	if (pure && block.props === newItem && (indexIndependent || block.itemIndex === newIdx)) {
+	if (
+		(FOR_BLOCK_USED || MAP_SLOTS_USED) &&
+		pure &&
+		block.props === newItem &&
+		(indexIndependent || block.itemIndex === newIdx)
+	) {
 		block.itemIndex = newIdx;
 		block.body = itemBody as ComponentBody;
 	} else if (
@@ -1059,7 +1063,7 @@ function updateSurvivor<T>(
 		block.itemIndex = newIdx;
 		block.extra = env;
 		if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && deferSurvivor(block, itemBody, env, lite)) return;
-		if (lite) {
+		if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
 			// Lite survivors bypass renderBlock — pass the tuple directly as the
 			// body's third arg (the same slot renderBlock forwards block.extra to).
 			renderLiteListItem(block, itemBody as ComponentBody, env);
@@ -2299,6 +2303,125 @@ export function reconcileKeyed<T>(
 }
 
 /**
+ * Positional reconciler for unkeyed de-opt arrays (`!KEYED_LISTS_USED`).
+ * Without explicit keys, `flattenReactChildContainer` emits keys in strictly
+ * increasing tree-path order so surviving rows never reorder. Operates on the
+ * same `ForSlot` chain/Map as `reconcileKeyed`, keeping mid-life lazy keyed
+ * upgrades seamless while letting unkeyed `childSlot` bundles drop
+ * `reconcileKeyed`, `batchClearItems`, and `clearItems`.
+ */
+export function reconcileUnkeyed<T>(
+	parentBlock: Block,
+	state: ForSlot,
+	items: ArrayLike<T>,
+	keys: readonly any[],
+	itemBody: (item: T, scope: Scope) => void,
+): void {
+	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		__profileCount(ProfileCounter.LIST_RECONCILE);
+	const oldItems = state.items;
+	const newLen = items.length;
+	const parentNode = state.end.parentNode!;
+	const at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
+	let next: SlotNext | null | undefined;
+	let journalShape = TRANSITION_JOURNAL ? true : false;
+	const observeKey =
+		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+		ROOT_SUSPENSE &&
+		parentBlock.idState.renderOwner?.signalOwner !== undefined
+			? trackSignalRetryListKeys(parentBlock, state, newLen, keys)
+			: undefined;
+	const outer = ROOT_SUSPENSE ? openRows() : -1;
+	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
+	let cur: Block | null = state.head;
+	let prev: Block | null = null;
+	try {
+		for (let i = 0; i <= newLen; i++) {
+			const existing = i < newLen ? oldItems.get(keys[i]) : null;
+			if (existing !== undefined) {
+				if (cur !== existing) {
+					if (TRANSITION_JOURNAL && journalShape) {
+						journalForSlot(state);
+						journalShape = false;
+					}
+					if (next === undefined) next = listNext(state, parentBlock, at);
+					while (cur !== existing) {
+						const following: Block | null = cur!.nextSibling!;
+						if (next !== null) queueRootUnmount(cur!, false, next.out);
+						else unmountBlock(cur!);
+						if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+							__profileCount(ProfileCounter.LIST_REMOVE);
+						oldItems.delete(cur!.key);
+						state.size--;
+						cur = following;
+					}
+					if (prev) prev.nextSibling = existing;
+					else state.head = existing;
+					if (existing) existing.prevSibling = prev;
+					else state.tail = prev;
+				}
+				if (existing === null) break;
+				if (observeKey !== undefined) observeKey(i, keys[i]);
+				if (TRANSITION_JOURNAL && journalShape && existing.itemIndex !== i) {
+					journalForSlot(state);
+					journalShape = false;
+				}
+				updateSurvivor(existing, items[i], i, itemBody, false, false, false, undefined);
+				prev = existing;
+				cur = existing.nextSibling;
+			} else {
+				const key = keys[i];
+				if (observeKey !== undefined) observeKey(i, key);
+				if (TRANSITION_JOURNAL && journalShape) {
+					journalForSlot(state);
+					journalShape = false;
+				}
+				if (cur !== null) state.inOrder = false;
+				if (next === undefined) next = listNext(state, parentBlock, at);
+				let block: Block;
+				try {
+					block = mountItem(
+						parentBlock,
+						parentNode,
+						cur ? cur.startMarker! : state.end,
+						items[i],
+						i,
+						key,
+						itemBody,
+						state,
+						2,
+						false,
+						null,
+						true,
+						next,
+					);
+				} catch (error) {
+					if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
+					throw error;
+				}
+				oldItems.set(key, block);
+				state.size++;
+				block.prevSibling = prev;
+				block.nextSibling = cur;
+				if (prev) prev.nextSibling = block;
+				else state.head = block;
+				if (cur) cur.prevSibling = block;
+				else state.tail = block;
+				prev = block;
+			}
+		}
+		if (state.size === 0) state.inOrder = true;
+	} catch (error) {
+		if (ROOT_SUSPENSE) throw closeRows(outer, from, error);
+		throw error;
+	}
+	if (ROOT_SUSPENSE) {
+		const suspended = closeRows(outer, from, null);
+		if (suspended !== null) throw suspended;
+	}
+}
+
+/**
  * How many items a SHARED-parent clear needs before the scoped Range beats
  * walking the marker span. Measured in Chromium (Playwright, 101 trials per
  * point, alternating order, batched above the 100us clock clamp), clearing
@@ -2499,12 +2622,15 @@ function mountItem<T>(
 		return block;
 	}
 	// Any other row of a committed list renders into a run fragment.
-	if (next !== null && !(singleRoot === true && ssrMarkerless)) {
+	if (
+		next !== null &&
+		!((FOR_BLOCK_USED || MAP_SLOTS_USED) && singleRoot === true && ssrMarkerless)
+	) {
 		parentNode = listRun(next, anchor!);
 		anchor = null;
 	}
 	if (
-		singleRoot === true ||
+		((FOR_BLOCK_USED || MAP_SLOTS_USED) && singleRoot === true) ||
 		(singleRoot === 2 && HOST_BODY && isHostDescriptor(item) && !descNeedsBlocks(item))
 	) {
 		// Compiler verified the body emits exactly one Element root (true) — or,

@@ -600,6 +600,13 @@ const phase5qActivityTrackingDeclarations = [
 	'registerActivityInsertionEffect',
 	'nodeAfterPortalRange',
 ];
+const phase5rUnkeyedChildListDeclarations = [
+	'reconcileKeyed',
+	'batchClearItems',
+	'clearItems',
+	'placeRoots',
+	'renderLiteListItem',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -617,6 +624,7 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			'refreshMatchingRowBindings',
+			'renderLiteListItem',
 		],
 		kept: ['childSlot', 'tryImplicitBail', 'isElementDescriptor', ...hostDescriptorRenderer],
 	},
@@ -629,8 +637,9 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
 		],
-		kept: ['childSlot', 'renderPreparedChildList'],
+		kept: ['childSlot', 'renderPreparedChildList', 'reconcileUnkeyed'],
 	},
 	// Components imported through a plain `.ts` re-export index keep their void
 	// proof, so no generic component slot can resolve a host string tag.
@@ -649,6 +658,7 @@ const featureControls = {
 			...phase5lClientChildListDeclarations,
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
 		],
 		kept: ['componentSlotFunction'],
 	},
@@ -701,6 +711,7 @@ const featureControls = {
 			'bindImplicitSignalChild',
 			'isAggregatedFormControlProp',
 			'isInputControlProp',
+			...phase5rUnkeyedChildListDeclarations,
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
@@ -712,6 +723,7 @@ const featureControls = {
 			...phase5mContextFreeDeclarations,
 			...phase5mNoDynamicHostPropsDeclarations,
 			...phase5mBranchFreeDeclarations,
+			...phase5rUnkeyedChildListDeclarations,
 		],
 		kept: ['childSlot', 'renderReturnedValue'],
 	},
@@ -1211,6 +1223,10 @@ const declarationSources = {
 	drainQueueWithFocus: 'runtime/engine.ts',
 	isAggregatedFormControlProp: 'runtime/host-props.ts',
 	isInputControlProp: 'runtime/host-props.ts',
+	reconcileUnkeyed: 'runtime/lists.ts',
+	batchClearItems: 'runtime/lists.ts',
+	clearItems: 'runtime/block.ts',
+	renderLiteListItem: 'runtime/render.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

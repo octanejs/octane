@@ -190,6 +190,7 @@ import {
 	spliceOffscreenCapture,
 	discardOffscreenCapture,
 } from './component-slots.js';
+import { reconcileKeyed, batchClearItems } from './lists.js';
 import {
 	reconcileDeoptHost,
 	hostElementBody,
@@ -233,6 +234,7 @@ import {
 	markEffectEventUpdatesUsed,
 	markEffectEventActionsUsed,
 	markControlledSyncsUsed,
+	enableKeyedLists,
 	markMutationEffectsUsed,
 	markPassiveEffectsUsed,
 	enableDescriptorHosts,
@@ -1317,6 +1319,19 @@ export let BAGS_STAGED = false;
  * journal check when absent and assigning `BAGS_STAGED` needs no helper call
  * on the first staged update.
  */
+// Keyed list reconciliation and batch-clear drivers. Only @for, mapSlot, keyed
+// descriptors, and portals install them; unkeyed de-opt arrays use the compact
+// positional reconciler in lists.ts so non-keyed childSlot bundles drop
+// reconcileKeyed, batchClearItems, and clearItems.
+export let KEYED_RECONCILER: typeof reconcileKeyed | null = null;
+export let KEYED_CLEAR_ITEMS: typeof batchClearItems | null = null;
+
+export function installKeyedReconciler(): void {
+	enableKeyedLists();
+	KEYED_RECONCILER = reconcileKeyed;
+	KEYED_CLEAR_ITEMS = batchClearItems;
+}
+
 export function bagRecord(
 	s: Scope,
 	next: any[] | null,
