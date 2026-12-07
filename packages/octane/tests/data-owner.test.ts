@@ -98,6 +98,46 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	it.each(['store', 'replica without an owner'])(
+		'skips a local read replaced before dispatch in a %s',
+		async (mode) => {
+			const server = createServer();
+			const store =
+				mode === 'store'
+					? createDataStore({ transport: server.transport })
+					: createReplica(null, { transport: server.transport, contracts });
+			const handle = store.read(todos);
+			await Promise.all([handle.refresh(), handle.refresh()]);
+			expect(server.log).toEqual(['list']);
+			expect(handle.getSnapshot().value).toEqual(server.rows);
+			await store.dispose();
+		},
+	);
+
+	it('requests a fresh value when a tab replaces its first read before dispatch', async () => {
+		const server = createServer();
+		const release = Promise.withResolvers<void>();
+		const transport = vi.fn(server.transport).mockImplementationOnce(async (request, signal) => {
+			const reply = await server.transport(request, signal);
+			await release.promise;
+			return reply;
+		});
+		const [first, second] = tabs(transport, 2);
+		try {
+			closers.push(first!.read(todos).subscribe(() => {}));
+			await vi.waitFor(() => expect(server.log).toEqual(['list']));
+			server.rows[0]!.title = 'Atoll';
+			const handle = second!.read(todos);
+			closers.push(handle.subscribe(() => {}));
+			const refresh = handle.refresh();
+			await vi.waitFor(() => expect(handle.getSnapshot().value?.[0]?.title).toBe('Atoll'));
+			await refresh;
+			expect(server.log).toEqual(['list', 'list']);
+		} finally {
+			release.resolve();
+		}
+	});
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
@@ -532,6 +572,79 @@ describe('octane/data owner and replicas', () => {
 			expect(vi.getTimerCount()).toBe(0);
 		} finally {
 			vi.useRealTimers();
+		}
+	});
+
+	it('reports a skipped erase without retiring a replica that falls back after a failed disconnect', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const { transport } = createServer();
+		const owner = createDataOwner({ transport, persist: () => persist });
+		const peer = new MessageChannel();
+		owner.connect(peer.port1);
+		const first = createReplica(peer.port2, { ...replicaOptions, persist });
+		closers.push(() => (void first.dispose(), peer.port1.close(), peer.port2.close()));
+		await first.forget(todos, undefined);
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		// This build has different contracts, so the owner refuses it.
+		const store = createReplica(port2, { contracts: [todos], transport, persist });
+		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+		const failure = new Error('port unavailable');
+		vi.spyOn(port2, 'postMessage').mockImplementationOnce(() => {
+			throw failure;
+		});
+		expect(() => store.dispose()).toThrow(failure);
+		const erase = store.forget(todos, undefined);
+		await expect(erase).rejects.toThrow(/erase/);
+		await expect(erase).rejects.not.toBeInstanceOf(DataRetiredError);
+		await store.prefetch(todos, undefined);
+		expect(store.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
+		await store.dispose();
+		expect(store.retired).toBe(true);
+	});
+
+	it('rejects an unconfirmed erase when the replica leaves', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const [store] = tabs(createServer().transport, 1, undefined, persist);
+		await store!.prefetch(todos, undefined);
+		const sent = store!.forget(todos, undefined);
+		await Promise.resolve();
+		const queued = store!.forget({ ...todos, name: 'other' }, undefined);
+		await store!.dispose();
+		await expect(sent).rejects.toBeInstanceOf(DataRetiredError);
+		await expect(queued).rejects.toBeInstanceOf(DataRetiredError);
+	});
+
+	it('rejects an unconfirmed erase when another tab signs out', async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const storage = memoryStorage();
+		vi.spyOn(storage, 'commit').mockImplementationOnce(() => {
+			started.resolve();
+			return release.promise;
+		});
+		const [store, peer] = tabs(createServer().transport, 2, undefined, {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const erase = store!.forget(todos, undefined);
+		await started.promise;
+		const signedOut = peer!.retire();
+		try {
+			await expect(erase).rejects.toBeInstanceOf(DataRetiredError);
+			expect(store!.retired).toBe(true);
+		} finally {
+			release.resolve();
+			await signedOut;
 		}
 	});
 
@@ -1796,6 +1909,85 @@ describe('octane/data in a SharedWorker', () => {
 		expect(earlier.heard.some((data) => typeof data === 'string')).toBe(false);
 	});
 
+	it.each([
+		['eviction', 'rejection'],
+		['eviction', 'error reply'],
+		['reactivation', 'rejection'],
+		['reactivation', 'error reply'],
+	])('shares a newer receipt after %s and a late %s', async (replacement, failure) => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+		});
+		const persist = {
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			storage: memoryStorage(),
+			journal: { writes: [setDone], receipt },
+		};
+		const old = Promise.withResolvers<DataReply>();
+		let lookups = 0;
+		const owner = createDataOwner({
+			fence: 'explicit',
+			persist: () => persist,
+			transport: async ({ input }) => {
+				if ((input as { operationId: string }).operationId === 'edit') {
+					if (++lookups === 1) return old.promise;
+					if (lookups > 2) throw new Error('offline');
+				}
+				return { ok: true, value: { applied: true } };
+			},
+		});
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const channel = new MessageChannel();
+					owner.connect(channel.port1);
+					this.port = channel.port2;
+					closers.push(() => (channel.port1.close(), channel.port2.close()));
+				}
+			},
+		);
+		const open = () => {
+			const tab = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [setDone, receipt],
+				persist,
+			});
+			closers.push(() => void tab.dispose());
+			return tab;
+		};
+		await owner.activate('ada');
+		const first = open();
+		const edit = { operationId: 'edit' };
+		void first.read(receipt, edit).refresh();
+		await vi.waitFor(() => expect(lookups).toBe(1));
+		if (replacement === 'eviction') {
+			// Fill the owner's recent receipt history while the oldest lookup is still pending.
+			await Promise.all(
+				Array.from({ length: 256 }, (_, i) =>
+					first.read(receipt, { operationId: String(i) }).refresh(),
+				),
+			);
+		} else {
+			await owner.activate('ada');
+		}
+		const newer = open().read(receipt, edit);
+		await newer.refresh();
+		expect(newer.getSnapshot().value).toEqual({ applied: true });
+
+		if (failure === 'rejection') old.reject(new Error('offline'));
+		else old.resolve({ ok: false, code: 'unavailable' });
+		const later = open().read(receipt, edit);
+		await later.refresh();
+		expect(later.getSnapshot().value).toEqual({ applied: true });
+		expect(lookups).toBe(2);
+	});
+
 	it('does not restore a delayed prior-grant commit into a new same-account grant', async () => {
 		const oldServer = createServer();
 		oldServer.rows[0]!.title = 'old grant';
@@ -1948,6 +2140,204 @@ describe('octane/data in a SharedWorker', () => {
 		});
 		expect((await observed(offline.read(todos)))()[0]!.title).toBe('Tides');
 	});
+
+	function serveTabs(owner: DataOwner) {
+		const ports: MessagePort[] = [];
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					ports.push(port1);
+					this.port = port2;
+					closers.push(() => (port1.close(), port2.close()));
+				}
+			},
+		);
+		return ports;
+	}
+
+	it('admits a peer joining the new account when an old read is aborted', async () => {
+		const old = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>().mockReturnValueOnce(old.promise).mockResolvedValue({
+			ok: true,
+			value: [],
+		});
+		const owner = createDataOwner({ fence: true, transport });
+		serveTabs(owner);
+		const tab = (account: string) => {
+			const store = createReplica(sharedOwner(account), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const first = tab('ada');
+		closers.push(first.read(todos).subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+
+		const joined = Promise.withResolvers<unknown>();
+		const peer: OwnerPort = {
+			postMessage: joined.resolve,
+			addEventListener(_, receive) {
+				closers.push(() => receive({ data: { t: 'disconnect' } }));
+				receive({ data: { t: 'hello', account: 'grace', identity: contractIdentity(contracts) } });
+			},
+		};
+		const signal = transport.mock.calls[0]![1];
+		signal.addEventListener('abort', () => owner.connect(peer));
+		expect((await observed(tab('grace').read(todos)))()).toEqual([]);
+		old.resolve({ ok: true, value: [] });
+		expect(signal.aborted).toBe(true);
+		expect(await joined.promise).toEqual({ t: 'live' });
+	});
+
+	it('retires other waiters and stops their read if a retirement notification throws', async () => {
+		const reply = Promise.withResolvers<DataReply>();
+		const transport = vi.fn<Transport>((_, _signal, show) => {
+			show!([]);
+			return reply.promise;
+		});
+		const owner = createDataOwner({ fence: 'explicit', transport });
+		const ports = serveTabs(owner);
+		await owner.activate('ada');
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		await observed(tab().read(todos));
+		const peer = tab();
+		const handle = peer.read(todos);
+		await observed(handle);
+		const error = new Error('port failed');
+		vi.spyOn(ports[0]!, 'postMessage').mockImplementationOnce(() => {
+			throw error;
+		});
+		await expect(owner.activate(null)).rejects.toBe(error);
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+		reply.resolve({ ok: true, value: [] });
+		await vi.waitFor(() => expect(peer.retired).toBe(true));
+		expect(handle.getSnapshot().value).toBeUndefined();
+	});
+
+	it('keeps the new account’s reply for saving even when retired reads finish late', async () => {
+		const storage = memoryStorage();
+		const persist = (account: string) => ({
+			storage,
+			partition: account,
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const items = { ...todos, tags: ['items'], fresh: Infinity };
+		const old = Promise.withResolvers<DataReply>();
+		const value = [{ id: 'a', title: 'Current', done: false }];
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(old.promise)
+			.mockReturnValueOnce(old.promise)
+			.mockResolvedValueOnce({ ok: true, value })
+			.mockRejectedValue(new Error('offline'));
+		const owner = createDataOwner({ fence: 'explicit', transport, persist });
+		serveTabs(owner);
+		const tab = (account: string) => {
+			const port = sharedOwner(account)!;
+			const sent = vi.spyOn(port, 'postMessage');
+			const store = createReplica(port, { ...replicaOptions, persist: persist(account) });
+			closers.push(() => void store.dispose());
+			return { store, sent, handle: store.read(items) };
+		};
+		await owner.activate('ada');
+		const first = tab('ada');
+		closers.push(first.handle.subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+		first.store.invalidate(['items']);
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+
+		await owner.activate('grace');
+		// Ada’s invalidation can also commit a value. Wait only for Grace’s save.
+		const saved = Promise.withResolvers<void>();
+		const commit = storage.commit.bind(storage);
+		vi.spyOn(storage, 'commit').mockImplementation(async (...args) => {
+			await commit(...args);
+			if (args[1].some((row) => row.value !== undefined)) saved.resolve();
+		});
+
+		// Two late replies would fill the slots for values awaiting a save.
+		old.resolve({ ok: true, value: [] });
+		const next = tab('grace');
+		expect((await observed(next.handle))()).toEqual(value);
+		await saved.promise;
+		// The owner saved its own copy. The tab did not send the value back.
+		expect(JSON.stringify(next.sent.mock.calls)).not.toContain('Current');
+		expect((await observed(tab('grace').handle))()).toEqual(value);
+	});
+
+	it.each(['active', 'silent'])(
+		'aborts the retired grant’s shared receipt when its last waiter is %s',
+		async (state) => {
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output: schema<{ applied: boolean }>(() => true),
+				persist: false,
+			});
+			const old = Promise.withResolvers<DataReply>();
+			const value = { applied: true };
+			const transport = vi
+				.fn<Transport>()
+				.mockImplementationOnce((_, _signal, show) => {
+					show!({ applied: false });
+					return old.promise;
+				})
+				.mockResolvedValueOnce({ ok: true, value })
+				.mockRejectedValue(new Error('offline'));
+			const owner = createDataOwner({ fence: 'explicit', transport });
+			serveTabs(owner);
+			const tab = (account: string) => {
+				const store = createReplica(sharedOwner(account), {
+					transport: unshared,
+					contracts: [receipt],
+					persist: {
+						partition: account,
+						key: 'a session secret of at least sixteen bytes',
+						storage: memoryStorage(),
+						journal: { writes: [], receipt },
+					},
+				});
+				closers.push(() => void store.dispose());
+				return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+			};
+
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			try {
+				await owner.activate('ada');
+				const first = tab('ada');
+				const peer = tab('ada');
+				await Promise.all([observed(first.lookup), observed(peer.lookup)]);
+				await first.store.dispose();
+				if (state === 'silent') {
+					document.dispatchEvent(new Event('freeze'));
+					await vi.advanceTimersByTimeAsync(25_000);
+				}
+				expect(transport).toHaveBeenCalledTimes(1);
+				const signal = transport.mock.calls[0]![1];
+				expect(signal.aborted).toBe(false);
+				await owner.activate('grace');
+				expect(signal.aborted).toBe(true);
+				if (state === 'silent') document.dispatchEvent(new Event('resume'));
+				await vi.waitFor(() => expect(peer.store.retired).toBe(true));
+
+				// The old transport may reject only after the new account has its answer.
+				expect((await observed(tab('grace').lookup))()).toEqual(value);
+				old.reject(signal.reason);
+				expect((await observed(tab('grace').lookup))()).toEqual(value);
+				expect(transport).toHaveBeenCalledTimes(2);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 
 	it('isolates explicit grants and cache partitions from a still-open legacy owner', async () => {
 		const server = createServer();

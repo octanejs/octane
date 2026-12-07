@@ -433,7 +433,8 @@ export interface Operation {
 	settledSeq: number;
 }
 
-const PENDING: ReadSnapshot<any> = {
+/** @internal A masked read. An ordinary pending read has its own snapshot. */
+export const HIDDEN: ReadSnapshot<any> = {
 	status: 'pending',
 	value: undefined,
 	error: undefined,
@@ -446,7 +447,7 @@ const PENDING: ReadSnapshot<any> = {
 /** What a retired store's reads wait on: nothing will arrive. */
 const NEVER = new Promise<void>(() => {});
 const RETIRED_HANDLE: ReadHandle<any> = {
-	getSnapshot: () => PENDING,
+	getSnapshot: () => HIDDEN,
 	subscribe: () => () => {},
 	refresh: () => NEVER,
 };
@@ -614,16 +615,6 @@ export type PersistenceFactory = (
 	collect: (key: string) => Saving | null | undefined,
 	inUse: (key: string) => boolean,
 ) => Persistence;
-let injected: PersistenceFactory | null = null;
-/** Build a store, in `build`, whose `persist` goes through `factory`. */
-export function withPersistence<T>(factory: PersistenceFactory, build: () => T): T {
-	injected = factory;
-	try {
-		return build();
-	} finally {
-		injected = null;
-	}
-}
 
 /** Whether two values of one read select the same records in the same places. */
 function sameRecords(before: EntitySelection[], after: EntitySelection[]): boolean {
@@ -651,6 +642,11 @@ export function selections(read: Read<any, any>, value: unknown): EntitySelectio
 }
 
 export function createDataStore(options: DataStoreOptions): DataStore {
+	return createStore(options);
+}
+
+/** @internal A replica forwards persistence and handles cancellation through its transport. */
+export function createStore(options: DataStoreOptions, forwarded?: PersistenceFactory): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
 	const entries = new Map<string, Entry>();
@@ -737,7 +733,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 	let retirement: Promise<void> | null = null;
 	let disposal: Promise<void> | null = null;
 	const persisted = options.persist
-		? (injected ?? ((collect, inUse) => createPersistence(options.persist!, collect, inUse)))(
+		? (forwarded ?? ((collect, inUse) => createPersistence(options.persist!, collect, inUse)))(
 				saving,
 				(key) => !!entries.get(key)?.subscribers.size,
 			)
@@ -1365,8 +1361,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		age = 0,
 		reload?: Set<Entry>,
 		bounds?: Pick<Span, 'start' | 'first' | 'last'>,
+		selected = selections(entry.read, value),
 	): void {
-		const selected = selections(entry.read, value);
 		if (!isView(entry.read)) {
 			// An edit or a reload usually selects the records the last value did.
 			const before = entry.hasBase ? selections(entry.read, entry.base) : [];
@@ -1537,6 +1533,8 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 		// Read after the feeds' positions, so no change falls between them and a value.
 		if (positions) await positions;
 		assertLive();
+		// A replica records even a cancelled read so its replacement asks the owner for a fresh value.
+		if (!forwarded && payload.kind === 'read' && signal.aborted) throw signal.reason;
 		return transport(payload, signal, preview);
 	}
 
@@ -1735,7 +1733,19 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					adopt(entry, value, startedSeq, hostDateNow() - startedAt);
+					const age = hostDateNow() - startedAt;
+					let selected: EntitySelection[];
+					try {
+						selected = selections(read, value);
+					} catch (error) {
+						// No records changed. Finish the failed read before rejecting its callers.
+						if (current()) {
+							entry.error = error === undefined ? new Error('Entity selection failed') : error;
+							finish();
+						}
+						throw error;
+					}
+					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
 					save(entry);
 				},
@@ -1746,17 +1756,18 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 					entry.error = error;
 				},
 			)
-			.then(() => {
-				if (!current()) return;
-				if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
-				fly(entry, null);
-				entry.abort = null;
-				if (startup) {
-					startup.live = true;
-					finishStartup(entry, startup);
-				} else commitReached([entry]);
-				idle(entry);
-			});
+			.then(finish);
+		function finish(): void {
+			if (!current()) return;
+			if (startup?.pending && entry.wanted === done) entry.wanted = startup.promise;
+			fly(entry, null);
+			entry.abort = null;
+			if (startup) {
+				startup.live = true;
+				finishStartup(entry, startup);
+			} else commitReached([entry]);
+			idle(entry);
+		}
 		fly(entry, done);
 		touch(entry);
 		if (startup) {
@@ -1859,7 +1870,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			paused: 0,
 			handle: {
 				getSnapshot() {
-					if (retired || fenced) return PENDING;
+					if (retired || fenced) return HIDDEN;
 					const current = entries.get(key) ?? created;
 					return (current.snapshot ??= buildSnapshot(current));
 				},

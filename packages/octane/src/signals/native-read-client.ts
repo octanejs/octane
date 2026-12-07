@@ -634,6 +634,10 @@ export function createNativeReadDriver(host: NativeReadHost) {
 		resumeLifecycle(token: number): void {
 			collector.resume(token, true);
 		},
+		hasCapture(capture: object): boolean {
+			const candidates = captures.get(capture);
+			return candidates !== undefined && candidates.length > 0;
+		},
 		validateCapture(capture: object): boolean {
 			return validate(captures.get(capture));
 		},
