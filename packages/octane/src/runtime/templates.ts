@@ -3,7 +3,13 @@
 // DOM operation bootstrap, template parsing and cloning, binding bag factories,
 // and the text helpers compiled templates call.
 
-import { queueFrontier, usesFrontier, DETACHED_ROOT, BINDING_BAG_ARITY } from './commit.js';
+import {
+	queueFrontier,
+	usesFrontier,
+	DETACHED_ROOT,
+	BINDING_BAG_ARITY,
+	JOURNAL_FRONTIER_MOUNT,
+} from './commit.js';
 import { hydrating } from '../hydration-flag.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { OPAQUE_TEMPLATES, markOpaqueTemplates } from '../capability-flags.js';
@@ -32,9 +38,9 @@ import {
 } from './drivers.js';
 import type { TrackedThenable } from './use.js';
 import { HYDRATION_PASS, CURSOR, type HydrationCapability } from './hydration.js';
-import { BlockImpl, unmountScopeChildrenAndSlotsOnly } from './block.js';
+import { BlockImpl } from './block.js';
 import { CURRENT_SCOPE, ROOT_RENDER_TRANSACTION } from './render.js';
-import { sourceComponents, journalUndo } from './engine.js';
+import { sourceComponents } from './engine.js';
 import { __devtoolsSetSourceComponents } from '../devtools-hook.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
@@ -602,23 +608,12 @@ export function startsWithHost(template: Node): boolean {
 function journalFrontierFirstMount(scope: Scope, block: Block): void {
 	if (!TRANSITION_JOURNAL) return;
 	const isBlock = scope === block;
-	const prevStart = isBlock ? block.startMarker : null;
-	const prevEnd = isBlock ? block.endMarker : null;
-	journalUndo(() => {
-		if (block.disposed) return;
-		scope.mounted = false;
-		if (isBlock) {
-			block.startMarker = prevStart;
-			block.endMarker = prevEnd;
-		}
-		if (scope.slots.length !== 0 || scope._slots !== null || scope.children !== null) {
-			unmountScopeChildrenAndSlotsOnly(scope, false);
-			scope.slots = [];
-			scope._slots = null;
-			scope.children = null;
-			scope.refFields = null;
-		}
-	});
+	TRANSITION_JOURNAL.push(
+		JOURNAL_FRONTIER_MOUNT,
+		scope,
+		isBlock ? block.startMarker : null,
+		isBlock ? block.endMarker : null,
+	);
 }
 
 export function drainFrag(root: Node, parent: Node, anchor: Node | null): void {

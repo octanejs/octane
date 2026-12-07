@@ -19,6 +19,7 @@
 import type { Read, View } from './contracts.js';
 import {
 	entryKey,
+	HIDDEN,
 	internals,
 	type DataStore,
 	type ReadHandle,
@@ -81,7 +82,24 @@ interface Page {
 	next: { readonly input: unknown; readonly key: string } | null;
 }
 
-const lists = new WeakMap<DataStore, Map<string, PagesHandle<any>>>();
+const lists = new WeakMap<DataStore, ReturnType<typeof listCache>>();
+
+function listCache(store: DataStore) {
+	const byKey = new Map<string, ReturnType<typeof createPages>>();
+	let retired = false;
+	function retire() {
+		if (retired) return;
+		retired = true;
+		// Hide reads immediately, but let cursor callbacks and final notifications
+		// finish before releasing the pages and subscriptions they are using.
+		queueMicrotask(() => {
+			for (const list of byKey.values()) list.clear();
+		});
+	}
+	if (!store.retired)
+		internals.get(store)?.retired.addEventListener('abort', retire, { once: true });
+	return { byKey, retire };
+}
 
 const confirmed = (part: ReadSnapshot<any>) => part.status === 'ready' && !part.preview;
 
@@ -121,8 +139,9 @@ export function pages(
 ): PagesHandle<any> {
 	const cursor = typeof option === 'object' ? option : null;
 	const size = cursor ? 0 : ((option as number | undefined) ?? (read as View<any, any>).view.limit);
-	let byKey = lists.get(store);
-	if (!byKey) lists.set(store, (byKey = new Map()));
+	let cache = lists.get(store);
+	if (!cache) lists.set(store, (cache = listCache(store)));
+	const { byKey, retire } = cache;
 	const key = `${entryKey(read.name, input)}\n${cursor ? 'cursor' : size}`;
 	let list = byKey.get(key);
 	if (!list) {
@@ -140,12 +159,12 @@ export function pages(
 					rows: (rows) => rows,
 					linked: false,
 				};
-		byKey.set(key, (list = createPages(store, read, chain)));
+		byKey.set(key, (list = createPages(store, read, chain, retire)));
 	}
-	return list;
+	return list.handle;
 }
 
-function createPages(store: DataStore, read: Read<any, any>, chain: Chain): PagesHandle<any> {
+function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retire: () => void) {
 	const page = (input: unknown): Page => ({
 		input,
 		key: entryKey(read.name, input),
@@ -165,15 +184,27 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 	let following: Promise<void> | null = null;
 	let parts: ReadSnapshot<any>[] = [];
 	let snapshot: PagesSnapshot<any> | null = null;
+	let hidden: PagesSnapshot<any> | null = null;
 	const listeners = new Set<() => void>();
 	/** Each shown page's subscription, while anything observes the list. */
 	let stops: Array<() => void> = [];
+	function clear() {
+		unwatch();
+		shown = [];
+		staged = null;
+		snapshot = null;
+		parts = [];
+	}
+	function unwatch() {
+		for (const stop of stops.splice(0)) stop();
+	}
 	const notify = () => {
 		for (const listener of [...listeners]) listener();
 	};
 	const changed = () => {
 		relink();
 		notify();
+		if (store.retired) retire();
 	};
 	// A listener of its own for each, so a page read at two places in a chain is observed twice.
 	const watch = (added: Page) => added.handle.subscribe(() => changed());
@@ -227,9 +258,10 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 
 	/** Load `staged` on from its last page, which `again` loads again first, until it is whole or a page fails. */
 	async function load(again: boolean): Promise<void> {
+		if (store.retired) return;
 		const { pages, count, reload } = staged!;
 		if (again) await pages[pages.length - 1]!.handle.refresh();
-		while (true) {
+		while (!store.retired) {
 			const part = pages[pages.length - 1]!.handle.getSnapshot();
 			if (!confirmed(part) || part.error !== undefined) {
 				// The list stays as it was, and `loadMore` loads this page again.
@@ -237,6 +269,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 				return;
 			}
 			const next = pages.length < count ? nextOf(pages, pages.length - 1) : null;
+			if (store.retired) return;
 			if (!next) {
 				// Observe the new chain before letting go of the old, so a page in both stays observed.
 				const old = stops;
@@ -258,13 +291,16 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 	 * pages' loads by observing them, so a read that cancels stops when the list
 	 * is let go, which a `prefetch` would prevent.
 	 */
-	const loading = (added: Page): Promise<void> =>
-		read.cancel && listeners.size > 0
+	function loading(added: Page): Promise<void> {
+		if (store.retired) return Promise.resolve();
+		return read.cancel && listeners.size > 0
 			? (internals.get(store)!.entries.get(added.key)?.inflight ?? Promise.resolve())
 			: store.prefetch(read, added.input);
+	}
 
 	function loadMore(): Promise<void> {
 		if (following) return following;
+		if (store.retired) return Promise.resolve();
 		if (staged) {
 			snapshot = { ...snapshot!, refreshing: true };
 			notify();
@@ -287,7 +323,15 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 		return loading(added);
 	}
 
+	function hiddenSnapshot(): PagesSnapshot<any> {
+		if (store.retired) retire();
+		return (hidden ??= { ...HIDDEN, loadingMore: false, loadMore });
+	}
+
 	function getSnapshot(): PagesSnapshot<any> {
+		// A temporary fence hides the held list without discarding it.
+		if (store.retired || (staged && shown[0]!.handle.getSnapshot() === HIDDEN))
+			return hiddenSnapshot();
 		if (staged && snapshot) return snapshot;
 		const current = shown.map((item) => item.handle.getSnapshot());
 		if (
@@ -308,6 +352,7 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 		for (const part of current) {
 			if (part.status === 'ready' && (part === last || !part.preview)) {
 				rows.push(...chain.rows(part.value));
+				if (store.retired) return hiddenSnapshot();
 				ready = true;
 			} else if (part !== last && part.status !== 'error') reloading = true;
 		}
@@ -340,10 +385,10 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 			loadingMore: current.length > 1 && !confirmed(last) && last.status !== 'error',
 			loadMore,
 		};
-		return snapshot;
+		return store.retired ? hiddenSnapshot() : snapshot;
 	}
 
-	return {
+	const handle: PagesHandle<any> = {
 		getSnapshot,
 		subscribe(listener) {
 			if (listeners.size === 0) {
@@ -353,12 +398,13 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 			listeners.add(listener);
 			return () => {
 				listeners.delete(listener);
-				if (listeners.size === 0) for (const stop of stops.splice(0)) stop();
+				if (listeners.size === 0) unwatch();
 			};
 		},
 		loadMore,
 		refresh() {
 			if (following) return following;
+			if (store.retired) return store.read(read, chain.first).refresh();
 			// A chain is read again from its first page, since each page names the next;
 			// with nothing confirmed to keep showing, that page loads as any read does.
 			if (chain.linked && confirmed(shown[0]!.handle.getSnapshot())) {
@@ -369,4 +415,5 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain): Page
 			return Promise.all(shown.map((item) => item.handle.refresh())).then(() => {});
 		},
 	};
+	return { handle, clear };
 }

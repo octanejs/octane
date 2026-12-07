@@ -55,7 +55,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import {
-	createDataStore,
+	createStore,
 	DataRetiredError,
 	entryKey,
 	internals,
@@ -66,7 +66,6 @@ import {
 	type DataStoreOptions,
 	type Entry,
 	type PersistenceFactory,
-	withPersistence,
 } from './store.js';
 import {
 	createPersistence,
@@ -643,6 +642,9 @@ export function createDataOwner(options: {
 
 	/** Every replica of the account hears it is retired, and nothing in flight reaches one. */
 	function retireAll(): Promise<void> {
+		// A silent replica may still share a read. Capture this grant's requests
+		// before notifying ports or aborting transports, which can reenter the owner.
+		const retiring = [...flying];
 		// Signing out, or another account signing in, leaves nothing of this one on the device.
 		const clearing = persistence?.clear() ?? Promise.resolve();
 		clearing.catch(() => {});
@@ -660,9 +662,22 @@ export function createDataOwner(options: {
 		upstreams.clear();
 		reading.clear();
 		newest.clear();
-		for (const port of replicas) port.postMessage(RETIRED);
+		// Report a broken port after the other waiters and transports are released.
+		let failure: { error: unknown } | undefined;
+		for (const port of replicas) {
+			try {
+				port.postMessage(RETIRED);
+			} catch (error) {
+				failure ??= { error };
+			}
+		}
 		replicas.clear();
 		for (const port of heard.keys()) disconnect(port);
+		for (const asking of retiring) {
+			asking.waiting.length = 0;
+			asking.abort.abort();
+		}
+		if (failure) throw failure.error;
 		return clearing;
 	}
 
@@ -709,10 +724,9 @@ export function createDataOwner(options: {
 
 	/** Serve `port` as a replica of `account`, signing it in if another account is recorded. */
 	function join(port: OwnerPort, account: string): Promise<void> {
-		if (serving?.account !== account) {
-			if (serving) retireAll();
-			serving = { account, ready: decide(account) };
-		}
+		if (serving && serving.account !== account) retireAll();
+		// An abort listener may already have joined the new account during retirement.
+		if (serving?.account !== account) serving = { account, ready: decide(account) };
 		const current = serving;
 		return current.ready.then(
 			(recorded) => {
@@ -824,6 +838,7 @@ export function createDataOwner(options: {
 			);
 			return;
 		}
+		const grant = serving;
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -839,6 +854,7 @@ export function createDataOwner(options: {
 				previewing: Promise.resolve(),
 			};
 			const show = (value: unknown, validated: boolean) => {
+				if (serving !== grant) return;
 				asking.preview = { value, validated };
 				for (const [port, member] of asking.waiting)
 					post(port, { t: 'preview', id: member, value, validated });
@@ -873,16 +889,18 @@ export function createDataOwner(options: {
 			if (receipt) {
 				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				started.then(
-					(reply) => reply.ok || receipts.delete(key),
-					() => receipts.delete(key),
-				);
+				const forget = () => {
+					if (receipts.get(key) === started) receipts.delete(key);
+				};
+				started.then((reply) => {
+					if (!reply.ok) forget();
+				}, forget);
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
 					(reply) => {
-						if (!reply.ok) return;
+						if (!reply.ok || serving !== grant) return;
 						// Kept for the tabs that save it, beside any older reply still waiting.
 						const held = kept.get(cacheKey);
 						const saves = asking.keep && !receipt && options.persist && (held?.size ?? 0) < KEPT;
@@ -918,7 +936,8 @@ export function createDataOwner(options: {
 		asking.keep ||= !!keep;
 		if (asking.preview) post(from, { t: 'preview', id, ...asking.preview });
 		shared.then(
-			(reply) =>
+			(reply) => {
+				if (serving !== grant) return;
 				post(from, {
 					t: 'reply',
 					id,
@@ -926,8 +945,11 @@ export function createDataOwner(options: {
 					at,
 					kept: kept.get(cacheKey)?.has(at) === true,
 					validated: validated.has(reply),
-				}),
-			fail,
+				});
+			},
+			(error) => {
+				if (serving === grant) fail(error);
+			},
 		);
 	}
 
@@ -1197,7 +1219,10 @@ export function createReplica(
 		});
 
 	const transport: Transport = (request, signal, preview) => {
-		if (!port) return local.transport(request, signal, preview);
+		if (!port) {
+			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
+			return local.transport(request, signal, preview);
+		}
 		let fresh = false;
 		if (request.kind !== 'write') {
 			const key = `${request.kind}\n${entryKey(request.name, request.input)}`;
@@ -1250,10 +1275,12 @@ export function createReplica(
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
+	// A skipped erase must not tell the caller that the durable copy is gone.
+	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	const persistAsk = (op: PersistOp, args: readonly unknown[]): Promise<any> =>
 		served.then(() =>
 			disposed
-				? nothing(op)
+				? skipped(op)
 				: port
 					? new Promise((resolve) => {
 							const id = ++next;
@@ -1323,6 +1350,10 @@ export function createReplica(
 			async forget(key) {
 				const result = await persistAsk('forget', [key]);
 				if (result instanceof Error) throw result;
+				if (result === ERASE_SKIPPED)
+					throw store.retired
+						? new DataRetiredError()
+						: new Error('octane/data: could not erase saved read');
 			},
 			dispose: () => own?.dispose() ?? Promise.resolve(),
 			clear: () => persistAsk('clear', []),
@@ -1330,12 +1361,13 @@ export function createReplica(
 	};
 
 	const listen = local.listen;
-	const store = withPersistence(forwarded, () =>
-		createDataStore({
+	const store = createStore(
+		{
 			...local,
 			transport,
 			listen: listen && ((request, signal) => (port ? viaOwner : listen)(request, signal)),
-		}),
+		},
+		forwarded,
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -1366,7 +1398,7 @@ export function createReplica(
 		decide(false);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
-		for (const call of asked.values()) call.resolve(nothing(call.op));
+		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
 		return disposeHere();
@@ -1404,7 +1436,7 @@ export function createReplica(
 		decide(false);
 		clearHostTimeout(beat);
 		inner.fence(false);
-		abandon((request, _, signal, preview) => local.transport(request, signal, preview), refused);
+		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
@@ -1418,7 +1450,7 @@ export function createReplica(
 		void disposeHere();
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
-		for (const call of asked.values()) call.resolve(nothing(call.op));
+		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
 	}
@@ -1703,6 +1735,7 @@ export function createReplica(
  */
 const PROTOCOL = 5;
 const RETIRED: ToReplica = { t: 'retired' };
+const ERASE_SKIPPED = Symbol();
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */
 const nothing = (op: PersistOp) => (op === 'recover' ? [] : op === 'cursor' ? null : undefined);
 /** The persistence calls a replica forwards, by method name; `save` carries what `mark` would collect. */

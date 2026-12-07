@@ -36,6 +36,7 @@ import {
 	CONTROLLED_RESTORE_DRIVER,
 	HYDRATION_DRIVER,
 	SUBMIT_DISPATCH_DRIVER,
+	TRANSITION_ROOT_DRIVER,
 	noop,
 	TRANSITION_JOURNAL,
 	TRANSITION_JOURNAL_DEPTH,
@@ -1474,6 +1475,8 @@ function dispatchDelegated(this: Node, event: Event): void {
 			if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 				DISCRETE_DISPATCH_COUNT++;
 			if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.finish(type);
+			if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
+				TRANSITION_ROOT_DRIVER.markDiscrete();
 		}
 	}
 }
@@ -1553,6 +1556,8 @@ function runCaptureDispatch(
 		if (_dispatchDepth === 0 && scheduled && (type.flags & EVENT_DISCRETE) !== 0)
 			DISCRETE_DISPATCH_COUNT++;
 		finishCaptureDispatch(event, type);
+		if (_dispatchDepth === 0 && (type.flags & EVENT_DISCRETE) !== 0 && TRANSITION_ROOT_DRIVER)
+			TRANSITION_ROOT_DRIVER.markDiscrete();
 	}
 	return stopped;
 }

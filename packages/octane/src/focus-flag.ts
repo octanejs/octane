@@ -2,10 +2,11 @@
 // bundler places it ahead of every reader and evaluates it before any module
 // that sets it, even across circular runtime imports.
 //
-// Only capabilities that can move, reparent, or hide/reveal live DOM install
-// it (keyed lists, de-opt host reconciliation, portals, Suspense/@try/Hydrate,
-// Activity, and ViewTransition), via `/* @__PURE__ */ focusEntry(...)` at
-// module load or `installFocusPreservation()` before a ViewTransition flush.
+// Only capabilities that can move or reparent live DOM install it (keyed lists,
+// de-opt host reconciliation, portals, Suspense/@try/Hydrate, and
+// ViewTransition), via `/* @__PURE__ */ focusEntry(...)` at module load or
+// `installFocusPreservation()` before a ViewTransition flush. Activity only
+// toggles display/text visibility in place and never moves live DOM.
 // A bundle with none of them never sets FOCUS_ENABLED, so production minifiers
 // fold the focus-capture and restoration guards in runtime/engine.ts and drop
 // the focus/selection helpers in runtime/commit.ts.
