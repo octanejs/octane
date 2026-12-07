@@ -114,7 +114,6 @@ import {
 	setAbortedUnmountRoot,
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_SUSPENSE_DRIVER,
-	ensureTransitionSuspense,
 	TRANSITION_HOOK_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	schedulePassiveFlush,
@@ -567,11 +566,7 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 		queueMicrotask(() => {
 			if (owner.disposed || owner.generation !== generation || owner.wakeable !== wakeable) return;
 			owner.wakeable = null;
-			if (
-				!TRANSITION_ROOT_DRIVER ||
-				!(TRANSITION_SUSPENSE_DRIVER ?? ensureTransitionSuspense())?.retry(owner)
-			)
-				owner.retry();
+			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
 		});
 	};
 	resumeOnSettle(wakeable, ping);

@@ -31,7 +31,6 @@ import type {
 import {
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_SUSPENSE_DRIVER,
-	ensureTransitionSuspense,
 	resolveSlot,
 	MANUAL_HOOK_DRIVER,
 	invokeManualHook,
@@ -433,8 +432,7 @@ export function queueHookUpdate(
  * with nothing held makes no call.
  */
 export function markRootUpdated(block: Block): void {
-	if (ROOT_SUSPENSE && CURRENT_BLOCK === null)
-		(TRANSITION_SUSPENSE_DRIVER ?? ensureTransitionSuspense())?.wake(block);
+	if (ROOT_SUSPENSE && CURRENT_BLOCK === null) TRANSITION_SUSPENSE_DRIVER?.wake(block);
 }
 
 export function useState<T = undefined>(): StateTuple<T | undefined>;
