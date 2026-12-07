@@ -91,6 +91,12 @@ export interface OwnerPort {
 	close?(): void;
 }
 
+/** Each admission belongs to one lifetime of the account, even if its recorded generation is reused. */
+interface Grant {
+	readonly account: string | null;
+	readonly ready: Promise<number>;
+}
+
 /** What a replica sends its owner. */
 type ToOwner =
 	/**
@@ -464,10 +470,42 @@ export function createDataOwner(options: {
 					message,
 			);
 	};
-	const others = (from: OwnerPort, message: ToReplica) => {
+	function notifyPeers(from: OwnerPort, message: ToReplica, detached = false): void {
 		const send = sender(message);
-		for (const port of replicas) if (port !== from) send(port);
-	};
+		for (const port of replicas) {
+			if (port === from) continue;
+			try {
+				send(port);
+			} catch (error) {
+				// A deferred settlement, offer or outcome has no caller left to catch the error.
+				if (!detached) throw error;
+				console.error(error);
+			}
+		}
+	}
+	// A synchronous port can deliver another change during a broadcast. Finish telling
+	// every peer and starting the write before processing changes received in reply.
+	const broadcasts: Array<{ grant: Grant | null; send(): void }> = [];
+	function inOrder(send: () => void): void {
+		broadcasts.push({ grant: serving, send });
+		if (broadcasts.length > 1) return;
+		try {
+			send();
+		} finally {
+			// Even if the first delivery throws, other tabs still need their own answers.
+			for (let i = 1; i < broadcasts.length; i++) {
+				const next = broadcasts[i]!;
+				if (next.grant === serving) next.send();
+			}
+			broadcasts.length = 0;
+		}
+	}
+	function others(from: OwnerPort, message: ToReplica): void {
+		const detached = broadcasts.length > 0 || message.t === 'outcome';
+		// A newer cache offer can answer the next peer before it sends the same list back.
+		if (message.t === 'offer') return notifyPeers(from, message, detached);
+		inOrder(() => notifyPeers(from, message, detached));
+	}
 	/** Answer a replica, unless its account was retired since it asked. */
 	const post = (port: OwnerPort, message: ToReplica) => {
 		if (replicas.has(port)) sender(message)(port);
@@ -521,9 +559,7 @@ export function createDataOwner(options: {
 	}
 
 	/** The account being served, once its generation is recorded; `null` once retired. */
-	let serving: { readonly account: string | null; readonly ready: Promise<number> } | null = fence
-		? null
-		: { account: null, ready: Promise.resolve(0) };
+	let serving: Grant | null = fence ? null : { account: null, ready: Promise.resolve(0) };
 	/** The generation this owner serves, and the newest any owner has announced. */
 	let generation = 0;
 	let announced = 0;
@@ -799,23 +835,52 @@ export function createDataOwner(options: {
 	function request(
 		from: OwnerPort,
 		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
+		afterJoin: boolean,
 	): void {
 		const fail = (error: unknown) => post(from, { t: 'failed', id, error });
 		if (payload.kind === 'write') {
+			// A departed writer’s outcome still belongs to the replicas of its original account.
+			const grant = serving;
 			const op = payload.operationId!;
-			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
-			transport(payload, new AbortController().signal).then(
-				async (raw) => {
-					const reply = await checkWrite(payload.name, raw);
-					const checked = validated.has(reply);
-					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
-				},
-				(error) => {
-					fail(error);
-					others(from, { t: 'outcome', op, reply: null });
-				},
-			);
+			const canThrow = !afterJoin && broadcasts.length === 0;
+			inOrder(() => {
+				let sent: Promise<DataReply>;
+				try {
+					notifyPeers(from, { t: 'write', op, name: payload.name, raw: payload.input });
+					// A port can sign in another account during delivery.
+					if (serving !== grant) return;
+					sent = transport(payload, new AbortController().signal);
+				} catch (error) {
+					// Queue the outcome even if the writer cannot receive its own failure.
+					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
+					let reason: unknown;
+					try {
+						reason = structuredClone(error);
+					} catch {
+						reason = new Error('octane/data: could not copy the write error');
+					}
+					try {
+						fail(reason);
+					} catch (delivery) {
+						// Only the original synchronous call can still reject this writer's request.
+						if (canThrow) throw error;
+						console.error(delivery);
+					}
+					return;
+				}
+				sent.then(
+					async (raw) => {
+						const reply = await checkWrite(payload.name, raw);
+						const checked = validated.has(reply);
+						post(from, { t: 'reply', id, reply, validated: checked });
+						if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
+					},
+					(error) => {
+						fail(error);
+						if (serving === grant) others(from, { t: 'outcome', op, reply: null });
+					},
+				);
+			});
 			return;
 		}
 		/** The key a tab saves the read under. */
@@ -1048,7 +1113,7 @@ export function createDataOwner(options: {
 					watch(port);
 				}
 				heard.set(port, hostDateNow());
-				if (message.t === 'request') request(port, message);
+				if (message.t === 'request') request(port, message, joined !== null);
 				else if (message.t === 'cancel') cancel(port, message.id);
 				else if (message.t === 'listen') subscribe(port, message.id, message.request);
 				else if (message.t === 'unlisten') unsubscribe(port, message.id);
