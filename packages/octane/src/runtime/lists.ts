@@ -594,26 +594,31 @@ export const forBlock: typeof forBlockImpl = /* @__PURE__ */ focusEntry(forBlock
 // under memo ancestry restores its reads onto the ancestors whose render
 // cleared them. A pure body is hookless, so a row with no child scope or slot
 // reads no context.
-export function refreshSkippedRows(list: ForSlot, owner: Block): void {
+function runSkippedRows(list: ForSlot, owner: Block): void {
 	const epoch = EPOCH_CELL.value;
 	const refresh = list.ctxEpoch !== epoch;
 	if (!refresh && !owner.memoInChain) return;
-	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
-		TRANSITION_ROOT_DRIVER.defer(
-			() => {
-				if (!owner.disposed) refreshSkippedRows(list, owner);
-			},
-			undefined,
-			list,
-		);
-		return;
-	}
 	for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 		if (item._slots === null && item.children === null) continue;
 		if (refresh && item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
 		if (owner.memoInChain) restampCachedContextScope(item);
 	}
 	list.ctxEpoch = epoch;
+}
+
+export function refreshSkippedRows(list: ForSlot, owner: Block): void {
+	if (list.ctxEpoch === EPOCH_CELL.value && !owner.memoInChain) return;
+	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
+		TRANSITION_ROOT_DRIVER.defer(
+			() => {
+				if (!owner.disposed) runSkippedRows(list, owner);
+			},
+			undefined,
+			list,
+		);
+		return;
+	}
+	runSkippedRows(list, owner);
 }
 
 /**
