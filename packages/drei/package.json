@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/drei",
-  "version": "0.0.55",
+  "version": "0.0.56",
   "description": "Octane port of @react-three/drei",
   "type": "module",
   "sideEffects": false,

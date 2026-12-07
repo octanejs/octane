@@ -1,5 +1,125 @@
 # octane
 
+## 0.32.0
+
+### Minor Changes
+
+- 22c366f: `octane/router`: add the `batchLoaders` router option. It wraps each set of
+  loader starts (a navigation's, a preload's, a revalidation's) and must call
+  `start` once, synchronously, so `(start) => batchServerCalls(policy, start)`
+  sends their same-tick `module server` reads as one request. A call made after
+  an `await`, such as after `parentData()`, is not in the batch, and `defer`
+  values start right after it. A server router now ignores `singleFlight` and
+  runs a posted action itself, so the browser and the server can share one set
+  of router options.
+- 07647a9: Add file routes to `octane/router`. With `routes: true`, the Vite plugin
+  (`octane/compiler/vite`) and the Rspack plugin generate `src/routeTree.gen.ts`
+  from the route files under `src/routes`, named as in TanStack Router's flat
+  routes. They write it before a build, and again when a route file is added or
+  removed. Each route's component, and its `pending`, `catch` and `notFound`
+  components, is imported on demand. A navigation, `preloadRoute` and a server
+  `load()` start those imports beside the loaders, and a navigation holds the
+  current screen until both are ready. A `name.route.ts` file beside a route
+  holds its other options as `export const Route = route('/full/path', { … })`,
+  and the tree attaches the route's files and children to that `Route`.
+
+  The generated tree registers its paths on `Register`, and the new `Href` type
+  checks `Link`, `navigate` and `preloadRoute` targets against them. Code routes
+  can register `paths` themselves. A route whose path is only `_name` segments
+  is now a pathless layout: it wraps its children and adds nothing to their URL.
+  Before, it matched `/_name`.
+- f86e827: Import a file's `module server` functions from another module with a `?server`
+  query, as in `import { getThread } from './thread.tsrx?server'`. The import
+  holds every export of the block and none of the component, so a route's loader
+  module can call them before the component's chunk loads. The browser gets the
+  same RPC stubs, under the same ids, as the file's own `import … from 'server'`.
+  On the server the import re-exports the plain module's functions, so the block
+  still evaluates once.
+
+  The neutral compiler reports these modules as a new `server-stubs` transform
+  kind, which Rspack's `getOctaneRspackBuildInfo` accepts. The Vite dev server now
+  loads a server function's module on its first call. Before this, a function
+  whose module only a lazily loaded browser chunk had reached answered 404 until a
+  server render evaluated that module.
+
+  TypeScript cannot resolve a query, so the Vite and Rspack plugins write
+  `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+  the block's functions as the file's own `import … from 'server'` sees them.
+  Commit it. It declares one ambient module per imported file name, so two
+  imported files that share a name are left untyped, and the build warns. The
+  editor view of a file with a `module server` block now also exports the type
+  `_$_server_$_`, through which the declaration reads those functions.
+- b398689: Valdi writers can opt into signal bindings with the ABI 5 component runtime. The new `octane/signals/renderer` entry exposes read tracking and ownership helpers for native adapters.
+
+### Patch Changes
+
+- 2445b2b: Release duplicate inputs when tabs join the same pending read in a shared data owner.
+- b5e19ba: Read a changed `createElement` text child's DOM value once per update instead of
+  twice. Since commits started applying a render's DOM writes, a root render
+  compared the new text with the live `nodeValue` and its commit read
+  `nodeValue` again before writing. The commit now writes the text its render
+  found different, as compiled text bindings do. Rendered text, Text node
+  identity, and held, dropped, and externally edited renders end with the same
+  DOM as before. One edge differs: if the DOM changes to exactly the new text
+  between render and commit, the commit rewrites the same text, which a
+  `MutationObserver` sees. The `root-transactions` audit's changed descriptor
+  text reads drop from 256 to 128 for 128 updates.
+- ad75044: Clear a read's preview and let callers retry when its entity selector throws on the server reply.
+- 26e5fad: Show the first validation message for form fields named `constructor`,
+  `toString`, or another inherited method.
+- e704632: Hide cursor lists during a refresh or after a failed refresh when the store
+  ends or the tab freezes. A frozen tab can show the list again once its account
+  is confirmed.
+- 91629fb: Stop a hydrating root from retrying in a microtask loop while it waits on a
+  suspension. When a root with server signal seeds suspended outside any boundary,
+  for example on a `lazy()` import, rolling back the attempt released the seeded
+  reads and woke the root's own retry. The retry suspended and rolled back again,
+  once per microtask, until the wakeable settled. The page never yielded to a task,
+  so a pending import could not finish, and `act()` ran out of memory. The root now
+  ignores that release, since the next attempt adopts the same seeds and reads the
+  same values. It waits for the wakeable as before, and a change to a signal the
+  attempt read live still retries it.
+- 984ab78: Compile a keyed `.map()` whose row is an imported component, such as
+  `items.map((item) => <Row key={item.id} />)` with `import { Row } from './rows'`
+  or `import Row from './Row'`, to the native keyed list again. Since the
+  mapped-row key fix (#2459), these lists built an element descriptor for every
+  row on every render, so a parent update revisited and compared every memoized
+  row even when nothing changed. The row tag is still read before its key, and a
+  local binding that shadows an import keeps the descriptor path.
+- 970cb1f: Keep a newer write receipt available to other tabs when an older lookup for
+  the same write fails after eviction or account reactivation.
+- ee8f45d: Exit `reconcileKeyed` prefix walks in O(1) with a single reused continuation once a cooperative transition slice yields, enable safe intra-`@for` paused-work reuse for bailed memoized rows ahead of the yield point, and trim redundant transition journal-inspection helpers to reduce transition bundle size.
+- 6a7b473: Reduce first-input V8 lazy-compile latency for transitions and unkeyed child lists, extend O(1) cooperative slice yielding across keyed suffix, pure-insert, full-replace, middle-walk, middle-insert, and unkeyed list reconciliation, and add an Intra-`@for` Mixed List showcase to Slicelab.
+- dabd2c6: Reject a replica's `forget()` when the shared owner's storage refuses the
+  erase. Both the owner and the replica must be updated to report this failure.
+- 83c4db3: Do not replay a replica's persistence request if sending it failed. A rejected
+  `forget()` could otherwise erase newer saved data when the owner was lost.
+- 3aa600c: Reject `forget()` if closing a replica prevents it from sending the erase to
+  the shared owner or receiving the owner's reply. An erase already sent to the
+  owner may still take effect.
+- f7d38e8: Stop pending reads and write receipt lookups when the data owner retires an
+  account, even if the last tab went silent. A late reply from that account
+  cannot replace or erase the new account's cached answer.
+- 30abd69: Decouple optional `<Hydrate>` capabilities (interaction capture and replay, prefetch and split-chunk loading, stream-boundary waiting, permanent-static preservation, and dormant context snapshotting) behind optional drivers so non-interaction and non-prefetch `<Hydrate split={false}>` bundles omit unused hydration machinery.
+- daf54b9: Decouple Fragment descriptor refs (`FragmentInstance`), positional list reconciliation, descriptor-only return/spread helpers, and catch-only boundary `requestReset` behind optional capability guards so bundles drop unused Fragment, keyed-reorder, and component-slot machinery.
+- 26a845f: Eliminate top-level constant-folding barriers for optional capability flags and tighten client-only hydration, list-journal, portal-teardown, and `mapSlot` reachability guards to reduce production client bundle sizes.
+- a0d93d4: Hoist remaining optional capability flags above the minifier's constant-folding barrier, remove eager `focusEntry` coupling from non-keyed `childSlot` array reconciliation while gating keyed-list reorder branches inside `reconcileKeyed`, and break self-recursion in `promoteMemoAncestry` and `markerlessBranchRoots` so context-free and branch-free client bundles drop focus preservation, LIS reordering, subtree traversal, and branch retargeting cleanly.
+- b4319d8: Decouple `<Activity>` visibility scheduling from Suspense so Suspense-free `<Activity>` bundles drop `tryBlock`, `handleSuspense`, `attemptHiddenReveal`, `renderVisibleTry`, `rollbackTransitionJournal`, `hideActivityRefs`, `deactivateScope`, and `withholdHiddenActivityInsertions` cleanly while preserving full semantics across all Activity/Suspense initialization orders.
+- ffa6a27: Decouple unkeyed element descriptors from keyed-list reordering and focus preservation via `enableKeyedDescriptors`, tighten `enableOrderedInputProps` on dynamic tags to ordered-input props/spreads, and align JSX `descriptorTagKind` component classification with `element-capabilities.js` (`Suspense`, `Activity`, `ViewTransition`, `ErrorBoundary`, `Hydrate`, `memo`, `lazy`, `createContext`, `forwardRef`, and immutable `const` components).
+- 4657400: Defer signal `graphBridge` construction behind `pendingHostRegistered`, guard non-`valueOnly` stored-state helpers in `signals/graph.ts` on `STORED_STATE_USED`, remove `restorePending` from the always-live `keyed` object, and skip native-read witness capture/validation/replay on read-free lowered pure signal declarations (`__octanePure` with read-free arguments).
+- 26d3237: Decouple `Activity` from focus preservation, portal range scanning, and eager tracking hooks when refs, insertion effects, or portals are unused; gate `drainCommitRefs` and `refAttachQueue` reads in `runtime/engine.ts` on active ref drivers (`REF_ATTACH_DRIVER` / `drainRefDetaches`); and gate `isAggregatedFormControlProp` in `skipSpreadKey` on `FORM_CONTROL_ATTR`.
+- 2e9079e: Split keyed list reconciliation (`reconcileKeyed`) behind the `KEYED_RECONCILER` driver with a compact positional `reconcileUnkeyed` fallback for unkeyed `childSlot` arrays; gate `mountItem`'s single-root/detached-root path and `updateSurvivor`/`deferSurvivor`'s `pure`/`lite` (`renderLiteListItem`) branches on `FOR_BLOCK_USED || MAP_SLOTS_USED`; and gate `ownListKey`, `singleDeoptKey`, `appendScopedDeoptKey`, `prepareDeoptList`, and `descNeedsBlocks` recursion in `runtime/deopt.ts` on active list/host/portal capabilities.
+- a53d6d7: Reduce production bundle size for writable-only and root-only signal applications by moving `ScopedNode` stored-state accessors, cold retirement, and query retry off `ScopedNode.prototype`, making `readNode` a named function expression so unused state paths fold cleanly, lazily installing `TRANSITION_TASK_DRIVER` for async native producer publications, and gating structural signal instance key walks on child/list stamping.
+- 3684a90: Trim additional optional core and signal runtime machinery from minimal client bundles (Phase 5T): gate `bumpContextEpoch` on context usage, `isHostContextRequest` on `HOST_CONTEXT_REQUEST_USED`, `dom-binding-handoff` event registries on early binding handoff, `scopeSignalOwner` traversal checks on `FOR_SLOTS_USED`/`STRUCTURAL_SIGNAL_INSTANCE_KEY_USED`/`CHILDREN_SIGNAL_OWNERS_USED`, and optional signal features (`watched` observer promotion, scope effects teardown, owner lifecycle freeze tracking, `createScope` tracing, `NATIVE_DOM_VALUE`, `NATIVE_TRANSITION_CONSUMER`, `presentDuringFlush`, and unused `NativeReadDriver` capture helpers) behind zero-import capability flags.
+- bf2218d: Keep pending write replies within the account grant that started the write.
+- 49415c6: In `octane/data`, skip local reads cancelled before the transport starts. A replica still asks its owner for fresh data when it replaces a read.
+- d0c8de0: Attribute `CompilerMemoRegion`, `JOURNAL_BAG` (binding bags, effects, and delegated event bundles), and disjoint sibling `@try`/`@catch` (`errorSlotSlot`) and `@try`/`@pending` (`trySlotSlot`) journal records to their owning `Block` so parent-owned `useTransition` paused-work reuse works across real compiled `.tsrx` parents with `useEffect`, dynamic event handlers, and sibling error/Suspense boundaries.
+- 0b66ca0: Time-slice Suspense hidden-reveal replays (`attemptHiddenReveal`) cooperatively across host tasks when a transition driver is active, including both promise-resolution reveals and transition updates targeting suspended boundaries, with clean rollback and urgent-input preemption.
+- 0a7cdc4: Fix two cooperative time-slicing edge cases surfaced by browser and Node responsiveness benchmarks: allow `<Suspense>` / `@try` boundaries to time-slice when native signal read collection (`NATIVE_READ_DRIVER`) is enabled, and check `checkSliceYield()` between resumed tasks in `resumePausedTransitions` and `wrapSliceBoundary` so multi-slice updates of existing keyed lists yield cleanly across every subsequent 5 ms slice.
+- 644caba: Preserve committed `memo` bailout validity when preempting paused cooperative transition slices (preventing synchronous full-list re-renders during urgent input), and eliminate per-row and per-slice runtime closure allocations in `deferBlockIfYielded` and `resumePausedTransitions`.
+- a866184: Reuse paused time-sliced transition work across urgent updates inside bailed-out descendants (`memo`, `children` passthrough, and compiler auto-memoized shells) under a shared parent, and cut first-input latency by skipping focused-move bookkeeping on disconnected insertions in `placeDeoptChildren` and splitting the async promise path out of `runTransition`.
+- 0bea5ea: Reuse paused time-sliced transition and Suspense hidden-reveal work across disjoint urgent subtree commits, replace per-row frontier rollback and hide-walk closures with zero-closure opcodes and static walkers, and defer discrete-event hidden-reveal retries off the input microtask onto the transition host task.
+
 ## 0.31.0
 
 ### Minor Changes

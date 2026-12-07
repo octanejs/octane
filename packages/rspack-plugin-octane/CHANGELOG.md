@@ -1,5 +1,88 @@
 # @octanejs/rspack-plugin
 
+## 0.4.0
+
+### Minor Changes
+
+- 07647a9: Add file routes to `octane/router`. With `routes: true`, the Vite plugin
+  (`octane/compiler/vite`) and the Rspack plugin generate `src/routeTree.gen.ts`
+  from the route files under `src/routes`, named as in TanStack Router's flat
+  routes. They write it before a build, and again when a route file is added or
+  removed. Each route's component, and its `pending`, `catch` and `notFound`
+  components, is imported on demand. A navigation, `preloadRoute` and a server
+  `load()` start those imports beside the loaders, and a navigation holds the
+  current screen until both are ready. A `name.route.ts` file beside a route
+  holds its other options as `export const Route = route('/full/path', { … })`,
+  and the tree attaches the route's files and children to that `Route`.
+
+  The generated tree registers its paths on `Register`, and the new `Href` type
+  checks `Link`, `navigate` and `preloadRoute` targets against them. Code routes
+  can register `paths` themselves. A route whose path is only `_name` segments
+  is now a pathless layout: it wraps its children and adds nothing to their URL.
+  Before, it matched `/_name`.
+- f86e827: Import a file's `module server` functions from another module with a `?server`
+  query, as in `import { getThread } from './thread.tsrx?server'`. The import
+  holds every export of the block and none of the component, so a route's loader
+  module can call them before the component's chunk loads. The browser gets the
+  same RPC stubs, under the same ids, as the file's own `import … from 'server'`.
+  On the server the import re-exports the plain module's functions, so the block
+  still evaluates once.
+
+  The neutral compiler reports these modules as a new `server-stubs` transform
+  kind, which Rspack's `getOctaneRspackBuildInfo` accepts. The Vite dev server now
+  loads a server function's module on its first call. Before this, a function
+  whose module only a lazily loaded browser chunk had reached answered 404 until a
+  server render evaluated that module.
+
+  TypeScript cannot resolve a query, so the Vite and Rspack plugins write
+  `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
+  the block's functions as the file's own `import … from 'server'` sees them.
+  Commit it. It declares one ambient module per imported file name, so two
+  imported files that share a name are left untyped, and the build warns. The
+  editor view of a file with a `module server` block now also exports the type
+  `_$_server_$_`, through which the declaration reads those functions.
+
+### Patch Changes
+
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+
 ## 0.3.6
 
 ### Patch Changes

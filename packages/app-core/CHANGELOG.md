@@ -1,5 +1,77 @@
 # @octanejs/app-core
 
+## 0.4.0
+
+### Minor Changes
+
+- 22c366f: Add `RouterRoute`, which serves an `octane/router` route tree from
+  `octane.config.ts`: `new RouterRoute({ path: '/', routes: '/src/routes.ts' })`.
+  The `routes` module default-exports the route list, or router options that
+  include it. The route answers its path and every path below it, behind more
+  specific routes.
+
+  Each request gets its own router. A POST goes through `handleRouterRequest`
+  (a native form's 303, a single-flight JSON response, or 403 from another
+  origin), and `router.load()` sets the status, redirect and head. Once the page
+  has rendered, the router's dehydrated state is written after it, and the
+  browser hydrates its router from that state, so hydration runs no loader. The
+  browser router starts each set of loaders inside `batchServerCalls`:
+  contextual `module server` reads made in the same tick go out as one request.
+  A `RouterRoute` hydrates fully; `hydrate: 'islands'` is rejected. The
+  production handler, the Vite dev server and Rsbuild all serve it.
+
+  A request path with a malformed percent escape now gets 400 from the
+  production handler instead of failing the request, and the built-in Node
+  server leaves it to the handler instead of answering 500.
+
+### Patch Changes
+
+- 7b46bbd: Depend on `@ripple-ts/adapter` 0.5.9 instead of 0.4.0.
+
+  Octane imports only `is_rpc_request` and `build_rpc_lookup` from
+  `@ripple-ts/adapter/rpc`. Both functions, their type declarations and the RPC
+  path prefix are identical in 0.4.0 and 0.5.9, so server-function routing is
+  unchanged. The bump keeps the adapter on the same release line as the Ripple
+  runtime and Vite plugin that the benchmark fixtures now use.
+- Updated dependencies [2445b2b]
+- Updated dependencies [b5e19ba]
+- Updated dependencies [ad75044]
+- Updated dependencies [26e5fad]
+- Updated dependencies [e704632]
+- Updated dependencies [91629fb]
+- Updated dependencies [984ab78]
+- Updated dependencies [970cb1f]
+- Updated dependencies [ee8f45d]
+- Updated dependencies [6a7b473]
+- Updated dependencies [dabd2c6]
+- Updated dependencies [83c4db3]
+- Updated dependencies [3aa600c]
+- Updated dependencies [f7d38e8]
+- Updated dependencies [22c366f]
+- Updated dependencies [07647a9]
+- Updated dependencies [30abd69]
+- Updated dependencies [daf54b9]
+- Updated dependencies [26a845f]
+- Updated dependencies [a0d93d4]
+- Updated dependencies [b4319d8]
+- Updated dependencies [ffa6a27]
+- Updated dependencies [4657400]
+- Updated dependencies [26d3237]
+- Updated dependencies [2e9079e]
+- Updated dependencies [a53d6d7]
+- Updated dependencies [3684a90]
+- Updated dependencies [bf2218d]
+- Updated dependencies [f86e827]
+- Updated dependencies [49415c6]
+- Updated dependencies [d0c8de0]
+- Updated dependencies [0b66ca0]
+- Updated dependencies [0a7cdc4]
+- Updated dependencies [644caba]
+- Updated dependencies [a866184]
+- Updated dependencies [0bea5ea]
+- Updated dependencies [b398689]
+  - octane@0.32.0
+
 ## 0.3.14
 
 ### Patch Changes
