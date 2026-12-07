@@ -3450,7 +3450,7 @@
     "target": "wrappers-512",
     "reference": "wrappers-64",
     "maxRatio": 1.5,
-    "note": "Production SSR hydration of 8x more coextensive component wrappers must retain near-linear normalized range-adoption cost. The introduction runs measured 0.99x-1.05x on 2026-08-29; the harness separately gates server-node adoption, delegated interaction, logical marker multiplicity, physical compaction, and clean unmount."
+    "note": "Production SSR hydration of 8x more coextensive component wrappers must retain near-linear normalized range-adoption cost. The introduction runs measured 0.99x-1.05x on 2026-08-29; the harness separately gates that the server renders the whole chain in one range, that hydration retains every server comment node unchanged, server-leaf adoption, delegated interaction, and clean unmount."
   },
   {
     "suite": "hydration-render-phase-queue",

@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 import { summarizeSamples, timingStatForJson } from '../lib/stats.mjs';
 import { octane } from '../../packages/octane/src/compiler/vite.js';
+import { isRangeClose, isRangeOpen } from '../../packages/octane/src/hydration-protocol.ts';
 
 if (process.env.OCTANE_HYDRATION_RANGE_STACK !== '1') {
 	const { spawnSync } = await import('node:child_process');
@@ -88,21 +89,23 @@ async function setupDom() {
 	return dom;
 }
 
-// Hydration protocol version 3 (packages/octane/src/hydration-protocol.ts):
-// every range is one comment pair. An open's data starts with `[` (any kind
-// and payload may follow) and a close is exactly `]`.
-function hydrationRanges(container) {
+function comments(container) {
 	const iterator = document.createNodeIterator(container, NodeFilter.SHOW_COMMENT);
+	const nodes = [];
+	for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) nodes.push(node);
+	return nodes;
+}
+
+// Ranges as the runtime reads them, through the protocol's own predicates.
+function rangeCount(nodes) {
 	let depth = 0;
 	let pairs = 0;
-	for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
-		if (node.data.startsWith('[')) {
+	for (const node of nodes) {
+		if (isRangeOpen(node.data)) {
 			depth++;
 			pairs++;
-		} else if (node.data === ']') {
-			if (depth-- === 0) throw new Error('Unbalanced hydration close marker.');
-		} else if (node.data.startsWith(']')) {
-			throw new Error(`Unknown hydration close marker ${node.data}.`);
+		} else if (isRangeClose(node.data) && depth-- === 0) {
+			throw new Error('Unbalanced hydration close marker.');
 		}
 	}
 	if (depth !== 0) throw new Error('Hydration left unclosed marker pairs.');
@@ -129,16 +132,28 @@ try {
 		const container = document.createElement('main');
 		document.body.appendChild(container);
 		container.innerHTML = serverHtml.get(depth);
-		const before = hydrationRanges(container);
+		const serverComments = comments(container);
+		const before = rangeCount(serverComments);
 		const result = client.hydrateCase(container, depth);
-		const after = hydrationRanges(container);
+		const hydratedComments = comments(container);
+		const after = rangeCount(hydratedComments);
 		// A component's returned value renders inside the caller's range, so the
 		// whole wrapper chain shares the one range the root's returned value
-		// opens, at any depth. Hydration must adopt it without adding anchors.
-		if (before !== 1 || after !== before) {
+		// opens, at any depth. Hydration must adopt the server's comments as they
+		// are: the same nodes in the same order, none removed or added.
+		const commentsRetained =
+			hydratedComments.length === serverComments.length &&
+			hydratedComments.every((node, index) => node === serverComments[index]);
+		if (before !== 1 || after !== before || !commentsRetained) {
 			throw new Error(
 				`${depth}-wrapper hydration did not retain its single server range: ` +
-					JSON.stringify({ before, after }),
+					JSON.stringify({
+						before,
+						after,
+						server: serverComments.map((node) => node.data),
+						hydrated: hydratedComments.map((node) => node.data),
+						commentsRetained,
+					}),
 			);
 		}
 		result.root.unmount();
