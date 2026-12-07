@@ -1550,16 +1550,6 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 	return false;
 }
 
-function rehideCommittedActivities(
-	transaction: RootRenderTransaction,
-	owner: RootRenderOwner,
-): void {
-	const rehides = transaction.rehides!;
-	transaction.rehides = null;
-	if (owner.disposed) return;
-	for (const activity of rehides) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
-}
-
 /**
  * Commit every finished root render, in order. Each runs its queued commit ops
  * in render order (the mutation phase); a deletion cleanup that unmounts the
@@ -1721,11 +1711,11 @@ export function commitRootRenders(): void {
 						COMMIT_OP = 0;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
-						if (ACTIVITY_SLOTS_USED && transaction.rehides !== null)
-							rehideCommittedActivities(transaction, owner);
+						if (ACTIVITY_SLOTS_USED && transaction.rehides !== null && !owner.disposed) {
+							for (const activity of transaction.rehides)
+								SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+						}
 					}
-				} else if (ACTIVITY_SLOTS_USED && transaction.rehides !== null) {
-					rehideCommittedActivities(transaction, owner);
 				}
 				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS)
 					NATIVE_READ_PUBLICATIONS.pruneDeferredRefs(owner);
@@ -3071,8 +3061,7 @@ function drainQueue(): { err: any } | null {
 			if (hadOtherCommits) {
 				commitRootRenders();
 				if (activitiesToRehide !== null) {
-					for (const activity of activitiesToRehide)
-						SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+					for (const activity of activitiesToRehide) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);
 				}
 				if (PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
 			}
@@ -3095,8 +3084,7 @@ function drainQueue(): { err: any } | null {
 		// the wave's commit inserted its content, before refs or layout effects can
 		// observe it. No Activity update means no collection on the ordinary path.
 		if (ACTIVITY_SLOTS_USED && activitiesToRehide !== null) {
-			for (const activity of activitiesToRehide)
-				SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+			for (const activity of activitiesToRehide) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);
 		}
 		// Batches that finished during that commit.
 		if (TRANSITION_ROOT_DRIVER && PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
@@ -3539,7 +3527,7 @@ function commitHeldRootRenders(held: RootRenderTransaction[], layout: DeferredLa
 	const rehides = HELD_REHIDES;
 	HELD_REHIDES = null;
 	if (rehides !== null)
-		for (const activity of rehides) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+		for (const activity of rehides) SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity);
 	if (TRANSITION_ROOT_DRIVER && PENDING_SIGNAL_PROMOTIONS !== null) promotePendingSignals();
 	// A custom-element callback may synchronously replace a root during the
 	// mutation phase. Accept that root's work before resource readiness.
