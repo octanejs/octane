@@ -24,6 +24,7 @@ const REGISTRY_ENTRY_KEYS = new Set([
 	'target',
 	'text',
 	'threadFunctionsModule',
+	'signalsModule',
 	'validation',
 ]);
 const BOUNDARY_ENTRY_KEYS = new Set(['childRenderer', 'ownerRenderer', 'prop', 'server']);
@@ -208,6 +209,7 @@ function normalizeRegistryEntry(id, value, path) {
 	let capabilities;
 	let firstScreenEvents;
 	let threadFunctionsModule;
+	let signalsModule;
 	let validation;
 	if (typeof value === 'string') {
 		moduleId = validateModuleId(value, path);
@@ -248,6 +250,10 @@ function normalizeRegistryEntry(id, value, path) {
 
 		if (value.intrinsics !== undefined) {
 			intrinsics = validateModuleId(value.intrinsics, `${path}.intrinsics`);
+		}
+		if (value.signalsModule !== undefined) {
+			signalsModule = validateModuleId(value.signalsModule, `${path}.signalsModule`);
+			if (target !== 'valdi') throw configError(`${path}.signalsModule is for the Valdi writer.`);
 		}
 		if (value.threadFunctionsModule !== undefined) {
 			threadFunctionsModule = validateModuleId(
@@ -303,6 +309,7 @@ function normalizeRegistryEntry(id, value, path) {
 		capabilities,
 		...(firstScreenEvents === undefined ? {} : { firstScreenEvents }),
 		...(threadFunctionsModule === undefined ? {} : { threadFunctionsModule }),
+		...(signalsModule === undefined ? {} : { signalsModule }),
 		...(validation === undefined ? {} : { validation }),
 	});
 }
@@ -679,6 +686,7 @@ export function normalizeRendererConfig(input = {}) {
 					capabilities,
 					firstScreenEvents,
 					threadFunctionsModule,
+					signalsModule,
 					validation,
 				},
 			]) => [
@@ -692,6 +700,7 @@ export function normalizeRendererConfig(input = {}) {
 				firstScreenEvents ?? null,
 				threadFunctionsModule ?? null,
 				validation ?? null,
+				...(signalsModule === undefined ? [] : [signalsModule]),
 			],
 		),
 		rules: rules.map(({ renderer, include, exclude }) => [renderer, include, exclude]),

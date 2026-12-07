@@ -248,3 +248,34 @@ export interface ValdiComponentRuntimeAdapter<
 		>,
 	): ValdiComponent<Props, Element>;
 }
+
+/** ABI 5. Modules that bind signals require this extension of the component runtime. */
+export interface ValdiSignalRuntimeAdapter<
+	Prototype = unknown,
+	Constructor = unknown,
+	Key = unknown,
+	Element = object,
+> extends ValdiComponentRuntimeAdapter<Prototype, Constructor, Key, Element> {
+	readonly signalJsx: ValdiWriter<Prototype, Constructor, Key>;
+	enableValdiSignals(): void;
+	defineValdiComponent<Props>(
+		render: (props: Props) => void,
+		options: { hasHooks: boolean; readsSignals?: boolean },
+	): ValdiComponent<Props, Element>;
+	setValdiSignalAttributes(props: object): void;
+	createValdiSignalChildren(render: () => void): Element;
+	signalHookSite(slot: ValdiHookSlot, site: string): ValdiHookSlot;
+	renderValdiSignalRegion(prototype: Prototype, key: Key | undefined, render: () => void): void;
+	renderValdiContextSignalRegion(
+		prototype: Prototype,
+		key: Key | undefined,
+		render: () => void,
+	): void;
+	renderValdiSignalBoundary(
+		prototype: Prototype,
+		key: Key | undefined,
+		render: () => void,
+		pending: (() => void) | undefined,
+		failure: ((error: unknown, reset: () => void) => void) | undefined,
+	): void;
+}

@@ -381,6 +381,34 @@ hook state, and effect cleanup. Writer calls are not a transaction or a native
 renderer implementation supplied by this compiler. If rendering throws, the
 adapter must restore its writer and hook scopes.
 
+### Native signals in ABI 5
+
+To use signals with an ABI 4 adapter, add the `signal-bindings` capability
+and set `signalsModule` to the adapter's signals entry. Modules that import
+signals check ABI 5 before registration. Other modules keep their previous
+ABI. `ValdiSignalRuntimeAdapter` describes the extra writer methods.
+
+Use named imports for signal values. The compiler routes static imports from
+`octane/signals` to that entry, `octane/signals/core` to
+its `/core` subpath and client or server hooks to `/universal`. Bundle these
+entries together with `octane/signals/renderer` so they share one graph.
+Install owner and declaration hooks once during renderer startup. Resolve
+the current render handle with `resolveCurrentSignalHandle` and subscribe
+to its committed cell with `getCanonicalBindingHandle`. Attach
+`attachNativeReadWitnesses` to the collector to replay cached reads and
+check whether a memo is still valid.
+
+When bundling for QuickJS, add `octane-valdi` to the bundler's resolution
+conditions for all these entries. Older collectors can keep a weak-map key
+alive when its value refers back to the key. This condition stores the
+graph's associated values on the nodes instead. Ordinary builds keep
+their existing weak maps.
+
+Static components can use the ordinary writer. Components that can read or
+bind signals use `signalJsx`. A keyed row that declares a signal gets its
+own render scope. An `@try` boundary delegates rendering, pending output and
+recovery to the adapter. Put hooks in child components of boundary arms.
+
 ### Synchronous JSX helpers in ABI 4
 
 Call a module-local helper to build a child value. Its parameters, setup,
@@ -490,7 +518,7 @@ parameter’s type depends on the generic.
 Unsupported constructs fail with diagnostics rather than falling back to DOM
 code. These include server rendering/hydration, HMR, Octane profiling,
 cross-renderer boundaries, namespace component tags, authored host `children`
-props, `@try`, and `style`/`slot`/`slotted` elements. Dynamic component tags,
+props and `style`/`slot`/`slotted` elements. `@try` requires ABI 5. Dynamic component tags,
 ordinary JSX component children, block props and template switches require
 ABI 4. Host refs require the `host-ref` capability;
 component refs remain unsupported. Unsupported spread `ref` and host `children` values are checked at

@@ -1,3 +1,4 @@
+import { NodeMap, storeColdOnNode } from '#octane/signals/node-storage';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { installRootSuspense } from '../rollback-flag.js';
 import {
@@ -293,8 +294,8 @@ let watchDriver: {
 	retire(node: PlainCell | PlainComputed): void;
 } | null = null;
 let journal: Journal | null = null;
-let cellEquals: WeakMap<ScopedNode | PlainCell, SignalEquals<any>> | null = null;
-let declarationViews: WeakMap<ScopedNode, DeclarationView> | null = null;
+let cellEquals: NodeMap<ScopedNode | PlainCell, SignalEquals<any>> | null = null;
+let declarationViews: NodeMap<ScopedNode, DeclarationView> | null = null;
 
 interface EffectDriver {
 	queue(effect: EffectNode): void;
@@ -1259,6 +1260,10 @@ class ColdState<T> {
 	}
 }
 
+// Downleveling #cold to a WeakMap would retain a node through its read channels.
+// The native build keeps the private brand but stores cold values on the node.
+const nodeCold = storeColdOnNode ? /* @__PURE__ */ new NodeMap<ScopedNode, ColdState<any>>() : null;
+
 export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	/** Recognize a native node without observing an arbitrary imported value. */
 	static hasNativeBrand(value: object): value is ScopedNode {
@@ -1267,12 +1272,12 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 
 	/** A branded node's transition slot, read without running a getter. */
 	static pendingSlotOf(node: ScopedNode): PendingSlotLike | undefined {
-		return node.#cold?.pending;
+		return ScopedNode.coldOf(node)?.pending;
 	}
 
 	/** A branded node's stored state, read without running a getter. */
 	static storedStateOf(node: ScopedNode): NodeState | undefined {
-		return node.#cold?.storedState;
+		return ScopedNode.coldOf(node)?.storedState;
 	}
 
 	/**
@@ -1323,17 +1328,22 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 
 	/** Read cold storage without allocating or installing a private-method brand on instances. */
 	static coldOf<T>(node: ScopedNode<T>): ColdState<T> | undefined {
-		return node.#cold;
+		return nodeCold ? nodeCold.get(node) : node.#cold;
 	}
 
 	/** Allocate cold storage on demand without installing a private-method brand on instances. */
 	static warmCold<T>(node: ScopedNode<T>): ColdState<T> {
+		if (nodeCold) {
+			let cold = nodeCold.get(node);
+			if (cold === undefined) nodeCold.set(node, (cold = new ColdState<T>()));
+			return cold;
+		}
 		return node.#cold ?? (node.#cold = new ColdState<T>());
 	}
 
 	/** Tear down cold state during owner retirement without allocating one for plain nodes. */
 	retireCold(): void {
-		const cold = this.#cold;
+		const cold = ScopedNode.coldOf(this);
 		if (cold === undefined) return;
 		if (pendingSignals && cold.pending !== undefined) pendingSignals.drop(cold.pending);
 		if (derivedRefresh) {
@@ -1359,8 +1369,8 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	}
 
 	get state(): NodeState<T> | undefined {
-		if (this.valueOnly && this.#cold?.storedState === undefined) this.buildState();
-		const stored = this.#cold?.storedState;
+		if (this.valueOnly && ScopedNode.coldOf(this)?.storedState === undefined) this.buildState();
+		const stored = ScopedNode.coldOf(this)?.storedState;
 		if (stored !== undefined) return stored;
 		return this.owner.retired
 			? ({ snapshot: new RetiredSnapshot(this.owner.scopeKey) } as unknown as NodeState<T>)
@@ -1373,7 +1383,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	}
 
 	get lastState(): NodeState<T> | undefined {
-		return this.valueOnly ? this.state : this.#cold?.storedLastState;
+		return this.valueOnly ? this.state : ScopedNode.coldOf(this)?.storedLastState;
 	}
 
 	set lastState(state: NodeState<T> | undefined) {
@@ -1389,14 +1399,14 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 
 	/** Leave value-only: the built states become ordinary stored states. */
 	private storeStates(): void {
-		if (this.#cold?.storedState === undefined) this.buildState();
+		if (ScopedNode.coldOf(this)?.storedState === undefined) this.buildState();
 		this.valueOnly = false;
 		this.flags &= ~REACTIVE_VALUE_ONLY;
 	}
 
 	retry(options?: { pending?: boolean }): void {
 		assertAlive(this.owner);
-		const retryRequest = this.#cold?.retryRequest;
+		const retryRequest = ScopedNode.coldOf(this)?.retryRequest;
 		if (retryRequest === undefined) throw new TypeError(formatClientError(163));
 		retryRequest(options);
 	}
@@ -3106,7 +3116,7 @@ function restore(entries: readonly JournalEntry[], mode: 'undo' | 'redo' | 'roll
  * common write never looks for one.
  */
 export function setEquals<T>(cell: ScopedNode<T> | PlainCell<T>, equals: SignalEquals<T>): void {
-	(cellEquals ??= new WeakMap()).set(cell, equals);
+	(cellEquals ??= new NodeMap()).set(cell, equals);
 	cell.flags |= cell instanceof PlainCell ? REACTIVE_CUSTOM_EQUALS : REACTIVE_SLOW;
 }
 
@@ -3122,7 +3132,7 @@ function matchesKeylessNativeDomHandle(this: NativeReadSource, handle: unknown):
 }
 // An entirely keyless idle graph cannot change until a write or retirement.
 let inputVersion = 0;
-const cellChannels = new WeakMap<PlainCell, NativeReadSource>();
+const cellChannels = /* @__PURE__ */ new NodeMap<PlainCell, NativeReadSource>();
 
 function cellChannel(cell: PlainCell): NativeReadSource {
 	let channel = cellChannels.get(cell);
@@ -3341,7 +3351,7 @@ export function watchedHook(node: ReactiveNode): WatchHook['watched'] | undefine
  */
 // Only nodes with a lifecycle need a record. Other nodes just forward observation.
 type Observation = WatchHook | number;
-let observations: WeakMap<ReactiveNode, Observation>;
+let observations: NodeMap<ReactiveNode, Observation>;
 
 interface WatchHook {
 	count: number;
@@ -3356,7 +3366,7 @@ export function setWatched(
 	watched: WatchHook['watched'],
 ): void {
 	if (!watchDriver) {
-		observations = new WeakMap();
+		observations = new NodeMap();
 		pendingHooks = [];
 		watchDriver = {
 			link(dep, sub) {
@@ -3673,7 +3683,7 @@ function installLeanComputed(): void {
 	};
 }
 
-const leanChannels = new WeakMap<PlainComputed, NativeReadSource>();
+const leanChannels = /* @__PURE__ */ new NodeMap<PlainComputed, NativeReadSource>();
 
 function leanChannel(node: PlainComputed): NativeReadSource {
 	let channel = leanChannels.get(node);
@@ -4094,8 +4104,13 @@ export function createDeclarationView<T>(
 		canonicalRevision: NaN,
 	};
 	// Its native sources forward once accepted; they are created on first read.
-	(declarationViews ??= new WeakMap()).set(view, record);
+	(declarationViews ??= new NodeMap()).set(view, record);
 	return view;
+}
+
+/** Bind a staged declaration to the cell that survives acceptance or discard. */
+export function getCanonicalBindingHandle<T>(handle: SignalHandle<T>): SignalHandle<T> {
+	return declarationViews?.get(handle as ScopedNode)?.canonical ?? handle;
 }
 
 export function isDeclarationView(node: unknown): boolean {

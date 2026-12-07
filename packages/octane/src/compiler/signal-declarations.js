@@ -986,6 +986,7 @@ export function lowerSignalDeclarations(ast, filename, options) {
 						},
 					}),
 			...(pureSignalDeclaration(trusted.factory, node) ? { __octanePure: true } : null),
+			...(options?.valdi ? { _octaneValdiSignalDeclaration: true } : null),
 			callee: inheritHookMemoOrigin(trusted.helper(helper), node.callee),
 			arguments: args,
 		};

@@ -14,6 +14,9 @@ export { NATIVE_SIGNAL_NAME, NATIVE_MEMO_READ } from './native-read-facts.js';
 const SIGNALS_MODULE = 'octane/signals';
 const CLIENT_MODULE = 'octane/signals/client';
 const SIGNAL_MODULES = new Set([SIGNALS_MODULE, CLIENT_MODULE, 'octane/signals/server']);
+export function isValdiSignalModule(request) {
+	return SIGNAL_MODULES.has(request) || request === 'octane/signals/core';
+}
 const LOCAL_MODULES = new Set([CLIENT_MODULE, 'octane/signals/server']);
 const HANDLE_TYPES = new Set(['SignalHandle', 'Resource', 'WritableSignal', 'DerivedSignal']);
 const DEFINITE_HANDLE_TYPES = new Set([...HANDLE_TYPES, 'QuerySignal', 'OptimisticSignal']);
@@ -122,17 +125,19 @@ function propertyName(node, computed = false) {
  * capturing actual reads. Type-only imports and `$` names alone do not.
  */
 export function nativeReadOptions(ast, options) {
+	const valdi = options?.renderer?.target === 'valdi' && rendererSupportsSignals(options.renderer);
 	const nativeReads = ast.body.some(
 		(node) =>
 			node.type === 'ImportDeclaration' &&
 			node.importKind !== 'type' &&
-			(node.source?.value === SIGNALS_MODULE || LOCAL_MODULES.has(node.source?.value)) &&
+			(SIGNAL_MODULES.has(node.source?.value) ||
+				(valdi && node.source?.value === 'octane/signals/core')) &&
 			(node.specifiers.length === 0 ||
 				node.specifiers.some((specifier) => specifier.importKind !== 'type')),
 	);
 	// Recorded from the authored parse: later preparation (dom bindings, renderer
 	// boundaries) can rewrite the module and drop its type-only imports.
-	return { ...options, nativeReads, __signalModuleImport: importsSignalModule(ast) };
+	return { ...options, nativeReads, __signalModuleImport: importsSignalModule(ast, valdi) };
 }
 
 /**
@@ -140,20 +145,22 @@ export function nativeReadOptions(ast, options) {
  * import, marks a module that expects handles in ordinary props. It admits
  * handle bindings in opaque holes without enabling native reads.
  */
-export function importsSignalModule(ast) {
+export function importsSignalModule(ast, valdi = false) {
 	return ast.body.some(
-		(node) => node.type === 'ImportDeclaration' && SIGNAL_MODULES.has(node.source?.value),
+		(node) =>
+			node.type === 'ImportDeclaration' &&
+			(valdi ? isValdiSignalModule(node.source?.value) : SIGNAL_MODULES.has(node.source?.value)),
 	);
 }
 
 /**
- * A universal renderer opts into signals with the `signal-bindings` capability:
- * its runtime binds signal handles to host props and re-renders components on
- * the signals their render read. Other non-DOM renderers stay fail-closed.
+ * Non-DOM renderers opt in after supplying a native adapter that binds signal
+ * handles to host props and re-renders components that read signals.
  */
 export function rendererSupportsSignals(renderer) {
 	return (
-		renderer?.target === 'universal' &&
+		(renderer?.target === 'universal' ||
+			(renderer?.target === 'valdi' && typeof renderer.signalsModule === 'string')) &&
 		Array.isArray(renderer.capabilities) &&
 		renderer.capabilities.includes('signal-bindings')
 	);
