@@ -2,8 +2,12 @@ import { NodeMap, storeColdOnNode } from '#octane/signals/node-storage';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	NATIVE_ADOPTION_ENABLED,
+	PRESENT_DURING_FLUSH_USED,
 	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
+	SIGNAL_WATCHED_USED,
+	markSignalEffectsUsed,
 	markSignalStoredStateUsed,
+	markSignalWatchedUsed,
 } from './signal-flags.js';
 import { installRootSuspense } from '../rollback-flag.js';
 import {
@@ -1002,7 +1006,7 @@ function presentQueued(): void {
  * wait for the outer flush.
  */
 export function presentDuringFlush(): void {
-	if (flushing && batchDepth === 0) presentQueued();
+	if (PRESENT_DURING_FLUSH_USED && flushing && batchDepth === 0) presentQueued();
 }
 
 export function readyState<T>(
@@ -2644,16 +2648,19 @@ export class SignalObserver implements ReactiveNode {
 		this.previous = previous;
 	}
 
-	setObserved(observed: boolean): void {
-		if (!this.node || !this.flags || observed === !(this.flags & REACTIVE_SPECULATIVE)) return;
-		if (observed) {
-			this.flags &= ~REACTIVE_SPECULATIVE;
-			if (watchDriver) watchDriver.link(this.node, this);
-		} else {
-			// A watched cleanup can dispose this reader and unlink the edge again.
-			this.flags |= REACTIVE_SPECULATIVE;
-			if (watchDriver) watchDriver.unlink(this.node, null);
-		}
+	/** Installed on the prototype by setWatched when watched hooks are used. */
+	declare setObserved: (observed: boolean) => void;
+}
+
+function setObserverObserved(this: SignalObserver, observed: boolean): void {
+	if (!this.node || !this.flags || observed === !(this.flags & REACTIVE_SPECULATIVE)) return;
+	if (observed) {
+		this.flags &= ~REACTIVE_SPECULATIVE;
+		if (watchDriver) watchDriver.link(this.node, this);
+	} else {
+		// A watched cleanup can dispose this reader and unlink the edge again.
+		this.flags |= REACTIVE_SPECULATIVE;
+		if (watchDriver) watchDriver.unlink(this.node, null);
 	}
 }
 
@@ -2741,7 +2748,7 @@ export function attachObserver(
 	speculative = false,
 ): NativeReadSubscription {
 	const observer = new SignalObserver(node, notify, native, undefined);
-	if (speculative) observer.flags |= REACTIVE_SPECULATIVE;
+	if (SIGNAL_WATCHED_USED && speculative) observer.flags |= REACTIVE_SPECULATIVE;
 	// A public subscriber hears of changes from what its node presents now.
 	if (!native) observeCurrent(observer, node);
 	// Link last: no call follows it, so an exhausted native stack cannot leave
@@ -2755,7 +2762,7 @@ export function attachObserver(
 		throw error;
 	}
 	const dispose: NativeReadSubscription = () => stopObserver(observer);
-	if (speculative) dispose.observation = observer;
+	if (SIGNAL_WATCHED_USED && speculative) dispose.observation = observer;
 	return dispose;
 }
 
@@ -3406,6 +3413,8 @@ export function setWatched(
 	watched: WatchHook['watched'],
 ): void {
 	if (!watchDriver) {
+		markSignalWatchedUsed();
+		SignalObserver.prototype.setObserved = setObserverObserved;
 		observations = new NodeMap();
 		pendingHooks = [];
 		watchDriver = {
@@ -3982,6 +3991,7 @@ function installEffectDriver(): void {
 
 /** A ring of effects, entered through `head`, a sentinel that never runs. */
 export function addEffect(head: EffectNode, effect: EffectNode): void {
+	markSignalEffectsUsed();
 	const last = head.prev!;
 	effect.prev = last;
 	effect.next = head;

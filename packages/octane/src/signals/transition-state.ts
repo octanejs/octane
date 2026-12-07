@@ -11,6 +11,7 @@ import type {
 } from './graph.js';
 import type { NativeReadSource, NativeReadSubscription } from './read-protocol.js';
 import { READ_PENDING, setSignalMode } from './read-protocol.js';
+import { markSignalPendingUsed } from './signal-flags.js';
 import type { ResourceBinding } from './requests.js';
 
 /**
@@ -156,6 +157,7 @@ export function registerPendingSignals(create: () => PendingSignals): void {
 }
 
 export function registerPendingHost(value: PendingHost): void {
+	markSignalPendingUsed();
 	pendingHostRegistered = true;
 	host = value;
 	if (implementationFactory) activate();

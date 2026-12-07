@@ -182,3 +182,13 @@ export let STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = false;
 export function markStructuralSignalInstanceKeyUsed(): void {
 	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = true;
 }
+
+export let CHILDREN_SIGNAL_OWNERS_USED = false;
+export function markChildrenSignalOwnersUsed(): void {
+	CHILDREN_SIGNAL_OWNERS_USED = true;
+}
+
+export let HOST_CONTEXT_REQUEST_USED = false;
+export function markHostContextRequestUsed(): void {
+	HOST_CONTEXT_REQUEST_USED = true;
+}

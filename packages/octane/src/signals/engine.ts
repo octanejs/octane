@@ -8,7 +8,14 @@ import {
 import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
 import { REACTIVE_SLOW } from './graph-flags.js';
-import { SCOPE_ADOPTION_USED as scopeAdoption, markScopeAdoptionUsed } from './signal-flags.js';
+import {
+	NATIVE_ADOPTION_ENABLED,
+	SCOPE_ADOPTION_USED as scopeAdoption,
+	SIGNAL_PUBLIC_SCOPE_USED,
+	SIGNAL_STORED_STATE_USED,
+	markScopeAdoptionUsed,
+	markSignalPublicScopeUsed,
+} from './signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { decodeSignalValue, snapshotSignalValue } from './encoding.js';
 import { ScopeDisposedError, SignalFrameError, SignalSerializationError } from './errors.js';
@@ -292,7 +299,7 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	}
 
 	override trace(type: SignalTraceEvent['type'], node?: ScopedNode): void {
-		if (this.traceLimit !== 0) recordScopeTrace!(this, type, node);
+		if (SIGNAL_PUBLIC_SCOPE_USED && this.traceLimit !== 0) recordScopeTrace!(this, type, node);
 	}
 
 	dispose(): void {
@@ -300,28 +307,34 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 		assertWritable();
 		signalBatch(() => {
 			this.stopEffectsAndRetire();
-			// Reads and writes from cancellation callbacks below take the general path, which throws.
-			if (this.resources || this.streams || this.derivedBindings || this.frames) {
-				for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+			if (SIGNAL_STORED_STATE_USED || scopeAdoption || NATIVE_ADOPTION_ENABLED) {
+				// Reads and writes from cancellation callbacks below take the general path, which throws.
+				if (this.resources || this.streams || this.derivedBindings || this.frames) {
+					for (const node of this.nodes.values()) node.flags |= REACTIVE_SLOW;
+				}
 			}
 			// Optional capabilities keep their original order: producers stop before
 			// channels clear, and adoption leases release before the graph retires.
-			if (this.resources) {
-				for (const resource of this.resources.values()) resource.dispose();
-				this.resources.clear();
+			if (SIGNAL_STORED_STATE_USED) {
+				if (this.resources) {
+					for (const resource of this.resources.values()) resource.dispose();
+					this.resources.clear();
+				}
+				this.streams?.clear();
+				if (this.derivedBindings) {
+					for (const binding of this.derivedBindings.values()) binding.dispose();
+					this.derivedBindings.clear();
+				}
+				this.requests?.clear();
+				this.queryDefinitions?.clear();
 			}
-			this.streams?.clear();
-			if (this.derivedBindings) {
-				for (const binding of this.derivedBindings.values()) binding.dispose();
-				this.derivedBindings.clear();
+			if ((scopeAdoption || NATIVE_ADOPTION_ENABLED) && this.frames) {
+				for (const frame of this.frames) frame.release();
 			}
-			this.requests?.clear();
-			this.queryDefinitions?.clear();
-			if (this.frames) for (const frame of this.frames) frame.release();
 			retireGraph(this, this.nodes.values());
 			this.nodes.clear();
-			this.seedEntries?.clear();
-			this.trace('retire');
+			if (scopeAdoption) this.seedEntries?.clear();
+			if (SIGNAL_PUBLIC_SCOPE_USED) this.trace('retire');
 		});
 	}
 }
@@ -376,14 +389,16 @@ function createScopeNode<T>(
 	if (owner.seedable && !allowDuringRead) assertWritable();
 	requireKey(key, 'Signal key');
 	if (owner.nodes.has(key)) throw new TypeError(formatClientError(132, key));
-	const seeds = owner.seedEntries;
-	if (seeds)
-		for (const read of ['value', 'latest', 'snapshot'] as const) {
-			const seed = seeds.get(seedKey(key, read));
-			if (seed && seed.entry.kind !== kind) {
-				throw new SignalFrameError(formatClientError(133, key));
+	if (scopeAdoption) {
+		const seeds = owner.seedEntries;
+		if (seeds)
+			for (const read of ['value', 'latest', 'snapshot'] as const) {
+				const seed = seeds.get(seedKey(key, read));
+				if (seed && seed.entry.kind !== kind) {
+					throw new SignalFrameError(formatClientError(133, key));
+				}
 			}
-		}
+	}
 	const node = new ScopedNode<T>(owner, key, kind);
 	owner.nodes.set(key, node);
 	return node;
@@ -867,6 +882,7 @@ export function installPublicScope(): void {
 
 export function createScope(options: ScopeOptions): Scope {
 	if (!options || typeof options !== 'object') throw new TypeError(formatClientError(147));
+	markSignalPublicScopeUsed();
 	installPublicScope();
 	registerNativeSignalHydration();
 	const key = options.scopeKey;

@@ -863,9 +863,7 @@ export function ensureNativeReadDriver(): NativeReadDriver {
 		capture: () => WIP_CAPTURE,
 		cleanup: registerHookCleanup,
 		schedule: scheduleNativeRead,
-		suspended: (block, reads) => {
-			if (ROOT_SUSPENSE) retainNativeRetryReads(block, reads);
-		},
+		suspended: ROOT_SUSPENSE ? retainNativeRetryReads : noop,
 	});
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__devtoolsSetNativeReadInspector(inspectNativeReadScope);

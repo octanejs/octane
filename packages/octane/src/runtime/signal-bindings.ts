@@ -21,6 +21,7 @@ import {
 	type NativeTransitionNotify,
 	NATIVE_TRANSITION_CONSUMER,
 } from '../signals/read-protocol.js';
+import { SIGNAL_PENDING_USED } from '../signals/signal-flags.js';
 import { currentSignalOwner } from '../signals/owner-context.js';
 import { signalDocumentEnabled, enableSignalDocument } from '../signals/document-owner.js';
 import { registerHydrationControlSignalWriter } from '../signals/early-values.js';
@@ -228,7 +229,8 @@ export interface DirectSignalBinding {
  * committed values, from its commit and from this subscription.
  */
 export function bindingTransitionNotify(binding: { scope: Scope }, notify: () => void): () => void {
-	(notify as NativeTransitionNotify)[NATIVE_TRANSITION_CONSUMER] = binding.scope.block;
+	if (SIGNAL_PENDING_USED)
+		(notify as NativeTransitionNotify)[NATIVE_TRANSITION_CONSUMER] = binding.scope.block;
 	return notify;
 }
 

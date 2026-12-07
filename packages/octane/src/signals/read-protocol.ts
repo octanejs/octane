@@ -1,11 +1,18 @@
 import { formatClientError } from '../error-codes.client.generated.js';
-import { markNativeAdoptionEnabled, markNativeProducerPublicationUsed } from './signal-flags.js';
+import {
+	SIGNAL_PENDING_USED,
+	markNativeAdoptionEnabled,
+	markNativeDomValueUsed,
+	markNativeProducerPublicationUsed,
+	markPresentDuringFlushUsed,
+} from './signal-flags.js';
 import type { AdoptionFrame, ConnectionState, ScopeSeed, SignalHandle } from './types.js';
 import type { ScopedNode, SignalReadMode } from './graph.js';
 import type { createNativeServerReadDriver } from './native-read-server.js';
 
 /** Explicit async reads own an observer edge instead of a synchronous graph edge. */
-export const SIGNAL_DEPENDENT_NODE: unique symbol = Symbol('octane.signalDependent');
+export const SIGNAL_DEPENDENT_NODE: unique symbol =
+	/* @__PURE__ */ Symbol('octane.signalDependent');
 export type SignalDependencyNotify = (() => void) & { [SIGNAL_DEPENDENT_NODE]?: ScopedNode };
 
 /**
@@ -13,7 +20,9 @@ export type SignalDependencyNotify = (() => void) & { [SIGNAL_DEPENDENT_NODE]?: 
  * that reads this handle in `owner` reads the same cell as one that captured
  * `committed`, so the committed definition still applies (see redeclaration).
  */
-export const SIGNAL_SAME_CAPTURE: unique symbol = Symbol('octane.signalSameCapture');
+export const SIGNAL_SAME_CAPTURE: unique symbol = /* @__PURE__ */ Symbol(
+	'octane.signalSameCapture',
+);
 export interface SignalCapture {
 	[SIGNAL_SAME_CAPTURE](committed: unknown, owner: object): boolean;
 }
@@ -23,7 +32,9 @@ export interface SignalCapture {
  * writes what it reads renders that Block with its batch (pending.ts); other
  * subscribers, public ones included, hear only of the batch's commit.
  */
-export const NATIVE_TRANSITION_CONSUMER: unique symbol = Symbol('octane.transitionConsumer');
+export const NATIVE_TRANSITION_CONSUMER: unique symbol = /* @__PURE__ */ Symbol(
+	'octane.transitionConsumer',
+);
 
 export type NativeTransitionNotify = (() => void) & {
 	[NATIVE_TRANSITION_CONSUMER]?: object;
@@ -34,6 +45,7 @@ export function forwardNativeTransitionConsumer<T extends () => void>(
 	notify: NativeTransitionNotify,
 	wrapped: T,
 ): T {
+	if (!SIGNAL_PENDING_USED) return wrapped;
 	const consumer = notify[NATIVE_TRANSITION_CONSUMER];
 	if (consumer !== undefined)
 		(wrapped as NativeTransitionNotify)[NATIVE_TRANSITION_CONSUMER] = consumer;
@@ -173,6 +185,7 @@ export const NATIVE_DOM_VALUE: unique symbol = Symbol('octane.nativeDomValue');
 
 export function readNativeDomValue<T>(value: T): T extends SignalHandle<infer V> ? V : T;
 export function readNativeDomValue(value: any): any {
+	markNativeDomValueUsed();
 	return value !== null && typeof value === 'object' && NATIVE_DOM_VALUE in value
 		? nativeReadObserver === null
 			? value[NATIVE_DOM_VALUE]()
@@ -418,6 +431,11 @@ export function beginNativeBatch(): NativeBatchHooks | null {
 
 export function endNativeBatch(hooks: NativeBatchHooks | null): void {
 	hooks?.endBatch();
+}
+
+export function presentNativeBatch(): void {
+	markPresentDuringFlushUsed();
+	nativeBatchHooks?.present();
 }
 
 export function runNativeBatch<T>(callback: () => T): T {

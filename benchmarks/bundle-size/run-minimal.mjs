@@ -632,6 +632,22 @@ const phase5sWritableOnlySignalDeclarations = [
 	'scheduleTransitionTask',
 	'postHostTask',
 ];
+const phase5tCoreDeclarations = [
+	'bumpContextEpoch',
+	'beginBindingEvent',
+	'markBindingEvent',
+	'HOST_CONTEXT_REQUEST_TAG',
+	'createHostContextRequest',
+];
+const phase5tSignalDeclarations = [
+	'setObserverObserved',
+	'presentQueued',
+	'stopScopeEffects',
+	'hasNativeReadCapture',
+	'NATIVE_TRANSITION_CONSUMER',
+	'presentNativeBatch',
+	'seedKey',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -749,6 +765,7 @@ const featureControls = {
 			...phase5mNoDynamicHostPropsDeclarations,
 			...phase5mBranchFreeDeclarations,
 			...phase5rUnkeyedChildListDeclarations,
+			...phase5tCoreDeclarations,
 		],
 		kept: ['childSlot', 'renderReturnedValue'],
 	},
@@ -783,12 +800,20 @@ const featureControls = {
 			...phase5pWritableOnlySignalDeclarations,
 			...phase5sRootOnlySignalDeclarations,
 			...phase5sWritableOnlySignalDeclarations,
+			...phase5tCoreDeclarations,
+			...phase5tSignalDeclarations,
+			'retainNativeRetryReads',
 			'drainCommitRefs',
 		],
 		kept: ['enableSignalBindings'],
 	},
 	'signal-instance-derived': {
-		dropped: [...phase5pSignalTransitionFreeDeclarations, ...phase5sRootOnlySignalDeclarations],
+		dropped: [
+			...phase5pSignalTransitionFreeDeclarations,
+			...phase5sRootOnlySignalDeclarations,
+			...phase5tCoreDeclarations,
+			...phase5tSignalDeclarations,
+		],
 		kept: ['enableSignalBindings', 'installDerivedGraph'],
 	},
 	'root-static-specialized': {
@@ -835,6 +860,7 @@ const featureControls = {
 			...commitWorkSlowPathDeclarations,
 			...phase5dCaptureDeclarations,
 			...phase5dVoidRootDeclarations,
+			...phase5tCoreDeclarations,
 			'trackSignalRetryListKeys',
 			'createHydrationSlots',
 			'cursorIn',
@@ -854,6 +880,7 @@ const featureControls = {
 			...captureAndPortalEventDeclarations,
 			...phase5bUnusedDeclarations,
 			...phase5dVoidRootDeclarations,
+			...phase5tCoreDeclarations,
 			'frontierRootMount',
 			'ACTIVE_WARM_PLANS',
 			'isSuspenseException',
@@ -1279,6 +1306,19 @@ const declarationSources = {
 	upgradeTransitionBlock: 'runtime/engine.ts',
 	scheduleTransitionTask: 'runtime/engine.ts',
 	postHostTask: 'host-task.ts',
+	bumpContextEpoch: 'context-epoch.ts',
+	beginBindingEvent: 'dom-binding-handoff.ts',
+	markBindingEvent: 'dom-binding-handoff.ts',
+	HOST_CONTEXT_REQUEST_TAG: 'runtime/context.ts',
+	createHostContextRequest: 'runtime/context.ts',
+	setObserverObserved: 'signals/graph.ts',
+	presentQueued: 'signals/graph.ts',
+	stopScopeEffects: 'signals/graph.ts',
+	hasNativeReadCapture: 'signals/native-read-client.ts',
+	NATIVE_TRANSITION_CONSUMER: 'signals/read-protocol.ts',
+	presentNativeBatch: 'signals/read-protocol.ts',
+	seedKey: 'signals/engine.ts',
+	retainNativeRetryReads: 'runtime/signal-owners.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',
