@@ -2235,10 +2235,11 @@ export const DESCRIPTOR_HOST = 4;
 const COLLECT_INPUT_PROPS = 8;
 let SKIP_SPREAD_KEY: typeof skipSpreadKey | null = null;
 function skipSpreadKey(el: Element, k: string, flags: number): boolean {
-	return (
-		((flags & SKIP_RAW_HTML) !== 0 && k === 'dangerouslySetInnerHTML') ||
-		((flags & SKIP_FORM_CONTROLS) !== 0 && isAggregatedFormControlProp(el, k))
-	);
+	if ((flags & SKIP_RAW_HTML) !== 0 && k === 'dangerouslySetInnerHTML') return true;
+	if (FORM_CONTROL_ATTR && (flags & SKIP_FORM_CONTROLS) !== 0) {
+		return isAggregatedFormControlProp(el, k);
+	}
+	return false;
 }
 
 // Reuse normalized strings without revisiting retained user objects or keeping them alive.

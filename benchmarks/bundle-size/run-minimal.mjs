@@ -308,7 +308,6 @@ const effectControls = {
 		'runRegisteredLayoutEffects',
 		'finishEffectRender',
 		'runEffectCleanupCallback',
-		'drainCommitRefs',
 	],
 	'binding-hooks': [
 		'drainRegisteredPassivePhase',
@@ -594,6 +593,13 @@ const phase5pWritableOnlySignalDeclarations = [
 	'releaseRetention',
 	'invalidateNode',
 ];
+const phase5qActivityTrackingDeclarations = [
+	'registerActivityPortal',
+	'registerActivityRef',
+	'findActivityRefOwners',
+	'registerActivityInsertionEffect',
+	'nodeAfterPortalRange',
+];
 const featureControls = {
 	'descriptor-children': {
 		dropped: [
@@ -693,6 +699,8 @@ const featureControls = {
 			...phase5mBranchFreeDeclarations,
 			'bindCompiledSignalHostPropSources',
 			'bindImplicitSignalChild',
+			'isAggregatedFormControlProp',
+			'isInputControlProp',
 		],
 		kept: ['setHostProps', 'commitPlainHostSources'],
 	},
@@ -736,6 +744,7 @@ const featureControls = {
 			...writableOnlySignalDeclarations,
 			...phase5eSignalOnlyDeclarations,
 			...phase5pWritableOnlySignalDeclarations,
+			'drainCommitRefs',
 		],
 		kept: ['enableSignalBindings'],
 	},
@@ -814,6 +823,7 @@ const featureControls = {
 			'drainEffectEventCommitActions',
 			'drainQueuedEffectEventUpdates',
 			'drainQueuedStoreSyncs',
+			'drainCommitRefs',
 			'LiteBlockImpl',
 			'DISCRETE_EVENTS',
 			'frontierRootMount',
@@ -834,6 +844,7 @@ const featureControls = {
 			...captureAndPortalEventDeclarations,
 			'drainEffectEventCommitActions',
 			'drainQueuedEffectEventUpdates',
+			'drainCommitRefs',
 			'isHandlerBundle',
 		],
 		kept: [
@@ -880,11 +891,20 @@ const featureControls = {
 			'resumePausedTransitions',
 			'rollbackTransitionJournal',
 			...phase5nActivitySuspenseFreeDeclarations,
+			...focusPreservationDeclarations,
+			...phase5qActivityTrackingDeclarations,
+			'drainQueueWithFocus',
+			'drainCommitRefs',
 		],
 		kept: ['activityBlockImpl', 'renderHiddenActivity'],
 	},
 	'activity-transition': {
-		dropped: ['requestReset', ...phase5nActivitySuspenseFreeDeclarations],
+		dropped: [
+			'requestReset',
+			...phase5nActivitySuspenseFreeDeclarations,
+			...phase5qActivityTrackingDeclarations,
+			'drainCommitRefs',
+		],
 		kept: [
 			'activityBlockImpl',
 			'renderHiddenActivity',
@@ -1183,6 +1203,14 @@ const declarationSources = {
 	releaseRetention: 'signals/graph.ts',
 	invalidateNode: 'signals/graph.ts',
 	installDerivedGraph: 'signals/graph.ts',
+	registerActivityPortal: 'runtime/activity.ts',
+	registerActivityRef: 'runtime/activity.ts',
+	findActivityRefOwners: 'runtime/activity.ts',
+	registerActivityInsertionEffect: 'runtime/activity.ts',
+	nodeAfterPortalRange: 'runtime/deopt.ts',
+	drainQueueWithFocus: 'runtime/engine.ts',
+	isAggregatedFormControlProp: 'runtime/host-props.ts',
+	isInputControlProp: 'runtime/host-props.ts',
 	markWarm: 'runtime/use.ts',
 	registerWarmPlan: 'runtime/use.ts',
 	warmChild: 'runtime/use.ts',

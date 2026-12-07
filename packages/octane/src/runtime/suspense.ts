@@ -79,6 +79,7 @@ import {
 import {
 	EFFECT_HOOKS,
 	CATCH_ARM_ENABLED,
+	PORTAL_EVENTS_USED,
 	enableCatchArm,
 	markCommitErrorReported,
 } from '../capability-flags.js';
@@ -2377,11 +2378,13 @@ function hideBlockHostRange(block: Block, hidden: SuspenseHiddenDom): void {
 }
 
 function hideSuspensePortalRanges(scope: Scope, hidden: SuspenseHiddenDom): void {
-	forEachSubtreeChild(scope, (child) => {
+	if (!PORTAL_EVENTS_USED) return;
+	const visit = (child: Scope): void => {
 		const childBlock = child.block === child ? (child as Block) : null;
 		if (childBlock?.kind === 'portal') hideBlockHostRange(childBlock, hidden);
-		hideSuspensePortalRanges(child, hidden);
-	});
+		forEachSubtreeChild(child, visit);
+	};
+	forEachSubtreeChild(scope, visit);
 }
 
 /**
