@@ -490,6 +490,79 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('reports a skipped erase without retiring a replica that falls back after a failed disconnect', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const { transport } = createServer();
+		const owner = createDataOwner({ transport, persist: () => persist });
+		const peer = new MessageChannel();
+		owner.connect(peer.port1);
+		const first = createReplica(peer.port2, { ...replicaOptions, persist });
+		closers.push(() => (void first.dispose(), peer.port1.close(), peer.port2.close()));
+		await first.forget(todos, undefined);
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		// This build has different contracts, so the owner refuses it.
+		const store = createReplica(port2, { contracts: [todos], transport, persist });
+		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+		const failure = new Error('port unavailable');
+		vi.spyOn(port2, 'postMessage').mockImplementationOnce(() => {
+			throw failure;
+		});
+		expect(() => store.dispose()).toThrow(failure);
+		const erase = store.forget(todos, undefined);
+		await expect(erase).rejects.toThrow(/erase/);
+		await expect(erase).rejects.not.toBeInstanceOf(DataRetiredError);
+		await store.prefetch(todos, undefined);
+		expect(store.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
+		await store.dispose();
+		expect(store.retired).toBe(true);
+	});
+
+	it('rejects an unconfirmed erase when the replica leaves', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const [store] = tabs(createServer().transport, 1, undefined, persist);
+		await store!.prefetch(todos, undefined);
+		const sent = store!.forget(todos, undefined);
+		await Promise.resolve();
+		const queued = store!.forget({ ...todos, name: 'other' }, undefined);
+		await store!.dispose();
+		await expect(sent).rejects.toBeInstanceOf(DataRetiredError);
+		await expect(queued).rejects.toBeInstanceOf(DataRetiredError);
+	});
+
+	it('rejects an unconfirmed erase when another tab signs out', async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const storage = memoryStorage();
+		vi.spyOn(storage, 'commit').mockImplementationOnce(() => {
+			started.resolve();
+			return release.promise;
+		});
+		const [store, peer] = tabs(createServer().transport, 2, undefined, {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const erase = store!.forget(todos, undefined);
+		await started.promise;
+		const signedOut = peer!.retire();
+		try {
+			await expect(erase).rejects.toBeInstanceOf(DataRetiredError);
+			expect(store!.retired).toBe(true);
+		} finally {
+			release.resolve();
+			await signedOut;
+		}
+	});
+
 	it('flushes a replica’s queued save before local disposal without opening a local cache writer', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
