@@ -442,13 +442,17 @@ function forBlockImpl<T>(
 				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
 					const emptyFrag = frag!;
 					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(() => {
-						if (b.disposed) return;
-						if (emptySentinel.parentNode === emptyFrag)
-							releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-						b.startMarker = state.start;
-						b.endMarker = state.end;
-					});
+					TRANSITION_ROOT_DRIVER.defer(
+						() => {
+							if (b.disposed) return;
+							if (emptySentinel.parentNode === emptyFrag)
+								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
+							b.startMarker = state.start;
+							b.endMarker = state.end;
+						},
+						undefined,
+						b,
+					);
 				} else {
 					// Its root slots insert where its content lands; its bound is the list's.
 					releaseFrontierSentinel(b, frag!, sentinel, state.end);
@@ -999,9 +1003,13 @@ function deferSurvivor<T>(
 	)
 		return false;
 	if ((FOR_BLOCK_USED || MAP_SLOTS_USED) && lite) {
-		TRANSITION_ROOT_DRIVER!.defer(() => {
-			if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
-		});
+		TRANSITION_ROOT_DRIVER!.defer(
+			() => {
+				if (!block.disposed) renderLiteListItem(block, itemBody as ComponentBody, env);
+			},
+			undefined,
+			block,
+		);
 		return true;
 	}
 	return TRANSITION_ROOT_DRIVER!.deferIfYielded(block);
@@ -1443,12 +1451,16 @@ function mountItemsSliced<T>(
 						CURRENT_BLOCK?.currentRenderMode ?? parentBlock.currentRenderMode ?? 'transition';
 					const resumeDeferred =
 						CURRENT_BLOCK?.currentRenderDeferred ?? parentBlock.currentRenderDeferred;
-					TRANSITION_ROOT_DRIVER!.defer(() => {
-						if (parentBlock.disposed) return;
-						parentBlock.currentRenderMode = resumeMode;
-						parentBlock.currentRenderDeferred = resumeDeferred;
-						step(resumeIndex, resumePrev, resumeRun, resumeWraps);
-					});
+					TRANSITION_ROOT_DRIVER!.defer(
+						() => {
+							if (parentBlock.disposed) return;
+							parentBlock.currentRenderMode = resumeMode;
+							parentBlock.currentRenderDeferred = resumeDeferred;
+							step(resumeIndex, resumePrev, resumeRun, resumeWraps);
+						},
+						undefined,
+						state,
+					);
 					return null;
 				}
 				const item = items[i];
@@ -1679,14 +1691,18 @@ export function reconcileKeyed<T>(
 	}
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.LIST_RECONCILE);
+	const oldItems = state.items;
 	const preparedEnv =
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
 			? state.env
 			: undefined;
+	const oldSize = state.size;
 	const newLen = items.length;
+	const parentNode = state.end.parentNode!;
 	// Where this reconcile's commit entry goes if it changes the list's structure
 	// (listNext), and that entry's pending structure once it does.
 	const at = ROOT_RENDER_TRANSACTION === null ? 0 : ROOT_RENDER_TRANSACTION.ops.length;
+	let next: SlotNext | null | undefined;
 	// Scalar survivor updates journal their own bindings. Capture the chain and
 	// key map only if reconciliation actually changes membership or order, so
 	// unchanged lists do not allocate a second O(N) representation every render.
@@ -1700,7 +1716,7 @@ export function reconcileKeyed<T>(
 
 	// Fast path: empty → fill — the linear first-fill pass (callers on the
 	// first-mount path dispatch to it directly and skip this function entirely).
-	if (state.size === 0) {
+	if (oldSize === 0) {
 		mountItemsLinear(
 			parentBlock,
 			state,
@@ -1725,7 +1741,7 @@ export function reconcileKeyed<T>(
 	}
 	// Fast path: clear all.
 	if (newLen === 0) {
-		const next = listNext(state, parentBlock, at);
+		next = listNext(state, parentBlock, at);
 		// A committed list's rows change nothing before its commit clears them.
 		if (
 			TRANSITION_JOURNAL &&
@@ -1791,58 +1807,6 @@ export function reconcileKeyed<T>(
 
 	// Both lists fully consumed by prefix? Identical → done.
 	if (prefixLen === newLen && oldFirst === null) return;
-
-	// Split the structural diff (suffix, inserts, removes, LIS reorder) out of
-	// the prefix fast path so in-place container updates stay small to compile.
-	reconcileKeyedDiff(
-		parentBlock,
-		state,
-		items,
-		keySource,
-		itemBody,
-		pure,
-		singleRoot,
-		lite,
-		indexIndependent,
-		ssrMarkerless,
-		normalizeKey,
-		observeKey,
-		at,
-		journalShape,
-		record,
-		oldFirst,
-		prefixLen,
-	);
-}
-
-function reconcileKeyedDiff<T>(
-	parentBlock: Block,
-	state: ForSlot,
-	items: ArrayLike<T>,
-	keySource: ListKeySource<T>,
-	itemBody: (item: T, scope: Scope) => void,
-	pure: boolean,
-	singleRoot: boolean | 2,
-	lite: boolean,
-	indexIndependent: boolean,
-	ssrMarkerless: boolean | 2,
-	normalizeKey: boolean,
-	observeKey: ((index: number, key: any) => void) | undefined,
-	at: number,
-	journalShape: boolean,
-	record: ForSlotRecord | null,
-	oldFirst: Block | null,
-	prefixLen: number,
-): void {
-	const preparedEnv =
-		(FOR_BLOCK_USED || MAP_SLOTS_USED) && pure && state.env?.__rowBindings !== undefined
-			? state.env
-			: undefined;
-	const oldItems = state.items;
-	const oldSize = state.size;
-	const newLen = items.length;
-	const parentNode = state.end.parentNode!;
-	let next: SlotNext | null | undefined;
 
 	// ── Suffix walk: retreat tail cursor while keys match new[newEnd].
 	let oldLast: Block | null = state.tail;

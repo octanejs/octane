@@ -21,6 +21,7 @@ import type {
 	RootRenderTransaction,
 	TrySlot,
 } from './types.js';
+import type { ForSlot } from './lists.js';
 import {
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
@@ -96,7 +97,7 @@ import {
 	latestHookValue,
 	inInactiveSubtree,
 } from './hooks.js';
-import { RENDERED_CUE_DRAIN, invalidateRender, keepTransitionWork } from './block.js';
+import { RENDER_VALID, RENDERED_CUE_DRAIN, invalidateRender, keepTransitionWork } from './block.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -111,9 +112,11 @@ import {
 import { owningBlock } from './branches.js';
 import {
 	journalObjectOnce,
+	JOURNAL_BAG,
 	JOURNAL_PROP,
 	JOURNAL_CREATED,
 	JOURNAL_RENDER,
+	JOURNAL_UNDO,
 	JOURNAL_INPUTS,
 	JOURNAL_FRONTIER_MOUNT,
 	JOURNAL_FRESH_SLOT,
@@ -871,6 +874,7 @@ const SLICE_BUDGET_MS = 5;
 const SLICE_EXPIRATION_MS = 5000;
 
 type SliceTask = (() => void) | Block | number;
+type SliceTaskTarget = Block | ForSlot | SliceTask[];
 
 export interface PendingHiddenReveal {
 	state: TrySlot;
@@ -917,25 +921,115 @@ function visibilityOwnerBlock(owner: ScheduledVisibilityOwner | null): Block | n
 	return owner.__kind === 'trySlotSlot' ? owner.tryBlock : owner.block;
 }
 
-function logTouchesSubtree(log: any[] | null, root: Block): boolean {
+function blockInForSlot(block: Block, stopAt: Block, slot: ForSlot): boolean {
+	for (let p: Block | null = block; p !== null && p !== stopAt; p = p.parentBlock) {
+		if (p.forSlot === slot) return true;
+	}
+	return false;
+}
+
+function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): boolean {
 	if (log === null) return false;
 	for (let i = 0; i < log.length; i += 4) {
 		const tag = log[i];
 		const target = log[i + 1];
-		let b: Block | null = null;
-		if (tag === JOURNAL_RENDER || tag === JOURNAL_INPUTS || tag === JOURNAL_CREATED) {
-			b = target as Block;
-		} else if (tag === JOURNAL_FRONTIER_MOUNT || tag === JOURNAL_FRESH_SLOT) {
-			b = (target as Scope).block;
-		} else if (
-			tag === JOURNAL_PROP &&
-			target !== null &&
-			typeof target === 'object' &&
-			'parentBlock' in target
-		) {
-			b = target as Block;
+		switch (tag) {
+			case JOURNAL_RENDER:
+			case JOURNAL_INPUTS:
+			case JOURNAL_CREATED: {
+				const b = target as Block;
+				if (b === root || blockIsAncestorOf(root, b)) return true;
+				break;
+			}
+			case JOURNAL_FRONTIER_MOUNT:
+			case JOURNAL_FRESH_SLOT: {
+				const b = (target as Scope).block;
+				if (b === root || blockIsAncestorOf(root, b)) return true;
+				break;
+			}
+			case JOURNAL_PROP: {
+				if (target === null || typeof target !== 'object') return true;
+				if ('parentBlock' in target) {
+					const b = target as Block;
+					if (b === root || blockIsAncestorOf(root, b)) return true;
+				} else if ('__kind' in target) {
+					if (target.__kind === 'forBlockSlot') {
+						if (blockInForSlot(root, subtree, target as ForSlot)) return true;
+					} else if (target.__kind === 'childSlot') {
+						const b = target.block as Block | null | undefined;
+						if (b != null && (b === root || blockIsAncestorOf(root, b))) return true;
+						if (target.forSlot != null && blockInForSlot(root, subtree, target.forSlot as ForSlot))
+							return true;
+						const pb = target.portal?.block as Block | null | undefined;
+						if (pb != null && (pb === root || blockIsAncestorOf(root, pb))) return true;
+					} else if (target.__kind === 'componentSlot' || target.__kind === 'branchSlot') {
+						const b = target.block as Block | null | undefined;
+						if (b != null && (b === root || blockIsAncestorOf(root, b))) return true;
+					} else {
+						return true;
+					}
+				} else if ('block' in target && target.block != null && 'parentBlock' in target.block) {
+					const b = target.block as Block;
+					if (b === root || blockIsAncestorOf(root, b)) return true;
+				} else {
+					return true;
+				}
+				break;
+			}
+			case JOURNAL_BAG: {
+				if (
+					target !== null &&
+					typeof target === 'object' &&
+					'block' in target &&
+					target.block != null &&
+					'parentBlock' in target.block
+				) {
+					const b = target.block as Block;
+					if (b === root || blockIsAncestorOf(root, b)) return true;
+					break;
+				}
+				return true;
+			}
+			case JOURNAL_UNDO: {
+				const ownerSlot = log[i + 3];
+				if (
+					ownerSlot !== null &&
+					typeof ownerSlot === 'object' &&
+					ownerSlot.__kind === 'forBlockSlot'
+				) {
+					if (blockInForSlot(root, subtree, ownerSlot as ForSlot)) return true;
+					break;
+				}
+				return true;
+			}
+			default:
+				// Conservatively reject JOURNAL_BAG, JOURNAL_EVENT_OWNER, JOURNAL_OPS,
+				// or any unattributed journal entry that could touch the bailed subtree.
+				return true;
 		}
-		if (b !== null && (b === root || blockIsAncestorOf(root, b))) return true;
+	}
+	return false;
+}
+
+function workTouchesSubtree(work: SliceTask[], root: Block, subtree: Block): boolean {
+	for (let i = 0; i < work.length; i++) {
+		const item = work[i];
+		if (typeof item === 'number') continue;
+		if (typeof item === 'function') {
+			const target = SLICE_TASK_TARGETS?.get(item);
+			if (target === undefined) return true;
+			if (Array.isArray(target)) {
+				if (workTouchesSubtree(target, root, subtree)) return true;
+			} else if ('__kind' in target && target.__kind === 'forBlockSlot') {
+				if (blockInForSlot(root, subtree, target)) return true;
+			} else {
+				const wb = target as Block;
+				if (wb === root || blockIsAncestorOf(root, wb) || blockIsAncestorOf(wb, root)) return true;
+			}
+		} else if (item !== null) {
+			const wb = item as Block;
+			if (wb === root || blockIsAncestorOf(root, wb) || blockIsAncestorOf(wb, root)) return true;
+		}
 	}
 	return false;
 }
@@ -966,15 +1060,8 @@ function findBailedDescendant(paused: PausedTransition, urgentRoot: Block): Bloc
 				return null;
 		}
 	}
-	if (logTouchesSubtree(tx.log, bailed)) return null;
-	for (let i = 0; i < paused.work.length; i++) {
-		const item = paused.work[i];
-		if (typeof item === 'object' && item !== null) {
-			const wb = item as Block;
-			if (wb === bailed || blockIsAncestorOf(bailed, wb) || blockIsAncestorOf(wb, bailed))
-				return null;
-		}
-	}
+	if (logTouchesSubtree(tx.log, bailed, subtree)) return null;
+	if (workTouchesSubtree(paused.work, bailed, subtree)) return null;
 	return bailed;
 }
 
@@ -1187,6 +1274,7 @@ export function recordSliceBailout(block: Block): void {
 		block === CURRENT_BLOCK ||
 		block.disposed ||
 		!block.mounted ||
+		block.renderStatus !== RENDER_VALID ||
 		(WIP_CAPTURE !== null && !WIP_CAPTURE.rootTransaction)
 	)
 		return;
@@ -1221,6 +1309,7 @@ export function checkSliceYield(): boolean {
 }
 
 let SLICE_DISCARDS: WeakMap<() => void, (suspense: boolean) => void> | null = null;
+let SLICE_TASK_TARGETS: WeakMap<() => void, SliceTaskTarget> | null = null;
 
 function discardSliceTasks(tasks: SliceTask[], from: number, suspense: boolean): void {
 	if (SLICE_DISCARDS !== null) {
@@ -1318,11 +1407,17 @@ export function wrapSliceBoundary(
 		discardSliceTasks(boundaryWork, 0, suspense);
 		onDiscard?.(suspense);
 	});
+	(SLICE_TASK_TARGETS ??= new WeakMap()).set(resume, boundaryWork);
 	SLICE_UNWIND.push(resume);
 }
 
-export function deferSliceWork(fn: () => void, onDiscard?: (suspense: boolean) => void): void {
+export function deferSliceWork(
+	fn: () => void,
+	onDiscard?: (suspense: boolean) => void,
+	target?: Block | ForSlot,
+): void {
 	if (onDiscard !== undefined) (SLICE_DISCARDS ??= new WeakMap()).set(fn, onDiscard);
+	if (target !== undefined) (SLICE_TASK_TARGETS ??= new WeakMap()).set(fn, target);
 	SLICE_UNWIND.push(fn);
 }
 

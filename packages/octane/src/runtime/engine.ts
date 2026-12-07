@@ -2943,10 +2943,43 @@ function drainQueue(): { err: any } | null {
 			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
 			if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.paused && owner !== undefined)
 				TRANSITION_ROOT_DRIVER.preempt(owner);
-			const handled = handleDrainError(block, err, pendingError);
-			pendingError = handled.pendingError;
-			uncaughtRoot = handled.uncaughtRoot;
-			uncaught = handled.uncaught;
+			// Give the nearest ErrorBoundary / @try @catch a chance to handle the
+			// render error before letting it escape. If no boundary catches it (or
+			// the boundary rethrows), handleRenderError throws the unhandled error;
+			// surface it AFTER the other roots in this flush have committed, and
+			// tear down the failed root (React unmounts the root tree on uncaught
+			// render errors).
+			try {
+				handleRenderError(block, err);
+			} catch (unhandled) {
+				const transaction = block.idState.renderOwner?.transaction;
+				if (transaction != null) {
+					rollbackRootRender(transaction);
+					transaction.holders = null;
+				}
+				const reported =
+					PRESENTATION_HYDRATION_DRIVER &&
+					PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(unhandled) &&
+					Object.prototype.hasOwnProperty.call(unhandled, 'failure')
+						? unhandled.failure
+						: unhandled;
+				if (!reportUncaughtError(block, reported)) {
+					if (pendingError === null) pendingError = { err: reported, all: [reported] };
+					else {
+						pendingError.all.push(reported);
+						pendingError.err =
+							typeof AggregateError === 'function'
+								? new AggregateError(pendingError.all, formatClientError(13))
+								: pendingError.all[0];
+					}
+				}
+				let root: Block = block;
+				while (root.parentBlock !== null) root = root.parentBlock;
+				if (root.kind === 'root' && !root.disposed) {
+					uncaughtRoot = root;
+					uncaught = unhandled;
+				}
+			}
 		} finally {
 			// A transition render that suspended into a hold drops its transaction
 			// before the drain settles its completions (dropTransitionRender).
@@ -3043,57 +3076,6 @@ function drainQueue(): { err: any } | null {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileDrainEnd();
 	return pendingError;
-}
-
-function handleDrainError(
-	block: Block,
-	err: unknown,
-	pendingError: { err: any; all: any[] } | null,
-): {
-	pendingError: { err: any; all: any[] } | null;
-	uncaughtRoot: Block | null;
-	uncaught: unknown;
-} {
-	let uncaughtRoot: Block | null = null;
-	let uncaught: unknown;
-	// Give the nearest ErrorBoundary / @try @catch a chance to handle the
-	// render error before letting it escape. If no boundary catches it (or
-	// the boundary rethrows), handleRenderError throws the unhandled error;
-	// surface it AFTER the other roots in this flush have committed, and
-	// tear down the failed root (React unmounts the root tree on uncaught
-	// render errors).
-	try {
-		handleRenderError(block, err);
-	} catch (unhandled) {
-		const transaction = block.idState.renderOwner?.transaction;
-		if (transaction != null) {
-			rollbackRootRender(transaction);
-			transaction.holders = null;
-		}
-		const reported =
-			PRESENTATION_HYDRATION_DRIVER &&
-			PRESENTATION_HYDRATION_DRIVER.isPresentationMiss(unhandled) &&
-			Object.prototype.hasOwnProperty.call(unhandled, 'failure')
-				? unhandled.failure
-				: unhandled;
-		if (!reportUncaughtError(block, reported)) {
-			if (pendingError === null) pendingError = { err: reported, all: [reported] };
-			else {
-				pendingError.all.push(reported);
-				pendingError.err =
-					typeof AggregateError === 'function'
-						? new AggregateError(pendingError.all, formatClientError(13))
-						: pendingError.all[0];
-			}
-		}
-		let root: Block = block;
-		while (root.parentBlock !== null) root = root.parentBlock;
-		if (root.kind === 'root' && !root.disposed) {
-			uncaughtRoot = root;
-			uncaught = unhandled;
-		}
-	}
-	return { pendingError, uncaughtRoot, uncaught };
 }
 
 export function flushDiscrete(): void {

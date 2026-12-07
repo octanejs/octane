@@ -1009,7 +1009,7 @@ export function journalForSlot(state: ForSlot, link?: boolean): ForSlotRecord | 
 			seen.delete(state);
 		},
 		record,
-		null,
+		state,
 	);
 	return link ? record : null;
 }
@@ -1110,10 +1110,15 @@ export function journalForListClear(state: ForSlot): void {
 		empty: state.emptyBlock,
 		entries: oldItems,
 	};
-	journalUndo(() => {
-		restoreForSlot(state, snapshot, null);
-		seen.delete(state);
-	});
+	TRANSITION_JOURNAL!.push(
+		JOURNAL_UNDO,
+		() => {
+			restoreForSlot(state, snapshot, null);
+			seen.delete(state);
+		},
+		null,
+		state,
+	);
 	state.items = new Map();
 	state.inOrder = true;
 }
