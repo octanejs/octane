@@ -118,6 +118,7 @@ import {
 	JOURNAL_RENDER,
 	JOURNAL_UNDO,
 	JOURNAL_INPUTS,
+	JOURNAL_OPS,
 	JOURNAL_FRONTIER_MOUNT,
 	JOURNAL_FRESH_SLOT,
 } from './commit.js';
@@ -922,6 +923,10 @@ function visibilityOwnerBlock(owner: ScheduledVisibilityOwner | null): Block | n
 	return owner.__kind === 'trySlotSlot' ? owner.tryBlock : owner.block;
 }
 
+function blockOverlaps(a: Block | null | undefined, b: Block): boolean {
+	return a != null && (a === b || blockIsAncestorOf(a, b) || blockIsAncestorOf(b, a));
+}
+
 function blockInForSlot(block: Block, stopAt: Block, slot: ForSlot): boolean {
 	for (let p: Block | null = block; p !== null && p !== stopAt; p = p.parentBlock) {
 		if (p.forSlot === slot) return true;
@@ -962,7 +967,30 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 						if (pb != null && (pb === root || blockIsAncestorOf(root, pb))) return true;
 					} else if (target.__kind === 'componentSlot' || target.__kind === 'branchSlot') {
 						const b = target.block as Block | null | undefined;
-						if (b != null && (b === root || blockIsAncestorOf(root, b))) return true;
+						const prev = log[i + 3];
+						if (
+							(b != null && (b === root || blockIsAncestorOf(root, b))) ||
+							(prev !== null &&
+								typeof prev === 'object' &&
+								'parentBlock' in prev &&
+								prev !== b &&
+								blockOverlaps(prev as Block, root))
+						)
+							return true;
+					} else if (target.__kind === 'trySlotSlot' || target.__kind === 'errorSlotSlot') {
+						const prev = log[i + 3];
+						if (
+							target.parentBlock === root ||
+							blockIsAncestorOf(root, target.parentBlock as Block) ||
+							blockOverlaps(target.block as Block | null | undefined, root) ||
+							(target.__kind === 'trySlotSlot' &&
+								blockOverlaps((target as TrySlot).tryBlock, root)) ||
+							(prev !== null &&
+								typeof prev === 'object' &&
+								'parentBlock' in prev &&
+								blockOverlaps(prev as Block, root))
+						)
+							return true;
 					} else {
 						return true;
 					}
@@ -978,16 +1006,48 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 				break;
 			}
 			case JOURNAL_BAG: {
-				if (
-					target !== null &&
-					typeof target === 'object' &&
-					'block' in target &&
-					target.block != null &&
-					'parentBlock' in target.block
-				) {
-					const b = target.block as Block;
+				const owner = log[i + 3];
+				if (owner !== null && typeof owner === 'object' && 'parentBlock' in owner) {
+					const b = owner as Block;
 					if (b === root || blockIsAncestorOf(root, b)) return true;
 					break;
+				}
+				if (target !== null && typeof target === 'object') {
+					if ('__kind' in target) {
+						const snap = log[i + 2];
+						if (target.__kind === 'trySlotSlot' || target.__kind === 'errorSlotSlot') {
+							if (
+								target.parentBlock === root ||
+								blockIsAncestorOf(root, target.parentBlock as Block) ||
+								blockOverlaps(target.block as Block | null | undefined, root) ||
+								(target.__kind === 'trySlotSlot' &&
+									blockOverlaps((target as TrySlot).tryBlock, root)) ||
+								(snap != null &&
+									(blockOverlaps(snap.block as Block | null | undefined, root) ||
+										blockOverlaps(snap.tryBlock as Block | null | undefined, root)))
+							)
+								return true;
+							break;
+						}
+						if (target.__kind === 'branchSlot' || target.__kind === 'componentSlot') {
+							const b = target.block as Block | null | undefined;
+							const prev = snap?.block as Block | null | undefined;
+							if (
+								(b != null && (b === root || blockIsAncestorOf(root, b))) ||
+								(prev != null &&
+									prev !== b &&
+									(prev === root || blockIsAncestorOf(root, prev) || blockIsAncestorOf(prev, root)))
+							)
+								return true;
+							break;
+						}
+						return true;
+					}
+					if ('block' in target && target.block != null && 'parentBlock' in target.block) {
+						const b = target.block as Block;
+						if (b === root || blockIsAncestorOf(root, b)) return true;
+						break;
+					}
 				}
 				return true;
 			}
@@ -1003,9 +1063,13 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 				}
 				return true;
 			}
+			case JOURNAL_OPS:
+				// Nested journal-window bookmark on the transaction; writes inside
+				// the window emit their own journal entries checked above.
+				break;
 			default:
-				// Conservatively reject JOURNAL_BAG, JOURNAL_EVENT_OWNER, JOURNAL_OPS,
-				// or any unattributed journal entry that could touch the bailed subtree.
+				// Conservatively reject JOURNAL_EVENT_OWNER or any unattributed journal
+				// entry that could touch the bailed subtree.
 				return true;
 		}
 	}

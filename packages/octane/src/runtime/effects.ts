@@ -444,7 +444,7 @@ export function nativeEffectPublicationCurrent(entry: PendingEffect, slot: Effec
 	// A skipped setup still belongs to the next render, even with an unchanged
 	// explicit dependency array or a memoized parent. Preserve any connected
 	// cleanup until that render decides whether the call site remains present.
-	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot);
+	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot, entry.scope.block);
 	slot.deps = undefined;
 	slot.active = slot.connectedFn !== null;
 	// The superseding render may have already drained before this old entry was

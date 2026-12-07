@@ -1259,7 +1259,7 @@ function finishEffectRender(scope: Scope): void {
 		if (effect.renderVersion === CURRENT_EFFECT_RENDER_VERSION) continue;
 		if (effect.phase === INSERTION) invalidateInsertionReplay(effect);
 		if (!effect.active) continue;
-		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect);
+		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect, scope.block);
 		// Reaching this call site again must recreate even when its authored deps
 		// are unchanged.
 		effect.deps = undefined;
@@ -1317,7 +1317,7 @@ export function enqueueEffect(
 		// revisit this render, even if the hidden DOM completed successfully.
 		invalidateRender(scope.block);
 		if (prev && !prev.active) {
-			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev);
+			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev, scope.block);
 			// A hidden re-reach supersedes teardown from an earlier completed
 			// hidden render. Advance the presence revision so its fn:null entry
 			// cannot clear the retained body needed by a bailed reveal.
@@ -1329,7 +1329,7 @@ export function enqueueEffect(
 	if (prev) {
 		const changed = depsChanged(prev.deps, deps, true);
 		if (prev.active && !changed) return;
-		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev);
+		if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(prev, scope.block);
 		let reactivated = false;
 		if (!prev.active) {
 			prev.active = true;
@@ -2697,7 +2697,7 @@ export function reconnectBailedEffects(block: Block): void {
 			// Its insertion effect has not committed, so replay the retained body at
 			// this bail position; a real rerender would have queued a fresher body.
 			const last = replay[replay.length - 1];
-			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect);
+			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect, scope.block);
 			effect.active = last.fn !== null;
 			effect.deps = last.fn === null ? undefined : last.args;
 			const revision = ++effect.revision;

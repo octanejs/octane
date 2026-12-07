@@ -221,9 +221,10 @@ export interface Scope {
 // A compiled body normally owns the only region in its Scope. Context Providers
 // and loaded/lazy bodies can run a second body in that same Scope, so their
 // per-body caches live in a lazily allocated overflow Map instead of aliasing.
-// The fixed record keeps all four fields in-object with one stable V8 map.
+// The fixed record keeps all five fields in-object with one stable V8 map.
 export type CompilerMemoRegion = {
 	bodyId: number;
+	block: Block;
 	auto: any[] | undefined;
 	hooks: any[] | undefined;
 	overflow: Map<number, CompilerMemoRegion> | null;
