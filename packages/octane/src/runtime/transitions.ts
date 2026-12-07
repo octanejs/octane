@@ -950,10 +950,7 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 			}
 			case JOURNAL_PROP: {
 				if (target === null || typeof target !== 'object') return true;
-				if ('parentBlock' in target) {
-					const b = target as Block;
-					if (b === root || blockIsAncestorOf(root, b)) return true;
-				} else if ('__kind' in target) {
+				if ('__kind' in target) {
 					if (target.__kind === 'forBlockSlot') {
 						if (blockInForSlot(root, subtree, target as ForSlot)) return true;
 					} else if (target.__kind === 'childSlot') {
@@ -969,6 +966,9 @@ function logTouchesSubtree(log: any[] | null, root: Block, subtree: Block): bool
 					} else {
 						return true;
 					}
+				} else if ('parentBlock' in target) {
+					const b = target as Block;
+					if (b === root || blockIsAncestorOf(root, b)) return true;
 				} else if ('block' in target && target.block != null && 'parentBlock' in target.block) {
 					const b = target.block as Block;
 					if (b === root || blockIsAncestorOf(root, b)) return true;
