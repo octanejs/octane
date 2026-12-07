@@ -531,11 +531,18 @@ dependency that shows every edit at once is not built in.
   each write has an output schema and its shape, and each feed's event schema
   shape. The first build served sets the owner's;
   a tab of another build is refused and carries on as a local store.
-- Tabs and owners check on each other every 5 seconds; three silent intervals
-  mean gone. A tab whose owner is gone fences its reads, reopens the worker,
-  asks the new owner every read the old one never answered, and rejects writes
-  that were in flight as uncertain, never resending them. An owner drops a
-  silent tab's feed subscriptions; its writes keep going.
+- Tabs and owners check on each other every 5 seconds. After three unanswered
+  pings, a tab fences its reads, reopens the worker and asks the new owner
+  for each unanswered read. The tab rejects unanswered writes sent to the
+  old owner as uncertain and never resends them. Writes still queued in the
+  tab can go to the new owner.
+- After three silent intervals, the owner drops the tab's feed subscriptions
+  and stops sending it replies. Pending reads and writes keep going. An
+  unfinished read can stay open at the owner indefinitely. If the tab resumes
+  before a request finishes, it can still receive the reply. If the request
+  finishes while the tab is silent, the tab can miss the reply and keep
+  waiting even after it resumes. A missed write reply can also block later
+  edits to the same record in that tab.
 - While a replica is fenced, `prefetch` waits for the fence to lift, so a
   suspended reader shows the confirmed value rather than none.
 - The owner protocol version (5) is part of the worker's name, so tabs on
