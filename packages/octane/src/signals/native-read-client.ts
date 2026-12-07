@@ -2,9 +2,10 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import type { Block, Scope } from '../runtime.js';
 import {
-	NATIVE_ADOPTION_ENABLED,
+	NATIVE_READ_REBASE_USED,
 	SIGNAL_PENDING_USED,
 	SIGNAL_WATCHED_USED,
+	nativeReadRebaseEntry,
 } from './signal-flags.js';
 import {
 	attachNativeReadWitnesses,
@@ -112,7 +113,7 @@ interface Consumer {
 }
 
 /** Lets a release find the consumer behind a subscription (rebaseNativeRead). */
-const CONSUMER: unique symbol = Symbol();
+const CONSUMER: unique symbol = /* @__PURE__ */ Symbol();
 type ConsumerNotify = NativeTransitionNotify & { [CONSUMER]?: Consumer };
 
 interface Candidate extends NativeReadWitness {
@@ -189,7 +190,7 @@ function unlink(consumer: Consumer, candidate: Candidate): void {
  * successor, as if the render had read it live, and is not rendered again. A
  * pending attempt that shares the lease revalidates and renders instead.
  */
-export function rebaseNativeRead(notify: () => void, release: NativeReadRelease): boolean {
+function rebaseNativeReadImpl(notify: () => void, release: NativeReadRelease): boolean {
 	const consumer = (notify as ConsumerNotify)[CONSUMER];
 	if (consumer === undefined) return false;
 	const { historical } = release;
@@ -227,6 +228,9 @@ export function rebaseNativeRead(notify: () => void, release: NativeReadRelease)
 	subscription.dispose();
 	return true;
 }
+
+export const rebaseNativeRead: (notify: () => void, release: NativeReadRelease) => boolean =
+	/* @__PURE__ */ nativeReadRebaseEntry(rebaseNativeReadImpl);
 
 interface PublicationOwner {
 	generation: number;
@@ -380,9 +384,9 @@ export function createNativeReadDriver(host: NativeReadHost) {
 			};
 			consumers.set(scope, consumer);
 			const owned = consumer;
-			if (NATIVE_ADOPTION_ENABLED || SIGNAL_PENDING_USED) {
+			if (NATIVE_READ_REBASE_USED || SIGNAL_PENDING_USED) {
 				const notify = owned.notify as ConsumerNotify;
-				if (NATIVE_ADOPTION_ENABLED) notify[CONSUMER] = owned;
+				if (NATIVE_READ_REBASE_USED) notify[CONSUMER] = owned;
 				// A transition that writes what this consumer reads renders its Block.
 				if (SIGNAL_PENDING_USED) notify[NATIVE_TRANSITION_CONSUMER] = block;
 			}

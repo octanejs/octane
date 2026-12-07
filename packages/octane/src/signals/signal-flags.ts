@@ -67,3 +67,9 @@ export let BINDING_HANDOFF_EVENTS_USED = false;
 export function markBindingHandoffEventsUsed(): void {
 	BINDING_HANDOFF_EVENTS_USED = true;
 }
+
+export let NATIVE_READ_REBASE_USED = false;
+export function nativeReadRebaseEntry<T>(entry: T): T {
+	NATIVE_READ_REBASE_USED = true;
+	return entry;
+}
