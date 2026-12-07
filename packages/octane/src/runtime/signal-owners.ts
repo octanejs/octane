@@ -22,6 +22,9 @@ import {
 	COMMIT_WORK,
 	SIGNAL_BINDINGS_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
+	FOR_SLOTS_USED,
+	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED,
+	markStructuralSignalInstanceKeyUsed,
 	SIGNAL_RETRY_OWNERS_RETAINED,
 	markSignalRetryOwnersRetained,
 } from '../capability-flags.js';
@@ -596,6 +599,7 @@ function resolveSignalInstanceKey(scope: Scope): string | undefined {
 	if (!signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
 	const resolved = scope.signalInstanceResolved;
 	if (resolved !== undefined) return resolved;
+	if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) return undefined;
 	const parent = scope.signalInstanceParent;
 	if (parent === null) return undefined;
 	const key = structuralSignalInstanceKey(
@@ -608,6 +612,12 @@ function resolveSignalInstanceKey(scope: Scope): string | undefined {
 	return key;
 }
 
+/** Stamp a pre-resolved root instance key without activating structural key walks. */
+export function stampRootSignalInstanceKey(scope: Scope): void {
+	if (!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
+	scope.signalInstanceResolved = rootSignalInstanceKey(scope.block.idState);
+}
+
 /** Last-writer-wins stamp matching the recipe/resolved union the key carries. */
 export function stampSignalInstanceKey(scope: Scope, key: SignalInstanceKey): void {
 	if (!SIGNAL_BINDINGS_ENABLED && !signalDocumentEnabled && !ROOT_SIGNAL_OPTIONS) return;
@@ -615,6 +625,7 @@ export function stampSignalInstanceKey(scope: Scope, key: SignalInstanceKey): vo
 		scope.signalInstanceResolved = key;
 		return;
 	}
+	if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) markStructuralSignalInstanceKeyUsed();
 	// A renderer adds no key segment: it carries its parent's identity, and
 	// stays unstamped below an unstamped parent so keys walk on through it.
 	const parent = key.parentScope;
@@ -688,6 +699,7 @@ export function stampSignalInstance(
 	invocationSite: string | undefined,
 ): void {
 	if (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled) {
+		if (!STRUCTURAL_SIGNAL_INSTANCE_KEY_USED) markStructuralSignalInstanceKeyUsed();
 		// Blocks the body creates (arms, rows, value slots) hang off its DOM
 		// stand-in, not the scope. Their key walks resolve this level through
 		// the stand-in, so it carries the same recipe.
@@ -765,7 +777,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		}
 		if (owner === undefined || owner.documentOwner !== documentOwner) {
 			const instanceKey = resolveSignalInstanceKey(scope);
-			const signalSite = scope.block.forSlot?.signalSite;
+			const signalSite = FOR_SLOTS_USED ? scope.block.forSlot?.signalSite : undefined;
 			const identity: {
 				scopeKey: string;
 				documentOwner: SignalOwner;
@@ -778,7 +790,7 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 				instanceOwner: scope as object,
 				instanceKey:
 					instanceKey ??
-					(signalSite !== undefined
+					(FOR_SLOTS_USED && signalSite !== undefined
 						? structuralSignalInstanceKey(scope, signalSite, undefined, false)
 						: rootSignalInstanceKey(ids)),
 			};

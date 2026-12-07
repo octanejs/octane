@@ -25,6 +25,10 @@ import type { ResourceBinding } from './requests.js';
  */
 export interface GraphBridge {
 	ScopedNode: typeof import('./graph.js').ScopedNode;
+	getNodeState<T>(node: ScopedNode<T>): NodeState<T> | undefined;
+	setNodeState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void;
+	getNodeLastState<T>(node: ScopedNode<T>): NodeState<T> | undefined;
+	setNodeLastState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void;
 	unlink: SignalGraph['unlink'];
 	propagateWritable(subs: NonNullable<ScopedNode['subs']>): void;
 	propagate: SignalGraph['propagate'] | undefined;

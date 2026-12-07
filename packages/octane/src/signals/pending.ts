@@ -240,9 +240,9 @@ function fork(slot: PendingSlot): ScopedNode {
 		throw new CandidateUnsupportedError(formatClientError(364));
 	const shadow = new graph.ScopedNode(owner, node.key, node.kind);
 	setPending(shadow, slot);
-	shadow.state = node.state;
+	graph.setNodeState(shadow, graph.getNodeState(node));
 	shadow.last = node.last;
-	shadow.lastState = node.lastState;
+	graph.setNodeLastState(shadow, graph.getNodeLastState(node));
 	shadow.hasLast = node.hasLast;
 	slot.shadow = shadow;
 	if (pendingForkDerived) {
@@ -516,7 +516,7 @@ interface Install {
 function installable(slot: PendingSlot): Install | undefined {
 	const { node, shadow } = slot;
 	if (shadow === undefined || node.owner.retired) return undefined;
-	const state = shadow.state;
+	const state = graph.getNodeState(shadow);
 	if (state === undefined) return undefined;
 	if (node.kind === 'signal') return { slot, state, receipt: undefined };
 	// Install only a result the batch read and whose inputs are still current.
@@ -666,7 +666,8 @@ function afterDerivedCommit(node: ScopedNode, shadow: ScopedNode, state: NodeSta
 		graph.ScopedNode.warmCold(node).wakeup = wakeup;
 		wakeup.node = node;
 	}
-	if (node.lastState?.owners !== shadow.lastState?.owners) graph.releaseRetainedOwners?.(node);
+	if (graph.getNodeLastState(node)?.owners !== graph.getNodeLastState(shadow)?.owners)
+		graph.releaseRetainedOwners?.(node);
 }
 
 function propagateDerived(changed: readonly ScopedNode[]): void {
@@ -711,7 +712,8 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 		for (const slot of slots) {
 			if (slot.dead) continue;
 			const { node, shadow } = slot;
-			const state = shadow === undefined || node.owner.retired ? undefined : shadow.state;
+			const state =
+				shadow === undefined || node.owner.retired ? undefined : graph.getNodeState(shadow);
 			if (state === undefined) dropped.push(slot);
 			else installs.push({ slot, state, receipt: undefined });
 		}
@@ -733,17 +735,20 @@ function promoteSlots(slots: readonly PendingSlot[]): void {
 		const { slot, state } = install;
 		const { node, shadow } = slot as { node: ScopedNode; shadow: ScopedNode };
 		if (pendingBeforeCommit) pendingBeforeCommit(install, releases);
-		const { last, lastState, hasLast } = shadow;
+		const { last, hasLast } = shadow;
+		const lastState = graph.getNodeLastState(shadow);
+		const nodeState = graph.getNodeState(node);
+		const nodeLastState = graph.getNodeLastState(node);
 		const currentChanged =
-			node.state?.snapshot !== state.snapshot || !graph.sameState(node.state, state);
+			nodeState?.snapshot !== state.snapshot || !graph.sameState(nodeState, state);
 		const retainedChanged =
 			node.hasLast !== hasLast ||
 			!Object.is(node.last, last) ||
-			(lastState ? !graph.sameState(node.lastState, lastState) : node.lastState !== undefined);
+			(lastState ? !graph.sameState(nodeLastState, lastState) : nodeLastState !== undefined);
 		if (currentChanged) graph.commitState(node, state);
 		if (pendingAfterCommit) pendingAfterCommit(node, shadow, state);
 		node.last = last;
-		node.lastState = lastState;
+		graph.setNodeLastState(node, lastState);
 		node.hasLast = hasLast;
 		if (pendingAfterCommit && state.snapshot.status !== 'ready') graph.retainOwners?.(node);
 		// An unchanged error/idle snapshot can still expose a new latest

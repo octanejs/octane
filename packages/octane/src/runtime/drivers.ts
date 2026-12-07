@@ -25,6 +25,7 @@ import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
 } from '../signals/read-protocol.js';
+import { NATIVE_PRODUCER_PUBLICATION_USED } from '../signals/signal-flags.js';
 import { signalOwnerUse } from '../signals/owner-context.js';
 import { enableSignalDocument } from '../signals/document-owner.js';
 import type { VtScopeDriver, VtCallbackDriver, VtRelayDriver } from './view-transition.js';
@@ -335,6 +336,7 @@ export function setAbortedUnmountRoot(root: Scope | null): void {
 // these declarations sit here, away from their features. Read every optional
 // driver in this module that way, NATIVE_READ_DRIVER included.
 export let TRANSITION_TASK_DRIVER: TransitionTaskDriver | null = null;
+export let TRANSITION_TASK_FACTORY: (() => TransitionTaskDriver | null) | null = null;
 export let TRANSITION_ROOT_DRIVER: TransitionRootDriver | null = null;
 export let SCHEDULED_VISIBILITY_DRIVER: ScheduledVisibilityDriver | null = null;
 // Time-slicing state for transition host tasks. Only transitions.ts writes
@@ -819,19 +821,27 @@ export function ensureNativeReadWitnesses(): NativeReadWitnessController {
 	return (NATIVE_READ_WITNESSES ??= attachClientNativeReadWitnesses(ensureNativeReadDriver()));
 }
 
+export function setTransitionTaskDriver(driver: TransitionTaskDriver | null): void {
+	if (driver !== null) TRANSITION_TASK_DRIVER = driver;
+}
+
 export function ensureNativeReadDriver(): NativeReadDriver {
 	if (NATIVE_READ_DRIVER) return NATIVE_READ_DRIVER;
 	// A render whose native reads changed before its commit is dropped.
 	installRootRollback();
 	installCapture();
-	// Native producers share the landed host-task queue without installing
-	// the transition root or offscreen-rendering capabilities.
-	TRANSITION_TASK_DRIVER ??= {
-		queue: queueTransitionBlock,
-		adopt: adoptTransitionQueue,
-		upgrade: upgradeTransitionBlock,
-	};
 	registerSignalDeclarationStage(currentSignalDeclarationStage);
+	// Installed through this factory so signal-free esbuild bundles never pull
+	// transition-task helpers from scheduleNativeRead, while writable-only Vite
+	// bundles fold NATIVE_PRODUCER_PUBLICATION_USED to false.
+	TRANSITION_TASK_FACTORY ??= () =>
+		NATIVE_PRODUCER_PUBLICATION_USED
+			? {
+					queue: queueTransitionBlock,
+					adopt: adoptTransitionQueue,
+					upgrade: upgradeTransitionBlock,
+				}
+			: null;
 	// Installed through this factory so signal-free esbuild bundles never pull
 	// publication or deferred-ref helpers from acceptNativeCapture/drainRefAttaches.
 	NATIVE_READ_PUBLICATIONS_FACTORY ??= () =>

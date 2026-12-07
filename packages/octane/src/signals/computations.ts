@@ -7,6 +7,7 @@ import {
 	createDeclarationView,
 	derivedValueState,
 	errorState,
+	getNodeState,
 	invalidateNode,
 	linkReads,
 	pendingState,
@@ -20,6 +21,7 @@ import {
 	readyState,
 	releaseDeclarationView,
 	setNodeInvalidateAttempt,
+	setNodeState,
 	signalBatch,
 	subscribeNode,
 	untrack,
@@ -325,9 +327,8 @@ export class DerivedBinding<T> extends RedeclarableBinding<DerivedCompute<T>> {
 	private evaluate(): NodeState<T> {
 		if (this.owner.readBarrier !== undefined) {
 			this.frozen = true;
-			return this.node.state?.snapshot.status === 'ready'
-				? this.node.state
-				: pendingState(this.owner.readBarrier);
+			const state = getNodeState(this.node);
+			return state?.snapshot.status === 'ready' ? state : pendingState(this.owner.readBarrier);
 		}
 		this.stop(this.current);
 		this.current = undefined;
@@ -484,7 +485,7 @@ export class DerivedBinding<T> extends RedeclarableBinding<DerivedCompute<T>> {
 				binding.fail(current, new Error(formatClientError(115)));
 				return;
 			}
-			const snapshot = binding.node.state?.snapshot;
+			const snapshot = getNodeState(binding.node)?.snapshot;
 			if (snapshot?.status === 'ready') {
 				binding.accept(
 					current,
@@ -521,7 +522,7 @@ export class DerivedBinding<T> extends RedeclarableBinding<DerivedCompute<T>> {
 				current.dependencies.size ? current.dependencies.keys() : undefined,
 			);
 		}
-		const previousOwners = this.node.state?.owners;
+		const previousOwners = getNodeState(this.node)?.owners;
 		if (previousOwners) for (const owner of previousOwners) current.owners!.add(owner);
 		const published = current.owners!.size ? { ...state, owners: current.owners! } : state;
 		publishNativeProducer(() => publishNode(this.node, published));
@@ -597,8 +598,8 @@ export class DerivedBinding<T> extends RedeclarableBinding<DerivedCompute<T>> {
 		this.current = undefined;
 		setNodeInvalidateAttempt(this.node, undefined);
 		// Retire the old waiting promise before cancellation can wake a reader.
-		if (this.node.state?.snapshot.status !== 'ready') {
-			this.node.state = pendingState(this.owner.readBarrier!);
+		if (getNodeState(this.node)?.snapshot.status !== 'ready') {
+			setNodeState(this.node, pendingState(this.owner.readBarrier!));
 		}
 		this.stop(current);
 		return true;

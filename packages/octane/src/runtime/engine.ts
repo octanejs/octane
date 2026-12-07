@@ -72,6 +72,7 @@ import {
 	nativeBatchHooks,
 	runNativeBatch,
 } from '../signals/read-protocol.js';
+import { NATIVE_PRODUCER_PUBLICATION_USED } from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
 import {
 	type NativeAdoptionState,
@@ -115,6 +116,8 @@ import {
 	installCapture,
 	drainRefAttaches,
 	TRANSITION_TASK_DRIVER,
+	TRANSITION_TASK_FACTORY,
+	setTransitionTaskDriver,
 	TRANSITION_ROOT_DRIVER,
 	SCHEDULED_VISIBILITY_DRIVER,
 	HOSTED_REF_DRIVER,
@@ -511,16 +514,18 @@ export function scheduleNativeRead(target: Block): void {
 		// flush. Like an update from a layout effect, it spends the flush's
 		// nested-update budget, so a render whose acceptance changes what it reads
 		// fails with the depth error instead of rendering again without end.
-		scheduleRender(
-			target,
-			inFlush,
-			false,
-			nativeProducerPublication &&
+		const producer = NATIVE_PRODUCER_PUBLICATION_USED
+			? nativeProducerPublication &&
 				!inFlush &&
 				!inCommitCallback() &&
 				_dispatchDepth === 0 &&
-				RENDERER_DISCRETE_EVENT_DEPTH === 0,
-		);
+				RENDERER_DISCRETE_EVENT_DEPTH === 0
+			: false;
+		// Native producers share the landed host-task queue without installing
+		// the transition root or offscreen-rendering capabilities.
+		if (producer && !TRANSITION_TASK_DRIVER && TRANSITION_TASK_FACTORY)
+			setTransitionTaskDriver(TRANSITION_TASK_FACTORY());
+		scheduleRender(target, inFlush, false, producer);
 	} finally {
 		if (retainPriority) TRANSITION_DEPTH--;
 	}

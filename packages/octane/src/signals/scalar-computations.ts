@@ -6,6 +6,7 @@ import {
 	derivedResult,
 	equalComputedValue,
 	errorState,
+	getNodeState,
 	invalidateNode,
 	linkReads,
 	pendingState,
@@ -70,9 +71,8 @@ class ScalarBinding<T>
 		node.compute = (target) => {
 			if (owner.readBarrier !== undefined) {
 				this.frozen = true;
-				return target.state?.snapshot.status === 'ready'
-					? target.state
-					: pendingState(owner.readBarrier);
+				const state = getNodeState(target);
+				return state?.snapshot.status === 'ready' ? state : pendingState(owner.readBarrier);
 			}
 			let result: T;
 			const seeded = this.seeded;

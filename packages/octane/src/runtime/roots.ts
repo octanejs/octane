@@ -96,7 +96,7 @@ import {
 	ACTIVITY_SLOTS_USED,
 } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
-import { rootSignalInstanceKey, stampSignalInstanceKey, renderBlock } from './signal-owners.js';
+import { stampRootSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {
 	ownNativeAdoption,
 	scheduled,
@@ -1353,7 +1353,7 @@ export function createIndependentHydrateActivator(
 			// This frame stands in for the server's Hydrate instance, whose children
 			// render directly under the island's `[prefix, 'root']` signal identity.
 			// Resolve it to that root key so it contributes no invocation segment.
-			stampSignalInstanceKey(scope, rootSignalInstanceKey(scope.block.idState));
+			stampRootSignalInstanceKey(scope);
 			hydrateBoundaryRange(scope, 0, scope.block.parentNode, content, null, scope.block.endMarker);
 		};
 		const adapter: ComponentBody = (_props, scope) => {
