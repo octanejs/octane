@@ -58,7 +58,10 @@ function forkResource<T>(this: ResourceBinding<T>, target: ScopedNode<T>): Candi
 					snapshot.status !== 'pending' &&
 					(entry.request.definition.kind !== 'stream' || snapshot.status !== 'ready')
 				)
-					return { status: 'pending', waiting: target.state?.waiting ?? attempt.settled };
+					return {
+						status: 'pending',
+						waiting: bridge.getNodeState(target)?.waiting ?? attempt.settled,
+					};
 				if (!(
 					(snapshot.status === 'ready' &&
 						(snapshot.complete || entry.request.definition.kind === 'stream')) ||
@@ -66,10 +69,10 @@ function forkResource<T>(this: ResourceBinding<T>, target: ScopedNode<T>): Candi
 					(snapshot.status === 'pending' && attempt)
 				))
 					return { status: 'invalid' };
-			} else if (target.state?.snapshot.status !== 'idle') {
+			} else if (bridge.getNodeState(target)?.snapshot.status !== 'idle') {
 				// Only an explicit skip has no selection. A description failure
 				// is not a completed request and cannot grant publication authority.
-				const state = target.state;
+				const state = bridge.getNodeState(target);
 				if (state?.snapshot.status === 'error')
 					return { status: 'error', error: state.snapshot.error };
 				if (state?.waiting) return { status: 'pending', waiting: state.waiting };
@@ -87,7 +90,7 @@ function forkResource<T>(this: ResourceBinding<T>, target: ScopedNode<T>): Candi
 						fork.selected === entry &&
 						(entry
 							? entry.state === state && entry.attempt === attempt && entry.consumers.has(fork)
-							: target.state?.snapshot.status === 'idle'),
+							: bridge.getNodeState(target)?.snapshot.status === 'idle'),
 					publish: () => {
 						const previous = this.selected;
 						const resolve = this.resolvePending;
@@ -136,7 +139,7 @@ function forkDerived<T>(
 		},
 		dependencies: () => fork.current?.dependencies.keys() ?? [],
 		prepare: () => {
-			const state = target.state;
+			const state = bridge.getNodeState(target);
 			const current = fork.current;
 			// A caught error is an authoritative presentation, just like a ready
 			// value. A presented pending result needs a live attempt or graph wakeup.
@@ -163,7 +166,7 @@ function forkDerived<T>(
 						fork.compute === preparedCompute &&
 						this.current === previous &&
 						fork.current === current &&
-						target.state === state &&
+						bridge.getNodeState(target) === state &&
 						(!current || (current.binding === fork && fork.validDependencies(current))),
 					publish: () => {
 						// Transfer producer authority without aborting the old attempt or

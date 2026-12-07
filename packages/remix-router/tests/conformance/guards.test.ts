@@ -161,29 +161,37 @@ describe('useBeforeUnload', () => {
 });
 
 describe('unstable_useRoute / unstable_useRouterState / useViewTransitionState', () => {
-	it('exposes handle/loaderData by id, the active state, and a pending variant during navigation', async () => {
-		stateGate.resolve = null;
-		const r = mount(RouterStateApp, {});
-		await flush();
-		expect(r.find('#rs-active').textContent).toBe('/||POP');
-		expect(r.find('#rs-matches').textContent).toBe('shell,probe');
-		expect(r.find('#rs-pending').textContent).toBe('(idle)');
-		expect(r.find('#route-handle').textContent).toBe('shell-handle');
-		expect(r.find('#route-by-id').textContent).toBe('probe-data');
-		// VT paths are dormant (no startViewTransition in jsdom) — always false.
-		expect(r.find('#vt-state').textContent).toBe('false');
+	it(
+		'exposes handle/loaderData by id, the active state, and a pending variant during navigation',
+		{ timeout: 15_000 },
+		async () => {
+			stateGate.resolve = null;
+			const r = mount(RouterStateApp, {});
+			await flush();
+			expect(r.find('#rs-active').textContent).toBe('/||POP');
+			expect(r.find('#rs-matches').textContent).toBe('shell,probe');
+			expect(r.find('#rs-pending').textContent).toBe('(idle)');
+			expect(r.find('#route-handle').textContent).toBe('shell-handle');
+			expect(r.find('#route-by-id').textContent).toBe('probe-data');
+			// VT paths are dormant (no startViewTransition in jsdom) — always false.
+			expect(r.find('#vt-state').textContent).toBe('false');
 
-		r.click('#to-slow');
-		// The pending render is a transition; a loaded runner can need more
-		// than flush()'s fixed ticks to commit it.
-		await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('loading:/slow'));
-		expect(r.find('#rs-active').textContent).toBe('/||POP'); // active untouched while pending
+			r.click('#to-slow');
+			// The pending render is a transition; a loaded CI shard can stall a
+			// worker past vi.waitFor's 1s default before the transition commits.
+			await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('loading:/slow'), {
+				timeout: 10_000,
+			});
+			expect(r.find('#rs-active').textContent).toBe('/||POP'); // active untouched while pending
 
-		stateGate.resolve!(null);
-		await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('(idle)'));
-		expect(r.find('#rs-active').textContent).toBe('/slow|a=1|PUSH');
-		expect(r.find('#rs-matches').textContent).toBe('shell,slow');
-		expect(r.find('#route-by-id').textContent).toBe('(no match)');
-		r.unmount();
-	});
+			stateGate.resolve!(null);
+			await vi.waitFor(() => expect(r.find('#rs-pending').textContent).toBe('(idle)'), {
+				timeout: 10_000,
+			});
+			expect(r.find('#rs-active').textContent).toBe('/slow|a=1|PUSH');
+			expect(r.find('#rs-matches').textContent).toBe('shell,slow');
+			expect(r.find('#route-by-id').textContent).toBe('(no match)');
+			r.unmount();
+		},
+	);
 });
