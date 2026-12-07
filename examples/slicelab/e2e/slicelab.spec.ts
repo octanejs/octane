@@ -41,11 +41,15 @@ test('compares blocking updates, preemptive time-slicing, and paused-work reuse 
 	await expect(page.getByTestId('compare-all-btn')).toBeEnabled({ timeout: 15_000 });
 
 	const parseRow = async (mode: string) => {
-		const cells = await page.getByTestId(`ledger-row-${mode}`).locator('td').allTextContents();
+		const row = page.getByTestId(`ledger-row-${mode}`);
+		const complete = (await row.getAttribute('data-complete')) === 'true';
+		const cells = await row.locator('td').allTextContents();
 		return {
+			complete,
 			renders: Number(cells[3]),
 			wasted: Number(cells[4]),
 			maxFrameGapMs: Number.parseFloat(cells[5]!),
+			maxKeyWaitMs: Number.parseFloat(cells[6]!),
 		};
 	};
 
@@ -53,18 +57,24 @@ test('compares blocking updates, preemptive time-slicing, and paused-work reuse 
 	const preempt = await parseRow('preempt');
 	const reuse = await parseRow('reuse');
 
-	// Blocking stalls the main thread for the full synchronous render (80 ms work).
+	// Blocking stalls the main thread for the full synchronous render (80 ms work),
+	// delaying the pre-armed keystroke timer past 50 ms.
+	expect(blocking.complete).toBe(true);
 	expect(blocking.maxFrameGapMs).toBeGreaterThan(60);
+	expect(blocking.maxKeyWaitMs).toBeGreaterThan(50);
 	expect(blocking.renders).toBe(40);
 
-	// Preempt-only keeps typing responsive, but restarts paused rows on urgent input.
+	// Preempt-only keeps typing responsive with a complete 6-key run, but restarts paused rows.
+	expect(preempt.complete).toBe(true);
 	expect(preempt.wasted).toBeGreaterThan(0);
 	expect(preempt.renders).toBeGreaterThan(40);
 
-	// Octane time-slicing + work reuse renders every row once (0 wasted) without blocking.
+	// Octane time-slicing + work reuse renders every row once (0 wasted) with a complete 6-key run.
+	expect(reuse.complete).toBe(true);
 	expect(reuse.renders).toBe(40);
 	expect(reuse.wasted).toBe(0);
 	expect(reuse.maxFrameGapMs).toBeLessThan(blocking.maxFrameGapMs);
+	expect(reuse.maxKeyWaitMs).toBeLessThan(blocking.maxKeyWaitMs);
 	await expect(page.getByTestId('composer-echo')).toHaveText('octane');
 });
 
@@ -81,8 +91,10 @@ test('reuses sliced Suspense hidden-reveal work across urgent typing in the sibl
 
 	await page.getByTestId('mode-preempt').click();
 	await page.getByTestId('suspense-burst-btn').click();
-	await expect(page.getByTestId('ledger-row-preempt')).toBeVisible({ timeout: 15_000 });
-	const preemptCells = await page.getByTestId('ledger-row-preempt').locator('td').allTextContents();
+	const preemptRow = page.getByTestId('ledger-row-preempt');
+	await expect(preemptRow).toBeVisible({ timeout: 15_000 });
+	await expect(preemptRow).toHaveAttribute('data-complete', 'true');
+	const preemptCells = await preemptRow.locator('td').allTextContents();
 	expect(preemptCells[0]).toBe('suspense');
 	expect(Number(preemptCells[3])).toBeGreaterThan(40);
 	expect(Number(preemptCells[4])).toBeGreaterThan(0);
@@ -97,10 +109,12 @@ test('reuses sliced Suspense hidden-reveal work across urgent typing in the sibl
 
 	await page.getByTestId('mode-reuse').click();
 	await page.getByTestId('suspense-burst-btn').click();
-	await expect(page.getByTestId('ledger-row-reuse')).toBeVisible({ timeout: 15_000 });
+	const reuseRow = page.getByTestId('ledger-row-reuse');
+	await expect(reuseRow).toBeVisible({ timeout: 15_000 });
+	await expect(reuseRow).toHaveAttribute('data-complete', 'true');
 	await expect(page.getByTestId('suspense-rows').locator('li')).toHaveCount(40);
 
-	const cells = await page.getByTestId('ledger-row-reuse').locator('td').allTextContents();
+	const cells = await reuseRow.locator('td').allTextContents();
 	expect(cells[0]).toBe('suspense');
 	expect(Number(cells[3])).toBe(40);
 	expect(Number(cells[4])).toBe(0);

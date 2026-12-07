@@ -18,7 +18,8 @@ import {
 	createRunTelemetry,
 	finishTelemetryRun,
 	recordFrameGap,
-	recordInputLag,
+	recordHandlerRaf,
+	recordKeyWait,
 	recordRowRender,
 	wastedRenderCount,
 	type BurstResult,
@@ -74,7 +75,7 @@ function DraftComposerBase(props: ComposerProps) @{
 					props.onFirstInput();
 				}
 				requestAnimationFrame(() => {
-					recordInputLag(props.telemetry, performance.now() - started);
+					recordHandlerRaf(props.telemetry, performance.now() - started);
 				});
 			}}
 		/>
@@ -561,7 +562,8 @@ export function App() @{
 	const metricRendersRef = useRef<HTMLSpanElement | null>(null);
 	const metricWastedRef = useRef<HTMLSpanElement | null>(null);
 	const metricFrameGapRef = useRef<HTMLSpanElement | null>(null);
-	const metricInputLagRef = useRef<HTMLSpanElement | null>(null);
+	const metricKeyWaitRef = useRef<HTMLSpanElement | null>(null);
+	const metricHandlerRafRef = useRef<HTMLSpanElement | null>(null);
 	const metricCompleteRef = useRef<HTMLSpanElement | null>(null);
 
 	const paintMetrics = () => {
@@ -579,10 +581,23 @@ export function App() @{
 			metricFrameGapRef.current.dataset.tone =
 				t.maxFrameGapMs <= 28 ? 'good' : t.maxFrameGapMs <= 60 ? 'warn' : 'bad';
 		}
-		if (metricInputLagRef.current) {
-			const lag = t.maxInputLagMs > 0 ? t.maxInputLagMs : t.lastInputLagMs;
-			metricInputLagRef.current.textContent = `${lag.toFixed(1)} ms`;
-			metricInputLagRef.current.dataset.tone = lag <= 24 ? 'good' : lag <= 60 ? 'warn' : 'bad';
+		if (metricKeyWaitRef.current) {
+			if (t.expectedKeys === 0) {
+				metricKeyWaitRef.current.textContent = '—';
+				delete metricKeyWaitRef.current.dataset.tone;
+			} else if (t.measuredKeys < t.expectedKeys && !t.active) {
+				metricKeyWaitRef.current.textContent = `incomplete (${t.measuredKeys}/${t.expectedKeys})`;
+				metricKeyWaitRef.current.dataset.tone = 'warn';
+			} else {
+				metricKeyWaitRef.current.textContent = `${t.maxKeyWaitMs.toFixed(1)} ms`;
+				metricKeyWaitRef.current.dataset.tone =
+					t.maxKeyWaitMs <= 28 ? 'good' : t.maxKeyWaitMs <= 50 ? 'warn' : 'bad';
+			}
+		}
+		if (metricHandlerRafRef.current) {
+			metricHandlerRafRef.current.textContent = `${t.lastHandlerRafMs.toFixed(1)} ms`;
+			metricHandlerRafRef.current.dataset.tone =
+				t.lastHandlerRafMs <= 24 ? 'good' : t.lastHandlerRafMs <= 60 ? 'warn' : 'bad';
 		}
 		if (metricCompleteRef.current) {
 			metricCompleteRef.current.textContent = t.active
@@ -655,25 +670,62 @@ export function App() @{
 		}
 		await new Promise((r) => setTimeout(r, 20));
 
+		// Arm the first key timer BEFORE triggering the heavy update so any synchronous
+		// main-thread block is captured in scheduled-time -> rAF wait.
+		const phrase = 'octane';
+		const expectedKeys = phrase.length;
+		const initialDelay = targetScenario === 'suspense' ? 52 : 8;
+		const spacingMs = 18;
+		const t = telemetryRef.current;
+		let maxKeyWaitMs = 0;
+		let measuredKeys = 0;
+
+		const firstScheduledAt = performance.now() + initialDelay;
+		const keysDone = new Promise<void>((resolveKeys) => {
+			let settledKeys = 0;
+			let finished = false;
+			let nextKeyTimer: ReturnType<typeof setTimeout> | undefined;
+			const finishKeys = () => {
+				if (finished) return;
+				finished = true;
+				if (nextKeyTimer !== undefined) clearTimeout(nextKeyTimer);
+				clearTimeout(safetyTimer);
+				resolveKeys();
+			};
+			const safetyTimer = setTimeout(finishKeys, 4000);
+			const dispatchKey = (index: number, scheduledAt: number) => {
+				if (finished) return;
+				const liveInput = document.getElementById('composer-input') as HTMLInputElement | null;
+				if (!liveInput) {
+					finishKeys();
+					return;
+				}
+				liveInput.value = phrase.slice(0, index + 1);
+				liveInput.dispatchEvent(new Event('input', { bubbles: true }));
+				requestAnimationFrame(() => {
+					if (finished) return;
+					const waitMs = Math.max(0, performance.now() - scheduledAt);
+					measuredKeys++;
+					if (waitMs > maxKeyWaitMs) maxKeyWaitMs = waitMs;
+					recordKeyWait(t, waitMs, expectedKeys);
+					if (++settledKeys >= expectedKeys) finishKeys();
+				});
+				if (index + 1 < expectedKeys) {
+					const nextScheduledAt = performance.now() + spacingMs;
+					nextKeyTimer = setTimeout(() => dispatchKey(index + 1, nextScheduledAt), spacingMs);
+				}
+			};
+			nextKeyTimer = setTimeout(() => dispatchKey(0, firstScheduledAt), initialDelay);
+		});
+
 		triggerRef.current?.(nextPreset);
 
-		// Dispatch 6 spaced keystrokes while the heavy update or Suspense reveal is in flight.
-		const phrase = 'octane';
-		const initialDelay = targetScenario === 'suspense' ? 52 : 8;
-		for (let i = 0; i < phrase.length; i++) {
-			await new Promise((r) => setTimeout(r, i === 0 ? initialDelay : 18));
-			if (input) {
-				input.value = phrase.slice(0, i + 1);
-				input.dispatchEvent(new Event('input', { bubbles: true }));
-			}
-		}
-
-		await Promise.race([settled, new Promise((r) => setTimeout(r, 4000))]);
-		// Let the final rAF input-lag callback land before reading summary telemetry.
+		await Promise.all([keysDone, Promise.race([settled, new Promise((r) => setTimeout(r, 4000))])]);
+		// Let the final rAF frame-gap tick land before reading summary telemetry.
 		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-		const t = telemetryRef.current;
 		if (t.active) finishTelemetryRun(t);
+		const complete = measuredKeys >= expectedKeys;
 		const result: BurstResult = {
 			id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 			scenario: targetScenario,
@@ -684,9 +736,11 @@ export function App() @{
 			totalRowRenders: t.totalRowRenders,
 			wastedRenders: wastedRenderCount(t),
 			maxFrameGapMs: t.maxFrameGapMs,
-			maxInputLagMs: t.maxInputLagMs > 0 ? t.maxInputLagMs : t.lastInputLagMs,
+			maxKeyWaitMs,
+			measuredKeys,
+			expectedKeys,
+			complete,
 			completionMs: t.completionMs,
-			keystrokes: t.keystrokes,
 		};
 		setLedger((prev) => [result, ...prev].slice(0, 12));
 		return result;
@@ -816,9 +870,21 @@ export function App() @{
 						0.0 ms
 					</span>
 				</div>
-				<div class="metric-card">
-					<span class="metric-label">Max Input Lag</span>
-					<span class="metric-value" ref={metricInputLagRef} data-testid="metric-input-lag">
+				<div
+					class="metric-card"
+					title="Scheduled key time to next rAF during a 6-key burst (includes main-thread blocking; does not measure paint)"
+				>
+					<span class="metric-label">Max Key Wait</span>
+					<span class="metric-value" ref={metricKeyWaitRef} data-testid="metric-key-wait">
+						—
+					</span>
+				</div>
+				<div
+					class="metric-card"
+					title="Input handler entry to next rAF for manual typing (does not measure paint)"
+				>
+					<span class="metric-label">Handler → rAF</span>
+					<span class="metric-value" ref={metricHandlerRafRef} data-testid="metric-handler-raf">
 						0.0 ms
 					</span>
 				</div>
@@ -925,64 +991,78 @@ export function App() @{
 					wasted-render measurements here.
 				</p>
 			} @else {
-				<table class="ledger-table" data-testid="ledger-table">
-					<thead>
-						<tr>
-							<th>Scenario</th>
-							<th>Strategy</th>
-							<th class="num">Workload</th>
-							<th class="num">Row Renders</th>
-							<th class="num">Wasted</th>
-							<th class="num">Max Frame Gap</th>
-							<th class="num">Max Input Lag</th>
-							<th class="num">Completion</th>
-						</tr>
-					</thead>
-					<tbody>
-						@for (const entry of ledger; key entry.id) {
-							<tr data-testid={`ledger-row-${entry.mode}`}>
-								<td>{entry.scenario as string}</td>
-								<td>{entry.modeLabel as string}</td>
-								<td class="num">{`${entry.rowCount} × ${entry.rowCostMs} ms`}</td>
-								<td class="num">{String(entry.totalRowRenders)}</td>
-								<td
-									class={
-										entry.wastedRenders === 0
-											? 'num tone-good'
-											: entry.wastedRenders > 40
-												? 'num tone-bad'
-												: 'num tone-warn'
-									}
-								>
-									{String(entry.wastedRenders)}
-								</td>
-								<td
-									class={
-										entry.maxFrameGapMs <= 28
-											? 'num tone-good'
-											: entry.maxFrameGapMs <= 60
-												? 'num tone-warn'
-												: 'num tone-bad'
-									}
-								>
-									{`${entry.maxFrameGapMs.toFixed(1)} ms`}
-								</td>
-								<td
-									class={
-										entry.maxInputLagMs <= 24
-											? 'num tone-good'
-											: entry.maxInputLagMs <= 60
-												? 'num tone-warn'
-												: 'num tone-bad'
-									}
-								>
-									{`${entry.maxInputLagMs.toFixed(1)} ms`}
-								</td>
-								<td class="num">{`${entry.completionMs.toFixed(0)} ms`}</td>
+				<div>
+					<table class="ledger-table" data-testid="ledger-table">
+						<thead>
+							<tr>
+								<th>Scenario</th>
+								<th>Strategy</th>
+								<th class="num">Workload</th>
+								<th class="num">Row Renders</th>
+								<th class="num">Wasted</th>
+								<th class="num">Max Frame Gap</th>
+								<th class="num">Max Key Wait</th>
+								<th class="num">Completion</th>
 							</tr>
-						}
-					</tbody>
-				</table>
+						</thead>
+						<tbody>
+							@for (const entry of ledger; key entry.id) {
+								<tr
+									data-testid={`ledger-row-${entry.mode}`}
+									data-complete={entry.complete ? 'true' : 'false'}
+								>
+									<td>{entry.scenario as string}</td>
+									<td>{entry.modeLabel as string}</td>
+									<td class="num">{`${entry.rowCount} × ${entry.rowCostMs} ms`}</td>
+									<td class="num">{String(entry.totalRowRenders)}</td>
+									<td
+										class={
+											entry.wastedRenders === 0
+												? 'num tone-good'
+												: entry.wastedRenders > 40
+													? 'num tone-bad'
+													: 'num tone-warn'
+										}
+									>
+										{String(entry.wastedRenders)}
+									</td>
+									<td
+										class={
+											entry.maxFrameGapMs <= 28
+												? 'num tone-good'
+												: entry.maxFrameGapMs <= 60
+													? 'num tone-warn'
+													: 'num tone-bad'
+										}
+									>
+										{`${entry.maxFrameGapMs.toFixed(1)} ms`}
+									</td>
+									<td
+										class={
+											!entry.complete
+												? 'num tone-warn'
+												: entry.maxKeyWaitMs <= 28
+													? 'num tone-good'
+													: entry.maxKeyWaitMs <= 50
+														? 'num tone-warn'
+														: 'num tone-bad'
+										}
+									>
+										{entry.complete
+											? `${entry.maxKeyWaitMs.toFixed(1)} ms`
+											: `incomplete (${entry.measuredKeys}/${entry.expectedKeys})`}
+									</td>
+									<td class="num">{`${entry.completionMs.toFixed(0)} ms`}</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+					<p class="mode-desc">
+						Max Key Wait measures each burst key from its scheduled timer to the next
+						requestAnimationFrame callback (includes main-thread blocking; does not measure paint).
+						Handler → rAF tracks manual typing separately.
+					</p>
+				</div>
 			}
 		</section>
 	</main>

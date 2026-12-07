@@ -30,9 +30,11 @@ export interface BurstResult {
 	totalRowRenders: number;
 	wastedRenders: number;
 	maxFrameGapMs: number;
-	maxInputLagMs: number;
+	maxKeyWaitMs: number;
+	measuredKeys: number;
+	expectedKeys: number;
+	complete: boolean;
 	completionMs: number;
-	keystrokes: number;
 }
 
 export const MODE_META: Record<
@@ -124,10 +126,11 @@ export interface RunTelemetry {
 	totalRowRenders: number;
 	renderedIds: Set<number>;
 	maxFrameGapMs: number;
-	maxInputLagMs: number;
-	lastInputLagMs: number;
+	maxKeyWaitMs: number;
+	measuredKeys: number;
+	expectedKeys: number;
+	lastHandlerRafMs: number;
 	completionMs: number;
-	keystrokes: number;
 	onUpdate: (() => void) | null;
 }
 
@@ -141,10 +144,11 @@ export function createRunTelemetry(): RunTelemetry {
 		totalRowRenders: 0,
 		renderedIds: new Set<number>(),
 		maxFrameGapMs: 0,
-		maxInputLagMs: 0,
-		lastInputLagMs: 0,
+		maxKeyWaitMs: 0,
+		measuredKeys: 0,
+		expectedKeys: 0,
+		lastHandlerRafMs: 0,
 		completionMs: 0,
-		keystrokes: 0,
 		onUpdate: null,
 	};
 }
@@ -158,10 +162,10 @@ export function beginTelemetryRun(t: RunTelemetry, rowCount: number): number {
 	t.totalRowRenders = 0;
 	t.renderedIds.clear();
 	t.maxFrameGapMs = 0;
-	t.maxInputLagMs = 0;
-	t.lastInputLagMs = 0;
+	t.maxKeyWaitMs = 0;
+	t.measuredKeys = 0;
+	t.expectedKeys = 0;
 	t.completionMs = 0;
-	t.keystrokes = 0;
 	t.onUpdate?.();
 	return t.runId;
 }
@@ -182,12 +186,15 @@ export function recordFrameGap(t: RunTelemetry, gapMs: number): void {
 	}
 }
 
-export function recordInputLag(t: RunTelemetry, lagMs: number): void {
-	t.lastInputLagMs = lagMs;
-	if (t.active || t.awaitingFinalFrame) {
-		t.keystrokes++;
-		if (lagMs > t.maxInputLagMs) t.maxInputLagMs = lagMs;
-	}
+export function recordKeyWait(t: RunTelemetry, waitMs: number, expectedKeys: number): void {
+	t.expectedKeys = expectedKeys;
+	t.measuredKeys++;
+	if (waitMs > t.maxKeyWaitMs) t.maxKeyWaitMs = waitMs;
+	t.onUpdate?.();
+}
+
+export function recordHandlerRaf(t: RunTelemetry, lagMs: number): void {
+	t.lastHandlerRafMs = lagMs;
 	t.onUpdate?.();
 }
 
