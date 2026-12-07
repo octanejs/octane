@@ -1296,7 +1296,7 @@ function emitElement(node, state, keys) {
 function emitSignalRow(nodes, state, keys, origin, readsContext) {
 	const prototype = hoistPrototype(state, 'makeComponentPrototype', [], origin);
 	const key = keyExpression(state, prototype, keys, null, origin);
-	const render = withOrigin(b.arrow([], b.block(emitNodes(nodes, state, [], false))), origin);
+	const render = withOrigin(b.arrow([], b.block(emitNodes(nodes, state, keys, false))), origin);
 	const helper = readsContext ? 'renderValdiContextSignalRegion' : 'renderValdiSignalRegion';
 	return [withOrigin(b.stmt(call(state, helper, [prototype, key, render], origin)), origin)];
 }
