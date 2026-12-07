@@ -525,9 +525,17 @@ describe('octane/data persistent cache', () => {
 			cancel: true,
 			restore: 'concurrent',
 		});
+		const committed = Promise.withResolvers<void>();
+		const saving: PersistentStorage = {
+			...storage,
+			async commit(partition, put, remove) {
+				await storage.commit(partition, put, remove);
+				if (put.some((item) => item.value !== undefined)) committed.resolve();
+			},
+		};
 		const store = createDataStore({
 			transport,
-			persist: cache(storage, 'ada', { key: () => key.promise }),
+			persist: cache(saving, 'ada', { key: () => key.promise }),
 		});
 		const handle = store.read(contract);
 		const stop = handle.subscribe(() => {});
@@ -545,10 +553,11 @@ describe('octane/data persistent cache', () => {
 		expect(handle.getSnapshot().value).toEqual([]);
 		expect(transport).toHaveBeenCalledTimes(2);
 		key.resolve(KEY);
-		await saved();
+		await committed.promise;
 		await store.dispose();
 		const reopened = createDataStore({ transport, persist: cache(storage, 'ada') });
 		expect((await value<Book[]>(reopened, shelf)).value).toEqual([]);
+		expect(transport).toHaveBeenCalledTimes(2);
 		await reopened.dispose();
 	});
 
