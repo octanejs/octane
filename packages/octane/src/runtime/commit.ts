@@ -885,17 +885,17 @@ export function journalBag(): void {
 		const window = TRANSITION_JOURNAL_BAG_WINDOW;
 		if (bag.__journalWindow === window) return;
 		const snapshot = cloneBindingBag(bag, arity);
-		TRANSITION_JOURNAL!.push(JOURNAL_BAG, bag, snapshot, null);
+		TRANSITION_JOURNAL!.push(JOURNAL_BAG, bag, snapshot, scope.block);
 		bag.__journalWindow = window;
 		return;
 	}
 	// The spill bagOf path and runtime slots retain the generic, exact snapshot.
 	if ((bag as any).__kind !== undefined) return;
-	journalObjectOnce(bag);
+	journalObjectOnce(bag, scope.block);
 }
 
 /** Record every own value of `obj`, once per window, so it can be put back. */
-export function journalObjectOnce(obj: object): void {
+export function journalObjectOnce(obj: object, ownerBlock: Block | null = null): void {
 	if (!TRANSITION_JOURNAL) return;
 	const seen = TRANSITION_JOURNAL_BAGS!;
 	if ((seen.get(obj) ?? -1) >= TRANSITION_JOURNAL_CHECKPOINT) return;
@@ -903,7 +903,12 @@ export function journalObjectOnce(obj: object): void {
 	// These are runtime-owned records. Copy once on the ordinary write path;
 	// enumerating keys and removing speculative additions belongs to rollback.
 	// Event argument arrays also need their non-enumerable length restored.
-	TRANSITION_JOURNAL!.push(JOURNAL_BAG, obj, { ...obj }, Array.isArray(obj) ? obj.length : null);
+	TRANSITION_JOURNAL!.push(
+		JOURNAL_BAG,
+		obj,
+		{ ...obj },
+		Array.isArray(obj) ? obj.length : ownerBlock,
+	);
 }
 
 /**
@@ -1009,7 +1014,7 @@ export function journalForSlot(state: ForSlot, link?: boolean): ForSlotRecord | 
 			seen.delete(state);
 		},
 		record,
-		null,
+		state,
 	);
 	return link ? record : null;
 }
@@ -1110,10 +1115,15 @@ export function journalForListClear(state: ForSlot): void {
 		empty: state.emptyBlock,
 		entries: oldItems,
 	};
-	journalUndo(() => {
-		restoreForSlot(state, snapshot, null);
-		seen.delete(state);
-	});
+	TRANSITION_JOURNAL!.push(
+		JOURNAL_UNDO,
+		() => {
+			restoreForSlot(state, snapshot, null);
+			seen.delete(state);
+		},
+		null,
+		state,
+	);
 	state.items = new Map();
 	state.inOrder = true;
 }
@@ -1281,7 +1291,7 @@ export function rollbackTransitionJournal(
 						}
 						target[key] = a[key];
 					}
-					if (b !== null) target.length = b;
+					if (typeof b === 'number') target.length = b;
 					// This bag is back to its pre-window values, so a later write in an
 					// enclosing window has to snapshot it again rather than trust the
 					// entry that just got replayed.

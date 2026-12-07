@@ -1,0 +1,24 @@
+{
+  "name": "slicelab-example",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "An interactive responsiveness lab comparing blocking updates, preempt-only time-slicing, and Octane cooperative time-slicing with paused-work reuse.",
+  "scripts": {
+    "dev": "vite --host --port 5240 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --host --port 5240 --strictPort",
+    "typecheck": "octane-tsc -p tsconfig.json",
+    "test:e2e": "pnpm build && OCTANE_EXAMPLE_PREVIEW=1 playwright test --config e2e/playwright.config.ts",
+    "test:e2e:dev": "playwright test --config e2e/playwright.config.ts"
+  },
+  "dependencies": {
+    "octane": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "catalog:default",
+    "@types/node": "catalog:default",
+    "typescript": "catalog:default",
+    "vite": "catalog:default"
+  }
+}

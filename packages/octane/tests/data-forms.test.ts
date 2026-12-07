@@ -13,6 +13,7 @@ import {
 	type Transport,
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
+import { schema } from './_data-todos.js';
 
 interface Note {
 	title: string;
@@ -315,6 +316,38 @@ describe('octane/data forms on the server', () => {
 });
 
 describe('octane/data forms in the store', () => {
+	it('keeps the first validation message for a field named constructor', async () => {
+		const addCar = write({
+			name: 'cars.add',
+			input: schema<{ constructor: number }>((car) => typeof car.constructor === 'number'),
+			form: { constructor: 'number' },
+		});
+		const handler = createDataHandler(
+			{ secret: 'a test secret of at least sixteen bytes' },
+			(handle) => [handle(addCar, () => {})],
+		);
+		const transport = handler.transport(page());
+		const session = await handler.forms(page());
+		const rendered = createDataStore({ transport, form: session.form }).form(addCar);
+		const fields = rendered.hidden() as Array<[string, string]>;
+		fields.push(['constructor', 'invalid']);
+		const refused = await handler.forms(post(fields));
+		const seed = createDataStore({ transport, form: refused.form }).dehydrate();
+		const form = createDataStore({ transport, seed }).form(addCar);
+		expect(form.getSnapshot().issues['constructor']).toBe('Expected a number');
+		expect(form.getSnapshot().values['constructor']).toBe('invalid');
+
+		const data = new FormData();
+		data.append('constructor', 'invalid');
+		data.append('constructor', '2');
+		await expect(form.submit(data)).rejects.toMatchObject({ code: 'invalid' });
+		expect(form.getSnapshot().issues['constructor']).toBe('Submitted more than once');
+
+		data.set('constructor', '2');
+		await form.submit(data);
+		expect(Object.hasOwn(form.getSnapshot().issues, 'constructor')).toBe(false);
+	});
+
 	it('carries a refused submission into the page and its hydration, once', async () => {
 		const server = createServer();
 		const session = await server.handler.forms(

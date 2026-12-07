@@ -26,6 +26,15 @@ import {
 	InsideSuspenseTransitionApp,
 	NestedSuspenseSliceApp,
 	OuterOriginErrorBoundaryApp,
+	ParentOwnedAutoMemoApp,
+	ParentOwnedChildrenPassthroughApp,
+	ParentOwnedContextMutationApp,
+	ParentOwnedDeferredMemoApp,
+	ParentOwnedEffectAndErrorBoundaryApp,
+	ParentOwnedEnclosingErrorBoundaryApp,
+	ParentOwnedRetiredMemoApp,
+	ParentOwnedTransitionMemoApp,
+	ParentOwnedUnmemoizedChildApp,
 	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
 	SlowSingleRootPairApp,
@@ -36,6 +45,7 @@ import {
 	UrgentPeerApp,
 	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
+	type ParentReuseControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
 } from './_fixtures/interruptible-transitions.tsrx';
@@ -1829,5 +1839,408 @@ describe('interruptible transitions', () => {
 		expect(container.querySelector('#disjoint-caught')!.textContent).toBe('boom:explode');
 		expect(container.querySelector('#disjoint-panel')).toBeNull();
 		expect(rowsAfterThrow).toBe(0);
+	});
+
+	it('reuses paused parent-owned useTransition work across urgent updates inside a memoized descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		const urgentSnapshots: Array<{ text: string | null; status: string | null; rows: number }> = [];
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedTransitionMemoApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'a';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshots.push({
+							text: container.querySelector('#parent-text')!.textContent,
+							status: container.querySelector('#parent-status')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						});
+						postTask(() => {
+							input.value = 'ab';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							urgentSnapshots.push({
+								text: container.querySelector('#parent-text')!.textContent,
+								status: container.querySelector('#parent-status')!.textContent,
+								rows: container.querySelectorAll('#parent-rows li').length,
+							});
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('alpha');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshots).toEqual([
+			{ text: 'a', status: 'pending', rows: 0 },
+			{ text: 'ab', status: 'pending', rows: 0 },
+		]);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('ab');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('alpha');
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('alpha:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('reuses paused parent-owned useDeferredValue work across urgent updates inside a memoized descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		const urgentSnapshots: Array<{ text: string | null; rows: number }> = [];
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedDeferredMemoApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'x';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshots.push({
+							text: container.querySelector('#parent-text')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						});
+						postTask(() => {
+							input.value = 'xy';
+							input.dispatchEvent(new Event('input', { bubbles: true }));
+							urgentSnapshots.push({
+								text: container.querySelector('#parent-text')!.textContent,
+								rows: container.querySelectorAll('#parent-rows li').length,
+							});
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('beta');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-query')!.textContent === 'beta' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshots).toEqual([
+			{ text: 'x', rows: 0 },
+			{ text: 'xy', rows: 0 },
+		]);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('xy');
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('beta:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('reuses paused parent-owned useTransition work across urgent updates inside a compiler auto-memoized .tsrx shell', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; status: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedAutoMemoApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'auto';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							status: container.querySelector('#parent-status')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('delta');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshot).toEqual({ text: 'auto', status: 'pending', rows: 0 });
+		expect(container.querySelector('#parent-text')!.textContent).toBe('auto');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('delta');
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('delta:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('reuses paused parent-owned useTransition work across urgent updates inside a children-passthrough descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; status: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedChildrenPassthroughApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'hi';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							status: container.querySelector('#parent-status')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('gamma');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshot).toEqual({ text: 'hi', status: 'pending', rows: 0 });
+		expect(container.querySelector('#parent-text')!.textContent).toBe('hi');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('gamma');
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('gamma:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('preempts a paused parent transition when the transition mutated a Context consumed by a memoized descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; theme: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedContextMutationApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'ctx-u';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							theme: container.querySelector('#parent-theme')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		expect(container.querySelector('#parent-theme')!.textContent).toBe('light');
+		controls.startQuery('themed');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		// Context changed during the paused slice, so the urgent update must preempt and keep committed 'light' theme mid-flight.
+		expect(urgentSnapshot).toEqual({ text: 'ctx-u', theme: 'light', rows: 0 });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('ctx-u');
+		expect(container.querySelector('#parent-theme')!.textContent).toBe('dark');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('themed');
+	});
+
+	it('preempts a paused parent transition when an urgent child already re-rendered with new props in the paused slice', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; echo: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedUnmemoizedChildApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'u1';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							echo: container.querySelector('#parent-echo')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('next');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		// Child received new props in slice 1 (did not bail out), so urgent input must preempt and keep committed echo ''.
+		expect(urgentSnapshot).toEqual({ text: 'u1', echo: '', rows: 0 });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('u1');
+		expect(container.querySelector('#parent-echo')!.textContent).toBe('next');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('next');
+	});
+
+	it('preempts a paused parent transition that retired a memoized descendant via @if', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedRetiredMemoApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'bye';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('gone');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshot).toEqual({ text: 'bye', rows: 0 });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#parent-draft')).toBeNull();
+		expect(container.querySelector('#parent-query')!.textContent).toBe('gone');
+	});
+
+	it('reuses paused parent-owned useTransition work alongside useEffect, event handlers, CompilerMemoRegion, and a sibling @try/@catch boundary', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		const effectQueries: string[] = [];
+		let urgentSnapshot: { text: string | null; status: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedEffectAndErrorBoundaryApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onEffect: (q) => effectQueries.push(q),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'live';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							status: container.querySelector('#parent-status')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('sigma');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+		await new Promise<void>((resolve) => requestAnimationFrame(() => postTask(() => resolve())));
+
+		expect(urgentSnapshot).toEqual({ text: 'live', status: 'pending', rows: 0 });
+		expect(container.querySelector('#parent-text')!.textContent).toBe('live');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('sigma');
+		expect(container.querySelector('#parent-action')!.textContent).toBe('ready:sigma');
+		expect(effectQueries).toEqual(['sigma']);
+		expect(container.querySelectorAll('#parent-rows li')[15]!.textContent).toBe('sigma:15');
+		expect(rowCounts).toEqual(new Array<number>(16).fill(1));
+	});
+
+	it('preempts a paused parent transition when an enclosing @try/@catch boundary wraps the bailed memo descendant', async () => {
+		let controls!: ParentReuseControls;
+		const rowCounts = new Array<number>(16).fill(0);
+		let urgentSnapshot: { text: string | null; rows: number } | null = null;
+		let sentUrgent = false;
+
+		const { container } = mount(ParentOwnedEnclosingErrorBoundaryApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				rowCounts[id]++;
+				if (!sentUrgent && id === 0) {
+					sentUrgent = true;
+					postTask(() => {
+						const input = container.querySelector('#parent-input') as HTMLInputElement;
+						input.value = 'guard';
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+						urgentSnapshot = {
+							text: container.querySelector('#parent-text')!.textContent,
+							rows: container.querySelectorAll('#parent-rows li').length,
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('wrapped');
+		await waitFor(
+			() =>
+				container.querySelector('#parent-status')!.textContent === 'idle' &&
+				container.querySelectorAll('#parent-rows li').length === 16,
+		);
+
+		expect(urgentSnapshot).toEqual({ text: 'guard', rows: 0 });
+		expect(rowCounts[0]).toBeGreaterThanOrEqual(2);
+		expect(container.querySelector('#parent-text')!.textContent).toBe('guard');
+		expect(container.querySelector('#parent-query')!.textContent).toBe('wrapped');
 	});
 });

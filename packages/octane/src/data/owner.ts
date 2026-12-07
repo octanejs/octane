@@ -174,6 +174,7 @@ type ToReplica =
 			readonly id: number;
 			readonly value: unknown;
 			readonly validated?: boolean;
+			readonly eraseFailed?: true;
 	  }
 	| {
 			readonly t: 'reply';
@@ -632,7 +633,12 @@ export function createDataOwner(options: {
 					);
 				answer(value);
 			},
-			() => answer(nothing(op)),
+			() => {
+				// Storage errors need not be cloneable. Older tabs ignore the flag.
+				if (op === 'forget' && id)
+					post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
+				else answer(nothing(op));
+			},
 		);
 	}
 
@@ -816,24 +822,28 @@ export function createDataOwner(options: {
 		from: OwnerPort,
 		{ id, request: payload, fresh, receipt, keep }: Extract<ToOwner, { t: 'request' }>,
 	): void {
+		const grant = serving;
 		if (payload.kind === 'write') {
+			// Posting to a port can retire the grant, even before the transport starts.
 			const op = payload.operationId!;
 			others(from, { t: 'write', op, name: payload.name, raw: payload.input });
+			if (serving !== grant) return;
 			transport(payload, new AbortController().signal).then(
 				async (raw) => {
 					const reply = await checkWrite(payload.name, raw);
+					if (serving !== grant) return;
 					const checked = validated.has(reply);
 					post(from, { t: 'reply', id, reply, validated: checked });
-					others(from, { t: 'outcome', op, reply, validated: checked });
+					if (serving === grant) others(from, { t: 'outcome', op, reply, validated: checked });
 				},
 				(error) => {
+					if (serving !== grant) return;
 					post(from, { t: 'failed', id, error });
-					others(from, { t: 'outcome', op, reply: null });
+					if (serving === grant) others(from, { t: 'outcome', op, reply: null });
 				},
 			);
 			return;
 		}
-		const grant = serving;
 		/** The key a tab saves the read under. */
 		const cacheKey = entryKey(payload.name, payload.input);
 		const key = `${payload.kind}\n${cacheKey}`;
@@ -1274,10 +1284,13 @@ export function createReplica(
 	// calls there, and keeps its own only once it is a local store.
 	let decide!: (shared: boolean) => void;
 	const served = new Promise<boolean>((resolve) => (decide = resolve));
-	const asked = new Map<
-		number,
-		{ readonly op: PersistOp; readonly args: readonly unknown[]; resolve(value: any): void }
-	>();
+	interface PersistCall {
+		readonly op: PersistOp;
+		readonly args: readonly unknown[];
+		resolve(value: any): void;
+		failed: boolean;
+	}
+	const asked = new Map<number, PersistCall>();
 	let own: Persistence | null = null;
 	let disposed = false;
 	let collect!: Parameters<PersistenceFactory>[0];
@@ -1285,15 +1298,23 @@ export function createReplica(
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
-	const persistAsk = (op: PersistOp, args: readonly unknown[]): Promise<any> =>
+	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			disposed
+			disposed || retry?.failed
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
 							const id = ++next;
-							asked.set(id, { op, args, resolve });
-							send({ t: 'persist', id, op, args });
+							const call = { op, args, resolve, failed: false };
+							asked.set(id, call);
+							try {
+								send({ t: 'persist', id, op, args });
+							} catch (error) {
+								asked.delete(id);
+								// A synchronous owner loss may already have scheduled its retry.
+								call.failed = true;
+								throw error;
+							}
 						})
 					: (ownPersistence() as any)[op](...args),
 		);
@@ -1357,6 +1378,7 @@ export function createReplica(
 			keepCursor: (key, cursor) => persistTell('keepCursor', [key, cursor]),
 			async forget(key) {
 				const result = await persistAsk('forget', [key]);
+				if (result instanceof Error) throw result;
 				if (result === ERASE_SKIPPED)
 					throw store.retired
 						? new DataRetiredError()
@@ -1429,7 +1451,7 @@ export function createReplica(
 		// Persistence calls are asked again of whatever serves this tab now.
 		const persisting = [...asked.values()];
 		asked.clear();
-		for (const call of persisting) void persistAsk(call.op, call.args).then(call.resolve);
+		for (const call of persisting) void persistAsk(call.op, call.args, call).then(call.resolve);
 		// Another tab's write in flight may still settle; its tab settles it once it knows.
 		for (const op of followed) {
 			const operation = inner.operation(op);
@@ -1652,7 +1674,13 @@ export function createReplica(
 					break;
 				case 'persisted':
 					if (message.validated) trust(message.value);
-					asked.get(message.id)?.resolve(message.value);
+					asked
+						.get(message.id)
+						?.resolve(
+							message.eraseFailed
+								? new Error('octane/data: could not erase saved read')
+								: message.value,
+						);
 					asked.delete(message.id);
 					break;
 				case 'retired':

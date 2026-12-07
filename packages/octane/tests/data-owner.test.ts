@@ -680,6 +680,42 @@ describe('octane/data owner and replicas', () => {
 		expect((await observed(offline.read(todos)))()[0]!.title).toBe('Latest');
 	});
 
+	it('reports a failed cache erase through the owner and lets the caller retry', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const [store] = tabs(createServer().transport, 1, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await store!.prefetch(todos, undefined);
+		await vi.waitFor(async () => expect((await saved())?.[0]?.title).toBe('Tides'));
+		// The failure itself cannot cross a message port.
+		const commit = storage.commit.bind(storage);
+		const fail = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (remove.length) return Promise.reject(Symbol());
+			return commit(partition, put, remove);
+		});
+		try {
+			await expect(store!.forget(todos, undefined)).rejects.toThrow(/erase/);
+		} finally {
+			fail.mockRestore();
+		}
+		expect((await saved())?.[0]?.title).toBe('Tides');
+		await store!.forget(todos, undefined);
+		expect(await saved()).toBeUndefined();
+	});
+
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
@@ -703,6 +739,85 @@ describe('octane/data owner and replicas', () => {
 		const busy = performance.now();
 		while (performance.now() - busy < 30);
 		await vi.waitFor(() => expect(saved).toBe(1), { timeout: 1_000 });
+	});
+
+	it('does not erase a newer saved value when an owner is lost after an erase rejected', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
+		const { port1, port2 } = new MessageChannel();
+		owner.connect(port1);
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const store = createReplica(port2, { ...replicaOptions, persist });
+		async function savedTitle() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		try {
+			await store.prefetch(todos, undefined);
+			await vi.waitFor(async () => expect(await savedTitle()).toBe('Tides'));
+			const failure = new Error('send failed');
+			vi.spyOn(port2, 'postMessage').mockImplementationOnce(() => {
+				throw failure;
+			});
+			await expect(store.forget(todos, undefined)).rejects.toBe(failure);
+			await store.forget(todos, undefined);
+			expect(await savedTitle()).toBeUndefined();
+			await store.publish(todos, undefined, [{ id: 'a', title: 'Newer', done: false }]);
+			await vi.waitFor(async () => expect(await savedTitle()).toBe('Newer'));
+			port1.close();
+			await vi.advanceTimersByTimeAsync(21_000);
+			// Wait for the fallback store to finish its earlier persistence calls.
+			await store.forget({ ...todos, name: 'unrelated' }, undefined);
+			expect(await savedTitle()).toBe('Newer');
+		} finally {
+			vi.useRealTimers();
+			await store.dispose();
+			port1.close();
+			port2.close();
+		}
+	});
+
+	it('does not replay an erase if the port refuses the replica during a failed send', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+		};
+		const seed = createDataStore({ transport: createServer().transport, persist });
+		await seed.prefetch(todos, undefined);
+		await seed.dispose();
+		let reply!: Parameters<OwnerPort['addEventListener']>[1];
+		const failure = new Error('port unavailable');
+		const port: OwnerPort = {
+			addEventListener(_, listener) {
+				reply = listener;
+			},
+			postMessage(message) {
+				if ((message as { op?: string }).op === 'forget') {
+					reply({ data: { t: 'refused' } });
+					throw failure;
+				}
+			},
+		};
+		const store = createReplica(port, { ...replicaOptions, persist });
+		reply({ data: { t: 'live' } });
+		await expect(store.forget(todos, undefined)).rejects.toBe(failure);
+		await store.forget({ ...todos, name: 'unrelated' }, undefined);
+		await store.dispose();
+		const offline = createDataStore({ transport: unshared, persist });
+		await offline.prefetch(todos, undefined);
+		expect(offline.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
+		await offline.dispose();
 	});
 
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
@@ -1907,6 +2022,61 @@ describe('octane/data in a SharedWorker', () => {
 		);
 		expect(current.heard.some((data) => typeof data === 'string')).toBe(true);
 		expect(earlier.heard.some((data) => typeof data === 'string')).toBe(false);
+	});
+
+	it.each(['reply', 'rejection'])('keeps a delayed write %s within its grant', async (end) => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const owner = createDataOwner({
+			fence: 'explicit',
+			transport: async (request) => {
+				if (request.operationId === 'first') {
+					await gate;
+					if (end === 'rejection') throw new Error('offline');
+				}
+				return { ok: true, value: true };
+			},
+		});
+		const tab = () => {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			closers.push(() => (channel.port1.close(), channel.port2.close()));
+			const messages: { t: string; id?: number; op?: string }[] = [];
+			channel.port2.onmessage = ({ data }) => messages.push(data);
+			return { port: channel.port2, messages };
+		};
+		const writer = tab();
+		const peer = tab();
+		const activate = async () => {
+			await owner.activate('ada');
+			for (const { port, messages } of [writer, peer]) {
+				messages.length = 0;
+				port.postMessage({ t: 'hello', account: 'ada', identity: contractIdentity(contracts) });
+			}
+			await vi.waitFor(() => {
+				for (const { messages } of [writer, peer]) expect(messages).toContainEqual({ t: 'live' });
+			});
+		};
+		const send = (id: number, operationId: string) =>
+			writer.port.postMessage({
+				t: 'request',
+				id,
+				request: { kind: 'write', name: setDone.name, input: { id: 'a', done: true }, operationId },
+			});
+		await activate();
+		send(1, 'first');
+		await vi.waitFor(() =>
+			expect(peer.messages).toContainEqual(expect.objectContaining({ t: 'write', op: 'first' })),
+		);
+		await activate();
+		release();
+		send(2, 'second');
+		await vi.waitFor(() => {
+			expect(writer.messages).toContainEqual(expect.objectContaining({ t: 'reply', id: 2 }));
+			expect(peer.messages).toContainEqual(expect.objectContaining({ t: 'outcome', op: 'second' }));
+		});
+		expect(writer.messages.some((message) => message.id === 1)).toBe(false);
+		expect(peer.messages.some((message) => message.op === 'first')).toBe(false);
 	});
 
 	it.each([

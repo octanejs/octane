@@ -1298,6 +1298,57 @@
       ]
     },
     {
+      "directory": "examples/slicelab",
+      "id": "slicelab",
+      "title": "Slicelab",
+      "summary": "An interactive responsiveness lab comparing blocking updates, preemptive time-slicing, and Octane cooperative time-slicing with paused-work reuse across transitions and Suspense reveals.",
+      "status": "active",
+      "host": "octane",
+      "renderModes": ["client"],
+      "dialects": ["tsrx"],
+      "bindings": [],
+      "octaneFeatures": [
+        "error-boundaries",
+        "keyed-reconciliation",
+        "memo-bailout",
+        "native-events",
+        "suspense",
+        "time-slicing",
+        "transitions",
+        "tsrx-control-flow"
+      ],
+      "commands": { "build": ["build"], "typecheck": "typecheck", "e2e": "test:e2e" },
+      "journeys": [
+        {
+          "id": "compare-blocking-preempt-reuse",
+          "title": "Compare blocking updates, preemptive time-slicing, and paused-work reuse during rapid typing",
+          "kind": "golden",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "suspense-reveal-work-reuse",
+          "title": "Reuse sliced Suspense hidden-reveal work while typing urgently in a sibling composer",
+          "kind": "golden",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        },
+        {
+          "id": "mid-slice-error-recovery",
+          "title": "Catch a deterministic render failure thrown in a later slice via @try/@catch and recover cleanly",
+          "kind": "resilience",
+          "spec": "e2e/slicelab.spec.ts",
+          "critical": true
+        }
+      ],
+      "faultScenarios": [
+        {
+          "id": "mid-slice-row-failure",
+          "description": "Injecting a failing row throws during a later cooperative slice, displays the @catch fallback without leaking earlier rows, and recovers when reset."
+        }
+      ]
+    },
+    {
       "directory": "examples/storybook",
       "id": "storybook",
       "title": "Storybook",

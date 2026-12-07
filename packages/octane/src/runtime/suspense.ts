@@ -2647,7 +2647,7 @@ function invalidatePendingSuspenseEffects(owner: Block): void {
 			if (block.disposed || (block !== owner && !blockIsAncestorOf(owner, block))) continue;
 			const effect = pending.scope.hooks?.get(pending.slot) as EffectSlot | undefined;
 			if (effect === undefined || effect.revision !== pending.revision) continue;
-			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect);
+			if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(effect, block);
 			effect.revision++;
 			effect.active = effect.connectedFn !== null;
 			effect.deps = effect.connectedFn === null ? undefined : effect.connectedArgs;

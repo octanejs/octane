@@ -1,13 +1,16 @@
 import {
+	createContext,
 	memo,
 	startTransition,
 	use,
+	useContext,
 	useDeferredValue,
 	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
 	useTransition,
+	type OctaneNode,
 } from 'octane';
 
 function burn(ms: number): void {
@@ -973,6 +976,527 @@ export function DisjointSuspenseRevealApp(props: {
 			/>
 		} @pending {
 			<p id="disjoint-pending">loading</p>
+		}
+	</section>
+}
+
+export interface ParentReuseControls {
+	startQuery: (query: string) => void;
+	setUrgent: (value: string) => void;
+}
+
+const ThemeContext = createContext('light');
+
+function LocalDraftBase(props: {
+	label: string;
+	exposeSet: (set: (v: string) => void) => void;
+	readTheme?: boolean | undefined;
+	parentQuery?: string | undefined;
+}) @{
+	const [text, setText] = useState('');
+	const theme = props.readTheme ? useContext(ThemeContext) : '';
+	props.exposeSet(setText);
+	<div id="parent-draft">
+		<input
+			id="parent-input"
+			value={text}
+			onInput={(e) => setText((e.target as HTMLInputElement).value)}
+		/>
+		<span id="parent-label">{props.label as string}</span>
+		<span id="parent-text">{text as string}</span>
+		@if (props.readTheme) {
+			<span id="parent-theme">{theme as string}</span>
+		}
+		@if (props.parentQuery !== undefined) {
+			<span id="parent-echo">{props.parentQuery as string}</span>
+		}
+	</div>
+}
+
+const MemoLocalDraft = memo(LocalDraftBase);
+
+export function ParentOwnedTransitionMemoApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<MemoLocalDraft label="notes" exposeSet={stableExpose} />
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+function DeferredPageBody(props: {
+	query: string;
+	count: number;
+	workMs: number;
+	exposeSet: (set: (v: string) => void) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const deferredQuery = useDeferredValue(props.query);
+	const items = deferredQuery
+		? Array.from({ length: props.count }, (_, id) => ({ id, label: deferredQuery }))
+		: [];
+	<section>
+		<MemoLocalDraft label="deferred-memo" exposeSet={props.exposeSet} />
+		<span id="parent-query">{deferredQuery as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+export function ParentOwnedDeferredMemoApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [query, setQuery] = useState('');
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: setQuery,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: setQuery,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	<DeferredPageBody
+		query={query}
+		count={props.count}
+		workMs={props.workMs}
+		exposeSet={stableExpose}
+		onRowRender={props.onRowRender}
+	/>
+}
+
+function AutoMemoShell({ content }: { content: OctaneNode }) @{
+	<div id="auto-shell">{content}</div>
+}
+
+export function ParentOwnedAutoMemoShellApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	children?: OctaneNode;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const content = props.children;
+	props.expose({
+		startQuery: (next: string) => start(() => setQuery(next)),
+		setUrgent: () => {},
+	});
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<AutoMemoShell content={content} />
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+export function ParentOwnedAutoMemoApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	let startQuery: ((q: string) => void) | undefined;
+	let setUrgent: ((v: string) => void) | undefined;
+	const publish = () => {
+		if (startQuery !== undefined && setUrgent !== undefined) {
+			props.expose({ startQuery, setUrgent });
+		}
+	};
+	<ParentOwnedAutoMemoShellApp
+		count={props.count}
+		workMs={props.workMs}
+		expose={(c) => {
+			startQuery = c.startQuery;
+			publish();
+		}}
+		onRowRender={props.onRowRender}
+	>
+		<LocalDraftBase
+			label="auto-shell"
+			exposeSet={(fn) => {
+				setUrgent = fn;
+				publish();
+			}}
+		/>
+	</ParentOwnedAutoMemoShellApp>
+}
+
+function ParentLayoutWithTransition(props: {
+	count: number;
+	workMs: number;
+	exposeStart: (start: (q: string) => void) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	children?: OctaneNode;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	props.exposeStart((next: string) => start(() => setQuery(next)));
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		{props.children}
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+export function ParentOwnedChildrenPassthroughApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	let startQuery: ((q: string) => void) | undefined;
+	let setUrgent: ((v: string) => void) | undefined;
+	const publish = () => {
+		if (startQuery !== undefined && setUrgent !== undefined) {
+			props.expose({ startQuery, setUrgent });
+		}
+	};
+	<ParentLayoutWithTransition
+		count={props.count}
+		workMs={props.workMs}
+		exposeStart={(fn) => {
+			startQuery = fn;
+			publish();
+		}}
+		onRowRender={props.onRowRender}
+	>
+		<LocalDraftBase
+			label="children"
+			exposeSet={(fn) => {
+				setUrgent = fn;
+				publish();
+			}}
+		/>
+	</ParentLayoutWithTransition>
+}
+
+export function ParentOwnedContextMutationApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const [theme, setTheme] = useState('light');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => {
+			setTheme('dark');
+			setQuery(next);
+		});
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<ThemeContext value={theme}>
+		<section>
+			<MemoLocalDraft label="ctx" exposeSet={stableExpose} readTheme={true} />
+			<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+			<span id="parent-query">{query as string}</span>
+			<ul id="parent-rows">
+				@for (const item of items; key item.id) {
+					<SlowRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						onRender={props.onRowRender}
+					/>
+				}
+			</ul>
+		</section>
+	</ThemeContext>
+}
+
+export function ParentOwnedUnmemoizedChildApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<LocalDraftBase label="changing" exposeSet={stableExpose} parentQuery={query} />
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+export function ParentOwnedRetiredMemoApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const [showDraft, setShowDraft] = useState(true);
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => {
+			setShowDraft(false);
+			setQuery(next);
+		});
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		@if (showDraft) {
+			<MemoLocalDraft label="retiring" exposeSet={stableExpose} />
+		}
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		<ul id="parent-rows">
+			@for (const item of items; key item.id) {
+				<SlowRow
+					id={item.id}
+					label={item.label}
+					workMs={props.workMs}
+					onRender={props.onRowRender}
+				/>
+			}
+		</ul>
+	</section>
+}
+
+export function ParentOwnedEffectAndErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onEffect?: ((query: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	useEffect(() => {
+		if (query !== '') props.onEffect?.(query);
+	}, [query]);
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<MemoLocalDraft label="sibling-try" exposeSet={stableExpose} />
+		<button type="button" id="parent-action" onClick={() => startQueryRef.current(`${query}!`)}>
+			{isPending ? 'pending' : `ready:${query}`}
+		</button>
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		@try {
+			<ul id="parent-rows">
+				@for (const item of items; key item.id) {
+					<SlowRow
+						id={item.id}
+						label={item.label}
+						workMs={props.workMs}
+						onRender={props.onRowRender}
+					/>
+				}
+			</ul>
+		} @catch (err) {
+			<p id="parent-caught">{err instanceof Error ? err.message : String(err)}</p>
+		}
+	</section>
+}
+
+export function ParentOwnedEnclosingErrorBoundaryApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: ParentReuseControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [isPending, start] = useTransition();
+	const [query, setQuery] = useState('');
+	const exposeSetRef = useRef<(set: (v: string) => void) => void>(() => {});
+	const setUrgentRef = useRef<((v: string) => void) | null>(null);
+	const startQueryRef = useRef((next: string) => {
+		start(() => setQuery(next));
+	});
+	exposeSetRef.current = (fn: (v: string) => void) => {
+		setUrgentRef.current = fn;
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: fn,
+		});
+	};
+	const stableExpose = useRef((fn: (v: string) => void) => exposeSetRef.current(fn)).current;
+	if (setUrgentRef.current !== null) {
+		props.expose({
+			startQuery: startQueryRef.current,
+			setUrgent: setUrgentRef.current,
+		});
+	}
+	const items = query ? Array.from({ length: props.count }, (_, id) => ({ id, label: query })) : [];
+	<section>
+		<span id="parent-status">{isPending ? 'pending' : 'idle'}</span>
+		<span id="parent-query">{query as string}</span>
+		@try {
+			<div>
+				<MemoLocalDraft label="inside-try" exposeSet={stableExpose} />
+				<ul id="parent-rows">
+					@for (const item of items; key item.id) {
+						<SlowRow
+							id={item.id}
+							label={item.label}
+							workMs={props.workMs}
+							onRender={props.onRowRender}
+						/>
+					}
+				</ul>
+			</div>
+		} @catch (err) {
+			<p id="parent-caught">{err instanceof Error ? err.message : String(err)}</p>
 		}
 	</section>
 }

@@ -36,11 +36,13 @@ import {
 	TRANSITION_ROOT_DRIVER,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
+	KEYED_RECONCILER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
 	DESCRIPTOR_HOSTS_USED,
 	enableDescriptorHosts,
+	KEYED_LISTS_USED,
 	MAP_SLOTS_USED,
 	FOR_SLOTS_USED,
 	enableForSlots,
@@ -128,6 +130,7 @@ import {
 	componentSlotFunction,
 	clearChildContent,
 } from './component-slots.js';
+import { PORTAL_CHILD } from './portals.js';
 import { childSlot, childTextHole } from './child-slots.js';
 import {
 	type ForSlot,
@@ -135,7 +138,7 @@ import {
 	readListKey,
 	mountItemsLinear,
 	setSliceUpgradeDone,
-	reconcileKeyed,
+	reconcileUnkeyed,
 	batchClearItems,
 	moveBlockBefore,
 	moveFocusedNodeBefore,
@@ -219,9 +222,11 @@ export function warnMissingListKey(owner: Block | null): void {
 // again, so the key is read once. `warnMissing` is set for runtime-built arrays,
 // which React expects to be keyed; positional children never warn.
 function ownListKey(item: any, warnMissing: boolean): any {
+	if (process.env.NODE_ENV === 'production' && !KEYED_LISTS_USED) return null;
 	if (item == null) return null;
 	const kind = item.$$kind;
-	if (!(ELEMENT_DESCRIPTORS && kind === ELEMENT_TAG) && kind !== PORTAL_TAG) return null;
+	if (!(ELEMENT_DESCRIPTORS && kind === ELEMENT_TAG) && !(PORTAL_CHILD && kind === PORTAL_TAG))
+		return null;
 	const key = item.key;
 	// React parity: unkeyed array children fall back to the index, with a deduplicated
 	// dev warning. Only ELEMENTS need keys: empty slots, primitives, and nested
@@ -776,7 +781,7 @@ function appendScopedDeoptKey(
 	// explicit keys carry a 'k' prefix, and nested paths are JSON strings. These
 	// namespaces keep index 0 distinct from key="0" and user keys distinct from
 	// nested wrapper paths without allocating a string for every unkeyed child.
-	const explicit = key !== null;
+	const explicit = KEYED_LISTS_USED && key !== null;
 	// The unwrapped top level — a plain children array or a single-layer Fragment,
 	// which is what every `{items.map(...)}` list and every binding's rendered
 	// output produces — is the hot path: it re-keys EVERY child on EVERY parent
@@ -877,7 +882,9 @@ function flattenReactChildContainer(
 }
 
 function singleDeoptKey(item: any, key: any): string | number {
-	return ((ELEMENT_DESCRIPTORS && isElementDescriptor(item)) || item?.$$kind === PORTAL_TAG) &&
+	return KEYED_LISTS_USED &&
+		((ELEMENT_DESCRIPTORS && isElementDescriptor(item)) ||
+			(PORTAL_CHILD && item?.$$kind === PORTAL_TAG)) &&
 		item.key != null
 		? 'k' + String(key)
 		: 0;
@@ -913,7 +920,7 @@ export function prepareDeoptList(
 		flattenReactChildContainer(items, keys, value, deoptWrapperKind(value), []);
 		return { items, keys };
 	}
-	if (ELEMENT_DESCRIPTORS && includeKeyedSingle && isElementDescriptor(value)) {
+	if (KEYED_LISTS_USED && ELEMENT_DESCRIPTORS && includeKeyedSingle && isElementDescriptor(value)) {
 		const key = value.key;
 		if (key != null) return { items: [value], keys: ['k' + String(key)] };
 	}
@@ -1462,7 +1469,8 @@ function placeDeoptChildren(el: Element, result: Node[], skip: boolean, adopt: b
 		const want = result[i];
 		const at = skip ? nextDeoptOwnedChild(cursor, adopt) : cursor;
 		if (at !== want) {
-			if (renderingFocus === null) moveNativeNodeBefore(el, want, at, null, false);
+			if (renderingFocus === null || want.parentNode === null)
+				moveNativeNodeBefore(el, want, at, null, false);
 			else {
 				captureFocusedMovement(el, renderingFocus);
 				moveFocusedNodeBefore(el, want, at, renderingFocus);
@@ -1896,7 +1904,7 @@ export const descNeedsBlocks = function descNeedsBlocks(value: any): boolean {
 	if (value == null || typeof value !== 'object') return false;
 	// Thenables need a child slot so suspension and retries retain their host.
 	if (typeof value.then === 'function') return true;
-	if (Array.isArray(value)) {
+	if (HOST_BODY && Array.isArray(value)) {
 		for (let i = 0; i < value.length; i++) {
 			if (descNeedsBlocks(value[i])) return true;
 		}
@@ -1921,12 +1929,14 @@ export const descNeedsBlocks = function descNeedsBlocks(value: any): boolean {
 			return true;
 		// A component descriptor (function `type`) always needs a Block; a host
 		// descriptor needs one only if its own children do (recurse).
-		return typeof value.type === 'function' || descNeedsBlocks(value.children);
+		return (
+			typeof value.type === 'function' || (HOST_BODY ? descNeedsBlocks(value.children) : false)
+		);
 	}
 	// A portal descriptor renders into a foreign target via its own Block, so an
 	// array containing one (e.g. `useDecorators()` returning an array of portals)
 	// must route through childSlot, not the raw host reconciler.
-	if (value.$$kind === PORTAL_TAG) return true;
+	if (PORTAL_CHILD && value.$$kind === PORTAL_TAG) return true;
 	return false;
 };
 
@@ -2773,8 +2783,8 @@ export function renderPreparedChildList(
 		// Only first-fill adoption consumes unowned server items, as in forBlock.
 		if (hydrating && hydration !== null && !passthroughList)
 			ensureHydrationSlots().settle(hydration, state.forSlot.end, parentBlock);
-	} else {
-		reconcileKeyed(
+	} else if (KEYED_RECONCILER) {
+		KEYED_RECONCILER(
 			parentBlock,
 			state.forSlot,
 			items,
@@ -2788,6 +2798,8 @@ export function renderPreparedChildList(
 			normalizeKey,
 		);
 		if (pure && CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.skippedRows(state.forSlot, parentBlock);
+	} else {
+		reconcileUnkeyed(parentBlock, state.forSlot, items, keySource as readonly any[], body);
 	}
 	if (HOST_ADOPT_QUEUE && state.forSlot.adopt !== null)
 		sweepAdoptedLeftovers(state, forSlot, adoptByKey);

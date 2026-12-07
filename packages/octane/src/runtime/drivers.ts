@@ -118,6 +118,7 @@ import {
 	checkSliceYield,
 	deferSliceWork,
 	deferBlockIfYielded,
+	recordSliceBailout,
 	inhibitSlice,
 	hasPausedTransitions,
 	isOwnerPaused,
@@ -190,6 +191,7 @@ import {
 	spliceOffscreenCapture,
 	discardOffscreenCapture,
 } from './component-slots.js';
+import { reconcileKeyed } from './lists.js';
 import {
 	reconcileDeoptHost,
 	hostElementBody,
@@ -233,6 +235,7 @@ import {
 	markEffectEventUpdatesUsed,
 	markEffectEventActionsUsed,
 	markControlledSyncsUsed,
+	enableKeyedLists,
 	markMutationEffectsUsed,
 	markPassiveEffectsUsed,
 	enableDescriptorHosts,
@@ -885,6 +888,7 @@ export function ensureTransitionDrivers(): void {
 			checkYield: checkSliceYield,
 			defer: deferSliceWork,
 			deferIfYielded: deferBlockIfYielded,
+			recordBailout: recordSliceBailout,
 			inhibit: inhibitSlice,
 			hasPaused: hasPausedTransitions,
 			isPaused: isOwnerPaused,
@@ -1317,6 +1321,16 @@ export let BAGS_STAGED = false;
  * journal check when absent and assigning `BAGS_STAGED` needs no helper call
  * on the first staged update.
  */
+// Keyed list reconciliation driver. Only @for, mapSlot, keyed descriptors, and
+// portals install it; unkeyed de-opt arrays use the compact positional
+// reconciler in lists.ts so non-keyed childSlot bundles drop reconcileKeyed.
+export let KEYED_RECONCILER: typeof reconcileKeyed | null = null;
+
+export function installKeyedReconciler(): void {
+	enableKeyedLists();
+	KEYED_RECONCILER = reconcileKeyed;
+}
+
 export function bagRecord(
 	s: Scope,
 	next: any[] | null,
