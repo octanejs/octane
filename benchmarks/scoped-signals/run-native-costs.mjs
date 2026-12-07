@@ -367,8 +367,18 @@ async function buildCase(target, scenario, nativeReads, mode) {
 
 async function buildCollector(target) {
 	const name = target.label + ':collector';
+	const collectorFile = path.join(
+		target.root,
+		'packages/octane/src/signals/native-read-collector.ts',
+	);
+	// #3319 moved witness tracking off the collector into attachNativeReadWitnesses,
+	// which runtime drivers call on demand. Baselines from before that split
+	// still carry the witness methods on the collector itself.
+	const attachable = /export function attachNativeReadWitnesses\b/.test(
+		readInput(collectorFile).toString(),
+	);
 	const entry = [
-		`export { createNativeReadCollector, validateNativeReadWitness } from ${JSON.stringify(path.join(target.root, 'packages/octane/src/signals/native-read-collector.ts'))};`,
+		`export { createNativeReadCollector, validateNativeReadWitness${attachable ? ', attachNativeReadWitnesses' : ''} } from ${JSON.stringify(collectorFile)};`,
 		`export { reportNativeRead, getNativeReadObserver, isNativeWriteGuarded } from ${JSON.stringify(path.join(target.root, 'packages/octane/src/signals/read-protocol.ts'))};`,
 	].join('\n');
 	const output = await build({
@@ -546,6 +556,9 @@ function measureCollector(entry) {
 		if (observed !== owner) throw new Error('Collector changed the read owner');
 		calls++;
 	});
+	// Attach before every scenario, not only the witness ones: attaching flips
+	// a bundle-wide flag, so all scenarios must measure the same collector.
+	const witnesses = api.attachNativeReadWitnesses?.(collector) ?? collector;
 	const sources = Array.from({ length: 16 }, () => ({
 		version: 1,
 		getVersion() {
@@ -559,9 +572,9 @@ function measureCollector(entry) {
 	let replayWitness;
 	if (entry.scenario.name === 'replay') {
 		const frame = collector.beginScope(owner);
-		const witness = collector.beginWitness();
+		const witness = witnesses.beginWitness();
 		for (const source of sources) api.reportNativeRead(source, 1);
-		replayWitness = collector.finishWitness(witness, true);
+		replayWitness = witnesses.finishWitness(witness, true);
 		collector.endScope(frame);
 		calls = 0;
 	}
@@ -582,19 +595,19 @@ function measureCollector(entry) {
 				for (const source of sources) api.reportNativeRead(source, 1);
 				break;
 			case 'nested-witness': {
-				const a = collector.beginWitness();
-				const b = collector.beginWitness();
-				const c = collector.beginWitness();
-				const d = collector.beginWitness();
+				const a = witnesses.beginWitness();
+				const b = witnesses.beginWitness();
+				const c = witnesses.beginWitness();
+				const d = witnesses.beginWitness();
 				for (const source of sources) api.reportNativeRead(source, 1);
-				collector.finishWitness(d, true);
-				collector.finishWitness(c, true);
-				collector.finishWitness(b, true);
-				lastWitness = collector.finishWitness(a, true);
+				witnesses.finishWitness(d, true);
+				witnesses.finishWitness(c, true);
+				witnesses.finishWitness(b, true);
+				lastWitness = witnesses.finishWitness(a, true);
 				break;
 			}
 			case 'replay':
-				collector.replay(replayWitness);
+				witnesses.replay(replayWitness);
 				break;
 			default:
 				throw new Error('Unknown collector scenario');
