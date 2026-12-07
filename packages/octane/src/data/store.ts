@@ -433,7 +433,8 @@ export interface Operation {
 	settledSeq: number;
 }
 
-const PENDING: ReadSnapshot<any> = {
+/** @internal A masked read. An ordinary pending read has its own snapshot. */
+export const HIDDEN: ReadSnapshot<any> = {
 	status: 'pending',
 	value: undefined,
 	error: undefined,
@@ -446,7 +447,7 @@ const PENDING: ReadSnapshot<any> = {
 /** What a retired store's reads wait on: nothing will arrive. */
 const NEVER = new Promise<void>(() => {});
 const RETIRED_HANDLE: ReadHandle<any> = {
-	getSnapshot: () => PENDING,
+	getSnapshot: () => HIDDEN,
 	subscribe: () => () => {},
 	refresh: () => NEVER,
 };
@@ -1859,7 +1860,7 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 			paused: 0,
 			handle: {
 				getSnapshot() {
-					if (retired || fenced) return PENDING;
+					if (retired || fenced) return HIDDEN;
 					const current = entries.get(key) ?? created;
 					return (current.snapshot ??= buildSnapshot(current));
 				},

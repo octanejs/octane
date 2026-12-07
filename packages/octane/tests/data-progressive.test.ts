@@ -13,6 +13,7 @@ import {
 	pages,
 	read,
 	view,
+	write,
 	type DataReply,
 	type DataStore,
 	type PageCursor,
@@ -460,6 +461,29 @@ describe('octane/data progressive reads through a shared owner', () => {
 		});
 	}
 
+	it('hides a wrapped replica’s failed cursor refresh until the owner confirms', async () => {
+		const server = catalog();
+		const store = new Proxy(tabs(server.transport, 1)[0]!, {});
+		const list = pages(store, search, { q: 'fern' }, byCursor);
+		let shown = list.getSnapshot();
+		list.subscribe(() => (shown = list.getSnapshot()));
+		(await server.call(0)).finish(shelf(['Fern Atlas']));
+		await loaded(list);
+
+		const refresh = list.refresh();
+		(await server.call(1)).fail();
+		await refresh;
+		const held = shown;
+		expect(held.error).toBeDefined();
+		expect(titles(list)).toEqual(['Fern Atlas']);
+
+		document.dispatchEvent(new Event('freeze'));
+		expect(shown).toMatchObject({ status: 'pending', value: undefined, error: undefined });
+		expect(list.getSnapshot()).toBe(shown);
+		document.dispatchEvent(new Event('resume'));
+		await vi.waitFor(() => expect(shown).toEqual(held));
+	});
+
 	it('shows a preview in each tab waiting on the read, and in one that joins after it', async () => {
 		const server = catalog();
 		const [first, second] = tabs(server.transport, 2);
@@ -570,8 +594,7 @@ describe('octane/data progressive reads through a shared owner', () => {
 
 describe('octane/data cursor pages', () => {
 	/** A store whose list of `fern` has its first page, `Fern Atlas` and `Fern Gardens`, then cursor `B`. */
-	async function firstPage(contract = search) {
-		const server = catalog();
+	async function firstPage(contract = search, server = catalog()) {
 		const store = createDataStore({ transport: server.transport });
 		const list = pages(store, contract, { q: 'fern' }, byCursor);
 		const seen: Array<string[] | undefined> = [];
@@ -717,6 +740,114 @@ describe('octane/data cursor pages', () => {
 		kept.finish(shelf(['Bracken', 'Fern Almanac'], 'C'));
 		(await server.call(6)).finish(shelf(['Fern Gardens', 'Water Ferns'], 'D'));
 		await vi.waitFor(() => expect(titles(list)).toContain('Fern Almanac'));
+	});
+
+	it('hides a failed cursor refresh even when the list is unobserved at retirement', async () => {
+		const { server, store, list, stop } = await firstPage(settledSearch);
+		stop();
+		const refresh = list.refresh();
+		(await server.call(1)).fail();
+		await refresh;
+		expect(titles(list)).toEqual(['Fern Atlas', 'Fern Gardens']);
+		expect(list.getSnapshot().error).toBeInstanceOf(Error);
+
+		const retired = store.retire();
+		const hidden = list.getSnapshot();
+		expect(hidden).toMatchObject({ status: 'pending', value: undefined, error: undefined });
+		await retired;
+		expect(list.getSnapshot()).toBe(hidden);
+	});
+
+	it('hides a cursor refresh from observers on disposal and ignores its late reply', async () => {
+		const { server, store, list, seen } = await firstPage(settledSearch, catalog(true));
+		const refresh = list.refresh();
+		const request = await server.call(1);
+		const disposed = store.dispose();
+		expect(seen.at(-1)).toBeUndefined();
+		const hidden = list.getSnapshot();
+		expect(hidden).toMatchObject({ status: 'pending', value: undefined, refreshing: false });
+		request.finish(shelf(['Bracken']));
+		await Promise.all([disposed, refresh]);
+		expect(list.getSnapshot()).toBe(hidden);
+	});
+
+	it('keeps the same pending snapshot throughout retirement notifications', async () => {
+		const store = createDataStore({ transport: catalog().transport });
+		const form = store.form(write({ name: 'find', input: query, form: { q: 'text' } }));
+		let during: ReadSnapshot<Book[]> | undefined;
+		form.subscribe(() => (during = list.getSnapshot()));
+		const list = pages(store, lookup, { q: 'fern' }, byCursor);
+		await store.publish(lookup, { q: 'fern' }, shelf(['Fern Atlas']));
+		expect(titles(list)).toEqual(['Fern Atlas']);
+
+		await store.retire();
+		expect(during).toMatchObject({ status: 'pending', value: undefined });
+		expect(list.getSnapshot()).toBe(during);
+	});
+
+	it('hides the result when reading page rows disposes the store', async () => {
+		const store = createDataStore({ transport: catalog().transport });
+		const input = { q: 'fern' };
+		const list = pages(store, lookup, input, {
+			...byCursor,
+			rows(page) {
+				void store.dispose();
+				return page.books;
+			},
+		});
+		await store.publish(lookup, input, shelf(['Fern Atlas']));
+		const hidden = list.getSnapshot();
+		expect(hidden).toMatchObject({ status: 'pending', value: undefined });
+		expect(list.getSnapshot()).toBe(hidden);
+	});
+
+	it('can retire the store while checking which page follows a changed cursor', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const list = pages(store, settledSearch, input, {
+			...byCursor,
+			next(page, from) {
+				if (page.next === 'C') void store.retire();
+				return byCursor.next(page, from);
+			},
+		});
+		list.subscribe(() => list.getSnapshot());
+		(await server.call(0)).finish(shelf(['Fern Atlas'], 'B'));
+		await loaded(list);
+		const more = list.loadMore();
+		(await server.call(1)).finish(shelf(['Tree Ferns']));
+		await more;
+
+		await store.publish(settledSearch, input, shelf(['Bracken'], 'C'));
+		expect(list.getSnapshot()).toMatchObject({ status: 'pending', value: undefined });
+		expect(server.calls).toHaveLength(2);
+	});
+
+	it('releases page subscriptions on retirement even while the list is observed', async () => {
+		const server = catalog();
+		const store = createDataStore({ transport: server.transport });
+		const input = { q: 'fern' };
+		const page = store.read(search, input);
+		const subscribe = page.subscribe;
+		const active = new Set<() => void>();
+		page.subscribe = (notify, options) => {
+			const stop = subscribe(notify, options);
+			active.add(stop);
+			return () => {
+				stop();
+				active.delete(stop);
+			};
+		};
+		const list = pages(store, search, input, byCursor);
+		const stop = list.subscribe(() => {});
+		(await server.call(0)).finish(shelf(['Fern Atlas']));
+		await loaded(list);
+		expect(active.size).toBeGreaterThan(0);
+		await store.retire();
+		expect(active.size).toBe(0);
+		stop();
+		expect(active.size).toBe(0);
 	});
 
 	it('keeps the list when its first page fails to refresh, and reads that page again', async () => {
