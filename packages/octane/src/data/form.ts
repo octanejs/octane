@@ -93,7 +93,7 @@ export function issueMap(issues: ReadonlyArray<SchemaIssue> | undefined): Record
 	for (const issue of issues ?? []) {
 		const first = issue.path?.[0];
 		const field = String(typeof first === 'object' ? first.key : (first ?? ''));
-		map[field] ??= issue.message;
+		if (!Object.hasOwn(map, field)) map[field] = issue.message;
 	}
 	return map;
 }
