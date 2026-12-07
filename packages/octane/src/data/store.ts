@@ -454,7 +454,10 @@ export interface Entry {
 	fetchedAt: number;
 	/** When the shared owner's request that read `base` started; undefined for a value from anywhere else. */
 	requestedAt: number | undefined;
-	/** Store sequence when the load that produced `base` started. */
+	/**
+	 * Sequence at the start of the last accepted load, retained through expiry.
+	 * Seeds use zero. A new or forgotten entry has no history and uses -1.
+	 */
 	baseSeq: number;
 	error: unknown;
 	stale: boolean;
@@ -1373,6 +1376,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	function forget(entry: Entry): void {
 		const feed = entry.read.markers;
 		if (feed) internals.get(store)!.markers?.get(feed)?.forget(entry);
+		entry.baseSeq = -1;
 		clearValue(entry);
 	}
 
@@ -2127,7 +2131,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
-			baseSeq: 0,
+			baseSeq: -1,
 			error: undefined,
 			stale: false,
 			served: false,

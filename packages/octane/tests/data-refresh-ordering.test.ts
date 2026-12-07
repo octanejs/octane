@@ -176,6 +176,67 @@ it.each(['before', 'after'])(
 	},
 );
 
+it('keeps an expired snapshot ordered across a delayed gap and failed reloads', async () => {
+	vi.useFakeTimers();
+	cleanup.push(() => vi.useRealTimers());
+	const { handle, calls, send, seen } = await counts(100);
+	await vi.advanceTimersByTimeAsync(0);
+	const first = calls[0]!;
+	first.reply.resolve(ok(2));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(handle.getSnapshot().value).toBe(2);
+	await vi.advanceTimersByTimeAsync(101);
+	const offline = { ok: false as const, code: 'offline' };
+	calls[1]!.reply.resolve(offline);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(handle.getSnapshot().status).toBe('error');
+
+	// The gap and both events predate the snapshot. All three arrived late.
+	await send({ gap: true, cursor: '10' });
+	await vi.advanceTimersByTimeAsync(0);
+	calls[2]!.reply.resolve(offline);
+	await vi.advanceTimersByTimeAsync(0);
+	await send({ event: 1, cursor: '11' });
+	await send({ event: 2, cursor: '12' });
+	await send({ marker: first.marker!, cursor: '13' });
+	expect(seen).not.toContain(1);
+	expect(handle.getSnapshot().value).toBeUndefined();
+
+	const retry = handle.refresh();
+	await vi.advanceTimersByTimeAsync(0);
+	const current = calls[3]!;
+	current.reply.resolve(ok(3));
+	await retry;
+	await send({ event: 4, cursor: '14' });
+	expect(handle.getSnapshot().value).toBe(3);
+	await send({ marker: current.marker!, cursor: '15' });
+	expect(handle.getSnapshot().value).toBe(4);
+});
+
+it.each(['expired', 'forgotten'])('resumes paused feed values across gaps (%s)', async (state) => {
+	vi.useFakeTimers();
+	cleanup.push(() => vi.useRealTimers());
+	const { handle, calls, send, store, leave, total } = await counts(100);
+	await vi.advanceTimersByTimeAsync(0);
+	const first = calls[0]!;
+	first.reply.resolve(ok(2));
+	await vi.advanceTimersByTimeAsync(0);
+	leave();
+	cleanup.push(handle.subscribe(() => {}, { fetch: false }));
+	if (state === 'forgotten') await store.forget(total, undefined);
+	else {
+		await send({ marker: first.marker!, cursor: '1' });
+		await send({ event: 3, cursor: '2' });
+		await vi.advanceTimersByTimeAsync(101);
+	}
+	expect(handle.getSnapshot().value).toBeUndefined();
+	await send({ gap: true, cursor: '5' });
+	await send({ gap: true, cursor: '8' });
+	await send({ event: 9, cursor: '9' });
+	expect(handle.getSnapshot().value).toBe(9);
+	expect(calls).toHaveLength(1);
+});
+
 it('keeps a refresh caller waiting when a feed gap replaces the pending requests', async () => {
 	const { handle, calls, send } = await counts();
 	await vi.waitFor(() => expect(calls).toHaveLength(1), { interval: 2 });

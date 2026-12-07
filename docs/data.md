@@ -114,6 +114,8 @@ its own entity's schema. `where` and `order` see the view's own record only.
   A complete replacement from an ordinary feed can predate a pending
   refresh. The store shows it immediately and keeps the refresh pending
   for a request sent after the event. Multiple events can share that request.
+  Without markers, the refresh can wait indefinitely if a replacement
+  arrives during every request.
 - As before, a transport or validation failure appears in `getSnapshot().error`.
   The refresh promise resolves on these failures and on cancellation of a
   pending attempt. An exception from the app's entity selector still rejects
@@ -480,8 +482,10 @@ Resume all frames after the last cursor, including markers. Report a gap
 with a new cursor when history is missing. The store discards uncertain
 changes and reloads reads with fetching subscribers. A paused reader whose
 value came from the ordered feed can take the next complete replacement
-after the new cursor. A snapshot still waiting for its marker needs a new
-marked read before it can accept replacements.
+after the new cursor. If the gap interrupts a snapshot still waiting for
+its marker, the store needs a new marked read before it can accept
+replacements. This also applies if the snapshot expired and its reload
+failed.
 
 After 30 seconds without a marker for an accepted reply, the store marks
 the read stale and retries once if observed.

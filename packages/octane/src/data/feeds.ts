@@ -110,7 +110,8 @@ function readMarkers(source: StoreInternals, name: string, ordered?: WeakMap<Ent
 		if (existing) return existing;
 		const state: Buffer = {
 			active: new Set(),
-			blocked: entry.hasBase && ordered?.get(entry) !== entry.baseSeq,
+			// Expiry hides the value but a delayed gap can still replay older events.
+			blocked: entry.baseSeq >= 0 && ordered?.get(entry) !== entry.baseSeq,
 			retried: false,
 		};
 		buffers.set(entry, state);
@@ -211,7 +212,7 @@ function readMarkers(source: StoreInternals, name: string, ordered?: WeakMap<Ent
 	});
 	// A seed or read that preceded the first cursor has no boundary in this stream.
 	for (const entry of source.entries.values()) {
-		if (entry.read.markers === name && (entry.hasBase || entry.load?.sent)) {
+		if (entry.read.markers === name && (entry.baseSeq >= 0 || entry.load?.sent)) {
 			if (!entry.load?.sent && !stateFor(entry).blocked) continue;
 			const seed = source.seedMarker(entry);
 			if (seed && !entry.load) {
@@ -257,7 +258,7 @@ function readMarkers(source: StoreInternals, name: string, ordered?: WeakMap<Ent
 			const known = new WeakMap<Entry, number>();
 			for (const entry of source.entries.values()) {
 				const state = buffers.get(entry);
-				if (state && !state.blocked && !state.previous && !state.active.size && entry.hasBase)
+				if (state && !state.blocked && !state.previous && !state.active.size && entry.baseSeq >= 0)
 					known.set(entry, entry.baseSeq);
 			}
 			stop();
