@@ -315,6 +315,8 @@ function SuspenseReportRows(props: {
 	</ul>
 }
 
+const MemoSuspenseReportRows = memo(SuspenseReportRows);
+
 interface SuspenseStageProps {
 	mode: LabMode;
 	rowCount: number;
@@ -492,7 +494,7 @@ function SuspenseStage(props: SuspenseStageProps) @{
 					</div>
 				} @else {
 					@try {
-						<SuspenseReportRows
+						<MemoSuspenseReportRows
 							promise={reportPromise}
 							rowCostMs={props.rowCostMs}
 							failAtRow={failAtRow}
