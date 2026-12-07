@@ -51,6 +51,10 @@
       "octane-islands": "./src/signals/action-capability-renderer.ts",
       "default": "./src/signals/action-capability-elsewhere.ts"
     },
+    "#octane/signals/node-storage": {
+      "octane-valdi": "./src/signals/node-storage-valdi.ts",
+      "default": "./src/signals/node-storage.ts"
+    },
     "#octane/signals/server-reads": {
       "browser": "./src/signals/server-reads-elsewhere.ts",
       "default": "./src/signals/server-reads.ts"
@@ -66,6 +70,10 @@
     "#octane/dist/signal-actions/renderer": {
       "octane-islands": "./dist/signals/action-capability-renderer.js",
       "default": "./dist/signals/action-capability-elsewhere.js"
+    },
+    "#octane/dist/signals/node-storage": {
+      "octane-valdi": "./dist/signals/node-storage-valdi.js",
+      "default": "./dist/signals/node-storage.js"
     },
     "#octane/dist/signals/server-reads": {
       "browser": "./dist/signals/server-reads-elsewhere.js",
@@ -110,6 +118,7 @@
     "./router/boundary": "./src/router/boundary.ts",
     "./signals": "./src/signals/index.ts",
     "./signals/core": "./src/signals/core.ts",
+    "./signals/renderer": "./src/signals/renderer.ts",
     "./signals/client": "./src/signals/client.ts",
     "./signals/server": "./src/signals/server.ts",
     "./signals/universal": "./src/signals/universal.ts",
@@ -176,6 +185,10 @@
       "#octane/dist/signal-actions/renderer": {
         "octane-islands": "./dist/signals/action-capability-renderer.js",
         "default": "./dist/signals/action-capability-elsewhere.js"
+      },
+      "#octane/dist/signals/node-storage": {
+        "octane-valdi": "./dist/signals/node-storage-valdi.js",
+        "default": "./dist/signals/node-storage.js"
       },
       "#octane/dist/signals/server-reads": {
         "browser": "./dist/signals/server-reads-elsewhere.js",
@@ -408,6 +421,17 @@
         "import": "./dist/signals/core.js",
         "require": "./dist/cjs/signals/core.cjs",
         "default": "./dist/signals/core.js"
+      },
+      "./signals/renderer": {
+        "types": "./dist/signals/renderer.d.ts",
+        "node": {
+          "import": "./dist/node/signals/renderer.js",
+          "require": "./dist/cjs/signals/renderer.cjs",
+          "default": "./dist/node/signals/renderer.js"
+        },
+        "import": "./dist/signals/renderer.js",
+        "require": "./dist/cjs/signals/renderer.cjs",
+        "default": "./dist/signals/renderer.js"
       },
       "./signals/client": {
         "types": "./dist/signals/client.d.ts",

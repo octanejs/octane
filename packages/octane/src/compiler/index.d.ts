@@ -9,10 +9,13 @@ export type {
 	ValdiComponentRuntimeAdapter,
 	ValdiContext,
 	ValdiHookSlot,
+	ValdiSignalRuntimeAdapter,
 	ValdiWriter,
 } from './valdi.js';
 
 export interface CompileRenderer {
+	/** Valdi adapter entry for signals when the signal-bindings capability is enabled. */
+	readonly signalsModule?: string;
 	id: string;
 	module: string;
 	target: 'dom' | 'universal' | 'valdi';
