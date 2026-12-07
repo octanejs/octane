@@ -8,6 +8,7 @@ import {
 import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
 import { REACTIVE_SLOW } from './graph-flags.js';
+import { SCOPE_ADOPTION_USED as scopeAdoption, markScopeAdoptionUsed } from './signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { decodeSignalValue, snapshotSignalValue } from './encoding.js';
 import { ScopeDisposedError, SignalFrameError, SignalSerializationError } from './errors.js';
@@ -23,6 +24,7 @@ import {
 	derivedState,
 	enableStoredStates,
 	endSignalBatch,
+	getNodeState,
 	historicalBindingRead,
 	initializeValue,
 	installDerivedGraph,
@@ -37,6 +39,7 @@ import {
 	setEquals,
 	setWatched,
 	setHistoricalReader,
+	setNodeLastState,
 	signalBatch,
 	startSignalBatch,
 	unchangedLiveRead,
@@ -123,7 +126,6 @@ interface FrameData {
 }
 
 let activeFrames: Map<ScopeImpl, AdoptionFrameImpl> | null = null;
-let scopeAdoption = false;
 let seededOwnerCreated = false;
 
 installKeyedGraph();
@@ -422,7 +424,7 @@ function initializeScopeRetention(owner: ScopeImpl, node: ScopedNode): void {
 	if (!scopeAdoption) return;
 	const seed = retainedScopeSeed(owner, node.key);
 	if (!seed) return;
-	node.lastState = seedState(seed);
+	setNodeLastState(node, seedState(seed));
 	node.last = seed.value;
 	node.hasLast = true;
 }
@@ -697,16 +699,17 @@ function inspectScope(scope: ScopeImpl): ScopeInspection {
 				}
 			}
 			for (let link = node.subs; link; link = link.nextSub) subscribers++;
+			const state = getNodeState(node);
 			return {
 				key: node.key,
 				kind: node.kind,
-				status: node.state?.snapshot.status ?? 'unevaluated',
+				status: state?.snapshot.status ?? 'unevaluated',
 				revision: node.revision,
 				subscribers,
 				retained: node.hasLast,
-				refreshing: node.state?.snapshot.refreshing ?? false,
-				connection: node.state?.snapshot.connection ?? 'none',
-				complete: node.state?.snapshot.complete ?? false,
+				refreshing: state?.snapshot.refreshing ?? false,
+				connection: state?.snapshot.connection ?? 'none',
+				complete: state?.snapshot.complete ?? false,
 				dependencies,
 			};
 		}),
@@ -751,7 +754,7 @@ export function prepareDeclaredCellOptions<T>(
 export function installPublicScope(): void {
 	if (publicScope) return;
 	publicScope = true;
-	scopeAdoption = true;
+	markScopeAdoptionUsed();
 	enableStoredStates();
 	const prototype = ScopeImpl.prototype;
 	const plainSignal: (
@@ -890,7 +893,7 @@ export function createOwnerScope(scopeKey: string): OwnerScope {
 
 /** @internal A runtime-created owner scope holding the initial response's seed. */
 export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): OwnerScope {
-	scopeAdoption = true;
+	markScopeAdoptionUsed();
 	enableStoredStates();
 	registerNativeSignalHydration();
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);

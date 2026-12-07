@@ -1,4 +1,9 @@
 import { formatClientError } from '../error-codes.client.generated.js';
+import {
+	NATIVE_ADOPTION_ENABLED,
+	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
+	markSignalStoredStateUsed,
+} from './signal-flags.js';
 import { installRootSuspense } from '../rollback-flag.js';
 import {
 	candidateHooks,
@@ -246,7 +251,7 @@ function addOwner(owner: GraphOwner): void {
 let batchDepth = 0;
 let flushing = false;
 /** While an owner retires: the one error state its nodes and their dependents present. */
-let retirement: { readonly snapshot: RetiredSnapshot } | undefined;
+let retirement: { readonly snapshot: ReturnType<typeof retiredSnapshot> } | undefined;
 let historicalReader: ((node: ScopedNode, read: SignalReadMode) => NodeState | undefined) | null =
 	null;
 /**
@@ -264,7 +269,6 @@ let effectLength = 0;
 /** The notices of retiring owners still in the queue, so observers that share one queue it once. */
 const queuedNotices = new Set<() => void>();
 const settledThrown = new WeakSet<object>();
-const noActivity = {};
 const retainedOwners = new WeakMap<ScopedNode, ReadonlySet<GraphOwner>>();
 const retainedNodes = new WeakMap<GraphOwner, Set<ScopedNode>>();
 
@@ -335,14 +339,13 @@ function applyDerivedBridge(bridge: GraphBridge): void {
 // pending transition shadows, historical/seeded states, or publishNode).
 // Writable-only bundles keep every live ScopedNode value-only and fold
 // publishNode, commitState, sameState, isPlainReady, and releaseRetention away.
-let STORED_STATE_USED = false;
 export function enableStoredStates(): void {
-	STORED_STATE_USED = true;
+	markSignalStoredStateUsed();
 }
 
 export function installDerivedGraph(): void {
 	if (derivedRefresh !== null) return;
-	STORED_STATE_USED = true;
+	markSignalStoredStateUsed();
 	installRootSuspense();
 	propagateSubs = propagate;
 	derivedNotify = notifyScoped;
@@ -698,6 +701,7 @@ function propagateDirty(subs: Link, innerWrite: boolean): void {
 			if (directFlags & REACTIVE_WATCHING) notifyNode(directSub, directFlags);
 			recurse = (directFlags & REACTIVE_MUTABLE) !== 0;
 		} else if (
+			(derivedRefresh || leanComputed || effectDriver) &&
 			!(directFlags & (REACTIVE_DIRTY | REACTIVE_PENDING)) &&
 			isValidLink(direct, directSub)
 		) {
@@ -835,7 +839,7 @@ export function assertWritable(): void {
 export function setHistoricalReader(
 	read: ((node: ScopedNode, read: SignalReadMode) => NodeState | undefined) | undefined,
 ): typeof read {
-	if (read !== undefined) STORED_STATE_USED = true;
+	if (read !== undefined) markSignalStoredStateUsed();
 	const previous = historicalReader ?? undefined;
 	historicalReader = read ?? null;
 	setSignalMode(READ_HISTORICAL, read !== undefined);
@@ -1002,17 +1006,17 @@ export function presentDuringFlush(): void {
 
 export function readyState<T>(
 	value: T,
-	activity: {
+	activity?: {
 		refreshing?: boolean | undefined;
 		connection?: ConnectionState | undefined;
 		complete?: boolean;
 		requestKey?: string | undefined;
-	} = noActivity,
+	},
 ): NodeState<T> {
-	const refreshing = activity.refreshing ?? false;
-	const connection = activity.connection ?? 'none';
-	const complete = activity.complete ?? true;
-	const requestKey = activity.requestKey;
+	const refreshing = activity?.refreshing ?? false;
+	const connection = activity?.connection ?? 'none';
+	const complete = activity?.complete ?? true;
+	const requestKey = activity?.requestKey;
 	return {
 		snapshot:
 			requestKey === undefined
@@ -1043,21 +1047,17 @@ export function errorState(
  * those nodes is refused before it reaches its state, so most are never looked
  * at, and an Error captures a stack: the error is built when first read.
  */
-class RetiredSnapshot {
-	readonly status = 'error';
-	readonly refreshing = false;
-	readonly connection = 'none';
-	readonly complete = false;
-	readonly #scopeKey: string;
-	#error: ScopeDisposedError | undefined = undefined;
-
-	constructor(scopeKey: string) {
-		this.#scopeKey = scopeKey;
-	}
-
-	get error(): ScopeDisposedError {
-		return (this.#error ??= new ScopeDisposedError(this.#scopeKey));
-	}
+function retiredSnapshot(scopeKey: string) {
+	let error: ScopeDisposedError | undefined;
+	return {
+		status: 'error' as const,
+		refreshing: false,
+		connection: 'none' as const,
+		complete: false,
+		get error(): ScopeDisposedError {
+			return (error ??= new ScopeDisposedError(scopeKey));
+		},
+	};
 }
 
 export function pendingState(
@@ -1149,8 +1149,9 @@ function releaseRetainedOwners(node: ScopedNode): void {
 }
 
 export function releaseRetention(node: ScopedNode): void {
-	if (derivedReleaseRetainedOwners && node.lastState?.owners) derivedReleaseRetainedOwners(node);
-	node.lastState = undefined;
+	if (derivedReleaseRetainedOwners && getNodeLastState(node)?.owners)
+		derivedReleaseRetainedOwners(node);
+	setNodeLastState(node, undefined);
 	node.last = undefined;
 	node.hasLast = false;
 }
@@ -1170,7 +1171,7 @@ function retireState(node: ScopedNode): void {
 }
 
 function retainOwners(node: ScopedNode): void {
-	const owners = node.lastState?.owners;
+	const owners = getNodeLastState(node)?.owners;
 	if (!owners || retainedOwners.get(node) === owners) return;
 	releaseRetainedOwners(node);
 	retainedOwners.set(node, owners);
@@ -1185,7 +1186,7 @@ function revokeRetainedValues(owner: GraphOwner): void {
 	const nodes = retainedNodes.get(owner);
 	if (!nodes) return;
 	for (const node of nodes) {
-		const origins = node.state?.owners;
+		const origins = getNodeState(node)?.owners;
 		let surviving: Set<GraphOwner> | undefined;
 		if (origins) {
 			for (const origin of origins) {
@@ -1331,75 +1332,13 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 		return node.#cold ?? (node.#cold = new ColdState<T>());
 	}
 
-	/** Tear down cold state during owner retirement without allocating one for plain nodes. */
-	retireCold(): void {
-		const cold = this.#cold;
-		if (cold === undefined) return;
-		if (pendingSignals && cold.pending !== undefined) pendingSignals.drop(cold.pending);
-		if (derivedRefresh) {
-			if (cold.queuedAt !== 0) dequeue(this);
-			const wakeup = cold.wakeup;
-			if (wakeup !== undefined) {
-				wakeup.resolve();
-				cold.wakeup = undefined;
-			}
-			cold.storedState?.resolveWaiting?.();
-			if (derivedReleaseRetainedOwners && cold.storedLastState?.owners)
-				derivedReleaseRetainedOwners(this);
-			cold.invalidateAttempt = undefined;
-			cold.retryRequest = undefined;
-		}
-		cold.storedState = undefined;
-		cold.storedLastState = undefined;
-	}
-
 	/** Whether the node is being computed; RECURSED_CHECK marks exactly that span. */
 	get evaluating(): boolean {
 		return (this.flags & REACTIVE_RECURSED_CHECK) !== 0;
 	}
 
-	get state(): NodeState<T> | undefined {
-		if (this.valueOnly && this.#cold?.storedState === undefined) this.buildState();
-		const stored = this.#cold?.storedState;
-		if (stored !== undefined) return stored;
-		return this.owner.retired
-			? ({ snapshot: new RetiredSnapshot(this.owner.scopeKey) } as unknown as NodeState<T>)
-			: undefined;
-	}
-
-	set state(state: NodeState<T> | undefined) {
-		if (this.valueOnly) this.storeStates();
-		setStoredState(this, state);
-	}
-
-	get lastState(): NodeState<T> | undefined {
-		return this.valueOnly ? this.state : this.#cold?.storedLastState;
-	}
-
-	set lastState(state: NodeState<T> | undefined) {
-		if (this.valueOnly) this.storeStates();
-		setStoredLastState(this, state);
-	}
-
-	private buildState(): void {
-		const cold = ScopedNode.warmCold(this);
-		cold.storedState = cold.storedLastState = readyState(this.last as T);
-		this.flags |= REACTIVE_STORED_STATE;
-	}
-
-	/** Leave value-only: the built states become ordinary stored states. */
-	private storeStates(): void {
-		if (this.#cold?.storedState === undefined) this.buildState();
-		this.valueOnly = false;
-		this.flags &= ~REACTIVE_VALUE_ONLY;
-	}
-
-	retry(options?: { pending?: boolean }): void {
-		assertAlive(this.owner);
-		const retryRequest = this.#cold?.retryRequest;
-		if (retryRequest === undefined) throw new TypeError(formatClientError(163));
-		retryRequest(options);
-	}
+	/** Installed on the prototype by query bindings (setNodeRetryRequest). */
+	declare retry: (options?: { pending?: boolean }) => void;
 
 	/** This node's native read channel for `read`, created on first use. */
 	nativeReadSource(read: SignalReadMode): NativeReadSource {
@@ -1501,7 +1440,7 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 			refresh(this);
 			const previous =
 				STORED_STATE_USED && !this.valueOnly
-					? strictValue(this.state!, this.key)
+					? strictValue(getNodeState(this)!, this.key)
 					: (this.last as T);
 			const next =
 				typeof value === 'function'
@@ -1531,6 +1470,11 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	latest(): T | undefined;
 	latest<F>(fallback: F): T | F;
 	latest<F>(fallback?: F): T | F | undefined {
+		if (!STORED_STATE_USED && !NATIVE_ADOPTION_ENABLED) {
+			refresh(this);
+			trackRead(this, 'latest');
+			return this.last as T;
+		}
 		const state = readNode(this, 'latest');
 		if (state.snapshot.status === 'ready') return state.snapshot.value;
 		if (
@@ -1547,6 +1491,17 @@ export class ScopedNode<T = any> implements SignalHandle<T>, ReactiveNode {
 	snapshot(): SignalSnapshot<T> {
 		// Internal state is replaced, never mutated. Freeze only when exposed;
 		// ordinary value reads and dependency checks need no public snapshot work.
+		if (!STORED_STATE_USED && !NATIVE_ADOPTION_ENABLED) {
+			refresh(this);
+			trackRead(this, 'snapshot');
+			return Object.freeze({
+				status: 'ready',
+				value: this.last as T,
+				refreshing: false,
+				connection: 'none',
+				complete: true,
+			});
+		}
 		return Object.freeze(readNode(this, 'snapshot').snapshot);
 	}
 
@@ -1567,6 +1522,72 @@ function coldOf<T>(node: ScopedNode<T>): ColdState<T> | undefined {
 function warmCold<T>(node: ScopedNode<T>): ColdState<T> {
 	return keyed!.Node.warmCold(node);
 }
+function buildNodeState<T>(node: ScopedNode<T>): void {
+	if (!STORED_STATE_USED && !NATIVE_ADOPTION_ENABLED) return;
+	const cold = warmCold(node);
+	cold.storedState = cold.storedLastState = readyState(node.last as T);
+	node.flags |= REACTIVE_STORED_STATE;
+}
+
+/** Leave value-only: the built states become ordinary stored states. */
+function storeNodeStates<T>(node: ScopedNode<T>): void {
+	if (coldOf(node)?.storedState === undefined) buildNodeState(node);
+	node.valueOnly = false;
+	node.flags &= ~REACTIVE_VALUE_ONLY;
+}
+
+export function getNodeState<T>(node: ScopedNode<T>): NodeState<T> | undefined {
+	if (node.valueOnly && coldOf(node)?.storedState === undefined) buildNodeState(node);
+	const stored = coldOf(node)?.storedState;
+	if (stored !== undefined) return stored;
+	return node.owner.retired
+		? ({ snapshot: retiredSnapshot(node.owner.scopeKey) } as unknown as NodeState<T>)
+		: undefined;
+}
+
+export function setNodeState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void {
+	if (node.valueOnly) storeNodeStates(node);
+	setStoredState(node, state);
+}
+
+export function getNodeLastState<T>(node: ScopedNode<T>): NodeState<T> | undefined {
+	return node.valueOnly ? getNodeState(node) : coldOf(node)?.storedLastState;
+}
+
+export function setNodeLastState<T>(node: ScopedNode<T>, state: NodeState<T> | undefined): void {
+	if (node.valueOnly) storeNodeStates(node);
+	setStoredLastState(node, state);
+}
+
+/** Tear down cold state during owner retirement without allocating one for plain nodes. */
+function retireNodeCold(node: ScopedNode): void {
+	const cold = coldOf(node);
+	if (cold === undefined) return;
+	if (pendingSignals && cold.pending !== undefined) pendingSignals.drop(cold.pending);
+	if (derivedRefresh) {
+		if (cold.queuedAt !== 0) dequeue(node);
+		const wakeup = cold.wakeup;
+		if (wakeup !== undefined) {
+			wakeup.resolve();
+			cold.wakeup = undefined;
+		}
+		cold.storedState?.resolveWaiting?.();
+		if (derivedReleaseRetainedOwners && cold.storedLastState?.owners)
+			derivedReleaseRetainedOwners(node);
+		cold.invalidateAttempt = undefined;
+		cold.retryRequest = undefined;
+	}
+	cold.storedState = undefined;
+	cold.storedLastState = undefined;
+}
+
+function retryNode(this: ScopedNode, options?: { pending?: boolean }): void {
+	assertAlive(this.owner);
+	const retryRequest = coldOf(this)?.retryRequest;
+	if (retryRequest === undefined) throw new TypeError(formatClientError(163));
+	retryRequest(options);
+}
+
 function getStoredState<T>(node: ScopedNode<T>): NodeState<T> | undefined {
 	return coldOf(node)?.storedState;
 }
@@ -1639,8 +1660,10 @@ export function setNodeRetryRequest(
 	node: ScopedNode,
 	retry: ((options?: { pending?: boolean }) => void) | undefined,
 ): void {
-	if (retry !== undefined) warmCold(node).retryRequest = retry;
-	else {
+	if (retry !== undefined) {
+		if (keyed && keyed.Node.prototype.retry === undefined) keyed.Node.prototype.retry = retryNode;
+		warmCold(node).retryRequest = retry;
+	} else {
 		const cold = coldOf(node);
 		if (cold !== undefined) cold.retryRequest = undefined;
 	}
@@ -1652,8 +1675,6 @@ export const hasScopedNodeBrand = /* @__PURE__ */ (() => ScopedNode.hasNativeBra
 export const originalScopedNodeGet = /* @__PURE__ */ (() => ScopedNode.prototype.get)();
 export const scopedNodePendingSlot = /* @__PURE__ */ (() => ScopedNode.pendingSlotOf)();
 export const scopedNodeStoredState = /* @__PURE__ */ (() => ScopedNode.storedStateOf)();
-export const originalScopedNodeStateGetter = /* @__PURE__ */ (() =>
-	Object.getOwnPropertyDescriptor(ScopedNode.prototype, 'state')!.get)();
 
 /** Inspect only cached metadata; never refresh a dormant or invalidated node. */
 export function inspectNativeNode(node: ScopedNode, read: SignalReadMode): NativeReadInspection {
@@ -1663,20 +1684,21 @@ export function inspectNativeNode(node: ScopedNode, read: SignalReadMode): Nativ
 			dependencies.push({ scopeKey: link.dep.owner.scopeKey, key: link.dep.key });
 		}
 	}
+	const state = getNodeState(node);
 	return {
 		scopeKey: node.owner.scopeKey,
 		key: node.key,
 		read,
 		kind: node.kind,
-		status: node.state?.snapshot.status ?? 'unevaluated',
+		status: state?.snapshot.status ?? 'unevaluated',
 		revision: node.revision,
 		epoch: node.owner.epoch,
 		retired: node.owner.retired,
 		historical: false,
 		retained: node.hasLast,
-		refreshing: node.state?.snapshot.refreshing ?? false,
-		connection: node.state?.snapshot.connection ?? 'none',
-		complete: node.state?.snapshot.complete ?? false,
+		refreshing: state?.snapshot.refreshing ?? false,
+		connection: state?.snapshot.connection ?? 'none',
+		complete: state?.snapshot.complete ?? false,
 		dependencies,
 	};
 }
@@ -1762,7 +1784,13 @@ class GraphReadSource implements NativeReadSource {
 	}
 }
 
-export function readNode<T>(node: ScopedNode<T>, read: SignalReadMode = 'value'): NodeState<T> {
+// Named function expression so self-recursion inside `frame.run` cannot keep
+// readNode (and observeRead/getNodeState/readyState/RetiredSnapshot) alive when
+// writable-only bundles fold every caller away.
+export const readNode = function readNode<T>(
+	node: ScopedNode<T>,
+	read: SignalReadMode = 'value',
+): NodeState<T> {
 	assertAlive(node.owner);
 	const historical = historicalReader
 		? (historicalReader(node, read) as NodeState<T> | undefined)
@@ -1775,14 +1803,16 @@ export function readNode<T>(node: ScopedNode<T>, read: SignalReadMode = 'value')
 	if (pendingWorld) node = pendingWorld.resolve(node);
 	refresh(node);
 	return observeRead(node, read);
-}
+};
 
 /** readNode after its node is current: track the read and present its state. */
 function observeRead<T>(node: ScopedNode<T>, read: SignalReadMode): NodeState<T> {
 	trackRead(node, read);
-	const state = node.state!;
+	const state = getNodeState(node)!;
 	const observed =
-		read === 'latest' && state.snapshot.status !== 'ready' ? (node.lastState ?? state) : state;
+		read === 'latest' && state.snapshot.status !== 'ready'
+			? (getNodeLastState(node) ?? state)
+			: state;
 	if (derivedRefresh && activeNode && activeOwners === undefined) activeOwners = STATE_READ;
 	// Retirement marks the owner before invoking user cancellation callbacks.
 	// A reentrant read must not expose its old value before graph teardown runs.
@@ -1899,10 +1929,14 @@ function presentsLive(): boolean {
 }
 
 function readOtherValue<T>(node: ScopedNode<T>): T {
-	if (pendingWorld || historicalReader || (node.owner.seedable && getNativeAdoptionResolver()))
+	if (
+		(STORED_STATE_USED || NATIVE_ADOPTION_ENABLED) &&
+		(pendingWorld || historicalReader || (node.owner.seedable && getNativeAdoptionResolver()))
+	)
 		return strictValue(readNode(node), node.key);
 	refresh(node);
-	if (!node.valueOnly) return strictValue(observeRead(node, 'value'), node.key);
+	if (STORED_STATE_USED && !node.valueOnly)
+		return strictValue(observeRead(node, 'value'), node.key);
 	trackRead(node, 'value');
 	// A plain ready state carries no owners of its own.
 	if (derivedRefresh && activeNode && node.owner !== activeNode.owner) addOwner(node.owner);
@@ -1920,7 +1954,7 @@ export function initializeValue<T>(node: ScopedNode<T>, value: T): void {
 /** commitState(node, readyState(value)) for a value-only node: no state to settle. */
 function storeValue(node: ScopedNode, value: unknown): void {
 	node.last = value;
-	if (node.flags & REACTIVE_STORED_STATE) dropStoredStates(node);
+	if (STORED_STATE_USED && node.flags & REACTIVE_STORED_STATE) dropStoredStates(node);
 	node.revision++;
 }
 
@@ -1955,23 +1989,25 @@ export let historicalBindingRead = false;
 
 /** Track historical lease release, but keep live binding reads out of the broad collector. */
 export function readSignalBinding<T>(handle$: SignalHandle<T>): T {
-	const resolveAdoption = getNativeAdoptionResolver();
-	if (
-		(historicalReader || resolveAdoption) &&
-		handle$ instanceof ScopedNode &&
-		handle$.owner.seedable &&
-		(historicalReader || resolveAdoption?.(handle$.owner))
-	) {
-		// A historical read must witness its lease ending so the renderer can
-		// reconcile the adopted DOM with already-newer live state. Ordinary live
-		// binding reads still subscribe only to their targeted graph node below,
-		// so an unchanged release drops this read rather than moving it live.
-		const previous = historicalBindingRead;
-		historicalBindingRead = true;
-		try {
-			return handle$.get();
-		} finally {
-			historicalBindingRead = previous;
+	if (STORED_STATE_USED || NATIVE_ADOPTION_ENABLED) {
+		const resolveAdoption = getNativeAdoptionResolver();
+		if (
+			(historicalReader || resolveAdoption) &&
+			handle$ instanceof ScopedNode &&
+			handle$.owner.seedable &&
+			(historicalReader || resolveAdoption?.(handle$.owner))
+		) {
+			// A historical read must witness its lease ending so the renderer can
+			// reconcile the adopted DOM with already-newer live state. Ordinary live
+			// binding reads still subscribe only to their targeted graph node below,
+			// so an unchanged release drops this read rather than moving it live.
+			const previous = historicalBindingRead;
+			historicalBindingRead = true;
+			try {
+				return handle$.get();
+			} finally {
+				historicalBindingRead = previous;
+			}
 		}
 	}
 	const observer = setNativeReadObserver(null);
@@ -1995,7 +2031,8 @@ export function unchangedLiveRead(
 ): { live: NativeReadSource; version: number } | undefined {
 	if (node.owner.retired || (pendingWorld && pendingWorld.hides(node))) return undefined;
 	let state = refreshNode(node);
-	if (read === 'latest' && state.snapshot.status !== 'ready') state = node.lastState ?? state;
+	if (read === 'latest' && state.snapshot.status !== 'ready')
+		state = getNodeLastState(node) ?? state;
 	const live = state.snapshot;
 	if (
 		read === 'snapshot'
@@ -2012,7 +2049,7 @@ export function unchangedLiveRead(
 
 export function refreshNode<T>(node: ScopedNode<T>): NodeState<T> {
 	refresh(node);
-	return node.state!;
+	return getNodeState(node)!;
 }
 
 function refresh(node: ScopedNode): void {
@@ -2350,14 +2387,15 @@ function settle(node: ScopedNode, next: NodeState, owners: Set<GraphOwner> | und
 	}
 	// A pending/error branch cannot make a revoked retained value usable again.
 	// A complete new computation can replace it and establish new provenance.
+	const existingState = getNodeState(node);
 	if (
 		next.snapshot.status !== 'ready' &&
-		node.state?.snapshot.status === 'error' &&
-		node.state.snapshot.error instanceof ScopeDisposedError
+		existingState?.snapshot.status === 'error' &&
+		existingState.snapshot.error instanceof ScopeDisposedError
 	) {
-		next = withOwners(errorState(node.state.snapshot.error), next.owners);
+		next = withOwners(errorState(existingState.snapshot.error), next.owners);
 	}
-	if (sameState(node.state, next)) return false;
+	if (sameState(existingState, next)) return false;
 	commitState(node, next);
 	if (plain) dropStates(node);
 	return true;
@@ -2378,18 +2416,18 @@ function evaluateLiveNode(node: ScopedNode, stabilizing?: boolean): boolean {
 }
 
 function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
-	const previous = node.state;
-	node.state = next;
+	const previous = getNodeState(node);
+	setNodeState(node, next);
 	node.revision++;
 	if (next.snapshot.status === 'ready') {
 		if (
 			derivedReleaseRetainedOwners &&
 			previous?.snapshot.status !== 'ready' &&
-			node.lastState?.owners
+			getNodeLastState(node)?.owners
 		)
 			derivedReleaseRetainedOwners(node);
 		node.last = next.snapshot.value;
-		node.lastState = next;
+		setNodeLastState(node, next);
 		node.hasLast = true;
 	} else if (
 		next.snapshot.status === 'error' &&
@@ -2398,7 +2436,7 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 			isNativeAdoptionMiss(next.snapshot.error))
 	) {
 		releaseRetention(node);
-	} else if (derivedRetainOwners && node.lastState?.owners) {
+	} else if (derivedRetainOwners && getNodeLastState(node)?.owners) {
 		derivedRetainOwners(node);
 	}
 	if (next.snapshot.status !== 'pending') previous?.resolveWaiting?.();
@@ -2412,9 +2450,10 @@ function commitState<T>(node: ScopedNode<T>, next: NodeState<T>): void {
 }
 
 export function publishNode<T>(node: ScopedNode<T>, next: NodeState<T>): void {
-	if (derivedWithOwners && node.kind === 'async' && node.state?.owners)
-		next = derivedWithOwners(next, node.state.owners);
-	if (sameState(node.state, next)) return;
+	const currentState = getNodeState(node);
+	if (derivedWithOwners && node.kind === 'async' && currentState?.owners)
+		next = derivedWithOwners(next, currentState.owners);
+	if (sameState(currentState, next)) return;
 	commitState(node, next);
 	if (node.subs) propagateDirty(node.subs, executionDepth !== 0);
 }
@@ -2506,7 +2545,7 @@ let plainValue: unknown;
 export function derivedResult<T>(node: ScopedNode<T>, value: T): NodeState<T> {
 	for (let link = node.deps; link && node.depsTail; link = link.nextDep) {
 		const dep = link.dep as ScopedNode;
-		const snapshot = dep.valueOnly ? undefined : dep.state?.snapshot;
+		const snapshot = dep.valueOnly ? undefined : getNodeState(dep)?.snapshot;
 		if (snapshot && (snapshot.refreshing || !snapshot.complete || snapshot.connection !== 'none'))
 			return derivedValueState(node, value);
 		if (link === node.depsTail) break;
@@ -2532,7 +2571,7 @@ export function derivedValueState<T>(
 	for (let link = node.deps; link && node.depsTail; link = link.nextDep) {
 		// A value-only cell is plain and ready, so it adds no activity.
 		const dep = link.dep as ScopedNode;
-		const dependency = dep.valueOnly ? undefined : dep.state?.snapshot;
+		const dependency = dep.valueOnly ? undefined : getNodeState(dep)?.snapshot;
 		if (dependency) {
 			refreshing ||= dependency.refreshing;
 			complete &&= dependency.complete;
@@ -2545,7 +2584,7 @@ export function derivedValueState<T>(
 	}
 	if (additionalDependencies) {
 		for (const node of additionalDependencies) {
-			const dependency = node.valueOnly ? undefined : node.state?.snapshot;
+			const dependency = node.valueOnly ? undefined : getNodeState(node)?.snapshot;
 			if (!dependency) continue;
 			refreshing ||= dependency.refreshing;
 			complete &&= dependency.complete;
@@ -2663,7 +2702,7 @@ function observeScoped(observer: SignalObserver, node: ScopedNode): boolean {
 	))
 		refresh(node);
 	if (STORED_STATE_USED && !node.valueOnly) {
-		const state = node.state!;
+		const state = getNodeState(node)!;
 		if (observer.plain ? isPlainReady(state, observer.value) : sameState(observer.previous, state))
 			return true;
 		observer.plain = false;
@@ -4083,7 +4122,7 @@ export function createDeclarationView<T>(
 	const view = new ScopedNode<T>(canonical.owner, canonical.key, canonical.kind);
 	// Retained values survive a changed definition, as they survive a changed selection.
 	view.last = canonical.last;
-	view.lastState = canonical.lastState;
+	setNodeLastState(view, getNodeLastState(canonical));
 	view.hasLast = canonical.hasLast;
 	const record: DeclarationView = {
 		canonical,
@@ -4142,7 +4181,7 @@ function retireDeclarationView(view: ScopedNode, record: DeclarationView): void 
  * subsequent reads do not follow the displaced pending source.
  */
 function sameViewResult(node: ScopedNode, view: ScopedNode, state: NodeState): boolean {
-	const committed = node.state;
+	const committed = getNodeState(node);
 	if (committed === undefined) return false;
 	if (sameState(committed, state)) return true;
 	if (
@@ -4176,7 +4215,7 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	const record = declarationViews?.get(view);
 	if (record === undefined || record.retired || record.canonical !== node) return;
 	dequeue(view);
-	const state = view.state;
+	const state = getNodeState(view);
 	// A settled view waiter cannot represent a current pending result. Re-read
 	// the accepted definition before presenting it to committed consumers.
 	const viewWakeup = getNodeWakeup(view);
@@ -4194,10 +4233,12 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 	while (node.deps) unlink(node.deps, node);
 	for (let link = view.deps; link; link = link.nextDep)
 		linkDependency(link.dep, node, ++trackingCycle);
+	const viewLastState = getNodeLastState(view);
+	const nodeLastState = getNodeLastState(node);
 	const retainedChanged =
 		node.hasLast !== view.hasLast ||
 		!Object.is(node.last, view.last) ||
-		(view.lastState ? !sameState(node.lastState, view.lastState) : node.lastState !== undefined);
+		(viewLastState ? !sameState(nodeLastState, viewLastState) : nodeLastState !== undefined);
 	// Transfer the accepted view waiter and wake readers of the displaced state.
 	// The cell then waits on what the view's evaluation threw.
 	if (currentChanged) {
@@ -4212,24 +4253,28 @@ export function promoteDeclarationView(view: ScopedNode, node: ScopedNode): void
 				nextWakeup.node = node;
 			}
 		}
-	} else if (
-		state?.snapshot.status === 'pending' &&
-		node.state?.snapshot.status === 'pending' &&
-		viewWakeup?.promise === state.waiting &&
-		getNodeWakeup(node) !== viewWakeup
-	) {
-		const previousWakeup = getNodeWakeup(node);
-		node.state = { ...state, snapshot: node.state.snapshot };
-		setNodeWakeup(node, viewWakeup);
-		setNodeWakeup(view, undefined);
-		if (viewWakeup) viewWakeup.node = node;
-		previousWakeup?.resolve();
+	} else {
+		const nodeState = getNodeState(node);
+		if (
+			state?.snapshot.status === 'pending' &&
+			nodeState?.snapshot.status === 'pending' &&
+			viewWakeup?.promise === state.waiting &&
+			getNodeWakeup(node) !== viewWakeup
+		) {
+			const previousWakeup = getNodeWakeup(node);
+			setNodeState(node, { ...state, snapshot: nodeState.snapshot });
+			setNodeWakeup(node, viewWakeup);
+			setNodeWakeup(view, undefined);
+			if (viewWakeup) viewWakeup.node = node;
+			previousWakeup?.resolve();
+		}
 	}
-	if (node.lastState?.owners !== view.lastState?.owners) releaseRetainedOwners(node);
+	if (getNodeLastState(node)?.owners !== viewLastState?.owners) releaseRetainedOwners(node);
 	node.last = view.last;
-	node.lastState = view.lastState;
+	setNodeLastState(node, viewLastState);
 	node.hasLast = view.hasLast;
-	if (node.state && node.state.snapshot.status !== 'ready') retainOwners(node);
+	const finalState = getNodeState(node);
+	if (finalState && finalState.snapshot.status !== 'ready') retainOwners(node);
 	if (!currentChanged && (retainedChanged || retry)) node.revision++;
 	releaseRetainedOwners(view);
 	// A view nobody read has no state to install; the cell evaluates its new definition.
@@ -4288,8 +4333,8 @@ export function releaseDeclarationView(view: ScopedNode): void {
 
 export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): void {
 	inputVersion++;
-	const previous = retirement;
-	retirement = { snapshot: new RetiredSnapshot(owner.scopeKey) };
+	const previous = STORED_STATE_USED || leanComputed ? retirement : undefined;
+	if (STORED_STATE_USED || leanComputed) retirement = { snapshot: retiredSnapshot(owner.scopeKey) };
 	try {
 		for (const observer of owner.observers) {
 			// Public subscriptions end silently. Native views must invalidate once so
@@ -4306,57 +4351,59 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 		if (derivedRevokeRetainedValues) derivedRevokeRetainedValues(owner);
 		const watched = !!watchDriver;
 		for (const node of nodes) {
-			node.retireCold();
+			if (STORED_STATE_USED || pendingSignals || derivedRefresh) retireNodeCold(node);
 			node.revision++;
 			node.valueOnly = false;
 			node.last = undefined;
 			node.hasLast = false;
 			node.compute = undefined;
 			node.plain = undefined;
-			if (watched) {
-				if (node.subs) {
-					propagateDirty(node.subs, executionDepth !== 0);
-					// Readers first, so a watched node stops before its sources do.
-					while (node.subs) unlink(node.subs);
-				}
-				while (node.deps) unlink(node.deps, node);
-			} else {
-				const subs = node.subs;
-				if (subs !== undefined) {
-					let hasForeignSub = false;
-					for (let link: Link | undefined = subs; link !== undefined; link = link.nextSub) {
-						if ((link.sub as ScopedNode).owner !== owner) {
-							hasForeignSub = true;
-							break;
+			if (derivedRefresh || leanComputed || effectDriver || pendingSignals || watched) {
+				if (watched) {
+					if (node.subs) {
+						propagateDirty(node.subs, executionDepth !== 0);
+						// Readers first, so a watched node stops before its sources do.
+						while (node.subs) unlink(node.subs);
+					}
+					while (node.deps) unlink(node.deps, node);
+				} else {
+					const subs = node.subs;
+					if (subs !== undefined) {
+						let hasForeignSub = false;
+						for (let link: Link | undefined = subs; link !== undefined; link = link.nextSub) {
+							if ((link.sub as ScopedNode).owner !== owner) {
+								hasForeignSub = true;
+								break;
+							}
+						}
+						if (hasForeignSub) {
+							for (let link: Link | undefined = node.subs; link !== undefined;) {
+								const next = link.nextSub;
+								if ((link.sub as ScopedNode).owner === owner) unlink(link, link.sub);
+								link = next;
+							}
+							if (node.subs !== undefined) {
+								propagateDirty(node.subs, executionDepth !== 0);
+								while (node.subs !== undefined) unlink(node.subs);
+							}
+						} else {
+							node.subs = node.subsTail = undefined;
 						}
 					}
-					if (hasForeignSub) {
-						for (let link: Link | undefined = node.subs; link !== undefined;) {
-							const next = link.nextSub;
-							if ((link.sub as ScopedNode).owner === owner) unlink(link, link.sub);
+					const deps = derivedRefresh || leanComputed || effectDriver ? node.deps : undefined;
+					if (deps !== undefined) {
+						for (let link: Link | undefined = deps; link !== undefined;) {
+							const next: Link | undefined = link.nextDep;
+							const dep = link.dep;
+							if ((dep as ScopedNode).owner !== owner) {
+								detachLink(link, node);
+								if (leanComputed && !dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
+									leanComputed.disconnect(dep as PlainComputed);
+							}
 							link = next;
 						}
-						if (node.subs !== undefined) {
-							propagateDirty(node.subs, executionDepth !== 0);
-							while (node.subs !== undefined) unlink(node.subs);
-						}
-					} else {
-						node.subs = node.subsTail = undefined;
+						node.deps = node.depsTail = undefined;
 					}
-				}
-				const deps = derivedRefresh || leanComputed || effectDriver ? node.deps : undefined;
-				if (deps !== undefined) {
-					for (let link: Link | undefined = deps; link !== undefined;) {
-						const next: Link | undefined = link.nextDep;
-						const dep = link.dep;
-						if ((dep as ScopedNode).owner !== owner) {
-							detachLink(link, node);
-							if (leanComputed && !dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
-								leanComputed.disconnect(dep as PlainComputed);
-						}
-						link = next;
-					}
-					node.deps = node.depsTail = undefined;
 				}
 			}
 			node.flags = REACTIVE_NONE;
@@ -4373,7 +4420,7 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 			}
 		}
 	} finally {
-		retirement = previous;
+		if (STORED_STATE_USED || leanComputed) retirement = previous;
 	}
 }
 
@@ -4433,9 +4480,13 @@ function installKeyedBindings(prototype: ScopedNode): void {
 }
 
 function buildGraphBridge(): GraphBridge {
-	STORED_STATE_USED = true;
+	markSignalStoredStateUsed();
 	const bridge: GraphBridge = {
 		ScopedNode,
+		getNodeState,
+		setNodeState,
+		getNodeLastState,
+		setNodeLastState,
 		unlink,
 		propagateWritable: (subs) => propagateDirty(subs, false),
 		propagate: undefined,

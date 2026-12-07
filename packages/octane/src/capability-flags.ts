@@ -177,3 +177,8 @@ export let CONTEXT_USED = false;
 export function markContextUsed(): void {
 	CONTEXT_USED = true;
 }
+
+export let STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = false;
+export function markStructuralSignalInstanceKeyUsed(): void {
+	STRUCTURAL_SIGNAL_INSTANCE_KEY_USED = true;
+}

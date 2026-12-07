@@ -420,6 +420,31 @@ const PHASE5R_OPTIONAL_DECLARATIONS = [
 	{ name: 'reconcileUnkeyed', source: 'runtime/lists.ts' },
 	{ name: 'renderLiteListItem', source: 'runtime/render.ts' },
 ];
+const PHASE5S_OPTIONAL_DECLARATIONS = [
+	{ name: 'getNodeState', source: 'signals/graph.ts' },
+	{ name: 'setNodeState', source: 'signals/graph.ts' },
+	{ name: 'getNodeLastState', source: 'signals/graph.ts' },
+	{ name: 'setNodeLastState', source: 'signals/graph.ts' },
+	{ name: 'buildNodeState', source: 'signals/graph.ts' },
+	{ name: 'storeNodeStates', source: 'signals/graph.ts' },
+	{ name: 'retireNodeCold', source: 'signals/graph.ts' },
+	{ name: 'retryNode', source: 'signals/graph.ts' },
+	{ name: 'isValidLink', source: 'signals/graph.ts' },
+	{ name: 'readNode', source: 'signals/graph.ts' },
+	{ name: 'observeRead', source: 'signals/graph.ts' },
+	{ name: 'strictValue', source: 'signals/graph.ts' },
+	{ name: 'readyState', source: 'signals/graph.ts' },
+	{ name: 'retiredSnapshot', source: 'signals/graph.ts' },
+	{ name: 'SignalIdleError', source: 'signals/errors.ts' },
+	{ name: 'queueTransitionBlock', source: 'runtime/transitions.ts' },
+	{ name: 'adoptTransitionQueue', source: 'runtime/engine.ts' },
+	{ name: 'upgradeTransitionBlock', source: 'runtime/engine.ts' },
+	{ name: 'scheduleTransitionTask', source: 'runtime/engine.ts' },
+	{ name: 'postHostTask', source: 'host-task.ts' },
+	{ name: 'structuralSignalInstanceKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalIdentityKey', source: 'runtime/signal-owners.ts' },
+	{ name: 'signalIdentityToken', source: 'runtime/signal-owners.ts' },
+];
 const ranges = resolveDeclarationRanges(
 	(source: string) => readFileSync(join(SOURCE, source), 'utf8'),
 	(text: string, source: string) => parseAst(text, { lang: 'ts' }, source),
@@ -465,6 +490,7 @@ const ranges = resolveDeclarationRanges(
 		...PHASE5P_OPTIONAL_DECLARATIONS,
 		...PHASE5Q_OPTIONAL_DECLARATIONS,
 		...PHASE5R_OPTIONAL_DECLARATIONS,
+		...PHASE5S_OPTIONAL_DECLARATIONS,
 	],
 );
 
@@ -6369,5 +6395,195 @@ export async function run(container) {
 		});
 		expect(suspenseUnkeyedRetained.has('reconcileKeyed')).toBe(false);
 		expect(suspenseUnkeyedRetained.has('reconcileUnkeyed')).toBe(true);
+	});
+
+	it('Phase 5S: writable-only root signals drop stored-state, producer task queue, and structural key paths while preserving all signal semantics', async () => {
+		// 1. Root writable signal$ exercises get/set/latest/snapshot/subscribe/retire
+		//    while dropping stored-state, transition-task, and structural-key paths.
+		const { chunk: counterChunk, retained: counterRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { ScopeDisposedError, signal$ } from 'octane/signals';
+const out = {};
+let subCalls = 0;
+let stopSub;
+const checks = [];
+function App() @{
+	const count$ = signal$(1);
+	<button
+		id="p5s-btn"
+		onClick={() => {
+			if (checks.length > 0) {
+				try { count$.latest(-1); } catch (e) { out.retiredError = e instanceof ScopeDisposedError; }
+				try { count$.snapshot(); } catch (e) { out.retiredSnapError = e instanceof ScopeDisposedError; }
+				return;
+			}
+			if (!stopSub) stopSub = count$.subscribe(() => { subCalls++; });
+			out.latestBefore = count$.latest(-1);
+			out.snapBefore = count$.snapshot();
+			out.snapFrozen = Object.isFrozen(out.snapBefore);
+			count$.set((n) => n + 1);
+			out.latestAfter = count$.latest(-1);
+			out.snapAfter = count$.snapshot();
+		}}
+	>
+		{String(count$.get()) as string}
+	</button>
+}
+export async function run(container) {
+	subCalls = 0;
+	stopSub = undefined;
+	checks.length = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const btn = container.querySelector('#p5s-btn');
+	const before = btn.textContent;
+	btn.click();
+	await Promise.resolve();
+	const after = btn.textContent;
+	stopSub();
+	const handler = btn.$oclick;
+	root.unmount();
+	checks.push(1);
+	handler();
+	return {
+		before,
+		after,
+		latestBefore: out.latestBefore,
+		latestAfter: out.latestAfter,
+		snapBefore: out.snapBefore,
+		snapAfter: out.snapAfter,
+		snapFrozen: out.snapFrozen,
+		subCalls,
+		retiredError: out.retiredError,
+		retiredSnapError: out.retiredSnapError,
+		empty: container.childNodes.length === 0,
+	};
+}`,
+		);
+		expect(await run(counterChunk)).toEqual({
+			before: '1',
+			after: '2',
+			latestBefore: 1,
+			latestAfter: 2,
+			snapBefore: {
+				status: 'ready',
+				value: 1,
+				refreshing: false,
+				connection: 'none',
+				complete: true,
+			},
+			snapAfter: {
+				status: 'ready',
+				value: 2,
+				refreshing: false,
+				connection: 'none',
+				complete: true,
+			},
+			snapFrozen: true,
+			subCalls: 1,
+			retiredError: true,
+			retiredSnapError: true,
+			empty: true,
+		});
+		for (const { name } of PHASE5S_OPTIONAL_DECLARATIONS) {
+			expect(
+				counterRetained.has(name),
+				`${name} should drop from writable-only root signal app`,
+			).toBe(false);
+		}
+
+		// 2. Sibling child components and @for rows preserve distinct signal instances
+		//    via STRUCTURAL_SIGNAL_INSTANCE_KEY_USED and FOR_SLOTS_USED.
+		const { chunk: instancesChunk, retained: instancesRetained } = await buildApp(
+			`import { createRoot, flushSync } from 'octane';
+import { signal$ } from 'octane/signals';
+function Counter(props) @{
+	const count$ = signal$(props.start);
+	<button id={'p5s-c-' + props.id as string} onClick={() => count$.set(count$.get() + 1)}>
+		{String(count$.get()) as string}
+	</button>
+}
+function App() @{
+	const rows = ['x', 'y'];
+	<div>
+		<Counter id="a" start={10} />
+		<Counter id="b" start={20} />
+		@for (const r of rows; key r) {
+			const row$ = signal$(r);
+			<button id={'p5s-r-' + r as string} onClick={() => row$.set(row$.get() + '!')}>
+				{row$.get() as string}
+			</button>
+		}
+	</div>
+}
+export async function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	container.querySelector('#p5s-c-a').click();
+	container.querySelector('#p5s-r-y').click();
+	await Promise.resolve();
+	const result = {
+		a: container.querySelector('#p5s-c-a').textContent,
+		b: container.querySelector('#p5s-c-b').textContent,
+		rx: container.querySelector('#p5s-r-x').textContent,
+		ry: container.querySelector('#p5s-r-y').textContent,
+	};
+	root.unmount();
+	return { ...result, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(instancesChunk)).toEqual({
+			a: '11',
+			b: '20',
+			rx: 'x',
+			ry: 'y!',
+			empty: true,
+		});
+		expect(instancesRetained.has('structuralSignalInstanceKey')).toBe(true);
+
+		// 3. Async derived$ producer publication lazily installs TRANSITION_TASK_DRIVER
+		//    and query$.retry() installs ScopedNode.prototype.retry on demand.
+		const { chunk: asyncChunk, retained: asyncRetained } = await buildApp(
+			`import { createRoot, flushSync, Suspense } from 'octane';
+import { derived$, query$ } from 'octane/signals';
+let calls = 0;
+let retryRef;
+function App() @{
+	const d$ = derived$(async () => 'async-ok');
+	const q$ = query$(() => 'item', async (id) => {
+		calls++;
+		return id + ':' + calls;
+	});
+	retryRef = () => q$.retry({ pending: true });
+	<Suspense fallback={<span id="p5s-fb">{'loading'}</span>}>
+		<div id="p5s-out">{(d$.get() + '|' + q$.get()) as string}</div>
+	</Suspense>
+}
+export async function run(container) {
+	calls = 0;
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const wait = async (expected) => {
+		const deadline = performance.now() + 2000;
+		while (container.querySelector('#p5s-out')?.textContent !== expected && performance.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+	};
+	await wait('async-ok|item:1');
+	const first = container.querySelector('#p5s-out')?.textContent;
+	retryRef();
+	await wait('async-ok|item:2');
+	const second = container.querySelector('#p5s-out')?.textContent;
+	root.unmount();
+	return { first, second, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(asyncChunk)).toEqual({
+			first: 'async-ok|item:1',
+			second: 'async-ok|item:2',
+			empty: true,
+		});
+		expect(asyncRetained.has('retryNode')).toBe(true);
+		expect(asyncRetained.has('queueTransitionBlock')).toBe(true);
 	});
 });

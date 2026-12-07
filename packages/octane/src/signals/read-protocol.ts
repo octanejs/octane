@@ -1,4 +1,5 @@
 import { formatClientError } from '../error-codes.client.generated.js';
+import { markNativeAdoptionEnabled, markNativeProducerPublicationUsed } from './signal-flags.js';
 import type { AdoptionFrame, ConnectionState, ScopeSeed, SignalHandle } from './types.js';
 import type { ScopedNode, SignalReadMode } from './graph.js';
 import type { createNativeServerReadDriver } from './native-read-server.js';
@@ -273,6 +274,7 @@ export function registerNativeSignalHydration(): void {
 
 export function enableNativeAdoption(): void {
 	nativeAdoptionEnabled = true;
+	markNativeAdoptionEnabled();
 }
 
 export function enableEarlySignalValues(): void {
@@ -432,6 +434,7 @@ export let nativeProducerPublication = false;
 
 /** Keep the context active through the graph batch's subscriber notifications. */
 export function publishNativeProducer<T>(callback: () => T): T {
+	markNativeProducerPublicationUsed();
 	const previous = nativeProducerPublication;
 	nativeProducerPublication = true;
 	try {
