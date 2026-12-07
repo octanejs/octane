@@ -32,6 +32,7 @@ interface ComposerProps {
 	telemetry: RunTelemetry;
 	modeLabel: string;
 	parentSyncTag?: string | undefined;
+	onCoupledInput?: (() => void) | undefined;
 	onFirstInput?: (() => void) | undefined;
 }
 
@@ -67,6 +68,7 @@ function DraftComposerBase(props: ComposerProps) @{
 				const next = (event.currentTarget as HTMLInputElement).value;
 				setDraft(next);
 				setKeyCount((c) => c + 1);
+				props.onCoupledInput?.();
 				if (!firstFiredRef.current && props.onFirstInput !== undefined) {
 					firstFiredRef.current = true;
 					props.onFirstInput();
@@ -332,6 +334,7 @@ function SuspenseStage(props: SuspenseStageProps) @{
 	const [blockingLoading, setBlockingLoading] = useState(false);
 	const [activePreset, setActivePreset] = useState('edge');
 	const [revision, setRevision] = useState(0);
+	const [coupledKeystrokes, setCoupledKeystrokes] = useState(0);
 	const [errorResetKey, setErrorResetKey] = useState(0);
 
 	useEffect(() => {
@@ -382,11 +385,16 @@ function SuspenseStage(props: SuspenseStageProps) @{
 	const modeLabel = MODE_META[props.mode].shortLabel;
 
 	<div class="stage-grid">
-		<MemoDraftComposer
-			telemetry={props.telemetry}
-			modeLabel={modeLabel}
-			parentSyncTag={props.mode === 'preempt' ? `${activePreset}#${revision}` : undefined}
-		/>
+		@if (props.mode === 'preempt') {
+			<DraftComposerBase
+				telemetry={props.telemetry}
+				modeLabel={modeLabel}
+				parentSyncTag={`${activePreset}#${revision} · k${coupledKeystrokes}`}
+				onCoupledInput={() => setCoupledKeystrokes((k) => k + 1)}
+			/>
+		} @else {
+			<MemoDraftComposer telemetry={props.telemetry} modeLabel={modeLabel} />
+		}
 
 		<div class="panel" data-testid="suspense-panel">
 			<div class="panel-head">
@@ -676,6 +684,16 @@ export function App() @{
 		return result;
 	};
 
+	const handleClearFault = useCallback(() => setInjectFault(false), []);
+	const handleRunSettled = useCallback(() => {
+		const cb = onSettledCallbackRef.current;
+		onSettledCallbackRef.current = null;
+		cb?.();
+	}, []);
+	const handleExposeTrigger = useCallback((fn: (presetId: string) => void) => {
+		triggerRef.current = fn;
+	}, []);
+
 	const handleRunSingleBurst = () => {
 		if (burstBusy) return;
 		setBurstBusy(true);
@@ -860,15 +878,9 @@ export function App() @{
 				burstBusy={burstBusy}
 				onRunBurst={handleRunSingleBurst}
 				onCompareAll={handleCompareAllModes}
-				onClearFault={() => setInjectFault(false)}
-				onRunSettled={() => {
-					const cb = onSettledCallbackRef.current;
-					onSettledCallbackRef.current = null;
-					cb?.();
-				}}
-				exposeTrigger={(fn) => {
-					triggerRef.current = fn;
-				}}
+				onClearFault={handleClearFault}
+				onRunSettled={handleRunSettled}
+				exposeTrigger={handleExposeTrigger}
 			/>
 		} @else {
 			<SuspenseStage
@@ -879,15 +891,9 @@ export function App() @{
 				telemetry={telemetryRef.current}
 				burstBusy={burstBusy}
 				onRunBurst={handleRunSingleBurst}
-				onClearFault={() => setInjectFault(false)}
-				onRunSettled={() => {
-					const cb = onSettledCallbackRef.current;
-					onSettledCallbackRef.current = null;
-					cb?.();
-				}}
-				exposeTrigger={(fn) => {
-					triggerRef.current = fn;
-				}}
+				onClearFault={handleClearFault}
+				onRunSettled={handleRunSettled}
+				exposeTrigger={handleExposeTrigger}
 			/>
 		}
 

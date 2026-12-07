@@ -79,6 +79,14 @@ test('reuses sliced Suspense hidden-reveal work across urgent typing in the sibl
 	await page.getByTestId('tab-suspense').click();
 	await expect(page.getByTestId('suspense-empty')).toBeVisible();
 
+	await page.getByTestId('mode-preempt').click();
+	await page.getByTestId('suspense-burst-btn').click();
+	await expect(page.getByTestId('ledger-row-preempt')).toBeVisible({ timeout: 15_000 });
+	const preemptCells = await page.getByTestId('ledger-row-preempt').locator('td').allTextContents();
+	expect(preemptCells[0]).toBe('suspense');
+	expect(Number(preemptCells[3])).toBeGreaterThan(40);
+	expect(Number(preemptCells[4])).toBeGreaterThan(0);
+
 	await page.getByTestId('mode-reuse').click();
 	await page.getByTestId('suspense-burst-btn').click();
 	await expect(page.getByTestId('ledger-row-reuse')).toBeVisible({ timeout: 15_000 });
