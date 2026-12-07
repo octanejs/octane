@@ -3001,7 +3001,7 @@
     "target": "anchorless-dependent-first-9600",
     "reference": "anchorless-dependency-first-9600",
     "maxRatio": 1.25,
-    "note": "A 9,600-component anchorless-safety chain declared root-first must stay within 25% of the same graph declared leaf-first. Exact pinned main measured 2.130x while the linear candidate's paired result measured 0.976x; both orders retain the same semantic controls and output witnesses."
+    "note": "A 9,600-component anchorless-safety chain declared root-first must stay within 25% of the same graph declared leaf-first. Since #2025 anchorless safety is a local proof with no transitive fixpoint, so this ratio guards against compile time depending on declaration order, for example a returning whole-map scan. Both orders retain the same semantic controls and output witnesses."
   },
   {
     "suite": "tsrx-stable-hookful-propagation",

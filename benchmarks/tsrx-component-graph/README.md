@@ -10,15 +10,17 @@ must retain a fetch-tree warm plan.
 
 The durable anchorless-safety pair contains 9,600-component chains. Every
 nonterminal component has an exhaustive component-or-host root. The terminal
-has a missing `@else`, so it is the single locally unsafe root and all of its
-same-module dependents must also keep positional anchors. In
-`anchorless-dependent-first-*`, the chain root is declared before its
+has a missing `@else`, so it is the single locally unsafe root. Safety is a
+local proof: a component arm holds its position whatever its callee renders,
+because the runtime follows a lite callee's branch when it empties or swaps
+(#2015), so the compiler no longer propagates unsafety to dependents (#2025).
+In `anchorless-dependent-first-*`, the chain root is declared before its
 dependencies: the former whole-map safety fixed point could invalidate only one
 additional dependent per pass. `anchorless-dependency-first-*` declares the
 unsafe leaf first, so that scan invalidated the complete chain in one pass. Both
 orders compile with `autoMemo: false`, emit zero warm plans, classify only the
-unrelated plain-host tail and exported app as single-root, and emit the same two
-required anchors in the app's all-component-children host.
+unrelated plain-host tail and exported app as single-root, and emit no anchors
+in the app's all-component-children host.
 
 The accepted eight-iteration characterization against pinned main
 `9779569e46f02e28c73d0a8ed74065931a2fd7fa` is retained here rather than keeping
@@ -79,11 +81,13 @@ the two representative output validations run outside every timed sample.
 Small untimed controls also require a closed synchronous cycle to emit no warm
 plan and a cycle that reaches an opaque component to keep both reachable plans.
 Anchorless controls compile through the public compiler path and parse the
-resulting module AST. An independent bounded repeated-scan solver supplies the
-expected safety vector for chain, branch/fan-in, multiple-seed, safe-cycle,
-seeded-cycle, imported/missing, repeated-edge, and ineligible-dependent-boundary
-graphs in both declaration orders. A distinct all-component-children probe
-observes every local component's lowering. Template values are found by
+resulting module AST. Each component's own root shape supplies its expected
+safety for chain, branch/fan-in, multiple-seed, safe-cycle, seeded-cycle,
+imported/missing, repeated-edge, and ineligible-dependent-boundary graphs in
+both declaration orders, so a call edge that adds anchors fails the control. A
+distinct all-component-children probe observes every local component's
+lowering. Client templates may drop attribute quotes, so probes match either
+form up to the value's end. Template values are found by
 following the runtime template import binding, so the controls do not pin
 helper aliases, temporary names, or generated formatting. All deterministic
 validation runs before warmups; retained timing samples contain only `compile`.
