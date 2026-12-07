@@ -55,7 +55,7 @@ import {
 } from './contracts.js';
 import { clearHostTimeout, hostDateNow, postHostTask, setHostTimeout } from '../host-task.js';
 import {
-	createDataStore,
+	createStore,
 	DataRetiredError,
 	entryKey,
 	internals,
@@ -66,7 +66,6 @@ import {
 	type DataStoreOptions,
 	type Entry,
 	type PersistenceFactory,
-	withPersistence,
 } from './store.js';
 import {
 	createPersistence,
@@ -1214,7 +1213,10 @@ export function createReplica(
 		});
 
 	const transport: Transport = (request, signal, preview) => {
-		if (!port) return local.transport(request, signal, preview);
+		if (!port) {
+			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
+			return local.transport(request, signal, preview);
+		}
 		let fresh = false;
 		if (request.kind !== 'write') {
 			const key = `${request.kind}\n${entryKey(request.name, request.input)}`;
@@ -1352,12 +1354,13 @@ export function createReplica(
 	};
 
 	const listen = local.listen;
-	const store = withPersistence(forwarded, () =>
-		createDataStore({
+	const store = createStore(
+		{
 			...local,
 			transport,
 			listen: listen && ((request, signal) => (port ? viaOwner : listen)(request, signal)),
-		}),
+		},
+		forwarded,
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -1426,7 +1429,7 @@ export function createReplica(
 		decide(false);
 		clearHostTimeout(beat);
 		inner.fence(false);
-		abandon((request, _, signal, preview) => local.transport(request, signal, preview), refused);
+		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
