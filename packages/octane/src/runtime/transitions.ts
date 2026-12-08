@@ -1705,6 +1705,8 @@ function noteParkedOrigins(
  * keeps their hook updates queued (engine.ts rollbackRootRender) but discards
  * the renders that applied them. A pending block is already queued, which also
  * skips duplicates and an origin requeuePausedOrigin queued, without a scan.
+ * A block that rendered again in a later drain of the same parked transaction
+ * is recorded again, so walk newest first: its latest render's priority wins.
  */
 function requeueParkedOrigins(
 	transaction: RootRenderTransaction,
@@ -1714,7 +1716,7 @@ function requeueParkedOrigins(
 	const origins = transaction.origins;
 	if (origins === null) return;
 	transaction.origins = null;
-	for (let k = 0; k < origins.length; k += 2) {
+	for (let k = origins.length - 2; k >= 0; k -= 2) {
 		const block = origins[k] as Block;
 		if (block.disposed || block.pending || block.idState.renderOwner !== owner) continue;
 		const flags = origins[k + 1] as number;
