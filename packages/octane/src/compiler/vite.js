@@ -955,19 +955,20 @@ export function octane(options = {}) {
 	}
 	let hmrEnabled = options.hmr;
 	let resolvedConfig;
-	/** The chunks a worker loads, whose dynamic imports must not preload through `document`. */
-	const workerChunks = new Set();
+	/** Each environment's chunks a worker loads, whose dynamic imports must not preload through `document`. */
+	const workerChunks = new Map();
 	const exemptedPreloads = new WeakSet();
 	// Vite's preload helper inserts <link> elements, and a worker has no document.
 	// Only a build that emits a worker gets the hook, because its presence moves
 	// CSS to the end of every preload list.
 	const exemptWorkerChunks = (context) => {
-		const preload = (context.environment?.config ?? resolvedConfig).build.modulePreload;
+		const { environment } = context;
+		const preload = (environment?.config ?? resolvedConfig).build.modulePreload;
 		if (!preload || exemptedPreloads.has(preload)) return;
 		exemptedPreloads.add(preload);
 		const resolve = preload.resolveDependencies;
 		preload.resolveDependencies = (file, deps, hook) =>
-			workerChunks.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
+			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
 	};
 	/** The environments whose build has emitted the `module worker` host. */
 	const workerHostEnvironments = new Set();
@@ -1605,11 +1606,12 @@ export function octane(options = {}) {
 		},
 		generateBundle(_outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
-			workerChunks.clear();
+			const chunks = new Set();
+			workerChunks.set(this.environment, chunks);
 			const add = (fileName) => {
 				const chunk = bundle[fileName];
-				if (chunk?.type !== 'chunk' || workerChunks.has(fileName)) return;
-				workerChunks.add(fileName);
+				if (chunk?.type !== 'chunk' || chunks.has(fileName)) return;
+				chunks.add(fileName);
 				chunk.imports.forEach(add);
 				chunk.dynamicImports.forEach(add);
 			};

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,7 +29,7 @@ interface App {
 
 interface Bundler {
 	build(root: string, outDir: string): Promise<App>;
-	dev?(root: string): Promise<App>;
+	dev(root: string): Promise<App>;
 }
 
 async function previewVite(root: string, outDir: string): Promise<App> {
@@ -67,59 +67,57 @@ const vite: Bundler = {
 	},
 };
 
-// `builder.sharedPlugins` gives every environment one plugin instance. Another
-// environment, with no blocks, builds start to finish while the served one
-// waits to write its bundle.
-const viteSharedPlugin: Bundler = {
-	async build(root, outDir) {
-		let paused!: () => void;
-		let resume!: () => void;
-		const pausedBeforeBundle = new Promise<void>((resolve) => (paused = resolve));
-		const resumed = new Promise<void>((resolve) => (resume = resolve));
-		const builder = await createBuilder({
-			root,
-			configFile: false,
-			logLevel: 'silent',
-			plugins: [
-				octane({ hmr: false }),
-				{
-					name: 'wait-to-bundle',
-					generateBundle: {
-						order: 'pre',
-						async handler() {
-							if (this.environment.name !== 'client') return;
-							paused();
-							await resumed;
-						},
-					},
-				},
-			],
-			environments: {
-				client: { build: { outDir, minify: false } },
-				other: {
-					consumer: 'client',
-					build: {
-						outDir: `${outDir}-other`,
-						minify: false,
-						rollupOptions: { input: join(root, 'label.ts') },
-					},
+/**
+ * A Vite build whose one plugin instance (`builder.sharedPlugins`) builds
+ * another environment, with no blocks, start to finish while the served
+ * environment waits `before` or `after` that plugin writes its bundle.
+ */
+async function buildSharingPlugin(root: string, outDir: string, wait: 'before' | 'after') {
+	let paused!: () => void;
+	let resume!: () => void;
+	const waiting = new Promise<void>((resolve) => (paused = resolve));
+	const resumed = new Promise<void>((resolve) => (resume = resolve));
+	async function handler(this: { environment: { name: string } }) {
+		if (this.environment.name !== 'client') return;
+		paused();
+		await resumed;
+	}
+	const builder = await createBuilder({
+		root,
+		configFile: false,
+		logLevel: 'silent',
+		plugins: [
+			octane({ hmr: false }),
+			wait === 'before'
+				? { name: 'wait', generateBundle: { order: 'pre', handler } }
+				: // Before only Vite's own hook, which resolves the bundle's preloads.
+					{ name: 'wait', enforce: 'post', generateBundle: handler },
+		],
+		environments: {
+			client: { build: { outDir, minify: false } },
+			other: {
+				consumer: 'client',
+				build: {
+					outDir: `${outDir}-other`,
+					minify: false,
+					rollupOptions: { input: join(root, 'label.ts') },
 				},
 			},
-			builder: {
-				sharedPlugins: true,
-				async buildApp(builder) {
-					const served = builder.build(builder.environments.client!);
-					await pausedBeforeBundle;
-					await builder.build(builder.environments.other!);
-					resume();
-					await served;
-				},
+		},
+		builder: {
+			sharedPlugins: true,
+			async buildApp(builder) {
+				const served = builder.build(builder.environments.client!);
+				await waiting;
+				await builder.build(builder.environments.other!);
+				resume();
+				await served;
 			},
-		});
-		await builder.buildApp();
-		return previewVite(root, outDir);
-	},
-};
+		},
+	});
+	await builder.buildApp();
+	return previewVite(root, outDir);
+}
 
 // Rsbuild drives the Rspack plugin, and is a dependency of its own plugin's package.
 const RSBUILD_PLUGIN = '../../../../rsbuild-plugin-octane';
@@ -161,7 +159,6 @@ const rsbuild: Bundler = {
 
 const BUNDLERS: Array<[string, Bundler]> = [
 	['vite', vite],
-	['vite with a shared plugin', viteSharedPlugin],
 	['rsbuild', rsbuild],
 ];
 
@@ -184,11 +181,24 @@ async function open(browser: Browser, url: string) {
 	const page = await browser.newPage();
 	const workers: string[] = [];
 	const errors: string[] = [];
-	page.on('worker', (worker) => workers.push(new URL(worker.url()).pathname));
+	// Firefox gives the worker's URL as the page passed it.
+	page.on('worker', (worker) => workers.push(new URL(worker.url(), url).pathname));
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto(url);
 	await page.waitForFunction(() => window.__moduleWorker?.version !== undefined);
 	return { page, workers, errors };
+}
+
+/** Run a production build's blocks, which one worker serves. */
+async function expectBuiltBlocks(browser: Browser, app: App) {
+	try {
+		const { page, workers, errors } = await open(browser, app.url);
+		expect(await callAll(page)).toEqual(FIRST_CALLS);
+		expect(workers).toEqual([WORKER_HOST_PATH]);
+		expect(errors).toEqual([]);
+	} finally {
+		await app.close();
+	}
 }
 
 /** Call every export once, in order, so the block's call count is known. */
@@ -220,7 +230,7 @@ const FIRST_CALLS = {
 };
 
 for (const [engineName, engine] of ENGINES) {
-	describe.skipIf(!process.env.CI && !existsSync(engine.executablePath()))(engineName, () => {
+	describe(engineName, () => {
 		let browser: Browser;
 		beforeAll(async () => {
 			browser = await engine.launch({ headless: true });
@@ -229,29 +239,16 @@ for (const [engineName, engine] of ENGINES) {
 
 		describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			it('runs a production build’s blocks in one worker', async () => {
-				const app = await bundler.build(
-					project.root,
-					join(project.root, `dist-${engineName}-${bundlerName}`),
-				);
-				try {
-					const { page, workers, errors } = await open(browser, app.url);
-					expect(await callAll(page)).toEqual(FIRST_CALLS);
-					expect(workers).toEqual([WORKER_HOST_PATH]);
-					expect(errors).toEqual([]);
-				} finally {
-					await app.close();
-				}
+				const outDir = join(project.root, `dist-${engineName}-${bundlerName}`);
+				await expectBuiltBlocks(browser, await bundler.build(project.root, outDir));
 			});
 
-			it('restarts the worker with new code on a hot update, keeping the page', async ({
-				skip,
-			}) => {
-				skip(!bundler.dev, 'a shared plugin changes only how a build runs');
+			it('restarts the worker with new code on a hot update, keeping the page', async () => {
 				const edit = (file: string, from: string, to: string) => {
 					const path = join(project.root, file);
 					writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
 				};
-				const app = await bundler.dev!(project.root);
+				const app = await bundler.dev(project.root);
 				try {
 					const { page, workers, errors } = await open(browser, app.url);
 					expect(await callAll(page)).toEqual(FIRST_CALLS);
@@ -290,5 +287,13 @@ for (const [engineName, engine] of ENGINES) {
 				}
 			});
 		});
+
+		it.each(['before', 'after'] as const)(
+			'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
+			async (wait) => {
+				const outDir = join(project.root, `dist-${engineName}-vite-shared-${wait}`);
+				await expectBuiltBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
+			},
+		);
 	});
 }
