@@ -7814,6 +7814,11 @@
       "message": "%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
       "runtime": ["client"],
       "status": "active"
+    },
+    "376": {
+      "message": "This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.",
+      "runtime": ["client"],
+      "status": "active"
     }
   },
   "strongDiagnostics": {

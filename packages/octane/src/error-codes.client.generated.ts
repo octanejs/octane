@@ -335,6 +335,7 @@ type ClientErrorArguments = {
 	373: [];
 	374: [];
 	375: [unknown];
+	376: [];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1485,6 +1486,11 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 			case 375:
 				return formatDevErrorMessage(
 					"%s was called without a hook slot in a custom hook that already gave its slot to another hook, so the two would share state. Octane did not compile the module that defines the custom hook: rename it to `.tsrx`, or declare `octane` in its package.json, or pass each hook a stable symbol, e.g. useState(0, Symbol.for('my-stable-id')).",
+					args,
+				);
+			case 376:
+				return formatDevErrorMessage(
+					'This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.',
 					args,
 				);
 			default:

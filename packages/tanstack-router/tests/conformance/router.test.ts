@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mount, nextPaint } from '../_helpers';
 import {
 	RouterProvider,
@@ -187,6 +187,27 @@ describe('@octanejs/tanstack-router core seam', () => {
 		const router = makeRouter('/enter-failure');
 		await expect(router.load()).rejects.toThrow('enter failed');
 	});
+
+	it.each([true, false])(
+		'acknowledges the rendered route when onEnter throws (transitions %s)',
+		async (transitions) => {
+			const router = makeRouter('/');
+			await router.load();
+			const view = mount(RouterProvider as any, { router });
+			const report = vi.fn();
+			vi.stubGlobal('reportError', report);
+			vi.stubGlobal('__OCTANE_TANSTACK_ROUTER_TRANSITIONS__', transitions);
+			try {
+				await router.navigate({ to: '/enter-failure' });
+				expect(report).toHaveBeenCalledExactlyOnceWith(new Error('enter failed'));
+				expect(router.state.resolvedLocation?.pathname).toBe('/enter-failure');
+				expect(view.find('.enter-failure').textContent).toBe('Enter failure');
+			} finally {
+				vi.unstubAllGlobals();
+				view.unmount();
+			}
+		},
+	);
 
 	it('navigation swaps the Outlet content + updates location', async () => {
 		const router = makeRouter('/');

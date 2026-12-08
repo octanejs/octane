@@ -4,6 +4,7 @@
  * never enter or even need to be resolved by ordinary browser bundles.
  */
 export * from '../runtime.js';
+export { reportListenerError as __reportListenerError } from '../runtime/events.js';
 export { isContext } from '../context-identity.js';
 export {
 	__captureHydrationInput,
