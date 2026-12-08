@@ -49,8 +49,8 @@ import { lowerNativeAttributeReads } from './native-attribute-reads.js';
 import { projectValdiRuntimeImports } from './valdi-runtime-imports.js';
 import {
 	collectServerFunctionNodes,
-	serverContextTypeImports,
-	serverFunctionContextIndex,
+	callContextIndex,
+	callContextTypeImports,
 } from './server-context.js';
 import {
 	DOM_RENDERER_MODULE,
@@ -360,7 +360,7 @@ function projectServerBoundary(ast, filename) {
 	if (!Array.isArray(declaration?.body?.body)) return ast;
 	const statements = declaration.body.body;
 	const functions = collectServerFunctionNodes(statements);
-	const imports = serverContextTypeImports(statements);
+	const imports = callContextTypeImports(statements, 'server');
 	const contextExports = new Set();
 	const exportedNames = new Set();
 	const add = (exported, local) => {
@@ -368,7 +368,7 @@ function projectServerBoundary(ast, filename) {
 		const fn = functions.get(local);
 		if (fn === undefined) return;
 		try {
-			if (serverFunctionContextIndex(fn, imports, filename) !== -1) contextExports.add(exported);
+			if (callContextIndex(fn, imports, filename) !== -1) contextExports.add(exported);
 		} catch {
 			// Invalid/incomplete declarations stay checkable as authored. Runtime
 			// compilation owns the final-context placement diagnostic.

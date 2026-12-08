@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { compile } from 'octane/compiler';
 import { prerender } from 'octane/static';
+import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 
@@ -16,6 +17,7 @@ module server {
 module worker {
 	// Types from the renderer are fine; its code is not.
 	import type { OctaneNode } from 'octane';
+	import type { WorkerCallContext } from 'octane/worker';
 	import { double } from './math.ts';
 
 	// The block's own \`worker\`, as it is in the worker.
@@ -32,17 +34,26 @@ module worker {
 	export function call(fn: () => OctaneNode) {
 		return fn();
 	}
+	export function measure(buffer: ArrayBuffer, context: WorkerCallContext) {
+		return \`\${buffer.byteLength} \${context.signal.aborted}\`;
+	}
 }
 
 import { use } from 'octane';
 import { save } from 'server';
-import { call, summarize } from 'worker';
+import { transfer } from 'octane/worker';
+import { call, measure, summarize } from 'worker';
 
 const values = [3, 1, 2];
 const result = summarize(values);
 export const callOutcome = call(() => 1).then(
 	() => 'resolved',
 	(error) => error.name,
+);
+// The caller passes options where the export takes its context.
+const buffer = new ArrayBuffer(8);
+export const measured = measure(transfer(buffer, [buffer]), {}).then(
+	(text) => \`\${text} \${buffer.byteLength}\`,
 );
 
 export function App() @{
@@ -52,7 +63,10 @@ export function App() @{
 `;
 
 const id = '/src/App.tsrx';
-const math = { './math.ts': { double: (value: number) => value * 2 } };
+const math = {
+	'./math.ts': { double: (value: number) => value * 2 },
+	'octane/worker': { transfer },
+};
 
 describe('module worker', () => {
 	it('sends page calls to the worker with the file’s worker URL and the export’s name', () => {
@@ -66,11 +80,14 @@ describe('module worker', () => {
 				'octane/internal/worker-rpc': { __workerCall: workerCall },
 				'octane/internal/server-rpc': { __serverRpc: serverRpc, __serverRpcPreload() {} },
 				'./App.tsrx?octane-worker-url': { default: 'https://app.test/App.worker.js' },
+				'octane/worker': { transfer },
 			},
 		});
 		expect(workerCall.mock.calls).toEqual([
 			['https://app.test/App.worker.js', 'summarize', [[3, 1, 2]]],
 			['https://app.test/App.worker.js', 'call', [expect.any(Function)]],
+			// An export with a WorkerCallContext also gets its position.
+			['https://app.test/App.worker.js', 'measure', [expect.any(ArrayBuffer), {}], 1],
 		]);
 		// The block's code and imports stay off the page.
 		expect(code).not.toContain('./math.ts');
@@ -84,7 +101,7 @@ describe('module worker', () => {
 			summarize: (values: number[]) => unknown;
 			summary: unknown;
 		}>(chunk.code, id, 'client', math);
-		expect(Object.keys(exports).sort()).toEqual(['call', 'summarize', 'summary']);
+		expect(Object.keys(exports).sort()).toEqual(['call', 'measure', 'summarize', 'summary']);
 		expect(exports.summarize([3, 1, 2])).toEqual({ total: 12, sorted: [1, 2, 3] });
 		expect(exports.summary).toBe(exports.summarize);
 		// Neither the page, the server block, nor the renderer reaches the worker.
@@ -96,13 +113,17 @@ describe('module worker', () => {
 	});
 
 	it('renders worker results on the server with a browser call’s contract', async () => {
-		const server = loadCompiledFixtureSource<{ App: () => unknown; callOutcome: Promise<string> }>(
-			source,
-			{ id, mode: 'server', runtimeModules: math },
-		);
+		const server = loadCompiledFixtureSource<{
+			App: () => unknown;
+			callOutcome: Promise<string>;
+			measured: Promise<string>;
+		}>(source, { id, mode: 'server', runtimeModules: math });
 		// The export sorted its own copy: the page's array keeps its order.
 		expect((await prerender(server.App)).html).toContain('12 1,2,3 3,1,2');
 		// A function cannot be cloned, so the call fails as it would in a browser.
 		await expect(server.callOutcome).resolves.toBe('DataCloneError');
+		// The export gets a context in place of the caller's options, and the
+		// marked buffer moved: the page's copy is detached.
+		await expect(server.measured).resolves.toBe('8 false 0');
 	});
 });

@@ -1,0 +1,93 @@
+import type { WorkerCallOptions } from '../worker.js';
+import { WORKER_HOST_PATH } from '../worker-path.js';
+import { RESOLVED, THREW, namedCloneError, transfersOf } from '../worker-protocol.js';
+
+export { serveWorkerCalls } from '../worker-host.js';
+
+// One host worker serves every `module worker` block on the page. It starts on
+// the page's first call, and imports a block's code on that block's first call.
+// Only modules with worker stubs import this entry, so other apps never load it.
+
+interface Call {
+	name: string;
+	resolve: (value: unknown) => void;
+	reject: (reason: unknown) => void;
+	signal: AbortSignal | undefined;
+	onAbort: (() => void) | undefined;
+}
+
+let host: Worker | null = null;
+let nextId = 0;
+const calls = new Map<number, Call>();
+
+function finish(id: number, call: Call): void {
+	calls.delete(id);
+	if (call.onAbort) call.signal!.removeEventListener('abort', call.onAbort);
+}
+
+function startHost(): Worker {
+	const worker = new Worker(WORKER_HOST_PATH, { type: 'module', name: 'octane-worker' });
+	worker.addEventListener('message', (event) => {
+		const [id, state, value] = event.data as [number, number, unknown];
+		const call = calls.get(id);
+		// An aborted call has already settled.
+		if (call === undefined) return;
+		finish(id, call);
+		if (state === RESOLVED) call.resolve(value);
+		else call.reject(state === THREW ? value : Object.assign(new Error(), value));
+	});
+	// An error a block throws outside a call reaches the page as an ErrorEvent,
+	// and the worker carries on. Any other error means the worker stopped or
+	// never loaded: its calls fail, and the next call starts another.
+	worker.addEventListener('error', (event) => {
+		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
+		if (host === worker) host = null;
+		worker.terminate();
+		for (const [id, call] of calls) {
+			finish(id, call);
+			call.reject(
+				new Error(`Worker function \`${call.name}\` did not return: the worker stopped.`),
+			);
+		}
+	});
+	return worker;
+}
+
+/**
+ * Compiler target for page calls to a `module worker` export. `url` is the
+ * block's code; `context` is the position of the export's `WorkerCallContext`,
+ * where the caller passes `WorkerCallOptions`, or -1.
+ * @internal
+ */
+export function __workerCall(
+	url: string,
+	name: string,
+	args: unknown[],
+	context = -1,
+): Promise<unknown> {
+	return new Promise((resolve, reject) => {
+		let signal: AbortSignal | undefined;
+		if (context !== -1) {
+			signal = (args[context] as WorkerCallOptions | undefined)?.signal;
+			args = args.slice(0, context);
+			signal?.throwIfAborted();
+		}
+		const worker = (host ??= startHost());
+		const id = nextId++;
+		try {
+			worker.postMessage([id, url, name, args, context], transfersOf(args));
+		} catch (error) {
+			throw namedCloneError(error, name);
+		}
+		const call: Call = { name, resolve, reject, signal, onAbort: undefined };
+		if (signal) {
+			call.onAbort = () => {
+				finish(id, call);
+				worker.postMessage(id);
+				reject(signal.reason);
+			};
+			signal.addEventListener('abort', call.onAbort);
+		}
+		calls.set(id, call);
+	});
+}

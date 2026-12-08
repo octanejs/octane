@@ -1527,6 +1527,13 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 			server,
 		],
 		[
+			'OCTANE_WORKER_CALL_CONTEXT',
+			`module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+	export function invalid(context: WorkerCallContext, value: string) { return value; }
+}`,
+		],
+		[
 			'OCTANE_SIGNAL_ATTEMPT_READ',
 			`import { signal$, derived$ } from 'octane/signals';
 import { inspectSignal } from './opaque';

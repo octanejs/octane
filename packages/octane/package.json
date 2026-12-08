@@ -106,6 +106,7 @@
     "./dom-binding-projections": "./src/dom-binding-projections.ts",
     "./react/server": "./src/react/server.ts",
     "./server": "./src/server/index.ts",
+    "./worker": "./src/worker.ts",
     "./data": "./src/data/index.ts",
     "./data/server": "./src/data/server.ts",
     "./data/react": "./src/data/react.ts",
@@ -132,6 +133,7 @@
     "./internal/hydration-query": "./src/signals/hydration-query-input.ts",
     "./internal/server-rpc": "./src/internal/server-rpc.ts",
     "./internal/data-client": "./src/internal/data-client.ts",
+    "./internal/worker-rpc": "./src/internal/worker-rpc.ts",
     "./static": "./src/static/index.ts",
     "./testing": "./src/testing.ts",
     "./agent": "./src/agent.ts",
@@ -321,6 +323,16 @@
         "types": "./dist/internal/data-client.d.ts",
         "node": "./dist/node/internal/data-client.js",
         "default": "./dist/internal/data-client.js"
+      },
+      "./internal/worker-rpc": {
+        "types": "./dist/internal/worker-rpc.d.ts",
+        "node": "./dist/node/internal/worker-rpc.js",
+        "default": "./dist/internal/worker-rpc.js"
+      },
+      "./worker": {
+        "types": "./dist/worker.d.ts",
+        "node": "./dist/node/worker.js",
+        "default": "./dist/worker.js"
       },
       "./react/server": {
         "types": "./dist/react/server.d.ts",
