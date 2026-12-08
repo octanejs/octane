@@ -1236,7 +1236,11 @@ export function markDiscreteMicrotask(): void {
 	}
 }
 
-/** `unqueued`: the caller knows the block is in neither queue, so the scan is skipped. */
+/**
+ * `unqueued`: the caller knows the block is not pending, so the scan is skipped.
+ * A stale entry for it may still sit in a queue; the second push is harmless
+ * because the drain skips blocks that are not pending when it reaches them.
+ */
 function queuePausedBlock(
 	block: Block,
 	deferred: boolean,
