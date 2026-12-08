@@ -1,5 +1,219 @@
 # @zag-js/react
 
+## 2.0.0-next.4
+
+### Patch Changes
+
+- [#3342](https://github.com/chakra-ui/zag/pull/3342)
+  [`d6089c3`](https://github.com/chakra-ui/zag/commit/d6089c3f31a0952f7f35a0b8c08427770b43aac9) Thanks
+  [@github-actions](https://github.com/apps/github-actions)! - - Fix a machine reading a stale value when several events
+  arrive before the next render.
+
+  - Fix a machine starting after its component unmounted, which left effects like a dialog's scroll lock in place.
+
+- Updated dependencies []:
+  - @zag-js/core@2.0.0-next.4
+  - @zag-js/types@2.0.0-next.4
+  - @zag-js/utils@2.0.0-next.4
+
+## 2.0.0-next.3
+
+## 1.48.0
+
+### Patch Changes
+
+- [#3633](https://github.com/chakra-ui/zag/pull/3633)
+  [`cac4454`](https://github.com/chakra-ui/zag/commit/cac4454c6d8eca46f0a7c77f8f63a128b6880b1c) Thanks
+  [@AkashPakkurthi](https://github.com/AkashPakkurthi)! - - Fix a machine starting after its component unmounted, which
+  left effects like a dialog's scroll lock in place.
+- Updated dependencies [[`10b5bad`](https://github.com/chakra-ui/zag/commit/10b5bad00ee09c1cdc93dd9c1a7633eb88082690)]:
+  - @zag-js/utils@1.48.0
+  - @zag-js/core@1.48.0
+  - @zag-js/store@1.48.0
+  - @zag-js/types@1.48.0
+
+## 1.47.0
+
+### Patch Changes
+
+- [#3475](https://github.com/chakra-ui/zag/pull/3475)
+  [`1d4728d`](https://github.com/chakra-ui/zag/commit/1d4728d036cbd374995aaf7e0a4e8c36c0ac6fd3) Thanks
+  [@mattd-tg](https://github.com/mattd-tg)! - - Fix controlled prop changes being missed after a hidden `<Activity>` is
+  shown again.
+- Updated dependencies []:
+  - @zag-js/core@1.47.0
+  - @zag-js/store@1.47.0
+  - @zag-js/types@1.47.0
+  - @zag-js/utils@1.47.0
+
+## 1.46.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zag-js/core@2.0.0-next.3
+  - @zag-js/store@2.0.0-next.3
+  - @zag-js/types@2.0.0-next.3
+  - @zag-js/utils@2.0.0-next.3
+
+## 2.0.0-next.2
+
+### Minor Changes
+
+- [#3252](https://github.com/chakra-ui/zag/pull/3252)
+  [`6d57458`](https://github.com/chakra-ui/zag/commit/6d57458038a2e05a93a162948c0260d423560f17) Thanks
+  [@github-actions](https://github.com/apps/github-actions)! - Separate the props you pass to `useMachine` from the
+  props the machine sees after defaults are applied.
+
+  - Fixed issue where omitting a required prop type-checked and then failed at runtime with
+    `[zag-js] missing required props`. Affects `async-list`, `carousel`, `dnd`, `gridlist`, `listbox`, `pin-input`,
+    `select`, `splitter`, `toast` and `toc`, whose required props were reported as optional.
+  - Fixed issue where a prop listed as having a default lost `null` from its public type, so props that accept `null`
+    rejected it.
+
+  Machine schemas now declare the public props type plus a `defaultPropKey` union naming the props the machine fills in:
+
+  ```ts
+  export interface DialogSchema {
+    props: DialogProps
+    defaultPropKey: PropsWithDefault
+  }
+  ```
+
+  Schemas that do not declare `defaultPropKey` keep the previous behaviour, so custom machines continue to work
+  unchanged.
+
+### Patch Changes
+
+- [#3252](https://github.com/chakra-ui/zag/pull/3252)
+  [`06ddeb3`](https://github.com/chakra-ui/zag/commit/06ddeb3a01fb418cdfcb583b5e7e2308cc378b05) Thanks
+  [@github-actions](https://github.com/apps/github-actions)! - - Fixed issue where `initialFocusEl` rejected `null`,
+  despite it being handled at runtime. On `dialog` and `drawer` it was listed as a prop with a default, which stripped
+  `null | undefined` from its public type.
+  - Fixed issue where `Portal`'s `container` rejected the `RefObject<T | null>` that React 19's `useRef<T>(null)`
+    returns.
+
+- [#3304](https://github.com/chakra-ui/zag/pull/3304)
+  [`2859ef6`](https://github.com/chakra-ui/zag/commit/2859ef675d0b58fc485ef83f040c5feb6ec216bb) Thanks
+  [@segunadebayo](https://github.com/segunadebayo)! - Add `watchEffect(deps, setup)` to effect implementations, so an
+  effect can re-run when the props or context it depends on change, without re-entering the state that owns it. It
+  mirrors `track` in `watch`, which runs an action rather than an effect.
+
+  ```ts
+  effects: {
+    trapFocus({ prop, watchEffect }) {
+      return watchEffect([() => prop("trapFocus")], () => {
+        if (!prop("trapFocus")) return
+        return trapFocus(/* ... */)
+      })
+    },
+  }
+  ```
+
+  Only the declared effect restarts, sibling effects and entry actions are untouched, and anything outside the call runs
+  once. Deps must return a primitive, the same constraint `track` has, so use `context.hash()` for anything else. Unlike
+  Vue's similarly named API, they are explicit rather than auto-tracked.
+
+- Updated dependencies [[`6d57458`](https://github.com/chakra-ui/zag/commit/6d57458038a2e05a93a162948c0260d423560f17),
+  [`734b5e8`](https://github.com/chakra-ui/zag/commit/734b5e8e43f03402f5c3d0c283a79d4615e4868b),
+  [`e8b99d2`](https://github.com/chakra-ui/zag/commit/e8b99d2af940821a1ff34d086d5f0910c187ec4f),
+  [`2859ef6`](https://github.com/chakra-ui/zag/commit/2859ef675d0b58fc485ef83f040c5feb6ec216bb),
+  [`2859ef6`](https://github.com/chakra-ui/zag/commit/2859ef675d0b58fc485ef83f040c5feb6ec216bb)]:
+  - @zag-js/core@2.0.0-next.2
+  - @zag-js/types@2.0.0-next.2
+  - @zag-js/utils@2.0.0-next.2
+  - @zag-js/store@2.0.0-next.2
+
+## 2.0.0-next.1
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @zag-js/core@2.0.0-next.1
+  - @zag-js/store@2.0.0-next.1
+  - @zag-js/types@2.0.0-next.1
+  - @zag-js/utils@2.0.0-next.1
+
+## 2.0.0-next.0
+
+- @zag-js/core@1.46.0
+- @zag-js/store@1.46.0
+- @zag-js/types@1.46.0
+- @zag-js/utils@1.46.0
+
+## 1.45.0
+
+### Patch Changes
+
+- Updated dependencies [[`a125167`](https://github.com/chakra-ui/zag/commit/a1251671fcee3e2d3f61ec7cb661dff7cc8ba51c),
+  [`647e225`](https://github.com/chakra-ui/zag/commit/647e225e087f3646a1dffdb02594ca6a11548641)]:
+  - @zag-js/utils@1.45.0
+  - @zag-js/core@1.45.0
+  - @zag-js/store@1.45.0
+  - @zag-js/types@1.45.0
+
+## 1.44.0
+
+### Patch Changes
+
+- [`06be915`](https://github.com/chakra-ui/zag/commit/06be9152837570cfed4037985fb285e30ffef2c5) Thanks
+  [@segunadebayo](https://github.com/segunadebayo)! - Fix `api.setOpen` ignoring a second call made in the same tick.
+  `setOpen(true)` immediately followed by `setOpen(false)` left the component open instead of closed, and only worked if
+  you awaited a microtask between the two calls.
+
+  The last call in a tick now wins, and calling `setOpen` repeatedly with the same value still invokes `onOpenChange`
+  once. Drawer's `api.setSnapPoint` had the same problem and behaves the same way now.
+
+- Updated dependencies [[`06be915`](https://github.com/chakra-ui/zag/commit/06be9152837570cfed4037985fb285e30ffef2c5)]:
+  - @zag-js/core@1.44.0
+  - @zag-js/store@1.44.0
+  - @zag-js/types@1.44.0
+  - @zag-js/utils@1.44.0
+
+## 1.43.3
+
+### Patch Changes
+
+- Updated dependencies [[`49ef963`](https://github.com/chakra-ui/zag/commit/49ef96354bb412690feacdb7ce7ba0a001b15c13)]:
+  - @zag-js/types@1.43.3
+  - @zag-js/core@1.43.3
+  - @zag-js/store@1.43.3
+  - @zag-js/utils@1.43.3
+
+## 1.43.2
+
+### Patch Changes
+
+- Updated dependencies [[`3d019ee`](https://github.com/chakra-ui/zag/commit/3d019eede4ddd578be08f4d097e063b50481224f)]:
+  - @zag-js/types@1.43.2
+  - @zag-js/utils@1.43.2
+  - @zag-js/core@1.43.2
+  - @zag-js/store@1.43.2
+
+## 1.43.1
+
+### Patch Changes
+
+- Updated dependencies [[`c42b1d9`](https://github.com/chakra-ui/zag/commit/c42b1d99f22207f9d1958b58a073e79025a0ca21)]:
+  - @zag-js/core@1.43.1
+  - @zag-js/store@1.43.1
+  - @zag-js/types@1.43.1
+  - @zag-js/utils@1.43.1
+
+## 1.43.0
+
+### Patch Changes
+
+- [`d966d15`](https://github.com/chakra-ui/zag/commit/d966d1530110aaa498ce56cda1f16ab3cd730b9d) Thanks
+  [@segunadebayo](https://github.com/segunadebayo)! - Keep `useMachine` command APIs referentially stable across
+  re-renders (`send`, `prop`, `context`, `computed`, `refs`, `getStatus`) so they are safe in effect dependency arrays.
+
+- Updated dependencies [[`53944e0`](https://github.com/chakra-ui/zag/commit/53944e02589f410f0d4540560b0cf0faa2843b04)]:
+  - @zag-js/core@1.43.0
+  - @zag-js/store@1.43.0
+  - @zag-js/types@1.43.0
+  - @zag-js/utils@1.43.0
+
 ## 1.42.0
 
 ### Patch Changes

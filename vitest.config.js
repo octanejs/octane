@@ -6294,13 +6294,13 @@ export default defineConfig({
 			{
 				testExecution: {
 					group: 'react-parity',
-					include: ['packages/zag/tests/upstream/**/*.test.ts'],
+					include: ['packages/zag/tests/upstream/**/*.test.{ts,tsx}'],
 				},
 				test: {
 					name: 'zag',
 					include: [
 						'packages/zag/tests/conformance/**/*.test.ts',
-						'packages/zag/tests/upstream/**/*.test.ts',
+						'packages/zag/tests/upstream/**/*.test.{ts,tsx}',
 					],
 					exclude: [
 						...configDefaults.exclude,

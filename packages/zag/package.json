@@ -47,7 +47,6 @@
   },
   "dependencies": {
     "@zag-js/core": "catalog:default",
-    "@zag-js/store": "catalog:default",
     "@zag-js/types": "catalog:default",
     "@zag-js/utils": "catalog:default"
   },

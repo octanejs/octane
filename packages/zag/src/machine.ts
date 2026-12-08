@@ -5,40 +5,47 @@ import type {
 	BindableRefs,
 	ChooseFn,
 	ComputedFn,
+	EffectParams,
+	EffectRecord,
 	EffectsOrFn,
 	GuardFn,
+	InputProps,
 	Machine,
 	MachineSchema,
 	Params,
 	Service,
 } from '@zag-js/core';
 import {
+	createReplaceTracker,
 	createScope,
 	findTransition,
 	getExitEnterStates,
 	hasTag,
 	INIT_STATE,
+	isWatchEffect,
 	MachineStatus,
 	matchesState,
 	resolveStateValue,
+	watchEffect,
 } from '@zag-js/core';
-import { callAll, compact, ensure, isFunction, isString, toArray, warn } from '@zag-js/utils';
+import { compact, ensure, isEqual, isFunction, isString, noop, toArray, warn } from '@zag-js/utils';
 import { flushSync, useMemo, useRef } from 'octane';
 
 import { useBindable } from './bindable';
 import { splitSlot, subSlot } from './internal';
 import { useRefs } from './refs';
-import { useTrack } from './track';
+import { useConst, useStableFn } from './stable';
+import { useEffectSync, useTrack } from './track';
 import { useSafeLayoutEffect } from './use-layout-effect';
 
 export function useMachine<T extends MachineSchema>(
 	machine: Machine<T>,
-	userProps?: Partial<T['props']>,
+	userProps?: InputProps<T>,
 ): Service<T>;
 export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Service<T> {
 	const [args, slot] = splitSlot(rawArgs);
-	const [machine, suppliedProps = {}] = args as [Machine<T>, Partial<T['props']>?];
-	const userProps = suppliedProps ?? {};
+	const [machine, suppliedProps = {}] = args as [Machine<T>, InputProps<T>?];
+	const userProps = (suppliedProps ?? {}) as InputProps<T>;
 
 	const scope = useMemo(
 		() => {
@@ -90,24 +97,30 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 	});
 
 	const contextRef = useLiveRef<any>(context, subSlot(slot, 'context'));
-	const ctx: BindableContext<T> = {
-		get(key) {
-			return contextRef.current?.[key].ref.current;
-		},
-		set(key, value) {
-			contextRef.current?.[key].set(value);
-		},
-		initial(key) {
-			return contextRef.current?.[key].initial;
-		},
-		hash(key) {
-			const current = contextRef.current?.[key].ref.current;
-			return contextRef.current?.[key].hash(current);
-		},
-	};
+	const ctx: BindableContext<T> = useConst(
+		() => ({
+			get(key) {
+				return contextRef.current?.[key].ref.current;
+			},
+			set(key, value) {
+				contextRef.current?.[key].set(value);
+			},
+			initial(key) {
+				return contextRef.current?.[key].initial;
+			},
+			hash(key) {
+				const current = contextRef.current?.[key].get();
+				return contextRef.current?.[key].hash(current);
+			},
+		}),
+		subSlot(slot, 'context-api'),
+	);
 
-	const effects = useRef(new Map<string, VoidFunction>(), subSlot(slot, 'effects'));
+	const effects = useRef(new Map<number, EffectRecord>(), subSlot(slot, 'effects'));
+	const effectId = useRef(0, subSlot(slot, 'effect-id'));
 	const transitionRef = useRef<any>(null, subSlot(slot, 'transition'));
+	let notify: VoidFunction = noop;
+
 	const previousEventRef = useRef<any>(null, subSlot(slot, 'previous-event'));
 	const eventRef = useRef<any>({ type: '' }, subSlot(slot, 'event'));
 
@@ -134,6 +147,68 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 	const refs: BindableRefs<T> = useRefs(
 		machine.refs?.({ prop, context: ctx }) ?? {},
 		subSlot(slot, 'refs'),
+	);
+
+	const transition = useStableFn<Service<T>['send']>(
+		(event) => {
+			if (statusRef.current !== MachineStatus.Started) return;
+
+			previousEventRef.current = eventRef.current;
+			eventRef.current = event;
+
+			const currentState = getCurrentState();
+			const { transitions, source } = findTransition(machine, currentState, event.type as string);
+			const selectedTransition = choose(transitions);
+			if (!selectedTransition) return;
+
+			transitionRef.current = selectedTransition;
+			const target = resolveStateValue(machine, selectedTransition.target ?? currentState, source);
+			debug(
+				'transition',
+				event.type,
+				selectedTransition.target || currentState,
+				`(${selectedTransition.actions})`,
+			);
+
+			if (target !== currentState) {
+				flushSync(() => state.set(target));
+			} else if (selectedTransition.reenter) {
+				state.invoke(currentState, currentState);
+			} else {
+				action(selectedTransition.actions ?? []);
+			}
+		},
+		subSlot(slot, 'transition-fn'),
+	);
+
+	const replaceTracker = useConst(createReplaceTracker, subSlot(slot, 'replace-tracker'));
+
+	const send = useStableFn<Service<T>['send']>(
+		(event) => {
+			const key = event.replaces;
+			const token = key ? replaceTracker.claim(key) : undefined;
+			queueMicrotask(() => {
+				if (key && token && replaceTracker.isReplaced(key, token)) return;
+				transition(event);
+			});
+		},
+		subSlot(slot, 'send'),
+	);
+
+	const computed: ComputedFn<T> = useStableFn(
+		(key) => {
+			ensure(machine.computed, () => '[zag-js] No computed object found on machine');
+			const fn = machine.computed[key];
+			return fn({
+				context: ctx as any,
+				event: getEvent(),
+				prop,
+				refs,
+				scope,
+				computed: computed as any,
+			});
+		},
+		subSlot(slot, 'computed'),
 	);
 
 	let trackIndex = 0;
@@ -174,20 +249,80 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 		return fn?.(getParams());
 	};
 
-	const effect = (keys: EffectsOrFn<T> | undefined) => {
+	const getEffectParams = (): EffectParams<T> => ({ ...getParams(), watchEffect });
+
+	const startEffects = (path: string, keys: EffectsOrFn<T> | undefined) => {
 		const strings = isFunction(keys) ? keys(getParams()) : keys;
 		if (!strings) return;
-		const functions = strings.map((key) => {
+
+		for (const key of strings) {
 			const fn = machine.implementations?.effects?.[key];
-			if (!fn) warn(`[zag-js] No implementation found for effect "${JSON.stringify(key)}"`);
-			return fn;
-		});
-		const cleanups: VoidFunction[] = [];
-		for (const fn of functions) {
-			const cleanup = fn?.(getParams());
-			if (cleanup) cleanups.push(cleanup);
+			if (!fn) {
+				warn(`[zag-js] No implementation found for effect "${JSON.stringify(key)}"`);
+				continue;
+			}
+
+			const result = fn(getEffectParams());
+
+			// One record per invocation, so a re-entered path keeps every setup's own cleanup.
+			const id = ++effectId.current;
+			const record: EffectRecord = { id, path, cleanup: undefined };
+
+			if (isWatchEffect(result)) {
+				record.deps = result.deps;
+				record.setup = result.setup;
+				const cleanup = result.setup();
+				record.cleanup = isFunction(cleanup) ? cleanup : undefined;
+				// Snapshot after setup, so a dep that setup itself touches cannot loop.
+				record.values = result.deps.map((dependency) => dependency());
+			} else if (isFunction(result)) {
+				record.cleanup = result;
+			}
+
+			effects.current.set(id, record);
 		}
-		return () => cleanups.forEach((cleanup) => cleanup?.());
+
+		notify();
+	};
+
+	const stopEffects = (path: string) => {
+		for (const [id, record] of effects.current) {
+			if (record.path !== path) continue;
+			record.cleanup?.('exit');
+			effects.current.delete(id);
+		}
+		notify();
+	};
+
+	const reconcileEffects = () => {
+		if (statusRef.current !== MachineStatus.Started) return;
+
+		let stale: EffectRecord[] | undefined;
+
+		for (const record of effects.current.values()) {
+			const deps = record.deps;
+			if (!deps) continue;
+			const next = deps.map((dependency) => dependency());
+			if (!next.some((value, index) => !isEqual(record.values![index], value))) continue;
+			record.values = next;
+			// setup() reads live values, so an already-queued restart covers this change too.
+			if (record.pending) continue;
+			record.pending = true;
+			(stale ??= []).push(record);
+		}
+
+		if (!stale) return;
+
+		// Restart off the tracked scope, so setup()'s reads don't subscribe the reconciler.
+		queueMicrotask(() => {
+			for (const record of stale) {
+				record.pending = false;
+				if (!effects.current.has(record.id)) continue;
+				record.cleanup?.('restart');
+				const cleanup = record.setup!();
+				record.cleanup = isFunction(cleanup) ? cleanup : undefined;
+			}
+		});
 	};
 
 	const choose: ChooseFn<T> = (transitions) =>
@@ -197,19 +332,6 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 			else if (isFunction(transition.guard)) result = transition.guard(getParams());
 			return result;
 		});
-
-	const computed: ComputedFn<T> = (key) => {
-		ensure(machine.computed, () => '[zag-js] No computed object found on machine');
-		const fn = machine.computed[key];
-		return fn({
-			context: ctx as any,
-			event: getEvent(),
-			prop,
-			refs,
-			scope,
-			computed: computed as any,
-		});
-	};
 
 	const state = useBindable(
 		() => ({
@@ -222,27 +344,15 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 					transitionRef.current?.reenter,
 				);
 
-				exiting.forEach((item) => {
-					effects.current.get(item.path)?.();
-					effects.current.delete(item.path);
-				});
+				exiting.forEach((item) => stopEffects(item.path));
 				exiting.forEach((item) => action(item.state?.exit));
 				action(transitionRef.current?.actions);
 
-				entering.forEach((item) => {
-					const cleanup = effect(item.state?.effects);
-					if (!cleanup) return;
-					const existing = effects.current.get(item.path);
-					effects.current.set(item.path, existing ? callAll(existing, cleanup) : cleanup);
-				});
+				entering.forEach((item) => startEffects(item.path, item.state?.effects));
 
 				if (previousState === INIT_STATE) {
 					action(machine.entry);
-					const cleanup = effect(machine.effects);
-					if (cleanup) {
-						const existing = effects.current.get(INIT_STATE);
-						effects.current.set(INIT_STATE, existing ? callAll(existing, cleanup) : cleanup);
-					}
+					startEffects(INIT_STATE, machine.effects);
 				}
 
 				entering.forEach((item) => action(item.state?.entry));
@@ -253,6 +363,7 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 
 	const hydratedStateRef = useRef<string | undefined>(undefined, subSlot(slot, 'hydrated-state'));
 	const statusRef = useRef(MachineStatus.NotStarted, subSlot(slot, 'status'));
+	const getStatus = useStableFn(() => statusRef.current, subSlot(slot, 'get-status'));
 
 	useSafeLayoutEffect(
 		() => {
@@ -268,14 +379,14 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 				state.invoke(initialState, started ? state.get() : INIT_STATE);
 			});
 
-			const functions = effects.current;
+			const records = effects.current;
 			return () => {
 				cancelled = true;
 				const currentState = getCurrentState();
 				debug('unmounting...');
 				hydratedStateRef.current = currentState;
 				statusRef.current = MachineStatus.Stopped;
-				functions.forEach((fn) => fn?.());
+				records.forEach((record) => record.cleanup?.('exit'));
 				effects.current = new Map();
 				transitionRef.current = null;
 
@@ -292,32 +403,9 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 	const getCurrentState = () =>
 		'ref' in state ? state.ref.current : (state as Bindable<string>).get();
 
-	const send = (event: any) => {
-		queueMicrotask(() => {
-			if (statusRef.current !== MachineStatus.Started) return;
-
-			previousEventRef.current = eventRef.current;
-			eventRef.current = event;
-			const currentState = getCurrentState();
-			const { transitions, source } = findTransition(machine, currentState, event.type as string);
-			const transition = choose(transitions);
-			if (!transition) return;
-
-			transitionRef.current = transition;
-			const target = resolveStateValue(machine, transition.target ?? currentState, source);
-			debug('transition', event.type, transition.target || currentState, `(${transition.actions})`);
-
-			if (target !== currentState) {
-				flushSync(() => state.set(target));
-			} else if (transition.reenter) {
-				state.invoke(currentState, currentState);
-			} else {
-				action(transition.actions ?? []);
-			}
-		});
-	};
-
 	machine.watch?.(getParams());
+
+	notify = useEffectSync(reconcileEffects, subSlot(slot, 'reconcile-effects'));
 
 	return {
 		state: getState(),
@@ -328,7 +416,7 @@ export function useMachine<T extends MachineSchema>(...rawArgs: unknown[]): Serv
 		refs,
 		computed,
 		event: getEvent(),
-		getStatus: () => statusRef.current,
+		getStatus,
 	} as Service<T>;
 }
 
@@ -340,9 +428,12 @@ function useLiveRef<T>(value: T, slot: symbol) {
 
 function useProp<T>(value: T, slot: symbol) {
 	const ref = useLiveRef(value, slot);
-	return function get<K extends keyof T>(key: K): T[K] {
-		return ref.current[key];
-	};
+	return useStableFn(
+		function get<K extends keyof T>(key: K): T[K] {
+			return ref.current[key];
+		},
+		subSlot(slot, 'get'),
+	);
 }
 
 function flush(fn: VoidFunction) {

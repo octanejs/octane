@@ -773,20 +773,17 @@ catalogs:
       specifier: 0.0.79
       version: 0.0.79
     '@zag-js/core':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.4
+      version: 2.0.0-next.4
     '@zag-js/react':
-      specifier: 1.42.0
-      version: 1.42.0
-    '@zag-js/store':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.4
+      version: 2.0.0-next.4
     '@zag-js/types':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.4
+      version: 2.0.0-next.4
     '@zag-js/utils':
-      specifier: 1.42.0
-      version: 1.42.0
+      specifier: 2.0.0-next.4
+      version: 2.0.0-next.4
     alien-signals:
       specifier: 3.2.1
       version: 3.2.1
@@ -11212,16 +11209,13 @@ importers:
     dependencies:
       '@zag-js/core':
         specifier: catalog:default
-        version: 1.42.0
-      '@zag-js/store':
-        specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.4
       '@zag-js/types':
         specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.4
       '@zag-js/utils':
         specifier: catalog:default
-        version: 1.42.0
+        version: 2.0.0-next.4
     devDependencies:
       '@octanejs/testing-library':
         specifier: workspace:*
@@ -11246,7 +11240,7 @@ importers:
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@7.29.7(supports-color@10.2.2))(@babel/plugin-transform-runtime@7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2))(@babel/runtime@7.29.7)(rolldown@1.2.0)(vite@8.1.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.0)))(babel-plugin-react-compiler@1.0.0)(vite@8.1.5(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.49.0)(tsx@4.23.1)(yaml@2.9.0))
       '@zag-js/react':
         specifier: catalog:default
-        version: 1.42.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 2.0.0-next.4(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       esbuild:
         specifier: catalog:default
         version: 0.28.1
@@ -23720,26 +23714,23 @@ packages:
   '@xyflow/system@0.0.79':
     resolution: {integrity: sha512-czLyOh91NF0hIzbNzwi8I6GlqG23BHh2435OddfI6uiaLH3xdrdygO93gqgH1Bv9mhy8XPFQJOBn1FTq4LvEWA==}
 
-  '@zag-js/core@1.42.0':
-    resolution: {integrity: sha512-jE/sbpZvbD+/etbawzhL/L2lP1pPefed5d919je+K5h9b6GAK3lUThleaDUCww3bT53B1L7O5gtqBapW37N1ug==}
+  '@zag-js/core@2.0.0-next.4':
+    resolution: {integrity: sha512-h8AHt6pFc8M6V9ErE+6bqy9yTylr20U+2r46qHmuvZF3hCyCdb1p8pGUvGIVmbAA0YwEtQGVU4xr65Tyl+Xikg==}
 
-  '@zag-js/dom-query@1.42.0':
-    resolution: {integrity: sha512-JgCNfp7F+YNFNb7Xmt6rXQr3N3V9Mp+pFRvZ8j5BTC3/G8ZYj/enrgOcuVwPlXPBGtA7ysvjig2x1c0Uou/6kg==}
+  '@zag-js/dom-query@2.0.0-next.4':
+    resolution: {integrity: sha512-PS/RcCu+X2rdjsh7+BoHZRurZhJCsrpOPeKFw5knooP3yoQW4YegYINebe6r+lcTXdMh7GegjbgjTgZz60GPXg==}
 
-  '@zag-js/react@1.42.0':
-    resolution: {integrity: sha512-5rVcXTpOK0i4enXwFtz+Tlwvo+uVxemJBe4loYu14D/e9QC8yJd6XY5V/AEudI4em5505/0K7h+3hGF26c6Mog==}
+  '@zag-js/react@2.0.0-next.4':
+    resolution: {integrity: sha512-PbQf3GkTwVLDQ+8I4N9sj5onxkfOYPgyXjWt60s8mKJZJDGv8pEhsYCxmV1E9kpxm6V23kgJCWIDfT7P0Pg7iA==}
     peerDependencies:
       react: '>=18.0.0'
       react-dom: '>=18.0.0'
 
-  '@zag-js/store@1.42.0':
-    resolution: {integrity: sha512-qQ5LB+l2dR1rZFCsErn9PeSrOADjnsvDl1NreEN/AaKXw9RK0YiQDqaCh7ndqjjA72UAcrnzgXsS0AAqxCC+MQ==}
+  '@zag-js/types@2.0.0-next.4':
+    resolution: {integrity: sha512-kA/gdHvljyV4HpZmLBtx5Imfebt7BSk7Seh5pSek+oIPlRu3SBWjPNy+g05YBVxgyhg1l1VHemmPr5nLraLF/w==}
 
-  '@zag-js/types@1.42.0':
-    resolution: {integrity: sha512-4ghao1wuLouepdYMheEYtyOlKpVsvL0Eg9tf//5VyAf7S9zC7cgGxD6ttGTlIMxqKqnAuxIMsYHG76qkb8tv1w==}
-
-  '@zag-js/utils@1.42.0':
-    resolution: {integrity: sha512-Km0r9hY+f6/oCJXrO4nqCIuo+4gTqbloD0V0q7B8Jq8qeWte7HN+YJSagVlk8tfADqFMRgEW4Rug0bYHzrGbVA==}
+  '@zag-js/utils@2.0.0-next.4':
+    resolution: {integrity: sha512-SS5QhUHLvmvXGryptK7cVvmtdefy9xoZP8wUHgx14ftT8L934yzwLIRnmjvlJFTOAVJ1XTA6NBXrWULmX2IrbA==}
 
   abab@2.0.6:
     resolution: {integrity: sha512-j2afSsaIENvHZN2B8GOpF566vZ5WVk5opAiMTvWgaQT8DkbOqsTfvNAvHoRGU2zzP8cPoqys+xHTRDWW8L+/BA==}
@@ -53002,33 +52993,28 @@ snapshots:
       d3-selection: 3.0.0
       d3-zoom: 3.0.0
 
-  '@zag-js/core@1.42.0':
+  '@zag-js/core@2.0.0-next.4':
     dependencies:
-      '@zag-js/dom-query': 1.42.0
-      '@zag-js/utils': 1.42.0
+      '@zag-js/dom-query': 2.0.0-next.4
+      '@zag-js/utils': 2.0.0-next.4
 
-  '@zag-js/dom-query@1.42.0':
+  '@zag-js/dom-query@2.0.0-next.4':
     dependencies:
-      '@zag-js/types': 1.42.0
+      '@zag-js/types': 2.0.0-next.4
 
-  '@zag-js/react@1.42.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@zag-js/react@2.0.0-next.4(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
-      '@zag-js/core': 1.42.0
-      '@zag-js/store': 1.42.0
-      '@zag-js/types': 1.42.0
-      '@zag-js/utils': 1.42.0
+      '@zag-js/core': 2.0.0-next.4
+      '@zag-js/types': 2.0.0-next.4
+      '@zag-js/utils': 2.0.0-next.4
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@zag-js/store@1.42.0':
-    dependencies:
-      proxy-compare: 3.0.1
-
-  '@zag-js/types@1.42.0':
+  '@zag-js/types@2.0.0-next.4':
     dependencies:
       csstype: 3.2.3
 
-  '@zag-js/utils@1.42.0': {}
+  '@zag-js/utils@2.0.0-next.4': {}
 
   abab@2.0.6: {}
 
