@@ -1,5 +1,27 @@
 # octane
 
+## 0.32.2
+
+### Patch Changes
+
+- 7d27257: Scan a hidden `<Activity>` range once per commit when many of its descendants update together.
+
+  Since transition `<Activity>` renders became time-sliced, every descendant
+  render queued its own re-hide on the root's commit, and each one walked the
+  whole hidden range. A flush that updated 256 rows under one hidden Activity
+  ran 256 range scans and 65,536 hidden-display checks. The commit now runs only
+  the last queued re-hide for each Activity, after every insert before it, so the
+  same flush scans the range once. An entry whose later re-hide was dropped or
+  moved by an unwound render still runs.
+- c6e052c: Coalesce hidden `<Activity>` descendant re-hides on `RootRenderTransaction` instead of queueing one commit op per descendant render.
+
+  This removes redundant per-row commit ops and ensures newly inserted DOM under a
+  hidden `<Activity>` is still re-hidden if a later commit op stops the commit
+  loop early.
+- d7a883b: Preserve committed hidden `<Activity>` `useInsertionEffect` state when a Suspense-free transition slice is preempted, and yield before unmounting truncated tails in `reconcileUnkeyed` once the slice budget is exhausted.
+- 4fc0748: When a suspended transition renders again, a component it mounts no longer receives a `useCallback` or function-valued `useMemo` from the dropped render. That function closed over the dropped render's refs and state, so, for example, a router `Link` mounted in that transition could ignore its first click. A function is reused only by the component instance that created it, and a memoized `lazy()` component is still reused so its load is not restarted.
+- fc8200f: Expand compiler scalar-result proofs for `derived$` (binary `+`, update/sequence expressions, and throw-free scalar blocks) and decouple `ScalarBinding` from pending transition hooks, lifecycle read-barrier checks, and scope-adoption machinery when unused.
+
 ## 0.32.1
 
 ### Patch Changes
