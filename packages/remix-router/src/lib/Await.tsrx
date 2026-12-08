@@ -12,7 +12,7 @@
 // and the pending suspension live in AwaitBody, OUTSIDE Await's render-error
 // catch; the @try/@catch wraps only the CHILDREN render (what upstream's
 // componentDidCatch actually sees).
-import { use, useCallback, useContext, useMemo, isChildrenBlock } from 'octane';
+import { use, useCallback, useContext, useLinkedState, useMemo, isChildrenBlock } from 'octane';
 import type { OctaneNode } from 'octane';
 import { AwaitContext, DataRouterContext, DataRouterStateContext } from './context.ts';
 import { getRoutePattern } from './router/utils.ts';
@@ -60,62 +60,107 @@ export function Await(props: AwaitProps) @{
 
 type AwaitBodyProps = AwaitProps & { onError?: AwaitErrorHandler };
 
-function AwaitBody(props: AwaitBodyProps) @{
-	// Upstream AwaitErrorBoundary.render() tracking logic, verbatim.
-	let promise: TrackedPromise;
-	let status: 'pending' | 'success' | 'error' = 'pending';
+function makeTrackedResolvedPromise(data: unknown): TrackedPromise {
+	const promise = Promise.resolve() as TrackedPromise;
+	Object.defineProperty(promise, '_tracked', { get: () => true });
+	Object.defineProperty(promise, '_data', { get: () => data });
+	return promise;
+}
 
-	if (!(props.resolve instanceof Promise)) {
-		// Didn't get a promise - provide as a resolved promise
-		status = 'success';
-		promise = Promise.resolve();
-		Object.defineProperty(promise, '_tracked', { get: () => true });
-		Object.defineProperty(promise, '_data', { get: () => props.resolve });
-	} else if ((props.resolve as TrackedPromise)._tracked) {
-		// Already tracked promise - check contents
-		promise = props.resolve;
-		status = '_error' in promise ? 'error' : '_data' in promise ? 'success' : 'pending';
-	} else {
-		// Raw (untracked) promise - track it
-		status = 'pending';
-		const resolve = props.resolve as TrackedPromise;
-		Object.defineProperty(resolve, '_tracked', { get: () => true });
-		promise = resolve.then(
-			(data: unknown) =>
-				Object.defineProperty(resolve, '_data', {
-					get: () => data,
-				}),
-			(error: unknown) => {
-				// Log promise rejections
-				props.onError?.(error);
-				Object.defineProperty(resolve, '_error', { get: () => error });
-			},
-		);
-	}
+function makeTrackedRejectedPromise(error: unknown): TrackedPromise {
+	const promise = Promise.reject().catch(() => {}) as TrackedPromise; // Avoid unhandled rejection warnings
+	Object.defineProperty(promise, '_tracked', { get: () => true });
+	Object.defineProperty(promise, '_error', { get: () => error });
+	return promise;
+}
 
-	if (status === 'error' && !props.errorElement) {
-		// No errorElement, throw to the nearest route-level error boundary.
-		// (Outside the children @try below — a boundary never catches its own
-		// render throw, upstream parity.)
-		throw props.resolve._error;
-	}
-
-	if (status === 'pending') {
-		// Suspend to the nearest boundary; the replay re-enters with
-		// _data/_error defined. use() is octane's suspend primitive (upstream
-		// throws the promise).
-		use(promise);
-	}
-
-	@if (status === 'error') {
-		<AwaitContext value={promise}>{props.errorElement}</AwaitContext>
-	} @else {
+function AwaitRawPromise(props: AwaitBodyProps) @{
+	const data = use(props.resolve);
+	const promise = useMemo(() => makeTrackedResolvedPromise(data), [data]);
+	@if (props.errorElement) {
 		@try {
 			<AwaitContext value={promise}>
 				<ResolveAwait children={props.children} />
 			</AwaitContext>
 		} @catch (caught) {
 			<AwaitCaught caught={caught} errorElement={props.errorElement} onError={props.onError} />
+		}
+	} @else {
+		<AwaitContext value={promise}>
+			<ResolveAwait children={props.children} />
+		</AwaitContext>
+	}
+}
+
+function AwaitRejected(props: {
+	error: unknown;
+	errorElement?: OctaneNode;
+	onError?: AwaitErrorHandler;
+}) @{
+	const [rejectedError] = useLinkedState(props.error, (error) => {
+		props.onError?.(error);
+		return error;
+	});
+
+	if (!props.errorElement) {
+		throw rejectedError;
+	}
+
+	const promise = useMemo(() => makeTrackedRejectedPromise(rejectedError), [rejectedError]);
+	<AwaitContext value={promise}>{props.errorElement}</AwaitContext>
+}
+
+function AwaitBody(props: AwaitBodyProps) @{
+	const isPromise = props.resolve instanceof Promise;
+	const isPreTracked = isPromise && Boolean((props.resolve as TrackedPromise)._tracked);
+
+	@if (isPromise && !isPreTracked) {
+		@try {
+			<AwaitRawPromise
+				resolve={props.resolve}
+				errorElement={props.errorElement}
+				onError={props.onError}
+				children={props.children}
+			/>
+		} @catch (rejected) {
+			<AwaitRejected error={rejected} errorElement={props.errorElement} onError={props.onError} />
+		}
+	} @else {
+		const promise: TrackedPromise = isPreTracked
+			? props.resolve
+			: makeTrackedResolvedPromise(props.resolve);
+		const status: 'pending' | 'success' | 'error' = isPreTracked
+			? '_error' in promise
+				? 'error'
+				: '_data' in promise
+					? 'success'
+					: 'pending'
+			: 'success';
+
+		if (status === 'error' && !props.errorElement) {
+			// No errorElement, throw to the nearest route-level error boundary.
+			// (Outside the children @try below — a boundary never catches its own
+			// render throw, upstream parity.)
+			throw promise._error;
+		}
+
+		if (status === 'pending') {
+			// Suspend to the nearest boundary; the replay re-enters with
+			// _data/_error defined. use() is octane's suspend primitive (upstream
+			// throws the promise).
+			use(promise);
+		}
+
+		@if (status === 'error') {
+			<AwaitContext value={promise}>{props.errorElement}</AwaitContext>
+		} @else {
+			@try {
+				<AwaitContext value={promise}>
+					<ResolveAwait children={props.children} />
+				</AwaitContext>
+			} @catch (caught) {
+				<AwaitCaught caught={caught} errorElement={props.errorElement} onError={props.onError} />
+			}
 		}
 	}
 }
@@ -131,26 +176,23 @@ type AwaitCaughtProps = {
 
 function AwaitCaught(props: AwaitCaughtProps) @{
 	// componentDidCatch parity — once per distinct caught error, during render.
-	useMemo(() => {
+	const [renderError] = useLinkedState(props.caught, (caught) => {
 		if (props.onError) {
-			props.onError(props.caught, { componentStack: '' });
+			props.onError(caught, { componentStack: '' });
 		} else {
-			console.error('<Await> caught the following error during render', props.caught, {
+			console.error('<Await> caught the following error during render', caught, {
 				componentStack: '',
 			});
 		}
-	}, [props.caught]);
+		return caught;
+	});
 
 	if (!props.errorElement) {
 		// Rethrow from the catch branch → propagates to the parent boundary.
-		throw props.caught;
+		throw renderError;
 	}
 
-	const renderError = props.caught;
-	const promise = Promise.reject().catch(() => {}); // Avoid unhandled rejection warnings
-	Object.defineProperty(promise, '_tracked', { get: () => true });
-	Object.defineProperty(promise, '_error', { get: () => renderError });
-
+	const promise = useMemo(() => makeTrackedRejectedPromise(renderError), [renderError]);
 	<AwaitContext value={promise}>{props.errorElement}</AwaitContext>
 }
 

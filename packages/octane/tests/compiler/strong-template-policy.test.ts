@@ -438,6 +438,27 @@ export function Parent({ name }: { name: string }) @{
   </div>
 }`,
 		],
+		[
+			'component defined inside a nested render helper',
+			`export function Parent({ name }: { name: string }) @{
+  function renderSection() {
+    function Child() @{ <span>{name as string}</span> }
+    return <Child />;
+  }
+  <div>{renderSection()}</div>
+}`,
+		],
+		[
+			'memo wrapper defined inside a nested render helper',
+			`import { memo } from 'octane';
+export function Parent({ name }: { name: string }) @{
+  function renderSection() {
+    const Child = memo(() => <span>{name as string}</span>);
+    return <Child />;
+  }
+  <div>{renderSection()}</div>
+}`,
+		],
 	])('rejects %s rendered as <Child />', (_label, source) => {
 		expect(() => compile(source, 'Parent.tsrx')).not.toThrow();
 		for (const mode of ['client', 'server'] as const) {

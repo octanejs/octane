@@ -427,16 +427,18 @@ export function App(props) @{
 		expect(diagnostic).toMatchObject({ code: EXPLICIT, severity: 'error' });
 		expect(diagnostic.message).toContain('`props.suffix`');
 
-		// Valid near-matches: inferred, coarser ancestor, invariant-only empty deps.
+		// Valid near-matches: inferred, coarser ancestor (including optional-chain spelling differences), invariant-only empty deps.
 		const valid = strong(`import { useMemo, useRef, useState } from 'octane';
 const FACTOR = 2;
-export function App(props: { user: { name: string }; suffix: string }) @{
+export function App(props: { user: { profile: { name: string } }; suffix: string }) @{
   const [count, setCount] = useState(0);
   const box = useRef(null);
-  const inferred = useMemo(() => props.user.name + props.suffix);
-  const ancestor = useMemo(() => props.user.name, [props.user]);
+  const inferred = useMemo(() => (props.user?.profile?.name ?? '') + props.suffix);
+  const ancestor = useMemo(() => props.user?.profile?.name ?? '', [props.user]);
+  const nonOptionalToOptional = useMemo(() => props.user.profile.name, [props.user?.profile]);
+  const optionalToNonOptional = useMemo(() => props.user?.profile?.name ?? '', [props.user.profile]);
   const invariant = useMemo(() => ({ factor: FACTOR, bump: () => setCount((c) => c + 1) }), []);
-  <div ref={box}>{inferred as string}{ancestor as string}{String(count + invariant.factor)}</div>
+  <div ref={box}>{inferred as string}{ancestor as string}{nonOptionalToOptional as string}{optionalToNonOptional as string}{String(count + invariant.factor)}</div>
 }`);
 		expect(() => compile(valid, '/src/App.tsrx')).not.toThrow();
 		expect(compileToVolarMappings(valid, '/src/App.tsrx').diagnostics).toEqual([]);
