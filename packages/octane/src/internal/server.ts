@@ -15,3 +15,14 @@ export {
 export function __reportListenerError(error: unknown): never {
 	throw error;
 }
+
+/**
+ * A `module worker` export as server rendering calls it: in this process, with
+ * the contract of a call from the browser, so the HTML shows what the browser
+ * would compute. The arguments and the result are structured clones, and the
+ * result is a promise even when the export is synchronous.
+ */
+export function __workerFunction(fn: (...args: unknown[]) => unknown) {
+	return async (...args: unknown[]): Promise<unknown> =>
+		structuredClone(await fn(...structuredClone(args)));
+}

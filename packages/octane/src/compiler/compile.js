@@ -1842,6 +1842,7 @@ function runtimeImportModuleFor(ctx, fallback, imported, local) {
 				imported === '__serverRpcStream')
 		)
 			return 'octane/internal/server-rpc';
+		if (fallback === 'octane' && imported === '__workerCall') return 'octane/internal/worker-rpc';
 		// Compiler-emitted helpers never import from a public DOM entry. Universal
 		// output can run without the DOM runtime (Lynx's main thread), so its one
 		// shared helper comes from a renderer-neutral entry.
@@ -10892,12 +10893,32 @@ function runtimeExportBindings(body) {
 }
 
 // ---------------------------------------------------------------------------
-// `module server` analysis + emit
+// `module server` / `module worker` analysis + emit
 // ---------------------------------------------------------------------------
 
-function isServerModuleDeclaration(node) {
+// A file declares at most one block of each kind and imports a block's exports
+// from the kind's name: `import { f } from 'worker'`. Both kinds follow the same
+// rules; each reports them under its own codes.
+function isModuleBlockDeclaration(node) {
 	return node?.type === 'TSModuleDeclaration' && node.declare !== true && node.kind === 'module';
 }
+
+function moduleBlockError(kind, rule, message) {
+	return codedError(`OCTANE_${kind === 'worker' ? 'WORKER' : 'SERVER'}_MODULE_${rule}`, message);
+}
+
+// A block, or an import of a block's exports, which the compile replaces with
+// the block's own output. analyzeModuleBlocks has already rejected any other.
+function isModuleBlockStatement(node) {
+	return (
+		isModuleBlockDeclaration(node) ||
+		(node.type === 'ImportDeclaration' &&
+			(node.source?.value === 'server' || node.source?.value === 'worker'))
+	);
+}
+
+// The page's binding for the URL of its file's worker code.
+const WORKER_URL_LOCAL = '_$_worker_url_$_';
 
 function identifierName(node) {
 	if (node?.type === 'Identifier') return node.name;
@@ -10969,44 +10990,40 @@ function collectStatementBindings(statement, out) {
 	}
 }
 
-function validateServerModuleIsolation(ast, declaration, filename) {
+function validateModuleBlockIsolation(ast, kind, declaration, filename) {
 	const outerBindings = new Set();
 	for (const statement of ast.body) {
 		if (
 			statement !== declaration &&
-			!(statement.type === 'ImportDeclaration' && statement.source?.value === 'server')
+			!(statement.type === 'ImportDeclaration' && statement.source?.value === kind)
 		) {
 			collectStatementBindings(statement, outerBindings);
 		}
 	}
 	if (outerBindings.size === 0) return;
 
-	const serverBindings = new Set();
+	const blockBindings = new Set();
 	for (const statement of declaration.body?.body || []) {
-		collectStatementBindings(statement, serverBindings);
+		collectStatementBindings(statement, blockBindings);
 	}
-	const free = collectFreeIdentifiers(declaration.body, serverBindings);
+	const free = collectFreeIdentifiers(declaration.body, blockBindings);
 	const captures = [...free].filter((name) => outerBindings.has(name)).sort();
 	if (captures.length > 0) {
-		throw codedError(
-			'OCTANE_SERVER_MODULE_CAPTURE',
-			`\`module server\` cannot reference client-module bindings (${captures.join(', ')}) in ${filename}; declare or import them inside the server block.`,
+		throw moduleBlockError(
+			kind,
+			'CAPTURE',
+			`\`module ${kind}\` cannot reference client-module bindings (${captures.join(', ')}) in ${filename}; declare or import them inside the ${kind} block.`,
 		);
 	}
 }
 
-function assertServerModulesAreTopLevel(ast, filename) {
-	const topLevel = new Set(ast.body);
+/** Call `visit` on every AST node under `root`, once each, in source order. */
+function forEachAstNode(root, visit) {
 	const seen = new WeakSet();
 	function walk(node) {
 		if (node === null || typeof node !== 'object' || seen.has(node)) return;
 		seen.add(node);
-		if (isServerModuleDeclaration(node) && !topLevel.has(node)) {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_DECLARATION',
-				`\`module server\` can only be declared at module level (${filename}).`,
-			);
-		}
+		if (typeof node.type === 'string') visit(node);
 		for (const [key, value] of Object.entries(node)) {
 			if (AST_WALK_SKIP_KEYS.has(key)) continue;
 			if (Array.isArray(value)) {
@@ -11016,87 +11033,114 @@ function assertServerModulesAreTopLevel(ast, filename) {
 			}
 		}
 	}
-	walk(ast);
+	walk(root);
+}
+
+function assertModuleBlocksAreTopLevel(ast, filename) {
+	const topLevel = new Set(ast.body);
+	forEachAstNode(ast, (node) => {
+		if (isModuleBlockDeclaration(node) && !topLevel.has(node)) {
+			const kind = identifierName(node.id);
+			throw moduleBlockError(
+				kind,
+				'DECLARATION',
+				`\`module ${kind ?? '<unknown>'}\` can only be declared at module level (${filename}).`,
+			);
+		}
+	});
 }
 
 /**
- * Validate the file-local server submodule contract once, before either
- * client or server codegen rewrites the module. Read-only.
+ * Validate the file-local `module server` and `module worker` contracts once,
+ * before either client or server codegen rewrites the module. Read-only.
+ * Returns each kind's block, or null when the file has none.
  */
-function analyzeServerModule(ast, filename) {
-	assertServerModulesAreTopLevel(ast, filename);
-	let declaration = null;
-	const imports = [];
-	/** @type {Map<string, string>} exported name -> local name */
-	const exports = new Map();
+function analyzeModuleBlocks(ast, filename) {
+	assertModuleBlocksAreTopLevel(ast, filename);
+	const declarations = { server: null, worker: null };
+	const imports = { server: [], worker: [] };
 
 	for (const node of ast.body) {
-		if (isServerModuleDeclaration(node)) {
-			const name = identifierName(node.id);
-			if (name !== 'server') {
+		if (isModuleBlockDeclaration(node)) {
+			const kind = identifierName(node.id);
+			if (kind !== 'server' && kind !== 'worker') {
 				throw codedError(
 					'OCTANE_SERVER_MODULE_DECLARATION',
-					`Octane only supports \`module server\` submodules, found \`module ${name ?? '<unknown>'}\` in ${filename}.`,
+					`Octane supports only \`module server\` and \`module worker\` blocks, found \`module ${kind ?? '<unknown>'}\` in ${filename}.`,
 				);
 			}
-			if (declaration !== null) {
-				throw codedError(
-					'OCTANE_SERVER_MODULE_DECLARATION',
-					`Only one \`module server\` declaration is allowed per file (${filename}).`,
+			if (declarations[kind] !== null) {
+				throw moduleBlockError(
+					kind,
+					'DECLARATION',
+					`Only one \`module ${kind}\` declaration is allowed per file (${filename}).`,
 				);
 			}
-			declaration = node;
+			declarations[kind] = node;
 		}
-		if (node.type === 'ImportDeclaration' && node.source?.value === 'server') {
-			if (node.importKind === 'type') continue;
+		const kind = node.type === 'ImportDeclaration' ? node.source?.value : null;
+		if ((kind === 'server' || kind === 'worker') && node.importKind !== 'type') {
 			const valueSpecifiers = (node.specifiers || []).filter(
 				(specifier) => specifier.importKind !== 'type',
 			);
 			for (const specifier of valueSpecifiers) {
 				if (specifier.type !== 'ImportSpecifier') {
-					throw codedError(
-						'OCTANE_SERVER_MODULE_IMPORT',
-						'Only named imports are supported from `module server`.',
+					throw moduleBlockError(
+						kind,
+						'IMPORT',
+						`Only named imports are supported from \`module ${kind}\`.`,
 					);
 				}
 			}
-			if (valueSpecifiers.length > 0) imports.push(node);
+			if (valueSpecifiers.length > 0) imports[kind].push(node);
 		}
 	}
 
+	return {
+		server: analyzeModuleBlock(ast, 'server', declarations.server, imports.server, filename),
+		worker: analyzeModuleBlock(ast, 'worker', declarations.worker, imports.worker, filename),
+	};
+}
+
+function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	if (declaration === null) {
 		if (imports.length > 0) {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_IMPORT',
-				`Cannot import from \`server\` because ${filename} has no \`module server\` declaration.`,
+			throw moduleBlockError(
+				kind,
+				'IMPORT',
+				`Cannot import from \`${kind}\` because ${filename} has no \`module ${kind}\` declaration.`,
 			);
 		}
 		return null;
 	}
 
 	const statements = declaration.body?.body || [];
-	validateServerModuleIsolation(ast, declaration, filename);
+	validateModuleBlockIsolation(ast, kind, declaration, filename);
+	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
 	const functionBindings = collectServerFunctionBindings(statements);
-	const functionNodes = collectServerFunctionNodes(statements);
-	const contextImports = serverContextTypeImports(statements);
+	/** @type {Map<string, string>} exported name -> local name */
+	const exports = new Map();
 	for (const statement of statements) {
 		if (statement.type === 'ExportDefaultDeclaration') {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_EXPORT',
-				'`module server` does not support default exports; use named functions.',
+			throw moduleBlockError(
+				kind,
+				'EXPORT',
+				`\`module ${kind}\` does not support default exports; use named functions.`,
 			);
 		}
 		if (statement.type === 'ExportAllDeclaration') {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_EXPORT',
-				'`module server` does not support export-all declarations.',
+			throw moduleBlockError(
+				kind,
+				'EXPORT',
+				`\`module ${kind}\` does not support export-all declarations.`,
 			);
 		}
 		if (statement.type !== 'ExportNamedDeclaration' || statement.exportKind === 'type') continue;
 		if (statement.source) {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_EXPORT',
-				'`module server` does not support re-exports from another module.',
+			throw moduleBlockError(
+				kind,
+				'EXPORT',
+				`\`module ${kind}\` does not support re-exports from another module.`,
 			);
 		}
 
@@ -11107,23 +11151,26 @@ function analyzeServerModule(ast, filename) {
 			} else if (decl.type === 'VariableDeclaration') {
 				for (const item of decl.declarations || []) {
 					if (item.id?.type !== 'Identifier') {
-						throw codedError(
-							'OCTANE_SERVER_MODULE_EXPORT',
-							'`module server` exported variables must use identifier bindings.',
+						throw moduleBlockError(
+							kind,
+							'EXPORT',
+							`\`module ${kind}\` exported variables must use identifier bindings.`,
 						);
 					}
 					if (!functionBindings.has(item.id.name)) {
-						throw codedError(
-							'OCTANE_SERVER_MODULE_EXPORT',
-							'`module server` exported variables must be initialized with a function.',
+						throw moduleBlockError(
+							kind,
+							'EXPORT',
+							`\`module ${kind}\` exported variables must be initialized with a function.`,
 						);
 					}
 					exports.set(item.id.name, item.id.name);
 				}
 			} else if (!isTypeOnlyStatement(decl)) {
-				throw codedError(
-					'OCTANE_SERVER_MODULE_EXPORT',
-					'`module server` exports must be functions or function-valued variables.',
+				throw moduleBlockError(
+					kind,
+					'EXPORT',
+					`\`module ${kind}\` exports must be functions or function-valued variables.`,
 				);
 			}
 		}
@@ -11134,9 +11181,10 @@ function analyzeServerModule(ast, filename) {
 			const exported = identifierName(specifier.exported);
 			if (local && exported) {
 				if (!functionBindings.has(local)) {
-					throw codedError(
-						'OCTANE_SERVER_MODULE_EXPORT',
-						'`module server` export specifiers must reference local functions.',
+					throw moduleBlockError(
+						kind,
+						'EXPORT',
+						`\`module ${kind}\` export specifiers must reference local functions.`,
 					);
 				}
 				exports.set(exported, local);
@@ -11149,23 +11197,60 @@ function analyzeServerModule(ast, filename) {
 			if (specifier.importKind === 'type') continue;
 			const imported = identifierName(specifier.imported);
 			if (imported !== null && !exports.has(imported)) {
-				throw codedError(
-					'OCTANE_SERVER_MODULE_IMPORT',
-					`Module \`server\` does not export \`${imported}\` in ${filename}.`,
+				throw moduleBlockError(
+					kind,
+					'IMPORT',
+					`Module \`${kind}\` does not export \`${imported}\` in ${filename}.`,
 				);
 			}
 		}
 	}
 
+	// Only a server function takes a trusted final ServerCallContext.
 	const contexts = new Map();
-	for (const [exported, local] of exports) {
-		const fn = functionNodes.get(local);
-		if (fn === undefined) continue;
-		const contextIndex = serverFunctionContextIndex(fn, contextImports, filename);
-		if (contextIndex !== -1) contexts.set(exported, contextIndex);
+	if (kind === 'server') {
+		const functionNodes = collectServerFunctionNodes(statements);
+		const contextImports = serverContextTypeImports(statements);
+		for (const [exported, local] of exports) {
+			const fn = functionNodes.get(local);
+			if (fn === undefined) continue;
+			const contextIndex = serverFunctionContextIndex(fn, contextImports, filename);
+			if (contextIndex !== -1) contexts.set(exported, contextIndex);
+		}
 	}
 
-	return { declaration, imports, exports, contexts, filename };
+	return { kind, declaration, imports, exports, contexts, filename };
+}
+
+/**
+ * A worker has no document, and the renderer needs one, so a worker block
+ * imports from Octane only `octane/worker`.
+ */
+function assertWorkerBlockImports(declaration, filename) {
+	forEachAstNode(declaration.body, (node) => {
+		let source = null;
+		if (
+			node.type === 'ImportDeclaration' &&
+			node.importKind !== 'type' &&
+			(node.specifiers.length === 0 ||
+				node.specifiers.some((specifier) => specifier.importKind !== 'type'))
+		) {
+			source = node.source.value;
+		} else if (node.type === 'ImportExpression' && node.source.type === 'Literal') {
+			source = node.source.value;
+		}
+		if (
+			typeof source === 'string' &&
+			(source === 'octane' || source.startsWith('octane/')) &&
+			source !== 'octane/worker'
+		) {
+			throw moduleBlockError(
+				'worker',
+				'IMPORT',
+				`\`module worker\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
+			);
+		}
+	});
 }
 
 /**
@@ -11176,30 +11261,46 @@ function analyzeServerModule(ast, filename) {
  * stubs also calls `_$__serverRpcPreload()` from `octane/internal/server-rpc`,
  * so only builds with server functions load the response reader.
  *
+ * A `module worker` import instead becomes
+ * `const f = (...args) => _$__workerCall(url, "f", args);`. The worker loads
+ * `url`, the file's worker code, and calls its export `f`. The URL comes from
+ * `./x.tsrx?octane-worker-url`, which the bundler plugin answers, because only
+ * the bundler knows where it put that code.
+ *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
  */
-function emitServerModuleClientStubs(info, ctx, exports = null) {
+function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
 	const nodes = [];
+	const call =
+		info.kind === 'worker'
+			? (imported) => {
+					ctx.runtimeNeeded.add('__workerCall');
+					return b.call(
+						'_$__workerCall',
+						b.id(WORKER_URL_LOCAL),
+						b.literal(imported, JSON.stringify(imported)),
+						b.id('args'),
+					);
+				}
+			: (imported) => {
+					const hash = strongHash(info.filename + '#' + imported);
+					const contextIndex = info.contexts.get(imported);
+					const target = contextIndex === undefined ? '__serverRpc' : '__serverRpcStream';
+					ctx.runtimeNeeded.add(target);
+					return contextIndex === undefined
+						? b.call('_$' + target, b.literal(hash, JSON.stringify(hash)), b.id('args'))
+						: b.call(
+								'_$' + target,
+								b.literal(hash, JSON.stringify(hash)),
+								b.call(b.member(b.id('args'), 'slice'), b.literal(0), b.literal(contextIndex)),
+								b.member(b.id('args'), b.literal(contextIndex), true),
+							);
+				};
 	const stub = (imported, local, origin) => {
-		const hash = strongHash(info.filename + '#' + imported);
-		const contextIndex = info.contexts.get(imported);
-		const target = contextIndex === undefined ? '__serverRpc' : '__serverRpcStream';
-		ctx.runtimeNeeded.add(target);
-		const rpcArgs =
-			contextIndex === undefined
-				? [b.literal(hash, JSON.stringify(hash)), b.id('args')]
-				: [
-						b.literal(hash, JSON.stringify(hash)),
-						b.call(b.member(b.id('args'), 'slice'), b.literal(0), b.literal(contextIndex)),
-						b.member(b.id('args'), b.literal(contextIndex), true),
-					];
 		nodes.push(
-			inheritOriginLoc(
-				b.const(local, b.arrow([b.rest(b.id('args'))], b.call('_$' + target, ...rpcArgs))),
-				origin,
-			),
+			inheritOriginLoc(b.const(local, b.arrow([b.rest(b.id('args'))], call(imported))), origin),
 		);
 	};
 	if (exports === null) {
@@ -11214,14 +11315,19 @@ function emitServerModuleClientStubs(info, ctx, exports = null) {
 	} else {
 		for (const [exported, local] of exports) stub(exported, local, info.declaration);
 	}
-	if (nodes.length !== 0) {
-		ctx.runtimeNeeded.add('__serverRpcPreload');
-		nodes.push(
+	if (nodes.length === 0) return nodes;
+	const origin = exports === null ? info.imports[0] : info.declaration;
+	if (info.kind === 'worker') {
+		const basename = info.filename.split(/[\\/]/).pop();
+		nodes.unshift(
 			inheritOriginLoc(
-				b.stmt(b.call('_$__serverRpcPreload')),
-				exports === null ? info.imports[0] : info.declaration,
+				b.imports([['default', WORKER_URL_LOCAL]], `./${basename}?octane-worker-url`),
+				origin,
 			),
 		);
+	} else {
+		ctx.runtimeNeeded.add('__serverRpcPreload');
+		nodes.push(inheritOriginLoc(b.stmt(b.call('_$__serverRpcPreload')), origin));
 	}
 	return nodes;
 }
@@ -11237,7 +11343,7 @@ function emitServerModuleClientStubs(info, ctx, exports = null) {
 export function compileServerExports(source, filename, mode) {
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
-	const info = analyzeServerModule(ast, filename);
+	const info = analyzeModuleBlocks(ast, filename).server;
 	if (info === null) {
 		throw codedError(
 			'OCTANE_SERVER_MODULE_IMPORT',
@@ -11272,7 +11378,7 @@ export function compileServerExports(source, filename, mode) {
 			);
 		}
 	} else {
-		body = emitServerModuleClientStubs(info, ctx, exports);
+		body = emitModuleBlockClientStubs(info, ctx, exports);
 		body.unshift(...buildRuntimeImportNodes(ctx, 'octane', origin));
 	}
 	body.push(
@@ -11281,6 +11387,33 @@ export function compileServerExports(source, filename, mode) {
 			exports.map(([exported, local]) => b.export_specifier(local, exported)),
 		),
 	);
+	return printBlockModule(body, ast, ctx, origin);
+}
+
+/**
+ * Compile the worker's copy of a file: its `module worker` block as an ES
+ * module, with the block's own imports and exports and nothing else. The page's
+ * worker loads it from the URL in the page's stubs and calls its exports by
+ * name, so the rest of the file, renderer included, never reaches the worker.
+ */
+export function compileWorkerChunk(source, filename) {
+	const parsed = adoptParserAst(parseModule(source, filename));
+	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
+	const info = analyzeModuleBlocks(ast, filename).worker;
+	if (info === null) {
+		throw moduleBlockError(
+			'worker',
+			'IMPORT',
+			`Cannot build worker code for ${filename} because it has no \`module worker\` declaration.`,
+		);
+	}
+	const basename = filename.split(/[\\/]/).pop();
+	const ctx = { runtimeNeeded: new Set(), mapSource: source, mapSourceName: basename };
+	const body = dropTypeOnlyCode(info.declaration.body.body, filename);
+	return printBlockModule(body, ast, ctx, info.declaration);
+}
+
+function printBlockModule(body, ast, ctx, origin) {
 	const program = {
 		type: 'Program',
 		sourceType: 'module',
@@ -11295,19 +11428,28 @@ export function compileServerExports(source, filename, mode) {
 		code: printed.code,
 		map: {
 			version: 3,
-			sources: [basename],
-			sourcesContent: [source],
+			sources: [ctx.mapSourceName],
+			sourcesContent: [ctx.mapSource],
 			names: [],
 			mappings: encodeMappings(printed.mappings),
 		},
 	};
 }
 
-// Server-mode module-server namespace and local import bindings as statement
-// nodes. Nested `module server` imports stay module-level ESM imports; its
-// declarations execute inside the namespace initializer exactly once.
-function emitServerModuleServerNodes(info, ctx) {
+// Server-mode block namespace (`_$_server_$_` or `_$_worker_$_`) and local
+// import bindings as statement nodes. A block's imports stay module-level ESM
+// imports; its declarations execute inside the namespace initializer exactly
+// once. Server rendering calls a worker block in this process, through
+// `__workerFunction`, with the same contract as a call from the browser.
+function emitModuleBlockServerNodes(info, ctx) {
 	if (info === null) return [];
+	const { kind } = info;
+	const namespaceName = `_$_${kind}_$_`;
+	// A server block's name is bound to its exports, as a TypeScript namespace's
+	// name is. A worker block runs as a plain module in the worker, where its
+	// name is unbound, so here its exports collect under a compiler name, which
+	// leaves `worker` to the block as it is in the worker.
+	const container = kind === 'server' ? 'server' : '_$_exports_$_';
 	const origin = info.declaration?.loc ? info.declaration : ctx._moduleOrigin;
 	const imports = [];
 	const namespaceBody = [];
@@ -11326,7 +11468,7 @@ function emitServerModuleServerNodes(info, ctx) {
 				continue;
 			}
 			if (valueSpecifiers.length === 0) continue;
-			const moduleName = `__oct_server_import$${importIndex++}`;
+			const moduleName = `__oct_${kind}_import$${importIndex++}`;
 			imports.push(inheritOriginLoc(b.import_all(moduleName, statement.source.value), statement));
 			for (const specifier of valueSpecifiers) {
 				const local = specifier.local?.name;
@@ -11355,15 +11497,18 @@ function emitServerModuleServerNodes(info, ctx) {
 		namespaceBody.push(statement);
 	}
 
-	const serverStatements = [
-		inheritOriginLoc(b.const('server', b.object([])), origin),
+	const blockStatements = [
+		inheritOriginLoc(b.const(container, b.object([])), origin),
 		...importLocals,
 		...namespaceBody,
 	];
 	for (const [exported, local] of info.exports) {
 		const contextIndex = info.contexts.get(exported);
 		let value = b.id(local);
-		if (contextIndex !== undefined) {
+		if (kind === 'worker') {
+			ctx.runtimeNeeded.add('__workerFunction');
+			value = b.call('_$__workerFunction', value);
+		} else if (contextIndex !== undefined) {
 			ctx.runtimeNeeded.add('__registerServerFunction');
 			const hash = strongHash(info.filename + '#' + exported);
 			value = b.call(
@@ -11377,12 +11522,12 @@ function emitServerModuleServerNodes(info, ctx) {
 				]),
 			);
 		}
-		serverStatements.push(
+		blockStatements.push(
 			inheritOriginLoc(
 				b.stmt(
 					b.assignment(
 						'=',
-						b.member(b.id('server'), b.literal(exported, JSON.stringify(exported)), true),
+						b.member(b.id(container), b.literal(exported, JSON.stringify(exported)), true),
 						value,
 					),
 				),
@@ -11390,14 +11535,15 @@ function emitServerModuleServerNodes(info, ctx) {
 			),
 		);
 	}
-	serverStatements.push(inheritOriginLoc(b.return(b.id('server')), origin));
+	blockStatements.push(inheritOriginLoc(b.return(b.id(container)), origin));
 	const namespace = inheritOriginLoc(
-		b.export(b.const('_$_server_$_', b.call(b.arrow([], b.block(serverStatements))))),
+		b.export(b.const(namespaceName, b.call(b.arrow([], b.block(blockStatements))))),
 		origin,
 	);
 	const nodes = [...imports, namespace];
 
-	if (info.exports.size > 0) {
+	// Only server functions answer RPC requests.
+	if (kind === 'server' && info.exports.size > 0) {
 		nodes.push(
 			inheritOriginLoc(
 				b.const('_$_rpc_modules_$_', b.member(b.id('globalThis'), 'rpc_modules')),
@@ -11438,7 +11584,7 @@ function emitServerModuleServerNodes(info, ctx) {
 				inheritOriginLoc(
 					b.const(
 						local,
-						b.member(b.id('_$_server_$_'), b.literal(imported, JSON.stringify(imported)), true),
+						b.member(b.id(namespaceName), b.literal(imported, JSON.stringify(imported)), true),
 					),
 					specifier,
 				),
@@ -13082,7 +13228,7 @@ function compileInternal(
 	// would leak invalid TS into the .js (or crash the printer), then imports
 	// used only as types, as tsc elides them. Runtime-only; Volar keeps them.
 	if (options?.output !== 'ts') ast = { ...ast, body: dropTypeOnlyCode(ast.body, filename) };
-	const serverModuleInfo = analyzeServerModule(ast, filename);
+	const moduleBlocks = analyzeModuleBlocks(ast, filename);
 	// Normalize arrow-function components (`const X = () => @{…}`) to
 	// FunctionDeclaration form so the component pipeline recognizes them.
 	ast = bindDefaultComponent(normalizeArrowComponents(ast, options?.output === 'ts'));
@@ -14247,7 +14393,10 @@ function compileInternal(
 	// NODES — in exactly the historical statement order — and printed ONCE by
 	// esrap at the end, which also yields the entire module source map.
 	ctx.hydrationPropsModule = ast;
-	const bodyNodes = emitServerModuleClientStubs(serverModuleInfo, ctx);
+	const bodyNodes = [
+		...emitModuleBlockClientStubs(moduleBlocks.server, ctx),
+		...emitModuleBlockClientStubs(moduleBlocks.worker, ctx),
+	];
 	const prologue = moduleDirectives(ast.body);
 	const compileOpts = { hmrWrap: hmrEnabled, hmrMutable: hmrEnabled };
 	// Exported `const X = () => <jsx/>` components stay plain values; HMR rebinds
@@ -14285,12 +14434,7 @@ function compileInternal(
 	}
 	for (let node of ast.body.slice(prologue.end)) {
 		const firstStatement = bodyNodes.length;
-		if (
-			node === serverModuleInfo?.declaration ||
-			(node.type === 'ImportDeclaration' && node.source?.value === 'server')
-		) {
-			continue;
-		}
+		if (isModuleBlockStatement(node)) continue;
 		if (hmrDefaultFunctions.has(node.id?.name) && node.type === 'FunctionDeclaration') {
 			// `function Foo() {…}` exported through `export default Foo` compiles
 			// like `export default function Foo() {…}`; that export is dropped below.
@@ -15004,7 +15148,7 @@ function compileServer(
 	// isTypeOnlyStatement), then imports used only as types — same as the client
 	// path; the server HTML-string output is plain JS too.
 	if (options?.output !== 'ts') ast = { ...ast, body: dropTypeOnlyCode(ast.body, filename) };
-	const serverModuleInfo = analyzeServerModule(ast, filename);
+	const moduleBlocks = analyzeModuleBlocks(ast, filename);
 	// Normalize arrow-function components (`const X = () => @{…}`) to
 	// FunctionDeclaration form so the component pipeline recognizes them.
 	ast = bindDefaultComponent(normalizeArrowComponents(ast, options?.output === 'ts'));
@@ -15156,16 +15300,14 @@ function compileServer(
 		if (newBody !== null) ast = { ...ast, body: newBody };
 	}
 	ctx.moduleCssInjections = ctx.cssInjections.slice();
-	const bodyNodes = emitServerModuleServerNodes(serverModuleInfo, ctx);
+	const bodyNodes = [
+		...emitModuleBlockServerNodes(moduleBlocks.server, ctx),
+		...emitModuleBlockServerNodes(moduleBlocks.worker, ctx),
+	];
 	const prologue = moduleDirectives(ast.body);
 	for (const node of ast.body.slice(prologue.end)) {
 		const firstStatement = bodyNodes.length;
-		if (
-			node === serverModuleInfo?.declaration ||
-			(node.type === 'ImportDeclaration' && node.source?.value === 'server')
-		) {
-			continue;
-		}
+		if (isModuleBlockStatement(node)) continue;
 		if (isComponentFunction(node)) {
 			bodyNodes.push(...compileServerComponent(node, ctx));
 		} else if (node.type === 'ExportDefaultDeclaration' && isComponentFunction(node.declaration)) {
