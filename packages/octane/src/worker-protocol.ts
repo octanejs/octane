@@ -1,0 +1,38 @@
+// What both ends of a `module worker` call share. A call is
+// `[id, url, export, args, contextIndex]`, an abort is the call's id alone,
+// and a reply is `[id, state, value]`. A bundle must load one copy of this
+// module on each thread, so the buffers `transfer` marks in a block's code
+// are the ones the host sends.
+
+/** The call returned `value`. */
+export const RESOLVED = 0;
+/** The call threw `value`, which was not an `Error`. */
+export const THREW = 1;
+/** The call threw an `Error`, sent as its name, message and stack. */
+export const THREW_ERROR = 2;
+
+const marked = new WeakMap<object, Transferable[]>();
+
+export function transfer<T extends object>(value: T, list: Transferable[]): T {
+	marked.set(value, list);
+	return value;
+}
+
+/** The buffers `transfer` marked on each value, unmarked so a later send copies. */
+export function transfersOf(values: readonly unknown[]): Transferable[] {
+	const list: Transferable[] = [];
+	for (const value of values) {
+		const marks = marked.get(value as object);
+		if (marks === undefined) continue;
+		marked.delete(value as object);
+		list.push(...marks);
+	}
+	return list;
+}
+
+/** A value that could not be copied to the other thread names the export it was for. */
+export function namedCloneError(error: unknown, name: string): unknown {
+	return error instanceof DOMException && error.name === 'DataCloneError'
+		? new DOMException(`Worker function \`${name}\`: ${error.message}`, 'DataCloneError')
+		: error;
+}

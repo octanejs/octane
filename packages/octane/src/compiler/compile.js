@@ -49,9 +49,9 @@ import {
 } from './public-runtime-exports.js';
 import { parseModule } from '#octane/compiler-parser';
 import {
+	callContextIndex,
+	callContextTypeImports,
 	collectServerFunctionNodes,
-	serverContextTypeImports,
-	serverFunctionContextIndex,
 	unwrapServerFunctionInitializer,
 } from './server-context.js';
 import { createStyleScopePass } from './style-scopes.js';
@@ -11206,17 +11206,15 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 		}
 	}
 
-	// Only a server function takes a trusted final ServerCallContext.
+	// An export may take a trusted final ServerCallContext or WorkerCallContext.
 	const contexts = new Map();
-	if (kind === 'server') {
-		const functionNodes = collectServerFunctionNodes(statements);
-		const contextImports = serverContextTypeImports(statements);
-		for (const [exported, local] of exports) {
-			const fn = functionNodes.get(local);
-			if (fn === undefined) continue;
-			const contextIndex = serverFunctionContextIndex(fn, contextImports, filename);
-			if (contextIndex !== -1) contexts.set(exported, contextIndex);
-		}
+	const functionNodes = collectServerFunctionNodes(statements);
+	const contextImports = callContextTypeImports(statements, kind);
+	for (const [exported, local] of exports) {
+		const fn = functionNodes.get(local);
+		if (fn === undefined) continue;
+		const contextIndex = callContextIndex(fn, contextImports, filename);
+		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
 
 	return { kind, declaration, imports, exports, contexts, filename };
@@ -11265,7 +11263,9 @@ function assertWorkerBlockImports(declaration, filename) {
  * `const f = (...args) => _$__workerCall(url, "f", args);`. The worker loads
  * `url`, the file's worker code, and calls its export `f`. The URL comes from
  * `./x.tsrx?octane-worker-url`, which the bundler plugin answers, because only
- * the bundler knows where it put that code.
+ * the bundler knows where it put that code. An export that takes a
+ * `WorkerCallContext` also passes its position, where the caller passes
+ * `WorkerCallOptions`.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11277,11 +11277,13 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 		info.kind === 'worker'
 			? (imported) => {
 					ctx.runtimeNeeded.add('__workerCall');
+					const contextIndex = info.contexts.get(imported);
 					return b.call(
 						'_$__workerCall',
 						b.id(WORKER_URL_LOCAL),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
+						...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
 					);
 				}
 			: (imported) => {
@@ -11507,7 +11509,11 @@ function emitModuleBlockServerNodes(info, ctx) {
 		let value = b.id(local);
 		if (kind === 'worker') {
 			ctx.runtimeNeeded.add('__workerFunction');
-			value = b.call('_$__workerFunction', value);
+			value = b.call(
+				'_$__workerFunction',
+				value,
+				...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
+			);
 		} else if (contextIndex !== undefined) {
 			ctx.runtimeNeeded.add('__registerServerFunction');
 			const hash = strongHash(info.filename + '#' + exported);
