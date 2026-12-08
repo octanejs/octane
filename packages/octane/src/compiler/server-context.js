@@ -56,12 +56,12 @@ export function collectServerFunctionNodes(statements) {
 // A block's exports may take a trusted final call context, imported as a type
 // from the block kind's own entry.
 const CALL_CONTEXTS = {
-	server: { source: 'octane/server', type: 'ServerCallContext' },
-	worker: { source: 'octane/worker', type: 'WorkerCallContext' },
+	server: { source: 'octane/server', typeName: 'ServerCallContext' },
+	worker: { source: 'octane/worker', typeName: 'WorkerCallContext' },
 };
 
 export function callContextTypeImports(statements, kind) {
-	const { source, type } = CALL_CONTEXTS[kind];
+	const { source, typeName: type } = CALL_CONTEXTS[kind];
 	const named = new Set();
 	const namespaces = new Set();
 	for (const statement of statements) {
