@@ -1087,7 +1087,7 @@ describe('Suspense preserves committed host DOM', () => {
 // next commit or its own wakeable can reveal it. A later fallback or catch arm
 // must also come from the committed render, not the abandoned one.
 const ROLLED_BACK_REVEAL = `
-import { ErrorBoundary, memo, Suspense, use, useLinkedState, useState } from 'octane';
+import { ErrorBoundary, memo, Suspense, use, useLayoutEffect, useLinkedState, useState } from 'octane';
 function Next(props) @{ use(props.next); <s>{'next'}</s> }
 function Hold(props) @{
   use(props.wait);
@@ -1111,7 +1111,7 @@ export function App(props) @{
 }
 function SelfSuspending(props) @{
   const [wait, setWait] = useState(null);
-  props.controls.setWait = setWait;
+  useLayoutEffect(() => { props.controls.setWait = setWait; });
   if (wait !== null) use(wait);
   <s>{'self'}</s>
 }
@@ -1128,7 +1128,7 @@ export function JsxApp(props) @{
 }
 function Fails(props) @{
   const [failed, setFailed] = useState(false);
-  props.controls.fail = () => setFailed(true);
+  useLayoutEffect(() => { props.controls.fail = () => setFailed(true); });
   if (failed) throw new Error('boom');
   <q>{'ok'}</q>
 }
@@ -1159,21 +1159,23 @@ export function RevealAgainApp(props) @{
 }
 export function StatefulApp(props) @{
   const [view, setView] = useState(() => props.initial);
-  props.controls.setView = setView;
+  useLayoutEffect(() => { props.controls.setView = setView; });
   <App selection={view.selection} wait={view.wait} gate={view.gate} />
 }
 
 function LinkedValue(props) @{
   const [source, setSource] = useState('A');
   const [value, , getValue] = useLinkedState(source, (next) => next);
-  props.controls.setSource = setSource;
-  props.controls.getValue = getValue;
+  useLayoutEffect(() => {
+    props.controls.setSource = setSource;
+    props.controls.getValue = getValue;
+  });
   <em>{value as string}</em>
 }
 const MemoLinkedValue = memo(LinkedValue);
 function Sibling(props) @{
   const [resource, setResource] = useState(null);
-  props.controls.setResource = setResource;
+  useLayoutEffect(() => { props.controls.setResource = setResource; });
   if (!props.ready && resource !== null) use(resource);
   <i>{'ready'}</i>
 }

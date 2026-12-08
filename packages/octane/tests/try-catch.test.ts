@@ -186,11 +186,11 @@ describe('tryBlock — stateful try body', () => {
 // because a later sibling suspends the root. A descendant that throws afterwards
 // must get the fallback the committed render described, not the abandoned one.
 const ROLLED_BACK_CATCH = `
-import { ErrorBoundary, use, useState } from 'octane';
+import { ErrorBoundary, use, useLayoutEffect, useState } from 'octane';
 function Gate(props) @{ if (props.gate) use(props.gate); <u>{'gate'}</u> }
 function Fails(props) @{
   const [failed, setFailed] = useState(false);
-  props.controls.fail = () => setFailed(true);
+  useLayoutEffect(() => { props.controls.fail = () => setFailed(true); });
   if (failed) throw new Error('boom');
   <q>{'ok'}</q>
 }

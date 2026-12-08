@@ -1976,30 +1976,24 @@ describe('Strong hookful lite edges', () => {
 			const child = wrapped ? '<Wrap label={props.label} />' : '<Child label={props.label} />';
 			const source = `${mode === 'strong' ? '"use strong";' : ''}
 				import { useState } from 'octane';
-				let parentSetter = null;
-				let childSetter = null;
-				export function bumpParent() { parentSetter((value) => value + 1); }
-				export function bumpChild() { childSetter((value) => value + 1); }
 				function Child(props) @{
 					const [own, setOwn] = useState(0);
-					childSetter = setOwn;
-					<b id="stable-child">{(props.label + ':' + own) as string}</b>
+					<b id="stable-child" onClick={(e) => { e.stopPropagation(); setOwn((value) => value + 1); }}>{(props.label + ':' + own) as string}</b>
 				}
 				function Wrap(props) @{ <i><Child label={props.label} /></i> }
 				function Parent(props) @{
 					const [tick, setTick] = useState(0);
-					parentSetter = setTick;
-					<p id="stable-parent" data-tick={tick as number}>${child}</p>
+					<p id="stable-parent" data-tick={tick as number} onClick={() => setTick((value) => value + 1)}>${child}</p>
 				}
 				export function App(props) @{ <Parent label={props.label} /> }`;
 			const options = { hmr: false, dev: false };
 			const parent = compile(source, `stable-hookful-${mode}.tsrx`, options).code;
-			// The region also witnesses the published setter. Only a default-mode
-			// Wrap may stay lite under it: there, Child keeps a Block of its own.
+			// Only a default-mode Wrap may stay lite under the memoized region:
+			// there, Child keeps a Block of its own.
 			const slot = mode === 'default' && wrapped ? 'Lite' : 'Void';
 			expect(parent).toMatch(
 				new RegExp(
-					`\\|\\| _mc\\d+\\[\\d+\\] !== childSetter\\) \\{\\s+_\\$componentSlot${slot}\\(__s, 1,`,
+					`!_\\$hookMemoEqual\\(_mc\\d+\\[\\d+\\], __memoDep\\)\\) \\{\\s+_\\$componentSlot${slot}\\(__s, 1,`,
 				),
 			);
 			const client = loadCompiledFixtureSource(source, {
@@ -2009,11 +2003,11 @@ describe('Strong hookful lite edges', () => {
 			});
 			const root = mount(client.App, { label: 'x' });
 			const leaf = root.find('#stable-child');
-			flushSync(() => client.bumpChild());
+			flushSync(() => root.click('#stable-child'));
 			expect(leaf.textContent).toBe('x:1');
-			flushSync(() => client.bumpParent());
+			flushSync(() => root.click('#stable-parent'));
 			expect(root.find('#stable-parent').getAttribute('data-tick')).toBe('1');
-			flushSync(() => client.bumpChild());
+			flushSync(() => root.click('#stable-child'));
 			expect(root.find('#stable-child')).toBe(leaf);
 			expect(leaf.textContent).toBe('x:2');
 			// The single-root callee still needs no markers.
