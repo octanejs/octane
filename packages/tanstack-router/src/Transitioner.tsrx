@@ -12,8 +12,8 @@
 //   1. Supply `router.startTransition(fn, expected)` as that render
 //      ACKNOWLEDGEMENT — a promise router-core awaits that resolves `true` only
 //      once `MatchesInner` has rendered the `expected` matches (via `settleOwner`).
-//      Running `fn` inside an octane transition is what lets the current page hold
-//      while the next route suspends.
+//      The commit publishes external store snapshots. useSyncExternalStore schedules
+//      those updates urgently even inside an Octane transition.
 //   2. Subscribe to history so back/forward and `Link` clicks reload; replace a
 //      non-canonical mounted URL (mirrors the server-side check in beforeLoad);
 //      and kick off the initial load — or, when hydrating an already-resolved SSR
@@ -23,6 +23,8 @@ import { useInsertionEffect, useLayoutEffect, startTransition } from 'octane';
 import { getLocationChangeInfo, trimPathRight } from '@tanstack/router-core';
 import type { AnyRouteMatch, AnyRouter } from '@tanstack/router-core';
 import { useStore } from './useStore';
+
+declare const __OCTANE_TANSTACK_ROUTER_TRANSITIONS__: boolean;
 
 // Resolve the pending render acknowledgement with whether the expected matches
 // rendered, then clear the slot. `owner` is `router._rendered`: `[expected, resolve]`.
@@ -40,7 +42,13 @@ function installTransitioner(router: AnyRouter) {
 			settleOwner(acknowledgement, false);
 			acknowledgement[0] = expected;
 			acknowledgement[1] = resolve;
-			startTransition(fn);
+			// Synchronous user callbacks in the commit inherit its priority.
+			if (
+				typeof __OCTANE_TANSTACK_ROUTER_TRANSITIONS__ !== 'undefined' &&
+				__OCTANE_TANSTACK_ROUTER_TRANSITIONS__ === false
+			)
+				fn();
+			else startTransition(fn);
 		});
 	router.startTransition = owned;
 	return () => {

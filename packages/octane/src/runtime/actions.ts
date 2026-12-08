@@ -50,6 +50,7 @@ import { queueFormActionAuthoringDiagnostic, atCommitIf } from './forms.js';
 declare const process: { env: { NODE_ENV?: string } };
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
+declare const __OCTANE_FUNCTION_FORM_ACTIONS__: boolean;
 
 // Function form actions are the only submits the runtime intercepts, and
 // setFormAction is the only writer of `$$formAction`. Installing the handler
@@ -241,7 +242,14 @@ export function setFormAction(
 	value: unknown,
 	_prev: unknown,
 ): void {
-	if (typeof value === 'function') {
+	if (typeof value !== 'function') {
+		setFormActionAttribute(el, name, value);
+	} else if (
+		typeof __OCTANE_FUNCTION_FORM_ACTIONS__ !== 'undefined' &&
+		__OCTANE_FUNCTION_FORM_ACTIONS__ === false
+	) {
+		throw new Error(formatClientError(376));
+	} else {
 		(el as any).$$formAction = value;
 		if (process.env.NODE_ENV !== 'production') queueFormActionAuthoringDiagnostic(el);
 		if (!(el as any).$$formSubmitWired) {
@@ -253,9 +261,7 @@ export function setFormAction(
 		// A function action implies a non-native submit; drop any stale attribute,
 		// an adopted server element's at commit.
 		if (el.hasAttribute(name)) atCommitIf(hydrating && CURSOR !== null, dropAttribute, [el, name]);
-		return;
 	}
-	setFormActionAttribute(el, name, value);
 }
 
 function dropAttribute([el, name]: [Element, string]): void {

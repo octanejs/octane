@@ -149,6 +149,22 @@ React root. The [React interoperability guide](https://octanejs.dev/docs/react-c
 and [full ReactCompat reference](https://github.com/octanejs/octane/blob/main/docs/react-compat.md)
 cover setup, pending updates, SSR buffering, hydration, and nesting limits.
 
+## Builds without function-valued form actions
+
+A spread on a form, button or input can supply a function even when the
+template never mentions `action` or `formAction`. If your app and its
+dependencies only use native actions or `onSubmit`, your bundler can omit
+submit interception. With Vite, set the following build option.
+
+```js
+define: { __OCTANE_FUNCTION_FORM_ACTIONS__: false }
+```
+
+Passing a function as a form or submitter action then raises a client error.
+URL actions, `onSubmit`, and explicit transition APIs keep working. Leave the
+option unset for full form action support. The transition scheduler can drop
+out of a bundle only when nothing else uses it.
+
 ## Browser compatibility
 
 See the [browser support guide](https://octanejs.dev/docs/browser-support) for
