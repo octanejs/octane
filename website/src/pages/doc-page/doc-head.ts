@@ -1,4 +1,5 @@
 import type { DocMeta } from '../../content/docs-meta.ts';
+import { socialImageMeta } from '../../lib/social-image.ts';
 
 export function docTitle(doc: DocMeta | undefined) {
 	return `Octane — ${doc?.title ?? 'Docs'}`;
@@ -16,6 +17,7 @@ export async function docHead(slug?: string) {
 			{ name: 'description', content: description },
 			{ property: 'og:title', content: title },
 			{ property: 'og:description', content: description },
+			...(doc?.image ? socialImageMeta(doc.image, `${title}. ${description}`) : []),
 		],
 	};
 }

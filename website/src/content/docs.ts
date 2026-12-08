@@ -28,7 +28,14 @@ export type { DocSection };
 
 export interface DocEntry extends DocMeta {
 	component: (props?: Record<string, unknown>) => unknown;
+	image: string;
 }
+
+const previews = import.meta.glob<string>('../../.doc-previews/*.png', {
+	eager: true,
+	import: 'default',
+	query: '?no-inline',
+});
 
 const components: Record<string, DocEntry['component']> = {
 	'quick-start': QuickStart,
@@ -56,7 +63,7 @@ export const docs: DocEntry[] = docsMeta.map((meta) => {
 	const component = components[meta.slug];
 	if (!component)
 		throw new Error(`docs-meta.ts entry '${meta.slug}' has no document import in docs.ts`);
-	return { ...meta, component };
+	return { ...meta, component, image: previews[`../../.doc-previews/${meta.slug}.png`] };
 });
 
 export const docGroups = ['Start here', 'Learn Octane', 'Explore'].map((title) => ({

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { octaneMdx } from '@octanejs/mdx/vite';
 import { tanstackStart } from '@octanejs/tanstack-start/plugin/vite';
 import { nitro } from 'nitro/vite';
+import { docPreviews } from './doc-previews.ts';
 import { websiteMdxOptions } from './mdx-options.ts';
 import { playgroundRuntime } from './playground-runtime.ts';
 import octaneConfig from './octane.config.ts';
@@ -159,6 +160,7 @@ const PREBUNDLED = [
 
 export default defineConfig({
 	plugins: [
+		docPreviews,
 		playgroundRuntime(),
 		previewWasmContentType(),
 		// octaneMdx() owns `.mdx` (full pipeline: @mdx-js/mdx → Octane compile,

@@ -13,6 +13,7 @@
 import { beforeAll, describe, it, expect, inject } from 'vitest';
 import { Window } from 'happy-dom';
 import { version } from 'octane';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { waitForReadyState } from './support/server-process.ts';
@@ -23,7 +24,7 @@ import {
 	TARGET_CARDS,
 } from '../src/content/benchmarks.ts';
 import { BINDING_CATEGORIES } from '../src/content/bindings.ts';
-import { docsMeta } from '../src/content/docs-meta.ts';
+import { docsMeta, type DocMeta } from '../src/content/docs-meta.ts';
 import ecosystemIndex from '../src/content/ecosystem-index.json';
 import type { EcosystemEntity } from '../src/lib/ecosystem-search-core.ts';
 import { ecosystemPackageGuideHref } from '../src/lib/ecosystem-presentation.ts';
@@ -152,11 +153,7 @@ describe('built Start server', () => {
 		}
 	});
 
-	it.each([
-		['/docs', 'quick-start'],
-		['/docs/build-tools', 'build-tools'],
-	])('serves the document’s link preview in the initial HTML for %s', async (url, slug) => {
-		const doc = docsMeta.find((entry) => entry.slug === slug)!;
+	async function getDocPreview(url: string, doc: DocMeta) {
 		const { response, html } = await get(url);
 		expect(response.status).toBe(200);
 		const window = new Window();
@@ -172,7 +169,34 @@ describe('built Start server', () => {
 		expect(contents('meta[property="og:description"]')).toEqual([doc.description]);
 		expect(document.title).toBe(title);
 		expect(contents('meta[name="description"]')).toEqual([doc.description]);
-		expect(contents('meta[property="og:image"]')).toEqual(['https://octanejs.dev/og-image.png']);
+		expect(contents('meta[name="twitter:card"]')).toEqual(['summary_large_image']);
+		expect(contents('meta[property="og:image:alt"]')).toEqual([`${title}. ${doc.description}`]);
+		// Open Graph associates dimensions and alt text with the preceding image URL.
+		expect(document.querySelector('meta[property^="og:image"]')?.getAttribute('property')).toBe(
+			'og:image',
+		);
+		expect(contents('meta[property="og:image:width"]')).toEqual(['1200']);
+		expect(contents('meta[property="og:image:height"]')).toEqual(['630']);
+		const images = contents('meta[property="og:image"]');
+		expect(images).toHaveLength(1);
+		const image = new URL(images[0]!);
+		expect(image.origin).toBe('https://octanejs.dev');
+		expect(image.pathname).not.toBe('/og-image.png');
+		const asset = await fetch(origin + image.pathname);
+		expect(asset.status).toBe(200);
+		expect(asset.headers.get('content-type')).toMatch(/^image\/png\b/);
+		const png = Buffer.from(await asset.arrayBuffer());
+		expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
+		return createHash('sha256').update(png).digest('hex');
+	}
+
+	it('serves a distinct preview for every guide and shares the first one with /docs', async () => {
+		const images = [];
+		for (const doc of docsMeta) {
+			images.push(await getDocPreview(`/docs/${doc.slug}`, doc));
+		}
+		expect(new Set(images).size).toBe(docsMeta.length);
+		expect(await getDocPreview('/docs', docsMeta[0]!)).toBe(images[0]);
 	});
 
 	it('server-renders an MDX doc through the bundle (Shiki output included)', async () => {
