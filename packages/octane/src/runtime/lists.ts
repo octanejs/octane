@@ -2917,7 +2917,8 @@ export function reconcileUnkeyed<T>(
 	const outer = ROOT_SUSPENSE ? openRows() : -1;
 	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
 	try {
-		for (let i = startIndex; i < newLen; i++) {
+		for (let i = startIndex; ; i++) {
+			if (i === newLen && cur === null) break;
 			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startIndex)) {
 				if (ROOT_SUSPENSE) closeRows(outer, from, null);
 				deferUnkeyedSlice(
@@ -2936,6 +2937,15 @@ export function reconcileUnkeyed<T>(
 					observeKey,
 				);
 				return;
+			}
+			if (i === newLen) {
+				if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
+				if (next === undefined) next = listNext(state, parentBlock, at);
+				if (removeUnkeyedRun(parentBlock, state, cur, prev, null, next)) {
+					if (ROOT_SUSPENSE) closeRows(outer, from, null);
+					return;
+				}
+				break;
 			}
 			const key = keys[i];
 			let block: Block | undefined = cur !== null && cur.key === key ? cur : undefined;
@@ -2966,14 +2976,6 @@ export function reconcileUnkeyed<T>(
 			updateSurvivor(block, items[i], i, itemBody, false, false, false, undefined);
 			prev = block;
 			cur = block.nextSibling;
-		}
-		if (cur !== null) {
-			if (TRANSITION_JOURNAL && journalShape) journalForSlot(state);
-			if (next === undefined) next = listNext(state, parentBlock, at);
-			if (removeUnkeyedRun(parentBlock, state, cur, prev, null, next)) {
-				if (ROOT_SUSPENSE) closeRows(outer, from, null);
-				return;
-			}
 		}
 	} catch (error) {
 		if (ROOT_SUSPENSE) throw closeRows(outer, from, error);
