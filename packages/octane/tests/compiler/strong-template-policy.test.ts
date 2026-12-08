@@ -492,6 +492,13 @@ export function Parent({ name }: { name: string }) @{ <div><Child name={name} />
   return function Outer() @{ <div><Inner /></div> };
 }
 export const Pair = makePair();`,
+			// Component defined and rendered only inside an event handler (not during render).
+			`export function Parent({ show }: { show: (view: any) => void }) @{
+  <button onClick={() => {
+    const Modal = () => <span>dialog</span>;
+    show(<Modal />);
+  }}>Open</button>
+}`,
 		];
 		for (const source of validCases) {
 			expect(() => compile(strong(source), 'Parent.tsrx')).not.toThrow();

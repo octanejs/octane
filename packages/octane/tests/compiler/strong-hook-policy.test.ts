@@ -427,6 +427,17 @@ export function App(props) @{
 		expect(diagnostic).toMatchObject({ code: EXPLICIT, severity: 'error' });
 		expect(diagnostic.message).toContain('`props.suffix`');
 
+		// Destructuring default reads must not be hidden by a deeper authored dependency.
+		const defaultRead = strong(`import { useMemo } from 'octane';
+export function App(props: { user: { name: string }; fallback: { value?: { name: string } } }) @{
+  const picked = useMemo(() => {
+    const { value = props.user } = props.fallback;
+    return value.name;
+  }, [props.user.name, props.fallback]);
+  <p>{picked as string}</p>
+}`);
+		expect(() => compile(defaultRead, '/src/App.tsrx')).toThrow(EXPLICIT);
+
 		// Valid near-matches: inferred, coarser ancestor (including optional-chain spelling differences), invariant-only empty deps.
 		const valid = strong(`import { useMemo, useRef, useState } from 'octane';
 const FACTOR = 2;

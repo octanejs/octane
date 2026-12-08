@@ -2282,7 +2282,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function isInRenderScope(scope) {
 		for (let current = scope; current && current !== moduleScope; current = current.parent) {
-			if (current.kind === 'function' && current.renderScope === true) return true;
+			if (current.kind === 'function') return current.renderScope === true;
 		}
 		return false;
 	}
@@ -5471,6 +5471,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportModuleStateRead(name);
 				}
 				if (
+					phase === 'render' &&
 					!member &&
 					name?.type === 'JSXIdentifier' &&
 					!/^[a-z]/.test(name.name) &&

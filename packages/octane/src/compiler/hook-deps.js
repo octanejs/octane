@@ -2446,6 +2446,40 @@ function collectBindingReads(callback, targetBinding, analysis) {
 		return null;
 	}
 
+	function walkPattern(pattern) {
+		if (!pattern || typeof pattern !== 'object') return;
+		if (TS_VALUE_WRAPPERS.has(pattern.type)) {
+			walkPattern(pattern.expression);
+			return;
+		}
+		switch (pattern.type) {
+			case 'AssignmentPattern':
+				walkPattern(pattern.left);
+				walk(pattern.right);
+				return;
+			case 'ArrayPattern':
+				for (const element of pattern.elements || []) walkPattern(element);
+				return;
+			case 'ObjectPattern':
+				for (const property of pattern.properties || []) {
+					if (property?.type === 'Property') {
+						if (property.computed) walk(property.key);
+						walkPattern(property.value);
+					} else if (property?.type === 'RestElement') {
+						walkPattern(property.argument);
+					}
+				}
+				return;
+			case 'RestElement':
+				walkPattern(pattern.argument);
+				return;
+			case 'MemberExpression':
+				walk(pattern.object);
+				if (pattern.computed) walk(pattern.property);
+				return;
+		}
+	}
+
 	function walk(node) {
 		if (!node || typeof node !== 'object') return;
 		if (Array.isArray(node)) {
@@ -2488,7 +2522,13 @@ function collectBindingReads(callback, targetBinding, analysis) {
 				walk(node.value);
 				return;
 			case 'VariableDeclarator':
+				walkPattern(node.id);
 				walk(node.init);
+				return;
+			case 'AssignmentExpression':
+				if (node.operator === '=') walkPattern(node.left);
+				else walk(node.left);
+				walk(node.right);
 				return;
 			case 'FunctionDeclaration':
 			case 'FunctionExpression':
@@ -2497,6 +2537,7 @@ function collectBindingReads(callback, targetBinding, analysis) {
 					const innerScope = analysis.functionScopes.get(node);
 					if (innerScope?.bindings.has(targetBinding.name)) return;
 				}
+				for (const param of node.params || []) walkPattern(param);
 				walk(node.body);
 				return;
 			case 'ImportDeclaration':
@@ -2562,7 +2603,11 @@ function missingExplicitDependencies(authored, callback, inferred, analysis) {
 					return readKey === depKey || readKey?.startsWith(`${depKey}[`);
 				},
 			);
-			let matchedAll = actualReads.length > 0;
+			if (actualReads.length === 0) {
+				missing.push(formatDependencyNode(dependency.node) ?? dependency.binding.name ?? 'value');
+				continue;
+			}
+			let matchedAll = true;
 			for (const read of actualReads) {
 				const readAncestors = dependencyAncestorKeys(read, analysis);
 				if (readAncestors.length === 0 || !readAncestors.some((key) => authoredKeys.has(key))) {
