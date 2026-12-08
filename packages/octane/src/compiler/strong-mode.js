@@ -1795,7 +1795,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			report(
 				STRONG_RENDER_STATE_UPDATE,
 				node,
-				'Strong mode does not allow state updates during render. Use useLinkedState when state needs to reset or change with another value.',
+				'Strong mode does not allow state updates during render. Use useLinkedState when state needs to reset or change with another value. Reconcile in the same render. Include each input that changes the result in the source. For an editable title, const [title, setTitle] = useLinkedState<typeof item, string>(item, (next, previous) => previous && previous.source.id === next.id ? previous.value : next.title) keeps edits for the same item and resets on a change of owner.',
 				[{ hook: 'useLinkedState', message: 'Follow the source value with useLinkedState.' }],
 			);
 			return;
