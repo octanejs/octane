@@ -3785,6 +3785,14 @@ export function run(container) {
 	});
 
 	it('splits native-read publications, witnesses, invocation lookup, and cold ScopedNode accessors, and gates frontierRootMount and capture restore', async () => {
+		// A transition renders in host tasks and passive effects flush after
+		// paint, so on a loaded runner either can land after any fixed sleep.
+		// Fixtures poll for the state they assert; a regression still fails at
+		// the deadline.
+		const UNTIL = `async function until(done) {
+	const deadline = performance.now() + 2000;
+	while (!done() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+}`;
 		// 1. A module-signal counter (no effects, refs, derived$, query$, memo
 		// witnesses, Suspense, or transitions) drops publication tracking, witness
 		// collection, declaration-invocation lookup, Descriptor same-capture, cold
@@ -3833,6 +3841,7 @@ export function run(container) {
 			`import { createRoot, flushSync, useEffect, useMemo, useRef, useState } from 'octane';
 import { derived$, signal$ } from 'octane/signals';
 const events = [];
+${UNTIL}
 function FullSignal() @{
 	const [factor, setFactor] = useState(2);
 	const count$ = signal$(3);
@@ -3860,7 +3869,8 @@ export async function run(container) {
 		await Promise.resolve();
 		const second = container.querySelector('span')?.textContent;
 		flushSync(() => container.querySelector('#fac').click());
-		await new Promise((r) => setTimeout(r, 20));
+		// Passive effects flush after paint: wait for the shown label's effect.
+		await until(() => events.at(-1) === 'effect:SPAN:' + container.querySelector('span')?.textContent);
 		const third = container.querySelector('span')?.textContent;
 		return { first, second, third, events: [...events] };
 	} finally {
@@ -3921,12 +3931,12 @@ export function run(container) {
 function App() @{
 	<p>{'transition-root'}</p>
 }
+${UNTIL}
 export async function run(container) {
 	const root = createRoot(container);
 	try {
 		startTransition(() => root.render(App));
-		await Promise.resolve();
-		await new Promise((r) => setTimeout(r, 20));
+		await until(() => container.textContent !== '');
 		return container.textContent;
 	} finally {
 		root.unmount();
@@ -3946,6 +3956,7 @@ import { signal$ } from 'octane/signals';
 const count$ = signal$(1);
 const log = [];
 let lateRenders = 0;
+${UNTIL}
 function LateEffect() @{
 	const rev = ++lateRenders;
 	useEffect(() => {
@@ -3978,14 +3989,15 @@ export async function run(container) {
 		startTransition(() => {
 			count$.set(2);
 		});
-		await new Promise((r) => setTimeout(r, 30));
+		// Let the transition commit before the click, so nothing preempts it.
+		await until(() => container.querySelector('#val')?.textContent !== initial);
 		const afterTransition = container.querySelector('#val')?.textContent;
 		flushSync(() => container.querySelector('#show').click());
 		// Advance the root generation before passive effects flush so the stamped
 		// publication rejects the stale effect and re-renders LateEffect.
 		count$.set(3);
 		root.render(App);
-		await new Promise((r) => setTimeout(r, 30));
+		await until(() => log.length !== 0);
 		return {
 			initial,
 			afterTransition,
