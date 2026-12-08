@@ -1,5 +1,6 @@
 ---
 'octane': minor
+'@octanejs/aria': patch
 '@octanejs/cli': patch
 '@octanejs/mcp-server': patch
 '@octanejs/remix-router': patch
