@@ -398,7 +398,7 @@ root.render(<App />);`;
 		expect(code).toContain('type Root as OctaneRoot');
 		expect(code).toContain('export const mounted: OctaneRoot = root;');
 		expect(code).toContain("import('octane').Root");
-		expect(code).toContain('root.render(App);');
+		expect(code).toContain('root.render(App, {});');
 		expect(code).not.toContain('react-dom/client');
 	});
 
@@ -407,7 +407,7 @@ root.render(<App />);`;
 			`import { createElement, StrictMode } from 'react';\nimport { createRoot, hydrateRoot } from 'react-dom/client';\nimport { renderToString } from 'react-dom/server';\nimport { App } from './App';\nconst root = createRoot(document.body);\n${call};\n`;
 		const render = (/** @type {string} */ call) =>
 			transformModule(source(call), 'main.tsx').code.split('\n').at(-2);
-		expect(render('root.render(<App />)')).toBe('root.render(App);');
+		expect(render('root.render(<App />)')).toBe('root.render(App, {});');
 		expect(render('root.render(<StrictMode><App size={2} on /></StrictMode>)')).toBe(
 			'root.render(App, { size: 2, on: true });',
 		);
@@ -415,12 +415,13 @@ root.render(<App />);`;
 			'root.render(createElement(App, { depth: 10 }));',
 		);
 		expect(render('createRoot(document.body).render(createElement(App))')).toBe(
-			'createRoot(document.body).render(App);',
+			'createRoot(document.body).render(App, {});',
 		);
 		expect(render('hydrateRoot(document.body, <App size={2} />)')).toBe(
 			'hydrateRoot(document.body, App, { size: 2 });',
 		);
-		// React's server renderers return the HTML; Octane's return `{ html, css }`.
+		// React's server renderers return the HTML; Octane's return `{ html, css }`
+		// and supply the empty props object that client roots do not.
 		expect(render('renderToString(createElement(App))')).toBe('renderToString(App).html;');
 		expect(render('renderToString(createElement(App, undefined))')).toBe(
 			'renderToString(App).html;',
@@ -506,7 +507,7 @@ export function shadow(h) {
 }`;
 		const { code } = transformModule(source, 'main.tsx');
 		expect(code).toContain('root.render(h(App, { key, label }))');
-		expect(code).toContain('root.render(App)');
+		expect(code).toContain('root.render(App, {})');
 		expect(code).toContain('hydrateRoot(host, h(App, config))');
 		expect(code).toContain('renderToStaticMarkup(h(App, config)).html');
 		expect(code).toContain('renderToStaticMarkup(h(App, { key: 1 })).html');
