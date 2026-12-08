@@ -6,6 +6,7 @@ import { SiteHeadContent } from '../components/SiteHeadContent.tsrx';
 import { MainLayout } from '../layouts/MainLayout.tsrx';
 import { NotFound } from '../pages/not-found/NotFound.tsrx';
 import { DEFAULT_TITLE } from '../hooks/use-title.ts';
+import { socialImageMeta } from '../lib/social-image.ts';
 
 const BASE_STYLES = `
 :root {
@@ -206,22 +207,10 @@ export const Route = createRootRoute({
 				property: 'og:description',
 				content: "React's programming model, compiled ahead of time. No VDOM, no rules of hooks.",
 			},
-			{
-				property: 'og:image',
-				content: 'https://octanejs.dev/og-image.png',
-			},
-			{
-				property: 'og:image:width',
-				content: '1200',
-			},
-			{
-				property: 'og:image:height',
-				content: '630',
-			},
-			{
-				property: 'og:image:alt',
-				content: "Octane — React's programming model, compiled ahead of time",
-			},
+			...socialImageMeta(
+				'/og-image.png',
+				"Octane — React's programming model, compiled ahead of time",
+			),
 			{
 				name: 'twitter:card',
 				content: 'summary_large_image',
