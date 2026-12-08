@@ -2925,7 +2925,9 @@ describe('interruptible transitions', () => {
 
 		function SlowTruncRow({ index, label }: { index: number; label: string }) {
 			if (label !== 'init') {
-				const end = performance.now() + 4;
+				// Only the last survivor is slow, so the slice yields after it, before
+				// the tail, however much the slice spent before row 0 on a loaded machine.
+				const end = performance.now() + (index === 1 ? 8 : 0);
 				while (performance.now() < end) {}
 				timeline.push(`row:${index}`);
 				if (!armed) {
@@ -2963,8 +2965,8 @@ describe('interruptible transitions', () => {
 		const firstLi = container.querySelector('#trunc-rows li')!;
 		expect(container.querySelectorAll('#trunc-rows li').length).toBe(12);
 
-		// Truncate from 12 → 2 rows; 2 surviving rows x 4 ms = 8 ms exhausts the 5 ms budget,
-		// so removing the 10 tail rows must yield to the next task rather than finishing in Slice 1.
+		// Truncate from 12 → 2 rows; the 8 ms second row exhausts the 5 ms budget, so removing
+		// the 10 tail rows must yield to the next task rather than finishing in Slice 1.
 		trigger('short', 2);
 		await waitFor(
 			() =>

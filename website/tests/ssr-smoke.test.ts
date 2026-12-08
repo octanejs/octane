@@ -11,6 +11,7 @@
 // markup- and asset-level, so they hold against either preset's output. See the
 // setup file for the coverage that consolidating on `vercel` gave up.
 import { beforeAll, describe, it, expect, inject } from 'vitest';
+import { Window } from 'happy-dom';
 import { version } from 'octane';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import {
 	TARGET_CARDS,
 } from '../src/content/benchmarks.ts';
 import { BINDING_CATEGORIES } from '../src/content/bindings.ts';
+import { docsMeta } from '../src/content/docs-meta.ts';
 import ecosystemIndex from '../src/content/ecosystem-index.json';
 import type { EcosystemEntity } from '../src/lib/ecosystem-search-core.ts';
 import { ecosystemPackageGuideHref } from '../src/lib/ecosystem-presentation.ts';
@@ -148,6 +150,29 @@ describe('built Start server', () => {
 			expect(allJavaScript).toContain(sentinel);
 			expect(initialJavaScript).not.toContain(sentinel);
 		}
+	});
+
+	it.each([
+		['/docs', 'quick-start'],
+		['/docs/build-tools', 'build-tools'],
+	])('serves the document’s link preview in the initial HTML for %s', async (url, slug) => {
+		const doc = docsMeta.find((entry) => entry.slug === slug)!;
+		const { response, html } = await get(url);
+		expect(response.status).toBe(200);
+		const window = new Window();
+		// Include tags hoisted before <html>, but exclude the body and hydration payload.
+		const document = new window.DOMParser().parseFromString(
+			html.split('</head>', 1)[0],
+			'text/html',
+		);
+		const contents = (selector: string) =>
+			Array.from(document.querySelectorAll(selector), (tag) => tag.getAttribute('content'));
+		const title = `Octane — ${doc.title}`;
+		expect(contents('meta[property="og:title"]')).toEqual([title]);
+		expect(contents('meta[property="og:description"]')).toEqual([doc.description]);
+		expect(document.title).toBe(title);
+		expect(contents('meta[name="description"]')).toEqual([doc.description]);
+		expect(contents('meta[property="og:image"]')).toEqual(['https://octanejs.dev/og-image.png']);
 	});
 
 	it('server-renders an MDX doc through the bundle (Shiki output included)', async () => {
