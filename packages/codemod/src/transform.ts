@@ -5486,7 +5486,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			// React returns the HTML; Octane returns `{ html, css }`.
 			this.count(RULE.serverRender);
 			return (
-				(this.rewriteRootRender(node, node.arguments[0]) ??
+				(this.rewriteRootRender(node, node.arguments[0], true) ??
 					this.span(node, node.getStart(this.sf), node.end, PLAIN)) + '.html'
 			);
 		}
@@ -6784,8 +6784,8 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 	 *
 	 * @param argument the element, the call's last argument
 	 */
-	rewriteRootRender(node: ts.CallExpression, argument: ts.Expression) {
-		const component = this.rootComponent(argument);
+	rewriteRootRender(node: ts.CallExpression, argument: ts.Expression, server = false) {
+		const component = this.rootComponent(argument, server);
 		if (component === null) return null;
 		this.count(RULE.rootRender);
 		return (
@@ -6796,10 +6796,13 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 	}
 
 	/**
-	 * `App` or `App, props` for an element of a component with no key, ref,
-	 * or children, through a `<StrictMode>` wrapper, else null.
+	 * `App, props` for an element of a component with no key, ref, or children,
+	 * through a `<StrictMode>` wrapper, else null. An element always has a props
+	 * object, so an empty one is kept for components that read it. Only Octane's
+	 * server renderers supply that object themselves.
 	 */
-	rootComponent(expression: ts.Expression): string | null {
+	rootComponent(expression: ts.Expression, server = false): string | null {
+		const noProps = server ? '' : ', {}';
 		let node = skipParens(expression);
 		if (ts.isJsxElement(node) && this.calleeName(node.openingElement.tagName) === 'StrictMode') {
 			const children = node.children.filter(
@@ -6823,7 +6826,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 				props.push(this.propEntry(property, name));
 			}
 			const type = this.emit(tag, PLAIN);
-			return props.length === 0 ? type : `${type}, { ${props.join(', ')} }`;
+			return type + (props.length === 0 ? noProps : `, { ${props.join(', ')} }`);
 		}
 		if (ts.isCallExpression(node) && this.calleeName(node.expression) === 'createElement') {
 			const [type, props, ...children] = node.arguments;
@@ -6833,7 +6836,7 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			// The element factory extracts the config's key and snapshots its enumerable props.
 			if (props && (!isNullish(props) || (ts.isIdentifier(props) && this.declarationOf(props))))
 				return null;
-			return this.emit(type, PLAIN);
+			return this.emit(type, PLAIN) + noProps;
 		}
 		return null;
 	}
