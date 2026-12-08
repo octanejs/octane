@@ -57,8 +57,6 @@ import {
 	scheduleRender,
 	ensureActivityVisibilityDriver,
 	hideActivityRefs,
-	COMMIT_OP,
-	COMMIT_OPS,
 } from './engine.js';
 import { INSERTION, PASSIVE, discardSubtreeRefAttaches } from './effects.js';
 import { HIDDEN_REVEAL_ACTIONS, publishHiddenRevealActions, inInactiveSubtree } from './hooks.js';
@@ -301,23 +299,12 @@ function hideActivityRange(state: ActivitySlot): void {
 	texts.clear();
 }
 
-export function rehideActivityAfterDescendantRender(state: ActivitySlot): void {
+export function rehideActivityAfterDescendantRender(state: ActivitySlot, immediate = false): void {
 	// The render's frontier inserts land at commit: hide the range after them.
-	const transaction = ROOT_RENDER_TRANSACTION;
-	if (transaction === null) return rehideActivityRange(state);
-	state.rehideAt = transaction.ops.length;
-	transaction.ops.push(rehideQueuedActivityRange, state);
-}
-
-// Each descendant render of a hidden Activity queues a re-hide, and each one
-// scans the whole range. Only the last live entry in the committing queue must
-// run, after every insert before it. An entry a dropped or spliced render moved
-// fails this check, so the earlier one still runs.
-function rehideQueuedActivityRange(state: ActivitySlot): void {
-	const ops = COMMIT_OPS!;
-	const at = state.rehideAt;
-	if (at > COMMIT_OP && ops[at] === rehideQueuedActivityRange && ops[at + 1] === state) return;
-	rehideActivityRange(state);
+	const transaction = immediate ? null : ROOT_RENDER_TRANSACTION;
+	if (transaction !== null) {
+		if (!transaction.aborted) (transaction.rehides ??= new Set()).add(state);
+	} else rehideActivityRange(state);
 }
 
 function rehideActivityRange(state: ActivitySlot): void {
@@ -524,7 +511,6 @@ function activityBlockImpl(
 			pendingInsertions: null,
 			hiddenDom: null,
 			portals: null,
-			rehideAt: -1,
 		};
 		// The back-reference lives on the Block's fixed-shape `rare` record.
 		blockRare(b).activitySlot = state;

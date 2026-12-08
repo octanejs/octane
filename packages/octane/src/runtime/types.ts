@@ -616,6 +616,8 @@ export interface RootRenderTransaction {
 	memos: any[] | null;
 	/** Text nodes with a write in `ops`; the DOM does not show that write yet (renderText). */
 	texts: Set<Text> | null;
+	/** Hidden Activities whose range needs a re-hide pass when this transaction commits. */
+	rehides: Set<ActivitySlot> | null;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */
@@ -1129,12 +1131,6 @@ export interface ActivitySlot {
 	hiddenDom: ActivityHiddenDom | null;
 	/** Logical portal descendants, including portals nested under host elements. */
 	portals: Set<Block> | null;
-	/**
-	 * Where this Activity's latest re-hide was queued: a hint, not a reference.
-	 * It may index another transaction's queue or a truncated one, so the commit
-	 * checks it against the queue it is running (rehideQueuedActivityRange).
-	 */
-	rehideAt: number;
 }
 
 // One live public root owns a container at a time. React still returns a second

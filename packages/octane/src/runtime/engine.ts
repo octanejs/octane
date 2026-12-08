@@ -1183,8 +1183,6 @@ export let COMMITTING_OWNER: RootRenderOwner | null = null;
 let COMMITTING_GENERATION = 0;
 /** The index of the commit op running, recorded by the refs it queues (RefAttach.op). */
 export let COMMIT_OP = 0;
-/** The queue COMMIT_OP indexes, while it runs. */
-export let COMMIT_OPS: any[] | null = null;
 
 export interface RootRenderFrame {
 	transaction: RootRenderTransaction;
@@ -1374,6 +1372,7 @@ export function rollbackRootRender(
 	transaction.aborted = true;
 	// Its hook-cell folds never publish: their updates stay queued.
 	transaction.cells = null;
+	transaction.rehides = null;
 	if (
 		(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
 		ROOT_SUSPENSE &&
@@ -1666,10 +1665,8 @@ export function commitRootRenders(): void {
 				if (ops.length !== 0) {
 					const previousOwner = COMMITTING_OWNER;
 					const previousGeneration = COMMITTING_GENERATION;
-					const previousOps = COMMIT_OPS;
 					COMMITTING_OWNER = owner;
 					COMMITTING_GENERATION = acceptedGeneration;
-					COMMIT_OPS = ops;
 					try {
 						for (let i = 0; i < ops.length; i += 2) {
 							if (owner.disposed || owner.generation !== COMMITTING_GENERATION) break;
@@ -1712,9 +1709,12 @@ export function commitRootRenders(): void {
 						COMMITTING_OWNER = previousOwner;
 						COMMITTING_GENERATION = previousGeneration;
 						COMMIT_OP = 0;
-						COMMIT_OPS = previousOps;
 						// Everything this commit retired has left the document (retireEventHostTree).
 						if (previousOwner === null) retiringHostsSince = 0;
+						if (ACTIVITY_SLOTS_USED && transaction.rehides !== null && !owner.disposed) {
+							for (const activity of transaction.rehides)
+								SCHEDULED_VISIBILITY_DRIVER!.rehide!(activity, true);
+						}
 					}
 				}
 				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS)
@@ -3038,7 +3038,7 @@ function drainQueue(): { err: any } | null {
 				uncaughtRoot === null
 			) {
 				if (transaction !== null) {
-					if (!transaction.aborted) SCHEDULED_VISIBILITY_DRIVER!.rehide!(hiddenActivity);
+					if (!transaction.aborted) (transaction.rehides ??= new Set()).add(hiddenActivity);
 				} else (activitiesToRehide ??= new Set()).add(hiddenActivity);
 			}
 			TRANSITION_ORIGIN = null;

@@ -17,8 +17,6 @@ const METRICS = [
 	'activityBlock',
 	'hideActivityRange',
 	'rehideActivityAfterDescendantRender',
-	// The re-hide passes a commit runs, as opposed to the requests above.
-	'rehideActivityRange',
 	'enforceHiddenDisplay',
 	'retainHiddenDisplay',
 	'releaseHiddenDisplay',
@@ -124,10 +122,8 @@ try {
 		if (operation === 'hidden_descendant_updates') {
 			// All retained row setters belong to one boundary and one public flush.
 			// This denominator catches a range scan per row even if row count changes.
-			// Each row's render still requests a re-hide, an O(1) queue push, so that
-			// request keeps the per-row denominator; the commit runs one pass.
 			budget[`${operation}_hideActivityRange`] = countStat(1);
-			budget[`${operation}_rehideActivityRange`] = countStat(1);
+			budget[`${operation}_rehideActivityAfterDescendantRender`] = countStat(1);
 		}
 		budget[`${operation}_addedRows`] = countStat(1);
 		budget[`${operation}_removedRows`] = countStat(1);

@@ -299,14 +299,32 @@ export function SiblingReplacingRowsActivity(props) @{
 	</div>
 }
 
-// Two hidden Activities whose descendants replace their roots in one commit.
-export function TwoHiddenReplacingActivities(props) @{
+// Two hidden rows replace their roots in one flush while a sibling unmounts a
+// child with a layout cleanup between them.
+function LayoutCleanupChild(props) @{
+	useLayoutEffect(() => () => props.onDetach(), []);
+	<span id="trigger">{'trigger'}</span>
+}
+
+function LayoutCleanupTrigger(props) @{
+	const [show, setShow] = useState(true);
+	props.expose(setShow);
+	@if (show) {
+		<LayoutCleanupChild onDetach={props.onDetach} />
+	}
+}
+
+export function EarlyStopSiblingReplacingActivity(props) @{
 	<div id="host">
 		<Activity mode="hidden">
-			<ReplacingRow id="a" expose={props.exposeA} />
+			<ReplacingRow id="first" expose={props.exposeFirst} />
+			<ReplacingRow id="last" expose={props.exposeLast} />
 		</Activity>
-		<Activity mode="hidden">
-			<ReplacingRow id="b" expose={props.exposeB} />
-		</Activity>
+		<LayoutCleanupTrigger expose={props.exposeTrigger} onDetach={props.onDetach} />
 	</div>
+}
+
+export function SuspendingReplacementRoot(props) @{
+	const value = use(props.promise);
+	<div id="replacement">{value as string}</div>
 }
