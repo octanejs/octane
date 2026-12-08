@@ -522,6 +522,14 @@ registers an externally owned range, handles a native click, and disposes its
 owners and handlers while preserving the original nodes. Both production builds
 reject renderer, compiler, and server modules.
 
+Run `node benchmarks/bundle-size/run-minimal.mjs guest-home` to compare the
+ordinary and compiled TanStack Router entries on the same server-rendered
+reading list. Both builds use default transition and function form action support.
+The client adopts a form, updates a signal from input, moves a keyed row on
+submission and navigates to a second route. Each build reports the renderer,
+signals and total client bytes, compressed per chunk, using the split below.
+The total includes the router and the code that exercises the page.
+
 The `split-shell` fixture ships the way a production Rolldown and oxc application
 does: ESM chunks whose `codeSplitting` groups put Octane's signal engine and the
 rest of the octane package in chunks of their own. Its client hydrates a

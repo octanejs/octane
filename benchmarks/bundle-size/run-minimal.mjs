@@ -11,7 +11,7 @@
 // default client minifier (`'oxc'`); Vite's `'esbuild'` mode would turn off
 // Rolldown's own minifier and the dead-code elimination that comes with it.
 // esbuild scenarios represent esbuild users and keep esbuild's `minify: true`.
-// The split-shell scenario builds a multi-chunk ESM application whose
+// Each split scenario builds a multi-chunk ESM application whose
 // `codeSplitting` groups put Octane's runtime and signal engine in chunks of
 // their own, and reports each group's chunk beside the whole application.
 process.env.NODE_ENV = 'production';
@@ -171,6 +171,15 @@ const bindingScenarios = [
 		forbidden: /\/packages\/usehooks-ts\/src\/timing\.ts$/,
 	},
 ];
+// Keep the fixture in the router workspace so both public entries resolve there.
+const guestDirectory = path.join(repository, 'packages/tanstack-router/tests/_fixtures/guest-home');
+const guestHome = {
+	id: 'guest-home',
+	name: 'guest-home',
+	bundler: 'vite-split',
+	entry: path.join(guestDirectory, 'client.ts'),
+	server: path.join(guestDirectory, 'server.ts'),
+};
 const splitShell = path.join(directory, 'fixtures/split-shell');
 const scenarios = [
 	...existingScenarios.map(([id, extension]) => ({
@@ -185,6 +194,16 @@ const scenarios = [
 		bundler: 'vite-split',
 		entry: path.join(splitShell, 'client.ts'),
 		server: path.join(splitShell, 'server.ts'),
+	},
+	guestHome,
+	{
+		...guestHome,
+		name: 'guest-home-compiled',
+		resolve: {
+			alias: [
+				{ find: /^@octanejs\/tanstack-router$/, replacement: '@octanejs/tanstack-router/compiled' },
+			],
+		},
 	},
 	...['vite', 'esbuild'].map((bundler) => ({
 		id: 'behavior-root',
@@ -1395,7 +1414,7 @@ export function run(container) {
 // companion's `render()` runs from a production server build of the same
 // application modules, and its HTML is handed to the measured client bundle.
 // The server build itself is never measured.
-async function renderServerMarkup({ id, server }) {
+async function renderServerMarkup({ id, server, resolve }) {
 	const entry = server ?? path.join(fixtures, `${id}.server.ts`);
 	if (!fs.existsSync(entry)) return undefined;
 	const result = await buildVite({
@@ -1406,6 +1425,7 @@ async function renderServerMarkup({ id, server }) {
 		plugins: [octane({ hmr: false })],
 		define: productionDefines,
 		ssr: { noExternal: true },
+		resolve,
 		build: {
 			write: false,
 			ssr: entry,
@@ -1423,7 +1443,7 @@ async function renderServerMarkup({ id, server }) {
 		const file = path.join(outDir, 'server.mjs');
 		fs.writeFileSync(file, chunks[0].code);
 		const { render } = await import(pathToFileURL(file).href);
-		const html = render();
+		const html = await render();
 		assert.equal(typeof html, 'string', `${id}: server render must return markup`);
 		return html;
 	} finally {
@@ -1472,7 +1492,7 @@ async function linkChunks(chunks, entryChunk) {
 	});
 	const built = Array.isArray(result) ? result : [result];
 	const linked = built[0].output.filter((file) => file.type === 'chunk');
-	assert.equal(linked.length, 1, 'split-shell: the linked chunks must form one script');
+	assert.equal(linked.length, 1, 'the linked chunks must form one script');
 	return linked[0].code;
 }
 
@@ -1484,6 +1504,7 @@ async function buildSplitScenario(scenario, entry) {
 		logLevel: 'error',
 		plugins: [octane({ hmr: false })],
 		define: productionDefines,
+		resolve: scenario.resolve,
 		build: {
 			write: false,
 			minify: 'oxc',
