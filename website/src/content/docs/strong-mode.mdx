@@ -1098,7 +1098,7 @@ An `@for` iterates a one-item array literal, such as `@for (const item of [value
 
 A DOM element that every row of an `@for` renders has a static `id`: a string literal, a template literal, or a `const` holding one. The document then holds duplicate IDs, and a `<label>`, `aria-labelledby`, or `aria-describedby` that points at one finds only the first row.
 
-**Replacement.** Call `useId()` in the row, which gives each row its own ID, or derive the ID from the row's key. Static IDs stay valid in `@if`, `@switch`, `@pending`, and `@catch` arms, and in a row that can end early, because only one row may render them.
+**Replacement.** Call `useId()` in the row, which gives each row its own ID, or derive the ID from the row's key. The check skips `@if`, `@switch`, `@pending`, and `@catch` arms and a row that can end early, because a single row may be the only one to render them. A static ID there is still a duplicate once two rows render it.
 
 <h4 id="octane-strong-hook-locality">
 	<code>OCTANE_STRONG_HOOK_LOCALITY</code>

@@ -16,6 +16,8 @@ const JSX_RUNTIME = /^octane\/(?:strong\/)?jsx(?:-dev)?-runtime$/;
 const SUPPRESSION_PROPS = new Set(['suppressHydrationWarning', 'suppressNativeChangeWarning']);
 const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
 const LOOP = /^(?:For|While|DoWhile)/;
+// Octane can render one of these for the whole page, however many rows hold it.
+const RESOURCE_TAGS = new Set(['link', 'script', 'style']);
 const SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
 
 // These checks share the Strong visitor's lexical bindings. The policy itself
@@ -114,8 +116,8 @@ export function createStrongTemplatePolicy({
 	}
 	// Elements that each row of an `@for` renders, by the loop's iterable. A
 	// conditional arm, a callback, a prop value, and the output of a row that can
-	// end early are left out: they may render in one row only, where a static `id`
-	// is unique. A nested `@for` collects its own rows.
+	// end early are left out: if only one row renders them, a static `id` is unique.
+	// A nested `@for` collects its own rows.
 	const rowElements = new Map();
 	const staticRowIds = [];
 	function collectRowElements(value, iterable) {
@@ -135,7 +137,8 @@ export function createStrongTemplatePolicy({
 				collectRowElements(node.expression, iterable);
 				return;
 			case 'JSXElement':
-				rowElements.set(node.openingElement, iterable);
+				if (!RESOURCE_TAGS.has(node.openingElement.name?.name))
+					rowElements.set(node.openingElement, iterable);
 				// A `<template>` holds a separate tree with its own IDs.
 				if (node.openingElement.name?.name === 'template') return;
 			// falls through

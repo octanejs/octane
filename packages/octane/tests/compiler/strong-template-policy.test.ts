@@ -268,6 +268,12 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 				`import { Dialog } from './dialog';`,
 			),
 		],
+		// Octane renders one of each for the whole page.
+		['a shared script', rowApp('<li><script id="lib" async src="/a.js" /></li>')],
+		[
+			'a shared stylesheet',
+			rowApp('<li><link id="css" rel="stylesheet" href="/a.css" precedence="default" /></li>'),
+		],
 		// A <template> element's content is its own tree, such as a shadow root.
 		['a <template>', rowApp('<li><template shadowrootmode="open"><p id="qty" /></template></li>')],
 	])('allows %s', (_label, source) => {
