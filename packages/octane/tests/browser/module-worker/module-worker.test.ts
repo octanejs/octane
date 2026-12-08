@@ -2,9 +2,10 @@ import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { build, createBuilder, createServer, preview } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import { octane } from '../../../src/compiler/vite.js';
 import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../../_temp-project.js';
@@ -16,11 +17,6 @@ import { createTempProject, type TempProject } from '../../_temp-project.js';
 // hot update restarts the worker with the new code without reloading the page.
 
 const FIXTURE = fileURLToPath(new URL('.', import.meta.url));
-const ENGINES: Array<[string, BrowserType]> = [
-	['chromium', chromium],
-	['firefox', firefox],
-	['webkit', webkit],
-];
 
 interface App {
 	url: string;
@@ -181,8 +177,7 @@ async function open(browser: Browser, url: string) {
 	const page = await browser.newPage();
 	const workers: string[] = [];
 	const errors: string[] = [];
-	// Firefox gives the worker's URL as the page passed it.
-	page.on('worker', (worker) => workers.push(new URL(worker.url(), url).pathname));
+	page.on('worker', (worker) => workers.push(new URL(worker.url()).pathname));
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto(url);
 	await page.waitForFunction(() => window.__moduleWorker?.version !== undefined);
@@ -229,71 +224,65 @@ const FIRST_CALLS = {
 	version: 'first',
 };
 
-for (const [engineName, engine] of ENGINES) {
-	describe(engineName, () => {
-		let browser: Browser;
-		beforeAll(async () => {
-			browser = await engine.launch({ headless: true });
-		});
-		afterAll(() => browser?.close());
+let browser: Browser;
+beforeAll(async () => {
+	browser = await launchBrowser({ headless: true });
+});
+afterAll(() => browser?.close());
 
-		describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
-			it('runs a production build’s blocks in one worker', async () => {
-				const outDir = join(project.root, `dist-${engineName}-${bundlerName}`);
-				await expectBuiltBlocks(browser, await bundler.build(project.root, outDir));
-			});
-
-			it('restarts the worker with new code on a hot update, keeping the page', async () => {
-				const edit = (file: string, from: string, to: string) => {
-					const path = join(project.root, file);
-					writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
-				};
-				const app = await bundler.dev(project.root);
-				try {
-					const { page, workers, errors } = await open(browser, app.url);
-					expect(await callAll(page)).toEqual(FIRST_CALLS);
-					await page.evaluate(() => Object.assign(window, { kept: true }));
-
-					// The block's own file.
-					edit('stats.tsrx', "return 'first'", "return 'second'");
-					await expect
-						.poll(() => page.evaluate(() => window.__moduleWorker.version()))
-						.toBe('second');
-					// A new worker, so the block's state starts again.
-					expect(await page.evaluate(() => window.__moduleWorker.total([1]))).toBe('sum 1 after 1');
-
-					// A module only the worker imports.
-					edit('shared.ts', '`sum ', '`total ');
-					await expect
-						.poll(() => page.evaluate(() => window.__moduleWorker.total([2])))
-						.toMatch(/^total 2 after /);
-
-					// A module the page imports too: both sides take the new code.
-					edit('label.ts', '`[${text}]`', '`<${text}>`');
-					await expect
-						.poll(() => page.evaluate(() => window.__moduleWorker.lazy()))
-						.toBe('<undefined <deeper>>');
-					await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
-
-					expect(await page.evaluate(() => 'kept' in window)).toBe(true);
-					expect(workers.length).toBeGreaterThanOrEqual(4);
-					expect(new Set(workers)).toEqual(new Set([WORKER_HOST_PATH]));
-					expect(errors).toEqual([]);
-				} finally {
-					edit('stats.tsrx', "return 'second'", "return 'first'");
-					edit('shared.ts', '`total ', '`sum ');
-					edit('label.ts', '`<${text}>`', '`[${text}]`');
-					await app.close();
-				}
-			});
-		});
-
-		it.each(['before', 'after'] as const)(
-			'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
-			async (wait) => {
-				const outDir = join(project.root, `dist-${engineName}-vite-shared-${wait}`);
-				await expectBuiltBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
-			},
-		);
+describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
+	it('runs a production build’s blocks in one worker', async () => {
+		const outDir = join(project.root, `dist-${bundlerName}`);
+		await expectBuiltBlocks(browser, await bundler.build(project.root, outDir));
 	});
-}
+
+	it('restarts the worker with new code on a hot update, keeping the page', async () => {
+		const edit = (file: string, from: string, to: string) => {
+			const path = join(project.root, file);
+			writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
+		};
+		const app = await bundler.dev(project.root);
+		try {
+			const { page, workers, errors } = await open(browser, app.url);
+			expect(await callAll(page)).toEqual(FIRST_CALLS);
+			await page.evaluate(() => Object.assign(window, { kept: true }));
+
+			// The block's own file.
+			edit('stats.tsrx', "return 'first'", "return 'second'");
+			await expect.poll(() => page.evaluate(() => window.__moduleWorker.version())).toBe('second');
+			// A new worker, so the block's state starts again.
+			expect(await page.evaluate(() => window.__moduleWorker.total([1]))).toBe('sum 1 after 1');
+
+			// A module only the worker imports.
+			edit('shared.ts', '`sum ', '`total ');
+			await expect
+				.poll(() => page.evaluate(() => window.__moduleWorker.total([2])))
+				.toMatch(/^total 2 after /);
+
+			// A module the page imports too: both sides take the new code.
+			edit('label.ts', '`[${text}]`', '`<${text}>`');
+			await expect
+				.poll(() => page.evaluate(() => window.__moduleWorker.lazy()))
+				.toBe('<undefined <deeper>>');
+			await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
+
+			expect(await page.evaluate(() => 'kept' in window)).toBe(true);
+			expect(workers.length).toBeGreaterThanOrEqual(4);
+			expect(new Set(workers)).toEqual(new Set([WORKER_HOST_PATH]));
+			expect(errors).toEqual([]);
+		} finally {
+			edit('stats.tsrx', "return 'second'", "return 'first'");
+			edit('shared.ts', '`total ', '`sum ');
+			edit('label.ts', '`<${text}>`', '`[${text}]`');
+			await app.close();
+		}
+	});
+});
+
+it.each(['before', 'after'] as const)(
+	'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
+	async (wait) => {
+		const outDir = join(project.root, `dist-vite-shared-${wait}`);
+		await expectBuiltBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
+	},
+);

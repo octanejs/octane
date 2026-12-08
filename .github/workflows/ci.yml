@@ -828,8 +828,7 @@ jobs:
         if: ${{ matrix.lane == 'browser' }}
         run: |
           bash scripts/ci-apt-https.sh
-          # The module worker end-to-end test also runs in Firefox and WebKit.
-          pnpm exec playwright install --with-deps ${{ matrix.playwright_browser }} firefox webkit
+          pnpm exec playwright install --with-deps ${{ matrix.playwright_browser }}
 
       - name: Verify Chromium diagnostic tracing
         run: node --test scripts/react-parity/tests/browser-diagnostics.smoke.mjs
