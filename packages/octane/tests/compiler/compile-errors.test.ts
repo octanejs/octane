@@ -1474,6 +1474,33 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 			`module server { export function ok() {} } import { nope } from 'server';`,
 		],
 		['OCTANE_SERVER_MODULE_EXPORT', 'module server { export default function save() {} }'],
+		['OCTANE_SERVER_MODULE_DECLARATION', 'module other { export function nope() {} }'],
+		[
+			'OCTANE_SERVER_MODULE_CAPTURE',
+			`module worker { export function sum() { return 1; } } import { sum } from 'worker'; module server { export function save() { return sum(); } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_CAPTURE',
+			`import { rows } from './rows.js'; module worker { export function count() { return rows.length; } }`,
+		],
+		['OCTANE_WORKER_MODULE_DECLARATION', 'module worker {} module worker {}'],
+		[
+			'OCTANE_WORKER_MODULE_DECLARATION',
+			'function nested() { module worker { export function nope() {} } }',
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`import { nope } from 'worker'; export function App() @{ <p /> }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function ok() {} } import { nope } from 'worker';`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import { useState } from 'octane'; export function hook() { return useState; } }`,
+		],
+		['OCTANE_WORKER_MODULE_EXPORT', 'module worker { export default function sum() {} }'],
 		[
 			'OCTANE_SERVER_CALL_CONTEXT',
 			`module server {

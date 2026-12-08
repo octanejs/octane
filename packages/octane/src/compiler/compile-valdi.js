@@ -286,8 +286,8 @@ function validateRuntimeImports(ast, state) {
 		)
 			continue;
 		const request = node.source?.value;
-		if (request === 'server') {
-			throw valdiError(state, node, '`module server` RPC imports are not supported yet.');
+		if (request === 'server' || request === 'worker') {
+			throw valdiError(state, node, `\`module ${request}\` imports are not supported yet.`);
 		}
 		if (typeof request !== 'string' || (request !== 'octane' && !request.startsWith('octane/')))
 			continue;
@@ -325,7 +325,8 @@ function validateRuntimeImports(ast, state) {
 	}
 	walk(ast, (node) => {
 		if (node.type === 'TSModuleDeclaration' && node.declare !== true && node.kind === 'module') {
-			throw valdiError(state, node, '`module server` is not supported yet.');
+			const name = node.id?.name ?? node.id?.value;
+			throw valdiError(state, node, `\`module ${name}\` is not supported yet.`);
 		}
 		if (node.type !== 'CallExpression') return;
 		const name = importedHookName(node, state);
