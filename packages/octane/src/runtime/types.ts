@@ -618,6 +618,13 @@ export interface RootRenderTransaction {
 	texts: Set<Text> | null;
 	/** Hidden Activities whose range needs a re-hide pass when this transaction commits. */
 	rehides: Set<ActivitySlot> | null;
+	/**
+	 * The origins rendered into this transaction before a slice parked it, as
+	 * (block, flags) pairs: flag 2 urgent, flag 1 deferred (noteParkedOrigins).
+	 * Rolling a parked transaction back re-queues each one, since the rollback
+	 * keeps their hook updates queued but discards the renders that applied them.
+	 */
+	origins: any[] | null;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */

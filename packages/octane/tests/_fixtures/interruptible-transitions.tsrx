@@ -1713,3 +1713,208 @@ export function IntraForTryBoundaryApp(props: {
 		}
 	</section>
 }
+
+export interface MultiOriginControls {
+	startQuery: (query: string) => void;
+	setUrgent: (value: string) => void;
+}
+
+type RegisterOrigin = (id: number, setQuery: (query: string) => void) => void;
+
+function OriginLabel(props: { id: number; register: RegisterOrigin }) @{
+	const [query, setQuery] = useState('init');
+	props.register(props.id, setQuery);
+	<output id={`origin-label-${props.id}`}>{query as string}</output>
+}
+
+function OriginPanel(props: {
+	count: number;
+	workMs: number;
+	register: RegisterOrigin;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [query, setQuery] = useState('init');
+	props.register(-1, setQuery);
+	<ul id="origin-rows">
+		@for (const id of Array.from({ length: props.count }, (_, i) => i); key id) {
+			<SlowRow id={id} label={query} workMs={props.workMs} onRender={props.onRowRender} />
+		}
+	</ul>
+}
+
+function OriginUrgentPeer(props: { expose: (setUrgent: (value: string) => void) => void }) @{
+	const [value, setValue] = useState('');
+	props.expose(setValue);
+	<span id="origin-urgent">{value}</span>
+}
+
+function OriginPendingStatus(props: { expose: (start: (fn: () => void) => void) => void }) @{
+	const [isPending, start] = useTransition();
+	props.expose(start);
+	<span id="origin-status">{isPending ? 'pending' : 'idle'}</span>
+}
+
+/**
+ * One transition updates several sibling components, each its own render origin,
+ * ahead of a slow sibling that yields mid-slice.
+ */
+export function MultiOriginTransitionApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: MultiOriginControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const setters = useRef(new Map<number, (query: string) => void>()).current;
+	const register = useRef<RegisterOrigin>((id, setQuery) => {
+		setters.set(id, setQuery);
+	}).current;
+	const handles = useRef<{
+		start: ((fn: () => void) => void) | null;
+		urgent: ((value: string) => void) | null;
+	}>({ start: null, urgent: null }).current;
+	props.expose({
+		startQuery: (next: string) =>
+			handles.start!(() => {
+				for (const setQuery of setters.values()) setQuery(next);
+			}),
+		setUrgent: (value: string) => handles.urgent!(value),
+	});
+	<section>
+		<OriginPendingStatus expose={(start) => (handles.start = start)} />
+		<OriginUrgentPeer expose={(setUrgent) => (handles.urgent = setUrgent)} />
+		<OriginLabel id={0} register={register} />
+		<OriginLabel id={1} register={register} />
+		<OriginPanel
+			count={props.count}
+			workMs={props.workMs}
+			register={register}
+			onRowRender={props.onRowRender}
+		/>
+	</section>
+}
+
+function DeferredOriginLabel(props: { id: number; query: string }) @{
+	const deferred = useDeferredValue(props.query);
+	<output id={`deferred-origin-label-${props.id}`}>{deferred}</output>
+}
+
+function DeferredOriginPanel(props: {
+	query: string;
+	count: number;
+	workMs: number;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const deferred = useDeferredValue(props.query);
+	<ul id="deferred-origin-rows">
+		@for (const id of Array.from({ length: props.count }, (_, i) => i); key id) {
+			<SlowRow id={id} label={deferred} workMs={props.workMs} onRender={props.onRowRender} />
+		}
+	</ul>
+}
+
+/** useDeferredValue in several sibling components: each deferred render is its own origin. */
+export function MultiOriginDeferredApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: MultiOriginControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [query, setQuery] = useState('init');
+	const handles = useRef<{ urgent: ((value: string) => void) | null }>({ urgent: null }).current;
+	props.expose({
+		startQuery: setQuery,
+		setUrgent: (value: string) => handles.urgent!(value),
+	});
+	<section>
+		<OriginUrgentPeer expose={(setUrgent) => (handles.urgent = setUrgent)} />
+		<DeferredOriginLabel id={0} query={query} />
+		<DeferredOriginLabel id={1} query={query} />
+		<DeferredOriginPanel
+			query={query}
+			count={props.count}
+			workMs={props.workMs}
+			onRowRender={props.onRowRender}
+		/>
+	</section>
+}
+
+function SlowOriginPanel(props: {
+	name: string;
+	count: number;
+	workMs: number;
+	register: RegisterOrigin;
+	id: number;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const [query, setQuery] = useState('init');
+	props.register(props.id, setQuery);
+	<ul id={`slow-origin-${props.name}`}>
+		@for (const id of Array.from({ length: props.count }, (_, i) => i); key id) {
+			<SlowRow
+				id={id}
+				label={`${props.name}-${query}`}
+				workMs={props.workMs}
+				onRender={props.onRowRender}
+			/>
+		}
+	</ul>
+}
+
+/** Two slow sibling origins: the first finishes in a resumed slice before the second yields. */
+export function TwoSlowOriginsApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: MultiOriginControls) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	const setters = useRef(new Map<number, (query: string) => void>()).current;
+	const register = useRef<RegisterOrigin>((id, setQuery) => {
+		setters.set(id, setQuery);
+	}).current;
+	const handles = useRef<{ urgent: ((value: string) => void) | null }>({ urgent: null }).current;
+	props.expose({
+		startQuery: (next: string) =>
+			startTransition(() => {
+				for (const setQuery of setters.values()) setQuery(next);
+			}),
+		setUrgent: (value: string) => handles.urgent!(value),
+	});
+	<section>
+		<OriginUrgentPeer expose={(setUrgent) => (handles.urgent = setUrgent)} />
+		<SlowOriginPanel
+			name="a"
+			id={0}
+			count={props.count}
+			workMs={props.workMs}
+			register={register}
+			onRowRender={props.onRowRender}
+		/>
+		<SlowOriginPanel
+			name="b"
+			id={1}
+			count={props.count}
+			workMs={props.workMs}
+			register={register}
+			onRowRender={props.onRowRender}
+		/>
+	</section>
+}
+
+/** A root whose props a transition replaces through root.render. */
+export function RootRequestOriginApp(props: {
+	query: string;
+	count: number;
+	workMs: number;
+	exposeUrgent: (setUrgent: (value: string) => void) => void;
+	onRowRender?: ((id: number, label: string) => void) | undefined;
+}) @{
+	<section>
+		<OriginUrgentPeer expose={props.exposeUrgent} />
+		<output id="root-origin-label">{props.query}</output>
+		<ul id="root-origin-rows">
+			@for (const id of Array.from({ length: props.count }, (_, i) => i); key id) {
+				<SlowRow id={id} label={props.query} workMs={props.workMs} onRender={props.onRowRender} />
+			}
+		</ul>
+	</section>
+}

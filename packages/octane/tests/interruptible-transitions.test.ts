@@ -28,9 +28,12 @@ import {
 	IntraForMixedListApp,
 	IntraForTryBoundaryApp,
 	KeyedPrefixEdgeApp,
+	MultiOriginDeferredApp,
+	MultiOriginTransitionApp,
 	NestedSuspenseSliceApp,
 	OuterOriginErrorBoundaryApp,
 	ParentOwnedAutoMemoApp,
+	RootRequestOriginApp,
 	ParentOwnedChildrenPassthroughApp,
 	ParentOwnedContextMutationApp,
 	ParentOwnedDeferredMemoApp,
@@ -46,11 +49,13 @@ import {
 	SuspenseSlicedUpdateApp,
 	SuspenseWithCatchSiblingApp,
 	TwoSiblingSuspenseApp,
+	TwoSlowOriginsApp,
 	UrgentPeerApp,
 	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
 	type IntraForControls,
 	type KeyedPrefixEdgeControls,
+	type MultiOriginControls,
 	type ParentReuseControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
@@ -250,6 +255,215 @@ describe('interruptible transitions', () => {
 		expect(container.querySelectorAll('li').length).toBe(16);
 		expect(container.querySelectorAll('li')[0]!.textContent).toBe('second:0');
 		expect(container.querySelectorAll('li')[15]!.textContent).toBe('second:15');
+	});
+
+	it('applies every component a preempted transition updated, not only the one that yielded', async () => {
+		let controls!: MultiOriginControls;
+		let preempted = false;
+		let domDuringPreempt: Record<string, string | null> | null = null;
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+
+		const { container } = mount(MultiOriginTransitionApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (_id, label) => {
+				if (!preempted && label === 'next') {
+					preempted = true;
+					// Runs between slices, after the labels rendered in the paused attempt.
+					postTask(() => {
+						controls.setUrgent('typed');
+						// Queued after the update's microtask flush.
+						queueMicrotask(() => {
+							domDuringPreempt = {
+								urgent: text('origin-urgent'),
+								status: text('origin-status'),
+								label0: text('origin-label-0'),
+							};
+						});
+					});
+				}
+			},
+		});
+
+		// Every screen the user could see once the transition starts.
+		const screens = new Set<string>();
+		const observer = new MutationObserver(() =>
+			screens.add(`${text('origin-status')} ${text('origin-label-0')} ${text('origin-label-1')}`),
+		);
+		observer.observe(container, { subtree: true, childList: true, characterData: true });
+		controls.startQuery('next');
+		await waitFor(() => preempted && text('origin-status') === 'idle');
+		observer.disconnect();
+
+		expect(preempted).toBe(true);
+		// isPending stays on until every update the transition carried has committed.
+		expect([...screens].filter((screen) => screen.startsWith('idle'))).toEqual(['idle next next']);
+		// The urgent update commits alone; the transition stays pending and unapplied.
+		expect(domDuringPreempt).toEqual({ urgent: 'typed', status: 'pending', label0: 'init' });
+		// The restarted transition applies every update it carried, as React rebases
+		// and retries an interrupted transition.
+		expect(text('origin-label-0')).toBe('next');
+		expect(text('origin-label-1')).toBe('next');
+		expect(container.querySelectorAll('#origin-rows li')[15]!.textContent).toBe('next:15');
+		expect(text('origin-urgent')).toBe('typed');
+	});
+
+	it('commits every component a paused transition updated when flushSync drains it', async () => {
+		let controls!: MultiOriginControls;
+		let preempted = false;
+		let domDuringPreempt: Record<string, string | null> | null = null;
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+
+		const { container } = mount(MultiOriginTransitionApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (_id, label) => {
+				if (!preempted && label === 'next') {
+					preempted = true;
+					postTask(() => {
+						flushSync(() => controls.setUrgent('typed'));
+						domDuringPreempt = {
+							urgent: text('origin-urgent'),
+							status: text('origin-status'),
+							label0: text('origin-label-0'),
+						};
+					});
+				}
+			},
+		});
+
+		controls.startQuery('next');
+		await waitFor(() => preempted && text('origin-status') === 'idle');
+
+		// flushSync finishes the paused transition with the urgent update, in one commit.
+		expect(domDuringPreempt).toEqual({ urgent: 'typed', status: 'idle', label0: 'next' });
+		expect(text('origin-label-0')).toBe('next');
+		expect(text('origin-label-1')).toBe('next');
+		expect(container.querySelectorAll('#origin-rows li')[15]!.textContent).toBe('next:15');
+	});
+
+	it('applies every deferred value a preempted useDeferredValue render carried', async () => {
+		let controls!: MultiOriginControls;
+		let preempted = false;
+		let domDuringPreempt: Record<string, string | null> | null = null;
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+
+		const { container } = mount(MultiOriginDeferredApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (_id, label) => {
+				if (!preempted && label === 'next') {
+					preempted = true;
+					postTask(() => {
+						controls.setUrgent('typed');
+						queueMicrotask(() => {
+							domDuringPreempt = {
+								urgent: text('origin-urgent'),
+								label0: text('deferred-origin-label-0'),
+								row0: container.querySelector('#deferred-origin-rows li')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('next');
+		await waitFor(
+			() => container.querySelectorAll('#deferred-origin-rows li')[15]?.textContent === 'next:15',
+		);
+		await nextTask();
+
+		expect(preempted).toBe(true);
+		// The urgent update commits over the committed deferred values.
+		expect(domDuringPreempt).toEqual({ urgent: 'typed', label0: 'init', row0: 'init:0' });
+		expect(text('origin-urgent')).toBe('typed');
+		expect(text('deferred-origin-label-0')).toBe('next');
+		expect(text('deferred-origin-label-1')).toBe('next');
+	});
+
+	it('applies a transition origin finished in a resumed slice when a later origin is preempted', async () => {
+		let controls!: MultiOriginControls;
+		let preempted = false;
+		let domDuringPreempt: Record<string, string | null> | null = null;
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+
+		const { container } = mount(TwoSlowOriginsApp, {
+			count: 8,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (_id, label) => {
+				// The first panel has yielded and finished in a resumed slice by now.
+				if (!preempted && label === 'b-next') {
+					preempted = true;
+					postTask(() => {
+						controls.setUrgent('typed');
+						queueMicrotask(() => {
+							domDuringPreempt = {
+								urgent: text('origin-urgent'),
+								a: container.querySelectorAll('#slow-origin-a li')[7]!.textContent,
+								b: container.querySelector('#slow-origin-b li')!.textContent,
+							};
+						});
+					});
+				}
+			},
+		});
+
+		controls.startQuery('next');
+		await waitFor(
+			() => container.querySelectorAll('#slow-origin-b li')[7]?.textContent === 'b-next:7',
+		);
+		await nextTask();
+
+		expect(preempted).toBe(true);
+		expect(domDuringPreempt).toEqual({ urgent: 'typed', a: 'a-init:7', b: 'b-init:0' });
+		expect(text('origin-urgent')).toBe('typed');
+		expect(container.querySelectorAll('#slow-origin-a li')[7]!.textContent).toBe('a-next:7');
+	});
+
+	it('applies a preempted root.render transition', async () => {
+		let setUrgent!: (value: string) => void;
+		let preempted = false;
+		let domDuringPreempt: Record<string, string | null> | null = null;
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+		const props = {
+			count: 16,
+			workMs: 2,
+			exposeUrgent: (fn: (value: string) => void) => (setUrgent = fn),
+			onRowRender: (_id: number, label: string) => {
+				if (!preempted && label === 'next') {
+					preempted = true;
+					postTask(() => {
+						setUrgent('typed');
+						queueMicrotask(() => {
+							domDuringPreempt = {
+								urgent: text('origin-urgent'),
+								label: text('root-origin-label'),
+							};
+						});
+					});
+				}
+			},
+		};
+		const { root, container } = mount(RootRequestOriginApp, { ...props, query: 'init' });
+		await nextTask();
+
+		startTransition(() => root.render(RootRequestOriginApp, { ...props, query: 'next' }));
+		await waitFor(
+			() =>
+				preempted &&
+				container.querySelectorAll('#root-origin-rows li')[15]?.textContent === 'next:15',
+		);
+		await nextTask();
+
+		expect(domDuringPreempt).toEqual({ urgent: 'typed', label: 'init' });
+		expect(text('root-origin-label')).toBe('next');
+		expect(container.querySelectorAll('#root-origin-rows li')[15]!.textContent).toBe('next:15');
+		expect(text('origin-urgent')).toBe('typed');
 	});
 
 	it('time-slices useDeferredValue and lets urgent input commit between slices', async () => {
