@@ -1504,6 +1504,18 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 			'OCTANE_WORKER_MODULE_IMPORT',
 			`module worker { export function load() { return import('octane/server'); } }`,
 		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import './theme.css'; export function f() {} }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { import styles from './card.module.scss'; export function f() { return styles; } }`,
+		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function load() { return import('./print.less?inline'); } }`,
+		],
 		['OCTANE_WORKER_MODULE_EXPORT', 'module worker { export default function sum() {} }'],
 		[
 			'OCTANE_SERVER_CALL_CONTEXT',

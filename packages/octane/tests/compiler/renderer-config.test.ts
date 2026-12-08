@@ -88,6 +88,7 @@ describe('renderer configuration', () => {
 						textParents: ['text', 'label', 'text'],
 						forbiddenGlobals: ['window', 'document', 'window'],
 						forbiddenImports: ['react-dom', '@browser/runtime', 'react-dom'],
+						forbiddenModuleBlocks: ['worker', 'server', 'worker'],
 						hostProps: {
 							view: ['bind*', 'className', 'bind*'],
 							'*': ['id', 'data-*'],
@@ -104,6 +105,7 @@ describe('renderer configuration', () => {
 			textParents: ['label', 'text'],
 			forbiddenGlobals: ['document', 'window'],
 			forbiddenImports: ['@browser/runtime', 'react-dom'],
+			forbiddenModuleBlocks: ['server', 'worker'],
 			hostProps: {
 				'*': ['data-*', 'id'],
 				text: ['value'],
@@ -126,6 +128,7 @@ describe('renderer configuration', () => {
 							'*': ['data-*', 'id'],
 							view: ['className', 'bind*'],
 						},
+						forbiddenModuleBlocks: ['server', 'worker'],
 						forbiddenImports: ['react-dom', '@browser/runtime'],
 						forbiddenGlobals: ['window', 'document'],
 						textHosts: ['raw-text'],
@@ -508,6 +511,16 @@ describe('renderer configuration', () => {
 				},
 			}),
 		).toThrow(/forbiddenImports\[0\].*package or project-root module ID/);
+		expect(() =>
+			normalizeRendererConfig({
+				registry: {
+					three: {
+						module: '@octanejs/three/renderer',
+						validation: { forbiddenModuleBlocks: ['client'] as never },
+					},
+				},
+			}),
+		).toThrow(/forbiddenModuleBlocks\[0\] must be "server" or "worker"/);
 		expect(() =>
 			normalizeRendererConfig({
 				registry: {

@@ -2145,6 +2145,7 @@ export function Scene() @{ <view><Frame content={<>Allowed</>} /></view> }
 					validation: {
 						forbiddenGlobals: ['document'],
 						forbiddenImports: ['browser-only'],
+						forbiddenModuleBlocks: ['server'],
 						textParents: ['view'],
 					},
 				},
@@ -2213,6 +2214,24 @@ export function Scene() @{
   <group id={runtime.value}><Native><view>Inner</view></Native></group>
 }`;
 		expect(() => compile(ownerOnlyImport, '/src/OwnerImport.native.tsrx', options)).not.toThrow();
+
+		// A module block belongs to the file's owner, not to a lowered region.
+		const ownerModuleBlock = `
+module server { export function load() { return 1; } }
+import { Native } from '@scene/bridge';
+export function Scene() @{ <group><Native><view>Inner</view></Native></group> }`;
+		expect(() => compile(ownerModuleBlock, '/src/OwnerBlock.native.tsrx', options)).not.toThrow();
+		expect(() =>
+			compile(ownerModuleBlock, '/src/OwnerForbidsBlock.native.tsrx', {
+				...options,
+				renderer: {
+					...options.renderer,
+					validation: { ...options.renderer.validation, forbiddenModuleBlocks: ['server'] },
+				},
+			}),
+		).toThrow(
+			/renderer "outer" forbids `module server` blocks.*OwnerForbidsBlock\.native\.tsrx:2:/,
+		);
 
 		const childLocalForbidden = `
 import { Native } from '@scene/bridge';

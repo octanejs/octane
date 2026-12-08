@@ -177,6 +177,7 @@ import {
 import { collectProvenContextBindings, isProvenContextUse } from './context-use.js';
 import { assertNoLegacyContextProviders } from './context-provider.js';
 import { applyCssModuleConstants } from './css-module-constants.js';
+import { isCssRequest } from './css-module-imports.js';
 import { assertUniversalRuntimeTarget, normalizeUniversalRuntime } from './universal-runtime.js';
 import {
 	findRootFactoryImports,
@@ -11223,8 +11224,8 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 }
 
 /**
- * A worker has no document, and the renderer needs one, so a worker block
- * imports from Octane only `octane/worker`.
+ * A worker has no document, and the renderer and stylesheets need one, so a
+ * worker block imports from Octane only `octane/worker`, and no CSS.
  */
 function assertWorkerBlockImports(declaration, filename) {
 	forEachAstNode(declaration.body, (node) => {
@@ -11239,15 +11240,19 @@ function assertWorkerBlockImports(declaration, filename) {
 		} else if (node.type === 'ImportExpression' && node.source.type === 'Literal') {
 			source = node.source.value;
 		}
-		if (
-			typeof source === 'string' &&
-			(source === 'octane' || source.startsWith('octane/')) &&
-			source !== 'octane/worker'
-		) {
+		if (typeof source !== 'string') return;
+		if ((source === 'octane' || source.startsWith('octane/')) && source !== 'octane/worker') {
 			throw moduleBlockError(
 				'worker',
 				'IMPORT',
 				`\`module worker\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
+			);
+		}
+		if (isCssRequest(source)) {
+			throw moduleBlockError(
+				'worker',
+				'IMPORT',
+				`\`module worker\` cannot import the stylesheet \`${source}\` in ${filename}: it runs in a web worker, which has no document to style. Import it from the page instead.`,
 			);
 		}
 	});
