@@ -162,8 +162,19 @@ export const STRONG_DIAGNOSTICS = [
 		section: 'effects',
 		severity: 'error',
 		detects:
-			"An effect, imperative handle, or tracked layout snapshot dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent. An array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.",
-		replacement: 'Omit the dependency argument.',
+			"An effect, imperative handle, or tracked layout snapshot dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent; or an explicit `useMemo` dependency array omits a captured reactive value. An effect array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.",
+		replacement:
+			'Omit the dependency argument so the compiler infers inputs, or include every captured reactive value in an explicit `useMemo` dependency list.',
+	},
+	{
+		code: 'OCTANE_STRONG_REACT_HOOK_ORDER',
+		section: 'effects',
+		severity: 'error',
+		detects:
+			'In React mode (a `/** @jsxImportSource react */` module, a React renderer target, or a React-rendered component such as a `ReactCompat` island), an order-sensitive React hook or custom hook is called conditionally, in a loop, or after an early return or throw. Native Octane components are unaffected because Octane keys hooks by call-site slot.',
+		replacement:
+			'Move the hook call to the top level of the React component or custom hook, above any early return, or use `use()` for conditional reads.',
+		primitives: ['use'],
 	},
 	{
 		code: 'OCTANE_STRONG_UNTRACKED_EFFECT',
@@ -307,6 +318,15 @@ export const STRONG_DIAGNOSTICS = [
 			'Move the changing value into state or context, or pass an immutable snapshot as a prop.',
 	},
 	{
+		code: 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE',
+		section: 'render',
+		severity: 'error',
+		detects:
+			'A module-level variable is assigned or mutated during render (including property writes, deletions, and known array, `Map`, or `Set` mutators), even when the component never reads it back.',
+		replacement:
+			'Keep per-instance data in component state or a ref, or perform module-level updates from an event handler or effect.',
+	},
+	{
 		code: 'OCTANE_STRONG_RENDER_AMBIENT_READ',
 		section: 'render',
 		severity: 'error',
@@ -322,6 +342,15 @@ export const STRONG_DIAGNOSTICS = [
 		severity: 'error',
 		detects: 'A provable state snapshot is mutated during render.',
 		replacement: 'Derive a local copy, or pass a new value to the state updater from an event.',
+	},
+	{
+		code: 'OCTANE_STRONG_RENDER_PROP_MUTATION',
+		section: 'render',
+		severity: 'error',
+		detects:
+			'A component prop is mutated during render, directly, through destructuring or a local alias, through a synchronous helper call, or via `Object.assign`, `Reflect.set`, or an array mutator. Mutating a fresh local copy remains valid.',
+		replacement:
+			'Derive a fresh local copy such as `{ ...item, name: next }` or `[...items]`, or request the change through a callback prop.',
 	},
 	{
 		code: 'OCTANE_STRONG_RETAINED_ROW_MUTATION',
@@ -470,6 +499,34 @@ export const STRONG_DIAGNOSTICS = [
 			'Imports or known namespace accesses for `createElement`, `cloneElement`, `isValidElement`, `Children`, or `descriptorChildren` from `octane`, or for `jsx`, `jsxs`, `jsxDEV`, or `Fragment` from an Octane JSX runtime entry. The module creates or inspects element descriptors, which render through the generic descriptor renderer instead of compiled templates.',
 		replacement:
 			'Write template JSX, pass the component itself (`icon={Plus}`), or pass a `() => @{ … }` render function. Type-only imports such as `ElementDescriptor` stay valid.',
+	},
+	{
+		code: 'OCTANE_STRONG_WRONG_RENDERER_HOOK',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'A hook imported from `react` or `react-dom` (including aliased, destructured, or namespace calls) is called in a component or hook rendered by Octane, or an `octane` hook is called in a React-rendered component. Type imports, shadowed bindings, and React-rendered components in the same file stay valid.',
+		replacement:
+			'Import hooks from `octane` in Octane templates and hooks, and from `react` or `react-dom` in React-rendered components.',
+	},
+	{
+		code: 'OCTANE_STRONG_NESTED_COMPONENT',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'A component function (or `memo`/`lazy` wrapper) is defined during render and rendered as `<Child />`, creating a new component identity on every render so its subtree unmounts and remounts. Local helpers called as ordinary functions remain valid.',
+		replacement:
+			'Move the component declaration to module scope and pass changing values as props.',
+	},
+	{
+		code: 'OCTANE_STRONG_TRY_JSX',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'JSX is constructed directly inside a JavaScript `try`/`catch` block during render. A JS `try`/`catch` cannot catch errors thrown while rendering child components. Ordinary non-JSX `try`/`catch`, `try`/`finally`, and native `@try`/`@catch` template boundaries remain valid.',
+		replacement:
+			'Catch child render errors with a `@try`/`@catch` template boundary or `<ErrorBoundary>`, and keep JS `try`/`catch` around non-JSX work.',
+		primitives: ['ErrorBoundary'],
 	},
 	{
 		code: 'OCTANE_STRONG_MANAGED_DOM_WRITE',
@@ -966,5 +1023,55 @@ export function Article({ html }: { html: string }) @{
 }
 `,
 		note: '`trustHTML` marks the value as trusted; it does not sanitize. Call it only on sanitized or already trusted HTML.',
+	},
+	{
+		id: 'wrong-renderer-hook',
+		title: 'Import hooks from Octane in Octane templates',
+		react: "import { useState } from 'react';",
+		strong: "import { useState } from 'octane';",
+		codes: ['OCTANE_STRONG_WRONG_RENDERER_HOOK'],
+		before: `import { useState } from 'react';
+
+export function Counter() @{
+	const [count, setCount] = useState(0);
+	<button onClick={() => setCount(count + 1)}>{String(count)}</button>
+}
+`,
+		after: `import { useState } from 'octane';
+
+export function Counter() @{
+	const [count, setCount] = useState(0);
+	<button onClick={() => setCount(count + 1)}>{String(count)}</button>
+}
+`,
+		note: 'An Octane template renders under Octane’s dispatcher, not React’s, so calling a hook imported from `react` fails at mount time.',
+	},
+	{
+		id: 'try-error-boundary',
+		title: 'Catch child render errors with an error boundary',
+		react: 'try { return <Child />; } catch { return <p>Error</p>; }',
+		strong: '@try { <Child /> } @catch (error) { <p>Error</p> }',
+		codes: ['OCTANE_STRONG_TRY_JSX'],
+		before: `export function Panel({ Child }: { Child: () => any }) @{
+	let content: any;
+	try {
+		content = <Child />;
+	} catch {
+		content = <p>Failed</p>;
+	}
+	<div>{content}</div>
+}
+`,
+		after: `export function Panel({ Child }: { Child: () => any }) @{
+	<div>
+		@try {
+			<Child />
+		} @catch {
+			<p>Failed</p>
+		}
+	</div>
+}
+`,
+		note: 'Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.',
 	},
 ];

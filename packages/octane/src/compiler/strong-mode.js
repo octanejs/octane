@@ -18,6 +18,11 @@ import {
 } from './strong-state.js';
 import { analyzeStrongStateUsage } from './strong-state-usage.js';
 import { analyzeStrongExternalStore } from './strong-external-store.js';
+import {
+	analyzeStrongReact,
+	STRONG_REACT_HOOK_ORDER,
+	STRONG_WRONG_RENDERER_HOOK,
+} from './strong-react.js';
 import { createStrongRenderPolicy } from './strong-render-policy.js';
 import {
 	collectLazyRefIdioms,
@@ -33,6 +38,7 @@ export {
 	STRONG_EFFECT_HIDDEN_DEPENDENCY,
 	STRONG_EFFECT_RESOURCE_LEAK,
 } from './strong-effects.js';
+export { STRONG_REACT_HOOK_ORDER, STRONG_WRONG_RENDERER_HOOK };
 
 const LINKED_STATE_EXAMPLE =
 	'For an editable title, useLinkedState(item.id, () => item.title) keeps edits for the same id and resets to the new title when the id changes.';
@@ -101,6 +107,16 @@ const OTHER_BINDING = { kind: 'other' };
 const SNAPSHOT_BINDING = { kind: 'snapshot' };
 const STATE_GETTER_BINDING = { kind: 'getter' };
 const PROP_BINDING = { kind: 'prop' };
+const DIRECT_PROP_BINDING = { kind: 'prop', direct: true };
+const HELPER_PROP_BINDING = { kind: 'prop-ref' };
+const COLLECTION_MUTATORS = new Map([
+	['Map', new Set(['set', 'delete', 'clear'])],
+	['Set', new Set(['add', 'delete', 'clear'])],
+]);
+const TARGET_MUTATORS = new Map([
+	['Object', new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'])],
+	['Reflect', new Set(['set', 'deleteProperty', 'defineProperty', 'setPrototypeOf'])],
+]);
 const TRANSITION_START_BINDING = { kind: 'transition-start' };
 const TRANSITION_TUPLE_BINDING = { kind: 'transition-tuple' };
 const UNDEFINED_BINDING = { kind: 'constant', value: UNDEFINED_VALUE, primitive: undefined };
@@ -210,6 +226,7 @@ const SKIP_KEYS = new Set([
 export const STRONG_RENDER_STATE_UPDATE = 'OCTANE_STRONG_RENDER_STATE_UPDATE';
 export const STRONG_RENDER_STATE_GETTER_CALL = 'OCTANE_STRONG_RENDER_STATE_GETTER_CALL';
 export const STRONG_RENDER_MODULE_STATE_READ = 'OCTANE_STRONG_RENDER_MODULE_STATE_READ';
+export const STRONG_RENDER_MODULE_STATE_WRITE = 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE';
 export const STRONG_RENDER_AMBIENT_READ = 'OCTANE_STRONG_RENDER_AMBIENT_READ';
 export const STRONG_EFFECT_STATE_UPDATE = 'OCTANE_STRONG_EFFECT_STATE_UPDATE';
 export const STRONG_REF_STATE_UPDATE = 'OCTANE_STRONG_REF_STATE_UPDATE';
@@ -217,6 +234,7 @@ export const STRONG_FLUSH_SYNC = 'OCTANE_STRONG_FLUSH_SYNC';
 export const STRONG_RENDER_REF_WRITE = 'OCTANE_STRONG_RENDER_REF_WRITE';
 export const STRONG_RENDER_REF_READ = 'OCTANE_STRONG_RENDER_REF_READ';
 export const STRONG_RENDER_SNAPSHOT_MUTATION = 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION';
+export const STRONG_RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
 export const STRONG_RETAINED_ROW_MUTATION = 'OCTANE_STRONG_RETAINED_ROW_MUTATION';
 export const STRONG_RENDER_IMPURE_CALL = 'OCTANE_STRONG_RENDER_IMPURE_CALL';
 export const STRONG_RENDER_EFFECT_EVENT_CALL = 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL';
@@ -228,6 +246,8 @@ export const STRONG_DIRECTIVE_PLACEMENT = 'OCTANE_STRONG_DIRECTIVE_PLACEMENT';
 export const STRONG_TSX_MODULE = 'OCTANE_STRONG_TSX_MODULE';
 export const STRONG_HOOK_LOCALITY = 'OCTANE_STRONG_HOOK_LOCALITY';
 export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY';
+export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
+export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
 
 function primitiveValueMask(value) {
 	return value === undefined
@@ -1503,6 +1523,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	const moduleScope = createScope(null, 'module', ast.body ?? [], [], isReassigned);
 	moduleScope.hookNames = hookNames;
 	const mutableModuleDeclarations = new Map();
+	const moduleDeclaredBindings = new Set();
+	const moduleCollectionKinds = new Map();
 	const reassignedModuleNames = new Map();
 	const moduleAmbientAliases = new Map();
 	const activeAmbientAliases = new Set();
@@ -1519,22 +1541,40 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 		}
 	}
-	function recordMutableModulePattern(pattern) {
+	function recordModulePattern(pattern, mutable = false) {
 		if (pattern?.type === 'Identifier') {
-			let declarations = mutableModuleDeclarations.get(pattern.name);
-			if (declarations === undefined) {
-				mutableModuleDeclarations.set(pattern.name, (declarations = []));
+			moduleDeclaredBindings.add(pattern.name);
+			if (mutable) {
+				let declarations = mutableModuleDeclarations.get(pattern.name);
+				if (declarations === undefined) {
+					mutableModuleDeclarations.set(pattern.name, (declarations = []));
+				}
+				declarations.push(pattern);
 			}
-			declarations.push(pattern);
 		} else if (pattern?.type === 'AssignmentPattern' || pattern?.type === 'RestElement') {
-			recordMutableModulePattern(pattern.left ?? pattern.argument);
+			recordModulePattern(pattern.left ?? pattern.argument, mutable);
 		} else if (pattern?.type === 'ArrayPattern') {
-			for (const element of pattern.elements ?? []) recordMutableModulePattern(element);
+			for (const element of pattern.elements ?? []) recordModulePattern(element, mutable);
 		} else if (pattern?.type === 'ObjectPattern') {
 			for (const property of pattern.properties ?? []) {
-				recordMutableModulePattern(property.argument ?? property.value);
+				recordModulePattern(property.argument ?? property.value, mutable);
 			}
 		}
+	}
+	function recordMutableModulePattern(pattern) {
+		recordModulePattern(pattern, true);
+	}
+	function moduleCollectionKindOf(expression) {
+		const node = unwrap(expression);
+		if (node?.type === 'ArrayExpression') return 'array';
+		if (node?.type === 'NewExpression') {
+			const callee = unwrap(node.callee);
+			if (callee?.type === 'Identifier') {
+				if (callee.name === 'Array') return 'array';
+				if (callee.name === 'Map' || callee.name === 'Set') return callee.name;
+			}
+		}
+		return null;
 	}
 	const activeCallbacks = new Set();
 	const activeReturnCallbacks = new Set();
@@ -1616,9 +1656,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	for (const statement of ast.body ?? []) {
 		const declaration = declarationOf(statement);
 		if (declaration?.type === 'VariableDeclaration') {
-			if (declaration.kind === 'let' && declaration.declare !== true) {
+			if (declaration.declare !== true) {
 				for (const binding of declaration.declarations ?? []) {
-					recordMutableModulePattern(binding.id);
+					recordModulePattern(binding.id, declaration.kind === 'let');
+					if (binding.id?.type === 'Identifier') {
+						const collectionKind = moduleCollectionKindOf(binding.init);
+						if (collectionKind !== null) moduleCollectionKinds.set(binding.id.name, collectionKind);
+					}
 				}
 			}
 			for (const binding of declaration.declarations ?? []) {
@@ -1893,6 +1937,58 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		);
 	}
 
+	function reportModuleStateWrite(node) {
+		report(
+			STRONG_RENDER_MODULE_STATE_WRITE,
+			node,
+			'Strong mode does not allow writing to a module-level variable during render. Renders can run more than once or concurrently across instances; keep per-instance data in state or a ref, or update module state in an event handler or effect.',
+		);
+	}
+
+	function moduleTargetRoot(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') {
+			return resolveScope(scope, node.name) === moduleScope &&
+				moduleDeclaredBindings.has(node.name) &&
+				ambientReference(node, scope) === null &&
+				!isDirectSignalHandleExpression(node)
+				? node
+				: null;
+		}
+		if (node?.type === 'MemberExpression') {
+			return isDirectSignalHandleExpression(node.object)
+				? null
+				: moduleTargetRoot(node.object, scope);
+		}
+		return null;
+	}
+
+	function reportModuleTargetWrite(target, scope) {
+		if (!currentFunctionChecksRenderReads) return;
+		const node = unwrap(target);
+		if (node?.type === 'Identifier' || node?.type === 'MemberExpression') {
+			if (moduleTargetRoot(node, scope) !== null) reportModuleStateWrite(node);
+		}
+	}
+
+	function reportModulePatternWrite(pattern, scope) {
+		if (!currentFunctionChecksRenderReads || pattern == null) return;
+		const node = unwrap(pattern);
+		if (node?.type === 'Identifier' || node?.type === 'MemberExpression') {
+			reportModuleTargetWrite(node, scope);
+		} else if (node?.type === 'AssignmentPattern') {
+			reportModulePatternWrite(node.left, scope);
+		} else if (node?.type === 'RestElement') {
+			reportModulePatternWrite(node.argument, scope);
+		} else if (node?.type === 'ArrayPattern') {
+			for (const element of node.elements ?? []) reportModulePatternWrite(element, scope);
+		} else if (node?.type === 'ObjectPattern') {
+			for (const property of node.properties ?? []) {
+				reportModulePatternWrite(property.argument ?? property.value, scope);
+			}
+		}
+	}
+
 	function reportAmbientRead(node) {
 		report(
 			STRONG_RENDER_AMBIENT_READ,
@@ -2152,10 +2248,84 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		else if (phase !== 'module') report(STRONG_SNAPSHOT_MUTATION, node, SNAPSHOT_MUTATION_MESSAGE);
 	}
 
+	function reportPropMutation(node) {
+		report(
+			STRONG_RENDER_PROP_MUTATION,
+			node,
+			'Strong mode does not allow mutating props during render. Props are read-only inputs owned by the parent; derive a local copy instead (for example `{ ...item }` or `[...items]`), or update the value through a callback prop.',
+		);
+	}
+
+	function directPropBinding(expression, scope) {
+		const node = unwrap(expression);
+		if (node?.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding === DIRECT_PROP_BINDING || binding === HELPER_PROP_BINDING ? binding : null;
+		}
+		if (node?.type === 'MemberExpression') {
+			return directPropBinding(node.object, scope);
+		}
+		if (node?.type === 'SequenceExpression') {
+			return directPropBinding(node.expressions?.at(-1), scope);
+		}
+		if (node?.type === 'ConditionalExpression') {
+			return directPropBinding(node.consequent, scope) ?? directPropBinding(node.alternate, scope);
+		}
+		if (node?.type === 'LogicalExpression') {
+			return (
+				(node.operator !== '&&' ? directPropBinding(node.left, scope) : null) ??
+				directPropBinding(node.right, scope)
+			);
+		}
+		return null;
+	}
+
+	function isInRenderScope(scope) {
+		for (let current = scope; current && current !== moduleScope; current = current.parent) {
+			if (current.kind === 'function') return current.renderScope === true;
+		}
+		return false;
+	}
+
+	function checkTryJsx(node) {
+		if (node == null || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) checkTryJsx(child);
+			return;
+		}
+		if (
+			FUNCTION_TYPES.has(node.type) ||
+			node.type === 'ClassDeclaration' ||
+			node.type === 'ClassExpression' ||
+			node.type === 'JSXTryExpression' ||
+			(node.type?.startsWith('TS') && !TRANSPARENT_EXPRESSIONS.has(node.type))
+		) {
+			return;
+		}
+		if (node.type === 'JSXElement' || node.type === 'JSXFragment' || node.type === 'JSXCodeBlock') {
+			report(
+				STRONG_TRY_JSX,
+				node,
+				'Strong mode does not allow creating JSX inside a JavaScript `try`/`catch` during render; `try`/`catch` cannot catch errors thrown while rendering child components. Use a `@try`/`@catch` template boundary or `<ErrorBoundary>` instead, and keep `try`/`catch` around ordinary non-JSX code.',
+			);
+			return;
+		}
+		for (const key in node) {
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) checkTryJsx(node[key]);
+		}
+	}
+
 	function reportSnapshotWrite(target, scope, phase) {
 		const member = unwrap(target);
-		if (member?.type === 'MemberExpression' && snapshotBinding(member.object, scope) !== null) {
+		if (member?.type !== 'MemberExpression') return;
+		if (snapshotBinding(member.object, scope) !== null) {
 			reportSnapshotMutationIn(member, phase);
+		} else if (
+			phase === 'render' &&
+			currentFunctionChecksRenderReads &&
+			directPropBinding(member.object, scope) !== null
+		) {
+			reportPropMutation(member);
 		}
 	}
 
@@ -2975,13 +3145,17 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				);
 				bindStateGetterPattern(parameter.left, value, parameterScope, bindGetter);
 				bindAmbientPattern(parameter.left, value, parameterScope, bindGetter);
-				if (value?.kind === 'prop') bindPropPattern(parameter.left, bindGetter);
+				if (value?.kind === 'prop')
+					bindPropPattern(parameter.left, bindGetter, value === DIRECT_PROP_BINDING);
+				else if (value === HELPER_PROP_BINDING) bindHelperPropPattern(parameter.left, bindGetter);
 				parameter = parameter.left;
 			} else {
 				visitPatternExpressions(parameter, parameterScope, phase, value?.kind === 'ref', value);
 				bindStateGetterPattern(parameter, value, parameterScope, bindGetter);
 				bindAmbientPattern(parameter, value, parameterScope, bindGetter);
-				if (value?.kind === 'prop') bindPropPattern(parameter, bindGetter);
+				if (value?.kind === 'prop')
+					bindPropPattern(parameter, bindGetter, value === DIRECT_PROP_BINDING);
+				else if (value === HELPER_PROP_BINDING) bindHelperPropPattern(parameter, bindGetter);
 			}
 			if (value?.kind === 'snapshot' && parameter.type !== 'Identifier') {
 				bindSnapshotPattern(parameter, value, bindGetter, snapshotPatternProperty(parameterScope));
@@ -3013,7 +3187,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (args === null && phase === 'render' && hasRenderOutput(node) && !hookNamedRoots.has(node)) {
 			// Component arguments are immutable prop projections. Custom hook
 			// arguments remain unknown unless a caller supplies a proven value.
-			args = (node.params ?? []).map(() => PROP_BINDING);
+			args = (node.params ?? []).map(() => DIRECT_PROP_BINDING);
 		}
 		const enclosingFunctionIsAsync = currentFunctionIsAsync;
 		const enclosingFunctionChecksImpureCalls = currentFunctionChecksImpureCalls;
@@ -3044,6 +3218,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					predeclareStatements(body.body, functionScope);
 				}
 				predeclareHoistedVars(body, functionScope);
+			}
+			if (phase === 'render' && currentFunctionChecksRenderReads) {
+				functionScope.renderScope = true;
 			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
 				const executionPhase = visitStatements(body.body, functionScope, phase);
@@ -3262,8 +3439,19 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				} else if (value == null && initial.name === 'undefined') {
 					target.bindings.set(declaration.id.name, UNDEFINED_BINDING);
 				}
-			} else if (declarationKind === 'const' && FUNCTION_TYPES.has(initial?.type)) {
+			} else if (
+				(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+				FUNCTION_TYPES.has(initial?.type)
+			) {
 				target.bindings.set(declaration.id.name, { kind: 'callback', node: initial, scope });
+			} else if (
+				(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+				initial?.type === 'CallExpression' &&
+				(importedHook(initial.callee, scope) === 'memo' ||
+					importedHook(initial.callee, scope) === 'lazy') &&
+				isInRenderScope(scope)
+			) {
+				target.bindings.set(declaration.id.name, { kind: 'render-component', scope });
 			} else if (
 				declarationKind === 'const' &&
 				staticLinkedStateComparatorKey(initial, scope) !== null
@@ -3296,7 +3484,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (value === UNKNOWN_VALUE && primitive !== UNKNOWN_PRIMITIVE) {
 					value = primitiveValueMask(primitive);
 				}
-				if (value !== UNKNOWN_VALUE) {
+				if (value !== UNKNOWN_VALUE && directPropBinding(initial, scope) === null) {
 					target.bindings.set(declaration.id.name, {
 						kind: 'constant',
 						value,
@@ -3317,7 +3505,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const known =
 				declaration.id?.type === 'Identifier' ? target.bindings.get(declaration.id.name) : null;
 			if (known == null || known.kind === 'other') {
-				const prop = propProjection(initial, scope);
+				const directProp = directPropBinding(initial, scope);
+				const prop = directProp !== null || propProjection(initial, scope);
 				// A value mixing props and state keeps its state provenance so effect
 				// reads still link to the writer; the prop flag keeps the eager
 				// initializer check.
@@ -3326,7 +3515,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (states !== null) {
 					// The initializer lets an Effect Event tell a stale input from a captured one.
 					bind(declaration.id, { kind: 'derived-state', states, prop, init: initial, scope });
-				} else if (prop) bindPropPattern(declaration.id, bind);
+				} else if (directProp === HELPER_PROP_BINDING) {
+					bindHelperPropPattern(declaration.id, bind);
+				} else if (prop) bindPropPattern(declaration.id, bind, directProp === DIRECT_PROP_BINDING);
 			}
 		}
 		const shape = initial?.type === 'CallExpression' ? callShapes.get(initial) : undefined;
@@ -4222,6 +4413,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				binding?.kind === 'ref' ||
 				binding?.kind === 'snapshot' ||
 				binding?.kind === 'prop' ||
+				binding?.kind === 'prop-ref' ||
 				binding?.kind === 'derived-state' ||
 				binding?.kind === 'state-tuple' ||
 				binding?.kind === 'constant' ||
@@ -4251,6 +4443,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			const value = expressionBinding(argument, scope);
 			// Prop-state intent belongs to the component's own initializer. A
 			// helper's parameter is supplied by callers, independently of spelling.
+			// Direct prop references still carry a non-prop-state marker so render-time
+			// mutation inside a synchronous helper is caught.
+			if (
+				value === DIRECT_PROP_BINDING ||
+				value === HELPER_PROP_BINDING ||
+				directPropBinding(argument, scope) !== null
+			) {
+				return HELPER_PROP_BINDING;
+			}
 			if (value?.kind === 'prop') return OTHER_BINDING;
 			if (value?.kind === 'derived-state' && value.prop) return { ...value, prop: false };
 			if (value?.kind === 'other') {
@@ -4408,15 +4609,31 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		return result;
 	}
 
-	function bindPropPattern(pattern, bind) {
-		if (pattern?.type === 'Identifier') bind(pattern, PROP_BINDING);
-		else if (pattern?.type === 'AssignmentPattern') bindPropPattern(pattern.left, bind);
-		else if (pattern?.type === 'RestElement') bindPropPattern(pattern.argument, bind);
+	function bindPropPattern(pattern, bind, direct = false) {
+		if (pattern?.type === 'Identifier') bind(pattern, direct ? DIRECT_PROP_BINDING : PROP_BINDING);
+		else if (pattern?.type === 'AssignmentPattern') bindPropPattern(pattern.left, bind, direct);
+		// Rest copies create a fresh shallow object/array, so mutating the rest object
+		// does not mutate the parent's prop container.
+		else if (pattern?.type === 'RestElement') bindPropPattern(pattern.argument, bind, false);
 		else if (pattern?.type === 'ObjectPattern') {
 			for (const property of pattern.properties ?? [])
-				bindPropPattern(property.value ?? property.argument, bind);
+				bindPropPattern(property.type === 'RestElement' ? property : property.value, bind, direct);
 		} else if (pattern?.type === 'ArrayPattern') {
-			for (const element of pattern.elements ?? []) bindPropPattern(element, bind);
+			for (const element of pattern.elements ?? []) bindPropPattern(element, bind, direct);
+		}
+	}
+
+	function bindHelperPropPattern(pattern, bind) {
+		if (pattern?.type === 'Identifier') bind(pattern, HELPER_PROP_BINDING);
+		else if (pattern?.type === 'AssignmentPattern') bindHelperPropPattern(pattern.left, bind);
+		else if (pattern?.type === 'ObjectPattern') {
+			for (const property of pattern.properties ?? []) {
+				if (property.type === 'Property') bindHelperPropPattern(property.value, bind);
+			}
+		} else if (pattern?.type === 'ArrayPattern') {
+			for (const element of pattern.elements ?? []) {
+				if (element?.type !== 'RestElement') bindHelperPropPattern(element, bind);
+			}
 		}
 	}
 
@@ -5253,6 +5470,25 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				) {
 					reportModuleStateRead(name);
 				}
+				if (
+					phase === 'render' &&
+					!member &&
+					name?.type === 'JSXIdentifier' &&
+					!/^[a-z]/.test(name.name) &&
+					!name.name.includes('-')
+				) {
+					const tagBinding = resolve(scope, name.name);
+					if (
+						(tagBinding?.kind === 'callback' || tagBinding?.kind === 'render-component') &&
+						isInRenderScope(tagBinding.scope)
+					) {
+						report(
+							STRONG_NESTED_COMPONENT,
+							name,
+							`Strong mode does not allow defining component \`${name.name}\` during render and rendering it as \`<${name.name} />\`. A new component identity is created on every render, which unmounts and remounts its subtree and resets its state. Move \`${name.name}\` to module scope and pass dynamic values as props.`,
+						);
+					}
+				}
 				for (const key in node) {
 					if (!SKIP_KEYS.has(key) && !key.startsWith('_octane')) visit(node[key], scope, phase);
 				}
@@ -5530,6 +5766,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			}
 			case 'TryStatement': {
+				if (node.handler != null && phase === 'render' && currentFunctionChecksRenderReads) {
+					checkTryJsx(node.block);
+				}
 				const before = currentEffect === null ? undefined : effectPolicy.saveFlow();
 				visit(node.block, scope, phase);
 				// In an async function, catch runs synchronously only if the try block can
@@ -5883,6 +6122,37 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? staticPrimitiveValue(callee.property, scope)
 						: callee.property?.name;
 					if (ARRAY_MUTATORS.has(method)) reportRetainedRowMutation(callee.object, scope);
+					if (currentFunctionChecksRenderReads && typeof method === 'string') {
+						const receiver = unwrap(callee.object);
+						const targetMethods =
+							receiver?.type === 'Identifier' && resolve(scope, receiver.name) === null
+								? TARGET_MUTATORS.get(receiver.name)
+								: undefined;
+						if (targetMethods?.has(method) && node.arguments?.[0] != null) {
+							if (directPropBinding(node.arguments[0], scope) !== null) {
+								reportPropMutation(callee);
+							} else if (moduleTargetRoot(node.arguments[0], scope) !== null) {
+								reportModuleStateWrite(callee);
+							}
+						} else if (
+							ARRAY_MUTATORS.has(method) &&
+							directPropBinding(callee.object, scope) !== null
+						) {
+							reportPropMutation(callee);
+						} else if (
+							receiver?.type === 'Identifier' &&
+							resolveScope(scope, receiver.name) === moduleScope &&
+							!isDirectSignalHandleExpression(receiver)
+						) {
+							const kind = moduleCollectionKinds.get(receiver.name);
+							if (
+								(kind === 'array' && ARRAY_MUTATORS.has(method)) ||
+								COLLECTION_MUTATORS.get(kind)?.has(method)
+							) {
+								reportModuleStateWrite(callee);
+							}
+						}
+					}
 				}
 				if (currentEffect !== null && hook === null) {
 					const callback = callableValue(callee, scope);
@@ -6071,13 +6341,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'AssignmentExpression': {
 				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
 					visit(node.right, scope, phase);
+					const assignPhase = phaseAfter(node.right, phase);
 					visitPatternExpressions(
 						node.left,
 						scope,
-						phaseAfter(node.right, phase),
+						assignPhase,
 						node.left.type === 'ObjectPattern' && isRefObject(node.right, scope),
 						node.left.type === 'ObjectPattern' ? ambientReference(node.right, scope) : null,
 					);
+					if (assignPhase === 'render') reportModulePatternWrite(node.left, scope);
 					return;
 				}
 				visit(node.left, scope, phase, false);
@@ -6117,6 +6389,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				) {
 					reportModuleStateRead(unwrap(node.left));
 				}
+				if (executionPhase === 'render') reportModuleTargetWrite(node.left, scope);
 				if (node.operator !== '=') reportHiddenUpdateRead(node.left, scope, phase);
 				if (currentEffect !== null && executionPhase === 'effect') {
 					effectPolicy.assign(currentEffect, node);
@@ -6146,7 +6419,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				visit(node.argument, scope, phase, false);
 				const writePhase = phaseAfter(node.argument, phase, true);
 				reportSnapshotWrite(node.argument, scope, writePhase);
-				if (writePhase === 'render') reportRetainedRowMutation(node.argument, scope);
+				if (writePhase === 'render') {
+					reportRetainedRowMutation(node.argument, scope);
+					reportModuleTargetWrite(node.argument, scope);
+				}
 				return;
 			}
 			case 'UnaryExpression':
@@ -6154,7 +6430,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.operator === 'delete') {
 					const writePhase = phaseAfter(node.argument, phase, true);
 					reportSnapshotWrite(node.argument, scope, writePhase);
-					if (writePhase === 'render') reportRetainedRowMutation(node.argument, scope);
+					if (writePhase === 'render') {
+						reportRetainedRowMutation(node.argument, scope);
+						reportModuleTargetWrite(node.argument, scope);
+					}
 				}
 				return;
 			case 'CatchClause': {
@@ -6279,11 +6558,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						: phase;
 				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
 					visitPatternExpressions(node.left, loop, executionPhase);
+					if (executionPhase === 'render') reportModulePatternWrite(node.left, loop);
 				} else if (node.left?.type === 'VariableDeclaration') {
 					for (const declaration of node.left.declarations)
 						visitPatternExpressions(declaration.id, loop, executionPhase);
 				} else {
 					visit(node.left, loop, executionPhase, false);
+					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
 				}
 				const iterationTarget = enterJumpTarget(true);
 				visit(node.body, loop, executionPhase);
@@ -6427,6 +6708,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 	templatePolicy.finish();
 	const stateDiagnostic = (code, node, message) => diagnostic(code, filename, node, message);
+	diagnostics.push(
+		...analyzeStrongReact(ast, source, filename, options, strongHookAnalysis, stateDiagnostic),
+	);
 	diagnostics.push(...analyzeStrongExternalStore(ast, strongHookAnalysis, stateDiagnostic));
 	for (const policy of analyzeStrongHookPolicies(ast, options)) {
 		diagnostics.push({

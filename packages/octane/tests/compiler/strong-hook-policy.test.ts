@@ -38,50 +38,95 @@ describe('Strong compiler-owned hook policies', () => {
 		},
 	);
 
-	it.each(['useMemo', 'useCallback'])(
-		'leaves %s dependency control to the author without Strong diagnostics',
-		(hook) => {
-			for (const deps of [
-				'',
-				', undefined',
-				', [props.value]',
-				', [props.revision]',
-				', []',
-				', props.dependencies',
-				', null',
-			]) {
-				const source = strong(
-					app(
-						`const value = ${hook}(() => props.value * 2${deps});`,
-						'<span>{String(value)}</span>',
-					),
-				);
-				for (const options of [{}, { dev: true }, { mode: 'server' }]) {
-					expect(compile(source, '/src/App.tsrx', options as any).diagnostics).toEqual([]);
-				}
-				expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+	it('leaves useCallback dependency control to the author without Strong diagnostics', () => {
+		for (const deps of [
+			'',
+			', undefined',
+			', [props.value]',
+			', [props.revision]',
+			', []',
+			', props.dependencies',
+			', null',
+		]) {
+			const source = strong(
+				app(
+					`const value = useCallback(() => props.value * 2${deps});`,
+					'<span>{String(value)}</span>',
+				),
+			);
+			for (const options of [{}, { dev: true }, { mode: 'server' }]) {
+				expect(compile(source, '/src/App.tsrx', options as any).diagnostics).toEqual([]);
 			}
-		},
-	);
+			expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+		}
+	});
+
+	it('allows inferred, complete, coarser, extra, opaque, and null useMemo dependencies while rejecting missing captures', () => {
+		for (const deps of [
+			'',
+			', undefined',
+			', [props.value]',
+			', [props]',
+			', [props.value, props.revision]',
+			', props.dependencies',
+			', [...props.dependencies]',
+			', null',
+		]) {
+			const source = strong(
+				app(`const value = useMemo(() => props.value * 2${deps});`, '<span>{String(value)}</span>'),
+			);
+			for (const options of [{}, { dev: true }, { mode: 'server' }]) {
+				expect(compile(source, '/src/App.tsrx', options as any).diagnostics).toEqual([]);
+			}
+			expect(compileToVolarMappings(source, '/src/App.tsrx').diagnostics).toEqual([]);
+		}
+		for (const deps of [', []', ', [props.revision]']) {
+			const source = app(
+				`const value = useMemo(() => props.value * 2${deps});`,
+				'<span>{String(value)}</span>',
+			);
+			expect(() => compile(source, '/src/App.tsrx')).not.toThrow();
+			expect(() => compile(strong(source), '/src/App.tsrx')).toThrow(EXPLICIT);
+		}
+	});
 
 	it.each([
 		["import { useMemo as memo } from 'octane';", 'memo'],
 		["import * as Octane from 'octane';", 'Octane.useMemo'],
 		["import * as Octane from 'octane'; const { useMemo: memo } = Octane;", 'memo'],
 		["import { useMemo } from 'octane/server';", 'useMemo'],
+	])('enforces missing useMemo captures through recognized bindings: %s', (imports, callee) => {
+		const missing = strong(`${imports}
+export function useExample(props) { return ${callee}(() => props.value, [props.revision]); }`);
+		expect(() => compile(missing, '/src/useExample.tsrx')).toThrow(EXPLICIT);
+		expect(() => slotHooks(missing, '/src/useExample.ts')).toThrow(EXPLICIT);
+		expect(compileToVolarMappings(missing, '/src/useExample.tsrx').diagnostics).toEqual(
+			expect.arrayContaining([expect.objectContaining({ code: EXPLICIT, severity: 'error' })]),
+		);
+		const complete = strong(`${imports}
+export function useExample(props) { return ${callee}(() => props.value, [props.value, props.revision]); }`);
+		expect(compile(complete, '/src/useExample.tsrx').diagnostics).toEqual([]);
+		expect(slotHooks(complete, '/src/useExample.ts')?.diagnostics ?? []).toEqual([]);
+		expect(compileToVolarMappings(complete, '/src/useExample.tsrx').diagnostics).toEqual([]);
+	});
+
+	it.each([
 		["import { useCallback as callback } from 'octane';", 'callback'],
 		["import * as Octane from 'octane';", 'Octane.useCallback'],
 		["import * as Octane from 'octane'; const { useCallback: callback } = Octane;", 'callback'],
 		["import { useCallback } from 'octane/server';", 'useCallback'],
 		["import { useCallback } from 'octane';", 'useCallback?.'],
 		["import * as Octane from 'octane';", 'Octane?.useCallback'],
-	])('accepts manual memo dependencies through recognized bindings: %s', (imports, callee) => {
-		const source = strong(`${imports}
+	])(
+		'accepts manual useCallback dependencies through recognized bindings: %s',
+		(imports, callee) => {
+			const source = strong(`${imports}
 export function useExample(props) { return ${callee}(() => props.value, [props.revision]); }`);
-		expect(compile(source, '/src/useExample.tsrx').diagnostics).toEqual([]);
-		expect(slotHooks(source, '/src/useExample.ts')?.diagnostics ?? []).toEqual([]);
-		expect(compileToVolarMappings(source, '/src/useExample.tsrx').diagnostics).toEqual([]);
-	});
+			expect(compile(source, '/src/useExample.tsrx').diagnostics).toEqual([]);
+			expect(slotHooks(source, '/src/useExample.ts')?.diagnostics ?? []).toEqual([]);
+			expect(compileToVolarMappings(source, '/src/useExample.tsrx').diagnostics).toEqual([]);
+		},
+	);
 
 	it.each([
 		'useEffect(() => console.log(props.value), [props.value]);',
@@ -370,4 +415,43 @@ export function App(props) @{
 			);
 		},
 	);
+
+	it('names missing captured values in explicit useMemo dependency lists while allowing valid near-matches', () => {
+		const missing = strong(
+			app(
+				`const label = useMemo(() => props.user.name + props.suffix, [props.user]);`,
+				'<p>{label as string}</p>',
+			),
+		);
+		const [diagnostic] = compileToVolarMappings(missing, '/src/App.tsrx').diagnostics;
+		expect(diagnostic).toMatchObject({ code: EXPLICIT, severity: 'error' });
+		expect(diagnostic.message).toContain('`props.suffix`');
+
+		// Destructuring default reads must not be hidden by a deeper authored dependency.
+		const defaultRead = strong(`import { useMemo } from 'octane';
+export function App(props: { user: { name: string }; fallback: { value?: { name: string } } }) @{
+  const picked = useMemo(() => {
+    const { value = props.user } = props.fallback;
+    return value.name;
+  }, [props.user.name, props.fallback]);
+  <p>{picked as string}</p>
+}`);
+		expect(() => compile(defaultRead, '/src/App.tsrx')).toThrow(EXPLICIT);
+
+		// Valid near-matches: inferred, coarser ancestor (including optional-chain spelling differences), invariant-only empty deps.
+		const valid = strong(`import { useMemo, useRef, useState } from 'octane';
+const FACTOR = 2;
+export function App(props: { user: { profile: { name: string } }; suffix: string }) @{
+  const [count, setCount] = useState(0);
+  const box = useRef(null);
+  const inferred = useMemo(() => (props.user?.profile?.name ?? '') + props.suffix);
+  const ancestor = useMemo(() => props.user?.profile?.name ?? '', [props.user]);
+  const nonOptionalToOptional = useMemo(() => props.user.profile.name, [props.user?.profile]);
+  const optionalToNonOptional = useMemo(() => props.user?.profile?.name ?? '', [props.user.profile]);
+  const invariant = useMemo(() => ({ factor: FACTOR, bump: () => setCount((c) => c + 1) }), []);
+  <div ref={box}>{inferred as string}{ancestor as string}{nonOptionalToOptional as string}{optionalToNonOptional as string}{String(count + invariant.factor)}</div>
+}`);
+		expect(() => compile(valid, '/src/App.tsrx')).not.toThrow();
+		expect(compileToVolarMappings(valid, '/src/App.tsrx').diagnostics).toEqual([]);
+	});
 });

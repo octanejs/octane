@@ -565,3 +565,134 @@ export function Tick({ notify }) {
 		}
 	});
 });
+
+const RENDER_PROP_MUTATION = 'OCTANE_STRONG_RENDER_PROP_MUTATION';
+const RENDER_MODULE_STATE_WRITE = 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE';
+
+describe('Strong prop mutation during render', () => {
+	it.each([
+		['direct property assignment', 'props.item.name = "changed";'],
+		['top-level prop assignment', 'props.name = "changed";'],
+		['const alias mutation', 'const item = props.item; item.name = "changed";'],
+		[
+			'chained alias mutation',
+			'const item = props.item; const alias = item; alias.name = "changed";',
+		],
+		['destructured prop mutation', 'const { item } = props; item.name = "changed";'],
+		['compound assignment', 'const item = props.item; item.count += 1;'],
+		['update expression', 'const item = props.item; item.count++;'],
+		['property deletion', 'const item = props.item; delete item.name;'],
+		['destructuring target write', '[props.item.name] = ["changed"];'],
+		['Object.assign mutation', 'Object.assign(props.item, { name: "changed" });'],
+		['Reflect.set mutation', 'Reflect.set(props.item, "name", "changed");'],
+		['array mutator on prop', 'props.items.push("next");'],
+		['array sort on prop alias', 'const list = props.items; list.sort();'],
+		['fallback alias mutation', 'const item = props.item ?? { name: "" }; item.name = "changed";'],
+		[
+			'synchronous helper mutation',
+			'function rename(target) { target.name = "changed"; } rename(props.item);',
+		],
+	])('rejects %s during render', (_label, mutation) => {
+		const source = `export function Card(props) @{
+  ${mutation}
+  <p>{props.item.name as string}</p>
+}`;
+		expectStrongError(source, '/src/Card.tsrx', RENDER_PROP_MUTATION);
+		expect(messageOf(source, '/src/Card.tsrx', RENDER_PROP_MUTATION)).toContain('local copy');
+	});
+
+	it('rejects mutating a destructured parameter prop during render', () => {
+		const source = `export function Card({ item }) @{
+  item.name = "changed";
+  <p>{item.name as string}</p>
+}`;
+		expectStrongError(source, '/src/Card.tsrx', RENDER_PROP_MUTATION);
+	});
+
+	it('allows mutating fresh local copies, rest copies, and event/effect prop updates', () => {
+		expectStrongValid(
+			`${IMPORTS}export function Card(props) @{
+  const copy = { ...props.item };
+  copy.name = "changed";
+  const cloned = Object.assign({}, props.item);
+  cloned.name = "changed";
+  const { ...rest } = props.item;
+  rest.name = "changed";
+  const sorted = [...props.items].sort();
+  const sliced = props.items.slice();
+  sliced.push("next");
+  useEffect(() => {
+    props.onReady?.();
+  });
+  <button onClick={() => { props.item.name = "changed"; }}>
+    {copy.name as string}{sorted.length as string}{sliced.length as string}
+  </button>
+}`,
+			'/src/Card.tsrx',
+		);
+	});
+});
+
+describe('Strong module-level variable writes during render', () => {
+	it.each([
+		['write-only let assignment', 'let lastId = "";', 'lastId = props.id;'],
+		['write-only var assignment', 'var lastId = "";', 'lastId = props.id;'],
+		['destructuring assignment to module let', 'let lastId = "";', '[lastId] = [props.id];'],
+		['for-of assignment to module let', 'let lastId = "";', 'for (lastId of props.ids) {}'],
+		[
+			'property assignment on module object',
+			'const cache = { last: "" };',
+			'cache.last = props.id;',
+		],
+		['property deletion on module object', 'const cache = { last: "" };', 'delete cache.last;'],
+		['property update on module object', 'const stats = { count: 0 };', 'stats.count++;'],
+		[
+			'Object.assign on module object',
+			'const cache = {};',
+			'Object.assign(cache, { last: props.id });',
+		],
+		['push on module array', 'const seen = [];', 'seen.push(props.id);'],
+		['set on module Map', 'const cache = new Map();', 'cache.set(props.id, true);'],
+		['add on module Set', 'const seen = new Set();', 'seen.add(props.id);'],
+		[
+			'write through synchronous module helper',
+			'let lastId = ""; function record(id) { lastId = id; }',
+			'record(props.id);',
+		],
+	])('rejects %s during render even without reading it back', (_label, moduleDecl, renderStmt) => {
+		const source = `${moduleDecl}
+export function App(props) @{
+  ${renderStmt}
+  <p>{props.id as string}</p>
+}`;
+		expectStrongError(source, '/src/App.tsrx', RENDER_MODULE_STATE_WRITE);
+		expect(messageOf(source, '/src/App.tsrx', RENDER_MODULE_STATE_WRITE)).toContain(
+			'module-level variable during render',
+		);
+	});
+
+	it('allows module initialization, local writes, shadowed writes, and event/effect module updates', () => {
+		expectStrongValid(
+			`${IMPORTS}let lastId = "";
+lastId = "init";
+const log = [];
+function record(id) {
+  lastId = id;
+  log.push(id);
+}
+export function App(props) @{
+  let local = 0;
+  local = 1;
+  let lastId = "";
+  lastId = props.id;
+  const items = [];
+  items.push(props.id);
+  useEffect(() => {
+    record(props.id);
+  });
+  <button onClick={() => record(props.id)}>{lastId as string}{local as string}{items.length as string}</button>
+}`,
+			'/src/App.tsrx',
+		);
+	});
+});

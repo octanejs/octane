@@ -82,6 +82,10 @@ const IMPURE_MESSAGES = new Map([
 		`Strong mode does not allow reading a reassigned module variable in a state updater or reducer. ${REPLAY} Read it in the event handler and pass the value in, or keep it in state.`,
 	],
 	[
+		'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE',
+		`Strong mode does not allow writing a module-level variable in a state updater or reducer. ${REPLAY} Update module state in the event handler or an effect instead.`,
+	],
+	[
 		'OCTANE_STRONG_RENDER_REF_READ',
 		`Strong mode does not allow reading useRef.current in a state updater or reducer. ${REPLAY} Read the ref in the event handler and pass the value in.`,
 	],

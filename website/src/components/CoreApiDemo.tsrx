@@ -860,8 +860,12 @@ function searchDemoProducts(query: string): Promise<DemoProduct[]> {
 	return request;
 }
 
-function ProductResults(props: { query: string; isStale: boolean }) @{
-	const products = props.query === '' ? DEMO_PRODUCTS : use(searchDemoProducts(props.query));
+function ProductResults(props: {
+	query: string;
+	request: Promise<DemoProduct[]> | null;
+	isStale: boolean;
+}) @{
+	const products = props.request === null ? DEMO_PRODUCTS : use(props.request);
 	const visibleQuery = props.query === '' ? 'all products' : '“' + props.query + '”';
 
 	<>
@@ -950,11 +954,15 @@ function ProductResults(props: { query: string; isStale: boolean }) @{
 	</>
 }
 
-function DeferredProductResults(props: { query: string; isStale: boolean }) @{
+function DeferredProductResults(props: {
+	query: string;
+	request: Promise<DemoProduct[]> | null;
+	isStale: boolean;
+}) @{
 	<>
 		<style apply={demoControls} />
 		@try {
-			<ProductResults query={props.query} isStale={props.isStale} />
+			<ProductResults query={props.query} request={props.request} isStale={props.isStale} />
 		} @pending {
 			<p class="data-loading">Searching the catalogue…</p>
 		}
@@ -962,9 +970,12 @@ function DeferredProductResults(props: { query: string; isStale: boolean }) @{
 }
 
 export function DeferredSearchDemo() @{
-	const [query, setQuery] = useState('');
-	const deferredQuery = useDeferredValue(query);
-	const isStale = query !== deferredQuery;
+	const [search, setSearch] = useState<{
+		query: string;
+		request: Promise<DemoProduct[]> | null;
+	}>({ query: '', request: null });
+	const deferredSearch = useDeferredValue(search);
+	const isStale = search.query !== deferredSearch.query;
 
 	<DemoFrame
 		id="deferred-value"
@@ -986,12 +997,22 @@ export function DeferredSearchDemo() @{
 						id="core-api-product-search"
 						class={['demo-input', 'input']}
 						type="search"
-						value={query}
+						value={search.query}
 						placeholder="Try camera or desk"
-						onInput={(event) => setQuery(event.currentTarget.value)}
+						onInput={(event) => {
+							const nextQuery = event.currentTarget.value;
+							setSearch({
+								query: nextQuery,
+								request: nextQuery === '' ? null : searchDemoProducts(nextQuery),
+							});
+						}}
 					/>
 				</label>
-				<DeferredProductResults query={deferredQuery} isStale={isStale} />
+				<DeferredProductResults
+					query={deferredSearch.query}
+					request={deferredSearch.request}
+					isStale={isStale}
+				/>
 			</div>
 		</>
 	</DemoFrame>

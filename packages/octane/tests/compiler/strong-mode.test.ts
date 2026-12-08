@@ -806,10 +806,9 @@ export function App() @{
   const Child = () => (<span>{count as string}</span>);
   <div>@{ <Child /> }</div>
 }`;
-		for (const mode of ['client', 'server'] as const) {
-			expect(() => compile(component, '/src/App.tsrx', { mode })).not.toThrow();
-		}
-		expect(compileToVolarMappings(component, '/src/App.tsrx').diagnostics).toEqual([]);
+		const diagnostics = compileToVolarMappings(component, '/src/App.tsrx').diagnostics;
+		expect(diagnostics.map((item: any) => item.code)).toEqual(['OCTANE_STRONG_NESTED_COMPONENT']);
+		expect(diagnostics).not.toContainEqual(expect.objectContaining({ code: HOOK_LOCALITY }));
 	});
 
 	it('keeps a hook used by a parent custom effect hook above a nested block', () => {
@@ -1525,9 +1524,11 @@ export function App(props) @{
   ${child}
   <div>@if (props.show) { <Child /> }</div>
 }`;
-		for (const mode of ['client', 'server'] as const) {
-			expect(() => compile(source, '/src/App.tsrx', { mode })).not.toThrow();
-		}
+		const diagnostics = compileToVolarMappings(source, '/src/App.tsrx').diagnostics;
+		expect(diagnostics).not.toContainEqual(expect.objectContaining({ code: HOOK_LOCALITY }));
+		expect(diagnostics).toContainEqual(
+			expect.objectContaining({ code: 'OCTANE_STRONG_NESTED_COMPONENT' }),
+		);
 	});
 
 	it('recognizes capture events but leaves lowercase native attributes alone', () => {
@@ -5038,7 +5039,7 @@ export function App(props) @{
 		[
 			'a shadowed component tag',
 			'let Current = () => <p />; Current = () => <span />;',
-			'const Current = () => <p />; <Current />',
+			'const Current = props.Current; <Current />',
 		],
 		[
 			'an optional chain that cannot evaluate its key',

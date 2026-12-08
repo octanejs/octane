@@ -611,6 +611,8 @@ Migration recipes, React idiom → Strong replacement:
 - Load data in an effect: `useEffect(() => { load(id).then(setData); }, [id]);` → `let ignore = false; load(id).then((p) => { if (!ignore) setName(p.name); }); return () => { ignore = true; };`
 - Re-render when an external store changes: `const [, forceUpdate] = useReducer((x) => x + 1, 0);` → `const value = useSyncExternalStore(store.subscribe, store.get, store.get);`
 - Render trusted HTML: `dangerouslySetInnerHTML={{ __html: html }}` → `dangerouslySetInnerHTML={trustHTML(sanitize(html))}`
+- Import hooks from Octane in Octane templates: `import { useState } from 'react';` → `import { useState } from 'octane';`
+- Catch child render errors with an error boundary: `try { return <Child />; } catch { return <p>Error</p>; }` → `@try { <Child /> } @catch (error) { <p>Error</p> }`
 
 Every Strong diagnostic and its replacement:
 
@@ -626,7 +628,8 @@ Effects, state, and dependencies:
 - `OCTANE_STRONG_FORCED_LAYOUT` (hint): Read first, then write. In a loop, read every value in one pass and write in a second. Leave the read where it is when the value depends on the write.
 - `OCTANE_STRONG_EFFECT_CHAIN`: Derive the value during render, use `useLinkedState`, or combine the external synchronization in one effect. External subscription and timer callbacks remain event-driven updates.
 - `OCTANE_STRONG_UNLINKED_PROP_STATE`: Use `useLinkedState(source, reconcile)` for state that follows a source. Use `useState(() => initialValue)` or an explicit third `useReducer` initializer for a deliberate initial capture.
-- `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`: Omit the dependency argument.
+- `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`: Omit the dependency argument so the compiler infers inputs, or include every captured reactive value in an explicit `useMemo` dependency list.
+- `OCTANE_STRONG_REACT_HOOK_ORDER`: Move the hook call to the top level of the React component or custom hook, above any early return, or use `use()` for conditional reads.
 - `OCTANE_STRONG_UNTRACKED_EFFECT`: Omit the argument so the compiler tracks reactive inputs. Declare and finish assigning what the hook reads before calling it, or keep a changing value in state or a ref.
 - `OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY`: Remove it. Effect Events are non-reactive, so they never belong in dependencies.
 - `OCTANE_STRONG_AUTOMATIC_MEMO_UNSUPPORTED`: Compile the module through the normal Octane integration, or keep it in compatibility mode.
@@ -648,8 +651,10 @@ Render snapshots and determinism:
 - `OCTANE_STRONG_RENDER_REF_READ`: Read the ref in an event or effect, or render from state or `useLinkedState`. Create a value once with `useLazyRef(() => value)`, and render from a DOM measurement with `useLayoutSnapshot`. Pass the ref itself to a `ref` prop as usual.
 - `OCTANE_STRONG_RENDER_REF_WRITE`: Create a value once with `useLazyRef(() => create())`. Read the latest props or state from an effect with `useEffectEvent`. Otherwise move the write to an event or effect, or express the value as state. `octane analyze --fix` rewrites the lazy initialization idiom.
 - `OCTANE_STRONG_RENDER_MODULE_STATE_READ`: Move the changing value into state or context, or pass an immutable snapshot as a prop.
+- `OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`: Keep per-instance data in component state or a ref, or perform module-level updates from an event handler or effect.
 - `OCTANE_STRONG_RENDER_AMBIENT_READ`: Subscribe with `useSyncExternalStore` and a server snapshot for live browser state. Read a one-time value in an effect or a lazy `useState` initializer; lazy initializers also run during server rendering, so guard browser APIs there and keep server and client output the same.
 - `OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION`: Derive a local copy, or pass a new value to the state updater from an event.
+- `OCTANE_STRONG_RENDER_PROP_MUTATION`: Derive a fresh local copy such as `{ ...item, name: next }` or `[...items]`, or request the change through a callback prop.
 - `OCTANE_STRONG_RETAINED_ROW_MUTATION`: Build mutable data before the `@for`, or derive each row only from its item. Fresh setup-local and row-local scratch data remain valid.
 - `OCTANE_STRONG_RENDER_IMPURE_CALL`: Read time or randomness in an event handler or effect and store the result in state, or pass it in as a prop. Use `useId()` for element IDs. Give each list item a stable ID from its data, such as `item.id`.
 - `OCTANE_STRONG_RENDER_LOCALE_FORMAT`: Pass an explicit locale and time zone, for example `toLocaleString('en-US', { timeZone: 'UTC' })` or `new Intl.DateTimeFormat(locale, { timeZone })`. Otherwise format in an event or effect and render the stored text.
@@ -670,6 +675,9 @@ Lists, templates, and compatibility APIs:
 - `OCTANE_STRONG_COMPAT_IMPORT`: Use normal Octane scheduling and component semantics.
 - `OCTANE_STRONG_FLUSH_SYNC`: Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.
 - `OCTANE_STRONG_ELEMENT_API`: Write template JSX, pass the component itself (`icon={Plus}`), or pass a `() => @{ … }` render function. Type-only imports such as `ElementDescriptor` stay valid.
+- `OCTANE_STRONG_WRONG_RENDERER_HOOK`: Import hooks from `octane` in Octane templates and hooks, and from `react` or `react-dom` in React-rendered components.
+- `OCTANE_STRONG_NESTED_COMPONENT`: Move the component declaration to module scope and pass changing values as props.
+- `OCTANE_STRONG_TRY_JSX`: Catch child render errors with a `@try`/`@catch` template boundary or `<ErrorBoundary>`, and keep JS `try`/`catch` around non-JSX work.
 
 DOM ownership and trusted HTML:
 

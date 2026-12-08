@@ -21,7 +21,7 @@
 // the catch state via reset() one commit after the location/revalidation
 // derivation says the error cleared (documented divergence: upstream clears
 // in a render-phase derivation; same observable outcome).
-import { useRef, useLayoutEffect, useLinkedState, useMemo } from 'octane';
+import { useRef, useLayoutEffect, useLinkedState } from 'octane';
 import type { OctaneNode } from 'octane';
 import { RouteContext, RouteErrorContext } from './context.ts';
 import type { RouteContextObject } from './context.ts';
@@ -84,17 +84,18 @@ type CaughtErrorViewProps = Omit<RenderErrorBoundaryProps, 'children'> & {
 function CaughtErrorView(props: CaughtErrorViewProps) @{
 	// componentDidCatch parity — once per distinct caught error, during render
 	// so a rethrowing onError escapes to the parent boundary.
-	useMemo(() => {
+	const [reportedError] = useLinkedState(props.caught, (caught) => {
 		if (props.onError) {
-			props.onError(props.caught, { componentStack: '' });
+			props.onError(caught, { componentStack: '' });
 		} else {
-			console.error('React Router caught the following error during render', props.caught);
+			console.error('React Router caught the following error during render', caught);
 		}
-	}, [props.caught]);
+		return caught;
+	});
 
 	// Error precedence per upstream derivation: a defined props.error (data
 	// error for this location) wins over the caught render error.
-	const error = props.error !== undefined ? props.error : props.caught;
+	const error = props.error !== undefined ? props.error : reportedError;
 
 	// Leave the catch state when the location changes or a revalidation
 	// completes — the octane analogue of upstream's render-phase reset.

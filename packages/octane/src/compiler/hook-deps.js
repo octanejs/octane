@@ -2300,16 +2300,18 @@ export function analyzeStrongHookBindings(ast, options = {}, builtinImports = nu
 	return { ast, analysis, callNames, onlyImported, hookRuntimeModules, builtinImports };
 }
 
-function dependencyExpressionKey(expression, analysis) {
+function dependencyExpressionKey(expression, analysis, ignoreOptional = false) {
 	const node = unwrapValue(expression);
 	if (node?.type === 'Identifier') {
 		const scope = analysis.nodeScopes.get(node);
 		const binding = scope ? resolveBinding(scope, node.name) : null;
 		return binding === null ? `global:${node.name}` : `binding:${binding.id}`;
 	}
-	if (node?.type === 'ChainExpression') return dependencyExpressionKey(node.expression, analysis);
+	if (node?.type === 'ChainExpression') {
+		return dependencyExpressionKey(node.expression, analysis, ignoreOptional);
+	}
 	if (node?.type === 'MemberExpression') {
-		const object = dependencyExpressionKey(node.object, analysis);
+		const object = dependencyExpressionKey(node.object, analysis, ignoreOptional);
 		const property = node.computed ? unwrapValue(node.property) : null;
 		const name = node.computed
 			? property?.type === 'Literal' && ['string', 'number'].includes(typeof property.value)
@@ -2318,7 +2320,7 @@ function dependencyExpressionKey(expression, analysis) {
 			: node.property?.name;
 		return object === null || name == null
 			? null
-			: `${object}${node.optional ? '?' : ''}[${JSON.stringify(name)}]`;
+			: `${object}${!ignoreOptional && node.optional ? '?' : ''}[${JSON.stringify(name)}]`;
 	}
 	return null;
 }
@@ -2367,6 +2369,260 @@ function equivalentStrongDependencies(authored, callback, inferred, analysis) {
 	return actualSet.size === new Set(expected).size && expected.every((key) => actualSet.has(key));
 }
 
+function dependencyAncestorKeys(expression, analysis) {
+	const keys = [];
+	let current = unwrapValue(expression);
+	while (current != null) {
+		if (current.type === 'ChainExpression') {
+			current = unwrapValue(current.expression);
+			continue;
+		}
+		const key = dependencyExpressionKey(current, analysis, true);
+		if (key !== null) keys.push(key);
+		if (current.type === 'MemberExpression') {
+			current = unwrapValue(current.object);
+		} else {
+			break;
+		}
+	}
+	return keys;
+}
+
+function formatDependencyNode(expression) {
+	const node = unwrapValue(expression);
+	if (node?.type === 'Identifier') return node.name;
+	if (node?.type === 'ChainExpression') return formatDependencyNode(node.expression);
+	if (node?.type === 'MemberExpression') {
+		const object = formatDependencyNode(node.object);
+		if (object === null) return null;
+		const optional = node.optional ? '?.' : '';
+		if (!node.computed && node.property?.type === 'Identifier') {
+			return `${object}${optional || '.'}${node.property.name}`;
+		}
+		const prop = unwrapValue(node.property);
+		if (prop?.type === 'Literal' && ['string', 'number'].includes(typeof prop.value)) {
+			return `${object}${optional}[${JSON.stringify(prop.value)}]`;
+		}
+	}
+	return null;
+}
+
+function collectBindingReads(callback, targetBinding, analysis) {
+	const reads = [];
+	const callbackScope = analysis.functionScopes.get(callback) ?? null;
+
+	function rootOfMemberChain(node) {
+		let current = node;
+		let deepestStatic = null;
+		const chain = [];
+		while (current != null) {
+			const unwrapped = unwrapValue(current);
+			if (unwrapped?.type === 'ChainExpression') {
+				current = unwrapped.expression;
+				continue;
+			}
+			if (unwrapped?.type === 'MemberExpression') {
+				chain.push(unwrapped);
+				current = unwrapped.object;
+				continue;
+			}
+			if (unwrapped?.type === 'Identifier') {
+				const scope = analysis.nodeScopes.get(unwrapped);
+				const binding = scope ? resolveBinding(scope, unwrapped.name) : null;
+				if (binding !== targetBinding) return null;
+				deepestStatic = unwrapped;
+				for (let i = chain.length - 1; i >= 0; i--) {
+					const member = chain[i];
+					if (dependencyExpressionKey(member, analysis, true) !== null) {
+						deepestStatic = member;
+					} else {
+						break;
+					}
+				}
+				return { staticNode: deepestStatic, chain };
+			}
+			return null;
+		}
+		return null;
+	}
+
+	function walkPattern(pattern) {
+		if (!pattern || typeof pattern !== 'object') return;
+		if (TS_VALUE_WRAPPERS.has(pattern.type)) {
+			walkPattern(pattern.expression);
+			return;
+		}
+		switch (pattern.type) {
+			case 'AssignmentPattern':
+				walkPattern(pattern.left);
+				walk(pattern.right);
+				return;
+			case 'ArrayPattern':
+				for (const element of pattern.elements || []) walkPattern(element);
+				return;
+			case 'ObjectPattern':
+				for (const property of pattern.properties || []) {
+					if (property?.type === 'Property') {
+						if (property.computed) walk(property.key);
+						walkPattern(property.value);
+					} else if (property?.type === 'RestElement') {
+						walkPattern(property.argument);
+					}
+				}
+				return;
+			case 'RestElement':
+				walkPattern(pattern.argument);
+				return;
+			case 'MemberExpression':
+				walk(pattern.object);
+				if (pattern.computed) walk(pattern.property);
+				return;
+		}
+	}
+
+	function walk(node) {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			for (const child of node) walk(child);
+			return;
+		}
+		if (TS_VALUE_WRAPPERS.has(node.type)) {
+			walk(node.expression);
+			return;
+		}
+		if (node.type?.startsWith('TS')) return;
+		switch (node.type) {
+			case 'ChainExpression':
+			case 'MemberExpression': {
+				const matched = rootOfMemberChain(node);
+				if (matched !== null) {
+					reads.push(matched.staticNode);
+					for (const member of matched.chain) {
+						if (member.computed) walk(member.property);
+					}
+					return;
+				}
+				if (node.type === 'ChainExpression') {
+					walk(node.expression);
+				} else {
+					walk(node.object);
+					if (node.computed) walk(node.property);
+				}
+				return;
+			}
+			case 'Identifier': {
+				const scope = analysis.nodeScopes.get(node);
+				if (scope && resolveBinding(scope, node.name) === targetBinding) {
+					reads.push(node);
+				}
+				return;
+			}
+			case 'Property':
+				if (node.computed) walk(node.key);
+				walk(node.value);
+				return;
+			case 'VariableDeclarator':
+				walkPattern(node.id);
+				walk(node.init);
+				return;
+			case 'AssignmentExpression':
+				if (node.operator === '=') walkPattern(node.left);
+				else walk(node.left);
+				walk(node.right);
+				return;
+			case 'FunctionDeclaration':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression':
+				if (node !== callback && callbackScope !== null) {
+					const innerScope = analysis.functionScopes.get(node);
+					if (innerScope?.bindings.has(targetBinding.name)) return;
+				}
+				for (const param of node.params || []) walkPattern(param);
+				walk(node.body);
+				return;
+			case 'ImportDeclaration':
+			case 'ExportAllDeclaration':
+			case 'MetaProperty':
+			case 'PrivateIdentifier':
+			case 'JSXIdentifier':
+			case 'Literal':
+			case 'ThisExpression':
+			case 'Super':
+				return;
+			case 'JSXAttribute':
+			case 'Attribute':
+				walk(node.value);
+				return;
+			case 'JSXExpressionContainer':
+			case 'TSRXExpression':
+				walk(node.expression);
+				return;
+		}
+		for (const key in node) {
+			if (
+				AST_META_KEYS.has(key) ||
+				key === 'typeAnnotation' ||
+				key === 'returnType' ||
+				key === 'typeParameters'
+			) {
+				continue;
+			}
+			walk(node[key]);
+		}
+	}
+
+	walk(isFunction(callback) ? callback.body : callback);
+	return reads;
+}
+
+function missingExplicitDependencies(authored, callback, inferred, analysis) {
+	if (authored?.type !== 'ArrayExpression' || inferred === null || inferred.length === 0) {
+		return [];
+	}
+	const authoredKeys = new Set();
+	for (const element of authored.elements) {
+		if (element == null) continue;
+		if (element.type === 'SpreadElement') return [];
+		const key = dependencyExpressionKey(element, analysis, true);
+		if (key !== null) authoredKeys.add(key);
+	}
+	const missing = [];
+	for (const dependency of inferred) {
+		const ancestors = dependencyAncestorKeys(dependency.node, analysis);
+		if (ancestors.length === 0) continue;
+		if (ancestors.some((key) => authoredKeys.has(key))) continue;
+		const depKey = ancestors[0];
+		const hasDeeperAuthored =
+			dependency.binding != null &&
+			isFunction(callback) &&
+			[...authoredKeys].some((key) => key.startsWith(`${depKey}[`));
+		if (hasDeeperAuthored) {
+			const actualReads = collectBindingReads(callback, dependency.binding, analysis).filter(
+				(read) => {
+					const readKey = dependencyExpressionKey(read, analysis, true);
+					return readKey === depKey || readKey?.startsWith(`${depKey}[`);
+				},
+			);
+			if (actualReads.length === 0) {
+				missing.push(formatDependencyNode(dependency.node) ?? dependency.binding.name ?? 'value');
+				continue;
+			}
+			let matchedAll = true;
+			for (const read of actualReads) {
+				const readAncestors = dependencyAncestorKeys(read, analysis);
+				if (readAncestors.length === 0 || !readAncestors.some((key) => authoredKeys.has(key))) {
+					matchedAll = false;
+					missing.push(formatDependencyNode(read) ?? dependency.binding.name ?? 'value');
+				}
+			}
+			if (matchedAll) continue;
+		} else {
+			missing.push(formatDependencyNode(dependency.node) ?? dependency.binding?.name ?? 'value');
+		}
+	}
+	return [...new Set(missing)];
+}
+
 /**
  * Read-only policy records for authored built-in hooks in an enabled Strong
  * module. The caller owns module opt-in, diagnostic locations, and severity.
@@ -2391,9 +2647,32 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 	for (const { call, scope } of analysis.calls) {
 		const name = callNames.get(call);
 		const config = DEPENDENCY_HOOKS.get(name);
-		// Authored memo hooks own their dependencies; effect policies do not apply to them.
-		if (config === undefined || name === 'useMemo' || name === 'useCallback') continue;
+		// Authored `useCallback` owns its dependencies; `useMemo` checks explicit arrays for missing captures.
+		if (config === undefined || name === 'useCallback') continue;
 		const argument = call.arguments[config.deps];
+		if (name === 'useMemo') {
+			if (argument === undefined || isUnshadowedUndefined(argument, scope)) continue;
+			const authored = unwrapValue(argument);
+			if (authored?.type !== 'ArrayExpression') continue;
+			markInvariants();
+			const callback = unwrapValue(call.arguments[config.callback]);
+			const missing = missingExplicitDependencies(
+				authored,
+				callback,
+				inferredDependencies(callback),
+				analysis,
+			);
+			if (missing.length > 0) {
+				const list = missing.map((item) => `\`${item}\``).join(', ');
+				diagnostics.push({
+					code: 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES',
+					node: argument,
+					severity: 'error',
+					message: `Strong mode does not allow omitting captured values from an explicit \`useMemo\` dependency list (missing ${list}). Add the missing dependencies, or omit the dependency array so the compiler infers them.`,
+				});
+			}
+			continue;
+		}
 		if (argument === undefined || isUnshadowedUndefined(argument, scope)) {
 			// Inference would run this hook on every render, which is the
 			// untracked form Strong rejects when authored as `null`.

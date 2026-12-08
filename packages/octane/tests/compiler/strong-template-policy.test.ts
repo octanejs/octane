@@ -394,3 +394,208 @@ describe('Strong template policy lexical boundaries', () => {
 		expect(() => compile(strong(source), 'App.tsrx')).not.toThrow();
 	});
 });
+
+describe('Strong nested component definitions during render', () => {
+	it.each([
+		[
+			'function declaration template component',
+			`export function Parent({ name }: { name: string }) @{
+  function Child() @{ <span>{name as string}</span> }
+  <div><Child /></div>
+}`,
+		],
+		[
+			'arrow component expression',
+			`export function Parent({ name }: { name: string }) @{
+  const Child = () => <span>{name as string}</span>;
+  <div><Child /></div>
+}`,
+		],
+		[
+			'aliased nested component',
+			`export function Parent({ name }: { name: string }) @{
+  const Child = () => <span>{name as string}</span>;
+  const Tag = Child;
+  <div><Tag /></div>
+}`,
+		],
+		[
+			'memo-wrapped component created during render',
+			`import { memo } from 'octane';
+export function Parent({ name }: { name: string }) @{
+  const Child = memo(() => <span>{name as string}</span>);
+  <div><Child /></div>
+}`,
+		],
+		[
+			'nested component inside an @if arm',
+			`export function Parent({ show, name }: { show: boolean; name: string }) @{
+  <div>
+    @if (show) {
+      const Child = () => <span>{name as string}</span>;
+      <Child />
+    }
+  </div>
+}`,
+		],
+		[
+			'component defined inside a nested render helper',
+			`export function Parent({ name }: { name: string }) @{
+  function renderSection() {
+    function Child() @{ <span>{name as string}</span> }
+    return <Child />;
+  }
+  <div>{renderSection()}</div>
+}`,
+		],
+		[
+			'memo wrapper defined inside a nested render helper',
+			`import { memo } from 'octane';
+export function Parent({ name }: { name: string }) @{
+  function renderSection() {
+    const Child = memo(() => <span>{name as string}</span>);
+    return <Child />;
+  }
+  <div>{renderSection()}</div>
+}`,
+		],
+	])('rejects %s rendered as <Child />', (_label, source) => {
+		expect(() => compile(source, 'Parent.tsrx')).not.toThrow();
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(strong(source), 'Parent.tsrx', { mode })).toThrow(
+				'OCTANE_STRONG_NESTED_COMPONENT',
+			);
+		}
+		const diagnostic = compileToVolarMappings(strong(source), 'Parent.tsrx').diagnostics.find(
+			(item) => item.code === 'OCTANE_STRONG_NESTED_COMPONENT',
+		);
+		expect(diagnostic).toMatchObject({ severity: 'error' });
+		expect(diagnostic?.message).toContain('Move `');
+	});
+
+	it('allows module-scope components, prop components, factory components, and local helpers', () => {
+		const validCases = [
+			// Module-level component with props.
+			`function Child({ name }: { name: string }) @{ <span>{name as string}</span> }
+export function Parent({ name }: { name: string }) @{ <div><Child name={name} /></div> }`,
+			// Local helper called as a function (not rendered as <Helper />).
+			`export function Parent({ name }: { name: string }) @{
+  function formatName() { return name.toUpperCase(); }
+  const renderBadge = () => <span>{formatName() as string}</span>;
+  <div>{renderBadge()}</div>
+}`,
+			// Component passed as a prop.
+			`export function Parent({ Child }: { Child: () => any }) @{ <div><Child /></div> }`,
+			// Component created in an outer factory outside render.
+			`function makePair() {
+  function Inner() @{ <span>stable</span> }
+  return function Outer() @{ <div><Inner /></div> };
+}
+export const Pair = makePair();`,
+			// Component defined and rendered only inside an event handler (not during render).
+			`export function Parent({ show }: { show: (view: any) => void }) @{
+  <button onClick={() => {
+    const Modal = () => <span>dialog</span>;
+    show(<Modal />);
+  }}>Open</button>
+}`,
+		];
+		for (const source of validCases) {
+			expect(() => compile(strong(source), 'Parent.tsrx')).not.toThrow();
+			expect(compileToVolarMappings(strong(source), 'Parent.tsrx').diagnostics).toEqual([]);
+		}
+	});
+});
+
+describe('Strong JS try/catch around JSX during render', () => {
+	it.each([
+		[
+			'returning a component element inside try/catch',
+			`function Child({ data }: { data: string }) @{ <p>{data as string}</p> }
+export function App({ data }: { data: string }) {
+  try {
+    return <Child data={data} />;
+  } catch {
+    return <p>Error</p>;
+  }
+}`,
+		],
+		[
+			'assigning JSX inside try/catch in a .tsrx template',
+			`function Child({ data }: { data: string }) @{ <p>{data as string}</p> }
+export function App({ data }: { data: string }) @{
+  let view: any;
+  try {
+    view = <Child data={data} />;
+  } catch {
+    view = <p>Error</p>;
+  }
+  <div>{view}</div>
+}`,
+		],
+		[
+			'creating a JSX fragment inside try/catch',
+			`function Child() @{ <span /> }
+export function App() {
+  try {
+    return <><Child /></>;
+  } catch {
+    return null;
+  }
+}`,
+		],
+	])('rejects %s and suggests an error boundary', (_label, source) => {
+		expect(() => compile(source, 'App.tsrx')).not.toThrow();
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(strong(source), 'App.tsrx', { mode })).toThrow('OCTANE_STRONG_TRY_JSX');
+		}
+		const diagnostic = compileToVolarMappings(strong(source), 'App.tsrx').diagnostics.find(
+			(item) => item.code === 'OCTANE_STRONG_TRY_JSX',
+		);
+		expect(diagnostic).toMatchObject({ severity: 'error' });
+		expect(diagnostic?.message).toContain('@try');
+		expect(diagnostic?.message).toContain('ErrorBoundary');
+	});
+
+	it('allows native @try/@catch template boundaries, ordinary JS try/catch, try/finally, and event try/catch', () => {
+		const validCases = [
+			// Native template error boundary.
+			`function Child({ data }: { data: string }) @{ <p>{data as string}</p> }
+export function App({ data }: { data: string }) @{
+  @try {
+    <Child data={data} />
+  } @catch (error) {
+    <p>{String(error)}</p>
+  }
+}`,
+			// Ordinary exception handling in setup before rendering JSX.
+			`export function App({ raw }: { raw: string }) @{
+  let label = 'fallback';
+  try {
+    label = JSON.parse(raw).name;
+  } catch {
+    label = 'invalid';
+  }
+  <p>{label as string}</p>
+}`,
+			// try/finally without catch.
+			`function Child() @{ <span /> }
+export function App({ onDone }: { onDone: () => void }) {
+  try {
+    return <Child />;
+  } finally {
+    onDone();
+  }
+}`,
+			// Event handler try/catch creating JSX.
+			`function Modal() @{ <div /> }
+export function App({ show }: { show: (el: any) => void }) @{
+  <button onClick={() => { try { show(<Modal />); } catch {} }}>Open</button>
+}`,
+		];
+		for (const source of validCases) {
+			expect(() => compile(strong(source), 'App.tsrx')).not.toThrow();
+			expect(compileToVolarMappings(strong(source), 'App.tsrx').diagnostics).toEqual([]);
+		}
+	});
+});
