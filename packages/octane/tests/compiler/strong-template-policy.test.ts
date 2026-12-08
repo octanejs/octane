@@ -124,6 +124,17 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 			expect(compileToVolarMappings(source, 'App.tsrx').diagnostics).toEqual([]);
 		},
 	);
+	it.each(['item ? ref.current : null', 'item && ref.current'])(
+		'checks code in an @for row that runs only for some items: %s',
+		(expression) => {
+			const source = strong(
+				`import { useRef } from 'octane'; export function App(props) @{ const ref = useRef(0); <ul>@for (const item of props.items; key item) { <li>{${expression}}</li> }</ul> }`,
+			);
+			expect(
+				compileToVolarMappings(source, 'App.tsrx').diagnostics.map(({ code }) => code),
+			).toEqual(['OCTANE_STRONG_RENDER_REF_READ']);
+		},
+	);
 	const singleItemApp = (loop: string, setup = '', module = '') =>
 		`${module} export function App(props) @{ ${setup} <ul>${loop}</ul> }`;
 	it.each([
@@ -234,6 +245,10 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 	it.each([
 		['an id from the item', rowApp('<li id={item.id} />')],
 		['an id derived from the item', rowApp('<li id={`qty-${item.id}`} />')],
+		[
+			'an id derived from a primitive item',
+			rowApp(`<li id={'tab-' + item} />`).replace('key item.id', 'key item'),
+		],
 		[
 			'useId in the row',
 			rowApp('const id = useId(); <li id={id} />', '', `import { useId } from 'octane';`),
