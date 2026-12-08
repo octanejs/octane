@@ -1,0 +1,258 @@
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createServer, type ViteDevServer } from 'vite';
+import type { Browser, Page } from 'playwright';
+import { fileURLToPath } from 'node:url';
+import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
+import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
+
+// The page side of `module worker` calls against a real worker. The host is
+// served where the build plugins emit it, as the source a plugin generates.
+
+interface Api {
+	__workerCall: typeof import('../../../src/internal/worker-rpc.js').__workerCall;
+	transfer: typeof import('../../../src/worker.js').transfer;
+	workersStarted: number;
+}
+
+const block = '/packages/octane/tests/browser/worker-rpc/block.ts';
+const otherBlock = '/packages/octane/tests/browser/worker-rpc/other-block.ts';
+let server: ViteDevServer;
+let browser: Browser;
+let baseUrl: string;
+let hostLoads = true;
+
+beforeAll(async () => {
+	server = await createServer({
+		configFile: false,
+		root: fileURLToPath(new URL('../../../../../', import.meta.url)),
+		logLevel: 'error',
+		server: { host: '127.0.0.1', port: 0 },
+		plugins: [
+			{
+				name: 'worker-host',
+				// Ahead of Vite's own handlers, as the build plugins serve it in dev.
+				configureServer(devServer) {
+					devServer.middlewares.use((request, response, next) => {
+						const path = request.url?.split('?')[0];
+						if (path === '/') {
+							response.setHeader('Content-Type', 'text/html');
+							response.end('<!doctype html><html><body></body></html>');
+						} else if (path === WORKER_HOST_PATH) {
+							if (!hostLoads) {
+								response.statusCode = 404;
+								response.end();
+								return;
+							}
+							response.setHeader('Content-Type', 'text/javascript');
+							response.end(
+								"import { serveWorkerCalls } from '/packages/octane/src/internal/worker-rpc.ts';\n" +
+									'serveWorkerCalls(self);\n',
+							);
+						} else next();
+					});
+				},
+			},
+		],
+	});
+	await server.listen();
+	const address = server.httpServer!.address();
+	if (!address || typeof address === 'string') throw new Error('No Vite TCP port');
+	baseUrl = `http://127.0.0.1:${address.port}`;
+	browser = await launchBrowser({ headless: true });
+});
+
+afterAll(async () => {
+	await browser?.close();
+	await server?.close();
+});
+
+async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
+	const page = await browser.newPage();
+	try {
+		await page.goto(baseUrl);
+		// A page-side import() inside evaluate() would be rewritten by Vitest's SSR transform.
+		await page.addScriptTag({
+			type: 'module',
+			content:
+				"import { __workerCall } from '/packages/octane/src/internal/worker-rpc.ts';" +
+				"import { transfer } from '/packages/octane/src/worker.ts';" +
+				'const Base = Worker;' +
+				'globalThis.Worker = class extends Base {' +
+				'  constructor(...args) { super(...args); globalThis.workersStarted++; }' +
+				'};' +
+				'Object.assign(globalThis, { __workerCall, transfer, workersStarted: 0 });',
+		});
+		await page.waitForFunction(() => 'transfer' in globalThis);
+		await run(page);
+	} finally {
+		await page.close();
+	}
+}
+
+it('runs every block’s calls on one worker, started by the first call, with copied arguments', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(
+			async ([block, otherBlock]) => {
+				const api = globalThis as unknown as Api;
+				const startedBeforeCalls = api.workersStarted;
+				const values = [3, 1, 2];
+				const sorted = await api.__workerCall(block, 'sortInPlace', [values]);
+				const counts = [
+					await api.__workerCall(block, 'count', []),
+					await api.__workerCall(block, 'count', []),
+				];
+				const hasDocument = await api.__workerCall(otherBlock, 'hasDocument', []);
+				return {
+					startedBeforeCalls,
+					sorted,
+					values,
+					counts,
+					hasDocument,
+					started: api.workersStarted,
+				};
+			},
+			[block, otherBlock],
+		);
+		expect(result).toEqual({
+			startedBeforeCalls: 0,
+			sorted: [1, 2, 3],
+			// The worker sorted its own copy.
+			values: [3, 1, 2],
+			// Module state in a block lasts across calls.
+			counts: [1, 2],
+			hasDocument: false,
+			started: 1,
+		});
+	});
+});
+
+it('rejects with the worker’s errors, and names the export a value could not be copied for', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall } = globalThis as unknown as Api;
+			const outcome = (promise: Promise<unknown>) =>
+				promise.then(
+					(value) => ({ value }),
+					(error) =>
+						error instanceof Error
+							? {
+									name: error.name,
+									message: error.message,
+									fromWorker: String(error.stack).includes('block.ts'),
+								}
+							: { thrown: error },
+				);
+			return {
+				thrown: await outcome(__workerCall(block, 'fail', [])),
+				thrownValue: await outcome(__workerCall(block, 'throwValue', [])),
+				argument: await outcome(__workerCall(block, 'byteLength', [() => {}])),
+				result: await outcome(__workerCall(block, 'returnFunction', [])),
+				missingBlock: await outcome(__workerCall('/missing-block.js', 'f', [])),
+				// None of these failures stops the worker.
+				after: await outcome(__workerCall(block, 'count', [])),
+			};
+		}, block);
+		expect(result).toEqual({
+			thrown: { name: 'QuotaError', message: 'over quota', fromWorker: true },
+			thrownValue: { thrown: { code: 42 } },
+			argument: {
+				name: 'DataCloneError',
+				message: expect.stringContaining('Worker function `byteLength`'),
+				fromWorker: false,
+			},
+			result: {
+				name: 'DataCloneError',
+				message: expect.stringContaining('Worker function `returnFunction`'),
+				fromWorker: false,
+			},
+			missingBlock: expect.objectContaining({ name: 'TypeError' }),
+			after: { value: 1 },
+		});
+	});
+});
+
+it('moves marked buffers in both directions and copies the rest', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall, transfer } = globalThis as unknown as Api;
+			const moved = new ArrayBuffer(8);
+			const copied = new ArrayBuffer(4);
+			const received = await __workerCall(block, 'byteLength', [transfer(moved, [moved])]);
+			await __workerCall(block, 'byteLength', [copied]);
+			const made = (await __workerCall(block, 'makeBuffer', [16])) as ArrayBuffer;
+			return {
+				received,
+				moved: moved.byteLength,
+				copied: copied.byteLength,
+				made: made.byteLength,
+				madeInWorker: await __workerCall(block, 'madeLength', []),
+			};
+		}, block);
+		// A moved buffer is detached on the side that sent it.
+		expect(result).toEqual({ received: 8, moved: 0, copied: 4, made: 16, madeInWorker: 0 });
+	});
+});
+
+it('passes a call context in its position, and aborting the page’s signal rejects at once and aborts the worker’s', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall } = globalThis as unknown as Api;
+			const reason = (promise: Promise<unknown>) =>
+				promise.then(
+					() => 'resolved',
+					(error: Error) => error.message,
+				);
+			// Load the block first, so the waiting call is running when the abort arrives.
+			const omitted = await __workerCall(block, 'withDefault', [1], 2);
+			const passed = await __workerCall(block, 'withDefault', [1, 5, {}], 2);
+			const controller = new AbortController();
+			const waiting = __workerCall(block, 'waitForAbort', [{ signal: controller.signal }], 0);
+			controller.abort(new Error('stopped by the page'));
+			return {
+				omitted,
+				passed,
+				aborted: await reason(waiting),
+				seenByWorker: await __workerCall(block, 'abortSeen', []),
+				abortedBeforeCall: await reason(
+					__workerCall(
+						block,
+						'withDefault',
+						[1, 2, { signal: AbortSignal.abort(new Error('early')) }],
+						2,
+					),
+				),
+			};
+		}, block);
+		expect(result).toEqual({
+			omitted: '3 false',
+			passed: '6 false',
+			aborted: 'stopped by the page',
+			seenByWorker: true,
+			abortedBeforeCall: 'early',
+		});
+	});
+});
+
+it('rejects calls on a worker that failed to load, and starts another for the next call', async () => {
+	await withPage(async (page) => {
+		hostLoads = false;
+		let failed: unknown;
+		try {
+			failed = await page.evaluate(async (block) => {
+				const { __workerCall } = globalThis as unknown as Api;
+				return __workerCall(block, 'count', []).then(
+					() => 'resolved',
+					(error: Error) => error.message,
+				);
+			}, block);
+		} finally {
+			hostLoads = true;
+		}
+		const next = await page.evaluate(async (block) => {
+			const api = globalThis as unknown as Api;
+			return { count: await api.__workerCall(block, 'count', []), started: api.workersStarted };
+		}, block);
+		expect(failed).toBe('Worker function `count` did not return: the worker stopped.');
+		expect(next).toEqual({ count: 1, started: 2 });
+	});
+});

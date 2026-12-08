@@ -53,11 +53,19 @@ export function collectServerFunctionNodes(statements) {
 	return functions;
 }
 
-export function serverContextTypeImports(statements) {
+// A block's exports may take a trusted final call context, imported as a type
+// from the block kind's own entry.
+const CALL_CONTEXTS = {
+	server: { source: 'octane/server', type: 'ServerCallContext' },
+	worker: { source: 'octane/worker', type: 'WorkerCallContext' },
+};
+
+export function callContextTypeImports(statements, kind) {
+	const { source, type } = CALL_CONTEXTS[kind];
 	const named = new Set();
 	const namespaces = new Set();
 	for (const statement of statements) {
-		if (statement.type !== 'ImportDeclaration' || statement.source?.value !== 'octane/server') {
+		if (statement.type !== 'ImportDeclaration' || statement.source?.value !== source) {
 			continue;
 		}
 		for (const specifier of statement.specifiers ?? []) {
@@ -67,13 +75,13 @@ export function serverContextTypeImports(statements) {
 			}
 			if (specifier.type !== 'ImportSpecifier') continue;
 			const imported = specifier.imported?.name ?? specifier.imported?.value;
-			if (imported === 'ServerCallContext') named.add(specifier.local.name);
+			if (imported === type) named.add(specifier.local.name);
 		}
 	}
-	return { named, namespaces };
+	return { kind, type, named, namespaces };
 }
 
-export function serverContextTypeName(type, imports) {
+function isCallContextType(type, imports) {
 	while (
 		type &&
 		(type.type === 'TSTypeAnnotation' ||
@@ -89,30 +97,30 @@ export function serverContextTypeName(type, imports) {
 		return (
 			name.left?.type === 'Identifier' &&
 			imports.namespaces.has(name.left.name) &&
-			name.right?.name === 'ServerCallContext'
+			name.right?.name === imports.type
 		);
 	}
 	return (
 		name?.type === 'MemberExpression' &&
 		name.object?.type === 'Identifier' &&
 		imports.namespaces.has(name.object.name) &&
-		name.property?.name === 'ServerCallContext'
+		name.property?.name === imports.type
 	);
 }
 
-export function serverFunctionContextIndex(fn, imports, filename) {
+export function callContextIndex(fn, imports, filename) {
 	let contextIndex = -1;
 	const params = fn.params ?? [];
 	for (let index = 0; index < params.length; index++) {
 		let parameter = params[index];
 		if (parameter.type === 'AssignmentPattern') parameter = parameter.left;
-		if (!serverContextTypeName(parameter.typeAnnotation, imports)) continue;
+		if (!isCallContextType(parameter.typeAnnotation, imports)) continue;
 		if (index !== params.length - 1) {
 			throw Object.assign(
 				new Error(
-					`ServerCallContext must be the final parameter of a \`module server\` function (${filename}).`,
+					`${imports.type} must be the final parameter of a \`module ${imports.kind}\` function (${filename}).`,
 				),
-				{ code: 'OCTANE_SERVER_CALL_CONTEXT' },
+				{ code: `OCTANE_${imports.kind.toUpperCase()}_CALL_CONTEXT` },
 			);
 		}
 		contextIndex = index;
