@@ -165,6 +165,15 @@ export function ArrayRefIsland(
 	</section>
 }
 
+export function RetainedStyleIsland({ log }: { log: (message: string) => void }) @{
+	// Explicit undefined prevents dependency inference, so every commit replaces the style.
+	useInsertionEffect(() => {
+		log('install');
+		return () => log('remove');
+	}, undefined);
+	<p>Styled content</p>
+}
+
 export function ActivityIsland({ log }: { log: (message: string) => void }) @{
 	useLayoutEffect(() => {
 		log('layout setup');

@@ -58,8 +58,9 @@ export type {
 import * as React from 'react';
 import { hasOwnProp } from '../has-own.js';
 import { installHostedRefDriver } from '../runtime/drivers.js';
-import { SUSPENSE_HIDDEN_MODE } from '../runtime/activity.js';
+import { RETAINED_HIDDEN_MODE, SUSPENSE_HIDDEN_MODE } from '../runtime/activity.js';
 import { createElementFromConfig, enableKeyedDescriptors } from '../runtime/elements.js';
+import { hasPendingSchedulerWork } from '../runtime/effects.js';
 import { attachLiveFragmentRef } from '../runtime/engine.js';
 import { discardSubtreeRefAttachesFrom, type FragmentInstance } from '../runtime/refs.js';
 import type { RefAttach } from '../runtime/types.js';
@@ -189,7 +190,7 @@ interface EnvelopeProps {
 	body: ComponentBody;
 	bodyProps: unknown;
 	bodyKey: string | null;
-	mode: Visibility;
+	mode: Visibility | typeof RETAINED_HIDDEN_MODE;
 }
 
 function sameIdentity(a: TransportedChild, b: TransportedChild): boolean {
@@ -222,7 +223,7 @@ function hostedRootEnvelope(props: EnvelopeProps): unknown {
 	// We wrap a validated component and the Activity sentinel. Descendants enable
 	// optional descriptor capabilities where they create their own descriptors.
 	return createElementFromConfig(undefined, Activity, {
-		// The Suspense-hidden mode is private to this envelope, not public API.
+		// The renderer's hidden modes are private to this envelope.
 		mode: props.mode as 'hidden',
 		children: transportedElement(props),
 	});
@@ -789,7 +790,17 @@ class HostedIslandController {
 			try {
 				// Disconnect the current child first, as React does, then apply what the
 				// hiding commit changed: a replaced child is deleted after its hide.
-				this.attachAndFlush();
+				// Only this first flush has unchanged inputs. Keep the normal render
+				// for queued updates. Passive effects drain independently, including
+				// those just queued by other islands in the same React commit.
+				const retain =
+					requested === 'hidden' &&
+					this.rootLive &&
+					this.status === 0 &&
+					this.episode === null &&
+					!this.pendingContextRetry &&
+					!hasPendingSchedulerWork(false);
+				this.attachAndFlush(retain ? RETAINED_HIDDEN_MODE : requested);
 				const child = this.insertionChild;
 				if (child !== null && this.status === 0 && this.apply(child, this.insertionSnapshot)) {
 					this.attachAndFlush();
@@ -862,13 +873,13 @@ class HostedIslandController {
 		return options;
 	}
 
-	private envelopeProps(): Record<string, unknown> {
+	private envelopeProps(mode: EnvelopeProps['mode']): Record<string, unknown> {
 		const committed = this.committed!;
 		const props: Record<string, unknown> = {
 			body: committed.type,
 			bodyProps: committed.props,
 			bodyKey: committed.key,
-			mode: this.visibility,
+			mode,
 		};
 		Object.defineProperty(props, RENDERER_REGION_OWNER, {
 			value: this,
@@ -877,7 +888,10 @@ class HostedIslandController {
 		return props;
 	}
 
-	private attachAndFlush(): { suspended: boolean; errored: boolean } {
+	private attachAndFlush(mode: EnvelopeProps['mode'] = this.visibility): {
+		suspended: boolean;
+		errored: boolean;
+	} {
 		this.attemptSuspended = false;
 		this.attemptErrored = false;
 		if (this.host === null || this.committed === null || this.disposed) {
@@ -898,7 +912,7 @@ class HostedIslandController {
 					this.root = hydrateOctaneRoot(
 						host,
 						hostedRootEnvelope as unknown as ComponentBody,
-						this.envelopeProps(),
+						this.envelopeProps(mode),
 						this.rootOptions(),
 					);
 				});
@@ -914,7 +928,7 @@ class HostedIslandController {
 		}
 		const root = this.root;
 		octaneFlushSync(() =>
-			root.render(hostedRootEnvelope as unknown as ComponentBody, this.envelopeProps()),
+			root.render(hostedRootEnvelope as unknown as ComponentBody, this.envelopeProps(mode)),
 		);
 		return { suspended: this.attemptSuspended, errored: this.attemptErrored };
 	}

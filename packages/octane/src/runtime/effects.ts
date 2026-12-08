@@ -246,14 +246,18 @@ export function drainPassiveEffects(): void {
  * "pending" by this definition — they need `waitFor`/async `act`.
  */
 export function hasPendingWork(): boolean {
+	return hasPendingSchedulerWork(true);
+}
+
+export function hasPendingSchedulerWork(includePassive: boolean): boolean {
 	return (
 		(TRANSITION_ROOT_DRIVER && (TRANSITION_QUEUE.length > 0 || TRANSITION_FALLS.length > 0)) ||
-		hasScheduledWork()
+		hasScheduledWork(includePassive)
 	);
 }
 
 /** hasPendingWork() without the transition renders waiting for their task. */
-export function hasScheduledWork(): boolean {
+export function hasScheduledWork(includePassive = true): boolean {
 	return (
 		QUEUE.length > 0 ||
 		ROOT_RENDER_TRANSACTIONS.length > 0 ||
@@ -265,7 +269,7 @@ export function hasScheduledWork(): boolean {
 		(MUTATION_EFFECTS
 			? effectQueues[INSERTION].length > 0 || effectQueues[LAYOUT].length > 0
 			: false) ||
-		(PASSIVE_EFFECTS
+		(PASSIVE_EFFECTS && includePassive
 			? effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0
 			: false) ||
 		(STORE_SYNC_ENABLED ? storeSyncQueue.length > 0 : false) ||

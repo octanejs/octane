@@ -129,6 +129,9 @@ export interface FragmentProps {
  */
 export const SUSPENSE_HIDDEN_MODE = 'octane-suspense-hidden';
 
+/** The host is disconnecting the settled child before publishing new props or context. */
+export const RETAINED_HIDDEN_MODE = 'octane-retained-hidden';
+
 /** Cold descriptor/dynamic-tag path; direct compiled Activities call activityBlock. */
 export function renderActivityDescriptor(props: any, scope: Scope): void {
 	const block = scope.block;
@@ -445,7 +448,7 @@ function activityBlockImpl(
 		}
 	}
 	const keepPassive = mode === SUSPENSE_HIDDEN_MODE;
-	const wantHidden = keepPassive || mode === 'hidden';
+	const wantHidden = keepPassive || mode === 'hidden' || mode === RETAINED_HIDDEN_MODE;
 	if (wantHidden) ensureActivityVisibilityDriver();
 	const parentBlock = parentScope.block;
 	const hydration = hydrating ? CURSOR : null;
@@ -590,7 +593,13 @@ function activityBlockImpl(
 			state.deactivationPending = true;
 			setActivitySuspenseHandler(state, true);
 			queueActivityDeactivation(state, b, commitVersion);
-			renderHiddenActivity(state);
+			if (
+				mode !== RETAINED_HIDDEN_MODE ||
+				state.pendingThenable !== null ||
+				state.pendingInsertions !== null
+			) {
+				renderHiddenActivity(state);
+			}
 		} else {
 			// hidden → hidden: prerender (no effects), then hide any new children.
 			// If a prior visible→hidden attempt has not committed yet, replace its
