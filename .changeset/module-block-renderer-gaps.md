@@ -1,6 +1,5 @@
 ---
 'octane': patch
-'@octanejs/lynx': patch
 ---
 
 Reject `module server` and `module worker` blocks in Lynx files, and stylesheet imports inside `module worker`.
