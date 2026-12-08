@@ -11516,6 +11516,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 			value = b.call(
 				'_$__workerFunction',
 				value,
+				b.literal(exported, JSON.stringify(exported)),
 				...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
 			);
 		} else if (contextIndex !== undefined) {
