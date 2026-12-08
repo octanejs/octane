@@ -10,3 +10,8 @@ export {
 	__serverCall,
 	__setServerCallContextSource,
 } from '../server-call.js';
+
+// Server startTransition calls through synchronously and propagates exceptions.
+export function __reportListenerError(error: unknown): never {
+	throw error;
+}

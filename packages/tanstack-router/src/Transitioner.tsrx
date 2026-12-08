@@ -20,6 +20,7 @@
 //      location, acknowledge the first render so `onRendered` consumers (scroll
 //      restoration, devtools) fire.
 import { useInsertionEffect, useLayoutEffect, startTransition } from 'octane';
+import { __reportListenerError } from 'octane/internal/client';
 import { getLocationChangeInfo, trimPathRight } from '@tanstack/router-core';
 import type { AnyRouteMatch, AnyRouter } from '@tanstack/router-core';
 import { useStore } from './useStore';
@@ -46,9 +47,15 @@ function installTransitioner(router: AnyRouter) {
 			if (
 				typeof __OCTANE_TANSTACK_ROUTER_TRANSITIONS__ !== 'undefined' &&
 				__OCTANE_TANSTACK_ROUTER_TRANSITIONS__ === false
-			)
-				fn();
-			else startTransition(fn);
+			) {
+				try {
+					fn();
+				} catch (error) {
+					// onEnter can throw after publishing the matches. Report as
+					// startTransition does and still let the render acknowledge them.
+					__reportListenerError(error);
+				}
+			} else startTransition(fn);
 		});
 	router.startTransition = owned;
 	return () => {
