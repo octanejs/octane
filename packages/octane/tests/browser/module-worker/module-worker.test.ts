@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from 'playwright';
-import { build, createServer, preview } from 'vite';
+import { build, createBuilder, createServer, preview } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { octane } from '../../../src/compiler/vite.js';
 import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
@@ -29,7 +29,18 @@ interface App {
 
 interface Bundler {
 	build(root: string, outDir: string): Promise<App>;
-	dev(root: string): Promise<App>;
+	dev?(root: string): Promise<App>;
+}
+
+async function previewVite(root: string, outDir: string): Promise<App> {
+	const server = await preview({
+		root,
+		configFile: false,
+		logLevel: 'silent',
+		build: { outDir },
+		preview: { host: '127.0.0.1', port: 0 },
+	});
+	return { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
 }
 
 const vite: Bundler = {
@@ -41,14 +52,7 @@ const vite: Bundler = {
 			plugins: [octane({ hmr: false })],
 			build: { outDir, minify: false },
 		});
-		const server = await preview({
-			root,
-			configFile: false,
-			logLevel: 'silent',
-			build: { outDir },
-			preview: { host: '127.0.0.1', port: 0 },
-		});
-		return { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
+		return previewVite(root, outDir);
 	},
 	async dev(root) {
 		const server = await createServer({
@@ -60,6 +64,60 @@ const vite: Bundler = {
 		});
 		await server.listen();
 		return { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
+	},
+};
+
+// `builder.sharedPlugins` gives every environment one plugin instance. Another
+// environment, with no blocks, builds start to finish while the served one
+// waits to write its bundle.
+const viteSharedPlugin: Bundler = {
+	async build(root, outDir) {
+		let paused!: () => void;
+		let resume!: () => void;
+		const pausedBeforeBundle = new Promise<void>((resolve) => (paused = resolve));
+		const resumed = new Promise<void>((resolve) => (resume = resolve));
+		const builder = await createBuilder({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [
+				octane({ hmr: false }),
+				{
+					name: 'wait-to-bundle',
+					generateBundle: {
+						order: 'pre',
+						async handler() {
+							if (this.environment.name !== 'client') return;
+							paused();
+							await resumed;
+						},
+					},
+				},
+			],
+			environments: {
+				client: { build: { outDir, minify: false } },
+				other: {
+					consumer: 'client',
+					build: {
+						outDir: `${outDir}-other`,
+						minify: false,
+						rollupOptions: { input: join(root, 'label.ts') },
+					},
+				},
+			},
+			builder: {
+				sharedPlugins: true,
+				async buildApp(builder) {
+					const served = builder.build(builder.environments.client!);
+					await pausedBeforeBundle;
+					await builder.build(builder.environments.other!);
+					resume();
+					await served;
+				},
+			},
+		});
+		await builder.buildApp();
+		return previewVite(root, outDir);
 	},
 };
 
@@ -103,6 +161,7 @@ const rsbuild: Bundler = {
 
 const BUNDLERS: Array<[string, Bundler]> = [
 	['vite', vite],
+	['vite with a shared plugin', viteSharedPlugin],
 	['rsbuild', rsbuild],
 ];
 
@@ -184,12 +243,15 @@ for (const [engineName, engine] of ENGINES) {
 				}
 			});
 
-			it('restarts the worker with new code on a hot update, keeping the page', async () => {
+			it('restarts the worker with new code on a hot update, keeping the page', async ({
+				skip,
+			}) => {
+				skip(!bundler.dev, 'a shared plugin changes only how a build runs');
 				const edit = (file: string, from: string, to: string) => {
 					const path = join(project.root, file);
 					writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
 				};
-				const app = await bundler.dev(project.root);
+				const app = await bundler.dev!(project.root);
 				try {
 					const { page, workers, errors } = await open(browser, app.url);
 					expect(await callAll(page)).toEqual(FIRST_CALLS);

@@ -743,8 +743,10 @@ export class OctaneRspackPlugin {
 				const files = new Set();
 				for (const module of iterable(compilation.modules)) {
 					const resource = module.resource;
+					// The loader keys a block by its real path, which `resource` is
+					// not under `resolve.symlinks: false`.
 					if (typeof resource === 'string' && moduleBlockRequest(resource) === 'worker-url')
-						files.add(cleanModuleId(resource));
+						files.add(realRoot(cleanModuleId(resource)));
 				}
 				if (files.size === 0) return;
 				const blocks = Object.fromEntries(

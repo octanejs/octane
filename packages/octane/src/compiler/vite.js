@@ -969,14 +969,14 @@ export function octane(options = {}) {
 		preload.resolveDependencies = (file, deps, hook) =>
 			workerChunks.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
 	};
-	/** Whether this build has emitted the `module worker` host. */
-	let workerHostEmitted = false;
+	/** The environments whose build has emitted the `module worker` host. */
+	const workerHostEnvironments = new Set();
 	/** `x.tsrx?octane-worker-url`: where the worker imports the file's `module worker` block from. */
 	const workerUrlModule = (context, file) => {
 		if (resolvedConfig.command === 'build') {
 			exemptWorkerChunks(context);
-			if (!workerHostEmitted) {
-				workerHostEmitted = true;
+			if (!workerHostEnvironments.has(context.environment)) {
+				workerHostEnvironments.add(context.environment);
 				context.emitFile({
 					type: 'chunk',
 					id: WORKER_HOST_ID,
@@ -1539,7 +1539,7 @@ export function octane(options = {}) {
 				exemptWorkerChunks(this);
 				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
 			}
-			workerHostEmitted = false;
+			workerHostEnvironments.delete(this.environment);
 			if (this.environment === undefined) {
 				cssModuleProofStates.clear();
 				proofWaitGraphs.clear();
@@ -1614,7 +1614,7 @@ export function octane(options = {}) {
 				chunk.dynamicImports.forEach(add);
 			};
 			if (dataWorkerEntry() !== null) add(DATA_WORKER_PATH.slice(1));
-			if (workerHostEmitted) {
+			if (workerHostEnvironments.has(this.environment)) {
 				add(WORKER_HOST_PATH.slice(1));
 				for (const chunk of Object.values(bundle)) {
 					if (
