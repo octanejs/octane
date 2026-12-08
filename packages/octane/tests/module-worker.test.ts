@@ -48,7 +48,13 @@ const values = [3, 1, 2];
 const result = summarize(values);
 export const callOutcome = call(() => 1).then(
 	() => 'resolved',
-	(error) => error.name,
+	(error) => \`\${error.name}: \${error.message}\`,
+);
+export const abortedOutcome = measure(new ArrayBuffer(1), {
+	signal: AbortSignal.abort(new Error('aborted before the call')),
+}).then(
+	() => 'resolved',
+	(error) => error.message,
 );
 // The caller passes options where the export takes its context.
 const buffer = new ArrayBuffer(8);
@@ -87,6 +93,12 @@ describe('module worker', () => {
 			['https://app.test/App.worker.js', 'summarize', [[3, 1, 2]]],
 			['https://app.test/App.worker.js', 'call', [expect.any(Function)]],
 			// An export with a WorkerCallContext also gets its position.
+			[
+				'https://app.test/App.worker.js',
+				'measure',
+				[expect.any(ArrayBuffer), { signal: expect.objectContaining({ aborted: true }) }],
+				1,
+			],
 			['https://app.test/App.worker.js', 'measure', [expect.any(ArrayBuffer), {}], 1],
 		]);
 		// The block's code and imports stay off the page.
@@ -116,12 +128,16 @@ describe('module worker', () => {
 		const server = loadCompiledFixtureSource<{
 			App: () => unknown;
 			callOutcome: Promise<string>;
+			abortedOutcome: Promise<string>;
 			measured: Promise<string>;
 		}>(source, { id, mode: 'server', runtimeModules: math });
 		// The export sorted its own copy: the page's array keeps its order.
 		expect((await prerender(server.App)).html).toContain('12 1,2,3 3,1,2');
-		// A function cannot be cloned, so the call fails as it would in a browser.
-		await expect(server.callOutcome).resolves.toBe('DataCloneError');
+		// A function cannot be cloned, so the call fails as it would in a browser,
+		// naming the export.
+		await expect(server.callOutcome).resolves.toMatch(/^DataCloneError: Worker function `call`/);
+		// An aborted signal rejects the call before the export runs.
+		await expect(server.abortedOutcome).resolves.toBe('aborted before the call');
 		// The export gets a context in place of the caller's options, and the
 		// marked buffer moved: the page's copy is detached.
 		await expect(server.measured).resolves.toBe('8 false 0');

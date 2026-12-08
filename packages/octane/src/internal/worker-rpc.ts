@@ -41,7 +41,9 @@ function startHost(): Worker {
 	// never loaded: its calls fail, and the next call starts another.
 	worker.addEventListener('error', (event) => {
 		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
-		if (host === worker) host = null;
+		// A replaced worker's calls have settled; the rest belong to its successor.
+		if (host !== worker) return;
+		host = null;
 		worker.terminate();
 		for (const [id, call] of calls) {
 			finish(id, call);
