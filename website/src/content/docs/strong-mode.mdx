@@ -549,6 +549,47 @@ export function Field({ label }: { label: string }) @{
 
 `useId` is stable across renders and matches between server and client.
 
+<h3 id="recipe-row-id">Give each row its own element ID</h3>
+
+React: `<input id="qty" /> in a list row`
+
+Strong: `const id = useId(); <input id={id} />`
+
+Reports [`OCTANE_STRONG_FOR_STATIC_ID`](#octane-strong-for-static-id).
+
+```tsrx
+'use strong';
+export function Cart({ items }: { items: { id: string; qty: number }[] }) @{
+	<ul>
+		@for (const item of items; key item.id) {
+			<li>
+				<label for="qty">Quantity</label>
+				<input id="qty" defaultValue={item.qty} />
+			</li>
+		}
+	</ul>
+}
+```
+
+```tsrx
+'use strong';
+import { useId } from 'octane';
+
+export function Cart({ items }: { items: { id: string; qty: number }[] }) @{
+	<ul>
+		@for (const item of items; key item.id) {
+			const id = useId();
+			<li>
+				<label for={id}>Quantity</label>
+				<input id={id} defaultValue={item.qty} />
+			</li>
+		}
+	</ul>
+}
+```
+
+Each `@for` row has its own hook scope, so `useId` returns a different ID in every row.
+
 <h3 id="recipe-effect-fetch">Load data in an effect</h3>
 
 React: `useEffect(() => { load(id).then(setData); }, [id]);`
@@ -1050,6 +1091,14 @@ An `@for` key uses the loop position as its identity, including arithmetic or te
 An `@for` iterates a one-item array literal, such as `@for (const item of [value]; key item)`, or a `const` holding one that nothing but `@for` headers reads. A one-row loop is a workaround for a keyed remount or a local binding.
 
 **Replacement.** To remount a subtree when a value changes, wrap it in `<Fragment key={value}>…</Fragment>` or put `key` on its only element or component. To render one value, render it directly. Literals with two or more items and spreads stay valid.
+
+<h4 id="octane-strong-for-static-id">
+	<code>OCTANE_STRONG_FOR_STATIC_ID</code>
+</h4>
+
+A DOM element that every row of an `@for` renders has a static `id`: a string literal, a template literal, or a `const` holding one. The document then holds duplicate IDs, and a `<label>`, `aria-labelledby`, or `aria-describedby` that points at one finds only the first row.
+
+**Replacement.** Call `useId()` in the row, which gives each row its own ID, or derive the ID from the row's key. Static IDs stay valid in `@if`, `@switch`, `@pending`, and `@catch` arms, and in a row that can end early, because only one row may render them.
 
 <h4 id="octane-strong-hook-locality">
 	<code>OCTANE_STRONG_HOOK_LOCALITY</code>

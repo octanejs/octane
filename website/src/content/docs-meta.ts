@@ -575,6 +575,7 @@ export const docsMeta: DocMeta[] = [
 			{ id: 'recipe-prop-state', title: 'Keep editable state in sync with a prop', level: 3 },
 			{ id: 'recipe-browser-state', title: 'Render live browser state', level: 3 },
 			{ id: 'recipe-random-id', title: 'Generate an element ID', level: 3 },
+			{ id: 'recipe-row-id', title: 'Give each row its own element ID', level: 3 },
 			{ id: 'recipe-effect-fetch', title: 'Load data in an effect', level: 3 },
 			{
 				id: 'recipe-force-update',

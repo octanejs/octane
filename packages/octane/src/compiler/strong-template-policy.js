@@ -1,3 +1,4 @@
+import { armJump } from './arm-exits.js';
 import { createLexicalAnalysis } from './compile-universal.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 
@@ -14,6 +15,7 @@ const JSX_RUNTIME_EXPORTS = new Set(['jsx', 'jsxs', 'jsxDEV', 'Fragment']);
 const JSX_RUNTIME = /^octane\/(?:strong\/)?jsx(?:-dev)?-runtime$/;
 const SUPPRESSION_PROPS = new Set(['suppressHydrationWarning', 'suppressNativeChangeWarning']);
 const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
+const LOOP = /^(?:For|While|DoWhile)/;
 const SKIP_KEYS = new Set(['type', 'loc', 'start', 'end', 'range', 'metadata', 'parent']);
 
 // These checks share the Strong visitor's lexical bindings. The policy itself
@@ -97,6 +99,49 @@ export function createStrongTemplatePolicy({
 		})(ast);
 		for (const identifier of iteratedNames)
 			if (names.has(identifier.name)) singleItemFor(identifier);
+	}
+	// Whether an arm's setup can end it before its output.
+	function mayEndEarly(node, loop) {
+		if (!node || typeof node !== 'object') return false;
+		if (Array.isArray(node)) return node.some((child) => mayEndEarly(child, loop));
+		if (FUNCTIONS.has(node.type) || node.type?.startsWith('JSX')) return false;
+		if (armJump(node, loop, true) !== null) return true;
+		const inLoop = loop || LOOP.test(node.type);
+		for (const key in node)
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane') && mayEndEarly(node[key], inLoop))
+				return true;
+		return false;
+	}
+	// Elements that each row of an `@for` renders, by the loop's iterable. A
+	// conditional arm, a callback, a prop value, and the output of a row that can
+	// end early are left out: they may render in one row only, where a static `id`
+	// is unique. A nested `@for` collects its own rows.
+	const rowElements = new Map();
+	const staticRowIds = [];
+	function collectRowElements(value, iterable) {
+		const node = unwrap(value);
+		switch (node?.type) {
+			case 'BlockStatement':
+				if (!mayEndEarly(node.body, false))
+					for (const statement of node.body) collectRowElements(statement, iterable);
+				return;
+			case 'JSXCodeBlock':
+				collectRowElements(node.render, iterable);
+				return;
+			case 'JSXTryExpression':
+				collectRowElements(node.block, iterable);
+				return;
+			case 'JSXExpressionContainer':
+				collectRowElements(node.expression, iterable);
+				return;
+			case 'JSXElement':
+				rowElements.set(node.openingElement, iterable);
+				// A `<template>` holds a separate tree with its own IDs.
+				if (node.openingElement.name?.name === 'template') return;
+			// falls through
+			case 'JSXFragment':
+				for (const child of node.children) collectRowElements(child, iterable);
+		}
 	}
 	function checkKey(expression, scope) {
 		const node = unwrap(expression);
@@ -307,7 +352,10 @@ export function createStrongTemplatePolicy({
 		} else if (node.type === 'JSXForExpression') {
 			const iterable = unwrap(node.right);
 			if (singleItemArray(iterable)) singleItemFor(node.right);
-			else if (iterable?.type === 'Identifier') iteratedNames.add(iterable);
+			else {
+				if (iterable?.type === 'Identifier') iteratedNames.add(iterable);
+				collectRowElements(node.body, iterable);
+			}
 		} else if (node.type === 'JSXOpeningElement') {
 			let root = node.name;
 			let member = null;
@@ -323,10 +371,25 @@ export function createStrongTemplatePolicy({
 				namespaceAccess(member.property.name, member);
 			if (node.name?.type !== 'JSXIdentifier' || !/^[a-z]/.test(node.name.name) || !domAt(node))
 				return;
+			let id = null;
 			for (const attribute of node.attributes ?? []) {
-				if (attribute.type === 'JSXSpreadAttribute') spreadSuppressions(attribute.argument, scope);
-				else suppression(attribute.name?.name, attribute.name);
+				if (attribute.type === 'JSXSpreadAttribute') {
+					spreadSuppressions(attribute.argument, scope);
+					// The spread can replace an `id` written before it.
+					id = null;
+				} else {
+					suppression(attribute.name?.name, attribute.name);
+					if (attribute.name?.name === 'id') id = attribute;
+				}
 			}
+			if (id === null || !rowElements.has(node)) return;
+			const value = staticPrimitiveValue(
+				id.value?.type === 'JSXExpressionContainer' ? id.value.expression : id.value,
+				scope,
+				true,
+			);
+			if (typeof value === 'string' && value !== '')
+				staticRowIds.push({ id, value, iterable: rowElements.get(node) });
 		}
 	}
 	return {
@@ -335,6 +398,13 @@ export function createStrongTemplatePolicy({
 		exitKey() {},
 		finish() {
 			if (singleItemConstants.size !== 0 && iteratedNames.size !== 0) reportSingleItemAliases();
+			for (const { id, value, iterable } of staticRowIds)
+				if (!seen.get(iterable)?.has('OCTANE_STRONG_SINGLE_ITEM_FOR'))
+					add(
+						'OCTANE_STRONG_FOR_STATIC_ID',
+						id,
+						`Every row of this \`@for\` renders the ID \`${value}\`, so a label, ARIA attribute, or link that points at it finds only the first row. Call \`const id = useId();\` in the row, or derive the ID from the row's key, and use the same value in the attributes that refer to it.`,
+					);
 			for (const { code, node, message } of pending) report(code, node, message);
 		},
 	};

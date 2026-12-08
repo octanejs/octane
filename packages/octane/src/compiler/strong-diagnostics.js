@@ -423,6 +423,16 @@ export const STRONG_DIAGNOSTICS = [
 			'To remount a subtree when a value changes, wrap it in `<Fragment key={value}>…</Fragment>` or put `key` on its only element or component. To render one value, render it directly. Literals with two or more items and spreads stay valid.',
 	},
 	{
+		code: 'OCTANE_STRONG_FOR_STATIC_ID',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'A DOM element that every row of an `@for` renders has a static `id`: a string literal, a template literal, or a `const` holding one. The document then holds duplicate IDs, and a `<label>`, `aria-labelledby`, or `aria-describedby` that points at one finds only the first row.',
+		replacement:
+			"Call `useId()` in the row, which gives each row its own ID, or derive the ID from the row's key. Static IDs stay valid in `@if`, `@switch`, `@pending`, and `@catch` arms, and in a row that can end early, because only one row may render them.",
+		primitives: ['useId'],
+	},
+	{
 		code: 'OCTANE_STRONG_HOOK_LOCALITY',
 		section: 'templates',
 		severity: 'error',
@@ -940,6 +950,39 @@ export function Field({ label }: { label: string }) @{
 }
 `,
 		note: '`useId` is stable across renders and matches between server and client.',
+	},
+	{
+		id: 'row-id',
+		title: 'Give each row its own element ID',
+		react: '<input id="qty" /> in a list row',
+		strong: 'const id = useId(); <input id={id} />',
+		codes: ['OCTANE_STRONG_FOR_STATIC_ID'],
+		before: `export function Cart({ items }: { items: { id: string; qty: number }[] }) @{
+	<ul>
+		@for (const item of items; key item.id) {
+			<li>
+				<label for="qty">Quantity</label>
+				<input id="qty" defaultValue={item.qty} />
+			</li>
+		}
+	</ul>
+}
+`,
+		after: `import { useId } from 'octane';
+
+export function Cart({ items }: { items: { id: string; qty: number }[] }) @{
+	<ul>
+		@for (const item of items; key item.id) {
+			const id = useId();
+			<li>
+				<label for={id}>Quantity</label>
+				<input id={id} defaultValue={item.qty} />
+			</li>
+		}
+	</ul>
+}
+`,
+		note: 'Each `@for` row has its own hook scope, so `useId` returns a different ID in every row.',
 	},
 	{
 		id: 'effect-fetch',
