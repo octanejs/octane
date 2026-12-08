@@ -42,17 +42,27 @@ function startHost(): Worker {
 	worker.addEventListener('error', (event) => {
 		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
 		// A replaced worker's calls have settled; the rest belong to its successor.
-		if (host !== worker) return;
-		host = null;
-		worker.terminate();
-		for (const [id, call] of calls) {
-			finish(id, call);
-			call.reject(
-				new Error(`Worker function \`${call.name}\` did not return: the worker stopped.`),
-			);
-		}
+		if (host === worker) stopHost(worker, 'the worker stopped');
 	});
 	return worker;
+}
+
+function stopHost(worker: Worker, reason: string): void {
+	host = null;
+	worker.terminate();
+	for (const [id, call] of calls) {
+		finish(id, call);
+		call.reject(new Error(`Worker function \`${call.name}\` did not return: ${reason}.`));
+	}
+}
+
+/**
+ * Dev servers call this when a block's code changes: the next call starts a
+ * new worker, which loads the new code, and calls in flight reject.
+ * @internal
+ */
+export function __restartWorker(): void {
+	if (host) stopHost(host, 'the worker restarted');
 }
 
 /**

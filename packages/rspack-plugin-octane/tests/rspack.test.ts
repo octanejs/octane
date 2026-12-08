@@ -352,6 +352,58 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(existsSync(join(root, 'dist-server/_octane'))).toBe(false);
 	});
 
+	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
+		// The page's call and the worker host each name the block; Rspack keeps the
+		// symlinked path when `resolve.symlinks` is off, and the names must agree.
+		// The page's call returns its message instead of posting it to a worker.
+		write(
+			root,
+			'node_modules/octane/worker-rpc.cjs',
+			'exports.__workerCall = (url, name, args) => [1, url, name, args, -1];\n',
+		);
+		const manifest = join(root, 'node_modules/octane/package.json');
+		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
+		octanePackage.exports['./internal/worker-rpc'] = './worker-rpc.cjs';
+		writeFileSync(manifest, JSON.stringify(octanePackage));
+		write(
+			root,
+			'shared/block.tsrx',
+			'module worker {\n\texport function double(value: number) {\n\t\treturn value * 2;\n\t}\n}\n',
+		);
+		symlinkSync(join(root, 'shared'), join(root, 'src/linked'), 'dir');
+		write(
+			root,
+			'src/page.js',
+			"import { double } from './linked/block.tsrx?octane-worker';\nglobalThis.double = double;\n",
+		);
+		const outputPath = join(root, 'dist-symlinked-block');
+		await compile({
+			context: root,
+			mode: 'production',
+			target: 'web',
+			entry: './src/page.js',
+			// The worker host imports Octane's own TypeScript source.
+			resolve: { symlinks: false, extensionAlias: { '.js': ['.ts', '.js'] } },
+			output: { path: outputPath, filename: 'page.js' },
+			optimization: { minimize: false },
+			plugins: [new OctaneRspackPlugin({ parallel: false, hmr: false })],
+		});
+
+		const page: { double?: (value: number) => unknown } = {};
+		runInNewContext(readFileSync(join(outputPath, 'page.js'), 'utf8'), page);
+		let deliver!: (event: { data: unknown }) => void;
+		const replies: unknown[] = [];
+		runInNewContext(readFileSync(join(outputPath, '_octane/worker.js'), 'utf8'), {
+			self: {
+				addEventListener: (_type: string, listener: typeof deliver) => (deliver = listener),
+				postMessage: (message: unknown) => replies.push(message),
+			},
+		});
+		deliver({ data: page.double!(21) });
+		// [call id, RESOLVED, value]
+		await vi.waitFor(() => expect(replies).toEqual([[1, 0, 42]]));
+	});
+
 	it('types `?server` imports through a generated declaration, warning when two share a file name', async () => {
 		const owner = (name: string) =>
 			`module server {\n\texport async function ${name}(id: string) {\n\t\treturn id;\n\t}\n}\n`;

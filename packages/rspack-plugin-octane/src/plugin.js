@@ -13,12 +13,16 @@ import {
 	createDataProgram,
 	createServerImportTypes,
 	createOctaneCompiler,
+	cleanModuleId,
 	formatDataDiagnostic,
+	moduleBlockRequest,
+	WORKER_HOST_PATH,
 	writeRouteTree,
 } from 'octane/compiler/bundler';
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
+import { workerBlockKey } from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -38,6 +42,7 @@ const finalizeLoaderPath = fileURLToPath(new URL('./finalize-loader.js', import.
 const parallelLoaderPath = fileURLToPath(new URL('./parallel-loader.js', import.meta.url));
 const dataManifestPath = fileURLToPath(new URL('./data-manifest.js', import.meta.url));
 const dataClientPath = fileURLToPath(new URL('./data-client.js', import.meta.url));
+const workerHostPath = fileURLToPath(new URL('./worker-host.js', import.meta.url));
 const dataClientWorkerPath = fileURLToPath(new URL('./data-client-worker.js', import.meta.url));
 const DEFAULT_MAX_WORKERS = 4;
 const OCTANE_RULE = /\.(?:tsrx|tsx|ts|js)$/i;
@@ -725,6 +730,62 @@ export class OctaneRspackPlugin {
 				dependency: { not: 'url' },
 				type: 'javascript/auto',
 				use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
+			});
+		}
+		if (environment === 'client') {
+			// The worker's entry holds every block the page calls, and the page's
+			// graph, built by now, names them. A child compilation, unlike an entry
+			// of this one, gets none of the page's global entries (a dev server's
+			// client) or chunk splitting, which the worker could not load.
+			const workers = new WeakMap();
+			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
+				if (compilation.compiler.isChild()) return;
+				const files = new Set();
+				for (const module of iterable(compilation.modules)) {
+					const resource = module.resource;
+					// The loader keys a block by its real path, which `resource` is
+					// not under `resolve.symlinks: false`.
+					if (typeof resource === 'string' && moduleBlockRequest(resource) === 'worker-url')
+						files.add(realRoot(cleanModuleId(resource)));
+				}
+				if (files.size === 0) return;
+				const blocks = Object.fromEntries(
+					[...files].sort().map((file) => [workerBlockKey(root, file), file]),
+				);
+				// `!!` runs only the host's own loader, which writes the entry from the query.
+				const request = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify(blocks))}`;
+				const child = compilation.createChildCompiler(
+					'octane-worker',
+					{ filename: WORKER_HOST_PATH.slice(1) },
+					[
+						new compiler.webpack.EntryPlugin(compilerRoot, request, {
+							name: 'octane-worker',
+							asyncChunks: false,
+						}),
+					],
+				);
+				const worker = await new Promise((resolve, reject) =>
+					child.compile((error, result) => (error ? reject(error) : resolve(result))),
+				);
+				workers.set(compilation, worker);
+				compilation.errors.push(...worker.errors);
+				compilation.warnings.push(...worker.warnings);
+				addDependencies(compilation.fileDependencies, worker.fileDependencies);
+				addDependencies(compilation.missingDependencies, worker.missingDependencies);
+			});
+			// Assets emitted before the page compilation seals are lost, so the
+			// worker's wait until now.
+			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.hooks.processAssets.tap(
+					{
+						name: PLUGIN_NAME,
+						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
+					},
+					() => {
+						for (const { name, source, info } of workers.get(compilation)?.getAssets() ?? [])
+							compilation.emitAsset(name, source, info);
+					},
+				);
 			});
 		}
 		// The octane/data contract check. `data: false` turns it off; otherwise

@@ -135,9 +135,11 @@ export interface OctaneTransformResult
 	 * module. `client-only-stub`: an export-preserving server stub.
 	 * `runtime-requests`: only runtime requests were rewritten. `data-client`:
 	 * a `*.data.ts` module without the functions serving its contracts.
-	 * `server-stubs`: an `x.tsrx?server` module holding only the exports of the
-	 * file's `module server` block. `none`: the source is unchanged and returned
-	 * only to report watch dependencies.
+	 * `server-stubs` and `worker-stubs`: an `x.tsrx?server` or
+	 * `x.tsrx?octane-worker` module holding only the exports of the file's
+	 * `module server` or `module worker` block. `worker-chunk`: an
+	 * `x.tsrx?octane-worker-chunk` module, the worker block's own code. `none`:
+	 * the source is unchanged and returned only to report watch dependencies.
 	 */
 	kind:
 		| 'compile'
@@ -146,6 +148,8 @@ export interface OctaneTransformResult
 		| 'runtime-requests'
 		| 'data-client'
 		| 'server-stubs'
+		| 'worker-stubs'
+		| 'worker-chunk'
 		| 'none';
 	diagnostics?: readonly CompileDiagnostic[];
 	renderer?: OctaneResolvedRenderer;
@@ -294,6 +298,21 @@ export function cleanModuleId(id: string): string;
 /** Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file (`x.tsrx?server`)? */
 export function isServerExportsRequest(id: string): boolean;
 
+/**
+ * Which part of a `.tsrx`/`.tsx` file `id` requests: the exports of its
+ * `module server` or `module worker` block (`x.tsrx?server`,
+ * `x.tsrx?octane-worker`), the worker block's own code
+ * (`x.tsrx?octane-worker-chunk`), or that code's URL
+ * (`x.tsrx?octane-worker-url`, which the bundler plugin answers). `null` for
+ * the file itself.
+ */
+export function moduleBlockRequest(
+	id: string,
+): 'server' | 'worker' | 'worker-chunk' | 'worker-url' | null;
+
+/** The source of the worker the bundler plugins emit at `WORKER_HOST_PATH`. */
+export const WORKER_HOST_SOURCE: string;
+
 /** The stable module ID embedded in compiler output: root-relative POSIX inside the root. */
 export function canonicalModuleId(id: string, projectRoot?: string): string;
 
@@ -307,6 +326,8 @@ export const HYDRATE_QUERY_PARAM: 'octane-hydrate';
 export const INDEPENDENT_HYDRATION_MANIFEST_FILENAME: 'octane-independent-hydration.json';
 /** Where the build plugins emit an app's data worker; see `sharedOwner` in `octane/data`. */
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
+/** Where the build plugins emit the worker that runs `module worker` blocks. */
+export { WORKER_HOST_PATH } from '../worker-path.js';
 
 /** A diagnostic from the octane/data contract check. */
 export interface DataContractDiagnostic {

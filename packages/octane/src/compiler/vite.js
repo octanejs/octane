@@ -19,6 +19,7 @@ import * as nodePath from 'node:path';
 import * as nodeUrl from 'node:url';
 import { parseModule } from '@tsrx/core';
 import { DATA_WORKER_PATH } from '../data/worker-path.js';
+import { WORKER_HOST_PATH } from '../worker-path.js';
 import { DATA_CLIENT_MODULE, dataClientModule, dataClientWorker } from './data-client.js';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
@@ -35,10 +36,11 @@ import {
 	findNamedReexports,
 	findVoidComponentImports,
 	formatDataDiagnostic,
-	isServerExportsRequest,
+	moduleBlockRequest,
 	packageReachesCommonJs,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
+	WORKER_HOST_SOURCE,
 	writeRouteTree,
 } from './bundler.js';
 import {
@@ -57,6 +59,7 @@ const INDEPENDENT_WIDGETS_META = 'octane:independent-widgets';
 const DATA_MANIFEST_ID = '\0octane:data-manifest';
 const DATA_CLIENT_ID = '\0octane:data-client';
 const DATA_CLIENT_WORKER_ID = '\0octane:data-client-worker';
+const WORKER_HOST_ID = '\0octane:worker-host';
 const DESCRIPTOR_PREFLIGHT_AUTHORITY = Symbol('octane.descriptor-preflight');
 const NODE_MODULES_PATH = /(?:^|[\\/])node_modules(?:[\\/]|$)/;
 
@@ -952,8 +955,58 @@ export function octane(options = {}) {
 	}
 	let hmrEnabled = options.hmr;
 	let resolvedConfig;
-	/** The chunks the data worker loads, whose dynamic imports must not preload through `document`. */
-	const dataWorkerChunks = new Set();
+	/** Each environment's chunks a worker loads, whose dynamic imports must not preload through `document`. */
+	const workerChunks = new Map();
+	const exemptedPreloads = new WeakSet();
+	// Vite's preload helper inserts <link> elements, and a worker has no document.
+	// Only a build that emits a worker gets the hook, because its presence moves
+	// CSS to the end of every preload list.
+	const exemptWorkerChunks = (context) => {
+		const { environment } = context;
+		const preload = (environment?.config ?? resolvedConfig).build.modulePreload;
+		if (!preload || exemptedPreloads.has(preload)) return;
+		exemptedPreloads.add(preload);
+		const resolve = preload.resolveDependencies;
+		preload.resolveDependencies = (file, deps, hook) =>
+			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
+	};
+	/** The environments whose build has emitted the `module worker` host. */
+	const workerHostEnvironments = new Set();
+	/** `x.tsrx?octane-worker-url`: where the worker imports the file's `module worker` block from. */
+	const workerUrlModule = (context, file) => {
+		if (resolvedConfig.command === 'build') {
+			exemptWorkerChunks(context);
+			if (!workerHostEnvironments.has(context.environment)) {
+				workerHostEnvironments.add(context.environment);
+				context.emitFile({
+					type: 'chunk',
+					id: WORKER_HOST_ID,
+					fileName: WORKER_HOST_PATH.slice(1),
+				});
+			}
+			const chunk = context.emitFile({
+				type: 'chunk',
+				id: `${file}?octane-worker-chunk`,
+				name: `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker`,
+				preserveSignature: 'strict',
+			});
+			return `export default import.meta.ROLLUP_FILE_URL_${chunk};\n`;
+		}
+		workerBlocksServed = true;
+		// `&import` makes Vite's dev server transform a `.tsrx` request as JavaScript.
+		const root = `${resolvedConfig.root}/`;
+		const path = file.startsWith(root)
+			? file.slice(root.length)
+			: `@fs/${file.replaceAll('\\', '/').replace(/^\/+/, '')}`;
+		const url = `${resolvedConfig.base}${path}?octane-worker-chunk&import`;
+		return (
+			"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
+			`export default ${JSON.stringify(url)};\n` +
+			"import.meta.hot?.on('octane:worker-change', __restartWorker);\n"
+		);
+	};
+	/** Whether the dev server has served a `module worker` block's URL. */
+	let workerBlocksServed = false;
 	let tsconfigPaths = false;
 	// Whether each installed source package, by root, depends on CommonJS.
 	const commonJsSourceRoots = new Map();
@@ -1341,20 +1394,6 @@ export function octane(options = {}) {
 					// specifier shape for its deferred client-module mocking).
 					extensions: ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json', '.tsrx'],
 				},
-				// Vite's preload helper inserts <link> elements, and a worker has no document.
-				...((options.dataWorker || options.dataClient) && config.build?.modulePreload !== false
-					? {
-							build: {
-								modulePreload: {
-									resolveDependencies: (file, deps, context) =>
-										dataWorkerChunks.has(context.hostId)
-											? []
-											: (config.build?.modulePreload?.resolveDependencies?.(file, deps, context) ??
-												deps),
-								},
-							},
-						}
-					: null),
 			};
 		},
 		configEnvironment(name) {
@@ -1399,18 +1438,43 @@ export function octane(options = {}) {
 				server.watcher.on('add', refresh);
 				server.watcher.on('unlink', refresh);
 			}
+			// Workers keep fixed paths, which import their real entries.
+			const workers = new Map([[WORKER_HOST_PATH, `/@id/__x00__${WORKER_HOST_ID.slice(1)}`]]);
 			const entry = dataWorkerEntry();
-			if (entry === null) return;
-			const url =
-				entry === DATA_CLIENT_WORKER_ID
-					? `/@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
-					: `/@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`;
-			const source = `import ${JSON.stringify(url)};\n`;
+			if (entry !== null) {
+				workers.set(
+					DATA_WORKER_PATH,
+					entry === DATA_CLIENT_WORKER_ID
+						? `/@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
+						: `/@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`,
+				);
+			}
 			server.middlewares.use((request, response, next) => {
-				if (request.url?.split('?')[0] !== DATA_WORKER_PATH) return next();
+				const url = workers.get(request.url?.split('?')[0]);
+				if (url === undefined) return next();
 				response.setHeader('content-type', 'text/javascript');
-				response.end(source);
+				response.end(`import ${JSON.stringify(url)};\n`);
 			});
+		},
+		// The host imports a block's worker code by URL at run time, so that code
+		// has no importer in Vite's graph, and Vite would take an update reaching
+		// it for a dead end and reload the page. It is marked as taking its own
+		// updates instead, so the page's boundaries update as usual, and the worker
+		// restarts, importing the new code on its next call.
+		hotUpdate({ modules }) {
+			if (!workerBlocksServed) return;
+			let restart = false;
+			const seen = new Set();
+			const walk = (node) => {
+				if (seen.has(node)) return;
+				seen.add(node);
+				if (moduleBlockRequest(node.id ?? '') === 'worker-chunk') {
+					node.isSelfAccepting = true;
+					restart = true;
+				} else for (const importer of node.importers) walk(importer);
+			};
+			for (const module of modules) walk(module);
+			if (restart) this.environment.hot.send('octane:worker-change');
 		},
 		configResolved(config) {
 			resolvedConfig = config;
@@ -1473,8 +1537,10 @@ export function octane(options = {}) {
 			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 			const entry = dataWorkerEntry();
 			if (entry !== null && resolvedConfig?.command === 'build' && emitClientReferenceManifest) {
+				exemptWorkerChunks(this);
 				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
 			}
+			workerHostEnvironments.delete(this.environment);
 			if (this.environment === undefined) {
 				cssModuleProofStates.clear();
 				proofWaitGraphs.clear();
@@ -1540,15 +1606,25 @@ export function octane(options = {}) {
 		},
 		generateBundle(_outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
-			if (dataWorkerEntry() !== null) {
-				dataWorkerChunks.clear();
-				const add = (fileName) => {
-					const chunk = bundle[fileName];
-					if (chunk?.type !== 'chunk' || dataWorkerChunks.has(fileName)) return;
-					dataWorkerChunks.add(fileName);
-					chunk.imports.forEach(add);
-				};
-				add(DATA_WORKER_PATH.slice(1));
+			const chunks = new Set();
+			workerChunks.set(this.environment, chunks);
+			const add = (fileName) => {
+				const chunk = bundle[fileName];
+				if (chunk?.type !== 'chunk' || chunks.has(fileName)) return;
+				chunks.add(fileName);
+				chunk.imports.forEach(add);
+				chunk.dynamicImports.forEach(add);
+			};
+			if (dataWorkerEntry() !== null) add(DATA_WORKER_PATH.slice(1));
+			if (workerHostEnvironments.has(this.environment)) {
+				add(WORKER_HOST_PATH.slice(1));
+				for (const chunk of Object.values(bundle)) {
+					if (
+						chunk.type === 'chunk' &&
+						moduleBlockRequest(chunk.facadeModuleId ?? '') === 'worker-chunk'
+					)
+						add(chunk.fileName);
+				}
 			}
 			const clientReferences = clientReferenceManifest(this, bundle);
 			if (Object.keys(clientReferences.references).length > 0) {
@@ -1592,6 +1668,7 @@ export function octane(options = {}) {
 			if (dataClientOption && (source === DATA_CLIENT_MODULE || source === DATA_CLIENT_ID))
 				return DATA_CLIENT_ID;
 			if (dataClientOption && source === DATA_CLIENT_WORKER_ID) return DATA_CLIENT_WORKER_ID;
+			if (source === WORKER_HOST_ID) return WORKER_HOST_ID;
 			if (source === DATA_MANIFEST_MODULE && dataProgram !== null) {
 				manifestResolved = true;
 				return DATA_MANIFEST_ID;
@@ -1658,6 +1735,8 @@ export function octane(options = {}) {
 		load(id) {
 			if (id === DATA_CLIENT_ID) return dataClientModule(dataClientFile());
 			if (id === DATA_CLIENT_WORKER_ID) return dataClientWorker(dataClientFile());
+			if (id === WORKER_HOST_ID) return WORKER_HOST_SOURCE;
+			if (moduleBlockRequest(id) === 'worker-url') return workerUrlModule(this, cleanModuleId(id));
 			if (id !== DATA_MANIFEST_ID) return null;
 			const { code, files } = dataProgram.manifest();
 			for (const file of files) this.addWatchFile(file);
@@ -1681,9 +1760,11 @@ export function octane(options = {}) {
 					? forceSsr
 					: transformOptions?.ssr === true || this.environment?.config?.consumer === 'server';
 			const environment = server ? 'server' : 'client';
-			// `x.tsrx?server` holds only the block's exports, so none of the
-			// component preflight below applies.
-			if (isServerExportsRequest(id)) {
+			// `x.tsrx?server` and the worker's requests hold only a block, so none
+			// of the component preflight below applies.
+			const blockRequest = moduleBlockRequest(id);
+			if (blockRequest === 'worker-url') return null;
+			if (blockRequest !== null) {
 				const result = compiler.transform(code, id, { environment });
 				return { code: result.code, map: result.map };
 			}

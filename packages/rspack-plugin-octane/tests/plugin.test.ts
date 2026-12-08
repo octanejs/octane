@@ -45,6 +45,7 @@ function createCompiler(target: unknown = 'node') {
 		},
 		hooks: {
 			afterResolvers: hook(),
+			finishMake: { tapPromise: vi.fn() },
 			invalid: hook(),
 			watchRun: hook(),
 			thisCompilation: hook(),

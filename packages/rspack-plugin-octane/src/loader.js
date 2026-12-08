@@ -5,7 +5,7 @@ import {
 	canonicalModuleId,
 	cleanModuleId,
 	createOctaneCompiler,
-	isServerExportsRequest,
+	moduleBlockRequest,
 } from 'octane/compiler/bundler';
 import { resolveRendererForFile } from 'octane/compiler/renderers';
 import {
@@ -21,6 +21,7 @@ import {
 } from './shared.js';
 import { loadDescriptorChildrenImports } from './descriptor-children.js';
 import { textTypeFactsForLoader } from './text-types.js';
+import { workerBlockKey, workerUrlModule } from './worker-host.js';
 import {
 	clearVoidComponentBuildInfo,
 	finishVoidComponents,
@@ -153,11 +154,17 @@ export default function octaneLoader(source, inputSourceMap) {
 		});
 		const id = realModuleId(this.resource ?? this.resourcePath);
 		const authoredSource = String(source);
-		// `x.tsrx?server` holds only the block's exports, so none of the
-		// component preparation below applies.
-		const serverExports = isServerExportsRequest(id);
+		const blockRequest = moduleBlockRequest(id);
+		if (blockRequest === 'worker-url') {
+			const key = workerBlockKey(root, cleanModuleId(id));
+			this.callback(null, workerUrlModule(key, environment === 'client' && this.hot === true));
+			return;
+		}
+		// `x.tsrx?server` and the worker's requests hold only a block, so none of
+		// the component preparation below applies.
+		const blockOnly = blockRequest !== null;
 		const textTypeCandidate =
-			!serverExports &&
+			!blockOnly &&
 			options.textTypes !== undefined &&
 			this.mode === 'production' &&
 			!dev &&
@@ -196,14 +203,14 @@ export default function octaneLoader(source, inputSourceMap) {
 			this._compiler?.watchMode !== true &&
 			this._compiler?.options?.watch !== true;
 		const cssModuleConstants =
-			!serverExports && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
+			!blockOnly && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
 				? prepareCssModuleConstants(this, compiler, authoredSource, id, {
 						environment,
 						hmr,
 						dev,
 					})
 				: null;
-		const voidComponents = serverExports
+		const voidComponents = blockOnly
 			? null
 			: prepareVoidComponents(this, authoredSource, id, {
 					environment,
@@ -270,7 +277,7 @@ export default function octaneLoader(source, inputSourceMap) {
 				? compiler.clientReferenceForFile(id)
 				: null;
 		const needsServerImports =
-			!serverExports &&
+			!blockOnly &&
 			environment === 'server' &&
 			currentReference === null &&
 			typeof this.getResolve === 'function';
@@ -278,7 +285,7 @@ export default function octaneLoader(source, inputSourceMap) {
 			? compiler.findServerImportRequests(authoredSource, id)
 			: [];
 		const mayUseDescriptorImports =
-			!serverExports &&
+			!blockOnly &&
 			typeof this.getResolve === 'function' &&
 			(environment !== 'server' || currentReference === null) &&
 			/\.(?:tsrx|tsx)$/.test(cleanModuleId(id)) &&
