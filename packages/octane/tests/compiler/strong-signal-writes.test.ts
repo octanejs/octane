@@ -160,7 +160,7 @@ describe('Strong signal writes', () => {
 		],
 		[
 			'a set method on a value without a $ name',
-			`const cache = new Map();\nexport function A(props) @{ cache.set(props.id, props.n); useEffect(() => { cache.set(props.id, props.n); }); ${show} }`,
+			`export function A(props) @{ const cache = new Map(); cache.set(props.id, props.n); useEffect(() => { cache.set(props.id, props.n); }); ${show} }`,
 		],
 	])('accepts a write from %s', (_, body) => {
 		expect(codes(body)).toEqual([]);

@@ -69,10 +69,13 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `load(id).then(setData)` in an effect | an `ignore` flag or `AbortController` released in cleanup, or `use()` (`effect-fetch`) | `OCTANE_STRONG_EFFECT_DATA_FETCH` |
 | `useReducer((x) => x + 1, 0)` force update | `useSyncExternalStore(store.subscribe, store.get, store.get)` (`force-update`) | `OCTANE_STRONG_WRITE_ONLY_STATE` |
 | `dangerouslySetInnerHTML={{ __html: html }}` | `dangerouslySetInnerHTML={trustHTML(sanitize(html))}` (`trusted-html`) | `OCTANE_STRONG_UNTRUSTED_HTML` |
+| `import { useState } from 'react'` in an Octane template | `import { useState } from 'octane'` (`wrong-renderer-hook`) | `OCTANE_STRONG_WRONG_RENDERER_HOOK` |
+| `try { return <Panel />; } catch (e) { ... }` | `@try { <Panel /> } @catch (error) { ... }` or `<ErrorBoundary>` (`try-error-boundary`) | `OCTANE_STRONG_TRY_JSX` |
 
 The id in parentheses is the `recipe` argument for `octane_strong_explain`.
-Strong mode preserves explicit `useMemo` and `useCallback` dependencies,
-infers omitted dependencies, and accepts `null` for every render.
+Strong mode preserves valid explicit `useMemo` and `useCallback` dependencies,
+infers omitted dependencies, rejects explicit `useMemo` arrays that omit a
+captured value, and accepts `null` for every render.
 Omit effect dependency arrays: they are inferred, and a conflicting explicit
 array is an error (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES` is only a hint when
 the array is equivalent).

@@ -2367,6 +2367,66 @@ function equivalentStrongDependencies(authored, callback, inferred, analysis) {
 	return actualSet.size === new Set(expected).size && expected.every((key) => actualSet.has(key));
 }
 
+function dependencyAncestorKeys(expression, analysis) {
+	const keys = [];
+	let current = unwrapValue(expression);
+	while (current != null) {
+		if (current.type === 'ChainExpression') {
+			current = unwrapValue(current.expression);
+			continue;
+		}
+		const key = dependencyExpressionKey(current, analysis);
+		if (key !== null) keys.push(key);
+		if (current.type === 'MemberExpression') {
+			current = unwrapValue(current.object);
+		} else {
+			break;
+		}
+	}
+	return keys;
+}
+
+function formatDependencyNode(expression) {
+	const node = unwrapValue(expression);
+	if (node?.type === 'Identifier') return node.name;
+	if (node?.type === 'ChainExpression') return formatDependencyNode(node.expression);
+	if (node?.type === 'MemberExpression') {
+		const object = formatDependencyNode(node.object);
+		if (object === null) return null;
+		const optional = node.optional ? '?.' : '';
+		if (!node.computed && node.property?.type === 'Identifier') {
+			return `${object}${optional || '.'}${node.property.name}`;
+		}
+		const prop = unwrapValue(node.property);
+		if (prop?.type === 'Literal' && ['string', 'number'].includes(typeof prop.value)) {
+			return `${object}${optional}[${JSON.stringify(prop.value)}]`;
+		}
+	}
+	return null;
+}
+
+function missingExplicitDependencies(authored, inferred, analysis) {
+	if (authored?.type !== 'ArrayExpression' || inferred === null || inferred.length === 0) {
+		return [];
+	}
+	const authoredKeys = new Set();
+	for (const element of authored.elements) {
+		if (element == null) continue;
+		if (element.type === 'SpreadElement') return [];
+		const key = dependencyExpressionKey(element, analysis);
+		if (key !== null) authoredKeys.add(key);
+	}
+	const missing = [];
+	for (const dependency of inferred) {
+		const ancestors = dependencyAncestorKeys(dependency.node, analysis);
+		if (ancestors.length === 0) continue;
+		if (!ancestors.some((key) => authoredKeys.has(key))) {
+			missing.push(formatDependencyNode(dependency.node) ?? dependency.binding?.name ?? 'value');
+		}
+	}
+	return [...new Set(missing)];
+}
+
 /**
  * Read-only policy records for authored built-in hooks in an enabled Strong
  * module. The caller owns module opt-in, diagnostic locations, and severity.
@@ -2391,9 +2451,31 @@ export function analyzeStrongHookPolicies(ast, options = {}) {
 	for (const { call, scope } of analysis.calls) {
 		const name = callNames.get(call);
 		const config = DEPENDENCY_HOOKS.get(name);
-		// Authored memo hooks own their dependencies; effect policies do not apply to them.
-		if (config === undefined || name === 'useMemo' || name === 'useCallback') continue;
+		// Authored `useCallback` owns its dependencies; `useMemo` checks explicit arrays for missing captures.
+		if (config === undefined || name === 'useCallback') continue;
 		const argument = call.arguments[config.deps];
+		if (name === 'useMemo') {
+			if (argument === undefined || isUnshadowedUndefined(argument, scope)) continue;
+			const authored = unwrapValue(argument);
+			if (authored?.type !== 'ArrayExpression') continue;
+			markInvariants();
+			const callback = unwrapValue(call.arguments[config.callback]);
+			const missing = missingExplicitDependencies(
+				authored,
+				inferredDependencies(callback),
+				analysis,
+			);
+			if (missing.length > 0) {
+				const list = missing.map((item) => `\`${item}\``).join(', ');
+				diagnostics.push({
+					code: 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES',
+					node: argument,
+					severity: 'error',
+					message: `Strong mode does not allow omitting captured values from an explicit \`useMemo\` dependency list (missing ${list}). Add the missing dependencies, or omit the dependency array so the compiler infers them.`,
+				});
+			}
+			continue;
+		}
 		if (argument === undefined || isUnshadowedUndefined(argument, scope)) {
 			// Inference would run this hook on every render, which is the
 			// untracked form Strong rejects when authored as `null`.
