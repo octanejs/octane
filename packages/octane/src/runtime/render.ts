@@ -437,6 +437,7 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			memos: null,
 			texts: null,
 			rehides: null,
+			origins: null,
 			aborted: false,
 			rootRequest: false,
 		};
