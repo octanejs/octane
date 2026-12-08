@@ -2140,10 +2140,32 @@ function validateHostTemplates(ast, state, validation, isAuthored) {
 	visit(ast);
 }
 
+// A module block is top-level, so it belongs to the renderer that owns the
+// file: a region of another renderer's file never selects one.
+function validateModuleBlocks(ast, state, validation, isSelected) {
+	const forbidden = validation.forbiddenModuleBlocks;
+	if (forbidden === undefined) return;
+	for (const node of ast.body ?? []) {
+		if (node.type !== 'TSModuleDeclaration' || node.declare === true || node.kind !== 'module') {
+			continue;
+		}
+		const kind = node.id?.name ?? node.id?.value;
+		if (forbidden.includes(kind) && isSelected(node)) {
+			throw universalError(
+				'OCTANE_RENDERER_VALIDATION',
+				state.filename,
+				node,
+				`renderer ${JSON.stringify(state.renderer.id)} forbids \`module ${kind}\` blocks.`,
+			);
+		}
+	}
+}
+
 function validateRendererSource(ast, state) {
 	const validation = state.renderer.validation;
 	if (validation === undefined) return;
 	const isAuthored = () => true;
+	validateModuleBlocks(ast, state, validation, isAuthored);
 	const needsLexicalAnalysis =
 		(validation.forbiddenImports?.length ?? 0) > 0 ||
 		(validation.forbiddenGlobals?.length ?? 0) > 0;
@@ -2203,6 +2225,7 @@ function validateRendererSourceRanges(ast, state, ranges, exclusions = []) {
 		sourceRangeIndexContains(selected, node) &&
 		(excluded === undefined || !sourceRangeIndexContains(excluded, node));
 	const isAuthored = (node) => isSelected(node) && !staticModuleSources.has(node);
+	validateModuleBlocks(ast, state, validation, isSelected);
 	const needsLexicalAnalysis =
 		(validation.forbiddenImports?.length ?? 0) > 0 ||
 		(validation.forbiddenGlobals?.length ?? 0) > 0;

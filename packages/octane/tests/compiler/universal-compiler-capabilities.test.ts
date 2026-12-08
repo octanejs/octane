@@ -1,7 +1,13 @@
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { decodeMappings } from '../_source-map.js';
-import { lynxMainThreadRenderer, lynxRenderer } from '../../../lynx/src/config.js';
+import {
+	lynxMainThreadRenderer,
+	lynxRenderer,
+	lynxRenderers,
+	lynxRspeedyMainThreadRenderers,
+} from '../../../lynx/src/config.js';
+import { createOctaneCompiler } from '../../src/compiler/bundler.js';
 import { compile } from '../../src/compiler/compile.js';
 
 const { parseModule } = createRequire(import.meta.url)('@tsrx/core') as {
@@ -33,6 +39,14 @@ const extendedThreeComponent = `
 			<Disposable args={[item.id, version]} />
 		}
 	}
+`;
+
+const moduleBlockSource = (kind: string) => `
+	module ${kind} {
+		export function load() { return 1; }
+	}
+	import { load } from '${kind}';
+	export function Scene() @{ <view bindtap={() => load()} /> }
 `;
 
 function compiledUniversalForArguments(source: string, options: Record<string, any> = {}): any[] {
@@ -293,6 +307,35 @@ describe('universal compiler renderer capabilities', () => {
 			{ renderer: resolvedLynxRenderer, hmr: false },
 		).code;
 		expect(componentOwned).toContain('"type": "raw-text"');
+	});
+
+	// Lynx has no web Worker and no server RPC transport.
+	it.each([
+		['background', lynxRenderers, '/project/src/Scene.lynx.tsrx'],
+		['main-thread', lynxRspeedyMainThreadRenderers, '/project/src/Scene.tsrx'],
+	])('rejects module blocks with the Lynx %s renderer preset', (_, renderers, id) => {
+		const compiler = createOctaneCompiler({ root: '/project', hmr: false, renderers });
+		for (const kind of ['server', 'worker']) {
+			expect(() => compiler.transform(moduleBlockSource(kind), id)).toThrow(
+				expect.objectContaining({
+					code: 'OCTANE_RENDERER_VALIDATION',
+					message: expect.stringContaining(`renderer "lynx" forbids \`module ${kind}\``),
+				}),
+			);
+		}
+	});
+
+	it('keeps module blocks on a universal renderer that does not forbid them', () => {
+		for (const kind of ['server', 'worker']) {
+			const { code } = compile(moduleBlockSource(kind), '/src/Scene.object.tsrx', {
+				renderer: baseRenderer,
+				hmr: false,
+			});
+			const sources = parseModule(code, '/dist/Scene.object.js')
+				.body.filter((statement) => statement.type === 'ImportDeclaration')
+				.map((statement) => statement.source.value);
+			expect(sources).toContain(`octane/internal/${kind}-rpc`);
+		}
 	});
 
 	it('lowers Activity only for renderers that advertise visibility', () => {

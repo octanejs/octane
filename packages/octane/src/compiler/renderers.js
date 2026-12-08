@@ -32,6 +32,7 @@ const VALIDATION_KEYS = new Set([
 	'allowedTags',
 	'forbiddenGlobals',
 	'forbiddenImports',
+	'forbiddenModuleBlocks',
 	'forbiddenRuntimeImports',
 	'hostProps',
 	'textHosts',
@@ -113,6 +114,13 @@ function validateGlobalName(value, path) {
 	return value;
 }
 
+function validateModuleBlockKind(value, path) {
+	if (value !== 'server' && value !== 'worker') {
+		throw configError(`${path} must be "server" or "worker".`);
+	}
+	return value;
+}
+
 function validateHostPropPattern(value, path) {
 	if (typeof value !== 'string' || !HOST_PROP_PATTERN.test(value)) {
 		throw configError(
@@ -185,6 +193,13 @@ function normalizeValidation(value, path) {
 			value.forbiddenImports,
 			`${path}.forbiddenImports`,
 			validateModuleId,
+		);
+	}
+	if (value.forbiddenModuleBlocks !== undefined) {
+		validation.forbiddenModuleBlocks = normalizeValidationList(
+			value.forbiddenModuleBlocks,
+			`${path}.forbiddenModuleBlocks`,
+			validateModuleBlockKind,
 		);
 	}
 	if (value.forbiddenRuntimeImports !== undefined) {
