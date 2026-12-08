@@ -312,6 +312,38 @@ describe('interruptible transitions', () => {
 		expect(text('origin-urgent')).toBe('typed');
 	});
 
+	it('restarts a preempted transition in the order its origins rendered', async () => {
+		let controls!: MultiOriginControls;
+		let preempted = false;
+		const commits: string[] = [];
+		const text = (id: string) => container.querySelector(`#${id}`)!.textContent;
+
+		const { container } = mount(MultiOriginTransitionApp, {
+			count: 16,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onCommit: (id, query) => commits.push(`${id}:${query}`),
+			onRowRender: (_id, label) => {
+				if (!preempted && label === 'next') {
+					preempted = true;
+					postTask(() => controls.setUrgent('typed'));
+				}
+			},
+		});
+
+		controls.startQuery('next');
+		await waitFor(() => preempted && text('origin-status') === 'idle');
+
+		expect(preempted).toBe(true);
+		// The labels rendered before the panel that yielded, so their effects run first,
+		// in tree order, as in a transition nothing interrupted.
+		expect(commits.filter((commit) => commit.endsWith(':next'))).toEqual([
+			'0:next',
+			'1:next',
+			'-1:next',
+		]);
+	});
+
 	it('commits every component a paused transition updated when flushSync drains it', async () => {
 		let controls!: MultiOriginControls;
 		let preempted = false;

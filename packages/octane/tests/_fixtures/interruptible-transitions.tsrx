@@ -1721,9 +1721,12 @@ export interface MultiOriginControls {
 
 type RegisterOrigin = (id: number, setQuery: (query: string) => void) => void;
 
-function OriginLabel(props: { id: number; register: RegisterOrigin }) @{
+type OriginCommit = ((id: number, query: string) => void) | undefined;
+
+function OriginLabel(props: { id: number; register: RegisterOrigin; onCommit?: OriginCommit }) @{
 	const [query, setQuery] = useState('init');
 	props.register(props.id, setQuery);
+	useLayoutEffect(() => props.onCommit?.(props.id, query), [query]);
 	<output id={`origin-label-${props.id}`}>{query as string}</output>
 }
 
@@ -1732,9 +1735,11 @@ function OriginPanel(props: {
 	workMs: number;
 	register: RegisterOrigin;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onCommit?: OriginCommit;
 }) @{
 	const [query, setQuery] = useState('init');
 	props.register(-1, setQuery);
+	useLayoutEffect(() => props.onCommit?.(-1, query), [query]);
 	<ul id="origin-rows">
 		@for (const id of Array.from({ length: props.count }, (_, i) => i); key id) {
 			<SlowRow id={id} label={query} workMs={props.workMs} onRender={props.onRowRender} />
@@ -1763,6 +1768,7 @@ export function MultiOriginTransitionApp(props: {
 	workMs: number;
 	expose: (controls: MultiOriginControls) => void;
 	onRowRender?: ((id: number, label: string) => void) | undefined;
+	onCommit?: OriginCommit;
 }) @{
 	const setters = useRef(new Map<number, (query: string) => void>()).current;
 	const register = useRef<RegisterOrigin>((id, setQuery) => {
@@ -1782,13 +1788,14 @@ export function MultiOriginTransitionApp(props: {
 	<section>
 		<OriginPendingStatus expose={(start) => (handles.start = start)} />
 		<OriginUrgentPeer expose={(setUrgent) => (handles.urgent = setUrgent)} />
-		<OriginLabel id={0} register={register} />
-		<OriginLabel id={1} register={register} />
+		<OriginLabel id={0} register={register} onCommit={props.onCommit} />
+		<OriginLabel id={1} register={register} onCommit={props.onCommit} />
 		<OriginPanel
 			count={props.count}
 			workMs={props.workMs}
 			register={register}
 			onRowRender={props.onRowRender}
+			onCommit={props.onCommit}
 		/>
 	</section>
 }

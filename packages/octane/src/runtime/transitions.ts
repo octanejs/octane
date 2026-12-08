@@ -1673,7 +1673,9 @@ export function finishTransitionSlice(
  * renderDroppedTransaction's filter), then the paused origin as the slice saw
  * it. The drain clears QUEUE once it parks (deferUnreadQueueToTask), and a
  * parked transaction can outlive several drains, gaining origins in each, so
- * the list lives on the transaction.
+ * the map lives on the transaction. A block recorded again keeps its first
+ * place, so the restart renders in the original order, and takes its latest
+ * render's priority.
  *
  * Flags are the drain-time priority: 2 urgent, 1 deferred. A drained origin
  * that has rendered since holds it in currentRenderMode; one a boundary renders
@@ -1688,25 +1690,23 @@ function noteParkedOrigins(
 	pausedOrigin: Block,
 	pausedDeferred: boolean,
 ): void {
-	const origins = (transaction.origins ??= []);
+	const origins = (transaction.origins ??= new Map());
 	for (let k = 0; k < queueIndex; k++) {
 		const block = QUEUE[k];
 		if (block.drainStamp !== DRAIN_ID || block.idState.renderOwner !== owner) continue;
 		const drained = block.pendingMode !== null;
 		const urgent = (drained ? block.pendingMode : block.currentRenderMode) === 'urgent';
 		const deferred = drained ? block.pendingDeferred : block.currentRenderDeferred;
-		origins.push(block, (urgent ? 2 : 0) | (deferred ? 1 : 0));
+		origins.set(block, (urgent ? 2 : 0) | (deferred ? 1 : 0));
 	}
-	origins.push(pausedOrigin, pausedDeferred ? 1 : 0);
+	origins.set(pausedOrigin, pausedDeferred ? 1 : 0);
 }
 
 /**
  * Re-queue the origins a rolled-back parked transaction rendered: the rollback
  * keeps their hook updates queued (engine.ts rollbackRootRender) but discards
- * the renders that applied them. A pending block is already queued, which also
- * skips duplicates and an origin requeuePausedOrigin queued, without a scan.
- * A block that rendered again in a later drain of the same parked transaction
- * is recorded again, so walk newest first: its latest render's priority wins.
+ * the renders that applied them. A pending block is already queued, so it is
+ * skipped without a scan.
  */
 function requeueParkedOrigins(
 	transaction: RootRenderTransaction,
@@ -1716,10 +1716,8 @@ function requeueParkedOrigins(
 	const origins = transaction.origins;
 	if (origins === null) return;
 	transaction.origins = null;
-	for (let k = origins.length - 2; k >= 0; k -= 2) {
-		const block = origins[k] as Block;
+	for (const [block, flags] of origins) {
 		if (block.disposed || block.pending || block.idState.renderOwner !== owner) continue;
-		const flags = origins[k + 1] as number;
 		if ((flags & 2) !== 0) scheduleRender(block);
 		else queuePausedBlock(block, (flags & 1) !== 0, intoActiveDrain, true);
 	}
@@ -1763,9 +1761,9 @@ function abortPausedEntry(
 	rollbackPausedTx(owner, tx, true);
 	discardSliceTasks(paused.work, 0, false);
 	if (requeue && !owner.disposed) {
-		// The paused origin first, so its own priority and reveal stand.
-		requeuePausedOrigin(paused, intoActiveDrain);
+		// In render order; the paused origin's latest record carries its slice's priority.
 		requeueParkedOrigins(tx, owner, intoActiveDrain);
+		requeuePausedOrigin(paused, intoActiveDrain);
 		// The rollback restored the root's previous props: render its latest request again.
 		if (tx.rootRequest) retryRootRequest(owner, owner.generation);
 	}
