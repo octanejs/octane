@@ -11017,20 +11017,13 @@ function validateModuleBlockIsolation(ast, kind, declaration, filename) {
 	}
 }
 
-function assertModuleBlocksAreTopLevel(ast, filename) {
-	const topLevel = new Set(ast.body);
+/** Call `visit` on every AST node under `root`, once each, in source order. */
+function forEachAstNode(root, visit) {
 	const seen = new WeakSet();
 	function walk(node) {
 		if (node === null || typeof node !== 'object' || seen.has(node)) return;
 		seen.add(node);
-		if (isModuleBlockDeclaration(node) && !topLevel.has(node)) {
-			const kind = identifierName(node.id);
-			throw moduleBlockError(
-				kind,
-				'DECLARATION',
-				`\`module ${kind ?? '<unknown>'}\` can only be declared at module level (${filename}).`,
-			);
-		}
+		if (typeof node.type === 'string') visit(node);
 		for (const [key, value] of Object.entries(node)) {
 			if (AST_WALK_SKIP_KEYS.has(key)) continue;
 			if (Array.isArray(value)) {
@@ -11040,7 +11033,21 @@ function assertModuleBlocksAreTopLevel(ast, filename) {
 			}
 		}
 	}
-	walk(ast);
+	walk(root);
+}
+
+function assertModuleBlocksAreTopLevel(ast, filename) {
+	const topLevel = new Set(ast.body);
+	forEachAstNode(ast, (node) => {
+		if (isModuleBlockDeclaration(node) && !topLevel.has(node)) {
+			const kind = identifierName(node.id);
+			throw moduleBlockError(
+				kind,
+				'DECLARATION',
+				`\`module ${kind ?? '<unknown>'}\` can only be declared at module level (${filename}).`,
+			);
+		}
+	});
 }
 
 /**
@@ -11109,7 +11116,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 
 	const statements = declaration.body?.body || [];
 	validateModuleBlockIsolation(ast, kind, declaration, filename);
-	if (kind === 'worker') assertWorkerBlockImports(statements, filename);
+	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
 	const functionBindings = collectServerFunctionBindings(statements);
 	/** @type {Map<string, string>} exported name -> local name */
 	const exports = new Map();
@@ -11219,15 +11226,23 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
  * A worker has no document, and the renderer needs one, so a worker block
  * imports from Octane only `octane/worker`.
  */
-function assertWorkerBlockImports(statements, filename) {
-	for (const statement of statements) {
-		if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') continue;
-		const source = statement.source.value;
+function assertWorkerBlockImports(declaration, filename) {
+	forEachAstNode(declaration.body, (node) => {
+		let source = null;
 		if (
+			node.type === 'ImportDeclaration' &&
+			node.importKind !== 'type' &&
+			(node.specifiers.length === 0 ||
+				node.specifiers.some((specifier) => specifier.importKind !== 'type'))
+		) {
+			source = node.source.value;
+		} else if (node.type === 'ImportExpression' && node.source.type === 'Literal') {
+			source = node.source.value;
+		}
+		if (
+			typeof source === 'string' &&
 			(source === 'octane' || source.startsWith('octane/')) &&
-			source !== 'octane/worker' &&
-			(statement.specifiers.length === 0 ||
-				statement.specifiers.some((specifier) => specifier.importKind !== 'type'))
+			source !== 'octane/worker'
 		) {
 			throw moduleBlockError(
 				'worker',
@@ -11235,7 +11250,7 @@ function assertWorkerBlockImports(statements, filename) {
 				`\`module worker\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
 			);
 		}
-	}
+	});
 }
 
 /**
@@ -11430,6 +11445,11 @@ function emitModuleBlockServerNodes(info, ctx) {
 	if (info === null) return [];
 	const { kind } = info;
 	const namespaceName = `_$_${kind}_$_`;
+	// A server block's name is bound to its exports, as a TypeScript namespace's
+	// name is. A worker block runs as a plain module in the worker, where its
+	// name is unbound, so here its exports collect under a compiler name, which
+	// leaves `worker` to the block as it is in the worker.
+	const container = kind === 'server' ? 'server' : '_$_exports_$_';
 	const origin = info.declaration?.loc ? info.declaration : ctx._moduleOrigin;
 	const imports = [];
 	const namespaceBody = [];
@@ -11478,7 +11498,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 	}
 
 	const blockStatements = [
-		inheritOriginLoc(b.const(kind, b.object([])), origin),
+		inheritOriginLoc(b.const(container, b.object([])), origin),
 		...importLocals,
 		...namespaceBody,
 	];
@@ -11507,7 +11527,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 				b.stmt(
 					b.assignment(
 						'=',
-						b.member(b.id(kind), b.literal(exported, JSON.stringify(exported)), true),
+						b.member(b.id(container), b.literal(exported, JSON.stringify(exported)), true),
 						value,
 					),
 				),
@@ -11515,7 +11535,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 			),
 		);
 	}
-	blockStatements.push(inheritOriginLoc(b.return(b.id(kind)), origin));
+	blockStatements.push(inheritOriginLoc(b.return(b.id(container)), origin));
 	const namespace = inheritOriginLoc(
 		b.export(b.const(namespaceName, b.call(b.arrow([], b.block(blockStatements))))),
 		origin,

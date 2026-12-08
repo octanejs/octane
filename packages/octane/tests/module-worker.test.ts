@@ -18,8 +18,10 @@ module worker {
 	import type { OctaneNode } from 'octane';
 	import { double } from './math.ts';
 
+	// The block's own \`worker\`, as it is in the worker.
+	const worker = { factor: 1 };
 	function sum(values: number[]) {
-		return values.reduce((total, value) => total + double(value), 0);
+		return values.reduce((total, value) => total + double(value) * worker.factor, 0);
 	}
 	export function summarize(values: number[]) {
 		values.sort((a, b) => a - b);

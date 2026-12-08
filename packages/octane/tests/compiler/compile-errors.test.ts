@@ -1500,6 +1500,10 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 			'OCTANE_WORKER_MODULE_IMPORT',
 			`module worker { import { useState } from 'octane'; export function hook() { return useState; } }`,
 		],
+		[
+			'OCTANE_WORKER_MODULE_IMPORT',
+			`module worker { export function load() { return import('octane/server'); } }`,
+		],
 		['OCTANE_WORKER_MODULE_EXPORT', 'module worker { export default function sum() {} }'],
 		[
 			'OCTANE_SERVER_CALL_CONTEXT',
