@@ -291,7 +291,9 @@ async function abort({ busyMs = 1_000, abortAfterMs = 50 } = {}) {
 			abortToReplyMs: round3(performance.now() - requested),
 			stopped: result.value.aborted,
 		};
-		// What polling costs a tight loop: iterations in 200 ms, polling every N.
+		// What polling costs a tight loop: iterations in 200 ms with the flag
+		// checked every N, against the same loop with no flag. The loop also
+		// reads the clock every N, so each ratio needs a baseline with the same N.
 		const unset = new Int32Array(new SharedArrayBuffer(4));
 		const spin = async (flag, every) =>
 			(await client.call('busy', [200, flag, every])).value.iterations;
@@ -299,9 +301,8 @@ async function abort({ busyMs = 1_000, abortAfterMs = 50 } = {}) {
 		const ratios10k = [];
 		const ratios100 = [];
 		for (let round = 0; round < 3; round++) {
-			const base = await spin(null, 10_000);
-			ratios10k.push((await spin(unset, 10_000)) / base);
-			ratios100.push((await spin(unset, 100)) / base);
+			ratios10k.push((await spin(unset, 10_000)) / (await spin(null, 10_000)));
+			ratios100.push((await spin(unset, 100)) / (await spin(null, 100)));
 		}
 		out.pollThroughput = {
 			every10kVsNone: round3(median(ratios10k)),

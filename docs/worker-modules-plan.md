@@ -123,12 +123,12 @@ parallel `use()` starts together.
 
 A 1 s loop that never yields was aborted 50 ms in.
 
-| Abort by                                    | Chromium                    | WebKit                      |
-| ------------------------------------------- | --------------------------- | --------------------------- |
-| Message                                     | 949 ms: the loop never saw it | 949 ms: the loop never saw it |
-| Shared `Int32Array` flag polled by the loop | 0.08 ms                     | 0.12 ms                     |
-| Loop speed when polling every 10,000 iterations | 1.00×                   | 1.00×                       |
-| Loop speed when polling every 100 iterations    | 0.89×                   | 1.00×                       |
+| Abort by                                                         | Chromium                      | WebKit                        |
+| ---------------------------------------------------------------- | ----------------------------- | ----------------------------- |
+| Message                                                          | 949 ms: the loop never saw it | 949 ms: the loop never saw it |
+| Shared `Int32Array` flag polled by the loop                      | 0.08 ms                       | 0.12 ms                       |
+| Loop speed when polling every 10,000 iterations, against no flag | 1.00×                         | 1.00×                         |
+| Loop speed when polling every 100 iterations, against no flag    | 0.98×                         | 1.00×                         |
 
 `SharedArrayBuffer` exists only in a cross-origin isolated page in both
 engines, and both have `Atomics.waitAsync`. An abort message reaches the worker
