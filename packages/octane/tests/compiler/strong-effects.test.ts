@@ -561,10 +561,20 @@ export function App(props) @{
 });
 
 describe('Strong prop state intent', () => {
+	const reset = 'useLinkedState(item.id, () => item.title)';
 	it.each([
-		[PROPS, 'const [title, setTitle] = useState(item.title);'],
-		[UPDATE, 'const [title, setTitle] = useState(""); useEffect(() => setTitle(item.title));'],
-	])('shows a working identity-keyed draft in %s', (code, setup) => {
+		[PROPS, 'const [title, setTitle] = useState(item.title);', reset],
+		[
+			UPDATE,
+			'const [title, setTitle] = useState(""); useEffect(() => setTitle(item.title));',
+			reset,
+		],
+		[
+			'OCTANE_STRONG_RENDER_STATE_UPDATE',
+			'const [title, setTitle] = useState(""); if (!title) setTitle(item.title);',
+			'useLinkedState<typeof item, string>(item, (next, previous) => previous && previous.source.id === next.id ? previous.value : next.title)',
+		],
+	])('shows a working identity-keyed draft in %s', (code, setup, example) => {
 		const file = 'Editor.tsrx';
 		const options = { strong: true };
 		const editor = (body: string) =>
@@ -574,7 +584,6 @@ describe('Strong prop state intent', () => {
 				'<input value={title} onInput={e => setTitle(e.currentTarget.value)} />',
 			);
 		const source = editor(setup);
-		const example = 'useLinkedState(item.id, () => item.title)';
 		const diagnostic = expect.objectContaining({ code, message: expect.stringContaining(example) });
 		expect(() => compile(source, file, options)).toThrow(example);
 		expect(collectDiagnostics(source, file, options).diagnostics).toContainEqual(diagnostic);
