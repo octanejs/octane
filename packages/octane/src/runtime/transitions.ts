@@ -1236,7 +1236,13 @@ export function markDiscreteMicrotask(): void {
 	}
 }
 
-function queuePausedBlock(block: Block, deferred: boolean, intoActiveDrain: boolean): void {
+/** `unqueued`: the caller knows the block is in neither queue, so the scan is skipped. */
+function queuePausedBlock(
+	block: Block,
+	deferred: boolean,
+	intoActiveDrain: boolean,
+	unqueued = false,
+): void {
 	CONSUMED_TRANSITION_BLOCKS?.delete(block);
 	if (!block.pending) {
 		block.pending = true;
@@ -1246,7 +1252,7 @@ function queuePausedBlock(block: Block, deferred: boolean, intoActiveDrain: bool
 		block.pendingDeferred = true;
 	}
 	const q = intoActiveDrain ? QUEUE : TRANSITION_QUEUE;
-	if (q.indexOf(block) === -1) q.push(block);
+	if (unqueued || q.indexOf(block) === -1) q.push(block);
 }
 
 export function deferDiscreteHiddenReveal(
@@ -1628,14 +1634,14 @@ export function finishTransitionSlice(
 		transaction.holders === null &&
 		!hadUncaught
 	) {
-		if (queueIndex >= 0) noteParkedOrigins(transaction, owner, queueIndex);
+		const revealBlock = requeueReveal?.state.tryBlock;
+		const effectiveOrigin = revealBlock ?? origin;
+		noteParkedOrigins(transaction, owner, queueIndex, effectiveOrigin, originDeferred);
 		const deferredSameRoot = queueIndex >= 0 ? deferUnreadQueueToTask(queueIndex + 1, owner) : null;
 		const work: SliceTask[] = [];
 		flushSliceUnwind(work);
 		const txIndex = ROOT_RENDER_TRANSACTIONS.indexOf(transaction);
 		if (txIndex !== -1) ROOT_RENDER_TRANSACTIONS.splice(txIndex, 1);
-		const revealBlock = requeueReveal?.state.tryBlock;
-		const effectiveOrigin = revealBlock ?? origin;
 		parkPausedTransition({
 			owner,
 			transaction,
@@ -1658,33 +1664,43 @@ export function finishTransitionSlice(
 }
 
 /**
- * Record the origins this drain rendered into a transaction that a slice is
- * parking, through the yielding one (`QUEUE[queueIndex]`), with the filter
- * renderDroppedTransaction uses. The drain clears QUEUE once it parks
- * (deferUnreadQueueToTask), and a parked transaction can outlive several
- * drains, gaining origins in each, so the list lives on the transaction.
+ * Record what a slice that parks `transaction` rendered into it: the origins
+ * this drain rendered before the yielding one (`QUEUE[0..queueIndex)`, with
+ * renderDroppedTransaction's filter), then the paused origin as the slice saw
+ * it. The drain clears QUEUE once it parks (deferUnreadQueueToTask), and a
+ * parked transaction can outlive several drains, gaining origins in each, so
+ * the list lives on the transaction.
+ *
+ * Flags are the drain-time priority: 2 urgent, 1 deferred. A drained origin
+ * that has rendered since holds it in currentRenderMode; one a boundary renders
+ * for it (a visible @try) may not have rendered yet, and still holds it in
+ * pendingMode, which only its own render clears. The slice is armed only for a
+ * transition origin, so the paused one is a transition with its own deferred bit.
  */
 function noteParkedOrigins(
 	transaction: RootRenderTransaction,
 	owner: RootRenderOwner,
 	queueIndex: number,
+	pausedOrigin: Block,
+	pausedDeferred: boolean,
 ): void {
 	const origins = (transaction.origins ??= []);
-	for (let k = 0; k <= queueIndex; k++) {
+	for (let k = 0; k < queueIndex; k++) {
 		const block = QUEUE[k];
 		if (block.drainStamp !== DRAIN_ID || block.idState.renderOwner !== owner) continue;
-		origins.push(
-			block,
-			(block.currentRenderMode === 'urgent' ? 2 : 0) | (block.currentRenderDeferred ? 1 : 0),
-		);
+		const drained = block.pendingMode !== null;
+		const urgent = (drained ? block.pendingMode : block.currentRenderMode) === 'urgent';
+		const deferred = drained ? block.pendingDeferred : block.currentRenderDeferred;
+		origins.push(block, (urgent ? 2 : 0) | (deferred ? 1 : 0));
 	}
+	origins.push(pausedOrigin, pausedDeferred ? 1 : 0);
 }
 
 /**
- * Re-queue every origin a parked transaction rendered, before its rollback
- * discards those renders (their hook updates stay queued, engine.ts
- * rollbackRootRender), and retry the root request it applied. A block already
- * pending is already queued, which also skips duplicates without a scan.
+ * Re-queue the origins a rolled-back parked transaction rendered: the rollback
+ * keeps their hook updates queued (engine.ts rollbackRootRender) but discards
+ * the renders that applied them. A pending block is already queued, which also
+ * skips duplicates and an origin requeuePausedOrigin queued, without a scan.
  */
 function requeueParkedOrigins(
 	transaction: RootRenderTransaction,
@@ -1692,25 +1708,15 @@ function requeueParkedOrigins(
 	intoActiveDrain: boolean,
 ): void {
 	const origins = transaction.origins;
-	if (origins !== null) {
-		transaction.origins = null;
-		for (let k = 0; k < origins.length; k += 2) {
-			const block = origins[k] as Block;
-			if (block.disposed || block.pending || block.idState.renderOwner !== owner) continue;
-			const flags = origins[k + 1] as number;
-			if ((flags & 2) !== 0) {
-				scheduleRender(block);
-				continue;
-			}
-			CONSUMED_TRANSITION_BLOCKS?.delete(block);
-			block.pending = true;
-			block.pendingMode = 'transition';
-			block.pendingDeferred = (flags & 1) !== 0;
-			(intoActiveDrain ? QUEUE : TRANSITION_QUEUE).push(block);
-		}
+	if (origins === null) return;
+	transaction.origins = null;
+	for (let k = 0; k < origins.length; k += 2) {
+		const block = origins[k] as Block;
+		if (block.disposed || block.pending || block.idState.renderOwner !== owner) continue;
+		const flags = origins[k + 1] as number;
+		if ((flags & 2) !== 0) scheduleRender(block);
+		else queuePausedBlock(block, (flags & 1) !== 0, intoActiveDrain, true);
 	}
-	// The rollback restores the root's previous props: render its latest request again.
-	if (transaction.rootRequest) retryRootRequest(owner, owner.generation);
 }
 
 function rollbackPausedTx(
@@ -1748,11 +1754,15 @@ function abortPausedEntry(
 	const tx = paused.transaction;
 	const returnedFalls = releasePausedArmedFalls(owner, intoActiveDrain);
 	restoreTransitionMemos(tx, requeue);
-	// Before the rollback clears them: the rollback discards every origin's render.
-	if (requeue && !owner.disposed) requeueParkedOrigins(tx, owner, intoActiveDrain);
 	rollbackPausedTx(owner, tx, true);
 	discardSliceTasks(paused.work, 0, false);
-	if (requeue && !owner.disposed) requeuePausedOrigin(paused, intoActiveDrain);
+	if (requeue && !owner.disposed) {
+		// The paused origin first, so its own priority and reveal stand.
+		requeuePausedOrigin(paused, intoActiveDrain);
+		requeueParkedOrigins(tx, owner, intoActiveDrain);
+		// The rollback restored the root's previous props: render its latest request again.
+		if (tx.rootRequest) retryRootRequest(owner, owner.generation);
+	}
 	return returnedFalls;
 }
 
@@ -1768,9 +1778,12 @@ export function resumePausedTransitions(
 		if (owner.disposed || paused.origin.disposed || paused.subtreeRoot.disposed) {
 			// The origins that survive still carry the transition's work.
 			restoreTransitionMemos(paused.transaction, !owner.disposed);
-			if (!owner.disposed) requeueParkedOrigins(paused.transaction, owner, true);
 			rollbackPausedTx(owner, paused.transaction);
 			discardSliceTasks(paused.work, 0, false);
+			if (!owner.disposed) {
+				requeueParkedOrigins(paused.transaction, owner, true);
+				if (paused.transaction.rootRequest) retryRootRequest(owner, owner.generation);
+			}
 			releasePausedArmedFalls(owner, true);
 			continue;
 		}

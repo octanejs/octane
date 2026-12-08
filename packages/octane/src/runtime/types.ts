@@ -624,7 +624,7 @@ export interface RootRenderTransaction {
 	 * Rolling a parked transaction back re-queues each one, since the rollback
 	 * keeps their hook updates queued but discards the renders that applied them.
 	 */
-	origins: any[] | null;
+	origins: Array<Block | number> | null;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */
