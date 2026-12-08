@@ -5,6 +5,7 @@ import { Link, useParams } from '@octanejs/tanstack-router/compiled';
 import { docs, findDoc } from '../../content/docs.ts';
 import { CodeBlock } from '../../components/CodeBlock.tsrx';
 import { useTitle } from '../../hooks/use-title.ts';
+import { docTitle } from './doc-head.ts';
 
 function DocTable(props: { children?: unknown; [key: string]: unknown }) @{
 	const { children, ...tableProps } = props;
@@ -35,7 +36,7 @@ const docComponents = { table: DocTable, pre: DocPre };
 export function DocPage() @{
 	const params = useParams({ strict: false }) as { slug?: string };
 	const doc = findDoc(params.slug);
-	useTitle(doc ? 'Octane — ' + doc.title : 'Octane — Docs');
+	useTitle(docTitle(doc));
 	const Doc = doc ? doc.component : null;
 	const currentIndex = doc ? docs.indexOf(doc) : -1;
 	const previous = currentIndex > 0 ? docs[currentIndex - 1] : null;

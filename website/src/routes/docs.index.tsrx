@@ -1,4 +1,8 @@
 import { createFileRoute } from '@octanejs/tanstack-router/compiled';
 import { DocPage } from '../pages/doc-page/DocPage.tsrx';
+import { docHead } from '../pages/doc-page/doc-head.ts';
 
-export const Route = createFileRoute('/docs/')({ component: DocPage });
+export const Route = createFileRoute('/docs/')({
+	head: () => docHead(),
+	component: DocPage,
+});
