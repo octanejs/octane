@@ -30,9 +30,12 @@ export function transfersOf(values: readonly unknown[]): Transferable[] {
 	return list;
 }
 
-/** A value that could not be copied to the other thread names the export it was for. */
+/**
+ * A value that could not be copied to the other thread names the export it was
+ * for. By name, since the error may come from another realm's `DOMException`.
+ */
 export function namedCloneError(error: unknown, name: string): unknown {
-	return error instanceof DOMException && error.name === 'DataCloneError'
-		? new DOMException(`Worker function \`${name}\`: ${error.message}`, 'DataCloneError')
+	return (error as Error | null)?.name === 'DataCloneError'
+		? new DOMException(`Worker function \`${name}\`: ${(error as Error).message}`, 'DataCloneError')
 		: error;
 }

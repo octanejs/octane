@@ -11,7 +11,7 @@ import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
 interface Api {
 	__workerCall: typeof import('../../../src/internal/worker-rpc.js').__workerCall;
 	transfer: typeof import('../../../src/worker.js').transfer;
-	workersStarted: number;
+	workers: Worker[];
 }
 
 const block = '/packages/octane/tests/browser/worker-rpc/block.ts';
@@ -78,9 +78,9 @@ async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
 				"import { transfer } from '/packages/octane/src/worker.ts';" +
 				'const Base = Worker;' +
 				'globalThis.Worker = class extends Base {' +
-				'  constructor(...args) { super(...args); globalThis.workersStarted++; }' +
+				'  constructor(...args) { super(...args); globalThis.workers.push(this); }' +
 				'};' +
-				'Object.assign(globalThis, { __workerCall, transfer, workersStarted: 0 });',
+				'Object.assign(globalThis, { __workerCall, transfer, workers: [] });',
 		});
 		await page.waitForFunction(() => 'transfer' in globalThis);
 		await run(page);
@@ -94,7 +94,7 @@ it('runs every block’s calls on one worker, started by the first call, with co
 		const result = await page.evaluate(
 			async ([block, otherBlock]) => {
 				const api = globalThis as unknown as Api;
-				const startedBeforeCalls = api.workersStarted;
+				const startedBeforeCalls = api.workers.length;
 				const values = [3, 1, 2];
 				const sorted = await api.__workerCall(block, 'sortInPlace', [values]);
 				const counts = [
@@ -108,7 +108,7 @@ it('runs every block’s calls on one worker, started by the first call, with co
 					values,
 					counts,
 					hasDocument,
-					started: api.workersStarted,
+					started: api.workers.length,
 				};
 			},
 			[block, otherBlock],
@@ -250,7 +250,10 @@ it('rejects calls on a worker that failed to load, and starts another for the ne
 		}
 		const next = await page.evaluate(async (block) => {
 			const api = globalThis as unknown as Api;
-			return { count: await api.__workerCall(block, 'count', []), started: api.workersStarted };
+			const count = api.__workerCall(block, 'count', []);
+			// A late error from the worker that failed is not its successor's.
+			api.workers[0]!.dispatchEvent(new Event('error'));
+			return { count: await count, started: api.workers.length };
 		}, block);
 		expect(failed).toBe('Worker function `count` did not return: the worker stopped.');
 		expect(next).toEqual({ count: 1, started: 2 });
