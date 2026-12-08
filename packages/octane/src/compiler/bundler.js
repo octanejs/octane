@@ -18,8 +18,9 @@ import { parseModule } from '@tsrx/core';
 export { DOM_BINDING_COMPILER_ABI_VERSION } from './dom-bindings.js';
 import {
 	compile,
+	compileBlockExports,
 	compileForBundler,
-	compileServerExports,
+	compileWorkerChunk,
 	createJsxReturnBranchClassifier,
 	hasOnlyLowerableNullishExits,
 	isVoidJsxCodeBlockFunction,
@@ -74,6 +75,7 @@ export {
 } from './css-module-imports.js';
 export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
+export { WORKER_HOST_PATH } from '../worker-path.js';
 export { createDataProgram, DATA_MANIFEST_MODULE, formatDataDiagnostic } from './data-contracts.js';
 export { ROUTE_FILES_DEFAULTS, routeTreeSource, writeRouteTree } from './router-files.js';
 export { createServerImportTypes } from './server-imports.js';
@@ -140,19 +142,42 @@ export function cleanModuleId(id) {
 	return id.slice(0, end);
 }
 
+const MODULE_BLOCK_REQUESTS = [
+	['server', 'server'],
+	['octane-worker', 'worker'],
+	['octane-worker-chunk', 'worker-chunk'],
+	['octane-worker-url', 'worker-url'],
+];
+
 /**
- * Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file?
- * Shared modules, such as a route's loader, import `x.tsrx?server` to call
- * the block without loading the component.
+ * Which part of a `.tsrx`/`.tsx` file `id` requests, if only one of its
+ * blocks: `'server'` or `'worker'` for the exports of its `module server` or
+ * `module worker` block (`x.tsrx?server`, `x.tsrx?octane-worker`), which other
+ * modules import to call the block without loading the component;
+ * `'worker-chunk'` for the worker block's own code, which the worker imports;
+ * or `'worker-url'` for that code's URL, which the bundler plugin answers.
  */
-export function isServerExportsRequest(id) {
+export function moduleBlockRequest(id) {
 	const file = cleanModuleId(id);
-	if (id[file.length] !== '?' || !/\.(?:tsrx|tsx)$/.test(file)) return false;
+	if (id[file.length] !== '?' || !/\.(?:tsrx|tsx)$/.test(file)) return null;
 	const hash = id.indexOf('#', file.length);
 	const query = new URLSearchParams(id.slice(file.length + 1, hash === -1 ? id.length : hash));
 	// A bare flag, as Vite reads `?raw`: `?server=1` is some other query.
-	return query.get('server') === '';
+	for (const [flag, request] of MODULE_BLOCK_REQUESTS) if (query.get(flag) === '') return request;
+	return null;
 }
+
+/** Does `id` request only the `module server` exports of a `.tsrx`/`.tsx` file? */
+export function isServerExportsRequest(id) {
+	return moduleBlockRequest(id) === 'server';
+}
+
+/**
+ * The worker the bundler plugins emit at `WORKER_HOST_PATH`, which answers the
+ * page's calls to `module worker` exports.
+ */
+export const WORKER_HOST_SOURCE =
+	"import { serveWorkerCalls } from 'octane/internal/worker-rpc';\nserveWorkerCalls(self);\n";
 
 function isPathInside(root, file) {
 	const relativeFile = nodePath.relative(root, file);
@@ -1931,12 +1956,27 @@ class OctaneBundlerCompiler {
 		const passThrough = () => {
 			return targetRuntimeRequests(code, 'runtime-requests') ?? this._passThrough(code, collected);
 		};
-		if (isServerExportsRequest(id)) {
+		const blockRequest = moduleBlockRequest(id);
+		if (blockRequest === 'worker-url') {
+			throw new Error('Octane `?octane-worker-url` modules come from the bundler plugin.');
+		}
+		if (blockRequest !== null) {
 			if (hydrateBoundaryPath !== null || bindingRequest !== null || islandRequest !== null) {
-				throw new Error('Octane `?server` imports cannot be combined with other Octane queries.');
+				throw new Error(
+					'Octane `?server` and `?octane-worker` imports cannot be combined with other Octane queries.',
+				);
 			}
-			const out = compileServerExports(code, filename, environment);
-			return { code: out.code, map: out.map, kind: 'server-stubs', ...finishMetadata(collected) };
+			const out =
+				blockRequest === 'worker-chunk'
+					? compileWorkerChunk(code, filename)
+					: compileBlockExports(code, filename, environment, blockRequest);
+			const kind =
+				blockRequest === 'server'
+					? 'server-stubs'
+					: blockRequest === 'worker'
+						? 'worker-stubs'
+						: 'worker-chunk';
+			return { code: out.code, map: out.map, kind, ...finishMetadata(collected) };
 		}
 		// The browser's copy of a contract module keeps its contracts, never the functions serving them.
 		const dataClient = environment === 'client' ? stripDataImplementations(code, file) : null;

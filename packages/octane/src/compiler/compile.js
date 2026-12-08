@@ -11335,21 +11335,23 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 }
 
 /**
- * Compile `x.tsrx?server`: the exports of the file's `module server` block and
- * nothing else, so a shared module such as a route's loader can call them
- * without loading the component. The browser gets the same RPC stubs, under
- * the same ids, as the file's own `import … from 'server'`. The server
- * re-exports the plain module's `_$_server_$_` functions, so the block still
- * evaluates once, in that module.
+ * Compile `x.tsrx?server` or `x.tsrx?octane-worker`: the exports of the file's
+ * `module server` or `module worker` block and nothing else, so another module,
+ * such as a route's loader, can call them without loading the component. The
+ * browser gets the same stubs as the file's own `import … from 'server'` or
+ * `'worker'`. The server re-exports the plain module's `_$_server_$_` or
+ * `_$_worker_$_` functions, so the block still evaluates once, in that module.
  */
-export function compileServerExports(source, filename, mode) {
+export function compileBlockExports(source, filename, mode, kind) {
+	const request = `${filename}?${kind === 'server' ? 'server' : 'octane-worker'}`;
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
-	const info = analyzeModuleBlocks(ast, filename).server;
+	const info = analyzeModuleBlocks(ast, filename)[kind];
 	if (info === null) {
-		throw codedError(
-			'OCTANE_SERVER_MODULE_IMPORT',
-			`Cannot import \`${filename}?server\` because it has no \`module server\` declaration.`,
+		throw moduleBlockError(
+			kind,
+			'IMPORT',
+			`Cannot import \`${request}\` because it has no \`module ${kind}\` declaration.`,
 		);
 	}
 	const origin = info.declaration;
@@ -11358,9 +11360,10 @@ export function compileServerExports(source, filename, mode) {
 	const names = [...info.exports.keys()];
 	for (const name of names) {
 		if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
-			throw codedError(
-				'OCTANE_SERVER_MODULE_EXPORT',
-				`\`${filename}?server\` cannot export the string name ${JSON.stringify(name)}; use an identifier.`,
+			throw moduleBlockError(
+				kind,
+				'EXPORT',
+				`\`${request}\` cannot export the string name ${JSON.stringify(name)}; use an identifier.`,
 			);
 		}
 	}
@@ -11370,12 +11373,13 @@ export function compileServerExports(source, filename, mode) {
 	const exports = names.map((name) => [name, '_$s_' + name]);
 	let body;
 	if (mode === 'server') {
-		body = [b.imports([['_$_server_$_', '_$_server_$_']], './' + basename)];
+		const namespace = `_$_${kind}_$_`;
+		body = [b.imports([[namespace, namespace]], './' + basename)];
 		for (const [exported, local] of exports) {
 			body.push(
 				b.const(
 					local,
-					b.member(b.id('_$_server_$_'), b.literal(exported, JSON.stringify(exported)), true),
+					b.member(b.id(namespace), b.literal(exported, JSON.stringify(exported)), true),
 				),
 			);
 		}

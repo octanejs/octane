@@ -10,11 +10,16 @@ export interface WorkerScope {
 
 /**
  * Answer the page's `__workerCall`s: what the worker the build plugins emit at
- * WORKER_HOST_PATH calls with `self`. Each call imports the block's code from
- * the call's URL, which the module map loads once, and calls the named export.
+ * WORKER_HOST_PATH calls with `self`. Each call loads the block named by the
+ * call's URL, once, and calls the named export. A bundle that can't import its
+ * chunks by URL passes `load` to look the block up instead.
  * @internal
  */
-export function serveWorkerCalls(scope: WorkerScope): void {
+export function serveWorkerCalls(
+	scope: WorkerScope,
+	load: (url: string) => Promise<Block> = (url) =>
+		import(/* @vite-ignore */ /* webpackIgnore: true */ url),
+): void {
 	const aborts = new Map<number, AbortController>();
 	// A call to a loaded block skips import()'s promise.
 	const blocks = new Map<string, Block>();
@@ -35,7 +40,7 @@ export function serveWorkerCalls(scope: WorkerScope): void {
 			}
 			let block = blocks.get(url);
 			if (block === undefined) {
-				block = (await import(/* @vite-ignore */ /* webpackIgnore: true */ url)) as Block;
+				block = await load(url);
 				blocks.set(url, block);
 			}
 			value = await block[name]!(...args);

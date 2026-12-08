@@ -234,7 +234,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./internal/hydration-query': ['__beginHydrationQueryRead', '__readHydrationQueryInput'],
 	'./internal/server-rpc': ['__serverRpc', '__serverRpcPreload', '__serverRpcStream'],
 	'./internal/data-client': ['openDataClient', 'serveDataClient'],
-	'./internal/worker-rpc': ['__workerCall', 'serveWorkerCalls'],
+	'./internal/worker-rpc': ['__restartWorker', '__workerCall', 'serveWorkerCalls'],
 	'./internal/context': ['isContext', 'registerContext'],
 	'./internal/universal-children': ['__methodDep', 'createUniversalChildren', 'descriptorChildren'],
 	'./internal/client': [

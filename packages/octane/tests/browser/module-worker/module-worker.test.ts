@@ -1,0 +1,232 @@
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from 'playwright';
+import { build, createServer, preview } from 'vite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { octane } from '../../../src/compiler/vite.js';
+import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
+import { createTempProject, type TempProject } from '../../_temp-project.js';
+
+// `module worker` blocks through each bundler plugin, in a production build and
+// on the dev server: one host worker serves a file's block whether the page
+// calls it from the same file or through `?octane-worker`, the block's own
+// imports, static and dynamic, load in the worker, which has no document, and a
+// hot update restarts the worker with the new code without reloading the page.
+
+const FIXTURE = fileURLToPath(new URL('.', import.meta.url));
+const ENGINES: Array<[string, BrowserType]> = [
+	['chromium', chromium],
+	['firefox', firefox],
+	['webkit', webkit],
+];
+
+interface App {
+	url: string;
+	close(): Promise<unknown>;
+}
+
+interface Bundler {
+	build(root: string, outDir: string): Promise<App>;
+	dev(root: string): Promise<App>;
+}
+
+const vite: Bundler = {
+	async build(root, outDir) {
+		await build({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false })],
+			build: { outDir, minify: false },
+		});
+		const server = await preview({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			build: { outDir },
+			preview: { host: '127.0.0.1', port: 0 },
+		});
+		return { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
+	},
+	async dev(root) {
+		const server = await createServer({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane()],
+			server: { host: '127.0.0.1', port: 0 },
+		});
+		await server.listen();
+		return { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
+	},
+};
+
+// Rsbuild drives the Rspack plugin, and is a dependency of its own plugin's package.
+const RSBUILD_PLUGIN = '../../../../rsbuild-plugin-octane';
+const rsbuildPackage = createRequire(new URL(`${RSBUILD_PLUGIN}/package.json`, import.meta.url));
+async function createRsbuild(root: string, hmr: boolean, outDir = 'dist') {
+	const { createRsbuild } = (await import(
+		pathToFileURL(rsbuildPackage.resolve('@rsbuild/core')).href
+	)) as typeof import('../../../../rsbuild-plugin-octane/node_modules/@rsbuild/core');
+	const { pluginOctane } = (await import(
+		`${RSBUILD_PLUGIN}/src/index.js`
+	)) as typeof import('../../../../rsbuild-plugin-octane/types/index.js');
+	return createRsbuild({
+		cwd: root,
+		rsbuildConfig: {
+			// Vitest's NODE_ENV would otherwise turn hot updates into reloads.
+			mode: hmr ? 'development' : 'production',
+			logLevel: 'silent',
+			plugins: [pluginOctane(hmr ? {} : { hmr: false })],
+			source: { entry: { index: './main.ts' } },
+			output: { distPath: { root: outDir }, minify: false },
+			dev: { lazyCompilation: false },
+			server: { host: '127.0.0.1' },
+		},
+	});
+}
+const rsbuild: Bundler = {
+	async build(root, outDir) {
+		const instance = await createRsbuild(root, false, outDir);
+		await instance.build();
+		const { port, server } = await instance.preview({ getPortSilently: true });
+		return { url: `http://127.0.0.1:${port}/`, close: () => server.close() };
+	},
+	async dev(root) {
+		const instance = await createRsbuild(root, true);
+		const { port, server } = await instance.startDevServer({ getPortSilently: true });
+		return { url: `http://127.0.0.1:${port}/`, close: () => server.close() };
+	},
+};
+
+const BUNDLERS: Array<[string, Bundler]> = [
+	['vite', vite],
+	['rsbuild', rsbuild],
+];
+
+let project: TempProject;
+
+beforeAll(() => {
+	// The project sits in the workspace so `octane` resolves, and in a copy so
+	// the hot-reload edits never touch the fixture.
+	project = createTempProject('octane-module-worker', { insideWorkspace: true });
+	cpSync(FIXTURE, project.root, {
+		recursive: true,
+		filter: (source) => !source.endsWith('.test.ts'),
+	});
+});
+
+afterAll(() => project?.dispose());
+
+/** Open the app, recording the workers it starts and any error. */
+async function open(browser: Browser, url: string) {
+	const page = await browser.newPage();
+	const workers: string[] = [];
+	const errors: string[] = [];
+	page.on('worker', (worker) => workers.push(new URL(worker.url()).pathname));
+	page.on('pageerror', (error) => errors.push(error.message));
+	await page.goto(url);
+	await page.waitForFunction(() => window.__moduleWorker?.version !== undefined);
+	return { page, workers, errors };
+}
+
+/** Call every export once, in order, so the block's call count is known. */
+function callAll(page: Page) {
+	return page.evaluate(async () => {
+		const api = window.__moduleWorker;
+		const buffer = new Uint8Array([1, 2]).buffer;
+		const filled = await api.fill(buffer);
+		return {
+			remote: await api.total([1, 2, 3]),
+			local: await api.localTotal([4]),
+			lazy: await api.lazy(),
+			filled: [...new Uint8Array(filled)],
+			// Unmarked, the argument was copied rather than moved.
+			kept: buffer.byteLength,
+			version: await api.version(),
+		};
+	});
+}
+
+const FIRST_CALLS = {
+	remote: 'sum 6 after 1',
+	// One block instance answers both import paths, so its state is shared.
+	local: 'sum 4 after 2',
+	lazy: '[undefined [deeper]]',
+	filled: [7, 7],
+	kept: 2,
+	version: 'first',
+};
+
+for (const [engineName, engine] of ENGINES) {
+	describe.skipIf(!process.env.CI && !existsSync(engine.executablePath()))(engineName, () => {
+		let browser: Browser;
+		beforeAll(async () => {
+			browser = await engine.launch({ headless: true });
+		});
+		afterAll(() => browser?.close());
+
+		describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
+			it('runs a production build’s blocks in one worker', async () => {
+				const app = await bundler.build(
+					project.root,
+					join(project.root, `dist-${engineName}-${bundlerName}`),
+				);
+				try {
+					const { page, workers, errors } = await open(browser, app.url);
+					expect(await callAll(page)).toEqual(FIRST_CALLS);
+					expect(workers).toEqual([WORKER_HOST_PATH]);
+					expect(errors).toEqual([]);
+				} finally {
+					await app.close();
+				}
+			});
+
+			it('restarts the worker with new code on a hot update, keeping the page', async () => {
+				const edit = (file: string, from: string, to: string) => {
+					const path = join(project.root, file);
+					writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
+				};
+				const app = await bundler.dev(project.root);
+				try {
+					const { page, workers, errors } = await open(browser, app.url);
+					expect(await callAll(page)).toEqual(FIRST_CALLS);
+					await page.evaluate(() => Object.assign(window, { kept: true }));
+
+					// The block's own file.
+					edit('stats.tsrx', "return 'first'", "return 'second'");
+					await expect
+						.poll(() => page.evaluate(() => window.__moduleWorker.version()))
+						.toBe('second');
+					// A new worker, so the block's state starts again.
+					expect(await page.evaluate(() => window.__moduleWorker.total([1]))).toBe('sum 1 after 1');
+
+					// A module only the worker imports.
+					edit('shared.ts', '`sum ', '`total ');
+					await expect
+						.poll(() => page.evaluate(() => window.__moduleWorker.total([2])))
+						.toMatch(/^total 2 after /);
+
+					// A module the page imports too: both sides take the new code.
+					edit('label.ts', '`[${text}]`', '`<${text}>`');
+					await expect
+						.poll(() => page.evaluate(() => window.__moduleWorker.lazy()))
+						.toBe('<undefined <deeper>>');
+					await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
+
+					expect(await page.evaluate(() => 'kept' in window)).toBe(true);
+					expect(workers.length).toBeGreaterThanOrEqual(4);
+					expect(new Set(workers)).toEqual(new Set([WORKER_HOST_PATH]));
+					expect(errors).toEqual([]);
+				} finally {
+					edit('stats.tsrx', "return 'second'", "return 'first'");
+					edit('shared.ts', '`total ', '`sum ');
+					edit('label.ts', '`<${text}>`', '`[${text}]`');
+					await app.close();
+				}
+			});
+		});
+	});
+}
