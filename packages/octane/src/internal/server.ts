@@ -5,7 +5,7 @@
 import { stringify } from 'devalue';
 import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
-import { namedCloneError, stepper, transfersOf, type StepMethod } from '../worker-protocol.js';
+import { namedCloneError, streamSteps, transfersOf, type StepMethod } from '../worker-protocol.js';
 
 export * from '../runtime.server.js';
 export { isContext } from '../context-identity.js';
@@ -68,15 +68,35 @@ export function __workerFunction(
 		return args;
 	};
 	if (generator) {
-		return (...args: unknown[]) => {
-			let steps: AsyncGenerator<unknown, unknown, unknown> | undefined;
-			return stepper(async (method: StepMethod, value: unknown) => {
-				// As in the browser, the call starts at its first step.
-				steps ??= fn(...prepare(args)) as AsyncGenerator<unknown, unknown, unknown>;
-				const result = await steps[method](copy(value, transfersOf([value])));
-				return { ...result, value: copy(result.value, transfersOf([result.value])) };
+		return (...args: unknown[]) =>
+			streamSteps((settle, fail) => {
+				const signal =
+					context === -1 ? undefined : (args[context] as WorkerCallOptions | undefined)?.signal;
+				const steps = fn(...prepare(args)) as AsyncGenerator<unknown, unknown, unknown>;
+				// As in the browser, an abort, or a value that cannot be copied,
+				// fails the step and stops the generator, running its `finally` blocks.
+				// A generator that threw has already stopped.
+				const stop = (reason: unknown) => {
+					signal?.removeEventListener('abort', onAbort);
+					fail(reason);
+					(async () => steps.return(undefined))().catch(() => {});
+				};
+				const onAbort = () => stop(signal!.reason);
+				signal?.addEventListener('abort', onAbort);
+				const send = (method: StepMethod, value: unknown) => {
+					const input = copy(value, transfersOf([value]));
+					(async () => {
+						const result = await steps[method](input);
+						const output = result.value;
+						return { value: copy(output, transfersOf([output])), done: result.done === true };
+					})().then((result) => {
+						if (result.done) signal?.removeEventListener('abort', onAbort);
+						settle(result.value, result.done);
+					}, stop);
+				};
+				send('next', undefined);
+				return send;
 			});
-		};
 	}
 	const encode = seedEncoder('Worker', name);
 	const call = async (args: unknown[]): Promise<unknown> => {

@@ -258,12 +258,49 @@ module worker {
 			log.push(\`ticks finally \${context.signal.aborted}\`);
 		}
 	}
+	export async function* watch(context: WorkerCallContext) {
+		try {
+			yield 0;
+			log.push('watch waiting');
+			await new Promise((resolve) => context.signal.addEventListener('abort', resolve));
+			throw new Error('late');
+		} finally {
+			log.push('watch finally');
+		}
+	}
+	export async function* opening({ first }: { first: number }) {
+		yield first;
+	}
 	export const pooledCount = pooled(count);
 }
 
-import { bytes, count, echo, events, failing, lazy, pooledCount, ticks, uncloneable } from 'worker';
+import {
+	bytes,
+	count,
+	echo,
+	events,
+	failing,
+	lazy,
+	opening,
+	pooledCount,
+	ticks,
+	uncloneable,
+	watch,
+} from 'worker';
 
-export const api = { bytes, count, echo, events, failing, lazy, pooledCount, ticks, uncloneable };
+export const api = {
+	bytes,
+	count,
+	echo,
+	events,
+	failing,
+	lazy,
+	opening,
+	pooledCount,
+	ticks,
+	uncloneable,
+	watch,
+};
 `;
 
 type Stream = AsyncGenerator<unknown, unknown, unknown>;
@@ -274,9 +311,64 @@ interface StreamApi {
 	echo(first: string): Stream;
 	failing(): Stream;
 	lazy(): Stream;
+	opening(): Stream;
 	pooledCount(to: number): Stream;
 	ticks(options: { signal?: AbortSignal }): Stream;
 	uncloneable(): Stream;
+	watch(options: { signal?: AbortSignal }): Stream;
+}
+
+/** How a stream ends early, the same in the browser and on the server. */
+async function expectEarlyEnds(api: StreamApi) {
+	// An abort rejects the step the caller waits for at once, and the
+	// generator runs its `finally` blocks.
+	const controller = new AbortController();
+	const ticks = api.ticks({ signal: controller.signal });
+	expect(await ticks.next()).toEqual({ value: 0, done: false });
+	const waiting = ticks.next();
+	controller.abort(new Error('stopped'));
+	await expect(waiting).rejects.toThrow('stopped');
+	expect(await ticks.next()).toEqual({ value: undefined, done: true });
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
+	// A step the generator is running when the abort comes may still fail,
+	// and the stream has ended all the same.
+	const watching = new AbortController();
+	const watch = api.watch({ signal: watching.signal });
+	await watch.next();
+	const interrupted = watch.next();
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['watch waiting']));
+	watching.abort(new Error('stopped'));
+	await expect(interrupted).rejects.toThrow('stopped');
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['watch finally']));
+	expect(await watch.next()).toEqual({ value: undefined, done: true });
+	// An abort between steps rejects the next one.
+	const between = new AbortController();
+	const paused = api.ticks({ signal: between.signal });
+	await paused.next();
+	between.abort(new Error('between'));
+	await expect(paused.next()).rejects.toThrow('between');
+	expect(await paused.next()).toEqual({ value: undefined, done: true });
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
+	// One aborted before it starts never runs, and returning from it does not
+	// start it.
+	const early = AbortSignal.abort(new Error('early'));
+	expect(await api.ticks({ signal: early }).return('kept')).toEqual({ value: 'kept', done: true });
+	await expect(api.ticks({ signal: early }).next()).rejects.toThrow('early');
+	expect(await api.events()).toEqual([]);
+	// A generator that throws when called fails the first step only.
+	const opening = api.opening();
+	await expect(opening.next()).rejects.toMatchObject({ name: 'TypeError' });
+	expect(await opening.next()).toEqual({ value: undefined, done: true });
+	// A yielded value that cannot be copied fails the step and stops the generator.
+	const uncopied = api.uncloneable();
+	await expect(
+		uncopied.next().then(
+			() => 'resolved',
+			() => 'rejected',
+		),
+	).resolves.toBe('rejected');
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['uncloneable finally']));
+	expect(await uncopied.next()).toEqual({ value: undefined, done: true });
 }
 
 async function drain(stream: Stream) {
@@ -554,18 +646,10 @@ describe('module worker', () => {
 			await expect(failing.next()).rejects.toThrow('broke');
 			expect(await failing.next()).toEqual({ value: undefined, done: true });
 
-			// A yielded value moves the buffers `transfer` marks, and one that
-			// cannot be copied fails the step and stops the generator.
+			// A yielded value moves the buffers `transfer` marks.
 			const [buffer] = (await drain(api.bytes(4))) as ArrayBuffer[];
 			expect(buffer!.byteLength).toBe(4);
-			const uncopied = api.uncloneable().next();
-			await expect(
-				uncopied.then(
-					() => 'resolved',
-					() => 'rejected',
-				),
-			).resolves.toBe('rejected');
-			expect(await api.events()).toEqual(['sent 0', 'uncloneable finally']);
+			expect(await api.events()).toEqual(['sent 0']);
 		} finally {
 			workerRpc.__restartWorker();
 			vi.unstubAllGlobals();
@@ -575,29 +659,7 @@ describe('module worker', () => {
 	it('stops a worker generator the page aborts, and keeps its worker busy until it ends', async () => {
 		const api = loadStreams();
 		try {
-			// An abort rejects the step the page waits for at once, and the
-			// generator runs its `finally` blocks.
-			const controller = new AbortController();
-			const ticks = api.ticks({ signal: controller.signal });
-			expect(await ticks.next()).toEqual({ value: 0, done: false });
-			const waiting = ticks.next();
-			controller.abort(new Error('stopped'));
-			await expect(waiting).rejects.toThrow('stopped');
-			expect(await ticks.next()).toEqual({ value: undefined, done: true });
-			await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
-			// An abort between steps rejects the next one.
-			const between = new AbortController();
-			const paused = api.ticks({ signal: between.signal });
-			await paused.next();
-			between.abort(new Error('between'));
-			await expect(paused.next()).rejects.toThrow('between');
-			expect(await paused.next()).toEqual({ value: undefined, done: true });
-			await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
-			// One aborted before it starts never runs.
-			await expect(
-				api.ticks({ signal: AbortSignal.abort(new Error('early')) }).next(),
-			).rejects.toThrow('early');
-			expect(await api.events()).toEqual([]);
+			await expectEarlyEnds(api);
 
 			// A pooled stream keeps its worker busy until it ends, so another
 			// pooled call starts a second worker.
@@ -630,6 +692,7 @@ describe('module worker', () => {
 		const [buffer] = (await drain(api.bytes(4))) as ArrayBuffer[];
 		expect(buffer!.byteLength).toBe(4);
 		expect(await api.events()).toEqual(['echo finally', 'sent 0']);
+		await expectEarlyEnds(api);
 	});
 
 	it('builds the worker’s code from the block alone, with the block’s exports', () => {

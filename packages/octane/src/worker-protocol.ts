@@ -26,10 +26,66 @@ export type StepMethod = 'next' | 'return' | 'throw';
 export type Steps = Required<AsyncIterator<unknown, unknown, unknown>> &
 	AsyncIterable<unknown, unknown, unknown>;
 
-/** An async iterator whose `next`, `return` and `throw` all go through `step`. */
-export function stepper(
-	step: (method: StepMethod, value: unknown) => Promise<IteratorResult<unknown>>,
+/**
+ * A generator's call as its caller sees it, which behaves as a generator does:
+ * nothing runs until the first `next()` calls `begin`, which starts the call
+ * and returns how to send each later step, and a step waits for the one before
+ * it. The call answers each step through `settle` or `fail`. A failure that
+ * comes while no step waits, such as an abort, reaches the next step instead.
+ * Once the call has ended, a late answer changes nothing and every later step
+ * settles here.
+ */
+export function streamSteps(
+	begin: (
+		settle: (value: unknown, done: boolean) => void,
+		fail: (reason: unknown) => void,
+	) => (method: StepMethod, value: unknown) => void,
 ): Steps {
+	let send: ((method: StepMethod, value: unknown) => void) | undefined;
+	let started = false;
+	let running = false;
+	let waiting: [(result: IteratorResult<unknown>) => void, (reason: unknown) => void] | undefined;
+	let failure: { reason: unknown } | undefined;
+	let last: Promise<unknown> = Promise.resolve();
+	const settle = (value: unknown, done: boolean) => {
+		if (waiting === undefined) return;
+		const [resolve] = waiting;
+		waiting = undefined;
+		running = !done;
+		resolve({ value, done });
+	};
+	const fail = (reason: unknown) => {
+		if (waiting !== undefined) {
+			const [, reject] = waiting;
+			waiting = undefined;
+			reject(reason);
+		} else if (running) failure = { reason };
+		running = false;
+	};
+	const step = (method: StepMethod, value: unknown) => {
+		const result = last.then(
+			() =>
+				new Promise<IteratorResult<unknown>>((resolve, reject) => {
+					if (running) send!(method, value);
+					else if (!started && method === 'next') {
+						started = true;
+						send = begin(settle, fail);
+						running = true;
+					} else {
+						// The call has ended, or was stopped before it started.
+						started = true;
+						if (failure !== undefined && method !== 'return') reject(failure.reason);
+						else if (method === 'throw') reject(value);
+						else resolve({ value: method === 'return' ? value : undefined, done: true });
+						failure = undefined;
+						return;
+					}
+					waiting = [resolve, reject];
+				}),
+		);
+		last = result.catch(() => {});
+		return result;
+	};
 	return {
 		next: (value?: unknown) => step('next', value),
 		return: (value?: unknown) => step('return', value),

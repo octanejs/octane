@@ -8,9 +8,8 @@ import {
 	THREW,
 	YIELDED,
 	namedCloneError,
-	stepper,
+	streamSteps,
 	transfersOf,
-	type StepMethod,
 	type Steps,
 } from '../worker-protocol.js';
 
@@ -145,61 +144,25 @@ export function __workerStream(
 	context = -1,
 	pooled = false,
 ): Steps {
-	let id = -1;
-	let started = false;
-	let running = false;
-	// The step waiting for the worker's reply, and a failure, such as an abort,
-	// that came while none was waiting, which the next step reports instead.
-	let waiting: [(result: IteratorResult<unknown>) => void, (reason: unknown) => void] | undefined;
-	let failure: { reason: unknown } | undefined;
-	let last: Promise<unknown> = Promise.resolve();
-	const settle = (value: unknown) => {
-		// A stopped stream's worker replies once it has stopped, to no step.
-		if (waiting === undefined) return;
-		const [resolve] = waiting;
-		waiting = undefined;
-		// The call has finished once the generator returns.
-		running = calls.has(id);
-		resolve({ value, done: !running });
-	};
-	const fail = (reason: unknown) => {
-		running = false;
-		if (waiting === undefined) failure = { reason };
-		else {
-			const [, reject] = waiting;
-			waiting = undefined;
-			reject(reason);
-		}
-	};
-	return stepper((method: StepMethod, value: unknown) => {
-		// As with a generator, a step waits for the one before it.
-		const step = last.then(
-			() =>
-				new Promise<IteratorResult<unknown>>((resolve, reject) => {
-					if (running) {
-						try {
-							calls.get(id)!.host.worker.postMessage([id, method, value], transfersOf([value]));
-						} catch (error) {
-							throw namedCloneError(error, name);
-						}
-					} else if (!started && method === 'next') {
-						started = true;
-						id = start(url, name, args, context, pooled, true, settle, fail);
-						running = true;
-					} else {
-						// The generator has finished, or was stopped before it started.
-						started = true;
-						if (failure !== undefined && method !== 'return') reject(failure.reason);
-						else if (method === 'throw') reject(value);
-						else resolve({ value: method === 'return' ? value : undefined, done: true });
-						failure = undefined;
-						return;
-					}
-					waiting = [resolve, reject];
-				}),
+	return streamSteps((settle, fail) => {
+		// The call has ended once the generator returns.
+		const id = start(
+			url,
+			name,
+			args,
+			context,
+			pooled,
+			true,
+			(value) => settle(value, !calls.has(id)),
+			fail,
 		);
-		last = step.catch(() => {});
-		return step;
+		return (method, value) => {
+			try {
+				calls.get(id)!.host.worker.postMessage([id, method, value], transfersOf([value]));
+			} catch (error) {
+				throw namedCloneError(error, name);
+			}
+		};
 	});
 }
 
