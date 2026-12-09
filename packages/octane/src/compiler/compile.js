@@ -201,6 +201,7 @@ import {
 	collectOctaneImportLocals,
 	findDirectlyCalledNames,
 	findDirectlyCalledTemplateFunctions,
+	hasOwnValueReturn,
 	isLowerableTemplateFunction,
 	portalImportBinding,
 	soleRenderPropChild,
@@ -10137,45 +10138,6 @@ function isHostMountSafeTree(root) {
 		return true;
 	}
 	return walk(root);
-}
-
-/**
- * Whether a function can return from its own body before reaching its compiled
- * output. Nested functions are separate execution scopes and do not affect the
- * component's return contract. Bare returns count too: after an earlier render
- * reached the template, `return;` must reconcile that previous output to empty.
- *
- * This intentionally treats syntactically present value returns as reachable.
- * Conservative false negatives only retain the generic runtime path; trying to
- * prove arbitrary JavaScript control-flow here would make the size optimization
- * much harder to audit.
- */
-export function hasOwnValueReturn(node) {
-	const body = node?.body;
-	if (!body || (body.type !== 'JSXCodeBlock' && body.type !== 'BlockStatement')) return false;
-	const seen = new WeakSet();
-	const walk = (value) => {
-		if (!value || typeof value !== 'object') return false;
-		if (Array.isArray(value)) {
-			for (const child of value) if (walk(child)) return true;
-			return false;
-		}
-		if (seen.has(value)) return false;
-		seen.add(value);
-		if (
-			value.type === 'FunctionDeclaration' ||
-			value.type === 'FunctionExpression' ||
-			value.type === 'ArrowFunctionExpression'
-		)
-			return false;
-		if (value.type === 'ReturnStatement') return true;
-		for (const key in value) {
-			if (AST_WALK_SKIP_KEYS.has(key)) continue;
-			if (walk(value[key])) return true;
-		}
-		return false;
-	};
-	return walk(body.body || []);
 }
 
 /**
