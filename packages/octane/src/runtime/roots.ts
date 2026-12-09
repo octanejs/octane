@@ -29,6 +29,7 @@ import {
 import { applyElementDefaultProps } from '../shared-value-helpers.js';
 import { __profileTrackComponent } from '../profiling.js';
 import {
+	__devtoolsRecordHydrationMismatch,
 	__devtoolsSetNameResolver,
 	__devtoolsSetChildWalker,
 	__devtoolsRegisterRoot,
@@ -769,8 +770,17 @@ function installHydrationFallback(
 			);
 			discarded.forEach(retireEventHostTree);
 			removeNodes(discarded);
-			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined)
+			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined) {
+				if (
+					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+					__OCTANE_PROFILE_ENABLED__ &&
+					failure instanceof HydrationMismatch &&
+					failure.report !== undefined
+				) {
+					__devtoolsRecordHydrationMismatch(failure.report);
+				}
 				console.error(diagnostic);
+			}
 			if (report !== undefined && transaction.caught !== true)
 				queueMicrotask(() => invokeRootErrorHandler(report, failure));
 		};
