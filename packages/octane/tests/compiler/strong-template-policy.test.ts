@@ -772,6 +772,11 @@ describe('Strong logical && JSX checks (OCTANE_STRONG_LOGICAL_JSX)', () => {
 			'export function App({ a, b }) @{ <div>@if (a && b) { <span>Hi</span> }</div> }',
 		],
 		[
+			'component without children',
+			'function Icon() @{ <svg /> }\nexport function App({ show }) @{ <div>{show && <Icon />}</div> }',
+			'function Icon() @{ <svg /> }\nexport function App({ show }) @{ <div>@if (show) { <Icon /> }</div> }',
+		],
+		[
 			'fragment child',
 			'export function App({ show }) @{ <>{show && <><b>A</b><i>B</i></>}</> }',
 			'export function App({ show }) @{ <>@if (show) { <><b>A</b><i>B</i></> }</> }',
@@ -827,6 +832,45 @@ describe('Strong logical && JSX checks (OCTANE_STRONG_LOGICAL_JSX)', () => {
 		expect(
 			firstSuggestion && 'message' in firstSuggestion ? firstSuggestion.message : '',
 		).toContain('@if');
+		expect(
+			diagnostic?.suggestions?.find((s) => 'edits' in s && Array.isArray(s.edits)),
+		).toBeUndefined();
+	});
+
+	// After `&&` the JSX is a value: a component in it receives that value as
+	// `children`, and a hook in it belongs to the enclosing component. In an `@if`
+	// arm the component receives a render block and the hook's state ends when the
+	// arm hides, so the rewrite is left to the author.
+	it.each([
+		[
+			'a component that receives children',
+			`function Label({ children }: any) @{ <b>{typeof children === 'string' ? children : ''}</b> }
+export function App({ title }: any) @{ <div>{title && <Label>{title}</Label>}</div> }`,
+		],
+		[
+			'a component with children nested in the JSX',
+			`function Label({ children }: any) @{ <b>{children}</b> }
+export function App({ title }: any) @{ <div>{title && <p><Label>{title}</Label></p>}</div> }`,
+		],
+		[
+			'a hook call in the JSX',
+			`import { useState } from 'octane';
+function useSeed(seed: number) { return useState(() => seed); }
+export function App({ show, seed }: any) @{ <div>{show && <span>{String(useSeed(seed)[0])}</span>}</div> }`,
+		],
+		[
+			'a direct child of a component',
+			`function Box(p: any) @{ <div>{p.children || <b>Empty</b>}</div> }
+export function App({ show }: any) @{
+	const child = <Box>{show && <i>on</i>}</Box>;
+	<section>{child}</section>
+}`,
+		],
+	])('reports %s without an automatic fix', (_label, source) => {
+		const { diagnostics } = collectDiagnostics(strong(source), 'App.tsrx');
+		const diagnostic = diagnostics.find((item) => item.code === 'OCTANE_STRONG_LOGICAL_JSX');
+		expect(diagnostic?.severity).toBe('error');
+		expect(diagnostic?.suggestions?.[0]).toMatchObject({ message: expect.stringContaining('@if') });
 		expect(
 			diagnostic?.suggestions?.find((s) => 'edits' in s && Array.isArray(s.edits)),
 		).toBeUndefined();

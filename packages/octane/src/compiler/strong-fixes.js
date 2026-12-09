@@ -665,8 +665,9 @@ function needsAndParens(node) {
  * @param {any} container the enclosing `JSXExpressionContainer`
  * @param {any} expression the unwrapped `LogicalExpression` (`&&`)
  * @param {string} source
+ * @param {{ edits?: boolean }} [options] `edits: false` when the rewrite could change behavior
  */
-export function logicalJsxSuggestion(container, expression, source) {
+export function logicalJsxSuggestion(container, expression, source, { edits = true } = {}) {
 	const conditions = [];
 	const gaps = [];
 	let current = expression;
@@ -697,6 +698,7 @@ export function logicalJsxSuggestion(container, expression, source) {
 		message: `Replace with \`@if (${conditionText}) { … }\`. Falsy numbers such as \`0\` will render nothing instead of \`"0"\`.`,
 	};
 	if (
+		!edits ||
 		!current ||
 		!DIRECT_TEMPLATE_OUTPUT_TYPES.has(current.type) ||
 		typeof container?.start !== 'number' ||
