@@ -26,7 +26,9 @@ beforeAll(async () => {
 		configFile: false,
 		root: fileURLToPath(new URL('../../../../../', import.meta.url)),
 		logLevel: 'error',
-		server: { host: '127.0.0.1', port: 0 },
+		// Other suites write files under this root while these pages run, so the
+		// server must not reload them.
+		server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
 		plugins: [
 			{
 				name: 'worker-host',
@@ -34,7 +36,12 @@ beforeAll(async () => {
 				configureServer(devServer) {
 					devServer.middlewares.use((request, response, next) => {
 						const path = request.url?.split('?')[0];
-						if (path === '/') {
+						if (path === '/' || path === '/isolated') {
+							// These headers make the page cross-origin isolated.
+							if (path === '/isolated') {
+								response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+								response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+							}
 							response.setHeader('Content-Type', 'text/html');
 							response.end('<!doctype html><html><body></body></html>');
 						} else if (path === WORKER_HOST_PATH) {
@@ -43,6 +50,8 @@ beforeAll(async () => {
 								response.end();
 								return;
 							}
+							// An isolated page's worker must be served with its embedder policy.
+							response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 							response.setHeader('Content-Type', 'text/javascript');
 							response.end(
 								"import { serveWorkerCalls } from '/packages/octane/src/internal/worker-rpc.ts';\n" +
@@ -66,10 +75,10 @@ afterAll(async () => {
 	await server?.close();
 });
 
-async function withPage(run: (page: Page) => Promise<void>): Promise<void> {
+async function withPage(run: (page: Page) => Promise<void>, path = '/'): Promise<void> {
 	const page = await browser.newPage();
 	try {
-		await page.goto(baseUrl);
+		await page.goto(baseUrl + path);
 		// A page-side import() inside evaluate() would be rewritten by Vitest's SSR transform.
 		await page.addScriptTag({
 			type: 'module',
@@ -257,5 +266,71 @@ it('rejects calls on a worker that failed to load, and starts another for the ne
 		}, block);
 		expect(failed).toBe('Worker function `count` did not return: the worker stopped.');
 		expect(next).toEqual({ count: 1, started: 2 });
+	});
+});
+
+it.each([
+	['/isolated', true],
+	['/', false],
+])(
+	'stops a loop that never awaits on abort when the page at %s is isolated (%s)',
+	async (path, isolated) => {
+		await withPage(async (page) => {
+			const result = await page.evaluate(async (block) => {
+				const { __workerCall } = globalThis as unknown as Api;
+				await __workerCall(block, 'count', []);
+				const controller = new AbortController();
+				// The loop's first report reaches the page while it runs, and aborts it.
+				const spinning = __workerCall(
+					block,
+					'spin',
+					[
+						1500,
+						{
+							signal: controller.signal,
+							onProgress: () => controller.abort(new Error('stopped by the page')),
+						},
+					],
+					1,
+				);
+				return {
+					isolated: globalThis.crossOriginIsolated,
+					aborted: await spinning.then(
+						() => 'resolved',
+						(error: Error) => error.message,
+					),
+					// The worker takes the next call once the loop has stopped.
+					spun: await __workerCall(block, 'lastSpin', []),
+				};
+			}, block);
+			expect(result.isolated).toBe(isolated);
+			expect(result.aborted).toBe('stopped by the page');
+			// Elsewhere `aborted` changes only between awaits, so the loop runs out.
+			expect(result.spun.sawAbort).toBe(isolated);
+			expect(result.spun.ms < 1000).toBe(isolated);
+		}, path);
+	},
+);
+
+it('reports progress at most every 16 ms, ending with the last report before the call returns', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall } = globalThis as unknown as Api;
+			const reports: number[] = [];
+			const total = (await __workerCall(
+				block,
+				'countTo',
+				[200_000, { onProgress: (value: number) => reports.push(value) }],
+				1,
+			)) as number;
+			// Read before any later task could deliver a report.
+			const returned = reports.length;
+			return { total, reports, returned };
+		}, block);
+		expect(result.total).toBe(200_000);
+		expect(result.reports.at(-1)).toBe(200_000);
+		expect(result.returned).toBe(result.reports.length);
+		expect(result.reports.length).toBeLessThan(200_000);
+		expect(result.reports).toEqual([...result.reports].sort((a, b) => a - b));
 	});
 });

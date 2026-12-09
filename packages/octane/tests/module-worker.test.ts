@@ -42,7 +42,8 @@ module worker {
 		return fn();
 	}
 	export function measure(buffer: ArrayBuffer, context: WorkerCallContext) {
-		return \`\${buffer.byteLength} \${context.signal.aborted}\`;
+		context.progress(buffer.byteLength);
+		return \`\${buffer.byteLength} \${context.signal.aborted} \${context.aborted}\`;
 	}
 }
 
@@ -65,9 +66,10 @@ export const abortedOutcome = measure(new ArrayBuffer(1), {
 );
 // The caller passes options where the export takes its context.
 const buffer = new ArrayBuffer(8);
-export const measured = measure(transfer(buffer, [buffer]), {}).then(
-	(text) => \`\${text} \${buffer.byteLength}\`,
-);
+export const reported: number[] = [];
+export const measured = measure(transfer(buffer, [buffer]), {
+	onProgress: (value) => reported.push(value),
+}).then((text) => \`\${text} \${buffer.byteLength}\`);
 
 export function App() @{
 	const { total, sorted } = use(result);
@@ -168,7 +170,12 @@ describe('module worker', () => {
 				[expect.any(ArrayBuffer), { signal: expect.objectContaining({ aborted: true }) }],
 				1,
 			],
-			['https://app.test/App.worker.js', 'measure', [expect.any(ArrayBuffer), {}], 1],
+			[
+				'https://app.test/App.worker.js',
+				'measure',
+				[expect.any(ArrayBuffer), { onProgress: expect.any(Function) }],
+				1,
+			],
 		]);
 		// The block's code and imports stay off the page.
 		expect(code).not.toContain('./math.ts');
@@ -199,6 +206,7 @@ describe('module worker', () => {
 			callOutcome: Promise<string>;
 			abortedOutcome: Promise<string>;
 			measured: Promise<string>;
+			reported: number[];
 		}>(source, { id, mode: 'server', runtimeModules: math });
 		// The export sorted its own copy: the page's array keeps its order.
 		expect((await prerender(server.App)).html).toContain('12 1,2,3 3,1,2');
@@ -207,9 +215,11 @@ describe('module worker', () => {
 		await expect(server.callOutcome).resolves.toMatch(/^DataCloneError: Worker function `call`/);
 		// An aborted signal rejects the call before the export runs.
 		await expect(server.abortedOutcome).resolves.toBe('aborted before the call');
-		// The export gets a context in place of the caller's options, and the
-		// marked buffer moved: the page's copy is detached.
-		await expect(server.measured).resolves.toBe('8 false 0');
+		// The export gets a context in place of the caller's options, which
+		// reports progress to the caller, and the marked buffer moved: the page's
+		// copy is detached.
+		await expect(server.measured).resolves.toBe('8 false false 0');
+		expect(server.reported).toEqual([8]);
 	});
 
 	it('starts a component’s independent worker calls together on the server', async () => {

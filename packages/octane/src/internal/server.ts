@@ -4,7 +4,7 @@
  */
 import { stringify } from 'devalue';
 import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
-import type { WorkerCallOptions } from '../worker.js';
+import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
 import { namedCloneError, transfersOf } from '../worker-protocol.js';
 
 export * from '../runtime.server.js';
@@ -49,14 +49,24 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 		}
 	};
 	const call = async (args: unknown[]): Promise<unknown> => {
-		let signal: AbortSignal | undefined;
+		let options: WorkerCallOptions | undefined;
 		if (context !== -1) {
-			signal = (args[context] as WorkerCallOptions | undefined)?.signal;
+			options = args[context] as WorkerCallOptions | undefined;
 			args = args.slice(0, context);
-			signal?.throwIfAborted();
+			options?.signal?.throwIfAborted();
 		}
 		args = copy(args, transfersOf(args));
-		if (context !== -1) args[context] = { signal: signal ?? new AbortController().signal };
+		if (context !== -1) {
+			const signal = options?.signal ?? new AbortController().signal;
+			const onProgress = options?.onProgress;
+			args[context] = {
+				signal,
+				get aborted() {
+					return signal.aborted;
+				},
+				progress: (value: number) => onProgress?.(value),
+			} satisfies WorkerCallContext;
+		}
 		const value = await fn(...args);
 		return copy(value, transfersOf([value]));
 	};

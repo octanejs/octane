@@ -2,7 +2,7 @@ import { parse } from 'devalue';
 import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
 import { WORKER_HOST_PATH } from '../worker-path.js';
-import { RESOLVED, THREW, namedCloneError, transfersOf } from '../worker-protocol.js';
+import { PROGRESS, RESOLVED, THREW, namedCloneError, transfersOf } from '../worker-protocol.js';
 
 export { serveWorkerCalls } from '../worker-host.js';
 
@@ -20,6 +20,7 @@ interface Call {
 	reject: (reason: unknown) => void;
 	signal: AbortSignal | undefined;
 	onAbort: (() => void) | undefined;
+	onProgress: ((value: number) => void) | undefined;
 }
 
 let host: Worker | null = null;
@@ -38,6 +39,10 @@ function startHost(): Worker {
 		const call = calls.get(id);
 		// An aborted call has already settled.
 		if (call === undefined) return;
+		if (state === PROGRESS) {
+			call.onProgress!(value as number);
+			return;
+		}
 		finish(id, call);
 		if (state === RESOLVED) call.resolve(value);
 		else call.reject(state === THREW ? value : Object.assign(new Error(), value));
@@ -84,22 +89,34 @@ export function __workerCall(
 	context = -1,
 ): Promise<unknown> {
 	return new Promise((resolve, reject) => {
-		let signal: AbortSignal | undefined;
+		let options: WorkerCallOptions | undefined;
 		if (context !== -1) {
-			signal = (args[context] as WorkerCallOptions | undefined)?.signal;
+			options = args[context] as WorkerCallOptions | undefined;
 			args = args.slice(0, context);
-			signal?.throwIfAborted();
+			options?.signal?.throwIfAborted();
 		}
+		const signal = options?.signal;
+		const onProgress = options?.onProgress;
+		// A cross-origin isolated page also sets a flag it shares with the call,
+		// which a loop in the worker that never awaits can poll.
+		const flag =
+			signal && globalThis.crossOriginIsolated
+				? new Int32Array(new SharedArrayBuffer(4))
+				: undefined;
 		const worker = (host ??= startHost());
 		const id = nextId++;
 		try {
-			worker.postMessage([id, url, name, args, context], transfersOf(args));
+			worker.postMessage(
+				[id, url, name, args, context, flag, onProgress !== undefined],
+				transfersOf(args),
+			);
 		} catch (error) {
 			throw namedCloneError(error, name);
 		}
-		const call: Call = { name, resolve, reject, signal, onAbort: undefined };
+		const call: Call = { name, resolve, reject, signal, onAbort: undefined, onProgress };
 		if (signal) {
 			call.onAbort = () => {
+				if (flag) Atomics.store(flag, 0, 1);
 				finish(id, call);
 				worker.postMessage(id);
 				reject(signal.reason);
