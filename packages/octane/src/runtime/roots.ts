@@ -33,7 +33,6 @@ import {
 	__devtoolsSetNameResolver,
 	__devtoolsSetChildWalker,
 	__devtoolsRegisterRoot,
-	type DevtoolsHydrationMismatchInput,
 } from '../devtools-hook.js';
 import type {
 	IndependentHydrateActivator,
@@ -738,7 +737,6 @@ function installHydrationFallback(
 	report: ((error: unknown) => void) | undefined,
 	ids: RootIdState,
 	idSeed: number,
-	diagnosticReport?: DevtoolsHydrationMismatchInput | undefined,
 ): void {
 	owner.hydrationFallback = (failed) => {
 		const nodes = hydrationFallbackNodes(container);
@@ -774,11 +772,12 @@ function installHydrationFallback(
 			removeNodes(discarded);
 			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined) {
 				if (
-					diagnosticReport !== undefined &&
 					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
-					__OCTANE_PROFILE_ENABLED__
+					__OCTANE_PROFILE_ENABLED__ &&
+					failure instanceof HydrationMismatch &&
+					failure.report !== undefined
 				) {
-					__devtoolsRecordHydrationMismatch(diagnosticReport);
+					__devtoolsRecordHydrationMismatch(failure.report);
 				}
 				console.error(diagnostic);
 			}
@@ -1273,9 +1272,6 @@ function hydrateRootWithOutputHandler(
 				rootOptions?.onRecoverableError,
 				idState,
 				rootOptions?.identifierSeed ?? 0,
-				process.env.NODE_ENV !== 'production' && nativeRecovery instanceof HydrationMismatch
-					? nativeRecovery.report
-					: undefined,
 			);
 			if (ELEMENT_DESCRIPTORS && isElementDescriptor(bodyOrElement)) root.render(bodyOrElement);
 			else root.render(body, props);
