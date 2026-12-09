@@ -342,8 +342,8 @@ function projectComponentChildren(ast, comments) {
 
 // The type each block kind's boundary imports take, from the kind's own entry.
 const BOUNDARY_CALLERS = {
-	server: { type: 'ServerFunction', source: 'octane/server' },
-	worker: { type: 'WorkerFunction', source: 'octane/worker' },
+	server: { typeName: 'ServerFunction', source: 'octane/server' },
+	worker: { typeName: 'WorkerFunction', source: 'octane/worker' },
 };
 
 /**
@@ -423,7 +423,7 @@ function projectModuleBoundary(ast, filename, kind) {
 			}
 		};
 		collectNames(ast);
-		helper = `__octane_${BOUNDARY_CALLERS[kind].type}`;
+		helper = `__octane_${BOUNDARY_CALLERS[kind].typeName}`;
 		while (names.has(helper)) helper += '_';
 	}
 	const callerType = (name, type) =>
@@ -490,8 +490,8 @@ function projectModuleBoundary(ast, filename, kind) {
 		body.push(b.export(b.ts_type_alias(b.id('_$_server_$_'), b.ts_type_literal(members))));
 	}
 	if (helper !== null) {
-		const { type, source } = BOUNDARY_CALLERS[kind];
-		body.unshift(b.imports([[type, helper]], source, [], 'type'));
+		const { typeName, source } = BOUNDARY_CALLERS[kind];
+		body.unshift(b.imports([[typeName, helper]], source, [], 'type'));
 	}
 	return { ...ast, body };
 }
