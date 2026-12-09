@@ -762,6 +762,37 @@ export function Panel({ Child }: { Child: () => any }) @{
 
 Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.
 
+<h3 id="recipe-derived-write">Compute derived values without writing inside derived$</h3>
+
+React: `const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });`
+
+Strong: `const doubled$ = derived$(() => count$.get() * 2);`
+
+Reports [`OCTANE_STRONG_DERIVED_WRITE`](#octane-strong-derived-write).
+
+```tsrx
+'use strong';
+import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+const last$ = signal$(0);
+export const doubled$ = derived$(() => {
+	const next = count$.get() * 2;
+	last$.set(next);
+	return next;
+});
+```
+
+```tsrx
+'use strong';
+import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+export const doubled$ = derived$(() => count$.get() * 2);
+```
+
+Writing a signal inside `derived$` throws `SignalWriteError` (error 152) at runtime, and mutating component state or the DOM turns a pure derivation into a side effect. Return the derived value and move writes to an `action$`, event handler, or effect.
+
 {/* strong-diagnostics:recipes:end */}
 
 <h2 id="diagnostic-reference">Diagnostic reference</h2>
@@ -943,6 +974,14 @@ A declaration takes the value from a `useState` call and discards its setter, fo
 A state tuple whose value is elided, unused, or read only to compute its own next value, whose getter is absent or unused, and whose setter is used. This is the force-update pattern, including `useReducer((x) => x + 1, 0)` and `useState(0)[1]`.
 
 **Replacement.** Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.
+
+<h4 id="octane-strong-derived-write">
+	<code>OCTANE_STRONG_DERIVED_WRITE</code>
+</h4>
+
+A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.
+
+**Replacement.** Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.
 
 <h4 id="octane-strong-uncached-store-snapshot">
 	<code>OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT</code>

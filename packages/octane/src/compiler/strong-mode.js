@@ -7,7 +7,7 @@ import { LAYOUT_SNAPSHOT_HOOKS, REF_HOOKS } from './hook-names.js';
 import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { analyzeStrongHTML } from './strong-html.js';
-import { analyzeStrongDOM } from './strong-dom.js';
+import { analyzeStrongDOM, classifyDomWrite } from './strong-dom.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
 import { createStrongTemplatePolicy } from './strong-template-policy.js';
 import { createStrongEffectPolicy } from './strong-effects.js';
@@ -44,6 +44,15 @@ const LINKED_STATE_EXAMPLE =
 	'For an editable title, useLinkedState(item.id, () => item.title) keeps edits for the same id and resets to the new title when the id changes.';
 const STATE_HOOKS = new Set(['useState', 'useReducer', 'useLinkedState']);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+const SIGNAL_MODULES = new Set([
+	'octane/signals',
+	'octane/signals/client',
+	'octane/signals/server',
+	'octane/signals/core',
+]);
+const DOCUMENT_ELEMENT_PROPERTIES = new Set(['body', 'documentElement', 'head']);
+const DOCUMENT_QUERY_METHODS = new Set(['getElementById', 'querySelector']);
+const DOCUMENT_WRITE_PROPERTIES = new Set(['title', 'cookie']);
 const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'any', 'race']);
 const ARRAY_MUTATORS = new Set([
 	'copyWithin',
@@ -248,6 +257,7 @@ export const STRONG_HOOK_LOCALITY = 'OCTANE_STRONG_HOOK_LOCALITY';
 export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY';
 export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
 export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
+export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
 
 function primitiveValueMask(value) {
 	return value === undefined
@@ -435,9 +445,10 @@ function predeclareStatements(statements, scope) {
 	for (const original of statements ?? []) {
 		const node = declarationOf(original);
 		if (node?.type === 'ImportDeclaration') {
+			const request = node.source?.value;
 			const octane =
-				(node.source?.value === 'octane' || node.source?.value === 'octane/server') &&
-				node.importKind !== 'type';
+				(request === 'octane' || request === 'octane/server') && node.importKind !== 'type';
+			const signals = SIGNAL_MODULES.has(request) && node.importKind !== 'type';
 			for (const specifier of node.specifiers ?? []) {
 				if (!specifier.local?.name || specifier.importKind === 'type') continue;
 				if (octane && specifier.type === 'ImportNamespaceSpecifier') {
@@ -445,6 +456,15 @@ function predeclareStatements(statements, scope) {
 				} else if (octane && specifier.type === 'ImportSpecifier') {
 					const hook = specifier.imported?.name ?? specifier.imported?.value;
 					scope.bindings.set(specifier.local.name, { kind: 'hook', hook });
+				} else if (signals && specifier.type === 'ImportNamespaceSpecifier') {
+					scope.bindings.set(specifier.local.name, { kind: 'signal-namespace' });
+				} else if (signals && specifier.type === 'ImportSpecifier') {
+					const factory = specifier.imported?.name ?? specifier.imported?.value;
+					if (factory === 'derived$' || factory === 'signal$') {
+						scope.bindings.set(specifier.local.name, { kind: 'signal-factory', factory });
+					} else {
+						scope.bindings.set(specifier.local.name, { kind: 'other' });
+					}
 				} else {
 					scope.bindings.set(specifier.local.name, { kind: 'other' });
 				}
@@ -1692,6 +1712,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let currentFunctionIsAsync = false;
 	let currentFunctionChecksImpureCalls = false;
 	let currentFunctionChecksRenderReads = false;
+	let insideDerivedCallback = false;
 	let currentRetainedRowScope = null;
 	const templatePolicy = createStrongTemplatePolicy({
 		ast,
@@ -1807,6 +1828,104 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
 		codes.add(code);
 		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
+	}
+
+	function reportDerivedWrite(node, kind, detail) {
+		const what =
+			kind === 'signal'
+				? 'writing a signal inside `derived$`'
+				: kind === 'state'
+					? 'updating component state inside `derived$`'
+					: `mutating the DOM (\`${detail}\`) inside \`derived$\``;
+		report(
+			STRONG_DERIVED_WRITE,
+			node,
+			`Strong mode does not allow ${what}. A \`derived$\` computation must return a derived value without writing to signals, state, or the DOM. Perform writes from an \`action$\`, event handler, or effect instead.`,
+		);
+	}
+
+	function importedSignalFactory(callee, scope) {
+		const node = unwrap(callee);
+		if (node?.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding?.kind === 'signal-factory' ? binding.factory : null;
+		}
+		if (node?.type === 'MemberExpression') {
+			const object = unwrap(node.object);
+			const key = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (
+				object?.type === 'Identifier' &&
+				resolve(scope, object.name)?.kind === 'signal-namespace' &&
+				(key === 'derived$' || key === 'signal$')
+			) {
+				return key;
+			}
+		}
+		return null;
+	}
+
+	function isDocumentExpression(expression, scope) {
+		const ambient = ambientReference(expression, scope);
+		return ambient?.kind === 'ambient' && ambient.name === 'document';
+	}
+
+	function isDomElementExpression(expression, scope) {
+		const node = unwrap(expression);
+		if (node == null) return false;
+		if (currentRef(node, scope)) return true;
+		if (node.type === 'Identifier') {
+			return resolve(scope, node.name)?.kind === 'dom-element';
+		}
+		if (node.type === 'MemberExpression') {
+			const prop = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (DOCUMENT_ELEMENT_PROPERTIES.has(prop) && isDocumentExpression(node.object, scope)) {
+				return true;
+			}
+		}
+		if (node.type === 'CallExpression') {
+			const callee = unwrap(node.callee);
+			if (callee?.type === 'MemberExpression') {
+				const prop = callee.computed
+					? staticPrimitiveValue(callee.property, scope)
+					: callee.property?.name;
+				if (DOCUMENT_QUERY_METHODS.has(prop) && isDocumentExpression(callee.object, scope)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	function derivedWritePhaseActive(phase) {
+		return insideDerivedCallback && (phase === 'render' || phase === 'deferred');
+	}
+
+	function checkDerivedDomWrite(target, reportNode, args, scope, phase) {
+		if (!derivedWritePhaseActive(phase)) return;
+		const path = [];
+		let current = unwrap(target);
+		while (current?.type === 'MemberExpression') {
+			const prop = current.computed
+				? staticPrimitiveValue(current.property, scope)
+				: current.property?.name;
+			if (typeof prop !== 'string') return;
+			path.unshift(prop);
+			current = unwrap(current.object);
+			if (isDomElementExpression(current, scope)) {
+				if (classifyDomWrite(path, args) !== null) {
+					reportDerivedWrite(reportNode, 'dom', path.join('.'));
+				}
+				return;
+			}
+		}
+		if (
+			args === null &&
+			path.length === 1 &&
+			DOCUMENT_WRITE_PROPERTIES.has(path[0]) &&
+			isDocumentExpression(current, scope)
+		) {
+			reportDerivedWrite(reportNode, 'dom', `document.${path[0]}`);
+		}
 	}
 
 	function reportSetter(node, phase, signal) {
@@ -3410,6 +3529,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				REF_HOOKS.has(importedHook(initial.callee, scope))
 			) {
 				bind(declaration.id, { kind: 'ref', declaration: declaration.id });
+			} else if (
+				initial?.type === 'CallExpression' &&
+				importedSignalFactory(initial.callee, scope) === 'signal$'
+			) {
+				bind(declaration.id, { kind: 'signal' });
+			} else if (isDomElementExpression(initial, scope)) {
+				bind(declaration.id, { kind: 'dom-element' });
 			} else if (declarationKind === 'const' && transitionStart(initial, scope)) {
 				target.bindings.set(declaration.id.name, TRANSITION_START_BINDING);
 			} else if (declarationKind === 'const' && stateTupleUpdater(initial, scope)) {
@@ -4296,7 +4422,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			node?.type === 'MemberExpression' &&
 			(node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name) ===
 				'set' &&
-			isDirectSignalHandleExpression(node.object)
+			(isDirectSignalHandleExpression(node.object) ||
+				(unwrap(node.object)?.type === 'Identifier' &&
+					resolve(scope, unwrap(node.object).name)?.kind === 'signal'))
 		) {
 			return SIGNAL_SETTER_BINDING;
 		}
@@ -5093,6 +5221,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 			}
 		} else if (value?.kind === 'setter') {
+			if (derivedWritePhaseActive(phase)) {
+				reportDerivedWrite(origin, value.signal ? 'signal' : 'state');
+				return;
+			}
 			if (currentEffect !== null && effectOwnsWrites) {
 				if (value.state) currentEffect.writes.add(ownedState(value.state));
 				// Effect-owned deferred work resumes only from an await or a promise callback.
@@ -5143,6 +5275,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitSynchronousCall(value, origin, phase, args) {
 		if (freshFunctions.has(currentFunction)) visitFresh(value, origin, phase, args);
 		else visitCallable(value, origin, phase, args);
+	}
+
+	function visitDerivedCallback(value, scope) {
+		const callback = callableValue(value, scope);
+		if (callback === null) return;
+		const enclosingDerived = insideDerivedCallback;
+		const enclosingEffect = currentEffect;
+		const checkImpureCalls = currentFunctionChecksImpureCalls;
+		const checkRenderReads = currentFunctionChecksRenderReads;
+		insideDerivedCallback = true;
+		currentEffect = null;
+		currentFunctionChecksImpureCalls = false;
+		currentFunctionChecksRenderReads = false;
+		try {
+			visitCallable(callback, unwrap(value), 'render');
+		} finally {
+			insideDerivedCallback = enclosingDerived;
+			currentEffect = enclosingEffect;
+			currentFunctionChecksImpureCalls = checkImpureCalls;
+			currentFunctionChecksRenderReads = checkRenderReads;
+		}
 	}
 
 	function visitSynchronousHookCallback(value, scope, phase, lazyInitializer = false) {
@@ -5527,7 +5680,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// A declaration does not execute a callback. Calls and callbacks
 				// passed to external work are visited separately with the effect.
 				const enclosingEffect = currentEffect;
+				const enclosingDerived = insideDerivedCallback;
 				currentEffect = null;
+				insideDerivedCallback = false;
 				try {
 					// A nested callback runs at an unknown later time. Only timer and
 					// promise callbacks, like code after an await, are provably deferred.
@@ -5541,6 +5696,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 								: 'event',
 					);
 				} finally {
+					insideDerivedCallback = enclosingDerived;
 					currentEffect = enclosingEffect;
 				}
 				return;
@@ -5904,6 +6060,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'CallExpression': {
 				const hook = importedHook(node.callee, scope);
 				const callee = unwrap(node.callee);
+				const derivedFactory = hook === null && importedSignalFactory(callee, scope) === 'derived$';
+				const derivedCallback = derivedFactory ? argumentAt(node.arguments, 0) : null;
 				const wrapped =
 					hook === 'memo' || hook === 'lazy' ? callableValue(node.arguments?.[0], scope) : null;
 				const component =
@@ -5947,9 +6105,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 								? 0
 								: -1;
 				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
-				// A known array method runs its callback now; in render, so does the callback.
+				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
 				const arrayCallbackIndex =
-					hook === null && pureCallbackIndex === -1 && executionPhase === 'render'
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
@@ -5965,7 +6125,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					pureCallbackIndex === -1 ? null : argumentAt(node.arguments, pureCallbackIndex);
 				const ownsCallback = (value) =>
 					value != null &&
-					(value === synchronousCallback || value === pureCallback) &&
+					(value === synchronousCallback || value === pureCallback || value === derivedCallback) &&
 					FUNCTION_TYPES.has(unwrap(value)?.type);
 				for (let index = 0; index < (node.arguments?.length ?? 0); index++) {
 					const argument = node.arguments[index];
@@ -6013,11 +6173,17 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						statePolicy.checkPureCall(callee, scope);
 					}
 					if (asynchronousCall && currentEffect === null) {
-						for (const argument of node.arguments ?? []) {
-							const value = unwrap(argument);
-							if (!FUNCTION_TYPES.has(value?.type)) {
-								visitCallable(callableValue(argument, scope), value, 'deferred');
+						const enclosingDerived = insideDerivedCallback;
+						insideDerivedCallback = false;
+						try {
+							for (const argument of node.arguments ?? []) {
+								const value = unwrap(argument);
+								if (!FUNCTION_TYPES.has(value?.type)) {
+									visitCallable(callableValue(argument, scope), value, 'deferred');
+								}
 							}
+						} finally {
+							insideDerivedCallback = enclosingDerived;
 						}
 					}
 				}
@@ -6034,6 +6200,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						.some((argument) => argument.type === 'SpreadElement')
 				) {
 					visitExplicitDependencies(node.arguments?.[dependencyIndex], scope);
+				}
+				if (derivedFactory) {
+					visitDerivedCallback(derivedCallback, scope);
+					return;
 				}
 				if (EFFECT_HOOKS.has(hook)) {
 					visitEffect(node, scope);
@@ -6194,11 +6364,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					for (const argument of node.arguments ?? [])
 						visitCallable(callableValue(argument, scope), unwrap(argument), executionPhase);
 				}
+				checkDerivedDomWrite(callee, callee, node.arguments ?? [], scope, executionPhase);
 				if (
 					executionPhase === 'render' ||
 					executionPhase === 'effect' ||
 					executionPhase === 'cleanup' ||
 					currentEffect !== null ||
+					derivedWritePhaseActive(executionPhase) ||
 					FUNCTION_TYPES.has(callee?.type)
 				) {
 					const callback = callableValue(callee, scope);
@@ -6390,6 +6562,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportModuleStateRead(unwrap(node.left));
 				}
 				if (executionPhase === 'render') reportModuleTargetWrite(node.left, scope);
+				checkDerivedDomWrite(node.left, node.left, null, scope, executionPhase);
 				if (node.operator !== '=') reportHiddenUpdateRead(node.left, scope, phase);
 				if (currentEffect !== null && executionPhase === 'effect') {
 					effectPolicy.assign(currentEffect, node);
@@ -6423,6 +6596,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportRetainedRowMutation(node.argument, scope);
 					reportModuleTargetWrite(node.argument, scope);
 				}
+				checkDerivedDomWrite(node.argument, node.argument, null, scope, writePhase);
 				return;
 			}
 			case 'UnaryExpression':

@@ -6381,3 +6381,232 @@ export function useFocus(box: { current: HTMLElement | null }) {
 		);
 	});
 });
+
+describe('OCTANE_STRONG_DERIVED_WRITE', () => {
+	const DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+
+	it.each([
+		[
+			'module-scope derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+export const doubled$ = derived$(() => {
+	mirror$.set(count$.get());
+	return count$.get() * 2;
+});`,
+		],
+		[
+			'namespace import Signals.derived$ calling signal$.set()',
+			`import * as Signals from 'octane/signals';
+const count$ = Signals.signal$(0);
+export const doubled$ = Signals.derived$(() => {
+	count$.set(1);
+	return count$.get();
+});`,
+		],
+		[
+			'store factory derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+export function createStore$() {
+	const count$ = signal$(0);
+	const mirror$ = signal$(0);
+	const doubled$ = derived$(() => {
+		mirror$.set(count$.get());
+		return count$.get() * 2;
+	});
+	return { count$, mirror$, doubled$ };
+}`,
+		],
+		[
+			'component-scope derived$ calling signal$.set()',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+export function Counter() @{
+	const doubled$ = derived$(() => {
+		mirror$.set(count$.get());
+		return count$.get() * 2;
+	});
+	<span>{String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'component-scope derived$ calling useState setter',
+			`import { useState } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const [seen, setSeen] = useState(0);
+	const doubled$ = derived$(() => {
+		setSeen(count$.get());
+		return count$.get() * 2;
+	});
+	<span>{String(seen)} {String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'component-scope derived$ calling useReducer dispatch',
+			`import { useReducer } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const [total, dispatch] = useReducer((s: number, a: number) => s + a, 0);
+	const doubled$ = derived$(() => {
+		dispatch(1);
+		return count$.get() * 2;
+	});
+	<span>{String(total)} {String(doubled$.get())}</span>
+}`,
+		],
+		[
+			'module-scope derived$ writing DOM via document.body.classList.add',
+			`import { derived$, signal$ } from 'octane/signals';
+const dark$ = signal$(false);
+export const theme$ = derived$(() => {
+	const dark = dark$.get();
+	document.body.classList.add(dark ? 'dark' : 'light');
+	return dark;
+});`,
+		],
+		[
+			'module-scope derived$ writing document.title',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export const label$ = derived$(() => {
+	const n = count$.get();
+	document.title = String(n);
+	return n;
+});`,
+		],
+		[
+			'component-scope derived$ writing ref.current.textContent',
+			`import { useRef } from 'octane';
+import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+export function Counter() @{
+	const box = useRef<HTMLDivElement | null>(null);
+	const label$ = derived$(() => {
+		const n = count$.get();
+		if (box.current) box.current.textContent = String(n);
+		return n;
+	});
+	<div ref={box}>{String(label$.get())}</div>
+}`,
+		],
+		[
+			'derived$ calling synchronous helper that writes a signal',
+			`import { derived$, signal$ } from 'octane/signals';
+const count$ = signal$(0);
+const mirror$ = signal$(0);
+function writeMirror(n: number) {
+	mirror$.set(n);
+}
+export const doubled$ = derived$(() => {
+	writeMirror(count$.get());
+	return count$.get() * 2;
+});`,
+		],
+		[
+			'async derived$ writing a signal after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const id$ = signal$('a');
+const cache$ = signal$<string | null>(null);
+export const user$ = derived$(async () => {
+	const id = id$.get();
+	const data = await Promise.resolve(id);
+	cache$.set(data);
+	return data;
+});`,
+		],
+		[
+			'async derived$ calling synchronous helper that writes after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const id$ = signal$('a');
+const cache$ = signal$<string | null>(null);
+function storeResult(data: string) {
+	cache$.set(data);
+}
+export const user$ = derived$(async () => {
+	const id = id$.get();
+	const data = await Promise.resolve(id);
+	storeResult(data);
+	return data;
+});`,
+		],
+		[
+			'conditional async derived$ callback writing after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const flag$ = signal$(true);
+const cache$ = signal$(0);
+export const value$ = derived$(
+	flag$.get()
+		? async () => {
+				const n = await Promise.resolve(1);
+				cache$.set(n);
+				return n;
+			}
+		: () => 0,
+);`,
+		],
+		[
+			'async derived$ writing inside synchronous array callback after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const cache$ = signal$(0);
+export const value$ = derived$(async () => {
+	const items = await Promise.resolve([1, 2]);
+	items.forEach((n) => {
+		cache$.set(n);
+	});
+	return items.length;
+});`,
+		],
+	])('rejects %s', (_label, source) => {
+		const strongSource = `"use strong";\n${source}`;
+		expect(() => compile(source, 'App.tsrx')).not.toThrow();
+		expect(() => compile(strongSource, 'App.tsrx')).toThrow(DERIVED_WRITE);
+		const { diagnostics } = collectDiagnostics(strongSource, 'App.tsrx');
+		expect(diagnostics.some((d) => d.code === DERIVED_WRITE && d.severity === 'error')).toBe(true);
+	});
+
+	it('allows async derived$ loaders, returned write callbacks, action$, and event handlers', () => {
+		const valid = `"use strong";
+import { action$, derived$, signal$ } from 'octane/signals';
+
+const id$ = signal$('1');
+const count$ = signal$(0);
+
+export const user$ = derived$(async ({ signal }) => {
+	const response = await fetch(\`/api/users/\${id$.get()}\`, { signal });
+	return response.json();
+});
+
+export const handler$ = derived$(() => () => {
+	count$.set((current) => current + 1);
+});
+
+export const increment = action$(() => {
+	count$.set((current) => current + 1);
+});
+
+export function Counter() @{
+	<button onClick={() => count$.set((current) => current + 1)}>{String(count$.get())}</button>
+}`;
+		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
+		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('already rejects state and signal writes inside useMemo factories via OCTANE_STRONG_RENDER_STATE_UPDATE', () => {
+		const source = `"use strong";
+import { useMemo, useState } from 'octane';
+export function Counter() @{
+	const [count, setCount] = useState(0);
+	const doubled = useMemo(() => {
+		setCount(1);
+		return count * 2;
+	});
+	<span>{String(doubled)}</span>
+}`;
+		expect(() => compile(source, 'App.tsrx')).toThrow('OCTANE_STRONG_RENDER_STATE_UPDATE');
+	});
+});
