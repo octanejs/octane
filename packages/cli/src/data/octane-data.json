@@ -8051,6 +8051,12 @@
         "replacement": "Use `@for` with a stable item key. Data-only mapping remains valid.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-map-jsx"
       },
+      "OCTANE_STRONG_LOGICAL_JSX": {
+        "severity": "error",
+        "detects": "In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.",
+        "replacement": "Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `\"0\"` or `\"NaN\"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.",
+        "url": "https://octanejs.dev/docs/strong-mode#octane-strong-logical-jsx"
+      },
       "OCTANE_STRONG_INDEX_KEY": {
         "severity": "error",
         "detects": "An `@for` key uses the loop position as its identity, including arithmetic or text derived from the index.",
@@ -8345,6 +8351,13 @@
         "react": "const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });",
         "strong": "const doubled$ = derived$(() => count$.get() * 2);",
         "codes": ["OCTANE_STRONG_DERIVED_WRITE"]
+      },
+      {
+        "id": "logical-jsx",
+        "title": "Conditionally render template markup with @if",
+        "react": "<div>{count && <Badge count={count} />}</div>",
+        "strong": "<div>@if (count) { <Badge count={count} /> }</div>",
+        "codes": ["OCTANE_STRONG_LOGICAL_JSX"]
       }
     ]
   }

@@ -400,7 +400,7 @@ export const OTPFieldRoot = function OTPFieldRoot(
 		>
 			<OTPFieldRootContext value={contextValue}>
 				{element}
-				{hasValidLength && (
+				@if (hasValidLength) {
 					<input
 						{...validation.getValidationProps(disabled, {
 							onFocus() {
@@ -454,7 +454,7 @@ export const OTPFieldRoot = function OTPFieldRoot(
 						tabIndex={-1}
 						style={name ? visuallyHiddenInput : visuallyHidden}
 					/>
-				)}
+				}
 			</OTPFieldRootContext>
 		</CompositeList>
 	);

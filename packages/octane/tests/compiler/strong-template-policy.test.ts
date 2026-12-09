@@ -737,3 +737,150 @@ export function App({ show }: { show: (el: any) => void }) @{
 		}
 	});
 });
+
+describe('Strong logical && JSX checks (OCTANE_STRONG_LOGICAL_JSX)', () => {
+	function applyEdits(
+		source: string,
+		edits: readonly { start: number; end: number; text: string }[],
+	) {
+		let next = source;
+		for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+			next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
+		}
+		return next;
+	}
+
+	it.each([
+		[
+			'element child',
+			'export function App({ show }) @{ <div>{show && <span>Hi</span>}</div> }',
+			'export function App({ show }) @{ <div>@if (show) { <span>Hi</span> }</div> }',
+		],
+		[
+			'parenthesized element',
+			'export function App({ show }) @{ <div>{show && (<span>Hi</span>)}</div> }',
+			'export function App({ show }) @{ <div>@if (show) { <span>Hi</span> }</div> }',
+		],
+		[
+			'chained &&',
+			'export function App({ a, b }) @{ <div>{a && b && <span>Hi</span>}</div> }',
+			'export function App({ a, b }) @{ <div>@if (a && b) { <span>Hi</span> }</div> }',
+		],
+		[
+			'right-grouped && chain',
+			'export function App({ a, b }) @{ <div>{a && (b && <span>Hi</span>)}</div> }',
+			'export function App({ a, b }) @{ <div>@if (a && b) { <span>Hi</span> }</div> }',
+		],
+		[
+			'fragment child',
+			'export function App({ show }) @{ <>{show && <><b>A</b><i>B</i></>}</> }',
+			'export function App({ show }) @{ <>@if (show) { <><b>A</b><i>B</i></> }</> }',
+		],
+		[
+			'code block child',
+			'export function App({ show }) @{ <div>{show && @{ <span>Hi</span> }}</div> }',
+			'export function App({ show }) @{ <div>@if (show) { @{ <span>Hi</span> } }</div> }',
+		],
+		[
+			'grouped || operands whose first and last parens belong to different subexpressions',
+			'export function App({ a, b, c, d, e }) @{ <div>{((a && b) || (c && d)) && (e && <span />)}</div> }',
+			'export function App({ a, b, c, d, e }) @{ <div>@if (((a && b) || (c && d)) && e) { <span /> }</div> }',
+		],
+		[
+			'grouped ?? operands whose first and last parens belong to different subexpressions',
+			'export function App({ a, b, c, d, e }) @{ <div>{((a && b) ?? (c && d)) && (e && <span />)}</div> }',
+			'export function App({ a, b, c, d, e }) @{ <div>@if (((a && b) ?? (c && d)) && e) { <span /> }</div> }',
+		],
+	])('rejects %s and attaches a deterministic @if fix', (_label, source, expectedFixed) => {
+		expect(() => compile(source, 'App.tsrx')).not.toThrow();
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(strong(source), 'App.tsrx', { mode })).toThrow(
+				'OCTANE_STRONG_LOGICAL_JSX',
+			);
+		}
+		const strongSource = strong(source);
+		const { diagnostics } = collectDiagnostics(strongSource, 'App.tsrx');
+		const diagnostic = diagnostics.find((item) => item.code === 'OCTANE_STRONG_LOGICAL_JSX');
+		expect(diagnostic).toBeDefined();
+		expect(diagnostic?.severity).toBe('error');
+		expect(diagnostic?.message).toContain('0');
+		const suggestion = diagnostic?.suggestions?.find(
+			(s): s is Extract<typeof s, { edits?: readonly unknown[] }> =>
+				'edits' in s && Array.isArray(s.edits),
+		);
+		const edits = suggestion?.edits;
+		expect(edits?.length).toBeGreaterThan(0);
+		const fixed = applyEdits(strongSource, edits!);
+		expect(fixed).toBe(strong(expectedFixed));
+		expect(() => compile(fixed, 'App.tsrx')).not.toThrow();
+		expect(compileToVolarMappings(fixed, 'App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('leaves edits off when comments sit between tokens so comments are never deleted', () => {
+		const source = strong(
+			`export function App({ show }) @{ <div>{show /* keep */ && <span>Hi</span>}</div> }`,
+		);
+		const { diagnostics } = collectDiagnostics(source, 'App.tsrx');
+		const diagnostic = diagnostics.find((item) => item.code === 'OCTANE_STRONG_LOGICAL_JSX');
+		expect(diagnostic).toBeDefined();
+		const firstSuggestion = diagnostic?.suggestions?.[0];
+		expect(
+			firstSuggestion && 'message' in firstSuggestion ? firstSuggestion.message : '',
+		).toContain('@if');
+		expect(
+			diagnostic?.suggestions?.find((s) => 'edits' in s && Array.isArray(s.edits)),
+		).toBeUndefined();
+	});
+
+	it('allows && outside template children, ||, ??, ternaries, and non-JSX &&', () => {
+		const source = strong(`function Icon() @{ <svg /> }
+function Button({ icon }: { icon: any }) @{ <button>{icon}</button> }
+export function App({ open, count, label, fallback }: { open: boolean; count: number; label: string; fallback: any }) @{
+	const local = open && <Icon />;
+	<div>
+		<Button icon={open && <Icon />} />
+		{count || <span>Empty</span>}
+		{fallback ?? <span>None</span>}
+		{open ? <span>On</span> : null}
+		{open && label}
+		{local}
+		@if (count) {
+			<span>{String(count)}</span>
+		}
+	</div>
+}`);
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, 'App.tsrx', { mode })).not.toThrow();
+		}
+		expect(compileToVolarMappings(source, 'App.tsrx').diagnostics).toEqual([]);
+	});
+
+	it('fixes {value && <span>Hi</span>} with matching SSR output for truthy, false, null, undefined and no "0" leak', async () => {
+		const { renderToString } = await import('octane/server');
+		const { loadCompiledFixtureSource } = await import('../_server-fixture.js');
+		const rawSource = `export function App({ value }) @{ <div>{value && <span>Hi</span>}</div> }`;
+		const strongSource = strong(rawSource);
+		const { diagnostics } = collectDiagnostics(strongSource, 'App.tsrx');
+		const suggestion = diagnostics
+			.find((item) => item.code === 'OCTANE_STRONG_LOGICAL_JSX')
+			?.suggestions?.find(
+				(s): s is Extract<typeof s, { edits?: readonly unknown[] }> =>
+					'edits' in s && Array.isArray(s.edits),
+			);
+		const edits = suggestion?.edits;
+		expect(edits).toBeDefined();
+		const fixedSource = applyEdits(strongSource, edits!);
+
+		const beforeMod = loadCompiledFixtureSource(rawSource, { id: 'App.tsrx', mode: 'server' });
+		const afterMod = loadCompiledFixtureSource(fixedSource, { id: 'App.tsrx', mode: 'server' });
+
+		const stripComments = (html: string) => html.replace(/<!--[\s\S]*?-->/g, '');
+		for (const value of [true, 1, 'yes', false, null, undefined]) {
+			expect(stripComments(renderToString(afterMod['App'], { value }).html)).toBe(
+				stripComments(renderToString(beforeMod['App'], { value }).html),
+			);
+		}
+		expect(stripComments(renderToString(beforeMod['App'], { value: 0 }).html)).toBe('<div>0</div>');
+		expect(stripComments(renderToString(afterMod['App'], { value: 0 }).html)).toBe('<div></div>');
+	});
+});

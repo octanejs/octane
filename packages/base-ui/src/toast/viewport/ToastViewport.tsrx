@@ -273,7 +273,7 @@ export const ToastViewport = function ToastViewport(
 		<React.Fragment>
 			{focusGuard}
 			{element}
-			{!focused && highPriorityToasts.length > 0 && (
+			@if (!focused && highPriorityToasts.length > 0) {
 				<div style={visuallyHidden}>
 					@for (const toast of highPriorityToasts; key toast.id) {
 						<div role="alert" aria-atomic>
@@ -282,7 +282,7 @@ export const ToastViewport = function ToastViewport(
 						</div>
 					}
 				</div>
-			)}
+			}
 		</React.Fragment>
 	);
 };

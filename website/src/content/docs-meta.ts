@@ -588,6 +588,11 @@ export const docsMeta: DocMeta[] = [
 				title: 'Compute derived values without writing inside derived$',
 				level: 3,
 			},
+			{
+				id: 'recipe-logical-jsx',
+				title: 'Conditionally render template markup with @if',
+				level: 3,
+			},
 			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
 			{ id: 'diagnostics-effects', title: 'Effects, state, and dependencies', level: 3 },
 			{

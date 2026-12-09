@@ -468,9 +468,9 @@ export const SliderThumb = function SliderThumb(
 						{childrenProp}
 						<input ref={mergedInputRef} {...inputProps} />
 						{/* Rendered with the last thumb to ensure all preceding thumbs are already in the DOM. */}
-						{inset && last && renderBeforeHydration && (
+						@if (inset && last && renderBeforeHydration) {
 							<PrehydrationScript script={prehydrationScript} />
-						)}
+						}
 					</React.Fragment>
 				),
 				id,
