@@ -6247,14 +6247,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					hook === null &&
 					pureCallbackIndex === -1 &&
 					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
-						? renderPolicy.arrayCallbackIndex(callee, scope)
+						? renderPolicy.arrayCallbackIndex(callee, scope, node.arguments)
 						: -1;
 				const deferredArrayCallbackIndex =
 					hook === null &&
 					pureCallbackIndex === -1 &&
 					executionPhase === 'event' &&
 					currentDeferredLocalCallback !== null
-						? renderPolicy.arrayCallbackIndex(callee, scope)
+						? renderPolicy.arrayCallbackIndex(callee, scope, node.arguments)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
 				// which also checks layout snapshots, still reads its callback by syntactic

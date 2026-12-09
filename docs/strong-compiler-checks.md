@@ -279,11 +279,14 @@ functions and methods on arbitrary objects remain opaque.
 
 The array methods whose callbacks run in the caller's phase are `every`,
 `filter`, `find`, `findIndex`, `findLast`, `findLastIndex`, `flatMap`,
-`forEach`, `map`, `reduce`, `reduceRight`, `some`, `sort`, `toSorted`, and the
-mapping function of `Array.from`. During render every other render rule applies
-inside them too, so `items.forEach(setSelected)` is a render state update. The
-same callbacks in events, effects, and lazy state and ref initializers keep
-their existing rules.
+`forEach`, `map`, `reduce`, `reduceRight`, `some`, `sort`, `toSorted`, the
+mapping function of `Array.from`, and the replacement function of `replace` and
+`replaceAll` when the pattern is a regular expression: a literal,
+`new RegExp(...)` with an unshadowed `RegExp`, or a `const` or never-reassigned
+`let` that holds one. During render every other render rule applies inside them
+too, so `items.forEach(setSelected)` is a render state update. The same
+callbacks in events, effects, and lazy state and ref initializers keep their
+existing rules.
 
 A `Date` is provable when it is built with `new Date(...)` from an unshadowed
 `Date`, directly or through an unreassigned local alias. A date passed as a prop
