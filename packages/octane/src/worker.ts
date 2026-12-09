@@ -57,14 +57,25 @@ type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unk
 	? [...Input, options?: WorkerCallOptions]
 	: never;
 
+type WorkerStream<T, TReturn, TNext> = Required<AsyncIterator<T, TReturn, TNext>> &
+	AsyncIterable<T, TReturn, TNext>;
+
+type WorkerResult<Result> =
+	Result extends Generator<infer T, infer TReturn, infer TNext>
+		? WorkerStream<T, TReturn, TNext>
+		: Result extends AsyncGenerator<infer T, infer TReturn, infer TNext>
+			? WorkerStream<T, TReturn, TNext>
+			: Promise<Awaited<Result>>;
+
 /**
  * A `module worker` export as the page calls it: always async, and, when
  * `HasContext`, taking `WorkerCallOptions` in place of its final
- * `WorkerCallContext`.
+ * `WorkerCallContext`. A generator's call returns an async iterator over the
+ * values it yields.
  */
 export type WorkerFunction<
 	Fn extends (...args: any[]) => any,
 	HasContext extends boolean = false,
 > = (
 	...args: HasContext extends true ? CallerArguments<Parameters<Fn>> : Parameters<Fn>
-) => Promise<Awaited<ReturnType<Fn>>>;
+) => WorkerResult<ReturnType<Fn>>;
