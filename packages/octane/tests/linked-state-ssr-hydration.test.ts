@@ -181,8 +181,24 @@ function universalValues(container: UniversalRuntime.ObjectHostContainer): Recor
 	return Object.fromEntries(container.children.map((child) => [child.type, child.props.value]));
 }
 
-async function flushUniversalWork(count = 12): Promise<void> {
-	for (let index = 0; index < count; index++) await Promise.resolve();
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+// Universal transition work renders in a host task after the microtask flush.
+async function flushUniversalWork(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		for (let index = 0; index < 12; index++) await Promise.resolve();
+		await hostTask();
+	}
+	for (let index = 0; index < 12; index++) await Promise.resolve();
 }
 
 let container: HTMLDivElement;
