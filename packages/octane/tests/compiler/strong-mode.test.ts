@@ -6487,6 +6487,33 @@ describe('OCTANE_STRONG_LOCAL_REASSIGNMENT', () => {
 }`,
 		],
 		[
+			'async local helper reassigning let after await when called in render',
+			`export function Disclosure() @{
+	let open = false;
+	async function load() {
+		await Promise.resolve();
+		open = true;
+	}
+	void load();
+	<div>{String(open)}</div>
+}`,
+		],
+		[
+			'nested async helper inside a render-only helper reassigning let after await',
+			`export function Disclosure() @{
+	let open = false;
+	function run() {
+		async function load() {
+			await Promise.resolve();
+			open = true;
+		}
+		void load();
+	}
+	run();
+	<div>{String(open)}</div>
+}`,
+		],
+		[
 			'effect setup reassignment',
 			`import { useEffect } from 'octane';
 export function Panel() @{

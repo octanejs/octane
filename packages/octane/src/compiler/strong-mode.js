@@ -2043,7 +2043,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const node = unwrap(target);
 		if (node?.type !== 'Identifier') return;
 		if (!isComponentOrHookMutableLocal(node.name, scope)) return;
-		pendingLocalReassignments.push({ fn: currentDeferredLocalCallback, node });
+		pendingLocalReassignments.push({
+			fn: phase === 'deferred' ? null : currentDeferredLocalCallback,
+			node,
+		});
 	}
 
 	function reportLocalPatternReassignment(pattern, scope, phase) {
@@ -3988,7 +3991,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
 			declaration.id?.type === 'Identifier' &&
 			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
-			FUNCTION_TYPES.has(initValue?.type)
+			FUNCTION_TYPES.has(initValue?.type) &&
+			initValue.generator !== true
 		) {
 			declaredLocalCallbacks.add(initValue);
 		}
@@ -5629,6 +5633,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				currentEffect = null;
 				if (
 					node.type === 'FunctionDeclaration' &&
+					node.generator !== true &&
 					(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null))
 				) {
 					declaredLocalCallbacks.add(node);
