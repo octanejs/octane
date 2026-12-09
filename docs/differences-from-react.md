@@ -1618,8 +1618,10 @@ hydration pass) still runs to completion within its slice, and a
 
 Universal renderers (`octane/universal`, used by `@octanejs/three` and
 `@octanejs/lynx`) also render transition and `useDeferredValue` work in a later
-host task, but they do not yet time-slice it: once started, a universal
-transition render runs to completion
+host task, including a suspended transition's retry once its data settles. A
+retry that also reveals a fallback an urgent render committed keeps the
+microtask. Universal renderers do not yet time-slice that work: once started, a
+universal transition render runs to completion
 ([#3459](https://github.com/octanejs/octane/issues/3459)). A universal root
 inside a DOM boundary, such as Three's `Canvas`, renders that work in its DOM
 owner's next render. A host with no timers can pass `scheduleTask`; without
