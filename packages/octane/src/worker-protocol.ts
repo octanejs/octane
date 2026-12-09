@@ -103,6 +103,37 @@ export function streamSteps(
 	};
 }
 
+/** Release a worker waiting on a page callback even if the page never answers. */
+export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown): unknown {
+	if (!signal) return answer;
+	return new Promise((resolve, reject) => {
+		const cancel = () => reject(signal.reason);
+		// The callback can abort synchronously. Still handle a late rejection.
+		if (signal.aborted) cancel();
+		else signal.addEventListener('abort', cancel, { once: true });
+		Promise.resolve(answer).then(
+			(value) => {
+				signal.removeEventListener('abort', cancel);
+				// The waiter may already have rejected without seeing this value.
+				if (signal.aborted) marked.delete(value as object);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener('abort', cancel);
+				reject(error);
+			},
+		);
+	});
+}
+
+/** Cancellation can also arrive between settling the waiter and sending its answer. */
+export function checkCallbackAnswer(signal: AbortSignal | undefined, value: unknown): void {
+	if (signal?.aborted) {
+		marked.delete(value as object);
+		throw signal.reason;
+	}
+}
+
 const marked = new WeakMap<object, Transferable[]>();
 
 export function transfer<T extends object>(value: T, list: Transferable[]): T {

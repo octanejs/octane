@@ -411,6 +411,14 @@ module worker {
 			return (error as Error).message;
 		}
 	}
+	export async function held(read: () => Promise<ArrayBuffer>, context: WorkerCallContext) {
+		try {
+			await read();
+			log.push('received');
+		} finally {
+			log.push('cleanup');
+		}
+	}
 	export async function watch(onAbort: () => Promise<void>, context: WorkerCallContext) {
 		if (!context.signal.aborted) {
 			await new Promise((resolve) => context.signal.addEventListener('abort', resolve));
@@ -440,12 +448,13 @@ module worker {
 	export const pooledSum = pooled(sum);
 }
 
-import { attempt, callKept, edit, events, keep, labels, pooledSum, sum, ticks, watch } from 'worker';
+import { attempt, callKept, edit, events, held, keep, labels, pooledSum, sum, ticks, watch } from 'worker';
 
-export const api = { attempt, callKept, edit, events, keep, labels, pooledSum, sum, ticks, watch };
+export const api = { attempt, callKept, edit, events, held, keep, labels, pooledSum, sum, ticks, watch };
 `;
 
 interface CallbackApi {
+	held(read: () => Promise<ArrayBuffer>, options: { signal: AbortSignal }): Promise<void>;
 	events(): Promise<string[]>;
 	sum(rows: number[], score: (row: number) => unknown): Promise<number>;
 	edit(read: () => unknown): Promise<number>;
@@ -514,6 +523,40 @@ async function expectCallbacks(api: CallbackApi) {
 	stopping.abort(new Error('halted'));
 	await vi.waitFor(async () => expect(await api.events()).toEqual(['halted']));
 	expect(called).toBe(false);
+	// A pending callback must not hold up cleanup or transfer a late answer.
+	const started = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<ArrayBuffer>();
+	const cancel = new AbortController();
+	const bytes = new ArrayBuffer(8);
+	const pending = api
+		.held(
+			() => {
+				started.resolve();
+				return answer.promise;
+			},
+			{ signal: cancel.signal },
+		)
+		.catch((error) => error.message);
+	await started.promise;
+	cancel.abort(new Error('cancelled'));
+	try {
+		await vi.waitFor(async () => expect(await api.events()).toEqual(['cleanup']));
+	} finally {
+		answer.resolve(transfer(bytes, [bytes]));
+	}
+	expect(await pending).toBe('cancelled');
+	expect(await api.events()).toEqual([]);
+	expect(bytes.byteLength).toBe(8);
+	// A discarded transfer must not mark the next ordinary copy.
+	await api.held(() => Promise.resolve(bytes), { signal: new AbortController().signal });
+	expect(bytes.byteLength).toBe(8);
+	expect(await api.events()).toEqual(['received', 'cleanup']);
+	// The same buffer still moves when no cancellation occurs.
+	await api.held(() => Promise.resolve(transfer(bytes, [bytes])), {
+		signal: new AbortController().signal,
+	});
+	expect(await api.events()).toEqual(['received', 'cleanup']);
+	expect(bytes.byteLength).toBe(0);
 	// Only an argument itself calls back: a function inside one still cannot be copied.
 	await expect(api.sum([1], [() => 1] as never)).rejects.toMatchObject({
 		name: 'DataCloneError',
