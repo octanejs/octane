@@ -60,22 +60,28 @@ type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unk
 type WorkerStream<T, TReturn, TNext> = Required<AsyncIterator<T, TReturn, TNext>> &
 	AsyncIterable<T, TReturn, TNext>;
 
-type WorkerResult<Result> =
-	Result extends Generator<infer T, infer TReturn, infer TNext>
+// The values a generator's declared return type, however wide, produces.
+type StreamOf<Result> = [Result] extends [AsyncIterator<infer T, infer TReturn, infer TNext>]
+	? WorkerStream<T, TReturn, TNext>
+	: [Result] extends [Iterator<infer T, infer TReturn, infer TNext>]
 		? WorkerStream<T, TReturn, TNext>
-		: Result extends AsyncGenerator<infer T, infer TReturn, infer TNext>
+		: [Result] extends [AsyncIterable<infer T, infer TReturn, infer TNext>]
 			? WorkerStream<T, TReturn, TNext>
-			: Promise<Awaited<Result>>;
+			: [Result] extends [Iterable<infer T, infer TReturn, infer TNext>]
+				? WorkerStream<T, TReturn, TNext>
+				: never;
 
 /**
  * A `module worker` export as the page calls it: always async, and, when
  * `HasContext`, taking `WorkerCallOptions` in place of its final
- * `WorkerCallContext`. A generator's call returns an async iterator over the
- * values it yields.
+ * `WorkerCallContext`. When `IsGenerator`, the call returns an async iterator
+ * over the values the generator yields instead. Editors pass both flags from
+ * the export's declaration.
  */
 export type WorkerFunction<
 	Fn extends (...args: any[]) => any,
 	HasContext extends boolean = false,
+	IsGenerator extends boolean = false,
 > = (
 	...args: HasContext extends true ? CallerArguments<Parameters<Fn>> : Parameters<Fn>
-) => WorkerResult<ReturnType<Fn>>;
+) => IsGenerator extends true ? StreamOf<ReturnType<Fn>> : Promise<Awaited<ReturnType<Fn>>>;

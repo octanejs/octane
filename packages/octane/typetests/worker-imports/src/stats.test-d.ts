@@ -1,4 +1,4 @@
-import { batches, measure, total } from './routes/stats.tsrx?octane-worker';
+import { batches, digits, fails, loose, measure, total } from './routes/stats.tsrx?octane-worker';
 import * as stats from './routes/stats.tsrx?octane-worker';
 
 // A worker function is async on the page, even when it is synchronous.
@@ -17,7 +17,14 @@ export const now: number = total([1]);
 // A generator returns its values as a stream, which the page can also stop.
 const batch: Promise<IteratorResult<number[], number>> = batches([1, 2]).next();
 const stopped: Promise<IteratorResult<number[], number>> = batches([1]).return(1);
-export { batch, stopped };
+// So does a generator whose return type is wider than a generator's.
+const digit: Promise<IteratorResult<number>> = digits(2).next();
+export { batch, digit, stopped };
+
+// Only a generator streams, so `any` and `never` results stay promises.
+const anything: Promise<number> = loose();
+const failed: Promise<void> = fails().catch(() => {});
+export { anything, failed };
 
 // @ts-expect-error a generator's call is a stream, not a promise
 export const all: Promise<number[]> = batches([1]);

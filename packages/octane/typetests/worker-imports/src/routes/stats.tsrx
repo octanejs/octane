@@ -13,6 +13,18 @@ module worker {
 		yield values.slice(0, 1);
 		return values.length;
 	}
+
+	export function* digits(count: number): Iterable<number> {
+		for (let digit = 0; digit < count; digit++) yield digit;
+	}
+
+	export function loose(): any {
+		return 1;
+	}
+
+	export function fails(): never {
+		throw new Error('fails');
+	}
 }
 
 export function Stats() @{
