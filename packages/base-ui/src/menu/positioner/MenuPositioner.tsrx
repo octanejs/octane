@@ -300,7 +300,7 @@ export const MenuPositioner = function MenuPositioner(
 
 	return (
 		<MenuPositionerContext value={positioner}>
-			{shouldRenderBackdrop && (
+			@if (shouldRenderBackdrop) {
 				<InternalBackdrop
 					ref={
 						parent.type === 'context-menu' || parent.type === 'nested-context-menu'
@@ -310,7 +310,7 @@ export const MenuPositioner = function MenuPositioner(
 					inert={inertValue(!open)}
 					cutout={backdropCutout}
 				/>
-			)}
+			}
 			<FloatingNode id={floatingNodeId}>
 				<CompositeList
 					elementsRef={store.context.itemDomElements}

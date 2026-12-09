@@ -81,8 +81,12 @@ const PopoverRootComponent = function PopoverRootComponent<Payload>({
 
 	return (
 		<PopoverRootContext value={store as PopoverRootContext<unknown>}>
-			{handle && <PopupHandleAttachment handle={handle} store={store} />}
-			{shouldRenderInteractions && <PopoverInteractions store={store} modal={modal} />}
+			@if (handle) {
+				<PopupHandleAttachment handle={handle} store={store} />
+			}
+			@if (shouldRenderInteractions) {
+				<PopoverInteractions store={store} modal={modal} />
+			}
 			{typeof children === 'function' && !React.isChildrenBlock(children)
 				? children({ payload })
 				: children}

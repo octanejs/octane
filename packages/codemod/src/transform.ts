@@ -429,6 +429,28 @@ function isJsx(node: ts.Node) {
 	return ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node);
 }
 
+function containsDirectJsx(expression: ts.Expression): boolean {
+	const node = skipWrappers(expression);
+	if (isJsx(node)) return true;
+	if (ts.isConditionalExpression(node)) {
+		return containsDirectJsx(node.whenTrue) || containsDirectJsx(node.whenFalse);
+	}
+	if (ts.isBinaryExpression(node)) {
+		const op = node.operatorToken.kind;
+		if (
+			op === ts.SyntaxKind.AmpersandAmpersandToken ||
+			op === ts.SyntaxKind.BarBarToken ||
+			op === ts.SyntaxKind.QuestionQuestionToken
+		) {
+			return containsDirectJsx(node.left) || containsDirectJsx(node.right);
+		}
+		if (op === ts.SyntaxKind.CommaToken) {
+			return containsDirectJsx(node.right);
+		}
+	}
+	return false;
+}
+
 function numericConstantValue(node: ts.Expression): number | undefined {
 	node = skipWrappers(node);
 	if (ts.isNumericLiteral(node)) return Number(node.text);
@@ -8166,20 +8188,34 @@ type ${handler}<T = unknown> = { listener(event: ${event}<T>): void }['listener'
 	directive(expression: ts.Expression, componentRoot = false): string | null {
 		const node = skipParens(expression);
 		if (ts.isConditionalExpression(node)) return this.ifDirective(node, componentRoot);
+		const unwrapped = skipWrappers(expression);
 		if (
-			ts.isBinaryExpression(node) &&
-			node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-			(this.isBoolean(node.left) ||
-				(this.strictTypes && isBooleanGuardType(this.typeOf(node.left))))
+			ts.isBinaryExpression(unwrapped) &&
+			unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
 		) {
-			const condition = componentRoot ? literalCondition(node.left) : undefined;
-			const arm = this.arm(
-				node.right,
-				componentRoot && (condition === undefined || condition === 'truthy'),
-			);
-			if (arm === null || arm === '') return null;
-			this.count(RULE.if);
-			return this.block(`@if (${this.emit(node.left, PLAIN)})`, arm);
+			if (
+				node === unwrapped &&
+				(this.isBoolean(unwrapped.left) ||
+					(this.strictTypes && isBooleanGuardType(this.typeOf(unwrapped.left))))
+			) {
+				const condition = componentRoot ? literalCondition(unwrapped.left) : undefined;
+				const arm = this.arm(
+					unwrapped.right,
+					componentRoot && (condition === undefined || condition === 'truthy'),
+				);
+				if (arm !== null && arm !== '') {
+					this.count(RULE.if);
+					return this.block(`@if (${this.emit(unwrapped.left, PLAIN)})`, arm);
+				}
+			}
+			if (this.strong && this.target === 'tsrx' && containsDirectJsx(unwrapped.right)) {
+				let name = 'child';
+				while (this.declared.has(name) || this.readsGlobal(name)) name += '_';
+				this.declared.add(name);
+				const expr = this.relative(this.emit(skipParens(expression), PLAIN), expression);
+				return `@{ const ${name} = ${expr}; <>{${name}}</> }`;
+			}
+			return null;
 		}
 		if (ts.isCallExpression(node)) return this.forDirective(node, componentRoot);
 		return null;

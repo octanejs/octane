@@ -169,7 +169,9 @@ export const TabsIndicator = function TabsIndicator(
 	return (
 		<React.Fragment>
 			{element}
-			{renderBeforeHydration && <PrehydrationScript script={prehydrationScript} />}
+			@if (renderBeforeHydration) {
+				<PrehydrationScript script={prehydrationScript} />
+			}
 		</React.Fragment>
 	);
 };

@@ -425,6 +425,15 @@ export const STRONG_DIAGNOSTICS = [
 		replacement: 'Use `@for` with a stable item key. Data-only mapping remains valid.',
 	},
 	{
+		code: 'OCTANE_STRONG_LOGICAL_JSX',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.',
+		replacement:
+			'Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.',
+	},
+	{
 		code: 'OCTANE_STRONG_INDEX_KEY',
 		section: 'templates',
 		severity: 'error',
@@ -1160,6 +1169,30 @@ const count$ = signal$(0);
 export const doubled$ = derived$(() => count$.get() * 2);
 `,
 		note: 'Writing a signal inside `derived$` throws `SignalWriteError` (error 152) at runtime, and mutating component state or the DOM turns a pure derivation into a side effect. Return the derived value and move writes to an `action$`, event handler, or effect.',
+	},
+	{
+		id: 'logical-jsx',
+		title: 'Conditionally render template markup with @if',
+		react: '<div>{count && <Badge count={count} />}</div>',
+		strong: '<div>@if (count) { <Badge count={count} /> }</div>',
+		codes: ['OCTANE_STRONG_LOGICAL_JSX'],
+		before: `function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>{count && <Badge count={count} />}</div>
+}
+`,
+		after: `function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>@if (count) { <Badge count={count} /> }</div>
+}
+`,
+		note: '`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite.',
 	},
 	{
 		id: 'local-reassignment',
