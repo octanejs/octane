@@ -1,10 +1,12 @@
 // @vitest-environment node
 
 /**
- * TypeScript cannot resolve `x.tsrx?server`, so the build plugins write
- * `src/serverImports.gen.d.ts`, which types each such import through an
- * ambient module. `typetests/server-imports` proves under octane-tsc that the
- * declaration types the imports; these tests prove the plugins keep it current.
+ * TypeScript cannot resolve `x.tsrx?server` or `x.tsrx?octane-worker`, so the
+ * build plugins write `src/serverImports.gen.d.ts` and
+ * `src/workerImports.gen.d.ts`, which type each such import through an ambient
+ * module. `typetests/server-imports` and `typetests/worker-imports` prove under
+ * octane-tsc that the declarations type the imports; these tests prove the
+ * plugins keep them current.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -34,44 +36,52 @@ function write(root: string, file: string, source: string): string {
 	return path;
 }
 
-const owner = (name: string) =>
-	`module server {\n\texport async function ${name}(id: string) {\n\t\treturn id;\n\t}\n}\n\nexport function View() @{\n\t<p>{'view'}</p>\n}\n`;
-const declared = (root: string) => {
-	const file = join(root, 'src/serverImports.gen.d.ts');
+type Kind = 'server' | 'worker';
+const QUERY = { server: '?server', worker: '?octane-worker' };
+const block = (name: string, kind: Kind = 'server') =>
+	`module ${kind} {\n\texport async function ${name}(id: string) {\n\t\treturn id;\n\t}\n}\n`;
+const owner = (name: string, kind: Kind = 'server') =>
+	`${block(name, kind)}\nexport function View() @{\n\t<p>{'view'}</p>\n}\n`;
+const declared = (root: string, kind: Kind = 'server') => {
+	const file = join(root, `src/${kind}Imports.gen.d.ts`);
 	return existsSync(file) ? readFileSync(file, 'utf8') : null;
 };
 
 describe('`?server` import types', () => {
 	// The octane-tsc fixture types its imports through the committed declaration,
 	// and a dev server that rewrites a stale one reloads the page under test.
-	it.each(['../../typetests/server-imports', '../../../vite-plugin-octane/tests/_fixtures/app'])(
-		'keeps the committed declaration in %s current',
-		(fixture) => {
-			const root = fileURLToPath(new URL(fixture, import.meta.url));
-			const committed = declared(root);
-			expect(committed).toContain("declare module '*/thread.tsrx?server'");
-			expect(createServerImportTypes(root).write()).toEqual([]);
-			expect(declared(root)).toBe(committed);
+	it.each([
+		['../../typetests/server-imports', 'server', 'thread'],
+		['../../../vite-plugin-octane/tests/_fixtures/app', 'server', 'thread'],
+		['../../typetests/worker-imports', 'worker', 'stats'],
+	] as const)('keeps the committed declaration in %s current', (fixture, kind, name) => {
+		const root = fileURLToPath(new URL(fixture, import.meta.url));
+		const committed = declared(root, kind);
+		expect(committed).toContain(`declare module '*/${name}.tsrx${QUERY[kind]}'`);
+		expect(createServerImportTypes(root).write()).toEqual([]);
+		expect(declared(root, kind)).toBe(committed);
+	});
+
+	it.each(['server', 'worker'] as const)(
+		'is written by a Vite build for a `module %s` import, whether or not the graph reaches it',
+		async (kind) => {
+			const root = project({
+				'src/main.ts': 'export const ready = true;\n',
+				'src/routes/thread.tsrx': owner('loadThread', kind),
+				'src/routes/thread.route.ts': `export { loadThread } from './thread.tsrx${QUERY[kind]}';\n`,
+			});
+			await build({
+				root,
+				configFile: false,
+				logLevel: 'silent',
+				plugins: [octane({ hmr: false })],
+				build: { write: false, rolldownOptions: { input: join(root, 'src/main.ts') } },
+			});
+			expect(declared(root, kind)).toContain(
+				`declare module '*/thread.tsrx${QUERY[kind]}' {\n\tconst ${kind}: import('./routes/thread.tsrx')._$_${kind}_$_;`,
+			);
 		},
 	);
-
-	it('is written by a Vite build, whether or not the graph reaches the import', async () => {
-		const root = project({
-			'src/main.ts': 'export const ready = true;\n',
-			'src/routes/thread.tsrx': owner('loadThread'),
-			'src/routes/thread.route.ts': "export { loadThread } from './thread.tsrx?server';\n",
-		});
-		await build({
-			root,
-			configFile: false,
-			logLevel: 'silent',
-			plugins: [octane({ hmr: false })],
-			build: { write: false, rolldownOptions: { input: join(root, 'src/main.ts') } },
-		});
-		expect(declared(root)).toContain(
-			"declare module '*/thread.tsrx?server' {\n\tconst server: import('./routes/thread.tsrx')._$_server_$_;",
-		);
-	});
 
 	it('follows the dev server as imports come and go', async () => {
 		const root = project({
@@ -125,5 +135,22 @@ describe('`?server` import types', () => {
 		expect(declaration).toContain(
 			"declare module '@/routes/thread.tsrx?server' {\n\tconst server: import('@/routes/thread.tsrx')._$_server_$_;",
 		);
+	});
+
+	it('types each query on its own, so a shared file name collides only within one', () => {
+		const root = project({
+			'src/routes/thread.tsrx': `${block('loadThread')}\n${owner('countThread', 'worker')}`,
+			'src/routes/thread.route.ts':
+				"export { loadThread } from './thread.tsrx?server';\nexport { countThread } from './thread.tsrx?octane-worker';\n",
+			'src/archive/thread.tsrx': owner('countArchived', 'worker'),
+			'src/archive/thread.route.ts':
+				"export { countArchived } from './thread.tsrx?octane-worker';\n",
+		});
+		expect(createServerImportTypes(root).write()).toEqual([
+			'src/archive/thread.tsrx and src/routes/thread.tsrx are each imported with `?octane-worker`, but TypeScript can type only one `?octane-worker` import per file name, so neither is typed. Rename one of them.',
+		]);
+		expect(declared(root, 'server')).toContain("declare module '*/thread.tsrx?server'");
+		// Nothing is left to declare, so no worker declaration is created.
+		expect(declared(root, 'worker')).toBeNull();
 	});
 });

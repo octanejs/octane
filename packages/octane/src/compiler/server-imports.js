@@ -1,15 +1,31 @@
-// Types for `x.tsrx?server` imports. TypeScript resolves a specifier only to a
-// file, and no file is named for a query, so the import falls through to an
-// ambient module whose pattern ends in the imported file's name. Each module is
-// typed by the `_$_server_$_` type that file's editor view exports
-// (`compiler/volar.js`), the block's functions as a browser caller sees them.
+// Types for `x.tsrx?server` and `x.tsrx?octane-worker` imports. TypeScript
+// resolves a specifier only to a file, and no file is named for a query, so the
+// import falls through to an ambient module whose pattern ends in the imported
+// file's name. Each module is typed by the `_$_server_$_` or `_$_worker_$_` type
+// that file's editor view exports (`compiler/volar.js`), the block's functions
+// as a browser caller sees them.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { scanSourceFiles } from './data-contracts.js';
 
-const SERVER_IMPORT = /\b(?:from|import)\s*\(?\s*(['"])([^'"\r\n]+?\.(?:tsrx|tsx)\?server)\1/g;
+const QUERY_IMPORT =
+	/\b(?:from|import)\s*\(?\s*(['"])([^'"\r\n]+?\.(?:tsrx|tsx)\?(?:server|octane-worker))\1/g;
 const SOURCE_FILE = /\.(?:tsrx|[cm]?[jt]sx?)$/;
-const OWNS_SERVER_MODULE = /\bmodule\s+server\s*\{/;
+// Each query, the block that answers it, and the declaration that types it.
+const KINDS = [
+	{
+		kind: 'server',
+		query: '?server',
+		owns: /\bmodule\s+server\s*\{/,
+		output: 'serverImports.gen.d.ts',
+	},
+	{
+		kind: 'worker',
+		query: '?octane-worker',
+		owns: /\bmodule\s+worker\s*\{/,
+		output: 'workerImports.gen.d.ts',
+	},
+];
 
 /** @param {string} value */
 const quote = (value) => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
@@ -24,27 +40,27 @@ function read(file) {
 }
 
 /**
- * The declaration typing each `?server` import under `<root>/src`. A pattern
- * matches the specifier as written, not the file it names, so two imported
- * files with one file name cannot both be typed: neither is declared, and
- * `write()` reports the pair.
+ * The declarations typing each `?server` and `?octane-worker` import under
+ * `<root>/src`, one file per query. A pattern matches the specifier as written,
+ * not the file it names, so two files with one file name imported with one
+ * query cannot both be typed: neither is declared, and `write()` reports the
+ * pair.
  *
  * @param {string} root
  */
 export function createServerImportTypes(root) {
 	const projectRoot = resolve(root);
 	const directory = join(projectRoot, 'src');
-	const output = join(directory, 'serverImports.gen.d.ts');
-	/** @type {Map<string, string[]> | null} importer → its `?server` specifiers */
+	/** @type {Map<string, string[]> | null} importer → its query specifiers */
 	let imports = null;
-	/** @type {Set<string>} Files the declaration depends on: every resolved `?server` target. */
+	/** @type {Set<string>} Files the declarations depend on: every resolved query target. */
 	let targets = new Set();
 	let dirty = true;
 	/** @type {string[]} */
 	let collisions = [];
 
 	/**
-	 * Re-read an importer. Returns whether its `?server` specifiers changed.
+	 * Re-read an importer. Returns whether its query specifiers changed.
 	 *
 	 * @param {Map<string, string[]>} map
 	 * @param {string} file
@@ -52,9 +68,9 @@ export function createServerImportTypes(root) {
 	const record = (map, file) => {
 		const source = read(file);
 		const specifiers =
-			source === null || !source.includes('?server')
+			source === null || !(source.includes('?server') || source.includes('?octane-worker'))
 				? []
-				: [...source.matchAll(SERVER_IMPORT)].map((match) => match[2]);
+				: [...source.matchAll(QUERY_IMPORT)].map((match) => match[2]);
 		const previous = map.get(file) ?? [];
 		if (specifiers.length > 0) map.set(file, specifiers);
 		else map.delete(file);
@@ -80,9 +96,9 @@ export function createServerImportTypes(root) {
 			return dirty;
 		},
 		/**
-		 * Bring the declaration up to date, writing it only when its text changed
-		 * and creating it only once a file imports with `?server`. Returns one
-		 * message per file name that two imported files share.
+		 * Bring the declarations up to date, writing one only when its text
+		 * changed and creating it only once a file imports with its query.
+		 * Returns one message per file name that two imported files share.
 		 *
 		 * @returns {string[]}
 		 */
@@ -94,52 +110,59 @@ export function createServerImportTypes(root) {
 				for (const file of scanSourceFiles(directory)) record(imports, file);
 			}
 			targets = new Set();
-			/** @type {Map<string, Set<string>>} pattern → the files it would name */
-			const owners = new Map();
-			/** @type {[name: string, target: string][]} */
-			const modules = [];
-			for (const [importer, specifiers] of imports) {
-				for (const specifier of specifiers) {
-					const path = specifier.slice(0, -'?server'.length);
-					// A bare specifier is an alias TypeScript resolves itself, through
-					// `paths`, so it can be declared by its exact name.
-					if (path[0] !== '.' && path[0] !== '/') {
-						modules.push([specifier, path]);
+			collisions = [];
+			for (const { kind, query, owns, output } of KINDS) {
+				/** @type {Map<string, Set<string>>} pattern → the files it would name */
+				const owners = new Map();
+				/** @type {[name: string, target: string][]} */
+				const modules = [];
+				for (const [importer, specifiers] of imports) {
+					for (const specifier of specifiers) {
+						if (!specifier.endsWith(query)) continue;
+						const path = specifier.slice(0, -query.length);
+						// A bare specifier is an alias TypeScript resolves itself, through
+						// `paths`, so it can be declared by its exact name.
+						if (path[0] !== '.' && path[0] !== '/') {
+							modules.push([specifier, path]);
+							continue;
+						}
+						// A root-absolute specifier is Vite's, relative to the project root.
+						const file =
+							path[0] === '.' ? resolve(dirname(importer), path) : join(projectRoot, path);
+						targets.add(file);
+						// Without a block the build reports the import; the type has nothing to name.
+						if (!owns.test(read(file) ?? '')) continue;
+						const pattern = `*/${basename(file)}${query}`;
+						const files = owners.get(pattern) ?? new Set();
+						owners.set(pattern, files.add(file));
+					}
+				}
+				for (const [pattern, files] of owners) {
+					const [file, ...others] = files;
+					if (others.length === 0) {
+						const target = relative(directory, file).split(sep).join('/');
+						modules.push([pattern, target.startsWith('../') ? target : './' + target]);
 						continue;
 					}
-					// A root-absolute specifier is Vite's, relative to the project root.
-					const file = path[0] === '.' ? resolve(dirname(importer), path) : join(projectRoot, path);
-					targets.add(file);
-					// Without a block the build reports the import; the type has nothing to name.
-					if (!OWNS_SERVER_MODULE.test(read(file) ?? '')) continue;
-					const pattern = `*/${basename(file)}?server`;
-					const files = owners.get(pattern) ?? new Set();
-					owners.set(pattern, files.add(file));
+					const names = [...files].map((owner) =>
+						relative(projectRoot, owner).split(sep).join('/'),
+					);
+					collisions.push(
+						`${names.sort().join(' and ')} are each imported with \`${query}\`, but TypeScript can type only one \`${query}\` import per file name, so neither is typed. Rename one of them.`,
+					);
 				}
+				const declaration = join(directory, output);
+				const current = read(declaration);
+				if (modules.length === 0 && current === null) continue;
+				const declarations = [...new Map(modules)]
+					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+					.map(
+						([name, target]) =>
+							`\ndeclare module ${quote(name)} {\n\tconst ${kind}: import(${quote(target)})._$_${kind}_$_;\n\texport = ${kind};\n}\n`,
+					);
+				const code = `// Generated by Octane from the \`${query}\` imports under this directory. Do not edit.\n${declarations.join('')}`;
+				if (code !== current) writeFileSync(declaration, code);
 			}
-			collisions = [];
-			for (const [pattern, files] of owners) {
-				const [file, ...others] = files;
-				if (others.length === 0) {
-					const target = relative(directory, file).split(sep).join('/');
-					modules.push([pattern, target.startsWith('../') ? target : './' + target]);
-					continue;
-				}
-				const names = [...files].map((owner) => relative(projectRoot, owner).split(sep).join('/'));
-				collisions.push(
-					`${names.sort().join(' and ')} are each imported with \`?server\`, but TypeScript can type only one \`?server\` import per file name, so neither is typed. Rename one of them.`,
-				);
-			}
-			const current = read(output);
-			if (modules.length === 0 && current === null) return collisions;
-			const declarations = [...new Map(modules)]
-				.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-				.map(
-					([name, target]) =>
-						`\ndeclare module ${quote(name)} {\n\tconst server: import(${quote(target)})._$_server_$_;\n\texport = server;\n}\n`,
-				);
-			const code = `// Generated by Octane from the \`?server\` imports under this directory. Do not edit.\n${declarations.join('')}`;
-			if (code !== current) writeFileSync(output, code);
 			return collisions;
 		},
 	};

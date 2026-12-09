@@ -31,6 +31,11 @@ export function Total(props: { rows: number[] }) @{
   it is synchronous. One worker, at `/_octane/worker.js`, serves every block on
   the page, so calls run one at a time. Editors and `octane-tsc` type each
   import that way; `WorkerFunction` from `octane/worker` names the type.
+- **Imports from other files.** TypeScript can't resolve a query, so the Vite
+  and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
+  `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`
+  for `?server` imports (see [server rendering](./ssr.md)): commit it, and give
+  two files imported this way different file names.
 - **Values.** Arguments and results are structured clones. `transfer(value,
   buffers)` from `octane/worker` moves `buffers` instead of copying them.
 - **Server rendering.** On the server an export runs in the same process, and

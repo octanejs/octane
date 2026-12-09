@@ -355,9 +355,10 @@ const BOUNDARY_CALLERS = {
  * takes the caller's options. Recognition is shared with runtime registration
  * so editor and wire arity agree.
  *
- * The same caller-side signatures are exported as the type `_$_server_$_`,
- * through which the generated declaration types another module's
- * `x.tsrx?server` import (`compiler/server-imports.js`).
+ * The same caller-side signatures are exported as the type `_$_server_$_` or
+ * `_$_worker_$_`, through which the generated declarations type another
+ * module's `x.tsrx?server` or `x.tsrx?octane-worker` import
+ * (`compiler/server-imports.js`).
  */
 function projectModuleBoundaries(ast, filename) {
 	return projectModuleBoundary(projectModuleBoundary(ast, filename, 'server'), filename, 'worker');
@@ -474,21 +475,20 @@ function projectModuleBoundary(ast, filename, kind) {
 		}
 		if (retained.length > 0) body.push({ ...statement, specifiers: retained });
 	}
-	if (kind === 'server') {
-		// `?server` imports take only identifier names (the runtime rejects others).
-		const members = [];
-		for (const name of exportedNames) {
-			if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
-			const type = b.ts_type_query(b.member(b.id('server'), b.id(name)));
-			members.push(
-				b.ts_property_signature(
-					b.id(name),
-					b.ts_type_annotation(callerExports.has(name) ? callerType(name, type) : type),
-				),
-			);
-		}
-		body.push(b.export(b.ts_type_alias(b.id('_$_server_$_'), b.ts_type_literal(members))));
+	// `?server` and `?octane-worker` imports take only identifier names (the
+	// runtime rejects others).
+	const members = [];
+	for (const name of exportedNames) {
+		if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
+		const type = b.ts_type_query(b.member(b.id(kind), b.id(name)));
+		members.push(
+			b.ts_property_signature(
+				b.id(name),
+				b.ts_type_annotation(callerExports.has(name) ? callerType(name, type) : type),
+			),
+		);
 	}
+	body.push(b.export(b.ts_type_alias(b.id(`_$_${kind}_$_`), b.ts_type_literal(members))));
 	if (helper !== null) {
 		const { typeName, source } = BOUNDARY_CALLERS[kind];
 		body.unshift(b.imports([[typeName, helper]], source, [], 'type'));
