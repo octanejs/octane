@@ -1996,10 +1996,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	const declaredLocalCallbacks = new WeakSet();
-	const escapedLocalCallbacks = new WeakSet();
+	const escapedLocalCallbacks = new Set();
+	const localHelperCallEdges = new Map();
 	const syncCallIdentifiers = new WeakSet();
+	const syncInlineCallbacks = new WeakSet();
 	const pendingLocalReassignments = [];
 	let currentDeferredLocalCallback = null;
+
+	function recordLocalHelperCallEdge(caller, calleeFn) {
+		if (!caller || !calleeFn || caller === calleeFn) return;
+		let edges = localHelperCallEdges.get(caller);
+		if (!edges) {
+			edges = new Set();
+			localHelperCallEdges.set(caller, edges);
+		}
+		edges.add(calleeFn);
+	}
 
 	function isComponentOrHookScope(scope) {
 		for (let current = scope; current && current !== moduleScope; current = current.parent) {
@@ -2031,11 +2043,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const node = unwrap(target);
 		if (node?.type !== 'Identifier') return;
 		if (!isComponentOrHookMutableLocal(node.name, scope)) return;
-		if (currentDeferredLocalCallback !== null) {
-			pendingLocalReassignments.push({ fn: currentDeferredLocalCallback, node });
-			return;
-		}
-		reportLocalReassignment(node);
+		pendingLocalReassignments.push({ fn: currentDeferredLocalCallback, node });
 	}
 
 	function reportLocalPatternReassignment(pattern, scope, phase) {
@@ -3977,7 +3985,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		bindDeclarationValue(declaration, declarationKind, scope);
 		const initValue = unwrap(declaration.init);
 		if (
-			phase === 'render' &&
+			(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
 			declaration.id?.type === 'Identifier' &&
 			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
 			FUNCTION_TYPES.has(initValue?.type)
@@ -4002,7 +4010,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		// Calling a generator creates an iterator; its body has not run yet.
 		if (node.generator === true || activeCallbacks.has(node)) return;
 		const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
-		currentDeferredLocalCallback = null;
+		currentDeferredLocalCallback =
+			phase === 'event' && syncInlineCallbacks.has(node) ? enclosingDeferredLocalCallback : null;
 		activeCallbacks.add(node);
 		try {
 			visitFunction(node, parentScope, phase, args);
@@ -5493,7 +5502,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (readAccess) statePolicy.checkReadAfterUpdate(node, resolve(scope, node.name), scope);
 				if (readAccess && !syncCallIdentifiers.has(node)) {
 					const binding = resolve(scope, node.name);
-					if (binding?.kind === 'callback' && declaredLocalCallbacks.has(binding.node)) {
+					if (binding?.kind === 'callback') {
 						escapedLocalCallbacks.add(binding.node);
 					}
 				}
@@ -5618,7 +5627,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				const enclosingEffect = currentEffect;
 				const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
 				currentEffect = null;
-				if (node.type === 'FunctionDeclaration' && phase === 'render') {
+				if (
+					node.type === 'FunctionDeclaration' &&
+					(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null))
+				) {
 					declaredLocalCallbacks.add(node);
 				}
 				const nextPhase =
@@ -5628,7 +5640,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							? 'deferred'
 							: 'event';
 				currentDeferredLocalCallback =
-					nextPhase === 'event' && declaredLocalCallbacks.has(node) ? node : null;
+					nextPhase !== 'event'
+						? null
+						: declaredLocalCallbacks.has(node)
+							? node
+							: syncInlineCallbacks.has(node)
+								? enclosingDeferredLocalCallback
+								: null;
 				try {
 					// A nested callback runs at an unknown later time. Only timer and
 					// promise callbacks, like code after an await, are provably deferred.
@@ -6006,8 +6024,26 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? wrapped
 						: null;
 				if (!FUNCTION_TYPES.has(callee?.type)) {
-					if (phase === 'render' && callee?.type === 'Identifier') syncCallIdentifiers.add(callee);
+					if (
+						(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+						callee?.type === 'Identifier'
+					) {
+						syncCallIdentifiers.add(callee);
+						if (currentDeferredLocalCallback !== null) {
+							const target = resolve(scope, callee.name);
+							if (target?.kind === 'callback') {
+								recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+							}
+						}
+					}
 					visit(node.callee, scope, phase);
+				} else if (
+					phase === 'event' &&
+					currentDeferredLocalCallback !== null &&
+					callee.async !== true &&
+					callee.generator !== true
+				) {
+					syncInlineCallbacks.add(callee);
 				}
 				if (
 					node.optional === true
@@ -6046,6 +6082,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// A known array method runs its callback now; in render, so does the callback.
 				const arrayCallbackIndex =
 					hook === null && pureCallbackIndex === -1 && executionPhase === 'render'
+						? renderPolicy.arrayCallbackIndex(callee, scope)
+						: -1;
+				const deferredArrayCallbackIndex =
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					executionPhase === 'event' &&
+					currentDeferredLocalCallback !== null
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
@@ -6090,6 +6133,20 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 									!LAYOUT_SNAPSHOT_HOOKS.has(hook)))
 						) {
 							syncCallIdentifiers.add(unwrappedArg);
+						} else if (index === deferredArrayCallbackIndex && unwrappedArg != null) {
+							if (unwrappedArg.type === 'Identifier') {
+								syncCallIdentifiers.add(unwrappedArg);
+								const target = resolve(scope, unwrappedArg.name);
+								if (target?.kind === 'callback') {
+									recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+								}
+							} else if (
+								FUNCTION_TYPES.has(unwrappedArg.type) &&
+								unwrappedArg.async !== true &&
+								unwrappedArg.generator !== true
+							) {
+								syncInlineCallbacks.add(unwrappedArg);
+							}
 						}
 						visit(argument, scope, executionPhase);
 					}
@@ -6761,8 +6818,21 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	for (const statement of ast.body ?? []) visit(statement, moduleScope, 'module');
+	const escapeQueue = [...escapedLocalCallbacks];
+	for (let i = 0; i < escapeQueue.length; i++) {
+		const edges = localHelperCallEdges.get(escapeQueue[i]);
+		if (!edges) continue;
+		for (const calleeFn of edges) {
+			if (!escapedLocalCallbacks.has(calleeFn)) {
+				escapedLocalCallbacks.add(calleeFn);
+				escapeQueue.push(calleeFn);
+			}
+		}
+	}
 	for (const entry of pendingLocalReassignments) {
-		if (escapedLocalCallbacks.has(entry.fn)) reportLocalReassignment(entry.node);
+		if (entry.fn === null || escapedLocalCallbacks.has(entry.fn)) {
+			reportLocalReassignment(entry.node);
+		}
 	}
 	let initialValueImports;
 	function initialValueSuggestion({ decl, call, scope }) {

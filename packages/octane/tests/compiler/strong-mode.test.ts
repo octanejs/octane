@@ -6449,6 +6449,44 @@ describe('OCTANE_STRONG_LOCAL_REASSIGNMENT', () => {
 }`,
 		],
 		[
+			'hoisted local handler referenced before its declaration',
+			`export function Disclosure() {
+	let open = false;
+	const button = <button onClick={toggle}>Toggle</button>;
+	function toggle() {
+		open = !open;
+	}
+	return button;
+}`,
+		],
+		[
+			'escaped local handler calling another helper that reassigns let',
+			`export function Disclosure() @{
+	let open = false;
+	function flip() {
+		open = !open;
+	}
+	function handleClick() {
+		flip();
+	}
+	<button onClick={handleClick}>Toggle</button>
+}`,
+		],
+		[
+			'render-only helper returning a nested closure that reassigns let',
+			`export function Disclosure() @{
+	let open = false;
+	function makeHandler() {
+		function inner() {
+			open = !open;
+		}
+		return inner;
+	}
+	const handler = makeHandler();
+	<button onClick={handler}>Toggle</button>
+}`,
+		],
+		[
 			'effect setup reassignment',
 			`import { useEffect } from 'octane';
 export function Panel() @{
@@ -6555,7 +6593,22 @@ export function Valid({ items, wide }: { items: number[]; wide: boolean }) @{
 	function addSync(n: number) {
 		total += n;
 	}
-	addSync(2);
+	function addChain(n: number) {
+		if (n <= 0) return;
+		addSync(1);
+		[1].forEach((step) => {
+			total += step;
+		});
+		(() => {
+			total += 1;
+		})();
+		function inner() {
+			total += 1;
+		}
+		inner();
+		addChain(n - 1);
+	}
+	addChain(2);
 
 	const nextId = useLazyRef(() => {
 		let count = 0;
