@@ -6922,7 +6922,10 @@ export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
 
 /** A seed its thenable encoded, which the wire carries as text. */
 class EncodedSeed {
-	constructor(readonly text: string) {}
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
 }
 
 function recordHydrationSeed(

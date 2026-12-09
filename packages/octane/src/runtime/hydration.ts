@@ -2260,7 +2260,10 @@ function showsContent(parent: Node): boolean {
 
 /** A seed the server encoded as text (`SEED_DECODER`). */
 class EncodedSeed {
-	constructor(readonly text: string) {}
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
 }
 
 /**
