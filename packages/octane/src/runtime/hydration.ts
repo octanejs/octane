@@ -20,7 +20,7 @@ import { SEED_DECODER } from '../hydration/use-seeds.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	__devtoolsRecordHydrationMismatch,
-	type DevtoolsHydrationMismatch,
+	type DevtoolsHydrationMismatchInput,
 } from '../devtools-hook.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
@@ -199,7 +199,7 @@ export function clearHydrationThrow(): void {
  * wait for its root attempt's commit. An attempt that is rolled back is
  * retried, and the retry repeats the warning.
  */
-function logHydrationMismatch(message: string, report?: DevtoolsHydrationMismatch): void {
+function logHydrationMismatch(message: string, report?: DevtoolsHydrationMismatchInput): void {
 	if (HYDRATION_PASS?.holds(() => logHydrationMismatch(message, report)) === true) return;
 	const emit = () => {
 		if (
@@ -251,7 +251,7 @@ function buildStructuralMismatchReport(
 	expected: string,
 	actual: string,
 	message: string,
-): DevtoolsHydrationMismatch {
+): DevtoolsHydrationMismatchInput {
 	return {
 		kind: 'structural',
 		component: currentHydrationComponentName(),
@@ -267,7 +267,7 @@ function warnHydrationStructuralMismatch(
 	expected: string,
 	actual: string,
 	log = true,
-	out?: { report?: DevtoolsHydrationMismatch | undefined },
+	out?: { report?: DevtoolsHydrationMismatchInput | undefined },
 ): string | undefined {
 	if (process.env.NODE_ENV === 'production') return; // build-time stripped
 	if (!loc) return;
@@ -296,7 +296,7 @@ function warnHydrationUnpatched(lines: readonly string[]): void {
 		`HTML didn't match the client. This won't be patched up. If a difference is intentional ` +
 		`(e.g. a timestamp or random id), add suppressHydrationWarning to the element.\n  ` +
 		lines.join('\n  ');
-	const report: DevtoolsHydrationMismatch | undefined =
+	const report: DevtoolsHydrationMismatchInput | undefined =
 		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
 			? {
 					kind: 'unpatched',
@@ -748,7 +748,7 @@ export class HydrationCapability {
 		if (process.env.NODE_ENV !== 'production') {
 			// A mismatch that a template's adoption defers is reported only when the
 			// render reaches it (claimDeferred).
-			const capture: { report?: DevtoolsHydrationMismatch | undefined } = {};
+			const capture: { report?: DevtoolsHydrationMismatchInput | undefined } = {};
 			const message = warnHydrationStructuralMismatch(
 				loc || componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile,
 				expected!(),
@@ -2508,7 +2508,7 @@ export class HydrationMismatch extends NativeAdoptionMiss {
 	/** DEV-only: the warning of a deferred mismatch, logged when the render reaches it. */
 	declare warning: string | undefined;
 	/** DEV-only: structured report paired with `warning` for DevTools and the agent driver. */
-	declare report: DevtoolsHydrationMismatch | undefined;
+	declare report: DevtoolsHydrationMismatchInput | undefined;
 	constructor(message = formatClientError(339)) {
 		super('', '');
 		this.name = 'HydrationMismatch';

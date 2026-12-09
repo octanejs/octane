@@ -33,7 +33,7 @@ import {
 	__devtoolsSetNameResolver,
 	__devtoolsSetChildWalker,
 	__devtoolsRegisterRoot,
-	type DevtoolsHydrationMismatch,
+	type DevtoolsHydrationMismatchInput,
 } from '../devtools-hook.js';
 import type {
 	IndependentHydrateActivator,
@@ -738,7 +738,7 @@ function installHydrationFallback(
 	report: ((error: unknown) => void) | undefined,
 	ids: RootIdState,
 	idSeed: number,
-	diagnosticReport?: DevtoolsHydrationMismatch | undefined,
+	diagnosticReport?: DevtoolsHydrationMismatchInput | undefined,
 ): void {
 	owner.hydrationFallback = (failed) => {
 		const nodes = hydrationFallbackNodes(container);

@@ -98,13 +98,21 @@ import type {
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
-let profiledScopes: Set<ScopeImpl> | undefined;
+let profiledScopes: Set<WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRefs: WeakMap<ScopeImpl, WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRegistry: FinalizationRegistry<WeakRef<ScopeImpl>> | undefined;
 
 function inspectDevtoolsSignals(): DevtoolsSignalEntry[] {
 	if (profiledScopes === undefined) return [];
 	const out: DevtoolsSignalEntry[] = [];
-	for (const scope of profiledScopes) {
-		if (scope.retired) continue;
+	for (const ref of profiledScopes) {
+		const scope = ref.deref();
+		if (scope === undefined || scope.retired) {
+			profiledScopes.delete(ref);
+			profiledScopeRegistry?.unregister(ref);
+			if (scope !== undefined) profiledScopeRefs?.delete(scope);
+			continue;
+		}
 		for (const node of scope.nodes.values()) {
 			const state = getNodeState(node);
 			const isQuery = scope.resources?.has(node) === true;
@@ -300,9 +308,18 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 			if (profiledScopes === undefined) {
 				profiledScopes = new Set();
+				profiledScopeRefs = new WeakMap();
+				if (typeof FinalizationRegistry === 'function') {
+					profiledScopeRegistry = new FinalizationRegistry((ref) => {
+						profiledScopes?.delete(ref);
+					});
+				}
 				__devtoolsSetSignalInspector(inspectDevtoolsSignals);
 			}
-			profiledScopes.add(this);
+			const ref = new WeakRef(this);
+			profiledScopes.add(ref);
+			profiledScopeRefs!.set(this, ref);
+			profiledScopeRegistry?.register(this, ref, ref);
 		}
 	}
 
@@ -341,7 +358,12 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 		if (this.disposed) return;
 		assertWritable();
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
-			profiledScopes?.delete(this);
+			const ref = profiledScopeRefs?.get(this);
+			if (ref !== undefined) {
+				profiledScopes?.delete(ref);
+				profiledScopeRefs?.delete(this);
+				profiledScopeRegistry?.unregister(ref);
+			}
 		}
 		signalBatch(() => {
 			this.stopEffectsAndRetire();

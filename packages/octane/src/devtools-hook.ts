@@ -103,6 +103,7 @@ export interface DevtoolsSignalEntry {
 }
 
 export interface DevtoolsHydrationMismatch {
+	id: number;
 	kind: 'structural' | 'unpatched';
 	component: string | null;
 	expected: string | null;
@@ -111,12 +112,14 @@ export interface DevtoolsHydrationMismatch {
 	message: string;
 }
 
+export type DevtoolsHydrationMismatchInput = Omit<DevtoolsHydrationMismatch, 'id'>;
+
 export interface OctaneDevtoolsHook {
 	version: number;
 	getTree(): DevtoolsTreeNode[];
 	inspect(id: number): DevtoolsNodeDetail | null;
 	/** Where a dev-compiled template wrote `el`, or null for other elements. */
-	sourceFor(el: Element): DevtoolsSource | null;
+	sourceFor(el: object): DevtoolsSource | null;
 	/** Active signals (`signal$`, `derived$`, `query$`) across mounted scopes. */
 	getSignals(): DevtoolsSignalEntry[];
 	/** Structured hydration mismatches observed in this page. */
@@ -148,6 +151,7 @@ let sourceComponents: ((scope: unknown) => ReadonlyArray<{ name: string; loc: un
 let signalInspector: (() => DevtoolsSignalEntry[]) | null = null;
 const HYDRATION_MISMATCH_LIMIT = 100;
 const hydrationMismatches: DevtoolsHydrationMismatch[] = [];
+let nextHydrationMismatchId = 1;
 
 /** `file:line:col`, split at its last two colons since a path may hold one. */
 function parseSource(loc: unknown): Omit<DevtoolsSource, 'components'> | null {
@@ -192,7 +196,8 @@ function safePreview(value: unknown, depth = 0): unknown {
 	if (t === 'symbol') return String(value);
 	try {
 		if (depth >= 2) return Array.isArray(value) ? '[Array]' : '[Object]';
-		if (typeof Node !== 'undefined' && value instanceof Node) return '[Node]';
+		const NodeCtor = (globalThis as { Node?: abstract new (...args: any[]) => unknown }).Node;
+		if (typeof NodeCtor === 'function' && value instanceof NodeCtor) return '[Node]';
 		const fields = Object.getOwnPropertyDescriptors(value);
 		if (Array.isArray(value)) {
 			const length = Math.min(Number(fields['length']?.value) || 0, 20);
@@ -329,7 +334,7 @@ const hook: OctaneDevtoolsHook = {
 		return detail;
 	},
 	sourceFor(el) {
-		const stamped = el as Element & { __oct_src?: unknown; __oct_scope?: unknown };
+		const stamped = el as { __oct_src?: unknown; __oct_scope?: unknown };
 		const source = parseSource(stamped.__oct_src);
 		if (source === null) return null;
 		const components: DevtoolsSourceComponent[] = [];
@@ -396,8 +401,8 @@ export function __devtoolsSetSignalInspector(inspect: typeof signalInspector): v
 	signalInspector = inspect;
 }
 
-export function __devtoolsRecordHydrationMismatch(entry: DevtoolsHydrationMismatch): void {
-	hydrationMismatches.push(entry);
+export function __devtoolsRecordHydrationMismatch(entry: DevtoolsHydrationMismatchInput): void {
+	hydrationMismatches.push({ ...entry, id: nextHydrationMismatchId++ });
 	if (hydrationMismatches.length > HYDRATION_MISMATCH_LIMIT) hydrationMismatches.shift();
 	installDevtoolsGlobal();
 }

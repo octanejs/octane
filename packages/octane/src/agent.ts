@@ -31,6 +31,7 @@ interface ProfilerSummaryRow {
 	attempts: number;
 	completed: number;
 	bails: number;
+	counters?: Record<string, number | null | undefined>;
 }
 interface ProfilerGlobal {
 	summary(): ProfilerSummaryRow[];
@@ -201,7 +202,7 @@ const lastProfilerTotals = new Map<
 	string,
 	{ attempts: number; completed: number; bails: number }
 >();
-let hydrationCursor = 0;
+let lastHydrationMismatchId = 0;
 
 const clock = installTestClock();
 const agent: OctaneAgent = {
@@ -252,12 +253,20 @@ const agent: OctaneAgent = {
 		let totalRenders = 0;
 		for (const row of profiler.summary()) {
 			const prev = lastProfilerTotals.get(row.componentId);
-			const attempts = Number(row.attempts) || 0;
-			const completed = Number(row.completed) || 0;
-			const bails = Number(row.bails) || 0;
-			const deltaAttempts = Math.max(0, attempts - (prev?.attempts ?? 0));
-			const deltaCompleted = Math.max(0, completed - (prev?.completed ?? 0));
-			const deltaBails = Math.max(0, bails - (prev?.bails ?? 0));
+			const lifetimeRender = row.counters?.['component.render'];
+			const attempts = Number(lifetimeRender ?? row.attempts) || 0;
+			const suspended = Number(row.counters?.['component.renderSuspended']) || 0;
+			const errored = Number(row.counters?.['component.renderErrored']) || 0;
+			const completed =
+				lifetimeRender !== undefined && lifetimeRender !== null
+					? Math.max(0, attempts - suspended - errored)
+					: Number(row.completed) || 0;
+			const bails = Number(row.counters?.['component.bailout'] ?? row.bails) || 0;
+			const deltaAttempts =
+				prev === undefined || attempts < prev.attempts ? attempts : attempts - prev.attempts;
+			const deltaCompleted =
+				prev === undefined || completed < prev.completed ? completed : completed - prev.completed;
+			const deltaBails = prev === undefined || bails < prev.bails ? bails : bails - prev.bails;
 			lastProfilerTotals.set(row.componentId, { attempts, completed, bails });
 			if (deltaAttempts > 0 || deltaBails > 0) {
 				totalRenders += deltaAttempts;
@@ -283,8 +292,9 @@ const agent: OctaneAgent = {
 		if (!hook || typeof hook.getHydrationMismatches !== 'function') return null;
 		const all = hook.getHydrationMismatches();
 		if (options?.all === true) return all;
-		const slice = all.slice(hydrationCursor);
-		hydrationCursor = all.length;
+		const slice = all.filter((entry) => entry.id > lastHydrationMismatchId);
+		const latestId = all.length > 0 ? all[all.length - 1].id : lastHydrationMismatchId;
+		if (latestId > lastHydrationMismatchId) lastHydrationMismatchId = latestId;
 		return slice;
 	},
 };
