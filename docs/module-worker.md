@@ -50,7 +50,7 @@ summarize(rows, { signal: controller.signal, onProgress: (value) => setDone(valu
 | --- | --- |
 | `signal` | Aborted when the page aborts its `signal`. The page's call rejects at once; the worker hears of it only when the call awaits. |
 | `aborted` | For a loop that never awaits. In a cross-origin isolated page it reads a flag the page shares with the call, so it turns true at once. Elsewhere it is `signal.aborted`, which changes only between awaits. |
-| `progress(value)` | Reports a number to the page's `onProgress`. The page hears at most one report every 16 ms, always the latest, and the last report before the call returns. Without an `onProgress` a report costs nothing. |
+| `progress(value)` | Reports a number to the page's `onProgress`. The page hears at most one report every 16 ms, always the latest, and the last report before the call returns. Without an `onProgress` a report costs nothing. On the server it does nothing, since hydration takes the result without calling the worker. |
 
 Without cross-origin isolation, an aborted call's loop keeps its core busy
 until it returns, though the page has already moved on. Isolation lets the loop

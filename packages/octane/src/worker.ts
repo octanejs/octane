@@ -29,7 +29,9 @@ export interface WorkerCallContext {
 	/**
 	 * Reports progress to the page's `onProgress`. The page hears at most one
 	 * report every 16 ms, always the latest, and the last report before the
-	 * call returns. Without an `onProgress`, a report costs nothing.
+	 * call returns. Without an `onProgress`, a report costs nothing. On the
+	 * server it does nothing, since hydration takes the result without calling
+	 * the worker.
 	 */
 	progress(value: number): void;
 }

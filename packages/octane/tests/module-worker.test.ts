@@ -215,11 +215,11 @@ describe('module worker', () => {
 		await expect(server.callOutcome).resolves.toMatch(/^DataCloneError: Worker function `call`/);
 		// An aborted signal rejects the call before the export runs.
 		await expect(server.abortedOutcome).resolves.toBe('aborted before the call');
-		// The export gets a context in place of the caller's options, which
-		// reports progress to the caller, and the marked buffer moved: the page's
-		// copy is detached.
+		// The export gets a context in place of the caller's options, and the
+		// marked buffer moved: the page's copy is detached. Its progress never
+		// reaches the caller, as hydration never calls the worker.
 		await expect(server.measured).resolves.toBe('8 false false 0');
-		expect(server.reported).toEqual([8]);
+		expect(server.reported).toEqual([]);
 	});
 
 	it('starts a component’s independent worker calls together on the server', async () => {

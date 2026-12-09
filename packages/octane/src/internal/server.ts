@@ -58,13 +58,14 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 		args = copy(args, transfersOf(args));
 		if (context !== -1) {
 			const signal = options?.signal ?? new AbortController().signal;
-			const onProgress = options?.onProgress;
 			args[context] = {
 				signal,
 				get aborted() {
 					return signal.aborted;
 				},
-				progress: (value: number) => onProgress?.(value),
+				// Reports would reach the caller during render, and hydration takes the
+				// result without calling the worker, so the page never hears them.
+				progress: () => {},
 			} satisfies WorkerCallContext;
 		}
 		const value = await fn(...args);
