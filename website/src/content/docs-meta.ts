@@ -593,6 +593,7 @@ export const docsMeta: DocMeta[] = [
 				title: 'Conditionally render template markup with @if',
 				level: 3,
 			},
+			{ id: 'recipe-local-reassignment', title: 'Keep mutable state across renders', level: 3 },
 			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
 			{ id: 'diagnostics-effects', title: 'Effects, state, and dependencies', level: 3 },
 			{

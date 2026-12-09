@@ -7955,6 +7955,12 @@
         "replacement": "Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-derived-write"
       },
+      "OCTANE_STRONG_LOCAL_REASSIGNMENT": {
+        "severity": "error",
+        "detects": "A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.",
+        "replacement": "Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.",
+        "url": "https://octanejs.dev/docs/strong-mode#octane-strong-local-reassignment"
+      },
       "OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT": {
         "severity": "error",
         "detects": "Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` provably allocates: an object or array literal, `.map()`, `.filter()`, or another array copy, `Object.keys()`-style results, a standard constructor, or a same-module function or local constant that does so.",
@@ -8358,6 +8364,13 @@
         "react": "<div>{count && <Badge count={count} />}</div>",
         "strong": "<div>@if (count) { <Badge count={count} /> }</div>",
         "codes": ["OCTANE_STRONG_LOGICAL_JSX"]
+      },
+      {
+        "id": "local-reassignment",
+        "title": "Keep mutable state across renders",
+        "react": "let open = false; <button onClick={() => (open = !open)} />",
+        "strong": "const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />",
+        "codes": ["OCTANE_STRONG_LOCAL_REASSIGNMENT"]
       }
     ]
   }

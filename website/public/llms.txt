@@ -616,6 +616,7 @@ Migration recipes, React idiom → Strong replacement:
 - Catch child render errors with an error boundary: `try { return <Child />; } catch { return <p>Error</p>; }` → `@try { <Child /> } @catch (error) { <p>Error</p> }`
 - Compute derived values without writing inside derived$: `const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });` → `const doubled$ = derived$(() => count$.get() * 2);`
 - Conditionally render template markup with @if: `<div>{count && <Badge count={count} />}</div>` → `<div>@if (count) { <Badge count={count} /> }</div>`
+- Keep mutable state across renders: `let open = false; <button onClick={() => (open = !open)} />` → `const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />`
 
 Every Strong diagnostic and its replacement:
 
@@ -646,6 +647,7 @@ State values, updaters, and subscriptions:
 - `OCTANE_STRONG_READ_ONLY_STATE`: Derive render values from their inputs. Use `useInitialValue(value)` for a deliberate initial render snapshot. Pass a factory to initialize lazily. Use `useRef(value)` or `useLazyRef(() => createValue())` for mutable values kept for events or effects.
 - `OCTANE_STRONG_WRITE_ONLY_STATE`: Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.
 - `OCTANE_STRONG_DERIVED_WRITE`: Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.
+- `OCTANE_STRONG_LOCAL_REASSIGNMENT`: Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.
 - `OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT`: Return a value the store keeps, such as its current state object, or read each field with its own `useSyncExternalStore` call.
 
 Render snapshots and determinism:

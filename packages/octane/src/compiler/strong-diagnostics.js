@@ -270,6 +270,16 @@ export const STRONG_DIAGNOSTICS = [
 		primitives: ['derived$', 'action$'],
 	},
 	{
+		code: 'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+		section: 'state',
+		severity: 'error',
+		detects:
+			'A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.',
+		replacement:
+			'Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.',
+		primitives: ['useState', 'useSignal$', 'useRef'],
+	},
+	{
 		code: 'OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT',
 		section: 'state',
 		severity: 'error',
@@ -1183,5 +1193,36 @@ export function Counter({ count }: { count: number }) @{
 }
 `,
 		note: '`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite.',
+	},
+	{
+		id: 'local-reassignment',
+		title: 'Keep mutable state across renders',
+		react: 'let open = false; <button onClick={() => (open = !open)} />',
+		strong:
+			'const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />',
+		codes: ['OCTANE_STRONG_LOCAL_REASSIGNMENT'],
+		before: `export function Disclosure() @{
+	let open = false;
+	<div>
+		<button onClick={() => (open = !open)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+`,
+		after: `import { useState } from 'octane';
+
+export function Disclosure() @{
+	const [open, setOpen] = useState(false);
+	<div>
+		<button onClick={() => setOpen((current) => !current)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+`,
+		note: 'Reassigning a component-local `let` or `var` after render does not trigger a re-render, and the next render resets it. Use `useState` or `useSignal$` when rendering reads the value, or `useRef` when only events and effects read it.',
 	},
 ];
