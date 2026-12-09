@@ -22,6 +22,10 @@ module worker {
 		yield 1;
 	}
 
+	export async function label(value: number, name: (value: number) => Promise<string>) {
+		return name(value);
+	}
+
 	export function loose(): any {
 		return 1;
 	}

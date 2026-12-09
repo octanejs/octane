@@ -39,7 +39,9 @@ export function Total(props: { rows: number[] }) @{
   for `?server` imports (see [server rendering](./ssr.md)): commit it, and give
   two files imported this way different file names.
 - **Values.** Arguments and results are structured clones. `transfer(value,
-  buffers)` from `octane/worker` moves `buffers` instead of copying them.
+  buffers)` from `octane/worker` moves `buffers` instead of copying them. A
+  function argument stays on the page, and the worker
+  [calls it back](#calling-back-the-page).
 - **Server rendering.** On the server an export runs in the same process, and
   `use()` seeds its result, so hydration uses it without calling the worker.
 - **Imports.** A block may import `octane/worker` and ordinary modules, but not
@@ -100,6 +102,41 @@ for await (const batch of matches(rows, query)) show(batch);
 
 Only generator functions stream. A function that returns some other async
 iterable fails as any call does whose result cannot be copied.
+
+## Calling back the page
+
+A function the page passes as an argument stays on the page. The worker gets a
+function that calls it back there and returns a promise of its result:
+
+```tsrx
+module worker {
+	export async function importRows(text: string, keep: (row: Row) => Promise<boolean>) {
+		const kept = [];
+		for (const row of parseCsv(text)) if (await keep(row)) kept.push(row);
+		return kept;
+	}
+}
+```
+
+```ts
+const rows = await importRows(text, (row) => row.total > 0);
+```
+
+- **Results.** Each call back is a round trip. The page's function may return
+  its result or a promise of it, and the worker's promise rejects if it throws.
+  A worker that needs no answer need not await it. Declare a callback parameter
+  as returning a promise, as the worker sees it.
+- **Values.** The arguments the worker passes and the result the page returns
+  are structured clones, and `transfer` works on both.
+- **Lifetime.** A callback works while its call runs, until a generator's stream
+  ends. Called after the call returns, it rejects with an error naming the
+  export. Once the page aborts the call, it rejects with the abort reason, and
+  the page's function no longer runs.
+- **Which arguments.** Only an argument that is itself a function calls back.
+  A function inside an object or array is still a value, and the call fails as
+  any call does whose arguments cannot be copied.
+- **Server rendering.** On the server the export calls the page's function in
+  the same process, with copies, under the same rules.
 
 ## Running calls in parallel
 

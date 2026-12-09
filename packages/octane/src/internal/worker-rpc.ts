@@ -3,12 +3,15 @@ import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
 import { WORKER_HOST_PATH } from '../worker-path.js';
 import {
+	CALLED,
 	PROGRESS,
 	RESOLVED,
-	THREW,
 	YIELDED,
 	namedCloneError,
+	reply,
+	rethrown,
 	streamSteps,
+	thrown,
 	transfersOf,
 	type Steps,
 } from '../worker-protocol.js';
@@ -30,6 +33,8 @@ interface Host {
 	busy: number;
 }
 
+type Callback = (...values: unknown[]) => unknown;
+
 interface Call {
 	name: string;
 	host: Host;
@@ -38,6 +43,8 @@ interface Call {
 	signal: AbortSignal | undefined;
 	onAbort: (() => void) | undefined;
 	onProgress: ((value: number) => void) | undefined;
+	/** The call's function arguments, which the worker calls back by index. */
+	callbacks: Callback[] | undefined;
 }
 
 // hosts[0] runs every call that is not pooled, so module state in a block
@@ -74,10 +81,15 @@ function startHost(): Host {
 			call.onProgress?.(value as number);
 			return;
 		}
+		if (state === CALLED) {
+			const [request, index, values] = value as [number, number, unknown[]];
+			void callBack(host, call, request, index, values);
+			return;
+		}
 		// A generator's call stays in flight between the values it yields.
 		if (state !== YIELDED) finish(id, call);
 		if (state === RESOLVED || state === YIELDED) call.resolve(value);
-		else call.reject(state === THREW ? value : Object.assign(new Error(), value));
+		else call.reject(rethrown(state, value));
 	});
 	// An error a block throws outside a call reaches the page as an ErrorEvent,
 	// and the worker carries on. Any other error means the worker stopped or
@@ -166,6 +178,29 @@ export function __workerStream(
 	});
 }
 
+/**
+ * Runs the function argument a worker call called back, and replies to the
+ * worker with its result. Once the page aborts the call, it rejects with the
+ * abort reason instead, since the page has stopped listening.
+ */
+async function callBack(
+	host: Host,
+	call: Call,
+	request: number,
+	index: number,
+	values: unknown[],
+): Promise<void> {
+	let state = RESOLVED;
+	let value: unknown;
+	try {
+		call.signal?.throwIfAborted();
+		value = await call.callbacks![index]!(...values);
+	} catch (error) {
+		[state, value] = thrown(error);
+	}
+	reply(host.worker, request, state, value, call.name);
+}
+
 /** Sends a call and tracks it until it settles through `resolve` or `reject`. */
 function start(
 	url: string,
@@ -183,6 +218,16 @@ function start(
 		args = args.slice(0, context);
 		options?.signal?.throwIfAborted();
 	}
+	// A function argument stays on the page, and the worker gets one that calls
+	// it back.
+	let callbacks: Callback[] | undefined;
+	let positions: number[] | undefined;
+	for (let i = 0; i < args.length; i++) {
+		if (typeof args[i] !== 'function') continue;
+		(callbacks ??= []).push(args[i] as Callback);
+		(positions ??= []).push(i);
+		args[i] = undefined;
+	}
 	const signal = options?.signal;
 	const onProgress = options?.onProgress;
 	// A cross-origin isolated page also sets a flag it shares with the call,
@@ -193,14 +238,23 @@ function start(
 	const id = nextId++;
 	try {
 		host.worker.postMessage(
-			[id, url, name, args, context, flag, onProgress !== undefined, generator],
+			[id, url, name, args, context, flag, onProgress !== undefined, generator, positions],
 			transfersOf(args),
 		);
 	} catch (error) {
 		throw namedCloneError(error, name);
 	}
 	host.busy++;
-	const call: Call = { name, host, resolve, reject, signal, onAbort: undefined, onProgress };
+	const call: Call = {
+		name,
+		host,
+		resolve,
+		reject,
+		signal,
+		onAbort: undefined,
+		onProgress,
+		callbacks,
+	};
 	if (signal) {
 		// The call stays listed until the worker replies, since the worker runs
 		// it until it next awaits or polls `aborted`, but the page hears no more.

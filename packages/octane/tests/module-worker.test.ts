@@ -40,8 +40,8 @@ module worker {
 	}
 	const alias = summarize;
 	export { alias as summary };
-	export function call(fn: () => OctaneNode) {
-		return fn();
+	export function call(input: { fn: () => OctaneNode }) {
+		return input.fn();
 	}
 	export function measure(buffer: ArrayBuffer, context: WorkerCallContext) {
 		context.progress(buffer.byteLength);
@@ -56,7 +56,7 @@ import { call, measure, summarize } from 'worker';
 
 const values = [3, 1, 2];
 const result = summarize(values);
-export const callOutcome = call(() => 1).then(
+export const callOutcome = call({ fn: () => 1 }).then(
 	() => 'resolved',
 	(error) => \`\${error.name}: \${error.message}\`,
 );
@@ -371,6 +371,130 @@ async function expectEarlyEnds(api: StreamApi) {
 	expect(await uncopied.next()).toEqual({ value: undefined, done: true });
 }
 
+const callbackSource = `
+module worker {
+	import { pooled } from 'octane/worker';
+	import type { WorkerCallContext } from 'octane/worker';
+
+	const log: string[] = [];
+	let kept: (() => Promise<unknown>) | undefined;
+	export function events() {
+		return log.splice(0);
+	}
+	export async function sum(rows: number[], score: (row: number) => Promise<number>) {
+		let total = 0;
+		for (const row of rows) total += await score(row);
+		return total;
+	}
+	export async function edit(read: () => Promise<{ count: number }>) {
+		const value = await read();
+		value.count++;
+		return value.count;
+	}
+	export async function attempt(fail: () => Promise<void>) {
+		try {
+			await fail();
+			return 'resolved';
+		} catch (error) {
+			return \`\${(error as Error).name}: \${(error as Error).message}\`;
+		}
+	}
+	export function keep(callback: () => Promise<unknown>) {
+		kept = callback;
+	}
+	export async function callKept() {
+		try {
+			await kept!();
+			return 'called';
+		} catch (error) {
+			return (error as Error).message;
+		}
+	}
+	export async function watch(onAbort: () => Promise<void>, context: WorkerCallContext) {
+		if (!context.signal.aborted) {
+			await new Promise((resolve) => context.signal.addEventListener('abort', resolve));
+		}
+		try {
+			await onAbort();
+			log.push('called');
+		} catch (error) {
+			log.push((error as Error).message);
+		}
+	}
+	export async function* labels(count: number, label: (row: number) => Promise<string>) {
+		for (let row = 0; row < count; row++) yield await label(row);
+	}
+	export const pooledSum = pooled(sum);
+}
+
+import { attempt, callKept, edit, events, keep, labels, pooledSum, sum, watch } from 'worker';
+
+export const api = { attempt, callKept, edit, events, keep, labels, pooledSum, sum, watch };
+`;
+
+interface CallbackApi {
+	events(): Promise<string[]>;
+	sum(rows: number[], score: (row: number) => unknown): Promise<number>;
+	edit(read: () => unknown): Promise<number>;
+	attempt(fail: () => unknown): Promise<string>;
+	keep(callback: () => unknown): Promise<void>;
+	callKept(): Promise<string>;
+	watch(onAbort: () => unknown, options: { signal: AbortSignal }): Promise<void>;
+	labels(count: number, label: (row: number) => unknown): Stream;
+	pooledSum(rows: number[], score: (row: number) => unknown): Promise<number>;
+}
+
+/** How a worker calls back a page's function, the same in the browser and on the server. */
+async function expectCallbacks(api: CallbackApi) {
+	// The worker awaits each result, and the page's function may return one at
+	// once or a promise of it.
+	const seen: number[] = [];
+	expect(
+		await api.sum([1, 2, 3], (row) => {
+			seen.push(row);
+			return row * 10;
+		}),
+	).toBe(60);
+	expect(seen).toEqual([1, 2, 3]);
+	expect(await api.sum([4], async (row) => row + 1)).toBe(5);
+	// The worker gets a copy of the result.
+	const shared = { count: 1 };
+	expect(await api.edit(() => shared)).toBe(2);
+	expect(shared.count).toBe(1);
+	// A function that throws rejects in the worker with the error's name and message.
+	expect(
+		await api.attempt(() => {
+			throw new TypeError('no');
+		}),
+	).toBe('TypeError: no');
+	// A generator calls back while it runs.
+	expect(await drain(api.labels(2, (row) => `row ${row}`))).toEqual(['row 0', 'row 1']);
+	// Once the call has returned, calling back rejects, naming the export.
+	await api.keep(() => 'late');
+	expect(await api.callKept()).toBe(
+		'Worker function `keep` called back the page after it returned.',
+	);
+	// Once the page has aborted the call, it rejects with the abort reason, and
+	// the page's function does not run.
+	const controller = new AbortController();
+	let called = false;
+	const watching = api.watch(
+		() => {
+			called = true;
+		},
+		{ signal: controller.signal },
+	);
+	controller.abort(new Error('stopped'));
+	await watching.catch(() => {});
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['stopped']));
+	expect(called).toBe(false);
+	// Only an argument itself calls back: a function inside one still cannot be copied.
+	await expect(api.sum([1], [() => 1] as never)).rejects.toMatchObject({
+		name: 'DataCloneError',
+		message: expect.stringContaining('Worker function `sum`'),
+	});
+}
+
 async function drain(stream: Stream) {
 	const values: unknown[] = [];
 	for await (const value of stream) values.push(value);
@@ -410,18 +534,20 @@ class ChannelWorker {
 	}
 }
 
-/** The streams file's page module, calling the real worker runtime on this thread. */
-function loadStreams(): StreamApi {
+/** A file's page module, calling the real worker runtime on this thread. */
+function loadPage<Api>(source: string): Api {
 	ChannelWorker.started = [];
 	ChannelWorker.block = evaluateCompiledFixtureCode(
-		compileWorkerChunk(streamSource, id).code,
+		compileWorkerChunk(source, id).code,
 		id,
 		'client',
-		{ 'octane/worker': octaneWorker },
+		{
+			'octane/worker': octaneWorker,
+		},
 	);
 	vi.stubGlobal('Worker', ChannelWorker);
 	vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
-	return loadCompiledFixtureSource<{ api: StreamApi }>(streamSource, {
+	return loadCompiledFixtureSource<{ api: Api }>(source, {
 		id,
 		mode: 'client',
 		runtimeModules: {
@@ -458,7 +584,7 @@ describe('module worker', () => {
 		});
 		expect(workerCall.mock.calls).toEqual([
 			['https://app.test/App.worker.js', 'summarize', [[3, 1, 2]]],
-			['https://app.test/App.worker.js', 'call', [expect.any(Function)]],
+			['https://app.test/App.worker.js', 'call', [{ fn: expect.any(Function) }]],
 			// An export with a WorkerCallContext also gets its position.
 			[
 				'https://app.test/App.worker.js',
@@ -603,8 +729,34 @@ describe('module worker', () => {
 		}
 	});
 
+	it('calls back the page’s function arguments while the call runs, on the call’s worker', async () => {
+		const api = loadPage<CallbackApi>(callbackSource);
+		try {
+			await expectCallbacks(api);
+			// A pooled call on another worker calls back through that worker.
+			let answer!: (value: number) => void;
+			const first = api.pooledSum([1], () => new Promise<number>((resolve) => (answer = resolve)));
+			expect(await api.pooledSum([2], (row) => row)).toBe(2);
+			expect(ChannelWorker.started).toHaveLength(2);
+			answer(1);
+			expect(await first).toBe(1);
+		} finally {
+			workerRpc.__restartWorker();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('calls back function arguments on the server with a browser call’s contract', async () => {
+		const { api } = loadCompiledFixtureSource<{ api: CallbackApi }>(callbackSource, {
+			id,
+			mode: 'server',
+			runtimeModules: { 'octane/worker': octaneWorker },
+		});
+		await expectCallbacks(api);
+	});
+
 	it('returns a worker generator’s values as the page asks for them', async () => {
-		const api = loadStreams();
+		const api = loadPage<StreamApi>(streamSource);
 		try {
 			// Like a generator, the call runs nothing until the first step, which
 			// runs it to its first yield.
@@ -657,7 +809,7 @@ describe('module worker', () => {
 	});
 
 	it('stops a worker generator the page aborts, and keeps its worker busy until it ends', async () => {
-		const api = loadStreams();
+		const api = loadPage<StreamApi>(streamSource);
 		try {
 			await expectEarlyEnds(api);
 
@@ -722,7 +874,7 @@ describe('module worker', () => {
 		}>(source, { id, mode: 'server', runtimeModules: math });
 		// The export sorted its own copy: the page's array keeps its order.
 		expect((await prerender(server.App)).html).toContain('12 1,2,3 3,1,2');
-		// A function cannot be cloned, so the call fails as it would in a browser,
+		// A function inside an argument cannot be cloned, so the call fails as it would in a browser,
 		// naming the export.
 		await expect(server.callOutcome).resolves.toMatch(/^DataCloneError: Worker function `call`/);
 		// An aborted signal rejects the call before the export runs.

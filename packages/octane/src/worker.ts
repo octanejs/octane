@@ -57,6 +57,14 @@ type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unk
 	? [...Input, options?: WorkerCallOptions]
 	: never;
 
+// A function argument stays on the page, and the worker awaits its result, so
+// the page's function may answer at once or with a promise.
+type PageCallback<T> = T extends (...args: infer Args) => infer Result
+	? (...args: Args) => Awaited<Result> | PromiseLike<Awaited<Result>>
+	: T;
+
+type PageArguments<Args extends unknown[]> = { [K in keyof Args]: PageCallback<Args[K]> };
+
 type WorkerStream<T, TReturn, TNext> = Required<AsyncIterator<T, TReturn, TNext>> &
 	AsyncIterable<T, TReturn, TNext>;
 
@@ -77,12 +85,13 @@ type StreamOf<Result> = [Result] extends [AsyncIterator<infer T, infer TReturn, 
  * `HasContext`, taking `WorkerCallOptions` in place of its final
  * `WorkerCallContext`. When `IsGenerator`, the call returns an async iterator
  * over the values the generator yields instead. Editors pass both flags from
- * the export's declaration.
+ * the export's declaration. A function argument stays on the page, where the
+ * worker calls it back.
  */
 export type WorkerFunction<
 	Fn extends (...args: any[]) => any,
 	HasContext extends boolean = false,
 	IsGenerator extends boolean = false,
 > = (
-	...args: HasContext extends true ? CallerArguments<Parameters<Fn>> : Parameters<Fn>
+	...args: PageArguments<HasContext extends true ? CallerArguments<Parameters<Fn>> : Parameters<Fn>>
 ) => IsGenerator extends true ? StreamOf<ReturnType<Fn>> : Promise<Awaited<ReturnType<Fn>>>;
