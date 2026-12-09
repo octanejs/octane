@@ -843,6 +843,14 @@ const SIGNAL_MODULES = new Set([
 	'octane/signals/server',
 ]);
 
+function isLogicalOperator(op: ts.SyntaxKind) {
+	return (
+		op === ts.SyntaxKind.AmpersandAmpersandToken ||
+		op === ts.SyntaxKind.BarBarToken ||
+		op === ts.SyntaxKind.QuestionQuestionToken
+	);
+}
+
 function isComponentName(name: string) {
 	return /^[A-Z]/.test(name);
 }
@@ -1347,6 +1355,8 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const fields: ts.JsxOpeningLikeElement[] = [];
 		/** Values read as an element: cloned, inspected, or a `render` prop. */
 		const elements: ts.Expression[] = [];
+		/** Local names that may hold a component's own `children`. */
+		const childrenNames = new Set(['children']);
 		const visit = (node: ts.Node) => {
 			if (ts.isParameter(node) && this.reactEventParameters?.has(node))
 				this.checkReactEventParameter(node);
@@ -1392,6 +1402,28 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			if (option) this.planRender(option);
 			if (ts.isCallExpression(node) && node.arguments[0] && this.readsElement(node.expression)) {
 				elements.push(node.arguments[0]);
+			}
+			// `{ children: title }` renames the prop; `childrenOwner` checks the binding.
+			if (
+				ts.isBindingElement(node) &&
+				node.propertyName?.getText(this.sf) === 'children' &&
+				ts.isIdentifier(node.name)
+			)
+				childrenNames.add(node.name.text);
+			if (
+				((ts.isIdentifier(node) && childrenNames.has(node.text)) ||
+					(ts.isPropertyAccessExpression(node) && node.name.text === 'children')) &&
+				this.readsChildrenValue(node)
+			) {
+				const owner = this.childrenOwner(node);
+				if (
+					owner &&
+					(ts.isFunctionDeclaration(owner) ||
+						ts.isFunctionExpression(owner) ||
+						ts.isArrowFunction(owner)) &&
+					this.isComponent(owner)
+				)
+					elements.push(node);
 			}
 			ts.forEachChild(node, visit);
 		};
@@ -2739,6 +2771,85 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		if (name === 'cloneElement' || name === 'isValidElement') return true;
 		return (
 			ts.isPropertyAccessExpression(callee) && this.calleeName(callee.expression) === 'Children'
+		);
+	}
+
+	/**
+	 * Whether this reference to `children` reads its value: its type, whether
+	 * it is set, its text or its members. React passes what the caller wrote, so
+	 * `{show && <i />}` arrives as `false`; a render body is always set and
+	 * is not a string. Rendering it, passing it on, or selecting it as the
+	 * result of `&&`, `||`, `??` or `?:` does not read it, and neither does
+	 * `typeof children === 'function'`, which the render-prop guard handles.
+	 * A renamed binding, as in `{ children: title }`, counts too, including
+	 * `typeof title === 'function'`, which that guard does not rewrite.
+	 */
+	readsChildrenValue(node: ts.Identifier | ts.PropertyAccessExpression) {
+		const parent = node.parent;
+		if (
+			ts.isIdentifier(node) &&
+			((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+				(ts.isPropertyAssignment(parent) && parent.name === node) ||
+				ts.isBindingElement(parent) ||
+				ts.isParameter(parent) ||
+				ts.isJsxAttribute(parent) ||
+				ts.isPropertySignature(parent))
+		)
+			return false;
+		let operand: ts.Node = node;
+		while (ts.isParenthesizedExpression(operand.parent)) operand = operand.parent;
+		if (ts.isTypeOfExpression(operand.parent)) return !this.isRenderPropCheck(operand.parent);
+		// Follow the value through `&&`, `||`, `??` and `?:` results: in
+		// `a || children || fallback`, the outer `||` tests `children`.
+		let top: ts.Node = node;
+		for (;;) {
+			const outer = top.parent;
+			if (
+				isWrapper(outer) ||
+				(ts.isBinaryExpression(outer) &&
+					isLogicalOperator(outer.operatorToken.kind) &&
+					outer.right === top) ||
+				(ts.isConditionalExpression(outer) && outer.condition !== top)
+			)
+				top = outer;
+			else break;
+		}
+		const user = top.parent;
+		if (ts.isTypeOfExpression(user) || ts.isPrefixUnaryExpression(user) || ts.isTemplateSpan(user))
+			return true;
+		if (ts.isBinaryExpression(user)) {
+			const op = user.operatorToken.kind;
+			if (isLogicalOperator(op)) return user.left === top;
+			return (
+				op !== ts.SyntaxKind.CommaToken &&
+				!(op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment)
+			);
+		}
+		if (ts.isConditionalExpression(user)) return user.condition === top;
+		if (ts.isPropertyAccessExpression(user) || ts.isElementAccessExpression(user))
+			return user.expression === top;
+		if (
+			ts.isIfStatement(user) ||
+			ts.isWhileStatement(user) ||
+			ts.isDoStatement(user) ||
+			ts.isSwitchStatement(user)
+		)
+			return user.expression === top;
+		return ts.isForStatement(user) && user.condition === top;
+	}
+
+	/** `typeof children === 'function'` in the one form `rewriteRenderProp` guards. */
+	isRenderPropCheck(check: ts.TypeOfExpression) {
+		const operand = skipParens(check.expression);
+		const compare = check.parent;
+		return (
+			(!ts.isIdentifier(operand) || operand.text === 'children') &&
+			ts.isBinaryExpression(compare) &&
+			compare.left === check &&
+			(compare.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+				compare.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) &&
+			ts.isStringLiteral(compare.right) &&
+			compare.right.text === 'function'
 		);
 	}
 
