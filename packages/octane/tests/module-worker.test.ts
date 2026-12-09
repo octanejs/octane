@@ -424,12 +424,24 @@ module worker {
 	export async function* labels(count: number, label: (row: number) => Promise<string>) {
 		for (let row = 0; row < count; row++) yield await label(row);
 	}
+	export async function* ticks(onStop: () => Promise<void>, context: WorkerCallContext) {
+		try {
+			for (;;) yield context.signal.aborted;
+		} finally {
+			try {
+				await onStop();
+				log.push('called');
+			} catch (error) {
+				log.push((error as Error).message);
+			}
+		}
+	}
 	export const pooledSum = pooled(sum);
 }
 
-import { attempt, callKept, edit, events, keep, labels, pooledSum, sum, watch } from 'worker';
+import { attempt, callKept, edit, events, keep, labels, pooledSum, sum, ticks, watch } from 'worker';
 
-export const api = { attempt, callKept, edit, events, keep, labels, pooledSum, sum, watch };
+export const api = { attempt, callKept, edit, events, keep, labels, pooledSum, sum, ticks, watch };
 `;
 
 interface CallbackApi {
@@ -441,6 +453,7 @@ interface CallbackApi {
 	callKept(): Promise<string>;
 	watch(onAbort: () => unknown, options: { signal: AbortSignal }): Promise<void>;
 	labels(count: number, label: (row: number) => unknown): Stream;
+	ticks(onStop: () => unknown, options: { signal: AbortSignal }): Stream;
 	pooledSum(rows: number[], score: (row: number) => unknown): Promise<number>;
 }
 
@@ -487,6 +500,18 @@ async function expectCallbacks(api: CallbackApi) {
 	controller.abort(new Error('stopped'));
 	await watching.catch(() => {});
 	await vi.waitFor(async () => expect(await api.events()).toEqual(['stopped']));
+	expect(called).toBe(false);
+	// So does a generator's `finally` block, which an abort runs.
+	const stopping = new AbortController();
+	const ticks = api.ticks(
+		() => {
+			called = true;
+		},
+		{ signal: stopping.signal },
+	);
+	expect(await ticks.next()).toEqual({ value: false, done: false });
+	stopping.abort(new Error('halted'));
+	await vi.waitFor(async () => expect(await api.events()).toEqual(['halted']));
 	expect(called).toBe(false);
 	// Only an argument itself calls back: a function inside one still cannot be copied.
 	await expect(api.sum([1], [() => 1] as never)).rejects.toMatchObject({

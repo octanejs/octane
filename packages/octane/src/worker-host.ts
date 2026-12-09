@@ -78,10 +78,10 @@ export function serveWorkerCalls(
 	const stop = async (id: number, stream: Stream) => {
 		aborts.delete(id);
 		streams.delete(id);
-		open.delete(id);
 		try {
 			await stream.generator.return(undefined);
 		} catch {}
+		open.delete(id);
 	};
 	scope.addEventListener('message', async (event) => {
 		const message = event.data as number | Call | Step | Reply;
@@ -174,8 +174,12 @@ export function serveWorkerCalls(
 		}
 		flush?.();
 		// The page's call has failed if the value could not go, so a generator
-		// that yielded it stops.
-		if (!reply(scope, id, state, value, name) && state === YIELDED) await stop(id, stream!);
+		// that yielded it stops, and its callbacks end first. An aborted one's
+		// work until it has stopped, since the page still lists the call.
+		if (!reply(scope, id, state, value, name) && state === YIELDED) {
+			open.delete(id);
+			await stop(id, stream!);
+		}
 	});
 }
 

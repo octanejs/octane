@@ -94,12 +94,15 @@ export function __workerFunction(
 				const steps = fn(...prepare(args, () => open)) as AsyncGenerator<unknown, unknown, unknown>;
 				// As in the browser, an abort, or a value that cannot be copied,
 				// fails the step and stops the generator, running its `finally` blocks.
-				// A generator that threw has already stopped.
+				// A generator that threw has already stopped. An aborted one's callbacks
+				// work until it has stopped, and reject with the abort reason; after a
+				// failure, they end first.
 				const stop = (reason: unknown) => {
-					open = false;
 					signal?.removeEventListener('abort', onAbort);
 					fail(reason);
-					(async () => steps.return(undefined))().catch(() => {});
+					(async () => steps.return(undefined))()
+						.catch(() => {})
+						.then(() => (open = false));
 				};
 				const onAbort = () => stop(signal!.reason);
 				signal?.addEventListener('abort', onAbort);
@@ -109,13 +112,19 @@ export function __workerFunction(
 						const result = await steps[method](input);
 						const output = result.value;
 						return { value: copy(output, transfersOf([output])), done: result.done === true };
-					})().then((result) => {
-						if (result.done) {
+					})().then(
+						(result) => {
+							if (result.done) {
+								open = false;
+								signal?.removeEventListener('abort', onAbort);
+							}
+							settle(result.value, result.done);
+						},
+						(error) => {
 							open = false;
-							signal?.removeEventListener('abort', onAbort);
-						}
-						settle(result.value, result.done);
-					}, stop);
+							stop(error);
+						},
+					);
 				};
 				send('next', undefined);
 				return send;
