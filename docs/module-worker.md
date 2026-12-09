@@ -34,6 +34,12 @@ export function Total(props: { rows: number[] }) @{
   every block on the page, so calls run one at a time, unless the export is
   [pooled](#running-calls-in-parallel). Editors and `octane-tsc` type each
   import that way; `WorkerFunction` from `octane/worker` names the type.
+- **Loading.** In a production build, the worker's one file holds every block
+  the page calls and the modules they import, so the worker starts with one
+  request. A block's code still runs on its first call, so a block that throws
+  while loading fails only its own calls. The file keeps its name across
+  deploys, so serve it to be revalidated, not cached as immutable. On the dev
+  server, the worker imports each block when it is first called.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
   `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`

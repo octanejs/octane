@@ -15,6 +15,7 @@
 // throws if a Node-only code path actually runs.
 import * as nodeCrypto from 'node:crypto';
 import * as nodeFs from 'node:fs';
+import * as nodeModule from 'node:module';
 import * as nodePath from 'node:path';
 import * as nodeUrl from 'node:url';
 import { parseModule } from '@tsrx/core';
@@ -48,6 +49,7 @@ import {
 	readCssModuleExports,
 	validateCssModuleConstants,
 } from './css-module-imports.js';
+import { walkWithEnclosingFunctions } from './descriptor-lowering.js';
 import { PROFILE_DEFINE, foldProfileGuards } from './profile-guards.js';
 
 export { discoverOctaneSourceDependencies };
@@ -60,6 +62,12 @@ const DATA_MANIFEST_ID = '\0octane:data-manifest';
 const DATA_CLIENT_ID = '\0octane:data-client';
 const DATA_CLIENT_WORKER_ID = '\0octane:data-client-worker';
 const WORKER_HOST_ID = '\0octane:worker-host';
+/** A build's map from each block's key to its code, which `bundleWorkerHost` writes. */
+const WORKER_BLOCKS_ID = 'octane:worker-blocks';
+const WORKER_HOST_BUILD_SOURCE =
+	"import { serveWorkerCalls } from 'octane/internal/worker-rpc';\n" +
+	`import blocks from '${WORKER_BLOCKS_ID}';\n` +
+	'serveWorkerCalls(self, (key) => blocks[key]());\n';
 const DESCRIPTOR_PREFLIGHT_AUTHORITY = Symbol('octane.descriptor-preflight');
 const NODE_MODULES_PATH = /(?:^|[\\/])node_modules(?:[\\/]|$)/;
 
@@ -911,6 +919,113 @@ function assertProfilingDefineAvailable(definitions, enabled) {
 	}
 }
 
+/** Add `file` and every chunk it imports, statically or dynamically, to `files`. */
+function addChunks(bundle, file, files) {
+	const chunk = bundle[file];
+	if (chunk?.type !== 'chunk' || files.has(file)) return;
+	files.add(file);
+	for (const imported of chunk.imports) addChunks(bundle, imported, files);
+	for (const imported of chunk.dynamicImports) addChunks(bundle, imported, files);
+}
+
+let rolldownImport;
+
+/**
+ * Bundle a build's `module worker` host into one file, as the Rspack plugin's
+ * child compiler does, so the worker fetches one file rather than each block's
+ * chunks as calls first reach them. Rolldown keeps each block lazy in that
+ * file: its code runs, or throws, on the block's first call. The page's graph
+ * names every block only once it is built, too late to emit them into the
+ * host's chunk, so this bundles the output, which every plugin has processed,
+ * then drops the chunks only the worker loaded.
+ */
+async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
+	const host = WORKER_HOST_PATH.slice(1);
+	const { minify, sourcemap } = context.environment.config.build;
+	// The Rolldown that Vite itself bundles with.
+	rolldownImport ??= import(
+		nodeUrl.pathToFileURL(
+			nodeModule
+				.createRequire(nodeModule.createRequire(import.meta.url).resolve('vite/package.json'))
+				.resolve('rolldown'),
+		).href
+	);
+	const { rolldown, RolldownMagicString } = await rolldownImport;
+	const blockFiles = new Map([...blocks].map(([key, chunk]) => [context.getFileName(chunk), key]));
+	const bundled = await rolldown({
+		input: host,
+		plugins: [
+			{
+				name: 'octane:worker-host',
+				resolveId(source, importer) {
+					if (source === WORKER_BLOCKS_ID) return source;
+					// Output files import each other by relative path.
+					const file =
+						importer === undefined || importer === WORKER_BLOCKS_ID
+							? source
+							: nodePath.posix.join(nodePath.posix.dirname(importer), source);
+					return bundle[file]?.type === 'chunk' ? file : { id: source, external: true };
+				},
+				load(id) {
+					if (id !== WORKER_BLOCKS_ID) return { code: bundle[id].code, map: bundle[id].map };
+					const entries = [...blockFiles].map(
+						([file, key]) => `${JSON.stringify(key)}: () => import(${JSON.stringify(file)})`,
+					);
+					return `export default { ${entries.join(', ')} };\n`;
+				},
+				// A chunk's code resolves relative URLs, such as its assets' under a
+				// relative `base`, against `import.meta.url`: keep that the chunk's own.
+				transform(code, id) {
+					if (id === host || id === WORKER_BLOCKS_ID || !code.includes('import.meta')) return null;
+					const url = `new URL(${JSON.stringify(nodePath.posix.relative(nodePath.posix.dirname(host), id))}, import.meta.url).href`;
+					const source = new RolldownMagicString(code);
+					walkWithEnclosingFunctions(this.parse(code), (node) => {
+						if (
+							node.type === 'MemberExpression' &&
+							!node.computed &&
+							node.object.type === 'MetaProperty' &&
+							node.object.meta.name === 'import' &&
+							node.property.name === 'url'
+						)
+							source.overwrite(node.start, node.end, url);
+					});
+					// A minified chunk is one line, so its map needs more than one segment per line.
+					const map = source.generateMap({ hires: 'boundary', source: id }).toString();
+					return { code: source.toString(), map };
+				},
+			},
+		],
+	});
+	try {
+		const { output } = await bundled.generate({
+			format: 'es',
+			codeSplitting: false,
+			minify: Boolean(minify),
+			sourcemap,
+		});
+		const { code, map } = output[0];
+		Object.assign(bundle[host], { code, map, imports: [], dynamicImports: [] });
+	} finally {
+		await bundled.close();
+	}
+	// What the page, or another entry, still loads.
+	const kept = new Set();
+	for (const chunk of Object.values(bundle)) {
+		if (
+			chunk.type === 'chunk' &&
+			chunk.isEntry &&
+			chunk.fileName !== host &&
+			!blockFiles.has(chunk.fileName)
+		)
+			addChunks(bundle, chunk.fileName, kept);
+	}
+	for (const file of workerFiles) {
+		if (file === host || kept.has(file)) continue;
+		delete bundle[file];
+		delete bundle[`${file}.map`];
+	}
+}
+
 /** The headers that make a page cross-origin isolated (`crossOriginIsolation`). */
 const CROSS_ORIGIN_ISOLATION = {
 	'Cross-Origin-Opener-Policy': 'same-origin',
@@ -984,11 +1099,15 @@ export function octane(options = {}) {
 		preload.resolveDependencies = (file, deps, hook) =>
 			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
 	};
-	/** Each environment's reference to the `module worker` host its build emitted. */
-	const workerHosts = new Map();
 	/**
-	 * `x.tsrx?octane-worker-url`: where the worker imports the file's `module
-	 * worker` block from. It also tells the page where the host is served,
+	 * Each environment's `module worker` build: the host chunk it emitted, and
+	 * its blocks' chunks, by the key a page call names a block with.
+	 */
+	const workerBuilds = new Map();
+	/**
+	 * `x.tsrx?octane-worker-url`: what a call passes to name the file's `module
+	 * worker` block. A build's host holds every block, by key; the dev server's
+	 * imports each by URL. It also tells the page where the host is served,
 	 * which `base` moves.
 	 */
 	const workerUrlModule = (context, file) => {
@@ -997,24 +1116,28 @@ export function octane(options = {}) {
 			`__setWorkerHost(${url});\n`;
 		if (resolvedConfig.command === 'build') {
 			exemptWorkerChunks(context);
-			let host = workerHosts.get(context.environment);
-			if (host === undefined) {
-				host = context.emitFile({
+			let worker = workerBuilds.get(context.environment);
+			if (worker === undefined) {
+				const host = context.emitFile({
 					type: 'chunk',
 					id: WORKER_HOST_ID,
 					fileName: WORKER_HOST_PATH.slice(1),
 				});
-				workerHosts.set(context.environment, host);
+				worker = { host, blocks: new Map() };
+				workerBuilds.set(context.environment, worker);
 			}
+			const key = nodePath.relative(resolvedConfig.root, file).replaceAll('\\', '/');
+			// Built as a chunk first, so every plugin processes it, then bundled into the host.
 			const chunk = context.emitFile({
 				type: 'chunk',
 				id: `${file}?octane-worker-chunk`,
 				name: `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker`,
 				preserveSignature: 'strict',
 			});
+			worker.blocks.set(key, chunk);
 			return (
-				setHost(`import.meta.ROLLUP_FILE_URL_${host}`) +
-				`export default import.meta.ROLLUP_FILE_URL_${chunk};\n`
+				setHost(`import.meta.ROLLUP_FILE_URL_${worker.host}`) +
+				`export default ${JSON.stringify(key)};\n`
 			);
 		}
 		workerBlocksServed = true;
@@ -1578,7 +1701,7 @@ export function octane(options = {}) {
 				exemptWorkerChunks(this);
 				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
 			}
-			workerHosts.delete(this.environment);
+			workerBuilds.delete(this.environment);
 			if (this.environment === undefined) {
 				cssModuleProofStates.clear();
 				proofWaitGraphs.clear();
@@ -1642,27 +1765,18 @@ export function octane(options = {}) {
 		closeBundle() {
 			releaseTextTypeProject();
 		},
-		generateBundle(_outputOptions, bundle) {
+		async generateBundle(_outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
 			const chunks = new Set();
 			workerChunks.set(this.environment, chunks);
-			const add = (fileName) => {
-				const chunk = bundle[fileName];
-				if (chunk?.type !== 'chunk' || chunks.has(fileName)) return;
-				chunks.add(fileName);
-				chunk.imports.forEach(add);
-				chunk.dynamicImports.forEach(add);
-			};
+			const add = (fileName) => addChunks(bundle, fileName, chunks);
 			if (dataWorkerEntry() !== null) add(DATA_WORKER_PATH.slice(1));
-			if (workerHosts.has(this.environment)) {
+			const worker = workerBuilds.get(this.environment);
+			if (worker !== undefined) {
 				add(WORKER_HOST_PATH.slice(1));
-				for (const chunk of Object.values(bundle)) {
-					if (
-						chunk.type === 'chunk' &&
-						moduleBlockRequest(chunk.facadeModuleId ?? '') === 'worker-chunk'
-					)
-						add(chunk.fileName);
-				}
+				for (const chunk of worker.blocks.values()) add(this.getFileName(chunk));
+				// Vite's preload markers left in the host are filled after this, with none.
+				await bundleWorkerHost(this, bundle, worker.blocks, chunks);
 			}
 			const clientReferences = clientReferenceManifest(this, bundle);
 			if (Object.keys(clientReferences.references).length > 0) {
@@ -1707,6 +1821,7 @@ export function octane(options = {}) {
 				return DATA_CLIENT_ID;
 			if (dataClientOption && source === DATA_CLIENT_WORKER_ID) return DATA_CLIENT_WORKER_ID;
 			if (source === WORKER_HOST_ID) return WORKER_HOST_ID;
+			if (source === WORKER_BLOCKS_ID) return { id: source, external: true };
 			if (source === DATA_MANIFEST_MODULE && dataProgram !== null) {
 				manifestResolved = true;
 				return DATA_MANIFEST_ID;
@@ -1773,7 +1888,8 @@ export function octane(options = {}) {
 		load(id) {
 			if (id === DATA_CLIENT_ID) return dataClientModule(dataClientFile());
 			if (id === DATA_CLIENT_WORKER_ID) return dataClientWorker(dataClientFile());
-			if (id === WORKER_HOST_ID) return WORKER_HOST_SOURCE;
+			if (id === WORKER_HOST_ID)
+				return resolvedConfig.command === 'build' ? WORKER_HOST_BUILD_SOURCE : WORKER_HOST_SOURCE;
 			if (moduleBlockRequest(id) === 'worker-url') return workerUrlModule(this, cleanModuleId(id));
 			if (id !== DATA_MANIFEST_ID) return null;
 			const { code, files } = dataProgram.manifest();

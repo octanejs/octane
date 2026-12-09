@@ -310,7 +310,7 @@ export function moduleBlockRequest(
 	id: string,
 ): 'server' | 'worker' | 'worker-chunk' | 'worker-url' | null;
 
-/** The source of the worker the bundler plugins emit at `WORKER_HOST_PATH`. */
+/** The source of the worker the Vite dev server serves at `WORKER_HOST_PATH`. */
 export const WORKER_HOST_SOURCE: string;
 
 /** The stable module ID embedded in compiler output: root-relative POSIX inside the root. */
