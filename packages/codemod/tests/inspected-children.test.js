@@ -4,6 +4,8 @@ import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'octane/server';
 import { mount } from '../../octane/tests/_helpers.js';
 import { loadCompiledFixtureSource } from '../../octane/tests/_server-fixture.js';
+import { createElement as h } from 'react';
+import { renderToStaticMarkup as reactMarkup } from 'react-dom/server';
 import { strengthen } from '../dist/strong.js';
 import { transformModule } from '../dist/transform.js';
 
@@ -76,4 +78,76 @@ const Badge = ({ children }) => <b>{Children.count(children)}</b>;`;
 		'Direct',
 		'Panel',
 	]);
+});
+
+it('marks a component that reads the value of its children', () => {
+	// React passes what the caller wrote: a string, or `false` from `show && …`.
+	// Octane's render body is always set and is not a string.
+	const source = `import type { ReactNode } from 'react';
+function Label({ children }: { children?: ReactNode }) {
+	return <b>{typeof children === 'string' ? children.toUpperCase() : 'not a string'}</b>;
+}
+function Box(props: { children?: ReactNode }) {
+	return <div>{props.children || <b>Empty</b>}</div>;
+}
+export function Example({ title, show }: { title: string; show: boolean }) {
+	return (
+		<section>
+			<Label>{title}</Label>
+			{title !== '' && <Label>{title}</Label>}
+			<Box>{show === true && <i>on</i>}</Box>
+			<Box>{show === true ? <i>on</i> : null}</Box>
+		</section>
+	);
+}`;
+	const Label = ({ children }) =>
+		h('b', null, typeof children === 'string' ? children.toUpperCase() : 'not a string');
+	const Box = ({ children }) => h('div', null, children || h('b', null, 'Empty'));
+	const Example = ({ title, show }) =>
+		h(
+			'section',
+			null,
+			h(Label, null, title),
+			title !== '' && h(Label, null, title),
+			h(Box, null, show === true && h('i', null, 'on')),
+			h(Box, null, show === true ? h('i', null, 'on') : null),
+		);
+	const { code } = transformModule(source, 'example.tsx');
+	expect(code.match(/descriptorChildren\(/g)).toHaveLength(2);
+	const file = 'example.tsrx';
+	const server = loadCompiledFixtureSource(code, { id: file, mode: 'server' });
+	const client = loadCompiledFixtureSource(code, { id: file, mode: 'client' });
+	const strip = (html) => html.replace(/<!--[\s\S]*?-->/g, '');
+	const cases = [
+		{ title: 'hi', show: true },
+		{ title: '', show: false },
+		{ title: 'hi', show: false },
+	];
+	const view = mount(client.Example, cases[0]);
+	try {
+		for (const props of cases) {
+			const react = reactMarkup(h(Example, props));
+			expect(strip(renderToStaticMarkup(server.Example, props).html)).toBe(react);
+			view.update(client.Example, props);
+			expect(strip(view.html())).toBe(react);
+		}
+	} finally {
+		view.unmount();
+	}
+});
+
+it('leaves components that only render or pass on their children', () => {
+	const source = `import { useMemo, type ReactNode } from 'react';
+function Card({ children }: { children?: ReactNode }) { return <div>{children}</div>; }
+function Pass({ children }: { children?: ReactNode }) { return <Card>{children}</Card>; }
+function Pick({ children, alt }: { children?: ReactNode; alt: boolean }) {
+	const memo = useMemo(() => alt, [children]);
+	return <p>{memo ? children : null}{alt && children}</p>;
+}
+type Tree = { children?: Tree[] };
+function size(node: Tree) { return node.children ? node.children.length : 0; }
+export function App({ tree }: { tree: Tree }) {
+	return <Pick alt><Pass>{String(size(tree))}</Pass></Pick>;
+}`;
+	expect(transformModule(source, 'app.tsx').code).not.toContain('descriptorChildren');
 });

@@ -1393,6 +1393,21 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			if (ts.isCallExpression(node) && node.arguments[0] && this.readsElement(node.expression)) {
 				elements.push(node.arguments[0]);
 			}
+			if (
+				((ts.isIdentifier(node) && node.text === 'children') ||
+					(ts.isPropertyAccessExpression(node) && node.name.text === 'children')) &&
+				this.readsChildrenValue(node)
+			) {
+				const owner = this.childrenOwner(node);
+				if (
+					owner &&
+					(ts.isFunctionDeclaration(owner) ||
+						ts.isFunctionExpression(owner) ||
+						ts.isArrowFunction(owner)) &&
+					this.isComponent(owner)
+				)
+					elements.push(node);
+			}
 			ts.forEachChild(node, visit);
 		};
 		visit(this.sf);
@@ -2740,6 +2755,68 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		return (
 			ts.isPropertyAccessExpression(callee) && this.calleeName(callee.expression) === 'Children'
 		);
+	}
+
+	/**
+	 * Whether this reference to `children` reads its value: its type, whether
+	 * it is set, its text or its members. React passes what the caller wrote, so
+	 * `{show && <i />}` arrives as `false`; a render body is always set and
+	 * is not a string. Rendering it, passing it on, or selecting it as the
+	 * result of `&&`, `||`, `??` or `?:` does not read it, and neither does
+	 * `typeof children === 'function'`, which the render-prop guard handles.
+	 */
+	readsChildrenValue(node: ts.Identifier | ts.PropertyAccessExpression) {
+		const parent = node.parent;
+		if (
+			ts.isIdentifier(node) &&
+			((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+				(ts.isPropertyAssignment(parent) && parent.name === node) ||
+				ts.isBindingElement(parent) ||
+				ts.isParameter(parent) ||
+				ts.isJsxAttribute(parent) ||
+				ts.isPropertySignature(parent))
+		)
+			return false;
+		let top: ts.Node = node;
+		while (isWrapper(top.parent)) top = top.parent;
+		const user = top.parent;
+		if (ts.isTypeOfExpression(user)) {
+			let test: ts.Node = user;
+			while (isWrapper(test.parent)) test = test.parent;
+			const compare = test.parent;
+			return !(
+				ts.isBinaryExpression(compare) &&
+				/^[!=]==?$/.test(compare.operatorToken.getText(this.sf)) &&
+				[compare.left, compare.right].some(
+					(side) => ts.isStringLiteralLike(side) && side.text === 'function',
+				)
+			);
+		}
+		if (ts.isPrefixUnaryExpression(user) || ts.isTemplateSpan(user)) return true;
+		if (ts.isBinaryExpression(user)) {
+			const op = user.operatorToken.kind;
+			if (
+				op === ts.SyntaxKind.AmpersandAmpersandToken ||
+				op === ts.SyntaxKind.BarBarToken ||
+				op === ts.SyntaxKind.QuestionQuestionToken
+			)
+				return user.left === top;
+			return (
+				op !== ts.SyntaxKind.CommaToken &&
+				!(op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment)
+			);
+		}
+		if (ts.isConditionalExpression(user)) return user.condition === top;
+		if (ts.isPropertyAccessExpression(user) || ts.isElementAccessExpression(user))
+			return user.expression === top;
+		if (
+			ts.isIfStatement(user) ||
+			ts.isWhileStatement(user) ||
+			ts.isDoStatement(user) ||
+			ts.isSwitchStatement(user)
+		)
+			return user.expression === top;
+		return ts.isForStatement(user) && user.condition === top;
 	}
 
 	/** The declaration holding a component, including memo/forwardRef wrappers. */
