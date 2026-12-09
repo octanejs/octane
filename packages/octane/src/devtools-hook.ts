@@ -98,6 +98,12 @@ export interface DevtoolsSignalEntry {
 	scopeKey: string;
 	key: string;
 	kind: 'signal$' | 'derived$' | 'query$';
+	/**
+	 * `idle`, `ready`, `pending` or `error` as the signal reports it,
+	 * `unevaluated` for a derived value nothing has read yet, or `stale` for a
+	 * ready one whose inputs changed since it last ran: `value` is the value it
+	 * computed then, which its next read checks again and may replace.
+	 */
 	status: string;
 	value: unknown;
 }

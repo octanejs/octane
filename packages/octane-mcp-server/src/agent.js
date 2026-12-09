@@ -104,7 +104,9 @@ export async function openApp({ url, width = 1280, height = 800, headless = true
 
 function formatSourcesYaml(entries) {
 	if (!Array.isArray(entries) || entries.length === 0) return '';
-	const lines = ['', 'sources:'];
+	// The ARIA tree is a YAML sequence, so the mapping follows it as a document
+	// of its own, and each entry is quoted: an element's name can hold `: ` or ` #`.
+	const lines = ['', '---', 'sources:'];
 	for (const entry of entries) {
 		const parts = [`<${entry.tag}>`];
 		if (entry.testId) parts.push(`[data-testid="${entry.testId}"]`);
@@ -114,7 +116,8 @@ function formatSourcesYaml(entries) {
 		const ownerLoc =
 			owner?.file && owner.line ? `${owner.name} (${owner.file}:${owner.line})` : owner?.name;
 		const where = `${entry.file}:${entry.line}`;
-		lines.push(`  - ${parts.join(' ')} -> ${where}${ownerLoc ? ` in ${ownerLoc}` : ''}`);
+		const line = `${parts.join(' ')} -> ${where}${ownerLoc ? ` in ${ownerLoc}` : ''}`;
+		lines.push(`  - ${JSON.stringify(line)}`);
 	}
 	return lines.join('\n');
 }
@@ -214,7 +217,7 @@ export function registerAgentTools(server, z) {
 		{
 			title: "Read the app's accessibility tree",
 			description:
-				"The open page's accessibility tree as ARIA YAML (roles, names, values, states), together with `.tsrx` source locations for rendered elements and components when the runtime devtools hook is active.",
+				"The open page's accessibility tree as ARIA YAML (roles, names, values, states), followed by a second YAML document of `.tsrx` source locations for rendered elements and components when the runtime devtools hook is active.",
 			inputSchema: {
 				sources: z
 					.boolean()
@@ -229,7 +232,7 @@ export function registerAgentTools(server, z) {
 		{
 			title: "Read the app's component and signal state",
 			description:
-				"Mounted components with their useState/useReducer values and active signals (signal$, derived$, query$) with their keys, status, and values. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
+				"Mounted components with their useState/useReducer values and active signals (signal$, derived$, query$) with their keys, status, and values. A derived$ or query$ whose inputs changed since it last ran, and that nothing has read since, has status 'stale' with the value it computed then, which may be out of date. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
 			inputSchema: {},
 		},
 		async () => {
