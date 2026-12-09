@@ -1,5 +1,47 @@
 # @octanejs/codemod
 
+## 0.2.26
+
+### Patch Changes
+
+- 49b5843: Mark a component `descriptorChildren` when it reads the value of its `children`: its type (`typeof children === 'string'`), whether it is set (`children || fallback`, `children ?? fallback`, `if (!children)`), its members (`children.length`), or its text, also through a renamed binding such as `{ children: title }`. Octane passes nested JSX as a render body, which is always set and is not a string, so a migrated `<Label>{title}</Label>` lost its string and `<Box>{show && <i />}</Box>` lost Box's fallback. Marked, the callers pass what React passes.
+- 74d64b3: Map `react-aria-components` to `@octanejs/aria/components` and `react-stately` to `@octanejs/aria/stately`. Their imports used to become `@octanejs/aria`, which does not export those names. An import of one of their modules, such as `react-aria-components/Button`, stays on React, and the codemod's error now says to import those names from the package itself.
+- 9c8746d: Pass an empty props object when migrating a client root whose element has no attributes: `root.render(<App />)` becomes `root.render(App, {})`, and `hydrateRoot(c, <App />)` becomes `hydrateRoot(c, App, {})`. Without it, a root component that destructures its props crashed when the app loaded.
+- 411a569: Preserve rendered `0` and `NaN` in nested JSX guards when migrating React components to Strong mode. Report guards that still require manual migration rather than silently changing their output.
+- 9ec0f43: Strong mode rejects `{cond && <JSX>}` in `.tsrx` template children (`OCTANE_STRONG_LOGICAL_JSX`) in favor of `@if` and attaches a deterministic `--fix` suggestion. Using `@if` routes conditional markup through compiled template branches and prevents falsy numbers like `0` or `NaN` from leaking as text. The React codemod also wraps unproven `&&` JSX guards in Strong migrations with `@{ const child = ...; <>{child}</> }` so numeric children, single evaluation, and TypeScript narrowing are preserved.
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+  - @octanejs/cli@0.4.4
+
 ## 0.2.25
 
 ### Patch Changes

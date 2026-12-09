@@ -1,5 +1,27 @@
 # @octanejs/mcp-server
 
+## 0.4.0
+
+### Minor Changes
+
+- d8c26f6: Extend the MCP agent driver (`@octanejs/mcp-server`) and runtime devtools hook (`octane/agent`, `__OCTANE_DEVTOOLS__`) with:
+
+  - `.tsrx` source locations (`file:line` and owning components) in `octane_app_tree` (via `sourceFor`).
+  - Active signal keys, kinds (`signal$`, `derived$`, `query$`), status, and values in `octane_app_state` (via `__OCTANE_DEVTOOLS__.getSignals()`).
+  - Per-component render count deltas and DOM mutation counts since the last call via `octane_app_perf` (reading from `__OCTANE_PROFILER__`).
+  - Structured hydration mismatch reports (`kind`, `component`, `expected`, `actual`, `source`, `message`) via `octane_app_hydration` (reading from `__OCTANE_DEVTOOLS__.getHydrationMismatches()`).
+
+### Patch Changes
+
+- d46ad90: Strong mode reports signal writes (`.set()`), component state/reducer updates, and DOM writes inside `derived$` computations at compile time (`OCTANE_STRONG_DERIVED_WRITE`), whether the `derived$` is declared at module scope, in a store factory, or inside a component. Async `derived$` loaders awaiting `fetch` or `module server` functions and writes in `action$` or event handlers remain valid.
+- 77c4f90: Strong mode rejects a static `id` on an element that every row of an `@for` renders (`OCTANE_STRONG_FOR_STATIC_ID`). Such a list puts duplicate IDs in the document, and a label or ARIA attribute that points at one finds only the first row. Call `useId()` in the row, or derive the ID from the row's key.
+
+  Strong mode also checks code in an `@for` row that depends on the item, such as `{item ? ref.current : null}`. It treated the item as always `undefined` and skipped that code.
+- f77b289: Strong mode rejects reassigning a component-local or hook-local `let` or `var` after render (`OCTANE_STRONG_LOCAL_REASSIGNMENT`) — in event handlers, effects, cleanups, ref callbacks, timers, microtasks, promise callbacks, or after an `await`. Reassignment during render, in synchronous render callbacks (known array methods, IIFEs), and on locals declared inside the callback itself remains valid.
+- 0d2386b: `octane analyze --fix` no longer rewrites `{cond && <X />}` to `@if` where that changes behavior: when the JSX contains a component with children or calls a hook, or when the `&&` is directly inside a component. `OCTANE_STRONG_LOGICAL_JSX` still reports these, and the change is left to you. After `&&` a component receives its children as a value, a string or an element, and a hook belongs to the enclosing component. In an `@if` arm the component receives a render block, and the hook's state ends when the arm hides.
+- 9ec0f43: Strong mode rejects `{cond && <JSX>}` in `.tsrx` template children (`OCTANE_STRONG_LOGICAL_JSX`) in favor of `@if` and attaches a deterministic `--fix` suggestion. Using `@if` routes conditional markup through compiled template branches and prevents falsy numbers like `0` or `NaN` from leaking as text. The React codemod also wraps unproven `&&` JSX guards in Strong migrations with `@{ const child = ...; <>{child}</> }` so numeric children, single evaluation, and TypeScript narrowing are preserved.
+- 3b6ecc2: Add Strong mode compiler diagnostics for renderer-mismatched hook imports (`OCTANE_STRONG_WRONG_RENDERER_HOOK`), prop mutation during render (`OCTANE_STRONG_RENDER_PROP_MUTATION`), module-level variable writes during render (`OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`), conditional or post-early-return hooks in React mode (`OCTANE_STRONG_REACT_HOOK_ORDER`), missing captured values in explicit `useMemo` dependency arrays (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`), component definitions created during render (`OCTANE_STRONG_NESTED_COMPONENT`), and JSX created inside a JavaScript `try/catch` during render (`OCTANE_STRONG_TRY_JSX`), update the CLI and MCP Strong diagnostic catalogs and migration skill, and align `@octanejs/remix-router` and `@octanejs/tanstack-router` Strong modules with the new checks.
+
 ## 0.3.17
 
 ### Patch Changes

@@ -1,5 +1,46 @@
 # @octanejs/rspack-plugin
 
+## 0.5.0
+
+### Minor Changes
+
+- edf67f8: Run `module worker` blocks in Vite and Rspack apps. The page's calls go to one worker at `/_octane/worker.js`: Vite loads each file's block on its first call, and Rspack bundles every block into the worker. Other files import a block's exports from `x.tsrx?octane-worker`. On the dev server, editing a block, or a module that only the worker imports, restarts the worker with the new code without reloading the page.
+
+### Patch Changes
+
+- 17e226b: Start a page's `module worker` host from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to request `/_octane/worker.js` from the site root, where nothing is served, so every worker call failed. The page now asks for the URL the build serves the host from, and the Vite dev server serves it under `base`.
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+
 ## 0.4.0
 
 ### Minor Changes

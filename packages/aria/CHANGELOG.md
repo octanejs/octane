@@ -1,5 +1,42 @@
 # @octanejs/aria
 
+## 0.0.82
+
+### Patch Changes
+
+- 3b6ecc2: Add Strong mode compiler diagnostics for renderer-mismatched hook imports (`OCTANE_STRONG_WRONG_RENDERER_HOOK`), prop mutation during render (`OCTANE_STRONG_RENDER_PROP_MUTATION`), module-level variable writes during render (`OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`), conditional or post-early-return hooks in React mode (`OCTANE_STRONG_REACT_HOOK_ORDER`), missing captured values in explicit `useMemo` dependency arrays (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`), component definitions created during render (`OCTANE_STRONG_NESTED_COMPONENT`), and JSX created inside a JavaScript `try/catch` during render (`OCTANE_STRONG_TRY_JSX`), update the CLI and MCP Strong diagnostic catalogs and migration skill, and align `@octanejs/remix-router` and `@octanejs/tanstack-router` Strong modules with the new checks.
+- Updated dependencies [e8c4792]
+- Updated dependencies [548d34c]
+- Updated dependencies [b4794b9]
+- Updated dependencies [d8c26f6]
+- Updated dependencies [badb7a8]
+- Updated dependencies [6d310f9]
+- Updated dependencies [17e226b]
+- Updated dependencies [edf67f8]
+- Updated dependencies [40e8d1f]
+- Updated dependencies [43682da]
+- Updated dependencies [a90a705]
+- Updated dependencies [4611a4d]
+- Updated dependencies [325c09e]
+- Updated dependencies [622c28f]
+- Updated dependencies [a2f963c]
+- Updated dependencies [cc4e238]
+- Updated dependencies [35a00c8]
+- Updated dependencies [5eeb01a]
+- Updated dependencies [6821d2d]
+- Updated dependencies [43682da]
+- Updated dependencies [d46ad90]
+- Updated dependencies [77c4f90]
+- Updated dependencies [aa96ae1]
+- Updated dependencies [f77b289]
+- Updated dependencies [0d2386b]
+- Updated dependencies [9ec0f43]
+- Updated dependencies [3b6ecc2]
+- Updated dependencies [8fb6721]
+- Updated dependencies [da01f02]
+- Updated dependencies [76bc3b5]
+  - octane@0.33.0
+
 ## 0.0.81
 
 ### Patch Changes

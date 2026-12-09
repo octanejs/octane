@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/sonner",
-  "version": "0.1.79",
+  "version": "0.1.80",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -38,7 +38,7 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.32.0"
+    "octane": "workspace:^0.33.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",
