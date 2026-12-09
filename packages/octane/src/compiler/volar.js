@@ -378,6 +378,7 @@ function projectModuleBoundary(ast, filename, kind) {
 	const functions = collectServerFunctionNodes(statements);
 	const imports = callContextTypeImports(statements, kind);
 	const contextExports = new Set();
+	const streamExports = new Set();
 	const callerExports = new Set();
 	const exportedNames = new Set();
 	const add = (exported, local) => {
@@ -385,6 +386,7 @@ function projectModuleBoundary(ast, filename, kind) {
 		const fn = functions.get(local);
 		if (fn === undefined) return;
 		if (kind === 'worker') callerExports.add(exported);
+		if (kind === 'worker' && fn.generator) streamExports.add(exported);
 		try {
 			if (callContextIndex(fn, imports, filename) !== -1) {
 				contextExports.add(exported);
@@ -427,15 +429,16 @@ function projectModuleBoundary(ast, filename, kind) {
 		helper = `__octane_${BOUNDARY_CALLERS[kind].typeName}`;
 		while (names.has(helper)) helper += '_';
 	}
-	const callerType = (name, type) =>
-		b.ts_type_reference(
-			b.id(helper),
-			b.ts_type_parameter_instantiation(
-				kind === 'worker' && contextExports.has(name)
-					? [type, b.ts_literal_type(b.literal(true))]
-					: [type],
-			),
-		);
+	// A worker generator's call returns a stream, as the runtime decides from
+	// the same declaration.
+	const callerType = (name, type) => {
+		const params = [type];
+		if (kind === 'worker' && (contextExports.has(name) || streamExports.has(name))) {
+			params.push(b.ts_literal_type(b.literal(contextExports.has(name))));
+		}
+		if (streamExports.has(name)) params.push(b.ts_literal_type(b.literal(true)));
+		return b.ts_type_reference(b.id(helper), b.ts_type_parameter_instantiation(params));
+	};
 	const body = [];
 	for (const statement of ast.body) {
 		if (

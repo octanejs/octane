@@ -4,11 +4,22 @@ import {
 	RESOLVED,
 	THREW,
 	THREW_ERROR,
+	YIELDED,
 	namedCloneError,
 	transfersOf,
+	type StepMethod,
 } from './worker-protocol.js';
 
 type Block = Record<string, (...args: unknown[]) => unknown>;
+type Call = [number, string, string, unknown[], number, Int32Array | undefined, boolean, boolean];
+type Step = [number, StepMethod, unknown];
+
+/** A generator's call, between the page's steps. Sync generators step the same way. */
+interface Stream {
+	name: string;
+	generator: AsyncGenerator<unknown, unknown, unknown>;
+	flush: (() => void) | undefined;
+}
 
 /** The worker's global scope, as `serveWorkerCalls` uses it. */
 export interface WorkerScope {
@@ -29,43 +40,82 @@ export function serveWorkerCalls(
 		import(/* @vite-ignore */ /* webpackIgnore: true */ url),
 ): void {
 	const aborts = new Map<number, AbortController>();
+	const streams = new Map<number, Stream>();
 	// A call to a loaded block skips import()'s promise.
 	const blocks = new Map<string, Block>();
+	// Ends a generator's call that the page stopped, running its `finally` blocks.
+	const stop = async (id: number, stream: Stream) => {
+		aborts.delete(id);
+		streams.delete(id);
+		try {
+			await stream.generator.return(undefined);
+		} catch {}
+	};
 	scope.addEventListener('message', async (event) => {
-		const message = event.data as
-			number | [number, string, string, unknown[], number, Int32Array | undefined, boolean];
+		const message = event.data as number | Call | Step;
 		if (typeof message === 'number') {
 			aborts.get(message)?.abort();
+			// A call replies when it returns. A generator's call between steps
+			// would not, so it stops now and then replies, to tell the page its
+			// worker is free.
+			const stream = streams.get(message);
+			if (stream === undefined) return;
+			await stop(message, stream);
+			scope.postMessage([message, RESOLVED, undefined], []);
 			return;
 		}
-		const [id, url, name, args, context, flag, reportsProgress] = message;
+		const id = message[0];
+		// A message for a generator's call in flight is the page's next step.
+		let stream = streams.get(id);
+		const name = stream?.name ?? (message as Call)[2];
 		let state = RESOLVED;
 		let value: unknown;
-		let flush: (() => void) | undefined;
+		let flush = stream?.flush;
 		try {
-			if (context !== -1) {
-				const controller = new AbortController();
-				aborts.set(id, controller);
-				let progress = (_value: number) => {};
-				if (reportsProgress) {
-					[progress, flush] = throttle((value) => scope.postMessage([id, PROGRESS, value], []));
+			if (stream !== undefined) {
+				const [, method, input] = message as Step;
+				value = await stream.generator[method](input);
+			} else {
+				const [, url, , args, context, flag, reportsProgress, generator] = message as Call;
+				const controller = context === -1 ? undefined : new AbortController();
+				if (controller) {
+					aborts.set(id, controller);
+					let progress = (_value: number) => {};
+					if (reportsProgress) {
+						[progress, flush] = throttle((value) => scope.postMessage([id, PROGRESS, value], []));
+					}
+					args[context] = {
+						signal: controller.signal,
+						get aborted() {
+							// The page's abort message waits for the call to await; its flag does not.
+							if (flag && Atomics.load(flag, 0) && !controller.signal.aborted) controller.abort();
+							return controller.signal.aborted;
+						},
+						progress,
+					} satisfies WorkerCallContext;
 				}
-				args[context] = {
-					signal: controller.signal,
-					get aborted() {
-						// The page's abort message waits for the call to await; its flag does not.
-						if (flag && Atomics.load(flag, 0) && !controller.signal.aborted) controller.abort();
-						return controller.signal.aborted;
-					},
-					progress,
-				} satisfies WorkerCallContext;
+				let block = blocks.get(url);
+				if (block === undefined) {
+					block = await load(url);
+					blocks.set(url, block);
+				}
+				value = block[name]!(...args);
+				if (generator) {
+					stream = { name, generator: value as Stream['generator'], flush };
+					streams.set(id, stream);
+					// A call the page stopped while its block loaded never starts.
+					value = controller?.signal.aborted
+						? { value: undefined, done: true }
+						: await stream.generator.next();
+				} else {
+					value = await value;
+				}
 			}
-			let block = blocks.get(url);
-			if (block === undefined) {
-				block = await load(url);
-				blocks.set(url, block);
+			if (stream !== undefined) {
+				const result = value as IteratorResult<unknown>;
+				if (!result.done) state = YIELDED;
+				value = result.value;
 			}
-			value = await block[name]!(...args);
 		} catch (error) {
 			// Structured clone keeps only a standard error's name, so the page
 			// rebuilds a thrown error from these fields.
@@ -77,12 +127,20 @@ export function serveWorkerCalls(
 				value = error;
 			}
 		}
-		aborts.delete(id);
+		if (state !== YIELDED) {
+			aborts.delete(id);
+			streams.delete(id);
+		}
 		flush?.();
 		try {
-			scope.postMessage([id, state, value], state === RESOLVED ? transfersOf([value]) : []);
+			scope.postMessage(
+				[id, state, value],
+				state === RESOLVED || state === YIELDED ? transfersOf([value]) : [],
+			);
 		} catch (error) {
 			scope.postMessage([id, THREW, namedCloneError(error, name)], []);
+			// The page's call has failed, so a generator that yielded the value stops.
+			if (state === YIELDED) await stop(id, stream!);
 		}
 	});
 }

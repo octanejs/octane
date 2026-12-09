@@ -151,10 +151,10 @@ export function evaluateCompiledFixtureCode<T extends CompiledFixtureModule>(
 	// reassignment of the binding.
 	const functionExports: string[] = [];
 	code = code.replace(
-		/export\s+(async\s+)?function\s+([\w$]+)/g,
-		(_match: string, asyncKeyword: string | undefined, name: string) => {
+		/export\s+(async\s+)?function(\s*\*)?\s+([\w$]+)/g,
+		(_match: string, asyncKeyword: string | undefined, star: string | undefined, name: string) => {
 			functionExports.push(name);
-			return `${asyncKeyword ?? ''}function ${name}`;
+			return `${asyncKeyword ?? ''}function${star ?? ''} ${name}`;
 		},
 	);
 	code = code.replace(
