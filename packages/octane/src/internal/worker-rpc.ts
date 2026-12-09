@@ -7,6 +7,7 @@ import {
 	PROGRESS,
 	RESOLVED,
 	YIELDED,
+	callbackAnswer,
 	namedCloneError,
 	reply,
 	rethrown,
@@ -205,7 +206,8 @@ async function callBack(
 	let value: unknown;
 	try {
 		call.signal?.throwIfAborted();
-		value = await call.callbacks![index]!(...values);
+		value = await callbackAnswer(call.signal, call.callbacks![index]!(...values));
+		call.signal?.throwIfAborted();
 	} catch (error) {
 		[state, value] = thrown(error);
 	}

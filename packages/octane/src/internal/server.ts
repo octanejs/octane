@@ -5,7 +5,13 @@
 import { stringify } from 'devalue';
 import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
-import { namedCloneError, streamSteps, transfersOf, type StepMethod } from '../worker-protocol.js';
+import {
+	callbackAnswer,
+	namedCloneError,
+	streamSteps,
+	transfersOf,
+	type StepMethod,
+} from '../worker-protocol.js';
 
 export * from '../runtime.server.js';
 export { isContext } from '../context-identity.js';
@@ -66,8 +72,10 @@ export function __workerFunction(
 			args[index] = async (...values: unknown[]) => {
 				if (!open())
 					throw new Error(`Worker function \`${name}\` called back the page after it returned.`);
-				options?.signal?.throwIfAborted();
-				const value = await callback(...copy(values, transfersOf(values)));
+				const signal = options?.signal;
+				signal?.throwIfAborted();
+				const value = await callbackAnswer(signal, callback(...copy(values, transfersOf(values))));
+				signal?.throwIfAborted();
 				return copy(value, transfersOf([value]));
 			};
 		}
