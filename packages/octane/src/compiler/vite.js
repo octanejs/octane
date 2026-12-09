@@ -939,9 +939,51 @@ let rolldownImport;
  * host's chunk, so this bundles the output, which every plugin has processed,
  * then drops the chunks only the worker loaded.
  */
-async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
+async function bundleWorkerHost(context, outputOptions, bundle, blocks, workerFiles) {
 	const host = WORKER_HOST_PATH.slice(1);
-	const { minify, sourcemap } = context.environment.config.build;
+	const { build, esbuild } = context.environment.config;
+	// Minify as this output was minified, so the file keeps the names its chunks
+	// kept: a worker error reaches the page by its class's name, and `keepNames`
+	// names back a function or class that bundling renames because another chunk
+	// uses its name. An output nothing minified is left whole, with every name.
+	let minify = false;
+	let keepNames = true;
+	if (typeof outputOptions.minify === 'object' && outputOptions.minify !== null) {
+		const { compress, mangle } = outputOptions.minify;
+		const kept = mangle?.keepNames;
+		// Its chunks kept names unless Rolldown mangled every one, top-level
+		// names too, with none reserved or kept.
+		keepNames =
+			!mangle ||
+			mangle.toplevel === false ||
+			mangle.reserved?.length > 0 ||
+			kept === true ||
+			Boolean(kept?.function || kept?.class);
+		minify = {
+			// The target is the build's, from `transform` below. Rolldown writes
+			// this one in a form it doesn't read back, such as `esnext` as `es9999`.
+			compress: compress ? { ...compress, target: undefined } : false,
+			mangle: mangle ?? false,
+		};
+	} else if (build.minify === 'terser') {
+		// Terser minified each chunk on its own, with these options.
+		const { keep_fnames, keep_classnames, mangle } = build.terserOptions ?? {};
+		minify = true;
+		keepNames = Boolean(
+			keep_fnames ||
+			keep_classnames ||
+			mangle === false ||
+			mangle?.keep_fnames ||
+			mangle?.keep_classnames ||
+			mangle?.toplevel === false ||
+			mangle?.reserved?.length > 0,
+		);
+	} else if (build.minify === 'esbuild') {
+		// So did esbuild, which keeps names by naming each one back itself, so
+		// only names it left unminified need it here.
+		minify = true;
+		keepNames = esbuild?.minifyIdentifiers === false;
+	}
 	// The Rolldown that Vite itself bundles with.
 	rolldownImport ??= import(
 		nodeUrl.pathToFileURL(
@@ -954,6 +996,9 @@ async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
 	const blockFiles = new Map([...blocks].map(([key, chunk]) => [context.getFileName(chunk), key]));
 	const bundled = await rolldown({
 		input: host,
+		// The build's target, which the minifier writes for, as the build's own
+		// does: given as its own option, the minifier still writes `??=` for Chrome 80.
+		transform: { target: build.rolldownOptions.transform?.target ?? (build.target || undefined) },
 		plugins: [
 			{
 				name: 'octane:worker-host',
@@ -1000,8 +1045,9 @@ async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
 		const { output } = await bundled.generate({
 			format: 'es',
 			codeSplitting: false,
-			minify: Boolean(minify),
-			sourcemap,
+			minify,
+			sourcemap: build.sourcemap,
+			keepNames,
 		});
 		const { code, map } = output[0];
 		Object.assign(bundle[host], { code, map, imports: [], dynamicImports: [] });
@@ -1101,7 +1147,8 @@ export function octane(options = {}) {
 	};
 	/**
 	 * Each environment's `module worker` build: the host chunk it emitted, and
-	 * its blocks' chunks, by the key a page call names a block with.
+	 * its blocks' chunks, by the key a page call names a block with, and the
+	 * key each chunk's name was given for.
 	 */
 	const workerBuilds = new Map();
 	/**
@@ -1123,15 +1170,23 @@ export function octane(options = {}) {
 					id: WORKER_HOST_ID,
 					fileName: WORKER_HOST_PATH.slice(1),
 				});
-				worker = { host, blocks: new Map() };
+				worker = { host, blocks: new Map(), names: new Map() };
 				workerBuilds.set(context.environment, worker);
 			}
 			const key = nodePath.relative(resolvedConfig.root, file).replaceAll('\\', '/');
-			// Built as a chunk first, so every plugin processes it, then bundled into the host.
+			// Built as a chunk first, so every plugin processes it, then bundled into
+			// the host. Rolldown gives chunks emitted under one name one reference,
+			// so the name has the key's hash: `users/rows.tsrx` and
+			// `posts/rows.tsrx` would both be `rows.worker`. A key whose hash starts
+			// as another's does, which takes a search to find, gets all of its hash.
+			const hash = nodeCrypto.createHash('sha256').update(key).digest('hex');
+			let name = `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker-${hash.slice(0, 8)}`;
+			if ((worker.names.get(name) ?? key) !== key) name += hash.slice(8);
+			worker.names.set(name, key);
 			const chunk = context.emitFile({
 				type: 'chunk',
 				id: `${file}?octane-worker-chunk`,
-				name: `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker`,
+				name,
 				preserveSignature: 'strict',
 			});
 			worker.blocks.set(key, chunk);
@@ -1765,7 +1820,7 @@ export function octane(options = {}) {
 		closeBundle() {
 			releaseTextTypeProject();
 		},
-		async generateBundle(_outputOptions, bundle) {
+		async generateBundle(outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
 			const chunks = new Set();
 			workerChunks.set(this.environment, chunks);
@@ -1776,7 +1831,7 @@ export function octane(options = {}) {
 				add(WORKER_HOST_PATH.slice(1));
 				for (const chunk of worker.blocks.values()) add(this.getFileName(chunk));
 				// Vite's preload markers left in the host are filled after this, with none.
-				await bundleWorkerHost(this, bundle, worker.blocks, chunks);
+				await bundleWorkerHost(this, outputOptions, bundle, worker.blocks, chunks);
 			}
 			const clientReferences = clientReferenceManifest(this, bundle);
 			if (Object.keys(clientReferences.references).length > 0) {
