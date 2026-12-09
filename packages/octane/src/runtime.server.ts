@@ -6913,8 +6913,30 @@ interface HydrationSiteEvent {
 	value: unknown;
 }
 
-function recordHydrationSeed(serial: unknown[] | null, value: unknown, directSite?: string): void {
+/**
+ * A thenable whose value JSON cannot carry names its own seed encoding with
+ * this key: a function from the value to text that the client's seed decoder
+ * (hydration/use-seeds.ts) reads back. Worker function results use it.
+ */
+export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
+
+/** A seed its thenable encoded, which the wire carries as text. */
+class EncodedSeed {
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
+}
+
+function recordHydrationSeed(
+	serial: unknown[] | null,
+	value: unknown,
+	directSite?: string,
+	thenable?: unknown,
+): void {
 	if (serial === null) return;
+	const encode = (thenable as any)?.[HYDRATION_SEED_ENCODER];
+	if (encode) value = new EncodedSeed(encode(value));
 	serial.push(
 		directSite === undefined
 			? value
@@ -7002,7 +7024,7 @@ export function use<T>(
 			// Livelock-guard consumption mark (armed only after a first strike).
 			RESOLVED.pu.touched?.add(usable as PromiseLike<unknown>);
 			if ('reason' in entryT) throw entryT.reason;
-			recordHydrationSeed(serial, entryT.value, directSite);
+			recordHydrationSeed(serial, entryT.value, directSite, usable);
 			return entryT.value as T;
 		}
 	}
@@ -7024,7 +7046,7 @@ export function use<T>(
 		// render reads client data, as React's does.
 		if ('reason' in entry) throw entry.reason;
 		// Resolved → return it, and record it (in render order) for client seeding.
-		recordHydrationSeed(serial, entry.value, directSite);
+		recordHydrationSeed(serial, entry.value, directSite, usable);
 		return entry.value as T;
 	}
 	// React-compatible instrumented thenables expose their synchronous state on
@@ -7040,7 +7062,7 @@ export function use<T>(
 	let status = instrumented.status;
 	const wasUninstrumented = status === undefined;
 	if (status === 'fulfilled') {
-		recordHydrationSeed(serial, instrumented.value, directSite);
+		recordHydrationSeed(serial, instrumented.value, directSite, usable);
 		return instrumented.value as T;
 	}
 	if (status === 'rejected') throw instrumented.reason;
@@ -7067,7 +7089,7 @@ export function use<T>(
 		);
 		status = instrumented.status;
 		if (status === 'fulfilled') {
-			recordHydrationSeed(serial, instrumented.value, directSite);
+			recordHydrationSeed(serial, instrumented.value, directSite, usable);
 			return instrumented.value as T;
 		}
 		if (status === 'rejected') throw instrumented.reason;
@@ -7076,7 +7098,7 @@ export function use<T>(
 		instrumented.then(NOOP, NOOP);
 		status = instrumented.status;
 		if (status === 'fulfilled') {
-			recordHydrationSeed(serial, instrumented.value, directSite);
+			recordHydrationSeed(serial, instrumented.value, directSite, usable);
 			return instrumented.value as T;
 		}
 		if (status === 'rejected') throw instrumented.reason;
@@ -8878,8 +8900,10 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 		: { [REJECTION_SENTINEL_KEY]: { version: 2, values: actualValues, sites: sites! } };
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
+	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
 	return JSON.stringify(payload, (_key, value) => {
 		if (value === undefined) return undefinedWire;
+		if (value instanceof EncodedSeed) return encodedWire + value.text;
 		if (typeof value === 'string' && value.startsWith(SUSPENSE_SEED_WIRE_PREFIX)) {
 			return escapedStringWire + value;
 		}

@@ -16,6 +16,7 @@ import {
 	HYDRATION_TEXT_SEP,
 } from '../constants.js';
 import { unpatchedStatics, unpatchedHTML, takeUnpatchedValues } from '../hydration/dev-values.js';
+import { SEED_DECODER } from '../hydration/use-seeds.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { BINDING_OPEN_PREFIX, isBindingTryPrimaryMarker } from '../dom-binding-protocol.js';
 import {
@@ -1205,7 +1206,9 @@ export function createHydrationUseSeeds(): HydrationUseSeeds {
 				!ROOT_RENDER_ROLLBACK
 			)
 				journalUndo(restore);
-			const value = seed as T;
+			const value = (
+				SEED_DECODER && seed instanceof EncodedSeed ? SEED_DECODER(seed.text) : seed
+			) as T;
 			thenable.status = 'fulfilled';
 			thenable.value = value;
 			state[index] = thenable;
@@ -2255,6 +2258,14 @@ function showsContent(parent: Node): boolean {
 	return false;
 }
 
+/** A seed the server encoded as text (`SEED_DECODER`). */
+class EncodedSeed {
+	readonly text: string;
+	constructor(text: string) {
+		this.text = text;
+	}
+}
+
 /**
  * Parse a seed-JSON payload (the shell's `data-octane-suspense` script or a
  * streamed boundary's `window.$OCTS[id]` stash). Successful values retain the
@@ -2267,10 +2278,13 @@ function showsContent(parent: Node): boolean {
 export function parseSeedJson(raw: string): unknown[] | null {
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
+	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
 	function decodeSeedWire(value: unknown): unknown {
 		if (typeof value === 'string') {
 			if (value === undefinedWire) return undefined;
 			if (value.startsWith(escapedStringWire)) return value.slice(escapedStringWire.length);
+			// Decoded where use() takes it, by when the decoder's module has loaded.
+			if (value.startsWith(encodedWire)) return new EncodedSeed(value.slice(encodedWire.length));
 			return value;
 		}
 		if (Array.isArray(value)) {

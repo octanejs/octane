@@ -190,7 +190,8 @@ The rest of #3422's proposal stands:
 - **Values:** structured clone.
 - **Transfer:** a `transfer()` marker.
 - **Isolation:** the `module server` capture rule, with no renderer imports.
-- **Server rendering:** calls run in the same process.
+- **Server rendering:** calls run in the same process. `use()` seeds a
+  result for hydration as devalue text, so a structured clone survives.
 - **Cross-file imports:** a query other than Vite's `?worker`.
 
 Phase 0 adds one rule: a file's worker chunk is a different module id from its
