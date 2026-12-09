@@ -6519,6 +6519,48 @@ export const user$ = derived$(async () => {
 	return data;
 });`,
 		],
+		[
+			'async derived$ calling synchronous helper that writes after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const id$ = signal$('a');
+const cache$ = signal$<string | null>(null);
+function storeResult(data: string) {
+	cache$.set(data);
+}
+export const user$ = derived$(async () => {
+	const id = id$.get();
+	const data = await Promise.resolve(id);
+	storeResult(data);
+	return data;
+});`,
+		],
+		[
+			'conditional async derived$ callback writing after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const flag$ = signal$(true);
+const cache$ = signal$(0);
+export const value$ = derived$(
+	flag$.get()
+		? async () => {
+				const n = await Promise.resolve(1);
+				cache$.set(n);
+				return n;
+			}
+		: () => 0,
+);`,
+		],
+		[
+			'async derived$ writing inside synchronous array callback after await',
+			`import { derived$, signal$ } from 'octane/signals';
+const cache$ = signal$(0);
+export const value$ = derived$(async () => {
+	const items = await Promise.resolve([1, 2]);
+	items.forEach((n) => {
+		cache$.set(n);
+	});
+	return items.length;
+});`,
+		],
 	])('rejects %s', (_label, source) => {
 		const strongSource = `"use strong";\n${source}`;
 		expect(() => compile(source, 'App.tsrx')).not.toThrow();

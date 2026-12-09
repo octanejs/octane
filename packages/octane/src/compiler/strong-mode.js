@@ -1713,7 +1713,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let currentFunctionChecksImpureCalls = false;
 	let currentFunctionChecksRenderReads = false;
 	let insideDerivedCallback = false;
-	let activeDerivedCallback = null;
 	let currentRetainedRowScope = null;
 	const templatePolicy = createStrongTemplatePolicy({
 		ast,
@@ -1898,10 +1897,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	function derivedWritePhaseActive(phase) {
-		return (
-			insideDerivedCallback &&
-			(phase === 'render' || (phase === 'deferred' && currentFunction === activeDerivedCallback))
-		);
+		return insideDerivedCallback && (phase === 'render' || phase === 'deferred');
 	}
 
 	function checkDerivedDomWrite(target, reportNode, args, scope, phase) {
@@ -5285,12 +5281,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		const callback = callableValue(value, scope);
 		if (callback === null) return;
 		const enclosingDerived = insideDerivedCallback;
-		const enclosingDerivedFn = activeDerivedCallback;
 		const enclosingEffect = currentEffect;
 		const checkImpureCalls = currentFunctionChecksImpureCalls;
 		const checkRenderReads = currentFunctionChecksRenderReads;
 		insideDerivedCallback = true;
-		activeDerivedCallback = callback.kind === 'callback' ? callback.node : null;
 		currentEffect = null;
 		currentFunctionChecksImpureCalls = false;
 		currentFunctionChecksRenderReads = false;
@@ -5298,7 +5292,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			visitCallable(callback, unwrap(value), 'render');
 		} finally {
 			insideDerivedCallback = enclosingDerived;
-			activeDerivedCallback = enclosingDerivedFn;
 			currentEffect = enclosingEffect;
 			currentFunctionChecksImpureCalls = checkImpureCalls;
 			currentFunctionChecksRenderReads = checkRenderReads;
@@ -5688,10 +5681,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// passed to external work are visited separately with the effect.
 				const enclosingEffect = currentEffect;
 				const enclosingDerived = insideDerivedCallback;
-				const enclosingDerivedFn = activeDerivedCallback;
 				currentEffect = null;
 				insideDerivedCallback = false;
-				activeDerivedCallback = null;
 				try {
 					// A nested callback runs at an unknown later time. Only timer and
 					// promise callbacks, like code after an await, are provably deferred.
@@ -5706,7 +5697,6 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					);
 				} finally {
 					insideDerivedCallback = enclosingDerived;
-					activeDerivedCallback = enclosingDerivedFn;
 					currentEffect = enclosingEffect;
 				}
 				return;
@@ -6115,9 +6105,11 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 								? 0
 								: -1;
 				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
-				// A known array method runs its callback now; in render, so does the callback.
+				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
 				const arrayCallbackIndex =
-					hook === null && pureCallbackIndex === -1 && executionPhase === 'render'
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
@@ -6181,11 +6173,17 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						statePolicy.checkPureCall(callee, scope);
 					}
 					if (asynchronousCall && currentEffect === null) {
-						for (const argument of node.arguments ?? []) {
-							const value = unwrap(argument);
-							if (!FUNCTION_TYPES.has(value?.type)) {
-								visitCallable(callableValue(argument, scope), value, 'deferred');
+						const enclosingDerived = insideDerivedCallback;
+						insideDerivedCallback = false;
+						try {
+							for (const argument of node.arguments ?? []) {
+								const value = unwrap(argument);
+								if (!FUNCTION_TYPES.has(value?.type)) {
+									visitCallable(callableValue(argument, scope), value, 'deferred');
+								}
 							}
+						} finally {
+							insideDerivedCallback = enclosingDerived;
 						}
 					}
 				}
