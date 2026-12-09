@@ -22,25 +22,34 @@ export function nativeReadActivationIndex(body) {
 function bracket(statements, begin, finish, names, result) {
 	const frame = b.id(names.alloc('__nativeFrame'));
 	const completed = result ?? b.id(names.alloc('__nativeCompleted'));
-	const error = b.id(names.alloc('__nativeError'));
+	// Expression statements complete normally or throw. A scope body can also
+	// return early, so it must report success unless the catch observes a throw.
+	const fallthrough = statements.length === 1 && statements[0].type === 'ExpressionStatement';
+	const error = fallthrough ? null : b.id(names.alloc('__nativeError'));
 	// A result can hold the completion flag until finally replaces it with the
 	// witness. Split its declaration so TypeScript output can infer the new type.
 	const initialization = result
-		? [b.let(completed), b.stmt(b.assignment('=', completed, b.literal(true)))]
-		: [b.let(completed, b.literal(true))];
+		? [b.let(completed), b.stmt(b.assignment('=', completed, b.literal(!fallthrough)))]
+		: [b.let(completed, b.literal(!fallthrough))];
 	return [
 		b.const(frame, begin),
 		...initialization,
 		b.try(
-			b.block(statements),
-			b.catch_clause(
-				error,
-				null,
-				b.block([
-					b.stmt(b.assignment('=', completed, b.literal(false))),
-					{ type: 'ThrowStatement', argument: error },
-				]),
+			b.block(
+				fallthrough
+					? [...statements, b.stmt(b.assignment('=', completed, b.literal(true)))]
+					: statements,
 			),
+			fallthrough
+				? null
+				: b.catch_clause(
+						error,
+						null,
+						b.block([
+							b.stmt(b.assignment('=', completed, b.literal(false))),
+							{ type: 'ThrowStatement', argument: error },
+						]),
+					),
 			b.block([b.stmt(finish(frame, completed))]),
 		),
 	];

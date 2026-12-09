@@ -11,7 +11,47 @@ import {
 import { deferred } from './_server-stream';
 import * as client from './_fixtures/signals-memos.tsrx';
 
+const automatic = loadCompiledFixtureSource(
+	`import 'octane/signals';
+function placeholder() { return 'empty'; }
+export function Reader({ read$, sign, tick }) @{
+  const empty = placeholder();
+  const value = read$?.(sign);
+  <output data-tick={tick}>{(value ?? empty) as string}</output>
+}
+export function Pending(props) @{
+  @try { <Reader {...props} /> }
+  @pending { <p class="pending">{'waiting'}</p> }
+}`,
+	{ id: 'automatic-reader.tsrx', mode: 'client', compileOptions: { strong: true } },
+);
+
 describe('native reads in inferred memos', () => {
+	it('refreshes automatic calculations when inputs or previously read signals change', () => {
+		const { Reader } = automatic;
+		const scope = createScope({ scopeKey: 'automatic-reader' });
+		const value$ = scope.signal$('value', 'first');
+		const read$ = (sign: number) => (Object.is(sign, -0) ? 'negative' : value$.get());
+		const root = mount(Reader, { sign: 0, tick: 0 });
+		try {
+			const output = root.find('output');
+			expect(output.textContent).toBe('empty');
+			root.update(Reader, { read$: undefined, sign: 0, tick: 1 });
+			expect(output.textContent).toBe('empty');
+			root.update(Reader, { read$, sign: 0, tick: 1 });
+			expect(output.textContent).toBe('first');
+			root.update(Reader, { read$, sign: 0, tick: 2 });
+			flushSync(() => value$.set('second'));
+			expect(output.textContent).toBe('second');
+			root.update(Reader, { read$, sign: -0, tick: 3 });
+			expect(output.textContent).toBe('negative');
+			expect(root.find('output')).toBe(output);
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
 	it('tracks a quoted reader property with an explicit signals import', () => {
 		const { Reader } = loadCompiledFixtureSource(
 			`import { useMemo } from 'octane';
@@ -138,7 +178,10 @@ export function Reader(props) @{
 		}
 	});
 
-	it('retries suspended memo reads and follows later resource changes', async () => {
+	it.each([
+		['inferred', client.MemoPending],
+		['automatic', automatic.Pending],
+	])('retries suspended %s reads and follows later resource changes', async (_, Pending) => {
 		const scope = createScope({ scopeKey: 'memo-pending' });
 		const first = deferred<string>();
 		const second = deferred<string>();
@@ -148,12 +191,12 @@ export function Reader(props) @{
 		);
 		const value$ = createResource(scope, 'value', () => request(key$.get()));
 		const props = { read$: () => value$.get() };
-		const root = mount(client.MemoPending, props);
+		const root = mount(Pending, props);
 		try {
 			expect(root.find('.pending').textContent).toBe('waiting');
 			await act(() => first.resolve('ready first'));
 			expect(root.find('output').textContent).toBe('ready first');
-			root.update(client.MemoPending, props);
+			root.update(Pending, props);
 			await act(() => key$.set('second'));
 			await act(() => second.resolve('ready second'));
 			expect(root.find('output').textContent).toBe('ready second');
