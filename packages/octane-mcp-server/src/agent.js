@@ -102,6 +102,23 @@ export async function openApp({ url, width = 1280, height = 800, headless = true
 	}
 }
 
+function formatSourcesYaml(entries) {
+	if (!Array.isArray(entries) || entries.length === 0) return '';
+	const lines = ['', 'sources:'];
+	for (const entry of entries) {
+		const parts = [`<${entry.tag}>`];
+		if (entry.testId) parts.push(`[data-testid="${entry.testId}"]`);
+		if (entry.role) parts.push(`role=${entry.role}`);
+		if (entry.name) parts.push(JSON.stringify(entry.name));
+		const owner = entry.components?.[0];
+		const ownerLoc =
+			owner?.file && owner.line ? `${owner.name} (${owner.file}:${owner.line})` : owner?.name;
+		const where = `${entry.file}:${entry.line}`;
+		lines.push(`  - ${parts.join(' ')} -> ${where}${ownerLoc ? ` in ${ownerLoc}` : ''}`);
+	}
+	return lines.join('\n');
+}
+
 function createSession(browser, page, logs, openedAt) {
 	// After an input, run the work it made due, as the browser would in that
 	// input's own task, without moving the clock.
@@ -109,10 +126,22 @@ function createSession(browser, page, logs, openedAt) {
 	return {
 		page,
 		openedAt,
-		/** The page's accessibility tree, as ARIA YAML. */
-		tree: () => page.locator('body').ariaSnapshot(),
-		/** Mounted components and their state, or null without the devtools hook. */
+		/** The page's accessibility tree as ARIA YAML, plus `.tsrx` source locations when available. */
+		async tree({ sources = true } = {}) {
+			const aria = await page.locator('body').ariaSnapshot();
+			if (!sources) return aria;
+			const entries = await page.evaluate(() => globalThis.__OCTANE_AGENT__.sources());
+			return aria + formatSourcesYaml(entries);
+		},
+		/** Source locations for rendered elements and components, or null without the devtools hook. */
+		sources: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.sources()),
+		/** Mounted components' hook state and active signals, or null without the devtools hook. */
 		state: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.state()),
+		/** Per-component render counts and DOM mutation counts since the last call, or null without profiling. */
+		perf: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.perf()),
+		/** Hydration mismatches since the last call (or all with `{ all: true }`), or null without devtools. */
+		hydration: (options) =>
+			page.evaluate((opts) => globalThis.__OCTANE_AGENT__.hydration(opts), options),
 		async tap(target) {
 			await locate(page, target).click();
 			return due();
@@ -185,17 +214,22 @@ export function registerAgentTools(server, z) {
 		{
 			title: "Read the app's accessibility tree",
 			description:
-				"The open page's accessibility tree as ARIA YAML: roles, names, values and states.",
-			inputSchema: {},
+				"The open page's accessibility tree as ARIA YAML (roles, names, values, states), together with `.tsrx` source locations for rendered elements and components when the runtime devtools hook is active.",
+			inputSchema: {
+				sources: z
+					.boolean()
+					.optional()
+					.describe('Include `.tsrx` file:line source mappings (default true).'),
+			},
 		},
-		async () => text(await requireSession().tree()),
+		async (input) => text(await requireSession().tree({ sources: input?.sources ?? true })),
 	);
 	server.registerTool(
 		'octane_app_state',
 		{
-			title: "Read the app's component state",
+			title: "Read the app's component and signal state",
 			description:
-				"Mounted components with their useState and useReducer values. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
+				"Mounted components with their useState/useReducer values and active signals (signal$, derived$, query$) with their keys, status, and values. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
 			inputSchema: {},
 		},
 		async () => {
@@ -204,6 +238,45 @@ export function registerAgentTools(server, z) {
 				state === null
 					? 'This page has no runtime devtools hook. Start the dev server with octane({ devtools: true }).'
 					: JSON.stringify(state, null, 2),
+			);
+		},
+	);
+	server.registerTool(
+		'octane_app_perf',
+		{
+			title: "Read the app's render and DOM mutation counts",
+			description:
+				"Per-component render counts and DOM mutation counts since the last call. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
+			inputSchema: {},
+		},
+		async () => {
+			const perf = await requireSession().perf();
+			return text(
+				perf === null
+					? 'This page has no runtime profiler hook. Start the dev server with octane({ devtools: true }).'
+					: JSON.stringify(perf, null, 2),
+			);
+		},
+	);
+	server.registerTool(
+		'octane_app_hydration',
+		{
+			title: "Read the app's hydration mismatch reports",
+			description:
+				"Structured hydration mismatch reports (kind, component, expected vs. actual, source location) since the last call, or all recorded mismatches with all: true. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
+			inputSchema: {
+				all: z
+					.boolean()
+					.optional()
+					.describe('Return every hydration mismatch recorded on this page, not just new ones.'),
+			},
+		},
+		async (input) => {
+			const report = await requireSession().hydration({ all: input?.all === true });
+			return text(
+				report === null
+					? 'This page has no runtime devtools hook. Start the dev server with octane({ devtools: true }).'
+					: JSON.stringify(report, null, 2),
 			);
 		},
 	);

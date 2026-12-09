@@ -94,12 +94,33 @@ export interface DevtoolsSourceComponent {
 	column?: number;
 }
 
+export interface DevtoolsSignalEntry {
+	scopeKey: string;
+	key: string;
+	kind: 'signal$' | 'derived$' | 'query$';
+	status: string;
+	value: unknown;
+}
+
+export interface DevtoolsHydrationMismatch {
+	kind: 'structural' | 'unpatched';
+	component: string | null;
+	expected: string | null;
+	actual: string | null;
+	source: string | null;
+	message: string;
+}
+
 export interface OctaneDevtoolsHook {
 	version: number;
 	getTree(): DevtoolsTreeNode[];
 	inspect(id: number): DevtoolsNodeDetail | null;
 	/** Where a dev-compiled template wrote `el`, or null for other elements. */
 	sourceFor(el: Element): DevtoolsSource | null;
+	/** Active signals (`signal$`, `derived$`, `query$`) across mounted scopes. */
+	getSignals(): DevtoolsSignalEntry[];
+	/** Structured hydration mismatches observed in this page. */
+	getHydrationMismatches(): DevtoolsHydrationMismatch[];
 	subscribe(listener: () => void): () => void;
 	getTransitionState(): DevtoolsTransitionState;
 }
@@ -124,6 +145,9 @@ let nativeReadInspector:
 // Registered by the runtime's dev stampSources(), so it needs no profile build.
 let sourceComponents: ((scope: unknown) => ReadonlyArray<{ name: string; loc: unknown }>) | null =
 	null;
+let signalInspector: (() => DevtoolsSignalEntry[]) | null = null;
+const HYDRATION_MISMATCH_LIMIT = 100;
+const hydrationMismatches: DevtoolsHydrationMismatch[] = [];
 
 /** `file:line:col`, split at its last two colons since a path may hold one. */
 function parseSource(loc: unknown): Omit<DevtoolsSource, 'components'> | null {
@@ -314,6 +338,16 @@ const hook: OctaneDevtoolsHook = {
 		}
 		return { ...source, components };
 	},
+	getSignals() {
+		if (signalInspector === null) return [];
+		return signalInspector().map((entry) => ({
+			...entry,
+			value: safePreview(entry.value),
+		}));
+	},
+	getHydrationMismatches() {
+		return hydrationMismatches.slice();
+	},
 	subscribe(listener) {
 		subscribers.add(listener);
 		return () => {
@@ -356,6 +390,16 @@ export function __devtoolsSetSourceComponents(walk: typeof sourceComponents): vo
 
 export function __devtoolsSetNativeReadInspector(inspect: typeof nativeReadInspector): void {
 	nativeReadInspector = inspect;
+}
+
+export function __devtoolsSetSignalInspector(inspect: typeof signalInspector): void {
+	signalInspector = inspect;
+}
+
+export function __devtoolsRecordHydrationMismatch(entry: DevtoolsHydrationMismatch): void {
+	hydrationMismatches.push(entry);
+	if (hydrationMismatches.length > HYDRATION_MISMATCH_LIMIT) hydrationMismatches.shift();
+	installDevtoolsGlobal();
 }
 
 export function __devtoolsRegisterRoot(root: DevtoolsScopeLike): void {

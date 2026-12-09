@@ -29,9 +29,11 @@ import {
 import { applyElementDefaultProps } from '../shared-value-helpers.js';
 import { __profileTrackComponent } from '../profiling.js';
 import {
+	__devtoolsRecordHydrationMismatch,
 	__devtoolsSetNameResolver,
 	__devtoolsSetChildWalker,
 	__devtoolsRegisterRoot,
+	type DevtoolsHydrationMismatch,
 } from '../devtools-hook.js';
 import type {
 	IndependentHydrateActivator,
@@ -736,6 +738,7 @@ function installHydrationFallback(
 	report: ((error: unknown) => void) | undefined,
 	ids: RootIdState,
 	idSeed: number,
+	diagnosticReport?: DevtoolsHydrationMismatch | undefined,
 ): void {
 	owner.hydrationFallback = (failed) => {
 		const nodes = hydrationFallbackNodes(container);
@@ -769,8 +772,16 @@ function installHydrationFallback(
 			);
 			discarded.forEach(retireEventHostTree);
 			removeNodes(discarded);
-			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined)
+			if (process.env.NODE_ENV !== 'production' && diagnostic !== undefined) {
+				if (
+					diagnosticReport !== undefined &&
+					typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+					__OCTANE_PROFILE_ENABLED__
+				) {
+					__devtoolsRecordHydrationMismatch(diagnosticReport);
+				}
 				console.error(diagnostic);
+			}
 			if (report !== undefined && transaction.caught !== true)
 				queueMicrotask(() => invokeRootErrorHandler(report, failure));
 		};
@@ -1262,6 +1273,9 @@ function hydrateRootWithOutputHandler(
 				rootOptions?.onRecoverableError,
 				idState,
 				rootOptions?.identifierSeed ?? 0,
+				process.env.NODE_ENV !== 'production' && nativeRecovery instanceof HydrationMismatch
+					? nativeRecovery.report
+					: undefined,
 			);
 			if (ELEMENT_DESCRIPTORS && isElementDescriptor(bodyOrElement)) root.render(bodyOrElement);
 			else root.render(body, props);

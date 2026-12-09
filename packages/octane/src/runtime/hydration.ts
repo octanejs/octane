@@ -18,6 +18,12 @@ import {
 import { unpatchedStatics, unpatchedHTML, takeUnpatchedValues } from '../hydration/dev-values.js';
 import { SEED_DECODER } from '../hydration/use-seeds.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import {
+	__devtoolsRecordHydrationMismatch,
+	type DevtoolsHydrationMismatch,
+} from '../devtools-hook.js';
+
+declare const __OCTANE_PROFILE_ENABLED__: boolean;
 import { BINDING_OPEN_PREFIX, isBindingTryPrimaryMarker } from '../dom-binding-protocol.js';
 import {
 	HYDRATION_PROTOCOL_VERSION,
@@ -193,9 +199,19 @@ export function clearHydrationThrow(): void {
  * wait for its root attempt's commit. An attempt that is rolled back is
  * retried, and the retry repeats the warning.
  */
-function logHydrationMismatch(message: string): void {
-	if (HYDRATION_PASS?.holds(() => logHydrationMismatch(message)) === true) return;
-	if (HYDRATION_PASS?.awaitsCommit(() => console.error(message)) !== true) console.error(message);
+function logHydrationMismatch(message: string, report?: DevtoolsHydrationMismatch): void {
+	if (HYDRATION_PASS?.holds(() => logHydrationMismatch(message, report)) === true) return;
+	const emit = () => {
+		if (
+			report !== undefined &&
+			typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+			__OCTANE_PROFILE_ENABLED__
+		) {
+			__devtoolsRecordHydrationMismatch(report);
+		}
+		console.error(message);
+	};
+	if (HYDRATION_PASS?.awaitsCommit(emit) !== true) emit();
 }
 
 /** DEV-only human-readable description of the server node at the cursor (for warnings). */
@@ -222,11 +238,36 @@ function describeHydrationNode(node: Node | null): string {
  * defense-in-depth. The fallback the mismatch causes runs in dev AND prod regardless.
  * Returns the warning it logged.
  */
+function currentHydrationComponentName(): string | null {
+	const body = CURRENT_BLOCK?.body as { displayName?: unknown; name?: unknown } | undefined;
+	if (!body) return null;
+	if (typeof body.displayName === 'string' && body.displayName) return body.displayName;
+	if (typeof body.name === 'string' && body.name) return body.name;
+	return null;
+}
+
+function buildStructuralMismatchReport(
+	loc: string,
+	expected: string,
+	actual: string,
+	message: string,
+): DevtoolsHydrationMismatch {
+	return {
+		kind: 'structural',
+		component: currentHydrationComponentName(),
+		expected,
+		actual,
+		source: loc,
+		message,
+	};
+}
+
 function warnHydrationStructuralMismatch(
 	loc: string | undefined,
 	expected: string,
 	actual: string,
 	log = true,
+	out?: { report?: DevtoolsHydrationMismatch | undefined },
 ): string | undefined {
 	if (process.env.NODE_ENV === 'production') return; // build-time stripped
 	if (!loc) return;
@@ -234,7 +275,12 @@ function warnHydrationStructuralMismatch(
 		`Octane hydration mismatch at ${loc}: the client expected ${expected} but the server ` +
 		`rendered ${actual}. The nearest Suspense or Hydrate boundary, or the root, will be ` +
 		`regenerated on the client.`;
-	if (log) logHydrationMismatch(message);
+	const report =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? buildStructuralMismatchReport(loc, expected, actual, message)
+			: undefined;
+	if (out !== undefined) out.report = report;
+	if (log) logHydrationMismatch(message, report);
 	return message;
 }
 
@@ -245,12 +291,23 @@ function warnHydrationStructuralMismatch(
  */
 function warnHydrationUnpatched(lines: readonly string[]): void {
 	if (process.env.NODE_ENV === 'production') return; // build-time stripped
-	logHydrationMismatch(
+	const message =
 		`Octane hydration mismatch: a tree hydrated but some attributes of the server rendered ` +
-			`HTML didn't match the client. This won't be patched up. If a difference is intentional ` +
-			`(e.g. a timestamp or random id), add suppressHydrationWarning to the element.\n  ` +
-			lines.join('\n  '),
-	);
+		`HTML didn't match the client. This won't be patched up. If a difference is intentional ` +
+		`(e.g. a timestamp or random id), add suppressHydrationWarning to the element.\n  ` +
+		lines.join('\n  ');
+	const report: DevtoolsHydrationMismatch | undefined =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? {
+					kind: 'unpatched',
+					component: currentHydrationComponentName(),
+					expected: null,
+					actual: lines.join('\n'),
+					source: componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile || null,
+					message,
+				}
+			: undefined;
+	logHydrationMismatch(message, report);
 }
 
 /**
@@ -691,16 +748,24 @@ export class HydrationCapability {
 		if (process.env.NODE_ENV !== 'production') {
 			// A mismatch that a template's adoption defers is reported only when the
 			// render reaches it (claimDeferred).
+			const capture: { report?: DevtoolsHydrationMismatch | undefined } = {};
 			const message = warnHydrationStructuralMismatch(
 				loc || componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile,
 				expected!(),
 				describeHydrationNode(actual ?? null),
 				!this.adopting,
+				capture,
 			);
-			if (this.adopting) error.warning = message;
+			if (this.adopting) {
+				error.warning = message;
+				error.report = capture.report;
+			}
 			// A root's attempt publishes its diagnostics when it commits, which this
 			// mismatch prevents if the root is what falls back (hydrateRoot).
-			if (inRootHydrationAttempt()) error.diagnostic = message;
+			if (inRootHydrationAttempt()) {
+				error.diagnostic = message;
+				error.report = capture.report;
+			}
 		}
 		throw error;
 	}
@@ -1873,7 +1938,7 @@ function adoptOrDefer(
 		const scope = CURRENT_SCOPE;
 		if (scope === null) {
 			if (process.env.NODE_ENV !== 'production' && error.warning !== undefined)
-				logHydrationMismatch(error.warning);
+				logHydrationMismatch(error.warning, error.report);
 			throw error;
 		}
 		const parsed = template ?? resolveLazyTemplate(lazy!);
@@ -1919,7 +1984,7 @@ function takeDeferred(h: HydrationCapability): HydrationMismatch {
 	const error = h.deferred!;
 	h.deferred = null;
 	if (process.env.NODE_ENV !== 'production' && error.warning !== undefined)
-		logHydrationMismatch(error.warning);
+		logHydrationMismatch(error.warning, error.report);
 	return error;
 }
 
@@ -2442,6 +2507,8 @@ export class HydrationMismatch extends NativeAdoptionMiss {
 	declare diagnostic: string | undefined;
 	/** DEV-only: the warning of a deferred mismatch, logged when the render reaches it. */
 	declare warning: string | undefined;
+	/** DEV-only: structured report paired with `warning` for DevTools and the agent driver. */
+	declare report: DevtoolsHydrationMismatch | undefined;
 	constructor(message = formatClientError(339)) {
 		super('', '');
 		this.name = 'HydrationMismatch';

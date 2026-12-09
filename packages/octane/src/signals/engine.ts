@@ -17,6 +17,7 @@ import {
 	markSignalPublicScopeUsed,
 } from './signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import { __devtoolsSetSignalInspector, type DevtoolsSignalEntry } from '../devtools-hook.js';
 import { decodeSignalValue, snapshotSignalValue } from './encoding.js';
 import { ScopeDisposedError, SignalFrameError, SignalSerializationError } from './errors.js';
 import type { ScopeStreams } from './scope-streams.js';
@@ -96,6 +97,33 @@ import type {
 } from './types.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
+
+let profiledScopes: Set<ScopeImpl> | undefined;
+
+function inspectDevtoolsSignals(): DevtoolsSignalEntry[] {
+	if (profiledScopes === undefined) return [];
+	const out: DevtoolsSignalEntry[] = [];
+	for (const scope of profiledScopes) {
+		if (scope.retired) continue;
+		for (const node of scope.nodes.values()) {
+			const state = getNodeState(node);
+			const isQuery = scope.resources?.has(node) === true;
+			const kind: DevtoolsSignalEntry['kind'] = isQuery
+				? 'query$'
+				: node.kind === 'signal'
+					? 'signal$'
+					: 'derived$';
+			const status = state?.snapshot.status ?? (node.valueOnly ? 'ready' : 'unevaluated');
+			const value = node.hasLast
+				? node.last
+				: state?.snapshot.status === 'ready'
+					? state.snapshot.value
+					: undefined;
+			out.push({ scopeKey: scope.scopeKey, key: node.key, kind, status, value });
+		}
+	}
+	return out;
+}
 
 interface DecodedSeedEntry {
 	readonly entry: SignalSeedEntry;
@@ -269,6 +297,13 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	) {
 		super(key, seedable, traceLimit);
 		this.seedEntries = seedEntries;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			if (profiledScopes === undefined) {
+				profiledScopes = new Set();
+				__devtoolsSetSignalInspector(inspectDevtoolsSignals);
+			}
+			profiledScopes.add(this);
+		}
 	}
 
 	// installPublicScope adds null keys (PlainCell) and the `equals` option,
@@ -305,6 +340,9 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	dispose(): void {
 		if (this.disposed) return;
 		assertWritable();
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			profiledScopes?.delete(this);
+		}
 		signalBatch(() => {
 			this.stopEffectsAndRetire();
 			if (SIGNAL_STORED_STATE_USED || scopeAdoption || NATIVE_ADOPTION_ENABLED) {
