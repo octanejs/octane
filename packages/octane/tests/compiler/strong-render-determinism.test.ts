@@ -68,6 +68,12 @@ describe('Strong render-phase array callbacks', () => {
 		['sort', '[...items].sort(() => Math.random() - 0.5)'],
 		['toSorted', 'items.toSorted(() => Math.random() - 0.5)'],
 		['Array.from', 'Array.from(items, () => Math.random())'],
+		['replace', 'String(items).replace(/a/g, () => String(Math.random()))'],
+		['replaceAll', 'String(items).replaceAll(/a/g, () => String(Date.now()))'],
+		[
+			'replace with a RegExp object',
+			"String(items).replace(new RegExp('a'), () => String(Math.random()))",
+		],
 		['optional calls', 'items?.map?.(() => Math.random())'],
 		['computed method names', "items['map'](() => Math.random())"],
 	])('rejects nondeterminism in a %s callback', (_label, call) => {
@@ -117,6 +123,52 @@ describe('Strong render-phase array callbacks', () => {
 }`,
 			'/src/App.tsrx',
 			RENDER_REF_READ,
+		);
+	});
+
+	it('checks a replacement function with a RegExp pattern as render, through a const alias too', () => {
+		expectStrongError(
+			`${IMPORTS}export function App({ text }) {
+  const [hits, setHits] = useState(0);
+  const marked = text.replace(/a/g, (match) => { setHits(hits + 1); return match; });
+  return <p>{marked}{hits}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_STATE_UPDATE,
+		);
+		expectStrongError(
+			`const TOKEN = /\\{(\\w+)\\}/g;
+export function App({ template }) {
+  const local = new RegExp('x', 'g');
+  const filled = template.replace(TOKEN, () => String(Math.random())).replace(local, 'y');
+  return <p>{filled}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+		expectStrongError(
+			`export function App({ text }) {
+  const local = new RegExp('x', 'g');
+  return <p>{text.replaceAll(local, () => String(Date.now()))}</p>;
+}`,
+			'/src/App.tsrx',
+			RENDER_IMPURE_CALL,
+		);
+	});
+
+	it('leaves other replace calls, and replacement functions outside render, to their existing rules', () => {
+		expectStrongValid(
+			`${IMPORTS}const registry = { replace: (_key, callback) => callback };
+const pattern = { [Symbol.replace]: (text) => text };
+export function App({ text }) {
+  const [hits, setHits] = useState(0);
+  const plain = text.replace(/a/g, 'b').replaceAll('c', 'd');
+  const later = registry.replace('clock', () => Date.now());
+  const custom = text.replace(pattern, () => String(Math.random()));
+  const spread = text.replace(...[/a/, 'b'], () => String(Math.random()));
+  return <button onClick={() => { later(); text.replace(/a/g, () => { setHits(hits + 1); return ''; }); }}>{plain}{custom}{spread}{hits}</button>;
+}`,
+			'/src/App.tsrx',
 		);
 	});
 

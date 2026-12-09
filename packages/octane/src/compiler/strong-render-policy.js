@@ -42,6 +42,7 @@ const INTL_SERVICES = new Set([
 ]);
 const DATE = { kind: 'date' };
 const CRYPTO = { kind: 'crypto' };
+const REGEXP = { kind: 'regexp' };
 // Platform schedulers. Registering the callback is itself a side effect, even
 // though the callback runs later.
 const SCHEDULERS = new Map(
@@ -123,6 +124,20 @@ export function createStrongRenderPolicy({
 		return aliasValue(value, scope) === DATE;
 	}
 
+	// A regular expression literal, or one built by `new` with an unshadowed `RegExp`.
+	// Called without `new`, `RegExp(value)` can return its argument unchanged.
+	function isRegExpValue(value, scope) {
+		return (
+			(value?.type === 'Literal' && value.regex != null) ||
+			(value?.type === 'NewExpression' && unshadowed(value.callee, scope, 'RegExp'))
+		);
+	}
+
+	function isRegExp(expression, scope) {
+		const value = unwrap(expression);
+		return isRegExpValue(value, scope) || aliasValue(value, scope) === REGEXP;
+	}
+
 	// A spread in the locale or options position can supply both, so neither is
 	// provably absent.
 	function visibleArguments(node) {
@@ -182,6 +197,7 @@ export function createStrongRenderPolicy({
 	function classify(expression, scope) {
 		const value = unwrap(expression);
 		if (value?.type === 'NewExpression' && unshadowed(value.callee, scope, 'Date')) return DATE;
+		if (isRegExpValue(value, scope)) return REGEXP;
 		const intl = intlService(value, scope);
 		// A formatter built during render is reported at its constructor; one built
 		// at module scope is reported wherever render uses it, including via aliases.
@@ -250,11 +266,23 @@ export function createStrongRenderPolicy({
 			return keys.some((key) => key.start <= start && end <= key.end) ? KEY_MESSAGE : message;
 		},
 
-		/** Index of the argument a known array method calls before returning. */
-		arrayCallbackIndex(callee, scope) {
+		/** Index of the argument a known array or string method calls before returning. */
+		arrayCallbackIndex(callee, scope, args) {
 			const member = unwrap(callee);
 			const name = propertyName(member, scope);
 			if (name === 'from' && unshadowed(member.object, scope, 'Array')) return 1;
+			// With a RegExp pattern, a string's replace and replaceAll call the replacement
+			// function once per match. Other patterns can define their own Symbol.replace,
+			// and a non-string `replace(key, callback)` API may keep the callback for later,
+			// so only a RegExp pattern counts.
+			if (
+				(name === 'replace' || name === 'replaceAll') &&
+				args?.[0] != null &&
+				args[0].type !== 'SpreadElement' &&
+				isRegExp(args[0], scope)
+			) {
+				return 1;
+			}
 			return SYNCHRONOUS_ARRAY_CALLBACKS.has(name) ? 0 : -1;
 		},
 
