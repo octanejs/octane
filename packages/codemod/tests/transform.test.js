@@ -291,7 +291,7 @@ export function Pair() { return <p><Tag />; <Tag /></p>; }`;
 export function Banner({ visible, count }: { visible?: boolean; count: number }) {
 	return <section>{visible && <i>Visible</i>}{Boolean(count) && <b>Count</b>}</section>;
 }`;
-		const result = transformModule(source, 'banner.tsx', { strong: true, strictNullChecks: true });
+		const result = transformModule(source, 'banner.tsx', { strictNullChecks: true });
 		expect(result.rules['template-if']).toBe(1);
 		const { Banner } = loadCompiledFixtureSource(result.code, {
 			id: 'banner.tsrx',
@@ -303,6 +303,15 @@ export function Banner({ visible, count }: { visible?: boolean; count: number })
 		);
 		expect(render({ visible: false, count: 0 })).toBe('<section>0</section>');
 		expect(render({ count: 0 })).toBe('<section>0</section>');
+		// In Strong mode, the retained numeric `&&` is surfaced for manual migration.
+		const strongResult = transformModule(source, 'banner.tsx', {
+			strong: true,
+			strictNullChecks: true,
+		});
+		expect(strongResult.rules['template-if']).toBe(1);
+		expect(compileErrors(strongResult.code, 'banner.tsrx', true)).toContain(
+			'OCTANE_STRONG_LOGICAL_JSX',
+		);
 	});
 
 	it('spells a hole as text only when the project proves it cannot be null', () => {
