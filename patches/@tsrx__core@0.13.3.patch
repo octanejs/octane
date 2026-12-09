@@ -1,5 +1,5 @@
 diff --git a/src/transform/jsx/index.js b/src/transform/jsx/index.js
-index 8ab72a8..a736c6c 100644
+index 8ab72a8..e5558e6 100644
 --- a/src/transform/jsx/index.js
 +++ b/src/transform/jsx/index.js
 @@ -1098,14 +1098,21 @@ function lower_dynamic_jsx_element(node, transform_context) {
@@ -31,16 +31,23 @@ index 8ab72a8..a736c6c 100644
  	);
  }
  
-@@ -9213,6 +9220,12 @@ function stamp_directive_origin(node, directive, keyword, transform_context) {
+@@ -9213,6 +9220,19 @@ function stamp_directive_origin(node, directive, keyword, transform_context) {
  		start: { ...loc_start },
  		end: { ...loc_start, column: loc_start.column + keyword.length },
  	};
 +	// An arm the type-only output keeps in place is an element, whose opening
-+	// tag starts at the same `<`: anchor a copy of it too, or that start shares
-+	// the anchor's position.
++	// tag starts at the same `<`: anchor a copy of it on the keyword too, or
++	// that start shares the anchor's position.
 +	const opening =
 +		node.type === 'JSXElement' ? 'openingElement' : node.type === 'JSXFragment' ? 'openingFragment' : null;
-+	if (opening) node[opening] = { ...node[opening], start: node.start, end: node.end, loc: node.loc };
++	if (opening) {
++		node[opening] = {
++			...node[opening],
++			start: node.start,
++			end: node.end,
++			loc: { start: { ...node.loc.start }, end: { ...node.loc.end } },
++		};
++	}
  	return node;
  }
  
