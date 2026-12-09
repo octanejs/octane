@@ -1,8 +1,8 @@
 diff --git a/src/transform/jsx/index.js b/src/transform/jsx/index.js
-index 3ac86d1..1bc59da 100644
+index 8ab72a8..10f106c 100644
 --- a/src/transform/jsx/index.js
 +++ b/src/transform/jsx/index.js
-@@ -1083,14 +1083,21 @@ function lower_dynamic_jsx_element(node, transform_context) {
+@@ -1098,14 +1098,21 @@ function lower_dynamic_jsx_element(node, transform_context) {
  	transform_context.needs_dynamic_element = true;
  	const name_loc = has_location(dynamic_name) ? dynamic_name : undefined;
  	return mark_dynamic_element(
@@ -32,10 +32,10 @@ index 3ac86d1..1bc59da 100644
  }
  
 diff --git a/types/jsx-platform.d.ts b/types/jsx-platform.d.ts
-index e30f6b2..95f484f 100644
+index 9a830c3..576733c 100644
 --- a/types/jsx-platform.d.ts
 +++ b/types/jsx-platform.d.ts
-@@ -437,6 +437,8 @@ export interface JsxPlatform {
+@@ -449,6 +449,8 @@ export interface JsxPlatform {
  		 * it.
  		 */
  		dynamic?: string;
@@ -44,14 +44,14 @@ index e30f6b2..95f484f 100644
  		/**
  		 * Scoped-binding lowering for dynamic tags (`<{expr}>`) in production
  		 * output; each tag binds a scoped component const referenced like an
-@@ -452,7 +454,9 @@ export interface JsxPlatform {
- 		 * relying on the host JSX compiler's reactive render block for
- 		 * expression children (Vue Vapor, which never re-runs setup). In
- 		 * type-only output, dynamic tags always lower to
+@@ -469,7 +471,9 @@ export interface JsxPlatform {
+ 		 * `local` names the factory's import in place of `_tsrx_dynamic`, with a
+ 		 * numeric suffix where the source already uses that name.
+ 		 * In type-only output, dynamic tags always lower to
 -		 * `<TsrxDynamic is={expr}>` imported from `imports.dynamic`.
 +		 * `<TsrxDynamic is={expr}>` imported from `imports.dynamic`. A platform
 +		 * may set `imports.dynamicTypeLocal` to use a locally declared, host-typed
 +		 * alias for the generated JSX tag while retaining the dynamic helper import.
  		 */
- 		dynamicFactory?: { name?: string; source?: string; renderBlock?: boolean };
+ 		dynamicFactory?: { name?: string; source?: string; renderBlock?: boolean; local?: string };
  		/**
