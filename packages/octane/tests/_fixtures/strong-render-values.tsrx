@@ -61,6 +61,34 @@ export function WrappedRenderValues(props: { label: string; visible: boolean }) 
 	</div>
 }
 
+export function ConditionalRenderValue(props: {
+	label: string;
+	detail: { title: string } | null;
+	visible: boolean;
+	mode: 'label' | 'detail' | 'element' | 'empty';
+}) @{
+	<Slot
+		visible={props.visible}
+		channel="receiver"
+		content={
+			props.mode === 'label' ? (
+				@{
+					const channel = useContext(Channel);
+					<b>
+						{channel}:{props.label}
+					</b>
+				}
+			) : props.mode === 'detail' ? (
+				@{
+					<i>{props.detail!.title}</i>
+				}
+			) : props.mode === 'element' ? (
+				<span>{props.label}</span>
+			) : null
+		}
+	/>
+}
+
 export function NamedRenderValue(props: {
 	label: string;
 	visible: boolean;

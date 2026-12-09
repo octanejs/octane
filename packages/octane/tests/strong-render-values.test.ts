@@ -159,6 +159,27 @@ for (const mode of ['render', 'hydrate'] as const) {
 			}
 		});
 
+		it('keeps conditionally selected render bodies deferred under their receiver', () => {
+			const props = { label: 'one', detail: null, visible: true, mode: 'label' as const };
+			const app = start('ConditionalRenderValue', props);
+			const section = container.querySelector('section')!;
+			expect(section.dataset.kind).toBe('body');
+			expect(section.textContent).toBe('receiver:one');
+			app.update({ ...props, label: 'two' });
+			expect(section.textContent).toBe('receiver:two');
+
+			app.update({ ...props, mode: 'detail', visible: false });
+			expect(section.dataset.kind).toBe('body');
+			expect(section.textContent).toBe('');
+			app.update({ ...props, mode: 'detail', detail: { title: 'shown' } });
+			expect(section.textContent).toBe('shown');
+			app.update({ ...props, mode: 'element' });
+			expect(section.dataset.kind).toBe('value');
+			expect(section.querySelector('span')!.textContent).toBe('one');
+			app.update({ ...props, mode: 'empty' });
+			expect(section.textContent).toBe('');
+		});
+
 		it('evaluates only inserted content under the receiver context and retains captured updates', () => {
 			const events: string[] = [];
 			const evaluate = vi.fn();
