@@ -122,6 +122,10 @@ describe('universal queued state values', () => {
 		});
 		expect(state.container.children[0].props.value).toBe(6);
 		state.flush();
+		// The transition renders in a host task, never on the microtask flush; a
+		// synchronous drain renders it at once.
+		expect(state.container.children[0].props.value).toBe(6);
+		flushUniversalSync(() => {});
 		expect(state.container.children[0].props.value).toBe(101);
 		state.root.unmount();
 	});

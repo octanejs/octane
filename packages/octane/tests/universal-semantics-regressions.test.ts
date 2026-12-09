@@ -55,6 +55,26 @@ async function flushMicrotasks(count = 8): Promise<void> {
 	for (let index = 0; index < count; index++) await Promise.resolve();
 }
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await flushMicrotasks();
+		await hostTask();
+	}
+	await flushMicrotasks();
+}
+
 function allInstances(parent: { children: readonly ObjectHostInstance[] }): ObjectHostInstance[] {
 	const output: ObjectHostInstance[] = [];
 	for (const child of parent.children) output.push(child, ...allInstances(child));
@@ -719,7 +739,7 @@ describe('universal runtime semantic regressions', () => {
 		await flushMicrotasks();
 		expect(instance(container, 'optimistic-result').props.value).toBe('optimistic');
 		action.resolve();
-		await flushMicrotasks();
+		await settle();
 		expect(instance(container, 'optimistic-result').props.value).toBe('base');
 		root.unmount();
 	});

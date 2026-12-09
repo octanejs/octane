@@ -50,6 +50,15 @@ export function postHostTask(callback: () => void): void {
 }
 
 /**
+ * Whether `postHostTask` can post. An embedded engine may expose only a
+ * microtask hook and no timers. `setTimeout` is the poster's last resort, so a
+ * host that has it can always post.
+ */
+export function hostTasksRun(): boolean {
+	return HOST_CLOCK !== null || typeof setTimeout === 'function';
+}
+
+/**
  * A replacement for the host's timers, frames, tasks and clock. Only
  * `octane/testing`'s `installTestClock` installs one; apps never do. Every
  * runtime site that waits on host time goes through the helpers below, so one

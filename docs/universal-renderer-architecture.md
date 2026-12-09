@@ -827,7 +827,11 @@ order even when removed hooks and dependency-changed hooks share a phase.
 Universal roots use the host's standard `queueMicrotask` by default. A runtime
 without that global must pass `scheduleMicrotask` in `UniversalRootOptions` so
 updates, retries, passive work, and asynchronous error propagation keep the
-host scheduler's ordering and error channel.
+host scheduler's ordering and error channel. Transition and deferred renders
+wait for a host task of their own instead, posted as the DOM runtime posts
+its transition task (`scheduler.postTask`, then `MessageChannel`, then
+`setTimeout`). A runtime can pass `scheduleTask`; one with no timers and no
+`scheduleTask` renders that work on its microtask scheduler.
 
 Within the host batch, the core orders creates/updates/recreates, callback and
 event descriptors, detach/removes, placements (`insert`/`move`), descendant-
@@ -1005,9 +1009,11 @@ it those trees mount and update through ordinary host commands. The Lynx
 background driver passes it; Three does not, and so ships none of the program
 preparation, collapsed-template, or compact template update code.
 
-Transition/deferred/action/form compatibility APIs currently execute without a
-separate lane scheduler, and `memo` does not yet provide a render bailout;
-those timing/optimization gaps do not weaken transactional ownership.
+Transition, deferred, action, and form updates queue in lane-tagged transition
+batches. Urgent work renders first on the microtask flush, and transition work
+rebases over it in a later host task. A started transition render is not yet
+time-sliced, and `memo` does not yet provide a render bailout; those
+timing/optimization gaps do not weaken transactional ownership.
 
 Renderer identity is explicit at every durable boundary:
 
@@ -1053,11 +1059,13 @@ A universal root hosted in a DOM boundary also resumes through the DOM
 runtime's listeners, so both runtimes must pace for that path. See
 [retry pacing](../packages/octane/audit/SUSPENSE_DIVERGENCE.md#13-retry-pacing-after-an-already-settled-wakeable).
 
-The universal runtime does not yet implement transition lanes. Its
-`startTransition` behavior is synchronous, so it makes no timing parity claim.
-The scheduler expansion must carry the root owner and renderer
-identity on queued transition work exactly as urgent updates do; introducing a
-mutable renderer switch is not an option.
+Transition work renders in a later host task, as the DOM runtime's does, but a
+started universal transition render runs to completion: it does not yet yield
+to the host or restart when urgent work arrives
+([#3459](https://github.com/octanejs/octane/issues/3459)). A root inside a DOM
+boundary renders it in its DOM owner's next render. Queued transition work
+carries the root owner and renderer identity exactly as urgent updates do;
+introducing a mutable renderer switch is not an option.
 
 ## 7. Explicit mixed-renderer boundaries
 
@@ -1548,8 +1556,8 @@ The remaining foundation limitations are capability/scheduler boundaries:
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- transition/deferred/action/form compatibility behavior has no universal lane
-  scheduler, and `memo` has no universal bailout optimization;
+- transition and deferred renders wait for a host task but are not yet
+  time-sliced, and `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;

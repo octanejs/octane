@@ -201,6 +201,26 @@ async function flushBridgeWork(): Promise<void> {
 	await Promise.resolve();
 }
 
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains bridge microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		await flushBridgeWork();
+		await hostTask();
+	}
+	await flushBridgeWork();
+}
+
 describe('compiler-owned renderer child regions', () => {
 	it.each([
 		['renderer-local', createNativeContext],
@@ -1414,8 +1434,7 @@ describe('reverse renderer owner bridge', () => {
 
 		pending.resolve();
 		await pending.promise;
-		await flushBridgeWork();
-		await flushBridgeWork();
+		await settle();
 		expect(container.children).toHaveLength(1);
 		expect((committedDomRegion(container).props as any).count).toBe(1);
 
