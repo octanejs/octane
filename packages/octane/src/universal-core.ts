@@ -1704,6 +1704,9 @@ interface SuspendedMemoReplay {
 	readonly props: any;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 	readonly transitionRender: boolean;
+	// A transition retry whose attempt displaced the local replay of a committed
+	// fallback also reveals that fallback, so it keeps urgent timing (scheduleReplay).
+	readonly revealsFallback: boolean;
 	active: boolean;
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
@@ -10752,13 +10755,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	// A transition's retry is transition work: flushScheduledWork runs it in the
 	// root's host task, as the DOM runtime retries a held transition batch in its
-	// transition task. An urgent reveal keeps the microtask, including one that
-	// rides on a transition retry because its attempt displaced the local replay
-	// of a committed fallback (prepare()).
+	// transition task. An urgent reveal keeps the microtask, including one a
+	// transition retry carries.
 	private scheduleReplay(replay: SuspendedMemoReplay): void {
 		if (this.bridge !== null) this.bridge.invalidate();
-		else if (replay.transitionRender && this.rootRetryAttempt?.displacedReplay === null)
-			this.markScheduled();
+		else if (replay.transitionRender && !replay.revealsFallback) this.markScheduled();
 		else this.__scheduleMicrotask(() => this.runReplay(replay));
 	}
 
@@ -10802,6 +10803,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props,
 			transitionBatches: EMPTY_UNIVERSAL_TRANSITION_BATCHES,
 			transitionRender: false,
+			revealsFallback: false,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: thenables,
@@ -10877,6 +10879,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props: attempt.props,
 			transitionBatches: attempt.transitionBatches,
 			transitionRender: attempt.transitionRender,
+			revealsFallback: attempt.displacedReplay !== null,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: [attempt.thenable],

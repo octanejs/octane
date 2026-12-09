@@ -1009,44 +1009,70 @@ describe('universal transition scheduling', () => {
 		await root.unmountAsync();
 	});
 
-	it('keeps a settled transition retry in its host task after a rejected teardown', async () => {
-		const first = fulfilled('first');
-		const second = deferred<string>();
-		let begin!: () => void;
-		const Scene = defineUniversalComponent('object', () => {
-			const [resource, setResource] = useState<Promise<string>>(first, 'resource');
-			const [pending, start] = useTransition('transition');
-			begin = () => start(() => setResource(second.promise));
-			return [
-				node('pending', pending),
-				universalTry(
-					() => node('content', use(resource)),
-					() => node('fallback', 'loading'),
-				),
-			];
+	describe('after an async transport rejects before acknowledgement', () => {
+		async function settledTransportTransition() {
+			const first = fulfilled('first');
+			const second = deferred<string>();
+			let begin!: () => void;
+			const Scene = defineUniversalComponent('object', () => {
+				const [resource, setResource] = useState<Promise<string>>(first, 'resource');
+				const [pending, start] = useTransition('transition');
+				begin = () => start(() => setResource(second.promise));
+				return [
+					node('pending', pending),
+					universalTry(
+						() => node('content', use(resource)),
+						() => node('fallback', 'loading'),
+					),
+				];
+			});
+			const harness = controlledTransportObjectRoot();
+			await harness.root.renderAsync(Scene, undefined);
+			begin();
+			harness.flushNext();
+			await harness.root.flushTransport();
+			harness.flushNext(); // Promote the transition.
+			harness.flushTask(); // Its render suspends.
+			await harness.root.flushTransport();
+			second.resolve('second');
+			await drainMicrotasks();
+			return harness;
+		}
+
+		it('keeps a settled transition retry in its host task after a rejected teardown', async () => {
+			const { container, root, scheduled, failNext, flushNext, flushTask } =
+				await settledTransportTransition();
+			failNext('pre-ack');
+			await expect(root.unmountAsync()).rejects.toThrow(
+				'transition rejected before acknowledgement',
+			);
+
+			while (scheduled.length > 0) flushNext();
+			await drainMicrotasks();
+			expect(values(container)).toEqual({ pending: true, content: 'first' });
+			flushTask();
+			await root.flushTransport();
+			expect(values(container)).toEqual({ pending: false, content: 'second' });
+			await root.unmountAsync();
 		});
-		const { container, root, scheduled, failNext, flushNext, flushTask } =
-			controlledTransportObjectRoot();
 
-		await root.renderAsync(Scene, undefined);
-		begin();
-		flushNext();
-		await root.flushTransport();
-		flushNext(); // Promote the transition.
-		flushTask(); // Its render suspends.
-		await root.flushTransport();
-		second.resolve('second');
-		await drainMicrotasks();
-		failNext('pre-ack');
-		await expect(root.unmountAsync()).rejects.toThrow('transition rejected before acknowledgement');
+		it('keeps a transition retry in its host task after its commit is rejected', async () => {
+			const { container, root, scheduled, failNext, flushNext, flushTask } =
+				await settledTransportTransition();
+			failNext('pre-ack');
+			flushTask(); // The retry renders; its commit is rejected.
+			await drainMicrotasks();
 
-		while (scheduled.length > 0) flushNext();
-		await drainMicrotasks();
-		expect(values(container)).toEqual({ pending: true, content: 'first' });
-		flushTask();
-		await root.flushTransport();
-		expect(values(container)).toEqual({ pending: false, content: 'second' });
-		await root.unmountAsync();
+			while (scheduled.length > 0) flushNext();
+			await drainMicrotasks();
+			expect(values(container)).toEqual({ pending: true, content: 'first' });
+			flushTask();
+			await expect(root.flushTransport()).rejects.toThrow(
+				'transition rejected before acknowledgement',
+			);
+			expect(values(container)).toEqual({ pending: false, content: 'second' });
+			await root.unmountAsync();
+		});
 	});
 
 	it('keeps an acknowledged transition committed when its transport later faults', async () => {
