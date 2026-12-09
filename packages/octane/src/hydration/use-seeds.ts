@@ -10,8 +10,9 @@
 
 /**
  * Reads back a seed that server rendering encoded as text because JSON cannot
- * carry its value: a worker function's structured clone. The worker runtime
- * installs it, so an app without `module worker` blocks folds every read away.
+ * carry its value: a worker function's structured clone, or a server function's
+ * devalue result. Their client runtimes install it, so an app without either
+ * folds every read away.
  */
 export let SEED_DECODER: ((text: string) => unknown) | null = null;
 

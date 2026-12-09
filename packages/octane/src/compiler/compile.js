@@ -1840,6 +1840,7 @@ function runtimeImportModuleFor(ctx, fallback, imported, local) {
 		if (
 			fallback === 'octane' &&
 			(imported === '__serverRpcPreload' ||
+				imported === '__serverRpcSeeds' ||
 				imported === '__serverRpc' ||
 				imported === '__serverRpcStream')
 		)
@@ -11224,7 +11225,9 @@ function assertWorkerBlockImports(declaration, filename) {
  * `_$__serverRpcStream` call when `f` takes a server call context, so an app
  * whose calls all stream never loads the legacy devalue encoder. A module with
  * stubs also calls `_$__serverRpcPreload()` from `octane/internal/server-rpc`,
- * so only builds with server functions load the response reader.
+ * so only builds with server functions load the response reader, and one with
+ * `_$__serverRpc` stubs calls `_$__serverRpcSeeds()`, so hydration can read
+ * their results' devalue seeds.
  *
  * A `module worker` import instead becomes
  * `const f = (...args) => _$__workerCall(url, "f", args);`. The worker loads
@@ -11240,6 +11243,7 @@ function assertWorkerBlockImports(declaration, filename) {
 function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
 	const nodes = [];
+	let devalueResults = false;
 	const call =
 		info.kind === 'worker'
 			? (imported) => {
@@ -11258,6 +11262,7 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 					const contextIndex = info.contexts.get(imported);
 					const target = contextIndex === undefined ? '__serverRpc' : '__serverRpcStream';
 					ctx.runtimeNeeded.add(target);
+					devalueResults ||= contextIndex === undefined;
 					return contextIndex === undefined
 						? b.call('_$' + target, b.literal(hash, JSON.stringify(hash)), b.id('args'))
 						: b.call(
@@ -11297,6 +11302,10 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	} else {
 		ctx.runtimeNeeded.add('__serverRpcPreload');
 		nodes.push(inheritOriginLoc(b.stmt(b.call('_$__serverRpcPreload')), origin));
+		if (devalueResults) {
+			ctx.runtimeNeeded.add('__serverRpcSeeds');
+			nodes.push(inheritOriginLoc(b.stmt(b.call('_$__serverRpcSeeds')), origin));
+		}
 	}
 	return nodes;
 }
@@ -11413,7 +11422,9 @@ function printBlockModule(body, ast, ctx, origin) {
 // import bindings as statement nodes. A block's imports stay module-level ESM
 // imports; its declarations execute inside the namespace initializer exactly
 // once. Server rendering calls a worker block in this process, through
-// `__workerFunction`, with the same contract as a call from the browser.
+// `__workerFunction`, with the same contract as a call from the browser. A
+// server export goes through `__serverFunction`, or `__registerServerFunction`
+// when it takes a `ServerCallContext`.
 function emitModuleBlockServerNodes(info, ctx) {
 	if (info === null) return [];
 	const { kind } = info;
@@ -11486,7 +11497,10 @@ function emitModuleBlockServerNodes(info, ctx) {
 				b.literal(exported, JSON.stringify(exported)),
 				...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
 			);
-		} else if (contextIndex !== undefined) {
+		} else if (contextIndex === undefined) {
+			ctx.runtimeNeeded.add('__serverFunction');
+			value = b.call('_$__serverFunction', value, b.literal(exported, JSON.stringify(exported)));
+		} else {
 			ctx.runtimeNeeded.add('__registerServerFunction');
 			const hash = strongHash(info.filename + '#' + exported);
 			value = b.call(

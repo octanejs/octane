@@ -232,7 +232,12 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./internal/signal-read': ['readNativeDomValue'],
 	'./internal/hydration-signal': ['__hydrationSignalRevision'],
 	'./internal/hydration-query': ['__beginHydrationQueryRead', '__readHydrationQueryInput'],
-	'./internal/server-rpc': ['__serverRpc', '__serverRpcPreload', '__serverRpcStream'],
+	'./internal/server-rpc': [
+		'__serverRpc',
+		'__serverRpcPreload',
+		'__serverRpcSeeds',
+		'__serverRpcStream',
+	],
 	'./internal/data-client': ['openDataClient', 'serveDataClient'],
 	'./internal/worker-rpc': ['__restartWorker', '__workerCall', 'serveWorkerCalls'],
 	'./internal/context': ['isContext', 'registerContext'],

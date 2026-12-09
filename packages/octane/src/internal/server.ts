@@ -39,15 +39,7 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 			throw namedCloneError(error, name);
 		}
 	};
-	const encode = (value: unknown): string => {
-		try {
-			return stringify(value);
-		} catch (error) {
-			throw new TypeError(
-				`Worker function \`${name}\` returned a value server rendering cannot seed for hydration: ${(error as Error).message}`,
-			);
-		}
-	};
+	const encode = seedEncoder('Worker', name);
 	const call = async (args: unknown[]): Promise<unknown> => {
 		let signal: AbortSignal | undefined;
 		if (context !== -1) {
@@ -61,4 +53,31 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 		return copy(value, transfersOf([value]));
 	};
 	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });
+}
+
+/**
+ * A `module server` export without a `ServerCallContext`, as server rendering
+ * calls it: directly, as before. A browser call reads its result as devalue
+ * text, so `use()` seeds a returned promise's value as the same text, and
+ * hydration gets the same Map, Date or BigInt back without calling the server.
+ */
+export function __serverFunction(fn: (...args: unknown[]) => unknown, name: string) {
+	const encode = seedEncoder('Server', name);
+	return (...args: unknown[]) => {
+		const result = fn(...args);
+		if (result instanceof Promise) (result as any)[HYDRATION_SEED_ENCODER] = encode;
+		return result;
+	};
+}
+
+function seedEncoder(kind: string, name: string) {
+	return (value: unknown): string => {
+		try {
+			return stringify(value);
+		} catch (error) {
+			throw new TypeError(
+				`${kind} function \`${name}\` returned a value server rendering cannot seed for hydration: ${(error as Error).message}`,
+			);
+		}
+	};
 }
