@@ -90,6 +90,9 @@ function Label({ children }: { children?: ReactNode }) {
 function Box(props: { children?: ReactNode }) {
 	return <div>{props.children || <b>Empty</b>}</div>;
 }
+function Heading({ children: title }: { children?: ReactNode }) {
+	return <b>{title || 'Empty'}</b>;
+}
 export function Example({ title, show }: { title: string; show: boolean }) {
 	return (
 		<section>
@@ -97,12 +100,14 @@ export function Example({ title, show }: { title: string; show: boolean }) {
 			{title !== '' && <Label>{title}</Label>}
 			<Box>{show === true && <i>on</i>}</Box>
 			<Box>{show === true ? <i>on</i> : null}</Box>
+			<Heading>{title}</Heading>
 		</section>
 	);
 }`;
 	const Label = ({ children }) =>
 		h('b', null, typeof children === 'string' ? children.toUpperCase() : 'not a string');
 	const Box = ({ children }) => h('div', null, children || h('b', null, 'Empty'));
+	const Heading = ({ children: title }) => h('b', null, title || 'Empty');
 	const Example = ({ title, show }) =>
 		h(
 			'section',
@@ -111,9 +116,10 @@ export function Example({ title, show }: { title: string; show: boolean }) {
 			title !== '' && h(Label, null, title),
 			h(Box, null, show === true && h('i', null, 'on')),
 			h(Box, null, show === true ? h('i', null, 'on') : null),
+			h(Heading, null, title),
 		);
 	const { code } = transformModule(source, 'example.tsx');
-	expect(code.match(/descriptorChildren\(/g)).toHaveLength(2);
+	expect(code.match(/descriptorChildren\(/g)).toHaveLength(3);
 	const file = 'example.tsrx';
 	const server = loadCompiledFixtureSource(code, { id: file, mode: 'server' });
 	const client = loadCompiledFixtureSource(code, { id: file, mode: 'client' });
@@ -142,9 +148,10 @@ it.each([
 	['typeof with !==', "typeof children !== 'function' ? children : null"],
 	['typeof on the right', "'function' === typeof children ? null : children"],
 	['a parenthesized typeof', "(typeof children) === 'function' ? null : children"],
-])('marks a component that reads children as %s', (_label, read) => {
+	['a renamed typeof', "typeof kids === 'function' ? null : kids", 'children: kids, alt'],
+])('marks a component that reads children as %s', (_label, read, pattern = 'children, alt') => {
 	const source = `import type { ReactNode } from 'react';
-function Box({ children, alt }: { children?: ReactNode; alt?: boolean }) { return <div>{${read}}</div>; }
+function Box({ ${pattern} }: { children?: ReactNode; alt?: boolean }) { return <div>{${read}}</div>; }
 export function App() { return <Box>x</Box>; }`;
 	expect(transformModule(source, 'box.tsx').code).toContain('descriptorChildren(');
 });
@@ -153,6 +160,7 @@ it('leaves components that only render or pass on their children', () => {
 	const source = `import { useMemo, type ReactNode } from 'react';
 function Card({ children }: { children?: ReactNode }) { return <div>{children}</div>; }
 function Pass({ children }: { children?: ReactNode }) { return <Card>{children}</Card>; }
+function Named({ children: body }: { children?: ReactNode }) { return <Card>{body}</Card>; }
 function Pick({ children, alt }: { children?: ReactNode; alt: boolean }) {
 	const memo = useMemo(() => alt, [children]);
 	return <p>{memo ? children : null}{alt && children}</p>;
@@ -160,7 +168,7 @@ function Pick({ children, alt }: { children?: ReactNode; alt: boolean }) {
 type Tree = { children?: Tree[] };
 function size(node: Tree) { return node.children ? node.children.length : 0; }
 export function App({ tree }: { tree: Tree }) {
-	return <Pick alt><Pass>{String(size(tree))}</Pass></Pick>;
+	return <Pick alt><Pass>{String(size(tree))}</Pass><Named>x</Named></Pick>;
 }`;
 	expect(transformModule(source, 'app.tsx').code).not.toContain('descriptorChildren');
 });

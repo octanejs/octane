@@ -1355,6 +1355,8 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		const fields: ts.JsxOpeningLikeElement[] = [];
 		/** Values read as an element: cloned, inspected, or a `render` prop. */
 		const elements: ts.Expression[] = [];
+		/** Local names that may hold a component's own `children`. */
+		const childrenNames = new Set(['children']);
 		const visit = (node: ts.Node) => {
 			if (ts.isParameter(node) && this.reactEventParameters?.has(node))
 				this.checkReactEventParameter(node);
@@ -1401,8 +1403,15 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 			if (ts.isCallExpression(node) && node.arguments[0] && this.readsElement(node.expression)) {
 				elements.push(node.arguments[0]);
 			}
+			// `{ children: title }` renames the prop; `childrenOwner` checks the binding.
 			if (
-				((ts.isIdentifier(node) && node.text === 'children') ||
+				ts.isBindingElement(node) &&
+				node.propertyName?.getText(this.sf) === 'children' &&
+				ts.isIdentifier(node.name)
+			)
+				childrenNames.add(node.name.text);
+			if (
+				((ts.isIdentifier(node) && childrenNames.has(node.text)) ||
 					(ts.isPropertyAccessExpression(node) && node.name.text === 'children')) &&
 				this.readsChildrenValue(node)
 			) {
@@ -2772,6 +2781,8 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 	 * is not a string. Rendering it, passing it on, or selecting it as the
 	 * result of `&&`, `||`, `??` or `?:` does not read it, and neither does
 	 * `typeof children === 'function'`, which the render-prop guard handles.
+	 * A renamed binding, as in `{ children: title }`, counts too, including
+	 * `typeof title === 'function'`, which that guard does not rewrite.
 	 */
 	readsChildrenValue(node: ts.Identifier | ts.PropertyAccessExpression) {
 		const parent = node.parent;
@@ -2829,8 +2840,10 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 
 	/** `typeof children === 'function'` in the one form `rewriteRenderProp` guards. */
 	isRenderPropCheck(check: ts.TypeOfExpression) {
+		const operand = skipParens(check.expression);
 		const compare = check.parent;
 		return (
+			(!ts.isIdentifier(operand) || operand.text === 'children') &&
 			ts.isBinaryExpression(compare) &&
 			compare.left === check &&
 			(compare.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
