@@ -37,7 +37,7 @@
       "arch": "any",
       "packageManager": "pnpm@12.9.1",
       "lockfile": "pnpm-lock.yaml",
-      "lockfileSha256": "2f39ab477afb77b072da5140132e5a1ce8f59a313d759f50dd53d36209ebb4e4"
+      "lockfileSha256": "12a3042f79c8da6071eb8d0708c0d9873034905e08faee4f0c6240c17ada8269"
     }
   },
   "lanes": [
