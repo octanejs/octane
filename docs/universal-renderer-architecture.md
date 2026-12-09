@@ -1059,9 +1059,11 @@ A universal root hosted in a DOM boundary also resumes through the DOM
 runtime's listeners, so both runtimes must pace for that path. See
 [retry pacing](../packages/octane/audit/SUSPENSE_DIVERGENCE.md#13-retry-pacing-after-an-already-settled-wakeable).
 
-Transition work renders in a later host task, as the DOM runtime's does, but a
-started universal transition render runs to completion: it does not yet yield
-to the host or restart when urgent work arrives
+Transition work renders in a later host task, as the DOM runtime's does. So
+does a suspended transition's retry once its data settles, unless the retry
+also reveals a fallback an urgent render committed: that reveal keeps the
+microtask. A started universal transition render runs to completion: it does
+not yet yield to the host or restart when urgent work arrives
 ([#3459](https://github.com/octanejs/octane/issues/3459)). A root inside a DOM
 boundary renders it in its DOM owner's next render. Queued transition work
 carries the root owner and renderer identity exactly as urgent updates do;

@@ -51,6 +51,7 @@ interface Call {
 // exists once per page. A pooled call runs on the least busy host, and starts
 // another while every host is busy, up to one per spare core and at most four.
 const hosts: Host[] = [];
+let hostUrl: string = WORKER_HOST_PATH;
 let nextId = 0;
 const calls = new Map<number, Call>();
 
@@ -69,7 +70,7 @@ function pickHost(pooled: boolean): Host {
 }
 
 function startHost(): Host {
-	const worker = new Worker(WORKER_HOST_PATH, { type: 'module', name: 'octane-worker' });
+	const worker = new Worker(hostUrl, { type: 'module', name: 'octane-worker' });
 	const host: Host = { worker, busy: 0 };
 	hosts.push(host);
 	worker.addEventListener('message', (event) => {
@@ -110,6 +111,16 @@ function stopHost(host: Host, reason: string): void {
 		finish(id, call);
 		call.reject(new Error(`Worker function \`${call.name}\` did not return: ${reason}.`));
 	}
+}
+
+/**
+ * Bundler plugins' `?octane-worker-url` modules call this with the URL they
+ * serve the host from, which an app under a base path or public path moves
+ * away from `WORKER_HOST_PATH`.
+ * @internal
+ */
+export function __setWorkerHost(url: string): void {
+	hostUrl = url;
 }
 
 /**

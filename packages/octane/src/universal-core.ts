@@ -1704,6 +1704,9 @@ interface SuspendedMemoReplay {
 	readonly props: any;
 	transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 	readonly transitionRender: boolean;
+	// A transition retry whose attempt displaced the local replay of a committed
+	// fallback also reveals that fallback, so it keeps urgent timing (scheduleReplay).
+	readonly revealsFallback: boolean;
 	active: boolean;
 	asyncWorkQueued: boolean;
 	// A displaced replay can miss its settlement; reviving it resubscribes.
@@ -10290,6 +10293,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (this.bridge !== null) {
 			this.bridge.invalidate();
+		} else if (
+			!this.scheduledUrgent &&
+			this.queuedReplay?.active === true &&
+			this.queuedReplay.transitionRender
+		) {
+			// A settled transition's retry (scheduleReplay). Urgent work renders first,
+			// and its prepare() requeues the retry's batches as transition work.
+			this.runReplay(this.queuedReplay);
 		} else if (this.hasAsyncTransport()) {
 			this.enqueueAsyncWork(async () => {
 				// A direct renderAsync() does not run on the scheduler's asyncWork chain.
@@ -10483,7 +10494,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				runnable = true;
 			}
 		}
-		if (!runnable) return;
+		if (runnable) this.markScheduled();
+	}
+
+	private markScheduled(): void {
 		if (this.scheduled) return;
 		this.scheduled = true;
 		SCHEDULED_UNIVERSAL_ROOTS.add(this);
@@ -10733,14 +10747,20 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.queuedReplay.active = false;
 			this.finishTransitionBatches(this.queuedReplay.transitionBatches);
 		}
+		// Keep the cache published before invalidating a bridged root's owning
+		// renderer. Its ensuing boundary render consumes this exact replay.
 		this.queuedReplay = replay;
-		if (this.bridge !== null) {
-			// Keep the cache published before invalidating the owning renderer. Its
-			// ensuing boundary render consumes this exact replay below.
-			this.bridge.invalidate();
-			return;
-		}
-		this.__scheduleMicrotask(() => this.runReplay(replay));
+		this.scheduleReplay(replay);
+	}
+
+	// A transition's retry is transition work: flushScheduledWork runs it in the
+	// root's host task, as the DOM runtime retries a held transition batch in its
+	// transition task. An urgent reveal keeps the microtask, including one a
+	// transition retry carries.
+	private scheduleReplay(replay: SuspendedMemoReplay): void {
+		if (this.bridge !== null) this.bridge.invalidate();
+		else if (replay.transitionRender && !replay.revealsFallback) this.markScheduled();
+		else this.__scheduleMicrotask(() => this.runReplay(replay));
 	}
 
 	private resumeAfterRejectedUnmount(): void {
@@ -10748,9 +10768,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (this.hostAttachments !== null) this.queueHostAttachmentFlush();
 		if (this.scheduled) this.queueScheduledWork();
 		const replay = this.queuedReplay;
-		if (replay === null || !replay.active) return;
-		if (this.bridge !== null) this.bridge.invalidate();
-		else this.__scheduleMicrotask(() => this.runReplay(replay));
+		if (replay !== null && replay.active) this.scheduleReplay(replay);
 	}
 
 	private async waitForProvisionalUnmount(): Promise<void> {
@@ -10785,6 +10803,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props,
 			transitionBatches: EMPTY_UNIVERSAL_TRANSITION_BATCHES,
 			transitionRender: false,
+			revealsFallback: false,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: thenables,
@@ -10860,6 +10879,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			props: attempt.props,
 			transitionBatches: attempt.transitionBatches,
 			transitionRender: attempt.transitionRender,
+			revealsFallback: attempt.displacedReplay !== null,
 			active: true,
 			asyncWorkQueued: false,
 			wakeables: [attempt.thenable],
