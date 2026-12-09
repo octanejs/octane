@@ -641,7 +641,9 @@ export const MenuRoot = function MenuRoot<Payload>(props: MenuRoot.Props<Payload
 
 	const content = (
 		<MenuRootContext value={context as MenuRootContext}>
-			{handle && <PopupHandleAttachment handle={handle} store={store} />}
+			@if (handle) {
+				<PopupHandleAttachment handle={handle} store={store} />
+			}
 			{typeof children === 'function' && !React.isChildrenBlock(children)
 				? children({ payload })
 				: children}

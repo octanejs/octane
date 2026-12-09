@@ -29,7 +29,8 @@ export function Total(props: { rows: number[] }) @{
 
 - **Calls.** Each export is called as `(...args) => Promise<result>`, even when
   it is synchronous. One worker, at `/_octane/worker.js`, serves every block on
-  the page, so calls run one at a time. Editors and `octane-tsc` type each
+  the page, so calls run one at a time, unless the export is
+  [pooled](#running-calls-in-parallel). Editors and `octane-tsc` type each
   import that way; `WorkerFunction` from `octane/worker` names the type.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
@@ -61,6 +62,29 @@ summarize(rows, { signal: controller.signal, onProgress: (value) => setDone(valu
 Without cross-origin isolation, an aborted call's loop keeps its core busy
 until it returns, though the page has already moved on. Isolation lets the loop
 stop as soon as it next reads `aborted`.
+
+## Running calls in parallel
+
+Wrap an export in `pooled` from `octane/worker` to let calls started together
+run on separate workers:
+
+```tsrx
+module worker {
+	import { pooled } from 'octane/worker';
+
+	export const resize = pooled((image: ImageData, width: number) => scale(image, width));
+}
+```
+
+A pooled call runs on the least busy worker. While every worker is busy it
+starts another, up to one per spare core (`navigator.hardwareConcurrency - 1`)
+and at most four. A worker still running a call the page aborted counts as
+busy. Every call to an export that is not pooled still runs on the first worker.
+
+Each worker loads its own copy of the block, so a pooled function must not rely
+on module state that another call left behind. Module state used by exports
+that are not pooled still exists once per page. On the server, `pooled` changes
+nothing: every export runs in the same process.
 
 ## Cross-origin isolation
 

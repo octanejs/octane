@@ -135,6 +135,32 @@ it('runs every block’s calls on one worker, started by the first call, with co
 	});
 });
 
+it('runs pooled calls started together on separate workers, and every other call on the first', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const api = globalThis as unknown as Api;
+			// Two spare cores: a pool of two workers.
+			Object.defineProperty(navigator, 'hardwareConcurrency', { value: 3 });
+			const pooled = () => api.__workerCall(block, 'copyAfter', [50], -1, true);
+			const [first, second, third] = await Promise.all([pooled(), pooled(), pooled()]);
+			const unpooled = await api.__workerCall(block, 'copyAfter', [0]);
+			return {
+				started: api.workers.length,
+				separate: first !== second,
+				thirdOnFirst: third === first,
+				unpooledOnFirst: unpooled === first,
+			};
+		}, block);
+		expect(result).toEqual({
+			started: 2,
+			separate: true,
+			// Both workers were busy, so the third call waited on the first.
+			thirdOnFirst: true,
+			unpooledOnFirst: true,
+		});
+	});
+});
+
 it('rejects with the worker’s errors, and names the export a value could not be copied for', async () => {
 	await withPage(async (page) => {
 		const result = await page.evaluate(async (block) => {

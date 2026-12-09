@@ -260,6 +260,26 @@ export const STRONG_DIAGNOSTICS = [
 		primitives: ['useSyncExternalStore'],
 	},
 	{
+		code: 'OCTANE_STRONG_DERIVED_WRITE',
+		section: 'state',
+		severity: 'error',
+		detects:
+			'A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.',
+		replacement:
+			'Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.',
+		primitives: ['derived$', 'action$'],
+	},
+	{
+		code: 'OCTANE_STRONG_LOCAL_REASSIGNMENT',
+		section: 'state',
+		severity: 'error',
+		detects:
+			'A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.',
+		replacement:
+			'Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.',
+		primitives: ['useState', 'useSignal$', 'useRef'],
+	},
+	{
 		code: 'OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT',
 		section: 'state',
 		severity: 'error',
@@ -403,6 +423,15 @@ export const STRONG_DIAGNOSTICS = [
 		severity: 'error',
 		detects: 'In `.tsrx`, a `.map()` callback returns JSX, including known local callback aliases.',
 		replacement: 'Use `@for` with a stable item key. Data-only mapping remains valid.',
+	},
+	{
+		code: 'OCTANE_STRONG_LOGICAL_JSX',
+		section: 'templates',
+		severity: 'error',
+		detects:
+			'In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.',
+		replacement:
+			'Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.',
 	},
 	{
 		code: 'OCTANE_STRONG_INDEX_KEY',
@@ -1116,5 +1145,84 @@ export function Counter() @{
 }
 `,
 		note: 'Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.',
+	},
+	{
+		id: 'derived-write',
+		title: 'Compute derived values without writing inside derived$',
+		react:
+			'const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });',
+		strong: 'const doubled$ = derived$(() => count$.get() * 2);',
+		codes: ['OCTANE_STRONG_DERIVED_WRITE'],
+		before: `import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+const last$ = signal$(0);
+export const doubled$ = derived$(() => {
+	const next = count$.get() * 2;
+	last$.set(next);
+	return next;
+});
+`,
+		after: `import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+export const doubled$ = derived$(() => count$.get() * 2);
+`,
+		note: 'Writing a signal inside `derived$` throws `SignalWriteError` (error 152) at runtime, and mutating component state or the DOM turns a pure derivation into a side effect. Return the derived value and move writes to an `action$`, event handler, or effect.',
+	},
+	{
+		id: 'logical-jsx',
+		title: 'Conditionally render template markup with @if',
+		react: '<div>{count && <Badge count={count} />}</div>',
+		strong: '<div>@if (count) { <Badge count={count} /> }</div>',
+		codes: ['OCTANE_STRONG_LOGICAL_JSX'],
+		before: `function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>{count && <Badge count={count} />}</div>
+}
+`,
+		after: `function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>@if (count) { <Badge count={count} /> }</div>
+}
+`,
+		note: '`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite.',
+	},
+	{
+		id: 'local-reassignment',
+		title: 'Keep mutable state across renders',
+		react: 'let open = false; <button onClick={() => (open = !open)} />',
+		strong:
+			'const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />',
+		codes: ['OCTANE_STRONG_LOCAL_REASSIGNMENT'],
+		before: `export function Disclosure() @{
+	let open = false;
+	<div>
+		<button onClick={() => (open = !open)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+`,
+		after: `import { useState } from 'octane';
+
+export function Disclosure() @{
+	const [open, setOpen] = useState(false);
+	<div>
+		<button onClick={() => setOpen((current) => !current)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+`,
+		note: 'Reassigning a component-local `let` or `var` after render does not trigger a re-render, and the next render resets it. Use `useState` or `useSignal$` when rendering reads the value, or `useRef` when only events and effects read it.',
 	},
 ];

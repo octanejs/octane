@@ -2699,6 +2699,7 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 	it('types `module worker` imports as the page calls them, beside a `module server` block', () => {
 		const source = `module worker {
 	import type { WorkerCallContext } from 'octane/worker';
+	import { pooled } from 'octane/worker';
 	import { scale } from './math.ts';
 	export function total(values: number[]) {
 		return values.reduce((sum, value) => sum + scale(value), 0);
@@ -2709,19 +2710,24 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 	export function maybe(label: string, context?: WorkerCallContext) {
 		return label + String(context?.signal.aborted);
 	}
+	export const resize = pooled((width: number, context: WorkerCallContext) =>
+		context.aborted ? 0 : width * 2,
+	);
 }
 module server {
 	export async function save(value: number) {
 		return value > 0;
 	}
 }
-import { total, measure, maybe } from 'worker';
+import { total, measure, maybe, resize } from 'worker';
 import { save } from 'server';
 export const saved: Promise<boolean> = save(1);
 export const sum: Promise<number> = total([1, 2]);
 export const size: Promise<number> = measure(new ArrayBuffer(8));
 export const aborted: Promise<number> = measure(new ArrayBuffer(8), { signal: new AbortController().signal });
 export const label: Promise<string> = maybe('a', {});
+export const resized: Promise<number> = resize(2);
+export const reported: Promise<number> = resize(2, { onProgress: () => {} });
 `;
 		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-module-'));
 		try {

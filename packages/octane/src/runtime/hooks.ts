@@ -15,7 +15,10 @@ import type {
 import { __profileResolveHook, __profileSchedule, __profileCacheHit } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { formatUseId } from '../hydration-protocol.js';
-import type { NativeReadWitness } from '../signals/native-read-collector.js';
+import {
+	validateNativeReadWitness,
+	type NativeReadWitness,
+} from '../signals/native-read-collector.js';
 import { createSignalHookSites } from '../signals/declaration-path.js';
 import type {
 	EffectFn,
@@ -1262,6 +1265,32 @@ export function useCallback<F extends (...args: any[]) => any>(
 
 /** Compiler-owned intrinsics cannot be shadowed by bindings in an authored body. */
 export const hookMemoEqual = Object.is;
+
+/** @internal Remaining dependency checks and replay belong to the compiled site. */
+export function nativeCalculationMatches(cache: any[], base: number, dependency: unknown): boolean {
+	const witness = cache[base];
+	return (
+		witness !== undefined &&
+		validateNativeReadWitness(witness) &&
+		hookMemoEqual(cache[base + 2], dependency)
+	);
+}
+
+/** @internal Only the first miss in a render must clone the committed cache. */
+export function publishCalculation(
+	cache: any[],
+	committed: any[] | undefined,
+	base: number,
+	witness: NativeReadWitness | null | true,
+	value: unknown,
+	dependency: unknown,
+): any[] {
+	if (cache === committed) cache = cache.slice();
+	cache[base] = witness;
+	cache[base + 1] = value;
+	cache[base + 2] = dependency;
+	return cache;
+}
 
 interface CompilerMemoProof {
 	read: (() => unknown[]) | null;

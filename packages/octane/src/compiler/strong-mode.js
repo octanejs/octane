@@ -7,7 +7,7 @@ import { LAYOUT_SNAPSHOT_HOOKS, REF_HOOKS } from './hook-names.js';
 import { isDirectSignalHandleExpression } from './native-attribute-reads.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
 import { analyzeStrongHTML } from './strong-html.js';
-import { analyzeStrongDOM } from './strong-dom.js';
+import { analyzeStrongDOM, classifyDomWrite } from './strong-dom.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
 import { createStrongTemplatePolicy } from './strong-template-policy.js';
 import { createStrongEffectPolicy } from './strong-effects.js';
@@ -44,6 +44,15 @@ const LINKED_STATE_EXAMPLE =
 	'For an editable title, useLinkedState(item.id, () => item.title) keeps edits for the same id and resets to the new title when the id changes.';
 const STATE_HOOKS = new Set(['useState', 'useReducer', 'useLinkedState']);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+const SIGNAL_MODULES = new Set([
+	'octane/signals',
+	'octane/signals/client',
+	'octane/signals/server',
+	'octane/signals/core',
+]);
+const DOCUMENT_ELEMENT_PROPERTIES = new Set(['body', 'documentElement', 'head']);
+const DOCUMENT_QUERY_METHODS = new Set(['getElementById', 'querySelector']);
+const DOCUMENT_WRITE_PROPERTIES = new Set(['title', 'cookie']);
 const PROMISE_COMBINATORS = new Set(['all', 'allSettled', 'any', 'race']);
 const ARRAY_MUTATORS = new Set([
 	'copyWithin',
@@ -248,6 +257,8 @@ export const STRONG_HOOK_LOCALITY = 'OCTANE_STRONG_HOOK_LOCALITY';
 export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY';
 export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
 export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
+export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
 
 function primitiveValueMask(value) {
 	return value === undefined
@@ -435,9 +446,10 @@ function predeclareStatements(statements, scope) {
 	for (const original of statements ?? []) {
 		const node = declarationOf(original);
 		if (node?.type === 'ImportDeclaration') {
+			const request = node.source?.value;
 			const octane =
-				(node.source?.value === 'octane' || node.source?.value === 'octane/server') &&
-				node.importKind !== 'type';
+				(request === 'octane' || request === 'octane/server') && node.importKind !== 'type';
+			const signals = SIGNAL_MODULES.has(request) && node.importKind !== 'type';
 			for (const specifier of node.specifiers ?? []) {
 				if (!specifier.local?.name || specifier.importKind === 'type') continue;
 				if (octane && specifier.type === 'ImportNamespaceSpecifier') {
@@ -445,14 +457,26 @@ function predeclareStatements(statements, scope) {
 				} else if (octane && specifier.type === 'ImportSpecifier') {
 					const hook = specifier.imported?.name ?? specifier.imported?.value;
 					scope.bindings.set(specifier.local.name, { kind: 'hook', hook });
+				} else if (signals && specifier.type === 'ImportNamespaceSpecifier') {
+					scope.bindings.set(specifier.local.name, { kind: 'signal-namespace' });
+				} else if (signals && specifier.type === 'ImportSpecifier') {
+					const factory = specifier.imported?.name ?? specifier.imported?.value;
+					if (factory === 'derived$' || factory === 'signal$') {
+						scope.bindings.set(specifier.local.name, { kind: 'signal-factory', factory });
+					} else {
+						scope.bindings.set(specifier.local.name, { kind: 'other' });
+					}
 				} else {
 					scope.bindings.set(specifier.local.name, { kind: 'other' });
 				}
 			}
 		} else if (node?.type === 'VariableDeclaration') {
 			const target = declarationScope(scope, node.kind);
+			const mutable = (node.kind === 'let' || node.kind === 'var') && node.declare !== true;
+			if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 			for (const declaration of node.declarations ?? []) {
 				addPatternNames(declaration.id, target.bindings, OTHER_BINDING, node.kind !== 'var');
+				if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 			}
 		} else if (node?.type === 'FunctionDeclaration' && node.id?.name) {
 			scope.bindings.set(node.id.name, { kind: 'callback', node, scope });
@@ -1692,6 +1716,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	let currentFunctionIsAsync = false;
 	let currentFunctionChecksImpureCalls = false;
 	let currentFunctionChecksRenderReads = false;
+	let insideDerivedCallback = false;
 	let currentRetainedRowScope = null;
 	const templatePolicy = createStrongTemplatePolicy({
 		ast,
@@ -1787,8 +1812,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			collect(node);
 			hoistedVarNames.set(node, names);
 		}
+		if (names.size !== 0 && scope.mutableNames === undefined) scope.mutableNames = new Map();
 		for (const name of names.keys()) {
 			if (!scope.bindings.has(name)) scope.bindings.set(name, OTHER_BINDING);
+			scope.mutableNames.set(name, true);
 		}
 	}
 	predeclareHoistedVars(ast, moduleScope);
@@ -1807,6 +1834,104 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		if (codes === undefined) reportedDiagnostics.set(node, (codes = new Set()));
 		codes.add(code);
 		diagnostics.push({ ...diagnostic(code, filename, node, message, suggestions), severity });
+	}
+
+	function reportDerivedWrite(node, kind, detail) {
+		const what =
+			kind === 'signal'
+				? 'writing a signal inside `derived$`'
+				: kind === 'state'
+					? 'updating component state inside `derived$`'
+					: `mutating the DOM (\`${detail}\`) inside \`derived$\``;
+		report(
+			STRONG_DERIVED_WRITE,
+			node,
+			`Strong mode does not allow ${what}. A \`derived$\` computation must return a derived value without writing to signals, state, or the DOM. Perform writes from an \`action$\`, event handler, or effect instead.`,
+		);
+	}
+
+	function importedSignalFactory(callee, scope) {
+		const node = unwrap(callee);
+		if (node?.type === 'Identifier') {
+			const binding = resolve(scope, node.name);
+			return binding?.kind === 'signal-factory' ? binding.factory : null;
+		}
+		if (node?.type === 'MemberExpression') {
+			const object = unwrap(node.object);
+			const key = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (
+				object?.type === 'Identifier' &&
+				resolve(scope, object.name)?.kind === 'signal-namespace' &&
+				(key === 'derived$' || key === 'signal$')
+			) {
+				return key;
+			}
+		}
+		return null;
+	}
+
+	function isDocumentExpression(expression, scope) {
+		const ambient = ambientReference(expression, scope);
+		return ambient?.kind === 'ambient' && ambient.name === 'document';
+	}
+
+	function isDomElementExpression(expression, scope) {
+		const node = unwrap(expression);
+		if (node == null) return false;
+		if (currentRef(node, scope)) return true;
+		if (node.type === 'Identifier') {
+			return resolve(scope, node.name)?.kind === 'dom-element';
+		}
+		if (node.type === 'MemberExpression') {
+			const prop = node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name;
+			if (DOCUMENT_ELEMENT_PROPERTIES.has(prop) && isDocumentExpression(node.object, scope)) {
+				return true;
+			}
+		}
+		if (node.type === 'CallExpression') {
+			const callee = unwrap(node.callee);
+			if (callee?.type === 'MemberExpression') {
+				const prop = callee.computed
+					? staticPrimitiveValue(callee.property, scope)
+					: callee.property?.name;
+				if (DOCUMENT_QUERY_METHODS.has(prop) && isDocumentExpression(callee.object, scope)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	function derivedWritePhaseActive(phase) {
+		return insideDerivedCallback && (phase === 'render' || phase === 'deferred');
+	}
+
+	function checkDerivedDomWrite(target, reportNode, args, scope, phase) {
+		if (!derivedWritePhaseActive(phase)) return;
+		const path = [];
+		let current = unwrap(target);
+		while (current?.type === 'MemberExpression') {
+			const prop = current.computed
+				? staticPrimitiveValue(current.property, scope)
+				: current.property?.name;
+			if (typeof prop !== 'string') return;
+			path.unshift(prop);
+			current = unwrap(current.object);
+			if (isDomElementExpression(current, scope)) {
+				if (classifyDomWrite(path, args) !== null) {
+					reportDerivedWrite(reportNode, 'dom', path.join('.'));
+				}
+				return;
+			}
+		}
+		if (
+			args === null &&
+			path.length === 1 &&
+			DOCUMENT_WRITE_PROPERTIES.has(path[0]) &&
+			isDocumentExpression(current, scope)
+		) {
+			reportDerivedWrite(reportNode, 'dom', `document.${path[0]}`);
+		}
 	}
 
 	function reportSetter(node, phase, signal) {
@@ -1985,6 +2110,79 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		} else if (node?.type === 'ObjectPattern') {
 			for (const property of node.properties ?? []) {
 				reportModulePatternWrite(property.argument ?? property.value, scope);
+			}
+		}
+	}
+
+	const declaredLocalCallbacks = new WeakSet();
+	const escapedLocalCallbacks = new Set();
+	const localHelperCallEdges = new Map();
+	const syncCallIdentifiers = new WeakSet();
+	const syncInlineCallbacks = new WeakSet();
+	const pendingLocalReassignments = [];
+	let currentDeferredLocalCallback = null;
+
+	function recordLocalHelperCallEdge(caller, calleeFn) {
+		if (!caller || !calleeFn || caller === calleeFn) return;
+		let edges = localHelperCallEdges.get(caller);
+		if (!edges) {
+			edges = new Set();
+			localHelperCallEdges.set(caller, edges);
+		}
+		edges.add(calleeFn);
+	}
+
+	function isComponentOrHookScope(scope) {
+		for (let current = scope; current && current !== moduleScope; current = current.parent) {
+			if (current.kind === 'function') return current.componentOrHookScope === true;
+		}
+		return false;
+	}
+
+	function isComponentOrHookMutableLocal(name, scope) {
+		const owner = resolveScope(scope, name);
+		return (
+			owner !== null &&
+			owner !== moduleScope &&
+			owner.mutableNames?.has(name) === true &&
+			isComponentOrHookScope(owner)
+		);
+	}
+
+	function reportLocalReassignment(node) {
+		report(
+			STRONG_LOCAL_REASSIGNMENT,
+			node,
+			`Strong mode does not allow reassigning \`${node.name}\` after render; the assignment does not trigger a re-render and the next render resets it. Use \`useState\` or \`useSignal$\` if rendering reads it, or \`useRef\` if only events and effects read it.`,
+		);
+	}
+
+	function reportLocalTargetReassignment(target, scope, phase) {
+		if (phase === 'render' || phase === 'module') return;
+		const node = unwrap(target);
+		if (node?.type !== 'Identifier') return;
+		if (!isComponentOrHookMutableLocal(node.name, scope)) return;
+		pendingLocalReassignments.push({
+			fn: phase === 'deferred' ? null : currentDeferredLocalCallback,
+			node,
+		});
+	}
+
+	function reportLocalPatternReassignment(pattern, scope, phase) {
+		if (phase === 'render' || phase === 'module' || pattern == null) return;
+		const node = unwrap(pattern);
+		if (node?.type === 'Identifier') {
+			reportLocalTargetReassignment(node, scope, phase);
+		} else if (node?.type === 'AssignmentPattern') {
+			reportLocalPatternReassignment(node.left, scope, phase);
+		} else if (node?.type === 'RestElement') {
+			reportLocalPatternReassignment(node.argument, scope, phase);
+		} else if (node?.type === 'ArrayPattern') {
+			for (const element of node.elements ?? [])
+				reportLocalPatternReassignment(element, scope, phase);
+		} else if (node?.type === 'ObjectPattern') {
+			for (const property of node.properties ?? []) {
+				reportLocalPatternReassignment(property.argument ?? property.value, scope, phase);
 			}
 		}
 	}
@@ -3221,6 +3419,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			if (phase === 'render' && currentFunctionChecksRenderReads) {
 				functionScope.renderScope = true;
+				if (renderRoots.has(node) || node.body?.type === 'JSXCodeBlock') {
+					functionScope.componentOrHookScope = true;
+				}
 			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
 				const executionPhase = visitStatements(body.body, functionScope, phase);
@@ -3410,6 +3611,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				REF_HOOKS.has(importedHook(initial.callee, scope))
 			) {
 				bind(declaration.id, { kind: 'ref', declaration: declaration.id });
+			} else if (
+				initial?.type === 'CallExpression' &&
+				importedSignalFactory(initial.callee, scope) === 'signal$'
+			) {
+				bind(declaration.id, { kind: 'signal' });
+			} else if (isDomElementExpression(initial, scope)) {
+				bind(declaration.id, { kind: 'dom-element' });
 			} else if (declarationKind === 'const' && transitionStart(initial, scope)) {
 				target.bindings.set(declaration.id.name, TRANSITION_START_BINDING);
 			} else if (declarationKind === 'const' && stateTupleUpdater(initial, scope)) {
@@ -3904,6 +4112,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function bindDeclaration(declaration, declarationKind, scope, phase) {
 		bindDeclarationValue(declaration, declarationKind, scope);
+		const initValue = unwrap(declaration.init);
+		if (
+			(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+			declaration.id?.type === 'Identifier' &&
+			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+			FUNCTION_TYPES.has(initValue?.type) &&
+			initValue.generator !== true
+		) {
+			declaredLocalCallbacks.add(initValue);
+		}
 		visit(declaration.init, scope, phase);
 		// Visiting a local call records what it returned; bind that provenance.
 		if (callShapes.has(unwrap(declaration.init))) {
@@ -3921,11 +4139,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitCallback(node, parentScope, phase, args = null) {
 		// Calling a generator creates an iterator; its body has not run yet.
 		if (node.generator === true || activeCallbacks.has(node)) return;
+		const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
+		currentDeferredLocalCallback =
+			phase === 'event' && syncInlineCallbacks.has(node) ? enclosingDeferredLocalCallback : null;
 		activeCallbacks.add(node);
 		try {
 			visitFunction(node, parentScope, phase, args);
 		} finally {
 			activeCallbacks.delete(node);
+			currentDeferredLocalCallback = enclosingDeferredLocalCallback;
 		}
 	}
 
@@ -4296,7 +4518,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			node?.type === 'MemberExpression' &&
 			(node.computed ? staticPrimitiveValue(node.property, scope) : node.property?.name) ===
 				'set' &&
-			isDirectSignalHandleExpression(node.object)
+			(isDirectSignalHandleExpression(node.object) ||
+				(unwrap(node.object)?.type === 'Identifier' &&
+					resolve(scope, unwrap(node.object).name)?.kind === 'signal'))
 		) {
 			return SIGNAL_SETTER_BINDING;
 		}
@@ -5093,6 +5317,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				}
 			}
 		} else if (value?.kind === 'setter') {
+			if (derivedWritePhaseActive(phase)) {
+				reportDerivedWrite(origin, value.signal ? 'signal' : 'state');
+				return;
+			}
 			if (currentEffect !== null && effectOwnsWrites) {
 				if (value.state) currentEffect.writes.add(ownedState(value.state));
 				// Effect-owned deferred work resumes only from an await or a promise callback.
@@ -5143,6 +5371,27 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitSynchronousCall(value, origin, phase, args) {
 		if (freshFunctions.has(currentFunction)) visitFresh(value, origin, phase, args);
 		else visitCallable(value, origin, phase, args);
+	}
+
+	function visitDerivedCallback(value, scope) {
+		const callback = callableValue(value, scope);
+		if (callback === null) return;
+		const enclosingDerived = insideDerivedCallback;
+		const enclosingEffect = currentEffect;
+		const checkImpureCalls = currentFunctionChecksImpureCalls;
+		const checkRenderReads = currentFunctionChecksRenderReads;
+		insideDerivedCallback = true;
+		currentEffect = null;
+		currentFunctionChecksImpureCalls = false;
+		currentFunctionChecksRenderReads = false;
+		try {
+			visitCallable(callback, unwrap(value), 'render');
+		} finally {
+			insideDerivedCallback = enclosingDerived;
+			currentEffect = enclosingEffect;
+			currentFunctionChecksImpureCalls = checkImpureCalls;
+			currentFunctionChecksRenderReads = checkRenderReads;
+		}
 	}
 
 	function visitSynchronousHookCallback(value, scope, phase, lazyInitializer = false) {
@@ -5408,6 +5657,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			case 'Identifier':
 				if (readAccess) statePolicy.checkReadAfterUpdate(node, resolve(scope, node.name), scope);
+				if (readAccess && !syncCallIdentifiers.has(node)) {
+					const binding = resolve(scope, node.name);
+					if (binding?.kind === 'callback') {
+						escapedLocalCallbacks.add(binding.node);
+					}
+				}
 				if (readAccess && collectEffectReads && currentEffect !== null) {
 					const binding = resolve(scope, node.name);
 					if (binding?.kind === 'snapshot' && binding.state) {
@@ -5527,20 +5782,38 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// A declaration does not execute a callback. Calls and callbacks
 				// passed to external work are visited separately with the effect.
 				const enclosingEffect = currentEffect;
+				const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
+				const enclosingDerived = insideDerivedCallback;
 				currentEffect = null;
+				insideDerivedCallback = false;
+				if (
+					node.type === 'FunctionDeclaration' &&
+					node.generator !== true &&
+					(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null))
+				) {
+					declaredLocalCallbacks.add(node);
+				}
+				const nextPhase =
+					phase === 'module'
+						? 'render'
+						: statePolicy.isAsynchronousCallback(node)
+							? 'deferred'
+							: 'event';
+				currentDeferredLocalCallback =
+					nextPhase !== 'event'
+						? null
+						: declaredLocalCallbacks.has(node)
+							? node
+							: syncInlineCallbacks.has(node)
+								? enclosingDeferredLocalCallback
+								: null;
 				try {
 					// A nested callback runs at an unknown later time. Only timer and
 					// promise callbacks, like code after an await, are provably deferred.
-					visitFunction(
-						node,
-						scope,
-						phase === 'module'
-							? 'render'
-							: statePolicy.isAsynchronousCallback(node)
-								? 'deferred'
-								: 'event',
-					);
+					visitFunction(node, scope, nextPhase);
 				} finally {
+					currentDeferredLocalCallback = enclosingDeferredLocalCallback;
+					insideDerivedCallback = enclosingDerived;
 					currentEffect = enclosingEffect;
 				}
 				return;
@@ -5817,6 +6090,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					visit(branch.test, scope, searchPhase);
 					searchPhase = phaseAfter(branch.test, searchPhase);
 					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
+					if (isComponentOrHookScope(scope)) caseScope.componentOrHookScope = true;
 					predeclareHoistedVars(branch.consequent, caseScope);
 					visitStatements(branch.consequent, caseScope, searchPhase);
 				}
@@ -5904,6 +6178,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			case 'CallExpression': {
 				const hook = importedHook(node.callee, scope);
 				const callee = unwrap(node.callee);
+				const derivedFactory = hook === null && importedSignalFactory(callee, scope) === 'derived$';
+				const derivedCallback = derivedFactory ? argumentAt(node.arguments, 0) : null;
 				const wrapped =
 					hook === 'memo' || hook === 'lazy' ? callableValue(node.arguments?.[0], scope) : null;
 				const component =
@@ -5911,7 +6187,26 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? wrapped
 						: null;
 				if (!FUNCTION_TYPES.has(callee?.type)) {
+					if (
+						(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+						callee?.type === 'Identifier'
+					) {
+						syncCallIdentifiers.add(callee);
+						if (currentDeferredLocalCallback !== null) {
+							const target = resolve(scope, callee.name);
+							if (target?.kind === 'callback') {
+								recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+							}
+						}
+					}
 					visit(node.callee, scope, phase);
+				} else if (
+					phase === 'event' &&
+					currentDeferredLocalCallback !== null &&
+					callee.async !== true &&
+					callee.generator !== true
+				) {
+					syncInlineCallbacks.add(callee);
 				}
 				if (
 					node.optional === true
@@ -5947,9 +6242,18 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 								? 0
 								: -1;
 				const asynchronousCall = hook === null && statePolicy.enterCall(node, callee, scope);
-				// A known array method runs its callback now; in render, so does the callback.
+				// A known array method runs its callback now; in render (or inside derived$), so does the callback.
 				const arrayCallbackIndex =
-					hook === null && pureCallbackIndex === -1 && executionPhase === 'render'
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
+						? renderPolicy.arrayCallbackIndex(callee, scope)
+						: -1;
+				const deferredArrayCallbackIndex =
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					executionPhase === 'event' &&
+					currentDeferredLocalCallback !== null
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
@@ -5965,7 +6269,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					pureCallbackIndex === -1 ? null : argumentAt(node.arguments, pureCallbackIndex);
 				const ownsCallback = (value) =>
 					value != null &&
-					(value === synchronousCallback || value === pureCallback) &&
+					(value === synchronousCallback || value === pureCallback || value === derivedCallback) &&
 					FUNCTION_TYPES.has(unwrap(value)?.type);
 				for (let index = 0; index < (node.arguments?.length ?? 0); index++) {
 					const argument = node.arguments[index];
@@ -5984,6 +6288,31 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							!(index === 0 && component !== null)) ||
 						!FUNCTION_TYPES.has(unwrap(argument)?.type)
 					) {
+						const unwrappedArg = unwrap(argument);
+						if (
+							executionPhase === 'render' &&
+							unwrappedArg?.type === 'Identifier' &&
+							(index === arrayCallbackIndex ||
+								(argument === synchronousCallback &&
+									!EFFECT_HOOKS.has(hook) &&
+									!LAYOUT_SNAPSHOT_HOOKS.has(hook)))
+						) {
+							syncCallIdentifiers.add(unwrappedArg);
+						} else if (index === deferredArrayCallbackIndex && unwrappedArg != null) {
+							if (unwrappedArg.type === 'Identifier') {
+								syncCallIdentifiers.add(unwrappedArg);
+								const target = resolve(scope, unwrappedArg.name);
+								if (target?.kind === 'callback') {
+									recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+								}
+							} else if (
+								FUNCTION_TYPES.has(unwrappedArg.type) &&
+								unwrappedArg.async !== true &&
+								unwrappedArg.generator !== true
+							) {
+								syncInlineCallbacks.add(unwrappedArg);
+							}
+						}
 						visit(argument, scope, executionPhase);
 					}
 					executionPhase = phaseAfter(argument, executionPhase);
@@ -6013,11 +6342,17 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						statePolicy.checkPureCall(callee, scope);
 					}
 					if (asynchronousCall && currentEffect === null) {
-						for (const argument of node.arguments ?? []) {
-							const value = unwrap(argument);
-							if (!FUNCTION_TYPES.has(value?.type)) {
-								visitCallable(callableValue(argument, scope), value, 'deferred');
+						const enclosingDerived = insideDerivedCallback;
+						insideDerivedCallback = false;
+						try {
+							for (const argument of node.arguments ?? []) {
+								const value = unwrap(argument);
+								if (!FUNCTION_TYPES.has(value?.type)) {
+									visitCallable(callableValue(argument, scope), value, 'deferred');
+								}
 							}
+						} finally {
+							insideDerivedCallback = enclosingDerived;
 						}
 					}
 				}
@@ -6034,6 +6369,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						.some((argument) => argument.type === 'SpreadElement')
 				) {
 					visitExplicitDependencies(node.arguments?.[dependencyIndex], scope);
+				}
+				if (derivedFactory) {
+					visitDerivedCallback(derivedCallback, scope);
+					return;
 				}
 				if (EFFECT_HOOKS.has(hook)) {
 					visitEffect(node, scope);
@@ -6086,6 +6425,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					const checkRenderReads = currentFunctionChecksRenderReads;
 					currentFunctionChecksImpureCalls = true;
 					currentFunctionChecksRenderReads = true;
+					renderRoots.add(component.node);
 					try {
 						visitCallback(component.node, component.scope, 'render');
 					} finally {
@@ -6194,11 +6534,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					for (const argument of node.arguments ?? [])
 						visitCallable(callableValue(argument, scope), unwrap(argument), executionPhase);
 				}
+				checkDerivedDomWrite(callee, callee, node.arguments ?? [], scope, executionPhase);
 				if (
 					executionPhase === 'render' ||
 					executionPhase === 'effect' ||
 					executionPhase === 'cleanup' ||
 					currentEffect !== null ||
+					derivedWritePhaseActive(executionPhase) ||
 					FUNCTION_TYPES.has(callee?.type)
 				) {
 					const callback = callableValue(callee, scope);
@@ -6350,6 +6692,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						node.left.type === 'ObjectPattern' ? ambientReference(node.right, scope) : null,
 					);
 					if (assignPhase === 'render') reportModulePatternWrite(node.left, scope);
+					else reportLocalPatternReassignment(node.left, scope, assignPhase);
 					return;
 				}
 				visit(node.left, scope, phase, false);
@@ -6390,6 +6733,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportModuleStateRead(unwrap(node.left));
 				}
 				if (executionPhase === 'render') reportModuleTargetWrite(node.left, scope);
+				else reportLocalTargetReassignment(node.left, scope, executionPhase);
+				checkDerivedDomWrite(node.left, node.left, null, scope, executionPhase);
 				if (node.operator !== '=') reportHiddenUpdateRead(node.left, scope, phase);
 				if (currentEffect !== null && executionPhase === 'effect') {
 					effectPolicy.assign(currentEffect, node);
@@ -6422,7 +6767,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (writePhase === 'render') {
 					reportRetainedRowMutation(node.argument, scope);
 					reportModuleTargetWrite(node.argument, scope);
+				} else {
+					reportLocalTargetReassignment(node.argument, scope, writePhase);
 				}
+				checkDerivedDomWrite(node.argument, node.argument, null, scope, writePhase);
 				return;
 			}
 			case 'UnaryExpression':
@@ -6446,8 +6794,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.init?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.init.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.init.kind === 'let' || node.init.kind === 'var') && node.init.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.init.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding, node.init.kind !== 'var');
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				let executionPhase = phase;
@@ -6540,8 +6892,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.left?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.left.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.left.kind === 'let' || node.left.kind === 'var') && node.left.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.left.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding);
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				visit(node.right, loop, phase);
@@ -6562,12 +6918,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
 					visitPatternExpressions(node.left, loop, executionPhase);
 					if (executionPhase === 'render') reportModulePatternWrite(node.left, loop);
+					else reportLocalPatternReassignment(node.left, loop, executionPhase);
 				} else if (node.left?.type === 'VariableDeclaration') {
 					for (const declaration of node.left.declarations)
 						visitPatternExpressions(declaration.id, loop, executionPhase);
 				} else {
 					visit(node.left, loop, executionPhase, false);
 					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
+					else reportLocalTargetReassignment(node.left, loop, executionPhase);
 				}
 				const iterationTarget = enterJumpTarget(true);
 				visit(node.body, loop, executionPhase);
@@ -6639,6 +6997,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	for (const statement of ast.body ?? []) visit(statement, moduleScope, 'module');
+	const escapeQueue = [...escapedLocalCallbacks];
+	for (let i = 0; i < escapeQueue.length; i++) {
+		const edges = localHelperCallEdges.get(escapeQueue[i]);
+		if (!edges) continue;
+		for (const calleeFn of edges) {
+			if (!escapedLocalCallbacks.has(calleeFn)) {
+				escapedLocalCallbacks.add(calleeFn);
+				escapeQueue.push(calleeFn);
+			}
+		}
+	}
+	for (const entry of pendingLocalReassignments) {
+		if (entry.fn === null || escapedLocalCallbacks.has(entry.fn)) {
+			reportLocalReassignment(entry.node);
+		}
+	}
 	let initialValueImports;
 	function initialValueSuggestion({ decl, call, scope }) {
 		if (!options.rendererRegionResolver(call)) return [];

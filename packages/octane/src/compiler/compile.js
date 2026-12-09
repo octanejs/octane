@@ -52,7 +52,6 @@ import {
 	callContextIndex,
 	callContextTypeImports,
 	collectServerFunctionNodes,
-	unwrapServerFunctionInitializer,
 } from './server-context.js';
 import { createStyleScopePass } from './style-scopes.js';
 import { print as esrapPrint } from 'esrap';
@@ -1781,6 +1780,8 @@ const HOOK_MEMO_RUNTIME_HELPERS = new Set([
 	'markCompilerMemo',
 	'hookMemoCreate',
 	'hookMemoEqual',
+	'nativeCalculationMatches',
+	'publishCalculation',
 	'hookMemoPublish',
 	'hookMemoPublish0',
 	'hookMemoPublish1',
@@ -4421,20 +4422,35 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 	const assignResult = [b.stmt(b.assignment('=', result, withoutInferredMemoName(expression)))];
 	const capture = readFree ? null : captureNativeReadWitness(assignResult, nativeReadNames(ctx));
 	const computeStatements = capture === null ? assignResult : capture.statements;
-	const validate = readFree ? null : requireRuntimeForContext(ctx, 'validateNativeReadWitness');
+	const validate =
+		readFree || scoped ? null : requireRuntimeForContext(ctx, 'validateNativeReadWitness');
 	const replay = readFree ? null : requireRuntimeForContext(ctx, 'replayNativeReadWitness');
 	const rebuilt = { ...statement, declarations: [{ ...declaration, init: result }] };
 	let region;
 	if (scoped) {
-		const cell = allocAutoMemoCell(ctx, dependencies.length + (readFree ? 1 : 2));
+		// Successful evidence is never undefined: null records a computation with
+		// no native reads. It doubles as the initialized flag, even for void values.
+		// Reserve the first dependency even at arity zero so the common
+		// guard and publication take fixed arguments on every render.
+		const { base } = allocAutoMemoCell(ctx, Math.max(1, dependencies.length) + 1);
 		const cache = ctx.currentAutoMemoCacheName;
-		const at = (index) => b.member(b.id(cache), b.literal(index), true);
-		const witness = readFree ? null : at(cell.base + dependencies.length);
-		const value = at(cell.base + dependencies.length + (readFree ? 0 : 1));
-		const misses = [b.binary('!==', at(cell.init), b.literal(true))];
-		if (validate !== null) misses.push(b.unary('!', b.call(validate, witness)));
-		for (let index = 0; index < depNames.length; index++)
-			misses.push(b.unary('!', hkObjectIs(ctx, at(cell.base + index), b.id(depNames[index]))));
+		const at = (offset) => b.member(b.id(cache), b.literal(base + offset), true);
+		const first = depNames.length ? b.id(depNames[0]) : b.void0;
+		const misses = [
+			readFree
+				? b.binary('!==', at(0), b.literal(true))
+				: b.unary(
+						'!',
+						b.call(
+							requireRuntimeForContext(ctx, 'nativeCalculationMatches'),
+							b.id(cache),
+							b.literal(base),
+							first,
+						),
+					),
+		];
+		for (let index = readFree ? 0 : 1; index < depNames.length; index++)
+			misses.push(b.unary('!', hkObjectIs(ctx, at(index + 2), b.id(depNames[index]))));
 		if (immutable !== undefined) misses.push(b.unary('!', immutableGuard()));
 		region = b.block([
 			...depDeclarations,
@@ -4442,21 +4458,28 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 				orChain(misses),
 				b.block([
 					...computeStatements,
-					b.if(
-						b.binary('===', b.id(cache), b.id(ctx.currentAutoMemoCommittedName)),
-						b.stmt(b.assignment('=', b.id(cache), b.call(b.member(b.id(cache), 'slice')))),
-						null,
+					b.stmt(
+						b.assignment(
+							'=',
+							b.id(cache),
+							b.call(
+								requireRuntimeForContext(ctx, 'publishCalculation'),
+								b.id(cache),
+								b.id(ctx.currentAutoMemoCommittedName),
+								b.literal(base),
+								capture === null ? b.literal(true) : capture.witness,
+								result,
+								first,
+							),
+						),
 					),
-					...depNames.map((name, index) =>
-						b.stmt(b.assignment('=', at(cell.base + index), b.id(name))),
-					),
-					...(capture === null ? [] : [b.stmt(b.assignment('=', witness, capture.witness))]),
-					b.stmt(b.assignment('=', value, result)),
-					b.stmt(b.assignment('=', at(cell.init), b.literal(true))),
+					...depNames
+						.slice(1)
+						.map((name, index) => b.stmt(b.assignment('=', at(index + 3), b.id(name)))),
 				]),
 				b.block([
-					...(replay === null ? [] : [b.stmt(b.call(replay, witness))]),
-					b.stmt(b.assignment('=', result, value)),
+					...(replay === null ? [] : [b.stmt(b.call(replay, at(0)))]),
+					b.stmt(b.assignment('=', result, at(1))),
 				]),
 			),
 		]);
@@ -10890,43 +10913,6 @@ function identifierName(node) {
 	return null;
 }
 
-function collectServerFunctionBindings(statements) {
-	const functions = new Set();
-	const aliases = new Map();
-
-	for (const statement of statements) {
-		const declaration =
-			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-		if (!declaration || isTypeOnlyStatement(declaration)) continue;
-		if (declaration.type === 'FunctionDeclaration' && declaration.id) {
-			functions.add(declaration.id.name);
-			continue;
-		}
-		if (declaration.type !== 'VariableDeclaration') continue;
-		for (const item of declaration.declarations || []) {
-			if (item.id?.type !== 'Identifier' || !item.init) continue;
-			const init = unwrapServerFunctionInitializer(item.init);
-			if (init?.type === 'FunctionExpression' || init?.type === 'ArrowFunctionExpression') {
-				functions.add(item.id.name);
-			} else if (init?.type === 'Identifier') {
-				aliases.set(item.id.name, init.name);
-			}
-		}
-	}
-
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const [local, target] of aliases) {
-			if (!functions.has(local) && functions.has(target)) {
-				functions.add(local);
-				changed = true;
-			}
-		}
-	}
-	return functions;
-}
-
 function collectStatementBindings(statement, out) {
 	if (statement?.type === 'ExportNamedDeclaration') {
 		for (const specifier of statement.specifiers || []) {
@@ -11081,7 +11067,9 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	const statements = declaration.body?.body || [];
 	validateModuleBlockIsolation(ast, kind, declaration, filename);
 	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
-	const functionBindings = collectServerFunctionBindings(statements);
+	/** @type {Set<string>} locals bound to a `pooled(fn)` */
+	const pooledLocals = new Set();
+	const functionNodes = collectServerFunctionNodes(statements, pooledLocals);
 	/** @type {Map<string, string>} exported name -> local name */
 	const exports = new Map();
 	for (const statement of statements) {
@@ -11121,7 +11109,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 							`\`module ${kind}\` exported variables must use identifier bindings.`,
 						);
 					}
-					if (!functionBindings.has(item.id.name)) {
+					if (!functionNodes.has(item.id.name)) {
 						throw moduleBlockError(
 							kind,
 							'EXPORT',
@@ -11144,7 +11132,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 			const local = identifierName(specifier.local);
 			const exported = identifierName(specifier.exported);
 			if (local && exported) {
-				if (!functionBindings.has(local)) {
+				if (!functionNodes.has(local)) {
 					throw moduleBlockError(
 						kind,
 						'EXPORT',
@@ -11172,16 +11160,17 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 
 	// An export may take a trusted final ServerCallContext or WorkerCallContext.
 	const contexts = new Map();
-	const functionNodes = collectServerFunctionNodes(statements);
+	const pooled = new Set();
 	const contextImports = callContextTypeImports(statements, kind);
 	for (const [exported, local] of exports) {
+		if (kind === 'worker' && pooledLocals.has(local)) pooled.add(exported);
 		const fn = functionNodes.get(local);
 		if (fn === undefined) continue;
 		const contextIndex = callContextIndex(fn, contextImports, filename);
 		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
 
-	return { kind, declaration, imports, exports, contexts, filename };
+	return { kind, declaration, imports, exports, contexts, pooled, filename };
 }
 
 /**
@@ -11235,7 +11224,8 @@ function assertWorkerBlockImports(declaration, filename) {
  * `./x.tsrx?octane-worker-url`, which the bundler plugin answers, because only
  * the bundler knows where it put that code. An export that takes a
  * `WorkerCallContext` also passes its position, where the caller passes
- * `WorkerCallOptions`.
+ * `WorkerCallOptions`, and a `pooled` export then passes `true`, with `-1` for
+ * the position when it takes no context.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11249,12 +11239,20 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 			? (imported) => {
 					ctx.runtimeNeeded.add('__workerCall');
 					const contextIndex = info.contexts.get(imported);
+					const pooled = info.pooled.has(imported);
+					const context =
+						contextIndex !== undefined
+							? [b.literal(contextIndex)]
+							: pooled
+								? [b.unary('-', b.literal(1))]
+								: [];
 					return b.call(
 						'_$__workerCall',
 						b.id(WORKER_URL_LOCAL),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
-						...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
+						...context,
+						...(pooled ? [b.literal(true)] : []),
 					);
 				}
 			: (imported) => {
@@ -17895,13 +17893,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// `fallback={<span/>}` or `fallback={(e) => <ErrorFallback/>}` — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX. Mirrors the
 		// client makeCompCall path; the renderPropChild branch below does the same.
-		const renderBlock = unwrapTsExpr(inner);
-		inner = resolveStyleExpr(
-			ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock'
-				? compileRenderBlockValue(renderBlock, ctx)
-				: rewriteJsxValues(inner, ctx),
-			cssHash,
-		);
+		inner = resolveStyleExpr(compileComponentPropValue(inner, ctx), cssHash);
 		propNodes.push(
 			inheritOriginLoc(
 				b.prop(
@@ -19861,6 +19853,8 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		preparation.add('sibling');
 		preparation.add('compilerMemoRegion');
 		preparation.add('hookMemoEqual');
+		preparation.add('nativeCalculationMatches');
+		preparation.add('publishCalculation');
 		preparation.add('beginNativeReadWitness');
 		preparation.add('finishNativeReadWitness');
 		preparation.add('replayNativeReadWitness');
@@ -29553,6 +29547,27 @@ function childCodeBlockArrow(block) {
 	return inheritOriginLoc(b.arrow([], block), block);
 }
 
+// A conditional forwards its selected value to the same prop. Only its result
+// arms inherit the render-only position. Plain JSX remains inspectable.
+function compileComponentPropValue(value, ctx, blocks) {
+	if (ctx.strongRenderValues) {
+		const expr = unwrapTsExpr(value);
+		if (expr.type === 'JSXCodeBlock') {
+			blocks?.push(expr);
+			return compileRenderBlockValue(expr, ctx);
+		}
+		if (expr.type === 'ConditionalExpression') {
+			return {
+				...expr,
+				test: rewriteJsxValues(expr.test, ctx),
+				consequent: compileComponentPropValue(expr.consequent, ctx, blocks),
+				alternate: compileComponentPropValue(expr.alternate, ctx, blocks),
+			};
+		}
+	}
+	return rewriteJsxValues(value, ctx);
+}
+
 // Strong's direct component-prop block is render-only, like template children.
 // Reuse the nested-template compiler so setup and captures run in the receiving
 // render scope, and the existing marker keeps it distinct from callable props.
@@ -39093,8 +39108,8 @@ function makeCompCall(
 		// Lower any JSX in the prop value to createElement(...) — e.g.
 		// `<Suspense fallback={<span/>}>` or a render-prop returning JSX — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX.
-		const renderBlock = unwrapTsExpr(inner);
 		if (compiledSuspenseOk && attrName === 'fallback') {
+			const renderBlock = unwrapTsExpr(inner);
 			if (renderBlock.type === 'JSXCodeBlock') {
 				renderBlockPropNodes.push(renderBlock);
 				inner = compileRenderBlockValue(renderBlock, ctx);
@@ -39102,11 +39117,8 @@ function makeCompCall(
 				// Empty/null/boolean fallback: omit prop so __Suspense uses its shared noop body.
 				continue;
 			}
-		} else if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
-			renderBlockPropNodes.push(renderBlock);
-			inner = compileRenderBlockValue(renderBlock, ctx);
 		} else {
-			inner = rewriteJsxValues(inner, ctx);
+			inner = compileComponentPropValue(inner, ctx, renderBlockPropNodes);
 		}
 		inner = resolveStyleExpr(inner, cssHash);
 		propNodes.push(

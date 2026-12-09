@@ -10,6 +10,17 @@
 export { transfer } from './worker-protocol.js';
 
 /**
+ * Marks a worker function as one any of the page's workers may run, so calls
+ * started together run in parallel: `export const resize = pooled((image) => …)`.
+ * Each worker has its own copy of the block, so a pooled function must not rely
+ * on module state another call left behind. Every other function runs on one
+ * worker, where module state exists once per page.
+ */
+export function pooled<Fn extends (...args: any[]) => any>(fn: Fn): Fn {
+	return fn;
+}
+
+/**
  * A worker function's optional final parameter. The page passes
  * `WorkerCallOptions` in its place.
  */
