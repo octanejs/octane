@@ -9283,6 +9283,62 @@ const invalid: Panel = { style: 'color:red' };`,
 		expect(result.missing.map((port) => port.name)).toEqual(['@tanstack/markdown/react']);
 	});
 
+	it('maps React Aria packages to the entries that serve them', async () => {
+		const root = project({
+			'package.json': JSON.stringify({
+				name: 'app',
+				dependencies: {
+					'react-aria': '^3.52.0',
+					'react-aria-components': '^1.20.0',
+					'react-stately': '^3.50.0',
+				},
+			}),
+			'src/Save.tsx': `
+import { useFocusRing } from 'react-aria';
+import { Button } from 'react-aria-components';
+import { useToggleState } from 'react-stately';
+export function Save() {
+	const { focusProps } = useFocusRing();
+	const state = useToggleState({});
+	return <Button {...focusProps} onPress={state.toggle}>Save</Button>;
+}
+`,
+		});
+		const { files, packages, missing } = await runCodemod([root], { write: false });
+		const { code } = files.find((file) => file.output === 'src/Save.tsrx') ?? {};
+		expect(code).toContain("import { useFocusRing } from '@octanejs/aria';");
+		expect(code).toContain("import { Button } from '@octanejs/aria/components';");
+		expect(code).toContain("import { useToggleState } from '@octanejs/aria/stately';");
+		expect(missing).toEqual([]);
+		expect(new Set(packages.map(({ to }) => to))).toEqual(new Set(['@octanejs/aria']));
+	});
+
+	it('keeps a React Aria module import and says to import from the package', async () => {
+		const root = project({
+			'package.json': JSON.stringify({
+				name: 'app',
+				dependencies: { 'react-aria-components': '^1.20.0' },
+			}),
+			'src/Save.tsx': `
+import { Button } from 'react-aria-components/Button';
+export function Save() {
+	return <Button>Save</Button>;
+}
+`,
+		});
+		const { files } = await runCodemod([root], { write: false });
+		const file = files.find((entry) => entry.file === 'src/Save.tsx');
+		expect(file?.code).toContain("import { Button } from 'react-aria-components/Button';");
+		expect(file?.notes).toContainEqual(
+			expect.objectContaining({
+				rule: 'bindings',
+				severity: 'error',
+				message:
+					'`@octanejs/aria/components` has no `/Button` module. Import these names from `react-aria-components` if it exports them there.',
+			}),
+		);
+	});
+
 	it.each(['new', 'declared'])(
 		'maps standalone Floating UI positioning for a %s binding',
 		async (state) => {
