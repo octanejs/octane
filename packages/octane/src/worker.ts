@@ -52,3 +52,19 @@ export interface WorkerCallOptions {
 	signal?: AbortSignal;
 	onProgress?: (value: number) => void;
 }
+
+type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unknown?]
+	? [...Input, options?: WorkerCallOptions]
+	: never;
+
+/**
+ * A `module worker` export as the page calls it: always async, and, when
+ * `HasContext`, taking `WorkerCallOptions` in place of its final
+ * `WorkerCallContext`.
+ */
+export type WorkerFunction<
+	Fn extends (...args: any[]) => any,
+	HasContext extends boolean = false,
+> = (
+	...args: HasContext extends true ? CallerArguments<Parameters<Fn>> : Parameters<Fn>
+) => Promise<Awaited<ReturnType<Fn>>>;
