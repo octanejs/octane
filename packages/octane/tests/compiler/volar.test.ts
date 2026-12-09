@@ -2756,9 +2756,9 @@ export const label: Promise<string> = maybe('a', {});
 				expect.objectContaining({ code: 2322 }),
 			]);
 			// The page passes options, never a context of its own.
-			expect(
-				check(source + 'measure(new ArrayBuffer(8), { signal: undefined, progress: 1 });\n'),
-			).toEqual([expect.objectContaining({ code: 2353 })]);
+			expect(check(source + 'measure(new ArrayBuffer(8), { aborted: true });\n')).toEqual([
+				expect.objectContaining({ code: 2353 }),
+			]);
 			// A function without a context takes exactly its own parameters.
 			expect(check(source + 'total([1], {});\n')).toEqual([
 				expect.objectContaining({ code: 2554 }),

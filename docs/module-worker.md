@@ -29,7 +29,8 @@ export function Total(props: { rows: number[] }) @{
 
 - **Calls.** Each export is called as `(...args) => Promise<result>`, even when
   it is synchronous. One worker, at `/_octane/worker.js`, serves every block on
-  the page, so calls run one at a time.
+  the page, so calls run one at a time. Editors and `octane-tsc` type each
+  import that way; `WorkerFunction` from `octane/worker` names the type.
 - **Values.** Arguments and results are structured clones. `transfer(value,
   buffers)` from `octane/worker` moves `buffers` instead of copying them.
 - **Server rendering.** On the server an export runs in the same process, and
