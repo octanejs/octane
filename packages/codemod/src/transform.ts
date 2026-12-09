@@ -3742,6 +3742,25 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		}
 		if (ts.isJsxElement(node)) return this.rewriteElement(node, ctx);
 		if (ts.isJsxExpression(node) && ctx.template) return this.rewriteHole(node);
+		if (
+			this.strong &&
+			this.target === 'tsrx' &&
+			ctx.descriptor &&
+			ts.isJsxExpression(node) &&
+			node.expression &&
+			(ts.isJsxFragment(node.parent) ||
+				(ts.isJsxElement(node.parent) &&
+					ts.isIdentifier(node.parent.openingElement.tagName) &&
+					!isComponentName(node.parent.openingElement.tagName.text)))
+		) {
+			const value = skipWrappers(node.expression);
+			if (
+				ts.isBinaryExpression(value) &&
+				value.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+				containsDirectJsx(value.right)
+			)
+				return this.rewriteHole(node);
+		}
 		// So does its `NoOctanePort`, which `run` adds back while one still throws.
 		if (ts.isFunctionDeclaration(node) && node.name?.text === NO_PORT) return DROP;
 		if (

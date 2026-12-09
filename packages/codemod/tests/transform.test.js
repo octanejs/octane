@@ -2538,6 +2538,30 @@ export const bound = (undefined: () => void) => sync(undefined);`;
 });
 
 describe('strengthen', () => {
+	it('keeps the inner numeric child through Strong repair', async () => {
+		const source = `export function Banner({n, m}: {n:number; m:number}) {
+    return <section>{n && <p>{m && <b>Hi</b>}</p>}</section>;
+  }`;
+		const { code } = transformModule(source, 'b.tsx', { strong: true, strictNullChecks: true });
+		const result = strengthen(await loadCompiler(import.meta.dirname), code, 'b.tsrx');
+		const { Banner } = loadCompiledFixtureSource(result.code, { id: 'b.tsrx', mode: 'server' });
+		expect(renderToStaticMarkup(Banner, { n: 2, m: 0 }).html).toBe('<section><p>0</p></section>');
+		expect(renderToStaticMarkup(Banner, { n: 2, m: NaN }).html).toBe(
+			'<section><p>NaN</p></section>',
+		);
+		expect(result.strong).toBe(true);
+	});
+
+	it('does not erase a numeric child when the compiler offers a lossy repair', async () => {
+		const code =
+			'"use strong";\nexport function Banner({ n }: { n: number }) @{ <section>{n && <span />}</section> }';
+		const result = strengthen(await loadCompiler(import.meta.dirname), code, 'b.tsrx');
+		expect(result.strong).toBe(false);
+		expect(result.blockers.map((d) => d.code)).toContain('OCTANE_STRONG_LOGICAL_JSX');
+		const { Banner } = loadCompiledFixtureSource(result.code, { id: 'b.tsrx', mode: 'server' });
+		expect(renderToStaticMarkup(Banner, { n: 0 }).html).toBe('<section>0</section>');
+	});
+
 	it('applies the compiler-guided fixes that make a module Strong', async () => {
 		const compiler = await loadCompiler(import.meta.dirname);
 		const source = fs.readFileSync(path.join(FIXTURES, 'strong.input.tsx'), 'utf8');
