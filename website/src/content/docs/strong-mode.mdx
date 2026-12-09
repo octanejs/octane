@@ -762,6 +762,42 @@ export function Panel({ Child }: { Child: () => any }) @{
 
 Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.
 
+<h3 id="recipe-logical-jsx">Conditionally render template markup with @if</h3>
+
+React: `<div>{count && <Badge count={count} />}</div>`
+
+Strong: `<div>@if (count) { <Badge count={count} /> }</div>`
+
+Reports [`OCTANE_STRONG_LOGICAL_JSX`](#octane-strong-logical-jsx).
+
+```tsrx
+'use strong';
+function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>{count && <Badge count={count} />}</div>
+}
+```
+
+```tsrx
+'use strong';
+function Badge({ count }: { count: number }) @{
+	<span>{String(count)}</span>
+}
+
+export function Counter({ count }: { count: number }) @{
+	<div>
+		@if (count) {
+			<Badge count={count} />
+		}
+	</div>
+}
+```
+
+`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite.
+
 {/* strong-diagnostics:recipes:end */}
 
 <h2 id="diagnostic-reference">Diagnostic reference</h2>
@@ -1075,6 +1111,14 @@ A statically known `useEffectEvent` result is called during render.
 In `.tsrx`, a `.map()` callback returns JSX, including known local callback aliases.
 
 **Replacement.** Use `@for` with a stable item key. Data-only mapping remains valid.
+
+<h4 id="octane-strong-logical-jsx">
+	<code>OCTANE_STRONG_LOGICAL_JSX</code>
+</h4>
+
+In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.
+
+**Replacement.** Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.
 
 <h4 id="octane-strong-index-key">
 	<code>OCTANE_STRONG_INDEX_KEY</code>

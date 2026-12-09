@@ -1,6 +1,7 @@
 import { armJump } from './arm-exits.js';
 import { createLexicalAnalysis } from './compile-universal.js';
 import { createRendererRegionResolver } from './renderer-boundaries.js';
+import { logicalJsxSuggestion } from './strong-fixes.js';
 
 const COMPAT_EXPORTS = new Set(['unstable_batchedUpdates', 'StrictMode']);
 // APIs that build or inspect element descriptors, by import source.
@@ -39,12 +40,12 @@ export function createStrongTemplatePolicy({
 	const templateDialect = /\.tsrx(?:[?#]|$)/.test(filename);
 	const domAt =
 		options.rendererRegionResolver ?? createRendererRegionResolver(ast, source, filename, options);
-	function add(code, node, message) {
+	function add(code, node, message, suggestions = []) {
 		let codes = seen.get(node);
 		if (codes?.has(code)) return;
 		if (!codes) seen.set(node, (codes = new Set()));
 		codes.add(code);
-		pending.push({ code, node, message });
+		pending.push({ code, node, message, suggestions });
 	}
 	function elementApi(name, node) {
 		add(
@@ -263,6 +264,44 @@ export function createStrongTemplatePolicy({
 		if (callback?.kind === 'callback') return returnsJSX(callback.node);
 		return callback?.kind === 'callback-choice' && callback.values.some(callbackReturnsJSX);
 	}
+	function isDirectLogicalJSX(node) {
+		const value = unwrap(node);
+		if (!value || FUNCTIONS.has(value.type)) return false;
+		if (
+			value.type === 'JSXElement' ||
+			value.type === 'JSXFragment' ||
+			value.type === 'JSXCodeBlock' ||
+			value.type === 'JSXIfExpression' ||
+			value.type === 'JSXForExpression' ||
+			value.type === 'JSXSwitchExpression' ||
+			value.type === 'JSXTryExpression'
+		)
+			return true;
+		if (value.type === 'LogicalExpression' && value.operator === '&&')
+			return isDirectLogicalJSX(value.right);
+		if (value.type === 'ConditionalExpression')
+			return isDirectLogicalJSX(value.consequent) || isDirectLogicalJSX(value.alternate);
+		return false;
+	}
+	function checkLogicalJSXChildren(node) {
+		if (!templateDialect) return;
+		for (const child of node.children ?? []) {
+			if (child?.type !== 'JSXExpressionContainer') continue;
+			const expression = unwrap(child.expression);
+			if (
+				expression?.type === 'LogicalExpression' &&
+				expression.operator === '&&' &&
+				isDirectLogicalJSX(expression.right)
+			) {
+				add(
+					'OCTANE_STRONG_LOGICAL_JSX',
+					expression,
+					'Use `@if` instead of `&&` to conditionally render JSX in a template. `expr && <…>` renders falsy numbers such as `0` or `NaN` as text, while `@if` renders nothing when the condition is falsy.',
+					[logicalJsxSuggestion(child, expression, source)],
+				);
+			}
+		}
+	}
 	function suppression(name, node) {
 		if (SUPPRESSION_PROPS.has(name))
 			add(
@@ -359,6 +398,8 @@ export function createStrongTemplatePolicy({
 				if (iterable?.type === 'Identifier') iteratedNames.add(iterable);
 				collectRowElements(node.body, iterable);
 			}
+		} else if (node.type === 'JSXElement' || node.type === 'JSXFragment') {
+			checkLogicalJSXChildren(node);
 		} else if (node.type === 'JSXOpeningElement') {
 			let root = node.name;
 			let member = null;
@@ -408,7 +449,8 @@ export function createStrongTemplatePolicy({
 						id,
 						`Every row of this \`@for\` renders the ID \`${value}\`, so a label, ARIA attribute, or link that points at it finds only the first row. Call \`const id = useId();\` in the row, or derive the ID from the row's key, and use the same value in the attributes that refer to it.`,
 					);
-			for (const { code, node, message } of pending) report(code, node, message);
+			for (const { code, node, message, suggestions } of pending)
+				report(code, node, message, suggestions);
 		},
 	};
 }

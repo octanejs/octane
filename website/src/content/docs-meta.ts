@@ -583,6 +583,11 @@ export const docsMeta: DocMeta[] = [
 				level: 3,
 			},
 			{ id: 'recipe-trusted-html', title: 'Render trusted HTML', level: 3 },
+			{
+				id: 'recipe-logical-jsx',
+				title: 'Conditionally render template markup with @if',
+				level: 3,
+			},
 			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
 			{ id: 'diagnostics-effects', title: 'Effects, state, and dependencies', level: 3 },
 			{

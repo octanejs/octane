@@ -126,12 +126,12 @@ export const ComboboxPositioner = function ComboboxPositioner(
 
 	return (
 		<ComboboxPositionerContext value={positioning}>
-			{mounted && modal && (
+			@if (mounted && modal) {
 				<InternalBackdrop
 					inert={inertValue(!open)}
 					cutout={inputGroupElement ?? inputElement ?? triggerElement}
 				/>
-			)}
+			}
 			{element}
 		</ComboboxPositionerContext>
 	);

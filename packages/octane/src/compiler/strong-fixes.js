@@ -637,3 +637,91 @@ export function readsLayout(callback) {
 	};
 	return visit(body);
 }
+
+const DIRECT_TEMPLATE_OUTPUT_TYPES = new Set([
+	'JSXElement',
+	'JSXFragment',
+	'JSXCodeBlock',
+	'JSXIfExpression',
+	'JSXForExpression',
+	'JSXSwitchExpression',
+	'JSXTryExpression',
+]);
+
+function needsAndParens(node) {
+	const value = unwrap(node);
+	return (
+		(value?.type === 'LogicalExpression' && value.operator !== '&&') ||
+		value?.type === 'ConditionalExpression' ||
+		value?.type === 'AssignmentExpression' ||
+		value?.type === 'SequenceExpression'
+	);
+}
+
+/**
+ * Suggestion and deterministic source edit rewriting `{a && <X />}` (including
+ * parenthesized JSX and `&&` chains) to `@if (a) { <X /> }`.
+ *
+ * @param {any} container the enclosing `JSXExpressionContainer`
+ * @param {any} expression the unwrapped `LogicalExpression` (`&&`)
+ * @param {string} source
+ */
+export function logicalJsxSuggestion(container, expression, source) {
+	const conditions = [];
+	const gaps = [];
+	let current = expression;
+	while (current?.type === 'LogicalExpression' && current.operator === '&&') {
+		conditions.push(current.left);
+		const nextRight = unwrap(current.right);
+		if (nextRight?.type === 'LogicalExpression' && nextRight.operator === '&&') {
+			gaps.push([current.left.end, nextRight.start]);
+			gaps.push([nextRight.end, current.right.end]);
+			current = nextRight;
+		} else {
+			gaps.push([current.left.end, nextRight?.start ?? current.right.start]);
+			gaps.push([nextRight?.end ?? current.right.end, container.end]);
+			current = nextRight;
+			break;
+		}
+	}
+	const conditionText =
+		conditions.length === 1
+			? source.slice(conditions[0].start, conditions[0].end).trim()
+			: conditions
+					.map((cond) => {
+						const text = source.slice(cond.start, cond.end).trim();
+						return needsAndParens(cond) && !(text.startsWith('(') && text.endsWith(')'))
+							? `(${text})`
+							: text;
+					})
+					.join(' && ');
+	const suggestion = {
+		message: `Replace with \`@if (${conditionText}) { … }\`. Falsy numbers such as \`0\` will render nothing instead of \`"0"\`.`,
+	};
+	if (
+		!current ||
+		!DIRECT_TEMPLATE_OUTPUT_TYPES.has(current.type) ||
+		typeof container?.start !== 'number' ||
+		typeof container?.end !== 'number' ||
+		typeof current.start !== 'number' ||
+		typeof current.end !== 'number'
+	) {
+		return suggestion;
+	}
+	gaps.unshift([container.start, conditions[0].start]);
+	for (const [start, end] of gaps) {
+		if (typeof start !== 'number' || typeof end !== 'number' || end < start) return suggestion;
+		if (/\/[/*]/.test(source.slice(start, end))) return suggestion;
+	}
+	const bodyText = source.slice(current.start, current.end);
+	return {
+		...suggestion,
+		edits: [
+			{
+				start: container.start,
+				end: container.end,
+				text: `@if (${conditionText}) { ${bodyText} }`,
+			},
+		],
+	};
+}
