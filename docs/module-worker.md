@@ -29,7 +29,8 @@ export function Total(props: { rows: number[] }) @{
 
 - **Calls.** Each export is called as `(...args) => Promise<result>`, even when
   it is synchronous, and a generator returns an async iterator
-  ([streaming](#streaming-results)). One worker, at `/_octane/worker.js`, serves
+  ([streaming](#streaming-results)). One worker, at `_octane/worker.js` under
+  the app's base path (Vite's `base`, Rspack's `output.publicPath`), serves
   every block on the page, so calls run one at a time, unless the export is
   [pooled](#running-calls-in-parallel). Editors and `octane-tsc` type each
   import that way; `WorkerFunction` from `octane/worker` names the type.
@@ -187,5 +188,5 @@ Where those costs are acceptable, send the headers:
 - **Rsbuild and Rspack.** Set `server.headers` in the Rsbuild config, or
   `devServer.headers` in the Rspack config.
 - **Production.** Send them from your server or host for the page and for
-  `/_octane/worker.js`. A worker served without the embedder policy fails to
+  `_octane/worker.js` under its base path. A worker served without the embedder policy fails to
   start in an isolated page, and its calls reject.

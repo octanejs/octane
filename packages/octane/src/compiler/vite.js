@@ -984,19 +984,27 @@ export function octane(options = {}) {
 		preload.resolveDependencies = (file, deps, hook) =>
 			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
 	};
-	/** The environments whose build has emitted the `module worker` host. */
-	const workerHostEnvironments = new Set();
-	/** `x.tsrx?octane-worker-url`: where the worker imports the file's `module worker` block from. */
+	/** Each environment's reference to the `module worker` host its build emitted. */
+	const workerHosts = new Map();
+	/**
+	 * `x.tsrx?octane-worker-url`: where the worker imports the file's `module
+	 * worker` block from. It also tells the page where the host is served,
+	 * which `base` moves.
+	 */
 	const workerUrlModule = (context, file) => {
+		const setHost = (url) =>
+			"import { __setWorkerHost } from 'octane/internal/worker-rpc';\n" +
+			`__setWorkerHost(${url});\n`;
 		if (resolvedConfig.command === 'build') {
 			exemptWorkerChunks(context);
-			if (!workerHostEnvironments.has(context.environment)) {
-				workerHostEnvironments.add(context.environment);
-				context.emitFile({
+			let host = workerHosts.get(context.environment);
+			if (host === undefined) {
+				host = context.emitFile({
 					type: 'chunk',
 					id: WORKER_HOST_ID,
 					fileName: WORKER_HOST_PATH.slice(1),
 				});
+				workerHosts.set(context.environment, host);
 			}
 			const chunk = context.emitFile({
 				type: 'chunk',
@@ -1004,7 +1012,10 @@ export function octane(options = {}) {
 				name: `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker`,
 				preserveSignature: 'strict',
 			});
-			return `export default import.meta.ROLLUP_FILE_URL_${chunk};\n`;
+			return (
+				setHost(`import.meta.ROLLUP_FILE_URL_${host}`) +
+				`export default import.meta.ROLLUP_FILE_URL_${chunk};\n`
+			);
 		}
 		workerBlocksServed = true;
 		// `&import` makes Vite's dev server transform a `.tsrx` request as JavaScript.
@@ -1014,6 +1025,7 @@ export function octane(options = {}) {
 			: `@fs/${file.replaceAll('\\', '/').replace(/^\/+/, '')}`;
 		const url = `${resolvedConfig.base}${path}?octane-worker-chunk&import`;
 		return (
+			setHost(JSON.stringify(resolvedConfig.base + WORKER_HOST_PATH.slice(1))) +
 			"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
 			`export default ${JSON.stringify(url)};\n` +
 			"import.meta.hot?.on('octane:worker-change', __restartWorker);\n"
@@ -1455,8 +1467,12 @@ export function octane(options = {}) {
 				server.watcher.on('add', refresh);
 				server.watcher.on('unlink', refresh);
 			}
-			// Workers keep fixed paths, which import their real entries.
-			const workers = new Map([[WORKER_HOST_PATH, `/@id/__x00__${WORKER_HOST_ID.slice(1)}`]]);
+			// Workers keep fixed paths, which import their real entries. This middleware
+			// runs before Vite strips `base`, so the module worker's paths carry it.
+			const { base } = server.config;
+			const workers = new Map([
+				[base + WORKER_HOST_PATH.slice(1), `${base}@id/__x00__${WORKER_HOST_ID.slice(1)}`],
+			]);
 			const entry = dataWorkerEntry();
 			if (entry !== null) {
 				workers.set(
@@ -1562,7 +1578,7 @@ export function octane(options = {}) {
 				exemptWorkerChunks(this);
 				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
 			}
-			workerHostEnvironments.delete(this.environment);
+			workerHosts.delete(this.environment);
 			if (this.environment === undefined) {
 				cssModuleProofStates.clear();
 				proofWaitGraphs.clear();
@@ -1638,7 +1654,7 @@ export function octane(options = {}) {
 				chunk.dynamicImports.forEach(add);
 			};
 			if (dataWorkerEntry() !== null) add(DATA_WORKER_PATH.slice(1));
-			if (workerHostEnvironments.has(this.environment)) {
+			if (workerHosts.has(this.environment)) {
 				add(WORKER_HOST_PATH.slice(1));
 				for (const chunk of Object.values(bundle)) {
 					if (
