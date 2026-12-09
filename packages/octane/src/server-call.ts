@@ -30,7 +30,7 @@ export interface ServerCallContextSource {
 	getStore(): ServerCallHost | undefined;
 }
 
-type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unknown]
+type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unknown?]
 	? [...Input, options?: ServerCallOptions]
 	: never;
 

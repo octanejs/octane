@@ -2639,11 +2639,14 @@ export function App() @{
 	export const persist = alias;
 	export function ordinary(value: string, options: { count: number }) { return value + options.count; }
 	export function local(context: ${contextType}) { return save('inside', context); }
+	export async function optional(value: string, context?: ${contextType}) { return value + (context ? '' : '!'); }
 }
-import { persist as save, ordinary, local } from 'server';
+import { persist as save, ordinary, local, optional } from 'server';
 export const pending: Promise<string> = save('draft');
 export const cancellable: Promise<string> = save('draft', { signal: new AbortController().signal });
 export const localResult: Promise<string> = local();
+export const optionalResult: Promise<string> = optional('draft');
+export const optionalCancellable: Promise<string> = optional('draft', { signal: new AbortController().signal });
 export const ordinaryResult: string = ordinary('draft', { count: 1 });
 `;
 			const root = mkdtempSync(join(tmpdir(), 'octane-volar-server-context-'));
