@@ -583,6 +583,11 @@ export const docsMeta: DocMeta[] = [
 				level: 3,
 			},
 			{ id: 'recipe-trusted-html', title: 'Render trusted HTML', level: 3 },
+			{
+				id: 'recipe-derived-write',
+				title: 'Compute derived values without writing inside derived$',
+				level: 3,
+			},
 			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
 			{ id: 'diagnostics-effects', title: 'Effects, state, and dependencies', level: 3 },
 			{
