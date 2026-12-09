@@ -9313,6 +9313,32 @@ export function Save() {
 		expect(new Set(packages.map(({ to }) => to))).toEqual(new Set(['@octanejs/aria']));
 	});
 
+	it('keeps a React Aria module import and says to import from the package', async () => {
+		const root = project({
+			'package.json': JSON.stringify({
+				name: 'app',
+				dependencies: { 'react-aria-components': '^1.20.0' },
+			}),
+			'src/Save.tsx': `
+import { Button } from 'react-aria-components/Button';
+export function Save() {
+	return <Button>Save</Button>;
+}
+`,
+		});
+		const { files } = await runCodemod([root], { write: false });
+		const file = files.find((entry) => entry.file === 'src/Save.tsx');
+		expect(file?.code).toContain("import { Button } from 'react-aria-components/Button';");
+		expect(file?.notes).toContainEqual(
+			expect.objectContaining({
+				rule: 'bindings',
+				severity: 'error',
+				message:
+					'`@octanejs/aria/components` has no `/Button` module. Import these names from `react-aria-components` if it exports them there.',
+			}),
+		);
+	});
+
 	it.each(['new', 'declared'])(
 		'maps standalone Floating UI positioning for a %s binding',
 		async (state) => {
