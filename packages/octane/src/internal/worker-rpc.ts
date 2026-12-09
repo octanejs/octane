@@ -1,8 +1,14 @@
+import { parse } from 'devalue';
+import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
 import { WORKER_HOST_PATH } from '../worker-path.js';
 import { RESOLVED, THREW, namedCloneError, transfersOf } from '../worker-protocol.js';
 
 export { serveWorkerCalls } from '../worker-host.js';
+
+// Server rendering seeds a worker function's result as devalue text
+// (internal/server.ts), which hydration hands back instead of calling it.
+installSeedDecoder(parse);
 
 // One host worker serves every `module worker` block on the page. It starts on
 // the page's first call, and imports a block's code on that block's first call.

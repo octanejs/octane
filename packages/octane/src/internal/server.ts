@@ -2,6 +2,8 @@
  * Private server-side compiler/runtime ABI. Its import graph must remain
  * independent of the browser renderer and its DOM-specific feature tables.
  */
+import { stringify } from 'devalue';
+import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
 import type { WorkerCallOptions } from '../worker.js';
 import { namedCloneError, transfersOf } from '../worker-protocol.js';
 
@@ -24,8 +26,10 @@ export function __reportListenerError(error: unknown): never {
  * the contract of a call from the browser, so the HTML shows what the browser
  * would compute. The arguments and the result are structured clones that move
  * the buffers `transfer` marks, and the result is a promise even when the
- * export is synchronous. `name` is the export's, and `context` the position of
- * its `WorkerCallContext`, as in `__workerCall`.
+ * export is synchronous. `use()` seeds the result as devalue text, so hydration
+ * gets the same Map, Date or BigInt back without calling the worker. `name` is
+ * the export's, and `context` the position of its `WorkerCallContext`, as in
+ * `__workerCall`.
  */
 export function __workerFunction(fn: (...args: unknown[]) => unknown, name: string, context = -1) {
 	const copy = <T>(value: T, transfer: Transferable[]): T => {
@@ -35,7 +39,16 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 			throw namedCloneError(error, name);
 		}
 	};
-	return async (...args: unknown[]): Promise<unknown> => {
+	const encode = (value: unknown): string => {
+		try {
+			return stringify(value);
+		} catch (error) {
+			throw new TypeError(
+				`Worker function \`${name}\` returned a value server rendering cannot seed for hydration: ${(error as Error).message}`,
+			);
+		}
+	};
+	const call = async (args: unknown[]): Promise<unknown> => {
 		let signal: AbortSignal | undefined;
 		if (context !== -1) {
 			signal = (args[context] as WorkerCallOptions | undefined)?.signal;
@@ -47,4 +60,5 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 		const value = await fn(...args);
 		return copy(value, transfersOf([value]));
 	};
+	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });
 }

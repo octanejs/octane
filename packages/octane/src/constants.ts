@@ -76,7 +76,8 @@ export const UNDEFINED_SENTINEL_KEY = '__octane_new_undefined__';
 /**
  * Prefix for collision-free scalar escapes inside SSR Suspense seed JSON.
  * `undefined` is encoded as `${prefix}u`; user strings beginning with the
- * prefix are encoded as `${prefix}s${value}` before JSON serialization.
+ * prefix are encoded as `${prefix}s${value}` before JSON serialization. A seed
+ * its thenable encoded as text, because JSON cannot carry it, is `${prefix}c${text}`.
  */
 export const SUSPENSE_SEED_WIRE_PREFIX = '\0octane:ssr-seed:';
 

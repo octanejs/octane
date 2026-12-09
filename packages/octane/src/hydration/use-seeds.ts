@@ -8,6 +8,17 @@
 // themselves stay with hydration: every use(thenable), and every thenable a
 // component renders as a child, consumes them (HydrationCapability.useSeed).
 
+/**
+ * Reads back a seed that server rendering encoded as text because JSON cannot
+ * carry its value: a worker function's structured clone. The worker runtime
+ * installs it, so an app without `module worker` blocks folds every read away.
+ */
+export let SEED_DECODER: ((text: string) => unknown) | null = null;
+
+export function installSeedDecoder(decoder: (text: string) => unknown): void {
+	SEED_DECODER = decoder;
+}
+
 /** A site call's seed position, and its factory, which runs at most once. */
 export interface SeedFactory {
 	index: number;
