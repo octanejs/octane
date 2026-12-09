@@ -136,6 +136,19 @@ export function Example({ title, show }: { title: string; show: boolean }) {
 	}
 });
 
+it.each([
+	['a middle operand of a fallback chain', 'alt || children || <b />'],
+	['a ternary result that is tested', '(alt ? children : null) ?? <b />'],
+	['typeof with !==', "typeof children !== 'function' ? children : null"],
+	['typeof on the right', "'function' === typeof children ? null : children"],
+	['a parenthesized typeof', "(typeof children) === 'function' ? null : children"],
+])('marks a component that reads children as %s', (_label, read) => {
+	const source = `import type { ReactNode } from 'react';
+function Box({ children, alt }: { children?: ReactNode; alt?: boolean }) { return <div>{${read}}</div>; }
+export function App() { return <Box>x</Box>; }`;
+	expect(transformModule(source, 'box.tsx').code).toContain('descriptorChildren(');
+});
+
 it('leaves components that only render or pass on their children', () => {
 	const source = `import { useMemo, type ReactNode } from 'react';
 function Card({ children }: { children?: ReactNode }) { return <div>{children}</div>; }

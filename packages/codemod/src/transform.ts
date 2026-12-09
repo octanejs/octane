@@ -843,6 +843,14 @@ const SIGNAL_MODULES = new Set([
 	'octane/signals/server',
 ]);
 
+function isLogicalOperator(op: ts.SyntaxKind) {
+	return (
+		op === ts.SyntaxKind.AmpersandAmpersandToken ||
+		op === ts.SyntaxKind.BarBarToken ||
+		op === ts.SyntaxKind.QuestionQuestionToken
+	);
+}
+
 function isComponentName(name: string) {
 	return /^[A-Z]/.test(name);
 }
@@ -2777,30 +2785,30 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 				ts.isPropertySignature(parent))
 		)
 			return false;
+		let operand: ts.Node = node;
+		while (ts.isParenthesizedExpression(operand.parent)) operand = operand.parent;
+		if (ts.isTypeOfExpression(operand.parent)) return !this.isRenderPropCheck(operand.parent);
+		// Follow the value through `&&`, `||`, `??` and `?:` results: in
+		// `a || children || fallback`, the outer `||` tests `children`.
 		let top: ts.Node = node;
-		while (isWrapper(top.parent)) top = top.parent;
-		const user = top.parent;
-		if (ts.isTypeOfExpression(user)) {
-			let test: ts.Node = user;
-			while (isWrapper(test.parent)) test = test.parent;
-			const compare = test.parent;
-			return !(
-				ts.isBinaryExpression(compare) &&
-				/^[!=]==?$/.test(compare.operatorToken.getText(this.sf)) &&
-				[compare.left, compare.right].some(
-					(side) => ts.isStringLiteralLike(side) && side.text === 'function',
-				)
-			);
+		for (;;) {
+			const outer = top.parent;
+			if (
+				isWrapper(outer) ||
+				(ts.isBinaryExpression(outer) &&
+					isLogicalOperator(outer.operatorToken.kind) &&
+					outer.right === top) ||
+				(ts.isConditionalExpression(outer) && outer.condition !== top)
+			)
+				top = outer;
+			else break;
 		}
-		if (ts.isPrefixUnaryExpression(user) || ts.isTemplateSpan(user)) return true;
+		const user = top.parent;
+		if (ts.isTypeOfExpression(user) || ts.isPrefixUnaryExpression(user) || ts.isTemplateSpan(user))
+			return true;
 		if (ts.isBinaryExpression(user)) {
 			const op = user.operatorToken.kind;
-			if (
-				op === ts.SyntaxKind.AmpersandAmpersandToken ||
-				op === ts.SyntaxKind.BarBarToken ||
-				op === ts.SyntaxKind.QuestionQuestionToken
-			)
-				return user.left === top;
+			if (isLogicalOperator(op)) return user.left === top;
 			return (
 				op !== ts.SyntaxKind.CommaToken &&
 				!(op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment)
@@ -2817,6 +2825,19 @@ function ${this.nativeRefStoreFactory}<T>(initial: T) {
 		)
 			return user.expression === top;
 		return ts.isForStatement(user) && user.condition === top;
+	}
+
+	/** `typeof children === 'function'` in the one form `rewriteRenderProp` guards. */
+	isRenderPropCheck(check: ts.TypeOfExpression) {
+		const compare = check.parent;
+		return (
+			ts.isBinaryExpression(compare) &&
+			compare.left === check &&
+			(compare.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+				compare.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) &&
+			ts.isStringLiteral(compare.right) &&
+			compare.right.text === 'function'
+		);
 	}
 
 	/** The declaration holding a component, including memo/forwardRef wrappers. */
