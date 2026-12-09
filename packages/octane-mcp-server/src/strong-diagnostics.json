@@ -199,6 +199,15 @@
       "url": "https://octanejs.dev/docs/strong-mode#octane-strong-write-only-state"
     },
     {
+      "code": "OCTANE_STRONG_DERIVED_WRITE",
+      "section": "state",
+      "severity": "error",
+      "detects": "A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.",
+      "replacement": "Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.",
+      "primitives": ["derived$", "action$"],
+      "url": "https://octanejs.dev/docs/strong-mode#octane-strong-derived-write"
+    },
+    {
       "code": "OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT",
       "section": "state",
       "severity": "error",
@@ -738,6 +747,16 @@
       "before": "\"use strong\";\nexport function Panel({ Child }: { Child: () => any }) @{\n\tlet content: any;\n\ttry {\n\t\tcontent = <Child />;\n\t} catch {\n\t\tcontent = <p>Failed</p>;\n\t}\n\t<div>{content}</div>\n}\n",
       "after": "\"use strong\";\nexport function Panel({ Child }: { Child: () => any }) @{\n\t<div>\n\t\t@try {\n\t\t\t<Child />\n\t\t} @catch {\n\t\t\t<p>Failed</p>\n\t\t}\n\t</div>\n}\n",
       "note": "Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`."
+    },
+    {
+      "id": "derived-write",
+      "title": "Compute derived values without writing inside derived$",
+      "react": "const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });",
+      "strong": "const doubled$ = derived$(() => count$.get() * 2);",
+      "codes": ["OCTANE_STRONG_DERIVED_WRITE"],
+      "before": "\"use strong\";\nimport { derived$, signal$ } from 'octane/signals';\n\nconst count$ = signal$(0);\nconst last$ = signal$(0);\nexport const doubled$ = derived$(() => {\n\tconst next = count$.get() * 2;\n\tlast$.set(next);\n\treturn next;\n});\n",
+      "after": "\"use strong\";\nimport { derived$, signal$ } from 'octane/signals';\n\nconst count$ = signal$(0);\nexport const doubled$ = derived$(() => count$.get() * 2);\n",
+      "note": "Writing a signal inside `derived$` throws `SignalWriteError` (error 152) at runtime, and mutating component state or the DOM turns a pure derivation into a side effect. Return the derived value and move writes to an `action$`, event handler, or effect."
     },
     {
       "id": "logical-jsx",

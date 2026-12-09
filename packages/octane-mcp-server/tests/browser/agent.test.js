@@ -55,8 +55,21 @@ describe('the agent driver', () => {
 		if (chromiumMissing) context.skip();
 		const app = await openApp({ url });
 		try {
-			expect(await app.tree()).toContain('button "Add one"');
-			expect(await app.tree()).toContain('count 0');
+			const initialTree = await app.tree();
+			expect(initialTree).toContain('button "Add one"');
+			expect(initialTree).toContain('count 0');
+			expect(initialTree).toContain('sources:');
+			expect(initialTree).toContain('main.tsrx:');
+
+			const sources = await app.sources();
+			expect(
+				sources.some((entry) => entry.testId === 'add' && entry.file.endsWith('main.tsrx')),
+			).toBe(true);
+
+			// Baseline perf after initial mount.
+			const initialPerf = await app.perf();
+			expect(initialPerf.totalRenders).toBeGreaterThan(0);
+			expect(initialPerf.renders.some((entry) => entry.component === 'App')).toBe(true);
 
 			// The click commits, but its effect waits for a frame the clock holds,
 			// however much real time passes.
@@ -65,6 +78,16 @@ describe('the agent driver', () => {
 			let tree = await app.tree();
 			expect(tree).toContain('count 1');
 			expect(tree).toContain('seen 0');
+			expect(tree).toContain('score 6');
+
+			const afterTapPerf = await app.perf();
+			expect(afterTapPerf.totalRenders).toBeGreaterThan(0);
+			expect(afterTapPerf.domMutations.total).toBeGreaterThan(0);
+
+			// No work between calls means zero deltas.
+			const idlePerf = await app.perf();
+			expect(idlePerf.totalRenders).toBe(0);
+			expect(idlePerf.domMutations.total).toBe(0);
 
 			await app.clock({ frame: true });
 			expect(await app.tree()).toContain('seen 1');
@@ -74,19 +97,59 @@ describe('the agent driver', () => {
 			expect(tree).toContain('hello Ada');
 
 			const state = await app.state();
-			expect(state).toEqual([
+			expect(state.components).toEqual([
 				{
 					name: 'App',
 					state: [1, 1, 'Ada'],
 					children: [{ name: 'Greeting', state: ['hello'], children: [] }],
 				},
 			]);
+			expect(state.signals).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						key: 'fixture:score',
+						kind: 'signal$',
+						status: 'ready',
+						value: 3,
+					}),
+					expect.objectContaining({
+						key: 'fixture:doubled',
+						kind: 'derived$',
+						status: 'ready',
+						value: 6,
+					}),
+				]),
+			);
+
+			expect(await app.hydration()).toEqual([]);
 
 			expect(app.logs()).toContain('info: fixture booted');
 			expect(app.logs()).toEqual([]);
 
 			const png = Buffer.from(await app.screenshot());
 			expect(png.subarray(1, 4).toString()).toBe('PNG');
+		} finally {
+			await app.close();
+		}
+	}, 60_000);
+
+	it('reports structured hydration mismatches via app.hydration()', async (context) => {
+		if (chromiumMissing) context.skip();
+		const app = await openApp({ url: `${url}?mismatch=1` });
+		try {
+			const mismatches = await app.hydration();
+			expect(mismatches.length).toBeGreaterThan(0);
+			expect(mismatches[0]).toEqual(
+				expect.objectContaining({
+					kind: 'structural',
+					expected: '<p>',
+					actual: '<span>',
+				}),
+			);
+			expect(mismatches[0].source).toContain('main.tsrx');
+			// Subsequent call without `all` returns only new mismatches.
+			expect(await app.hydration()).toEqual([]);
+			expect((await app.hydration({ all: true })).length).toBe(mismatches.length);
 		} finally {
 			await app.close();
 		}

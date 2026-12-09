@@ -586,17 +586,21 @@ describe('agent driver tools', () => {
 			expect(names.sort()).toEqual([
 				'octane_app_clock',
 				'octane_app_close',
+				'octane_app_hydration',
 				'octane_app_logs',
 				'octane_app_open',
+				'octane_app_perf',
 				'octane_app_screenshot',
 				'octane_app_state',
 				'octane_app_tap',
 				'octane_app_tree',
 				'octane_app_type',
 			]);
-			const result = await client.callTool({ name: 'octane_app_tree', arguments: {} });
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain('octane_app_open');
+			for (const name of ['octane_app_tree', 'octane_app_perf', 'octane_app_hydration']) {
+				const result = await client.callTool({ name, arguments: {} });
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain('octane_app_open');
+			}
 		} finally {
 			await close();
 		}

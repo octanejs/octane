@@ -260,6 +260,16 @@ export const STRONG_DIAGNOSTICS = [
 		primitives: ['useSyncExternalStore'],
 	},
 	{
+		code: 'OCTANE_STRONG_DERIVED_WRITE',
+		section: 'state',
+		severity: 'error',
+		detects:
+			'A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.',
+		replacement:
+			'Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.',
+		primitives: ['derived$', 'action$'],
+	},
+	{
 		code: 'OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT',
 		section: 'state',
 		severity: 'error',
@@ -1125,6 +1135,30 @@ export function Counter() @{
 }
 `,
 		note: 'Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.',
+	},
+	{
+		id: 'derived-write',
+		title: 'Compute derived values without writing inside derived$',
+		react:
+			'const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });',
+		strong: 'const doubled$ = derived$(() => count$.get() * 2);',
+		codes: ['OCTANE_STRONG_DERIVED_WRITE'],
+		before: `import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+const last$ = signal$(0);
+export const doubled$ = derived$(() => {
+	const next = count$.get() * 2;
+	last$.set(next);
+	return next;
+});
+`,
+		after: `import { derived$, signal$ } from 'octane/signals';
+
+const count$ = signal$(0);
+export const doubled$ = derived$(() => count$.get() * 2);
+`,
+		note: 'Writing a signal inside `derived$` throws `SignalWriteError` (error 152) at runtime, and mutating component state or the DOM turns a pure derivation into a side effect. Return the derived value and move writes to an `action$`, event handler, or effect.',
 	},
 	{
 		id: 'logical-jsx',

@@ -584,6 +584,11 @@ export const docsMeta: DocMeta[] = [
 			},
 			{ id: 'recipe-trusted-html', title: 'Render trusted HTML', level: 3 },
 			{
+				id: 'recipe-derived-write',
+				title: 'Compute derived values without writing inside derived$',
+				level: 3,
+			},
+			{
 				id: 'recipe-logical-jsx',
 				title: 'Conditionally render template markup with @if',
 				level: 3,

@@ -7949,6 +7949,12 @@
         "replacement": "Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-write-only-state"
       },
+      "OCTANE_STRONG_DERIVED_WRITE": {
+        "severity": "error",
+        "detects": "A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.",
+        "replacement": "Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.",
+        "url": "https://octanejs.dev/docs/strong-mode#octane-strong-derived-write"
+      },
       "OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT": {
         "severity": "error",
         "detects": "Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` provably allocates: an object or array literal, `.map()`, `.filter()`, or another array copy, `Object.keys()`-style results, a standard constructor, or a same-module function or local constant that does so.",
@@ -8338,6 +8344,13 @@
         "react": "try { return <Child />; } catch { return <p>Error</p>; }",
         "strong": "@try { <Child /> } @catch (error) { <p>Error</p> }",
         "codes": ["OCTANE_STRONG_TRY_JSX"]
+      },
+      {
+        "id": "derived-write",
+        "title": "Compute derived values without writing inside derived$",
+        "react": "const doubled$ = derived$(() => { other$.set(count$.get()); return count$.get() * 2; });",
+        "strong": "const doubled$ = derived$(() => count$.get() * 2);",
+        "codes": ["OCTANE_STRONG_DERIVED_WRITE"]
       },
       {
         "id": "logical-jsx",

@@ -17,6 +17,7 @@ import {
 	markSignalPublicScopeUsed,
 } from './signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
+import { __devtoolsSetSignalInspector, type DevtoolsSignalEntry } from '../devtools-hook.js';
 import { decodeSignalValue, snapshotSignalValue } from './encoding.js';
 import { ScopeDisposedError, SignalFrameError, SignalSerializationError } from './errors.js';
 import type { ScopeStreams } from './scope-streams.js';
@@ -96,6 +97,41 @@ import type {
 } from './types.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
+
+let profiledScopes: Set<WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRefs: WeakMap<ScopeImpl, WeakRef<ScopeImpl>> | undefined;
+let profiledScopeRegistry: FinalizationRegistry<WeakRef<ScopeImpl>> | undefined;
+
+function inspectDevtoolsSignals(): DevtoolsSignalEntry[] {
+	if (profiledScopes === undefined) return [];
+	const out: DevtoolsSignalEntry[] = [];
+	for (const ref of profiledScopes) {
+		const scope = ref.deref();
+		if (scope === undefined || scope.retired) {
+			profiledScopes.delete(ref);
+			profiledScopeRegistry?.unregister(ref);
+			if (scope !== undefined) profiledScopeRefs?.delete(scope);
+			continue;
+		}
+		for (const node of scope.nodes.values()) {
+			const state = getNodeState(node);
+			const isQuery = scope.resources?.has(node) === true;
+			const kind: DevtoolsSignalEntry['kind'] = isQuery
+				? 'query$'
+				: node.kind === 'signal'
+					? 'signal$'
+					: 'derived$';
+			const status = state?.snapshot.status ?? (node.valueOnly ? 'ready' : 'unevaluated');
+			const value = node.hasLast
+				? node.last
+				: state?.snapshot.status === 'ready'
+					? state.snapshot.value
+					: undefined;
+			out.push({ scopeKey: scope.scopeKey, key: node.key, kind, status, value });
+		}
+	}
+	return out;
+}
 
 interface DecodedSeedEntry {
 	readonly entry: SignalSeedEntry;
@@ -269,6 +305,22 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	) {
 		super(key, seedable, traceLimit);
 		this.seedEntries = seedEntries;
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			if (profiledScopes === undefined) {
+				profiledScopes = new Set();
+				profiledScopeRefs = new WeakMap();
+				if (typeof FinalizationRegistry === 'function') {
+					profiledScopeRegistry = new FinalizationRegistry((ref) => {
+						profiledScopes?.delete(ref);
+					});
+				}
+				__devtoolsSetSignalInspector(inspectDevtoolsSignals);
+			}
+			const ref = new WeakRef(this);
+			profiledScopes.add(ref);
+			profiledScopeRefs!.set(this, ref);
+			profiledScopeRegistry?.register(this, ref, ref);
+		}
 	}
 
 	// installPublicScope adds null keys (PlainCell) and the `equals` option,
@@ -305,6 +357,14 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	dispose(): void {
 		if (this.disposed) return;
 		assertWritable();
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+			const ref = profiledScopeRefs?.get(this);
+			if (ref !== undefined) {
+				profiledScopes?.delete(ref);
+				profiledScopeRefs?.delete(this);
+				profiledScopeRegistry?.unregister(ref);
+			}
+		}
 		signalBatch(() => {
 			this.stopEffectsAndRetire();
 			if (SIGNAL_STORED_STATE_USED || scopeAdoption || NATIVE_ADOPTION_ENABLED) {
