@@ -9,7 +9,9 @@ import {
 	callbackAnswer,
 	checkCallbackAnswer,
 	namedCloneError,
+	rethrown,
 	streamSteps,
+	thrown,
 	transfersOf,
 	type StepMethod,
 } from '../worker-protocol.js';
@@ -54,8 +56,9 @@ export function __workerFunction(
 			throw namedCloneError(error, name);
 		}
 	};
-	// `open` says whether the call still runs.
-	const prepare = (args: unknown[], open: () => boolean): unknown[] => {
+	// `open` says whether the call still runs, and `waited` whether its caller
+	// still waits on it: until then, an abort cancels its callbacks' answers.
+	const prepare = (args: unknown[], open: () => boolean, waited = open): unknown[] => {
 		let options: WorkerCallOptions | undefined;
 		if (context !== -1) {
 			options = args[context] as WorkerCallOptions | undefined;
@@ -74,9 +77,17 @@ export function __workerFunction(
 				if (!open())
 					throw new Error(`Worker function \`${name}\` called back the page after it returned.`);
 				const signal = options?.signal;
-				signal?.throwIfAborted();
-				const value = await callbackAnswer(signal, callback(...copy(values, transfersOf(values))));
-				checkCallbackAnswer(signal, value);
+				const input = copy(values, transfersOf(values));
+				let value: unknown;
+				try {
+					signal?.throwIfAborted();
+					value = await callbackAnswer(signal, callback(...input), waited);
+					checkCallbackAnswer(signal, value, waited);
+				} catch (error) {
+					// As in the browser, the export gets a copy of what the page threw.
+					const [state, reason] = thrown(error);
+					throw rethrown(state, copy(reason, []));
+				}
 				return copy(value, transfersOf([value]));
 			};
 		}
@@ -142,11 +153,30 @@ export function __workerFunction(
 	const encode = seedEncoder('Worker', name);
 	const call = async (args: unknown[]): Promise<unknown> => {
 		let open = true;
+		let settled = false;
+		// The caller waits a few microtasks longer than the export runs.
+		const waited = () => !settled;
+		const signal =
+			context === -1 ? undefined : (args[context] as WorkerCallOptions | undefined)?.signal;
+		// Arguments that cannot be copied fail the call before an abort can.
+		const prepared = prepare(args, () => open, waited);
+		// As in the browser, an abort rejects the call at once. The export runs on
+		// until it returns, its callbacks reject with the abort reason, and its
+		// result still moves the buffers it marks.
+		const running = (async () => {
+			try {
+				const value = await fn(...prepared);
+				return copy(value, transfersOf([value]));
+			} finally {
+				open = false;
+			}
+		})();
 		try {
-			const value = await fn(...prepare(args, () => open));
-			return copy(value, transfersOf([value]));
+			const value = await callbackAnswer(signal, running);
+			checkCallbackAnswer(signal, value);
+			return value;
 		} finally {
-			open = false;
+			settled = true;
 		}
 	};
 	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });

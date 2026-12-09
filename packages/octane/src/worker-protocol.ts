@@ -103,11 +103,25 @@ export function streamSteps(
 	};
 }
 
-/** Release a worker waiting on a page callback even if the page never answers. */
-export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown): unknown {
+/**
+ * `answer`, or the abort reason as soon as `signal` aborts while `open()`: a
+ * worker waiting on a page callback, or a server call on its export, need not
+ * wait for an answer the page no longer wants. Once the call has returned,
+ * aborting its signal no longer reaches the callbacks still answering.
+ */
+export function callbackAnswer(
+	signal: AbortSignal | undefined,
+	answer: unknown,
+	open: () => boolean = () => true,
+): unknown {
 	if (!signal) return answer;
 	return new Promise((resolve, reject) => {
-		const cancel = () => reject(signal.reason);
+		let cancelled = false;
+		const cancel = () => {
+			if (!open()) return;
+			cancelled = true;
+			reject(signal.reason);
+		};
 		// The callback can abort synchronously. Still handle a late rejection.
 		if (signal.aborted) cancel();
 		else signal.addEventListener('abort', cancel, { once: true });
@@ -115,7 +129,7 @@ export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown)
 			(value) => {
 				signal.removeEventListener('abort', cancel);
 				// The waiter may already have rejected without seeing this value.
-				if (signal.aborted) marked.delete(value as object);
+				if (cancelled) marked.delete(value as object);
 				resolve(value);
 			},
 			(error) => {
@@ -127,8 +141,12 @@ export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown)
 }
 
 /** Cancellation can also arrive between settling the waiter and sending its answer. */
-export function checkCallbackAnswer(signal: AbortSignal | undefined, value: unknown): void {
-	if (signal?.aborted) {
+export function checkCallbackAnswer(
+	signal: AbortSignal | undefined,
+	value: unknown,
+	open: () => boolean = () => true,
+): void {
+	if (signal?.aborted && open()) {
 		marked.delete(value as object);
 		throw signal.reason;
 	}
