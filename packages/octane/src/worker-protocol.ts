@@ -1,6 +1,8 @@
 // What both ends of a `module worker` call share. A call is
-// `[id, url, export, args, contextIndex, abortFlag, reportsProgress]`, an
-// abort is the call's id alone, and a reply is `[id, state, value]`. The abort
+// `[id, url, export, args, contextIndex, abortFlag, reportsProgress, generator]`,
+// a later step of a generator's call is `[id, method, value]` for the page's
+// `next`, `return` or `throw`, an abort is the call's id alone, and a reply is
+// `[id, state, value]`. The abort
 // flag is an `Int32Array` over shared memory that the page sets when it aborts,
 // sent only from a cross-origin isolated page. A bundle must load one copy of
 // this module on each thread, so the buffers `transfer` marks in a block's
@@ -14,6 +16,85 @@ export const THREW = 1;
 export const THREW_ERROR = 2;
 /** The call reported progress `value`, and is still running. */
 export const PROGRESS = 3;
+/** The generator's call yielded `value`, and waits for the page's next step. */
+export const YIELDED = 4;
+
+/** A step the page takes through a generator's call. */
+export type StepMethod = 'next' | 'return' | 'throw';
+
+/** What a call to a generator returns: an async iterator with all three methods. */
+export type Steps = Required<AsyncIterator<unknown, unknown, unknown>> &
+	AsyncIterable<unknown, unknown, unknown>;
+
+/**
+ * A generator's call as its caller sees it, which behaves as a generator does:
+ * nothing runs until the first `next()` calls `begin`, which starts the call
+ * and returns how to send each later step, and a step waits for the one before
+ * it. The call answers each step through `settle` or `fail`. A failure that
+ * comes while no step waits, such as an abort, reaches the next step instead.
+ * Once the call has ended, a late answer changes nothing and every later step
+ * settles here.
+ */
+export function streamSteps(
+	begin: (
+		settle: (value: unknown, done: boolean) => void,
+		fail: (reason: unknown) => void,
+	) => (method: StepMethod, value: unknown) => void,
+): Steps {
+	let send: ((method: StepMethod, value: unknown) => void) | undefined;
+	let started = false;
+	let running = false;
+	let waiting: [(result: IteratorResult<unknown>) => void, (reason: unknown) => void] | undefined;
+	let failure: { reason: unknown } | undefined;
+	let last: Promise<unknown> = Promise.resolve();
+	const settle = (value: unknown, done: boolean) => {
+		if (waiting === undefined) return;
+		const [resolve] = waiting;
+		waiting = undefined;
+		running = !done;
+		resolve({ value, done });
+	};
+	const fail = (reason: unknown) => {
+		if (waiting !== undefined) {
+			const [, reject] = waiting;
+			waiting = undefined;
+			reject(reason);
+		} else if (running) failure = { reason };
+		running = false;
+	};
+	const step = (method: StepMethod, value: unknown) => {
+		const result = last.then(
+			() =>
+				new Promise<IteratorResult<unknown>>((resolve, reject) => {
+					if (running) send!(method, value);
+					else if (!started && method === 'next') {
+						started = true;
+						send = begin(settle, fail);
+						running = true;
+					} else {
+						// The call has ended, or was stopped before it started.
+						started = true;
+						if (failure !== undefined && method !== 'return') reject(failure.reason);
+						else if (method === 'throw') reject(value);
+						else resolve({ value: method === 'return' ? value : undefined, done: true });
+						failure = undefined;
+						return;
+					}
+					waiting = [resolve, reject];
+				}),
+		);
+		last = result.catch(() => {});
+		return result;
+	};
+	return {
+		next: (value?: unknown) => step('next', value),
+		return: (value?: unknown) => step('return', value),
+		throw: (error?: unknown) => step('throw', error),
+		[Symbol.asyncIterator]() {
+			return this;
+		},
+	};
+}
 
 const marked = new WeakMap<object, Transferable[]>();
 

@@ -10,6 +10,7 @@ import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
 
 interface Api {
 	__workerCall: typeof import('../../../src/internal/worker-rpc.js').__workerCall;
+	__workerStream: typeof import('../../../src/internal/worker-rpc.js').__workerStream;
 	transfer: typeof import('../../../src/worker.js').transfer;
 	workers: Worker[];
 }
@@ -83,13 +84,13 @@ async function withPage(run: (page: Page) => Promise<void>, path = '/'): Promise
 		await page.addScriptTag({
 			type: 'module',
 			content:
-				"import { __workerCall } from '/packages/octane/src/internal/worker-rpc.ts';" +
+				"import { __workerCall, __workerStream } from '/packages/octane/src/internal/worker-rpc.ts';" +
 				"import { transfer } from '/packages/octane/src/worker.ts';" +
 				'const Base = Worker;' +
 				'globalThis.Worker = class extends Base {' +
 				'  constructor(...args) { super(...args); globalThis.workers.push(this); }' +
 				'};' +
-				'Object.assign(globalThis, { __workerCall, transfer, workers: [] });',
+				'Object.assign(globalThis, { __workerCall, __workerStream, transfer, workers: [] });',
 		});
 		await page.waitForFunction(() => 'transfer' in globalThis);
 		await run(page);
@@ -157,6 +158,53 @@ it('runs pooled calls started together on separate workers, and every other call
 			// Both workers were busy, so the third call waited on the first.
 			thirdOnFirst: true,
 			unpooledOnFirst: true,
+		});
+	});
+});
+
+it('runs a worker generator only as far as the page pulls it, and stops it when the page does', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall, __workerStream } = globalThis as unknown as Api;
+			const state = () => __workerCall(block, 'streamState', []);
+			const stream = __workerStream(block, 'naturals', [{}], 0);
+			const taken = [(await stream.next()).value, (await stream.next()).value];
+			// The generator waits at its yield rather than run ahead.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			const paused = await state();
+			await stream.return(undefined);
+			const returned = await state();
+			const controller = new AbortController();
+			const aborted = __workerStream(block, 'naturals', [{ signal: controller.signal }], 0);
+			await aborted.next();
+			controller.abort(new Error('stopped'));
+			const outcome = await aborted.next().then(
+				() => 'resolved',
+				(error: Error) => error.message,
+			);
+			// A yielded buffer that `transfer` marks moves to the page.
+			const chunks: unknown[] = [];
+			for await (const value of __workerStream(block, 'chunk', [8])) {
+				chunks.push(value instanceof ArrayBuffer ? `buffer ${value.byteLength}` : value);
+			}
+			const uncopied = await __workerStream(block, 'yieldFunction', [])
+				.next()
+				.then(
+					() => 'resolved',
+					(error: Error) => `${error.name}: ${error.message}`,
+				);
+			return { taken, paused, returned, outcome, afterAbort: await state(), chunks, uncopied };
+		}, block);
+		expect(result).toEqual({
+			taken: [1, 2],
+			paused: { produced: 2, stopped: 0 },
+			returned: { produced: 2, stopped: 1 },
+			outcome: 'stopped',
+			// The aborted generator ran its `finally` block too.
+			afterAbort: { produced: 1, stopped: 2 },
+			chunks: ['buffer 8', 0],
+			// A value that cannot be copied fails the step, naming the export.
+			uncopied: expect.stringMatching(/^DataCloneError: Worker function `yieldFunction`/),
 		});
 	});
 });

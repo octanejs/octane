@@ -2,7 +2,16 @@ import { parse } from 'devalue';
 import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
 import { WORKER_HOST_PATH } from '../worker-path.js';
-import { PROGRESS, RESOLVED, THREW, namedCloneError, transfersOf } from '../worker-protocol.js';
+import {
+	PROGRESS,
+	RESOLVED,
+	THREW,
+	YIELDED,
+	namedCloneError,
+	streamSteps,
+	transfersOf,
+	type Steps,
+} from '../worker-protocol.js';
 
 export { serveWorkerCalls } from '../worker-host.js';
 
@@ -65,8 +74,9 @@ function startHost(): Host {
 			call.onProgress?.(value as number);
 			return;
 		}
-		finish(id, call);
-		if (state === RESOLVED) call.resolve(value);
+		// A generator's call stays in flight between the values it yields.
+		if (state !== YIELDED) finish(id, call);
+		if (state === RESOLVED || state === YIELDED) call.resolve(value);
 		else call.reject(state === THREW ? value : Object.assign(new Error(), value));
 	});
 	// An error a block throws outside a call reaches the page as an ErrorEvent,
@@ -114,43 +124,94 @@ export function __workerCall(
 	pooled = false,
 ): Promise<unknown> {
 	return new Promise((resolve, reject) => {
-		let options: WorkerCallOptions | undefined;
-		if (context !== -1) {
-			options = args[context] as WorkerCallOptions | undefined;
-			args = args.slice(0, context);
-			options?.signal?.throwIfAborted();
-		}
-		const signal = options?.signal;
-		const onProgress = options?.onProgress;
-		// A cross-origin isolated page also sets a flag it shares with the call,
-		// which a loop in the worker that never awaits can poll.
-		const flag =
-			signal && globalThis.crossOriginIsolated
-				? new Int32Array(new SharedArrayBuffer(4))
-				: undefined;
-		const host = pickHost(pooled);
-		const id = nextId++;
-		try {
-			host.worker.postMessage(
-				[id, url, name, args, context, flag, onProgress !== undefined],
-				transfersOf(args),
-			);
-		} catch (error) {
-			throw namedCloneError(error, name);
-		}
-		host.busy++;
-		const call: Call = { name, host, resolve, reject, signal, onAbort: undefined, onProgress };
-		if (signal) {
-			// The call stays listed until the worker replies, since the worker runs
-			// it until it next awaits or polls `aborted`, but the page hears no more.
-			call.onAbort = () => {
-				if (flag) Atomics.store(flag, 0, 1);
-				host.worker.postMessage(id);
-				call.onProgress = undefined;
-				reject(signal.reason);
-			};
-			signal.addEventListener('abort', call.onAbort);
-		}
-		calls.set(id, call);
+		start(url, name, args, context, pooled, false, resolve, reject);
 	});
+}
+
+/**
+ * Compiler target for page calls to a `module worker` generator, as for
+ * `__workerCall`. The call returns an async iterator over the values the
+ * generator yields. As with a generator, nothing runs until the first `next()`,
+ * which sends the call, and each `next()` runs the worker's generator to its
+ * next `yield`. `return()` and `throw()` reach it too, so a `for await` loop
+ * that breaks runs the generator's `finally` blocks.
+ * @internal
+ */
+export function __workerStream(
+	url: string,
+	name: string,
+	args: unknown[],
+	context = -1,
+	pooled = false,
+): Steps {
+	return streamSteps((settle, fail) => {
+		// The call has ended once the generator returns.
+		const id = start(
+			url,
+			name,
+			args,
+			context,
+			pooled,
+			true,
+			(value) => settle(value, !calls.has(id)),
+			fail,
+		);
+		return (method, value) => {
+			try {
+				calls.get(id)!.host.worker.postMessage([id, method, value], transfersOf([value]));
+			} catch (error) {
+				throw namedCloneError(error, name);
+			}
+		};
+	});
+}
+
+/** Sends a call and tracks it until it settles through `resolve` or `reject`. */
+function start(
+	url: string,
+	name: string,
+	args: unknown[],
+	context: number,
+	pooled: boolean,
+	generator: boolean,
+	resolve: (value: unknown) => void,
+	reject: (reason: unknown) => void,
+): number {
+	let options: WorkerCallOptions | undefined;
+	if (context !== -1) {
+		options = args[context] as WorkerCallOptions | undefined;
+		args = args.slice(0, context);
+		options?.signal?.throwIfAborted();
+	}
+	const signal = options?.signal;
+	const onProgress = options?.onProgress;
+	// A cross-origin isolated page also sets a flag it shares with the call,
+	// which a loop in the worker that never awaits can poll.
+	const flag =
+		signal && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+	const host = pickHost(pooled);
+	const id = nextId++;
+	try {
+		host.worker.postMessage(
+			[id, url, name, args, context, flag, onProgress !== undefined, generator],
+			transfersOf(args),
+		);
+	} catch (error) {
+		throw namedCloneError(error, name);
+	}
+	host.busy++;
+	const call: Call = { name, host, resolve, reject, signal, onAbort: undefined, onProgress };
+	if (signal) {
+		// The call stays listed until the worker replies, since the worker runs
+		// it until it next awaits or polls `aborted`, but the page hears no more.
+		call.onAbort = () => {
+			if (flag) Atomics.store(flag, 0, 1);
+			host.worker.postMessage(id);
+			call.onProgress = undefined;
+			reject(signal.reason);
+		};
+		signal.addEventListener('abort', call.onAbort);
+	}
+	calls.set(id, call);
+	return id;
 }

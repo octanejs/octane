@@ -84,3 +84,32 @@ export async function copyAfter(ms: number) {
 	await new Promise((resolve) => setTimeout(resolve, ms));
 	return copy;
 }
+
+let produced = 0;
+let stopped = 0;
+
+/** 1, 2, 3, … until the page stops it. */
+export async function* naturals(_context: WorkerCallContext) {
+	try {
+		for (let n = 1; ; n++) {
+			produced = n;
+			yield n;
+		}
+	} finally {
+		stopped++;
+	}
+}
+
+export function streamState() {
+	return { produced, stopped };
+}
+
+export async function* chunk(size: number) {
+	const buffer = new ArrayBuffer(size);
+	yield transfer(buffer, [buffer]);
+	yield buffer.byteLength;
+}
+
+export async function* yieldFunction() {
+	yield () => {};
+}
