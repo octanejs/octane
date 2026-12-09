@@ -326,7 +326,11 @@ export const HYDRATE_QUERY_PARAM: 'octane-hydrate';
 export const INDEPENDENT_HYDRATION_MANIFEST_FILENAME: 'octane-independent-hydration.json';
 /** Where the build plugins emit an app's data worker; see `sharedOwner` in `octane/data`. */
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
-/** Where the build plugins emit the worker that runs `module worker` blocks. */
+/**
+ * Where the build plugins emit the worker that runs `module worker` blocks,
+ * under the app's base path. A `?octane-worker-url` module passes the URL it
+ * is served from to `__setWorkerHost` from `octane/internal/worker-rpc`.
+ */
 export { WORKER_HOST_PATH } from '../worker-path.js';
 
 /** A diagnostic from the octane/data contract check. */

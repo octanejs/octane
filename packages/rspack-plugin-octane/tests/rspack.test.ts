@@ -355,11 +355,13 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
 		// The page's call and the worker host each name the block; Rspack keeps the
 		// symlinked path when `resolve.symlinks` is off, and the names must agree.
-		// The page's call returns its message instead of posting it to a worker.
+		// The page's call returns its message instead of posting it to a worker,
+		// and the page records where it would start the host.
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
-			'exports.__workerCall = (url, name, args) => [1, url, name, args, -1];\n',
+			'exports.__setWorkerHost = (url) => (globalThis.host = url);\n' +
+				'exports.__workerCall = (url, name, args) => [1, url, name, args, -1];\n',
 		);
 		const manifest = join(root, 'node_modules/octane/package.json');
 		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
@@ -384,13 +386,15 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			entry: './src/page.js',
 			// The worker host imports Octane's own TypeScript source.
 			resolve: { symlinks: false, extensionAlias: { '.js': ['.ts', '.js'] } },
-			output: { path: outputPath, filename: 'page.js' },
+			// The host is served from the public path, as the page's chunks are.
+			output: { path: outputPath, filename: 'page.js', publicPath: '/app/' },
 			optimization: { minimize: false },
 			plugins: [new OctaneRspackPlugin({ parallel: false, hmr: false })],
 		});
 
-		const page: { double?: (value: number) => unknown } = {};
+		const page: { double?: (value: number) => unknown; host?: string } = {};
 		runInNewContext(readFileSync(join(outputPath, 'page.js'), 'utf8'), page);
+		expect(page.host).toBe('/app/_octane/worker.js');
 		let deliver!: (event: { data: unknown }) => void;
 		const replies: unknown[] = [];
 		runInNewContext(readFileSync(join(outputPath, '_octane/worker.js'), 'utf8'), {

@@ -6,6 +6,7 @@ import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
+import { WORKER_HOST_PATH } from '../src/worker-path.js';
 import { PROGRESS, RESOLVED } from '../src/worker-protocol.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 import {
@@ -181,7 +182,7 @@ class FakeWorker {
 	posted: unknown[] = [];
 	terminated = false;
 	listeners = new Map<string, (event: unknown) => void>();
-	constructor() {
+	constructor(public url: string) {
 		FakeWorker.started.push(this);
 	}
 	addEventListener(type: string, listener: (event: unknown) => void) {
@@ -750,6 +751,31 @@ describe('module worker', () => {
 			);
 		} finally {
 			workerRpc.__restartWorker();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('starts each worker at the URL the bundler serves the host from', async () => {
+		FakeWorker.started = [];
+		vi.stubGlobal('Worker', FakeWorker);
+		vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+		const settled = (name: string, pooled = false) =>
+			workerRpc.__workerCall('/App.worker.js', name, [], -1, pooled).catch(() => {});
+		try {
+			settled('first');
+			expect(FakeWorker.started.map((worker) => worker.url)).toEqual([WORKER_HOST_PATH]);
+			workerRpc.__restartWorker();
+			// An app under a base path: its `?octane-worker-url` modules name the host.
+			workerRpc.__setWorkerHost('/app/_octane/worker.js');
+			settled('second');
+			settled('third', true);
+			expect(FakeWorker.started.slice(1).map((worker) => worker.url)).toEqual([
+				'/app/_octane/worker.js',
+				'/app/_octane/worker.js',
+			]);
+		} finally {
+			workerRpc.__restartWorker();
+			workerRpc.__setWorkerHost(WORKER_HOST_PATH);
 			vi.unstubAllGlobals();
 		}
 	});

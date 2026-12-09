@@ -23,14 +23,16 @@ interface App {
 	close(): Promise<unknown>;
 }
 
+/** `base` is the path the app is served under, `/` unless given. */
 interface Bundler {
-	build(root: string, outDir: string): Promise<App>;
-	dev(root: string): Promise<App>;
+	build(root: string, outDir: string, base?: string): Promise<App>;
+	dev(root: string, base?: string): Promise<App>;
 }
 
-async function previewVite(root: string, outDir: string): Promise<App> {
+async function previewVite(root: string, outDir: string, base?: string): Promise<App> {
 	const server = await preview({
 		root,
+		base,
 		configFile: false,
 		logLevel: 'silent',
 		build: { outDir },
@@ -40,19 +42,21 @@ async function previewVite(root: string, outDir: string): Promise<App> {
 }
 
 const vite: Bundler = {
-	async build(root, outDir) {
+	async build(root, outDir, base) {
 		await build({
 			root,
+			base,
 			configFile: false,
 			logLevel: 'silent',
 			plugins: [octane({ hmr: false })],
 			build: { outDir, minify: false },
 		});
-		return previewVite(root, outDir);
+		return previewVite(root, outDir, base);
 	},
-	async dev(root) {
+	async dev(root, base) {
 		const server = await createServer({
 			root,
+			base,
 			configFile: false,
 			logLevel: 'silent',
 			plugins: [octane()],
@@ -118,7 +122,13 @@ async function buildSharingPlugin(root: string, outDir: string, wait: 'before' |
 // Rsbuild drives the Rspack plugin, and is a dependency of its own plugin's package.
 const RSBUILD_PLUGIN = '../../../../rsbuild-plugin-octane';
 const rsbuildPackage = createRequire(new URL(`${RSBUILD_PLUGIN}/package.json`, import.meta.url));
-async function createRsbuild(root: string, hmr: boolean, outDir = 'dist', headers = {}) {
+async function createRsbuild(
+	root: string,
+	hmr: boolean,
+	outDir = 'dist',
+	headers = {},
+	base = '/',
+) {
 	const { createRsbuild } = (await import(
 		pathToFileURL(rsbuildPackage.resolve('@rsbuild/core')).href
 	)) as typeof import('../../../../rsbuild-plugin-octane/node_modules/@rsbuild/core');
@@ -135,21 +145,21 @@ async function createRsbuild(root: string, hmr: boolean, outDir = 'dist', header
 			source: { entry: { index: './main.ts' } },
 			output: { distPath: { root: outDir }, minify: false },
 			dev: { lazyCompilation: false },
-			server: { host: '127.0.0.1', headers },
+			server: { host: '127.0.0.1', headers, base },
 		},
 	});
 }
 const rsbuild: Bundler = {
-	async build(root, outDir) {
-		const instance = await createRsbuild(root, false, outDir);
+	async build(root, outDir, base = '/') {
+		const instance = await createRsbuild(root, false, outDir, {}, base);
 		await instance.build();
 		const { port, server } = await instance.preview({ getPortSilently: true });
-		return { url: `http://127.0.0.1:${port}/`, close: () => server.close() };
+		return { url: `http://127.0.0.1:${port}${base}`, close: () => server.close() };
 	},
-	async dev(root) {
-		const instance = await createRsbuild(root, true);
+	async dev(root, base = '/') {
+		const instance = await createRsbuild(root, true, 'dist', {}, base);
 		const { port, server } = await instance.startDevServer({ getPortSilently: true });
-		return { url: `http://127.0.0.1:${port}/`, close: () => server.close() };
+		return { url: `http://127.0.0.1:${port}${base}`, close: () => server.close() };
 	},
 };
 
@@ -184,12 +194,12 @@ async function open(browser: Browser, url: string) {
 	return { page, workers, errors };
 }
 
-/** Run a production build's blocks, which one worker serves. */
-async function expectBuiltBlocks(browser: Browser, app: App) {
+/** Run an app's blocks, which one worker serves from under the app's `base`. */
+async function expectBlocks(browser: Browser, app: App, base = '/') {
 	try {
 		const { page, workers, errors } = await open(browser, app.url);
 		expect(await callAll(page)).toEqual(FIRST_CALLS);
-		expect(workers).toEqual([WORKER_HOST_PATH]);
+		expect(workers).toEqual([base + WORKER_HOST_PATH.slice(1)]);
 		expect(errors).toEqual([]);
 	} finally {
 		await app.close();
@@ -233,7 +243,14 @@ afterAll(() => browser?.close());
 describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 	it('runs a production build’s blocks in one worker', async () => {
 		const outDir = join(project.root, `dist-${bundlerName}`);
-		await expectBuiltBlocks(browser, await bundler.build(project.root, outDir));
+		await expectBlocks(browser, await bundler.build(project.root, outDir));
+	});
+
+	it('starts the worker under the path the app is served from', async () => {
+		const base = '/app/';
+		const outDir = join(project.root, `dist-${bundlerName}-base`);
+		await expectBlocks(browser, await bundler.build(project.root, outDir, base), base);
+		await expectBlocks(browser, await bundler.dev(project.root, base), base);
 	});
 
 	it('restarts the worker with new code on a hot update, keeping the page', async () => {
@@ -333,6 +350,6 @@ it.each(['before', 'after'] as const)(
 	'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
 	async (wait) => {
 		const outDir = join(project.root, `dist-vite-shared-${wait}`);
-		await expectBuiltBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
+		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
 	},
 );
