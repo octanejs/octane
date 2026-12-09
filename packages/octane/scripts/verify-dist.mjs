@@ -458,7 +458,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'warmMemo',
 		'withSlot',
 	],
-	'./worker': ['transfer'],
+	'./worker': ['pooled', 'transfer'],
 	'./static': ['prerender'],
 	'./testing': ['clampJsdomScrollTop', 'installTestClock'],
 	// Side effect only: installs the test clock for the agent driver.
