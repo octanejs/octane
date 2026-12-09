@@ -11,17 +11,35 @@ export { transfer } from './worker-protocol.js';
 
 /**
  * A worker function's optional final parameter. The page passes
- * `WorkerCallOptions` in its place. Aborting the page's signal rejects the call
- * at once and aborts `signal` in the worker, which a call sees only when it
- * awaits.
+ * `WorkerCallOptions` in its place.
  */
 export interface WorkerCallContext {
+	/**
+	 * Aborted when the page aborts its signal, which rejects the page's call at
+	 * once. The worker hears of it only when the call awaits.
+	 */
 	readonly signal: AbortSignal;
+	/**
+	 * Whether the page aborted the call, for a loop that never awaits to poll.
+	 * In a cross-origin isolated page it reads a flag the page shares with the
+	 * call, so it turns true at once. Elsewhere it is `signal.aborted`, which
+	 * changes only between awaits.
+	 */
+	readonly aborted: boolean;
+	/**
+	 * Reports progress to the page's `onProgress`. The page hears at most one
+	 * report every 16 ms, always the latest, and the last report before the
+	 * call returns. Without an `onProgress`, a report costs nothing. On the
+	 * server it does nothing, since hydration takes the result without calling
+	 * the worker.
+	 */
+	progress(value: number): void;
 }
 
 /** What the page passes in place of a worker function's `WorkerCallContext`. */
 export interface WorkerCallOptions {
 	signal?: AbortSignal;
+	onProgress?: (value: number) => void;
 }
 
 type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unknown?]

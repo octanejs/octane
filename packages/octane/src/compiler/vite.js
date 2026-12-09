@@ -911,12 +911,26 @@ function assertProfilingDefineAvailable(definitions, enabled) {
 	}
 }
 
+/** The headers that make a page cross-origin isolated (`crossOriginIsolation`). */
+const CROSS_ORIGIN_ISOLATION = {
+	'Cross-Origin-Opener-Policy': 'same-origin',
+	'Cross-Origin-Embedder-Policy': 'require-corp',
+};
+
 export function octane(options = {}) {
 	if (options.strong !== undefined && typeof options.strong !== 'boolean') {
 		throw new TypeError('octane/compiler/vite: `strong` must be a boolean when provided.');
 	}
 	if (options.data !== undefined && typeof options.data !== 'boolean') {
 		throw new TypeError('octane/compiler/vite: `data` must be a boolean when provided.');
+	}
+	if (
+		options.crossOriginIsolation !== undefined &&
+		typeof options.crossOriginIsolation !== 'boolean'
+	) {
+		throw new TypeError(
+			'octane/compiler/vite: `crossOriginIsolation` must be a boolean when provided.',
+		);
 	}
 	if (
 		options.routes !== undefined &&
@@ -1355,7 +1369,10 @@ export function octane(options = {}) {
 			const optimizeDepsExclusions = [
 				...new Set([...sourceDependencies, ...discovery.viteOptimizeDepsExclusions]),
 			].sort();
+			const isolation = options.crossOriginIsolation ? { headers: CROSS_ORIGIN_ISOLATION } : {};
 			return {
+				server: isolation,
+				preview: isolation,
 				// The runtime uses this reserved constant to make normal builds erase
 				// profiling branches completely. Keep it defined in both modes so Vite's
 				// production optimizer never has to preserve a runtime feature check.
@@ -1452,6 +1469,11 @@ export function octane(options = {}) {
 			server.middlewares.use((request, response, next) => {
 				const url = workers.get(request.url?.split('?')[0]);
 				if (url === undefined) return next();
+				// Vite sends `server.headers` only with its own responses, and a cross-origin
+				// isolated page's worker needs them too: its embedder policy.
+				for (const [name, value] of Object.entries(server.config.server.headers ?? {})) {
+					if (value !== undefined) response.setHeader(name, value);
+				}
 				response.setHeader('content-type', 'text/javascript');
 				response.end(`import ${JSON.stringify(url)};\n`);
 			});

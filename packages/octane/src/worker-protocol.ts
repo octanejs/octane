@@ -1,8 +1,10 @@
 // What both ends of a `module worker` call share. A call is
-// `[id, url, export, args, contextIndex]`, an abort is the call's id alone,
-// and a reply is `[id, state, value]`. A bundle must load one copy of this
-// module on each thread, so the buffers `transfer` marks in a block's code
-// are the ones the host sends.
+// `[id, url, export, args, contextIndex, abortFlag, reportsProgress]`, an
+// abort is the call's id alone, and a reply is `[id, state, value]`. The abort
+// flag is an `Int32Array` over shared memory that the page sets when it aborts,
+// sent only from a cross-origin isolated page. A bundle must load one copy of
+// this module on each thread, so the buffers `transfer` marks in a block's
+// code are the ones the host sends.
 
 /** The call returned `value`. */
 export const RESOLVED = 0;
@@ -10,6 +12,8 @@ export const RESOLVED = 0;
 export const THREW = 1;
 /** The call threw an `Error`, sent as its name, message and stack. */
 export const THREW_ERROR = 2;
+/** The call reported progress `value`, and is still running. */
+export const PROGRESS = 3;
 
 const marked = new WeakMap<object, Transferable[]>();
 

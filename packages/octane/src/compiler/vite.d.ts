@@ -103,6 +103,13 @@ export interface OctaneVitePluginOptions {
 	 */
 	data?: boolean;
 	/**
+	 * Serve the dev and preview servers' responses with the COOP and COEP headers
+	 * that make the page cross-origin isolated, so a `module worker` call's
+	 * `aborted` sees the page's abort at once. Production servers must send the
+	 * same headers, `/_octane/worker.js` included.
+	 */
+	crossOriginIsolation?: boolean;
+	/**
 	 * octane/router file routes: generates `src/routeTree.gen.ts` from the route
 	 * files under `src/routes` before a build, and again in dev when one is added
 	 * or removed. An object moves either path, resolved from the Vite project root.

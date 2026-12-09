@@ -57,3 +57,22 @@ export async function waitForAbort(context: WorkerCallContext) {
 export function abortSeen() {
 	return sawAbort;
 }
+
+let spun = { sawAbort: false, ms: 0 };
+
+/** Reports once, then loops without awaiting until the page aborts or `limit` ms pass. */
+export function spin(limit: number, context: WorkerCallContext) {
+	const start = performance.now();
+	context.progress(1);
+	while (!context.aborted && performance.now() - start < limit);
+	spun = { sawAbort: context.aborted, ms: performance.now() - start };
+}
+
+export function lastSpin() {
+	return spun;
+}
+
+export function countTo(total: number, context: WorkerCallContext) {
+	for (let i = 1; i <= total; i++) context.progress(i);
+	return total;
+}
