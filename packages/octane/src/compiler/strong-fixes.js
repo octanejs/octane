@@ -690,9 +690,7 @@ export function logicalJsxSuggestion(container, expression, source) {
 			: conditions
 					.map((cond) => {
 						const text = source.slice(cond.start, cond.end).trim();
-						return needsAndParens(cond) && !(text.startsWith('(') && text.endsWith(')'))
-							? `(${text})`
-							: text;
+						return needsAndParens(cond) ? `(${text})` : text;
 					})
 					.join(' && ');
 	const suggestion = {

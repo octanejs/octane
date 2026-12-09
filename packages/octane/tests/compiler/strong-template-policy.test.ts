@@ -781,6 +781,16 @@ describe('Strong logical && JSX checks (OCTANE_STRONG_LOGICAL_JSX)', () => {
 			'export function App({ show }) @{ <div>{show && @{ <span>Hi</span> }}</div> }',
 			'export function App({ show }) @{ <div>@if (show) { @{ <span>Hi</span> } }</div> }',
 		],
+		[
+			'grouped || operands whose first and last parens belong to different subexpressions',
+			'export function App({ a, b, c, d, e }) @{ <div>{((a && b) || (c && d)) && (e && <span />)}</div> }',
+			'export function App({ a, b, c, d, e }) @{ <div>@if (((a && b) || (c && d)) && e) { <span /> }</div> }',
+		],
+		[
+			'grouped ?? operands whose first and last parens belong to different subexpressions',
+			'export function App({ a, b, c, d, e }) @{ <div>{((a && b) ?? (c && d)) && (e && <span />)}</div> }',
+			'export function App({ a, b, c, d, e }) @{ <div>@if (((a && b) ?? (c && d)) && e) { <span /> }</div> }',
+		],
 	])('rejects %s and attaches a deterministic @if fix', (_label, source, expectedFixed) => {
 		expect(() => compile(source, 'App.tsrx')).not.toThrow();
 		for (const mode of ['client', 'server'] as const) {

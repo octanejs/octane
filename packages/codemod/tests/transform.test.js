@@ -291,8 +291,13 @@ export function Pair() { return <p><Tag />; <Tag /></p>; }`;
 export function Banner({ visible, count }: { visible?: boolean; count: number }) {
 	return <section>{visible && <i>Visible</i>}{Boolean(count) && <b>Count</b>}</section>;
 }`;
-		const result = transformModule(source, 'banner.tsx', { strictNullChecks: true });
+		const result = transformModule(source, 'banner.tsx', { strong: true, strictNullChecks: true });
 		expect(result.rules['template-if']).toBe(1);
+		expect(compileErrors(result.code, 'banner.tsrx', true)).toEqual([]);
+		expect(result.code).toContain('@if (visible)');
+		expect(result.code).toContain(
+			'@{ const child = Boolean(count) && <b>Count</b>; <>{child}</> }',
+		);
 		const { Banner } = loadCompiledFixtureSource(result.code, {
 			id: 'banner.tsrx',
 			mode: 'server',
@@ -303,14 +308,35 @@ export function Banner({ visible, count }: { visible?: boolean; count: number })
 		);
 		expect(render({ visible: false, count: 0 })).toBe('<section>0</section>');
 		expect(render({ count: 0 })).toBe('<section>0</section>');
-		// In Strong mode, the retained numeric `&&` is surfaced for manual migration.
-		const strongResult = transformModule(source, 'banner.tsx', {
-			strong: true,
-			strictNullChecks: true,
+		expect(render({ visible: false, count: Number.NaN })).toBe('<section>NaN</section>');
+	});
+
+	it('preserves TypeScript narrowing, single evaluation, and fresh names for unproven && guards in Strong mode', () => {
+		const source = `export function Card(props: { item?: { text: string }; child: string }) {
+	let calls = 0;
+	const check = (value?: { text: string }) => {
+		calls += 1;
+		return value;
+	};
+	return (
+		<section data-child={props.child}>
+			{props.item && <b>{props.item.text}</b>}
+			{check(props.item) && <i>{String(calls)}</i>}
+		</section>
+	);
+}`;
+		const result = transformModule(source, 'card.tsx', { strong: true, strictNullChecks: true });
+		expect(compileErrors(result.code, 'card.tsrx', true)).toEqual([]);
+		expect(result.code).toContain('const child_ =');
+		const { Card } = loadCompiledFixtureSource(result.code, {
+			id: 'card.tsrx',
+			mode: 'server',
 		});
-		expect(strongResult.rules['template-if']).toBe(1);
-		expect(compileErrors(strongResult.code, 'banner.tsrx', true)).toContain(
-			'OCTANE_STRONG_LOGICAL_JSX',
+		expect(renderToStaticMarkup(Card, { item: { text: 'Hello' }, child: 'c' }).html).toBe(
+			'<section data-child="c"><b>Hello</b><i>1</i></section>',
+		);
+		expect(renderToStaticMarkup(Card, { child: 'c' }).html).toBe(
+			'<section data-child="c"></section>',
 		);
 	});
 
