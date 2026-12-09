@@ -18,6 +18,10 @@ module worker {
 		for (let digit = 0; digit < count; digit++) yield digit;
 	}
 
+	export function* opaque(): object {
+		yield 1;
+	}
+
 	export function loose(): any {
 		return 1;
 	}

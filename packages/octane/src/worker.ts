@@ -60,7 +60,8 @@ type CallerArguments<Args extends unknown[]> = Args extends [...infer Input, unk
 type WorkerStream<T, TReturn, TNext> = Required<AsyncIterator<T, TReturn, TNext>> &
 	AsyncIterable<T, TReturn, TNext>;
 
-// The values a generator's declared return type, however wide, produces.
+// The values a generator's declared return type produces, or unknown ones
+// when it is too wide to say, such as `object`.
 type StreamOf<Result> = [Result] extends [AsyncIterator<infer T, infer TReturn, infer TNext>]
 	? WorkerStream<T, TReturn, TNext>
 	: [Result] extends [Iterator<infer T, infer TReturn, infer TNext>]
@@ -69,7 +70,7 @@ type StreamOf<Result> = [Result] extends [AsyncIterator<infer T, infer TReturn, 
 			? WorkerStream<T, TReturn, TNext>
 			: [Result] extends [Iterable<infer T, infer TReturn, infer TNext>]
 				? WorkerStream<T, TReturn, TNext>
-				: never;
+				: WorkerStream<unknown, unknown, unknown>;
 
 /**
  * A `module worker` export as the page calls it: always async, and, when
