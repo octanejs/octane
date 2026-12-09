@@ -173,8 +173,8 @@ export function isServerExportsRequest(id) {
 }
 
 /**
- * The worker the bundler plugins emit at `WORKER_HOST_PATH`, which answers the
- * page's calls to `module worker` exports.
+ * The worker the Vite dev server serves at `WORKER_HOST_PATH`, which answers
+ * the page's calls to `module worker` exports, importing each block by URL.
  */
 export const WORKER_HOST_SOURCE =
 	"import { serveWorkerCalls } from 'octane/internal/worker-rpc';\nserveWorkerCalls(self);\n";
