@@ -6916,7 +6916,8 @@ interface HydrationSiteEvent {
 /**
  * A thenable whose value JSON cannot carry names its own seed encoding with
  * this key: a function from the value to text that the client's seed decoder
- * (hydration/use-seeds.ts) reads back. Worker function results use it.
+ * (hydration/use-seeds.ts) reads back. Worker and server function results use
+ * it.
  */
 export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
 

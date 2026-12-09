@@ -153,7 +153,11 @@ describe('module worker', () => {
 			mode: 'client',
 			runtimeModules: {
 				'octane/internal/worker-rpc': { __workerCall: workerCall },
-				'octane/internal/server-rpc': { __serverRpc: serverRpc, __serverRpcPreload() {} },
+				'octane/internal/server-rpc': {
+					__serverRpc: serverRpc,
+					__serverRpcPreload() {},
+					__serverRpcSeeds() {},
+				},
 				'./App.tsrx?octane-worker-url': { default: 'https://app.test/App.worker.js' },
 				'octane/worker': { transfer },
 			},
