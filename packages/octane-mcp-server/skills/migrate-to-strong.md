@@ -73,6 +73,8 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `import { useState } from 'react'` in an Octane template | `import { useState } from 'octane'` (`wrong-renderer-hook`) | `OCTANE_STRONG_WRONG_RENDERER_HOOK` |
 | `try { return <Panel />; } catch (e) { ... }` | `@try { <Panel /> } @catch (error) { ... }` or `<ErrorBoundary>` (`try-error-boundary`) | `OCTANE_STRONG_TRY_JSX` |
 | `derived$(() => { other$.set(x); return x; })` | return the derived value and write in `action$` or an event handler (`derived-write`) | `OCTANE_STRONG_DERIVED_WRITE` |
+| `{count && <Badge count={count} />}` in template children | `@if (count) { <Badge count={count} /> }` (`logical-jsx`) | `OCTANE_STRONG_LOGICAL_JSX` |
+| `let open = false; <button onClick={() => (open = !open)} />` | `const [open, setOpen] = useState(false)` or `useRef` (`local-reassignment`) | `OCTANE_STRONG_LOCAL_REASSIGNMENT` |
 
 The id in parentheses is the `recipe` argument for `octane_strong_explain`.
 Strong mode preserves valid explicit `useMemo` and `useCallback` dependencies,

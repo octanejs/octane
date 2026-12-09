@@ -10752,7 +10752,7 @@ export function App({ show }: { show: boolean }) { return <AnimatePresence>{show
 		const [local] = JSON.parse(result.stdout).files;
 		expect(local.strong).toBe(true);
 		expect(local.code).toContain(
-			'<p>{story.title} {story.score} {story.by}{story.pinned && <b>Pinned</b>}@if (expanded) { <i>Details</i> }</p>',
+			'<p>{story.title} {story.score} {story.by}@{ const child = story.pinned && <b>Pinned</b>; <>{child}</> }@if (expanded) { <i>Details</i> }</p>',
 		);
 	});
 

@@ -258,6 +258,7 @@ export const STRONG_EVENT_HANDLER_LOCALITY = 'OCTANE_STRONG_EVENT_HANDLER_LOCALI
 export const STRONG_NESTED_COMPONENT = 'OCTANE_STRONG_NESTED_COMPONENT';
 export const STRONG_TRY_JSX = 'OCTANE_STRONG_TRY_JSX';
 export const STRONG_DERIVED_WRITE = 'OCTANE_STRONG_DERIVED_WRITE';
+export const STRONG_LOCAL_REASSIGNMENT = 'OCTANE_STRONG_LOCAL_REASSIGNMENT';
 
 function primitiveValueMask(value) {
 	return value === undefined
@@ -471,8 +472,11 @@ function predeclareStatements(statements, scope) {
 			}
 		} else if (node?.type === 'VariableDeclaration') {
 			const target = declarationScope(scope, node.kind);
+			const mutable = (node.kind === 'let' || node.kind === 'var') && node.declare !== true;
+			if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 			for (const declaration of node.declarations ?? []) {
 				addPatternNames(declaration.id, target.bindings, OTHER_BINDING, node.kind !== 'var');
+				if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 			}
 		} else if (node?.type === 'FunctionDeclaration' && node.id?.name) {
 			scope.bindings.set(node.id.name, { kind: 'callback', node, scope });
@@ -1808,8 +1812,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			collect(node);
 			hoistedVarNames.set(node, names);
 		}
+		if (names.size !== 0 && scope.mutableNames === undefined) scope.mutableNames = new Map();
 		for (const name of names.keys()) {
 			if (!scope.bindings.has(name)) scope.bindings.set(name, OTHER_BINDING);
+			scope.mutableNames.set(name, true);
 		}
 	}
 	predeclareHoistedVars(ast, moduleScope);
@@ -2104,6 +2110,79 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		} else if (node?.type === 'ObjectPattern') {
 			for (const property of node.properties ?? []) {
 				reportModulePatternWrite(property.argument ?? property.value, scope);
+			}
+		}
+	}
+
+	const declaredLocalCallbacks = new WeakSet();
+	const escapedLocalCallbacks = new Set();
+	const localHelperCallEdges = new Map();
+	const syncCallIdentifiers = new WeakSet();
+	const syncInlineCallbacks = new WeakSet();
+	const pendingLocalReassignments = [];
+	let currentDeferredLocalCallback = null;
+
+	function recordLocalHelperCallEdge(caller, calleeFn) {
+		if (!caller || !calleeFn || caller === calleeFn) return;
+		let edges = localHelperCallEdges.get(caller);
+		if (!edges) {
+			edges = new Set();
+			localHelperCallEdges.set(caller, edges);
+		}
+		edges.add(calleeFn);
+	}
+
+	function isComponentOrHookScope(scope) {
+		for (let current = scope; current && current !== moduleScope; current = current.parent) {
+			if (current.kind === 'function') return current.componentOrHookScope === true;
+		}
+		return false;
+	}
+
+	function isComponentOrHookMutableLocal(name, scope) {
+		const owner = resolveScope(scope, name);
+		return (
+			owner !== null &&
+			owner !== moduleScope &&
+			owner.mutableNames?.has(name) === true &&
+			isComponentOrHookScope(owner)
+		);
+	}
+
+	function reportLocalReassignment(node) {
+		report(
+			STRONG_LOCAL_REASSIGNMENT,
+			node,
+			`Strong mode does not allow reassigning \`${node.name}\` after render; the assignment does not trigger a re-render and the next render resets it. Use \`useState\` or \`useSignal$\` if rendering reads it, or \`useRef\` if only events and effects read it.`,
+		);
+	}
+
+	function reportLocalTargetReassignment(target, scope, phase) {
+		if (phase === 'render' || phase === 'module') return;
+		const node = unwrap(target);
+		if (node?.type !== 'Identifier') return;
+		if (!isComponentOrHookMutableLocal(node.name, scope)) return;
+		pendingLocalReassignments.push({
+			fn: phase === 'deferred' ? null : currentDeferredLocalCallback,
+			node,
+		});
+	}
+
+	function reportLocalPatternReassignment(pattern, scope, phase) {
+		if (phase === 'render' || phase === 'module' || pattern == null) return;
+		const node = unwrap(pattern);
+		if (node?.type === 'Identifier') {
+			reportLocalTargetReassignment(node, scope, phase);
+		} else if (node?.type === 'AssignmentPattern') {
+			reportLocalPatternReassignment(node.left, scope, phase);
+		} else if (node?.type === 'RestElement') {
+			reportLocalPatternReassignment(node.argument, scope, phase);
+		} else if (node?.type === 'ArrayPattern') {
+			for (const element of node.elements ?? [])
+				reportLocalPatternReassignment(element, scope, phase);
+		} else if (node?.type === 'ObjectPattern') {
+			for (const property of node.properties ?? []) {
+				reportLocalPatternReassignment(property.argument ?? property.value, scope, phase);
 			}
 		}
 	}
@@ -3340,6 +3419,9 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 			}
 			if (phase === 'render' && currentFunctionChecksRenderReads) {
 				functionScope.renderScope = true;
+				if (renderRoots.has(node) || node.body?.type === 'JSXCodeBlock') {
+					functionScope.componentOrHookScope = true;
+				}
 			}
 			if (body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock') {
 				const executionPhase = visitStatements(body.body, functionScope, phase);
@@ -4030,6 +4112,16 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 
 	function bindDeclaration(declaration, declarationKind, scope, phase) {
 		bindDeclarationValue(declaration, declarationKind, scope);
+		const initValue = unwrap(declaration.init);
+		if (
+			(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+			declaration.id?.type === 'Identifier' &&
+			(declarationKind === 'const' || !isReassigned(declaration.id)) &&
+			FUNCTION_TYPES.has(initValue?.type) &&
+			initValue.generator !== true
+		) {
+			declaredLocalCallbacks.add(initValue);
+		}
 		visit(declaration.init, scope, phase);
 		// Visiting a local call records what it returned; bind that provenance.
 		if (callShapes.has(unwrap(declaration.init))) {
@@ -4047,11 +4139,15 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	function visitCallback(node, parentScope, phase, args = null) {
 		// Calling a generator creates an iterator; its body has not run yet.
 		if (node.generator === true || activeCallbacks.has(node)) return;
+		const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
+		currentDeferredLocalCallback =
+			phase === 'event' && syncInlineCallbacks.has(node) ? enclosingDeferredLocalCallback : null;
 		activeCallbacks.add(node);
 		try {
 			visitFunction(node, parentScope, phase, args);
 		} finally {
 			activeCallbacks.delete(node);
+			currentDeferredLocalCallback = enclosingDeferredLocalCallback;
 		}
 	}
 
@@ -5561,6 +5657,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				return;
 			case 'Identifier':
 				if (readAccess) statePolicy.checkReadAfterUpdate(node, resolve(scope, node.name), scope);
+				if (readAccess && !syncCallIdentifiers.has(node)) {
+					const binding = resolve(scope, node.name);
+					if (binding?.kind === 'callback') {
+						escapedLocalCallbacks.add(binding.node);
+					}
+				}
 				if (readAccess && collectEffectReads && currentEffect !== null) {
 					const binding = resolve(scope, node.name);
 					if (binding?.kind === 'snapshot' && binding.state) {
@@ -5680,22 +5782,37 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				// A declaration does not execute a callback. Calls and callbacks
 				// passed to external work are visited separately with the effect.
 				const enclosingEffect = currentEffect;
+				const enclosingDeferredLocalCallback = currentDeferredLocalCallback;
 				const enclosingDerived = insideDerivedCallback;
 				currentEffect = null;
 				insideDerivedCallback = false;
+				if (
+					node.type === 'FunctionDeclaration' &&
+					node.generator !== true &&
+					(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null))
+				) {
+					declaredLocalCallbacks.add(node);
+				}
+				const nextPhase =
+					phase === 'module'
+						? 'render'
+						: statePolicy.isAsynchronousCallback(node)
+							? 'deferred'
+							: 'event';
+				currentDeferredLocalCallback =
+					nextPhase !== 'event'
+						? null
+						: declaredLocalCallbacks.has(node)
+							? node
+							: syncInlineCallbacks.has(node)
+								? enclosingDeferredLocalCallback
+								: null;
 				try {
 					// A nested callback runs at an unknown later time. Only timer and
 					// promise callbacks, like code after an await, are provably deferred.
-					visitFunction(
-						node,
-						scope,
-						phase === 'module'
-							? 'render'
-							: statePolicy.isAsynchronousCallback(node)
-								? 'deferred'
-								: 'event',
-					);
+					visitFunction(node, scope, nextPhase);
 				} finally {
+					currentDeferredLocalCallback = enclosingDeferredLocalCallback;
 					insideDerivedCallback = enclosingDerived;
 					currentEffect = enclosingEffect;
 				}
@@ -5973,6 +6090,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					visit(branch.test, scope, searchPhase);
 					searchPhase = phaseAfter(branch.test, searchPhase);
 					const caseScope = createScope(scope, 'function', branch.consequent ?? []);
+					if (isComponentOrHookScope(scope)) caseScope.componentOrHookScope = true;
 					predeclareHoistedVars(branch.consequent, caseScope);
 					visitStatements(branch.consequent, caseScope, searchPhase);
 				}
@@ -6069,7 +6187,26 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						? wrapped
 						: null;
 				if (!FUNCTION_TYPES.has(callee?.type)) {
+					if (
+						(phase === 'render' || (phase === 'event' && currentDeferredLocalCallback !== null)) &&
+						callee?.type === 'Identifier'
+					) {
+						syncCallIdentifiers.add(callee);
+						if (currentDeferredLocalCallback !== null) {
+							const target = resolve(scope, callee.name);
+							if (target?.kind === 'callback') {
+								recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+							}
+						}
+					}
 					visit(node.callee, scope, phase);
+				} else if (
+					phase === 'event' &&
+					currentDeferredLocalCallback !== null &&
+					callee.async !== true &&
+					callee.generator !== true
+				) {
+					syncInlineCallbacks.add(callee);
 				}
 				if (
 					node.optional === true
@@ -6112,6 +6249,13 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					(executionPhase === 'render' || derivedWritePhaseActive(executionPhase))
 						? renderPolicy.arrayCallbackIndex(callee, scope)
 						: -1;
+				const deferredArrayCallbackIndex =
+					hook === null &&
+					pureCallbackIndex === -1 &&
+					executionPhase === 'event' &&
+					currentDeferredLocalCallback !== null
+						? renderPolicy.arrayCallbackIndex(callee, scope)
+						: -1;
 				// The hook and updater callbacks visited below with their own phase. visitEffect,
 				// which also checks layout snapshots, still reads its callback by syntactic
 				// position.
@@ -6144,6 +6288,31 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 							!(index === 0 && component !== null)) ||
 						!FUNCTION_TYPES.has(unwrap(argument)?.type)
 					) {
+						const unwrappedArg = unwrap(argument);
+						if (
+							executionPhase === 'render' &&
+							unwrappedArg?.type === 'Identifier' &&
+							(index === arrayCallbackIndex ||
+								(argument === synchronousCallback &&
+									!EFFECT_HOOKS.has(hook) &&
+									!LAYOUT_SNAPSHOT_HOOKS.has(hook)))
+						) {
+							syncCallIdentifiers.add(unwrappedArg);
+						} else if (index === deferredArrayCallbackIndex && unwrappedArg != null) {
+							if (unwrappedArg.type === 'Identifier') {
+								syncCallIdentifiers.add(unwrappedArg);
+								const target = resolve(scope, unwrappedArg.name);
+								if (target?.kind === 'callback') {
+									recordLocalHelperCallEdge(currentDeferredLocalCallback, target.node);
+								}
+							} else if (
+								FUNCTION_TYPES.has(unwrappedArg.type) &&
+								unwrappedArg.async !== true &&
+								unwrappedArg.generator !== true
+							) {
+								syncInlineCallbacks.add(unwrappedArg);
+							}
+						}
 						visit(argument, scope, executionPhase);
 					}
 					executionPhase = phaseAfter(argument, executionPhase);
@@ -6256,6 +6425,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					const checkRenderReads = currentFunctionChecksRenderReads;
 					currentFunctionChecksImpureCalls = true;
 					currentFunctionChecksRenderReads = true;
+					renderRoots.add(component.node);
 					try {
 						visitCallback(component.node, component.scope, 'render');
 					} finally {
@@ -6522,6 +6692,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 						node.left.type === 'ObjectPattern' ? ambientReference(node.right, scope) : null,
 					);
 					if (assignPhase === 'render') reportModulePatternWrite(node.left, scope);
+					else reportLocalPatternReassignment(node.left, scope, assignPhase);
 					return;
 				}
 				visit(node.left, scope, phase, false);
@@ -6562,6 +6733,7 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					reportModuleStateRead(unwrap(node.left));
 				}
 				if (executionPhase === 'render') reportModuleTargetWrite(node.left, scope);
+				else reportLocalTargetReassignment(node.left, scope, executionPhase);
 				checkDerivedDomWrite(node.left, node.left, null, scope, executionPhase);
 				if (node.operator !== '=') reportHiddenUpdateRead(node.left, scope, phase);
 				if (currentEffect !== null && executionPhase === 'effect') {
@@ -6595,6 +6767,8 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (writePhase === 'render') {
 					reportRetainedRowMutation(node.argument, scope);
 					reportModuleTargetWrite(node.argument, scope);
+				} else {
+					reportLocalTargetReassignment(node.argument, scope, writePhase);
 				}
 				checkDerivedDomWrite(node.argument, node.argument, null, scope, writePhase);
 				return;
@@ -6620,8 +6794,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.init?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.init.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.init.kind === 'let' || node.init.kind === 'var') && node.init.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.init.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding, node.init.kind !== 'var');
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				let executionPhase = phase;
@@ -6714,8 +6892,12 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.left?.type === 'VariableDeclaration') {
 					const target = declarationScope(loop, node.left.kind);
 					const binding = { kind: 'other' };
+					const mutable =
+						(node.left.kind === 'let' || node.left.kind === 'var') && node.left.declare !== true;
+					if (mutable && target.mutableNames === undefined) target.mutableNames = new Map();
 					for (const declaration of node.left.declarations ?? []) {
 						addPatternNames(declaration.id, target.bindings, binding);
+						if (mutable) addPatternNames(declaration.id, target.mutableNames, true);
 					}
 				}
 				visit(node.right, loop, phase);
@@ -6736,12 +6918,14 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 				if (node.left?.type === 'ArrayPattern' || node.left?.type === 'ObjectPattern') {
 					visitPatternExpressions(node.left, loop, executionPhase);
 					if (executionPhase === 'render') reportModulePatternWrite(node.left, loop);
+					else reportLocalPatternReassignment(node.left, loop, executionPhase);
 				} else if (node.left?.type === 'VariableDeclaration') {
 					for (const declaration of node.left.declarations)
 						visitPatternExpressions(declaration.id, loop, executionPhase);
 				} else {
 					visit(node.left, loop, executionPhase, false);
 					if (executionPhase === 'render') reportModuleTargetWrite(node.left, loop);
+					else reportLocalTargetReassignment(node.left, loop, executionPhase);
 				}
 				const iterationTarget = enterJumpTarget(true);
 				visit(node.body, loop, executionPhase);
@@ -6813,6 +6997,22 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 	}
 
 	for (const statement of ast.body ?? []) visit(statement, moduleScope, 'module');
+	const escapeQueue = [...escapedLocalCallbacks];
+	for (let i = 0; i < escapeQueue.length; i++) {
+		const edges = localHelperCallEdges.get(escapeQueue[i]);
+		if (!edges) continue;
+		for (const calleeFn of edges) {
+			if (!escapedLocalCallbacks.has(calleeFn)) {
+				escapedLocalCallbacks.add(calleeFn);
+				escapeQueue.push(calleeFn);
+			}
+		}
+	}
+	for (const entry of pendingLocalReassignments) {
+		if (entry.fn === null || escapedLocalCallbacks.has(entry.fn)) {
+			reportLocalReassignment(entry.node);
+		}
+	}
 	let initialValueImports;
 	function initialValueSuggestion({ decl, call, scope }) {
 		if (!options.rendererRegionResolver(call)) return [];

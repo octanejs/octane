@@ -143,7 +143,9 @@ export const ComboboxPopup = function ComboboxPopup(
 		>
 			<React.Fragment>
 				{element}
-				{focusManagerModal && <ComboboxInternalDismissButton ref={store.context.endDismissRef} />}
+				@if (focusManagerModal) {
+					<ComboboxInternalDismissButton ref={store.context.endDismissRef} />
+				}
 			</React.Fragment>
 		</FloatingFocusManager>
 	);

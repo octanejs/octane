@@ -174,6 +174,8 @@ export {
 	useMemo,
 	useCallback,
 	hookMemoEqual,
+	nativeCalculationMatches,
+	publishCalculation,
 	markCompilerMemo,
 	compilerMemoWitness,
 	compilerMemoRegion,

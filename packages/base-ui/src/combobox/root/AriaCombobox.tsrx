@@ -1210,12 +1210,13 @@ export function AriaCombobox<Value = any, Mode extends SelectionMode = 'none', I
 	}
 
 	// These sync triggers can run in the same commit while still seeing the pre-commit `inputValue`.
-	// This render-scoped flag prevents duplicate callbacks and resets so canceled writes can retry.
-	let syncedSelectedLabel = false;
+	// This per-render token prevents duplicate callbacks and resets on the next render so canceled writes can retry.
+	const syncCommitToken = React.useMemo(() => ({}), null);
+	const syncedSelectedLabelRef = React.useRef<object | null>(null);
 
 	function syncInputToSelectedLabel() {
-		if (!syncedSelectedLabel && inputValue !== selectedLabelString) {
-			syncedSelectedLabel = true;
+		if (syncedSelectedLabelRef.current !== syncCommitToken && inputValue !== selectedLabelString) {
+			syncedSelectedLabelRef.current = syncCommitToken;
 			setInputValue(selectedLabelString, createChangeEventDetails(REASONS.none));
 		}
 	}

@@ -262,7 +262,7 @@ export const FloatingPortal = function FloatingPortal(
 		<React.Fragment>
 			{portalSubtree}
 			<PortalContext value={portalContextValue}>
-				{shouldRenderGuards && portalNode && (
+				@if (shouldRenderGuards && portalNode) {
 					<FocusGuard
 						data-type="outside"
 						ref={beforeOutsideRef}
@@ -276,12 +276,12 @@ export const FloatingPortal = function FloatingPortal(
 							}
 						}}
 					/>
-				)}
-				{shouldRenderGuards && portalNode && (
+				}
+				@if (shouldRenderGuards && portalNode) {
 					<span role={portalOwnerRole} aria-owns={portalNodeId} style={ownerVisuallyHidden} />
-				)}
+				}
 				{portalNode && ReactDOM.createPortal(children, portalNode)}
-				{shouldRenderGuards && portalNode && (
+				@if (shouldRenderGuards && portalNode) {
 					<FocusGuard
 						data-type="outside"
 						ref={afterOutsideRef}
@@ -302,7 +302,7 @@ export const FloatingPortal = function FloatingPortal(
 							}
 						}}
 					/>
-				)}
+				}
 			</PortalContext>
 		</React.Fragment>
 	);

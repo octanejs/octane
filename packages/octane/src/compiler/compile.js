@@ -1780,6 +1780,8 @@ const HOOK_MEMO_RUNTIME_HELPERS = new Set([
 	'markCompilerMemo',
 	'hookMemoCreate',
 	'hookMemoEqual',
+	'nativeCalculationMatches',
+	'publishCalculation',
 	'hookMemoPublish',
 	'hookMemoPublish0',
 	'hookMemoPublish1',
@@ -4421,20 +4423,35 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 	const assignResult = [b.stmt(b.assignment('=', result, withoutInferredMemoName(expression)))];
 	const capture = readFree ? null : captureNativeReadWitness(assignResult, nativeReadNames(ctx));
 	const computeStatements = capture === null ? assignResult : capture.statements;
-	const validate = readFree ? null : requireRuntimeForContext(ctx, 'validateNativeReadWitness');
+	const validate =
+		readFree || scoped ? null : requireRuntimeForContext(ctx, 'validateNativeReadWitness');
 	const replay = readFree ? null : requireRuntimeForContext(ctx, 'replayNativeReadWitness');
 	const rebuilt = { ...statement, declarations: [{ ...declaration, init: result }] };
 	let region;
 	if (scoped) {
-		const cell = allocAutoMemoCell(ctx, dependencies.length + (readFree ? 1 : 2));
+		// Successful evidence is never undefined: null records a computation with
+		// no native reads. It doubles as the initialized flag, even for void values.
+		// Reserve the first dependency even at arity zero so the common
+		// guard and publication take fixed arguments on every render.
+		const { base } = allocAutoMemoCell(ctx, Math.max(1, dependencies.length) + 1);
 		const cache = ctx.currentAutoMemoCacheName;
-		const at = (index) => b.member(b.id(cache), b.literal(index), true);
-		const witness = readFree ? null : at(cell.base + dependencies.length);
-		const value = at(cell.base + dependencies.length + (readFree ? 0 : 1));
-		const misses = [b.binary('!==', at(cell.init), b.literal(true))];
-		if (validate !== null) misses.push(b.unary('!', b.call(validate, witness)));
-		for (let index = 0; index < depNames.length; index++)
-			misses.push(b.unary('!', hkObjectIs(ctx, at(cell.base + index), b.id(depNames[index]))));
+		const at = (offset) => b.member(b.id(cache), b.literal(base + offset), true);
+		const first = depNames.length ? b.id(depNames[0]) : b.void0;
+		const misses = [
+			readFree
+				? b.binary('!==', at(0), b.literal(true))
+				: b.unary(
+						'!',
+						b.call(
+							requireRuntimeForContext(ctx, 'nativeCalculationMatches'),
+							b.id(cache),
+							b.literal(base),
+							first,
+						),
+					),
+		];
+		for (let index = readFree ? 0 : 1; index < depNames.length; index++)
+			misses.push(b.unary('!', hkObjectIs(ctx, at(index + 2), b.id(depNames[index]))));
 		if (immutable !== undefined) misses.push(b.unary('!', immutableGuard()));
 		region = b.block([
 			...depDeclarations,
@@ -4442,21 +4459,28 @@ function lowerNativeAutoCalculation(statement, ctx, componentName, scoped = true
 				orChain(misses),
 				b.block([
 					...computeStatements,
-					b.if(
-						b.binary('===', b.id(cache), b.id(ctx.currentAutoMemoCommittedName)),
-						b.stmt(b.assignment('=', b.id(cache), b.call(b.member(b.id(cache), 'slice')))),
-						null,
+					b.stmt(
+						b.assignment(
+							'=',
+							b.id(cache),
+							b.call(
+								requireRuntimeForContext(ctx, 'publishCalculation'),
+								b.id(cache),
+								b.id(ctx.currentAutoMemoCommittedName),
+								b.literal(base),
+								capture === null ? b.literal(true) : capture.witness,
+								result,
+								first,
+							),
+						),
 					),
-					...depNames.map((name, index) =>
-						b.stmt(b.assignment('=', at(cell.base + index), b.id(name))),
-					),
-					...(capture === null ? [] : [b.stmt(b.assignment('=', witness, capture.witness))]),
-					b.stmt(b.assignment('=', value, result)),
-					b.stmt(b.assignment('=', at(cell.init), b.literal(true))),
+					...depNames
+						.slice(1)
+						.map((name, index) => b.stmt(b.assignment('=', at(index + 3), b.id(name)))),
 				]),
 				b.block([
-					...(replay === null ? [] : [b.stmt(b.call(replay, witness))]),
-					b.stmt(b.assignment('=', result, value)),
+					...(replay === null ? [] : [b.stmt(b.call(replay, at(0)))]),
+					b.stmt(b.assignment('=', result, at(1))),
 				]),
 			),
 		]);
@@ -19841,6 +19865,8 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		preparation.add('sibling');
 		preparation.add('compilerMemoRegion');
 		preparation.add('hookMemoEqual');
+		preparation.add('nativeCalculationMatches');
+		preparation.add('publishCalculation');
 		preparation.add('beginNativeReadWitness');
 		preparation.add('finishNativeReadWitness');
 		preparation.add('replayNativeReadWitness');
