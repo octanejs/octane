@@ -28,8 +28,9 @@ export function Total(props: { rows: number[] }) @{
 ```
 
 - **Calls.** Each export is called as `(...args) => Promise<result>`, even when
-  it is synchronous. One worker, at `/_octane/worker.js`, serves every block on
-  the page, so calls run one at a time, unless the export is
+  it is synchronous, and a generator returns an async iterator
+  ([streaming](#streaming-results)). One worker, at `/_octane/worker.js`, serves
+  every block on the page, so calls run one at a time, unless the export is
   [pooled](#running-calls-in-parallel).
 - **Values.** Arguments and results are structured clones. `transfer(value,
   buffers)` from `octane/worker` moves `buffers` instead of copying them.
@@ -57,6 +58,43 @@ Without cross-origin isolation, an aborted call's loop keeps its core busy
 until it returns, though the page has already moved on. Isolation lets the loop
 stop as soon as it next reads `aborted`.
 
+## Streaming results
+
+A generator export, `function*` or `async function*`, sends the page each value
+it yields. The page's call returns an async iterator at once, without `await`:
+
+```tsrx
+module worker {
+	export async function* matches(rows: string[], query: string) {
+		for (let i = 0; i < rows.length; i += 1000) {
+			yield rows.slice(i, i + 1000).filter((row) => row.includes(query));
+		}
+	}
+}
+```
+
+```ts
+for await (const batch of matches(rows, query)) show(batch);
+```
+
+- **Pull.** As with any generator, nothing runs until the first `next()`, and
+  each `next()` runs the worker's generator to its next `yield`. It never runs
+  ahead of the page, so a stream may be endless. Each value costs a round trip,
+  so yield batches rather than single rows.
+- **Stopping.** `break`, `return()` and `throw()` reach the worker's generator,
+  so its `finally` blocks run before the loop exits. Aborting the call's
+  `signal` rejects the step the page is waiting for at once, or else the next
+  one, and the generator's `finally` blocks run once it reaches its `yield`.
+- **Values.** Yielded values, the return value and the values the page passes to
+  `next(value)` are structured clones, and `transfer` works on each.
+- **Workers.** Between steps the worker runs other calls. A pooled stream counts
+  as busy until it ends, so other pooled calls prefer another worker.
+- **Server rendering.** On the server a generator runs in the same process.
+  `use()` cannot read a stream, so nothing is seeded for hydration.
+
+Only generator functions stream. A function that returns some other async
+iterable fails as any call does whose result cannot be copied.
+
 ## Running calls in parallel
 
 Wrap an export in `pooled` from `octane/worker` to let calls started together
@@ -72,8 +110,8 @@ module worker {
 
 A pooled call runs on the least busy worker. While every worker is busy it
 starts another, up to one per spare core (`navigator.hardwareConcurrency - 1`)
-and at most four. Every call to an export that is not pooled still runs on the
-first worker.
+and at most four. A worker still running a call the page aborted counts as
+busy. Every call to an export that is not pooled still runs on the first worker.
 
 Each worker loads its own copy of the block, so a pooled function must not rely
 on module state that another call left behind. Module state used by exports

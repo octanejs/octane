@@ -5,7 +5,7 @@
 import { stringify } from 'devalue';
 import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
-import { namedCloneError, transfersOf } from '../worker-protocol.js';
+import { namedCloneError, stepper, transfersOf, type StepMethod } from '../worker-protocol.js';
 
 export * from '../runtime.server.js';
 export { isContext } from '../context-identity.js';
@@ -29,9 +29,15 @@ export function __reportListenerError(error: unknown): never {
  * export is synchronous. `use()` seeds the result as devalue text, so hydration
  * gets the same Map, Date or BigInt back without calling the worker. `name` is
  * the export's, and `context` the position of its `WorkerCallContext`, as in
- * `__workerCall`.
+ * `__workerCall`. A `generator` export instead returns an async iterator, as
+ * `__workerStream` does, whose values are copied both ways and never seeded.
  */
-export function __workerFunction(fn: (...args: unknown[]) => unknown, name: string, context = -1) {
+export function __workerFunction(
+	fn: (...args: unknown[]) => unknown,
+	name: string,
+	context = -1,
+	generator = false,
+) {
 	const copy = <T>(value: T, transfer: Transferable[]): T => {
 		try {
 			return structuredClone(value, { transfer });
@@ -39,8 +45,7 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 			throw namedCloneError(error, name);
 		}
 	};
-	const encode = seedEncoder('Worker', name);
-	const call = async (args: unknown[]): Promise<unknown> => {
+	const prepare = (args: unknown[]): unknown[] => {
 		let options: WorkerCallOptions | undefined;
 		if (context !== -1) {
 			options = args[context] as WorkerCallOptions | undefined;
@@ -60,7 +65,22 @@ export function __workerFunction(fn: (...args: unknown[]) => unknown, name: stri
 				progress: () => {},
 			} satisfies WorkerCallContext;
 		}
-		const value = await fn(...args);
+		return args;
+	};
+	if (generator) {
+		return (...args: unknown[]) => {
+			let steps: AsyncGenerator<unknown, unknown, unknown> | undefined;
+			return stepper(async (method: StepMethod, value: unknown) => {
+				// As in the browser, the call starts at its first step.
+				steps ??= fn(...prepare(args)) as AsyncGenerator<unknown, unknown, unknown>;
+				const result = await steps[method](copy(value, transfersOf([value])));
+				return { ...result, value: copy(result.value, transfersOf([result.value])) };
+			});
+		};
+	}
+	const encode = seedEncoder('Worker', name);
+	const call = async (args: unknown[]): Promise<unknown> => {
+		const value = await fn(...prepare(args));
 		return copy(value, transfersOf([value]));
 	};
 	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });

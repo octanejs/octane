@@ -1844,7 +1844,8 @@ function runtimeImportModuleFor(ctx, fallback, imported, local) {
 				imported === '__serverRpcStream')
 		)
 			return 'octane/internal/server-rpc';
-		if (fallback === 'octane' && imported === '__workerCall') return 'octane/internal/worker-rpc';
+		if (fallback === 'octane' && (imported === '__workerCall' || imported === '__workerStream'))
+			return 'octane/internal/worker-rpc';
 		// Compiler-emitted helpers never import from a public DOM entry. Universal
 		// output can run without the DOM runtime (Lynx's main thread), so its one
 		// shared helper comes from a renderer-neutral entry.
@@ -11137,16 +11138,19 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	// An export may take a trusted final ServerCallContext or WorkerCallContext.
 	const contexts = new Map();
 	const pooled = new Set();
+	// A worker generator's calls return its values to the page as a stream.
+	const streams = new Set();
 	const contextImports = callContextTypeImports(statements, kind);
 	for (const [exported, local] of exports) {
 		if (kind === 'worker' && pooledLocals.has(local)) pooled.add(exported);
 		const fn = functionNodes.get(local);
 		if (fn === undefined) continue;
+		if (kind === 'worker' && fn.generator) streams.add(exported);
 		const contextIndex = callContextIndex(fn, contextImports, filename);
 		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
 
-	return { kind, declaration, imports, exports, contexts, pooled, filename };
+	return { kind, declaration, imports, exports, contexts, pooled, streams, filename };
 }
 
 /**
@@ -11201,7 +11205,8 @@ function assertWorkerBlockImports(declaration, filename) {
  * the bundler knows where it put that code. An export that takes a
  * `WorkerCallContext` also passes its position, where the caller passes
  * `WorkerCallOptions`, and a `pooled` export then passes `true`, with `-1` for
- * the position when it takes no context.
+ * the position when it takes no context. A generator export calls
+ * `_$__workerStream` instead, which returns its values as an async iterator.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11213,7 +11218,8 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	const call =
 		info.kind === 'worker'
 			? (imported) => {
-					ctx.runtimeNeeded.add('__workerCall');
+					const target = info.streams.has(imported) ? '__workerStream' : '__workerCall';
+					ctx.runtimeNeeded.add(target);
 					const contextIndex = info.contexts.get(imported);
 					const pooled = info.pooled.has(imported);
 					const context =
@@ -11223,7 +11229,7 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 								? [b.unary('-', b.literal(1))]
 								: [];
 					return b.call(
-						'_$__workerCall',
+						'_$' + target,
 						b.id(WORKER_URL_LOCAL),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
@@ -11465,11 +11471,17 @@ function emitModuleBlockServerNodes(info, ctx) {
 		let value = b.id(local);
 		if (kind === 'worker') {
 			ctx.runtimeNeeded.add('__workerFunction');
+			const stream = info.streams.has(exported);
 			value = b.call(
 				'_$__workerFunction',
 				value,
 				b.literal(exported, JSON.stringify(exported)),
-				...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
+				...(contextIndex !== undefined
+					? [b.literal(contextIndex)]
+					: stream
+						? [b.unary('-', b.literal(1))]
+						: []),
+				...(stream ? [b.literal(true)] : []),
 			);
 		} else if (contextIndex === undefined) {
 			ctx.runtimeNeeded.add('__serverFunction');

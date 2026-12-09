@@ -1,6 +1,8 @@
 // What both ends of a `module worker` call share. A call is
-// `[id, url, export, args, contextIndex, abortFlag, reportsProgress]`, an
-// abort is the call's id alone, and a reply is `[id, state, value]`. The abort
+// `[id, url, export, args, contextIndex, abortFlag, reportsProgress, generator]`,
+// a later step of a generator's call is `[id, method, value]` for the page's
+// `next`, `return` or `throw`, an abort is the call's id alone, and a reply is
+// `[id, state, value]`. The abort
 // flag is an `Int32Array` over shared memory that the page sets when it aborts,
 // sent only from a cross-origin isolated page. A bundle must load one copy of
 // this module on each thread, so the buffers `transfer` marks in a block's
@@ -14,6 +16,29 @@ export const THREW = 1;
 export const THREW_ERROR = 2;
 /** The call reported progress `value`, and is still running. */
 export const PROGRESS = 3;
+/** The generator's call yielded `value`, and waits for the page's next step. */
+export const YIELDED = 4;
+
+/** A step the page takes through a generator's call. */
+export type StepMethod = 'next' | 'return' | 'throw';
+
+/** What a call to a generator returns: an async iterator with all three methods. */
+export type Steps = Required<AsyncIterator<unknown, unknown, unknown>> &
+	AsyncIterable<unknown, unknown, unknown>;
+
+/** An async iterator whose `next`, `return` and `throw` all go through `step`. */
+export function stepper(
+	step: (method: StepMethod, value: unknown) => Promise<IteratorResult<unknown>>,
+): Steps {
+	return {
+		next: (value?: unknown) => step('next', value),
+		return: (value?: unknown) => step('return', value),
+		throw: (error?: unknown) => step('throw', error),
+		[Symbol.asyncIterator]() {
+			return this;
+		},
+	};
+}
 
 const marked = new WeakMap<object, Transferable[]>();
 

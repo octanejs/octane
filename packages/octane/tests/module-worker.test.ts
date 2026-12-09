@@ -6,7 +6,7 @@ import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
-import { RESOLVED } from '../src/worker-protocol.js';
+import { PROGRESS, RESOLVED } from '../src/worker-protocol.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	activateStreamedMarkup,
@@ -197,13 +197,146 @@ class FakeWorker {
 	get names() {
 		return this.posted.filter(Array.isArray).map((message) => message[2]);
 	}
-	reply(name: string, value: unknown) {
+	reply(name: string, value: unknown, state = RESOLVED) {
 		const message = this.posted.find((item) => Array.isArray(item) && item[2] === name);
-		this.listeners.get('message')!({ data: [(message as unknown[])[0], RESOLVED, value] });
+		this.listeners.get('message')!({ data: [(message as unknown[])[0], state, value] });
 	}
 	stop() {
 		this.listeners.get('error')!(new Event('error'));
 	}
+}
+
+// Generator exports, which the page iterates as streams.
+const streamSource = `
+module worker {
+	import { pooled, transfer } from 'octane/worker';
+	import type { WorkerCallContext } from 'octane/worker';
+
+	const log: string[] = [];
+	export function events() {
+		return log.splice(0);
+	}
+	export function* count(to: number) {
+		for (let i = 1; i <= to; i++) yield i;
+		return 'counted';
+	}
+	export async function* echo(first: string) {
+		try {
+			let reply = yield first;
+			for (;;) reply = yield \`got \${reply}\`;
+		} finally {
+			log.push('echo finally');
+		}
+	}
+	export async function* lazy() {
+		log.push('lazy started');
+		yield 1;
+	}
+	export async function* failing() {
+		yield 1;
+		throw new Error('broke');
+	}
+	export async function* uncloneable() {
+		try {
+			yield () => {};
+		} finally {
+			log.push('uncloneable finally');
+		}
+	}
+	export async function* bytes(size: number) {
+		const buffer = new ArrayBuffer(size);
+		yield transfer(buffer, [buffer]);
+		log.push(\`sent \${buffer.byteLength}\`);
+	}
+	export async function* ticks(context: WorkerCallContext) {
+		try {
+			for (let i = 0; ; i++) {
+				yield i;
+				await new Promise((resolve) => setTimeout(resolve, 1));
+			}
+		} finally {
+			log.push(\`ticks finally \${context.signal.aborted}\`);
+		}
+	}
+	export const pooledCount = pooled(count);
+}
+
+import { bytes, count, echo, events, failing, lazy, pooledCount, ticks, uncloneable } from 'worker';
+
+export const api = { bytes, count, echo, events, failing, lazy, pooledCount, ticks, uncloneable };
+`;
+
+type Stream = AsyncGenerator<unknown, unknown, unknown>;
+interface StreamApi {
+	events(): Promise<string[]>;
+	bytes(size: number): Stream;
+	count(to: number): Stream;
+	echo(first: string): Stream;
+	failing(): Stream;
+	lazy(): Stream;
+	pooledCount(to: number): Stream;
+	ticks(options: { signal?: AbortSignal }): Stream;
+	uncloneable(): Stream;
+}
+
+async function drain(stream: Stream) {
+	const values: unknown[] = [];
+	for await (const value of stream) values.push(value);
+	return values;
+}
+
+/** A page's host worker on this thread, which reaches `serveWorkerCalls` over a channel. */
+class ChannelWorker {
+	static started: ChannelWorker[] = [];
+	static block: Record<string, (...args: unknown[]) => unknown>;
+	port: MessagePort;
+	constructor() {
+		ChannelWorker.started.push(this);
+		const { port1, port2 } = new MessageChannel();
+		this.port = port1;
+		workerRpc.serveWorkerCalls(
+			{
+				addEventListener(type, listener) {
+					port2.addEventListener(type, listener);
+					port2.start();
+				},
+				postMessage: (message, transfer) => port2.postMessage(message, transfer),
+			},
+			async () => ChannelWorker.block,
+		);
+	}
+	addEventListener(type: string, listener: (event: MessageEvent) => void) {
+		if (type !== 'message') return;
+		this.port.addEventListener('message', listener);
+		this.port.start();
+	}
+	postMessage(message: unknown, transfer: Transferable[]) {
+		this.port.postMessage(message, transfer);
+	}
+	terminate() {
+		this.port.close();
+	}
+}
+
+/** The streams file's page module, calling the real worker runtime on this thread. */
+function loadStreams(): StreamApi {
+	ChannelWorker.started = [];
+	ChannelWorker.block = evaluateCompiledFixtureCode(
+		compileWorkerChunk(streamSource, id).code,
+		id,
+		'client',
+		{ 'octane/worker': octaneWorker },
+	);
+	vi.stubGlobal('Worker', ChannelWorker);
+	vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+	return loadCompiledFixtureSource<{ api: StreamApi }>(streamSource, {
+		id,
+		mode: 'client',
+		runtimeModules: {
+			'octane/internal/worker-rpc': workerRpc,
+			'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
+		},
+	}).api;
 }
 
 const id = '/src/App.tsrx';
@@ -330,14 +463,20 @@ describe('module worker', () => {
 			await Promise.resolve();
 			expect(outcomes['first']).toBe('resolved 1');
 			const controller = new AbortController();
-			call('fourth', true, [{ signal: controller.signal }], 0);
+			const progress: number[] = [];
+			const options = {
+				signal: controller.signal,
+				onProgress: (value: number) => progress.push(value),
+			};
+			call('fourth', true, [options], 0);
 			expect(one!.names).toEqual(['first', 'fourth']);
-			// Aborting tells the worker running the call.
+			// Aborting rejects at once and tells the worker running the call.
 			controller.abort(new Error('aborted'));
+			await Promise.resolve();
+			expect(outcomes['fourth']).toBe('aborted');
 			expect(one!.posted.at(-1)).toEqual(expect.any(Number));
 
-			// A worker that stops fails only its own calls, and the next pooled
-			// call that finds every worker busy starts another in its place.
+			// A worker that stops fails only its own calls.
 			two!.stop();
 			await Promise.resolve();
 			expect(two!.terminated).toBe(true);
@@ -345,11 +484,20 @@ describe('module worker', () => {
 				'Worker function `second` did not return: the worker stopped.',
 			);
 			expect(outcomes['third']).toBeUndefined();
+			// A worker runs an aborted call until it returns, so the next pooled call
+			// starts another worker rather than wait behind it.
 			call('fifth', true);
-			call('sixth', true);
-			expect(one!.names).toEqual(['first', 'fourth', 'fifth']);
 			expect(FakeWorker.started).toHaveLength(4);
-			expect(FakeWorker.started[3]!.names).toEqual(['sixth']);
+			expect(FakeWorker.started[3]!.names).toEqual(['fifth']);
+			// Once it returns, that worker takes the next pooled call, and the page
+			// hears nothing more from the aborted call.
+			one!.reply('fourth', 0.5, PROGRESS);
+			one!.reply('fourth', 4);
+			await Promise.resolve();
+			expect(progress).toEqual([]);
+			expect(outcomes['fourth']).toBe('aborted');
+			call('sixth', true);
+			expect(one!.names).toEqual(['first', 'fourth', 'sixth']);
 
 			workerRpc.__restartWorker();
 			await Promise.resolve();
@@ -361,6 +509,127 @@ describe('module worker', () => {
 			workerRpc.__restartWorker();
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('returns a worker generator’s values as the page asks for them', async () => {
+		const api = loadStreams();
+		try {
+			// Like a generator, the call runs nothing until the first step, which
+			// runs it to its first yield.
+			const lazy = api.lazy();
+			expect(await api.events()).toEqual([]);
+			expect(await lazy.next()).toEqual({ value: 1, done: false });
+			expect(await api.events()).toEqual(['lazy started']);
+			// One stopped before its first step never runs.
+			const unstarted = api.lazy();
+			expect(await unstarted.return(5)).toEqual({ value: 5, done: true });
+			expect(await unstarted.next()).toEqual({ value: undefined, done: true });
+			expect(await api.events()).toEqual([]);
+
+			expect(await drain(api.count(3))).toEqual([1, 2, 3]);
+			// The return value ends the stream, which then stays done.
+			const counted = api.count(0);
+			expect(await counted.next()).toEqual({ value: 'counted', done: true });
+			expect(await counted.next()).toEqual({ value: undefined, done: true });
+
+			// next(value) reaches the yield, and return() and break run `finally`.
+			const echo = api.echo('hi');
+			expect(await echo.next()).toEqual({ value: 'hi', done: false });
+			expect(await echo.next('there')).toEqual({ value: 'got there', done: false });
+			expect(await echo.return('bye')).toEqual({ value: 'bye', done: true });
+			for await (const value of api.echo('loop')) {
+				expect(value).toBe('loop');
+				break;
+			}
+			expect(await api.events()).toEqual(['echo finally', 'echo finally']);
+			// So does throw().
+			const thrown = api.echo('x');
+			await thrown.next();
+			await expect(thrown.throw(new Error('stop'))).rejects.toThrow('stop');
+			expect(await api.events()).toEqual(['echo finally']);
+
+			// An error ends the stream.
+			const failing = api.failing();
+			expect(await failing.next()).toEqual({ value: 1, done: false });
+			await expect(failing.next()).rejects.toThrow('broke');
+			expect(await failing.next()).toEqual({ value: undefined, done: true });
+
+			// A yielded value moves the buffers `transfer` marks, and one that
+			// cannot be copied fails the step and stops the generator.
+			const [buffer] = (await drain(api.bytes(4))) as ArrayBuffer[];
+			expect(buffer!.byteLength).toBe(4);
+			const uncopied = api.uncloneable().next();
+			await expect(
+				uncopied.then(
+					() => 'resolved',
+					() => 'rejected',
+				),
+			).resolves.toBe('rejected');
+			expect(await api.events()).toEqual(['sent 0', 'uncloneable finally']);
+		} finally {
+			workerRpc.__restartWorker();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('stops a worker generator the page aborts, and keeps its worker busy until it ends', async () => {
+		const api = loadStreams();
+		try {
+			// An abort rejects the step the page waits for at once, and the
+			// generator runs its `finally` blocks.
+			const controller = new AbortController();
+			const ticks = api.ticks({ signal: controller.signal });
+			expect(await ticks.next()).toEqual({ value: 0, done: false });
+			const waiting = ticks.next();
+			controller.abort(new Error('stopped'));
+			await expect(waiting).rejects.toThrow('stopped');
+			expect(await ticks.next()).toEqual({ value: undefined, done: true });
+			await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
+			// An abort between steps rejects the next one.
+			const between = new AbortController();
+			const paused = api.ticks({ signal: between.signal });
+			await paused.next();
+			between.abort(new Error('between'));
+			await expect(paused.next()).rejects.toThrow('between');
+			expect(await paused.next()).toEqual({ value: undefined, done: true });
+			await vi.waitFor(async () => expect(await api.events()).toEqual(['ticks finally true']));
+			// One aborted before it starts never runs.
+			await expect(
+				api.ticks({ signal: AbortSignal.abort(new Error('early')) }).next(),
+			).rejects.toThrow('early');
+			expect(await api.events()).toEqual([]);
+
+			// A pooled stream keeps its worker busy until it ends, so another
+			// pooled call starts a second worker.
+			const first = api.pooledCount(2);
+			expect(await first.next()).toEqual({ value: 1, done: false });
+			expect(await drain(api.pooledCount(1))).toEqual([1]);
+			expect(ChannelWorker.started).toHaveLength(2);
+			expect(await drain(first)).toEqual([2]);
+			expect(await drain(api.pooledCount(1))).toEqual([1]);
+			expect(ChannelWorker.started).toHaveLength(2);
+		} finally {
+			workerRpc.__restartWorker();
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('iterates worker generators on the server with a browser stream’s contract', async () => {
+		const { api } = loadCompiledFixtureSource<{ api: StreamApi }>(streamSource, {
+			id,
+			mode: 'server',
+			runtimeModules: { 'octane/worker': octaneWorker },
+		});
+		const unstarted = api.lazy();
+		expect(await unstarted.return(5)).toEqual({ value: 5, done: true });
+		expect(await drain(api.count(3))).toEqual([1, 2, 3]);
+		const echo = api.echo('hi');
+		expect(await echo.next()).toEqual({ value: 'hi', done: false });
+		expect(await echo.next('there')).toEqual({ value: 'got there', done: false });
+		expect(await echo.return('bye')).toEqual({ value: 'bye', done: true });
+		const [buffer] = (await drain(api.bytes(4))) as ArrayBuffer[];
+		expect(buffer!.byteLength).toBe(4);
+		expect(await api.events()).toEqual(['echo finally', 'sent 0']);
 	});
 
 	it('builds the worker’s code from the block alone, with the block’s exports', () => {
