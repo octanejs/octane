@@ -6895,4 +6895,23 @@ export function Valid({ items, wide }: { items: number[]; wide: boolean }) @{
 		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
 		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
 	});
+
+	it("allows reassignment in a string's replacement function during render", () => {
+		const valid = `"use strong";
+const SPACE = / /g;
+export function Highlight({ text }: { text: string }) @{
+	let matches = 0;
+	const marked = text.replace(/a/g, (match) => {
+		matches += 1;
+		return match.toUpperCase();
+	});
+	const spaced = text.replaceAll(SPACE, () => {
+		matches++;
+		return '_';
+	});
+	<p>{marked} {spaced} {String(matches)}</p>
+}`;
+		expect(() => compile(valid, 'App.tsrx')).not.toThrow();
+		expect(collectDiagnostics(valid, 'App.tsrx').diagnostics).toEqual([]);
+	});
 });
