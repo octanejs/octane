@@ -118,7 +118,7 @@ async function buildSharingPlugin(root: string, outDir: string, wait: 'before' |
 // Rsbuild drives the Rspack plugin, and is a dependency of its own plugin's package.
 const RSBUILD_PLUGIN = '../../../../rsbuild-plugin-octane';
 const rsbuildPackage = createRequire(new URL(`${RSBUILD_PLUGIN}/package.json`, import.meta.url));
-async function createRsbuild(root: string, hmr: boolean, outDir = 'dist') {
+async function createRsbuild(root: string, hmr: boolean, outDir = 'dist', headers = {}) {
 	const { createRsbuild } = (await import(
 		pathToFileURL(rsbuildPackage.resolve('@rsbuild/core')).href
 	)) as typeof import('../../../../rsbuild-plugin-octane/node_modules/@rsbuild/core');
@@ -135,7 +135,7 @@ async function createRsbuild(root: string, hmr: boolean, outDir = 'dist') {
 			source: { entry: { index: './main.ts' } },
 			output: { distPath: { root: outDir }, minify: false },
 			dev: { lazyCompilation: false },
-			server: { host: '127.0.0.1' },
+			server: { host: '127.0.0.1', headers },
 		},
 	});
 }
@@ -278,6 +278,56 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 		}
 	});
 });
+
+it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
+	'serves a cross-origin isolated page’s worker on the %s server',
+	async (server) => {
+		const root = project.root;
+		const plugins = [octane({ hmr: false, crossOriginIsolation: true })];
+		let app: App;
+		if (server === 'Rsbuild dev') {
+			// Rsbuild apps set the headers themselves.
+			const instance = await createRsbuild(root, true, 'dist', {
+				'Cross-Origin-Opener-Policy': 'same-origin',
+				'Cross-Origin-Embedder-Policy': 'require-corp',
+			});
+			const started = await instance.startDevServer({ getPortSilently: true });
+			app = { url: `http://127.0.0.1:${started.port}/`, close: () => started.server.close() };
+		} else if (server === 'Vite dev') {
+			const dev = await createServer({
+				root,
+				configFile: false,
+				logLevel: 'silent',
+				plugins,
+				server: { host: '127.0.0.1', port: 0 },
+			});
+			await dev.listen();
+			app = { url: dev.resolvedUrls!.local[0]!, close: () => dev.close() };
+		} else {
+			const outDir = join(root, 'dist-isolated');
+			await build({ root, configFile: false, logLevel: 'silent', plugins, build: { outDir } });
+			const served = await preview({
+				root,
+				configFile: false,
+				logLevel: 'silent',
+				plugins,
+				build: { outDir },
+				preview: { host: '127.0.0.1', port: 0 },
+			});
+			app = { url: served.resolvedUrls!.local[0]!, close: () => served.close() };
+		}
+		try {
+			const { page, workers, errors } = await open(browser, app.url);
+			expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
+			// The worker loads under the page's embedder policy.
+			expect(await callAll(page)).toEqual(FIRST_CALLS);
+			expect(workers).toEqual([WORKER_HOST_PATH]);
+			expect(errors).toEqual([]);
+		} finally {
+			await app.close();
+		}
+	},
+);
 
 it.each(['before', 'after'] as const)(
 	'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',

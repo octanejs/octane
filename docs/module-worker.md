@@ -1,0 +1,86 @@
+# `module worker` blocks
+
+A `module worker { … }` block in a `.tsrx` file runs in a web worker. The page
+imports its exports with `import { f } from 'worker'` and calls them as async
+functions. Other files import them from `./file.tsrx?octane-worker`.
+
+```tsrx
+module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+
+	export function summarize(rows: number[], context: WorkerCallContext) {
+		let total = 0;
+		for (let i = 0; i < rows.length && !context.aborted; i++) {
+			total += rows[i];
+			if (i % 10_000 === 0) context.progress(i / rows.length);
+		}
+		return total;
+	}
+}
+
+import { use } from 'octane';
+import { summarize } from 'worker';
+
+export function Total(props: { rows: number[] }) @{
+	const total = use(summarize(props.rows));
+	<p>{String(total)}</p>
+}
+```
+
+- **Calls.** Each export is called as `(...args) => Promise<result>`, even when
+  it is synchronous. One worker, at `/_octane/worker.js`, serves every block on
+  the page, so calls run one at a time.
+- **Values.** Arguments and results are structured clones. `transfer(value,
+  buffers)` from `octane/worker` moves `buffers` instead of copying them.
+- **Server rendering.** On the server an export runs in the same process, and
+  `use()` seeds its result, so hydration uses it without calling the worker.
+- **Imports.** A block may import `octane/worker` and ordinary modules, but not
+  the renderer or CSS.
+
+## Call context
+
+An export may take a `WorkerCallContext` as its last parameter. The page passes
+`WorkerCallOptions` in its place:
+
+```ts
+summarize(rows, { signal: controller.signal, onProgress: (value) => setDone(value) });
+```
+
+| Context member | What it does |
+| --- | --- |
+| `signal` | Aborted when the page aborts its `signal`. The page's call rejects at once; the worker hears of it only when the call awaits. |
+| `aborted` | For a loop that never awaits. In a cross-origin isolated page it reads a flag the page shares with the call, so it turns true at once. Elsewhere it is `signal.aborted`, which changes only between awaits. |
+| `progress(value)` | Reports a number to the page's `onProgress`. The page hears at most one report every 16 ms, always the latest, and the last report before the call returns. Without an `onProgress` a report costs nothing. On the server it does nothing, since hydration takes the result without calling the worker. |
+
+Without cross-origin isolation, an aborted call's loop keeps its core busy
+until it returns, though the page has already moved on. Isolation lets the loop
+stop as soon as it next reads `aborted`.
+
+## Cross-origin isolation
+
+A page is cross-origin isolated (`crossOriginIsolated` is true) when its
+document is served with both headers, and its workers with the second:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Isolation has costs, which is why Octane never requires it:
+
+- **Cross-origin resources.** Images, scripts, fonts and iframes from other
+  origins load only if they opt in with `Cross-Origin-Resource-Policy` or CORS.
+- **Popups.** A cross-origin popup, such as an OAuth sign-in, loses its
+  `window.opener` link to the page.
+
+Where those costs are acceptable, send the headers:
+
+- **Vite.** `octane({ crossOriginIsolation: true })` adds them to the dev and
+  preview servers' responses, `/_octane/worker.js` included. The plugin also
+  sends any `server.headers` you set with the worker, so setting them yourself
+  works too.
+- **Rsbuild and Rspack.** Set `server.headers` in the Rsbuild config, or
+  `devServer.headers` in the Rspack config.
+- **Production.** Send them from your server or host for the page and for
+  `/_octane/worker.js`. A worker served without the embedder policy fails to
+  start in an isolated page, and its calls reject.
