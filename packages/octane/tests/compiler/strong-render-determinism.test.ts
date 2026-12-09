@@ -74,6 +74,10 @@ describe('Strong render-phase array callbacks', () => {
 			'replace with a RegExp object',
 			"String(items).replace(new RegExp('a'), () => String(Math.random()))",
 		],
+		[
+			'replace with a spread pattern',
+			'String(items).replace(...[/a/g], () => String(Math.random()))',
+		],
 		['optional calls', 'items?.map?.(() => Math.random())'],
 		['computed method names', "items['map'](() => Math.random())"],
 	])('rejects nondeterminism in a %s callback', (_label, call) => {

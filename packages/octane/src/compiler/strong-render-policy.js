@@ -134,8 +134,20 @@ export function createStrongRenderPolicy({
 	}
 
 	function isRegExp(expression, scope) {
+		if (expression == null) return false;
 		const value = unwrap(expression);
 		return isRegExpValue(value, scope) || aliasValue(value, scope) === REGEXP;
+	}
+
+	// The pattern a replace call receives in its first syntactic argument. A literal
+	// one-element spread (`...[/a/g]`) passes its element and leaves the replacement
+	// function second; any other spread moves it, so there is no pattern to check.
+	function replacePattern(argument) {
+		if (argument?.type !== 'SpreadElement') return argument;
+		const array = unwrap(argument.argument);
+		const element =
+			array?.type === 'ArrayExpression' && array.elements.length === 1 ? array.elements[0] : null;
+		return element?.type === 'SpreadElement' ? null : element;
 	}
 
 	// A spread in the locale or options position can supply both, so neither is
@@ -275,13 +287,8 @@ export function createStrongRenderPolicy({
 			// function once per match. Other patterns can define their own Symbol.replace,
 			// and a non-string `replace(key, callback)` API may keep the callback for later,
 			// so only a RegExp pattern counts.
-			if (
-				(name === 'replace' || name === 'replaceAll') &&
-				args?.[0] != null &&
-				args[0].type !== 'SpreadElement' &&
-				isRegExp(args[0], scope)
-			) {
-				return 1;
+			if (name === 'replace' || name === 'replaceAll') {
+				return isRegExp(replacePattern(args?.[0]), scope) ? 1 : -1;
 			}
 			return SYNCHRONOUS_ARRAY_CALLBACKS.has(name) ? 0 : -1;
 		},
