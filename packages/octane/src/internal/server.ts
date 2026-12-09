@@ -31,6 +31,8 @@ export function __reportListenerError(error: unknown): never {
  * the export's, and `context` the position of its `WorkerCallContext`, as in
  * `__workerCall`. A `generator` export instead returns an async iterator, as
  * `__workerStream` does, whose values are copied both ways and never seeded.
+ * As in the browser, a function argument is called back with copies while the
+ * call runs, and its result comes back as a promise of a copy.
  */
 export function __workerFunction(
 	fn: (...args: unknown[]) => unknown,
@@ -45,14 +47,30 @@ export function __workerFunction(
 			throw namedCloneError(error, name);
 		}
 	};
-	const prepare = (args: unknown[]): unknown[] => {
+	// `open` says whether the call still runs.
+	const prepare = (args: unknown[], open: () => boolean): unknown[] => {
 		let options: WorkerCallOptions | undefined;
 		if (context !== -1) {
 			options = args[context] as WorkerCallOptions | undefined;
 			args = args.slice(0, context);
 			options?.signal?.throwIfAborted();
 		}
+		const callbacks: [number, (...values: unknown[]) => unknown][] = [];
+		args = args.map((value, index) => {
+			if (typeof value !== 'function') return value;
+			callbacks.push([index, value as (...values: unknown[]) => unknown]);
+			return undefined;
+		});
 		args = copy(args, transfersOf(args));
+		for (const [index, callback] of callbacks) {
+			args[index] = async (...values: unknown[]) => {
+				if (!open())
+					throw new Error(`Worker function \`${name}\` called back the page after it returned.`);
+				options?.signal?.throwIfAborted();
+				const value = await callback(...copy(values, transfersOf(values)));
+				return copy(value, transfersOf([value]));
+			};
+		}
 		if (context !== -1) {
 			const signal = options?.signal ?? new AbortController().signal;
 			args[context] = {
@@ -72,14 +90,19 @@ export function __workerFunction(
 			streamSteps((settle, fail) => {
 				const signal =
 					context === -1 ? undefined : (args[context] as WorkerCallOptions | undefined)?.signal;
-				const steps = fn(...prepare(args)) as AsyncGenerator<unknown, unknown, unknown>;
+				let open = true;
+				const steps = fn(...prepare(args, () => open)) as AsyncGenerator<unknown, unknown, unknown>;
 				// As in the browser, an abort, or a value that cannot be copied,
 				// fails the step and stops the generator, running its `finally` blocks.
-				// A generator that threw has already stopped.
+				// A generator that threw has already stopped. An aborted one's callbacks
+				// work until it has stopped, and reject with the abort reason; after a
+				// failure, they end first.
 				const stop = (reason: unknown) => {
 					signal?.removeEventListener('abort', onAbort);
 					fail(reason);
-					(async () => steps.return(undefined))().catch(() => {});
+					(async () => steps.return(undefined))()
+						.catch(() => {})
+						.then(() => (open = false));
 				};
 				const onAbort = () => stop(signal!.reason);
 				signal?.addEventListener('abort', onAbort);
@@ -89,10 +112,19 @@ export function __workerFunction(
 						const result = await steps[method](input);
 						const output = result.value;
 						return { value: copy(output, transfersOf([output])), done: result.done === true };
-					})().then((result) => {
-						if (result.done) signal?.removeEventListener('abort', onAbort);
-						settle(result.value, result.done);
-					}, stop);
+					})().then(
+						(result) => {
+							if (result.done) {
+								open = false;
+								signal?.removeEventListener('abort', onAbort);
+							}
+							settle(result.value, result.done);
+						},
+						(error) => {
+							open = false;
+							stop(error);
+						},
+					);
 				};
 				send('next', undefined);
 				return send;
@@ -100,8 +132,13 @@ export function __workerFunction(
 	}
 	const encode = seedEncoder('Worker', name);
 	const call = async (args: unknown[]): Promise<unknown> => {
-		const value = await fn(...prepare(args));
-		return copy(value, transfersOf([value]));
+		let open = true;
+		try {
+			const value = await fn(...prepare(args, () => open));
+			return copy(value, transfersOf([value]));
+		} finally {
+			open = false;
+		}
 	};
 	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });
 }

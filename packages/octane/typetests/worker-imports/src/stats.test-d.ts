@@ -2,6 +2,7 @@ import {
 	batches,
 	digits,
 	fails,
+	label,
 	loose,
 	measure,
 	opaque,
@@ -30,6 +31,14 @@ const digit: Promise<IteratorResult<number>> = digits(2).next();
 // One whose return type names no values streams unknown ones.
 const value: Promise<IteratorResult<unknown, unknown>> = opaque().next();
 export { batch, digit, stopped, value };
+
+// A function argument stays on the page, which may answer at once or later.
+const named: Promise<string> = label(1, (value) => `#${value}`);
+const namedLater: Promise<string> = label(1, async (value) => `#${value}`);
+export { named, namedLater };
+
+// @ts-expect-error the page's answer has the type the worker awaits
+label(1, (value) => value);
 
 // Only a generator streams, so `any` and `never` results stay promises.
 const anything: Promise<number> = loose();

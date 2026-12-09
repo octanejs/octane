@@ -1,12 +1,14 @@
 // What both ends of a `module worker` call share. A call is
-// `[id, url, export, args, contextIndex, abortFlag, reportsProgress, generator]`,
-// a later step of a generator's call is `[id, method, value]` for the page's
-// `next`, `return` or `throw`, an abort is the call's id alone, and a reply is
-// `[id, state, value]`. The abort
-// flag is an `Int32Array` over shared memory that the page sets when it aborts,
-// sent only from a cross-origin isolated page. A bundle must load one copy of
-// this module on each thread, so the buffers `transfer` marks in a block's
-// code are the ones the host sends.
+// `[id, url, export, args, contextIndex, abortFlag, reportsProgress, generator,
+// callbacks]`, a later step of a generator's call is `[id, method, value]` for
+// the page's `next`, `return` or `throw`, an abort is the call's id alone, and a
+// reply is `[id, state, value]`. `callbacks` lists the positions of the
+// function arguments, which stay on the page: the worker calls one back with a
+// CALLED reply, and the page answers with a reply of its own,
+// `[request, state, value]`. The abort flag is an `Int32Array` over shared
+// memory that the page sets when it aborts, sent only from a cross-origin
+// isolated page. A bundle must load one copy of this module on each thread, so
+// the buffers `transfer` marks in a block's code are the ones the host sends.
 
 /** The call returned `value`. */
 export const RESOLVED = 0;
@@ -18,6 +20,11 @@ export const THREW_ERROR = 2;
 export const PROGRESS = 3;
 /** The generator's call yielded `value`, and waits for the page's next step. */
 export const YIELDED = 4;
+/**
+ * The call called back its function argument at `value[1]` in `callbacks`
+ * with the arguments `value[2]`, and waits for the page's reply `value[0]`.
+ */
+export const CALLED = 5;
 
 /** A step the page takes through a generator's call. */
 export type StepMethod = 'next' | 'return' | 'throw';
@@ -113,6 +120,50 @@ export function transfersOf(values: readonly unknown[]): Transferable[] {
 		list.push(...marks);
 	}
 	return list;
+}
+
+/** What can send a reply: the page's `Worker`, or the worker's global scope. */
+export interface Port {
+	postMessage(message: unknown, transfer: Transferable[]): void;
+}
+
+/**
+ * Sends `[id, state, value]` through `port`, moving the buffers `transfer`
+ * marked on a value. A value that cannot be copied fails the reply instead,
+ * naming the export. Returns whether the value went.
+ */
+export function reply(
+	port: Port,
+	id: number,
+	state: number,
+	value: unknown,
+	name: string,
+): boolean {
+	try {
+		port.postMessage(
+			[id, state, value],
+			state === RESOLVED || state === YIELDED ? transfersOf([value]) : [],
+		);
+		return true;
+	} catch (error) {
+		port.postMessage([id, THREW, namedCloneError(error, name)], []);
+		return false;
+	}
+}
+
+/**
+ * `error` as a reply's state and value. Structured clone keeps only a standard
+ * error's name, so an `Error` goes as its fields, and `rethrown` rebuilds it.
+ */
+export function thrown(error: unknown): [number, unknown] {
+	return error instanceof Error
+		? [THREW_ERROR, { name: error.name, message: error.message, stack: error.stack }]
+		: [THREW, error];
+}
+
+/** What a reply in state THREW or THREW_ERROR rejects with. */
+export function rethrown(state: number, value: unknown): unknown {
+	return state === THREW ? value : Object.assign(new Error(), value);
 }
 
 /**

@@ -113,3 +113,17 @@ export async function* chunk(size: number) {
 export async function* yieldFunction() {
 	yield () => {};
 }
+
+export async function ask(question: (value: unknown) => Promise<unknown>, value: unknown) {
+	return question(value);
+}
+
+export async function askWithFunction(question: (value: unknown) => Promise<unknown>) {
+	return question(() => {});
+}
+
+export async function sendBuffer(receive: (buffer: ArrayBuffer) => Promise<void>) {
+	const buffer = new ArrayBuffer(8);
+	await receive(transfer(buffer, [buffer]));
+	return buffer.byteLength;
+}

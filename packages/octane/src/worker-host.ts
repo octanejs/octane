@@ -1,18 +1,31 @@
 import type { WorkerCallContext } from './worker.js';
 import {
+	CALLED,
 	PROGRESS,
 	RESOLVED,
-	THREW,
-	THREW_ERROR,
 	YIELDED,
 	namedCloneError,
+	reply,
+	rethrown,
+	thrown,
 	transfersOf,
 	type StepMethod,
 } from './worker-protocol.js';
 
 type Block = Record<string, (...args: unknown[]) => unknown>;
-type Call = [number, string, string, unknown[], number, Int32Array | undefined, boolean, boolean];
+type Call = [
+	number,
+	string,
+	string,
+	unknown[],
+	number,
+	Int32Array | undefined,
+	boolean,
+	boolean,
+	number[] | undefined,
+];
 type Step = [number, StepMethod, unknown];
+type Reply = [number, number, unknown];
 
 /** A generator's call, between the page's steps. Sync generators step the same way. */
 interface Stream {
@@ -41,6 +54,24 @@ export function serveWorkerCalls(
 ): void {
 	const aborts = new Map<number, AbortController>();
 	const streams = new Map<number, Stream>();
+	// Calls whose function arguments still call back the page, and the callbacks
+	// waiting for the page's reply.
+	const open = new Set<number>();
+	const waiting = new Map<number, [(value: unknown) => void, (reason: unknown) => void]>();
+	let nextRequest = 0;
+	const callBack = (id: number, name: string, index: number, values: unknown[]) =>
+		new Promise((resolve, reject) => {
+			if (!open.has(id)) {
+				throw new Error(`Worker function \`${name}\` called back the page after it returned.`);
+			}
+			const request = nextRequest++;
+			try {
+				scope.postMessage([id, CALLED, [request, index, values]], transfersOf(values));
+			} catch (error) {
+				throw namedCloneError(error, name);
+			}
+			waiting.set(request, [resolve, reject]);
+		});
 	// A call to a loaded block skips import()'s promise.
 	const blocks = new Map<string, Block>();
 	// Ends a generator's call that the page stopped, running its `finally` blocks.
@@ -50,9 +81,10 @@ export function serveWorkerCalls(
 		try {
 			await stream.generator.return(undefined);
 		} catch {}
+		open.delete(id);
 	};
 	scope.addEventListener('message', async (event) => {
-		const message = event.data as number | Call | Step;
+		const message = event.data as number | Call | Step | Reply;
 		if (typeof message === 'number') {
 			aborts.get(message)?.abort();
 			// A call replies when it returns. A generator's call between steps
@@ -62,6 +94,15 @@ export function serveWorkerCalls(
 			if (stream === undefined) return;
 			await stop(message, stream);
 			scope.postMessage([message, RESOLVED, undefined], []);
+			return;
+		}
+		if (typeof message[1] === 'number') {
+			// The page's reply to a function argument the worker called back.
+			const [request, state, value] = message as Reply;
+			const [resolve, reject] = waiting.get(request)!;
+			waiting.delete(request);
+			if (state === RESOLVED) resolve(value);
+			else reject(rethrown(state, value));
 			return;
 		}
 		const id = message[0];
@@ -76,7 +117,14 @@ export function serveWorkerCalls(
 				const [, method, input] = message as Step;
 				value = await stream.generator[method](input);
 			} else {
-				const [, url, , args, context, flag, reportsProgress, generator] = message as Call;
+				const [, url, , args, context, flag, reportsProgress, generator, callbacks] =
+					message as Call;
+				if (callbacks !== undefined) {
+					open.add(id);
+					callbacks.forEach((position, index) => {
+						args[position] = (...values: unknown[]) => callBack(id, name, index, values);
+					});
+				}
 				const controller = context === -1 ? undefined : new AbortController();
 				if (controller) {
 					aborts.set(id, controller);
@@ -117,30 +165,20 @@ export function serveWorkerCalls(
 				value = result.value;
 			}
 		} catch (error) {
-			// Structured clone keeps only a standard error's name, so the page
-			// rebuilds a thrown error from these fields.
-			if (error instanceof Error) {
-				state = THREW_ERROR;
-				value = { name: error.name, message: error.message, stack: error.stack };
-			} else {
-				state = THREW;
-				value = error;
-			}
+			[state, value] = thrown(error);
 		}
 		if (state !== YIELDED) {
 			aborts.delete(id);
 			streams.delete(id);
+			open.delete(id);
 		}
 		flush?.();
-		try {
-			scope.postMessage(
-				[id, state, value],
-				state === RESOLVED || state === YIELDED ? transfersOf([value]) : [],
-			);
-		} catch (error) {
-			scope.postMessage([id, THREW, namedCloneError(error, name)], []);
-			// The page's call has failed, so a generator that yielded the value stops.
-			if (state === YIELDED) await stop(id, stream!);
+		// The page's call has failed if the value could not go, so a generator
+		// that yielded it stops, and its callbacks end first. An aborted one's
+		// work until it has stopped, since the page still lists the call.
+		if (!reply(scope, id, state, value, name) && state === YIELDED) {
+			open.delete(id);
+			await stop(id, stream!);
 		}
 	});
 }

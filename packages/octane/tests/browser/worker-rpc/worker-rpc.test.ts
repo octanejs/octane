@@ -228,7 +228,8 @@ it('rejects with the worker’s errors, and names the export a value could not b
 			return {
 				thrown: await outcome(__workerCall(block, 'fail', [])),
 				thrownValue: await outcome(__workerCall(block, 'throwValue', [])),
-				argument: await outcome(__workerCall(block, 'byteLength', [() => {}])),
+				// A function inside an argument stays a value, and cannot be copied.
+				argument: await outcome(__workerCall(block, 'byteLength', [{ length: () => {} }])),
 				result: await outcome(__workerCall(block, 'returnFunction', [])),
 				missingBlock: await outcome(__workerCall('/missing-block.js', 'f', [])),
 				// None of these failures stops the worker.
@@ -250,6 +251,60 @@ it('rejects with the worker’s errors, and names the export a value could not b
 			},
 			missingBlock: expect.objectContaining({ name: 'TypeError' }),
 			after: { value: 1 },
+		});
+	});
+});
+
+it('calls back the page’s function arguments, with copies both ways and the page’s errors', async () => {
+	await withPage(async (page) => {
+		const result = await page.evaluate(async (block) => {
+			const { __workerCall } = globalThis as unknown as Api;
+			const outcome = (promise: Promise<unknown>) =>
+				promise.then(
+					(value) => ({ value }),
+					(error: Error) => ({ name: error.name, message: error.message }),
+				);
+			let received: ArrayBuffer | undefined;
+			return {
+				answered: await outcome(__workerCall(block, 'ask', [(value: number) => value * 2, 21])),
+				later: await outcome(
+					__workerCall(block, 'ask', [async (value: string) => `${value}!`, 'hi']),
+				),
+				thrown: await outcome(
+					__workerCall(block, 'ask', [
+						() => {
+							throw new RangeError('too far');
+						},
+						0,
+					]),
+				),
+				uncopiedAnswer: await outcome(__workerCall(block, 'ask', [() => () => {}, 0])),
+				uncopiedQuestion: await outcome(__workerCall(block, 'askWithFunction', [() => 1])),
+				moved: await outcome(
+					__workerCall(block, 'sendBuffer', [
+						(buffer: ArrayBuffer) => {
+							received = buffer;
+						},
+					]),
+				),
+				received: received?.byteLength,
+			};
+		}, block);
+		expect(result).toEqual({
+			answered: { value: 42 },
+			later: { value: 'hi!' },
+			thrown: { name: 'RangeError', message: 'too far' },
+			uncopiedAnswer: {
+				name: 'DataCloneError',
+				message: expect.stringContaining('Worker function `ask`'),
+			},
+			uncopiedQuestion: {
+				name: 'DataCloneError',
+				message: expect.stringContaining('Worker function `askWithFunction`'),
+			},
+			// The worker's buffer moved to the page.
+			moved: { value: 0 },
+			received: 8,
 		});
 	});
 });
