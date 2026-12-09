@@ -114,6 +114,8 @@ export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown)
 		Promise.resolve(answer).then(
 			(value) => {
 				signal.removeEventListener('abort', cancel);
+				// The waiter may already have rejected without seeing this value.
+				if (signal.aborted) marked.delete(value as object);
 				resolve(value);
 			},
 			(error) => {
@@ -122,6 +124,14 @@ export function callbackAnswer(signal: AbortSignal | undefined, answer: unknown)
 			},
 		);
 	});
+}
+
+/** Cancellation can also arrive between settling the waiter and sending its answer. */
+export function checkCallbackAnswer(signal: AbortSignal | undefined, value: unknown): void {
+	if (signal?.aborted) {
+		marked.delete(value as object);
+		throw signal.reason;
+	}
 }
 
 const marked = new WeakMap<object, Transferable[]>();

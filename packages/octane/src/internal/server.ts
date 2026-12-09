@@ -7,6 +7,7 @@ import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
 import {
 	callbackAnswer,
+	checkCallbackAnswer,
 	namedCloneError,
 	streamSteps,
 	transfersOf,
@@ -75,7 +76,7 @@ export function __workerFunction(
 				const signal = options?.signal;
 				signal?.throwIfAborted();
 				const value = await callbackAnswer(signal, callback(...copy(values, transfersOf(values))));
-				signal?.throwIfAborted();
+				checkCallbackAnswer(signal, value);
 				return copy(value, transfersOf([value]));
 			};
 		}

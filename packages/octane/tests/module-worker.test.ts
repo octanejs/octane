@@ -547,6 +547,10 @@ async function expectCallbacks(api: CallbackApi) {
 	expect(await pending).toBe('cancelled');
 	expect(await api.events()).toEqual([]);
 	expect(bytes.byteLength).toBe(8);
+	// A discarded transfer must not mark the next ordinary copy.
+	await api.held(() => Promise.resolve(bytes), { signal: new AbortController().signal });
+	expect(bytes.byteLength).toBe(8);
+	expect(await api.events()).toEqual(['received', 'cleanup']);
 	// The same buffer still moves when no cancellation occurs.
 	await api.held(() => Promise.resolve(transfer(bytes, [bytes])), {
 		signal: new AbortController().signal,
