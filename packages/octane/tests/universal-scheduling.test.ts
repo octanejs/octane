@@ -290,6 +290,21 @@ describe('universal transition scheduling', () => {
 			return scene;
 		}
 
+		it('still renders it in its task after urgent work commits on the microtask flush', () => {
+			const scene = transitionScene();
+			const { container, root, flushNext, flushTask } = controlledObjectRoot();
+			root.render(scene.Scene, { label: 'A' });
+			scene.begin(1);
+			flushNext(); // Promote the transition; its render waits for a host task.
+			scene.bump();
+			flushNext();
+			expect(values(container)).toEqual({ label: 'A', urgent: 1, count: 0 });
+
+			flushTask();
+			expect(values(container)).toEqual({ label: 'A', urgent: 1, count: 1 });
+			root.unmount();
+		});
+
 		it('commits only urgent work at the end of a discrete event', () => {
 			const scene = transitionScene();
 			const { container, root, flushNext, flushTask } = controlledObjectRoot();
