@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/rainbowkit",
-  "version": "0.0.67",
+  "version": "0.0.68",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -40,7 +40,7 @@
   "peerDependencies": {
     "@octanejs/tanstack-query": "workspace:*",
     "@octanejs/wagmi": "workspace:*",
-    "octane": "workspace:^0.32.0"
+    "octane": "workspace:^0.33.0"
   },
   "devDependencies": {
     "@rainbow-me/rainbowkit": "2.2.11",

@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/zag",
-  "version": "0.0.50",
+  "version": "0.0.51",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -52,7 +52,7 @@
     "@zag-js/utils": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.32.0"
+    "octane": "workspace:^0.33.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",

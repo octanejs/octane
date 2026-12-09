@@ -1,5 +1,77 @@
 # octane
 
+## 0.33.0
+
+### Minor Changes
+
+- d8c26f6: Extend the MCP agent driver (`@octanejs/mcp-server`) and runtime devtools hook (`octane/agent`, `__OCTANE_DEVTOOLS__`) with:
+
+  - `.tsrx` source locations (`file:line` and owning components) in `octane_app_tree` (via `sourceFor`).
+  - Active signal keys, kinds (`signal$`, `derived$`, `query$`), status, and values in `octane_app_state` (via `__OCTANE_DEVTOOLS__.getSignals()`).
+  - Per-component render count deltas and DOM mutation counts since the last call via `octane_app_perf` (reading from `__OCTANE_PROFILER__`).
+  - Structured hydration mismatch reports (`kind`, `component`, `expected`, `actual`, `source`, `message`) via `octane_app_hydration` (reading from `__OCTANE_DEVTOOLS__.getHydrationMismatches()`).
+- edf67f8: Run `module worker` blocks in Vite and Rspack apps. The page's calls go to one worker at `/_octane/worker.js`: Vite loads each file's block on its first call, and Rspack bundles every block into the worker. Other files import a block's exports from `x.tsrx?octane-worker`. On the dev server, editing a block, or a module that only the worker imports, restarts the worker with the new code without reloading the page.
+- 40e8d1f: `module worker` calls can take callbacks. A function the page passes as an argument stays on the page, and the worker gets a function that calls it back there and returns a promise of its result, so a worker can `await keep(row)`. The page's function may return its result or a promise of it, and a throw rejects in the worker. Arguments and results are structured clones. A callback works while its call runs, rejects once the call has returned or the page has aborted it, and runs in-process during server rendering. A function inside an object or array still cannot be copied.
+- 43682da: Editors and `octane-tsc` now type `module worker` blocks. The block lowers to checkable TypeScript, as `module server` blocks do. A function imported from `'worker'` is typed as the page calls it: async, with `WorkerCallOptions` in place of a final `WorkerCallContext`. The new `WorkerFunction` type from `octane/worker` names that signature. Imports of `x.tsrx?octane-worker` from other files are typed too: the Vite and Rspack plugins write `src/workerImports.gen.d.ts`, as they write `src/serverImports.gen.d.ts` for `?server` imports. Octane now depends on `@tsrx/core` ^0.13.3, which lowers several module block kinds in one file.
+- 4611a4d: `module worker` exports can now run in parallel. Wrap an export in `pooled` from `octane/worker`, as in `export const resize = pooled((image) => …)`, and calls started together run on separate workers: the least busy one, or a new one while all are busy, up to one per spare core and at most four. Exports that are not pooled still run on one worker, where a block's module state exists once per page.
+- 325c09e: A `module worker` call's `WorkerCallContext` gains `aborted`, which a loop that never awaits can poll, and `progress(value)`, which reports to the page's new `onProgress` option at most every 16 ms, always ending with the last report. In a cross-origin isolated page, `aborted` reads a flag the page shares with the call, so it turns true as soon as the page aborts. The Vite plugin's new `crossOriginIsolation` option serves the dev and preview servers with the COOP and COEP headers, and the dev server now sends `server.headers` with worker entries too.
+- 622c28f: Hydrate `use()` of a `module worker` call with the server's result. Server rendering seeds the result as a structured clone, so a `Map`, `Date`, `BigInt`, typed array or shared reference reaches the page intact, and hydration uses it without calling the worker. A result that cannot be seeded, such as one holding an `Error`, fails server rendering with an error that names the worker function.
+- a2f963c: `module worker` generators now stream their values to the page. Calling a `function*` or `async function*` export returns an async iterator at once, so the page can `for await` over it. The worker runs the generator to its next `yield` only when the page asks for a value. `break`, `return()` and `throw()` reach the worker's generator and run its `finally` blocks, and aborting the call's signal stops it the same way. Yielded values are structured clones, `transfer` works on each, and pooled generators run on the pool. Editors and `octane-tsc` type such a call as an async iterator.
+- d46ad90: Strong mode reports signal writes (`.set()`), component state/reducer updates, and DOM writes inside `derived$` computations at compile time (`OCTANE_STRONG_DERIVED_WRITE`), whether the `derived$` is declared at module scope, in a store factory, or inside a component. Async `derived$` loaders awaiting `fetch` or `module server` functions and writes in `action$` or event handlers remain valid.
+- 77c4f90: Strong mode rejects a static `id` on an element that every row of an `@for` renders (`OCTANE_STRONG_FOR_STATIC_ID`). Such a list puts duplicate IDs in the document, and a label or ARIA attribute that points at one finds only the first row. Call `useId()` in the row, or derive the ID from the row's key.
+
+  Strong mode also checks code in an `@for` row that depends on the item, such as `{item ? ref.current : null}`. It treated the item as always `undefined` and skipped that code.
+- f77b289: Strong mode rejects reassigning a component-local or hook-local `let` or `var` after render (`OCTANE_STRONG_LOCAL_REASSIGNMENT`) — in event handlers, effects, cleanups, ref callbacks, timers, microtasks, promise callbacks, or after an `await`. Reassignment during render, in synchronous render callbacks (known array methods, IIFEs), and on locals declared inside the callback itself remains valid.
+- 9ec0f43: Strong mode rejects `{cond && <JSX>}` in `.tsrx` template children (`OCTANE_STRONG_LOGICAL_JSX`) in favor of `@if` and attaches a deterministic `--fix` suggestion. Using `@if` routes conditional markup through compiled template branches and prevents falsy numbers like `0` or `NaN` from leaking as text. The React codemod also wraps unproven `&&` JSX guards in Strong migrations with `@{ const child = ...; <>{child}</> }` so numeric children, single evaluation, and TypeScript narrowing are preserved.
+- 3b6ecc2: Add Strong mode compiler diagnostics for renderer-mismatched hook imports (`OCTANE_STRONG_WRONG_RENDERER_HOOK`), prop mutation during render (`OCTANE_STRONG_RENDER_PROP_MUTATION`), module-level variable writes during render (`OCTANE_STRONG_RENDER_MODULE_STATE_WRITE`), conditional or post-early-return hooks in React mode (`OCTANE_STRONG_REACT_HOOK_ORDER`), missing captured values in explicit `useMemo` dependency arrays (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`), component definitions created during render (`OCTANE_STRONG_NESTED_COMPONENT`), and JSX created inside a JavaScript `try/catch` during render (`OCTANE_STRONG_TRY_JSX`), update the CLI and MCP Strong diagnostic catalogs and migration skill, and align `@octanejs/remix-router` and `@octanejs/tanstack-router` Strong modules with the new checks.
+- da01f02: Universal renderers now render transition and `useDeferredValue` work in a later
+  host task, as the DOM runtime does, instead of in the microtask flush. Urgent
+  work, such as `useTransition`'s pending state, commits first. A discrete event
+  commits only its urgent updates. `createUniversalRoot` accepts a `scheduleTask`
+  option for hosts that post tasks their own way. A host with no timers and no
+  `scheduleTask` still renders that work in its microtask scheduler.
+
+### Patch Changes
+
+- e8c4792: Reject a pending page callback when its worker call is aborted, including on the server. The worker can run its cleanup without waiting for the page, and late answers no longer transfer their buffers.
+- 548d34c: Reduce generated code for automatic calculations that track native signal reads.
+- b4794b9: In Strong mode, a ternary that selects an explicit `@{ … }` component prop now
+  passes a render block just like a directly supplied block. Its body runs in the
+  receiving scope. Plain JSX alternatives remain inspectable elements.
+- badb7a8: Reject `module server` and `module worker` blocks in Lynx files, and stylesheet imports inside `module worker`.
+
+  Renderer validation gains `forbiddenModuleBlocks`. Both Lynx presets forbid
+  both kinds, because Lynx has neither a web Worker nor a server RPC transport.
+  Other universal renderers keep module blocks unless their config forbids them.
+
+  A `module worker` block that imports a stylesheet (`.css`, `.scss`, `.less`,
+  and the other style languages, with any query) now fails with
+  `OCTANE_WORKER_MODULE_IMPORT`: the worker has no document to style.
+- 6d310f9: Hydrate `use()` of a `module server` call with the server's result as the browser would read it. Server rendering seeded the result as JSON, so a `Map` reached the page as `{}`, a `Date` as a string and hydration rendered the wrong data, while a `BigInt` crashed server rendering. It now seeds the result as devalue text, the format server function results already use, and hydration uses it without calling the server. A result devalue cannot encode, such as a class instance, fails server rendering with an error that names the server function, as a call from the browser would fail.
+- 17e226b: Start a page's `module worker` host from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to request `/_octane/worker.js` from the site root, where nothing is served, so every worker call failed. The page now asks for the URL the build serves the host from, and the Vite dev server serves it under `base`.
+- a90a705: A Vite production build now puts every `module worker` block the page calls, with the modules it imports, into the one worker file, as Rspack builds already did. The worker starts with one request instead of fetching each block's chunks, and then their imports, as calls first reach them. A block's code still runs on its first call, so a block that throws while loading fails only its own calls. The file keeps its name across deploys, so serve it to be revalidated rather than cached as immutable.
+- cc4e238: Allow browser builds to omit function-valued form actions and the implicit transition around TanStack Router match commits. Set the bundler defines `__OCTANE_FUNCTION_FORM_ACTIONS__` and `__OCTANE_TANSTACK_ROUTER_TRANSITIONS__` to `false` independently. Both features remain enabled by default.
+- 35a00c8: Apply every update of a time-sliced transition that an urgent update preempts.
+
+  When a transition or `useDeferredValue` render updated several components and
+  yielded, an urgent update rolled the whole render back but restarted only the
+  component that was rendering when it yielded. The other components kept their
+  old content, and `isPending` turned off with the transition half-applied. A
+  transition `root.render` lost its new props the same way. The restarted
+  transition now renders every component the rolled-back attempt rendered, in the
+  order it rendered them, and renders the root's latest request again.
+- 5eeb01a: Fix a production-only `body is not a function` crash when a component can return early before rendering a provider for a Context that is private to its module. This broke the cartesian and polar charts in `@octanejs/recharts` and the portaled menu in `@octanejs/select`.
+- 6821d2d: Keep insertion effects installed when React Activity hides a settled OctaneCompat island. The initial hide now skips rendering unchanged content. Hidden updates and Suspense retries still render.
+- 43682da: A `module server` function declared with an optional context, such as `context?: ServerCallContext`, can now be called from the page in editors and `octane-tsc`, with or without call options. Before, its parameters were typed `never`, so every call was an error.
+- aa96ae1: Show how to use the previous source and value in `useLinkedState` when Strong mode rejects a state update during render.
+- 0d2386b: `octane analyze --fix` no longer rewrites `{cond && <X />}` to `@if` where that changes behavior: when the JSX contains a component with children or calls a hook, or when the `&&` is directly inside a component. `OCTANE_STRONG_LOGICAL_JSX` still reports these, and the change is left to you. After `&&` a component receives its children as a value, a string or an element, and a hook belongs to the enclosing component. In an `@if` arm the component receives a render block, and the hook's state ends when the arm hides.
+- 8fb6721: Strong mode treats the replacement function passed to `replace` or `replaceAll` with a regular expression pattern as part of render, like a known array method's callback. Reassigning a component-local `let` inside it no longer reports `OCTANE_STRONG_LOCAL_REASSIGNMENT`, and a state update, `Math.random()` or `Date.now()` inside it during render is now reported.
+- 76bc3b5: Universal renderers now render a suspended transition's retry in a later host
+  task once its data settles, as they already render transition work, instead of
+  on the microtask. `flushUniversalSync` and `act` still render a waiting retry at
+  once. An urgent Suspense reveal keeps the microtask, including one a transition
+  retry carries.
+
 ## 0.32.2
 
 ### Patch Changes
