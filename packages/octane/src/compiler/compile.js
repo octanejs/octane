@@ -17895,13 +17895,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// `fallback={<span/>}` or `fallback={(e) => <ErrorFallback/>}` — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX. Mirrors the
 		// client makeCompCall path; the renderPropChild branch below does the same.
-		const renderBlock = unwrapTsExpr(inner);
-		inner = resolveStyleExpr(
-			ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock'
-				? compileRenderBlockValue(renderBlock, ctx)
-				: rewriteJsxValues(inner, ctx),
-			cssHash,
-		);
+		inner = resolveStyleExpr(compileComponentPropValue(inner, ctx), cssHash);
 		propNodes.push(
 			inheritOriginLoc(
 				b.prop(
@@ -29553,6 +29547,27 @@ function childCodeBlockArrow(block) {
 	return inheritOriginLoc(b.arrow([], block), block);
 }
 
+// A conditional forwards its selected value to the same prop. Only its result
+// arms inherit the render-only position. Plain JSX remains inspectable.
+function compileComponentPropValue(value, ctx, blocks) {
+	if (ctx.strongRenderValues) {
+		const expr = unwrapTsExpr(value);
+		if (expr.type === 'JSXCodeBlock') {
+			blocks?.push(expr);
+			return compileRenderBlockValue(expr, ctx);
+		}
+		if (expr.type === 'ConditionalExpression') {
+			return {
+				...expr,
+				test: rewriteJsxValues(expr.test, ctx),
+				consequent: compileComponentPropValue(expr.consequent, ctx, blocks),
+				alternate: compileComponentPropValue(expr.alternate, ctx, blocks),
+			};
+		}
+	}
+	return rewriteJsxValues(value, ctx);
+}
+
 // Strong's direct component-prop block is render-only, like template children.
 // Reuse the nested-template compiler so setup and captures run in the receiving
 // render scope, and the existing marker keeps it distinct from callable props.
@@ -39093,8 +39108,8 @@ function makeCompCall(
 		// Lower any JSX in the prop value to createElement(...) — e.g.
 		// `<Suspense fallback={<span/>}>` or a render-prop returning JSX — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX.
-		const renderBlock = unwrapTsExpr(inner);
 		if (compiledSuspenseOk && attrName === 'fallback') {
+			const renderBlock = unwrapTsExpr(inner);
 			if (renderBlock.type === 'JSXCodeBlock') {
 				renderBlockPropNodes.push(renderBlock);
 				inner = compileRenderBlockValue(renderBlock, ctx);
@@ -39102,11 +39117,8 @@ function makeCompCall(
 				// Empty/null/boolean fallback: omit prop so __Suspense uses its shared noop body.
 				continue;
 			}
-		} else if (ctx.strongRenderValues && renderBlock.type === 'JSXCodeBlock') {
-			renderBlockPropNodes.push(renderBlock);
-			inner = compileRenderBlockValue(renderBlock, ctx);
 		} else {
-			inner = rewriteJsxValues(inner, ctx);
+			inner = compileComponentPropValue(inner, ctx, renderBlockPropNodes);
 		}
 		inner = resolveStyleExpr(inner, cssHash);
 		propNodes.push(

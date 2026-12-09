@@ -162,7 +162,7 @@ thing.
 
 ### Drive a running app: `octane_app_*`
 
-Nine tools drive one page of an Octane app's Vite development server in Chromium,
+Eleven tools drive one page of an Octane app's Vite development server in Chromium,
 with a clock the agent owns. `octane_app_open` injects `octane/agent` ahead of the
 app's scripts, so Octane's test clock (`installTestClock` from `octane/testing`)
 owns the runtime's time from boot. Between two operations nothing moves: timers,
@@ -172,8 +172,10 @@ so there are no sleeps and no timing flakes.
 | Tool | What it does |
 | --- | --- |
 | `octane_app_open` | Open a dev server URL and run its start-up work to idle. |
-| `octane_app_tree` | The page's accessibility tree, as ARIA YAML. |
-| `octane_app_state` | Mounted components and their `useState`/`useReducer` values. Needs `octane({ devtools: true })`. |
+| `octane_app_tree` | The page's accessibility tree as ARIA YAML, with `.tsrx` source locations for rendered elements and components when devtools is active (`sources: false` omits them). |
+| `octane_app_state` | Mounted components' `useState`/`useReducer` values plus active signals (`signal$`, `derived$`, `query$`) with their keys, status, and values. Needs `octane({ devtools: true })`. |
+| `octane_app_perf` | Per-component render counts and DOM mutation counts since the last call. Needs `octane({ devtools: true })`. |
+| `octane_app_hydration` | Structured hydration mismatch reports (component, expected vs. actual, source location) since the last call (`all: true` returns all). Needs `octane({ devtools: true })`. |
 | `octane_app_tap` | Click a target. |
 | `octane_app_type` | Fill a text field, optionally pressing Enter. |
 | `octane_app_clock` | `advance` by ms, go to the next `frame`, or `settle` everything the clock holds. |
