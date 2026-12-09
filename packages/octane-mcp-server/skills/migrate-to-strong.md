@@ -66,6 +66,7 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `useEffect(() => setName(user.name))` | `useLinkedState(user.id, () => user.name)` (`prop-state`) | `OCTANE_STRONG_EFFECT_STATE_UPDATE` |
 | `window.innerWidth` and other browser reads in render | `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` (`browser-state`) | `OCTANE_STRONG_RENDER_AMBIENT_READ` |
 | `'field-' + Math.random()` | `useId()` (`random-id`) | `OCTANE_STRONG_RENDER_IMPURE_CALL` |
+| `<input id="qty" />` in an `@for` row | `const id = useId();` in the row and `<input id={id} />` (`row-id`) | `OCTANE_STRONG_FOR_STATIC_ID` |
 | `load(id).then(setData)` in an effect | an `ignore` flag or `AbortController` released in cleanup, or `use()` (`effect-fetch`) | `OCTANE_STRONG_EFFECT_DATA_FETCH` |
 | `useReducer((x) => x + 1, 0)` force update | `useSyncExternalStore(store.subscribe, store.get, store.get)` (`force-update`) | `OCTANE_STRONG_WRITE_ONLY_STATE` |
 | `dangerouslySetInnerHTML={{ __html: html }}` | `dangerouslySetInnerHTML={trustHTML(sanitize(html))}` (`trusted-html`) | `OCTANE_STRONG_UNTRUSTED_HTML` |

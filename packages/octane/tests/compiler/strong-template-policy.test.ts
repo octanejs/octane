@@ -124,6 +124,17 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 			expect(compileToVolarMappings(source, 'App.tsrx').diagnostics).toEqual([]);
 		},
 	);
+	it.each(['item ? ref.current : null', 'item && ref.current'])(
+		'checks code in an @for row that runs only for some items: %s',
+		(expression) => {
+			const source = strong(
+				`import { useRef } from 'octane'; export function App(props) @{ const ref = useRef(0); <ul>@for (const item of props.items; key item) { <li>{${expression}}</li> }</ul> }`,
+			);
+			expect(
+				compileToVolarMappings(source, 'App.tsrx').diagnostics.map(({ code }) => code),
+			).toEqual(['OCTANE_STRONG_RENDER_REF_READ']);
+		},
+	);
 	const singleItemApp = (loop: string, setup = '', module = '') =>
 		`${module} export function App(props) @{ ${setup} <ul>${loop}</ul> }`;
 	it.each([
@@ -183,6 +194,133 @@ export function App() { const ref = useRef(0); return <p>{ref.current}</p>; }`;
 		for (const mode of ['client', 'server'] as const)
 			expect(() => compile(strong(source), 'App.tsrx', { mode })).not.toThrow();
 		expect(compileToVolarMappings(strong(source), 'App.tsrx').diagnostics).toEqual([]);
+	});
+	const rowApp = (row: string, setup = '', module = '') =>
+		`${module} export function App(props) @{ ${setup} <ul>@for (const item of props.items; key item.id) { ${row} }</ul> }`;
+	it.each([
+		['a string literal', rowApp('<li><input id="qty" /></li>'), 'id="qty"'],
+		['a literal expression', rowApp(`<li id={'qty'} />`), `id={'qty'}`],
+		['a template literal', rowApp('<li id={`qty`} />'), 'id={`qty`}'],
+		['a row const', rowApp(`const id = 'qty'; <li id={id} />`), 'id={id}'],
+		['a component const', rowApp('<li id={id} />', `const id = 'qty';`), 'id={id}'],
+		['a module const', rowApp('<li id={ID} />', '', `const ID = 'qty';`), 'id={ID}'],
+		['a spread before the id', rowApp('<li {...item.props} id="qty" />'), 'id="qty"'],
+		['a fragment', rowApp('<><li /><li id="qty" /></>'), 'id="qty"'],
+		['a nested block', rowApp('<li>@{ const x = item.x; <p id="qty">{x}</p> }</li>'), 'id="qty"'],
+		['a @try body', rowApp('<li>@try { <p id="qty" /> } @catch { <p /> }</li>'), 'id="qty"'],
+		[
+			'markup passed to a component',
+			rowApp('<Card><p id="qty" /></Card>', '', `import { Card } from './card';`),
+			'id="qty"',
+		],
+		[
+			'a loop inside a condition',
+			rowApp(
+				'<li>@if (item.open) { <ul>@for (const tag of item.tags; key tag) { <li id="qty" /> }</ul> }</li>',
+			),
+			'id="qty"',
+		],
+		[
+			'a row whose setup has its own loop and callback',
+			rowApp(
+				`let total = 0; for (const n of item.ns) { if (n < 0) continue; total += n; } const f = () => { return; }; <li id="qty" onClick={f}>{total as string}</li>`,
+			),
+			'id="qty"',
+		],
+	])('rejects a static id in an @for row: %s', (_label, source, reported) => {
+		for (const mode of ['client', 'server'] as const) {
+			expect(() => compile(source, 'App.tsrx', { mode })).not.toThrow();
+			expect(() => compile(strong(source), 'App.tsrx', { mode })).toThrow(
+				'OCTANE_STRONG_FOR_STATIC_ID',
+			);
+		}
+		const { diagnostics } = compileToVolarMappings(strong(source), 'App.tsrx');
+		expect(diagnostics).toEqual([
+			expect.objectContaining({ code: 'OCTANE_STRONG_FOR_STATIC_ID', severity: 'error' }),
+		]);
+		expect(strong(source).slice(diagnostics[0]!.start.offset, diagnostics[0]!.end.offset)).toBe(
+			reported,
+		);
+	});
+	it.each([
+		['an id from the item', rowApp('<li id={item.id} />')],
+		['an id derived from the item', rowApp('<li id={`qty-${item.id}`} />')],
+		[
+			'an id derived from a primitive item',
+			rowApp(`<li id={'tab-' + item} />`).replace('key item.id', 'key item'),
+		],
+		[
+			'useId in the row',
+			rowApp('const id = useId(); <li id={id} />', '', `import { useId } from 'octane';`),
+		],
+		[
+			'a row binding that shadows a const',
+			rowApp('const id = item.id; <li id={id} />', `const id = 'qty';`),
+		],
+		['a reassigned let', rowApp(`let id = 'a'; if (item.wide) id = 'b'; <li id={id} />`)],
+		['an empty id', rowApp('<li id="" />')],
+		['a spread that can replace the id', rowApp('<li id="qty" {...item.props} />')],
+		['a component prop', rowApp('<Field id="qty" />', '', `import { Field } from './field';`)],
+		['an element outside the loop', rowApp('<li />').replace('<ul>', '<ul id="list">')],
+		['the @empty arm', rowApp('<li /> } @empty { <li id="none" />')],
+		// Only one row may render these.
+		['an @if arm', rowApp('<li>@if (item.id === props.open) { <p id="editor" /> }</li>')],
+		[
+			'a @switch arm',
+			rowApp(`<li>@switch (item.kind) { @case 'editor': { <p id="editor" /> } }</li>`),
+		],
+		['a @catch arm', rowApp('<li>@try { <p /> } @catch { <p id="failed" /> }</li>')],
+		['a conditional expression', rowApp('<li>{item.open ? <p id="editor" /> : null}</li>')],
+		[
+			'a row that can end early',
+			rowApp('if (item.id !== props.open) continue; <li id="editor" />'),
+		],
+		[
+			'a render callback',
+			rowApp(
+				'<Dialog body={() => @{ <p id="editor" /> }} />',
+				'',
+				`import { Dialog } from './dialog';`,
+			),
+		],
+		// Octane renders one of each for the whole page.
+		['a shared script', rowApp('<li><script id="lib" async src="/a.js" /></li>')],
+		[
+			'a shared stylesheet',
+			rowApp('<li><link id="css" rel="stylesheet" href="/a.css" precedence="default" /></li>'),
+		],
+		// A <template> element's content is its own tree, such as a shadow root.
+		['a <template>', rowApp('<li><template shadowrootmode="open"><p id="qty" /></template></li>')],
+	])('allows %s', (_label, source) => {
+		for (const mode of ['client', 'server'] as const)
+			expect(() => compile(strong(source), 'App.tsrx', { mode })).not.toThrow();
+		expect(compileToVolarMappings(strong(source), 'App.tsrx').diagnostics).toEqual([]);
+	});
+	it('leaves a static id on an object renderer element in an @for row alone', () => {
+		const source = strong(
+			'export function App(props) @{ <group>@for (const item of props.items; key item.id) { <object id="qty" /> }</group> }',
+		);
+		const renderers = {
+			registry: { object: { module: '@fixture/object', intrinsics: '@fixture/intrinsics' } },
+			rules: [{ include: '**/*.object.tsrx', renderer: 'object' }],
+		};
+		expect(compileToVolarMappings(source, 'App.object.tsrx', { renderers }).diagnostics).toEqual(
+			[],
+		);
+		expect(
+			compileToVolarMappings(source, 'App.tsrx', { renderers }).diagnostics.map(({ code }) => code),
+		).toEqual(['OCTANE_STRONG_FOR_STATIC_ID']);
+	});
+	it.each([
+		['literal', '', '[props.value]'],
+		['alias', 'const one = [props.value];', 'one'],
+	])('reports only the loop for a static id in a single-item %s', (_label, setup, iterable) => {
+		const source = strong(
+			`export function App(props) @{ ${setup} <ul>@for (const item of ${iterable}; key item) { <li id="qty" /> }</ul> }`,
+		);
+		expect(compileToVolarMappings(source, 'App.tsrx').diagnostics.map(({ code }) => code)).toEqual([
+			'OCTANE_STRONG_SINGLE_ITEM_FOR',
+		]);
 	});
 	it.each(['suppressHydrationWarning', 'suppressNativeChangeWarning'])(
 		'rejects intrinsic %s including false and object spreads',

@@ -6503,7 +6503,10 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 					}
 				}
 				addPatternNames(node.index, row.bindings, { kind: 'other', strongIndex: true });
-				visit(node.left, row, executionPhase);
+				// The header declares the item without an initializer, so visiting it as a
+				// declaration would bind the item to `undefined`.
+				for (const declaration of node.left?.declarations ?? [])
+					visitPatternExpressions(declaration.id, row, executionPhase);
 				const enclosingRetainedRowScope = currentRetainedRowScope;
 				currentRetainedRowScope = row;
 				try {
