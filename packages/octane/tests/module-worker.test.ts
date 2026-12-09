@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { compile } from 'octane/compiler';
 import { prerender } from 'octane/static';
+import * as octaneWorker from 'octane/worker';
 import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
+import { RESOLVED } from '../src/worker-protocol.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	activateStreamedMarkup,
@@ -139,6 +141,71 @@ export function Pair() @{
 }
 `;
 
+// Pooled exports, however the block wraps them, beside one that is not pooled.
+const pooledSource = `
+module worker {
+	import { pooled } from 'octane/worker';
+	import * as OctaneWorker from 'octane/worker';
+	import type { WorkerCallContext } from 'octane/worker';
+
+	function scale(value: number) {
+		return value * 2;
+	}
+	export const double = pooled((value: number) => value * 2);
+	export const triple = OctaneWorker.pooled(function (value: number) {
+		return value * 3;
+	});
+	export const scaled = pooled(scale);
+	const twice = double;
+	export { twice, scale };
+	export const measure = pooled((buffer: ArrayBuffer, context: WorkerCallContext) =>
+		buffer.byteLength + Number(context.aborted),
+	);
+}
+
+import { double, measure, scale, scaled, triple, twice } from 'worker';
+
+export const results = Promise.all([
+	double(1),
+	triple(1),
+	scaled(1),
+	twice(1),
+	scale(1),
+	measure(new ArrayBuffer(2), {}),
+]);
+`;
+
+/** A stand-in for the page's host workers, which the test answers by hand. */
+class FakeWorker {
+	static started: FakeWorker[] = [];
+	posted: unknown[] = [];
+	terminated = false;
+	listeners = new Map<string, (event: unknown) => void>();
+	constructor() {
+		FakeWorker.started.push(this);
+	}
+	addEventListener(type: string, listener: (event: unknown) => void) {
+		this.listeners.set(type, listener);
+	}
+	postMessage(message: unknown) {
+		this.posted.push(message);
+	}
+	terminate() {
+		this.terminated = true;
+	}
+	/** The names of the calls posted here, in order. */
+	get names() {
+		return this.posted.filter(Array.isArray).map((message) => message[2]);
+	}
+	reply(name: string, value: unknown) {
+		const message = this.posted.find((item) => Array.isArray(item) && item[2] === name);
+		this.listeners.get('message')!({ data: [(message as unknown[])[0], RESOLVED, value] });
+	}
+	stop() {
+		this.listeners.get('error')!(new Event('error'));
+	}
+}
+
 const id = '/src/App.tsrx';
 const math = {
 	'./math.ts': { double: (value: number) => value * 2 },
@@ -185,6 +252,115 @@ describe('module worker', () => {
 		expect(code).not.toContain('./math.ts');
 		expect(code).not.toContain('reduce');
 		expect(serverRpc).not.toHaveBeenCalled();
+	});
+
+	it('marks pooled exports in the page’s calls, however the block wraps them', () => {
+		const workerCall = vi.fn(() => Promise.resolve(null));
+		loadCompiledFixtureSource(pooledSource, {
+			id,
+			mode: 'client',
+			runtimeModules: {
+				'octane/internal/worker-rpc': { __workerCall: workerCall },
+				'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
+			},
+		});
+		expect(workerCall.mock.calls).toEqual([
+			['/App.worker.js', 'double', [1], -1, true],
+			['/App.worker.js', 'triple', [1], -1, true],
+			['/App.worker.js', 'scaled', [1], -1, true],
+			// An alias of a pooled function is pooled; the function it wraps is not.
+			['/App.worker.js', 'twice', [1], -1, true],
+			['/App.worker.js', 'scale', [1]],
+			['/App.worker.js', 'measure', [expect.any(ArrayBuffer), {}], 1, true],
+		]);
+		// Only `octane/worker`'s `pooled` marks a function.
+		expect(() =>
+			compile(
+				`module worker {
+	const pooled = (fn: () => number) => fn;
+	export const one = pooled(() => 1);
+}
+`,
+				id,
+				{ mode: 'client' },
+			),
+		).toThrow(expect.objectContaining({ code: 'OCTANE_WORKER_MODULE_EXPORT' }));
+	});
+
+	it('runs pooled exports as the functions they wrap, in the worker and on the server', async () => {
+		const chunk = compileWorkerChunk(pooledSource, id);
+		const exports = evaluateCompiledFixtureCode<{
+			double: (value: number) => number;
+			twice: unknown;
+		}>(chunk.code, id, 'client', { 'octane/worker': octaneWorker });
+		expect(exports.double(2)).toBe(4);
+		expect(exports.twice).toBe(exports.double);
+		const server = loadCompiledFixtureSource<{ results: Promise<number[]> }>(pooledSource, {
+			id,
+			mode: 'server',
+			runtimeModules: { 'octane/worker': octaneWorker },
+		});
+		await expect(server.results).resolves.toEqual([2, 3, 2, 2, 2, 2]);
+	});
+
+	it('runs pooled calls on the least busy worker, up to one per spare core, and other calls on the first', async () => {
+		FakeWorker.started = [];
+		vi.stubGlobal('Worker', FakeWorker);
+		vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+		const outcomes: Record<string, string> = {};
+		const call = (name: string, pooled: boolean, args: unknown[] = [], context = -1) =>
+			workerRpc.__workerCall('/App.worker.js', name, args, context, pooled).then(
+				(value) => (outcomes[name] = `resolved ${value}`),
+				(error) => (outcomes[name] = error.message),
+			);
+		try {
+			call('state', false);
+			call('first', true);
+			call('second', true);
+			// Three workers for four cores, all busy: the least busy is the first.
+			call('third', true);
+			call('more state', false);
+			const [home, one, two] = FakeWorker.started;
+			expect(FakeWorker.started).toHaveLength(3);
+			expect(home!.names).toEqual(['state', 'third', 'more state']);
+			expect(one!.names).toEqual(['first']);
+			expect(two!.names).toEqual(['second']);
+
+			one!.reply('first', 1);
+			await Promise.resolve();
+			expect(outcomes['first']).toBe('resolved 1');
+			const controller = new AbortController();
+			call('fourth', true, [{ signal: controller.signal }], 0);
+			expect(one!.names).toEqual(['first', 'fourth']);
+			// Aborting tells the worker running the call.
+			controller.abort(new Error('aborted'));
+			expect(one!.posted.at(-1)).toEqual(expect.any(Number));
+
+			// A worker that stops fails only its own calls, and the next pooled
+			// call that finds every worker busy starts another in its place.
+			two!.stop();
+			await Promise.resolve();
+			expect(two!.terminated).toBe(true);
+			expect(outcomes['second']).toBe(
+				'Worker function `second` did not return: the worker stopped.',
+			);
+			expect(outcomes['third']).toBeUndefined();
+			call('fifth', true);
+			call('sixth', true);
+			expect(one!.names).toEqual(['first', 'fourth', 'fifth']);
+			expect(FakeWorker.started).toHaveLength(4);
+			expect(FakeWorker.started[3]!.names).toEqual(['sixth']);
+
+			workerRpc.__restartWorker();
+			await Promise.resolve();
+			expect(FakeWorker.started.every((worker) => worker === two || worker.terminated)).toBe(true);
+			expect(outcomes['more state']).toBe(
+				'Worker function `more state` did not return: the worker restarted.',
+			);
+		} finally {
+			workerRpc.__restartWorker();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('builds the worker’s code from the block alone, with the block’s exports', () => {

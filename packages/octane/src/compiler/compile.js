@@ -52,7 +52,6 @@ import {
 	callContextIndex,
 	callContextTypeImports,
 	collectServerFunctionNodes,
-	unwrapServerFunctionInitializer,
 } from './server-context.js';
 import { createStyleScopePass } from './style-scopes.js';
 import { print as esrapPrint } from 'esrap';
@@ -10890,43 +10889,6 @@ function identifierName(node) {
 	return null;
 }
 
-function collectServerFunctionBindings(statements) {
-	const functions = new Set();
-	const aliases = new Map();
-
-	for (const statement of statements) {
-		const declaration =
-			statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-		if (!declaration || isTypeOnlyStatement(declaration)) continue;
-		if (declaration.type === 'FunctionDeclaration' && declaration.id) {
-			functions.add(declaration.id.name);
-			continue;
-		}
-		if (declaration.type !== 'VariableDeclaration') continue;
-		for (const item of declaration.declarations || []) {
-			if (item.id?.type !== 'Identifier' || !item.init) continue;
-			const init = unwrapServerFunctionInitializer(item.init);
-			if (init?.type === 'FunctionExpression' || init?.type === 'ArrowFunctionExpression') {
-				functions.add(item.id.name);
-			} else if (init?.type === 'Identifier') {
-				aliases.set(item.id.name, init.name);
-			}
-		}
-	}
-
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const [local, target] of aliases) {
-			if (!functions.has(local) && functions.has(target)) {
-				functions.add(local);
-				changed = true;
-			}
-		}
-	}
-	return functions;
-}
-
 function collectStatementBindings(statement, out) {
 	if (statement?.type === 'ExportNamedDeclaration') {
 		for (const specifier of statement.specifiers || []) {
@@ -11081,7 +11043,9 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	const statements = declaration.body?.body || [];
 	validateModuleBlockIsolation(ast, kind, declaration, filename);
 	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
-	const functionBindings = collectServerFunctionBindings(statements);
+	/** @type {Set<string>} locals bound to a `pooled(fn)` */
+	const pooledLocals = new Set();
+	const functionNodes = collectServerFunctionNodes(statements, pooledLocals);
 	/** @type {Map<string, string>} exported name -> local name */
 	const exports = new Map();
 	for (const statement of statements) {
@@ -11121,7 +11085,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 							`\`module ${kind}\` exported variables must use identifier bindings.`,
 						);
 					}
-					if (!functionBindings.has(item.id.name)) {
+					if (!functionNodes.has(item.id.name)) {
 						throw moduleBlockError(
 							kind,
 							'EXPORT',
@@ -11144,7 +11108,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 			const local = identifierName(specifier.local);
 			const exported = identifierName(specifier.exported);
 			if (local && exported) {
-				if (!functionBindings.has(local)) {
+				if (!functionNodes.has(local)) {
 					throw moduleBlockError(
 						kind,
 						'EXPORT',
@@ -11172,16 +11136,17 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 
 	// An export may take a trusted final ServerCallContext or WorkerCallContext.
 	const contexts = new Map();
-	const functionNodes = collectServerFunctionNodes(statements);
+	const pooled = new Set();
 	const contextImports = callContextTypeImports(statements, kind);
 	for (const [exported, local] of exports) {
+		if (kind === 'worker' && pooledLocals.has(local)) pooled.add(exported);
 		const fn = functionNodes.get(local);
 		if (fn === undefined) continue;
 		const contextIndex = callContextIndex(fn, contextImports, filename);
 		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
 
-	return { kind, declaration, imports, exports, contexts, filename };
+	return { kind, declaration, imports, exports, contexts, pooled, filename };
 }
 
 /**
@@ -11235,7 +11200,8 @@ function assertWorkerBlockImports(declaration, filename) {
  * `./x.tsrx?octane-worker-url`, which the bundler plugin answers, because only
  * the bundler knows where it put that code. An export that takes a
  * `WorkerCallContext` also passes its position, where the caller passes
- * `WorkerCallOptions`.
+ * `WorkerCallOptions`, and a `pooled` export then passes `true`, with `-1` for
+ * the position when it takes no context.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11249,12 +11215,20 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 			? (imported) => {
 					ctx.runtimeNeeded.add('__workerCall');
 					const contextIndex = info.contexts.get(imported);
+					const pooled = info.pooled.has(imported);
+					const context =
+						contextIndex !== undefined
+							? [b.literal(contextIndex)]
+							: pooled
+								? [b.unary('-', b.literal(1))]
+								: [];
 					return b.call(
 						'_$__workerCall',
 						b.id(WORKER_URL_LOCAL),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
-						...(contextIndex === undefined ? [] : [b.literal(contextIndex)]),
+						...context,
+						...(pooled ? [b.literal(true)] : []),
 					);
 				}
 			: (imported) => {

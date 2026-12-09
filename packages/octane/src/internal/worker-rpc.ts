@@ -10,12 +10,20 @@ export { serveWorkerCalls } from '../worker-host.js';
 // (internal/server.ts), which hydration hands back instead of calling it.
 installSeedDecoder(parse);
 
-// One host worker serves every `module worker` block on the page. It starts on
-// the page's first call, and imports a block's code on that block's first call.
-// Only modules with worker stubs import this entry, so other apps never load it.
+// A host worker serves every `module worker` block on the page. The first starts
+// on the page's first call, and a host imports a block's code on that block's
+// first call there. Only modules with worker stubs import this entry, so other
+// apps never load it.
+
+interface Host {
+	worker: Worker;
+	/** Calls in flight. */
+	busy: number;
+}
 
 interface Call {
 	name: string;
+	host: Host;
 	resolve: (value: unknown) => void;
 	reject: (reason: unknown) => void;
 	signal: AbortSignal | undefined;
@@ -23,17 +31,31 @@ interface Call {
 	onProgress: ((value: number) => void) | undefined;
 }
 
-let host: Worker | null = null;
+// hosts[0] runs every call that is not pooled, so module state in a block
+// exists once per page. A pooled call runs on the least busy host, and starts
+// another while every host is busy, up to one per spare core and at most four.
+const hosts: Host[] = [];
 let nextId = 0;
 const calls = new Map<number, Call>();
 
 function finish(id: number, call: Call): void {
 	calls.delete(id);
+	call.host.busy--;
 	if (call.onAbort) call.signal!.removeEventListener('abort', call.onAbort);
 }
 
-function startHost(): Worker {
+function pickHost(pooled: boolean): Host {
+	let host = hosts[0] ?? startHost();
+	if (!pooled) return host;
+	for (const other of hosts) if (other.busy < host.busy) host = other;
+	const size = Math.min(Math.max((navigator.hardwareConcurrency || 2) - 1, 1), 4);
+	return host.busy > 0 && hosts.length < size ? startHost() : host;
+}
+
+function startHost(): Host {
 	const worker = new Worker(WORKER_HOST_PATH, { type: 'module', name: 'octane-worker' });
+	const host: Host = { worker, busy: 0 };
+	hosts.push(host);
 	worker.addEventListener('message', (event) => {
 		const [id, state, value] = event.data as [number, number, unknown];
 		const call = calls.get(id);
@@ -52,16 +74,17 @@ function startHost(): Worker {
 	// never loaded: its calls fail, and the next call starts another.
 	worker.addEventListener('error', (event) => {
 		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
-		// A replaced worker's calls have settled; the rest belong to its successor.
-		if (host === worker) stopHost(worker, 'the worker stopped');
+		// A stopped host's calls have settled.
+		if (hosts.includes(host)) stopHost(host, 'the worker stopped');
 	});
-	return worker;
+	return host;
 }
 
-function stopHost(worker: Worker, reason: string): void {
-	host = null;
-	worker.terminate();
+function stopHost(host: Host, reason: string): void {
+	hosts.splice(hosts.indexOf(host), 1);
+	host.worker.terminate();
 	for (const [id, call] of calls) {
+		if (call.host !== host) continue;
 		finish(id, call);
 		call.reject(new Error(`Worker function \`${call.name}\` did not return: ${reason}.`));
 	}
@@ -73,13 +96,14 @@ function stopHost(worker: Worker, reason: string): void {
  * @internal
  */
 export function __restartWorker(): void {
-	if (host) stopHost(host, 'the worker restarted');
+	while (hosts.length > 0) stopHost(hosts[0]!, 'the worker restarted');
 }
 
 /**
  * Compiler target for page calls to a `module worker` export. `url` is the
  * block's code; `context` is the position of the export's `WorkerCallContext`,
- * where the caller passes `WorkerCallOptions`, or -1.
+ * where the caller passes `WorkerCallOptions`, or -1; `pooled` is whether the
+ * export is wrapped in `pooled`.
  * @internal
  */
 export function __workerCall(
@@ -87,6 +111,7 @@ export function __workerCall(
 	name: string,
 	args: unknown[],
 	context = -1,
+	pooled = false,
 ): Promise<unknown> {
 	return new Promise((resolve, reject) => {
 		let options: WorkerCallOptions | undefined;
@@ -103,22 +128,23 @@ export function __workerCall(
 			signal && globalThis.crossOriginIsolated
 				? new Int32Array(new SharedArrayBuffer(4))
 				: undefined;
-		const worker = (host ??= startHost());
+		const host = pickHost(pooled);
 		const id = nextId++;
 		try {
-			worker.postMessage(
+			host.worker.postMessage(
 				[id, url, name, args, context, flag, onProgress !== undefined],
 				transfersOf(args),
 			);
 		} catch (error) {
 			throw namedCloneError(error, name);
 		}
-		const call: Call = { name, resolve, reject, signal, onAbort: undefined, onProgress };
+		host.busy++;
+		const call: Call = { name, host, resolve, reject, signal, onAbort: undefined, onProgress };
 		if (signal) {
 			call.onAbort = () => {
 				if (flag) Atomics.store(flag, 0, 1);
 				finish(id, call);
-				worker.postMessage(id);
+				host.worker.postMessage(id);
 				reject(signal.reason);
 			};
 			signal.addEventListener('abort', call.onAbort);

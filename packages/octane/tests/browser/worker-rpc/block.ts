@@ -76,3 +76,11 @@ export function countTo(total: number, context: WorkerCallContext) {
 	for (let i = 1; i <= total; i++) context.progress(i);
 	return total;
 }
+
+// Each worker has its own copy of the block.
+const copy = Math.random();
+
+export async function copyAfter(ms: number) {
+	await new Promise((resolve) => setTimeout(resolve, ms));
+	return copy;
+}
