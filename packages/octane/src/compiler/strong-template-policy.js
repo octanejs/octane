@@ -283,8 +283,31 @@ export function createStrongTemplatePolicy({
 			return isDirectLogicalJSX(value.consequent) || isDirectLogicalJSX(value.alternate);
 		return false;
 	}
+	function isComponent(node) {
+		const name = node.openingElement?.name;
+		return name != null && (name.type !== 'JSXIdentifier' || !/^[a-z]/.test(name.name));
+	}
+	// Whether JSX behaves the same in an `@if` arm as after `&&`. After `&&` it is a
+	// value, so a component in it gets its children as that value, a string or an
+	// element, and a hook in it belongs to the enclosing component. In an arm, a
+	// component gets a render block, and a hook's state ends when the arm hides.
+	function movesToArm(node) {
+		if (!node || typeof node !== 'object') return true;
+		if (Array.isArray(node)) return node.every(movesToArm);
+		if (node.type === 'JSXElement' && isComponent(node) && node.children.length !== 0) return false;
+		if (node.type === 'CallExpression') {
+			const callee = unwrap(node.callee);
+			if (/^use(?:[A-Z]|$)/.test(callee?.property?.name ?? callee?.name)) return false;
+		}
+		for (const key in node)
+			if (!SKIP_KEYS.has(key) && !key.startsWith('_octane') && !movesToArm(node[key])) return false;
+		return true;
+	}
 	function checkLogicalJSXChildren(node) {
 		if (!templateDialect) return;
+		// A component can read its own children, which the rewrite turns from a
+		// value into a block.
+		const parentReadsChildren = node.type === 'JSXElement' && isComponent(node);
 		for (const child of node.children ?? []) {
 			if (child?.type !== 'JSXExpressionContainer') continue;
 			const expression = unwrap(child.expression);
@@ -297,7 +320,11 @@ export function createStrongTemplatePolicy({
 					'OCTANE_STRONG_LOGICAL_JSX',
 					expression,
 					'Use `@if` instead of `&&` to conditionally render JSX in a template. `expr && <…>` renders falsy numbers such as `0` or `NaN` as text, while `@if` renders nothing when the condition is falsy.',
-					[logicalJsxSuggestion(child, expression, source)],
+					[
+						logicalJsxSuggestion(child, expression, source, {
+							edits: !parentReadsChildren && movesToArm(expression.right),
+						}),
+					],
 				);
 			}
 		}

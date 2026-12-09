@@ -8060,7 +8060,7 @@
       "OCTANE_STRONG_LOGICAL_JSX": {
         "severity": "error",
         "detects": "In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.",
-        "replacement": "Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `\"0\"` or `\"NaN\"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.",
+        "replacement": "Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `\"0\"` or `\"NaN\"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens and the rewrite keeps behavior. It leaves JSX that contains a component with children or a hook call, and `&&` directly inside a component: in an `@if` arm a component receives a render block as `children` instead of a value, and the state of a hook ends when the arm hides.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-logical-jsx"
       },
       "OCTANE_STRONG_INDEX_KEY": {

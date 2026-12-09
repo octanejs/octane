@@ -431,7 +431,7 @@ export const STRONG_DIAGNOSTICS = [
 		detects:
 			'In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.',
 		replacement:
-			'Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens.',
+			'Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens and the rewrite keeps behavior. It leaves JSX that contains a component with children or a hook call, and `&&` directly inside a component: in an `@if` arm a component receives a render block as `children` instead of a value, and the state of a hook ends when the arm hides.',
 	},
 	{
 		code: 'OCTANE_STRONG_INDEX_KEY',
@@ -1192,7 +1192,7 @@ export function Counter({ count }: { count: number }) @{
 	<div>@if (count) { <Badge count={count} /> }</div>
 }
 `,
-		note: '`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite.',
+		note: '`{count && <Badge />}` renders `"0"` when `count` is `0` and `"NaN"` when it is `NaN`. `@if` compiles to a template branch and renders nothing for any falsy condition. `octane analyze --fix` applies this rewrite unless it could change what a component receives as `children` or how long a hook keeps its state.',
 	},
 	{
 		id: 'local-reassignment',
