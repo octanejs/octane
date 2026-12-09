@@ -2639,11 +2639,14 @@ export function App() @{
 	export const persist = alias;
 	export function ordinary(value: string, options: { count: number }) { return value + options.count; }
 	export function local(context: ${contextType}) { return save('inside', context); }
+	export async function optional(value: string, context?: ${contextType}) { return value + (context ? '' : '!'); }
 }
-import { persist as save, ordinary, local } from 'server';
+import { persist as save, ordinary, local, optional } from 'server';
 export const pending: Promise<string> = save('draft');
 export const cancellable: Promise<string> = save('draft', { signal: new AbortController().signal });
 export const localResult: Promise<string> = local();
+export const optionalResult: Promise<string> = optional('draft');
+export const optionalCancellable: Promise<string> = optional('draft', { signal: new AbortController().signal });
 export const ordinaryResult: string = ordinary('draft', { count: 1 });
 `;
 			const root = mkdtempSync(join(tmpdir(), 'octane-volar-server-context-'));
@@ -2692,6 +2695,87 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 			}
 		},
 	);
+
+	it('types `module worker` imports as the page calls them, beside a `module server` block', () => {
+		const source = `module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+	import { pooled } from 'octane/worker';
+	import { scale } from './math.ts';
+	export function total(values: number[]) {
+		return values.reduce((sum, value) => sum + scale(value), 0);
+	}
+	export async function measure(buffer: ArrayBuffer, context: WorkerCallContext) {
+		return context.signal.aborted ? 0 : buffer.byteLength;
+	}
+	export function maybe(label: string, context?: WorkerCallContext) {
+		return label + String(context?.signal.aborted);
+	}
+	export const resize = pooled((width: number, context: WorkerCallContext) =>
+		context.aborted ? 0 : width * 2,
+	);
+}
+module server {
+	export async function save(value: number) {
+		return value > 0;
+	}
+}
+import { total, measure, maybe, resize } from 'worker';
+import { save } from 'server';
+export const saved: Promise<boolean> = save(1);
+export const sum: Promise<number> = total([1, 2]);
+export const size: Promise<number> = measure(new ArrayBuffer(8));
+export const aborted: Promise<number> = measure(new ArrayBuffer(8), { signal: new AbortController().signal });
+export const label: Promise<string> = maybe('a', {});
+export const resized: Promise<number> = resize(2);
+export const reported: Promise<number> = resize(2, { onProgress: () => {} });
+`;
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-module-'));
+		try {
+			writeFileSync(join(root, 'math.ts'), 'export const scale = (value: number) => value * 2;\n');
+			const check = (authored: string) => {
+				const result = compileToVolarMappings(authored, '/src/Calls.tsrx');
+				expect(result.errors).toEqual([]);
+				const file = join(root, 'Calls.tsx');
+				writeFileSync(file, result.code);
+				const program = ts.createProgram({
+					rootNames: [file],
+					options: {
+						allowImportingTsExtensions: true,
+						lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
+						module: ts.ModuleKind.ESNext,
+						moduleResolution: ts.ModuleResolutionKind.Bundler,
+						noEmit: true,
+						noUnusedLocals: true,
+						skipLibCheck: true,
+						strict: true,
+						target: ts.ScriptTarget.ESNext,
+						paths: {
+							'octane/worker': [fileURLToPath(new URL('../../src/worker.ts', import.meta.url))],
+						},
+					},
+				});
+				return ts.getPreEmitDiagnostics(program).map((diagnostic) => ({
+					code: diagnostic.code,
+					message: ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
+				}));
+			};
+			expect(check(source)).toEqual([]);
+			// A worker function's result reaches the page only as a promise.
+			expect(check(source + 'export const now: number = total([1]);\n')).toEqual([
+				expect.objectContaining({ code: 2322 }),
+			]);
+			// The page passes options, never a context of its own.
+			expect(check(source + 'measure(new ArrayBuffer(8), { aborted: true });\n')).toEqual([
+				expect.objectContaining({ code: 2353 }),
+			]);
+			// A function without a context takes exactly its own parameters.
+			expect(check(source + 'total([1], {});\n')).toEqual([
+				expect.objectContaining({ code: 2554 }),
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 
 	it('keeps plain overload signatures non-ambient in the virtual TSX', () => {
 		// esrap <2.3.2 printed `declare` on EVERY bodyless function, so a plain

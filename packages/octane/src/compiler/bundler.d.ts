@@ -401,17 +401,18 @@ export function createDataProgram(
 };
 
 /**
- * Types the `x.tsrx?server` imports under `<root>/src` through a generated
- * declaration, `src/serverImports.gen.d.ts`, since TypeScript cannot resolve a
- * query. The build plugins keep it current.
+ * Types the `x.tsrx?server` and `x.tsrx?octane-worker` imports under
+ * `<root>/src` through generated declarations, `src/serverImports.gen.d.ts`
+ * and `src/workerImports.gen.d.ts`, since TypeScript cannot resolve a query.
+ * The build plugins keep them current.
  */
 export function createServerImportTypes(root: string): {
 	/** Note a changed, added, or deleted file. Returns whether `write()` has work to do. */
 	invalidate(file: string): boolean;
 	/**
-	 * Bring the declaration up to date, writing it only when its text changed.
-	 * Returns a message for each file name two `?server` imports share, which
-	 * leaves both untyped.
+	 * Bring the declarations up to date, writing each only when its text
+	 * changed. Returns a message for each file name two imports with one query
+	 * share, which leaves both untyped.
 	 */
 	write(): string[];
 };
