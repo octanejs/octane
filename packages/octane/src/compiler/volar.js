@@ -72,10 +72,11 @@ import {
  *     `src/runtime.ts`'s ref binding), so no `mergeRefs` helper is needed.
  *   - `validation.requireUseServerForAwait: false` — no server-component
  *     concept in octane (no top-level await validation gates).
- *   - `serverModule` — octane's `module server { … }` dialect plus its
- *     boundary `import { fn } from 'server'` (docs/ssr.md). The shared
- *     type-only transform lowers it to plain checkable TS (hoisted block
- *     imports + a namespace-valued binding); verbatim it can never
+ *   - `serverModule` — octane's `module server { … }` and `module worker { … }`
+ *     dialects plus their boundary `import { fn } from 'server'` and
+ *     `from 'worker'` (docs/ssr.md). The shared type-only transform lowers
+ *     each to plain checkable TS (hoisted block imports + a namespace-valued
+ *     binding); verbatim it can never
  *     typecheck (TS1147 in-block import, TS2307 boundary import). The
  *     runtime compiler (`compile.js`) owns the dialect's real semantics
  *     (isolation validation, SSR namespace, RPC stubs) and is unaffected.
@@ -119,10 +120,10 @@ const OCTANE_PLATFORM = {
 	validation: {
 		requireUseServerForAwait: false,
 	},
-	serverModule: {
-		blockName: 'server',
-		importSpecifier: 'server',
-	},
+	serverModule: [
+		{ blockName: 'server', importSpecifier: 'server' },
+		{ blockName: 'worker', importSpecifier: 'worker' },
+	],
 	hooks: {
 		canHoistStaticNode: (node) => !containsComponentJsx(node),
 		transformElementAttributes(attributes, _context, element) {
@@ -339,36 +340,56 @@ function projectComponentChildren(ast, comments) {
 			};
 }
 
+// The type each block kind's boundary imports take, from the kind's own entry.
+const BOUNDARY_CALLERS = {
+	server: { typeName: 'ServerFunction', source: 'octane/server' },
+	worker: { typeName: 'WorkerFunction', source: 'octane/worker' },
+};
+
 /**
- * A trusted final context belongs to the implementation, not its RPC caller.
- * Project only those boundary value imports before the shared type-only print;
- * the namespace and ordinary function/type aliases retain their authored types.
- * Recognition is shared with runtime registration so editor and wire arity agree.
+ * Types `module server` and `module worker` boundary imports as the page calls
+ * them, before the shared type-only print; the namespace and other aliases
+ * retain their authored types. A server function keeps its signature unless it
+ * takes a trusted final context, which belongs to the implementation, not its
+ * RPC caller. Every worker function is async on the page, and a context there
+ * takes the caller's options. Recognition is shared with runtime registration
+ * so editor and wire arity agree.
  *
- * The same caller-side signatures are exported as the type `_$_server_$_`,
- * through which the generated declaration types another module's
- * `x.tsrx?server` import (`compiler/server-imports.js`).
+ * The same caller-side signatures are exported as the type `_$_server_$_` or
+ * `_$_worker_$_`, through which the generated declarations type another
+ * module's `x.tsrx?server` or `x.tsrx?octane-worker` import
+ * (`compiler/server-imports.js`).
  */
-function projectServerBoundary(ast, filename) {
+function projectModuleBoundaries(ast, filename) {
+	return projectModuleBoundary(projectModuleBoundary(ast, filename, 'server'), filename, 'worker');
+}
+
+/** @param {'server' | 'worker'} kind */
+function projectModuleBoundary(ast, filename, kind) {
 	const declaration = ast.body.find(
 		(node) =>
 			node.type === 'TSModuleDeclaration' &&
 			node.kind === 'module' &&
 			!node.declare &&
-			(node.id?.name ?? node.id?.value) === 'server',
+			(node.id?.name ?? node.id?.value) === kind,
 	);
 	if (!Array.isArray(declaration?.body?.body)) return ast;
 	const statements = declaration.body.body;
 	const functions = collectServerFunctionNodes(statements);
-	const imports = callContextTypeImports(statements, 'server');
+	const imports = callContextTypeImports(statements, kind);
 	const contextExports = new Set();
+	const callerExports = new Set();
 	const exportedNames = new Set();
 	const add = (exported, local) => {
 		exportedNames.add(exported);
 		const fn = functions.get(local);
 		if (fn === undefined) return;
+		if (kind === 'worker') callerExports.add(exported);
 		try {
-			if (callContextIndex(fn, imports, filename) !== -1) contextExports.add(exported);
+			if (callContextIndex(fn, imports, filename) !== -1) {
+				contextExports.add(exported);
+				callerExports.add(exported);
+			}
 		} catch {
 			// Invalid/incomplete declarations stay checkable as authored. Runtime
 			// compilation owns the final-context placement diagnostic.
@@ -389,7 +410,7 @@ function projectServerBoundary(ast, filename) {
 	}
 	if (exportedNames.size === 0) return ast;
 	let helper = null;
-	if (contextExports.size > 0) {
+	if (callerExports.size > 0) {
 		const names = new Set();
 		const collectNames = (node) => {
 			if (!node || typeof node !== 'object') return;
@@ -403,17 +424,24 @@ function projectServerBoundary(ast, filename) {
 			}
 		};
 		collectNames(ast);
-		helper = '__octane_ServerFunction';
+		helper = `__octane_${BOUNDARY_CALLERS[kind].typeName}`;
 		while (names.has(helper)) helper += '_';
 	}
-	const callerType = (type) =>
-		b.ts_type_reference(b.id(helper), b.ts_type_parameter_instantiation([type]));
+	const callerType = (name, type) =>
+		b.ts_type_reference(
+			b.id(helper),
+			b.ts_type_parameter_instantiation(
+				kind === 'worker' && contextExports.has(name)
+					? [type, b.ts_literal_type(b.literal(true))]
+					: [type],
+			),
+		);
 	const body = [];
 	for (const statement of ast.body) {
 		if (
 			helper === null ||
 			statement.type !== 'ImportDeclaration' ||
-			statement.source.value !== 'server' ||
+			statement.source.value !== kind ||
 			statement.importKind === 'type'
 		) {
 			body.push(statement);
@@ -421,27 +449,24 @@ function projectServerBoundary(ast, filename) {
 		}
 		const retained = [];
 		for (const specifier of statement.specifiers) {
+			const name = specifier.imported?.name ?? specifier.imported?.value;
 			if (
 				specifier.type !== 'ImportSpecifier' ||
 				specifier.importKind === 'type' ||
-				!contextExports.has(specifier.imported.name ?? specifier.imported.value)
+				!callerExports.has(name)
 			) {
 				retained.push(specifier);
 				continue;
 			}
 			const reference = () =>
-				b.member(
-					b.id('server'),
-					{ ...specifier.imported },
-					specifier.imported.type !== 'Identifier',
-				);
+				b.member(b.id(kind), { ...specifier.imported }, specifier.imported.type !== 'Identifier');
 			body.push(
 				inheritHookMemoOrigin(
 					b.const(
 						{ ...specifier.local },
 						b.ts_as(
 							b.ts_as(reference(), b.ts_keyword_type('unknown')),
-							callerType(b.ts_type_query(reference())),
+							callerType(name, b.ts_type_query(reference())),
 						),
 					),
 					specifier,
@@ -450,21 +475,23 @@ function projectServerBoundary(ast, filename) {
 		}
 		if (retained.length > 0) body.push({ ...statement, specifiers: retained });
 	}
-	// `?server` imports take only identifier names (the runtime rejects others).
+	// `?server` and `?octane-worker` imports take only identifier names (the
+	// runtime rejects others).
 	const members = [];
 	for (const name of exportedNames) {
 		if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
-		const type = b.ts_type_query(b.member(b.id('server'), b.id(name)));
+		const type = b.ts_type_query(b.member(b.id(kind), b.id(name)));
 		members.push(
 			b.ts_property_signature(
 				b.id(name),
-				b.ts_type_annotation(contextExports.has(name) ? callerType(type) : type),
+				b.ts_type_annotation(callerExports.has(name) ? callerType(name, type) : type),
 			),
 		);
 	}
-	body.push(b.export(b.ts_type_alias(b.id('_$_server_$_'), b.ts_type_literal(members))));
+	body.push(b.export(b.ts_type_alias(b.id(`_$_${kind}_$_`), b.ts_type_literal(members))));
 	if (helper !== null) {
-		body.unshift(b.imports([['ServerFunction', helper]], 'octane/server', [], 'type'));
+		const { typeName, source } = BOUNDARY_CALLERS[kind];
+		body.unshift(b.imports([[typeName, helper]], source, [], 'type'));
 	}
 	return { ...ast, body };
 }
@@ -818,7 +845,7 @@ export function compileToVolarMappings(source, filename, options) {
 	// original parse, and replacement nodes keep authored locations so
 	// mappings/hover still work.
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
-	const projected = projectServerBoundary(
+	const projected = projectModuleBoundaries(
 		renderer.target === 'dom'
 			? projectComponentChildren(
 					projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
@@ -1087,7 +1114,7 @@ export function compileTypesInspection(source, filename, options) {
 		renderer.target === 'valdi' ? dynamicJsxTypes.ast : projectArmExits(dynamicJsxTypes.ast);
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
 	const transformed = transform(
-		projectServerBoundary(
+		projectModuleBoundaries(
 			renderer.target === 'dom'
 				? projectComponentChildren(projectNativeDomReads(transformAst), comments)
 				: projectValdiRuntimeImports(transformAst, renderer, true),

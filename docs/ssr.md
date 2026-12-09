@@ -813,6 +813,7 @@ module's functions, so the block still evaluates once.
 TypeScript can't resolve a query, so the Vite and Rspack plugins write
 `src/serverImports.gen.d.ts`, which types each `?server` import under `src` with
 the block's functions as the file's own `import … from 'server'` sees them.
+`?octane-worker` imports get `src/workerImports.gen.d.ts` the same way.
 Commit it, so a typecheck that runs before any build reads it. It declares one
 ambient module per imported file name, such as `'*/thread.tsrx?server'`, so two
 imported files that share a name can't both be typed: neither is, and the build
