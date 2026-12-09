@@ -49,6 +49,7 @@ import {
 	readCssModuleExports,
 	validateCssModuleConstants,
 } from './css-module-imports.js';
+import { walkWithEnclosingFunctions } from './descriptor-lowering.js';
 import { PROFILE_DEFINE, foldProfileGuards } from './profile-guards.js';
 
 export { discoverOctaneSourceDependencies };
@@ -949,7 +950,7 @@ async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
 				.resolve('rolldown'),
 		).href
 	);
-	const { rolldown } = await rolldownImport;
+	const { rolldown, RolldownMagicString } = await rolldownImport;
 	const blockFiles = new Map([...blocks].map(([key, chunk]) => [context.getFileName(chunk), key]));
 	const bundled = await rolldown({
 		input: host,
@@ -971,6 +972,26 @@ async function bundleWorkerHost(context, bundle, blocks, workerFiles) {
 						([file, key]) => `${JSON.stringify(key)}: () => import(${JSON.stringify(file)})`,
 					);
 					return `export default { ${entries.join(', ')} };\n`;
+				},
+				// A chunk's code resolves relative URLs, such as its assets' under a
+				// relative `base`, against `import.meta.url`: keep that the chunk's own.
+				transform(code, id) {
+					if (id === host || id === WORKER_BLOCKS_ID || !code.includes('import.meta')) return null;
+					const url = `new URL(${JSON.stringify(nodePath.posix.relative(nodePath.posix.dirname(host), id))}, import.meta.url).href`;
+					const source = new RolldownMagicString(code);
+					walkWithEnclosingFunctions(this.parse(code), (node) => {
+						if (
+							node.type === 'MemberExpression' &&
+							!node.computed &&
+							node.object.type === 'MetaProperty' &&
+							node.object.meta.name === 'import' &&
+							node.property.name === 'url'
+						)
+							source.overwrite(node.start, node.end, url);
+					});
+					// A minified chunk is one line, so its map needs more than one segment per line.
+					const map = source.generateMap({ hires: 'boundary', source: id }).toString();
+					return { code: source.toString(), map };
 				},
 			},
 		],

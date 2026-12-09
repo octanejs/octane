@@ -6,8 +6,8 @@
  * its first call, so a block that throws while loading fails only its calls.
  */
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type Rolldown } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { octane } from '../../src/compiler/vite.js';
@@ -16,7 +16,7 @@ import { createTempProject, type TempProject } from '../_temp-project.js';
 
 const FILES: Record<string, string> = {
 	'package.json': JSON.stringify({ type: 'module' }),
-	// `label.ts` is shared with the page, and `later.ts` is the worker's alone.
+	// `label.ts` is shared with the page, and `later.ts` and `data.txt` are the worker's alone.
 	'math.tsrx': `module worker {
 	import { label } from './label.ts';
 
@@ -27,11 +27,14 @@ const FILES: Record<string, string> = {
 	export async function later() {
 		return (await import('./later.ts')).later;
 	}
+	export function data() {
+		return new URL('./data.txt', import.meta.url).href;
+	}
 }
 
-import { later, sum } from 'worker';
+import { data, later, sum } from 'worker';
 
-export const math = { later, sum };
+export const math = { data, later, sum };
 `,
 	'broken.tsrx': `module worker {
 	const fail = (message: string) => {
@@ -48,6 +51,7 @@ import { never } from 'worker';
 
 export const broken = { never };
 `,
+	'data.txt': 'worker data\n',
 	'label.ts': 'export const label = (text: string) => `[${text}]`;\n',
 	'later.ts': "export const later = 'loaded later';\n",
 	'page.ts': `import { broken } from './broken.tsrx';
@@ -61,7 +65,11 @@ Object.assign(globalThis, { page: { broken, label, math } });
 interface Page {
 	broken: { never(): Promise<number> };
 	label(text: string): string;
-	math: { later(): Promise<string>; sum(values: number[]): Promise<string> };
+	math: {
+		data(): Promise<string>;
+		later(): Promise<string>;
+		sum(values: number[]): Promise<string>;
+	};
 }
 
 /** A worker that runs `file`, and nothing beside it, on this thread. */
@@ -104,6 +112,7 @@ function workerRunning(file: string) {
 
 let project: TempProject;
 let dist: string;
+let alone: string;
 let page: Page;
 const ran: string[] = [];
 
@@ -118,18 +127,22 @@ beforeAll(async () => {
 		root: project.root,
 		configFile: false,
 		logLevel: 'silent',
+		// A relative base, so the build writes each asset's URL relative to the chunk that uses it.
+		base: './',
 		plugins: [octane({ hmr: false })],
 		build: {
 			outDir: dist,
 			minify: false,
+			assetsInlineLimit: 0,
 			rolldownOptions: { input: join(project.root, 'page.ts') },
 		},
 	})) as Rolldown.RolldownOutput;
 	const entry = output.output.find((chunk) => chunk.type === 'chunk' && chunk.name === 'page');
-	// The worker gets the host alone, so a file beside it it would need is missing.
-	const alone = join(project.root, 'alone');
-	mkdirSync(alone);
-	const host = join(alone, 'worker.js');
+	// The worker gets the host alone, at its path in the build, so any file the
+	// host would import from beside it is missing.
+	alone = join(project.root, 'alone');
+	const host = join(alone, WORKER_HOST_PATH);
+	mkdirSync(dirname(host), { recursive: true });
 	copyFileSync(join(dist, WORKER_HOST_PATH), host);
 	Object.assign(globalThis, { ran, Worker: workerRunning(host) });
 	await import(pathToFileURL(join(dist, entry!.fileName)).href);
@@ -155,6 +168,11 @@ it('runs a block’s code on its first call, so a block that throws fails only i
 	await expect(page.broken.never()).rejects.toThrow('broken block');
 	expect(ran).toEqual(['math', 'broken']);
 	expect(await page.math.sum([5])).toBe('[5]');
+});
+
+it('resolves a block’s relative URLs against the chunk its code was built into', async () => {
+	const url = fileURLToPath(await page.math.data());
+	expect(readFileSync(join(dist, relative(alone, url)), 'utf8')).toBe('worker data\n');
 });
 
 it('emits the worker’s code only in its one file', () => {
