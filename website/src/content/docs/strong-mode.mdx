@@ -762,6 +762,44 @@ export function Panel({ Child }: { Child: () => any }) @{
 
 Evaluating `<Child />` only constructs a descriptor; child rendering happens later, so a JavaScript `try`/`catch` never catches errors thrown inside `Child`.
 
+<h3 id="recipe-local-reassignment">Keep mutable state across renders</h3>
+
+React: `let open = false; <button onClick={() => (open = !open)} />`
+
+Strong: `const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />`
+
+Reports [`OCTANE_STRONG_LOCAL_REASSIGNMENT`](#octane-strong-local-reassignment).
+
+```tsrx
+'use strong';
+export function Disclosure() @{
+	let open = false;
+	<div>
+		<button onClick={() => (open = !open)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+```
+
+```tsrx
+'use strong';
+import { useState } from 'octane';
+
+export function Disclosure() @{
+	const [open, setOpen] = useState(false);
+	<div>
+		<button onClick={() => setOpen((current) => !current)}>Toggle</button>
+		@if (open) {
+			<p>Details</p>
+		}
+	</div>
+}
+```
+
+Reassigning a component-local `let` or `var` after render does not trigger a re-render, and the next render resets it. Use `useState` or `useSignal$` when rendering reads the value, or `useRef` when only events and effects read it.
+
 {/* strong-diagnostics:recipes:end */}
 
 <h2 id="diagnostic-reference">Diagnostic reference</h2>
@@ -943,6 +981,14 @@ A declaration takes the value from a `useState` call and discards its setter, fo
 A state tuple whose value is elided, unused, or read only to compute its own next value, whose getter is absent or unused, and whose setter is used. This is the force-update pattern, including `useReducer((x) => x + 1, 0)` and `useState(0)[1]`.
 
 **Replacement.** Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.
+
+<h4 id="octane-strong-local-reassignment">
+	<code>OCTANE_STRONG_LOCAL_REASSIGNMENT</code>
+</h4>
+
+A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.
+
+**Replacement.** Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.
 
 <h4 id="octane-strong-uncached-store-snapshot">
 	<code>OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT</code>

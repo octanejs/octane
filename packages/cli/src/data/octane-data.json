@@ -7949,6 +7949,12 @@
         "replacement": "Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.",
         "url": "https://octanejs.dev/docs/strong-mode#octane-strong-write-only-state"
       },
+      "OCTANE_STRONG_LOCAL_REASSIGNMENT": {
+        "severity": "error",
+        "detects": "A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.",
+        "replacement": "Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.",
+        "url": "https://octanejs.dev/docs/strong-mode#octane-strong-local-reassignment"
+      },
       "OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT": {
         "severity": "error",
         "detects": "Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` provably allocates: an object or array literal, `.map()`, `.filter()`, or another array copy, `Object.keys()`-style results, a standard constructor, or a same-module function or local constant that does so.",
@@ -8332,6 +8338,13 @@
         "react": "try { return <Child />; } catch { return <p>Error</p>; }",
         "strong": "@try { <Child /> } @catch (error) { <p>Error</p> }",
         "codes": ["OCTANE_STRONG_TRY_JSX"]
+      },
+      {
+        "id": "local-reassignment",
+        "title": "Keep mutable state across renders",
+        "react": "let open = false; <button onClick={() => (open = !open)} />",
+        "strong": "const [open, setOpen] = useState(false); <button onClick={() => setOpen((v) => !v)} />",
+        "codes": ["OCTANE_STRONG_LOCAL_REASSIGNMENT"]
       }
     ]
   }

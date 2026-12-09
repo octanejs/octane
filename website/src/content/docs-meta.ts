@@ -583,6 +583,7 @@ export const docsMeta: DocMeta[] = [
 				level: 3,
 			},
 			{ id: 'recipe-trusted-html', title: 'Render trusted HTML', level: 3 },
+			{ id: 'recipe-local-reassignment', title: 'Keep mutable state across renders', level: 3 },
 			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
 			{ id: 'diagnostics-effects', title: 'Effects, state, and dependencies', level: 3 },
 			{

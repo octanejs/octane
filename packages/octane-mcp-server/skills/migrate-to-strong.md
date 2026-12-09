@@ -72,6 +72,7 @@ terminal. Reference: https://octanejs.dev/docs/strong-mode
 | `dangerouslySetInnerHTML={{ __html: html }}` | `dangerouslySetInnerHTML={trustHTML(sanitize(html))}` (`trusted-html`) | `OCTANE_STRONG_UNTRUSTED_HTML` |
 | `import { useState } from 'react'` in an Octane template | `import { useState } from 'octane'` (`wrong-renderer-hook`) | `OCTANE_STRONG_WRONG_RENDERER_HOOK` |
 | `try { return <Panel />; } catch (e) { ... }` | `@try { <Panel /> } @catch (error) { ... }` or `<ErrorBoundary>` (`try-error-boundary`) | `OCTANE_STRONG_TRY_JSX` |
+| `let open = false; <button onClick={() => (open = !open)} />` | `const [open, setOpen] = useState(false)` or `useRef` (`local-reassignment`) | `OCTANE_STRONG_LOCAL_REASSIGNMENT` |
 
 The id in parentheses is the `recipe` argument for `octane_strong_explain`.
 Strong mode preserves valid explicit `useMemo` and `useCallback` dependencies,
