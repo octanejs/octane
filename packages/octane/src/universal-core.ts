@@ -63,7 +63,7 @@ import {
 	SIGNAL_BINDING_SUBSCRIBE,
 	type SignalHandle,
 } from './signals/types.js';
-import { setHostTimeout } from './host-task.js';
+import { hostTasksRun, postHostTask, setHostTimeout } from './host-task.js';
 import {
 	flushLayoutSync,
 	queuePhase,
@@ -1236,6 +1236,14 @@ export interface UniversalRootOptions<Container> {
 	 */
 	scheduleMicrotask?: (callback: () => void) => void;
 	/**
+	 * Host task scheduler for transition and deferred renders, which wait for a
+	 * task of their own after the urgent microtask flush. Defaults to
+	 * `scheduler.postTask`, then `MessageChannel`, then `setTimeout`. A host
+	 * with none of them and no `scheduleTask` renders that work on its microtask
+	 * scheduler instead.
+	 */
+	scheduleTask?: (callback: () => void) => void;
+	/**
 	 * React 19 parity, reporting only: called after a `universalTry` catch arm
 	 * claims an error from this root — a render-time throw its arm catches, or
 	 * an effect/host-callback error routed to it between renders. Mirrors the
@@ -1728,6 +1736,7 @@ let UNIVERSAL_TRANSITION_DEPTH = 0;
 let UNIVERSAL_ASYNC_TRANSITION_COUNT = 0;
 let UNIVERSAL_DISCRETE_EVENT_DEPTH = 0;
 let UNIVERSAL_TRANSITION_PENDING_COUNT = 0;
+let UNIVERSAL_TRANSITION_TASK_IDS = 0;
 let ACTIVE_UNIVERSAL_TRANSITION_BATCH: UniversalTransitionBatch | null = null;
 let IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH: UniversalTransitionBatch | null = null;
 const UNIVERSAL_TRANSITION_LISTENERS = new Set<() => void>();
@@ -9352,6 +9361,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	retryRenderInput: readonly [UniversalComponent<any>, any] | null = null;
 	scheduled = false;
 	private scheduledUrgent = false;
+	// The live host task posted for transition-only work, or 0 (queueScheduledWork).
+	private transitionTask = 0;
 	private scheduledFullRoot = false;
 	private readonly scheduledOwners = new Set<UniversalOwnerRecord>();
 	private scheduledPreparationDepth = 0;
@@ -9379,6 +9390,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		readonly transport:
 			UniversalCommitTransport<Container> | UniversalAsyncCommitTransport<Container> | null,
 		private readonly microtaskScheduler: ((callback: () => void) => void) | null,
+		private readonly taskScheduler: ((callback: () => void) => void) | null,
 	) {
 		assertRendererId(driver.id, 'Universal driver id');
 		if (transport?.mode === 'async' && driver.capabilities?.localHostCallbacks === true) {
@@ -10074,7 +10086,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.eventScopePriority = null;
 			this.eventScopeHandlers = null;
 			if (this.scheduled) {
-				if (priority === 'discrete') this.flushScheduledWork();
+				// A discrete event commits its own urgent work; transition-only work keeps
+				// waiting for its host task.
+				if (priority === 'discrete' && !this.waitsForTask()) this.flushScheduledWork();
 				else this.queueScheduledWork();
 			}
 		}
@@ -10268,6 +10282,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (this.unmounting) return;
 		this.scheduled = false;
 		SCHEDULED_UNIVERSAL_ROOTS.delete(this);
+		// A flush that renders transition work retires its posted task.
+		if (!this.scheduledUrgent) this.transitionTask = 0;
 		if (this.unmounted || this.owner?.disposed || this.lastComponent === null) {
 			HOST_BINDING_SUPPORT?.flush(this);
 			return;
@@ -10370,15 +10386,45 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.bridge.invalidate();
 			return;
 		}
-		this.__scheduleMicrotask(() => this.flushScheduledWork());
+		if (this.waitsForTask()) {
+			if (this.transitionTask !== 0) return;
+			const task = (this.transitionTask = ++UNIVERSAL_TRANSITION_TASK_IDS);
+			(this.taskScheduler ?? postHostTask)(() => {
+				if (this.transitionTask !== task) return;
+				this.transitionTask = 0;
+				this.flushScheduledWork();
+			});
+			return;
+		}
+		this.__scheduleMicrotask(() => {
+			// A drain since this was queued can leave only transition work.
+			if (this.scheduled && this.waitsForTask()) this.queueScheduledWork();
+			else this.flushScheduledWork();
+		});
+	}
+
+	// Transition-only work renders in a host task of its own, as the DOM runtime
+	// renders its TRANSITION_QUEUE (#1864) and React a transition lane: the urgent
+	// commit before it can paint and the host can deliver input first. The
+	// microtask flush never renders it; the task, flushUniversalSync/act and
+	// flushTransport do. A flush that renders it retires the task, so later
+	// transition work posts its own rather than joining one posted before input
+	// that arrived in between. A host with no task source (only a microtask hook)
+	// keeps it on the microtask flush.
+	private waitsForTask(): boolean {
+		return !this.scheduledUrgent && (this.taskScheduler !== null || hostTasksRun());
 	}
 
 	private markUrgentScheduled(): void {
 		if (this.unmounted || this.owner?.disposed || this.lastComponent === null) return;
+		// Urgent work joining transition work that waits for its host task still
+		// queues the microtask flush.
+		if (this.scheduled && this.scheduledUrgent) return;
 		this.scheduledUrgent = true;
-		if (this.scheduled) return;
-		this.scheduled = true;
-		SCHEDULED_UNIVERSAL_ROOTS.add(this);
+		if (!this.scheduled) {
+			this.scheduled = true;
+			SCHEDULED_UNIVERSAL_ROOTS.add(this);
+		}
 		if (this.eventScopeDepth === 0 && UNIVERSAL_SYNC_DEPTH === 0) this.queueScheduledWork();
 	}
 
@@ -15431,11 +15477,15 @@ export function createUniversalRoot<Container, PublicInstance>(
 			'Universal roots require options.scheduleMicrotask when the host has no global queueMicrotask.',
 		);
 	}
+	if (options.scheduleTask !== undefined && typeof options.scheduleTask !== 'function') {
+		throw new TypeError('Universal root options.scheduleTask must be a function.');
+	}
 	const root = new UniversalRootImpl(
 		container,
 		driver,
 		options.transport ?? null,
 		scheduleMicrotask,
+		options.scheduleTask ?? null,
 	);
 	registerUniversalRootErrorHandlers(root, options);
 	return root;

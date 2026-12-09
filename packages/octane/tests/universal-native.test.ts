@@ -73,8 +73,24 @@ function deferred<T = void>(): Deferred<T> {
 	return { promise, resolve };
 }
 
-async function drainMicrotasks(turns = 12): Promise<void> {
-	for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+function hostTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const channel = new MessageChannel();
+		channel.port1.onmessage = () => {
+			channel.port1.close();
+			resolve();
+		};
+		channel.port2.postMessage(null);
+	});
+}
+
+/** Drains microtasks and the host tasks transition renders wait for. */
+async function settle(): Promise<void> {
+	for (let round = 0; round < 3; round++) {
+		for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+		await hostTask();
+	}
+	for (let turn = 0; turn < 12; turn++) await Promise.resolve();
 }
 
 describe('host-neutral universal entry', () => {
@@ -367,6 +383,12 @@ globalThis.renderedValue = container.children[0].props.value;
 		expect(() => native.createUniversalRoot(container, driver)).toThrow(
 			/options\.scheduleMicrotask/,
 		);
+		expect(() =>
+			native.createUniversalRoot(container, driver, {
+				scheduleMicrotask() {},
+				scheduleTask: 1 as never,
+			}),
+		).toThrow(/scheduleTask must be a function/);
 
 		const scheduled: Array<() => void> = [];
 		const root = native.createUniversalRoot(container, driver, {
@@ -406,7 +428,8 @@ globalThis.renderedValue = container.children[0].props.value;
 		actionRoot.render(ThrowingAction, undefined);
 		expect(() => dispatch(undefined)).not.toThrow();
 		// The unclaimed action error surfaces through the host scheduler, once,
-		// alongside the pending/transition work the dispatch scheduled.
+		// alongside the pending/transition work the dispatch scheduled. This host
+		// has no timers and no scheduleTask, so transition work stays on it too.
 		const thrown: string[] = [];
 		for (let count = 0; scheduled.length > 0; count++) {
 			if (count === 50) throw new Error('Host scheduler did not stabilize.');
@@ -447,12 +470,12 @@ describe('universal useActionState', () => {
 		root.render(Counter, undefined);
 		dispatch(1);
 		dispatch(10);
-		await drainMicrotasks();
+		await settle();
 		expect(calls).toEqual([[0, 1]]);
 		expect(values(container)).toEqual({ count: 0, pending: true });
 
 		gates[0].resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(calls).toEqual([
 			[0, 1],
 			[1, 10],
@@ -460,7 +483,7 @@ describe('universal useActionState', () => {
 		expect(values(container).pending).toBe(true);
 
 		gates[1].resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 11, pending: false });
 		root.unmount();
 	});
@@ -486,7 +509,7 @@ describe('universal useActionState', () => {
 			[0, 2],
 			[2, 3],
 		]);
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 5, pending: false });
 		root.unmount();
 	});
@@ -507,7 +530,7 @@ describe('universal useActionState', () => {
 		root.render(Labelled, undefined);
 		expect(values(container)).toEqual({ label: 'initial' });
 		dispatch(() => 'next');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ label: 'next' });
 		root.unmount();
 	});
@@ -545,7 +568,7 @@ describe('universal useActionState', () => {
 		expect(dispatchers.size).toBe(1);
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(calls).toEqual(['first(,a)', 'first(a,b)', 'second(ab,c)']);
 		expect(values(container)).toEqual({ value: 'abc' });
 		root.unmount();
@@ -581,16 +604,16 @@ describe('universal useActionState', () => {
 
 		root.render(Form, undefined);
 		begin();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: '', data: 'none' });
 		dispatch('a');
 		expect(calls).toEqual(['committed(a)']);
 
 		resource.resolve('loaded');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'a', data: 'loaded' });
 		dispatch('b');
-		await drainMicrotasks();
+		await settle();
 		expect(calls).toEqual(['committed(a)', 'replacement(b)']);
 		expect(values(container)).toEqual({ value: 'ab', data: 'loaded' });
 		root.unmount();
@@ -623,12 +646,12 @@ describe('universal useActionState', () => {
 		dispatch('reject');
 		dispatch('throw');
 		dispatch(2);
-		await drainMicrotasks();
+		await settle();
 		expect(previousStates).toEqual([0]);
 		expect(values(container)).toEqual({ count: 0, pending: true });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(previousStates).toEqual([0, 1, 1, 1]);
 		expect(errors).toEqual(['rejected', 'thrown']);
 		expect(values(container)).toEqual({ count: 3, pending: false });
@@ -659,7 +682,7 @@ describe('universal useActionState', () => {
 		root.render(Scene, undefined);
 		expect(values(container)).toEqual({ value: 'idle' });
 		dispatch(undefined);
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ caught: 'action-fault' });
 		expect(caught).toHaveLength(1);
 		root.unmount();
@@ -681,17 +704,17 @@ describe('universal useActionState', () => {
 			dispatch(undefined);
 			await outer.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 0, pending: true });
 
 		action.resolve(7);
-		await drainMicrotasks();
+		await settle();
 		// The action's result is entangled with the transition it was dispatched
 		// in, so it commits only once that outer action finishes too.
 		expect(values(container)).toEqual({ count: 0, pending: true });
 
 		outer.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 7, pending: false });
 		root.unmount();
 	});
@@ -723,11 +746,11 @@ describe('universal useOptimistic', () => {
 			add('optimistic');
 			await gate.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'optimistic' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'base' });
 		root.unmount();
 	});
@@ -748,11 +771,11 @@ describe('universal useOptimistic', () => {
 			add('optimistic');
 			await gate.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'optimistic' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'base' });
 		root.unmount();
 	});
@@ -782,11 +805,11 @@ describe('universal useOptimistic', () => {
 
 		root.render(Thread, undefined);
 		send('b');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ messages: 'a,b…' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ messages: 'a,b' });
 		// Never 'a,b,b…': the real message and the reverted optimistic one commit together.
 		expect(shownStates(commits)).toEqual(['a', 'a,b…', 'a,b']);
@@ -812,15 +835,15 @@ describe('universal useOptimistic', () => {
 			add(2);
 			await gate.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 3 });
 
 		root.render(Counter, { count: 10 });
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 13 });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 10 });
 		root.unmount();
 	});
@@ -841,15 +864,15 @@ describe('universal useOptimistic', () => {
 			add((pending) => pending * 10);
 			await gate.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 10 });
 
 		root.render(Counter, { count: 2 });
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 30 });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ count: 2 });
 		root.unmount();
 	});
@@ -870,11 +893,11 @@ describe('universal useOptimistic', () => {
 			await gate.promise;
 			throw new Error('save failed');
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'saving' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'saved' });
 		root.unmount();
 	});
@@ -904,15 +927,15 @@ describe('universal useOptimistic', () => {
 
 		root.render(Scene, undefined);
 		submit();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ label: 'saving', data: 'none' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ label: 'saving', data: 'none' });
 
 		resource.resolve('loaded');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ label: 'idle', data: 'loaded' });
 		root.unmount();
 	});
@@ -944,11 +967,11 @@ describe('universal useOptimistic', () => {
 
 		root.render(Form, undefined);
 		submit('a');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ shown: 'a…', pending: true });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ shown: 'a', pending: false });
 		expect(shownStates(commits)).toEqual(['', 'a…', 'a']);
 		root.unmount();
@@ -970,7 +993,7 @@ describe('universal useOptimistic', () => {
 
 		root.render(Label, undefined);
 		add('stray');
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'base' });
 		// The revert is not a startTransition, so it never reports isPending.
 		expect(shownStates(commits)).toEqual(['base:false', 'stray:false', 'base:false']);
@@ -999,11 +1022,11 @@ describe('universal useOptimistic', () => {
 
 		root.render(Scene, undefined);
 		submit();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ label: 'saving' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(errors).toEqual(['render failed']);
 		expect(values(container)).toEqual({ label: 'idle' });
 		root.unmount();
@@ -1020,7 +1043,7 @@ describe('universal useOptimistic', () => {
 
 		root.render(Label, { value: 'a' });
 		root.render(Label, { value: 'b' });
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'b' });
 		expect(dispatchers.size).toBe(1);
 		root.unmount();
@@ -1055,11 +1078,11 @@ describe('universal useOptimistic', () => {
 		const { container, root } = objectRoot();
 
 		root.render(Label, undefined);
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'optimistic' });
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'base' });
 		root.unmount();
 	});
@@ -1079,14 +1102,14 @@ describe('universal useOptimistic', () => {
 			add('optimistic');
 			await gate.promise;
 		});
-		await drainMicrotasks();
+		await settle();
 		expect(values(container)).toEqual({ value: 'optimistic' });
 		root.unmount();
 
 		gate.resolve();
-		await drainMicrotasks();
+		await settle();
 		expect(() => add('late')).not.toThrow();
-		await drainMicrotasks();
+		await settle();
 		expect(container.children).toEqual([]);
 	});
 });

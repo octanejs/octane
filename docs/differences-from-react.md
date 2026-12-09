@@ -1616,6 +1616,15 @@ before resuming or restarting the transition; a single atomic component body (or
 hydration pass) still runs to completion within its slice, and a
 5 s starvation deadline finishes a repeatedly-yielded pass.
 
+Universal renderers (`octane/universal`, used by `@octanejs/three` and
+`@octanejs/lynx`) also render transition and `useDeferredValue` work in a later
+host task, but they do not yet time-slice it: once started, a universal
+transition render runs to completion
+([#3459](https://github.com/octanejs/octane/issues/3459)). A universal root
+inside a DOM boundary, such as Three's `Canvas`, renders that work in its DOM
+owner's next render. A host with no timers can pass `scheduleTask`; without
+it, the root renders that work on its microtask scheduler.
+
 Ready query and asynchronous `derived$` publications coalesce native component
 rendering in the same host-task queue. Source subscriptions, graph effects, and
 direct signal bindings still observe every publication. Plain signal writes,
