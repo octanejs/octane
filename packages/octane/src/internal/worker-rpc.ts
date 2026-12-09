@@ -17,7 +17,7 @@ installSeedDecoder(parse);
 
 interface Host {
 	worker: Worker;
-	/** Calls in flight. */
+	/** Calls the worker is running, aborted ones included. */
 	busy: number;
 }
 
@@ -59,10 +59,10 @@ function startHost(): Host {
 	worker.addEventListener('message', (event) => {
 		const [id, state, value] = event.data as [number, number, unknown];
 		const call = calls.get(id);
-		// An aborted call has already settled.
+		// A stopped host's calls have settled.
 		if (call === undefined) return;
 		if (state === PROGRESS) {
-			call.onProgress!(value as number);
+			call.onProgress?.(value as number);
 			return;
 		}
 		finish(id, call);
@@ -141,10 +141,12 @@ export function __workerCall(
 		host.busy++;
 		const call: Call = { name, host, resolve, reject, signal, onAbort: undefined, onProgress };
 		if (signal) {
+			// The call stays listed until the worker replies, since the worker runs
+			// it until it next awaits or polls `aborted`, but the page hears no more.
 			call.onAbort = () => {
 				if (flag) Atomics.store(flag, 0, 1);
-				finish(id, call);
 				host.worker.postMessage(id);
+				call.onProgress = undefined;
 				reject(signal.reason);
 			};
 			signal.addEventListener('abort', call.onAbort);

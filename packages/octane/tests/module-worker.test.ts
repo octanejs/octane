@@ -6,7 +6,7 @@ import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
-import { RESOLVED } from '../src/worker-protocol.js';
+import { PROGRESS, RESOLVED } from '../src/worker-protocol.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	activateStreamedMarkup,
@@ -197,9 +197,9 @@ class FakeWorker {
 	get names() {
 		return this.posted.filter(Array.isArray).map((message) => message[2]);
 	}
-	reply(name: string, value: unknown) {
+	reply(name: string, value: unknown, state = RESOLVED) {
 		const message = this.posted.find((item) => Array.isArray(item) && item[2] === name);
-		this.listeners.get('message')!({ data: [(message as unknown[])[0], RESOLVED, value] });
+		this.listeners.get('message')!({ data: [(message as unknown[])[0], state, value] });
 	}
 	stop() {
 		this.listeners.get('error')!(new Event('error'));
@@ -330,14 +330,20 @@ describe('module worker', () => {
 			await Promise.resolve();
 			expect(outcomes['first']).toBe('resolved 1');
 			const controller = new AbortController();
-			call('fourth', true, [{ signal: controller.signal }], 0);
+			const progress: number[] = [];
+			const options = {
+				signal: controller.signal,
+				onProgress: (value: number) => progress.push(value),
+			};
+			call('fourth', true, [options], 0);
 			expect(one!.names).toEqual(['first', 'fourth']);
-			// Aborting tells the worker running the call.
+			// Aborting rejects at once and tells the worker running the call.
 			controller.abort(new Error('aborted'));
+			await Promise.resolve();
+			expect(outcomes['fourth']).toBe('aborted');
 			expect(one!.posted.at(-1)).toEqual(expect.any(Number));
 
-			// A worker that stops fails only its own calls, and the next pooled
-			// call that finds every worker busy starts another in its place.
+			// A worker that stops fails only its own calls.
 			two!.stop();
 			await Promise.resolve();
 			expect(two!.terminated).toBe(true);
@@ -345,11 +351,20 @@ describe('module worker', () => {
 				'Worker function `second` did not return: the worker stopped.',
 			);
 			expect(outcomes['third']).toBeUndefined();
+			// A worker runs an aborted call until it returns, so the next pooled call
+			// starts another worker rather than wait behind it.
 			call('fifth', true);
-			call('sixth', true);
-			expect(one!.names).toEqual(['first', 'fourth', 'fifth']);
 			expect(FakeWorker.started).toHaveLength(4);
-			expect(FakeWorker.started[3]!.names).toEqual(['sixth']);
+			expect(FakeWorker.started[3]!.names).toEqual(['fifth']);
+			// Once it returns, that worker takes the next pooled call, and the page
+			// hears nothing more from the aborted call.
+			one!.reply('fourth', 0.5, PROGRESS);
+			one!.reply('fourth', 4);
+			await Promise.resolve();
+			expect(progress).toEqual([]);
+			expect(outcomes['fourth']).toBe('aborted');
+			call('sixth', true);
+			expect(one!.names).toEqual(['first', 'fourth', 'sixth']);
 
 			workerRpc.__restartWorker();
 			await Promise.resolve();

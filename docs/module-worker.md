@@ -72,8 +72,8 @@ module worker {
 
 A pooled call runs on the least busy worker. While every worker is busy it
 starts another, up to one per spare core (`navigator.hardwareConcurrency - 1`)
-and at most four. Every call to an export that is not pooled still runs on the
-first worker.
+and at most four. A worker still running a call the page aborted counts as
+busy. Every call to an export that is not pooled still runs on the first worker.
 
 Each worker loads its own copy of the block, so a pooled function must not rely
 on module state that another call left behind. Module state used by exports
