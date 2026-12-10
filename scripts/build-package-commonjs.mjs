@@ -72,6 +72,9 @@ async function discoverGraph({ packageDir, entryPaths, tsrxPlugin, plugins }) {
 			throw new Error(`CommonJS source escapes the package directory: ${path}`);
 		}
 		const relativeImports = new Map();
+		// A plugin may resolve one specifier differently per import kind, so
+		// require() and import() each keep the module their own resolution chose.
+		const dynamicImports = new Map();
 		for (const dependencyMetadata of inputMetadata.imports) {
 			if (dependencyMetadata.external || !dependencyMetadata.original?.startsWith('.')) continue;
 			const dependency = resolve(packageDir, dependencyMetadata.path);
@@ -80,9 +83,13 @@ async function discoverGraph({ packageDir, entryPaths, tsrxPlugin, plugins }) {
 					`Relative import escapes the package directory: ${dependencyMetadata.original} from ${relative(packageDir, path)}`,
 				);
 			}
-			relativeImports.set(dependencyMetadata.original, dependency);
+			if (dependencyMetadata.kind === 'dynamic-import') {
+				dynamicImports.set(dependencyMetadata.original, dependency);
+			} else {
+				relativeImports.set(dependencyMetadata.original, dependency);
+			}
 		}
-		modules.set(path, { relativeImports });
+		modules.set(path, { relativeImports, dynamicImports });
 	}
 	assertNoTsrx([...modules.keys()]);
 	return modules;
@@ -96,6 +103,46 @@ function dependencyTarget({ dependency, sourceRoot, outdir }) {
 		return join(outdir, relative(sourceRoot, dependency));
 	}
 	return dependency;
+}
+
+/**
+ * Point the dynamic import() calls of an emitted module at their emitted targets.
+ * esbuild keeps an import() as written and prints it with comments, options and
+ * escapes that a text match misses, so the module is parsed: only a string
+ * literal that is an import() call's first argument changes, matched on its
+ * decoded value. The parser loads only for modules that need it.
+ */
+async function rewriteDynamicImports(filename, output, rewrites) {
+	const { SyntaxKind, hasParseErrors, is, isReparsed, parseSourceFile } =
+		await import('./octane-tsc/native-syntax.mjs');
+	const sourceFile = parseSourceFile(filename, output);
+	if (hasParseErrors(sourceFile)) {
+		throw new Error(
+			`CommonJS output does not parse, so its import() calls cannot be rewritten: ${filename}`,
+		);
+	}
+	const edits = [];
+	function scan(node) {
+		// JSDoc in a .cjs module reparses into nodes; it is a comment, not code.
+		if (isReparsed(node)) return;
+		if (is.isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
+			const [specifier] = node.arguments;
+			if (specifier && is.isStringLiteral(specifier) && rewrites.has(specifier.text)) {
+				edits.push({
+					start: specifier.getStart(sourceFile),
+					end: specifier.end,
+					text: JSON.stringify(rewrites.get(specifier.text)),
+				});
+			}
+		}
+		node.forEachChild(scan);
+	}
+	scan(sourceFile);
+	let rewritten = output;
+	for (const { start, end, text } of edits.sort((left, right) => right.start - left.start)) {
+		rewritten = rewritten.slice(0, start) + text + rewritten.slice(end);
+	}
+	return rewritten;
 }
 
 /**
@@ -185,16 +232,28 @@ export async function buildPackageCommonjs({
 			}
 			const outputPath = join(absoluteOutdir, outputRelative(absoluteSourceRoot, sourcePath));
 			let output = await readFile(outputPath, 'utf8');
-			for (const [specifier, dependency] of module.relativeImports) {
+			function emittedSpecifier(dependency) {
 				const target = dependencyTarget({
 					dependency,
 					sourceRoot: absoluteSourceRoot,
 					outdir: absoluteOutdir,
 				});
-				let rewritten = relative(dirname(outputPath), target).split(sep).join('/');
-				if (!rewritten.startsWith('.')) rewritten = `./${rewritten}`;
+				const rewritten = relative(dirname(outputPath), target).split(sep).join('/');
+				return rewritten.startsWith('.') ? rewritten : `./${rewritten}`;
+			}
+			for (const [specifier, dependency] of module.relativeImports) {
+				const rewritten = emittedSpecifier(dependency);
 				output = output.replaceAll(`require("${specifier}")`, `require("${rewritten}")`);
 				output = output.replaceAll(`require('${specifier}')`, `require('${rewritten}')`);
+			}
+			// A template literal import() stays as written: the graph records it as an
+			// external glob, not as a relative import.
+			if (module.dynamicImports.size > 0) {
+				const rewrites = new Map();
+				for (const [specifier, dependency] of module.dynamicImports) {
+					rewrites.set(specifier, emittedSpecifier(dependency));
+				}
+				output = await rewriteDynamicImports(outputPath, output, rewrites);
 			}
 			await writeFile(outputPath, output);
 		}),

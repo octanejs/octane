@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	assertRequiredPublicValueExports,
@@ -9,7 +9,9 @@ import {
 	publishedRequireEntries,
 	publishedRuntimeEntries,
 	REQUIRED_PUBLIC_VALUE_EXPORTS,
+	unresolvedDistImports,
 } from '../scripts/verify-dist.mjs';
+import { createTempProject } from './_temp-project.js';
 
 describe('published package export contract', () => {
 	it('requires committed names while permitting additive exports', () => {
@@ -56,6 +58,33 @@ describe('published package export contract', () => {
 				'./types-only': { types: './dist/types-only.d.ts' },
 			}),
 		).toEqual([['.', './dist/cjs/index.cjs']]);
+	});
+
+	it('resolves every relative import in the CommonJS tree, dynamic ones included', async () => {
+		const project = createTempProject('octane-verify-dist');
+		try {
+			const dist = join(project.root, 'dist');
+			const write = (file: string, code: string) => {
+				mkdirSync(dirname(join(dist, file)), { recursive: true });
+				writeFileSync(join(dist, file), code);
+			};
+			write('index.js', "export const load = () => import('./server/stream.js');\n");
+			write('server/stream.js', 'export const stream = 1;\n');
+			write('cjs/server/stream.cjs', 'exports.stream = 1;\n');
+			// The CommonJS tree has only `.cjs` modules, so the source's `.js` specifier is missing.
+			write('cjs/index.cjs', 'exports.load = () => import("./server/stream.js");\n');
+			write('cjs/gone.cjs', 'module.exports = require("./missing.cjs");\n');
+			const failures = await unresolvedDistImports(dist);
+			expect(failures).toHaveLength(2);
+			expect(failures.join('\n')).toContain('Could not resolve "./server/stream.js"');
+			expect(failures.join('\n')).toContain('Could not resolve "./missing.cjs"');
+
+			write('cjs/index.cjs', 'exports.load = () => import("./server/stream.cjs");\n');
+			write('cjs/gone.cjs', 'module.exports = require("./server/stream.cjs");\n');
+			expect(await unresolvedDistImports(dist)).toEqual([]);
+		} finally {
+			project.dispose();
+		}
 	});
 
 	it('resolves Node to the runtime tree that reads NODE_ENV once per module', () => {
