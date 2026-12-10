@@ -4,15 +4,32 @@
  * A Vite build's `module worker` host: the page's worker fetches one file,
  * which holds every block the page calls, and still runs each block's code on
  * its first call, so a block that throws while loading fails only its calls.
+ * Each file's calls reach its own block, and the file is minified as the
+ * build's output is, so it keeps the names that output keeps.
  */
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build, type Rolldown } from 'vite';
+import { build, type BuildOptions, type Rolldown } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { octane } from '../../src/compiler/vite.js';
 import { WORKER_HOST_PATH } from '../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../_temp-project.js';
+
+const rowsFile = (owner: string) => `module worker {
+	export function owner() {
+		return '${owner} rows';
+	}
+}
+
+import { owner } from 'worker';
+
+export const ${owner} = { owner };
+`;
+
+// Files with one name, each with a block of its own. The last two's paths
+// start their SHA-256 hashes with the same 8 hex digits.
+const ROWS = ['posts', 'users', 'folder12456', 'folder30820'];
 
 const FILES: Record<string, string> = {
 	'package.json': JSON.stringify({ type: 'module' }),
@@ -57,9 +74,11 @@ export const broken = { never };
 	'page.ts': `import { broken } from './broken.tsrx';
 import { label } from './label.ts';
 import { math } from './math.tsrx';
+${ROWS.map((owner) => `import { ${owner} } from './${owner}/rows.tsrx';`).join('\n')}
 
-Object.assign(globalThis, { page: { broken, label, math } });
+Object.assign(globalThis, { page: { broken, label, math, rows: { ${ROWS.join(', ')} } } });
 `,
+	...Object.fromEntries(ROWS.map((owner) => [`${owner}/rows.tsrx`, rowsFile(owner)])),
 };
 
 interface Page {
@@ -70,59 +89,66 @@ interface Page {
 		later(): Promise<string>;
 		sum(values: number[]): Promise<string>;
 	};
+	rows: Record<string, { owner(): Promise<string> }>;
 }
 
-/** A worker that runs `file`, and nothing beside it, on this thread. */
-function workerRunning(file: string) {
-	return class {
-		port: MessagePort;
-		failed: EventListener[] = [];
-		constructor() {
-			const { port1, port2 } = new MessageChannel();
-			this.port = port1;
-			Object.assign(globalThis, {
-				self: {
-					addEventListener(type: string, listener: EventListener) {
-						port2.addEventListener(type, listener);
-						port2.start();
-					},
-					postMessage: (message: unknown, transfer: Transferable[]) =>
-						port2.postMessage(message, transfer),
+/** Each built app's host, copied alone, by the path its page starts a worker from. */
+const aloneHosts = new Map<string, string>();
+
+/**
+ * A worker that runs the host its page starts it from on this thread, copied
+ * alone. Every app this file builds shares it, so each page's worker runs its
+ * own app's host whichever test calls it first.
+ */
+class AloneWorker {
+	port: MessagePort;
+	failed: EventListener[] = [];
+	constructor(url: string | URL) {
+		const file = aloneHosts.get(fileURLToPath(url));
+		if (file === undefined) throw new Error(`No app built here serves a worker from ${url}.`);
+		const { port1, port2 } = new MessageChannel();
+		this.port = port1;
+		Object.assign(globalThis, {
+			self: {
+				addEventListener(type: string, listener: EventListener) {
+					port2.addEventListener(type, listener);
+					port2.start();
 				},
-			});
-			// A file the host imports is missing: the worker stops, as a browser's would.
-			import(pathToFileURL(file).href).catch((error: unknown) => {
-				for (const listener of this.failed) listener(Object.assign(new Event('error'), { error }));
-			});
-		}
-		addEventListener(type: string, listener: EventListener) {
-			if (type === 'error') this.failed.push(listener);
-			if (type !== 'message') return;
-			this.port.addEventListener('message', listener);
-			this.port.start();
-		}
-		postMessage(message: unknown, transfer: Transferable[]) {
-			this.port.postMessage(message, transfer);
-		}
-		terminate() {
-			this.port.close();
-		}
-	};
+				postMessage: (message: unknown, transfer: Transferable[]) =>
+					port2.postMessage(message, transfer),
+			},
+		});
+		// A file the host imports is missing: the worker stops, as a browser's would.
+		import(pathToFileURL(file).href).catch((error: unknown) => {
+			for (const listener of this.failed) listener(Object.assign(new Event('error'), { error }));
+		});
+	}
+	addEventListener(type: string, listener: EventListener) {
+		if (type === 'error') this.failed.push(listener);
+		if (type !== 'message') return;
+		this.port.addEventListener('message', listener);
+		this.port.start();
+	}
+	postMessage(message: unknown, transfer: Transferable[]) {
+		this.port.postMessage(message, transfer);
+	}
+	terminate() {
+		this.port.close();
+	}
 }
 
-let project: TempProject;
-let dist: string;
-let alone: string;
-let page: Page;
-const ran: string[] = [];
+const projects: TempProject[] = [];
 
-beforeAll(async () => {
+/** Build an app from `files`, then load its page, whose worker runs the host alone. */
+async function buildApp<T>(files: Record<string, string>, options: BuildOptions) {
 	// Inside the workspace, so the page's call stubs resolve `octane`.
-	project = createTempProject('octane-module-worker-vite', { insideWorkspace: true });
-	for (const [file, source] of Object.entries(FILES)) {
+	const project = createTempProject('octane-module-worker-vite', { insideWorkspace: true });
+	projects.push(project);
+	for (const [file, source] of Object.entries(files)) {
+		mkdirSync(dirname(join(project.root, file)), { recursive: true });
 		writeFileSync(join(project.root, file), source);
 	}
-	dist = join(project.root, 'dist');
+	const dist = join(project.root, 'dist');
 	const output = (await build({
 		root: project.root,
 		configFile: false,
@@ -132,26 +158,36 @@ beforeAll(async () => {
 		plugins: [octane({ hmr: false })],
 		build: {
 			outDir: dist,
-			minify: false,
 			assetsInlineLimit: 0,
-			rolldownOptions: { input: join(project.root, 'page.ts') },
+			...options,
+			rolldownOptions: { ...options.rolldownOptions, input: join(project.root, 'page.ts') },
 		},
 	})) as Rolldown.RolldownOutput;
 	const entry = output.output.find((chunk) => chunk.type === 'chunk' && chunk.name === 'page');
 	// The worker gets the host alone, at its path in the build, so any file the
 	// host would import from beside it is missing.
-	alone = join(project.root, 'alone');
+	const alone = join(project.root, 'alone');
 	const host = join(alone, WORKER_HOST_PATH);
 	mkdirSync(dirname(host), { recursive: true });
 	copyFileSync(join(dist, WORKER_HOST_PATH), host);
-	Object.assign(globalThis, { ran, Worker: workerRunning(host) });
+	aloneHosts.set(join(dist, WORKER_HOST_PATH), host);
 	await import(pathToFileURL(join(dist, entry!.fileName)).href);
-	page = (globalThis as unknown as { page: Page }).page;
+	return { dist, alone, page: (globalThis as unknown as { page: T }).page };
+}
+
+let dist: string;
+let alone: string;
+let page: Page;
+const ran: string[] = [];
+
+beforeAll(async () => {
+	Object.assign(globalThis, { ran, Worker: AloneWorker });
+	({ dist, alone, page } = await buildApp<Page>(FILES, { minify: false }));
 });
 
 afterAll(() => {
 	for (const name of ['page', 'ran', 'self', 'Worker']) Reflect.deleteProperty(globalThis, name);
-	project?.dispose();
+	for (const project of projects) project.dispose();
 });
 
 it('runs every block the page calls from the one file its worker fetches', async () => {
@@ -183,5 +219,118 @@ it('emits the worker’s code only in its one file', () => {
 		const code = readFileSync(join(dist, file), 'utf8');
 		expect(code).not.toContain('broken block');
 		expect(code).not.toContain('loaded later');
+		for (const owner of ROWS) expect(code).not.toContain(`${owner} rows`);
 	}
+});
+
+it('runs each file’s own block when files share a name', async () => {
+	for (const owner of ROWS) expect(await page.rows[owner]!.owner()).toBe(`${owner} rows`);
+});
+
+// A worker error reaches the page as its name and message, so an error class
+// that takes its class's name is how the page tells a block's errors apart.
+// Two blocks define the same names, which bundling them together renames.
+const namedFile = (owner: string) => `module worker {
+	class ValidationError extends Error {
+		constructor(message: string) {
+			super(message);
+			this.name = new.target.name;
+		}
+	}
+	function parseRows(text: string) {
+		if (!text.includes(',')) throw new ValidationError('no columns');
+		return text.split(',');
+	}
+	export function parse(text: string) {
+		return parseRows(text);
+	}
+	export function parserName() {
+		return parseRows.name;
+	}
+}
+
+import { parse, parserName } from 'worker';
+
+export const ${owner} = { parse, parserName };
+`;
+
+const NAMED_FILES: Record<string, string> = {
+	'package.json': JSON.stringify({ type: 'module' }),
+	'cells.tsrx': namedFile('cells'),
+	'rows.tsrx': namedFile('rows'),
+	'page.ts': `import { cells } from './cells.tsrx';
+import { rows } from './rows.tsrx';
+
+Object.assign(globalThis, { page: { cells, rows } });
+`,
+};
+
+interface Named {
+	parse(text: string): Promise<string[]>;
+	parserName(): Promise<string>;
+}
+
+interface NamedPage {
+	cells: Named;
+	rows: Named;
+}
+
+it.each<[string, Rolldown.OutputOptions]>([
+	['`keepNames`', { keepNames: true }],
+	['`mangle: false`', { minify: { mangle: false } }],
+	['`mangle.toplevel: false`', { minify: { mangle: { toplevel: false } } }],
+	['`mangle.reserved`', { minify: { mangle: { reserved: ['ValidationError', 'parseRows'] } } }],
+])('keeps the names a minified build keeps with %s, in each block', async (_, output) => {
+	const { page } = await buildApp<NamedPage>(NAMED_FILES, { rolldownOptions: { output } });
+	for (const named of [page.cells, page.rows]) {
+		await expect(named.parse('cell')).rejects.toMatchObject({ name: 'ValidationError' });
+		expect(await named.parserName()).toBe('parseRows');
+	}
+});
+
+it('minifies the file with the build’s own options', async () => {
+	const { dist } = await buildApp<NamedPage>(NAMED_FILES, {
+		rolldownOptions: { output: { minify: { mangle: false } } },
+	});
+	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).toContain('parseRows(text)');
+});
+
+it('leaves the file whole when the build’s output isn’t minified', async () => {
+	const { dist } = await buildApp<NamedPage>(NAMED_FILES, {
+		rolldownOptions: { output: { minify: false } },
+	});
+	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).toContain(
+		'function parseRows(text) {',
+	);
+});
+
+// `keepNames` names back what bundling renames through a helper that defines
+// each function's `name`. A minifier can rename the helper, so look for that.
+it.each([
+	['Rolldown', {}],
+	['terser', { minify: 'terser' }],
+	['esbuild', { minify: 'esbuild' }],
+] as const)('names nothing back in the file when %s kept no names', async (_, options) => {
+	const { dist } = await buildApp<NamedPage>(NAMED_FILES, options);
+	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).not.toMatch(
+		/["'`]name["'`],\s*\{\s*value\b/,
+	);
+});
+
+it('keeps the names terser keeps, in blocks bundled beside each other', async () => {
+	const { page } = await buildApp<NamedPage>(NAMED_FILES, {
+		minify: 'terser',
+		terserOptions: { keep_fnames: true },
+	});
+	expect(await page.cells.parserName()).toBe('parseRows');
+	expect(await page.rows.parserName()).toBe('parseRows');
+});
+
+// Module workers came in Chrome 80, and logical assignment (`??=`) in 85.
+it.each([
+	['Rolldown', {}],
+	['terser', { minify: 'terser' }],
+] as const)('minifies the file for the build’s target, with %s', async (_, options) => {
+	const { dist } = await buildApp<NamedPage>(NAMED_FILES, { ...options, target: 'chrome80' });
+	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).not.toMatch(/\?\?=|\|\|=|&&=/);
 });
