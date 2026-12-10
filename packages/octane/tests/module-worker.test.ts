@@ -374,11 +374,13 @@ async function expectEarlyEnds(api: StreamApi) {
 
 const callbackSource = `
 module worker {
-	import { pooled } from 'octane/worker';
+	import { pooled, transfer } from 'octane/worker';
 	import type { WorkerCallContext } from 'octane/worker';
 
 	const log: string[] = [];
 	let kept: (() => Promise<unknown>) | undefined;
+	let sent: Promise<string> | undefined;
+	let made: ArrayBuffer | undefined;
 	export function events() {
 		return log.splice(0);
 	}
@@ -400,6 +402,14 @@ module worker {
 			return \`\${(error as Error).name}: \${(error as Error).message}\`;
 		}
 	}
+	export async function examine(fail: () => Promise<void>) {
+		try {
+			await fail();
+			return 'resolved';
+		} catch (error) {
+			return [(error as Error).name, (error as { code?: number }).code];
+		}
+	}
 	export function keep(callback: () => Promise<unknown>) {
 		kept = callback;
 	}
@@ -418,6 +428,22 @@ module worker {
 		} finally {
 			log.push('cleanup');
 		}
+	}
+	// Calls back without waiting for the answer, which \`delivered\` reports.
+	export function notify(send: () => Promise<string>, context: WorkerCallContext) {
+		sent = send().catch((error) => (error as Error).message);
+	}
+	export function delivered() {
+		return sent;
+	}
+	// Moves the buffer it returns, after a moment.
+	export async function make(context: WorkerCallContext) {
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		made = new ArrayBuffer(8);
+		return transfer(made, [made]);
+	}
+	export function madeSize() {
+		return made?.byteLength;
 	}
 	export async function watch(onAbort: () => Promise<void>, context: WorkerCallContext) {
 		if (!context.signal.aborted) {
@@ -448,9 +474,43 @@ module worker {
 	export const pooledSum = pooled(sum);
 }
 
-import { attempt, callKept, edit, events, held, keep, labels, pooledSum, sum, ticks, watch } from 'worker';
+import {
+	attempt,
+	callKept,
+	delivered,
+	edit,
+	events,
+	examine,
+	held,
+	keep,
+	labels,
+	madeSize,
+	make,
+	notify,
+	pooledSum,
+	sum,
+	ticks,
+	watch,
+} from 'worker';
 
-export const api = { attempt, callKept, edit, events, held, keep, labels, pooledSum, sum, ticks, watch };
+export const api = {
+	attempt,
+	callKept,
+	delivered,
+	edit,
+	events,
+	examine,
+	held,
+	keep,
+	labels,
+	madeSize,
+	make,
+	notify,
+	pooledSum,
+	sum,
+	ticks,
+	watch,
+};
 `;
 
 interface CallbackApi {
@@ -459,9 +519,14 @@ interface CallbackApi {
 	sum(rows: number[], score: (row: number) => unknown): Promise<number>;
 	edit(read: () => unknown): Promise<number>;
 	attempt(fail: () => unknown): Promise<string>;
+	examine(fail: () => unknown): Promise<unknown>;
 	keep(callback: () => unknown): Promise<void>;
 	callKept(): Promise<string>;
 	watch(onAbort: () => unknown, options: { signal: AbortSignal }): Promise<void>;
+	notify(send: () => unknown, options: { signal: AbortSignal }): Promise<void>;
+	delivered(): Promise<string>;
+	make(options: { signal: AbortSignal }): Promise<ArrayBuffer>;
+	madeSize(): Promise<number | undefined>;
 	labels(count: number, label: (row: number) => unknown): Stream;
 	ticks(onStop: () => unknown, options: { signal: AbortSignal }): Stream;
 	pooledSum(rows: number[], score: (row: number) => unknown): Promise<number>;
@@ -490,6 +555,12 @@ async function expectCallbacks(api: CallbackApi) {
 			throw new TypeError('no');
 		}),
 	).toBe('TypeError: no');
+	// It is a copy, as any value the page sends is: the error's own fields stay behind.
+	expect(
+		await api.examine(() => {
+			throw Object.assign(new TypeError('no'), { code: 1 });
+		}),
+	).toEqual(['TypeError', undefined]);
 	// A generator calls back while it runs.
 	expect(await drain(api.labels(2, (row) => `row ${row}`))).toEqual(['row 0', 'row 1']);
 	// Once the call has returned, calling back rejects, naming the export.
@@ -498,7 +569,8 @@ async function expectCallbacks(api: CallbackApi) {
 		'Worker function `keep` called back the page after it returned.',
 	);
 	// Once the page has aborted the call, it rejects with the abort reason, and
-	// the page's function does not run.
+	// the page's function does not run. The call rejects at once, though the
+	// export carries on and returns.
 	const controller = new AbortController();
 	let called = false;
 	const watching = api.watch(
@@ -508,7 +580,7 @@ async function expectCallbacks(api: CallbackApi) {
 		{ signal: controller.signal },
 	);
 	controller.abort(new Error('stopped'));
-	await watching.catch(() => {});
+	await expect(watching).rejects.toThrow('stopped');
 	await vi.waitFor(async () => expect(await api.events()).toEqual(['stopped']));
 	expect(called).toBe(false);
 	// So does a generator's `finally` block, which an abort runs.
@@ -557,11 +629,52 @@ async function expectCallbacks(api: CallbackApi) {
 	});
 	expect(await api.events()).toEqual(['received', 'cleanup']);
 	expect(bytes.byteLength).toBe(0);
+	// Aborting after the call has returned leaves an answer on its way alone.
+	const reply = Promise.withResolvers<string>();
+	const later = new AbortController();
+	await api.notify(() => reply.promise, { signal: later.signal });
+	later.abort(new Error('too late'));
+	reply.resolve('answered');
+	expect(await api.delivered()).toBe('answered');
+	// An abort that comes after the export has returned, while its call has yet
+	// to settle, still cancels the callbacks waiting on the page. On the server
+	// that window lasts only the few microtasks the call takes to settle, so the
+	// abort comes two microtasks after the page is called back.
+	const unsettled = new AbortController();
+	const unsent = Promise.withResolvers<ArrayBuffer>();
+	const settling = api.notify(
+		() => {
+			queueMicrotask(() => queueMicrotask(() => unsettled.abort(new Error('unsettled'))));
+			return unsent.promise;
+		},
+		{ signal: unsettled.signal },
+	);
+	await expect(settling).rejects.toThrow('unsettled');
+	const kept = new ArrayBuffer(8);
+	unsent.resolve(transfer(kept, [kept]));
+	expect(await api.delivered()).toBe('unsettled');
+	expect(kept.byteLength).toBe(8);
+	// Its discarded transfer must not mark the next ordinary copy either.
+	await api.held(() => Promise.resolve(kept), { signal: new AbortController().signal });
+	expect(kept.byteLength).toBe(8);
+	expect(await api.events()).toEqual(['received', 'cleanup']);
+	// An aborted call's export still moves the buffers it returns, though the
+	// page has stopped listening.
+	const making = new AbortController();
+	const made = api.make({ signal: making.signal });
+	making.abort(new Error('unwanted'));
+	await expect(made).rejects.toThrow('unwanted');
+	await vi.waitFor(async () => expect(await api.madeSize()).toBe(0));
 	// Only an argument itself calls back: a function inside one still cannot be copied.
 	await expect(api.sum([1], [() => 1] as never)).rejects.toMatchObject({
 		name: 'DataCloneError',
 		message: expect.stringContaining('Worker function `sum`'),
 	});
+	// That fails the call at once, so aborting it next changes nothing.
+	const refused = new AbortController();
+	const uncopied = api.held([() => 1] as never, { signal: refused.signal });
+	refused.abort(new Error('refused'));
+	await expect(uncopied).rejects.toMatchObject({ name: 'DataCloneError' });
 }
 
 async function drain(stream: Stream) {
@@ -834,6 +947,28 @@ describe('module worker', () => {
 			expect(ChannelWorker.started).toHaveLength(2);
 			answer(1);
 			expect(await first).toBe(1);
+			// A worker that has stopped takes no late answer, so the page keeps the
+			// buffer it marked, and a later copy of it does not move it.
+			const asked = Promise.withResolvers<void>();
+			const late = Promise.withResolvers<ArrayBuffer>();
+			const stopped = api
+				.held(
+					() => {
+						asked.resolve();
+						return late.promise;
+					},
+					{ signal: new AbortController().signal },
+				)
+				.catch((error) => error.message);
+			await asked.promise;
+			workerRpc.__restartWorker();
+			expect(await stopped).toBe('Worker function `held` did not return: the worker restarted.');
+			const bytes = new ArrayBuffer(8);
+			late.resolve(transfer(bytes, [bytes]));
+			await new Promise((resolve) => setTimeout(resolve));
+			expect(bytes.byteLength).toBe(8);
+			await api.held(() => Promise.resolve(bytes), { signal: new AbortController().signal });
+			expect(bytes.byteLength).toBe(8);
 		} finally {
 			workerRpc.__restartWorker();
 			vi.unstubAllGlobals();

@@ -86,7 +86,7 @@ function startHost(): Host {
 		}
 		if (state === CALLED) {
 			const [request, index, values] = value as [number, number, unknown[]];
-			void callBack(host, call, request, index, values);
+			void callBack(host, id, call, request, index, values);
 			return;
 		}
 		// A generator's call stays in flight between the values it yields.
@@ -198,19 +198,27 @@ export function __workerStream(
  */
 async function callBack(
 	host: Host,
+	id: number,
 	call: Call,
 	request: number,
 	index: number,
 	values: unknown[],
 ): Promise<void> {
+	// An abort cancels only while the call runs; a returned call keeps its answers.
+	const open = () => calls.get(id) === call;
 	let state = RESOLVED;
 	let value: unknown;
 	try {
 		call.signal?.throwIfAborted();
-		value = await callbackAnswer(call.signal, call.callbacks![index]!(...values));
-		checkCallbackAnswer(call.signal, value);
+		value = await callbackAnswer(call.signal, call.callbacks![index]!(...values), open);
+		checkCallbackAnswer(call.signal, value, open);
 	} catch (error) {
 		[state, value] = thrown(error);
+	}
+	// A stopped worker takes no answer, so the page keeps the buffers it marked.
+	if (!hosts.includes(host)) {
+		if (state === RESOLVED) transfersOf([value]);
+		return;
 	}
 	reply(host.worker, request, state, value, call.name);
 }
