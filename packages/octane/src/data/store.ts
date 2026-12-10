@@ -103,21 +103,30 @@ export interface ReadHandle<T> {
 	 * without requesting a live value. Other subscribers and explicit requests
 	 * can still fetch. Resubscribe to change the option.
 	 */
-	subscribe(notify: () => void, options?: { readonly fetch?: boolean }): () => void;
+	subscribe(notify: () => void, options?: ReadSubscriptionOptions): () => void;
 	refresh(): Promise<void>;
 }
 
-export interface ReadSnapshotOptions {
-	readonly suspend: false;
+export interface ReadSubscriptionOptions {
 	readonly fetch?: boolean;
+}
+
+export interface ReadSnapshotOptions extends ReadSubscriptionOptions {
+	readonly suspend: false;
+}
+
+/** Keep untyped callers from accidentally starting a load on a paused read. */
+export function isSnapshotRead(options: ReadSnapshotOptions) {
+	if (options.suspend === false) return true;
+	if (options.fetch === false)
+		throw new TypeError('octane/data: call useReadSnapshot to pause fetching');
+	return false;
 }
 
 const pausedSubscriptions = new WeakMap<ReadHandle<unknown>, ReadHandle<unknown>['subscribe']>();
 
 /** Keep useSyncExternalStore subscribed across renders until the handle or fetch option changes. */
-export function pausedSubscription(handle: ReadHandle<unknown>, options: ReadSnapshotOptions) {
-	if (options.suspend !== false)
-		throw new TypeError('octane/data: useRead with fetch: false requires suspend: false');
+export function pausedSubscription(handle: ReadHandle<unknown>) {
 	let subscribe = pausedSubscriptions.get(handle);
 	if (!subscribe) {
 		subscribe = (notify) => handle.subscribe(notify, { fetch: false });

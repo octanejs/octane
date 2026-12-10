@@ -388,17 +388,17 @@ in the component, even though that creates a new object on each render.
 <h3 id="read-without-suspending">Read without suspending</h3>
 
 You might want the book count beside the list to show its own loading
-message. Pass `{ suspend: false }` to `useRead` to handle loading and
+message. Call `useReadSnapshot(handle)` to handle loading and
 errors within the component. The hook stays subscribed and returns the
 handle's **snapshot**, which includes both the value and the status of
 the read.
 
 ```tsrx
-import { useDataStore, useRead } from 'octane/data/octane';
+import { useDataStore, useReadSnapshot } from 'octane/data/octane';
 import { books } from './contracts.data.ts';
 
 export function ShelfCount() @{
-	const snapshot = useRead(useDataStore().read(books), { suspend: false });
+	const snapshot = useReadSnapshot(useDataStore().read(books));
 	<p>
 		@if (snapshot.status === 'pending') {
 			<span>Counting…</span>
@@ -410,6 +410,10 @@ export function ShelfCount() @{
 	</p>
 }
 ```
+
+If you already call `useRead(handle, { suspend: false })`, import
+`useReadSnapshot` from the same binding and remove `suspend`. Keep any
+`fetch` option. The old overload is deprecated and still works.
 
 The count uses `status` to decide what to display and `refreshing` to
 show when an update is underway. Here's what you can read from a snapshot.
@@ -431,12 +435,12 @@ reading the same book ID from the signed-in account's store. In Octane and
 React, pass the loader's readiness to `fetch`.
 
 ```ts
-import { useDataStore, useRead } from 'octane/data/octane';
+import { useDataStore, useReadSnapshot } from 'octane/data/octane';
 import { book } from './contracts.data.ts';
 
 export function useBook(id: string, loaderReady: boolean) {
 	const handle = useDataStore().read(book, { id });
-	return useRead(handle, { suspend: false, fetch: loaderReady });
+	return useReadSnapshot(handle, { fetch: loaderReady });
 }
 ```
 
@@ -495,8 +499,7 @@ export const transport: Transport = async (request, signal, preview) => {
 
 If your component suspends with `useRead(handle)`, the first preview is
 enough to replace its fallback. To show readers which results are still
-provisional, pass `{ suspend: false }` and check the snapshot's `preview`
-field.
+provisional, check `useReadSnapshot(handle).preview`.
 
 <h3 id="cancel">Stop a load nobody is waiting for</h3>
 
@@ -2518,7 +2521,8 @@ matter of changing the import.
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `DataProvider`                          | Puts a store in context for the components below it: `<DataProvider store={store}>`.                                    |
 | `useDataStore()`                        | Returns the store from context: `read` gives the handles below, `write` sends a write, and so on.                       |
-| `useRead(store.read(read, input?))`     | Returns the value, suspending until the first one arrives; with `{ suspend: false }`, the live snapshot.                |
+| `useRead(store.read(read, input?))`     | Returns the live value, suspending until the first one arrives.                                                         |
+| `useReadSnapshot(handle, options?)`     | Returns the live snapshot. Use `{ fetch: false }` to pause this subscriber’s automatic fetches.                         |
 | `usePages(pages(store, view, params?))` | Returns the pages so far of a view, or of a read with a cursor, as one list, with `more`, `loadingMore` and `loadMore`. |
 | `useForm(write, key?)`                  | Returns a native form for a write that declares `form` fields.                                                          |
 | `useFeed(listen(store, feed, params?))` | Listens to a feed while mounted, and returns its connection status.                                                     |
@@ -2539,12 +2543,12 @@ React `DataProvider` of its own.
 /** @jsxImportSource react */
 // UpNext.tsx — a React component.
 import type { DataStore } from 'octane/data';
-import { DataProvider, useDataStore, useRead } from 'octane/data/react';
+import { DataProvider, useDataStore, useReadSnapshot } from 'octane/data/react';
 import { setRead, unread } from './contracts.data.ts';
 
 function UpNextList() {
 	const store = useDataStore();
-	const list = useRead(store.read(unread), { suspend: false }).value ?? [];
+	const list = useReadSnapshot(store.read(unread)).value ?? [];
 	return (
 		<ul>
 			{list.map((book) => (
@@ -2667,11 +2671,12 @@ The store exposes `read`, `prefetch`, `write`, `form`, `invalidate`, `settle`,
 
 <h3 id="reference-bindings">octane/data/octane and octane/data/react</h3>
 
-| Export         | What it is for                                                                                                 |
-| -------------- | -------------------------------------------------------------------------------------------------------------- |
-| `DataProvider` | Provide a store to the components below it.                                                                    |
-| `useDataStore` | Read the store from context.                                                                                   |
-| `useRead`      | Show a read handle's value, suspending until the first one arrives, or its snapshot with `{ suspend: false }`. |
-| `usePages`     | Show a pages handle: a view, or a read with a cursor, a page at a time.                                        |
-| `useForm`      | Render a native form for a write.                                                                              |
-| `useFeed`      | Listen to a feed handle while mounted.                                                                         |
+| Export            | What it is for                                                          |
+| ----------------- | ----------------------------------------------------------------------- |
+| `DataProvider`    | Provide a store to the components below it.                             |
+| `useDataStore`    | Read the store from context.                                            |
+| `useRead`         | Show a read handle's value, suspending until the first one arrives.     |
+| `useReadSnapshot` | Show the live snapshot, including loading and error states.             |
+| `usePages`        | Show a pages handle: a view, or a read with a cursor, a page at a time. |
+| `useForm`         | Render a native form for a write.                                       |
+| `useFeed`         | Listen to a feed handle while mounted.                                  |

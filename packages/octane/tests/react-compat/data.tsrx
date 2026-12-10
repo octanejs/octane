@@ -1,17 +1,18 @@
 import { ReactCompat } from 'octane/react';
 import type { DataStore } from 'octane/data';
 import { useTransition } from 'octane';
-import { DataProvider, useDataStore, useRead } from 'octane/data/octane';
+import { DataProvider, useDataStore, useRead, useReadSnapshot } from 'octane/data/octane';
 import { setDone, todos } from '../_data-todos.js';
 import { ReactTitle, ReactTodoPanel } from './data.react.js';
 
 export function SharedTitles(props: { store: DataStore; active: 'React' | 'Octane' | null }) @{
-	const { value } = useRead(props.store.read(todos), {
-		suspend: false,
+	const { status, value, error } = useReadSnapshot(props.store.read(todos), {
 		fetch: props.active === 'Octane',
 	});
 	<>
-		<output>{(value?.[0]?.title ?? '') as string}</output>
+		<output>
+			{(status === 'error' ? (error as Error).message : (value?.[0]?.title ?? status)) as string}
+		</output>
 		<ReactCompat>
 			<ReactTitle store={props.store} fetch={props.active === 'React'} />
 		</ReactCompat>
