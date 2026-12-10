@@ -411,10 +411,6 @@ export function ShelfCount() @{
 }
 ```
 
-If you already call `useRead(handle, { suspend: false })`, import
-`useReadSnapshot` from the same binding and remove `suspend`. Keep any
-`fetch` option. The old overload is deprecated and still works.
-
 The count uses `status` to decide what to display and `refreshing` to
 show when an update is underway. Here's what you can read from a snapshot.
 

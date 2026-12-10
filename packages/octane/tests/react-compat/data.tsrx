@@ -20,7 +20,7 @@ export function SharedTitles(props: { store: DataStore; active: 'React' | 'Octan
 }
 
 function OctaneDoneCount() @{
-	const state = useRead(useDataStore().read(todos), { suspend: false });
+	const state = useReadSnapshot(useDataStore().read(todos));
 	<output data-octane-done="">
 		{(state.value ? String(state.value.filter((todo) => todo.done).length) : '…') as string}
 	</output>

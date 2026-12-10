@@ -104,11 +104,7 @@ Both bindings subscribe to the handle returned by `store.read(read, input?)`.
   error states. Given a handle, it needs no provider. On the server it reads
   the current snapshot without starting a fetch.
 
-The `useRead(handle, { suspend: false })` overload is deprecated. Import
-`useReadSnapshot` from the same binding, drop `suspend` and keep any `fetch`
-option. A bare `handle.getSnapshot()` does not subscribe. Neither renderer's
-`use` accepts a read handle. Waiting on a promise alone would miss later
-changes to the store.
+Neither renderer's `use` accepts a read handle.
 
 ## Store guarantees
 

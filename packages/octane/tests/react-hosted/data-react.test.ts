@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import * as React from 'react';
 import { flushSync } from 'react-dom';
+import { renderToString } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import {
 	createDataStore,
@@ -15,7 +16,13 @@ import {
 	type DataReply,
 	type DataStore,
 } from '../../src/data/index.js';
-import { DataProvider, useDataStore, useForm, useRead } from '../../src/data/react.js';
+import {
+	DataProvider,
+	useDataStore,
+	useForm,
+	useRead,
+	useReadSnapshot,
+} from '../../src/data/react.js';
 import { createServer, setDone, todos } from '../_data-todos.js';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -28,7 +35,7 @@ function Titles() {
 }
 
 function DoneCount() {
-	const { value } = useRead(useDataStore().read(todos, undefined), { suspend: false });
+	const { value } = useReadSnapshot(useDataStore().read(todos, undefined));
 	return h('output', null, value ? String(value.filter((todo) => todo.done).length) : '…');
 }
 
@@ -77,6 +84,18 @@ afterEach(() => {
 });
 
 describe('octane/data/react', () => {
+	it('directs JavaScript snapshot callers to useReadSnapshot before reading the handle', () => {
+		const handle = createDataStore({ transport: createServer().transport }).read(todos);
+		const getSnapshot = vi.spyOn(handle, 'getSnapshot');
+		function Legacy() {
+			// @ts-expect-error JavaScript callers can still pass the removed options.
+			useRead(handle, { suspend: false, fetch: false });
+			return null;
+		}
+		expect(() => renderToString(h(Legacy))).toThrow(/useReadSnapshot/);
+		expect(getSnapshot).not.toHaveBeenCalled();
+	});
+
 	it('keeps a first reader suspended after a live failure until a late cache can restore', async () => {
 		vi.stubGlobal('crypto', webcrypto);
 		const storage = memoryStorage();

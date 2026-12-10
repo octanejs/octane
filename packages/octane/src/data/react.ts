@@ -12,13 +12,12 @@ import type { FeedHandle, FeedSnapshot } from './feeds.js';
 import { formViews, type FormView } from './form.js';
 import type { PagesHandle, PagesSnapshot } from './pages.js';
 import {
-	isSnapshotRead,
+	READ_OPTIONS_ERROR,
 	loading,
 	pausedSubscription,
 	type DataStore,
 	type ReadHandle,
 	type ReadSnapshot,
-	type ReadSnapshotOptions,
 	type ReadSubscriptionOptions,
 } from './store.js';
 
@@ -41,14 +40,9 @@ export function useDataStore(): DataStore {
  * reloads keep the last usable value on screen.
  */
 export function useRead<T>(handle: ReadHandle<T>): T;
-/** @deprecated Use useReadSnapshot(handle) and keep any fetch option. */
-export function useRead<T>(handle: ReadHandle<T>, options: ReadSnapshotOptions): ReadSnapshot<T>;
-export function useRead<T>(
-	handle: ReadHandle<T>,
-	options?: ReadSnapshotOptions,
-): T | ReadSnapshot<T> {
-	const snapshot = useReadSnapshot(handle, options);
-	if (options && isSnapshotRead(options)) return snapshot;
+export function useRead<T>(handle: ReadHandle<T>, options?: unknown): T {
+	if (typeof options === 'object') throw new TypeError(READ_OPTIONS_ERROR);
+	const snapshot = useSyncExternalStore(handle.subscribe, handle.getSnapshot, handle.getSnapshot);
 	if (snapshot.status === 'error') throw snapshot.error;
 	if (snapshot.status === 'pending') use(loading(useDataStore(), handle));
 	return snapshot.value as T;

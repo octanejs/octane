@@ -111,17 +111,8 @@ export interface ReadSubscriptionOptions {
 	readonly fetch?: boolean;
 }
 
-export interface ReadSnapshotOptions extends ReadSubscriptionOptions {
-	readonly suspend: false;
-}
-
-/** Keep untyped callers from accidentally starting a load on a paused read. */
-export function isSnapshotRead(options: ReadSnapshotOptions) {
-	if (options.suspend === false) return true;
-	if (options.fetch === false)
-		throw new TypeError('octane/data: call useReadSnapshot to pause fetching');
-	return false;
-}
+export const READ_OPTIONS_ERROR =
+	'octane/data: useRead no longer accepts options. Call useReadSnapshot and keep any fetch option.';
 
 const pausedSubscriptions = new WeakMap<ReadHandle<unknown>, ReadHandle<unknown>['subscribe']>();
 

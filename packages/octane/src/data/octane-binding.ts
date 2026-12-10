@@ -23,13 +23,12 @@ import type { FeedHandle, FeedSnapshot } from './feeds.js';
 import { formViews, type FormView } from './form.js';
 import type { PagesHandle, PagesSnapshot } from './pages.js';
 import {
-	isSnapshotRead,
+	READ_OPTIONS_ERROR,
 	loading,
 	pausedSubscription,
 	type DataStore,
 	type ReadHandle,
 	type ReadSnapshot,
-	type ReadSnapshotOptions,
 	type ReadSubscriptionOptions,
 } from './store.js';
 
@@ -38,21 +37,14 @@ type Runtime = Pick<
 	'createContext' | 'createElement' | 'use' | 'useSyncExternalStore'
 >;
 
-// A named type preserves the overload documentation in both entries' emitted declarations.
-export interface UseRead {
+export interface OctaneDataBinding {
+	DataProvider(props: { store: DataStore; children?: OctaneNode }): OctaneNode;
+	useDataStore(): DataStore;
 	/**
 	 * Read the live value. Pending reads suspend under `@pending` or `<Suspense>`.
 	 * A failed load without a usable value throws to `@catch` or an error boundary.
 	 */
-	<T>(handle: ReadHandle<T>): T;
-	/** @deprecated Use useReadSnapshot(handle) and keep any fetch option. */
-	<T>(handle: ReadHandle<T>, options: ReadSnapshotOptions): ReadSnapshot<T>;
-}
-
-export interface OctaneDataBinding {
-	DataProvider(props: { store: DataStore; children?: OctaneNode }): OctaneNode;
-	useDataStore(): DataStore;
-	useRead: UseRead;
+	useRead<T>(handle: ReadHandle<T>): T;
 	/**
 	 * Observe the live snapshot, including pending and error states. With
 	 * `fetch: false`, restore and follow cached data without requesting a load.
@@ -98,12 +90,17 @@ export function createOctaneDataBinding(runtime: Runtime): OctaneDataBinding {
 	}
 
 	// Equal arguments resolve to one handle, so a handle's methods are stable across renders.
-	function useRead(handle: ReadHandle<any>, options?: ReadSnapshotOptions | symbol, slot?: symbol) {
-		const snapshot = useReadSnapshot(handle, options, slot);
-		if (options && typeof options !== 'symbol' && isSnapshotRead(options)) return snapshot;
+	function useRead<T>(handle: ReadHandle<T>, slot?: symbol): T {
+		if (typeof slot === 'object') throw new TypeError(READ_OPTIONS_ERROR);
+		const snapshot = useSyncExternalStore(
+			handle.subscribe,
+			handle.getSnapshot,
+			handle.getSnapshot,
+			slot,
+		);
 		if (snapshot.status === 'error') throw snapshot.error;
 		if (snapshot.status === 'pending') use(loading(useDataStore(), handle));
-		return snapshot.value;
+		return snapshot.value as T;
 	}
 
 	function useReadSnapshot<T>(

@@ -49,3 +49,15 @@ it('renders pending on the server, hydrates a seeded snapshot and observes updat
 		await rendering.dispose();
 	}
 });
+
+it('directs JavaScript snapshot callers to useReadSnapshot before reading the handle', () => {
+	const handle = createDataStore({ transport: createServer().transport }).read(todos);
+	const getSnapshot = vi.spyOn(handle, 'getSnapshot');
+	function Legacy() {
+		// @ts-expect-error JavaScript callers can still pass the removed options.
+		ServerData.useRead(handle, { suspend: false, fetch: false });
+		return null;
+	}
+	expect(() => renderToString(Legacy, {})).toThrow(/useReadSnapshot/);
+	expect(getSnapshot).not.toHaveBeenCalled();
+});
