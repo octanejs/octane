@@ -705,8 +705,7 @@ export function Example({ initial }: { initial: string }) @{
   const [value] = useState(() => initial);
   <p>{value as string}</p>
 }`,
-		after: `"use strong";
-import { useInitialValue } from 'octane';
+		after: `import { useInitialValue } from 'octane';
 export function Example({ initial }: { initial: string }) @{
   const value = useInitialValue(() => initial);
   <p>{value as string}</p>

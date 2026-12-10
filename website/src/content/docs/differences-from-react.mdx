@@ -116,30 +116,43 @@ is a compile error (`OCTANE_STRONG_TSX_MODULE`), because that JSX lowers to
 element descriptors instead of compiled templates.
 
 The compiler rejects state updates during render, synchronous state updates
-while an effect is being set up, and reads and writes of `ref.current` during
-render. It follows provable calls through local helpers and `useEffectEvent`.
-Calling a statically known Effect Event during render or including it in explicit
+while an effect is being set up or in a callback ref (including deferred-setup wrappers
+such as `startTransition`, `queueMicrotask`, `setTimeout`, and `requestAnimationFrame`),
+writes inside `derived$`, post-render reassignment of component-local `let`/`var`
+bindings, and reads and writes of `ref.current` during render. It follows provable calls
+through local helpers, `useEffectEvent`, and same-project modules that alias built-in
+hooks. Calling a statically known Effect Event during render or including it in explicit
 hook dependencies is also an error. Strong caches eligible declarations.
-For effects and imperative handles, an explicit
+For effects, imperative handles, and `useTrackedLayoutSnapshot`, an explicit
 dependency list that differs from the inferred inputs is an error; an equivalent
 one is a hint. Use `useMemo` or `useCallback` for manual dependency control.
 Both accept explicit lists, omitted or `undefined` lists for inference, and
-`null` to recompute the memo or refresh the callback every render. Memo
-factories and callbacks called during render still follow the render-purity rules.
+`null` to recompute the memo or refresh the callback every render; an explicit `useMemo`
+list that omits a captured reactive value reports `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`.
+Memo factories and callbacks called during render still follow the render-purity rules.
 
-Use `useLinkedState` when editable state should follow a changing prop,
-`useLazyRef` to create a ref's value once, and `useLayoutSnapshot` to render from a
-DOM measurement, or `useTrackedLayoutSnapshot` to measure only when its inputs
-change. Event handlers, genuinely deferred callbacks, effect cleanup,
-effects that synchronize external systems, and normal DOM or timer refs remain
-supported. Installed dependencies keep their existing behavior unless they opt in
-themselves.
+In `.tsrx`, Strong also enforces template and render safety: keyed `@for` instead of
+`.map()` JSX (with stable keys and no static `id` rendered in every row), `@if` instead
+of `{cond && <JSX>}` in template children, `@try`/`@catch` instead of JS `try`/`catch`
+around JSX, no nested component definitions during render, and hooks imported from the
+matching renderer (`octane` vs `react`/`react-dom`).
 
-Strong also rejects render-time mutations of provable state snapshots and
+Use `useInitialValue` to capture an initial render value, `useLinkedState` when editable
+state should follow a changing prop, `useLazyRef` to create a ref's value once, and
+`useLayoutSnapshot` to render from a DOM measurement, or `useTrackedLayoutSnapshot` to
+measure only when its inputs change. Event handlers, genuinely deferred callbacks,
+`flushSync` in event/subscription/timer/promise callbacks, effect cleanup, effects that
+synchronize external systems, and normal DOM or timer refs remain supported. Installed
+dependencies keep their existing behavior unless they opt in with `"use strong"` or
+`"octane": { "strong": true | [...] }`; applications can enforce Strong dependencies
+with `compiler.strongDependencies` in `octane.config.ts`.
+
+Strong also rejects render-time mutations of provable state snapshots and props, and
 direct reads of known clocks or random sources, such as `Date.now()` and
 `Math.random()`. Events, effects, lazy state initializers, and `useLazyRef`
-factories may obtain these values. The checks follow supported aliases and synchronous helpers, but cannot
-prove arbitrary imported code pure.
+factories may obtain these values. The checks follow supported aliases and synchronous
+helpers — including array methods, `Array.from`, and `replace`/`replaceAll` with a
+RegExp pattern — but cannot prove arbitrary imported code pure.
 
 Default compatibility mode conservatively reevaluates method calls: a stable
 receiver can hide changing state. React Compiler also identifies APIs with

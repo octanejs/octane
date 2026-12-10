@@ -104,6 +104,12 @@ CSS pipeline — PostCSS, `css.modules`, `build.cssMinify`, and `?inline` — ne
 them, and there is no virtual CSS module to import or to list in `manifest.json`.
 Keep global stylesheets in ordinary `.css` files. See [Styling](/docs/styling#ordering).
 
+`module worker` blocks bundle into `_octane/worker.js` under the app's `base` path, and
+the plugin generates `src/workerImports.gen.d.ts` for `?octane-worker` imports. Pass
+`octane({ crossOriginIsolation: true })` to send COOP/COEP headers on the dev and preview
+servers when worker loops poll `context.aborted`. See
+[Worker modules](/docs/core-apis#worker-modules).
+
 <h2 id="rspack">Rspack</h2>
 
 The Rspack package is deliberately low-level. It compiles `.tsrx`, eligible
@@ -241,7 +247,28 @@ pluginOctane({ strong: true }); // Rsbuild
 An explicit plugin option wins over `octane.config.ts`. `octane analyze` reads
 `octane.config.ts` but not inline plugin options, so keep the setting in the config
 file when CI runs `octane analyze`. Application-wide mode does not change installed
-dependencies; a dependency can opt in with its own `"use strong"` directive.
+dependencies; a dependency can opt in with `"use strong"` or by declaring
+`"octane": { "strong": true }` (or a list of paths such as `["src"]`) in its
+`package.json`.
+
+To fail the build when a Strong application imports a non-Strong Octane package or an
+`octane/react` boundary, enable `strongDependencies` alongside `strong: true`:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: {
+		strong: true,
+		strongDependencies: {
+			require: true,
+			allow: ['octane/react'],
+		},
+	},
+};
+```
+
+See [Strong dependencies](/docs/strong-mode#strong-dependencies) for how `require`,
+`allow`, and `octane analyze --strong-dependencies` work together.
 
 Strong compilation adds caches for eligible hook inputs in development and production,
 and production client builds memoize render work on the assumption that it is pure. Opting in therefore changes generated code, and a render expression can run

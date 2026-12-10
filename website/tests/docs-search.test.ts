@@ -155,10 +155,29 @@ describe('docs search ranking', () => {
 		}
 	});
 
+	it('deep links worker-module searches to the Worker modules section', async () => {
+		const index = await loadSearchIndex();
+
+		for (const query of ['module worker', 'octane/worker', 'WorkerCallContext', 'pooled']) {
+			const [top] = searchDocs(index, query);
+
+			expect(top, query).toBeDefined();
+			expect(top.slug, query).toBe('core-apis');
+			expect(top.id, query).toBe('worker-modules');
+		}
+	});
+
 	it('sends Strong-mode searches to the Strong mode guide', async () => {
 		const index = await loadSearchIndex();
 
-		for (const query of ['strong mode', 'use strong', '--strong-preview', 'OCTANE_STRONG']) {
+		for (const query of [
+			'strong mode',
+			'use strong',
+			'--strong-preview',
+			'--strong-dependencies',
+			'strongDependencies',
+			'OCTANE_STRONG',
+		]) {
 			const [top] = searchDocs(index, query);
 
 			expect(top, query).toBeDefined();
