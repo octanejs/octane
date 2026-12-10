@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Activity, use, useState, useTransition } from 'octane';
+import { Activity, createElement, use, useState, useTransition } from 'octane';
 import { act, mount } from './_helpers';
 
 // Rows of one list that suspend in the same boundary. Every row's request must
@@ -125,6 +125,44 @@ function HiddenList(props: { loader: Loader; api: ListApi; burn: number; gate?: 
 			}
 		</Activity>
 	</ul>
+}
+
+// Committed host rows that each gain a component, which upgrades the de-opt
+// list to Blocks that adopt those rows. Row 0 spends the slice budget without
+// suspending, so the others render in later slices.
+function UpgradeRow(props: { id: number; loader: Loader }) {
+	if (props.id === 0) {
+		burnSlice(true);
+		return createElement('span', null, 'v0');
+	}
+	return createElement('span', null, use(props.loader.load(props.id)));
+}
+function UpgradeRows(props: { on: boolean; loader: Loader }) {
+	return createElement(
+		'ol',
+		null,
+		[0, 1, 2].map((id) =>
+			createElement(
+				'li',
+				{ key: id },
+				createElement('input', { 'data-row': id }),
+				props.on && createElement(UpgradeRow, { id, loader: props.loader }),
+			),
+		),
+	);
+}
+function HiddenUpgrade(props: { loader: Loader; api: ListApi }) @{
+	const [on, setOn] = useState(false);
+	const [, start] = useTransition();
+	props.api.setSize = (next) => start(() => setOn(next > 0));
+	<div>
+		<Activity mode="hidden">
+			<UpgradeRows on={on} loader={props.loader} />
+			@if (on) {
+				<p>{use(props.loader.load(99)) as string}</p>
+			}
+		</Activity>
+	</div>
 }
 
 const text = (container: HTMLElement) =>
@@ -281,6 +319,34 @@ describe('suspending rows of one list', () => {
 			loader.resolveAll();
 		});
 		expect(rows()).toBe('v0 v1 p2 v3 v4 p5 v99');
+		view.unmount();
+	});
+
+	it('upgrade the committed rows again after a suspension after the list drops a sliced upgrade', async () => {
+		const loader = createLoader();
+		const api: ListApi = {};
+		const view = mount(HiddenUpgrade, { loader, api });
+		const inputs = [...view.container.querySelectorAll('input')];
+		const rows = () => [...view.container.querySelectorAll('li')].map((li) => li.textContent);
+		await act(async () => {
+			api.setSize!(1);
+		});
+		// The gate's suspension ended the pass before rows 1 and 2 rendered. The
+		// unfinished upgrade goes, and the committed rows wait to be adopted again.
+		expect(loader.started()).toEqual([99]);
+		expect(rows()).toEqual(['', '', '']);
+
+		await act(async () => {
+			loader.resolveAll();
+		});
+		expect(loader.started()).toEqual([99, 1, 2]);
+		expect(rows()).toEqual(['', '', '']);
+
+		await act(async () => {
+			loader.resolveAll();
+		});
+		expect(rows()).toEqual(['v0', 'v1', 'v2']);
+		expect([...view.container.querySelectorAll('input')]).toEqual(inputs);
 		view.unmount();
 	});
 

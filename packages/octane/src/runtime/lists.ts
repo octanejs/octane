@@ -1222,7 +1222,9 @@ function finishRows(outer: number, from: number, mark: number, fill: ForSlot | n
  * have in the pass, and the list suspends once its last task finishes. The
  * list's own continuations collect here rather than opening another. A fill
  * that suspends is discarded, as one that throws in its pass is, including
- * when a throw elsewhere discards this task before it finishes.
+ * when a throw elsewhere discards this task before it finishes. So is an
+ * upgrade of committed host rows whose completion this task still holds: its
+ * retry adopts those rows again.
  */
 function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot | null): void {
 	let outer = -1;
@@ -1253,8 +1255,12 @@ function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot
 		fill === null
 			? null
 			: () => {
+					// A fill with no suspended row is a whole prefix, which a hidden
+					// Activity may keep. An upgrade that did not finish is not.
 					if (held.length !== 0)
 						discardFill(fill, fill.tail, new SuspenseException(held[0]), false, null);
+					else if (HOST_BODY && fill.adopt !== null)
+						discardFill(fill, fill.tail, null, false, null);
 				},
 		deferRowSuspension,
 	);
