@@ -318,18 +318,23 @@ export function ProfileEditor({ user }) @{
 }
 ```
 
-A Strong module cannot update state or read or write `ref.current` while rendering, or
-update state synchronously while setting up an effect. The compiler caches eligible
-calculations and callbacks itself. Effects
-and imperative handles infer dependencies: an explicit array that differs from the
-inferred inputs is an error, and an equivalent one is a hint. `useMemo` and
-`useCallback` allow manual dependency control, using explicit lists as written,
-inferring omitted or `undefined` lists, and recomputing the memo or refreshing
-the callback on each render for `null`. Event handlers still update
+A Strong module cannot update state, write signals, or read or write `ref.current`
+while rendering, update state synchronously while setting up an effect or callback ref,
+write inside `derived$`, or reassign a component-local `let`/`var` after render. In
+`.tsrx`, it also checks template safety (`@for` with stable keys and no static row `id`,
+`@if` instead of `{cond && <X />}`, `@try`/`@catch` instead of JS `try`/`catch` around
+JSX, and matching renderer hook imports). The compiler caches eligible calculations and
+callbacks itself. Effects, imperative handles, and `useTrackedLayoutSnapshot` infer
+dependencies: an explicit array that differs from the inferred inputs is an error, and
+an equivalent one is a hint. `useMemo` and `useCallback` allow manual dependency
+control, using explicit lists as written (an explicit `useMemo` list cannot omit a
+captured reactive value), inferring omitted or `undefined` lists, and recomputing the
+memo or refreshing the callback on each render for `null`. Event handlers still update
 state, and effects still synchronize external systems.
 
 [Strong mode](/docs/strong-mode) covers enabling it, adopting it in an existing app,
-replacements for the React idioms it rejects, and every diagnostic.
+requiring Strong dependencies with `compiler.strongDependencies`, replacements for the
+React idioms it rejects, and every diagnostic.
 
 <details className="deep-dive">
 	<summary>Octane deep dive: state getters and conditional hooks</summary>
@@ -1677,6 +1682,206 @@ page the reads belong to; they stay on the client and are never trusted as crede
 The optional `maxFrameBytes`, `maxTotalBytes`, and `timeoutMs` limits apply to the whole
 request.
 
+<h2 id="worker-modules">Worker modules</h2>
+
+A `module worker { … }` block in a `.tsrx` file runs in a Web Worker, off the page's
+main thread. The same file imports its exports from `'worker'`, and other files import
+them from `./file.tsrx?octane-worker`:
+
+```tsrx
+module worker {
+	import type { WorkerCallContext } from 'octane/worker';
+
+	export function summarize(rows: number[], context: WorkerCallContext) {
+		let total = 0;
+		for (let i = 0; i < rows.length && !context.aborted; i++) {
+			total += rows[i];
+			if (i % 10_000 === 0) context.progress(i / rows.length);
+		}
+		return total;
+	}
+}
+
+import { use } from 'octane';
+import { summarize } from 'worker';
+
+export function Total(props: { rows: number[] }) @{
+	const total = use(summarize(props.rows));
+	<p>{String(total)}</p>
+}
+```
+
+<h3 id="worker-how-it-works">How worker modules work</h3>
+
+- **Async calls and types.** Every export is called as `(...args) => Promise<Awaited<Result>>`,
+  even when the worker function itself is synchronous. Generator exports return an async
+  iterator at once, without `await`. Editors and `tsrx-tsc` type `'worker'` imports
+  automatically; `WorkerFunction` from `octane/worker` names that signature. For
+  cross-file `./file.tsrx?octane-worker` imports, the Vite and Rspack plugins generate
+  `src/workerImports.gen.d.ts` (commit it, and give two files imported this way distinct
+  filenames).
+- **One host worker and lazy loading.** One host worker, served at `_octane/worker.js`
+  under the app's base path (Vite's `base` or Rspack's `output.publicPath`), starts on
+  the page's first worker call and serves every block on the page. Calls run one at a
+  time unless an export is wrapped in `pooled`. In a production Vite build, every
+  `module worker` block the page calls and its imports are bundled into `_octane/worker.js`
+  so the worker starts in one request, while each block still initializes lazily on its
+  first call (a load error fails only that block's calls). Because the filename stays
+  fixed across deploys, serve `_octane/worker.js` to be revalidated rather than cached as
+  `immutable`. On the dev server, the worker imports each block on first call.
+- **Isolation and imports.** A `.tsrx` file may declare at most one top-level
+  `module worker` block, and it can sit alongside a `module server` block. The block
+  cannot capture bindings from the surrounding file — import everything it needs inside
+  the block. Named exports only (no `export default`). Inside the block you may import
+  `octane/worker` and ordinary JavaScript or TypeScript modules, but not Octane's
+  renderer or server entries and not CSS or stylesheets. Module blocks are not supported
+  on Lynx.
+- **Structured clone and `transfer()`.** Arguments and results cross threads via
+  structured clone. Wrap an argument the page passes, or a result the worker returns, in
+  `transfer(value, buffers)` from `octane/worker` to move `ArrayBuffer`s and other
+  transferables without copying them (the sender's copies are detached once sent; mark
+  the top-level argument or result, not a nested field).
+- **Server rendering and hydration.** On the server, worker exports run in the same
+  process with structured-clone copies and the same abort and callback rules. Reading a
+  non-streaming export through `use()` seeds its result into the server HTML, so
+  hydration adopts it without starting the worker.
+
+<h3 id="worker-context-and-streaming">Call context, streaming, and callbacks</h3>
+
+An export may take `WorkerCallContext` as its final parameter, and the page passes
+`WorkerCallOptions` in its place:
+
+```ts
+const total = await summarize(rows, {
+	signal: controller.signal,
+	onProgress: (value) => setDone(value),
+});
+```
+
+| Context member    | What it does                                                                                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signal`          | Aborts when the page aborts its `signal`. The page's promise rejects immediately; the worker sees it when the call awaits.                                                                                                         |
+| `aborted`         | For tight synchronous loops that never await. In a cross-origin isolated page it reads a shared flag so it turns `true` immediately; otherwise it falls back to `signal.aborted` (updated only between awaits).                    |
+| `progress(value)` | Sends a numeric progress report to the page's `onProgress`, throttled to at most once every 16 ms (always the latest value) plus the final report before returning. Costs nothing without `onProgress`, and is a no-op during SSR. |
+
+**Streaming with generators.** Export a `function*` or `async function*` to stream
+yielded values back to the page without `await`ing the initial call:
+
+```tsrx
+module worker {
+	export async function* matches(rows: string[], query: string) {
+		for (let i = 0; i < rows.length; i += 1000) {
+			yield rows.slice(i, i + 1000).filter((row) => row.includes(query));
+		}
+	}
+}
+```
+
+```ts
+for await (const batch of matches(rows, query)) show(batch);
+```
+
+Streams are pull-based: nothing runs until the first `next()`, each `next()` advances to
+the next `yield`, and `break`, `return()`, or `throw()` reach the worker so its
+`finally` blocks run before exit. Yield batches rather than individual rows because each
+yield is a round trip. Yielded values, return values, and `next(value)` inputs are
+structured clones and support `transfer()`. Between steps the worker serves other calls;
+a pooled stream counts as busy until it ends. Only generator functions stream, and `use()`
+cannot read a stream so nothing is seeded during SSR.
+
+**Calling back the page.** A direct function argument stays on the page, and the worker
+receives a function that calls it back there and returns a `Promise` of its result:
+
+```tsrx
+module worker {
+	export async function importRows(text: string, keep: (row: Row) => Promise<boolean>) {
+		const kept = [];
+		for (const row of parseCsv(text)) if (await keep(row)) kept.push(row);
+		return kept;
+	}
+}
+```
+
+```ts
+const rows = await importRows(text, (row) => row.total > 0);
+```
+
+The page's callback may return a value or a promise, and declare its worker parameter as
+returning a `Promise`. Arguments and return values use structured clone and support
+`transfer()`. A callback works only while its call (or generator stream) is open: calling
+it after the call returns rejects, and aborting the call rejects pending or later
+callbacks with the abort reason so the page function stops running. Only a direct
+function argument calls back — a function nested inside an object or array fails
+structured clone.
+
+<h3 id="worker-parallel-and-isolation">Parallel pools and cross-origin isolation</h3>
+
+Wrap a stateless export in `pooled` from `octane/worker` so concurrent calls run on
+separate workers in parallel:
+
+```tsrx
+module worker {
+	import { pooled } from 'octane/worker';
+
+	export const resize = pooled((image: ImageData, width: number) => scale(image, width));
+}
+```
+
+A pooled call runs on the least busy worker, starting additional workers while every
+worker is busy up to `navigator.hardwareConcurrency - 1` (and at most four). A worker
+still finishing an aborted loop counts as busy. Non-pooled exports always share the first
+worker, where module state exists once per page. Each pooled worker loads its own copy of
+the block, so a pooled function must not rely on module state left by another call. On
+the server, `pooled` is a no-op.
+
+**Cross-origin isolation** is optional and never required by Octane. Without it, aborting
+a tight non-awaiting loop rejects the page's promise immediately, while the worker keeps
+its core busy until the loop returns. Serving the document with both headers below — and
+`_octane/worker.js` with at least the second — turns `crossOriginIsolated` on so
+`context.aborted` reads a `SharedArrayBuffer` flag and stops the loop on its next check:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Weigh the platform tradeoffs before enabling isolation: cross-origin scripts, images,
+fonts, and iframes require `Cross-Origin-Resource-Policy` or CORS, and cross-origin
+popups (such as OAuth sign-in windows) lose `window.opener`. In Vite dev and preview,
+`octane({ crossOriginIsolation: true })` adds both headers automatically (or set
+`server.headers` yourself). In Rsbuild and Rspack, set `server.headers` or
+`devServer.headers`. In production, send them from your server or host for the page and
+for `_octane/worker.js` under its base path.
+
+<h3 id="when-to-use-worker-modules">
+	When to use <code>module worker</code>
+</h3>
+
+The fixed round-trip cost of a worker call is small (tens of microseconds), so payload
+size — not call count — determines whether moving work off the main thread pays off:
+
+- **Good fit.** CPU-bound work that takes more than a few milliseconds and returns a
+  small result, transfers binary buffers with `transfer()`, or yields incremental batches
+  from a generator. Examples include parsing large CSV, Markdown, or JSON inputs,
+  searching, filtering, or aggregating large datasets, diffing, syntax highlighting,
+  compression, and image or audio processing. Keeping that work off the main thread
+  leaves input and animations responsive.
+- **Shape the result.** Receiving a large structured-clone object graph still blocks the
+  page thread while the browser deserializes it. Filter, aggregate, or paginate inside
+  the worker and return only what the component will render, or transfer typed arrays
+  with `transfer()`.
+- **When to reach for something else:**
+  - **Under a few milliseconds** — keep it inline on the main thread (or use
+    `useTransition` / `useDeferredValue` when the slow part is rendering UI).
+  - **Secrets, databases, or backend APIs** — use [`module server`](#server-functions);
+    worker modules run in the browser.
+  - **Shared server-data cache, validation, and cross-tab feeds** — use
+    [`octane/data`](/docs/data), which runs its own data worker.
+  - **Direct DOM measurement or mutation** — workers have no DOM access.
+
+See the [full `module worker` reference](https://github.com/octanejs/octane/blob/main/docs/module-worker.md)
+for all details.
+
 <h2 id="api-index">API index by job</h2>
 
 You do not need to memorize this list. Start with components, `useState`, and event
@@ -1744,6 +1949,10 @@ handlers; return here when you have a specific problem to solve.
 			<li>
 				<code>useLayoutSnapshot</code>
 				<span>Render from a committed layout measurement before paint.</span>
+			</li>
+			<li>
+				<code>useTrackedLayoutSnapshot</code>
+				<span>Measure committed layout only after commits where tracked inputs change.</span>
 			</li>
 			<li>
 				<code>readLayout</code>
@@ -1859,6 +2068,15 @@ handlers; return here when you have a specific problem to solve.
 				<code>ServerCallUncertainError</code>
 				<span>
 					Identify a server call whose outcome is unknown, so a write is not retried blindly.
+				</span>
+			</li>
+			<li>
+				<code>transfer</code>
+				{' / '}
+				<code>pooled</code>
+				<span>
+					Move transferable buffers without copying and run <code>module worker</code> exports in
+					parallel (from <code>octane/worker</code>).
 				</span>
 			</li>
 		</ul>

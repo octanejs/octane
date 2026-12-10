@@ -784,6 +784,11 @@ If you hit a Strong error, there's a link at the end of the message that takes y
 | `OCTANE_STRONG_RENDER_AMBIENT_READ` | Rendering depends on `window`, `document`, or a similar global | Subscribe with `useSyncExternalStore` |
 | `OCTANE_STRONG_INDEX_KEY` | An `@for` uses the row position as its key | Use a stable ID from the item |
 | `OCTANE_STRONG_MAP_JSX` | A `.map()` callback returns JSX | Render the rows with `@for` |
+| `OCTANE_STRONG_LOGICAL_JSX` | A template child renders JSX through `{cond && <X />}` | Use `@if (cond) { <X /> }` |
+| `OCTANE_STRONG_FOR_STATIC_ID` | Every row of an `@for` renders a static DOM `id` | Call `useId()` in the row or derive the ID from the key |
+| `OCTANE_STRONG_DERIVED_WRITE` | A `derived$` computation writes to a signal, state, or the DOM | Return the derived value and move writes to an `action$`, handler, or effect |
+| `OCTANE_STRONG_LOCAL_REASSIGNMENT` | A component-local `let` or `var` is reassigned after render | Keep rendered values in `useState`/`useSignal$` and non-rendered values in `useRef` |
+| `OCTANE_STRONG_DEPENDENCY` | Under `strongDependencies.require`, an import reaches a non-Strong Octane module or `octane/react` | Declare the package Strong or allow it in `compiler.strongDependencies.allow` |
 | `OCTANE_STRONG_UNTRUSTED_HTML` | The component passes raw HTML to `dangerouslySetInnerHTML` | Sanitize it, then call `trustHTML` |
 | `OCTANE_NATIVE_TEXT_ONCHANGE` | A text field uses `onChange` | Use `onInput` for edits as you type |
 
@@ -795,12 +800,12 @@ The exception is an imported hook that is only one of Octane's built-ins under a
 
 Run `tsrx-tsc --noEmit` too. The type checker can answer questions that syntax alone leaves open, such as whether an imported value carries the `TrustedHTML` brand.
 
-You can still choose dependencies by hand for `useMemo` and `useCallback`. The Strong checks on effect arrays are specific to effects.
+You can still choose dependencies by hand for `useMemo` and `useCallback`; an explicit `useMemo` array must still include every captured reactive value (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`).
 
 ### Adopt Strong incrementally and keep it
 
 1. Start with `octane analyze --strong-preview`. It shows what the compiler would report if you enabled Strong in the rest of the app.
-2. Run `octane analyze --strong-preview --fix` to let the compiler make the changes it knows how to make, such as switching to `useLazyRef`.
+2. Run `octane analyze --strong-preview --fix` to let the compiler make the changes it knows how to make, such as switching to `useLazyRef`, `useInitialValue`, `useLayoutSnapshot`, and safe `{cond && <X />}` → `@if` rewrites.
 3. Add `"use strong"` one module at a time, starting with files that already pass. Convert `.tsx` files to `.tsrx` as you go.
 4. Record the remaining exceptions with `octane analyze --strong-baseline init`. CI can then catch a module slipping out of Strong mode (`OCTANE_STRONG_COVERAGE_REGRESSION`).
 5. Once every module is Strong, make it the default with `compiler: { strong: true }`. Use `compiler.strongDependencies` and `octane analyze --strong-dependencies` to decide which packages your Strong app may import.
@@ -1140,7 +1145,7 @@ If you're looking up a name in the [package inventory](https://github.com/octane
 | Family | Names | Where to look |
 | --- | --- | --- |
 | State | `useState`, `useReducer`, `useLinkedState`, `useInitialValue` | Covered here |
-| Effects and refs | `useEffect`, `useLayoutEffect`, `useEffectEvent`, `useRef`, `useLazyRef`, `useSyncExternalStore`, `useLayoutSnapshot` | Covered here |
+| Effects and refs | `useEffect`, `useLayoutEffect`, `useEffectEvent`, `useRef`, `useLazyRef`, `useSyncExternalStore`, `useLayoutSnapshot`, `useTrackedLayoutSnapshot` | Covered here |
 | Layout phases | `readLayout`, `writeLayout`, `flushLayoutSync`, `getPhase`, `createResizeObserver` | [Core APIs](https://octanejs.dev/docs/core-apis#layout-phases) |
 | Memoization | `useMemo`, `useCallback`, `memo` | Covered here |
 | Context | `createContext`, `use`, `useContext` | Covered here |
