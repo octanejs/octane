@@ -82,6 +82,10 @@
     "#octane/dist/signal-actions/bindings": {
       "octane-islands": "./dist/signals/action-capability-elsewhere.js",
       "default": "./dist/signals/candidate-producers.js"
+    },
+    "#octane/dist/data-binding": {
+      "node": "./dist/node/data/octane-binding.js",
+      "default": "./dist/data/octane-binding.js"
     }
   },
   "exports": {
@@ -199,6 +203,10 @@
       "#octane/dist/signal-actions/bindings": {
         "octane-islands": "./dist/signals/action-capability-elsewhere.js",
         "default": "./dist/signals/candidate-producers.js"
+      },
+      "#octane/dist/data-binding": {
+        "node": "./dist/node/data/octane-binding.js",
+        "default": "./dist/data/octane-binding.js"
       }
     },
     "exports": {
@@ -352,34 +360,34 @@
       },
       "./data": {
         "types": "./dist/data/index.d.ts",
-        "node": {
-          "import": "./dist/node/data/index.js",
-          "require": "./dist/cjs/data/index.cjs",
-          "default": "./dist/node/data/index.js"
-        },
-        "import": "./dist/data/index.js",
-        "require": "./dist/cjs/data/index.cjs",
+        "node": "./dist/node/data/index.js",
         "default": "./dist/data/index.js"
       },
       "./data/server": {
         "types": "./dist/data/server.d.ts",
-        "node": {
-          "import": "./dist/node/data/server.js",
-          "require": "./dist/cjs/data/server.cjs",
-          "default": "./dist/node/data/server.js"
-        },
-        "import": "./dist/data/server.js",
-        "require": "./dist/cjs/data/server.cjs",
+        "node": "./dist/node/data/server.js",
         "default": "./dist/data/server.js"
       },
       "./data/octane": {
         "types": "./dist/data/octane.d.ts",
-        "node": "./dist/node/data/octane.js",
+        "node": {
+          "import": "./dist/node/data/octane.js",
+          "require": "./dist/cjs/data/octane.cjs",
+          "default": "./dist/node/data/octane.js"
+        },
+        "import": "./dist/data/octane.js",
+        "require": "./dist/cjs/data/octane.cjs",
         "default": "./dist/data/octane.js"
       },
       "./data/octane/server": {
         "types": "./dist/data/octane.server.d.ts",
-        "node": "./dist/node/data/octane.server.js",
+        "node": {
+          "import": "./dist/node/data/octane.server.js",
+          "require": "./dist/cjs/data/octane.server.cjs",
+          "default": "./dist/node/data/octane.server.js"
+        },
+        "import": "./dist/data/octane.server.js",
+        "require": "./dist/cjs/data/octane.server.cjs",
         "default": "./dist/data/octane.server.js"
       },
       "./data/react": {
