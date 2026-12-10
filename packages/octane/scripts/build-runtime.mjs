@@ -28,8 +28,8 @@ export const COMMONJS_ENTRIES = [
 	'src/internal/server.ts',
 	'src/internal/context.ts',
 	'src/internal/universal-children.ts',
-	'src/data/index.ts',
-	'src/data/server.ts',
+	'src/data/octane.ts',
+	'src/data/octane.server.ts',
 	'src/signals/index.ts',
 	'src/signals/core.ts',
 	'src/signals/renderer.ts',
@@ -83,12 +83,21 @@ function publishedSource(src, catalog, { compileEnvironment }) {
 	return {
 		name: 'octane-published-source',
 		setup(bundler) {
+			// Exclude the shared ESM factory from CommonJS graph discovery.
+			bundler.onResolve({ filter: /^#octane\/dist\/data-binding$/ }, ({ path }) => ({
+				path,
+				external: true,
+			}));
 			bundler.onLoad({ filter: /\.[jt]s$/ }, async ({ path }) => {
 				const filename = relative(src, path).split(sep).join('/');
 				if (filename.startsWith('../')) return;
 				const source = await readFile(path, 'utf8');
 				let contents = specializeErrorCalls(source, filename, catalog);
 				contents = rewritePackageImports(contents, filename, rewrites, compileEnvironment);
+				// Native hooks must match the renderer, but their Data registry stays in ESM.
+				if (bundler.initialOptions.format === 'cjs' && filename.startsWith('data/')) {
+					contents = contents.replace('./octane-binding.js', '#octane/dist/data-binding');
+				}
 				if (compileEnvironment) contents = compileNodeEnvReads(contents, filename);
 				if (contents !== source) {
 					return {
