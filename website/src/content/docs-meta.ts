@@ -612,6 +612,7 @@ export const docsMeta: DocMeta[] = [
 		],
 		sections: [
 			{ id: 'what-strong-mode-checks', title: 'What Strong mode checks' },
+			{ id: 'strong-mode-in-practice', title: 'See it in practice', level: 3 },
 			{ id: 'enable-strong-mode', title: 'Enable Strong mode' },
 			{ id: 'adopt-strong-mode', title: 'Adopt it in an existing app' },
 			{ id: 'strong-dependencies', title: 'Strong dependencies' },
