@@ -362,6 +362,64 @@ describe('time-sliced universal transitions', () => {
 		expect(harness.tasks).toHaveLength(0);
 	});
 
+	describe('a render that other work keeps restarting', () => {
+		// Each restart pauses again before it can finish; its 5 s still count from
+		// the first start, so the restart at 5 s renders whole.
+		it('finishes 5 seconds after it first started when urgent work restarts it', async () => {
+			const app = rowsScene();
+			const harness = slicedRoot(1);
+			harness.root.render(app.App, undefined);
+			app.grow(4);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			for (const label of ['b', 'c', 'd', 'e']) {
+				await clock!.advance(1000);
+				app.relabel(label);
+				harness.flushMicrotasks();
+				harness.flushTask();
+				expect(ids(harness.container)).toHaveLength(3);
+			}
+			await clock!.advance(1000);
+			app.relabel('f');
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(0);
+			expect(app.commits).toEqual(['1 a', '1 b', '1 c', '1 d', '1 e', '1 f', '4 f']);
+			// A later transition counts from its own start, so it yields again.
+			app.grow(6);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(1);
+			harness.flushTasks();
+			expect(ids(harness.container)).toHaveLength(13);
+		});
+
+		it('finishes 5 seconds after it first started when newer transitions restart it', async () => {
+			const app = rowsScene();
+			const harness = slicedRoot(1);
+			harness.root.render(app.App, undefined);
+			app.grow(4);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			for (const label of ['b', 'c', 'd', 'e']) {
+				await clock!.advance(1000);
+				startTransition(() => app.relabel(label));
+				harness.flushMicrotasks();
+				harness.flushTask();
+				expect(ids(harness.container)).toHaveLength(3);
+			}
+			await clock!.advance(1000);
+			startTransition(() => app.relabel('f'));
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(0);
+			expect(app.commits).toEqual(['1 a', '4 f']);
+		});
+	});
+
 	it('settles the transition of a root unmounted while its render is paused', () => {
 		const app = rowsScene();
 		const harness = slicedRoot(1);
