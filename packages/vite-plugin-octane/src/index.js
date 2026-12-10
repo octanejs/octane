@@ -496,7 +496,7 @@ async function hydrate_entry_features(context, config, entries, clientBuild, pro
  * it). An explicit `profile` (true or false) always takes precedence over
  * `devtools`.
  *
- * @param {{ hmr?: boolean, output?: 'js' | 'ts', profile?: boolean, devtools?: boolean, strong?: boolean, textTypes?: import('octane/compiler/vite').OctaneVitePluginOptions['textTypes'], knownAttributeSpreads?: import('octane/compiler/vite').OctaneVitePluginOptions['knownAttributeSpreads'], domBindingFixedProps?: import('octane/compiler/vite').OctaneVitePluginOptions['domBindingFixedProps'], opaqueSignalHandles?: boolean, exclude?: string[], requireDirective?: boolean, renderers?: import('@octanejs/app-core').ExperimentalRendererConfigOptions, cssModuleConstants?: import('octane/compiler/vite').OctaneVitePluginOptions['cssModuleConstants'], dataWorker?: string, dataClient?: string, data?: boolean }} [inlineOptions]
+ * @param {{ hmr?: boolean, output?: 'js' | 'ts', profile?: boolean, devtools?: boolean, strong?: boolean, textTypes?: import('octane/compiler/vite').OctaneVitePluginOptions['textTypes'], knownAttributeSpreads?: import('octane/compiler/vite').OctaneVitePluginOptions['knownAttributeSpreads'], domBindingFixedProps?: import('octane/compiler/vite').OctaneVitePluginOptions['domBindingFixedProps'], opaqueSignalHandles?: boolean, exclude?: string[], requireDirective?: boolean, renderers?: import('@octanejs/app-core').ExperimentalRendererConfigOptions, cssModuleConstants?: import('octane/compiler/vite').OctaneVitePluginOptions['cssModuleConstants'], dataWorker?: string, dataClient?: string, data?: boolean, crossOriginIsolation?: boolean }} [inlineOptions]
  * @returns {Plugin[]}
  */
 export function octane(inlineOptions = {}) {
@@ -1173,12 +1173,14 @@ export function octane(inlineOptions = {}) {
 							},
 						);
 
+						setDevServerHeaders(res, vite);
 						await sendWebResponse(res, response);
 					} catch (error) {
 						console.error('[@octanejs/vite-plugin] Request error:', error);
 						vite.ssrFixStacktrace(/** @type {Error} */ (error));
 						// sendWebResponse already aborted a response whose headers were sent.
 						if (res.headersSent) return;
+						setDevServerHeaders(res, vite);
 						res.statusCode = 500;
 						res.setHeader('Content-Type', 'text/html');
 						res.end(
@@ -1512,6 +1514,7 @@ export function octane(inlineOptions = {}) {
 	 *   dataWorker?: string,
 	 *   dataClient?: string,
 	 *   data?: boolean,
+	 *   crossOriginIsolation?: boolean,
 	 *   __onIndependentWidgets?: (id: string, environment: string, templates: any[], streamedSignals: boolean) => void,
 	 *   __clientBuildId?: () => string,
 	 * }}
@@ -1548,6 +1551,9 @@ export function octane(inlineOptions = {}) {
 	if (inlineOptions.dataWorker !== undefined) compilerOptions.dataWorker = inlineOptions.dataWorker;
 	if (inlineOptions.dataClient !== undefined) compilerOptions.dataClient = inlineOptions.dataClient;
 	if (inlineOptions.data !== undefined) compilerOptions.data = inlineOptions.data;
+	if (inlineOptions.crossOriginIsolation !== undefined) {
+		compilerOptions.crossOriginIsolation = inlineOptions.crossOriginIsolation;
+	}
 	const compilerPlugin = /** @type {Plugin} */ (octaneCompiler(compilerOptions));
 	const compilerConfigHook = compilerPlugin.config;
 	if (typeof compilerConfigHook === 'function') {
@@ -1596,6 +1602,27 @@ export function defineConfig(/** @type {OctaneConfigOptions} */ options) {
 // Dev-server HTTP helpers — nodeRequestToWebRequest / sendWebResponse live in
 // server/node-http.js (shared with the production server + serverless wrapper).
 // ============================================================================
+
+// Headers that frame one body's bytes. Vite sets its own for the bodies it
+// serves; a configured value would misframe the bodies written here.
+const BODY_FRAMING_HEADERS = new Set(['content-length', 'content-encoding', 'transfer-encoding']);
+
+/**
+ * Vite adds `server.headers`, and with them the `crossOriginIsolation` headers,
+ * only to the responses its own middlewares serve. Set them on a response
+ * Octane's dev middleware writes itself, before that response's own headers,
+ * which replace any of the same name.
+ *
+ * @param {import('node:http').ServerResponse} res
+ * @param {import('vite').ViteDevServer} vite
+ */
+function setDevServerHeaders(res, vite) {
+	for (const [name, value] of Object.entries(vite.config.server.headers ?? {})) {
+		if (value !== undefined && !BODY_FRAMING_HEADERS.has(name.toLowerCase())) {
+			res.setHeader(name, value);
+		}
+	}
+}
 
 /**
  * Handle a dev RPC request for `module server` declarations.
@@ -1670,11 +1697,13 @@ async function handleRpcRequest(req, res, vite, trustProxy, config, serverFuncti
 			maxBodyBytes: config?.server?.rpc?.maxBodyBytes,
 		});
 
+		setDevServerHeaders(res, vite);
 		await sendWebResponse(res, response);
 	} catch (error) {
 		console.error('[@octanejs/vite-plugin] RPC error:', error);
 		// sendWebResponse already aborted a response whose headers were sent.
 		if (res.headersSent) return;
+		setDevServerHeaders(res, vite);
 		res.statusCode = 500;
 		res.setHeader('Content-Type', 'application/json');
 		res.end(JSON.stringify({ error: 'Internal Server Error' }));

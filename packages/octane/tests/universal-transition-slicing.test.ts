@@ -23,7 +23,9 @@ import {
 	useState,
 	useTransition,
 	type ObjectHostContainer,
+	type UniversalAsyncCommitTransport,
 	type UniversalRenderable,
+	type UniversalTransportIdentity,
 } from '../src/universal.js';
 
 // A transition render in its root's host task yields to the host once its
@@ -139,6 +141,109 @@ function slicedRoot(
 				if (++count > 500) throw new Error('Host tasks did not stabilize.');
 				tasks.shift()!();
 				flushMicrotasks();
+			}
+			return count;
+		},
+	};
+}
+
+/**
+ * A root whose host applies and acknowledges each batch asynchronously, as
+ * Lynx's main thread does. `failNext` rejects the next batch before its
+ * acknowledgement.
+ */
+function transportedRoot(budgetUnits: number) {
+	clock ??= installTestClock({ budgetUnits });
+	const container = createObjectContainer();
+	const objectDriver = createObjectDriver();
+	const driver = {
+		...objectDriver,
+		capabilities: { ...objectDriver.capabilities, localHostCallbacks: false },
+	};
+	const microtasks: Array<() => void> = [];
+	const tasks: Array<() => void> = [];
+	const log = { posted: 0, batches: [] as number[], acknowledged: [] as number[] };
+	let failNext = false;
+	let accepted: UniversalTransportIdentity | null = null;
+	const listeners = new Map<string, number>();
+	const transport: UniversalAsyncCommitTransport<ObjectHostContainer> = {
+		mode: 'async',
+		prepareBatch(host, batch, identity) {
+			log.batches.push(identity.version);
+			for (const command of batch.commands) {
+				if (command.op === 'event' && command.listener !== null) {
+					listeners.set(command.type, command.listener.id);
+				}
+			}
+			const prepared = driver.prepareBatch(host, batch, {
+				invokeLocalCallback() {
+					throw new Error('The transported fixture has no local callbacks.');
+				},
+			});
+			return {
+				async apply(acknowledge) {
+					if (failNext) {
+						failNext = false;
+						throw new Error('batch rejected before acknowledgement');
+					}
+					prepared.apply();
+					acknowledge({ ...identity, type: 'ack' });
+					accepted = identity;
+					log.acknowledged.push(identity.version);
+				},
+				abort: prepared.abort,
+				...(prepared.afterAccept === undefined ? {} : { afterAccept: prepared.afterAccept }),
+			};
+		},
+	};
+	const root = createUniversalRoot(container, driver, {
+		transport,
+		scheduleMicrotask(callback) {
+			microtasks.push(callback);
+		},
+		scheduleTask(callback) {
+			log.posted++;
+			tasks.push(callback);
+		},
+	});
+	/** Runs queued microtasks and the asynchronous work they start. */
+	const settle = async () => {
+		for (let turn = 0; turn < 4; turn++) {
+			while (microtasks.length > 0) microtasks.shift()!();
+			await drainMicrotasks(24);
+		}
+	};
+	return {
+		container,
+		root,
+		tasks,
+		log,
+		settle,
+		failNext() {
+			failNext = true;
+		},
+		/** Delivers a host event of `type` to the accepted tree, as Lynx's main thread does. */
+		fire(type: string) {
+			return root.dispatchTransportEvent({
+				...accepted!,
+				type: 'event',
+				priority: 'discrete',
+				deliveries: [{ listener: listeners.get(type)!, payload: undefined }],
+			});
+		},
+		async flushTask() {
+			const task = tasks.shift();
+			if (task === undefined) throw new Error('Expected a universal host task.');
+			task();
+			await settle();
+		},
+		async flushTasks(): Promise<number> {
+			await settle();
+			let count = 0;
+			while (tasks.length > 0) {
+				if (++count > 500) throw new Error('Host tasks did not stabilize.');
+				tasks.shift()!();
+				await settle();
 			}
 			return count;
 		},
@@ -360,6 +465,64 @@ describe('time-sliced universal transitions', () => {
 		harness.flushTask();
 		expect(ids(harness.container)).toHaveLength(9);
 		expect(harness.tasks).toHaveLength(0);
+	});
+
+	describe('a render that other work keeps restarting', () => {
+		// Each restart pauses again before it can finish; its 5 s still count from
+		// the first start, so the restart at 5 s renders whole.
+		it('finishes 5 seconds after it first started when urgent work restarts it', async () => {
+			const app = rowsScene();
+			const harness = slicedRoot(1);
+			harness.root.render(app.App, undefined);
+			app.grow(4);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			for (const label of ['b', 'c', 'd', 'e']) {
+				await clock!.advance(1000);
+				app.relabel(label);
+				harness.flushMicrotasks();
+				harness.flushTask();
+				expect(ids(harness.container)).toHaveLength(3);
+			}
+			await clock!.advance(1000);
+			app.relabel('f');
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(0);
+			expect(app.commits).toEqual(['1 a', '1 b', '1 c', '1 d', '1 e', '1 f', '4 f']);
+			// A later transition counts from its own start, so it yields again.
+			app.grow(6);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(1);
+			harness.flushTasks();
+			expect(ids(harness.container)).toHaveLength(13);
+		});
+
+		it('finishes 5 seconds after it first started when newer transitions restart it', async () => {
+			const app = rowsScene();
+			const harness = slicedRoot(1);
+			harness.root.render(app.App, undefined);
+			app.grow(4);
+			harness.flushMicrotasks();
+			harness.flushTask();
+			for (const label of ['b', 'c', 'd', 'e']) {
+				await clock!.advance(1000);
+				startTransition(() => app.relabel(label));
+				harness.flushMicrotasks();
+				harness.flushTask();
+				expect(ids(harness.container)).toHaveLength(3);
+			}
+			await clock!.advance(1000);
+			startTransition(() => app.relabel('f'));
+			harness.flushMicrotasks();
+			harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(9);
+			expect(harness.tasks).toHaveLength(0);
+			expect(app.commits).toEqual(['1 a', '4 f']);
+		});
 	});
 
 	it('settles the transition of a root unmounted while its render is paused', () => {
@@ -617,6 +780,190 @@ describe('time-sliced universal transitions', () => {
 			first: false,
 			second: false,
 			data: 'fresh',
+		});
+	});
+
+	describe('on an asynchronous transport', () => {
+		it('renders what an unsliced render does, publishing one acknowledged batch after its last slice', async () => {
+			const runs = [];
+			for (const budgetUnits of [0, 1]) {
+				const app = rowsScene();
+				const harness = transportedRoot(budgetUnits);
+				await harness.root.renderAsync(app.App, undefined);
+				app.renders.length = 0;
+				app.grow(4);
+				await harness.settle();
+				await harness.flushTask();
+				const afterFirstTask = {
+					ids: ids(harness.container).length,
+					batches: [...harness.log.batches],
+				};
+				await harness.flushTasks();
+				runs.push({
+					afterFirstTask,
+					renders: app.renders,
+					mounts: app.mounts,
+					idOrder: idOrder(harness.container),
+					batches: [...harness.log.batches],
+					acknowledged: [...harness.log.acknowledged],
+				});
+				await harness.root.unmountAsync();
+				clock!.uninstall();
+				clock = null;
+			}
+			const [unsliced, sliced] = runs;
+			expect(unsliced.afterFirstTask).toEqual({ ids: 9, batches: [1, 2] });
+			expect(sliced.afterFirstTask).toEqual({ ids: 3, batches: [1] });
+			expect({ ...sliced, afterFirstTask: null }).toEqual({ ...unsliced, afterFirstTask: null });
+			expect(sliced.acknowledged).toEqual([1, 2]);
+		});
+
+		it('lets urgent work preempt a paused render, keeping batches in version order', async () => {
+			const app = rowsScene();
+			const harness = transportedRoot(1);
+			await harness.root.renderAsync(app.App, undefined);
+			app.grow(3);
+			await harness.settle();
+			await harness.flushTask();
+			app.relabel('b');
+			await harness.settle();
+			expect(values(harness.container)).toMatchObject({ label: 'b' });
+			expect(ids(harness.container)).toHaveLength(3);
+			await harness.flushTasks();
+			expect(ids(harness.container)).toHaveLength(7);
+			expect(app.commits).toEqual(['1 a', '1 b', '3 b']);
+			expect(app.mounts).toEqual(['r0.a', 'r0.b', 'r1.a', 'r1.b', 'r2.a', 'r2.b']);
+			expect(harness.log).toMatchObject({ batches: [1, 2, 3], acknowledged: [1, 2, 3] });
+		});
+
+		it('runs the committed handler for an event that arrives while a render is paused', async () => {
+			const fired: number[] = [];
+			let grow!: (count: number) => void;
+			const App = defineUniversalComponent('object', () => {
+				const [count, setCount] = useState(1, 'count');
+				const [clicks, setClicks] = useState(0, 'clicks');
+				grow = (next) => startTransition(() => setCount(next));
+				const rows: UniversalRenderable[] = [];
+				for (let index = 0; index < count; index++) {
+					rows.push(
+						universalComponent('object', Value, { id: `r${index}`, value: index }, `r${index}`),
+					);
+				}
+				const button = universalValue(nodePlan, [
+					universalProps([
+						['set', 'id', 'button'],
+						['set', 'value', clicks],
+						[
+							'set',
+							'onFire',
+							() => {
+								fired.push(count);
+								setClicks((value) => value + 1);
+							},
+						],
+					]),
+				]);
+				return [button, ...rows];
+			});
+			const harness = transportedRoot(1);
+			await harness.root.renderAsync(App, undefined);
+			grow(3);
+			await harness.settle();
+			await harness.flushTask();
+			harness.fire('fire');
+			await harness.settle();
+			expect(fired).toEqual([1]);
+			expect(values(harness.container)).toEqual({ button: 1, r0: 0 });
+			await harness.flushTasks();
+			expect(values(harness.container)).toEqual({ button: 1, r0: 0, r1: 1, r2: 2 });
+			harness.fire('fire');
+			await harness.settle();
+			expect(fired).toEqual([1, 3]);
+			expect(harness.log.acknowledged).toEqual(harness.log.batches);
+		});
+
+		it('starts over when renderAsync() renders new props over a paused render', async () => {
+			const app = rowsScene();
+			const harness = transportedRoot(1);
+			await harness.root.renderAsync(app.App, { title: 'one' });
+			app.grow(3);
+			await harness.settle();
+			await harness.flushTask();
+			await harness.root.renderAsync(app.App, { title: 'two' });
+			expect(values(harness.container)).toMatchObject({ label: 'a two' });
+			expect(ids(harness.container)).toHaveLength(3);
+			await harness.flushTasks();
+			expect(ids(harness.container)).toHaveLength(7);
+			expect(harness.log).toMatchObject({ batches: [1, 2, 3], acknowledged: [1, 2, 3] });
+		});
+
+		it('retries a batch rejected before acknowledgement as an unsliced render does', async () => {
+			const runs = [];
+			for (const budgetUnits of [0, 1]) {
+				const app = rowsScene();
+				const harness = transportedRoot(budgetUnits);
+				await harness.root.renderAsync(app.App, undefined);
+				app.grow(3);
+				harness.failNext();
+				const tasks = await harness.flushTasks();
+				await expect(harness.root.flushTransport()).rejects.toThrow(
+					'batch rejected before acknowledgement',
+				);
+				runs.push({
+					tasks,
+					ids: ids(harness.container),
+					commits: app.commits,
+					batches: [...harness.log.batches],
+					acknowledged: [...harness.log.acknowledged],
+				});
+				await harness.root.unmountAsync();
+				clock!.uninstall();
+				clock = null;
+			}
+			const [unsliced, sliced] = runs;
+			expect(sliced.tasks).toBeGreaterThan(unsliced.tasks);
+			expect({ ...sliced, tasks: 0 }).toEqual({ ...unsliced, tasks: 0 });
+			expect(sliced.ids).toHaveLength(7);
+			expect(sliced.acknowledged).not.toContain(2);
+		});
+
+		it('finishes a paused render when flushTransport() drains it, without yielding', async () => {
+			const app = rowsScene();
+			const harness = transportedRoot(1);
+			await harness.root.renderAsync(app.App, undefined);
+			app.grow(150);
+			await harness.settle();
+			await harness.flushTask();
+			expect(ids(harness.container)).toHaveLength(3);
+			const posted = harness.log.posted;
+			await harness.root.flushTransport();
+			expect(ids(harness.container)).toHaveLength(301);
+			// A drain that yielded would ask the host for a task per slice.
+			expect(harness.log.posted).toBe(posted);
+			expect(harness.log).toMatchObject({ batches: [1, 2], acknowledged: [1, 2] });
+		});
+
+		it('settles the transition of a root unmounted while its render is paused', async () => {
+			const app = rowsScene();
+			const harness = transportedRoot(1);
+			const observer = slicedRoot(1);
+			const Pending = defineUniversalComponent('object', () => {
+				const [pending] = useTransition('transition');
+				return node('pending', pending);
+			});
+			await harness.root.renderAsync(app.App, undefined);
+			observer.root.render(Pending, undefined);
+			app.grow(4);
+			await harness.settle();
+			observer.flushMicrotasks();
+			await harness.flushTask();
+			expect(values(observer.container)).toEqual({ pending: true });
+			await harness.root.unmountAsync();
+			await harness.flushTasks();
+			observer.flushTasks();
+			expect(harness.container.children).toHaveLength(0);
+			expect(app.mounts).toEqual(['r0.a', 'r0.b']);
+			expect(values(observer.container)).toEqual({ pending: false });
 		});
 	});
 

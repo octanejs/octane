@@ -18,9 +18,11 @@ import {
 	universalProps,
 	universalTry,
 	universalValue,
+	startTransition,
 	use,
 	useContext,
 	useLayoutEffect,
+	useState,
 	type UniversalComponent,
 	type UniversalTransportIdentity,
 } from 'octane/universal/native';
@@ -1157,6 +1159,55 @@ describe.sequential('@octanejs/lynx background root in the official JS environme
 		expect(logs).toEqual(expect.arrayContaining(['layout-cleanup:0', 'passive-cleanup:0']));
 		await expect(destroyedRoot.render(fixture, props)).rejects.toThrow(/unmounted Lynx root/);
 		expect(main.diagnostics()).toEqual([]);
+	});
+
+	it('time-slices a transition, publishing it to the main thread after its last slice', async () => {
+		const { dom } = installEnvironment();
+		// Host tasks run only when the test runs them.
+		const tasks: Array<() => void> = [];
+		const host = globalThis as { scheduler?: unknown };
+		const scheduler = host.scheduler;
+		host.scheduler = { postTask: (task: () => void) => void tasks.push(task) };
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+		try {
+			let grow!: (count: number) => void;
+			// Each row renders for longer than a ~5 ms slice, so the render yields after each.
+			const Row = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, (props: { id: string }) => {
+				const end = performance.now() + 6;
+				while (performance.now() < end);
+				return universalComponent(LYNX_TRANSPORT_RENDERER, SimpleScene, props);
+			});
+			const Rows = defineUniversalComponent(LYNX_TRANSPORT_RENDERER, () => {
+				const [count, setCount] = useState(1, 'count');
+				grow = (next) => startTransition(() => setCount(next));
+				return Array.from({ length: count }, (_, index) =>
+					universalKey(
+						index,
+						universalComponent(LYNX_TRANSPORT_RENDERER, Row, { id: `row-${index}` }),
+					),
+				);
+			});
+			backgroundRoot = createLynxRoot();
+			await backgroundRoot.render(Rows, {});
+			await backgroundRoot.flushTransport();
+			const page = dom.window.document.querySelector('page')!;
+			const rows = () => [...page.querySelectorAll('view')].map((view) => view.id);
+			expect(rows()).toEqual(['row-0']);
+			tasks.length = 0;
+			grow(3);
+			await settle();
+			const slices: string[][] = [];
+			while (tasks.length > 0) {
+				tasks.shift()!();
+				await settle();
+				slices.push(rows());
+			}
+			expect(slices.length).toBeGreaterThan(1);
+			expect(slices.slice(0, -1)).toEqual(slices.slice(0, -1).map(() => ['row-0']));
+			expect(slices.at(-1)).toEqual(['row-0', 'row-1', 'row-2']);
+		} finally {
+			host.scheduler = scheduler;
+		}
 	});
 
 	it('mounts, updates state/context/conditionals, reorders keyed hosts, and unmounts', async () => {

@@ -955,7 +955,7 @@ export function App({ store, account }: { store: DataStore; account: string }) @
 }
 ```
 
-If you want to handle loading yourself, pass `{ suspend: false }` to get a snapshot with `status`, `refreshing`, and `stale`. When the user signs out, call `store.retire()` to clear the account's data from memory and the persistent cache. Use `dispose()` when you're finished with one local store and want to keep the durable data.
+If you want to handle loading yourself, call `useReadSnapshot(handle)` to get a snapshot with `status`, `refreshing`, and `stale`. When the user signs out, call `store.retire()` to clear the account's data from memory and the persistent cache. Use `dispose()` when you're finished with one local store and want to keep the durable data.
 
 ### Write with optimistic edits
 
@@ -1156,7 +1156,7 @@ If you're looking up a name in the [package inventory](https://github.com/octane
 | Roots and hydration | `createRoot`, `hydrateRoot`, `Hydrate` | [Core APIs](https://octanejs.dev/docs/core-apis#roots-and-rendering) |
 | Resource hints | `preload`, `preinit`, `preloadModule`, `preinitModule`, `preconnect`, `prefetchDNS` | See the Core APIs reference |
 | Signals | `signal$`, `derived$`, `query$`, `skip`, `useSignal$`, `createScope`, `action$`, `optimistic$` | Covered here, with the full list in [Signals](https://octanejs.dev/docs/signals#reference) |
-| Data | `read`, `write`, `view`, `entity`, `feed`, `createDataStore`, `DataProvider`, `useDataStore`, `useRead`, `usePages`, `useForm`, `useFeed` | Covered here, with the full list in [Data](https://octanejs.dev/docs/data#reference) |
+| Data | `read`, `write`, `view`, `entity`, `feed`, `createDataStore`, `DataProvider`, `useDataStore`, `useRead`, `useReadSnapshot`, `usePages`, `useForm`, `useFeed` | Covered here, with the full list in [Data](https://octanejs.dev/docs/data#reference) |
 | Behavior roots | `attachBehaviorRoot`, `captureFormSubmissions` | Advanced usage in [Core APIs](https://octanejs.dev/docs/core-apis#behavior-only-roots) |
 | Compiled context | `createCompiledContext`, `CompiledContext`, `CompiledOutlet` | Advanced APIs for routing and binding infrastructure |
 | Descriptor elements | `createElement`, `cloneElement`, `isValidElement`, `Children`, `descriptorChildren` | Advanced APIs for interop, rejected in Strong |

@@ -1,11 +1,11 @@
 /** @jsxImportSource react */
 import type { DataStore } from 'octane/data';
-import { DataProvider, useDataStore, useRead } from 'octane/data/react';
+import { DataProvider, useDataStore, useReadSnapshot } from 'octane/data/react';
 import { setRead, unread } from '../shared/contracts.data.ts';
 
 function Unread() {
 	const store = useDataStore();
-	const list = useRead(store.read(unread), { suspend: false }).value ?? [];
+	const list = useReadSnapshot(store.read(unread)).value ?? [];
 	return (
 		<section className="island" aria-label="React island">
 			<h2>Up next (React island)</h2>

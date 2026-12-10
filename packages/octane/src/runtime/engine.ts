@@ -34,6 +34,7 @@ import {
 	type RenderingPhase,
 } from '../layout-phases.js';
 import { hasPendingHostBudget } from '../host-budget.js';
+import { hasPendingResizeDelivery } from '../resize-observer.js';
 import type { LayoutSnapshotTiming } from '../layout-snapshot-types.js';
 import {
 	__profileEffect,
@@ -5002,7 +5003,8 @@ export function act<T>(fn: () => T | Promise<T>): Promise<T> {
 						DEFERRED_SWAPS !== null ||
 						transitionTask !== 0 ||
 						(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.hasPaused() : false) ||
-						hasPendingHostBudget();
+						hasPendingHostBudget() ||
+						hasPendingResizeDelivery();
 					drainPassiveEffects();
 					if (!hadWork && !hasPendingWork()) return value;
 				}
@@ -5068,7 +5070,8 @@ export function act<T>(fn: () => T | Promise<T>): Promise<T> {
 					DEFERRED_SWAPS !== null ||
 					transitionTask !== 0 ||
 					(TRANSITION_ROOT_DRIVER ? TRANSITION_ROOT_DRIVER.hasPaused() : false) ||
-					hasPendingHostBudget();
+					hasPendingHostBudget() ||
+					hasPendingResizeDelivery();
 				drainPassiveEffects();
 				if (!hadWork && !hasPendingWork()) return result as T;
 			}

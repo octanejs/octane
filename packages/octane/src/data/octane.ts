@@ -4,7 +4,7 @@
 import { createContext, createElement, use, useSyncExternalStore } from '../index.js';
 import { createOctaneDataBinding } from './octane-binding.js';
 
-export const { DataProvider, useDataStore, useFeed, useForm, usePages, useRead } =
+export const { DataProvider, useDataStore, useFeed, useForm, usePages, useRead, useReadSnapshot } =
 	createOctaneDataBinding({
 		createContext,
 		createElement,

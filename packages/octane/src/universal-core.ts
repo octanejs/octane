@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Experimental host-neutral renderer core.
  *
  * This module deliberately does not generalise the DOM runtime. Compiled
@@ -91,7 +91,7 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 		'component.renderErrored',
 	]);
 
-// Compiler-emitted dependency helper ??pure function, no DOM. Re-exported here
+// Compiler-emitted dependency helper — pure function, no DOM. Re-exported here
 // so the 'octane' import it lowers to resolves under the universal entries the
 // same way it does under the default entry (src/index.ts).
 export { __methodDep } from './method-dep.js';
@@ -272,29 +272,23 @@ class StyleBindingSource implements UniversalStyleBindingSource {
 	readonly keys: readonly string[];
 	/** Last value returned by `get()` / `next()` for identity-based incremental updates. */
 	last: Record<string, unknown> | null;
-	/** Single bound style key mutated in place by `commitStyleEntry` without rebuilding `last`. */
-	mutatedKey: string | undefined;
-	mutatedValue: unknown;
 	/** Opaque per-source slot owned by `driver.mutations.prepareStyleEntry`. */
 	hostState: unknown;
 	constructor(style: Record<string, unknown>, keys: readonly string[]) {
 		this.style = style;
 		this.keys = keys;
 		this.last = null;
-		this.mutatedKey = undefined;
-		this.mutatedValue = undefined;
 		this.hostState = undefined;
 	}
 	get(): unknown {
 		const style = this.style;
 		const keys = this.keys;
 		const last = this.last;
-		const hasMutated = this.mutatedKey !== undefined;
 		let value: Record<string, unknown> | null = null;
 		for (let index = 0; index < keys.length; index++) {
 			const key = keys[index];
 			const read = (style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
-			if (value === null && last !== null && !hasMutated && Object.is(last[key], read)) continue;
+			if (value === null && last !== null && Object.is(last[key], read)) continue;
 			if (value === null) {
 				value = { ...style };
 				for (let before = 0; before < index; before++) {
@@ -303,8 +297,6 @@ class StyleBindingSource implements UniversalStyleBindingSource {
 			}
 			value[key] = read;
 		}
-		this.mutatedKey = undefined;
-		this.mutatedValue = undefined;
 		if (value === null && last !== null) return last;
 		this.last = value ??= { ...style };
 		return value;
@@ -317,27 +309,21 @@ class StyleBindingSource implements UniversalStyleBindingSource {
 	next(current: Record<string, unknown>): Record<string, unknown> | null {
 		const style = this.style;
 		const keys = this.keys;
-		const mutatedKey = this.mutatedKey;
-		const mutatedValue = this.mutatedValue;
 		let value: Record<string, unknown> | null = null;
 		for (let index = 0; index < keys.length; index++) {
 			const key = keys[index];
 			const read = (style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
-			const prev = mutatedKey === key ? mutatedValue : current[key];
-			if (!sameUniversalHostPropValue(prev, read, 1)) {
+			if (!sameUniversalHostPropValue(current[key], read, 1)) {
 				if (value === null) {
 					value = { ...style };
 					for (let before = 0; before < index; before++) {
-						const prior = keys[before];
-						value[prior] = mutatedKey === prior ? mutatedValue : current[prior];
+						value[keys[before]] = current[keys[before]];
 					}
 				}
 			}
 			if (value !== null) value[key] = read;
 		}
 		if (value === null) return null;
-		this.mutatedKey = undefined;
-		this.mutatedValue = undefined;
 		this.last = value;
 		return value;
 	}
@@ -490,7 +476,7 @@ export interface UniversalContext<T> {
 	readonly defaultValue: T;
 	/**
 	 * Bumped on every committed provider change; each bump must move the shared
-	 * context epoch too (bumpContextEpoch in context-epoch.ts) ??the
+	 * context epoch too (bumpContextEpoch in context-epoch.ts) — the
 	 * $$ctxDepsEpoch bail fast path treats an unmoved epoch as "nothing changed".
 	 */
 	$$version: number;
@@ -1366,7 +1352,7 @@ export interface UniversalRootOptions<Container> {
 	scheduleTask?: (callback: () => void) => void;
 	/**
 	 * React 19 parity, reporting only: called after a `universalTry` catch arm
-	 * claims an error from this root ??a render-time throw its arm catches, or
+	 * claims an error from this root — a render-time throw its arm catches, or
 	 * an effect/host-callback error routed to it between renders. Mirrors the
 	 * DOM runtime's `createRoot` option: only the error is passed (no
 	 * `errorInfo`/`componentStack` second argument).
@@ -1374,13 +1360,13 @@ export interface UniversalRootOptions<Container> {
 	onCaughtError?: (error: unknown) => void;
 	/**
 	 * React 19 parity: called for an error no boundary claims. When provided it
-	 * REPLACES the default report for this root's scheduler-owned work ??a
+	 * REPLACES the default report for this root's scheduler-owned work — a
 	 * scheduled render error stops rethrowing out of the microtask flush (or,
 	 * on a transported root, out of `flushTransport()`), and an unrouted
 	 * effect/host-callback error stops rethrowing out of the commit or passive
 	 * flush. Direct `prepare()`/`render()`/`commit()` calls still throw: the
 	 * thrown attempt is that API's documented result channel. Recovery
-	 * semantics are unchanged either way ??the failed attempt is discarded and
+	 * semantics are unchanged either way — the failed attempt is discarded and
 	 * committed content is retained exactly as without the option.
 	 */
 	onUncaughtError?: (error: unknown) => void;
@@ -3447,8 +3433,17 @@ interface UniversalPausedRender {
 	readonly nodes: BlueprintNode[];
 	// Continuations left to run, as a LIFO stack.
 	readonly work: (() => void)[];
+	// When this render, or the discarded render it restarts, started.
 	readonly started: number;
 	displacedReplay: SuspendedMemoReplay | null;
+}
+
+// A paused render that urgent work, a newer transition or a direct render
+// discarded. The restart that carries any of its transitions keeps its start,
+// so preemption cannot postpone the 5 s expiration forever.
+interface UniversalRestartedRender {
+	readonly started: number;
+	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 }
 
 // The render context a continuation was queued in, restored when it runs.
@@ -4994,9 +4989,9 @@ function materializeValue(
 		}
 	}
 	if ((value as UniversalBlockValue)?.$$kind === UNIVERSAL_BLOCK) {
-		// `@{ ??}` child blocks own a persistent child scope at this exact
+		// `@{ … }` child blocks own a persistent child scope at this exact
 		// sibling position: setup re-runs each parent render while hook state,
-		// effects, and cleanup ride the claimed owner ??the universal
+		// effects, and cleanup ride the claimed owner — the universal
 		// counterpart of the DOM childSlot lowering.
 		return materializeScoped(
 			CURRENT_OWNER!,
@@ -5705,14 +5700,14 @@ function createLogicalRecord(id: number, blueprint: BlueprintNode): LogicalRecor
 }
 
 /**
- * Cross-realm plain-object test ??the universal-side twin of
+ * Cross-realm plain-object test — the universal-side twin of
  * `packages/lynx/src/core/plain-object.ts`.
  *
  * A transported renderer can hand either side values built with a foreign
  * `Object.prototype` (an engine main thread hosted in an iframe realm, an
  * Electron process split, `node:vm`), so an identity test against this realm's
  * prototype misclassifies every structurally plain value that crossed a
- * boundary. Accept a null prototype, or any prototype one hop from null ??the
+ * boundary. Accept a null prototype, or any prototype one hop from null — the
  * shape of every realm's `Object.prototype`; class and built-in instances are
  * still rejected. `value` must already be a non-null, non-array object.
  */
@@ -5722,19 +5717,19 @@ export function hasCrossRealmPlainPrototype(value: object): boolean {
 }
 
 /**
- * Whether a host prop value is unchanged ??THE definition of "equal" for
+ * Whether a host prop value is unchanged — THE definition of "equal" for
  * deciding whether a committed host prop needs an update command.
  *
  * Identity is the fast path but cannot be the whole answer: on a transported
  * root every object-valued prop is re-encoded through `cloneSerializableValue`
  * each render, so two renders of the same value never share identity, and an
  * identity-only diff emits an update for every object-carrying host in the
- * tree on every commit ??wire cost proportional to tree size instead of
+ * tree on every commit — wire cost proportional to tree size instead of
  * change size. Equality is therefore the value semantics the wire itself
  * preserves: primitives by `Object.is`, arrays and plain records (from any
- * realm ??see `hasCrossRealmPlainPrototype`) element-by-element, to a bounded
- * depth. The default depth of 2 covers the compiler's slot shapes ??class
- * arrays, style records, and one level of nesting inside them ??while deeper
+ * realm — see `hasCrossRealmPlainPrototype`) element-by-element, to a bounded
+ * depth. The default depth of 2 covers the compiler's slot shapes — class
+ * arrays, style records, and one level of nesting inside them — while deeper
  * or exotic values (class instances, functions, handles) fall back to
  * identity, so a pathological tree never turns the per-prop diff into an
  * unbounded walk.
@@ -8539,7 +8534,7 @@ export function useTransition(slot?: unknown): [boolean, typeof startTransition]
 	});
 }
 
-// useActionState(action, initialState, permalink?) ??[state, dispatch, isPending]
+// useActionState(action, initialState, permalink?) → [state, dispatch, isPending]
 //
 // React 19 queue semantics, shared with the DOM runtime's useActionState:
 // dispatches run SEQUENTIALLY, each receiving the previous COMPLETED result as
@@ -8766,7 +8761,7 @@ export function useFormStatus(): FormStatus {
 	return UNIVERSAL_FORM_STATUS;
 }
 
-// useOptimistic(passthrough, reducer?) ??[optimisticState, addOptimistic]
+// useOptimistic(passthrough, reducer?) → [optimisticState, addOptimistic]
 //
 // React 19 semantics. The state is passthrough folded through every pending
 // optimistic action, so pending actions rebase onto the latest passthrough;
@@ -9194,7 +9189,7 @@ export function useImperativeHandle<T>(
 				else ref.current = null;
 			};
 		},
-		// Match React?셲 indexed dependencies even when the array has a custom iterator.
+		// Match React’s indexed dependencies even when the array has a custom iterator.
 		Array.isArray(deps) ? deps.concat([ref]) : deps,
 		slot,
 	);
@@ -9442,7 +9437,7 @@ function universalRootErrorHandlersFor(
 	return UNIVERSAL_ROOT_ERROR_HANDLERS.get(root) ?? null;
 }
 
-/** A throwing report callback must not corrupt recovery ??report it and move on. */
+/** A throwing report callback must not corrupt recovery — report it and move on. */
 function invokeUniversalRootErrorHandler(handler: (error: unknown) => void, err: unknown): void {
 	try {
 		handler(err);
@@ -9719,6 +9714,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private unmountPromise: Promise<void> | null = null;
 	private asyncWork: Promise<void> = Promise.resolve();
 	private asyncWorkError: unknown = NO_PENDING_PASSIVE_ERROR;
+	// flushTransport() calls under way: the transition render they drain finishes
+	// without yielding.
+	private transportDrains = 0;
 	private nextId = 1;
 	private nextLogicalRangeId = -1;
 	nextUniversalId = 1;
@@ -9743,6 +9741,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	pending: UniversalRootPendingTransaction | null = null;
 	private suspended: UniversalSuspendedAttemptImpl | null = null;
 	private paused: UniversalPausedRender | null = null;
+	private restarted: UniversalRestartedRender | null = null;
 	urgentBoundarySuspension: UniversalSuspendedAttemptImpl | null = null;
 	private awaitingReplay: SuspendedMemoReplay | null = null;
 	private queuedReplay: SuspendedMemoReplay | null = null;
@@ -10078,34 +10077,39 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	async flushTransport(): Promise<void> {
-		while (true) {
-			const unmount = this.unmountPromise;
-			if (unmount !== null) {
-				try {
-					await unmount;
-				} catch {
-					// The direct unmountAsync() caller owns teardown completion errors.
-					// A pre-ACK rejection may have resumed scheduler/replay work that this
-					// flush must still drain.
+		this.transportDrains++;
+		try {
+			while (true) {
+				const unmount = this.unmountPromise;
+				if (unmount !== null) {
+					try {
+						await unmount;
+					} catch {
+						// The direct unmountAsync() caller owns teardown completion errors.
+						// A pre-ACK rejection may have resumed scheduler/replay work that this
+						// flush must still drain.
+					}
+				}
+				this.flushQueuedTransportWork();
+				const pending = this.asyncWork;
+				await pending;
+				if (this.unmountPromise !== null || (this.unmounting && !this.unmounted)) continue;
+				if (
+					pending === this.asyncWork &&
+					(this.unmounted ||
+						(!this.scheduled &&
+							(this.bridge !== null || this.queuedReplay === null || !this.queuedReplay.active)))
+				) {
+					break;
 				}
 			}
-			this.flushQueuedTransportWork();
-			const pending = this.asyncWork;
-			await pending;
-			if (this.unmountPromise !== null || (this.unmounting && !this.unmounted)) continue;
-			if (
-				pending === this.asyncWork &&
-				(this.unmounted ||
-					(!this.scheduled &&
-						(this.bridge !== null || this.queuedReplay === null || !this.queuedReplay.active)))
-			) {
-				break;
+			if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
+				const error = this.asyncWorkError;
+				this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
+				throw error;
 			}
-		}
-		if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
-			const error = this.asyncWorkError;
-			this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
-			throw error;
+		} finally {
+			this.transportDrains--;
 		}
 	}
 
@@ -10710,11 +10714,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				if (this.unmounted) return;
 				const input = this.scheduledRenderInput();
 				if (input === null) return;
-				let attempt: UniversalPreparedAttempt;
+				let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 				try {
-					attempt = this.__prepareScheduled(input[0], input[1]);
+					// Transition work in the root's task may yield to the host between
+					// owners; a flushTransport() drain renders it to completion.
+					attempt = this.__prepareScheduled(
+						input[0],
+						input[1],
+						this.transportDrains === 0 && this.waitsForTask(),
+					);
 				} catch (error) {
-					// Scheduled work has no direct caller to observe the throw ??without
+					// Scheduled work has no direct caller to observe the throw — without
 					// a handler it surfaces through flushTransport()'s async-work error.
 					// A root created with onUncaughtError consumes its own report; the
 					// failed attempt is already discarded and recovery is unchanged.
@@ -10746,7 +10756,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					UNIVERSAL_SYNC_DEPTH === 0 && this.waitsForTask(),
 				);
 			} catch (error) {
-				// Scheduled work has no direct caller to observe the throw ??without a
+				// Scheduled work has no direct caller to observe the throw — without a
 				// handler it escapes into the host's microtask channel. A root created
 				// with onUncaughtError consumes its own report; the failed attempt is
 				// already discarded and recovery is unchanged.
@@ -11087,7 +11097,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 						this.finishTransitionBatches(batches);
 						// A resumed replay is scheduler-owned work like any other scheduled
-						// render ??a root created with onUncaughtError consumes its report.
+						// render — a root created with onUncaughtError consumes its report.
 						if (!reportUniversalUncaughtError(this, error)) throw error;
 						return;
 					}
@@ -11128,7 +11138,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 			this.finishTransitionBatches(batches);
 			// A resumed replay is scheduler-owned work like any other scheduled
-			// render ??a root created with onUncaughtError consumes its report.
+			// render — a root created with onUncaughtError consumes its report.
 			if (!reportUniversalUncaughtError(this, error)) throw error;
 			return;
 		}
@@ -11858,11 +11868,22 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			templatePatches: null,
 			dirtyEpoch: this.attemptDirtyEpoch,
 		};
-		const started = slice && transitionRender ? hostNow() : -1;
+		const now = slice && transitionRender ? hostNow() : -1;
+		const started = now < 0 ? -1 : this.sliceStart(transitionBatches, now);
+		// This render takes every scheduled transition: a later one starts afresh.
+		if (transitionRender) this.restarted = null;
 		const sliced: UniversalSlice | null =
 			started < 0
 				? null
-				: { unwound: [], deadline: started + UNIVERSAL_SLICE_BUDGET_MS, units: 0, yielded: false };
+				: {
+						unwound: [],
+						deadline:
+							now - started < UNIVERSAL_SLICE_EXPIRATION_MS
+								? now + UNIVERSAL_SLICE_BUDGET_MS
+								: Infinity,
+						units: 0,
+						yielded: false,
+					};
 		const nodes = this.materializeAttempt(attempt, component, props, sliced, () =>
 			executeOwner(owner, () => {
 				const value = component(props, componentContext(this.renderer));
@@ -11986,8 +12007,23 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return paused;
 	}
 
-	// Inside a sync drain, or once paused for 5 s, a render finishes without
-	// yielding, as the DOM runtime's transitions do.
+	// When a sliced render of `transitionBatches` counts its 5 s from: the start
+	// of the discarded render it restarts, if it carries any of its transitions.
+	private sliceStart(
+		transitionBatches: ReadonlySet<UniversalTransitionBatch>,
+		now: number,
+	): number {
+		const restarted = this.restarted;
+		if (restarted !== null) {
+			for (const batch of transitionBatches) {
+				if (restarted.transitionBatches.has(batch)) return restarted.started;
+			}
+		}
+		return now;
+	}
+
+	// Inside a sync drain, or 5 s after it first started (restarts included), a
+	// render finishes without yielding, as the DOM runtime's transitions do.
 	private resumePausedRender(
 		paused: UniversalPausedRender,
 		slice: boolean,
@@ -12030,6 +12066,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const paused = this.paused;
 		if (paused === null) return;
 		this.paused = null;
+		this.restarted = {
+			started: paused.started,
+			transitionBatches: paused.attempt.transitionBatches,
+		};
 		this.discardDraftOwners(paused.attempt.owners);
 		this.requeueTransitionBatches(paused.attempt.transitionBatches);
 		const replay = paused.displacedReplay;
@@ -13424,8 +13464,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					// A fresh handler closure is not a wire change: the listener ID it
 					// dispatches through is stable, and the dispatch table below rebinds
 					// to the newest closure whether or not a command is emitted. Only
-					// what the host can observe ??a new listener, its priority, or its
-					// owning scope ??re-announces the binding.
+					// what the host can observe — a new listener, its priority, or its
+					// owning scope — re-announces the binding.
 					const descriptorChanged =
 						previous === undefined ||
 						previous.priority !== event.priority ||
@@ -14444,7 +14484,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					? this.treeFeatures | attempt.treeFeatures
 					: attempt.treeFeatures;
 				for (const context of changedContexts) context.$$version++;
-				// Shared epoch must move with every $$version bump ??runtime bail
+				// Shared epoch must move with every $$version bump — runtime bail
 				// fast paths treat an unmoved epoch as "no context changed".
 				if (changedContexts.size !== 0) bumpContextEpoch();
 				const retainedRegionCells = new Set<RendererRegionBridgeCell>();
@@ -15025,6 +15065,8 @@ interface UniversalHostBindingSourceGroup {
 	dirtyEpoch: number;
 	snapEpoch: number;
 	snapVal: unknown;
+	/** The style the immediate style-entry path last committed to the sole bound record. */
+	entryStyle: Record<string, unknown> | null;
 }
 
 interface UniversalBoundHostProp {
@@ -15298,6 +15340,7 @@ function connectHostBindingSource(
 			dirtyEpoch: 0,
 			snapEpoch: 0,
 			snapVal: undefined,
+			entryStyle: null,
 		};
 		state.sources.set(source, group);
 		try {
@@ -15360,6 +15403,7 @@ function queueHostBindingGroup(
 const STYLE_ENTRY_TOKENS: unknown[] = [];
 const STYLE_ENTRY_KEYS: string[] = [];
 const STYLE_ENTRY_VALUES: unknown[] = [];
+const STYLE_ENTRY_STYLES: unknown[] = [];
 
 function readDirtyHostBindingGroup(group: UniversalHostBindingSourceGroup, epoch: number): unknown {
 	if (group.records.length === 1) return group.source.get();
@@ -15439,10 +15483,11 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 			? driver.mutations
 			: undefined;
 	let groupCount = groups.length;
-	// Zero-allocation immediate style-entry path: when every dirty source in this
-	// flush is a single-host, single-key inline style binding that the driver can
-	// commit without `resetAfterCommit()`, apply mutations directly without
-	// allocating props or command batches.
+	// Immediate style-entry path: when every dirty source in this flush is a
+	// single-host, single-key inline style binding that the driver can commit
+	// without `resetAfterCommit()`, apply mutations directly without command
+	// batches. Each entry allocates the record's new style object, plus a copy
+	// of its props the first time after they were last replaced.
 	if (
 		mutations !== undefined &&
 		typeof mutations.prepareStyleEntry === 'function' &&
@@ -15465,10 +15510,12 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 					break;
 				}
 				const record = group.records[0];
+				const committedStyle = record.props['style'];
 				if (
 					record.visibility !== 'visible' ||
 					record.lifecycles.size !== 0 ||
-					record.props['style'] !== source.last
+					(committedStyle !== source.last &&
+						(group.entryStyle === null || committedStyle !== group.entryStyle))
 				) {
 					allImmediateStyle = false;
 					break;
@@ -15483,6 +15530,7 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 				STYLE_ENTRY_TOKENS[i] = token;
 				STYLE_ENTRY_KEYS[i] = key;
 				STYLE_ENTRY_VALUES[i] = read;
+				STYLE_ENTRY_STYLES[i] = committedStyle;
 				preparedCount = i + 1;
 			}
 			if (allImmediateStyle) {
@@ -15493,9 +15541,34 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 					const key = STYLE_ENTRY_KEYS[i];
 					const read = STYLE_ENTRY_VALUES[i];
 					if (mutations.commitStyleEntry(STYLE_ENTRY_TOKENS[i], key, read)) {
+						// The record's props must match the host: the next render diffs
+						// against them, and the shared source may bind other roots. A new
+						// style object, because the driver may hold the previous one. A
+						// hook that unmounted or rendered the root already replaced them.
+						const record = group.records[0];
+						if (record !== undefined && record.props['style'] === STYLE_ENTRY_STYLES[i]) {
+							if (record.mutablePropsRef !== record.props) {
+								record.props = record.mutablePropsRef = { ...record.props };
+							}
+							record.props['style'] = group.entryStyle = {
+								...(record.props['style'] as Record<string, unknown>),
+								[key]: read,
+							};
+						}
+						// A hook may have written the source after it was read, while the
+						// group was still queued: queue it again, so the next flush sends
+						// the newer value or reports the read's error.
 						const source = group.source as StyleBindingSource;
-						source.mutatedKey = key;
-						source.mutatedValue = read;
+						let stale = true;
+						try {
+							stale = !Object.is(
+								(source.style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ](),
+								read,
+							);
+						} catch {
+							// The next flush reads it again.
+						}
+						if (stale) queueHostBindingGroup(root, group);
 					} else {
 						groups[rejectedCount++] = group;
 					}
@@ -15524,6 +15597,7 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 				STYLE_ENTRY_TOKENS.length = 0;
 				STYLE_ENTRY_KEYS.length = 0;
 				STYLE_ENTRY_VALUES.length = 0;
+				STYLE_ENTRY_STYLES.length = 0;
 			}
 		}
 	}
@@ -15718,6 +15792,7 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		}
 	} catch (error) {
 		restoreDirtyHostBindings(root, records);
+		if (mutated) resetHostMutationsAfterFailure(mutations!);
 		throw error;
 	}
 	if (commands === null || commands.length === 0) {
@@ -15737,10 +15812,12 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		});
 	} catch (error) {
 		restoreDirtyHostBindings(root, records);
+		if (mutated) resetHostMutationsAfterFailure(mutations!);
 		throw error;
 	}
 	if (!isValidPreparedHostBatch(prepared)) {
 		restoreDirtyHostBindings(root, records);
+		if (mutated) resetHostMutationsAfterFailure(mutations!);
 		throw new TypeError('Invalid host binding batch token.');
 	}
 	const transaction = new UniversalBoundHostTransaction(
@@ -15752,8 +15829,26 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		records,
 	);
 	root.pending = transaction;
-	transaction.commit();
+	try {
+		transaction.commit();
+	} catch (error) {
+		if (mutated) resetHostMutationsAfterFailure(mutations!);
+		throw error;
+	}
 	if (mutated) mutations!.resetAfterCommit();
+}
+
+/**
+ * Direct mutations reached the host before the rest of the flush failed, so
+ * they still need their `resetAfterCommit()`. The flush's own error stays the
+ * one reported, as a transaction commit reports its first failure.
+ */
+function resetHostMutationsAfterFailure(mutations: UniversalHostMutationCapability): void {
+	try {
+		mutations.resetAfterCommit();
+	} catch {
+		// The first failure is the one reported.
+	}
 }
 
 const UNIVERSAL_HOST_BINDING_SUPPORT: UniversalHostBindingSupport = {
@@ -16230,7 +16325,7 @@ function runUniversalSyncBoundary<T>(
 			}
 		}
 		throw new Error(
-			`${label}(): scheduler did not stabilize after ${UNIVERSAL_SYNC_DRAIN_LIMIT} iterations ??likely an infinite render loop`,
+			`${label}(): scheduler did not stabilize after ${UNIVERSAL_SYNC_DRAIN_LIMIT} iterations — likely an infinite render loop`,
 		);
 	} finally {
 		UNIVERSAL_SYNC_DEPTH--;
