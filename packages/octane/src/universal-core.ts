@@ -63,7 +63,7 @@ import {
 	SIGNAL_BINDING_SUBSCRIBE,
 	type SignalHandle,
 } from './signals/types.js';
-import { hostTasksRun, postHostTask, setHostTimeout } from './host-task.js';
+import { HOST_CLOCK, hostNow, hostTasksRun, postHostTask, setHostTimeout } from './host-task.js';
 import {
 	flushLayoutSync,
 	queuePhase,
@@ -1853,6 +1853,8 @@ let CURRENT_ATTEMPT: RenderAttempt | null = null;
 let CURRENT_OWNER: DraftOwner | null = null;
 let CURRENT_LAZY_LEAF_OWNER: LazyLeafOwnerScope | null = null;
 let CURRENT_MEMO_CONTEXT_READS: Map<UniversalContext<any>, unknown> | null = null;
+// The slice of a time-sliced transition render in progress (renderOwnerOutput).
+let UNIVERSAL_SLICE: UniversalSlice | null = null;
 const SCHEDULED_UNIVERSAL_ROOTS = new Set<UniversalRootImpl<any, any>>();
 const PENDING_UNIVERSAL_PASSIVE_ROOTS = new Set<UniversalRootImpl<any, any>>();
 let UNIVERSAL_SYNC_DEPTH = 0;
@@ -3341,11 +3343,16 @@ function trackNativeReads(owner: DraftOwner): void {
 function executeOwner<T>(owner: DraftOwner, build: () => T, initialRenderCount = 0): T {
 	const attempt = currentAttempt();
 	const warmPlanCheckpoint = ACTIVE_UNIVERSAL_WARM_PLANS.length;
+	const sliceMark = UNIVERSAL_SLICE ? UNIVERSAL_SLICE.unwound.length : 0;
 	let output: T;
 	for (let renderCount = initialRenderCount; ; renderCount++) {
 		ACTIVE_UNIVERSAL_WARM_PLANS.length = warmPlanCheckpoint;
 		if (renderCount === 25) throw new Error('Too many universal render-phase updates.');
 		if (renderCount > 0) {
+			// Finish what the discarded render deferred, as an unsliced one has.
+			if (UNIVERSAL_SLICE && UNIVERSAL_SLICE.unwound.length !== sliceMark) {
+				finishUniversalSliceWork(UNIVERSAL_SLICE, sliceMark);
+			}
 			resetDraftChildren(owner);
 			owner.seenEffects = [];
 		}
@@ -3402,6 +3409,190 @@ function executeOwner<T>(owner: DraftOwner, build: () => T, initialRenderCount =
 		}
 		if (!owner.needsRender) return output;
 	}
+}
+
+// ─── Time-sliced transition renders (#3459) ───
+//
+// A transition render that its root's host task runs yields to the host once
+// its ~5 ms budget is spent (under a test clock with `budgetUnits`, after that
+// many owners). From then on renderOwnerOutput claims each owner it reaches,
+// which fixes its claim order, identity path and parent position, but returns
+// its output empty and queues the continuation that renders it. Continuations
+// queue in DFS pre-order and run from a LIFO stack, so the render runs user
+// code in the order an unsliced one does. A try or hidden Activity boundary
+// takes the continuations queued below it, so a throw from resumed content
+// reaches its catch. A render that discards its output (a throw, or a
+// render-phase update) first runs what it deferred, which precedes the discard
+// in render order: slicing never changes what renders or which error is met
+// first. Nothing reaches the host before the last continuation has run: a
+// paused render is a staged attempt like any other (#2043).
+const UNIVERSAL_SLICE_BUDGET_MS = 5;
+const UNIVERSAL_SLICE_EXPIRATION_MS = 5000;
+
+interface UniversalSlice {
+	// Continuations queued since the slice last took them, in DFS pre-order.
+	readonly unwound: (() => void)[];
+	// Infinity for a render that must finish without yielding.
+	readonly deadline: number;
+	units: number;
+	yielded: boolean;
+}
+
+interface UniversalPausedRender {
+	readonly status: 'paused';
+	readonly attempt: RenderAttempt;
+	readonly component: UniversalComponent<any>;
+	readonly props: any;
+	// The root owner's output. Ranges of owners not yet rendered are empty.
+	readonly nodes: BlueprintNode[];
+	// Continuations left to run, as a LIFO stack.
+	readonly work: (() => void)[];
+	readonly started: number;
+	displacedReplay: SuspendedMemoReplay | null;
+}
+
+// The render context a continuation was queued in, restored when it runs.
+interface UniversalSliceContext {
+	readonly owner: DraftOwner | null;
+	readonly attemptOwner: DraftOwner;
+	readonly warmPlans: readonly (() => void)[];
+}
+
+function universalSliceYielded(slice: UniversalSlice): boolean {
+	if (!slice.yielded && slice.deadline !== Infinity) {
+		// No time passes within a task on a test clock, so its budget counts owners.
+		const units = HOST_CLOCK ? HOST_CLOCK.budgetUnits : 0;
+		slice.yielded = units !== 0 ? ++slice.units > units : hostNow() >= slice.deadline;
+	}
+	return slice.yielded;
+}
+
+function captureUniversalSliceContext(attempt: RenderAttempt): UniversalSliceContext {
+	return {
+		owner: CURRENT_OWNER,
+		attemptOwner: attempt.owner,
+		warmPlans: ACTIVE_UNIVERSAL_WARM_PLANS.slice(),
+	};
+}
+
+function runInUniversalSliceContext(
+	attempt: RenderAttempt,
+	context: UniversalSliceContext,
+	run: () => void,
+): void {
+	const previousOwner = CURRENT_OWNER;
+	const previousAttemptOwner = attempt.owner;
+	CURRENT_OWNER = context.owner;
+	attempt.owner = context.attemptOwner;
+	ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
+	ACTIVE_UNIVERSAL_WARM_PLANS.push(...context.warmPlans);
+	try {
+		run();
+	} finally {
+		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
+		CURRENT_OWNER = previousOwner;
+		attempt.owner = previousAttemptOwner;
+	}
+}
+
+// Renders a claimed owner's output, or, once a sliced render has yielded,
+// returns it empty and queues the continuation that fills it.
+function renderOwnerOutput(owner: DraftOwner, build: () => BlueprintNode[]): BlueprintNode[] {
+	if (!UNIVERSAL_SLICE || !universalSliceYielded(UNIVERSAL_SLICE)) {
+		return executeOwner(owner, build);
+	}
+	const attempt = currentAttempt();
+	const context = captureUniversalSliceContext(attempt);
+	const output: BlueprintNode[] = [];
+	UNIVERSAL_SLICE.unwound.push(() =>
+		runInUniversalSliceContext(attempt, context, () => {
+			const nodes = executeOwner(owner, build);
+			for (let index = 0; index < nodes.length; index++) output.push(nodes[index]);
+		}),
+	);
+	return output;
+}
+
+// Moves the continuations queued after `mark` onto `work`, a LIFO stack.
+function takeUniversalSliceWork(
+	slice: UniversalSlice,
+	mark: number,
+	work: (() => void)[] = [],
+): (() => void)[] {
+	for (let index = slice.unwound.length - 1; index >= mark; index--)
+		work.push(slice.unwound[index]);
+	slice.unwound.length = mark;
+	return work;
+}
+
+// Runs continuations until none is left or the slice yields: true if some remain.
+function runUniversalSliceWork(slice: UniversalSlice, work: (() => void)[]): boolean {
+	const base = slice.unwound.length;
+	try {
+		while (work.length !== 0) {
+			work.pop()!();
+			takeUniversalSliceWork(slice, base, work);
+			if (work.length !== 0 && universalSliceYielded(slice)) return true;
+		}
+		return false;
+	} catch (error) {
+		throw firstUniversalSliceError(slice, base, error);
+	}
+}
+
+// Runs the continuations queued after `mark` now, without yielding.
+function finishUniversalSliceWork(slice: UniversalSlice, mark: number): void {
+	const warmPlans = ACTIVE_UNIVERSAL_WARM_PLANS.slice();
+	UNIVERSAL_SLICE = { unwound: [], deadline: Infinity, units: 0, yielded: false };
+	try {
+		runUniversalSliceWork(UNIVERSAL_SLICE, takeUniversalSliceWork(slice, mark));
+	} finally {
+		UNIVERSAL_SLICE = slice;
+		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
+		ACTIVE_UNIVERSAL_WARM_PLANS.push(...warmPlans);
+	}
+}
+
+// The error an unsliced render would have thrown: the first, in render order,
+// of `error` and any from the continuations queued after `mark`.
+function firstUniversalSliceError(
+	slice: UniversalSlice | null,
+	mark: number,
+	error: unknown,
+): unknown {
+	if (slice === null || slice.unwound.length === mark) return error;
+	try {
+		finishUniversalSliceWork(slice, mark);
+	} catch (earlier) {
+		return earlier;
+	}
+	return error;
+}
+
+// A boundary whose content queued continuations takes them into one that
+// resumes them inside the boundary: a throw from resumed content replaces the
+// boundary range's children with what `caught` renders, as the boundary's own
+// catch does for a throw in the slice that rendered it.
+function wrapUniversalSliceBoundary(
+	slice: UniversalSlice,
+	mark: number,
+	range: BlueprintNode,
+	caught: (error: unknown) => BlueprintNode[],
+): void {
+	const work = takeUniversalSliceWork(slice, mark);
+	const attempt = currentAttempt();
+	const context = captureUniversalSliceContext(attempt);
+	const resume = (): void => {
+		const current = UNIVERSAL_SLICE!;
+		try {
+			if (runUniversalSliceWork(current, work)) current.unwound.push(resume);
+		} catch (error) {
+			runInUniversalSliceContext(attempt, context, () => {
+				range.children = caught(error)[0].children;
+			});
+		}
+	};
+	slice.unwound.push(resume);
 }
 
 function renderLazyLeafItem(
@@ -3537,7 +3728,7 @@ function materializeComponentValue(
 	owner.componentRevision = universalComponentRevision(value.component);
 	const props = { ...normalized.props };
 	owner.componentProps = props;
-	const nodes = executeOwner(owner, () => {
+	const nodes = renderOwnerOutput(owner, () => {
 		const rendered = value.component(props, componentContext(expectedRenderer));
 		return materializeValue(rendered, expectedRenderer, null, [...path, 'output']);
 	});
@@ -3815,7 +4006,7 @@ function materializeScoped(
 	owner.contextValues = contextValues;
 	if (rowInputs !== undefined) owner.componentProps = rowInputs;
 	try {
-		const nodes = executeOwner(owner, () =>
+		const nodes = renderOwnerOutput(owner, () =>
 			materializeValue(build(), parent.record.renderer, null, outputPath),
 		);
 		return ownerRange(owner, nodes);
@@ -4106,6 +4297,76 @@ function materializeRawUniversalListValue(
 	);
 }
 
+// A try boundary's output once its arm threw: the pending arm for a
+// suspension (beside the retained content of one already committed), the catch
+// arm for an error, or the throw again when the boundary cannot handle it.
+function catchTryBoundary(
+	owner: DraftOwner,
+	boundary: UniversalTryValue,
+	branchKey: unknown,
+	expectedRenderer: string,
+	path: readonly unknown[],
+	checkpoint: number,
+	error: unknown,
+): BlueprintNode[] {
+	const attempt = currentAttempt();
+	// IDs the abandoned arm allocated stay available to the arm that commits.
+	attempt.nextUniversalId = checkpoint;
+	if (error instanceof UniversalSuspense) {
+		const retained = retainCommittedTryArm(owner);
+		if (retained !== null) {
+			if (attempt.transitionRender) throw error;
+			if (boundary.pending === null) throw error;
+			if (attempt.root.driverCapabilities().visibility !== true) {
+				throw new Error(
+					`Universal renderer ${JSON.stringify(expectedRenderer)} does not declare the visibility capability required by retained Suspense.`,
+				);
+			}
+			attempt.retryThenables.add(error.thenable);
+			const pending = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
+			return ownerRange(owner, [...retained, ...pending]);
+		}
+		attempt.retryThenables.add(error.thenable);
+		resetDraftChildren(owner);
+		if (boundary.pending === null) throw error;
+		const nodes = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
+		return ownerRange(owner, nodes);
+	}
+	if (boundary.catch === null || branchKey === 'catch') throw error;
+	resetDraftChildren(owner);
+	owner.hasBoundaryError = true;
+	owner.boundaryError = error;
+	// The catch arm claims this render error here, in the throwing attempt
+	// itself. Replays of an already-claimed error (the hasBoundaryError
+	// branch above) do not re-report.
+	reportUniversalCaughtError(owner.record.root, error);
+	const nodes = materializeScoped(owner, [...path, 'try-arm'], 'catch', () =>
+		boundary.catch!(error, () => {
+			owner.record.hasBoundaryError = false;
+			owner.record.boundaryError = undefined;
+			owner.record.root.schedule();
+		}),
+	);
+	return ownerRange(owner, nodes);
+}
+
+// A hidden Activity is its own suspension boundary: once its content suspends
+// it keeps its committed content. Anything else reaches the boundary above.
+function catchHiddenActivity(
+	owner: DraftOwner,
+	hidden: boolean,
+	checkpoint: number,
+	error: unknown,
+): BlueprintNode[] {
+	if (!hidden || !(error instanceof UniversalSuspense)) throw error;
+	const attempt = currentAttempt();
+	attempt.nextUniversalId = checkpoint;
+	// Routed renderer-region suspensions already installed a settlement
+	// callback; render-origin suspensions use the ordinary local replay.
+	if (owner.boundaryThenable === null) attempt.retryThenables.add(error.thenable);
+	return retainCommittedActivity(owner);
+}
+
 function materializeValue(
 	value: unknown,
 	expectedRenderer: string,
@@ -4194,22 +4455,27 @@ function materializeValue(
 				: parent.visibility === 'activity-hidden' || hidden
 					? 'activity-hidden'
 					: 'visible';
-		const attempt = currentAttempt();
-		const universalIdCheckpoint = attempt.nextUniversalId;
+		const checkpoint = currentAttempt().nextUniversalId;
+		const sliceMark = UNIVERSAL_SLICE ? UNIVERSAL_SLICE.unwound.length : 0;
 		let range: BlueprintNode[];
 		try {
 			if (owner.boundaryThenable !== null) throw new UniversalSuspense(owner.boundaryThenable);
-			const nodes = executeOwner(owner, () =>
+			const nodes = renderOwnerOutput(owner, () =>
 				materializeValue(activity.body(), expectedRenderer, null, [...path, 'activity-output']),
 			);
 			range = ownerRange(owner, nodes);
+			if (hidden && UNIVERSAL_SLICE && UNIVERSAL_SLICE.unwound.length !== sliceMark) {
+				wrapUniversalSliceBoundary(UNIVERSAL_SLICE, sliceMark, range[0], (error) =>
+					catchHiddenActivity(owner, hidden, checkpoint, error),
+				);
+			}
 		} catch (error) {
-			if (!hidden || !(error instanceof UniversalSuspense)) throw error;
-			attempt.nextUniversalId = universalIdCheckpoint;
-			// Routed renderer-region suspensions already installed a settlement
-			// callback; render-origin suspensions use the ordinary local replay.
-			if (owner.boundaryThenable === null) attempt.retryThenables.add(error.thenable);
-			range = retainCommittedActivity(owner);
+			range = catchHiddenActivity(
+				owner,
+				hidden,
+				checkpoint,
+				firstUniversalSliceError(UNIVERSAL_SLICE, sliceMark, error),
+			);
 		}
 		return key === null ? range : [{ kind: 'range', key, children: range }];
 	}
@@ -4659,7 +4925,7 @@ function materializeValue(
 		const parent = CURRENT_OWNER!;
 		const owner = claimChildOwner(parent, null, [...path, 'context', provider.context], null);
 		owner.contextValues = new Map([[provider.context, provider.value]]);
-		const nodes = executeOwner(owner, () => {
+		const nodes = renderOwnerOutput(owner, () => {
 			const children = provider.children;
 			const rendered =
 				typeof children === 'function'
@@ -4702,51 +4968,29 @@ function materializeValue(
 					owner.record.root.schedule();
 				});
 		}
+		const checkpoint = currentAttempt().nextUniversalId;
+		const sliceMark = UNIVERSAL_SLICE ? UNIVERSAL_SLICE.unwound.length : 0;
 		try {
-			const nodes = materializeScoped(owner, [...path, 'try-arm'], branchKey, branch);
-			return ownerRange(owner, nodes);
-		} catch (error) {
-			if (error instanceof UniversalSuspense) {
-				const retained = retainCommittedTryArm(owner);
-				if (retained !== null) {
-					if (currentAttempt().transitionRender) throw error;
-					if (boundary.pending === null) throw error;
-					if (currentAttempt().root.driverCapabilities().visibility !== true) {
-						throw new Error(
-							`Universal renderer ${JSON.stringify(expectedRenderer)} does not declare the visibility capability required by retained Suspense.`,
-						);
-					}
-					currentAttempt().retryThenables.add(error.thenable);
-					const pending = materializeScoped(
-						owner,
-						[...path, 'try-arm'],
-						'pending',
-						boundary.pending,
-					);
-					return ownerRange(owner, [...retained, ...pending]);
-				}
-				currentAttempt().retryThenables.add(error.thenable);
-				resetDraftChildren(owner);
-				if (boundary.pending === null) throw error;
-				const nodes = materializeScoped(owner, [...path, 'try-arm'], 'pending', boundary.pending);
-				return ownerRange(owner, nodes);
-			}
-			if (boundary.catch === null || branchKey === 'catch') throw error;
-			resetDraftChildren(owner);
-			owner.hasBoundaryError = true;
-			owner.boundaryError = error;
-			// The catch arm claims this render error here, in the throwing attempt
-			// itself. Replays of an already-claimed error (the hasBoundaryError
-			// branch above) do not re-report.
-			reportUniversalCaughtError(owner.record.root, error);
-			const nodes = materializeScoped(owner, [...path, 'try-arm'], 'catch', () =>
-				boundary.catch!(error, () => {
-					owner.record.hasBoundaryError = false;
-					owner.record.boundaryError = undefined;
-					owner.record.root.schedule();
-				}),
+			const range = ownerRange(
+				owner,
+				materializeScoped(owner, [...path, 'try-arm'], branchKey, branch),
 			);
-			return ownerRange(owner, nodes);
+			if (UNIVERSAL_SLICE && UNIVERSAL_SLICE.unwound.length !== sliceMark) {
+				wrapUniversalSliceBoundary(UNIVERSAL_SLICE, sliceMark, range[0], (error) =>
+					catchTryBoundary(owner, boundary, branchKey, expectedRenderer, path, checkpoint, error),
+				);
+			}
+			return range;
+		} catch (error) {
+			return catchTryBoundary(
+				owner,
+				boundary,
+				branchKey,
+				expectedRenderer,
+				path,
+				checkpoint,
+				firstUniversalSliceError(UNIVERSAL_SLICE, sliceMark, error),
+			);
 		}
 	}
 	if ((value as UniversalBlockValue)?.$$kind === UNIVERSAL_BLOCK) {
@@ -9498,6 +9742,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private readonly publishedListeners = new Set<number>();
 	pending: UniversalRootPendingTransaction | null = null;
 	private suspended: UniversalSuspendedAttemptImpl | null = null;
+	private paused: UniversalPausedRender | null = null;
 	urgentBoundarySuspension: UniversalSuspendedAttemptImpl | null = null;
 	private awaitingReplay: SuspendedMemoReplay | null = null;
 	private queuedReplay: SuspendedMemoReplay | null = null;
@@ -10491,9 +10736,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				HOST_BINDING_SUPPORT?.flush(this);
 				return;
 			}
-			let attempt: UniversalPreparedAttempt;
+			let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 			try {
-				attempt = this.__prepareScheduled(input[0], input[1]);
+				// Transition work in the root's task may yield to the host between owners;
+				// a sync drain renders it to completion.
+				attempt = this.__prepareScheduled(
+					input[0],
+					input[1],
+					UNIVERSAL_SYNC_DEPTH === 0 && this.waitsForTask(),
+				);
 			} catch (error) {
 				// Scheduled work has no direct caller to observe the throw ??without a
 				// handler it escapes into the host's microtask channel. A root created
@@ -10821,7 +11072,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					this.queuedReplay = null;
 					replay.active = false;
 					this.rootRetryAttempt = null;
-					let attempt: UniversalPreparedAttempt;
+					let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 					try {
 						attempt = this.prepareWithReplay(
 							replay.component,
@@ -10862,7 +11113,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		this.queuedReplay = null;
 		replay.active = false;
 		this.rootRetryAttempt = null;
-		let attempt: UniversalPreparedAttempt;
+		let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 		try {
 			attempt = this.prepareWithReplay(
 				replay.component,
@@ -11082,10 +11333,20 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	/** @internal Preserves scheduler lane provenance through host-boundary renders. */
-	__prepareScheduled(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt {
+	__prepareScheduled(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt;
+	__prepareScheduled(
+		component: UniversalComponent<any>,
+		props: any,
+		slice: boolean,
+	): UniversalPreparedAttempt | UniversalPausedRender;
+	__prepareScheduled(
+		component: UniversalComponent<any>,
+		props: any,
+		slice = false,
+	): UniversalPreparedAttempt | UniversalPausedRender {
 		this.scheduledPreparationDepth++;
 		try {
-			return this.prepare(component, props);
+			return this.prepare(component, props, slice);
 		} finally {
 			this.scheduledPreparationDepth--;
 		}
@@ -11383,7 +11644,30 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return target;
 	}
 
-	prepare(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt {
+	prepare(component: UniversalComponent<any>, props: any): UniversalPreparedAttempt;
+	prepare(
+		component: UniversalComponent<any>,
+		props: any,
+		slice: boolean,
+	): UniversalPreparedAttempt | UniversalPausedRender;
+	// `slice`: a transition render may yield to the host between owners.
+	prepare(
+		component: UniversalComponent<any>,
+		props: any,
+		slice = false,
+	): UniversalPreparedAttempt | UniversalPausedRender {
+		// The task a paused render scheduled resumes it. Urgent work (every owner
+		// and full-root update), a newer transition and any direct render start
+		// over; whatever else could change its input prepares, and so aborts it.
+		const paused = this.paused;
+		if (
+			paused !== null &&
+			this.scheduledPreparationDepth > 0 &&
+			!this.scheduledUrgent &&
+			this.scheduledTransitionBatches.size === 0
+		) {
+			return this.resumePausedRender(paused, slice);
+		}
 		const ownedTarget =
 			this.scheduledPreparationDepth > 0 &&
 			this.scheduledUrgent &&
@@ -11435,13 +11719,16 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// when prepareWithReplay() aborts that attempt would leave it live beside
 		// this one, and its settled retry would discard this attempt.
 		const superseded =
-			this.suspended ?? (this.pending instanceof UniversalTransactionImpl ? this.pending : null);
+			this.suspended ??
+			paused ??
+			(this.pending instanceof UniversalTransactionImpl ? this.pending : null);
 		const supersededReplay = superseded?.displacedReplay ?? null;
 		if (superseded !== null) superseded.displacedReplay = null;
 		// A fresh attempt invalidates the old replay cache, but its transition
 		// updates remain queued. Non-urgent work consumes every promoted batch in
 		// one ordered rebase; urgent work leaves them scheduled for the next pass.
 		this.suspended?.abort(true);
+		this.abortPausedRender();
 		// A live replay still owns suspended regions that a scoped update or a
 		// retained subtree can leave untouched in this attempt. Hand its memo cache
 		// to a fresh render of the same component so that render re-attempts those
@@ -11478,6 +11765,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				scheduledTransitions,
 				!scheduledUrgent && scheduledTransitions.size !== 0,
 				absorbedReplay === null,
+				slice,
 			);
 			attempt.displacedReplay = displacedReplay;
 			if (scheduledUrgent && attempt.status === 'suspended') {
@@ -11509,7 +11797,11 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// A queued replay re-renders content a boundary retained while suspended;
 		// its attempt must rebuild that content even where inputs look unchanged.
 		allowRetain = true,
-	): UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl {
+		slice = false,
+	):
+		| UniversalTransactionImpl<Container, PublicInstance>
+		| UniversalSuspendedAttemptImpl
+		| UniversalPausedRender {
 		if (this.unmounted || this.unmounting) {
 			throw new Error('Cannot render an unmounted universal root.');
 		}
@@ -11525,6 +11817,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		this.pending?.abort();
 		this.suspended?.abort();
+		this.abortPausedRender();
 		const ownerRecord =
 			this.owner?.component === component
 				? this.owner
@@ -11535,11 +11828,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const owner = draftOwner(ownerRecord, null, rootPath);
 		owner.componentProps = props;
 		owner.componentRevision = universalComponentRevision(component);
-		const previousAttempt = CURRENT_ATTEMPT;
-		const previousOwner = CURRENT_OWNER;
-		const previousWarm = CURRENT_UNIVERSAL_WARM;
-		const previousWarmClaims = CURRENT_UNIVERSAL_WARM_CLAIMS;
-		const previousWarmPlans = ACTIVE_UNIVERSAL_WARM_PLANS.slice();
 		const attempt: RenderAttempt = {
 			root: this,
 			owner,
@@ -11570,17 +11858,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			templatePatches: null,
 			dirtyEpoch: this.attemptDirtyEpoch,
 		};
-		// A nested universal root is a separate render attempt. Do not let the
-		// caller's active component plans or speculative cache leak into it; child
-		// owners inside this attempt still inherit plans through executeOwner.
-		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
-		CURRENT_UNIVERSAL_WARM = null;
-		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
-		CURRENT_ATTEMPT = attempt;
-		CURRENT_OWNER = owner;
-		let nodes: BlueprintNode[];
-		try {
-			nodes = executeOwner(owner, () => {
+		const started = slice && transitionRender ? hostNow() : -1;
+		const sliced: UniversalSlice | null =
+			started < 0
+				? null
+				: { unwound: [], deadline: started + UNIVERSAL_SLICE_BUDGET_MS, units: 0, yielded: false };
+		const nodes = this.materializeAttempt(attempt, component, props, sliced, () =>
+			executeOwner(owner, () => {
 				const value = component(props, componentContext(this.renderer));
 				// The same `[identityPath, 'output']` shape materializeComponentValue
 				// uses, so a later owner-scoped replay of the root claims the exact
@@ -11589,8 +11873,53 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					...ownerRecord.identityPath,
 					'output',
 				]);
+			}),
+		);
+		if (nodes instanceof UniversalSuspendedAttemptImpl) return nodes;
+		if (sliced !== null && sliced.unwound.length !== 0) {
+			return this.pauseRender({
+				status: 'paused',
+				attempt,
+				component,
+				props,
+				nodes,
+				work: takeUniversalSliceWork(sliced, 0),
+				started,
+				displacedReplay: null,
 			});
-		} catch (error) {
+		}
+		return this.transactionFor(attempt, nodes, component, props);
+	}
+
+	// Runs `attempt`'s render phase, or what `run` resumes of it. A render-phase
+	// throw discards its drafts: a suspension becomes the root's suspended
+	// attempt, and anything else rethrows.
+	private materializeAttempt(
+		attempt: RenderAttempt,
+		component: UniversalComponent<any>,
+		props: any,
+		slice: UniversalSlice | null,
+		run: () => BlueprintNode[],
+	): BlueprintNode[] | UniversalSuspendedAttemptImpl {
+		const previousAttempt = CURRENT_ATTEMPT;
+		const previousOwner = CURRENT_OWNER;
+		const previousSlice = UNIVERSAL_SLICE;
+		const previousWarm = CURRENT_UNIVERSAL_WARM;
+		const previousWarmClaims = CURRENT_UNIVERSAL_WARM_CLAIMS;
+		const previousWarmPlans = ACTIVE_UNIVERSAL_WARM_PLANS.slice();
+		// A nested universal root is a separate render attempt. Do not let the
+		// caller's active component plans or speculative cache leak into it; child
+		// owners inside this attempt still inherit plans through executeOwner.
+		ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
+		CURRENT_UNIVERSAL_WARM = null;
+		CURRENT_UNIVERSAL_WARM_CLAIMS = null;
+		CURRENT_ATTEMPT = attempt;
+		CURRENT_OWNER = attempt.owner;
+		UNIVERSAL_SLICE = slice;
+		try {
+			return run();
+		} catch (thrown) {
+			const error = firstUniversalSliceError(slice, 0, thrown);
 			// Replay ordinals count only drafted children, so an attempt that adopted
 			// retained subtrees cannot produce replay paths a full retry (which
 			// drafts everything) would resolve identically. Retry cold instead.
@@ -11602,21 +11931,30 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					component,
 					props,
 					suspendedMemos,
-					transitionBatches,
-					transitionRender,
+					attempt.transitionBatches,
+					attempt.transitionRender,
 					attempt.bridgeContextReads,
 				);
 			}
 			throw error;
 		} finally {
-			if (replayEntries.length !== 0) SUSPENDED_MEMO_INDEXES.delete(attempt);
+			if (attempt.replayEntries.length !== 0) SUSPENDED_MEMO_INDEXES.delete(attempt);
 			ACTIVE_UNIVERSAL_WARM_PLANS.length = 0;
 			ACTIVE_UNIVERSAL_WARM_PLANS.push(...previousWarmPlans);
 			CURRENT_UNIVERSAL_WARM = previousWarm;
 			CURRENT_UNIVERSAL_WARM_CLAIMS = previousWarmClaims;
 			CURRENT_ATTEMPT = previousAttempt;
 			CURRENT_OWNER = previousOwner;
+			UNIVERSAL_SLICE = previousSlice;
 		}
+	}
+
+	private transactionFor(
+		attempt: RenderAttempt,
+		nodes: BlueprintNode[],
+		component: UniversalComponent<any>,
+		props: any,
+	): UniversalTransactionImpl<Container, PublicInstance> {
 		try {
 			// The root range carries its owner exactly like every ownerRange() child,
 			// so resolveScopedTarget() can hoist to the root component when state
@@ -11624,7 +11962,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			const rootBlueprint: BlueprintRange = {
 				kind: 'range',
 				key: null,
-				owner: owner.record,
+				owner: attempt.owner.record,
 				children: nodes,
 			};
 			const transaction = this.createTransaction(rootBlueprint, attempt, component, props);
@@ -11637,6 +11975,67 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			// handles to a tree that had no accepted transaction.
 			this.discardDraftOwners(attempt.owners);
 			throw error;
+		}
+	}
+
+	// A sliced render that yielded. The task this schedules resumes it, unless
+	// other work reaches the root first (prepare()).
+	private pauseRender(paused: UniversalPausedRender): UniversalPausedRender {
+		this.paused = paused;
+		this.markScheduled();
+		return paused;
+	}
+
+	// Inside a sync drain, or once paused for 5 s, a render finishes without
+	// yielding, as the DOM runtime's transitions do.
+	private resumePausedRender(
+		paused: UniversalPausedRender,
+		slice: boolean,
+	): UniversalPreparedAttempt | UniversalPausedRender {
+		this.paused = null;
+		const { attempt, component, props } = paused;
+		const now = hostNow();
+		const current: UniversalSlice = {
+			unwound: [],
+			deadline:
+				slice && now - paused.started < UNIVERSAL_SLICE_EXPIRATION_MS
+					? now + UNIVERSAL_SLICE_BUDGET_MS
+					: Infinity,
+			units: 0,
+			yielded: false,
+		};
+		let result: UniversalTransactionImpl<Container, PublicInstance> | UniversalSuspendedAttemptImpl;
+		try {
+			const nodes = this.materializeAttempt(attempt, component, props, current, () => {
+				runUniversalSliceWork(current, paused.work);
+				return paused.nodes;
+			});
+			if (nodes instanceof UniversalSuspendedAttemptImpl) result = nodes;
+			else if (paused.work.length !== 0) return this.pauseRender(paused);
+			else result = this.transactionFor(attempt, nodes, component, props);
+		} catch (error) {
+			// As prepare() does when a scheduled transition render throws.
+			this.finishTransitionBatches(attempt.transitionBatches);
+			if (paused.displacedReplay !== null)
+				this.restoreAbandonedReplay(paused.displacedReplay, true);
+			throw error;
+		}
+		result.displacedReplay = paused.displacedReplay;
+		return result;
+	}
+
+	// The paused render published nothing, so starting over only gives up its
+	// drafts and requeues its transitions, as an aborted transaction does.
+	private abortPausedRender(): void {
+		const paused = this.paused;
+		if (paused === null) return;
+		this.paused = null;
+		this.discardDraftOwners(paused.attempt.owners);
+		this.requeueTransitionBatches(paused.attempt.transitionBatches);
+		const replay = paused.displacedReplay;
+		if (replay !== null) {
+			paused.displacedReplay = null;
+			this.restoreAbandonedReplay(replay, true);
 		}
 	}
 
@@ -14379,6 +14778,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		} catch (error) {
 			pendingAbortError = error;
 		}
+		this.abortPausedRender();
 		this.templates?.expandAll(this);
 		const owners: UniversalOwnerRecord[] = [];
 		const collectOwners = (owner: UniversalOwnerRecord | null) => {

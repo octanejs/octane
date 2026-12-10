@@ -1018,9 +1018,9 @@ preparation, collapsed-template, or compact template update code.
 
 Transition, deferred, action, and form updates queue in lane-tagged transition
 batches. Urgent work renders first on the microtask flush, and transition work
-rebases over it in a later host task. A started transition render is not yet
-time-sliced, and `memo` does not yet provide a render bailout; those
-timing/optimization gaps do not weaken transactional ownership.
+rebases over it in a later host task, time-sliced (§6). `memo` does not yet
+provide a render bailout; that optimization gap does not weaken transactional
+ownership.
 
 Renderer identity is explicit at every durable boundary:
 
@@ -1069,10 +1069,24 @@ runtime's listeners, so both runtimes must pace for that path. See
 Transition work renders in a later host task, as the DOM runtime's does. So
 does a suspended transition's retry once its data settles, unless the retry
 also reveals a fallback an urgent render committed: that reveal keeps the
-microtask. A started universal transition render runs to completion: it does
-not yet yield to the host or restart when urgent work arrives
-([#3459](https://github.com/octanejs/octane/issues/3459)). A root inside a DOM
-boundary renders it in its DOM owner's next render. Queued transition work
+microtask.
+
+A transition render in that task yields to the host between owners (components,
+keyed `@for` rows, and scoped branches) once its ~5 ms budget is spent, and
+resumes in the root's next task. Yielding claims each remaining owner, which
+fixes its identity and position, and queues the continuation that renders it;
+continuations run in the order an unsliced render would reach them. A paused
+render is a staged attempt: nothing reaches the host until its last owner has
+rendered. Urgent work, a newer transition, or a direct `render()` reaching the
+root while it is paused discards it, requeues its transitions, and starts over.
+A sync drain (`flushUniversalSync`, `act`) finishes it without yielding, as does
+the first task after it has been paused for 5 s. A render that discards its
+output, through a throw or a render-phase update, first runs what it deferred,
+so slicing changes neither what renders nor which error a boundary catches.
+A retry of suspended content, a compact list's rows, and compiler leaf rows
+still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
+A root inside a DOM boundary renders transition work in its DOM owner's next
+render. Queued transition work
 carries the root owner and renderer identity exactly as urgent updates do;
 introducing a mutable renderer switch is not an option.
 
@@ -1565,8 +1579,8 @@ The remaining foundation limitations are capability/scheduler boundaries:
 - mixed-boundary suspension retains committed external content but does not yet
   drive the parent renderer's fallback or transition-hold timing, and a DOM
   Activity does not yet propagate offscreen state into an external root;
-- transition and deferred renders wait for a host task but are not yet
-  time-sliced, and `memo` has no universal bailout optimization;
+- a retry of suspended content renders whole rather than time-sliced, and
+  `memo` has no universal bailout optimization;
 - `DOMRegion` proves physical reverse-DOM mounting and target moves, but it has
   no positioning, occlusion, styling, or layout contract; a future Drei `Html`
   port owns those policies;
