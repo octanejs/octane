@@ -31,6 +31,7 @@ import {
 } from './engine.js';
 import {
 	type TrackedThenable,
+	SuspenseException,
 	isSuspenseException,
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
@@ -1220,7 +1221,8 @@ function finishRows(outer: number, from: number, mark: number, fill: ForSlot | n
  * suspended (`held`). A task that suspends ends only its row, as it would
  * have in the pass, and the list suspends once its last task finishes. The
  * list's own continuations collect here rather than opening another. A fill
- * that suspends is discarded, as one that throws in its pass is.
+ * that suspends is discarded, as one that throws in its pass is, including
+ * when a throw elsewhere discards this task before it finishes.
  */
 function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot | null): void {
 	let outer = -1;
@@ -1248,7 +1250,12 @@ function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot
 		(error) => {
 			throw close(error);
 		},
-		null,
+		fill === null
+			? null
+			: () => {
+					if (held.length !== 0)
+						discardFill(fill, fill.tail, new SuspenseException(held[0]), false, null);
+				},
 		deferRowSuspension,
 	);
 }
@@ -1578,6 +1585,24 @@ export function mountItemsLinear<T>(
 			if (prev) prev.nextSibling = block;
 			else state.head = block;
 			prev = block;
+		}
+		if (
+			ROOT_SUSPENSE &&
+			onSliceDone !== null &&
+			(slice !== null || (mark >= 0 && sliceUnwindLength() > mark))
+		) {
+			// A carried fill completes after its rows' later work, unless a row
+			// suspends and carryRows discards it.
+			const done = onSliceDone;
+			const final = wraps;
+			TRANSITION_ROOT_DRIVER!.defer(
+				() => {
+					if (SUSPENDED_ROWS.length === ROWS_FROM) done(final);
+				},
+				undefined,
+				state,
+			);
+			onSliceDone = null;
 		}
 		if (ROOT_SUSPENSE) finishRows(outer, from, mark, state);
 		state.tail = prev;

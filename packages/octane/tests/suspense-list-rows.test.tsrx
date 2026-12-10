@@ -101,12 +101,15 @@ function List(props: { loader: Loader; size: number; api: ListApi; burn?: number
 }
 
 // The rows in a hidden Activity, which keeps what a suspended render finished
-// and retries the rest. A fill spends a slice budget before its first row.
-function HiddenList(props: { loader: Loader; api: ListApi }) @{
+// and retries the rest. A fill spends a slice budget where `burn` says, as in
+// List. With `gate`, a request after the list suspends in the same pass: a
+// branch renders in place once the slice has yielded, where a component or
+// list would wait for a later slice.
+function HiddenList(props: { loader: Loader; api: ListApi; burn: number; gate?: boolean }) @{
 	const [size, setSize] = useState(0);
 	const [, start] = useTransition();
 	props.api.setSize = (next) => start(() => setSize(next));
-	burnSlice(size > 0);
+	burnSlice(size > 0 && props.burn === -1);
 	const rows = Array.from({ length: size }, (_, k) => ({ k, id: k }));
 	<ul>
 		<Activity mode="hidden">
@@ -114,8 +117,11 @@ function HiddenList(props: { loader: Loader; api: ListApi }) @{
 				@if (row.k % 3 === 2) {
 					<PlainRow id={row.id} />
 				} @else {
-					<LazyRow id={row.id} loader={props.loader} />
+					<LazyRow id={row.id} loader={props.loader} burn={props.burn === row.k} />
 				}
+			}
+			@if (props.gate && size > 0) {
+				<li>{use(props.loader.load(99)) as string}</li>
 			}
 		</Activity>
 	</ul>
@@ -228,9 +234,12 @@ describe('suspending rows of one list', () => {
 	it('discard a hidden Activity fill whose transition slice yields before its rows suspend', async () => {
 		const loader = createLoader();
 		const api: ListApi = {};
-		const view = mount(HiddenList, { loader, api });
+		const view = mount(HiddenList, { loader, api, burn: -1 });
 		const rows = () =>
-			[...view.container.querySelectorAll('li')].map((li) => li.textContent).join(' ');
+			[...view.container.querySelectorAll('li')]
+				.map((li) => li.textContent)
+				.filter((value) => value !== '')
+				.join(' ');
 		await act(async () => {
 			api.setSize!(6);
 		});
@@ -242,6 +251,36 @@ describe('suspending rows of one list', () => {
 			loader.resolveAll();
 		});
 		expect(rows()).toBe('v0 v1 p2 v3 v4 p5');
+		view.unmount();
+	});
+
+	it('discard a hidden Activity fill with a suspended row when a suspension after it ends the pass', async () => {
+		const loader = createLoader();
+		const api: ListApi = {};
+		const view = mount(HiddenList, { loader, api, burn: 0, gate: true });
+		const rows = () =>
+			[...view.container.querySelectorAll('li')]
+				.map((li) => li.textContent)
+				.filter((value) => value !== '')
+				.join(' ');
+		await act(async () => {
+			api.setSize!(6);
+		});
+		// Row 0 suspended, and the gate's suspension ended the pass before the
+		// rows left for later slices ran. The fill they belong to goes too.
+		expect(loader.started()).toEqual([0, 99]);
+		expect(rows()).toBe('');
+
+		await act(async () => {
+			loader.resolveAll();
+		});
+		expect(loader.started()).toEqual([0, 99, 1, 3, 4]);
+		expect(rows()).toBe('');
+
+		await act(async () => {
+			loader.resolveAll();
+		});
+		expect(rows()).toBe('v0 v1 p2 v3 v4 p5 v99');
 		view.unmount();
 	});
 
