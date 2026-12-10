@@ -1254,4 +1254,103 @@ describe('universal in-process host mutations and mutableBatches', () => {
 			}
 		}
 	});
+
+	it('calls resetAfterCommit for direct mutations when the rest of the flush fails', () => {
+		const direct = createSource('a');
+		const batched = createSource('x');
+		const applyFault = new Error('accepted host apply failed');
+		const hookFault = new Error('commitPropUpdate failed');
+		const resetFault = new Error('resetAfterCommit failed');
+		const prepareFault = new Error('prepareBatch failed');
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let resetCalls = 0;
+		let failReset = false;
+		let failPrepare = false;
+		const driver = {
+			...baseDriver,
+			prepareBatch(
+				target: typeof container,
+				batch: (typeof container.commits)[number],
+				context: Parameters<typeof baseDriver.prepareBatch>[2],
+			) {
+				if (failPrepare) throw prepareFault;
+				const prepared = baseDriver.prepareBatch(target, batch, context);
+				if (!batch.commands.some((command) => command.op === 'update')) return prepared;
+				return {
+					...prepared,
+					apply() {
+						prepared.apply();
+						throw applyFault;
+					},
+				};
+			},
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					_name: string,
+					value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					if (value === 'throw') throw hookFault;
+					// The command batch carries the second row.
+					if (value === 'y') return 0 as const;
+					setObjectNodeProps(baseDriver, container, id, { ...nextProps });
+					return 1 as const;
+				},
+				resetAfterCommit() {
+					resetCalls++;
+					if (failReset) throw resetFault;
+				},
+			},
+		};
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => [
+			universalValue(rowPlan, [0, universalHostBinding(direct, (v) => v)]),
+			universalValue(rowPlan, [0, universalHostBinding(batched, (v) => v)]),
+		]);
+
+		try {
+			root.render(Scene, undefined);
+
+			// The fallback batch is accepted, then its apply throws.
+			expect(() =>
+				flushUniversalSync(() => {
+					direct.set('b');
+					batched.set('y');
+				}),
+			).toThrow(applyFault);
+			expect(container.children[0].props.label).toBe('b');
+			expect(container.children[1].props.label).toBe('y');
+			expect(resetCalls).toBe(1);
+
+			// A later hook throws; a throwing reset does not replace the flush's error.
+			failReset = true;
+			expect(() =>
+				flushUniversalSync(() => {
+					direct.set('c');
+					batched.set('throw');
+				}),
+			).toThrow(hookFault);
+			expect(container.children[0].props.label).toBe('c');
+			expect(resetCalls).toBe(2);
+
+			// prepareBatch rejects the fallback batch before anything is accepted.
+			failReset = false;
+			failPrepare = true;
+			expect(() =>
+				flushUniversalSync(() => {
+					direct.set('d');
+					batched.set('y');
+				}),
+			).toThrow(prepareFault);
+			expect(container.children[0].props.label).toBe('d');
+			expect(resetCalls).toBe(3);
+		} finally {
+			failPrepare = false;
+			root.unmount();
+		}
+	});
 });
