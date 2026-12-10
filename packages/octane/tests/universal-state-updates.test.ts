@@ -367,6 +367,33 @@ describe('universal queued state values', () => {
 		root.unmount();
 	});
 
+	it('stops a layout effect that updates state on every commit with the drain-limit error', () => {
+		const container = createObjectContainer();
+		const root = createUniversalRoot(container, createObjectDriver());
+		let start!: () => void;
+		const Loop = defineUniversalComponent('object', () => {
+			const [count, setCount] = useState(0, 'count');
+			const [looping, setLooping] = useState(false, 'looping');
+			start = () => setLooping(true);
+			useLayoutEffect(
+				() => {
+					if (looping) setCount(count + 1);
+				},
+				undefined,
+				'loop-effect',
+			);
+			return universalValue(valuePlan, [count]);
+		});
+		root.render(Loop, {});
+		try {
+			expect(() => flushUniversalSync(() => start())).toThrow(
+				'flushUniversalSync(): scheduler did not stabilize after 100 iterations — likely an infinite render loop',
+			);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it('retries a keyed render without publishing abandoned children or effects', () => {
 		const container = createObjectContainer();
 		const root = createUniversalRoot(container, createObjectDriver());
