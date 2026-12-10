@@ -194,8 +194,13 @@ declare it with `octane.strong` so Strong applications that set
 
 Use `true` to cover every Octane module in the package, or a path list such as `["src"]`
 to leave tests or compatibility entries outside Strong mode. Consuming applications
-compile the declared paths under Strong mode, and declared Strong modules must stay
-closed over Strong imports and avoid `octane/react`.
+compile the declared paths under Strong mode, which checks those modules' own code but
+not what they import. An application that sets `strongDependencies.require` fails an
+import that reaches a non-Strong Octane module or `octane/react` through a declared
+module, unless its `allow` list names the package that non-Strong module belongs to, or
+`"octane/react"`. To spare those applications extra `allow` entries, make sure every
+Octane module your declared paths reach, in your package or another, is Strong and does
+not import `octane/react`.
 
 <h2 id="verify-the-package">Verify what users receive</h2>
 
