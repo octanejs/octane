@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { use, useState, useTransition } from 'octane';
+import { Activity, use, useState, useTransition } from 'octane';
 import { act, mount } from './_helpers';
 
 // Rows of one list that suspend in the same boundary. Every row's request must
@@ -97,6 +97,27 @@ function List(props: { loader: Loader; size: number; api: ListApi; burn?: number
 		} @catch (error) {
 			<li>{`error: ${(error as Error).message}`}</li>
 		}
+	</ul>
+}
+
+// The rows in a hidden Activity, which keeps what a suspended render finished
+// and retries the rest. A fill spends a slice budget before its first row.
+function HiddenList(props: { loader: Loader; api: ListApi }) @{
+	const [size, setSize] = useState(0);
+	const [, start] = useTransition();
+	props.api.setSize = (next) => start(() => setSize(next));
+	burnSlice(size > 0);
+	const rows = Array.from({ length: size }, (_, k) => ({ k, id: k }));
+	<ul>
+		<Activity mode="hidden">
+			@for (const row of rows; key row.k) {
+				@if (row.k % 3 === 2) {
+					<PlainRow id={row.id} />
+				} @else {
+					<LazyRow id={row.id} loader={props.loader} />
+				}
+			}
+		</Activity>
 	</ul>
 }
 
@@ -203,6 +224,26 @@ describe('suspending rows of one list', () => {
 			view.unmount();
 		});
 	}
+
+	it('discard a hidden Activity fill whose transition slice yields before its rows suspend', async () => {
+		const loader = createLoader();
+		const api: ListApi = {};
+		const view = mount(HiddenList, { loader, api });
+		const rows = () =>
+			[...view.container.querySelectorAll('li')].map((li) => li.textContent).join(' ');
+		await act(async () => {
+			api.setSize!(6);
+		});
+		expect(loader.started()).toEqual([0, 1, 3, 4]);
+		// As in a fill that suspends in one pass, none of its rows stay.
+		expect(rows()).toBe('');
+
+		await act(async () => {
+			loader.resolveAll();
+		});
+		expect(rows()).toBe('v0 v1 p2 v3 v4 p5');
+		view.unmount();
+	});
 
 	it('wait for an earlier pending row before reporting a later row error', async () => {
 		const loader = createLoader();
