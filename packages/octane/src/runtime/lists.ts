@@ -31,6 +31,7 @@ import {
 } from './engine.js';
 import {
 	type TrackedThenable,
+	SuspenseException,
 	isSuspenseException,
 	retainDiscardedWarmMemos,
 	suspensionOnAll,
@@ -111,6 +112,7 @@ import {
 } from './drivers.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { focusEntry } from '../focus-flag.js';
+import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -1043,7 +1045,9 @@ let keyedLisPredecessors: Int32Array | null = null;
 // them. Suspending at the first row instead retried once per suspending row,
 // and every retry rendered all the rows before the next pending one again.
 // Only a survivor's update and a first fill defer: a row they leave suspended
-// changes no list structure, as a mount between surviving rows would.
+// changes no list structure, as a mount between surviving rows would. A
+// transition slice that yields inside the list leaves rows for later slices,
+// so the collection carries over to them (carryRows).
 const SUSPENDED_ROWS: TrackedThenable<unknown>[] = [];
 let ROWS_FROM = -1;
 
@@ -1173,6 +1177,7 @@ function collectRows<T>(
 ): void {
 	const outer = openRows();
 	const from = ROWS_FROM;
+	const mark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	ROWS_ENTRY = state;
 	try {
 		reconcileKeyed(
@@ -1191,8 +1196,74 @@ function collectRows<T>(
 	} catch (error) {
 		throw closeRows(outer, from, error);
 	}
+	finishRows(outer, from, mark, null);
+}
+
+/**
+ * Close the collection a list's pass opened at `from` once the pass returns,
+ * throwing its rows' suspension. When the pass left rows for later slices
+ * (the unwind stack grew past `mark`), they carry the collection instead.
+ * `fill` is the list when the pass fills it.
+ */
+function finishRows(outer: number, from: number, mark: number, fill: ForSlot | null): void {
+	if (TRANSITION_ROOT_DRIVER && mark >= 0 && from >= 0 && sliceUnwindLength() > mark) {
+		carryRows(mark, SUSPENDED_ROWS.splice(from), fill);
+		ROWS_FROM = outer;
+		return;
+	}
 	const suspended = closeRows(outer, from, null);
 	if (suspended !== null) throw suspended;
+}
+
+/**
+ * Runs the work a list's pass deferred past `mark` as one slice task that
+ * collects into a reopened collection, starting from the rows that already
+ * suspended (`held`). A task that suspends ends only its row, as it would
+ * have in the pass, and the list suspends once its last task finishes. The
+ * list's own continuations collect here rather than opening another. A fill
+ * that suspends is discarded, as one that throws in its pass is, including
+ * when a throw elsewhere discards this task before it finishes. So is an
+ * upgrade of committed host rows whose completion this task still holds: its
+ * retry adopts those rows again.
+ */
+function carryRows(mark: number, held: TrackedThenable<unknown>[], fill: ForSlot | null): void {
+	let outer = -1;
+	let from = -1;
+	const close = (error: unknown): unknown => {
+		const thrown = closeRows(outer, from, error);
+		if (fill !== null && thrown !== null) discardFill(fill, fill.tail, thrown, false, null);
+		return thrown;
+	};
+	wrapSliceBoundary(
+		mark,
+		() => {
+			outer = openRows();
+			from = ROWS_FROM;
+			for (let i = 0; i < held.length; i++) SUSPENDED_ROWS.push(held[i]);
+		},
+		() => {
+			held = SUSPENDED_ROWS.splice(from);
+			ROWS_FROM = outer;
+		},
+		() => {
+			const suspended = close(null);
+			if (suspended !== null) throw suspended;
+		},
+		(error) => {
+			throw close(error);
+		},
+		fill === null
+			? null
+			: () => {
+					// A fill with no suspended row is a whole prefix, which a hidden
+					// Activity may keep. An upgrade that did not finish is not.
+					if (held.length !== 0)
+						discardFill(fill, fill.tail, new SuspenseException(held[0]), false, null);
+					else if (HOST_BODY && fill.adopt !== null)
+						discardFill(fill, fill.tail, null, false, null);
+				},
+		deferRowSuspension,
+	);
 }
 
 function deferRowSuspension(error: unknown): boolean {
@@ -1426,9 +1497,11 @@ export function mountItemsLinear<T>(
 			? null
 			: listNext(state, parentBlock, ROOT_RENDER_TRANSACTION.ops.length);
 	const adopt = HOST_BODY ? state.adopt : null;
-	// A bundle that cannot suspend never collects (rollback-flag.ts).
-	const outer = ROOT_SUSPENSE ? openRows() : -1;
-	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
+	// A bundle that cannot suspend never collects (rollback-flag.ts). A resumed
+	// fill collects into the collection its first pass carries (carryRows).
+	const outer = ROOT_SUSPENSE ? (slice === null ? openRows() : ROWS_FROM) : -1;
+	const from = ROOT_SUSPENSE && slice === null ? ROWS_FROM : -1;
+	const mark = from >= 0 && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
 		for (let i = startIndex; i < newLen; i++) {
 			if (
@@ -1439,7 +1512,6 @@ export function mountItemsLinear<T>(
 			) {
 				state.tail = prev;
 				state.size = i;
-				if (ROOT_SUSPENSE) closeRows(outer, from, null);
 				deferMountSlice(
 					slice,
 					parentBlock,
@@ -1459,6 +1531,7 @@ export function mountItemsLinear<T>(
 					observeKey,
 					onSliceDone,
 				);
+				if (ROOT_SUSPENSE) finishRows(outer, from, mark, state);
 				return null;
 			}
 			const item = items[i];
@@ -1519,53 +1592,82 @@ export function mountItemsLinear<T>(
 			else state.head = block;
 			prev = block;
 		}
-		if (ROOT_SUSPENSE) {
-			const suspended = closeRows(outer, from, null);
-			if (suspended !== null) throw suspended;
+		if (
+			ROOT_SUSPENSE &&
+			onSliceDone !== null &&
+			(slice !== null || (mark >= 0 && sliceUnwindLength() > mark))
+		) {
+			// A carried fill completes after its rows' later work, unless a row
+			// suspends and carryRows discards it.
+			const done = onSliceDone;
+			const final = wraps;
+			TRANSITION_ROOT_DRIVER!.defer(
+				() => {
+					if (SUSPENDED_ROWS.length === ROWS_FROM) done(final);
+				},
+				undefined,
+				state,
+			);
+			onSliceDone = null;
 		}
+		if (ROOT_SUSPENSE) finishRows(outer, from, mark, state);
 		state.tail = prev;
 		state.size = newLen;
 		if (onSliceDone !== null) onSliceDone(wraps);
 	} catch (thrown) {
 		const error = ROOT_SUSPENSE ? closeRows(outer, from, thrown) : thrown;
 		// Adopted nodes still belong to the committed raw host tree and the cleanup
-		// below deliberately leaves them connected. Keep the full queue so the root
+		// deliberately leaves them connected. Keep the full queue so the root
 		// rollback/retry can adopt the same prefix instead of mounting duplicates.
 		// A list item may suspend while mounting (most visibly a lazy
-		// component). None of this empty->fill pass has committed yet: discard
-		// every completed prefix item, while mountItem discards the throwing
-		// item itself. A retry then starts from a genuinely empty list instead
-		// of duplicating the completed prefix and overwriting its Map entry.
-		while (prev !== null) {
-			const block = prev;
-			prev = block.prevSibling;
-			oldItems.delete(block.key);
-			const start = hydrating && passthroughList ? block.startMarker : null;
-			const end = hydrating && passthroughList ? block.endMarker : null;
-			const discardOwnedDom =
-				hydrating &&
-				passthroughList &&
-				!(ROOT_SUSPENSE && isSuspenseException(error)) &&
-				!isHostContextRequest(error) &&
-				!isAdoptionControl(error);
-			if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
-			// A hydrating item adopted server DOM, which a failed attempt leaves.
-			if (
-				ROOT_SUSPENSE &&
-				(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
-				block.idState.renderOwner?.signalOwner !== undefined
-			)
-				discardSignalRetryItem(block, error);
-			else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
-			if (hydrating && start !== null && end !== null)
-				removePassthroughItemRange(parentNode, start, end, discardOwnedDom);
-		}
-		state.head = null;
-		state.tail = null;
-		state.size = 0;
+		// component); mountItem discards the throwing item itself.
+		discardFill(state, prev, error, passthroughList, parentNode);
 		throw error;
 	}
 	return wraps;
+}
+
+/**
+ * Discard a fill that cannot complete, from its last row `prev` back. None of
+ * this empty->fill pass has committed yet, so a retry starts from a genuinely
+ * empty list instead of duplicating the completed prefix and overwriting its
+ * Map entry.
+ */
+function discardFill(
+	state: ForSlot,
+	prev: Block | null,
+	error: unknown,
+	passthroughList: boolean,
+	// Read only while hydrating, which a slice never does.
+	parentNode: Node | null,
+): void {
+	while (prev !== null) {
+		const block = prev;
+		prev = block.prevSibling;
+		state.items.delete(block.key);
+		const start = hydrating && passthroughList ? block.startMarker : null;
+		const end = hydrating && passthroughList ? block.endMarker : null;
+		const discardOwnedDom =
+			hydrating &&
+			passthroughList &&
+			!(ROOT_SUSPENSE && isSuspenseException(error)) &&
+			!isHostContextRequest(error) &&
+			!isAdoptionControl(error);
+		if (ROOT_SUSPENSE && isSuspenseException(error)) retainDiscardedWarmMemos(block);
+		// A hydrating item adopted server DOM, which a failed attempt leaves.
+		if (
+			ROOT_SUSPENSE &&
+			(signalDocumentEnabled || ROOT_SIGNAL_OPTIONS) &&
+			block.idState.renderOwner?.signalOwner !== undefined
+		)
+			discardSignalRetryItem(block, error);
+		else unmountBlock(block, !hydrating && !ROOT_RENDER_TRANSACTION?.retainedCreated?.has(block));
+		if (hydrating && start !== null && end !== null)
+			removePassthroughItemRange(parentNode!, start, end, discardOwnedDom);
+	}
+	state.head = null;
+	state.tail = null;
+	state.size = 0;
 }
 
 // A list above a selected hydration owner has no server list frames in the
@@ -1779,6 +1881,8 @@ function deferKeyedSlice<T>(
 		} else {
 			SLICE_RESUME = nextSlice;
 		}
+		// Its rows collect into the collection carryRows keeps for this list.
+		if (ROOT_SUSPENSE) ROWS_ENTRY = state;
 		try {
 			reconcileKeyed(
 				parentBlock,
@@ -2914,13 +3018,14 @@ export function reconcileUnkeyed<T>(
 		cur = state.head;
 		prev = null;
 	}
-	const outer = ROOT_SUSPENSE ? openRows() : -1;
-	const from = ROOT_SUSPENSE ? ROWS_FROM : -1;
+	// A resumed pass collects into the collection its first pass carries.
+	const outer = ROOT_SUSPENSE ? (slice === null ? openRows() : ROWS_FROM) : -1;
+	const from = ROOT_SUSPENSE && slice === null ? ROWS_FROM : -1;
+	const mark = from >= 0 && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
 		for (let i = startIndex; ; i++) {
 			if (i === newLen && cur === null) break;
 			if (TRANSITION_ROOT_DRIVER && SLICE_ACTIVE && shouldSliceYield(i > startIndex)) {
-				if (ROOT_SUSPENSE) closeRows(outer, from, null);
 				deferUnkeyedSlice(
 					slice,
 					parentBlock,
@@ -2936,6 +3041,7 @@ export function reconcileUnkeyed<T>(
 					journalShape,
 					observeKey,
 				);
+				if (ROOT_SUSPENSE) finishRows(outer, from, mark, null);
 				return;
 			}
 			if (i === newLen) {
@@ -2981,10 +3087,7 @@ export function reconcileUnkeyed<T>(
 		if (ROOT_SUSPENSE) throw closeRows(outer, from, error);
 		throw error;
 	}
-	if (ROOT_SUSPENSE) {
-		const suspended = closeRows(outer, from, null);
-		if (suspended !== null) throw suspended;
-	}
+	if (ROOT_SUSPENSE) finishRows(outer, from, mark, null);
 }
 
 /**
