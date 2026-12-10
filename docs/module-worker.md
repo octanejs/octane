@@ -159,8 +159,10 @@ module worker {
 ```
 
 A pooled call runs on the least busy worker. While every worker is busy it
-starts another, up to one per spare core (`navigator.hardwareConcurrency - 1`)
-and at most four. A worker still running a call the page aborted counts as
+starts another, up to a pool size of
+`Math.min(Math.max((navigator.hardwareConcurrency || 2) - 1, 1), 4)`.
+This leaves one logical core free where possible, with a minimum of one
+worker and a maximum of four. A worker still running a call the page aborted counts as
 busy. Every call to an export that is not pooled still runs on the first worker.
 
 Each worker loads its own copy of the block, so a pooled function must not rely
