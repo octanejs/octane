@@ -84,8 +84,10 @@ const ITERATORS = new Set([
 ]);
 const NATIVE_SCANS = new Set(['includes', 'indexOf', 'lastIndexOf']);
 const SORTS = new Set(['sort', 'toSorted']);
-// A loop walks text when its elements come from one of these calls, or when it reads characters.
-const TEXT_SOURCES = new Set(['split', 'matchAll', 'exec']);
+// A loop walks text when its collection comes from `split` or `matchAll`, when
+// its test runs a regex `exec`, or when it reads its collection's characters.
+const TEXT_SOURCES = new Set(['split', 'matchAll']);
+const COPIES = new Set(['slice', 'reverse', 'toReversed']);
 const CHARACTER_READS = new Set(['charCodeAt', 'codePointAt', 'charAt']);
 const BYTES =
 	/^(Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|Float32|Float64|BigInt64|BigUint64)Array$|^(ArrayBuffer|DataView|ImageData)$|^getImageData$/;
@@ -336,44 +338,86 @@ function analyzeModule(file, source) {
 		return region;
 	}
 
-	const callsAny = (node, names) => {
+	/** Whether `node` makes a call that passes `test`, outside the functions it defines. */
+	const makesCall = (node, test) => {
 		let found = false;
-		if (node) {
-			walk(node, (child) => {
-				if (child.type === 'CallExpression' && names.has(calleeName(child.callee))) found = true;
-			});
-		}
+		walk(node, (child) => {
+			if (child !== node && FUNCTION.has(child.type)) return false;
+			if (child.type === 'CallExpression' && test(child)) found = true;
+		});
 		return found;
 	};
+	const pathOf = (node) =>
+		node.type === 'Identifier'
+			? node.name
+			: propertyName(node) !== null && pathOf(node.object) !== null
+				? `${pathOf(node.object)}.${propertyName(node)}`
+				: null;
 
 	/**
-	 * Whether `loop` walks text: a `split` or `matchAll` result (directly or
-	 * through a `const` in `scope`), a regex `exec` loop, or a string's
-	 * characters. Text work inside a loop over objects does not count.
+	 * Whether `node` evaluates to a `split` or `matchAll` result, or to a copy
+	 * of or pass over one, directly or through a name `scope` declares once and
+	 * never reassigns. Either branch of a conditional counts.
+	 */
+	function isText(node, scope, seen = new Set()) {
+		if (node?.type === 'Identifier' && !seen.has(node.name)) {
+			seen.add(node.name);
+			const inits = [];
+			walk(scope, (child) => {
+				if (child.type === 'VariableDeclarator' && child.id.name === node.name)
+					inits.push(child.init);
+				else if (child.type === 'AssignmentExpression' && child.left.name === node.name)
+					inits.push(null);
+			});
+			return inits.length === 1 && isText(inits[0], scope, seen);
+		}
+		if (node?.type === 'ConditionalExpression') {
+			return isText(node.consequent, scope, seen) || isText(node.alternate, scope, seen);
+		}
+		if (node?.type === 'LogicalExpression') {
+			return isText(node.left, scope, seen) || isText(node.right, scope, seen);
+		}
+		if (node?.type === 'ArrayExpression' && node.elements.length === 1) {
+			return (
+				node.elements[0]?.type === 'SpreadElement' && isText(node.elements[0].argument, scope, seen)
+			);
+		}
+		if (node?.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') return false;
+		const name = propertyName(node.callee);
+		if (TEXT_SOURCES.has(name)) return true;
+		if (COPIES.has(name) || ITERATORS.has(name)) return isText(node.callee.object, scope, seen);
+		return (
+			name === 'from' &&
+			node.callee.object.name === 'Array' &&
+			isText(node.arguments[0], scope, seen)
+		);
+	}
+
+	/**
+	 * Whether `loop` walks text: a `split` or `matchAll` result, a regex `exec`
+	 * in its test, or its collection's characters read by index. Text work on
+	 * the elements of a loop over objects does not count.
 	 */
 	function iteratesText(loop, scope) {
-		const source =
-			loop.type === 'ForOfStatement'
-				? loop.right
-				: loop.type === 'CallExpression'
-					? loop.callee.object
-					: loop.test;
-		if (callsAny(source, TEXT_SOURCES)) return true;
-		if (source?.type === 'Identifier') {
-			let found = false;
-			walk(scope, (child) => {
-				if (
-					child.type === 'VariableDeclarator' &&
-					child.id.type === 'Identifier' &&
-					child.id.name === source.name &&
-					callsAny(child.init, TEXT_SOURCES)
-				) {
-					found = true;
-				}
+		if (loop.test && makesCall(loop.test, (call) => calleeName(call.callee) === 'exec'))
+			return true;
+		let collection = loop.type === 'ForOfStatement' ? loop.right : loop.callee?.object;
+		if (loop.test) {
+			walk(loop.test, (child) => {
+				if (propertyName(child) === 'length') collection ??= child.object;
 			});
-			if (found) return true;
 		}
-		return callsAny(loop, CHARACTER_READS);
+		if (!collection) return false;
+		if (isText(collection, scope)) return true;
+		const path = pathOf(collection);
+		return (
+			path !== null &&
+			makesCall(
+				loop,
+				(call) =>
+					CHARACTER_READS.has(propertyName(call.callee)) && pathOf(call.callee.object) === path,
+			)
+		);
 	}
 
 	/** Loop nesting under `node`, counting levels through same-module calls. */

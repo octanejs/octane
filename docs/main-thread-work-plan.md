@@ -19,9 +19,9 @@ to find handler, effect and render work that blocks the page and could run in a
    wins: 500 ms inline becomes 5 ms of blocking at 10,000 rows.
 2. **Strings and bytes pay as soon as the work takes a few milliseconds.**
    They cost almost nothing to send, and a moved `ArrayBuffer` costs nothing.
-3. **A static hint can't reach the precision bar.** Of 56 handler, effect and
-   `useMemo` bodies the prototype flagged, 3 were worth acting on (5%), against
-   a proposed bar of 80%. The largest false-positive class, 33 bodies, loops
+3. **A static hint can't reach the precision bar.** Of 54 handler, effect and
+   `useMemo` bodies the prototype flagged, 3 were worth acting on (6%), against
+   a proposed bar of 80%. The largest false-positive class, 31 bodies, loops
    over collections the UI keeps small (series, columns, wallets, key
    bindings), which only the run time can tell apart from large ones.
 4. **The heaviest work in the corpus is invisible to the check as designed.**
@@ -43,7 +43,7 @@ to find handler, effect and render work that blocks the page and could run in a
   query.
 - **Phase 3, the standalone Strong hint, is dropped.** Strong's hints are
   trusted because they match exact patterns, and this one would be wrong
-  19 times in 20. A hint gated on a measurement is Phase 1's warning.
+  17 times in 18. A hint gated on a measurement is Phase 1's warning.
 - **Phase 4, the "Move to module worker" action, is unchanged,** and is offered
   from the Phase 1 warning.
 
@@ -108,17 +108,17 @@ they call:
 | Sort                                    |       16 |
 | A call into a heavy package             |        0 |
 
-922 of them loop over objects, 56 walk text (a `split` or `matchAll` result,
-a regex `exec` loop, or a string's characters) and 1 does byte work. The rule
+923 of them loop over objects, 55 walk text (a `split` or `matchAll` result
+or a pass over one, a regex `exec` loop, or a string's characters by index) and 1 does byte work. The rule
 the benchmark supports (a nested loop, or a loop over text or bytes, that
-touches nothing page-only) leaves 71 candidates in 56 bodies. Each was read in
+touches nothing page-only) leaves 69 candidates in 54 bodies. Each was read in
 context and labelled ([`corpus-labels.json`](../benchmarks/worker-modules/corpus-labels.json),
 made at a24fb47e0d):
 
 | Label | Bodies | What it means |
 | --- | ---: | --- |
 | Worth acting on | 3 | The work beats the copy at sizes the code plausibly sees |
-| Small | 33 | The collection is bounded by the UI or configuration |
+| Small | 31 | The collection is bounded by the UI or configuration |
 | Linear | 11 | A recursive tree walk, a 2-D range that is one pass over its cells, an amortized inner `while`, or one pass over text into a result as large as its input |
 | Page | 7 | Touches page, editor or GPU state, or values a structured clone can't copy, that the prototype missed |
 | Index | 2 | Real n·m work over object arrays, where an index beats a worker, at sizes where it rarely matters |
@@ -138,7 +138,7 @@ The three worth acting on:
 All three are in bindings. In the application code alone, `website` and the
 examples, none of the 10 bodies flagged is worth acting on. Better analysis
 could remove the "linear" and "page" classes, but not the "small" one, which
-leaves the check right at best 3 times in 38 (8%).
+leaves the check right at best 3 times in 36 (8%).
 
 What the check cannot see:
 
