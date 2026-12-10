@@ -1770,11 +1770,12 @@ module worker {
 ```
 
 A pooled call runs on the least busy worker, starting additional workers while every
-worker is busy up to `navigator.hardwareConcurrency - 1` (and at most four). A worker
-still finishing an aborted loop counts as busy. Non-pooled exports always share the first
-worker, where module state exists once per page. Each pooled worker loads its own copy of
-the block, so a pooled function must not rely on module state left by another call. On
-the server, `pooled` is a no-op.
+worker is busy, up to one per spare core (`navigator.hardwareConcurrency - 1`) with the
+limit kept between one and four. A browser that does not report `hardwareConcurrency` gets
+one worker. A worker still finishing an aborted loop counts as busy. Non-pooled exports
+always share the first worker, where module state exists once per page. Each pooled worker
+loads its own copy of the block, so a pooled function must not rely on module state left by
+another call. On the server, `pooled` is a no-op.
 
 **Cross-origin isolation** is optional and never required by Octane. Without it, aborting
 a tight non-awaiting loop rejects the page's promise immediately, while the worker keeps
