@@ -1409,6 +1409,8 @@ export function wrapSliceBoundary(
 	onDone: (() => void) | null,
 	onThrow: (error: unknown) => void,
 	onDiscard?: ((suspense: boolean) => void) | null,
+	// Ends only the task that threw, when it returns true; the work after it runs.
+	absorb?: (error: unknown) => boolean,
 ): void {
 	const boundaryWork: SliceTask[] = [];
 	while (SLICE_UNWIND.length > mark) boundaryWork.push(SLICE_UNWIND.pop()!);
@@ -1420,7 +1422,12 @@ export function wrapSliceBoundary(
 			try {
 				while (boundaryWork.length !== 0 && !SLICE_YIELDED) {
 					const subMark = SLICE_UNWIND.length;
-					runSliceTask(boundaryWork);
+					try {
+						runSliceTask(boundaryWork);
+					} catch (error) {
+						if (absorb === undefined || !absorb(error)) throw error;
+						discardSliceTasks(SLICE_UNWIND, subMark, isSuspenseException(error));
+					}
 					while (SLICE_UNWIND.length > subMark) boundaryWork.push(SLICE_UNWIND.pop()!);
 					if (
 						ROOT_RENDER_TRANSACTION !== null &&

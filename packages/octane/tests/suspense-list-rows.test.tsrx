@@ -41,8 +41,19 @@ function createLoader() {
 }
 type Loader = ReturnType<typeof createLoader>;
 
+// Spends longer than a transition slice's 5 ms budget, so the slice yields at
+// its next check.
+function burnSlice(burn: boolean | undefined): void {
+	if (!burn) return;
+	const end = performance.now() + 6;
+	while (performance.now() < end) {
+		// deliberate CPU work
+	}
+}
+
 // The request starts in the row's own render.
-function LazyRow(props: { id: number; loader: Loader }) @{
+function LazyRow(props: { id: number; loader: Loader; burn?: boolean }) @{
+	burnSlice(props.burn);
 	const value = use(props.loader.load(props.id));
 	<li>{value as string}</li>
 }
@@ -54,24 +65,31 @@ function PlainRow(props: { id: number }) @{
 
 interface ListApi {
 	setGen?: (gen: number) => void;
+	setSize?: (size: number) => void;
 	setGenUrgently?: (gen: number) => void;
 	isPending?: boolean;
 }
 
-function List(props: { loader: Loader; size: number; api: ListApi }) @{
+// `burn` spends a slice budget during a transition update: -1 in the list's
+// parent before any row renders, or k in row k before it suspends.
+function List(props: { loader: Loader; size: number; api: ListApi; burn?: number }) @{
 	const [gen, setGen] = useState(0);
+	const [size, setSize] = useState(props.size);
+	const updated = gen > 0 || size !== props.size;
+	burnSlice(updated && props.burn === -1);
 	const [isPending, start] = useTransition();
 	props.api.setGen = (next) => start(() => setGen(next));
+	props.api.setSize = (next) => start(() => setSize(next));
 	props.api.setGenUrgently = setGen;
 	props.api.isPending = isPending;
-	const rows = Array.from({ length: props.size }, (_, k) => ({ k, id: gen * 100 + k }));
+	const rows = Array.from({ length: size }, (_, k) => ({ k, id: gen * 100 + k }));
 	<ul>
 		@try {
 			@for (const row of rows; key row.k) {
 				@if (row.k % 3 === 2) {
 					<PlainRow id={row.id} />
 				} @else {
-					<LazyRow id={row.id} loader={props.loader} />
+					<LazyRow id={row.id} loader={props.loader} burn={updated && props.burn === row.k} />
 				}
 			}
 		} @pending {
@@ -133,6 +151,58 @@ describe('suspending rows of one list', () => {
 		expect(api.isPending).toBe(false);
 		view.unmount();
 	});
+
+	// A transition renders in time slices. Wherever a slice yields, the rows
+	// after it still start their requests before the list suspends.
+	for (const [where, burn] of [
+		['before the first row', -1],
+		['after a row suspended', 0],
+	] as const) {
+		it(`start every request of a transition update when its slice yields ${where}`, async () => {
+			const loader = createLoader();
+			const api: ListApi = {};
+			const view = mount(List, { loader, size: 6, api, burn });
+			await act(async () => {
+				loader.resolveAll();
+			});
+			expect(text(view.container)).toBe('v0 v1 p2 v3 v4 p5');
+
+			await act(async () => {
+				api.setGen!(1);
+			});
+			expect(loader.started()).toEqual([0, 1, 3, 4, 100, 101, 103, 104]);
+			expect(text(view.container)).toBe('v0 v1 p2 v3 v4 p5');
+			expect(api.isPending).toBe(true);
+
+			await act(async () => {
+				loader.resolveAll();
+			});
+			expect(text(view.container)).toBe('v100 v101 p102 v103 v104 p105');
+			expect(api.isPending).toBe(false);
+			view.unmount();
+		});
+
+		it(`start every request of a transition fill when its slice yields ${where}`, async () => {
+			const loader = createLoader();
+			const api: ListApi = {};
+			const view = mount(List, { loader, size: 0, api, burn });
+			expect(text(view.container)).toBe('');
+
+			await act(async () => {
+				api.setSize!(6);
+			});
+			expect(loader.started()).toEqual([0, 1, 3, 4]);
+			expect(text(view.container)).toBe('');
+			expect(api.isPending).toBe(true);
+
+			await act(async () => {
+				loader.resolveAll();
+			});
+			expect(text(view.container)).toBe('v0 v1 p2 v3 v4 p5');
+			expect(api.isPending).toBe(false);
+			view.unmount();
+		});
+	}
 
 	it('wait for an earlier pending row before reporting a later row error', async () => {
 		const loader = createLoader();

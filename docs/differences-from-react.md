@@ -1929,7 +1929,9 @@ and remains sequential.
   `benchmarks/async-waterfall`: 20.1ms vs React's 307.3ms on a 10-level chain.
 - **Suspending rows of one keyed list start together**: the rows after a
   suspended row still render in that pass, so the list suspends once, on every
-  row's thenable, and retries once. React replays the suspended row once its
+  row's thenable, and retries once. That holds when a transition's time slice
+  yields partway through the list: its later slices finish the rows before the
+  list suspends. React replays the suspended row once its
   data lands and then continues to the next, so requests that rows create while
   rendering start one after another. Rows behind a suspended one cannot report
   an error before it settles, as in React.
