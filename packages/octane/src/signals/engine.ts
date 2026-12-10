@@ -7,7 +7,7 @@ import {
 } from './keyless-scope.js';
 import { installDerivedSignalActions, installSignalActions } from '#octane/signal-actions/graph';
 import { installServerReads } from '#octane/signals/server-reads';
-import { REACTIVE_SLOW } from './graph-flags.js';
+import { REACTIVE_DIRTY, REACTIVE_PENDING, REACTIVE_SLOW } from './graph-flags.js';
 import {
 	NATIVE_ADOPTION_ENABLED,
 	SCOPE_ADOPTION_USED as scopeAdoption,
@@ -121,7 +121,17 @@ function inspectDevtoolsSignals(): DevtoolsSignalEntry[] {
 				: node.kind === 'signal'
 					? 'signal$'
 					: 'derived$';
-			const status = state?.snapshot.status ?? (node.valueOnly ? 'ready' : 'unevaluated');
+			const settled = state?.snapshot.status ?? (node.valueOnly ? 'ready' : 'unevaluated');
+			// A ready computed value whose inputs changed since it ran, and that
+			// nothing has read since: its next read checks it again, and may compute
+			// a different value. A node starts dirty, so one that never ran stays
+			// 'unevaluated'; an error a read would throw stays 'error'.
+			const status =
+				node.kind !== 'signal' &&
+				settled === 'ready' &&
+				(node.flags & (REACTIVE_DIRTY | REACTIVE_PENDING)) !== 0
+					? 'stale'
+					: settled;
 			const value = node.hasLast
 				? node.last
 				: state?.snapshot.status === 'ready'

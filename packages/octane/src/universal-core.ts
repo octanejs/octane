@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Experimental host-neutral renderer core.
  *
  * This module deliberately does not generalise the DOM runtime. Compiled
@@ -91,7 +91,7 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 		'component.renderErrored',
 	]);
 
-// Compiler-emitted dependency helper — pure function, no DOM. Re-exported here
+// Compiler-emitted dependency helper ??pure function, no DOM. Re-exported here
 // so the 'octane' import it lowers to resolves under the universal entries the
 // same way it does under the default entry (src/index.ts).
 export { __methodDep } from './method-dep.js';
@@ -267,19 +267,78 @@ export function universalScopedClass(value: unknown, scope: string): unknown {
  * it reads the object with each handle's current value and subscribes to every
  * handle, so a write to any of them sends one `update` with the whole style.
  */
-class StyleBindingSource {
+class StyleBindingSource implements UniversalStyleBindingSource {
 	readonly style: Record<string, unknown>;
 	readonly keys: readonly string[];
+	/** Last value returned by `get()` / `next()` for identity-based incremental updates. */
+	last: Record<string, unknown> | null;
+	/** Single bound style key mutated in place by `commitStyleEntry` without rebuilding `last`. */
+	mutatedKey: string | undefined;
+	mutatedValue: unknown;
+	/** Opaque per-source slot owned by `driver.mutations.prepareStyleEntry`. */
+	hostState: unknown;
 	constructor(style: Record<string, unknown>, keys: readonly string[]) {
 		this.style = style;
 		this.keys = keys;
+		this.last = null;
+		this.mutatedKey = undefined;
+		this.mutatedValue = undefined;
+		this.hostState = undefined;
 	}
 	get(): unknown {
 		const style = this.style;
-		const value: Record<string, unknown> = { ...style };
-		for (const key of this.keys) {
-			value[key] = (style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
+		const keys = this.keys;
+		const last = this.last;
+		const hasMutated = this.mutatedKey !== undefined;
+		let value: Record<string, unknown> | null = null;
+		for (let index = 0; index < keys.length; index++) {
+			const key = keys[index];
+			const read = (style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
+			if (value === null && last !== null && !hasMutated && Object.is(last[key], read)) continue;
+			if (value === null) {
+				value = { ...style };
+				for (let before = 0; before < index; before++) {
+					value[keys[before]] = last![keys[before]];
+				}
+			}
+			value[key] = read;
 		}
+		this.mutatedKey = undefined;
+		this.mutatedValue = undefined;
+		if (value === null && last !== null) return last;
+		this.last = value ??= { ...style };
+		return value;
+	}
+	/**
+	 * Build the next style object when any bound key changed relative to `current`
+	 * (`this.last`), or return `null` when unchanged. Equivalent to comparing `get()`
+	 * against `current` with `sameUniversalHostPropValue(..., 2)`.
+	 */
+	next(current: Record<string, unknown>): Record<string, unknown> | null {
+		const style = this.style;
+		const keys = this.keys;
+		const mutatedKey = this.mutatedKey;
+		const mutatedValue = this.mutatedValue;
+		let value: Record<string, unknown> | null = null;
+		for (let index = 0; index < keys.length; index++) {
+			const key = keys[index];
+			const read = (style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
+			const prev = mutatedKey === key ? mutatedValue : current[key];
+			if (!sameUniversalHostPropValue(prev, read, 1)) {
+				if (value === null) {
+					value = { ...style };
+					for (let before = 0; before < index; before++) {
+						const prior = keys[before];
+						value[prior] = mutatedKey === prior ? mutatedValue : current[prior];
+					}
+				}
+			}
+			if (value !== null) value[key] = read;
+		}
+		if (value === null) return null;
+		this.mutatedKey = undefined;
+		this.mutatedValue = undefined;
+		this.last = value;
 		return value;
 	}
 	subscribe(notify: () => void): () => void {
@@ -431,7 +490,7 @@ export interface UniversalContext<T> {
 	readonly defaultValue: T;
 	/**
 	 * Bumped on every committed provider change; each bump must move the shared
-	 * context epoch too (bumpContextEpoch in context-epoch.ts) — the
+	 * context epoch too (bumpContextEpoch in context-epoch.ts) ??the
 	 * $$ctxDepsEpoch bail fast path treats an unmoved epoch as "nothing changed".
 	 */
 	$$version: number;
@@ -741,6 +800,12 @@ export interface UniversalHostCapabilities {
 	readonly templateProgramStructuredValues?: boolean;
 	/** Accepts one destroy-run command per removed contiguous program-run range. */
 	readonly teardownRuns?: boolean;
+	/**
+	 * Opts an in-process driver out of `Object.freeze` on transient host
+	 * batches, commands, and updated prop records. Ignored when a commit
+	 * transport is attached.
+	 */
+	readonly mutableBatches?: boolean;
 }
 
 export interface UniversalResourceHandle {
@@ -1184,6 +1249,61 @@ function isValidPreparedHostBatch(
 
 function noopUniversalCommitTask(): void {}
 
+/**
+ * Result of an in-process host-binding mutation:
+ * - `0`: unhandled; fall back to the standard command batch (`prepareBatch`).
+ * - `1`: mutated; call `resetAfterCommit()` once the flush completes.
+ * - `2`: no-op; value already matched host state (`resetAfterCommit()` not needed).
+ */
+export type UniversalHostMutationStatus = 0 | 1 | 2;
+
+/** Opaque per-host slot exposed to `driver.mutations` for caching native handles. */
+export interface UniversalHostMutationRecord {
+	hostState: unknown;
+}
+
+/** Read-only view of a bound style object plus an opaque slot for `prepareStyleEntry`. */
+export interface UniversalStyleBindingSource {
+	readonly style: Readonly<Record<string, unknown>>;
+	readonly keys: readonly string[];
+	hostState: unknown;
+}
+
+/**
+ * Optional in-process host-binding mutation hooks for codec-free local roots
+ * without a commit transport (mirroring react-reconciler's commitTextUpdate /
+ * commitUpdate / resetAfterCommit). Any update returning `0` falls back to
+ * `prepareBatch`.
+ */
+export interface UniversalHostMutationCapability {
+	commitTextUpdate(
+		id: number,
+		value: string,
+		record: UniversalHostMutationRecord,
+	): UniversalHostMutationStatus;
+	commitPropUpdate(
+		id: number,
+		type: string,
+		name: string,
+		value: unknown,
+		nextProps: Readonly<Record<string, unknown>>,
+		record: UniversalHostMutationRecord,
+	): UniversalHostMutationStatus;
+	resetAfterCommit(): void;
+	/**
+	 * Optional two-phase immediate path for single-host, single-key style
+	 * bindings that do not require `resetAfterCommit()`. Returning `null` or
+	 * `undefined` falls back to `commitPropUpdate` / `prepareBatch`.
+	 */
+	prepareStyleEntry?(
+		id: number,
+		source: UniversalStyleBindingSource,
+		key: string,
+		value: unknown,
+	): unknown | null | undefined;
+	commitStyleEntry?(token: unknown, key: string, value: unknown): boolean;
+}
+
 export interface UniversalHostDriver<Container = unknown, PublicInstance = unknown> {
 	readonly id: string;
 	readonly capabilities?: UniversalHostCapabilities;
@@ -1193,6 +1313,7 @@ export interface UniversalHostDriver<Container = unknown, PublicInstance = unkno
 	readonly localCallbacks?: UniversalHostCallbackCapability;
 	readonly props?: UniversalHostPropCodec<Container>;
 	readonly updates?: UniversalHostUpdateCapability;
+	readonly mutations?: UniversalHostMutationCapability;
 	readonly portals?: UniversalPortalCapability<Container>;
 	/**
 	 * Template-program support. Pass `universalHostTemplates` to let the
@@ -1245,7 +1366,7 @@ export interface UniversalRootOptions<Container> {
 	scheduleTask?: (callback: () => void) => void;
 	/**
 	 * React 19 parity, reporting only: called after a `universalTry` catch arm
-	 * claims an error from this root — a render-time throw its arm catches, or
+	 * claims an error from this root ??a render-time throw its arm catches, or
 	 * an effect/host-callback error routed to it between renders. Mirrors the
 	 * DOM runtime's `createRoot` option: only the error is passed (no
 	 * `errorInfo`/`componentStack` second argument).
@@ -1253,13 +1374,13 @@ export interface UniversalRootOptions<Container> {
 	onCaughtError?: (error: unknown) => void;
 	/**
 	 * React 19 parity: called for an error no boundary claims. When provided it
-	 * REPLACES the default report for this root's scheduler-owned work — a
+	 * REPLACES the default report for this root's scheduler-owned work ??a
 	 * scheduled render error stops rethrowing out of the microtask flush (or,
 	 * on a transported root, out of `flushTransport()`), and an unrouted
 	 * effect/host-callback error stops rethrowing out of the commit or passive
 	 * flush. Direct `prepare()`/`render()`/`commit()` calls still throw: the
 	 * thrown attempt is that API's documented result channel. Recovery
-	 * semantics are unchanged either way — the failed attempt is discarded and
+	 * semantics are unchanged either way ??the failed attempt is discarded and
 	 * committed content is retained exactly as without the option.
 	 */
 	onUncaughtError?: (error: unknown) => void;
@@ -1437,6 +1558,12 @@ interface LogicalRecord {
 	children: LogicalRecord[];
 	/** Lazily computed from accepted topology; null also invalidates ancestor unions. */
 	treeFeatures: number | null;
+	/** Opaque per-host slot owned by `driver.mutations`. */
+	hostState: unknown;
+	/** Deduplication epoch for `flushHostBindingUpdates`. */
+	dirtyEpoch: number;
+	/** Mutable copy of `props` owned by in-place mutations; mismatch triggers copy-on-write. */
+	mutablePropsRef: Record<string, unknown> | null;
 	collapsedTemplate?: CommittedCollapsedTemplate;
 }
 
@@ -4623,9 +4750,9 @@ function materializeValue(
 		}
 	}
 	if ((value as UniversalBlockValue)?.$$kind === UNIVERSAL_BLOCK) {
-		// `@{ … }` child blocks own a persistent child scope at this exact
+		// `@{ ??}` child blocks own a persistent child scope at this exact
 		// sibling position: setup re-runs each parent render while hook state,
-		// effects, and cleanup ride the claimed owner — the universal
+		// effects, and cleanup ride the claimed owner ??the universal
 		// counterpart of the DOM childSlot lowering.
 		return materializeScoped(
 			CURRENT_OWNER!,
@@ -5327,18 +5454,21 @@ function createLogicalRecord(id: number, blueprint: BlueprintNode): LogicalRecor
 		parent: null,
 		children: [],
 		treeFeatures: null,
+		hostState: undefined,
+		dirtyEpoch: 0,
+		mutablePropsRef: null,
 	};
 }
 
 /**
- * Cross-realm plain-object test — the universal-side twin of
+ * Cross-realm plain-object test ??the universal-side twin of
  * `packages/lynx/src/core/plain-object.ts`.
  *
  * A transported renderer can hand either side values built with a foreign
  * `Object.prototype` (an engine main thread hosted in an iframe realm, an
  * Electron process split, `node:vm`), so an identity test against this realm's
  * prototype misclassifies every structurally plain value that crossed a
- * boundary. Accept a null prototype, or any prototype one hop from null — the
+ * boundary. Accept a null prototype, or any prototype one hop from null ??the
  * shape of every realm's `Object.prototype`; class and built-in instances are
  * still rejected. `value` must already be a non-null, non-array object.
  */
@@ -5348,19 +5478,19 @@ export function hasCrossRealmPlainPrototype(value: object): boolean {
 }
 
 /**
- * Whether a host prop value is unchanged — THE definition of "equal" for
+ * Whether a host prop value is unchanged ??THE definition of "equal" for
  * deciding whether a committed host prop needs an update command.
  *
  * Identity is the fast path but cannot be the whole answer: on a transported
  * root every object-valued prop is re-encoded through `cloneSerializableValue`
  * each render, so two renders of the same value never share identity, and an
  * identity-only diff emits an update for every object-carrying host in the
- * tree on every commit — wire cost proportional to tree size instead of
+ * tree on every commit ??wire cost proportional to tree size instead of
  * change size. Equality is therefore the value semantics the wire itself
  * preserves: primitives by `Object.is`, arrays and plain records (from any
- * realm — see `hasCrossRealmPlainPrototype`) element-by-element, to a bounded
- * depth. The default depth of 2 covers the compiler's slot shapes — class
- * arrays, style records, and one level of nesting inside them — while deeper
+ * realm ??see `hasCrossRealmPlainPrototype`) element-by-element, to a bounded
+ * depth. The default depth of 2 covers the compiler's slot shapes ??class
+ * arrays, style records, and one level of nesting inside them ??while deeper
  * or exotic values (class instances, functions, handles) fall back to
  * identity, so a pathological tree never turns the per-prop diff into an
  * unbounded walk.
@@ -5941,6 +6071,9 @@ function expandCollapsedTemplate(root: UniversalRootImpl<any, any>, record: Logi
 			parent: records[state.shape[index].parent],
 			children: [],
 			treeFeatures: null,
+			hostState: undefined,
+			dirtyEpoch: 0,
+			mutablePropsRef: null,
 		};
 		records.push(child);
 		child.parent!.children.push(child);
@@ -6002,15 +6135,15 @@ function rebindExpandedTemplateSlots(
 		}
 		const node = sites[entry.slot].node;
 		if (node === 0) {
-			own.push({ name: entry.name, binding: entry.binding, slot: -1 });
+			own.push({ name: entry.name, binding: entry.binding, slot: -1, group: entry.group });
 			continue;
 		}
 		const target = records[node];
 		let list = state.hosts.get(target);
 		if (list === undefined) state.hosts.set(target, (list = []));
-		list.push({ name: entry.name, binding: entry.binding, slot: -1 });
-		const group = state.sources.get(entry.binding.source);
-		if (group !== undefined && !group.records.includes(target)) group.records.push(target);
+		list.push({ name: entry.name, binding: entry.binding, slot: -1, group: entry.group });
+		const group = entry.group;
+		if (group.active && !group.records.includes(target)) group.records.push(target);
 		if (state.dirtyHostSet.has(record) && !state.dirtyHostSet.has(target)) {
 			state.dirtyHostSet.add(target);
 			state.dirtyHosts.push(target);
@@ -6180,6 +6313,8 @@ function tryCreateCompactTemplateUpdateTransaction(
 		type: string;
 		listener: UniversalEventListenerDescriptor;
 	}[] = [];
+	const mutableBatches =
+		root.transport === null && root.driver.capabilities?.mutableBatches === true;
 	const stageUpdate = (
 		type: string,
 		id: number,
@@ -6192,10 +6327,9 @@ function tryCreateCompactTemplateUpdateTransaction(
 				`Universal update classifier returned invalid kind ${JSON.stringify(kind)}.`,
 			);
 		}
+		const props = mutableBatches ? next : Object.freeze(next);
 		commands.push(
-			kind === 'recreate'
-				? { op: 'recreate', id, type, props: Object.freeze(next) }
-				: { op: 'update', id, props: Object.freeze(next) },
+			kind === 'recreate' ? { op: 'recreate', id, type, props } : { op: 'update', id, props },
 		);
 		return kind;
 	};
@@ -6251,7 +6385,12 @@ function tryCreateCompactTemplateUpdateTransaction(
 		}
 	}
 	for (const event of recreatedEvents) commands.push({ op: 'event', ...event });
-	const batch = freezeUniversalHostBatch(root.renderer, root.nextBatchVersion++, commands);
+	const batch = freezeUniversalHostBatch(
+		root.renderer,
+		root.nextBatchVersion++,
+		commands,
+		mutableBatches,
+	);
 	const identity = root.transportIdentity(batch.version);
 	const prepareHost = (value: UniversalHostBatch) =>
 		root.driver.prepareBatch(root.container, value, {
@@ -8156,7 +8295,7 @@ export function useTransition(slot?: unknown): [boolean, typeof startTransition]
 	});
 }
 
-// useActionState(action, initialState, permalink?) → [state, dispatch, isPending]
+// useActionState(action, initialState, permalink?) ??[state, dispatch, isPending]
 //
 // React 19 queue semantics, shared with the DOM runtime's useActionState:
 // dispatches run SEQUENTIALLY, each receiving the previous COMPLETED result as
@@ -8383,7 +8522,7 @@ export function useFormStatus(): FormStatus {
 	return UNIVERSAL_FORM_STATUS;
 }
 
-// useOptimistic(passthrough, reducer?) → [optimisticState, addOptimistic]
+// useOptimistic(passthrough, reducer?) ??[optimisticState, addOptimistic]
 //
 // React 19 semantics. The state is passthrough folded through every pending
 // optimistic action, so pending actions rebase onto the latest passthrough;
@@ -8811,7 +8950,7 @@ export function useImperativeHandle<T>(
 				else ref.current = null;
 			};
 		},
-		// Match React’s indexed dependencies even when the array has a custom iterator.
+		// Match React?셲 indexed dependencies even when the array has a custom iterator.
 		Array.isArray(deps) ? deps.concat([ref]) : deps,
 		slot,
 	);
@@ -9059,7 +9198,7 @@ function universalRootErrorHandlersFor(
 	return UNIVERSAL_ROOT_ERROR_HANDLERS.get(root) ?? null;
 }
 
-/** A throwing report callback must not corrupt recovery — report it and move on. */
+/** A throwing report callback must not corrupt recovery ??report it and move on. */
 function invokeUniversalRootErrorHandler(handler: (error: unknown) => void, err: unknown): void {
 	try {
 		handler(err);
@@ -9203,7 +9342,9 @@ function freezeUniversalHostBatch(
 	renderer: string,
 	version: number,
 	commands: readonly UniversalHostCommand[],
+	mutable = false,
 ): UniversalHostBatch {
+	if (mutable) return { renderer, version, commands };
 	for (const command of commands) {
 		if (
 			(command.op === 'event' || command.op === 'lifecycle' || command.op === 'local-callback') &&
@@ -9221,7 +9362,9 @@ function freezeUniversalHostBatchShell(
 	renderer: string,
 	version: number,
 	commands: readonly UniversalHostCommand[],
+	mutable = false,
 ): UniversalHostBatch {
+	if (mutable) return { renderer, version, commands };
 	return Object.freeze({
 		renderer,
 		version,
@@ -9421,6 +9564,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			parent: null,
 			children: [],
 			treeFeatures: null,
+			hostState: undefined,
+			dirtyEpoch: 0,
+			mutablePropsRef: null,
 		};
 		this.initializeHostAttachments();
 	}
@@ -10323,7 +10469,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				try {
 					attempt = this.__prepareScheduled(input[0], input[1]);
 				} catch (error) {
-					// Scheduled work has no direct caller to observe the throw — without
+					// Scheduled work has no direct caller to observe the throw ??without
 					// a handler it surfaces through flushTransport()'s async-work error.
 					// A root created with onUncaughtError consumes its own report; the
 					// failed attempt is already discarded and recovery is unchanged.
@@ -10349,7 +10495,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			try {
 				attempt = this.__prepareScheduled(input[0], input[1]);
 			} catch (error) {
-				// Scheduled work has no direct caller to observe the throw — without a
+				// Scheduled work has no direct caller to observe the throw ??without a
 				// handler it escapes into the host's microtask channel. A root created
 				// with onUncaughtError consumes its own report; the failed attempt is
 				// already discarded and recovery is unchanged.
@@ -10690,7 +10836,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 						for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 						this.finishTransitionBatches(batches);
 						// A resumed replay is scheduler-owned work like any other scheduled
-						// render — a root created with onUncaughtError consumes its report.
+						// render ??a root created with onUncaughtError consumes its report.
 						if (!reportUniversalUncaughtError(this, error)) throw error;
 						return;
 					}
@@ -10731,7 +10877,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			for (const batch of this.takeScheduledTransitionBatches()) batches.add(batch);
 			this.finishTransitionBatches(batches);
 			// A resumed replay is scheduler-owned work like any other scheduled
-			// render — a root created with onUncaughtError consumes its report.
+			// render ??a root created with onUncaughtError consumes its report.
 			if (!reportUniversalUncaughtError(this, error)) throw error;
 			return;
 		}
@@ -11709,12 +11855,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			return null;
 		}
 		const kind = this.driver.updates?.classify(host.type, record.props, hostProps) ?? 'update';
-		const frozenProps = Object.freeze(hostProps);
+		const mutable = this.transport === null && this.driver.capabilities?.mutableBatches === true;
+		const props = mutable ? hostProps : Object.freeze(hostProps);
 		if (kind === 'update') {
-			return Object.freeze({ op: 'update', id: record.id, props: frozenProps });
+			return mutable
+				? { op: 'update', id: record.id, props }
+				: Object.freeze({ op: 'update', id: record.id, props });
 		}
 		if (kind === 'recreate') {
-			return Object.freeze({ op: 'recreate', id: record.id, type: host.type, props: frozenProps });
+			return mutable
+				? { op: 'recreate', id: record.id, type: host.type, props }
+				: Object.freeze({ op: 'recreate', id: record.id, type: host.type, props });
 		}
 		throw new TypeError(
 			`Universal update classifier returned invalid kind ${JSON.stringify(kind)}.`,
@@ -11805,7 +11956,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (commands.length === 0) return null;
 
-		const batch = freezeUniversalHostBatchShell(this.renderer, this.nextBatchVersion++, commands);
+		const batch = freezeUniversalHostBatchShell(
+			this.renderer,
+			this.nextBatchVersion++,
+			commands,
+			this.transport === null && this.driver.capabilities?.mutableBatches === true,
+		);
 		const preparedHost = this.driver.prepareBatch(this.container, batch, {
 			invokeLocalCallback: (listener, args) => this.invokeLocalCallback(listener, args),
 		});
@@ -11886,12 +12042,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			return true;
 		};
 		if (!pairChildren(this.rootRecord.children, blueprint.children)) return null;
+		const mutable = this.transport === null && this.driver.capabilities?.mutableBatches === true;
 		for (let index = 0; index < hostRecords.length; index++) {
 			const record = hostRecords[index];
 			const host = hostBlueprints[index];
 			if (shallowPropsEqual(record.props, host.props)) continue;
 			const kind = this.driver.updates?.classify(host.type, record.props, host.props) ?? 'update';
-			const frozenProps = Object.freeze(host.props);
+			const frozenProps = mutable ? host.props : Object.freeze(host.props);
 			if (kind === 'update') {
 				commands.push({ op: 'update', id: record.id, props: frozenProps });
 			} else if (kind === 'recreate') {
@@ -11909,7 +12066,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 		if (commands.length === 0) return null;
 
-		const batch = freezeUniversalHostBatch(this.renderer, this.nextBatchVersion++, commands);
+		const batch = freezeUniversalHostBatch(
+			this.renderer,
+			this.nextBatchVersion++,
+			commands,
+			mutable,
+		);
 		const preparedHost = this.driver.prepareBatch(this.container, batch, {
 			invokeLocalCallback: (listener, args) => this.invokeLocalCallback(listener, args),
 		});
@@ -12524,8 +12686,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					next: blueprintHost.collapsedTemplate,
 				});
 			}
+			const mutableBatches =
+				this.transport === null && this.driver.capabilities?.mutableBatches === true;
 			if (draft.isNew) {
-				Object.freeze(blueprintHost.props);
+				if (!mutableBatches) Object.freeze(blueprintHost.props);
 				if (!templatedRecords.has(draft.record)) {
 					creates.push({
 						op: 'create',
@@ -12540,7 +12704,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					blueprintHost.collapsedTemplate,
 				) ?? shallowPropsEqual(draft.record.props, blueprintHost.props)
 			)) {
-				const props = Object.freeze(blueprintHost.props);
+				const props = mutableBatches ? blueprintHost.props : Object.freeze(blueprintHost.props);
 				const kind =
 					this.driver.updates?.classify(
 						blueprintHost.type,
@@ -12861,8 +13025,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					// A fresh handler closure is not a wire change: the listener ID it
 					// dispatches through is stable, and the dispatch table below rebinds
 					// to the newest closure whether or not a command is emitted. Only
-					// what the host can observe — a new listener, its priority, or its
-					// owning scope — re-announces the binding.
+					// what the host can observe ??a new listener, its priority, or its
+					// owning scope ??re-announces the binding.
 					const descriptorChanged =
 						previous === undefined ||
 						previous.priority !== event.priority ||
@@ -13371,7 +13535,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			...visibilityCommands,
 			...destroys,
 		];
-		const batch = freezeUniversalHostBatch(this.renderer, this.nextBatchVersion++, commands);
+		const batch = freezeUniversalHostBatch(
+			this.renderer,
+			this.nextBatchVersion++,
+			commands,
+			this.transport === null && this.driver.capabilities?.mutableBatches === true,
+		);
 		const retryThenables = [...attempt.retryThenables];
 		const retryMemos = retryThenables.length === 0 ? ([] as const) : collectSuspendedMemos(attempt);
 
@@ -13876,7 +14045,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 					? this.treeFeatures | attempt.treeFeatures
 					: attempt.treeFeatures;
 				for (const context of changedContexts) context.$$version++;
-				// Shared epoch must move with every $$version bump — runtime bail
+				// Shared epoch must move with every $$version bump ??runtime bail
 				// fast paths treat an unmoved epoch as "no context changed".
 				if (changedContexts.size !== 0) bumpContextEpoch();
 				const retainedRegionCells = new Set<RendererRegionBridgeCell>();
@@ -14447,6 +14616,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 /** Local binding-only batches keep the same acceptance and error ordering with less per-event state. */
 type UniversalHostBindingSource = UniversalHostBinding<unknown>['source'];
 
+interface UniversalHostBindingSourceGroup {
+	readonly source: UniversalHostBindingSource;
+	readonly records: LogicalRecord[];
+	unsubscribe: () => void;
+	active: boolean;
+	queued: boolean;
+	dirtyEpoch: number;
+	snapEpoch: number;
+	snapVal: unknown;
+}
+
 interface UniversalBoundHostProp {
 	readonly name: string;
 	readonly binding: UniversalHostBinding<unknown>;
@@ -14456,19 +14636,18 @@ interface UniversalBoundHostProp {
 	 * node is the slot's program node, the value lives in the program state.
 	 */
 	readonly slot: number;
+	readonly group: UniversalHostBindingSourceGroup;
 }
 
 interface UniversalHostBindingState {
 	readonly hosts: Map<LogicalRecord, UniversalBoundHostProp[]>;
-	readonly sources: Map<
-		UniversalHostBindingSource,
-		{ records: LogicalRecord[]; unsubscribe: () => void }
-	>;
+	readonly sources: Map<UniversalHostBindingSource, UniversalHostBindingSourceGroup>;
 	dirtyHosts: LogicalRecord[];
 	readonly dirtyHostSet: Set<LogicalRecord>;
-	dirtySources: UniversalHostBindingSource[];
-	readonly dirtySourceSet: Set<UniversalHostBindingSource>;
+	dirtySources: UniversalHostBindingSourceGroup[];
+	spareSources: UniversalHostBindingSourceGroup[];
 	scheduled: boolean;
+	epoch: number;
 }
 
 /**
@@ -14538,6 +14717,8 @@ function dropHostBindings(root: UniversalRootImpl<any, any>, record: LogicalReco
 		const position = group.records.indexOf(record);
 		if (position >= 0) group.records.splice(position, 1);
 		if (group.records.length === 0) {
+			group.active = false;
+			group.queued = false;
 			state.sources.delete(source);
 			try {
 				group.unsubscribe();
@@ -14623,8 +14804,9 @@ function connectBoundHost(
 		dirtyHosts: [],
 		dirtyHostSet: new Set(),
 		dirtySources: [],
-		dirtySourceSet: new Set(),
+		spareSources: [],
 		scheduled: false,
+		epoch: 0,
 	});
 	const connected: UniversalBoundHostProp[] = [];
 	state.hosts.set(record, connected);
@@ -14632,8 +14814,8 @@ function connectBoundHost(
 	try {
 		if (bindings !== undefined) {
 			for (const [name, binding] of bindings) {
-				connected.push({ name, binding, slot: -1 });
-				connectHostBindingSource(root, state, record, binding.source);
+				const group = connectHostBindingSource(root, state, record, binding.source);
+				connected.push({ name, binding, slot: -1, group });
 				const value = root.encodeHostProp(type, name, binding.getSnapshot());
 				if (!sameUniversalHostPropValue(record.props[name], value)) stale = true;
 			}
@@ -14647,8 +14829,8 @@ function connectBoundHost(
 				const binding = slots[slot];
 				if (binding === undefined) continue;
 				const site = sites[slot];
-				connected.push({ name: site.name, binding, slot });
-				connectHostBindingSource(root, state, record, binding.source);
+				const group = connectHostBindingSource(root, state, record, binding.source);
+				connected.push({ name: site.name, binding, slot, group });
 				if (
 					!stale &&
 					!sameUniversalHostPropValue(
@@ -14704,24 +14886,36 @@ function connectHostBindingSource(
 	state: UniversalHostBindingState,
 	record: LogicalRecord,
 	source: UniversalHostBindingSource,
-): void {
+): UniversalHostBindingSourceGroup {
 	let group = state.sources.get(source);
 	if (group === undefined) {
-		group = { records: [record], unsubscribe: NOOP_UNSUBSCRIBE };
+		group = {
+			source,
+			records: [record],
+			unsubscribe: NOOP_UNSUBSCRIBE,
+			active: true,
+			queued: false,
+			dirtyEpoch: 0,
+			snapEpoch: 0,
+			snapVal: undefined,
+		};
 		state.sources.set(source, group);
 		try {
 			// The listener survives individual bound hosts. Do not close over the
 			// first host's binding, which can retain its removed selector and payload.
-			group.unsubscribe = source.subscribe(() => queueHostBindingSource(root, source));
+			const targetGroup = group;
+			group.unsubscribe = source.subscribe(() => queueHostBindingGroup(root, targetGroup));
 		} catch (error) {
+			group.active = false;
 			state.sources.delete(source);
 			throw error;
 		}
-		return;
+		return group;
 	}
 	const records = group.records;
 	// A host binds one source in consecutive props: it is then the last record.
 	if (records[records.length - 1] !== record && !records.includes(record)) records.push(record);
+	return group;
 }
 
 const NOOP_UNSUBSCRIBE = (): void => {};
@@ -14748,17 +14942,32 @@ function queueHostBindingUpdate(root: UniversalRootImpl<any, any>, record: Logic
 	scheduleHostBindingUpdate(root, state);
 }
 
-function queueHostBindingSource(
+function queueHostBindingGroup(
 	root: UniversalRootImpl<any, any>,
-	source: UniversalHostBindingSource,
+	group: UniversalHostBindingSourceGroup,
 ): void {
 	const state = root.hostBindings;
-	if (root.unmounted || root.unmounting || state === null || !state.sources.has(source)) return;
-	if (!state.dirtySourceSet.has(source)) {
-		state.dirtySourceSet.add(source);
-		state.dirtySources.push(source);
+	if (root.unmounted || root.unmounting || state === null || !group.active) return;
+	if (!group.queued) {
+		group.queued = true;
+		state.dirtySources.push(group);
 	}
 	scheduleHostBindingUpdate(root, state);
+}
+
+// Module-level scratch buffers for the two-phase immediate style-entry fast path;
+// always cleared before returning or throwing so no tokens/values are retained.
+const STYLE_ENTRY_TOKENS: unknown[] = [];
+const STYLE_ENTRY_KEYS: string[] = [];
+const STYLE_ENTRY_VALUES: unknown[] = [];
+
+function readDirtyHostBindingGroup(group: UniversalHostBindingSourceGroup, epoch: number): unknown {
+	if (group.records.length === 1) return group.source.get();
+	if (group.snapEpoch !== epoch) {
+		group.snapEpoch = epoch;
+		group.snapVal = group.source.get();
+	}
+	return group.snapVal;
 }
 
 function scheduleHostBindingUpdate(
@@ -14812,58 +15021,136 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 	state.scheduled = false;
 	SCHEDULED_UNIVERSAL_ROOTS.delete(root);
 	let records = state.dirtyHosts;
-	const sources = state.dirtySources;
+	const groups = state.dirtySources;
 	// Records queued by a commit-time staleness check read every binding; the
 	// records of notified sources read only those sources: no other source of
 	// theirs has notified since their values were committed.
-	let checkedRecords = records.length;
-	state.dirtyHosts = [];
-	state.dirtyHostSet.clear();
-	state.dirtySources = [];
-	state.dirtySourceSet.clear();
-	if (sources.length === 1 && records.length === 0) {
-		records = state.sources.get(sources[0])?.records.slice() ?? [];
-		checkedRecords = 0;
-	} else if (sources.length !== 0) {
-		const seen = new Set(records);
-		for (let index = 0; index < sources.length; index++) {
-			const group = state.sources.get(sources[index]);
-			if (group === undefined) continue;
-			for (let recordIndex = 0; recordIndex < group.records.length; recordIndex++) {
-				const record = group.records[recordIndex];
-				if (!seen.has(record)) {
-					seen.add(record);
-					records.push(record);
+	const checkedRecords = records.length;
+	if (checkedRecords !== 0) {
+		state.dirtyHosts = [];
+		state.dirtyHostSet.clear();
+	}
+	state.dirtySources = state.spareSources;
+	state.dirtySources.length = 0;
+	state.spareSources = groups;
+	const driver = root.driver;
+	const mutations =
+		driver.props === undefined && driver.updates === undefined && root.transport === null
+			? driver.mutations
+			: undefined;
+	let groupCount = groups.length;
+	// Zero-allocation immediate style-entry path: when every dirty source in this
+	// flush is a single-host, single-key inline style binding that the driver can
+	// commit without `resetAfterCommit()`, apply mutations directly without
+	// allocating props or command batches.
+	if (
+		mutations !== undefined &&
+		typeof mutations.prepareStyleEntry === 'function' &&
+		typeof mutations.commitStyleEntry === 'function' &&
+		checkedRecords === 0 &&
+		groupCount > 0
+	) {
+		let preparedCount = 0;
+		let allImmediateStyle = true;
+		try {
+			for (let i = 0; i < groupCount; i++) {
+				const group = groups[i];
+				if (!group.active || group.records.length !== 1) {
+					allImmediateStyle = false;
+					break;
 				}
+				const source = group.source;
+				if (!(source instanceof StyleBindingSource) || source.keys.length !== 1) {
+					allImmediateStyle = false;
+					break;
+				}
+				const record = group.records[0];
+				if (
+					record.visibility !== 'visible' ||
+					record.lifecycles.size !== 0 ||
+					record.props['style'] !== source.last
+				) {
+					allImmediateStyle = false;
+					break;
+				}
+				const key = source.keys[0];
+				const read = (source.style[key] as SignalHandle<unknown>)[SIGNAL_BINDING_READ]();
+				const token = mutations.prepareStyleEntry(record.id, source, key, read);
+				if (token === null || token === undefined) {
+					allImmediateStyle = false;
+					break;
+				}
+				STYLE_ENTRY_TOKENS[i] = token;
+				STYLE_ENTRY_KEYS[i] = key;
+				STYLE_ENTRY_VALUES[i] = read;
+				preparedCount = i + 1;
+			}
+			if (allImmediateStyle) {
+				let rejectedCount = 0;
+				for (let i = 0; i < groupCount; i++) {
+					const group = groups[i];
+					group.queued = false;
+					const key = STYLE_ENTRY_KEYS[i];
+					const read = STYLE_ENTRY_VALUES[i];
+					if (mutations.commitStyleEntry(STYLE_ENTRY_TOKENS[i], key, read)) {
+						const source = group.source as StyleBindingSource;
+						source.mutatedKey = key;
+						source.mutatedValue = read;
+					} else {
+						groups[rejectedCount++] = group;
+					}
+				}
+				if (rejectedCount === 0) {
+					groups.length = 0;
+					return;
+				}
+				// Fall through with only the rejected groups to the general path below.
+				groups.length = rejectedCount;
+				groupCount = rejectedCount;
+			}
+		} catch (error) {
+			const dirty: LogicalRecord[] = [];
+			for (let i = 0; i < groupCount; i++) {
+				const group = groups[i];
+				group.queued = false;
+				if (!group.active) continue;
+				for (let j = 0; j < group.records.length; j++) dirty.push(group.records[j]);
+			}
+			groups.length = 0;
+			restoreDirtyHostBindings(root, dirty);
+			throw error;
+		} finally {
+			if (preparedCount > 0) {
+				STYLE_ENTRY_TOKENS.length = 0;
+				STYLE_ENTRY_KEYS.length = 0;
+				STYLE_ENTRY_VALUES.length = 0;
 			}
 		}
 	}
-	const changedRecords: LogicalRecord[] = [];
-	// Per command: the program values a slot update commits (null for a record prop update).
-	const changedValues: (readonly UniversalHostTemplateProgramValue[] | null)[] = [];
-	const commands: UniversalHostCommand[] = [];
-	// Each notified source is read once per flush.
-	const soleSource = sources.length === 1 ? sources[0] : null;
-	let soleSourceRead = false;
-	let soleSourceSnapshot: unknown;
-	const notified = sources.length > 1 ? new Set(sources) : null;
-	const otherSourceSnapshots =
-		notified === null ? null : new Map<UniversalHostBindingSource, unknown>();
-	const driver = root.driver;
-	const readSource = (source: UniversalHostBindingSource): unknown => {
-		if (source === soleSource) {
-			if (!soleSourceRead) {
-				soleSourceSnapshot = source.get();
-				soleSourceRead = true;
+	const epoch = ++state.epoch;
+	if (checkedRecords === 0) records = [];
+	for (let i = 0; i < checkedRecords; i++) records[i].dirtyEpoch = epoch;
+	for (let i = 0; i < groupCount; i++) {
+		const group = groups[i];
+		group.queued = false;
+		if (!group.active) continue;
+		group.dirtyEpoch = epoch;
+		const groupRecords = group.records;
+		for (let j = 0; j < groupRecords.length; j++) {
+			const record = groupRecords[j];
+			if (record.dirtyEpoch !== epoch) {
+				record.dirtyEpoch = epoch;
+				records.push(record);
 			}
-			return soleSourceSnapshot;
 		}
-		if (notified !== null && notified.has(source)) {
-			if (!otherSourceSnapshots!.has(source)) otherSourceSnapshots!.set(source, source.get());
-			return otherSourceSnapshots!.get(source);
-		}
-		return source.get();
-	};
+	}
+	groups.length = 0;
+	let changedRecords: LogicalRecord[] | null = null;
+	// Per command: the program values a slot update commits (null for a record prop update).
+	let changedValues: (readonly UniversalHostTemplateProgramValue[] | null)[] | null = null;
+	let commands: UniversalHostCommand[] | null = null;
+	let mutated = false;
+	const mutableBatches = root.transport === null && driver.capabilities?.mutableBatches === true;
 	try {
 		for (let recordIndex = 0; recordIndex < records.length; recordIndex++) {
 			const record = records[recordIndex];
@@ -14876,13 +15163,50 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 			let changedNode = -1;
 			let changedNodes: number[] | null = null;
 			const checked = recordIndex < checkedRecords;
+			const canMutateRecord = mutations !== undefined && record.lifecycles.size === 0;
 			for (let bindingIndex = 0; bindingIndex < connected.length; bindingIndex++) {
-				const { name, binding, slot } = connected[bindingIndex];
+				const entry = connected[bindingIndex];
+				const { name, binding, slot, group } = entry;
+				if (!checked && group.dirtyEpoch !== epoch) continue;
 				const source = binding.source;
-				if (!checked && source !== soleSource && (notified === null || !notified.has(source))) {
-					continue;
+				if (
+					slot === -1 &&
+					source instanceof StyleBindingSource &&
+					binding.select === signalBindingRaw &&
+					driver.props === undefined &&
+					root.transport === null
+				) {
+					const current = (next ?? record.props)[name];
+					if (current === source.last && current !== null) {
+						const value = source.next(current as Record<string, unknown>);
+						if (value === null) continue;
+						if (canMutateRecord && next === null) {
+							if (record.mutablePropsRef !== record.props) {
+								record.props = record.mutablePropsRef = { ...record.props };
+							}
+							const prev = record.props[name];
+							record.props[name] = value;
+							const status = mutations.commitPropUpdate(
+								record.id,
+								record.type!,
+								name,
+								value,
+								record.props,
+								record,
+							);
+							if (status !== 0) {
+								if (status === 1) mutated = true;
+								continue;
+							}
+							record.props[name] = prev;
+						}
+						(next ??= { ...record.props })[name] = value;
+						continue;
+					}
 				}
-				const selected = binding.select(readSource(source));
+				const selected = binding.select(
+					group.dirtyEpoch === epoch ? readDirtyHostBindingGroup(group, epoch) : source.get(),
+				);
 				if (slot !== -1) {
 					program ??= record.collapsedTemplate;
 					const prepared = program?.prepared;
@@ -14900,10 +15224,56 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 					}
 					continue;
 				}
+				if (canMutateRecord && next === null) {
+					if (record.type === '#text' && name === 'value') {
+						const text = typeof selected === 'string' ? selected : String(selected);
+						if (record.props['value'] === text) continue;
+						const status = mutations.commitTextUpdate(record.id, text, record);
+						if (status !== 0) {
+							if (record.mutablePropsRef !== record.props) {
+								record.props = record.mutablePropsRef = { value: text };
+							} else {
+								record.props['value'] = text;
+							}
+							if (status === 1) mutated = true;
+							continue;
+						}
+					} else {
+						const currentProp = record.props[name];
+						if (Object.is(currentProp, selected)) continue;
+						if (record.mutablePropsRef !== record.props) {
+							record.props = record.mutablePropsRef = { ...record.props };
+						}
+						record.props[name] = selected;
+						const status = mutations.commitPropUpdate(
+							record.id,
+							record.type!,
+							name,
+							selected,
+							record.props,
+							record,
+						);
+						if (status !== 0) {
+							if (status === 1) mutated = true;
+							continue;
+						}
+						record.props[name] = currentProp;
+					}
+				}
 				const current = (next ?? record.props)[name];
-				if (driver.props === undefined && sameUniversalHostPropValue(current, selected)) continue;
+				if (
+					driver.props === undefined &&
+					(Object.is(current, selected) || sameUniversalHostPropValue(current, selected))
+				) {
+					continue;
+				}
 				const value = root.encodeHostProp(record.type!, name, selected);
-				if (sameUniversalHostPropValue(current, value)) continue;
+				if (
+					(driver.props !== undefined || !Object.is(value, selected)) &&
+					sameUniversalHostPropValue(current, value)
+				) {
+					continue;
+				}
 				(next ??= { ...record.props })[name] = value;
 			}
 			if (next !== null) {
@@ -14913,16 +15283,16 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 						'Experimental host bindings require update-only hosts without lifecycle callbacks.',
 					);
 				}
-				Object.freeze(next);
-				changedRecords.push(record);
-				changedValues.push(null);
-				commands.push({ op: 'update', id: record.id, props: next });
+				if (!mutableBatches) Object.freeze(next);
+				(changedRecords ??= []).push(record);
+				(changedValues ??= []).push(null);
+				(commands ??= []).push({ op: 'update', id: record.id, props: next });
 			}
 			if (nextValues === null) continue;
 			// Changed program nodes in node order, each with its whole props.
 			const committed = program!;
 			const prepared = committed.prepared!;
-			Object.freeze(nextValues);
+			if (!mutableBatches) Object.freeze(nextValues);
 			const wireNodes = prepared.wire.nodes;
 			if (changedNodes !== null) changedNodes.sort((left, right) => left - right);
 			const changedCount = changedNodes === null ? 1 : changedNodes.length;
@@ -14941,17 +15311,25 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 						'Experimental host bindings require update-only hosts without lifecycle callbacks.',
 					);
 				}
-				changedRecords.push(record);
-				changedValues.push(nextValues);
-				commands.push({ op: 'update', id: committed.firstId! + node, props });
+				(changedRecords ??= []).push(record);
+				(changedValues ??= []).push(nextValues);
+				(commands ??= []).push({ op: 'update', id: committed.firstId! + node, props });
 			}
 		}
 	} catch (error) {
 		restoreDirtyHostBindings(root, records);
 		throw error;
 	}
-	if (commands.length === 0) return;
-	const batch = freezeUniversalHostBatch(root.renderer, root.nextBatchVersion++, commands);
+	if (commands === null || commands.length === 0) {
+		if (mutated) mutations!.resetAfterCommit();
+		return;
+	}
+	const batch = freezeUniversalHostBatch(
+		root.renderer,
+		root.nextBatchVersion++,
+		commands,
+		mutableBatches,
+	);
 	let prepared: UniversalPreparedHostBatch;
 	try {
 		prepared = driver.prepareBatch(root.container, batch, {
@@ -14969,12 +15347,13 @@ function flushHostBindingUpdates(root: UniversalRootImpl<any, any>): void {
 		root,
 		batch,
 		prepared,
-		changedRecords,
-		changedValues,
+		changedRecords!,
+		changedValues!,
 		records,
 	);
 	root.pending = transaction;
 	transaction.commit();
+	if (mutated) mutations!.resetAfterCommit();
 }
 
 const UNIVERSAL_HOST_BINDING_SUPPORT: UniversalHostBindingSupport = {
@@ -15009,7 +15388,7 @@ const UNIVERSAL_HOST_BINDING_SUPPORT: UniversalHostBindingSupport = {
 		state.dirtyHosts = [];
 		state.dirtyHostSet.clear();
 		state.dirtySources = [];
-		state.dirtySourceSet.clear();
+		state.spareSources = [];
 		state.scheduled = false;
 		return unsubscribeError;
 	},
@@ -15451,7 +15830,7 @@ function runUniversalSyncBoundary<T>(
 			}
 		}
 		throw new Error(
-			`${label}(): scheduler did not stabilize after ${UNIVERSAL_SYNC_DRAIN_LIMIT} iterations — likely an infinite render loop`,
+			`${label}(): scheduler did not stabilize after ${UNIVERSAL_SYNC_DRAIN_LIMIT} iterations ??likely an infinite render loop`,
 		);
 	} finally {
 		UNIVERSAL_SYNC_DEPTH--;
