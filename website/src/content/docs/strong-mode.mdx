@@ -236,8 +236,10 @@ A library declares its Strong modules in `package.json`:
 Use `true` to mark every Octane module in the package Strong, or a path list like
 `["src"]` to leave tests or compatibility entries out. The consuming app compiles that
 source under Strong, so a bad declaration fails the consumer's build at the offending
-line. Declared Strong modules cannot import `octane/react`, and their imports must also
-be Strong.
+line. The declaration covers those modules' own code, not what they import. Only an app
+that sets `strongDependencies.require` (below) fails an import that reaches `octane/react`
+or a non-Strong Octane module through them, and its `allow` list applies there too:
+listing `"octane/react"` also accepts `ReactCompat` inside declared Strong packages.
 
 To enforce Strong dependencies in your app, add `strongDependencies` beside
 `strong: true` in `octane.config.ts`:
