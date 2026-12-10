@@ -1,5 +1,5 @@
-import { createRoot, createResizeObserver, hydrateRoot } from 'octane';
-import { ResizeFeedback } from '../../_fixtures/resize-observer.tsrx';
+import { act, createRoot, createResizeObserver, hydrateRoot } from 'octane';
+import { ObservedWidth, ResizeFeedback } from '../../_fixtures/resize-observer.tsrx';
 
 const errors: string[] = [];
 window.addEventListener('error', (event) => errors.push(event.message));
@@ -299,6 +299,32 @@ const cases = {
 		helper.disconnect();
 		await settle();
 		return { callbackCalled, ownCallCalled, receiver, identity, errors };
+	},
+	async actDelivery() {
+		const host = document.createElement('div');
+		document.body.append(host);
+		const view = createRoot(host);
+		const warnings: string[] = [];
+		const consoleError = console.error;
+		console.error = (...args: unknown[]) => warnings.push(String(args[0]).split('\n')[0]);
+		const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+		actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+		try {
+			await act(async () => {
+				view.render(ObservedWidth);
+				// The frame that resolves this wait delivers the first observation
+				// after act's callback has resumed.
+				await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+			});
+			const text = host.textContent;
+			await settle();
+			return { text, warnings, errors };
+		} finally {
+			actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+			console.error = consoleError;
+			view.unmount();
+			host.remove();
+		}
 	},
 	async callbackError() {
 		const first = element('throwing', 100);

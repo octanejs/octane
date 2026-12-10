@@ -170,6 +170,15 @@ for (const compileMode of ['dev', 'prod'] as const) {
 			});
 		});
 
+		it('commits an observation delivered during act() before act() resolves', async () => {
+			const page = await openCase();
+			expect(await page.evaluate(() => window.__resizeObserverCases.actDelivery())).toEqual({
+				text: '80',
+				warnings: [],
+				errors: [],
+			});
+		});
+
 		it('reports asynchronous callback errors while delivering another observer', async () => {
 			const page = await openCase();
 			expectedError = 'resize-observer callback failure';
