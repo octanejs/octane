@@ -659,6 +659,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 		readonly text?: 'reject' | 'ignore' | 'host';
 		readonly localHostCallbacks?: boolean;
 		readonly visibility?: boolean;
+		readonly mutableBatches?: boolean;
 	};
 	readonly events?: {
 		classify(name: string): {
@@ -669,6 +670,7 @@ interface UniversalHostDriver<Container, PublicInstance> {
 	readonly updates?: {
 		classify(type: string, previous: object, next: object): 'update' | 'recreate';
 	};
+	readonly mutations?: UniversalHostMutationCapability;
 	readonly portals?: UniversalPortalCapability<Container>;
 	prepareBatch(
 		container: Container,
@@ -997,7 +999,12 @@ component render reads the latest source value. Bindings are released when
 their host is replaced, hidden, or unmounted. They are opt-in for local direct
 roots and host properties the driver can update in place. Transported roots,
 DOM-owned bridges, event props, and specialized compact `universalFor` leaf
-descriptors do not support this path.
+descriptors do not support this path. In-process codec-free drivers without an
+update classifier or transport can also supply `driver.mutations`
+(`commitTextUpdate`, `commitPropUpdate`, `resetAfterCommit`, and optional
+two-phase `prepareStyleEntry` / `commitStyleEntry`) to apply host-binding
+updates without building a command batch, and `capabilities.mutableBatches` to
+skip `Object.freeze` on transient batches and props.
 
 Both of these optional host paths stay out of renderers that never use them.
 The first `universalHostBinding()` call installs the subscription, flush, and
