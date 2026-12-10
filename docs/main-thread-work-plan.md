@@ -19,9 +19,9 @@ to find handler, effect and render work that blocks the page and could run in a
    wins: 500 ms inline becomes 5 ms of blocking at 10,000 rows.
 2. **Strings and bytes pay as soon as the work takes a few milliseconds.**
    They cost almost nothing to send, and a moved `ArrayBuffer` costs nothing.
-3. **A static hint can't reach the precision bar.** Of 43 handler, effect and
-   `useMemo` bodies the prototype flagged, 3 were worth acting on (7%), against
-   a proposed bar of 80%. The largest false-positive class, 23 bodies, loops
+3. **A static hint can't reach the precision bar.** Of 56 handler, effect and
+   `useMemo` bodies the prototype flagged, 3 were worth acting on (5%), against
+   a proposed bar of 80%. The largest false-positive class, 33 bodies, loops
    over collections the UI keeps small (series, columns, wallets, key
    bindings), which only the run time can tell apart from large ones.
 4. **The heaviest work in the corpus is invisible to the check as designed.**
@@ -43,7 +43,7 @@ to find handler, effect and render work that blocks the page and could run in a
   query.
 - **Phase 3, the standalone Strong hint, is dropped.** Strong's hints are
   trusted because they match exact patterns, and this one would be wrong
-  13 times in 14. A hint gated on a measurement is Phase 1's warning.
+  19 times in 20. A hint gated on a measurement is Phase 1's warning.
 - **Phase 4, the "Move to module worker" action, is unchanged,** and is offered
   from the Phase 1 warning.
 
@@ -95,31 +95,32 @@ from the same command.
 parses 10,028 modules: `website`, 22 example apps, and 118 bindings, Base UI
 among them. Tests, upstream copies and build output are skipped.
 
-It finds 970 loops, `JSON` calls and heavy-library calls in event handlers
-(375), effects (315) and `useMemo` bodies (280), counting same-module helpers
+It finds 979 loops, `JSON` calls and heavy-library calls in event handlers
+(377), effects (317) and `useMemo` bodies (285), counting same-module helpers
 they call:
 
 | Shape                                   | Findings |
 | --------------------------------------- | -------: |
-| 1 pass                                  |      801 |
-| Nested loop with a callback or loop inside |    90 |
+| 1 pass                                  |      806 |
+| Nested loop with a callback or loop inside |    92 |
 | `JSON.parse` or `JSON.stringify`        |       37 |
 | Nested loop with a native scan inside   |       28 |
-| Sort                                    |       14 |
+| Sort                                    |       16 |
 | A call into a heavy package             |        0 |
 
-884 of them loop over objects, 85 over strings and 1 over bytes. The rule the
-benchmark supports (a nested loop, or a loop over strings or bytes, that
-touches nothing page-only) leaves 56 candidates in 43 bodies. Each was read in
+922 of them loop over objects, 56 walk text (a `split` or `matchAll` result,
+a regex `exec` loop, or a string's characters) and 1 does byte work. The rule
+the benchmark supports (a nested loop, or a loop over text or bytes, that
+touches nothing page-only) leaves 71 candidates in 56 bodies. Each was read in
 context and labelled ([`corpus-labels.json`](../benchmarks/worker-modules/corpus-labels.json),
-made at 9ee17cef47):
+made at a24fb47e0d):
 
 | Label | Bodies | What it means |
 | --- | ---: | --- |
 | Worth acting on | 3 | The work beats the copy at sizes the code plausibly sees |
-| Small | 23 | The collection is bounded by the UI or configuration |
-| Linear | 9 | A recursive tree walk, a 2-D range that is one pass over its cells, or an amortized inner `while` |
-| Page | 6 | Touches page, editor or GPU state, or values a structured clone can't copy, that the prototype missed |
+| Small | 33 | The collection is bounded by the UI or configuration |
+| Linear | 11 | A recursive tree walk, a 2-D range that is one pass over its cells, an amortized inner `while`, or one pass over text into a result as large as its input |
+| Page | 7 | Touches page, editor or GPU state, or values a structured clone can't copy, that the prototype missed |
 | Index | 2 | Real n·m work over object arrays, where an index beats a worker, at sizes where it rarely matters |
 
 The three worth acting on:
@@ -137,7 +138,7 @@ The three worth acting on:
 All three are in bindings. In the application code alone, `website` and the
 examples, none of the 10 bodies flagged is worth acting on. Better analysis
 could remove the "linear" and "page" classes, but not the "small" one, which
-leaves the check right at best 3 times in 28 (11%).
+leaves the check right at best 3 times in 38 (8%).
 
 What the check cannot see:
 

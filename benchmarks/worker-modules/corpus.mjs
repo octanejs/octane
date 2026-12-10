@@ -84,17 +84,9 @@ const ITERATORS = new Set([
 ]);
 const NATIVE_SCANS = new Set(['includes', 'indexOf', 'lastIndexOf']);
 const SORTS = new Set(['sort', 'toSorted']);
-const TEXT_WORK = new Set([
-	'split',
-	'match',
-	'matchAll',
-	'replace',
-	'replaceAll',
-	'exec',
-	'test',
-	'charCodeAt',
-	'codePointAt',
-]);
+// A loop walks text when its elements come from one of these calls, or when it reads characters.
+const TEXT_SOURCES = new Set(['split', 'matchAll', 'exec']);
+const CHARACTER_READS = new Set(['charCodeAt', 'codePointAt', 'charAt']);
 const BYTES =
 	/^(Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|Float32|Float64|BigInt64|BigUint64)Array$|^(ArrayBuffer|DataView|ImageData)$|^getImageData$/;
 const PAGE_GLOBALS = new Set([
@@ -198,7 +190,9 @@ const propertyName = (member) =>
 		? member.property.name
 		: null;
 const calleeName = (callee) => (callee.type === 'Identifier' ? callee.name : propertyName(callee));
-const isLiteralArray = (node) => node?.type === 'ArrayExpression';
+// A fixed list such as `['a', 'b']`; `[...rows]` is a copy of a collection.
+const isLiteralArray = (node) =>
+	node?.type === 'ArrayExpression' && node.elements.every((item) => item?.type !== 'SpreadElement');
 const isNumber = (node) => node?.type === 'Literal' && typeof node.value === 'number';
 
 /** A loop whose trip count the source fixes, such as `for (let d = -1; d <= 1; d++)`. */
@@ -302,13 +296,12 @@ function analyzeModule(file, source) {
 			: null;
 	};
 
-	/** Page-only references and text/byte work anywhere under `node`, following same-module calls. */
+	/** Page-only references and byte work anywhere under `node`, following same-module calls. */
 	function scanRegion(node, seen = new Set()) {
-		const region = { page: new Set(), bytes: false, text: false };
+		const region = { page: new Set(), bytes: false };
 		const merge = (other) => {
 			for (const reason of other.page) region.page.add(reason);
 			region.bytes ||= other.bytes;
-			region.text ||= other.text;
 		};
 		walk(node, (child, parent) => {
 			if (child.type === 'Identifier') {
@@ -319,9 +312,6 @@ function analyzeModule(file, source) {
 			} else if (child.type === 'MemberExpression') {
 				const name = propertyName(child);
 				if (PAGE_MEMBERS.has(name)) region.page.add(`.${name}`);
-				if (TEXT_WORK.has(name)) region.text = true;
-			} else if (child.type === 'Literal' && child.regex) {
-				region.text = true;
 			} else if (child.type === 'JSXElement' || child.type === 'JSXFragment') {
 				region.page.add('JSX'); // elements can't be cloned to a worker
 				return false;
@@ -344,6 +334,46 @@ function analyzeModule(file, source) {
 			}
 		});
 		return region;
+	}
+
+	const callsAny = (node, names) => {
+		let found = false;
+		if (node) {
+			walk(node, (child) => {
+				if (child.type === 'CallExpression' && names.has(calleeName(child.callee))) found = true;
+			});
+		}
+		return found;
+	};
+
+	/**
+	 * Whether `loop` walks text: a `split` or `matchAll` result (directly or
+	 * through a `const` in `scope`), a regex `exec` loop, or a string's
+	 * characters. Text work inside a loop over objects does not count.
+	 */
+	function iteratesText(loop, scope) {
+		const source =
+			loop.type === 'ForOfStatement'
+				? loop.right
+				: loop.type === 'CallExpression'
+					? loop.callee.object
+					: loop.test;
+		if (callsAny(source, TEXT_SOURCES)) return true;
+		if (source?.type === 'Identifier') {
+			let found = false;
+			walk(scope, (child) => {
+				if (
+					child.type === 'VariableDeclarator' &&
+					child.id.type === 'Identifier' &&
+					child.id.name === source.name &&
+					callsAny(child.init, TEXT_SOURCES)
+				) {
+					found = true;
+				}
+			});
+			if (found) return true;
+		}
+		return callsAny(loop, CHARACTER_READS);
 	}
 
 	/** Loop nesting under `node`, counting levels through same-module calls. */
@@ -416,7 +446,7 @@ function analyzeModule(file, source) {
 					.map(([name]) => name);
 				const shape = nesting(node, new Set(enclosing));
 				const region = scanRegion(node);
-				const input = region.bytes ? 'bytes' : region.text ? 'string' : 'objects';
+				const input = region.bytes ? 'bytes' : iteratesText(node, fn.body) ? 'string' : 'objects';
 				const kind =
 					shape.depth >= 2
 						? shape.inner === 'native'
@@ -432,9 +462,8 @@ function analyzeModule(file, source) {
 					depth: shape.depth,
 					movable,
 					page: [...region.page],
-					candidate:
-						movable &&
-						(kind === 'nested' || input === 'bytes' || (input === 'string' && kind !== '1 pass')),
+					// The shapes that beat the copy in `breakEven`.
+					candidate: movable && (kind === 'nested' || input !== 'objects'),
 				});
 				return false;
 			}
