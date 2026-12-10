@@ -15,6 +15,7 @@ export function byteLength(buffer) {
 	return buffer.byteLength;
 }
 export { sortRows, summarize };
+export * from './shapes.js';
 
 /**
  * Spin for `ms` without yielding, as CPU-bound worker code does. With a shared

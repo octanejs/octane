@@ -18,6 +18,7 @@ const args = process.argv.slice(2);
 const option = (name) => args.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
 const quick = args.includes('--quick');
 const engines = (option('engines') ?? 'chromium,firefox,webkit').split(',');
+const suites = option('suites')?.split(',') ?? null;
 
 // `/iso/…` is served cross-origin isolated (COOP + COEP), `/plain/…` is not.
 const server = createServer(async (request, response) => {
@@ -69,15 +70,20 @@ try {
 		try {
 			const plain = await open('plain');
 			const iso = await open('iso');
-			results[engine] = {
+			const result = (results[engine] = {
 				plain: await run(plain, 'availability'),
 				isolated: await run(iso, 'availability'),
-				calls: await run(iso, 'calls', { rounds }),
-				cpu: await run(iso, 'cpu', { rounds: quick ? 3 : 5 }),
-				startup: await run(iso, 'startup', { samples: quick ? 5 : 12 }),
-				memory: await run(iso, 'memory'),
-				abort: await run(iso, 'abort'),
-			};
+			});
+			for (const [suite, options] of Object.entries({
+				calls: { rounds },
+				startup: { samples: quick ? 5 : 12 },
+				memory: {},
+				abort: {},
+				breakEven: { rounds: quick ? 3 : 5 },
+			})) {
+				if (suites === null || suites.includes(suite))
+					result[suite] = await run(iso, suite, options);
+			}
 		} finally {
 			await browser.close();
 		}
@@ -97,20 +103,28 @@ function report(engine, result) {
 			`${isolated.sharedArrayBuffer ? 'yes' : 'no'} isolated; Atomics.waitAsync: ${isolated.atomicsWaitAsync ? 'yes' : 'no'}; ` +
 			`timer resolution ${plain.timerResolutionMs} ms plain, ${isolated.timerResolutionMs} ms isolated`,
 	);
-	console.log(
-		'\nPer call (ms): round trip; page time in postMessage + reading event.data; longest page task during the calls; one structuredClone of the same data on the page',
-	);
-	console.table(result.calls);
-	console.log(
-		'CPU-bound work (ms): inline blocks the page for all of it; the worker call blocks it for its longest page task',
-	);
-	console.table(result.cpu);
-	console.log('Startup (ms)');
-	console.table(result.startup);
+	if (result.calls) {
+		console.log(
+			'\nPer call (ms): round trip; page time in postMessage + reading event.data; longest page task during the calls; one structuredClone of the same data on the page',
+		);
+		console.table(result.calls);
+	}
+	if (result.startup) {
+		console.log('Startup (ms)');
+		console.table(result.startup);
+	}
 	if (result.memory) {
 		console.log('Memory per idle worker');
 		console.table(result.memory);
 	}
-	console.log('Abort a 1 s call that never yields, 50 ms in');
-	console.log(JSON.stringify(result.abort, null, 2));
+	if (result.abort) {
+		console.log('Abort a 1 s call that never yields, 50 ms in');
+		console.log(JSON.stringify(result.abort, null, 2));
+	}
+	if (result.breakEven) {
+		console.log(
+			'Break-even (ms): inline blocks the page for all of inlineMs; a worker call blocks it for blockedMs, its longest page task',
+		);
+		console.table(result.breakEven);
+	}
 }
