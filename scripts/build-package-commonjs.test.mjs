@@ -57,6 +57,78 @@ describe('buildPackageCommonjs', () => {
 		);
 	});
 
+	test('points a relative dynamic import() at the emitted .cjs module', async () => {
+		const packageDir = await fixture({
+			'package.json': JSON.stringify({ name: 'fixture', type: 'module' }),
+			'src/index.ts': [
+				"export const later = () => import('./nested/later.js');",
+				"export const named = () => import(/* webpackChunkName: 'later' */ './nested/later.js');",
+				"export const lined = () => import(\n\t// webpackChunkName: 'later'\n\t'./nested/later.js'\n);",
+				"export const manifest = () => import('../package.json', { with: { type: 'json' } });",
+				"export const accented = () => import('./café.js');",
+				"export const path = () => import(/* builtin */ 'node:path');",
+				'export const locale = (name: string) => import(`./locale-${name}.js`);',
+				'const api = { import: (specifier: string) => specifier };',
+				"export const call = () => api.import(/* member */ './nested/later.js');",
+				'export const text = \'import("./nested/later.js")\';',
+				"export const computed = () => import('./nested/later.js'.replace('later', 'gone'));",
+			].join('\n'),
+			'src/nested/later.ts': "export const value = 'later';",
+			'src/café.ts': "export const value = 'café';",
+			'src/locale-en.js': "export const value = 'en';",
+		});
+
+		await buildPackageCommonjs({ packageDir, entries: ['src/index.ts'], outdir: 'dist/cjs' });
+
+		const index = createRequire(import.meta.url)(join(packageDir, 'dist/cjs/index.cjs'));
+		assert.equal((await index.later()).value, 'later');
+		assert.equal((await index.named()).value, 'later');
+		assert.equal((await index.lined()).value, 'later');
+		assert.equal((await index.manifest()).default.name, 'fixture');
+		assert.equal((await index.accented()).value, 'café');
+		assert.equal(typeof (await index.path()).basename, 'function');
+		assert.equal(index.call(), './nested/later.js');
+		assert.equal(index.text, 'import("./nested/later.js")');
+		const output = await readFile(join(packageDir, 'dist/cjs/index.cjs'), 'utf8');
+		assert.match(output, /import\("\.\/nested\/later\.cjs"\)/);
+		assert.match(output, /"\.\/nested\/later\.js"\.replace\(/);
+		assert.match(output, /import\(`\.\/locale-\$\{name\}\.js`\)/);
+	});
+
+	test('points a dynamic import() at the module its own resolution chose', async () => {
+		// Either order: the later kind must not take the earlier one's module.
+		for (const source of [
+			"export const later = () => import('./value.js'); export const eager = require('./value.js');",
+			"export const eager = require('./value.js'); export const later = () => import('./value.js');",
+		]) {
+			const packageDir = await fixture({
+				'package.json': JSON.stringify({ name: 'fixture', type: 'module' }),
+				'src/index.ts': source,
+				'src/value.ts': "export const value = 'dynamic';",
+				'src/eager.ts': "export const value = 'static';",
+			});
+			const byKind = {
+				name: 'resolve-by-kind',
+				setup(build) {
+					build.onResolve({ filter: /^\.\/value\.js$/ }, ({ kind }) => ({
+						path: join(packageDir, 'src', kind === 'require-call' ? 'eager.ts' : 'value.ts'),
+					}));
+				},
+			};
+
+			await buildPackageCommonjs({
+				packageDir,
+				entries: ['src/index.ts'],
+				outdir: 'dist/cjs',
+				plugins: [byKind],
+			});
+
+			const index = createRequire(import.meta.url)(join(packageDir, 'dist/cjs/index.cjs'));
+			assert.equal(index.eager.value, 'static', source);
+			assert.equal((await index.later()).value, 'dynamic', source);
+		}
+	});
+
 	test('supports multiple entries and emits a shared module once', async () => {
 		const packageDir = await fixture({
 			'package.json': JSON.stringify({ name: 'fixture', type: 'module' }),

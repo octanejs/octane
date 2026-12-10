@@ -884,21 +884,31 @@ export async function verifyDist(pkgDir) {
 		);
 	}
 
-	// Every relative import in every emitted .js module must resolve to a file.
-	// esbuild in bundle mode is the resolver (a real parser, not a regex, and it
-	// follows dynamic import() literals too): each dist module is its own entry,
-	// bare specifiers stay external (they are declared dependencies, present at
-	// install time), and JSON modules remain external so any future package
-	// metadata imports retain their import-attribute semantics.
-	const jsFiles = readdirSync(dist, { recursive: true })
-		.filter((f) => f.endsWith('.js'))
-		.map((f) => join(dist, f));
+	const unresolved = await unresolvedDistImports(dist);
+	if (unresolved.length > 0) {
+		throw new Error(
+			`octane dist verify: unresolvable imports in dist:\n` +
+				unresolved.map((failure) => `  ${failure}`).join('\n'),
+		);
+	}
+}
+
+// Every relative import in every emitted module, the CommonJS tree's included,
+// must resolve to a file. esbuild in bundle mode is the resolver (a real parser,
+// not a regex, and it follows require() and dynamic import() literals too): each
+// dist module is its own entry, bare specifiers stay external (they are declared
+// dependencies, present at install time), and JSON modules remain external so
+// any future package metadata imports retain their import-attribute semantics.
+export async function unresolvedDistImports(dist) {
+	const modules = readdirSync(dist, { recursive: true })
+		.filter((file) => /\.c?js$/.test(file))
+		.map((file) => join(dist, file));
 	try {
 		await build({
-			entryPoints: jsFiles,
+			entryPoints: modules,
 			bundle: true,
 			write: false,
-			outdir: join(pkgDir, '.verify-dist-noop'), // never written (write: false); esbuild requires an outdir for multiple entries
+			outdir: join(dirname(dist), '.verify-dist-noop'), // never written (write: false); esbuild requires an outdir for multiple entries
 			format: 'esm',
 			platform: 'neutral',
 			packages: 'external',
@@ -907,11 +917,11 @@ export async function verifyDist(pkgDir) {
 			loader: { '.tsrx': 'empty' },
 			logLevel: 'silent',
 		});
+		return [];
 	} catch (error) {
-		const details = (error.errors ?? [{ text: String(error) }])
-			.map((e) => `  ${e.location ? `${e.location.file}:${e.location.line}: ` : ''}${e.text}`)
-			.join('\n');
-		throw new Error(`octane dist verify: unresolvable imports in dist:\n${details}`);
+		return (error.errors ?? [{ text: String(error) }]).map(
+			(e) => `${e.location ? `${e.location.file}:${e.location.line}: ` : ''}${e.text}`,
+		);
 	}
 }
 
