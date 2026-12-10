@@ -44,7 +44,7 @@ export const TabsList = function TabsList(
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(() => {
+		const resizeObserver = new ResizeObserver(() => {
 			indicatorUpdateListenersRef.current.forEach((listener) => {
 				listener();
 			});

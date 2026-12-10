@@ -146,7 +146,6 @@ export const docsMeta: DocMeta[] = [
 				id: 'refs-and-effects',
 				title: 'Refs and effects',
 				searchTerms: [
-					'createResizeObserver',
 					'ResizeObserver',
 					'resize',
 					'measure',
@@ -171,11 +170,6 @@ export const docsMeta: DocMeta[] = [
 			{
 				id: 'use-layout-snapshot',
 				title: 'Measure committed layout with useLayoutSnapshot',
-				level: 3,
-			},
-			{
-				id: 'createResizeObserver',
-				title: 'Measure resizes with createResizeObserver',
 				level: 3,
 			},
 			{ id: 'async-ui', title: 'Loading data and code' },

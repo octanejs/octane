@@ -1668,44 +1668,14 @@ earlier-settled success that is waiting for admission. Bursts of expensive error
 subscribers or `@catch` work remain unpaced. This preserves the existing failure
 contract; the successful-publication guarantee does not bound rejection work.
 
-Native `ResizeObserver` callbacks run inside the browser's resize delivery loop.
-An ordinary microtask commit that resizes an already-delivered target can trigger
-`ResizeObserver loop completed with undelivered notifications`, even when the
-layout eventually settles. A transition-only update renders in a later task, outside
-that loop, but an urgent update or `flushSync` still commits inside it.
-Use Octane's `createResizeObserver` when a callback updates state or writes DOM
-that can resize its observed targets:
-
-```ts
-import { createResizeObserver } from 'octane';
-
-const observer = createResizeObserver((entries) => {
-  setWidth(entries[0].contentRect.width);
-});
-observer.observe(element);
-// Cleanup also discards callbacks that have not been delivered yet.
-observer.disconnect();
-```
-
-The helper returns a native observer and delivers callbacks in a separate task,
-coalescing entries per target and retaining the latest native measurement.
-`unobserve` removes a target's queued entry; `disconnect` clears the batch and
-the observer can be used again. Changing an observed target's box option also
-discards its queued entry. Manage observation through the returned instance's
-methods so deferred cleanup takes effect. Pass a second constructor argument,
-such as `iframe.contentWindow.ResizeObserver`, to use another window's observer.
-An awaited `act()` waits for a delivery that a notification during its scope
-queued, so the callback's updates commit inside that scope, where React would
-have run the native callback.
-
-The global constructor and ordinary microtask batching stay unchanged. Native
-observers in unmodified dependencies still need an adapter. Deferral moves
-geometry changes outside the current delivery loop; it does not make a cyclic
-resize calculation converge. Initial synchronous measurement can remain in a
-layout effect before installing the observer.
-
-See the [Core APIs resize measurement guide](https://octanejs.dev/docs/core-apis#createResizeObserver)
-for a complete component and cleanup example.
+The browser delivers native `ResizeObserver` entries after animation frame
+callbacks and before paint. Update state directly in the observer callback
+when the UI needs to reflect the new size in that frame. An urgent update can
+commit in a microtask during the resize loop. A transition or a separate task
+can leave stale geometry on screen for a frame. If the update resizes the
+observed element, the browser may report
+`ResizeObserver loop completed with undelivered notifications`. Where possible,
+observe a container whose size is independent of the content you update.
 
 Delegated events commit on React's `batchedUpdates` schedule. The outermost
 dispatch of a discrete event such as `click`, `keydown`, `input`, or `submit`

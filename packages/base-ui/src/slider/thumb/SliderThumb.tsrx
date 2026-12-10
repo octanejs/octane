@@ -260,7 +260,7 @@ export const SliderThumb = function SliderThumb(
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(getInsetPosition, ResizeObserverCtor);
+		const resizeObserver = new ResizeObserverCtor(getInsetPosition);
 
 		resizeObserver.observe(control);
 		resizeObserver.observe(thumb);

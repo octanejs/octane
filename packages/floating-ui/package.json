@@ -14,7 +14,6 @@
       ]
     },
     "strong": [
-      "src/autoUpdate.ts",
       "src/internal.ts",
       "src/useFloating.ts",
       "src/utils/position.ts"

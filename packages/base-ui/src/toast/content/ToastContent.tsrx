@@ -30,7 +30,7 @@ export const ToastContent = function ToastContent(
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(() => recalculateHeight(true));
+		const resizeObserver = new ResizeObserver(() => recalculateHeight(true));
 		const mutationObserver = new MutationObserver(() => recalculateHeight(true));
 
 		resizeObserver.observe(node);

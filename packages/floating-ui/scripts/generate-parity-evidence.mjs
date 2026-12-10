@@ -416,7 +416,7 @@ const ordinaryClassifications = [
 		path: 'packages/floating-ui/tests/auto-update.test.ts',
 		disposition: 'octane-only-framework-contract',
 		reason:
-			'Authored autoUpdate adapter coverage for synchronous initial positioning, deferred element resizes, options, virtual references, animation-frame tracking, and cleanup.',
+			'autoUpdate coverage for synchronous initial positioning, native element resizes, options, virtual references, animation-frame tracking, and cleanup.',
 	},
 	{
 		path: 'packages/floating-ui/tests/browser/positioning.browser.test.ts',
@@ -750,9 +750,9 @@ const manifest = {
 					},
 					{
 						id: 'browser:floating-ui-resize-state',
-						testName: 'settles resize-driven state updates without undelivered observation errors',
+						testName: 'commits measured width during native resize delivery',
 						fullName:
-							'@octanejs/floating-ui real-browser positioning settles resize-driven state updates without undelivered observation errors',
+							'@octanejs/floating-ui real-browser positioning commits measured width during native resize delivery',
 					},
 					{
 						id: 'browser:floating-ui-resize-size-middleware',

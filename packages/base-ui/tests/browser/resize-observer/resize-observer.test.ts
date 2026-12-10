@@ -51,7 +51,7 @@ for (const compileMode of ['dev', 'prod'] as const) {
 			await server?.close();
 		});
 
-		it('settles geometry based on its reported height without observer delivery errors', async () => {
+		it('reports the new popup height during native resize delivery', async () => {
 			const page = await browser.newPage();
 			const errors: string[] = [];
 			page.on('pageerror', (error) => errors.push(error.message));
@@ -71,22 +71,20 @@ for (const compileMode of ['dev', 'prod'] as const) {
 						),
 					)
 					.toBe('100px');
-				await page.evaluate(() => {
-					document.body.dataset.grow = '';
-				});
-				await expect
-					.poll(() =>
-						popup.evaluate((element) =>
-							getComputedStyle(element).getPropertyValue('--drawer-frontmost-height'),
-						),
-					)
-					.toBe('140px');
-				await page.evaluate(
-					() =>
-						new Promise<void>((resolve) => {
-							requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+				// An observer installed after the drawer samples its published height
+				// in the same rendering update, before another task can run.
+				const reportedHeight = await popup.evaluate(
+					(element) =>
+						new Promise<string>((resolve) => {
+							const observer = new ResizeObserver(() => {
+								observer.disconnect();
+								resolve(getComputedStyle(element).getPropertyValue('--drawer-frontmost-height'));
+							});
+							observer.observe(element);
+							document.body.dataset.grow = '';
 						}),
 				);
+				expect(reportedHeight).toBe('140px');
 				expect(await popup.evaluate((element) => (element as HTMLElement).offsetHeight)).toBe(140);
 				expect(await page.evaluate(() => window.drawerLayoutErrors)).toEqual([]);
 				expect(errors).toEqual([]);

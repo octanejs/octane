@@ -23,7 +23,6 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'createContext',
 	'createElement',
 	'createPortal',
-	'createResizeObserver',
 	'createSubSlot',
 	'descriptorChildren',
 	'flushLayoutSync',

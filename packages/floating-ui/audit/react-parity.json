@@ -292,7 +292,7 @@
         {
           "path": "packages/floating-ui/scripts/generate-parity-evidence.mjs",
           "role": "support",
-          "sha256": "bb8e35c2dde714fe6e1c37d6f2f9c9cb23f55d1beb8febe54a75f1df8b399144"
+          "sha256": "40b32a8eec92be6544d45e4796bdec4c66ca56d3144e7267f283d7f3b2ef092c"
         },
         {
           "path": "packages/floating-ui/audit/upstream-patches/tests/upstream/react-dom/index.test-d.tsx.patch",
@@ -552,7 +552,7 @@
         {
           "path": "packages/floating-ui/tests/browser/positioning.browser.test.ts",
           "role": "test",
-          "sha256": "f3b3a5aecfff7070399b461472483cea0d2da3b87d776cd1eaf10df78ecf3d4a",
+          "sha256": "27c4c684f8c3a1458a76f5453bb27bd6c8e89bdc3c051c25af23437d62c157d2",
           "cases": [
             {
               "id": "browser:floating-ui-real-layout",
@@ -561,8 +561,8 @@
             },
             {
               "id": "browser:floating-ui-resize-state",
-              "testName": "settles resize-driven state updates without undelivered observation errors",
-              "fullName": "@octanejs/floating-ui real-browser positioning settles resize-driven state updates without undelivered observation errors"
+              "testName": "commits measured width during native resize delivery",
+              "fullName": "@octanejs/floating-ui real-browser positioning commits measured width during native resize delivery"
             },
             {
               "id": "browser:floating-ui-resize-size-middleware",
@@ -574,7 +574,7 @@
         {
           "path": "packages/floating-ui/tests/browser/harness/main.tsrx",
           "role": "support",
-          "sha256": "8b126fffb628c759bb306e6886f21459421c38999faefa0b91c1fe864cf36784"
+          "sha256": "d0fdaea5466ce8c69f9d9760ea4ed29c17b0da684669a4b2c8810e74926520c5"
         },
         {
           "path": "packages/floating-ui/tests/browser/harness/index.html",
