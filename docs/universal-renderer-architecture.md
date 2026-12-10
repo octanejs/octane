@@ -1079,8 +1079,11 @@ continuations run in the order an unsliced render would reach them. A paused
 render is a staged attempt: nothing reaches the host until its last owner has
 rendered. Urgent work, a newer transition, or a direct `render()` reaching the
 root while it is paused discards it, requeues its transitions, and starts over.
-A sync drain (`flushUniversalSync`, `act`) finishes it without yielding, as does
-the first task after it has been paused for 5 s. A render that discards its
+A drain (`flushUniversalSync`, `act`, or a transported root's
+`flushTransport()`) finishes it without yielding, as does the first task after
+it has been paused for 5 s. On an asynchronous transport (Lynx), the batch
+version is taken when the last slice commits, so a preempted render consumes
+none and the host acknowledges versions in order. A render that discards its
 output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
 A retry of suspended content, a compact list's rows, and compiler leaf rows

@@ -1620,16 +1620,17 @@ Universal renderers (`octane/universal`, used by `@octanejs/three` and
 `@octanejs/lynx`) also render transition and `useDeferredValue` work in a later
 host task, including a suspended transition's retry once its data settles. A
 retry that also reveals a fallback an urgent render committed keeps the
-microtask. A universal transition render in that task yields between
-components, keyed `@for` rows, and branches when its ~5 ms slice expires, and
-commits only once every component has rendered. Urgent work, a newer
-transition, or a direct `root.render()` restarts it; a sync flush, `act()`, or
-the 5 s starvation deadline finishes it without yielding. A retry of suspended
-content, compact list rows, and compiler leaf rows still render whole
-([#3459](https://github.com/octanejs/octane/issues/3459)). A universal root
-inside a DOM boundary, such as Three's `Canvas`, renders that work in its DOM
-owner's next render. A host with no timers can pass `scheduleTask`; without
-it, the root renders that work on its microtask scheduler.
+microtask. A universal transition render in that task yields between components,
+keyed `@for` rows, and branches when its ~5 ms slice expires, and commits only
+once every component has rendered. Urgent work, a newer transition, or a direct
+`root.render()` restarts it; a sync flush, `act()`, a transported root's
+`flushTransport()`, or the 5 s starvation deadline finishes it without yielding.
+A retry of suspended content, compact list rows, and compiler leaf rows still
+render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
+universal root inside a DOM boundary, such as Three's `Canvas`, renders that
+work in its DOM owner's next render. A host with no timers can pass
+`scheduleTask`; without it, the root renders that work on its microtask
+scheduler.
 
 Ready query and asynchronous `derived$` publications coalesce native component
 rendering in the same host-task queue. Source subscriptions, graph effects, and
