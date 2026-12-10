@@ -1835,6 +1835,14 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			if (error.code !== 'MODULE_NOT_FOUND') throw error;
 		}
 	}
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-data-consumer.mjs'),
+		path.join(consumerDirectory, 'packed-data-consumer.mjs'),
+	);
+	execFileSync(process.execPath, ['packed-data-consumer.mjs'], {
+		cwd: consumerDirectory,
+		timeout: 30_000,
+	});
 	const commonjsSurface = JSON.parse(
 		execFileSync(process.execPath, ['require.cjs'], {
 			cwd: consumerDirectory,

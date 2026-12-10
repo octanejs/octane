@@ -106,8 +106,8 @@ describe('published package export contract', () => {
 		expect(publishedRequireEntries(manifest.publishConfig.exports)).toEqual([
 			['.', './dist/cjs/index.cjs'],
 			['./server', './dist/cjs/server/index.cjs'],
-			['./data', './dist/cjs/data/index.cjs'],
-			['./data/server', './dist/cjs/data/server.cjs'],
+			['./data/octane', './dist/cjs/data/octane.cjs'],
+			['./data/octane/server', './dist/cjs/data/octane.server.cjs'],
 			['./signals', './dist/cjs/signals/index.cjs'],
 			['./signals/core', './dist/cjs/signals/core.cjs'],
 			['./signals/renderer', './dist/cjs/signals/renderer.cjs'],
