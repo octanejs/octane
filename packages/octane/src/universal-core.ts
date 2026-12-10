@@ -9719,6 +9719,9 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private unmountPromise: Promise<void> | null = null;
 	private asyncWork: Promise<void> = Promise.resolve();
 	private asyncWorkError: unknown = NO_PENDING_PASSIVE_ERROR;
+	// flushTransport() calls under way: the transition render they drain finishes
+	// without yielding.
+	private transportDrains = 0;
 	private nextId = 1;
 	private nextLogicalRangeId = -1;
 	nextUniversalId = 1;
@@ -10078,34 +10081,39 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	async flushTransport(): Promise<void> {
-		while (true) {
-			const unmount = this.unmountPromise;
-			if (unmount !== null) {
-				try {
-					await unmount;
-				} catch {
-					// The direct unmountAsync() caller owns teardown completion errors.
-					// A pre-ACK rejection may have resumed scheduler/replay work that this
-					// flush must still drain.
+		this.transportDrains++;
+		try {
+			while (true) {
+				const unmount = this.unmountPromise;
+				if (unmount !== null) {
+					try {
+						await unmount;
+					} catch {
+						// The direct unmountAsync() caller owns teardown completion errors.
+						// A pre-ACK rejection may have resumed scheduler/replay work that this
+						// flush must still drain.
+					}
+				}
+				this.flushQueuedTransportWork();
+				const pending = this.asyncWork;
+				await pending;
+				if (this.unmountPromise !== null || (this.unmounting && !this.unmounted)) continue;
+				if (
+					pending === this.asyncWork &&
+					(this.unmounted ||
+						(!this.scheduled &&
+							(this.bridge !== null || this.queuedReplay === null || !this.queuedReplay.active)))
+				) {
+					break;
 				}
 			}
-			this.flushQueuedTransportWork();
-			const pending = this.asyncWork;
-			await pending;
-			if (this.unmountPromise !== null || (this.unmounting && !this.unmounted)) continue;
-			if (
-				pending === this.asyncWork &&
-				(this.unmounted ||
-					(!this.scheduled &&
-						(this.bridge !== null || this.queuedReplay === null || !this.queuedReplay.active)))
-			) {
-				break;
+			if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
+				const error = this.asyncWorkError;
+				this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
+				throw error;
 			}
-		}
-		if (this.asyncWorkError !== NO_PENDING_PASSIVE_ERROR) {
-			const error = this.asyncWorkError;
-			this.asyncWorkError = NO_PENDING_PASSIVE_ERROR;
-			throw error;
+		} finally {
+			this.transportDrains--;
 		}
 	}
 
@@ -10710,9 +10718,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				if (this.unmounted) return;
 				const input = this.scheduledRenderInput();
 				if (input === null) return;
-				let attempt: UniversalPreparedAttempt;
+				let attempt: UniversalPreparedAttempt | UniversalPausedRender;
 				try {
-					attempt = this.__prepareScheduled(input[0], input[1]);
+					// Transition work in the root's task may yield to the host between
+					// owners; a flushTransport() drain renders it to completion.
+					attempt = this.__prepareScheduled(
+						input[0],
+						input[1],
+						this.transportDrains === 0 && this.waitsForTask(),
+					);
 				} catch (error) {
 					// Scheduled work has no direct caller to observe the throw ??without
 					// a handler it surfaces through flushTransport()'s async-work error.

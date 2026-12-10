@@ -131,8 +131,10 @@ The package now contains:
   generation, and universal-root provenance, while stale, detached,
   cross-root, text, and native-list targets reject before mutation;
 - real universal `startTransition()`/`useTransition()` pending publication,
-  `useDeferredValue()` preview/final commits, and conservative owner-local
-  `memo()` bailouts that invalidate for local updates and observed context;
+  time-sliced transition renders that reach the main thread as one batch after
+  their last slice, `useDeferredValue()` preview/final commits, and conservative
+  owner-local `memo()` bailouts that invalidate for local updates and observed
+  context;
 - source-level compatible HMR wrappers that retain component identity and
   background state when renderer and owner topology remain compatible, plus
   disposal-time invalidation for compiler-owned thread-function sites;
