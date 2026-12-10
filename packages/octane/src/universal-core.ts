@@ -3447,8 +3447,17 @@ interface UniversalPausedRender {
 	readonly nodes: BlueprintNode[];
 	// Continuations left to run, as a LIFO stack.
 	readonly work: (() => void)[];
+	// When this render, or the discarded render it restarts, started.
 	readonly started: number;
 	displacedReplay: SuspendedMemoReplay | null;
+}
+
+// A paused render that urgent work, a newer transition or a direct render
+// discarded. The restart that carries any of its transitions keeps its start,
+// so preemption cannot postpone the 5 s expiration forever.
+interface UniversalRestartedRender {
+	readonly started: number;
+	readonly transitionBatches: ReadonlySet<UniversalTransitionBatch>;
 }
 
 // The render context a continuation was queued in, restored when it runs.
@@ -9746,6 +9755,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	pending: UniversalRootPendingTransaction | null = null;
 	private suspended: UniversalSuspendedAttemptImpl | null = null;
 	private paused: UniversalPausedRender | null = null;
+	private restarted: UniversalRestartedRender | null = null;
 	urgentBoundarySuspension: UniversalSuspendedAttemptImpl | null = null;
 	private awaitingReplay: SuspendedMemoReplay | null = null;
 	private queuedReplay: SuspendedMemoReplay | null = null;
@@ -11872,11 +11882,22 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			templatePatches: null,
 			dirtyEpoch: this.attemptDirtyEpoch,
 		};
-		const started = slice && transitionRender ? hostNow() : -1;
+		const now = slice && transitionRender ? hostNow() : -1;
+		const started = now < 0 ? -1 : this.sliceStart(transitionBatches, now);
+		// This render takes every scheduled transition: a later one starts afresh.
+		if (transitionRender) this.restarted = null;
 		const sliced: UniversalSlice | null =
 			started < 0
 				? null
-				: { unwound: [], deadline: started + UNIVERSAL_SLICE_BUDGET_MS, units: 0, yielded: false };
+				: {
+						unwound: [],
+						deadline:
+							now - started < UNIVERSAL_SLICE_EXPIRATION_MS
+								? now + UNIVERSAL_SLICE_BUDGET_MS
+								: Infinity,
+						units: 0,
+						yielded: false,
+					};
 		const nodes = this.materializeAttempt(attempt, component, props, sliced, () =>
 			executeOwner(owner, () => {
 				const value = component(props, componentContext(this.renderer));
@@ -12000,8 +12021,23 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		return paused;
 	}
 
-	// Inside a sync drain, or once paused for 5 s, a render finishes without
-	// yielding, as the DOM runtime's transitions do.
+	// When a sliced render of `transitionBatches` counts its 5 s from: the start
+	// of the discarded render it restarts, if it carries any of its transitions.
+	private sliceStart(
+		transitionBatches: ReadonlySet<UniversalTransitionBatch>,
+		now: number,
+	): number {
+		const restarted = this.restarted;
+		if (restarted !== null) {
+			for (const batch of transitionBatches) {
+				if (restarted.transitionBatches.has(batch)) return restarted.started;
+			}
+		}
+		return now;
+	}
+
+	// Inside a sync drain, or 5 s after it first started (restarts included), a
+	// render finishes without yielding, as the DOM runtime's transitions do.
 	private resumePausedRender(
 		paused: UniversalPausedRender,
 		slice: boolean,
@@ -12044,6 +12080,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const paused = this.paused;
 		if (paused === null) return;
 		this.paused = null;
+		this.restarted = {
+			started: paused.started,
+			transitionBatches: paused.attempt.transitionBatches,
+		};
 		this.discardDraftOwners(paused.attempt.owners);
 		this.requeueTransitionBatches(paused.attempt.transitionBatches);
 		const replay = paused.displacedReplay;
