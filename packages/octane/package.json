@@ -374,17 +374,35 @@
       },
       "./data/octane": {
         "types": "./dist/data/octane.d.ts",
-        "node": "./dist/node/data/octane.js",
+        "node": {
+          "import": "./dist/node/data/octane.js",
+          "require": "./dist/cjs/data/octane.cjs",
+          "default": "./dist/node/data/octane.js"
+        },
+        "import": "./dist/data/octane.js",
+        "require": "./dist/cjs/data/octane.cjs",
         "default": "./dist/data/octane.js"
       },
       "./data/octane/server": {
         "types": "./dist/data/octane.server.d.ts",
-        "node": "./dist/node/data/octane.server.js",
+        "node": {
+          "import": "./dist/node/data/octane.server.js",
+          "require": "./dist/cjs/data/octane.server.cjs",
+          "default": "./dist/node/data/octane.server.js"
+        },
+        "import": "./dist/data/octane.server.js",
+        "require": "./dist/cjs/data/octane.server.cjs",
         "default": "./dist/data/octane.server.js"
       },
       "./data/react": {
         "types": "./dist/data/react.d.ts",
-        "node": "./dist/node/data/react.js",
+        "node": {
+          "import": "./dist/node/data/react.js",
+          "require": "./dist/cjs/data/react.cjs",
+          "default": "./dist/node/data/react.js"
+        },
+        "import": "./dist/data/react.js",
+        "require": "./dist/cjs/data/react.cjs",
         "default": "./dist/data/react.js"
       },
       "./data/manifest": {
