@@ -88,6 +88,14 @@ const SORTS = new Set(['sort', 'toSorted']);
 // its test runs a regex `exec`, or when it reads its collection's characters.
 const TEXT_SOURCES = new Set(['split', 'matchAll']);
 const COPIES = new Set(['slice', 'reverse', 'toReversed']);
+// Nodes that pass their `expression` through unchanged at runtime.
+const WRAPPERS = new Set([
+	'TSAsExpression',
+	'TSNonNullExpression',
+	'TSSatisfiesExpression',
+	'TSTypeAssertion',
+	'ChainExpression',
+]);
 const CHARACTER_READS = new Set(['charCodeAt', 'codePointAt', 'charAt']);
 const BYTES =
 	/^(Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|Float32|Float64|BigInt64|BigUint64)Array$|^(ArrayBuffer|DataView|ImageData)$|^getImageData$/;
@@ -347,19 +355,23 @@ function analyzeModule(file, source) {
 		});
 		return found;
 	};
-	const pathOf = (node) =>
-		node.type === 'Identifier'
+	const unwrap = (node) => (WRAPPERS.has(node?.type) ? unwrap(node.expression) : node);
+	const pathOf = (wrapped) => {
+		const node = unwrap(wrapped);
+		return node.type === 'Identifier'
 			? node.name
 			: propertyName(node) !== null && pathOf(node.object) !== null
 				? `${pathOf(node.object)}.${propertyName(node)}`
 				: null;
+	};
 
 	/**
 	 * Whether `node` evaluates to a `split` or `matchAll` result, or to a copy
 	 * of or pass over one, directly or through a name `scope` declares once and
 	 * never reassigns. Either branch of a conditional counts.
 	 */
-	function isText(node, scope, seen = new Set()) {
+	function isText(wrapped, scope, seen = new Set()) {
+		const node = unwrap(wrapped);
 		if (node?.type === 'Identifier' && !seen.has(node.name)) {
 			seen.add(node.name);
 			const inits = [];
