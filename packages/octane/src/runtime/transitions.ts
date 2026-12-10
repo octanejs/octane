@@ -1853,7 +1853,9 @@ export function resumePausedTransitions(
 				const suspended = tx.holders !== null;
 				discardSliceTasks(SLICE_UNWIND, 0, suspended);
 				discardSliceTasks(paused.work, 0, suspended);
-				if (suspended) dropTransitionRender(tx);
+				// Through the driver, as drainQueue drops, so the holders' retry can
+				// release what they hold (ensureTransitionSuspense).
+				if (suspended) TRANSITION_ROOT_DRIVER!.drop(tx);
 				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				if (tx.aborted && owner.transaction === tx) owner.transaction = null;
