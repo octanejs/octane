@@ -37,8 +37,8 @@ already follows the rule.
   than once; follow [Reuse stable member reads](#reuse-stable-member-reads).
 - **DOM:** read geometry before writing, never in the render walk, and never
   interleaved with writes in a loop. Insert built subtrees once. Keep events
-  native and delegated. Write from resize callbacks only through
-  `createResizeObserver`.
+  native and delegated. Handle resize entries during native delivery and avoid
+  resizing the observed target.
 - **Scheduling:** a microtask, `await` of a settled value, or
   `requestAnimationFrame` is not a yield. Do not add a render or commit per
   microtask hop. Coalesce first, then yield by posting a task through an existing

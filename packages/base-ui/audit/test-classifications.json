@@ -19,7 +19,7 @@
     {
       "path": "packages/base-ui/tests/browser/resize-observer/resize-observer.test.ts",
       "disposition": "octane-only-framework-contract",
-      "reason": "Exercises convergent Octane callback-driven Drawer layout and native ResizeObserver error-free delivery; this is not counted as React parity."
+      "reason": "Checks that Drawer publishes its measured height during native resize delivery."
     },
     {
       "path": "packages/base-ui/tests/browser/select-align/select-align.test.ts",
