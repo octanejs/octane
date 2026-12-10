@@ -1733,9 +1733,9 @@ export function Total(props: { rows: number[] }) @{
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside
   the block. Named exports only (no `export default`). Inside the block you may import
-  `octane/worker` and ordinary JavaScript or TypeScript modules, but not Octane's
-  renderer or server entries and not CSS or stylesheets. Module blocks are not supported
-  on Lynx.
+  `octane/worker` and ordinary JavaScript or TypeScript modules, but no other Octane
+  entry (`octane`, `octane/server`, `octane/data`, and the rest; `import type` is fine)
+  and no CSS or stylesheets. Module blocks are not supported on Lynx.
 - **Structured clone and `transfer()`.** Arguments and results cross threads via
   structured clone. Wrap an argument the page passes, or a result the worker returns, in
   `transfer(value, buffers)` from `octane/worker` to move `ArrayBuffer`s and other
