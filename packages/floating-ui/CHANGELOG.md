@@ -1,5 +1,29 @@
 # @octanejs/floating-ui
 
+## 0.1.87
+
+### Patch Changes
+
+- 4162a6a: Remove `createResizeObserver` from `octane` and `octane/server`. Base UI and Floating UI now handle resizes during native delivery, before paint.
+
+  Replace `createResizeObserver(callback)` with `new ResizeObserver(callback)` and `createResizeObserver(callback, Ctor)` with `new Ctor(callback)`. Callbacks no longer coalesce entries across deliveries or wait for a separate task. Avoid changing the size of the observed target from its callback to prevent resize feedback loops.
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+
 ## 0.1.86
 
 ### Patch Changes
