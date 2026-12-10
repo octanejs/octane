@@ -4,7 +4,9 @@
  * coarse browser timers still give usable means.
  */
 import { spawn } from './client.js';
-import { csv, rows, sortRows, summarize } from './data.js';
+import { csv, rows } from './data.js';
+import { pixels } from './shapes.js';
+import * as work from './work.js';
 
 const median = (values) => {
 	const sorted = [...values].sort((a, b) => a - b);
@@ -167,40 +169,96 @@ async function calls({ rounds = 7 } = {}) {
 	return out;
 }
 
-/** CPU-bound work inline (blocking the page) against the same call in the worker. */
-async function cpu({ rounds = 5 } = {}) {
+/**
+ * Break-even (#3479): each work shape × input × result size, inline against a
+ * worker call. `blockedMs` is the longest page task during the call, the time
+ * the page cannot respond; `pageMs` is all the page's time sending and
+ * receiving. Inline, the page is blocked for all of `inlineMs`. The CSV rows
+ * (`summarize`, `sortRows`) reproduce the CPU table in worker-modules-plan.md.
+ */
+async function breakEven({ rounds = 5 } = {}) {
 	const client = spawn();
 	await client.ready;
-	const out = [];
+	const cases = [];
+	const add = (shape, input, result, size, fn, args, transfer = false) =>
+		cases.push({ shape, input, result, size, fn, args, transfer });
 	for (const size of [1_000, 10_000, 100_000]) {
+		const data = rows(size);
 		const text = csv(size);
-		for (const [name, fn] of [
-			['summarize', summarize],
-			['sortRows', sortRows],
-		]) {
-			const inline = [];
-			const worker = [];
-			const workerLongest = [];
-			for (let round = -1; round < rounds; round++) {
-				let started = performance.now();
-				fn(text);
-				const inlineMs = performance.now() - started;
-				started = performance.now();
-				await client.call(name, [text]);
-				const workerMs = performance.now() - started;
-				const longest = await longestTask(() => client.call(name, [text]));
-				if (round < 0) continue;
-				inline.push(inlineMs);
-				worker.push(workerMs);
-				workerLongest.push(longest);
-			}
-			out.push({
-				case: `${name} ${size.toLocaleString('en')} rows`,
-				inlineMs: round3(median(inline)),
-				workerMs: round3(median(worker)),
-				workerLongestPageTaskMs: round3(median(workerLongest)),
-			});
+		add('1 pass', 'objects', 'small', size, 'totalPublished', [data]);
+		add('1 pass', 'objects', 'large', size, 'labelPublished', [data]);
+		add('sort', 'objects', 'small', size, 'topByAuthor', [data]);
+		add('sort', 'objects', 'large', size, 'sortByAuthor', [data]);
+		add('1 pass', 'string', 'small', size, 'countMatches', [text, 'Hopper']);
+		add('parse + 1 pass', 'string', 'small', size, 'summarize', [text]);
+		add('parse + sort', 'string', 'large', size, 'sortRows', [text]);
+	}
+	for (const size of [1_000, 3_000, 10_000]) {
+		const data = rows(size);
+		const selected = data.filter((row) => row.id % 4 === 0).map((row) => row.id);
+		add('n²', 'objects', 'small', size, 'countSelected', [data, selected]);
+		add('n²', 'objects', 'large', size, 'withSameAuthor', [data]);
+	}
+	for (const side of [256, 512, 1024]) {
+		const buffer = pixels(side, side);
+		add('1 pass', 'bytes, copied', 'small', side * side, 'histogram', [buffer]);
+		add(
+			'9 reads/byte',
+			'bytes, moved',
+			'large, moved',
+			side * side,
+			'blur',
+			[buffer, side, side],
+			true,
+		);
+	}
+
+	const out = [];
+	for (const item of cases) {
+		// A moved buffer is used up, so each call gets its own copy, made untimed.
+		const prepare = () =>
+			item.transfer ? [item.args[0].slice(0), ...item.args.slice(1)] : item.args;
+		const call = (args) =>
+			client.call(
+				item.fn,
+				args,
+				item.transfer ? { transfer: [args[0]], transferResult: true } : {},
+			);
+		const inline = [];
+		const worker = [];
+		const blocked = [];
+		const page = [];
+		for (let round = -1; round < rounds; round++) {
+			let started = performance.now();
+			work[item.fn](...item.args);
+			const inlineMs = performance.now() - started;
+			let args = prepare();
+			client.cost.send = client.cost.receive = 0;
+			started = performance.now();
+			await call(args);
+			const workerMs = performance.now() - started;
+			const pageMs = client.cost.send + client.cost.receive;
+			args = prepare();
+			const longest = await longestTask(() => call(args));
+			if (round < 0) continue;
+			inline.push(inlineMs);
+			worker.push(workerMs);
+			blocked.push(longest);
+			page.push(pageMs);
 		}
+		const inlineMs = median(inline);
+		const blockedMs = median(blocked);
+		out.push({
+			shape: item.shape,
+			input: item.input,
+			result: item.result,
+			size: item.size,
+			inlineMs: round3(inlineMs),
+			workerMs: round3(median(worker)),
+			blockedMs: round3(blockedMs),
+			pageMs: round3(median(page)),
+			savedMs: round3(inlineMs - blockedMs),
+		});
 	}
 	client.terminate();
 	return out;
@@ -315,4 +373,4 @@ async function abort({ busyMs = 1_000, abortAfterMs = 50 } = {}) {
 	return out;
 }
 
-globalThis.bench = { availability, calls, cpu, startup, memory, abort };
+globalThis.bench = { availability, calls, startup, memory, abort, breakEven };

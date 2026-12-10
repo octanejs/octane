@@ -242,7 +242,7 @@ export const DrawerPopup = function DrawerPopup(
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(measureHeight);
+		const resizeObserver = new ResizeObserver(measureHeight);
 
 		resizeObserver.observe(popupElement);
 		return () => {

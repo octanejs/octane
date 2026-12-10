@@ -1146,7 +1146,7 @@ If you're looking up a name in the [package inventory](https://github.com/octane
 | --- | --- | --- |
 | State | `useState`, `useReducer`, `useLinkedState`, `useInitialValue` | Covered here |
 | Effects and refs | `useEffect`, `useLayoutEffect`, `useEffectEvent`, `useRef`, `useLazyRef`, `useSyncExternalStore`, `useLayoutSnapshot`, `useTrackedLayoutSnapshot` | Covered here |
-| Layout phases | `readLayout`, `writeLayout`, `flushLayoutSync`, `getPhase`, `createResizeObserver` | [Core APIs](https://octanejs.dev/docs/core-apis#layout-phases) |
+| Layout phases | `readLayout`, `writeLayout`, `flushLayoutSync`, `getPhase` | [Core APIs](https://octanejs.dev/docs/core-apis#layout-phases) |
 | Memoization | `useMemo`, `useCallback`, `memo` | Covered here |
 | Context | `createContext`, `use`, `useContext` | Covered here |
 | Async UI | `use`, `Suspense`, `ErrorBoundary`, `lazy` | Covered here |

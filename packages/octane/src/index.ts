@@ -1,5 +1,4 @@
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
-export { createResizeObserver } from './resize-observer.js';
 // Read and write phases for layout work. Kept apart from the reconciling
 // runtime so an app that never queues layout work does not ship the queue.
 export { RenderingPhase, readLayout, writeLayout, flushLayoutSync } from './layout-phases.js';

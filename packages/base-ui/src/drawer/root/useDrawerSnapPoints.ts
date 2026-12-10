@@ -108,7 +108,7 @@ export function useDrawerSnapPoints() {
 			return undefined;
 		}
 
-		const resizeObserver = React.createResizeObserver(measureViewportHeight);
+		const resizeObserver = new ResizeObserver(measureViewportHeight);
 		resizeObserver.observe(viewportElement);
 		return () => {
 			resizeObserver.disconnect();

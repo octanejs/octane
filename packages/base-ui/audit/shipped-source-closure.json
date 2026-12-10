@@ -1595,7 +1595,7 @@
     {
       "path": "src/drawer/popup/DrawerPopup.tsrx",
       "origin": "adapted",
-      "sha256": "0f0a6fa01fb95ce1393e13c06b1b2a36fb3ee2ef928fdfc5a434251e50b265a5",
+      "sha256": "02856b942e1b32c0dc8835f144c521f1b382f6cc3edefead03c41e7ad68dec2d",
       "packageName": "@base-ui/react"
     },
     {
@@ -1643,7 +1643,7 @@
     {
       "path": "src/drawer/root/useDrawerSnapPoints.ts",
       "origin": "adapted",
-      "sha256": "c1523848726ea1cc985ca3c3922dcff106695d39c62d2ea3f060d6f55bc50f9d",
+      "sha256": "4cab6bd0545e81751242840a03064579ace6a83663f577ada676ab06eb0d393a",
       "packageName": "@base-ui/react"
     },
     {
@@ -3413,7 +3413,7 @@
     {
       "path": "src/scroll-area/content/ScrollAreaContent.tsrx",
       "origin": "adapted",
-      "sha256": "c5d794ea09e9cf0be1c93d9d73bbde9c41183e3e3eff6cddef946fc82b61bb5e",
+      "sha256": "97439294e1144aa460dcb9f86afd7d1c172ae74231b0f6773a0673733495460a",
       "packageName": "@base-ui/react"
     },
     {
@@ -3503,7 +3503,7 @@
     {
       "path": "src/scroll-area/viewport/ScrollAreaViewport.tsrx",
       "origin": "adapted",
-      "sha256": "f52ed7324bf9d99699e38b4e1352453f05f287c98523bec20a2a8144239d4826",
+      "sha256": "c1c9ff81588f3425d89f4e47338b0599ec1c226368499616cc43b548288c1d74",
       "packageName": "@base-ui/react"
     },
     {
@@ -3761,7 +3761,7 @@
     {
       "path": "src/slider/thumb/SliderThumb.tsrx",
       "origin": "adapted",
-      "sha256": "3bc7baaa0d45464ca90fad39e0d2456aaa73f94638f3dc455988e51827226602",
+      "sha256": "df67136e7f74f3a727aa7bb7360f6aec90693ae18fdc2bec8736834bc4c5935c",
       "packageName": "@base-ui/react"
     },
     {
@@ -3905,7 +3905,7 @@
     {
       "path": "src/tabs/list/TabsList.tsrx",
       "origin": "adapted",
-      "sha256": "e3d4712d54c6b6d0274f41801d457b34373792b1bfb7d2b28c47d76bb3082a47",
+      "sha256": "230083fd65bfb42513218a07f5177f0aa3fdbe937a83fbb50ab6a92da16dbae0",
       "packageName": "@base-ui/react"
     },
     {
@@ -3977,7 +3977,7 @@
     {
       "path": "src/toast/content/ToastContent.tsrx",
       "origin": "adapted",
-      "sha256": "9e689bf2c7a663bce35595453d184287f185cf15da4347f0868880e898064d1a",
+      "sha256": "e0db337d9a88bbb5c13b9591fe099283ca40ad28a465d731a569d75594f507cd",
       "packageName": "@base-ui/react"
     },
     {
