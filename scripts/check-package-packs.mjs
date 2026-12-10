@@ -1,4 +1,3 @@
-import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { createOctaneSourcePlugin } from './packed-source-compiler.mjs';
@@ -1754,44 +1753,6 @@ function validatePackedTsrxConsumer(tempRoot, archives, packedFiles, packedManif
 	);
 }
 
-async function validatePackedCommonjsData(consumerRequire) {
-	const { createDataStore, read } = consumerRequire('octane/data');
-	const { DataProvider, useRead } = consumerRequire('octane/data/octane/server');
-	const { createElement, renderToReadableStream } = consumerRequire('octane/server');
-
-	// Prefetch would hide a binding that consults a different copy of the store registry.
-	const message = read({
-		name: 'message',
-		output: { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } },
-		fresh: Infinity,
-	});
-	let calls = 0;
-	const store = createDataStore({
-		transport: async () => {
-			calls++;
-			return { ok: true, value: 'packed message' };
-		},
-	});
-	try {
-		const handle = store.read(message);
-		const page = createElement(
-			DataProvider,
-			{ store },
-			createElement(() => useRead(handle)),
-		);
-		const stream = await renderToReadableStream(page, { signal: AbortSignal.timeout(10_000) });
-		assert.match(await new Response(stream).text(), /packed message/);
-		assert.equal(calls, 1);
-	} finally {
-		await store.retire();
-	}
-
-	// Resolve the other bindings without loading the optional React peer.
-	for (const entry of ['octane/data/octane', 'octane/data/react']) {
-		assert.match(consumerRequire.resolve(entry), /\.cjs$/);
-	}
-}
-
 async function validatePackedJavascriptConsumer(tempRoot, archives) {
 	const consumerDirectory = path.join(tempRoot, 'external-javascript-consumer');
 	if (isWithinDirectory(REPO_ROOT, consumerDirectory)) {
@@ -1874,7 +1835,14 @@ async function validatePackedJavascriptConsumer(tempRoot, archives) {
 			if (error.code !== 'MODULE_NOT_FOUND') throw error;
 		}
 	}
-	await validatePackedCommonjsData(consumerRequire);
+	cpSync(
+		path.join(REPO_ROOT, 'scripts/fixtures/packed-data-consumer.mjs'),
+		path.join(consumerDirectory, 'packed-data-consumer.mjs'),
+	);
+	execFileSync(process.execPath, ['packed-data-consumer.mjs'], {
+		cwd: consumerDirectory,
+		timeout: 30_000,
+	});
 	const commonjsSurface = JSON.parse(
 		execFileSync(process.execPath, ['require.cjs'], {
 			cwd: consumerDirectory,
