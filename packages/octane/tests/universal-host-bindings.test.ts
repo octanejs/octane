@@ -875,3 +875,383 @@ describe('universal host bindings', () => {
 		expect(backing.listenerCount).toBe(0);
 	});
 });
+
+describe('universal in-process host mutations and mutableBatches', () => {
+	const textPlan = universalPlan('object', {
+		kind: 'host',
+		type: 'box',
+		bindings: [['label', 0]],
+		children: [
+			{
+				kind: 'host',
+				type: '#text',
+				bindings: [['value', 1]],
+			},
+		],
+	});
+
+	const setObjectNodeProps = (
+		driver: ReturnType<typeof createObjectDriver>,
+		container: ReturnType<typeof createObjectContainer>,
+		id: number,
+		nextProps: Record<string, unknown>,
+	) => {
+		const node = driver.getPublicInstance(container, id) as {
+			props: Record<string, unknown>;
+		} | null;
+		if (node) node.props = nextProps;
+	};
+
+	it('commits bound text and prop updates directly via driver.mutations and calls resetAfterCommit once', () => {
+		const scope = createScope({ scopeKey: 'host-mutations-direct' });
+		const label$ = scope.signal$('label', 'initial');
+		const count$ = scope.signal$('count', 1);
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let prepareBatchCalls = 0;
+		let resetCalls = 0;
+		let noopReturn = false;
+		const textMutations: Array<{ id: number; value: string; cached: boolean }> = [];
+		const propMutations: Array<{
+			id: number;
+			type: string;
+			name: string;
+			value: unknown;
+			cached: boolean;
+		}> = [];
+
+		const driver = {
+			...baseDriver,
+			capabilities: { ...baseDriver.capabilities, text: 'host' as const },
+			prepareBatch(
+				target: typeof container,
+				batch: (typeof container.commits)[number],
+				context: Parameters<typeof baseDriver.prepareBatch>[2],
+			) {
+				prepareBatchCalls++;
+				return baseDriver.prepareBatch(target, batch, context);
+			},
+			mutations: {
+				commitTextUpdate(id: number, value: string, record: { hostState: unknown }) {
+					const cached = record.hostState !== undefined;
+					if (!cached) record.hostState = { handle: `text:${id}` };
+					textMutations.push({ id, value, cached });
+					const node = baseDriver.getPublicInstance(container, id);
+					if (node) setObjectNodeProps(baseDriver, container, id, { ...node.props, value });
+					return noopReturn ? (2 as const) : (1 as const);
+				},
+				commitPropUpdate(
+					id: number,
+					type: string,
+					name: string,
+					value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+					record: { hostState: unknown },
+				) {
+					const cached = record.hostState !== undefined;
+					if (!cached) record.hostState = { handle: `prop:${id}` };
+					propMutations.push({ id, type, name, value, cached });
+					setObjectNodeProps(baseDriver, container, id, { ...nextProps });
+					return noopReturn ? (2 as const) : (1 as const);
+				},
+				resetAfterCommit() {
+					resetCalls++;
+				},
+			},
+		};
+
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () =>
+			universalValue(textPlan, [
+				universalHostBinding(label$, (v) => v),
+				universalHostBinding(count$, (v) => `count:${v}`),
+			]),
+		);
+
+		try {
+			root.render(Scene, undefined);
+			expect(prepareBatchCalls).toBe(1);
+			expect(resetCalls).toBe(0);
+
+			flushUniversalSync(() => {
+				label$.set('updated');
+				count$.set(2);
+			});
+			expect(prepareBatchCalls).toBe(1);
+			expect(resetCalls).toBe(1);
+			expect(textMutations).toEqual([
+				{ id: container.children[0].children[0].id, value: 'count:2', cached: false },
+			]);
+			expect(propMutations).toEqual([
+				{
+					id: container.children[0].id,
+					type: 'box',
+					name: 'label',
+					value: 'updated',
+					cached: false,
+				},
+			]);
+			expect(container.children[0].props.label).toBe('updated');
+			expect(container.children[0].children[0].props.value).toBe('count:2');
+
+			// Status 2 (no-op) skips resetAfterCommit while preserving record.hostState.
+			noopReturn = true;
+			flushUniversalSync(() => {
+				label$.set('noop-update');
+				count$.set(3);
+			});
+			expect(prepareBatchCalls).toBe(1);
+			expect(resetCalls).toBe(1);
+			expect(textMutations[1].cached).toBe(true);
+			expect(propMutations[1].cached).toBe(true);
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
+	it('falls back to prepareBatch for unhandled props (status 0) while preserving mixed direct mutations', () => {
+		const scope = createScope({ scopeKey: 'host-mutations-fallback' });
+		const direct$ = scope.signal$('direct', 'a');
+		const batch$ = scope.signal$('batch', 1);
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let prepareBatchCalls = 0;
+		let resetCalls = 0;
+
+		const driver = {
+			...baseDriver,
+			prepareBatch(
+				target: typeof container,
+				batch: (typeof container.commits)[number],
+				context: Parameters<typeof baseDriver.prepareBatch>[2],
+			) {
+				prepareBatchCalls++;
+				return baseDriver.prepareBatch(target, batch, context);
+			},
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					name: string,
+					_value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					if (name === 'label') {
+						setObjectNodeProps(baseDriver, container, id, { ...nextProps });
+						return 1 as const;
+					}
+					return 0 as const;
+				},
+				resetAfterCommit() {
+					resetCalls++;
+				},
+			},
+		};
+
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => [
+			universalValue(rowPlan, [0, universalHostBinding(direct$, (v) => v)]),
+			universalValue(rowPlan, [universalHostBinding(batch$, (v) => v), 'fallback']),
+		]);
+
+		try {
+			root.render(Scene, undefined);
+			expect(prepareBatchCalls).toBe(1);
+
+			flushUniversalSync(() => {
+				direct$.set('b');
+				batch$.set(2);
+			});
+			expect(prepareBatchCalls).toBe(2);
+			expect(resetCalls).toBe(1);
+			expect(container.children[0].props).toEqual({ active: 0, label: 'b' });
+			expect(container.children[1].props).toEqual({ active: 2, label: 'fallback' });
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
+	it('handles direct mutations safely after a parent re-render replaces frozen record.props', () => {
+		const scope = createScope({ scopeKey: 'host-mutations-rerender' });
+		const label$ = scope.signal$('label', 'v1');
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		let resetCalls = 0;
+
+		const driver = {
+			...baseDriver,
+			mutations: {
+				commitTextUpdate: () => 0 as const,
+				commitPropUpdate(
+					id: number,
+					_type: string,
+					_name: string,
+					_value: unknown,
+					nextProps: Readonly<Record<string, unknown>>,
+				) {
+					setObjectNodeProps(baseDriver, container, id, { ...nextProps });
+					return 1 as const;
+				},
+				resetAfterCommit() {
+					resetCalls++;
+				},
+			},
+		};
+
+		let setActive!: (value: number) => void;
+		const root = createUniversalRoot(container, driver);
+		const Scene = defineUniversalComponent('object', () => {
+			const [active, updateActive] = useState(0, 'active');
+			setActive = updateActive;
+			return universalValue(rowPlan, [active, universalHostBinding(label$, (v) => v)]);
+		});
+
+		try {
+			root.render(Scene, undefined);
+			flushUniversalSync(() => label$.set('v2'));
+			expect(container.children[0].props).toEqual({ active: 0, label: 'v2' });
+
+			// Parent re-render replaces record.props with a fresh frozen object.
+			flushUniversalSync(() => setActive(1));
+			expect(Object.isFrozen(container.children[0].props)).toBe(true);
+			expect(container.children[0].props).toEqual({ active: 1, label: 'v2' });
+
+			// Next direct mutation copy-on-writes cleanly instead of mutating frozen props.
+			flushUniversalSync(() => label$.set('v3'));
+			expect(resetCalls).toBe(2);
+			expect(container.children[0].props).toEqual({ active: 1, label: 'v3' });
+		} finally {
+			root.unmount();
+			scope.dispose();
+		}
+	});
+
+	it('skips freezing transient batches when capabilities.mutableBatches is enabled without a transport', () => {
+		const source = createSource(0);
+		const container = createObjectContainer();
+		const baseDriver = createObjectDriver();
+		const observedFrozen: boolean[] = [];
+
+		const mutableDriver = {
+			...baseDriver,
+			capabilities: { ...baseDriver.capabilities, mutableBatches: true },
+			prepareBatch(
+				target: typeof container,
+				batch: (typeof container.commits)[number],
+				context: Parameters<typeof baseDriver.prepareBatch>[2],
+			) {
+				observedFrozen.push(Object.isFrozen(batch) || Object.isFrozen(batch.commands));
+				return baseDriver.prepareBatch(target, batch, context);
+			},
+		};
+
+		const root = createUniversalRoot(container, mutableDriver);
+		const Scene = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [universalHostBinding(source, (v) => v), 'mutable']),
+		);
+
+		try {
+			root.render(Scene, undefined);
+			flushUniversalSync(() => source.set(1));
+			expect(observedFrozen).toEqual([false, false]);
+		} finally {
+			root.unmount();
+		}
+
+		// With a transport attached, batches remain frozen even if mutableBatches is true.
+		const transportContainer = createObjectContainer();
+		const transportFrozen: boolean[] = [];
+		let setActive!: (value: number) => void;
+		const StatefulScene = defineUniversalComponent('object', () => {
+			const [active, updateActive] = useState(0, 'active');
+			setActive = updateActive;
+			return universalValue(rowPlan, [active, 'transported']);
+		});
+		const transportRoot = createUniversalRoot(
+			transportContainer,
+			{
+				...baseDriver,
+				capabilities: { ...baseDriver.capabilities, mutableBatches: true },
+			},
+			{
+				transport: {
+					prepareBatch(_target, batch, prepare) {
+						transportFrozen.push(Object.isFrozen(batch) && Object.isFrozen(batch.commands));
+						return prepare(batch);
+					},
+				},
+			},
+		);
+		try {
+			transportRoot.render(StatefulScene, undefined);
+			flushUniversalSync(() => setActive(1));
+			expect(transportFrozen).toEqual([true, true]);
+		} finally {
+			transportRoot.unmount();
+		}
+	});
+
+	it('ignores driver.mutations when a prop codec or update classifier is attached', () => {
+		const source = createSource(0);
+		const baseDriver = createObjectDriver();
+		const Scene = defineUniversalComponent('object', () =>
+			universalValue(rowPlan, [universalHostBinding(source, (v) => v), 'guarded']),
+		);
+
+		for (const mode of ['codec', 'updates'] as const) {
+			const container = createObjectContainer();
+			let mutationCalls = 0;
+			let batchCalls = 0;
+			const driver = {
+				...baseDriver,
+				...(mode === 'codec'
+					? {
+							props: {
+								encode: ({ value }: { value: unknown }) => ({ kind: 'value' as const, value }),
+							},
+						}
+					: {}),
+				...(mode === 'updates'
+					? {
+							updates: {
+								classify: () => 'update' as const,
+							},
+						}
+					: {}),
+				prepareBatch(
+					target: typeof container,
+					batch: (typeof container.commits)[number],
+					context: Parameters<typeof baseDriver.prepareBatch>[2],
+				) {
+					batchCalls++;
+					return baseDriver.prepareBatch(target, batch, context);
+				},
+				mutations: {
+					commitTextUpdate() {
+						mutationCalls++;
+						return 1 as const;
+					},
+					commitPropUpdate() {
+						mutationCalls++;
+						return 1 as const;
+					},
+					resetAfterCommit() {
+						mutationCalls++;
+					},
+				},
+			};
+			const root = createUniversalRoot(container, driver);
+			try {
+				root.render(Scene, undefined);
+				flushUniversalSync(() => source.set(source.get() + 1));
+				expect(mutationCalls).toBe(0);
+				expect(batchCalls).toBe(2);
+			} finally {
+				root.unmount();
+			}
+		}
+	});
+});
