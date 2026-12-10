@@ -26,30 +26,64 @@ A Strong module makes two promises about rendering:
 - **Rendering is pure.** The same inputs produce the same output. Rendering does not
   update state, write signals, schedule work, or read a clock or random source.
 
-The compiler reports each violation it can prove as an `OCTANE_STRONG_*` compile error.
-It also checks effects: a synchronous state update in effect setup, a request whose late
-result can overwrite a newer one, and a listener or timer that cleanup never releases.
+The compiler reports each violation it can prove as an `OCTANE_STRONG_*` compile error
+(or a hint for non-fatal suggestions such as reading state right after its setter or a
+forced layout read after a DOM write). It checks:
+
+- **Render snapshots, signals, and local state.** Render cannot update state, write a
+  signal (`.set()` on a `$`-named handle), mutate props or state snapshots, read
+  `ref.current`, read ambient browser globals or reassigned module variables, or call
+  clocks or random sources — including inside synchronous callbacks such as array
+  methods, `Array.from`, and `replace`/`replaceAll` with a regular expression pattern.
+  Writes inside `derived$` are rejected at compile time
+  ([`OCTANE_STRONG_DERIVED_WRITE`](#octane-strong-derived-write)), and reassigning a
+  component-local `let` or `var` after render (in an event handler, effect, ref
+  callback, timer, or after `await`) is rejected
+  ([`OCTANE_STRONG_LOCAL_REASSIGNMENT`](#octane-strong-local-reassignment)).
+- **Effects, layout, and `flushSync`.** Strong rejects synchronous state updates in
+  effect setup or callback refs (including callbacks that only defer setup, such as
+  `startTransition`, `queueMicrotask`, `setTimeout`, `requestAnimationFrame`, and
+  `requestIdleCallback`), uncancelled async effect fetches, leaked platform resources,
+  DOM writes inside `useLayoutSnapshot` or `useTrackedLayoutSnapshot`, and
+  `event.currentTarget` reads deferred past handler return. `flushSync` is allowed in
+  event handlers, intervals, external subscriptions, and pending promise callbacks, and
+  rejected during render, effect setup or cleanup, and callback refs.
+- **Templates and component safety.** In `.tsrx`, lists use keyed `@for` with a stable
+  item ID and no static `id` rendered in every row
+  ([`OCTANE_STRONG_FOR_STATIC_ID`](#octane-strong-for-static-id)), conditional JSX in
+  template children uses `@if` instead of `{cond && <X />}`
+  ([`OCTANE_STRONG_LOGICAL_JSX`](#octane-strong-logical-jsx)), child render errors use
+  `@try`/`@catch` or `<ErrorBoundary>` instead of JS `try`/`catch`
+  ([`OCTANE_STRONG_TRY_JSX`](#octane-strong-try-jsx)), nested component declarations
+  during render are rejected
+  ([`OCTANE_STRONG_NESTED_COMPONENT`](#octane-strong-nested-component)), and hooks must
+  be imported from the matching renderer (`octane` vs `react`/`react-dom`,
+  [`OCTANE_STRONG_WRONG_RENDERER_HOOK`](#octane-strong-wrong-renderer-hook)).
+
 The [diagnostic reference](#diagnostic-reference) lists every code with its replacement.
 
 A signal write is a state update. Strong reports `.set()` on a
 [signal](/docs/signals) handle wherever it reports a state setter call: during render,
-synchronously in effect setup or a callback ref, and inside an updater function. It
-recognizes a handle by the `$` at the end of its name, as in `count$.set(next)`. A
-module function that writes a signal, such as an action that event handlers call, stays
-valid unless a component or hook calls it while rendering. Compute values that follow
-other signals with `derived$`.
+synchronously in effect setup or a callback ref, inside an updater function, and inside
+`derived$`. It recognizes a handle by the `$` at the end of its name, as in
+`count$.set(next)`. A module function that writes a signal, such as an action that event
+handlers call, stays valid unless a component or hook calls it while rendering. Compute
+values that follow other signals with `derived$`, and load keyed data with `query$`.
 
 In return, the compiler caches eligible calculations and callbacks from their inferred
 inputs. Write ordinary declarations in Strong modules. When you need to control a
 calculation or callback's dependencies, use `useMemo` or `useCallback`. Each uses an
 explicit list as written, infers an omitted or `undefined` list, and recomputes or
-refreshes the callback on every render for `null`. A memo factory must still obey
-render-purity and snapshot rules. Creating a callback does not execute its body;
-calling it during render remains subject to those rules.
+refreshes the callback on every render for `null`. An explicit `useMemo` dependency
+array that omits a captured reactive value reports
+[`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`](#octane-strong-explicit-dependencies). A memo
+factory must still obey render-purity and snapshot rules. Creating a callback does not
+execute its body; calling it during render remains subject to those rules.
 
-Effects and imperative handles infer their dependency arrays, so omit them. An explicit
-array that differs from the inferred inputs, or that the compiler cannot prove equivalent,
-is an error; an equivalent array is a hint (`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`).
+Effects, imperative handles, and `useTrackedLayoutSnapshot` infer their dependency
+arrays, so omit them. An explicit array that differs from the inferred inputs, or that
+the compiler cannot prove equivalent, is an error; an equivalent array is a hint
+(`OCTANE_STRONG_EXPLICIT_DEPENDENCIES`).
 
 Code outside render works as before. Event handlers update state, effects synchronize
 external systems and release what they acquire in cleanup, and refs hold DOM nodes,
@@ -71,20 +105,22 @@ for the supported resources and proof limits.
 Strong is off by default. Compatibility mode also supports arbitrary explicit
 effect dependency arrays, so an app can opt in one module at a time. The
 setting applies to the application's own modules: installed dependencies keep their own
-mode unless their source opts in.
+mode unless their source opts in with `"use strong"` or a package manifest declaration
+(see [Strong dependencies](#strong-dependencies)).
 
 `"use strong"` is also an author assertion. Production client builds memoize every
 user-authored render operation on the assumption that it is pure, including calls the
-compiler cannot inspect. The analysis is bounded: it follows local aliases, helpers, and
-known callbacks, and it assumes an unknown call is pure rather than giving up. Do not
-hide a ref read, state getter, mutable module variable, live store, clock, or randomness
-behind a function. Keep that code in a compatibility module, or pass a snapshot into the
-Strong component.
+compiler cannot inspect. The analysis is bounded: it follows local aliases, helpers,
+known callbacks, and modules that only re-export or alias built-in hooks (such as an
+SSR `useLayoutEffect` guard), and it assumes an unknown call is pure rather than giving
+up. Do not hide a ref read, state getter, mutable module variable, live store, clock, or
+randomness behind a function. Keep that code in a compatibility module, or pass a
+snapshot into the Strong component.
 
 [Differences from React](/docs/differences-from-react#strong-mode) describes the
 memoization contract in detail. The replacements on this page use hooks from
-[Core APIs](/docs/core-apis), including `useLinkedState`, `useLazyRef`, and
-`useLayoutSnapshot`.
+[Core APIs](/docs/core-apis), including `useInitialValue`, `useLinkedState`,
+`useLazyRef`, `useLayoutSnapshot`, and `useTrackedLayoutSnapshot`.
 
 <h2 id="enable-strong-mode">Enable Strong mode</h2>
 
@@ -134,7 +170,9 @@ config file where you can.
 Type checking selects Strong JSX types for Strong `.tsrx` modules automatically, so
 `dangerouslySetInnerHTML` needs a value from `trustHTML`. Host prop types imported from
 `octane`, such as `ComponentProps<'span'>`, follow them too, so a wrapper that spreads its
-props onto a host passes that requirement on to its callers.
+props onto a host passes that requirement on to its callers. A `.ts` module that declares
+host props for Strong components can import those narrowed types from the type-only
+`octane/strong` entry.
 
 <h2 id="adopt-strong-mode">Adopt it in an existing app</h2>
 
@@ -145,10 +183,11 @@ Move an existing app over in steps:
    run. The report shows which React idioms the app relies on and which modules are
    already clean.
 2. **Apply the mechanical rewrites.** `octane analyze --strong-preview --fix` applies the
-   edits the compiler can make on its own, such as converting React's lazy ref
-   initialization to `useLazyRef`. Without
-   `--strong-preview`, `--fix` only rewrites modules that are already Strong. Add
-   `--dry-run` to list the fixes without writing them.
+   edits the compiler can make on its own: converting React's lazy ref initialization to
+   `useLazyRef`, setter-less `useState` to `useInitialValue`, scalar every-commit
+   `useLayoutEffect` measurements to `useLayoutSnapshot`, and safe `{cond && <X />}`
+   template children to `@if`. Without `--strong-preview`, `--fix` only rewrites modules
+   that are already Strong. Add `--dry-run` to list the fixes without writing them.
 3. **Opt modules in.** Add `"use strong"` to one module at a time, starting with the ones
    the preview reports clean. Convert a `.tsx` or `.jsx` module to `.tsrx` first; the
    preview reports `OCTANE_STRONG_TSX_MODULE` for it. Fix each finding with the
@@ -164,14 +203,66 @@ Move an existing app over in steps:
    It only removes names, so a new exception is a reviewed edit to the file.
 5. **Switch the app on.** When every application module is Strong, and so none is
    `.tsx` or `.jsx`, set `compiler: { strong: true }` in `octane.config.ts`. New modules are then Strong
-   without the directive. Dependencies and separate workspace packages keep their own
-   mode, so opt their modules in with the directive.
+   without the directive. Use `octane analyze --strong-dependencies` and
+   `compiler.strongDependencies` to control which packages a Strong app may import.
 
 Coding agents can follow the same steps. The Octane MCP server, registered with
 [`octane mcp add`](/docs/cli#mcp), has an `octane_strong_explain` tool that returns a
 code's entry and a `migrate-to-strong` skill that walks through this workflow. Tools can
 call `collectDiagnostics(source, filename, { strong: true })` from `octane/compiler` to
 get every diagnostic for one module.
+
+<h2 id="strong-dependencies">Strong dependencies</h2>
+
+`compiler.strong` covers only the application's own modules. Installed, linked, and
+workspace packages keep their own mode, so a Strong application can still render
+components from another Octane package that Strong never checked.
+
+Run `octane analyze --strong-dependencies` to inspect what your Strong modules reach. It
+walks imports into other Octane packages — following re-exports and package-internal
+Strong modules — and lists every non-Strong Octane module and every `octane/react`
+(`ReactCompat`) boundary they reach. Plain JavaScript packages that Octane does not
+compile are excluded. The command is a report and never fails the run.
+
+A library declares its own Strong modules in `package.json` under `octane.strong`:
+
+```json
+{
+	"octane": {
+		"strong": ["src"]
+	}
+}
+```
+
+`"strong": true` compiles every Octane module in the package in Strong mode; a path list
+such as `["src"]` covers only those paths so a package can keep tests or a compatibility
+entry outside Strong mode. Because the consuming application compiles the library's
+authored source, a false claim fails the consumer's build at the offending line rather
+than trusting metadata. A Strong-declared module may not import `octane/react`, and its
+imports must stay closed over Strong modules.
+
+To enforce Strong dependencies in your application, enable `compiler.strongDependencies`
+alongside `compiler.strong: true` in `octane.config.ts`:
+
+```ts
+// octane.config.ts
+export default {
+	compiler: {
+		strong: true,
+		strongDependencies: {
+			require: true,
+			allow: ['@octanejs/recharts', 'octane/react'],
+		},
+	},
+};
+```
+
+With `require: true`, any import from an application module that reaches a non-Strong
+Octane module or an `octane/react` boundary fails both the build and `octane analyze`
+with [`OCTANE_STRONG_DEPENDENCY`](#octane-strong-dependency), unless its package (or
+`"octane/react"`) is listed in `allow`. When both caller and imported component are
+Strong, eligible binding components can also render as lite callees inside the caller's
+block instead of allocating their own block.
 
 <h2 id="migration-recipes">Migration recipes</h2>
 
@@ -198,7 +289,6 @@ export function Example({ initial }: { initial: string }) @{
 ```
 
 ```tsrx
-'use strong';
 'use strong';
 import { useInitialValue } from 'octane';
 export function Example({ initial }: { initial: string }) @{

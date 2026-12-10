@@ -126,10 +126,12 @@ them.
 
 `--strong-preview` compiles every module as if Strong mode were on and ends with
 a count of what it would reject, by code. Findings in modules that are not Strong
-yet do not fail the run. `--fix` applies the compiler's suggested edits, such as
-React's lazy ref initialization to `useLazyRef`, then reports what remains;
-add `--dry-run` to see the fixes without
-writing them. See [Adopt it in an existing app](/docs/strong-mode#adopt-strong-mode).
+yet do not fail the run. `--fix` applies the compiler's suggested edits — converting
+lazy ref initialization to `useLazyRef`, setter-less `useState` to `useInitialValue`,
+scalar every-commit `useLayoutEffect` measurements to `useLayoutSnapshot`, and safe
+`{cond && <X />}` template children to `@if` — then reports what remains; add
+`--dry-run` to see the fixes without writing them. See
+[Adopt it in an existing app](/docs/strong-mode#adopt-strong-mode).
 
 `--strong-baseline init` records every module that compiles without Strong mode
 in `octane-strong-baseline.json`. While that file exists, every run fails on a
@@ -137,6 +139,13 @@ module that is neither Strong nor listed, such as one whose `"use strong"` was
 deleted, and on a listed name that is now Strong or gone. `--strong-baseline
 update` removes those names and never adds one, so a new exception is always a
 reviewed edit to the file.
+
+`--strong-dependencies` walks imports from your Strong modules into other Octane
+packages and lists every non-Strong Octane module and `octane/react` boundary they
+reach without failing the run. Once `compiler.strongDependencies.require` is enabled
+in `octane.config.ts`, plain `octane analyze` reports those imports as
+`OCTANE_STRONG_DEPENDENCY` errors. See
+[Strong dependencies](/docs/strong-mode#strong-dependencies).
 
 <h2 id="create">octane create</h2>
 

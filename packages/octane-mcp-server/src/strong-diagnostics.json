@@ -604,7 +604,7 @@
       "strong": "const value = useInitialValue(() => initial);",
       "codes": ["OCTANE_STRONG_READ_ONLY_STATE"],
       "before": "\"use strong\";\nimport { useState } from 'octane';\nexport function Example({ initial }: { initial: string }) @{\n  const [value] = useState(() => initial);\n  <p>{value as string}</p>\n}",
-      "after": "\"use strong\";\n\"use strong\";\nimport { useInitialValue } from 'octane';\nexport function Example({ initial }: { initial: string }) @{\n  const value = useInitialValue(() => initial);\n  <p>{value as string}</p>\n}",
+      "after": "\"use strong\";\nimport { useInitialValue } from 'octane';\nexport function Example({ initial }: { initial: string }) @{\n  const value = useInitialValue(() => initial);\n  <p>{value as string}</p>\n}",
       "note": "The factory captures the initial value for this mount. Use a derived value when it should follow later inputs."
     },
     {

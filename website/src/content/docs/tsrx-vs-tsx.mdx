@@ -34,7 +34,10 @@ text inputs use native `onInput` for every edit, for example. In both dialects,
 
 Choose **TSRX** for new Octane code when lists and branches are a large part of the
 output. It keeps rendered control flow in the template and gives the compiler an
-explicit path to optimize it.
+explicit path to optimize it. `.tsrx` also unlocks co-located
+[`module server`](/docs/core-apis#server-functions) and
+[`module worker`](/docs/core-apis#worker-modules) blocks for server RPC and Web Worker
+execution in the same file.
 
 Scoped `<style>` blocks belong to both dialects: a block styles the template scope it
 sits in, and an assigned block (`const theme = <style>…</style>`) is a theme with a

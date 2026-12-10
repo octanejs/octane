@@ -180,6 +180,23 @@ The Vite-specific `octane.vite.optimizeDeps.exclude` metadata is similarly narro
 it only when an identity-sensitive dependency must stay outside Vite’s dependency
 optimizer. See [Build tools](/docs/build-tools#vite) for that escape hatch.
 
+If your library is written for [Strong mode](/docs/strong-mode#strong-dependencies),
+declare it with `octane.strong` so Strong applications that set
+`compiler.strongDependencies.require` can import it without an allow-list entry:
+
+```json
+{
+	"octane": {
+		"strong": ["src"]
+	}
+}
+```
+
+Use `true` to cover every Octane module in the package, or a path list such as `["src"]`
+to leave tests or compatibility entries outside Strong mode. Consuming applications
+compile the declared paths under Strong mode, and declared Strong modules must stay
+closed over Strong imports and avoid `octane/react`.
+
 <h2 id="verify-the-package">Verify what users receive</h2>
 
 Inspect the release tarball before publishing:
