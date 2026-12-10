@@ -1559,10 +1559,10 @@ export function octane(options = {}) {
 			const optimizeDepsExclusions = [
 				...new Set([...sourceDependencies, ...discovery.viteOptimizeDepsExclusions]),
 			].sort();
-			const isolation = options.crossOriginIsolation ? { headers: CROSS_ORIGIN_ISOLATION } : {};
+			// Preview gets the headers in configResolved: setting `preview.headers` here
+			// would stop `vite preview` inheriting the rest of `server.headers`.
 			return {
-				server: isolation,
-				preview: isolation,
+				server: options.crossOriginIsolation ? { headers: CROSS_ORIGIN_ISOLATION } : {},
 				// The runtime uses this reserved constant to make normal builds erase
 				// profiling branches completely. Keep it defined in both modes so Vite's
 				// production optimizer never has to preserve a runtime feature check.
@@ -1708,6 +1708,24 @@ export function octane(options = {}) {
 			// Re-check the final merged value so a later plugin cannot silently win the
 			// reserved definition and desynchronize compiler metadata from the runtime.
 			assertProfilingDefineAvailable(config.define, profileEnabled);
+			if (options.crossOriginIsolation) {
+				// `vite preview` sends `preview.headers`, or `server.headers` when no config
+				// sets them. Add the isolation headers to whichever set it resolved, so an
+				// app's or a later plugin's `preview.headers` keep them too. Node matches
+				// header names in any case, and the last one set wins, so drop the two
+				// names in every case first. Read the names with `for...in`, as Vite
+				// does when it sends them, so an inherited header is kept too.
+				const isolated = new Set(
+					Object.keys(CROSS_ORIGIN_ISOLATION).map((name) => name.toLowerCase()),
+				);
+				const inherited = config.preview.headers ?? {};
+				/** @type {Record<string, any>} */
+				const headers = {};
+				for (const name in inherited) {
+					if (!isolated.has(name.toLowerCase())) headers[name] = inherited[name];
+				}
+				config.preview.headers = { ...headers, ...CROSS_ORIGIN_ISOLATION };
+			}
 			if (realRoot(nodePath.resolve(config.root)) !== realRoot(projectRoot))
 				resetCompiler(config.root);
 			if (hmrEnabled === undefined) hmrEnabled = config.command === 'serve';
