@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+	Activity,
 	Fragment,
 	createElement,
 	createRoot,
 	flushSync,
 	lazy,
 	startTransition,
+	use,
 	useState,
 } from 'octane';
 import { act } from './_helpers';
@@ -188,5 +190,65 @@ describe('a de-opt host upgrade over committed DOM', () => {
 		await act(() => app.set({ on: false, items: ['a', 'b'] }));
 		expect(app.container.innerHTML).toBe(html);
 		expect(nodes(app.container)).toEqual(before);
+	});
+
+	// A hidden Activity keeps what a suspended render finished, so the upgrade's
+	// discarded attempt must leave its committed rows for the retry to adopt.
+	it('adopts its committed rows again after a time-sliced upgrade suspends', async () => {
+		const requests = new Map<string, { promise: Promise<string>; resolve: () => void }>();
+		const load = (v: string) => {
+			let request = requests.get(v);
+			if (request === undefined) {
+				let resolve!: () => void;
+				const promise = new Promise<string>((done) => (resolve = () => done(`v${v}`)));
+				request = { promise, resolve };
+				requests.set(v, request);
+			}
+			return request.promise;
+		};
+		function Row(props: { v: string }) {
+			// Longer than a transition slice's 5 ms budget, so the rows after this
+			// one render in later slices.
+			if (props.v === 'a') {
+				const end = performance.now() + 6;
+				while (performance.now() < end) {
+					// deliberate CPU work
+				}
+			}
+			return createElement('span', null, use(load(props.v)));
+		}
+		const Rows: Shape = ({ on, items }) =>
+			createElement(
+				Activity,
+				{ mode: 'hidden' },
+				createElement(
+					'ul',
+					null,
+					items.map((v) =>
+						createElement(
+							'li',
+							{ key: v, 'data-testid': `li-${v}` },
+							createElement('input', { 'data-testid': `keep-${v}` }),
+							on && createElement(Row, { v }),
+						),
+					),
+				),
+			);
+		const app = mountObserved(Rows, { on: false, items: ['a', 'b', 'c'] });
+		const before = nodes(app.container);
+		await act(async () => {
+			startTransition(() => app.set({ on: true, items: ['a', 'b', 'c'] }));
+		});
+		expect([...requests.keys()]).toEqual(['a', 'b', 'c']);
+
+		await act(async () => {
+			for (const request of requests.values()) request.resolve();
+		});
+		expect([...app.container.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+			'va',
+			'vb',
+			'vc',
+		]);
+		expect(nodes(app.container).filter((node) => node.tagName !== 'SPAN')).toEqual(before);
 	});
 });
