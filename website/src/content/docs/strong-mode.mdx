@@ -16,64 +16,123 @@ with state, effects, Signals, and Data.
 
 <h2 id="what-strong-mode-checks">What Strong mode checks</h2>
 
-In a Strong file, rendering is pure. Given the same props, state, and context, a
-component produces the same output and leaves everything outside itself alone.
+Strong mode keeps rendering pure and catches common state, ref, effect, and template
+mistakes at compile time:
 
-The compiler fails the build if render updates state, mutates props or state, reads or
-writes `ref.current`, reads browser globals like `window`, or calls `Date.now()` or
-`Math.random()`. Synchronous callbacks called during render are checked too, including
-array methods, `Array.from`, and RegExp `replace` or `replaceAll`.
+- **Pure rendering.** Rejects state updates, signal `.set()` calls, prop or state
+  mutations, `ref.current` reads and writes, browser globals like `window`, and
+  `Date.now()` / `Math.random()` during render (including synchronous callbacks like
+  array methods and RegExp `replace`).
+- **Cleaner effects and refs.** Rejects synchronous state updates in effect setup or
+  callback refs, uncancelled async fetches, leaked listeners, timers, or observers,
+  `event.currentTarget` reads after `await`, and DOM writes inside `useLayoutSnapshot`
+  or `useTrackedLayoutSnapshot`. `flushSync` works in event handlers, timers, and
+  subscriptions, and is rejected during render or commit.
+- **Safe signals and local state.** Rejects signal, state, or DOM writes inside
+  `derived$`, and rejects reassigning component-local `let` or `var` bindings after
+  render (use `useState` / `useSignal$` or `useRef` instead).
+- **Fast-path `.tsrx` templates.** Requires keyed `@for` with stable keys and `useId()`
+  instead of `.map()` JSX or static row `id`s, `@if` instead of `{cond && <X />}`,
+  `@try`/`@catch` instead of JS `try`/`catch` around JSX, module-level components, and
+  hooks imported from the matching renderer (`octane`, not `react`).
+- **Automatic caching and inferred dependencies.** Caches eligible `const` calculations
+  and callbacks automatically. Omit dependency arrays on effects, `useImperativeHandle`,
+  and `useTrackedLayoutSnapshot`; `useMemo` and `useCallback` still accept manual lists
+  as long as an explicit `useMemo` array includes every reactive value it reads.
 
-[Signal](/docs/signals) writes follow the same rules as state setters. Strong recognizes
-signal handles by their `$` suffix, like `count$.set(next)`, and rejects `.set()` during
-render, synchronously in effects or callback refs, inside updaters, and inside `derived$`.
-Module-level actions that write signals are fine as long as nothing calls them during
-render. Reassigning a component-local `let` or `var` after render is also an error. Use
-`useState` or `useSignal$` for values read during render, and `useRef` for values read
-only by events or effects.
-
-Code outside render still works as usual. Event handlers update state, refs hold DOM
-nodes and timers, and effects talk to external systems. Strong catches common effect
-bugs: setting state synchronously during setup or in a callback ref (even when deferred
-with `setTimeout`, `queueMicrotask`, `startTransition`, or `requestAnimationFrame`),
-leaving a fetch uncancelled, leaking a listener, timer, or observer, reading
-`event.currentTarget` after an `await`, or writing to the DOM inside `useLayoutSnapshot`
-or `useTrackedLayoutSnapshot`. `flushSync` works in event handlers, timers,
-subscriptions, and promise callbacks, and is rejected during render, effects, and
-callback refs.
-
-Effect setup can still read or write `ref.current` and call a state getter without
-subscribing to changes. Reading a reassigned module `let` or `var` in setup is still an
-error. For resource cleanup, Strong follows same-module helpers and `useEffectEvent`
-callbacks. If `start()` attaches a listener and returns its disposer,
-`useLayoutEffect(() => start())` passes, while `useLayoutEffect(() => { start(); })`
-drops the cleanup and fails. Imported helpers are opaque. See the
+Strong is off by default. Production builds assume render calls in a Strong file are
+pure (including imported helpers the compiler cannot inspect), so keep live stores,
+clocks, and ref reads in compatibility files or pass snapshots as props. See
+[Differences from React](/docs/differences-from-react#strong-mode) for the memoization
+rules, the
 [resource cleanup reference](https://github.com/octanejs/octane/blob/main/docs/strong-compiler-checks.md#effect-cleanup)
-for the tracked APIs.
+for tracked effect resources, and the [diagnostic reference](#diagnostic-reference)
+below for every code.
 
-In `.tsrx` files, Strong also checks template patterns. Lists use keyed `@for` with a
-stable key instead of `.map()` JSX, and `useId()` instead of a static `id` on every row.
-Conditional JSX in template children uses `@if` instead of `{cond && <X />}`, render
-error handling uses `@try`/`@catch` or `<ErrorBoundary>` instead of JS `try`/`catch`,
-components live at module scope rather than inside render, and hooks come from the
-matching renderer (`octane`, not `react`).
+<h3 id="strong-mode-in-practice">See it in practice</h3>
 
-With pure rendering guaranteed, the compiler caches eligible calculations and callbacks
-from their inputs. Write plain `const` declarations most of the time. If you need manual
-dependency control, `useMemo` and `useCallback` still work (inferred when omitted,
-explicit when passed, every render with `null`), though an explicit `useMemo` array must
-include every reactive value it reads. For effects, `useImperativeHandle`, and
-`useTrackedLayoutSnapshot`, omit the dependency array so the compiler infers it. A
-mismatched array is an error, and an equivalent one is a hint.
+A common React habit is updating one piece of state in a click handler and using
+`useEffect` to coordinate the rest. Here, clicking the button updates `quantity`, and
+an effect recomputes `total` and shows a free-shipping banner:
 
-Strong mode is off by default. Adding `"use strong"` also tells production builds that
-every call during render is pure, even imported functions the compiler cannot inspect.
-Builds and `octane analyze` do follow local helpers, aliases, and same-project modules
-that only re-export or alias built-in hooks. Do not hide a ref read, mutable global,
-clock, or live store behind a helper. Keep that code in a compatibility file, or pass a
-snapshot in as a prop. See [Differences from React](/docs/differences-from-react#strong-mode)
-for the memoization rules, and [Core APIs](/docs/core-apis) for `useInitialValue`,
-`useLinkedState`, `useLazyRef`, `useLayoutSnapshot`, and `useTrackedLayoutSnapshot`.
+```tsrx
+// Before: state coordinated in an effect
+'use strong';
+
+import { useEffect, useState } from 'octane';
+
+export function CartItem({ price }: { price: number }) @{
+	const [quantity, setQuantity] = useState(1);
+	const [total, setTotal] = useState(price);
+	const [notice, setNotice] = useState('');
+
+	useEffect(() => {
+		const nextTotal = quantity * price;
+		setTotal(nextTotal);
+		if (nextTotal >= 50) {
+			setNotice('Free shipping unlocked.');
+		}
+	});
+
+	<section>
+		<p>{'Total: $' + total}</p>
+		<button onClick={() => setQuantity((q) => q + 1)}>Add another</button>
+		@if (notice) {
+			<p>
+				{notice} <button onClick={() => setNotice('')}>Dismiss</button>
+			</p>
+		}
+	</section>
+}
+```
+
+Strong rejects this at compile time with
+[`OCTANE_STRONG_UNLINKED_PROP_STATE`](#octane-strong-unlinked-prop-state) on
+`useState(price)` and
+[`OCTANE_STRONG_EFFECT_STATE_UPDATE`](#octane-strong-effect-state-update) on the
+setters inside `useEffect`. In practice, the effect also causes real bugs: every click
+renders twice with a stale total in between, and if the user dismisses the banner,
+clicking "Add another" pops it straight back up.
+
+Derive `total` during render and coordinate `notice` in the click handler instead:
+
+```tsrx
+// After: derived in render, coordinated in the click handler
+'use strong';
+
+import { useState } from 'octane';
+
+export function CartItem({ price }: { price: number }) @{
+	const [quantity, setQuantity] = useState(1);
+	const [notice, setNotice] = useState('');
+
+	const total = quantity * price;
+
+	function addAnother() {
+		const nextQuantity = quantity + 1;
+		setQuantity(nextQuantity);
+		if (total < 50 && nextQuantity * price >= 50) {
+			setNotice('Free shipping unlocked.');
+		}
+	}
+
+	<section>
+		<p>{'Total: $' + total}</p>
+		<button onClick={addAnother}>Add another</button>
+		@if (notice) {
+			<p>
+				{notice} <button onClick={() => setNotice('')}>Dismiss</button>
+			</p>
+		}
+	</section>
+}
+```
+
+No `useEffect`, one less piece of state, and one render per click instead of two. The
+banner only appears when a click actually crosses $50, so dismissing it stays dismissed.
+The same rules apply across your app at build time, using hooks like `useInitialValue`,
+`useLinkedState`, `useLazyRef`, `useLayoutSnapshot`, and `useTrackedLayoutSnapshot` when
+you need them.
 
 <h2 id="enable-strong-mode">Enable Strong mode</h2>
 
