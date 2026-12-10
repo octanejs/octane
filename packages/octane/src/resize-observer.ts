@@ -22,6 +22,15 @@ function drainCallbacks(): void {
 	}
 }
 
+/**
+ * A notification during an act() scope can post its delivery behind act's
+ * pending checkpoint. act() waits for it, because React would have run that
+ * callback during the notification, inside the same scope.
+ */
+export function hasPendingResizeDelivery(): boolean {
+	return queuedCallbacks !== null;
+}
+
 function enqueue(callback: () => void): void {
 	if (queuedCallbacks !== null) {
 		queuedCallbacks.add(callback);

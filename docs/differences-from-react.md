@@ -1694,6 +1694,9 @@ the observer can be used again. Changing an observed target's box option also
 discards its queued entry. Manage observation through the returned instance's
 methods so deferred cleanup takes effect. Pass a second constructor argument,
 such as `iframe.contentWindow.ResizeObserver`, to use another window's observer.
+An awaited `act()` waits for a delivery that a notification during its scope
+queued, so the callback's updates commit inside that scope, where React would
+have run the native callback.
 
 The global constructor and ordinary microtask batching stay unchanged. Native
 observers in unmodified dependencies still need an adapter. Deferral moves
