@@ -60,6 +60,16 @@ describe('the agent driver', () => {
 			expect(initialTree).toContain('count 0');
 			expect(initialTree).toContain('sources:');
 			expect(initialTree).toContain('main.tsrx:');
+			// The sources follow the ARIA tree as a YAML document of their own, one
+			// quoted entry per element, so a name like "Note: #1" stays one string.
+			const [aria, sourcesDocument] = initialTree.split('\n---\n');
+			expect(aria).toBe(await app.tree({ sources: false }));
+			const [heading, ...sourceLines] = sourcesDocument.split('\n');
+			expect(heading).toBe('sources:');
+			const sourceEntries = sourceLines.map((line) => JSON.parse(line.replace(/^ {2}- /, '')));
+			expect(sourceEntries).toContainEqual(
+				expect.stringMatching(/^<p> \[data-testid="note"\] "Note: #1" -> .*main\.tsrx:\d+ in App /),
+			);
 
 			const sources = await app.sources();
 			expect(
@@ -118,6 +128,14 @@ describe('the agent driver', () => {
 						status: 'ready',
 						value: 6,
 					}),
+					// Nothing has read it since the tap changed the score: the value
+					// from before the change, marked stale.
+					expect.objectContaining({
+						key: 'fixture:tripled',
+						kind: 'derived$',
+						status: 'stale',
+						value: 6,
+					}),
 				]),
 			);
 
@@ -138,15 +156,28 @@ describe('the agent driver', () => {
 		const app = await openApp({ url: `${url}?mismatch=1` });
 		try {
 			const mismatches = await app.hydration();
-			expect(mismatches.length).toBeGreaterThan(0);
-			expect(mismatches[0]).toEqual(
+			// Each root's mismatch names the authored component that rendered it.
+			const structural = mismatches.filter((entry) => entry.kind === 'structural');
+			expect(structural.map((entry) => entry.component).sort()).toEqual([
+				'HydratedArm',
+				'HydratedExported',
+				'HydratedLabel',
+				'HydratedLabel',
+				'HydratedMismatch',
+			]);
+			for (const entry of structural) {
+				expect(entry).toEqual(expect.objectContaining({ expected: '<p>', actual: '<span>' }));
+				expect(entry.source).toContain('main.tsrx');
+			}
+			// A difference hydration keeps is reported once per pass, located by its first line.
+			expect(mismatches.filter((entry) => entry.kind === 'unpatched')).toEqual([
 				expect.objectContaining({
-					kind: 'structural',
-					expected: '<p>',
-					actual: '<span>',
+					component: null,
+					expected: null,
+					actual: expect.stringContaining("static attributes or markup of the server's <p>"),
+					source: expect.stringMatching(/main\.tsrx:\d+:\d+$/),
 				}),
-			);
-			expect(mismatches[0].source).toContain('main.tsrx');
+			]);
 			// Subsequent call without `all` returns only new mismatches.
 			expect(await app.hydration()).toEqual([]);
 			expect((await app.hydration({ all: true })).length).toBe(mismatches.length);

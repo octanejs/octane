@@ -2163,12 +2163,18 @@ export function sourceComponents(scope: unknown): Array<{ name: string; loc: unk
 			(block.kind === 'root' || block.kind === 'dynamic' ? block.body : undefined);
 		if (body !== undefined) {
 			let loc: unknown;
+			let name = 'Unknown';
 			try {
 				loc = (body as any).__oct_src ?? (body as any)[HMR]?.fn.__oct_src;
 			} catch {
 				// A user proxy/getter must not break a devtools lookup.
 			}
-			chain.push({ name: componentName({ body } as Block), loc });
+			try {
+				name = componentName({ body } as Block);
+			} catch {
+				// Nor a throwing displayName getter, which a hydration report reads too.
+			}
+			chain.push({ name, loc });
 		}
 		s = s.parent ?? block.parentBlock ?? null;
 	}

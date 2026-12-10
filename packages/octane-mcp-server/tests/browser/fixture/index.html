@@ -7,6 +7,13 @@
 	<body>
 		<div id="root"></div>
 		<div id="hydrated"><!--3--><span>server</span></div>
+		<div id="hydrated-exported"><!--3--><span>server</span></div>
+		<!-- prettier-ignore -->
+		<div id="hydrated-child"><!--3--><div><!--[--><span>server</span><!--]--></div></div>
+		<div id="hydrated-arm"><!--3--><!--[--><span>server</span><!--]--></div>
+		<div id="hydrated-try"><!--3--><!--[--><!--[--><span>server</span><!--]--><!--]--></div>
+		<!-- prettier-ignore -->
+		<div id="hydrated-attribute"><!--3--><p class="server">same</p></div>
 		<script type="module" src="./main.tsrx"></script>
 	</body>
 </html>

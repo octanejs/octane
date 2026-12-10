@@ -63,6 +63,7 @@ import {
 	inRootHydrationAttempt,
 	acceptHydrationHostEvents,
 	placeRun,
+	sourceComponents,
 } from './engine.js';
 import {
 	type TrackedThenable,
@@ -239,11 +240,12 @@ function describeHydrationNode(node: Node | null): string {
  * Returns the warning it logged.
  */
 function currentHydrationComponentName(): string | null {
-	const body = CURRENT_BLOCK?.body as { displayName?: unknown; name?: unknown } | undefined;
-	if (!body) return null;
-	if (typeof body.displayName === 'string' && body.displayName) return body.displayName;
-	if (typeof body.name === 'string' && body.name) return body.name;
-	return null;
+	// The innermost authored component, as devtools sourceFor() names it: past
+	// control-flow arms and the dev HMR wrapper, and a hookless child that
+	// renders in its parent's block by its own name. An unnamed component, which
+	// it calls 'Unknown', is reported as null.
+	const owner = sourceComponents(CURRENT_SCOPE)[0];
+	return owner === undefined || owner.name === 'Unknown' ? null : owner.name;
 }
 
 function buildStructuralMismatchReport(
@@ -298,16 +300,29 @@ function warnHydrationUnpatched(lines: readonly string[]): void {
 		lines.join('\n  ');
 	const report: DevtoolsHydrationMismatchInput | undefined =
 		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
-			? {
-					kind: 'unpatched',
-					component: currentHydrationComponentName(),
-					expected: null,
-					actual: lines.join('\n'),
-					source: componentSourceLoc(CURRENT_BLOCK?.body) || CURRENT_SCOPE?.locFile || null,
-					message,
-				}
+			? buildUnpatchedReport(lines, message)
 			: undefined;
 	logHydrationMismatch(message, report);
+}
+
+/**
+ * The pass reports its differences once its components have rendered, and they
+ * can come from several components: the report's source is its first located
+ * line's (`file:line:col: ...`).
+ */
+function buildUnpatchedReport(
+	lines: readonly string[],
+	message: string,
+): DevtoolsHydrationMismatchInput {
+	const actual = lines.join('\n');
+	return {
+		kind: 'unpatched',
+		component: null,
+		expected: null,
+		actual,
+		source: /^(.+?:\d+:\d+): /m.exec(actual)?.[1] ?? null,
+		message,
+	};
 }
 
 /**
