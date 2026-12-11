@@ -222,6 +222,14 @@ export const DrawerPopup = function DrawerPopup(
 		onPopupHeightChange(nextHeight);
 	});
 
+	// OCTANE DIVERGENCE[nested-drawer-resize][ordinary:base-ui-nested-drawer-resize]:
+	// while a nested drawer is present and a height is stored, measureHeight keeps that height, so
+	// the popup is not observed. Its size then follows the nested drawer's height, which Octane
+	// commits during that drawer's resize delivery, and the browser reports a resize of this
+	// shallower popup there as an undelivered notification. The effect measures and observes again
+	// once the nested drawer has gone.
+	const keepsStoredHeightWhileNested = hasNestedDrawer && popupHeight > 0;
+
 	React.useLayoutEffect(() => {
 		void nestedDrawerOpen;
 		if (!mounted) {
@@ -242,12 +250,26 @@ export const DrawerPopup = function DrawerPopup(
 			return undefined;
 		}
 
+		if (keepsStoredHeightWhileNested) {
+			return undefined;
+		}
+
 		const resizeObserver = new ResizeObserver(measureHeight);
 
 		resizeObserver.observe(popupElement);
 		return () => {
 			resizeObserver.disconnect();
 		};
+	});
+
+	// OCTANE DIVERGENCE[nested-drawer-resize][ordinary:base-ui-nested-drawer-resize]:
+	// a popup with no stored height usually takes its first height from the nested drawer. Store it
+	// in the commit that applies that height, so the observer above is dropped before the browser
+	// would report the popup's resize as undelivered.
+	React.useLayoutEffect(() => {
+		if (hasNestedDrawer && frontmostHeight > 0 && popupHeightRef.current === 0) {
+			measureHeight();
+		}
 	});
 
 	React.useLayoutEffect(() => {

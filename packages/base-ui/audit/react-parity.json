@@ -169,7 +169,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "6e849545d59228a181ddba366b845df0af5dd55a314ca36c6e58c2cbc0a3c4a6"
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -239,7 +239,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "6e849545d59228a181ddba366b845df0af5dd55a314ca36c6e58c2cbc0a3c4a6"
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -314,7 +314,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "6e849545d59228a181ddba366b845df0af5dd55a314ca36c6e58c2cbc0a3c4a6"
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -404,7 +404,7 @@
         {
           "path": "packages/base-ui/audit/parity-policy.json",
           "role": "support",
-          "sha256": "6e849545d59228a181ddba366b845df0af5dd55a314ca36c6e58c2cbc0a3c4a6"
+          "sha256": "6177d1ac5e5574a02e8e5d1bf450caff526b368b5f516d96b23cea7aba46a0ca"
         },
         {
           "path": "packages/base-ui/scripts/build-react-parity-manifest.mjs",
@@ -814,6 +814,27 @@
           "testName": "renders a label or action part only for renderable content, whatever its render function supplies",
           "fullName": "@octanejs/base-ui — Toast behavior renders a label or action part only for renderable content, whatever its render function supplies",
           "sha256": "09b9116e992ebf642a04fe3be36653135e1a26665146d9dd9aa1a43bf41361cd"
+        }
+      ]
+    },
+    {
+      "id": "nested-drawer-resize",
+      "caseIds": ["ordinary:base-ui-nested-drawer-resize"],
+      "upstreamResult": "A drawer popup observes its own size while a nested drawer is present. `measureHeight` then keeps the stored height, or stores the popup's height once if none is stored yet. Each drawer's viewport is observed whether or not the drawer has snap points. React renders a state update from a ResizeObserver callback in a later task, so a nested drawer's new height reaches the parent popup after the browser's resize delivery has ended.",
+      "octaneResult": "A drawer popup does not observe its size while a nested drawer is present and a height is stored. A popup with no stored height stores its first height in the commit that applies the nested drawer's height, then stops observing. It measures and observes again once the nested drawer has gone. The viewport is observed only when the drawer has snap points. A nested drawer that resizes while open resizes its parent in the same delivery, and the browser reports no undelivered notifications.",
+      "rationale": "Octane commits a state update from a ResizeObserver callback in a microtask inside the browser's resize delivery (octanejs/octane#3492). The nested drawer's measured height then resizes the parent popup, and a viewport sized by that popup, in the same delivery. Both are shallower than the nested drawer, so the browser leaves their observations undelivered and reports `ResizeObserver loop completed with undelivered notifications`.",
+      "classification": "scheduling",
+      "consumerImpact": "None for layout: the parent follows the nested drawer in the same frame and publishes its own height when the nested drawer has gone. A nested drawer whose content resizes while open no longer raises a window error. A drawer with snap points whose viewport follows its popup's size still observes that viewport and can still raise the error; snap points are fractions of the viewport height, so they assume a viewport that does not follow the popup.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review if Octane commits ResizeObserver-driven updates outside the delivery, or upstream changes how a drawer measures itself while a nested drawer is open.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-nested-drawer-resize",
+          "path": "packages/base-ui/tests/browser/resize-observer/resize-observer.test.ts",
+          "testName": "resizes a parent drawer with its nested drawer without undelivered notifications",
+          "fullName": "dev: measured drawer layout resizes a parent drawer with its nested drawer without undelivered notifications",
+          "sha256": "f20de6238ead6332c6763a262e3df779aad394c4af532ff37ad1e364e68db325"
         }
       ]
     }
