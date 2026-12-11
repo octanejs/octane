@@ -4097,9 +4097,13 @@ function finishEffectError(
 	const obsolete = tail !== undefined ? tail.nextDep : effect.deps;
 	if (obsolete !== undefined) unlinkEffectObsolete(effect, obsolete);
 	// An owner it read has retired: like a public subscription, the effect ends silently.
-	if (!(error instanceof ScopeDisposedError)) throw error;
-	effect.run = undefined;
-	stopEffect(effect);
+	if (error instanceof ScopeDisposedError) {
+		effect.run = undefined;
+		stopEffect(effect);
+		return;
+	}
+	if (effect.run === undefined) stopEffect(effect);
+	throw error;
 }
 
 export function executeEffect(effect: EffectNode): void {
@@ -4132,6 +4136,7 @@ export function executeEffect(effect: EffectNode): void {
 	const tail = effect.depsTail as Link | undefined;
 	const obsolete = tail !== undefined ? tail.nextDep : effect.deps;
 	if (obsolete !== undefined) unlinkEffectObsolete(effect, obsolete);
+	if (effect.run === undefined) stopEffect(effect);
 }
 
 /** Stop an effect: it runs its last cleanup and never runs again. */

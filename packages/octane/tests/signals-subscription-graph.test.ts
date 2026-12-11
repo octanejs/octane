@@ -387,3 +387,32 @@ it('preserves cold-state wakeups across plain flag resets and resolves on retire
 	expect(wakeupSettled).toBe(true);
 	releasePending?.();
 });
+
+it('runs returned cleanup and unlinks deps when an effect stops itself during execution', () => {
+	const scope = owner();
+	const count$ = scope.signal$(null, 0);
+	let cleanups = 0;
+	let runs = 0;
+	let stop: (() => void) | undefined;
+	stop = scope.effect(() => {
+		runs++;
+		const v = count$.get();
+		if (v === 1) {
+			stop!();
+			// Read after self-stop must not leave an active link behind.
+			count$.get();
+			return () => {
+				cleanups++;
+			};
+		}
+	});
+	expect(runs).toBe(1);
+	expect(cleanups).toBe(0);
+	count$.set(1);
+	expect(runs).toBe(2);
+	expect(cleanups).toBe(1);
+	// Subsequent writes must not re-run the stopped effect or re-run cleanup.
+	count$.set(2);
+	expect(runs).toBe(2);
+	expect(cleanups).toBe(1);
+});
