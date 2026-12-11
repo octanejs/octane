@@ -1705,6 +1705,89 @@ describe('octane/data owners across builds and crashes', () => {
 		await vi.advanceTimersByTimeAsync(20_000);
 		await vi.waitFor(() => expect(signals[0]!.aborted).toBe(true));
 	});
+
+	/** A synchronous adapter lets the tab act during a reply. */
+	function synchronousTab(owner: DataOwner) {
+		let receive!: (event: { data: unknown }) => void;
+		let deliver!: typeof receive;
+		const port: OwnerPort = {
+			addEventListener: (_, listener) => {
+				receive = listener;
+			},
+			postMessage: (data) => deliver({ data }),
+		};
+		owner.connect(port);
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => {
+					deliver = listener;
+				},
+				postMessage: (data) => receive({ data }),
+			},
+			replicaOptions,
+		);
+		closers.push(() => void store.dispose());
+		return { store, port };
+	}
+
+	it('keeps a pending read alive after a heartbeat reply fails', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const answer = Promise.withResolvers<DataReply>();
+		const owner = createDataOwner({
+			transport: (_, _signal, show) => {
+				show!([]);
+				return answer.promise;
+			},
+		});
+		const { store, port } = synchronousTab(owner);
+		const list = store.read(todos);
+		closers.push(list.subscribe(() => {}));
+		await vi.waitFor(() => expect(list.getSnapshot().preview).toBe(true));
+		vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+			throw new Error('delivery failed');
+		});
+		expect(() => vi.advanceTimersByTime(10_000)).toThrow('delivery failed');
+		await vi.advanceTimersByTimeAsync(60_000);
+		answer.resolve({ ok: true, value: [{ id: 'a', title: 'Reef', done: false }] });
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Reef'));
+	});
+
+	it('stops the heartbeat when the tab freezes during the owner’s reply', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		let current!: AbortSignal;
+		const owner = createDataOwner({
+			transport: createServer().transport,
+			async *listen(_, signal) {
+				current = signal;
+				yield {};
+				await new Promise((resolve) => signal.addEventListener('abort', resolve));
+			},
+		});
+		const { store, port } = synchronousTab(owner);
+		const feed = listen(store, todoChanges);
+		closers.push(feed.subscribe(() => {}));
+		await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('live'));
+		const first = current;
+		const deliver = port.postMessage;
+		vi.spyOn(port, 'postMessage').mockImplementationOnce((data) => {
+			deliver(data);
+			document.dispatchEvent(new Event('freeze'));
+		});
+		// Once the heartbeat stops, the owner drops this silent tab’s feed.
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(first.aborted).toBe(true);
+		} finally {
+			document.dispatchEvent(new Event('resume'));
+		}
+		await vi.waitFor(() => {
+			expect(feed.getSnapshot().status).toBe('live');
+			expect(current.aborted).toBe(false);
+		});
+		const resumed = current;
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(resumed.aborted).toBe(false);
+	});
 });
 
 describe('octane/data in a SharedWorker', () => {
