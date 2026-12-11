@@ -12,6 +12,6 @@
     }
   ],
   "dependencies": [
-    "@octanejs/radix@0.1.87"
+    "@octanejs/radix@0.1.88"
   ]
 }

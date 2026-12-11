@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/nuqs",
-  "version": "0.1.73",
+  "version": "0.1.74",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -42,7 +42,7 @@
     "@standard-schema/spec": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.33.0"
+    "octane": "workspace:^0.34.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",

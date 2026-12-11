@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/swr",
-  "version": "0.0.51",
+  "version": "0.0.52",
   "type": "module",
   "files": [
     "src",
@@ -73,7 +73,7 @@
     "dequal": "^2.0.3"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.33.0"
+    "octane": "workspace:^0.34.0"
   },
   "devDependencies": {
     "@edge-runtime/jest-environment": "^4.0.0",

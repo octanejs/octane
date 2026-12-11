@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/tauri",
-  "version": "0.0.67",
+  "version": "0.0.68",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -41,7 +41,7 @@
   },
   "peerDependencies": {
     "@tauri-apps/api": ">=2.0.0",
-    "octane": "workspace:^0.33.0"
+    "octane": "workspace:^0.34.0"
   },
   "devDependencies": {
     "@tauri-apps/api": "catalog:default",

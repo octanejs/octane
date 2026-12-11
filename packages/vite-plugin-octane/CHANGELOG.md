@@ -1,5 +1,30 @@
 # @octanejs/vite-plugin
 
+## 0.8.2
+
+### Patch Changes
+
+- 6db603b: Pass `crossOriginIsolation` from `octane()` in `@octanejs/vite-plugin` to the compiler plugin, and declare it in the plugin's options type. The module worker guide and the build tools docs describe the option for this plugin, but it reached only `octane/compiler/vite`: with `octane({ crossOriginIsolation: true })` the dev and preview servers sent no `Cross-Origin-Opener-Policy` or `Cross-Origin-Embedder-Policy` header, and TypeScript rejected the option. Both servers now send `same-origin` and `require-corp`.
+
+  In dev, the responses the plugin's own routes and server functions send, error pages included, now carry Vite's `server.headers`, and with them these two. Before, a server-rendered page had none of them, so it was not cross-origin isolated even with the headers set. A route's own headers still replace any configured header of the same name, and a configured `Content-Length`, `Content-Encoding` or `Transfer-Encoding` is left off, since it describes no body the plugin writes.
+- Updated dependencies [ce94c74]
+- Updated dependencies [a24fb47]
+- Updated dependencies [d1bd885]
+- Updated dependencies [e213ea1]
+- Updated dependencies [4162a6a]
+- Updated dependencies [8605165]
+- Updated dependencies [4a4c324]
+- Updated dependencies [d5de206]
+- Updated dependencies [7c5825b]
+- Updated dependencies [91bcccb]
+- Updated dependencies [3df594c]
+- Updated dependencies [c805bf8]
+- Updated dependencies [2a43be9]
+- Updated dependencies [5e161ce]
+- Updated dependencies [49b59fc]
+  - octane@0.34.0
+  - @octanejs/app-core@0.4.2
+
 ## 0.8.1
 
 ### Patch Changes

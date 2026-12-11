@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/wouter",
-  "version": "0.0.40",
+  "version": "0.0.41",
   "license": "Unlicense",
   "type": "module",
   "engines": {
@@ -51,7 +51,7 @@
     "regexparam": "^3.0.0"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.33.0"
+    "octane": "workspace:^0.34.0"
   },
   "devDependencies": {
     "@octanejs/testing-library": "workspace:*",
