@@ -245,6 +245,107 @@ describe('octane/data persistent cache', () => {
 		await after.dispose();
 	});
 
+	it.each(['success', 'failure'])(
+		'waits for live %s on a first refresh of a saved read',
+		async (outcome) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(count, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const reply = Promise.withResolvers<DataReply>();
+			const transport = vi.fn(() => reply.promise);
+			const after = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const contract = { ...count, fresh: Infinity, cancel: true };
+			const handle = after.read(contract);
+			const finished = vi.fn(() => handle.getSnapshot());
+			const refresh = handle.refresh().then(finished);
+			let joined: typeof refresh | undefined;
+			const available = vi.fn(() => handle.getSnapshot());
+			if (outcome === 'success') {
+				void loading(after, handle).then(available);
+				const stop = handle.subscribe(() => {
+					if (handle.getSnapshot().value !== 3) return;
+					stop();
+					joined = after.prefetch(contract, undefined).then(finished);
+				});
+			}
+			await saved();
+			expect(transport).not.toHaveBeenCalled();
+			key.resolve(KEY);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			expect(handle.getSnapshot()).toMatchObject({ value: 3, refreshing: true });
+			expect(finished).not.toHaveBeenCalled();
+			if (outcome === 'success') {
+				expect(available).toHaveReturnedWith(expect.objectContaining({ value: 3 }));
+				reply.resolve({ ok: true, value: 4 });
+				expect(await refresh).toMatchObject({ value: 4, refreshing: false, stale: false });
+				expect(await joined).toMatchObject({ value: 4, refreshing: false });
+			} else {
+				const error = new Error('offline');
+				reply.reject(error);
+				expect(await refresh).toMatchObject({ value: 3, refreshing: false, stale: true, error });
+			}
+			expect(transport).toHaveBeenCalledTimes(1);
+			await after.dispose();
+		},
+	);
+
+	it.each(['retry', 'retire'])(
+		'rejects a first refresh if the reader throws (%s)',
+		async (action) => {
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...unread, keep: 10 };
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(contract, undefined);
+			await before.dispose();
+
+			const remote = server([]);
+			const after = createDataStore({ transport: remote.transport, persist });
+			const handle = after.read(contract);
+			const refresh = handle.refresh();
+			const error = new Error('reader failed');
+			let retirement: Promise<void> | undefined;
+			let failed = false;
+			const observed = vi.fn(() => handle.getSnapshot());
+			const stopOther = handle.subscribe(observed, { fetch: false });
+			const stop = handle.subscribe(
+				() => {
+					if (!handle.getSnapshot().value) return;
+					if (failed) throw new Error('reader failed again');
+					failed = true;
+					if (action === 'retire') {
+						stop();
+						stopOther();
+						vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+						retirement = after.retire();
+					}
+					throw error;
+				},
+				{ fetch: false },
+			);
+			await expect(refresh).rejects.toBe(error);
+			expect(remote.log).toEqual([]);
+			if (action === 'retire') {
+				await retirement;
+				vi.advanceTimersByTime(contract.keep);
+				expect(handle.getSnapshot().status).toBe('pending');
+			} else {
+				expect(observed).toHaveLastReturnedWith(handle.getSnapshot());
+				stop();
+				stopOther();
+				expect(handle.getSnapshot()).toMatchObject({
+					value: books().slice(0, 2),
+					refreshing: false,
+				});
+				await handle.refresh();
+				expect(handle.getSnapshot().value).toEqual([]);
+				await after.dispose();
+			}
+		},
+	);
+
 	it.each(['resume', 'refresh'])(
 		'starts a required live read on %s before storage unlocks',
 		async (action) => {

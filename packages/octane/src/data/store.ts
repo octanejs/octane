@@ -1607,7 +1607,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	}
 
 	function restoreCached(entry: Entry): void {
-		if (entry.paused && !entry.inflight && needsStorage(entry)) void restore(entry, false);
+		if (entry.paused && !entry.inflight && needsStorage(entry)) void restore(entry, 'cache');
 	}
 
 	function subscribePaused(entry: Entry, notify: () => void): () => void {
@@ -1624,18 +1624,39 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		};
 	}
 
-	function restore(entry: Entry, fetch = true): Promise<void> {
+	function restore(entry: Entry, mode: 'cache' | 'fetch' | 'refresh' = 'fetch'): Promise<void> {
 		const attempt = entry.attempt;
 		const disk = restoreValue(entry);
+		let live: Promise<void> | undefined;
 		const done = disk.then(() => {
 			if (retired || entry.inflight !== flight) return;
 			entry.storage = 'checked';
+			if (mode === 'refresh' && entry.hasBase) {
+				// Suspended readers can show this value. New requests join the live refresh.
+				fly(entry, result);
+				try {
+					commitReached([entry]);
+				} catch (error) {
+					if (!retired && entry.inflight === result) {
+						fly(entry, null);
+						idle(entry);
+						try {
+							touch(entry);
+						} catch {
+							// Report the first failure if the same reader also rejects the cleanup.
+						}
+					}
+					throw error;
+				}
+				if (!retired && entry.inflight === result) live = entry.wanted = load(entry, true);
+				return;
+			}
 			const pinned = entry.wanted === done;
 			const dropped = unwanted(entry);
 			fly(entry, null);
 			commitReached([entry]);
 			if (retired || entry.attempt !== attempt) return;
-			if (fetch && !entry.hasBase && !dropped) {
+			if (mode !== 'cache' && !entry.hasBase && !dropped) {
 				const loading = load(entry);
 				// A caller that waited on the restore waits on the load it led to.
 				if (pinned) entry.wanted = loading;
@@ -1644,10 +1665,12 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (hasDemand(entry) && isStale(entry)) void load(entry);
 			else idle(entry);
 		});
-		const flight = fetch ? done : disk;
+		const flight = mode === 'cache' ? disk : done;
+		const result = mode === 'refresh' ? done.then(() => live) : flight;
+		if (mode === 'refresh') entry.wanted = done;
 		fly(entry, flight);
 		touch(entry);
-		return flight;
+		return result;
 	}
 
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
@@ -1911,6 +1934,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 						return (current.wanted = load(current, true));
 					}
 					invalidateEntry(current);
+					if (needsStorage(current) && current.read.restore !== 'concurrent')
+						return restore(current, 'refresh');
 					return (current.wanted = load(current));
 				},
 			},
