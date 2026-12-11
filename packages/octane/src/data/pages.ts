@@ -263,6 +263,18 @@ function createPages(store: DataStore, read: Read<any, any>, chain: Chain, retir
 		if (again) await pages[pages.length - 1]!.handle.refresh();
 		while (!store.retired) {
 			const part = pages[pages.length - 1]!.handle.getSnapshot();
+			if (part.status === 'pending') {
+				// A completed page can still be hidden until the owner confirms the account.
+				const confirmation = internals.get(store)?.confirmation();
+				if (confirmation) {
+					await confirmation;
+					if (store.retired) {
+						staged = null;
+						return;
+					}
+					continue;
+				}
+			}
 			if (!confirmed(part) || part.error !== undefined) {
 				// The list stays as it was, and `loadMore` loads this page again.
 				snapshot = { ...snapshot!, refreshing: false, error: part.error, more: true };

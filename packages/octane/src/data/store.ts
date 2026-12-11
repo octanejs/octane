@@ -305,6 +305,8 @@ export interface StoreInternals {
 	onSettle(notify: (id: string, confirmed: boolean, value: unknown) => void): void;
 	/** Show every read as pending, or show them again. */
 	fence(on: boolean): void;
+	/** While fenced, wait for confirmation or retirement before inspecting a completed read. */
+	confirmation(): Promise<void> | undefined;
 	/** What a suspending reader of one of this store's handles waits on. */
 	loading(handle: ReadHandle<unknown>): Promise<void>;
 	/**
@@ -2614,6 +2616,18 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const live = prefetch(entry.read, entry.input);
 			const startup = entries.get(entry.key)?.startup;
 			return startup?.pending ? startup.promise : live;
+		},
+		confirmation() {
+			if (retired || !fenced) return;
+			const { lifted } = fenced;
+			return new Promise<void>((resolve) => {
+				function done() {
+					retiring.signal.removeEventListener('abort', done);
+					resolve();
+				}
+				retiring.signal.addEventListener('abort', done, { once: true });
+				void lifted.then(done);
+			});
 		},
 		fence(on) {
 			if (on === !!fenced) return;
