@@ -34,6 +34,16 @@ export function markSignalEffectsUsed(): void {
 	SIGNAL_EFFECTS_USED = true;
 }
 
+export let SIGNAL_LEAN_COMPUTED_USED = false;
+export function markSignalLeanComputedUsed(): void {
+	SIGNAL_LEAN_COMPUTED_USED = true;
+}
+
+export let SIGNAL_TRACKING_USED = false;
+export function markSignalTrackingUsed(): void {
+	SIGNAL_TRACKING_USED = true;
+}
+
 export let SIGNAL_LIFECYCLE_USED = false;
 export function markSignalLifecycleUsed(): void {
 	SIGNAL_LIFECYCLE_USED = true;

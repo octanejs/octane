@@ -11,6 +11,8 @@ export const REACTIVE_PENDING = 32;
  * Assignments of a node's whole flags word keep it.
  */
 export const REACTIVE_SLOW = 64;
+/** Octane's own: a ScopedNode has allocated ColdState storage. */
+export const REACTIVE_HAS_COLD = 128;
 /** Octane's own: a keyless derived value (PlainComputed) holds the error its computation threw. */
 export const REACTIVE_FAILED = 256;
 /** Octane's own: an effect waiting in the batch's queue. */
@@ -35,6 +37,7 @@ export const REACTIVE_HAS_PENDING = 1048576;
 /** ScopedNode flag bits preserved across whole-word flag resets. */
 export const REACTIVE_SCOPED_STATIC =
 	REACTIVE_SLOW |
+	REACTIVE_HAS_COLD |
 	REACTIVE_VALUE_ONLY |
 	REACTIVE_SIGNAL |
 	REACTIVE_STORED_STATE |

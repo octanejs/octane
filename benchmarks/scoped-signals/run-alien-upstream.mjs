@@ -33,7 +33,7 @@ for (const lane of LANES) {
 		format: 'esm',
 		platform: 'node',
 		target: 'node22',
-		define: { 'process.env.NODE_ENV': '"production"' },
+		define: { 'process.env.NODE_ENV': '"production"', __OCTANE_PROFILE_ENABLED__: 'false' },
 		logLevel: 'warning',
 	});
 	for (const file of fs.readdirSync(path.join(SOURCE, 'benchs'))) {
