@@ -200,9 +200,9 @@ export default defineDataClient({ transport: serverTransport(data) });
 ```
 
 **The build option.** Set `dataClient` to the path of that module. The plugin
-generates the data worker from it and emits it at `/_octane/data-worker.js`
-across deploys, so tabs opened before and after a deploy use the same worker
-URL. The dev server serves it there too. In Vite, you can set the option on
+generates the data worker from it and emits it at `_octane/data-worker.js`
+under the app's base path across deploys, so tabs opened before and after a
+deploy use the same worker URL. The dev server serves it there too. In Vite, you can set the option on
 the compiler plugin from `octane/compiler/vite` or on `octane()` from
 `@octanejs/vite-plugin`.
 

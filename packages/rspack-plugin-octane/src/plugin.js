@@ -799,7 +799,19 @@ export class OctaneRspackPlugin {
 				{
 					resource: dataManifestPath,
 					enforce: 'post',
-					use: [{ loader: dataManifestPath, options: { root } }],
+					use: [
+						{
+							loader: dataManifestPath,
+							options: {
+								root,
+								// Off the site root, the manifest tells the page where the data worker is served.
+								setDataWorker:
+									Boolean(dataWorker) &&
+									environment === 'client' &&
+									compiler.options.output.publicPath !== '/',
+							},
+						},
+					],
 				},
 			);
 		}
