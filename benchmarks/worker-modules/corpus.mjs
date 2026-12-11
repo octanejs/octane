@@ -203,13 +203,79 @@ const calleeName = (callee) => (callee.type === 'Identifier' ? callee.name : pro
 // A fixed list such as `['a', 'b']`; `[...rows]` is a copy of a collection.
 const isLiteralArray = (node) =>
 	node?.type === 'ArrayExpression' && node.elements.every((item) => item?.type !== 'SpreadElement');
-const isNumber = (node) => node?.type === 'Literal' && typeof node.value === 'number';
+const ARITHMETIC = new Set(['+', '-', '*', '/', '%', '**']);
+// A number literal such as `3` or `-1`.
+const isLiteralNumber = (node) =>
+	(node?.type === 'Literal' && typeof node.value === 'number') ||
+	(node?.type === 'UnaryExpression' && node.operator === '-' && isLiteralNumber(node.argument));
+// A number the source fixes: a literal, or arithmetic on literals such as `24 * 60`.
+const isNumber = (node) =>
+	isLiteralNumber(node) ||
+	(node?.type === 'UnaryExpression' && node.operator === '-' && isNumber(node.argument)) ||
+	(node?.type === 'BinaryExpression' &&
+		ARITHMETIC.has(node.operator) &&
+		isNumber(node.left) &&
+		isNumber(node.right));
+// `i + 2`, `2 + i` or `i - 2`: a step by a number, written out.
+const isStep = (node, name) =>
+	node?.type === 'BinaryExpression' &&
+	(((node.operator === '+' || node.operator === '-') &&
+		node.left.name === name &&
+		isNumber(node.right)) ||
+		(node.operator === '+' && isNumber(node.left) && node.right.name === name));
 
-/** A loop whose trip count the source fixes, such as `for (let d = -1; d <= 1; d++)`. */
+/** Every write to `name` under a `for` loop's `init` or `update`, however deep. */
+function writesOf(node, name) {
+	const writes = [];
+	if (node) {
+		walk(node, (child) => {
+			const target =
+				child.type === 'VariableDeclarator'
+					? child.id
+					: child.type === 'AssignmentExpression'
+						? child.left
+						: child.type === 'UpdateExpression'
+							? child.argument
+							: null;
+			if (target?.type === 'Identifier' && target.name === name) writes.push(child);
+		});
+	}
+	return writes;
+}
+
+/**
+ * A loop whose trip count the source fixes, such as `for (let d = -1; d <= 1; d++)`:
+ * the counter starts at a number, stops at a literal and steps by a number.
+ * `for (let i = rows.length - 1; i >= 0; i--)` stops at a literal but runs once per row.
+ */
 function isConstantLoop(node) {
 	if (node.type === 'ForStatement') {
-		const test = node.test;
-		return test?.type === 'BinaryExpression' && /[<>]/.test(test.operator) && isNumber(test.right);
+		const { init, test, update } = node;
+		if (
+			test?.type !== 'BinaryExpression' ||
+			!/[<>]/.test(test.operator) ||
+			!isLiteralNumber(test.right) ||
+			test.left.type !== 'Identifier'
+		)
+			return false;
+		const name = test.left.name;
+		const starts = writesOf(init, name);
+		const steps = writesOf(update, name);
+		return (
+			starts.length > 0 &&
+			starts.every((item) =>
+				item.type === 'VariableDeclarator'
+					? isNumber(item.init)
+					: item.type === 'AssignmentExpression' && item.operator === '=' && isNumber(item.right),
+			) &&
+			steps.length > 0 &&
+			steps.every(
+				(item) =>
+					item.type === 'UpdateExpression' ||
+					(item.type === 'AssignmentExpression' &&
+						(item.operator === '=' ? isStep(item.right, name) : isNumber(item.right))),
+			)
+		);
 	}
 	if (node.type === 'ForOfStatement') return isLiteralArray(node.right);
 	return false;

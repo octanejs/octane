@@ -19,9 +19,9 @@ to find handler, effect and render work that blocks the page and could run in a
    wins: 500 ms inline becomes 5 ms of blocking at 10,000 rows.
 2. **Strings and bytes pay as soon as the work takes a few milliseconds.**
    They cost almost nothing to send, and a moved `ArrayBuffer` costs nothing.
-3. **A static hint can't reach the precision bar.** Of 54 handler, effect and
-   `useMemo` bodies the prototype flagged, 3 were worth acting on (6%), against
-   a proposed bar of 80%. The largest false-positive class, 31 bodies, loops
+3. **A static hint can't reach the precision bar.** Of 57 handler, effect and
+   `useMemo` bodies the prototype flagged, 3 were worth acting on (5%), against
+   a proposed bar of 80%. The largest false-positive class, 33 bodies, loops
    over collections the UI keeps small (series, columns, wallets, key
    bindings), which only the run time can tell apart from large ones.
 4. **The heaviest work in the corpus is invisible to the check as designed.**
@@ -43,7 +43,7 @@ to find handler, effect and render work that blocks the page and could run in a
   query.
 - **Phase 3, the standalone Strong hint, is dropped.** Strong's hints are
   trusted because they match exact patterns, and this one would be wrong
-  17 times in 18. A hint gated on a measurement is Phase 1's warning.
+  18 times in 19. A hint gated on a measurement is Phase 1's warning.
 - **Phase 4, the "Move to module worker" action, is unchanged,** and is offered
   from the Phase 1 warning.
 
@@ -92,34 +92,35 @@ from the same command.
 ## What a static check finds
 
 `node benchmarks/worker-modules/corpus.mjs --labels=benchmarks/worker-modules/corpus-labels.json website examples <every framework binding in docs/packages.md>`
-parses 10,028 modules: `website`, 22 example apps, and 118 bindings, Base UI
+parses 10,027 modules: `website`, 22 example apps, and 118 bindings, Base UI
 among them. Tests, upstream copies and build output are skipped.
 
-It finds 979 loops, `JSON` calls and heavy-library calls in event handlers
-(377), effects (317) and `useMemo` bodies (285), counting same-module helpers
+It finds 986 loops, `JSON` calls and heavy-library calls in event handlers
+(381), effects (319) and `useMemo` bodies (286), counting same-module helpers
 they call:
 
 | Shape                                   | Findings |
 | --------------------------------------- | -------: |
-| 1 pass                                  |      806 |
-| Nested loop with a callback or loop inside |    92 |
+| 1 pass                                  |      808 |
+| Nested loop with a callback or loop inside |    97 |
 | `JSON.parse` or `JSON.stringify`        |       37 |
 | Nested loop with a native scan inside   |       28 |
 | Sort                                    |       16 |
 | A call into a heavy package             |        0 |
 
-923 of them loop over objects, 55 walk text (a `split` or `matchAll` result
-or a pass over one, a regex `exec` loop, or a string's characters by index) and 1 does byte work. The rule
+930 of them loop over objects and 1 does byte work. The other 55 are the 37
+`JSON` calls and 18 loops that walk text (a `split` or `matchAll` result or a
+pass over one, a regex `exec` loop, or a string's characters by index). The rule
 the benchmark supports (a nested loop, or a loop over text or bytes, that
-touches nothing page-only) leaves 69 candidates in 54 bodies. Each was read in
+touches nothing page-only) leaves 74 candidates in 57 bodies. Each was read in
 context and labelled ([`corpus-labels.json`](../benchmarks/worker-modules/corpus-labels.json),
-made at a24fb47e0d):
+whose line numbers are those at 204ca894e5):
 
 | Label | Bodies | What it means |
 | --- | ---: | --- |
 | Worth acting on | 3 | The work beats the copy at sizes the code plausibly sees |
-| Small | 31 | The collection is bounded by the UI or configuration |
-| Linear | 11 | A recursive tree walk, a 2-D range that is one pass over its cells, an amortized inner `while`, or one pass over text into a result as large as its input |
+| Small | 33 | The collection is bounded by the UI or configuration |
+| Linear | 12 | A recursive tree walk, a 2-D range that is one pass over its cells, an amortized inner `while`, or one pass over text into a result as large as its input |
 | Page | 7 | Touches page, editor or GPU state, or values a structured clone can't copy, that the prototype missed |
 | Index | 2 | Real n·m work over object arrays, where an index beats a worker, at sizes where it rarely matters |
 
@@ -138,7 +139,7 @@ The three worth acting on:
 All three are in bindings. In the application code alone, `website` and the
 examples, none of the 10 bodies flagged is worth acting on. Better analysis
 could remove the "linear" and "page" classes, but not the "small" one, which
-leaves the check right at best 3 times in 36 (8%).
+leaves the check right at best 3 times in 38 (8%).
 
 What the check cannot see:
 

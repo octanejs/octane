@@ -101,10 +101,16 @@ export function useDrawerSnapPoints() {
 		}
 	});
 
+	// OCTANE DIVERGENCE[nested-drawer-resize][ordinary:base-ui-nested-drawer-resize]:
+	// only snap points read the viewport height, so the viewport is observed only when the drawer
+	// has them. A viewport sized by its popup follows a nested drawer's height during that drawer's
+	// resize delivery, where the browser would report its resize as an undelivered notification.
+	const hasSnapPoints = Boolean(snapPoints && snapPoints.length > 0);
+
 	React.useLayoutEffect(() => {
 		measureViewportHeight();
 
-		if (!viewportElement || typeof ResizeObserver !== 'function') {
+		if (!viewportElement || !hasSnapPoints || typeof ResizeObserver !== 'function') {
 			return undefined;
 		}
 
