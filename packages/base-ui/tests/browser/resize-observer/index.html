@@ -9,6 +9,48 @@
 			body[data-grow] #popup {
 				min-height: 140px;
 			}
+			/* Upstream's nested drawer rules (DrawerPopup.test.tsx). */
+			.parent-popup {
+				width: 220px;
+				height: var(--drawer-height, auto);
+				overflow: hidden;
+			}
+			.parent-popup[data-nested-drawer-open] {
+				height: var(--drawer-frontmost-height, var(--drawer-height));
+			}
+			.parent-content {
+				height: 160px;
+			}
+			body[data-grow-parent] .parent-content {
+				height: 220px;
+			}
+			body[data-grow-parent='more'] .parent-content {
+				height: 260px;
+			}
+			.child-content {
+				height: 64px;
+			}
+			body[data-grow-child] .child-content {
+				height: 120px;
+			}
+			.parent-viewport {
+				position: fixed;
+				inset: 0;
+			}
+			.late-child-content {
+				height: 0;
+			}
+			body[data-grow-child] .late-child-content {
+				height: 120px;
+			}
+			@keyframes child-exit {
+				to {
+					opacity: 0;
+				}
+			}
+			.child-popup[data-ending-style] {
+				animation: child-exit 500ms;
+			}
 		</style>
 	</head>
 	<body>

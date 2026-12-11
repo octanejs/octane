@@ -244,6 +244,26 @@
           "fullName": "@octanejs/base-ui — Toast behavior renders a label or action part only for renderable content, whatever its render function supplies"
         }
       ]
+    },
+    {
+      "id": "nested-drawer-resize",
+      "caseIds": ["ordinary:base-ui-nested-drawer-resize"],
+      "upstreamResult": "A drawer popup observes its own size while a nested drawer is present. `measureHeight` then keeps the stored height, or stores the popup's height once if none is stored yet. Each drawer's viewport is observed whether or not the drawer has snap points. React renders a state update from a ResizeObserver callback in a later task, so a nested drawer's new height reaches the parent popup after the browser's resize delivery has ended.",
+      "octaneResult": "A drawer popup does not observe its size while a nested drawer is present and a height is stored. A popup with no stored height stores its first height in the commit that applies the nested drawer's height, then stops observing. It measures and observes again once the nested drawer has gone. The viewport is observed only when the drawer has snap points. A nested drawer that resizes while open resizes its parent in the same delivery, and the browser reports no undelivered notifications.",
+      "rationale": "Octane commits a state update from a ResizeObserver callback in a microtask inside the browser's resize delivery (octanejs/octane#3492). The nested drawer's measured height then resizes the parent popup, and a viewport sized by that popup, in the same delivery. Both are shallower than the nested drawer, so the browser leaves their observations undelivered and reports `ResizeObserver loop completed with undelivered notifications`.",
+      "classification": "scheduling",
+      "consumerImpact": "None for layout: the parent follows the nested drawer in the same frame and publishes its own height when the nested drawer has gone. A nested drawer whose content resizes while open no longer raises a window error. A drawer with snap points whose viewport follows its popup's size still observes that viewport and can still raise the error; snap points are fractions of the viewport height, so they assume a viewport that does not follow the popup.",
+      "migrationGuidance": "No change for consumers.",
+      "owner": "@octanejs/base-ui",
+      "reviewCondition": "Review if Octane commits ResizeObserver-driven updates outside the delivery, or upstream changes how a drawer measures itself while a nested drawer is open.",
+      "ordinaryEvidence": [
+        {
+          "id": "ordinary:base-ui-nested-drawer-resize",
+          "path": "packages/base-ui/tests/browser/resize-observer/resize-observer.test.ts",
+          "testName": "resizes a parent drawer with its nested drawer without undelivered notifications",
+          "fullName": "dev: measured drawer layout resizes a parent drawer with its nested drawer without undelivered notifications"
+        }
+      ]
     }
   ]
 }
