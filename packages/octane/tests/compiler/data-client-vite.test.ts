@@ -178,7 +178,7 @@ describe('the Vite plugin’s data client', () => {
 		expect(worker.status).toBe(200);
 	});
 
-	it.each(['/', '/app/'])(
+	it.each(['/', '/app/', './'])(
 		'starts the data worker where a build under `base: %s` serves it',
 		async (base) => {
 			const root = fixture();
@@ -218,35 +218,39 @@ describe('the Vite plugin’s data client', () => {
 		},
 	);
 
-	it('starts the data worker under `base` on the dev server', async () => {
-		const root = fixture();
-		const server = await createServer({
-			root,
-			base: '/app/',
-			configFile: false,
-			logLevel: 'silent',
-			resolve: { alias },
-			plugins: [octane({ dataClient: 'data.client.ts' })],
-			server: { port: 0, host: '127.0.0.1' },
-		});
-		closers.push(() => server.close());
-		await server.listen();
-		const started = startedWorkers();
-		const page = (await server.ssrLoadModule('/page.ts')) as {
-			openDataStore(account: string): DataStore;
-		};
-		const store = page.openDataStore('ada');
-		closers.push(() => store.dispose());
-		expect(started).toHaveLength(1);
-		// What the page requests, from a page under `base`, loads the generated worker.
-		const entry = await fetch(new URL(started[0]!, server.resolvedUrls!.local[0]));
-		expect(entry.headers.get('content-type')).toContain('javascript');
-		const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
-		expect(imported).toBeDefined();
-		const worker = await fetch(new URL(imported!, entry.url));
-		expect(worker.status).toBe(200);
-		expect(await worker.text()).toContain('serveDataClient');
-	});
+	// The dev server serves a relative `base` from the site root.
+	it.each(['/app/', './'])(
+		'starts the data worker under `base: %s` on the dev server',
+		async (base) => {
+			const root = fixture();
+			const server = await createServer({
+				root,
+				base,
+				configFile: false,
+				logLevel: 'silent',
+				resolve: { alias },
+				plugins: [octane({ dataClient: 'data.client.ts' })],
+				server: { port: 0, host: '127.0.0.1' },
+			});
+			closers.push(() => server.close());
+			await server.listen();
+			const started = startedWorkers();
+			const page = (await server.ssrLoadModule('/page.ts')) as {
+				openDataStore(account: string): DataStore;
+			};
+			const store = page.openDataStore('ada');
+			closers.push(() => store.dispose());
+			expect(started).toHaveLength(1);
+			// What the page requests, from a page under `base`, loads the generated worker.
+			const entry = await fetch(new URL(started[0]!, server.resolvedUrls!.local[0]));
+			expect(entry.headers.get('content-type')).toContain('javascript');
+			const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
+			expect(imported).toBeDefined();
+			const worker = await fetch(new URL(imported!, entry.url));
+			expect(worker.status).toBe(200);
+			expect(await worker.text()).toContain('serveDataClient');
+		},
+	);
 
 	it('refuses `dataClient` together with `dataWorker`, or without the manifest', () => {
 		expect(() => octane({ dataClient: 'a.ts', dataWorker: 'b.ts' })).toThrow(/not both/);
