@@ -5,8 +5,9 @@
  * mounts both, and asserts byte-identical innerHTML after each step. This is the
  * gold-standard proof that the port behaves like Base UI — not just "passes my tests".
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolve } from 'node:path';
+import { act as reactAct } from 'react';
 import {
 	mountDifferential,
 	preloadDifferentialFixture,
@@ -54,6 +55,36 @@ function undoFocusInsideDisable(html: string): string {
 async function waitForEntrancePaint(): Promise<void> {
 	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/**
+ * Both runtimes share jsdom's one animation-frame clock, and a step clicks Octane before React.
+ * A live frame that lands between the two clicks advances only the side that has already
+ * clicked, so the step compares two renderers a frame apart. This holds every frame until
+ * `stepHeldFrames` delivers it to both runtimes at once.
+ */
+async function withHeldFrames(run: () => Promise<void>): Promise<void> {
+	// Base UI's frame scheduler runs every queued callback from whichever frame fires, so let a
+	// frame requested before the hold fire now rather than release held work later.
+	await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+	try {
+		await run();
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
+/** Delivers held frames one at a time, comparing both runtimes after each, until none are left. */
+async function stepHeldFrames(d: any, name: string): Promise<void> {
+	for (let frame = 1; vi.getTimerCount() > 0; frame++) {
+		expect(frame, `${name} still requests frames`).toBeLessThanOrEqual(10);
+		await d.step(`${name}, frame ${frame}`, () =>
+			reactAct(async () => {
+				vi.advanceTimersToNextFrame();
+			}),
+		);
+	}
 }
 
 /**
@@ -817,43 +848,50 @@ describe('differential: @octanejs/base-ui vs real Base UI on React', () => {
 		d.unmount();
 	});
 
-	it('Collapsible: a panel without motion opens straight to idle, and closes', async () => {
-		const d = await mountDifferential(FIXTURE, 'CollapsibleNoMotion', undefined, CACHE);
-		await d.step('mount (closed)', () => {});
-		await d.step('click → open', async (i, r) => {
-			await i.click('.collapsible-trigger');
-			await r.click('.collapsible-trigger');
-		});
-		await d.step('settled open', () => waitForEntrancePaint());
-		await d.step('click → closed', async (i, r) => {
-			await i.click('.collapsible-trigger');
-			await r.click('.collapsible-trigger');
-		});
-		await d.step('settled closed', () => waitForEntrancePaint());
-		d.unmount();
-	});
+	it('Collapsible: a panel without motion opens straight to idle, and closes', () =>
+		withHeldFrames(async () => {
+			const d = await mountDifferential(FIXTURE, 'CollapsibleNoMotion', undefined, CACHE);
+			await d.step('mount (closed)', () => {});
+			await d.step('click → open', async (i, r) => {
+				await i.click('.collapsible-trigger');
+				await r.click('.collapsible-trigger');
+			});
+			await stepHeldFrames(d, 'settled open');
+			await d.step('click → closed', async (i, r) => {
+				await i.click('.collapsible-trigger');
+				await r.click('.collapsible-trigger');
+			});
+			await stepHeldFrames(d, 'settled closed');
+			d.unmount();
+		}));
 
-	// The close completes on each renderer's own animation frame, so the steps compare the DOM
-	// right after each click rather than after a frame. tests/collapsible.test.ts checks the
-	// settled closed state.
-	it('Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens', async () => {
-		const d = await mountDifferential(
-			FIXTURE,
-			'CollapsibleHiddenUntilFound',
-			{ motion: { animationName: 'panel-slide', animationDuration: '100ms' } },
-			CACHE,
-		);
-		await d.step('mount (open, first keyframe suppressed)', () => {});
-		await d.step('click → closed', async (i, r) => {
-			await i.click('.collapsible-trigger');
-			await r.click('.collapsible-trigger');
-		});
-		await d.step('click → reopened', async (i, r) => {
-			await i.click('.collapsible-trigger');
-			await r.click('.collapsible-trigger');
-		});
-		d.unmount();
-	});
+	// The close settles on an animation frame. Reopened before that frame, the panel is still
+	// mounted and reopens in place; reopened after it, the panel reopens from its measured closed
+	// size through `starting`.
+	for (const reopen of ['before', 'after'] as const) {
+		it(`Collapsible: an initially open keyframe panel suppresses its first animation, closes and reopens ${reopen} the close settles`, () =>
+			withHeldFrames(async () => {
+				const d = await mountDifferential(
+					FIXTURE,
+					'CollapsibleHiddenUntilFound',
+					{ motion: { animationName: 'panel-slide', animationDuration: '100ms' } },
+					CACHE,
+				);
+				await d.step('mount (open, first keyframe suppressed)', () => {});
+				await stepHeldFrames(d, 'settled open');
+				await d.step('click → closed', async (i, r) => {
+					await i.click('.collapsible-trigger');
+					await r.click('.collapsible-trigger');
+				});
+				if (reopen === 'after') await stepHeldFrames(d, 'settled closed');
+				await d.step('click → reopened', async (i, r) => {
+					await i.click('.collapsible-trigger');
+					await r.click('.collapsible-trigger');
+				});
+				await stepHeldFrames(d, 'settled reopened');
+				d.unmount();
+			}));
+	}
 
 	it('Accordion: opening one panel without motion, then the other', async () => {
 		const d = await mountDifferential(FIXTURE, 'AccordionNoMotion', undefined, CACHE);
