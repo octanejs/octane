@@ -1595,7 +1595,7 @@
     {
       "path": "src/drawer/popup/DrawerPopup.tsrx",
       "origin": "adapted",
-      "sha256": "02856b942e1b32c0dc8835f144c521f1b382f6cc3edefead03c41e7ad68dec2d",
+      "sha256": "5294e767250ef440c09ed91519af10541b6d7d7c232d213851a912ba449915a4",
       "packageName": "@base-ui/react"
     },
     {
@@ -1643,7 +1643,7 @@
     {
       "path": "src/drawer/root/useDrawerSnapPoints.ts",
       "origin": "adapted",
-      "sha256": "4cab6bd0545e81751242840a03064579ace6a83663f577ada676ab06eb0d393a",
+      "sha256": "05e857f2f7efc00e083e5f20a812011548d0ed2037c2171fbff0f184c7059cfd",
       "packageName": "@base-ui/react"
     },
     {

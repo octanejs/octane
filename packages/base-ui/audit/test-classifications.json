@@ -19,7 +19,7 @@
     {
       "path": "packages/base-ui/tests/browser/resize-observer/resize-observer.test.ts",
       "disposition": "octane-only-framework-contract",
-      "reason": "Checks that Drawer publishes its measured height during native resize delivery."
+      "reason": "Checks that Drawer publishes its measured height during native resize delivery, and that nested drawers resize together without undelivered notifications."
     },
     {
       "path": "packages/base-ui/tests/browser/select-align/select-align.test.ts",
