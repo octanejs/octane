@@ -82,7 +82,8 @@ export function App() @{
 
 // Worker results are structured clones, which JSON cannot carry: hydration must
 // get the server's Map, Date, BigInt, bytes and shared reference back.
-const seededSource = `
+// `call` is the expression that `use()` reads.
+const seededSource = (call: string) => `
 module worker {
 	export async function tally(words: string[]) {
 		// A later task, so a streamed render sends the boundary after its fallback.
@@ -98,7 +99,7 @@ import { use } from 'octane';
 import { tally } from 'worker';
 
 function Tally(props: { words: string[] }) @{
-	const { counts, at, big, bytes, list, same } = use(tally(props.words));
+	const { counts, at, big, bytes, list, same } = use(${call});
 	<p>{[...counts].map(([word, n]) => word + '=' + n).join(',') + ' ' + at.getTime() + ' ' + big + ' ' + bytes.join('.') + ' ' + (list === same)}</p>
 }
 
@@ -1154,21 +1155,29 @@ export function Fail() @{
 		);
 	});
 
+	const prerendered = (App: Seeded['App'], props: object) => prerender(App, props);
 	it.each([
-		['a prerendered page', (App: Seeded['App'], props: object) => prerender(App, props)],
+		['a prerendered page', prerendered, 'tally(props.words)'],
 		[
 			'a streamed boundary',
 			(App: Seeded['App'], props: object) => collectReadableStream(App, props),
+			'tally(props.words)',
+		],
+		// A promise derived from the call must seed its value intact too.
+		[
+			'a call wrapped before use()',
+			prerendered,
+			'tally(props.words).then((result) => ({ ...result }))',
 		],
 	])(
 		'hydrates %s with the server’s worker results, without calling the worker',
-		async (_name, render) => {
-			const server = loadCompiledFixtureSource<Seeded>(seededSource, {
+		async (_name, render, call) => {
+			const server = loadCompiledFixtureSource<Seeded>(seededSource(call), {
 				id,
 				mode: 'server',
 				compileOptions: { hmr: false, dev: false },
 			});
-			const client = loadCompiledFixtureSource<Seeded>(seededSource, {
+			const client = loadCompiledFixtureSource<Seeded>(seededSource(call), {
 				id,
 				mode: 'client',
 				compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
