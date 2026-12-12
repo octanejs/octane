@@ -182,9 +182,12 @@ beforeAll(() => {
 
 afterAll(() => project?.dispose());
 
+const pages: Page[] = [];
+
 /** Open the app, recording the workers it starts and any error. */
 async function open(browser: Browser, url: string) {
 	const page = await browser.newPage();
+	pages.push(page);
 	const workers: string[] = [];
 	const errors: string[] = [];
 	// Firefox gives the worker's URL as the page passed it.
@@ -195,6 +198,15 @@ async function open(browser: Browser, url: string) {
 	return { page, workers, errors };
 }
 
+/**
+ * Close the app's pages before its server: a dev page left open keeps
+ * reconnecting, and a later test's server can take the same port.
+ */
+async function close(app: App) {
+	await Promise.all(pages.splice(0).map((page) => page.close()));
+	await app.close();
+}
+
 /** Run an app's blocks, which one worker serves from under the app's `base`. */
 async function expectBlocks(browser: Browser, app: App, base = '/') {
 	try {
@@ -203,7 +215,7 @@ async function expectBlocks(browser: Browser, app: App, base = '/') {
 		expect(workers).toEqual([base + WORKER_HOST_PATH.slice(1)]);
 		expect(errors).toEqual([]);
 	} finally {
-		await app.close();
+		await close(app);
 	}
 }
 
@@ -297,7 +309,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			edit('stats.tsrx', "return 'second'", "return 'first'");
 			edit('shared.ts', '`total ', '`sum ');
 			edit('label.ts', '`<${text}>`', '`[${text}]`');
-			await app.close();
+			await close(app);
 		}
 	});
 });
@@ -347,7 +359,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 			expect(workers).toEqual([WORKER_HOST_PATH]);
 			expect(errors).toEqual([]);
 		} finally {
-			await app.close();
+			await close(app);
 		}
 	},
 );
