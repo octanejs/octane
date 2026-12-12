@@ -417,7 +417,8 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
-			'let restarts = 0; exports.__setWorkerHost = () => {};\n' +
+			'let restarts = 0;\n' +
+				'exports.__setWorkerHost = exports.__setCrossOriginWorkerHost = () => {};\n' +
 				'exports.__restartWorker = () => restarts++; exports.restarts = () => restarts;\n',
 		);
 		write(root, 'src/a.tsrx', 'module worker { export function counter() { return 1; } }');

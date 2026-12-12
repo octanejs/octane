@@ -676,10 +676,16 @@ export class OctaneRspackPlugin {
 
 		compiler.options.module ??= {};
 		compiler.options.module.rules ??= [];
+		// The `module worker` host is served from the public path. Only a
+		// root-relative one keeps it on the page's origin: `auto`, Rspack's default
+		// when unset, follows the page's scripts, a relative one the document's
+		// base, and code may set `__webpack_public_path__` itself.
+		const publicPath = compiler.options.output?.publicPath;
 		const loaderOptions = {
 			root,
 			environment,
 			profile,
+			crossOriginWorkerHost: !(typeof publicPath === 'string' && /^\/(?!\/)/.test(publicPath)),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
 			...(this.options.strongDependencies === undefined
 				? null

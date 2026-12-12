@@ -13,12 +13,14 @@ export function workerBlockKey(root, file) {
 
 /**
  * `x.tsrx?octane-worker-url`: the key the file's calls pass to the host. It
- * also tells the page where the host is served, under the public path.
+ * also tells the page where the host is served, under the public path, which
+ * may be on another origin when `crossOrigin` is set.
  */
-export function workerUrlModule(key, hot) {
+export function workerUrlModule(key, hot, crossOrigin) {
+	const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
 	const code =
-		"import { __setWorkerHost } from 'octane/internal/worker-rpc';\n" +
-		`__setWorkerHost(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
+		`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
+		`${setter}(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
 	return (
