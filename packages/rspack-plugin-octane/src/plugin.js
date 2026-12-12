@@ -22,7 +22,7 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { workerBlockKey } from './worker-host.js';
+import { createWorkerHashRuntimeModule, workerBlockKey } from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -738,27 +738,6 @@ export class OctaneRspackPlugin {
 			// of this one, gets none of the page's global entries (a dev server's
 			// client) or chunk splitting, which the worker could not load.
 			const workers = new WeakMap();
-			const { RuntimeGlobals, RuntimeModule } = compiler.webpack;
-			class WorkerHashRuntimeModule extends RuntimeModule {
-				constructor(workerHash) {
-					super('octane worker hash');
-					this.workerHash = workerHash;
-				}
-				// Holding the hash, this module is in a hot update only when the
-				// worker's code changed, and it runs before the update's modules. Its
-				// first run makes the slot where the page's `?octane-worker-url`
-				// modules register the restart: under HMR a module's
-				// `__webpack_require__` passes on only the properties it had when the
-				// module was created.
-				generate() {
-					const r = RuntimeGlobals.require;
-					return (
-						`if (${r}.octaneRestartWorker) ${r}.octaneRestartWorker();\n` +
-						`else ${r}.octaneRestartWorker = null;\n` +
-						`${r}.octaneWorkerHash = ${JSON.stringify(this.workerHash)};\n`
-					);
-				}
-			}
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
 				const files = new Set();
@@ -800,10 +779,11 @@ export class OctaneRspackPlugin {
 				// Under HMR the page's runtime holds the worker's build hash, and
 				// restarts the worker when a hot update changes it.
 				compilation.hooks.runtimeRequirementInTree
-					.for(RuntimeGlobals.hmrDownloadManifest)
+					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
 					.tap(PLUGIN_NAME, (chunk) => {
 						const hash = workers.get(compilation)?.hash;
-						if (hash) compilation.addRuntimeModule(chunk, new WorkerHashRuntimeModule(hash));
+						if (hash)
+							compilation.addRuntimeModule(chunk, createWorkerHashRuntimeModule(compiler, hash));
 					});
 				compilation.hooks.processAssets.tap(
 					{
