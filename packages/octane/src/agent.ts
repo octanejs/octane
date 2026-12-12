@@ -33,8 +33,19 @@ interface ProfilerSummaryRow {
 	bails: number;
 	counters?: Record<string, number | null | undefined>;
 }
+interface ProfilerTimingRow {
+	kind: AgentTiming['kind'];
+	name: string;
+	component: string | null;
+	source: string;
+	calls: number;
+	totalTime: number;
+	maxTime: number;
+	longTasks: number;
+}
 interface ProfilerGlobal {
 	summary(): ProfilerSummaryRow[];
+	timings?(): ProfilerTimingRow[];
 }
 
 /** A component and the values of its state hooks, as `state` reports them. */
@@ -83,10 +94,32 @@ export interface AgentDomMutationCounts {
 	characterData: number;
 }
 
-/** Per-component render counts and DOM mutation counts since the last call. */
+/**
+ * Main-thread self time of one handler, effect, cleanup or render call site
+ * since the previous `perf()` call: its own time, less the timed calls nested
+ * in it.
+ */
+export interface AgentTiming {
+	kind: 'handler' | 'effect' | 'cleanup' | 'render';
+	/** The event type, the effect hook, or the rendered component. */
+	name: string;
+	component: string | null;
+	/** `file:line:column`, or `''` when the build recorded none. */
+	source: string;
+	calls: number;
+	time: number;
+	/** The slowest call this session, not only since the previous `perf()`. */
+	maxTime: number;
+	/** Calls over 50 ms, the long-task threshold, which a development page warns about. */
+	longTasks: number;
+}
+
+/** Per-component render counts, call-site timings and DOM mutation counts since the last call. */
 export interface AgentPerfReport {
 	renders: AgentComponentPerf[];
 	totalRenders: number;
+	/** Most time first. */
+	timings: AgentTiming[];
 	domMutations: AgentDomMutationCounts;
 }
 
@@ -110,8 +143,9 @@ export interface OctaneAgent {
 	 */
 	sources(): AgentSourceEntry[] | null;
 	/**
-	 * Per-component render counts and DOM mutation counts since the last `perf()`
-	 * call, or `null` when the runtime profiler is absent.
+	 * Per-component render counts, handler, effect and render timings, and DOM
+	 * mutation counts since the last `perf()` call, or `null` when the runtime
+	 * profiler is absent.
 	 */
 	perf(): AgentPerfReport | null;
 	/**
@@ -202,6 +236,7 @@ const lastProfilerTotals = new Map<
 	string,
 	{ attempts: number; completed: number; bails: number }
 >();
+const lastTimingTotals = new Map<string, { calls: number; time: number; longTasks: number }>();
 let lastHydrationMismatchId = 0;
 
 const clock = installTestClock();
@@ -279,13 +314,38 @@ const agent: OctaneAgent = {
 				});
 			}
 		}
+		const timings: AgentTiming[] = [];
+		for (const row of typeof profiler.timings === 'function' ? profiler.timings() : []) {
+			const key = `${row.kind}\0${row.name}\0${row.component}\0${row.source}`;
+			const prev = lastTimingTotals.get(key);
+			// A clear() restarts the totals.
+			const since = prev === undefined || row.calls < prev.calls ? null : prev;
+			lastTimingTotals.set(key, {
+				calls: row.calls,
+				time: row.totalTime,
+				longTasks: row.longTasks,
+			});
+			const calls = row.calls - (since?.calls ?? 0);
+			if (calls === 0) continue;
+			timings.push({
+				kind: row.kind,
+				name: row.name,
+				component: row.component,
+				source: row.source,
+				calls,
+				time: row.totalTime - (since?.time ?? 0),
+				maxTime: row.maxTime,
+				longTasks: row.longTasks - (since?.longTasks ?? 0),
+			});
+		}
+		timings.sort((a, b) => b.time - a.time);
 		const snapshot: AgentDomMutationCounts = { ...domMutations };
 		domMutations.total = 0;
 		domMutations.addedNodes = 0;
 		domMutations.removedNodes = 0;
 		domMutations.attributes = 0;
 		domMutations.characterData = 0;
-		return { renders, totalRenders, domMutations: snapshot };
+		return { renders, totalRenders, timings, domMutations: snapshot };
 	},
 	hydration(options) {
 		const hook = (globalThis as { __OCTANE_DEVTOOLS__?: DevtoolsHook }).__OCTANE_DEVTOOLS__;

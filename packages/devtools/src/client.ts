@@ -90,9 +90,25 @@ export interface ProfileEventWire {
 	queueDelay: number;
 	causes: string[]; // cause.type values, flattened for display
 }
+/** One call site's main-thread self time, from the profiler's `timings()`. */
+export interface ProfileTimingWire {
+	kind: 'handler' | 'effect' | 'cleanup' | 'render';
+	name: string;
+	component: string | null;
+	source: string;
+	calls: number;
+	totalTime: number;
+	maxTime: number;
+	/** Calls over 16 ms. */
+	slowCalls: number;
+	/** Calls over 50 ms, the long-task threshold. */
+	longTasks: number;
+}
 export interface ProfileSnapshot {
 	summaries: ProfileSummaryWire[];
 	recentEvents: ProfileEventWire[];
+	/** Empty from a runtime whose profiler predates `timings()`. */
+	timings: ProfileTimingWire[];
 }
 export interface BoundaryWire {
 	id: number;

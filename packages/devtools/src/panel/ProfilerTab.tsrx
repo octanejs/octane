@@ -2,7 +2,8 @@
 
 // The Profiler tab: subscribes to the app-side bridge's `profile` event (startBridge,
 // which reads globalThis.__OCTANE_PROFILER__ per flush) and renders a ranked
-// self-time table plus a recent-commits list. Absent a profiler global on the app
+// self-time table, the slowest handler, effect and render call sites, and a
+// recent-commits list. Absent a profiler global on the app
 // side, no `profile` event ever arrives and the tab stays in its empty state.
 import { useEffect, useState } from 'octane';
 import type { OctaneNode } from 'octane';
@@ -53,6 +54,43 @@ export function ProfilerTab(props: { client: OctaneDevtoolsEventClient }): Octan
 							}
 						</tbody>
 					</table>
+					@if (snapshot.timings.length > 0) {
+						<>
+							<div class="odt-h">Slowest handlers, effects and renders (self time)</div>
+							<table class="odt-table">
+								<thead>
+									<tr>
+										<th>Kind</th>
+										<th>Site</th>
+										<th class="odt-num">Calls</th>
+										<th class="odt-num">Self ms</th>
+										<th class="odt-num">Max ms</th>
+										<th class="odt-num">Over 16 ms</th>
+										<th class="odt-num">Over 50 ms</th>
+									</tr>
+								</thead>
+								<tbody>
+									@for (const t of snapshot.timings; index i) {
+										<tr>
+											<td class="odt-muted">{t.kind}</td>
+											<td class="odt-name-cell" title={t.source}>
+												{
+													(t.component === null || t.kind === 'render'
+														? t.name
+														: `${t.name} in ${t.component}`) as string
+												}
+											</td>
+											<td class="odt-num">{t.calls}</td>
+											<td class="odt-num">{fmt(t.totalTime)}</td>
+											<td class="odt-num">{fmt(t.maxTime)}</td>
+											<td class="odt-num">{t.slowCalls}</td>
+											<td class="odt-num">{t.longTasks}</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						</>
+					}
 					<div class="odt-h">Recent commits</div>
 					@for (const ev of snapshot.recentEvents; index i) {
 						<div class="odt-commit-row">

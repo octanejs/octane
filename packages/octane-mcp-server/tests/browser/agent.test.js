@@ -93,10 +93,22 @@ describe('the agent driver', () => {
 			const afterTapPerf = await app.perf();
 			expect(afterTapPerf.totalRenders).toBeGreaterThan(0);
 			expect(afterTapPerf.domMutations.total).toBeGreaterThan(0);
+			// The tap's handler, located at its <button>, timed in real time.
+			expect(afterTapPerf.timings).toContainEqual(
+				expect.objectContaining({
+					kind: 'handler',
+					name: 'click',
+					component: 'App',
+					source: expect.stringMatching(/main\.tsrx:\d+:\d+$/),
+					calls: 1,
+					longTasks: 0,
+				}),
+			);
 
 			// No work between calls means zero deltas.
 			const idlePerf = await app.perf();
 			expect(idlePerf.totalRenders).toBe(0);
+			expect(idlePerf.timings).toEqual([]);
 			expect(idlePerf.domMutations.total).toBe(0);
 
 			await app.clock({ frame: true });

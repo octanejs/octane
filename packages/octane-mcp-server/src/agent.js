@@ -140,7 +140,7 @@ function createSession(browser, page, logs, openedAt) {
 		sources: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.sources()),
 		/** Mounted components' hook state and active signals, or null without the devtools hook. */
 		state: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.state()),
-		/** Per-component render counts and DOM mutation counts since the last call, or null without profiling. */
+		/** Per-component render counts, handler/effect/render timings and DOM mutation counts since the last call, or null without profiling. */
 		perf: () => page.evaluate(() => globalThis.__OCTANE_AGENT__.perf()),
 		/** Hydration mismatches since the last call (or all with `{ all: true }`), or null without devtools. */
 		hydration: (options) =>
@@ -247,9 +247,9 @@ export function registerAgentTools(server, z) {
 	server.registerTool(
 		'octane_app_perf',
 		{
-			title: "Read the app's render and DOM mutation counts",
+			title: "Read the app's render counts, main-thread timings and DOM mutation counts",
 			description:
-				"Per-component render counts and DOM mutation counts since the last call. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
+				"Per-component render counts, DOM mutation counts, and the main-thread self time of each event handler, effect, effect cleanup and component render call site (calls, time, slowest call, calls over the 50 ms long-task threshold, with its source location), all since the last call. Needs the dev server's runtime devtools hook: octane({ devtools: true }) or profile: true.",
 			inputSchema: {},
 		},
 		async () => {

@@ -355,6 +355,10 @@ import {
 	warnRootUnmountArgument,
 	warnRootLifecycleUnmount,
 	validateRootHtmlNesting,
+	beginTiming,
+	endEffectTiming,
+	TIMED_EFFECT,
+	TIMED_CLEANUP,
 } from './diagnostics.js';
 import { discardOffscreenCapture, HMR, type HmrMeta } from './component-slots.js';
 import {
@@ -677,9 +681,11 @@ export function runEffectCleanupCallback(
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = phase;
 	EFFECT_BODY_DEPTH++;
+	const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
 	try {
 		runEffectLifecycleCallback(callback, scope);
 	} finally {
+		if (process.env.NODE_ENV !== 'production') endEffectTiming(timing, TIMED_CLEANUP, phase, scope);
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
@@ -2149,14 +2155,18 @@ export const LITE_BODIES: WeakMap<Scope, ComponentBody> | null =
 	process.env.NODE_ENV === 'production' ? null : /* @__PURE__ */ new WeakMap();
 
 /**
- * DEV-only, for devtools sourceFor(): the components enclosing `scope`, innermost
- * first, each with its dev-compiled `__oct_src` declaration site. Control-flow
- * arms and portals are skipped: only root and component blocks and hookless
- * child scopes render a component body.
+ * DEV-only, for devtools sourceFor() and long-task warnings: the components
+ * enclosing `scope`, innermost first, at most `max` of them, each with its
+ * dev-compiled `__oct_src` declaration site. Control-flow arms and portals are
+ * skipped: only root and component blocks and hookless child scopes render a
+ * component body.
  */
-export function sourceComponents(scope: unknown): Array<{ name: string; loc: unknown }> {
+export function sourceComponents(
+	scope: unknown,
+	max = Infinity,
+): Array<{ name: string; loc: unknown }> {
 	const chain: Array<{ name: string; loc: unknown }> = [];
-	for (let s = scope as Scope | null; s != null;) {
+	for (let s = scope as Scope | null; s != null && chain.length < max;) {
 		const block = s as Partial<Block>;
 		const body =
 			LITE_BODIES?.get(s) ??
@@ -5134,6 +5144,7 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 		const previousPhase = CURRENT_EFFECT_PHASE;
 		CURRENT_EFFECT_PHASE = e.phase;
 		EFFECT_BODY_DEPTH++;
+		const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
 		try {
 			// Spread deps as positional args (see PendingEffect.args). A no-deps
 			// effect has args === undefined, which apply accepts as zero arguments.
@@ -5144,6 +5155,8 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 					? runWithBlockSignalOwner(e.scope, () => e.fn!.apply(null, e.args as []))
 					: e.fn.apply(null, e.args as []);
 		} finally {
+			if (process.env.NODE_ENV !== 'production')
+				endEffectTiming(timing, TIMED_EFFECT, e.phase, e.scope, e.slot);
 			EFFECT_BODY_DEPTH--;
 			CURRENT_EFFECT_PHASE = previousPhase;
 		}

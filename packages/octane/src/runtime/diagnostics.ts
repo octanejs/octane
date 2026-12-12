@@ -6,14 +6,15 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './elements.js';
-import { __profileCounters } from '../profiling.js';
+import { __profileCounters, __profileHookSource, __profileTiming } from '../profiling.js';
 import {
 	invalidHtmlNestingWithParent,
 	invalidHtmlNestingWithAncestor,
 	invalidHtmlTextNesting,
 } from '../html-tree-validation.js';
-import type { ComponentBody, Scope, Block, RootContainer } from './types.js';
+import type { ComponentBody, Scope, Block, RootContainer, HookSlot } from './types.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK } from './render.js';
+import { sourceComponents } from './engine.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -88,6 +89,120 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 		'ref.attach',
 		'ref.detach',
 	]);
+
+// DEV: main-thread timing (#3479). Development builds time each delegated event
+// handler, effect body and cleanup, and component render. Times are self times:
+// a call's own time, less the timed calls nested in it, so a render that
+// flushSync runs inside a handler, or a child component's render, counts once,
+// against itself. A call over the Long Tasks API threshold warns once per call
+// site; profile builds also hand every time to `profiler.timings()`. Each caller
+// guards with `process.env.NODE_ENV !== 'production'`, so production keeps none
+// of it.
+
+/** Timed call kinds, in the profiler's `ProfileTiming['kind']` order. */
+export const TIMED_HANDLER = 0;
+export const TIMED_EFFECT = 1;
+export const TIMED_CLEANUP = 2;
+export const TIMED_RENDER = 3;
+
+// A task over 50 ms delays input: the Long Tasks API threshold.
+const LONG_TASK_MS = 50;
+const EFFECT_HOOK_NAMES = ['useInsertionEffect', 'useLayoutEffect', 'useEffect'];
+
+// Self time of the finished timed calls inside the open one. Each open call
+// keeps its caller's sum on the stack.
+let timedNested = 0;
+const timedCallers: number[] = [];
+let longTaskSites: Set<string> | null = null;
+
+/** DEV: start timing a call. Its end function must run in a `finally`. */
+export function beginTiming(): number {
+	timedCallers.push(timedNested);
+	timedNested = 0;
+	return performance.now();
+}
+
+// The call's self time, or -1 when it is short and no profiler records it.
+function endTiming(start: number): number {
+	const total = performance.now() - start;
+	const time = total - timedNested;
+	timedNested = timedCallers.pop()! + total;
+	return time > LONG_TASK_MS ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		? time
+		: -1;
+}
+
+/** DEV: end a delegated handler's timing. Its element is still `event.currentTarget`. */
+export function endHandlerTiming(start: number, event: Event): void {
+	const time = endTiming(start);
+	if (time < 0) return;
+	const el = event.currentTarget as
+		(Element & { __oct_src?: unknown; __oct_scope?: Scope | null }) | null;
+	reportTiming(TIMED_HANDLER, time, event.type, el?.__oct_scope, el?.__oct_src, el?.localName);
+}
+
+/** DEV: end an effect body's or cleanup's timing; a profile build locates `slot`. */
+export function endEffectTiming(
+	start: number,
+	kind: number,
+	phase: number,
+	scope: Scope | null,
+	slot?: HookSlot,
+): void {
+	const time = endTiming(start);
+	if (time < 0) return;
+	const site =
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+			? __profileHookSource(slot)
+			: undefined;
+	reportTiming(kind, time, EFFECT_HOOK_NAMES[phase] ?? 'effect', scope, site);
+}
+
+/** DEV: end a component render's timing. */
+export function endRenderTiming(start: number, scope: Scope): void {
+	const time = endTiming(start);
+	if (time >= 0) reportTiming(TIMED_RENDER, time, '', scope, undefined);
+}
+
+// `site` is the call's own `file:line:col`. Without one, its component's
+// declaration locates it. A render's site is that declaration.
+function reportTiming(
+	kind: number,
+	time: number,
+	name: string,
+	scope: Scope | null | undefined,
+	site: unknown,
+	tag?: string,
+): void {
+	const owner: { name: string; loc: unknown } | undefined = sourceComponents(scope, 1)[0];
+	const component = owner === undefined ? null : owner.name;
+	const render = kind === TIMED_RENDER;
+	if (render) site = owner?.loc;
+	const exact = typeof site === 'string';
+	const source = exact ? (site as string) : typeof owner?.loc === 'string' ? owner.loc : '';
+	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		__profileTiming(kind, render ? (component ?? 'Unknown') : name, component, source, time);
+	// A test environment's timings say nothing about a page's.
+	if (time <= LONG_TASK_MS || process.env.NODE_ENV === 'test') return;
+	const what = render
+		? `render of <${component ?? 'Unknown'}>`
+		: kind === TIMED_HANDLER
+			? `\`${name}\` handler${tag ? ` on <${tag}>` : ''}`
+			: `\`${name}\`${kind === TIMED_CLEANUP ? ' cleanup' : ''}`;
+	const inComponent = component === null || render ? '' : ` in <${component}>`;
+	const subject = exact
+		? `The ${what} at ${source}${inComponent}`
+		: `A ${what}${inComponent}${source ? ` (${source})` : ''}`;
+	const sites = (longTaskSites ??= new Set());
+	if (sites.has(subject)) return;
+	sites.add(subject);
+	console.warn(
+		`Octane: ${subject} took ${Math.round(time)} ms. The page cannot respond to input ` +
+			`during a task over ${LONG_TASK_MS} ms. Make the work cheaper, split it up, or move it ` +
+			'into a `module worker` block. This warns once per call site.',
+	);
+}
 
 /**
  * DEV ONLY: format the source location of a slot (`childSlot`/`componentSlot`/control-flow/

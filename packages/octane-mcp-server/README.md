@@ -174,7 +174,7 @@ so there are no sleeps and no timing flakes.
 | `octane_app_open` | Open a dev server URL and run its start-up work to idle. |
 | `octane_app_tree` | The page's accessibility tree as ARIA YAML, followed by a second YAML document of `.tsrx` source locations for rendered elements and components when devtools is active (`sources: false` omits it). |
 | `octane_app_state` | Mounted components' `useState`/`useReducer` values plus active signals (`signal$`, `derived$`, `query$`) with their keys, status, and values. A `derived$` or `query$` whose inputs changed since it last ran, and that nothing has read since, has status `stale` with the value it computed then, which may be out of date. Needs `octane({ devtools: true })`. |
-| `octane_app_perf` | Per-component render counts and DOM mutation counts since the last call. Needs `octane({ devtools: true })`. |
+| `octane_app_perf` | Per-component render counts, DOM mutation counts, and the main-thread time of each handler, effect, cleanup and render call site since the last call. Needs `octane({ devtools: true })`. |
 | `octane_app_hydration` | Structured hydration mismatch reports (component, expected vs. actual, source location) since the last call (`all: true` returns all). Needs `octane({ devtools: true })`. |
 | `octane_app_tap` | Click a target. |
 | `octane_app_type` | Fill a text field, optionally pressing Enter. |
