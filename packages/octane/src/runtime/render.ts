@@ -1165,7 +1165,6 @@ export function componentSlotLite<P>(
 		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
 			? __profileBeginRender(scope, comp, scope.mounted)
 			: null;
-	const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
 	let profileDidThrow = false;
 	let profileThrown: unknown;
 	const nativeToken = !NATIVE_READ_DRIVER ? -1 : beginActiveNativeReadScope(scope);
@@ -1181,6 +1180,7 @@ export function componentSlotLite<P>(
 	// as a later sibling's props, evaluates in the parent's owner.
 	let previousSignalOwner: SignalOwner | null | undefined;
 	const previousOwnerScope = deferredOwnerScope;
+	const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
 	try {
 		if (
 			(signalDocumentEnabled ||
