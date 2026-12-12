@@ -1,5 +1,27 @@
 # @octanejs/rspack-plugin
 
+## 0.5.2
+
+### Patch Changes
+
+- c4c53dc: Start the `octane/data` worker from the app's base path. An app served under a Vite `base` such as `/app/`, or an Rspack `output.publicPath`, used to construct its SharedWorker at `/_octane/data-worker.js` on the site root, where nothing is served, so every tab fell back to a local store. The generated `octane/data/manifest` now tells `sharedOwner` the URL the build serves the worker from, and the Vite dev server serves it under `base`. Apps served from the site root keep the same URL.
+- 9590c4a: Build the `octane/data` worker into one file. A Vite build emitted `_octane/data-worker.js` as a chunk that imported the modules it shares with the page from their own chunks, so the worker started with a chain of fetches. The Vite plugin now bundles the data worker's chunks into its one file, as it does the `module worker` host's, keeping relative asset URLs resolving where the build put them. The Rspack plugin built the data worker as an entry of the page's compilation, so `splitChunks: { chunks: 'all' }` or `runtimeChunk` split out chunks the worker never loaded, and it never started; it now builds the data worker in a child compilation, as it does the `module worker` host. A worker's child compilation now uses the page's `textTypes` project, so a production build with `textTypes` no longer fails when a worker imports a project `.tsrx` or `.tsx` module. The file keeps its name across deploys, so every tab still shares one SharedWorker.
+- 5f10ee9: Name a build's `module worker` file by its content, so it can be cached as immutable. Vite and Rspack builds now emit it as `_octane/worker-<hash>.js` under the app's base path, and the page starts the worker from that name. The hash covers every block the file holds, so a change to a block's code, or to a module only the worker imports, renames the file and the page that names it. The Vite dev server, and an Rspack build with hot updates such as its dev server's, still serve it at `_octane/worker.js`. Serve the built file as immutable, but not all of `_octane/`: the `octane/data` worker keeps its name at `_octane/data-worker.js`.
+- 5128e5e: Keep module workers running during Rspack hot updates that do not change the worker host.
+- 8751d26: Restart the `module worker` host after a worker edit on `rspack serve` too. The dev server applies Rspack's HMR plugin itself, outside `plugins`, so the plugin missed it, and the worker kept running its old code until a full reload.
+- 779223a: Start the `module worker` host when the app's base is on another origin, such as a CDN's (a Vite `base` URL, Rsbuild's `output.assetPrefix`, or Rspack's `output.publicPath`). A page can't start a worker from another origin's script, so every worker call failed with a `SecurityError`. Such a page now starts the worker from a `blob:` URL of its own that imports the host, which needs the other origin to send `Access-Control-Allow-Origin` and a Content Security Policy to allow `worker-src blob:`. The plugins add this only to builds whose base may be on another origin, so an app whose base is a path ships none of it, and a page on the host's own origin still starts the worker from its file.
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+
 ## 0.5.1
 
 ### Patch Changes

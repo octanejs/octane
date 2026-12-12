@@ -1,5 +1,28 @@
 # @octanejs/base-ui
 
+## 0.3.0
+
+### Minor Changes
+
+- 3ba813e: Base UI declares its built-in default hosts explicitly for Strong mode. `useRender` now accepts only these names in `defaultTagName`. For another host, pass a render callback such as `render: props => <article {...props} />`.
+
+### Patch Changes
+
+- 4ab6641: Stop nested drawers from raising `ResizeObserver loop completed with undelivered notifications`. When a nested drawer's content resized while it was open, the parent drawer took the new height in the same resize delivery, and the browser reported an error for the parent popup, and for a viewport sized by it, because both were observed at a shallower depth. A drawer popup now stops observing its size while a nested drawer is present and its height is stored, and measures and observes again once the nested drawer has gone. A popup with no stored height takes its first height from the nested drawer in the same commit. The viewport is observed only when the drawer has snap points, the only reader of its height. The parent still follows the nested drawer, and publishes its own height after the nested drawer closes, before the browser paints.
+- Updated dependencies [c4c53dc]
+- Updated dependencies [9590c4a]
+- Updated dependencies [46a4337]
+- Updated dependencies [5f10ee9]
+- Updated dependencies [d0d41e8]
+- Updated dependencies [e328fe3]
+- Updated dependencies [66b2874]
+- Updated dependencies [6af3221]
+- Updated dependencies [779223a]
+- Updated dependencies [fe81886]
+  - octane@0.35.0
+  - @octanejs/base-ui-utils@0.2.5
+  - @octanejs/floating-ui@0.1.88
+
 ## 0.2.4
 
 ### Patch Changes
