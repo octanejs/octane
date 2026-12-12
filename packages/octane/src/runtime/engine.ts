@@ -681,11 +681,11 @@ export function runEffectCleanupCallback(
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = phase;
 	EFFECT_BODY_DEPTH++;
-	const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
+	if (process.env.NODE_ENV !== 'production') beginTiming();
 	try {
 		runEffectLifecycleCallback(callback, scope);
 	} finally {
-		if (process.env.NODE_ENV !== 'production') endEffectTiming(timing, TIMED_CLEANUP, phase, scope);
+		if (process.env.NODE_ENV !== 'production') endEffectTiming(TIMED_CLEANUP, phase, scope);
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
@@ -5144,7 +5144,7 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 		const previousPhase = CURRENT_EFFECT_PHASE;
 		CURRENT_EFFECT_PHASE = e.phase;
 		EFFECT_BODY_DEPTH++;
-		const timing = process.env.NODE_ENV !== 'production' ? beginTiming() : 0;
+		if (process.env.NODE_ENV !== 'production') beginTiming();
 		try {
 			// Spread deps as positional args (see PendingEffect.args). A no-deps
 			// effect has args === undefined, which apply accepts as zero arguments.
@@ -5156,7 +5156,7 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 					: e.fn.apply(null, e.args as []);
 		} finally {
 			if (process.env.NODE_ENV !== 'production')
-				endEffectTiming(timing, TIMED_EFFECT, e.phase, e.scope, e.slot);
+				endEffectTiming(TIMED_EFFECT, e.phase, e.scope, e.slot);
 			EFFECT_BODY_DEPTH--;
 			CURRENT_EFFECT_PHASE = previousPhase;
 		}

@@ -95,9 +95,8 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 // a call's own time, less the timed calls nested in it, so a render that
 // flushSync runs inside a handler, or a child component's render, counts once,
 // against itself. A call over the Long Tasks API threshold warns once per call
-// site; profile builds also hand every time to `profiler.timings()`. Each caller
-// guards with `process.env.NODE_ENV !== 'production'`, so production keeps none
-// of it.
+// site; profile builds also hand every time to `profiler.timings()`. Each call
+// site sits behind the development guard, so production keeps none of it.
 
 /** Timed call kinds, in the profiler's `ProfileTiming['kind']` order. */
 const TIMED_HANDLER = 0;
@@ -110,16 +109,16 @@ const LONG_TASK_MS = 50;
 const EFFECT_HOOK_NAMES = ['useInsertionEffect', 'useLayoutEffect', 'useEffect'];
 
 // Self time of the finished timed calls inside the open one. Each open call
-// keeps its caller's sum on the stack.
+// keeps its caller's sum and its own start on the stack, so a call site holds
+// no local that a production bundler might keep.
 let timedNested = 0;
 const timedCallers: number[] = [];
 let longTaskSites: Set<string> | null = null;
 
 /** DEV: start timing a call. Its end function must run in a `finally`. */
-export function beginTiming(): number {
-	timedCallers.push(timedNested);
+export function beginTiming(): void {
+	timedCallers.push(timedNested, clock());
 	timedNested = 0;
-	return clock();
 }
 
 // Plain development only compares against 50 ms, so it reads the cheaper
@@ -131,8 +130,8 @@ function clock(): number {
 }
 
 // The call's self time, or -1 when it is short and no profiler records it.
-function endTiming(start: number): number {
-	const total = clock() - start;
+function endTiming(): number {
+	const total = clock() - timedCallers.pop()!;
 	const time = total - timedNested;
 	timedNested = timedCallers.pop()! + total;
 	return time > LONG_TASK_MS ||
@@ -142,8 +141,8 @@ function endTiming(start: number): number {
 }
 
 /** DEV: end a delegated handler's timing. Its element is still `event.currentTarget`. */
-export function endHandlerTiming(start: number, event: Event): void {
-	const time = endTiming(start);
+export function endHandlerTiming(event: Event): void {
+	const time = endTiming();
 	if (time < 0) return;
 	const el = event.currentTarget as
 		(Element & { __oct_src?: unknown; __oct_scope?: Scope | null }) | null;
@@ -152,13 +151,12 @@ export function endHandlerTiming(start: number, event: Event): void {
 
 /** DEV: end an effect body's or cleanup's timing; a profile build locates `slot`. */
 export function endEffectTiming(
-	start: number,
 	kind: number,
 	phase: number,
 	scope: Scope | null,
 	slot?: HookSlot,
 ): void {
-	const time = endTiming(start);
+	const time = endTiming();
 	if (time < 0) return;
 	const site =
 		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
@@ -168,8 +166,8 @@ export function endEffectTiming(
 }
 
 /** DEV: end a component render's timing. */
-export function endRenderTiming(start: number, scope: Scope): void {
-	const time = endTiming(start);
+export function endRenderTiming(scope: Scope): void {
+	const time = endTiming();
 	if (time >= 0) reportTiming(TIMED_RENDER, time, '', scope, undefined);
 }
 
