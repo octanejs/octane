@@ -53,6 +53,13 @@ import {
 // present; fully offline for a committed pristine tree.
 ensureMaterializedUpstream(import.meta.dirname);
 
+// `module worker` leans on module workers, structured clone and cross-origin
+// isolation, which differ between engines, so these suites run in all three.
+const WORKER_BROWSER_TESTS = [
+	'packages/octane/tests/browser/module-worker/**/*.test.ts',
+	'packages/octane/tests/browser/worker-rpc/**/*.test.ts',
+];
+
 const requireReactTextareaAutosize = createRequire(
 	resolve(import.meta.dirname, 'packages/textarea-autosize/package.json'),
 );
@@ -1055,7 +1062,18 @@ export default defineConfig({
 				test: {
 					name: 'octane-events-browser',
 					include: ['packages/octane/tests/browser/**/*.test.ts'],
-					exclude: [...configDefaults.exclude, ...signalsBrowserTests],
+					exclude: [...configDefaults.exclude, ...signalsBrowserTests, ...WORKER_BROWSER_TESTS],
+					environment: 'node',
+					globals: false,
+					testTimeout: 60_000,
+					hookTimeout: 60_000,
+				},
+			},
+			{
+				testExecution: { group: 'heavy-browser', browsers: ['chromium', 'firefox', 'webkit'] },
+				test: {
+					name: 'octane-worker-browser',
+					include: WORKER_BROWSER_TESTS,
 					environment: 'node',
 					globals: false,
 					testTimeout: 60_000,

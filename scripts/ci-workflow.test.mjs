@@ -941,12 +941,33 @@ describe('CI workflow aggregation', () => {
 	test('discovers ordinary browser suites only for Chromium', () => {
 		const heavyIntegration = jobSource('heavy_integration');
 
-		assert.match(heavyIntegration, /- lane: browser\n\s+playwright_browser: chromium/);
-		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 1);
+		const engines = [
+			...heavyIntegration.matchAll(/- lane: browser\n\s+playwright_browser: (\w+)/g),
+		];
+		assert.deepEqual(
+			engines.map((match) => match[1]),
+			['chromium', 'firefox', 'webkit'],
+		);
+		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 3);
 		assert.equal((heavyIntegration.match(/playwright install --with-deps/g) ?? []).length, 1);
 		assert.match(heavyIntegration, /specs: discovered/);
-		assert.match(heavyIntegration, /SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs\)"/);
+		assert.match(heavyIntegration, /PLAYWRIGHT_BROWSER: \$\{\{ matrix\.playwright_browser \}\}/);
+		assert.match(
+			heavyIntegration,
+			/SPECS="\$\(node scripts\/discover-heavy-browser-specs\.mjs "\$PLAYWRIGHT_BROWSER"\)"/,
+		);
 		assert.doesNotMatch(heavyIntegration, /packages\/draggable\/tests\/browser/);
+		// Other engines run only the suites whose project lists them.
+		for (const engine of ['firefox', 'webkit']) {
+			const specs = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs', engine], {
+				encoding: 'utf8',
+				cwd: REPO,
+			});
+			assert.deepEqual(specs.trim().split(/\s+/), [
+				'packages/octane/tests/browser/module-worker',
+				'packages/octane/tests/browser/worker-rpc',
+			]);
+		}
 
 		const discovered = execFileSync('node', ['scripts/discover-heavy-browser-specs.mjs'], {
 			encoding: 'utf8',
