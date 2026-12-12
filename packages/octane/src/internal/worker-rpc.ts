@@ -118,11 +118,47 @@ function stopHost(host: Host, reason: string): void {
 /**
  * Bundler plugins' `?octane-worker-url` modules call this with the URL they
  * serve the host from, which an app under a base path or public path moves
- * away from `WORKER_HOST_PATH`.
+ * away from `WORKER_HOST_PATH`, or `__setCrossOriginWorkerHost` when that URL
+ * may be on another origin.
  * @internal
  */
 export function __setWorkerHost(url: string): void {
 	hostUrl = url;
+}
+
+let bootstrap: [url: string, blob: string] | undefined;
+
+/**
+ * `__setWorkerHost` for a build that may serve the host from another origin,
+ * such as a CDN's. A page can't start a worker from another origin's script,
+ * so for such a host it starts one from a `blob:` URL, which is the page's
+ * own, holding a module that imports the host. The host's origin must allow
+ * that import with CORS. Plugins call this only when the build's base can't
+ * show the host is on the page's origin, so other pages leave it out.
+ * @internal
+ */
+export function __setCrossOriginWorkerHost(url: string): void {
+	hostUrl = url;
+	let host: URL;
+	try {
+		// A block may import another file's calls, so this also runs in a worker,
+		// which has no document. Only the URL's origin matters there, and a worker
+		// a bootstrap started has a `blob:` location, which no relative URL
+		// resolves against, so resolve against its origin.
+		host = new URL(url, globalThis.document?.baseURI ?? location.origin);
+	} catch {
+		// A worker with an opaque origin, such as a sandboxed page's, has the
+		// origin `"null"`, which resolves nothing: start the host from `url`, as
+		// `__setWorkerHost` does.
+		return;
+	}
+	if (host.origin === location.origin) return;
+	// Every file that calls a worker sets the build's one host: bootstrap it once.
+	if (bootstrap?.[0] !== url) {
+		const code = `import ${JSON.stringify(host.href)};`;
+		bootstrap = [url, URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))];
+	}
+	hostUrl = bootstrap[1];
 }
 
 /**

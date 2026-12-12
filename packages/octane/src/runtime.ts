@@ -108,6 +108,7 @@ export {
 	invokeManualHook,
 	withSlot,
 	useEffectEvent,
+	TRANSITION_ROOT_DRIVER,
 } from './runtime/drivers.js';
 export {
 	nativeStyleBinding,
@@ -375,6 +376,7 @@ export {
 	createScopedElement,
 	nativeCreateScopedElement,
 	createElement,
+	tag,
 	__createElement,
 	createHostElement,
 	createElementAt,
