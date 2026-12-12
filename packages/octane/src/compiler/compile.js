@@ -19878,6 +19878,7 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		// Registration stores the compiler-owned plan; it does not invoke it or write DOM.
 		preparation.add('registerWarmPlan');
 		preparation.add('presentationStructure');
+		preparation.add('checkDynamicTag');
 		preparation.add('bindingText');
 		preparation.add('bindingChildSlot');
 		preparation.add('markBindingChildren');
@@ -38208,7 +38209,10 @@ function tagExprNode(node, ctx) {
 	// An imported or shadowed binding may be a host string too. Only skip the
 	// check when the lexical proof rules that out.
 	const checked =
-		ctx.strongDomTags && ctx.domRuntime && descriptorTagKind(ctx, name, true) === 'dynamic'
+		ctx.strongDomTags &&
+		ctx.domRuntime &&
+		!isPrivateSplitContextProvider(node, ctx) &&
+		descriptorTagKind(ctx, name, true) === 'dynamic'
 			? b.call(requireRuntimeForContext(ctx, 'checkDynamicTag'), value)
 			: value;
 	return inheritOriginLoc(checked, name.loc ? name : node);
@@ -39655,7 +39659,8 @@ function makeCompCall(
 		hasSpreadProp &&
 		!hasChildrenProp &&
 		propsExpr.type === 'ObjectExpression' &&
-		compNode.type === 'Identifier' &&
+		// Check the authored binding: Strong wraps its emitted reference in a tag check.
+		compName !== null &&
 		ctx.importedComponentBindings?.has(compName) &&
 		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
 

@@ -8,6 +8,8 @@ for (const dev of [true, false]) {
 	it(`rejects string tags in Strong templates and JSX values (dev: ${dev})`, () => {
 		const source = `
 			'use strong';
+			import { Imported } from './tags';
+			export function FromImport({ attrs }) @{ <Imported {...attrs} /> }
 			function Tag() @{ <b /> }
 			export function Local({ Tag, attrs }) @{ <Tag {...attrs} /> }
 			export function Member(props) @{ <props.Tag key="item" {...props.attrs} /> }
@@ -16,12 +18,13 @@ for (const dev of [true, false]) {
 		`;
 		const options = {
 			id: '/restricted-tags.tsrx',
+			runtimeModules: { './tags': { Imported: 'aside' } },
 			compileOptions: { dev },
 		};
 		const server = loadCompiledFixtureSource(source, { ...options, mode: 'server' });
 		const client = loadCompiledFixtureSource(source, { ...options, mode: 'client' });
 		const props = { Tag: 'aside', attrs: { title: 'example' } };
-		for (const name of ['Local', 'Member', 'Expression', 'Value']) {
+		for (const name of ['FromImport', 'Local', 'Member', 'Expression', 'Value']) {
 			expect(() => renderToString(server[name], props)).toThrow(TypeError);
 			expect(() => mount(client[name], props)).toThrow(TypeError);
 		}
