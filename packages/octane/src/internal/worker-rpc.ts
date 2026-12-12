@@ -138,15 +138,21 @@ let bootstrap: [url: string, blob: string] | undefined;
  * @internal
  */
 export function __setCrossOriginWorkerHost(url: string): void {
-	// A block may import another file's calls, so this also runs in a worker,
-	// which has no document. Only the URL's origin matters there, and a worker
-	// a bootstrap started has a `blob:` location, which no relative URL
-	// resolves against, so resolve against its origin.
-	const host = new URL(url, globalThis.document?.baseURI ?? location.origin);
-	if (host.origin === location.origin) {
-		hostUrl = url;
+	hostUrl = url;
+	let host: URL;
+	try {
+		// A block may import another file's calls, so this also runs in a worker,
+		// which has no document. Only the URL's origin matters there, and a worker
+		// a bootstrap started has a `blob:` location, which no relative URL
+		// resolves against, so resolve against its origin.
+		host = new URL(url, globalThis.document?.baseURI ?? location.origin);
+	} catch {
+		// A worker with an opaque origin, such as a sandboxed page's, has the
+		// origin `"null"`, which resolves nothing: start the host from `url`, as
+		// `__setWorkerHost` does.
 		return;
 	}
+	if (host.origin === location.origin) return;
 	// Every file that calls a worker sets the build's one host: bootstrap it once.
 	if (bootstrap?.[0] !== url) {
 		const code = `import ${JSON.stringify(host.href)};`;

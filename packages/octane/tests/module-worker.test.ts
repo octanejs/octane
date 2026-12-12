@@ -975,6 +975,11 @@ describe('module worker', () => {
 			expect(await started()).toBe('app/_octane/worker.js');
 			workerRpc.__setCrossOriginWorkerHost('//cdn.example/other/_octane/worker.js');
 			expect(await started()).toBe(`import "${protocol}//cdn.example/other/_octane/worker.js";`);
+			// A worker with an opaque origin, such as a sandboxed page's, starts the
+			// host from the URL it was given.
+			vi.stubGlobal('location', { href: 'blob:null/worker', origin: 'null', protocol: 'blob:' });
+			workerRpc.__setCrossOriginWorkerHost(cdn);
+			expect(await started()).toBe(cdn);
 		} finally {
 			URL.createObjectURL = createObjectURL;
 			workerRpc.__restartWorker();
