@@ -156,6 +156,14 @@ describe('the agent driver', () => {
 			expect(app.logs()).toContain('info: fixture booted');
 			expect(app.logs()).toEqual([]);
 
+			// A clear() restarts each call site's deltas, however few calls follow it.
+			await app.perf();
+			await app.page.evaluate(() => globalThis.__OCTANE_PROFILER__.clear());
+			await app.tap({ testId: 'add' });
+			expect((await app.perf()).timings).toContainEqual(
+				expect.objectContaining({ kind: 'handler', name: 'click', component: 'App', calls: 1 }),
+			);
+
 			const png = Buffer.from(await app.screenshot());
 			expect(png.subarray(1, 4).toString()).toBe('PNG');
 		} finally {

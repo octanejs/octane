@@ -42,6 +42,7 @@ interface ProfilerTimingRow {
 	totalTime: number;
 	maxTime: number;
 	longTasks: number;
+	since: number;
 }
 interface ProfilerGlobal {
 	summary(): ProfilerSummaryRow[];
@@ -236,7 +237,10 @@ const lastProfilerTotals = new Map<
 	string,
 	{ attempts: number; completed: number; bails: number }
 >();
-const lastTimingTotals = new Map<string, { calls: number; time: number; longTasks: number }>();
+const lastTimingTotals = new Map<
+	string,
+	{ since: number; calls: number; time: number; longTasks: number }
+>();
 let lastHydrationMismatchId = 0;
 
 const clock = installTestClock();
@@ -318,14 +322,15 @@ const agent: OctaneAgent = {
 		for (const row of typeof profiler.timings === 'function' ? profiler.timings() : []) {
 			const key = `${row.kind}\0${row.name}\0${row.component}\0${row.source}`;
 			const prev = lastTimingTotals.get(key);
-			// A clear() restarts the totals.
-			const since = prev === undefined || row.calls < prev.calls ? null : prev;
+			// A clear() or an eviction starts a new row, whose totals restart.
+			const base = prev === undefined || prev.since !== row.since ? null : prev;
 			lastTimingTotals.set(key, {
+				since: row.since,
 				calls: row.calls,
 				time: row.totalTime,
 				longTasks: row.longTasks,
 			});
-			const calls = row.calls - (since?.calls ?? 0);
+			const calls = row.calls - (base?.calls ?? 0);
 			if (calls === 0) continue;
 			timings.push({
 				kind: row.kind,
@@ -333,9 +338,9 @@ const agent: OctaneAgent = {
 				component: row.component,
 				source: row.source,
 				calls,
-				time: row.totalTime - (since?.time ?? 0),
+				time: row.totalTime - (base?.time ?? 0),
 				maxTime: row.maxTime,
-				longTasks: row.longTasks - (since?.longTasks ?? 0),
+				longTasks: row.longTasks - (base?.longTasks ?? 0),
 			});
 		}
 		timings.sort((a, b) => b.time - a.time);

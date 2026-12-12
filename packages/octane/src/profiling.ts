@@ -311,6 +311,12 @@ export interface ProfileTiming {
 	slowCalls: number;
 	/** Calls over 50 ms, the Long Tasks API threshold. Development builds warn on these. */
 	longTasks: number;
+	/**
+	 * `performance.now()` when this row began: the call site's first call since
+	 * `clear()`, or since `bufferSize` evicted it. A later row for the same site
+	 * starts its totals from zero.
+	 */
+	since: number;
 }
 
 export interface ProfilerStartOptions {
@@ -577,6 +583,7 @@ export function __profileTiming(
 			maxTime: 0,
 			slowCalls: 0,
 			longTasks: 0,
+			since: performance.now(),
 		};
 		timingRows.set(key, row);
 	}

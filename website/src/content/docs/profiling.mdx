@@ -185,7 +185,8 @@ Each row has the `kind` (`handler`, `effect`, `cleanup` or `render`), the
 event type, effect hook or component `name`, the owning `component`, its
 `source`, and its `calls`, `totalTime` and `maxTime` in milliseconds.
 `slowCalls` counts calls over 16 ms, a frame at 60 Hz, and `longTasks` the calls
-over 50 ms. `clear()` resets the rows, and `bufferSize` bounds how many call
+over 50 ms. `since` is the `performance.now()` at which the row began; a row that
+`clear()` or `bufferSize` dropped starts again with a new `since`. `clear()` resets the rows, and `bufferSize` bounds how many call
 sites are kept. The DevTools Profiler tab and the agent driver's `perf()` read
 the same rows. When a slow call can move off the main thread, see
 [worker modules](/docs/core-apis#when-to-use-worker-modules).
