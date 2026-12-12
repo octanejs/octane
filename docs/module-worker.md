@@ -39,7 +39,9 @@ export function Total(props: { rows: number[] }) @{
   request. A block's code still runs on its first call, so a block that throws
   while loading fails only its own calls. The file keeps its name across
   deploys, so serve it to be revalidated, not cached as immutable. On the dev
-  server, the worker imports each block when it is first called.
+  server, the worker imports each block when it is first called, and an edit
+  that reaches a block's code starts a new worker: module state resets and
+  calls in flight reject.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
   `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`

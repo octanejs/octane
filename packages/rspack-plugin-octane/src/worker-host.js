@@ -21,11 +21,13 @@ export function workerUrlModule(key, hot) {
 		`__setWorkerHost(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
-	// Any rebuild may change the worker's code, so each one starts a new worker.
+	// The plugin's runtime module holds the worker's build hash, which a hot
+	// update changes only when it reaches the worker's code. A new worker loads it.
 	return (
 		"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
 		code +
-		"import.meta.webpackHot?.addStatusHandler((status) => status === 'check' && __restartWorker());\n"
+		'let workerHash = __webpack_require__.octaneWorkerHash;\n' +
+		"import.meta.webpackHot?.addStatusHandler((status) => status === 'idle' && workerHash !== (workerHash = __webpack_require__.octaneWorkerHash) && __restartWorker());\n"
 	);
 }
 

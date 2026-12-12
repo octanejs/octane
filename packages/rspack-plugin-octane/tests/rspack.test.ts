@@ -9,6 +9,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -406,6 +407,102 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		deliver({ data: page.double!(21) });
 		// [call id, RESOLVED, value]
 		await vi.waitFor(() => expect(replies).toEqual([[1, 0, 42]]));
+	});
+
+	it('restarts the `module worker` host on a hot update only when it reaches worker code', async () => {
+		// The page's runtime counts the restarts its `?octane-worker-url` module asks for.
+		write(
+			root,
+			'node_modules/octane/worker-rpc.cjs',
+			'exports.__setWorkerHost = () => {};\n' +
+				'exports.__workerCall = () => {};\n' +
+				'exports.__restartWorker = () => globalThis.workerRestarts++;\n',
+		);
+		const manifest = join(root, 'node_modules/octane/package.json');
+		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
+		octanePackage.exports['./internal/worker-rpc'] = './worker-rpc.cjs';
+		writeFileSync(manifest, JSON.stringify(octanePackage));
+		const block = (result: string) =>
+			"module worker {\n\timport { label } from './shared.js';\n\n" +
+			`\texport function describe() {\n\t\treturn ${result};\n\t}\n}\n`;
+		write(root, 'src/block.tsrx', block('label'));
+		write(root, 'src/shared.js', "export const label = 'one';\n");
+		write(root, 'src/page-only.js', "export const title = 'one';\n");
+		write(
+			root,
+			'src/page.js',
+			"import { describe } from './block.tsrx?octane-worker';\n" +
+				"import { label } from './shared.js';\n" +
+				"import { title } from './page-only.js';\n" +
+				'globalThis.page = { describe, label, title };\n',
+		);
+		write(
+			root,
+			'src/entry.cjs',
+			"require('./page.js');\n" +
+				"module.hot.accept('./page.js', () => require('./page.js'));\n" +
+				'exports.update = () => module.hot.check(true);\n',
+		);
+		const compiler = rspack({
+			context: root,
+			mode: 'development',
+			// Node loads hot updates from disk; the plugin builds for the page as on `web`.
+			target: 'node',
+			entry: './src/entry.cjs',
+			devtool: false,
+			// The worker host imports Octane's own TypeScript source.
+			resolve: { extensionAlias: { '.js': ['.ts', '.js'] } },
+			output: {
+				path: join(root, 'dist-worker-hmr'),
+				filename: 'entry.cjs',
+				publicPath: '/',
+				library: { type: 'commonjs2' },
+			},
+			plugins: [new OctaneRspackPlugin({ parallel: false, environment: 'client' })],
+		})!;
+		// As `rspack serve` applies it, outside the configured plugins.
+		new rspack.HotModuleReplacementPlugin().apply(compiler);
+		const build = (file?: string) =>
+			new Promise<void>((resolve, reject) =>
+				compiler.run(
+					(error, stats) => {
+						if (error) reject(error);
+						else if (stats?.hasErrors())
+							reject(new Error(stats.toString({ all: false, errors: true })));
+						else resolve();
+					},
+					{ modifiedFiles: file ? new Set([realpathSync(file)]) : undefined },
+				),
+			);
+		const page = () => (globalThis as any).page;
+		let entry: { update: () => Promise<unknown> };
+		const edit = async (file: string, content: string) => {
+			await build(write(root, file, content));
+			await entry.update();
+			return (globalThis as any).workerRestarts;
+		};
+		try {
+			await build();
+			(globalThis as any).workerRestarts = 0;
+			entry = createRequire(import.meta.url)(join(root, 'dist-worker-hmr/entry.cjs'));
+			expect(page().title).toBe('one');
+
+			// A page-only edit leaves the worker, and its module state, running.
+			expect(await edit('src/page-only.js', "export const title = 'two';\n")).toBe(0);
+			expect(page().title).toBe('two');
+			// A module the page and the block share updates both.
+			expect(await edit('src/shared.js', "export const label = 'two';\n")).toBe(1);
+			expect(page().label).toBe('two');
+			// An edit only the worker's code sees.
+			expect(await edit('src/block.tsrx', block('label.toUpperCase()'))).toBe(2);
+			expect(await edit('src/page-only.js', "export const title = 'three';\n")).toBe(2);
+		} finally {
+			Reflect.deleteProperty(globalThis, 'page');
+			Reflect.deleteProperty(globalThis, 'workerRestarts');
+			await new Promise<void>((resolve, reject) =>
+				compiler.close((error) => (error ? reject(error) : resolve())),
+			);
+		}
 	});
 
 	it('types `?server` imports through a generated declaration, warning when two share a file name', async () => {
