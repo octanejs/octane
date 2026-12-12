@@ -139,8 +139,10 @@ let bootstrap: [url: string, blob: string] | undefined;
  */
 export function __setCrossOriginWorkerHost(url: string): void {
 	// A block may import another file's calls, so this also runs in a worker,
-	// which has no document and resolves a URL against its own location.
-	const host = new URL(url, globalThis.document?.baseURI ?? location.href);
+	// which has no document. Only the URL's origin matters there, and a worker
+	// a bootstrap started has a `blob:` location, which no relative URL
+	// resolves against, so resolve against its origin.
+	const host = new URL(url, globalThis.document?.baseURI ?? location.origin);
 	if (host.origin === location.origin) {
 		hostUrl = url;
 		return;

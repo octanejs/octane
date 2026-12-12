@@ -967,12 +967,14 @@ describe('module worker', () => {
 			expect(await started()).toBe(`import "${cdn}";`);
 			expect(blobs.size).toBe(1);
 			// A block that imports another file's calls sets it in a worker, which
-			// has no document.
+			// has no document, and which a bootstrap started at a `blob:` URL.
+			const { origin, protocol } = location;
 			vi.stubGlobal('document', undefined);
+			vi.stubGlobal('location', { href: `blob:${origin}/worker`, origin, protocol: 'blob:' });
+			workerRpc.__setCrossOriginWorkerHost('app/_octane/worker.js');
+			expect(await started()).toBe('app/_octane/worker.js');
 			workerRpc.__setCrossOriginWorkerHost('//cdn.example/other/_octane/worker.js');
-			expect(await started()).toBe(
-				`import "${location.protocol}//cdn.example/other/_octane/worker.js";`,
-			);
+			expect(await started()).toBe(`import "${protocol}//cdn.example/other/_octane/worker.js";`);
 		} finally {
 			URL.createObjectURL = createObjectURL;
 			workerRpc.__restartWorker();
