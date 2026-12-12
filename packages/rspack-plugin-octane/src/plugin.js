@@ -22,7 +22,11 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { workerBlockKey, workerHostRuntimeModule } from './worker-host.js';
+import {
+	createWorkerHmrRuntimeModule,
+	workerBlockKey,
+	workerHostRuntimeModule,
+} from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -47,8 +51,9 @@ const dataClientWorkerPath = fileURLToPath(new URL('./data-client-worker.js', im
 const DEFAULT_MAX_WORKERS = 4;
 /**
  * A build names the `module worker` host by its content, so it can be cached as
- * immutable. A watch build, such as a dev server's, keeps `WORKER_HOST_PATH`,
- * which a worker restarted by a hot update loads the new code from.
+ * immutable. A watch or hot build, such as a dev server's, keeps
+ * `WORKER_HOST_PATH`, which a worker restarted by a hot update loads the new
+ * code from.
  */
 const WORKER_HOST_FILENAME = '_octane/worker-[contenthash:8].js';
 const OCTANE_RULE = /\.(?:tsrx|tsx|ts|js)$/i;
@@ -744,6 +749,10 @@ export class OctaneRspackPlugin {
 			// of this one, gets none of the page's global entries (a dev server's
 			// client) or chunk splitting, which the worker could not load.
 			const workers = new WeakMap();
+			const hot = compiler.options.plugins?.some(
+				(plugin) => plugin instanceof compiler.webpack.HotModuleReplacementPlugin,
+			);
+			let builtWorker = false;
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
 				const files = new Set();
@@ -762,7 +771,9 @@ export class OctaneRspackPlugin {
 				const request = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify(blocks))}`;
 				const child = compilation.createChildCompiler(
 					'octane-worker',
-					{ filename: compiler.watchMode ? WORKER_HOST_PATH.slice(1) : WORKER_HOST_FILENAME },
+					{
+						filename: compiler.watchMode || hot ? WORKER_HOST_PATH.slice(1) : WORKER_HOST_FILENAME,
+					},
 					[
 						new compiler.webpack.EntryPlugin(compilerRoot, request, {
 							name: 'octane-worker',
@@ -773,7 +784,13 @@ export class OctaneRspackPlugin {
 				const worker = await new Promise((resolve, reject) =>
 					child.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
-				workers.set(compilation, worker);
+				const host = hot ? worker.getAsset(WORKER_HOST_PATH.slice(1)) : undefined;
+				const hash =
+					host === undefined
+						? null
+						: createHash('sha256').update(host.source.buffer()).digest('hex');
+				workers.set(compilation, { worker, hash });
+				builtWorker = true;
 				compilation.errors.push(...worker.errors);
 				compilation.warnings.push(...worker.warnings);
 				addDependencies(compilation.fileDependencies, worker.fileDependencies);
@@ -783,18 +800,33 @@ export class OctaneRspackPlugin {
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
 				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
-					const worker = workers.get(compilation);
-					if (worker === undefined || !chunk.hasRuntime()) return;
-					const [file] = worker.entrypoints.get('octane-worker').getFiles();
-					compilation.addRuntimeModule(chunk, workerHostRuntimeModule(compiler, file));
+					const built = workers.get(compilation);
+					if (built === undefined || !chunk.hasRuntime()) return;
+					const [file] = built.worker.entrypoints.get('octane-worker').getFiles();
+					compilation.addRuntimeModule(chunk, workerHostRuntimeModule(compiler.webpack, file));
 				});
+				if (hot) {
+					compilation.hooks.additionalTreeRuntimeRequirements.tap(
+						PLUGIN_NAME,
+						(chunk, requirements) => {
+							if (!builtWorker || !chunk.hasRuntime()) return;
+							const hash = workers.get(compilation)?.hash ?? null;
+							requirements.add(compiler.webpack.RuntimeGlobals.require);
+							compilation.addRuntimeModule(
+								chunk,
+								createWorkerHmrRuntimeModule(compiler.webpack, hash),
+							);
+						},
+					);
+				}
+
 				compilation.hooks.processAssets.tap(
 					{
 						name: PLUGIN_NAME,
 						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
 					},
 					() => {
-						for (const { name, source, info } of workers.get(compilation)?.getAssets() ?? [])
+						for (const { name, source, info } of workers.get(compilation)?.worker.getAssets() ?? [])
 							compilation.emitAsset(name, source, info);
 					},
 				);

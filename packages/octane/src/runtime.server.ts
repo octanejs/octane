@@ -57,6 +57,7 @@ import {
 	selfDelimits,
 	STREAM_CATCH_COMMENT,
 } from './hydration-protocol.js';
+import { HYDRATION_SEED_ENCODER } from './hydration-seed-encoder.js';
 import {
 	ACTIVITY_TAG,
 	// Children-block tagging shares the client's key so identity holds across
@@ -6913,14 +6914,6 @@ interface HydrationSiteEvent {
 	value: unknown;
 }
 
-/**
- * A thenable whose value JSON cannot carry names its own seed encoding with
- * this key: a function from the value to text that the client's seed decoder
- * (hydration/use-seeds.ts) reads back. Worker and server function results use
- * it.
- */
-export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
-
 /** A seed its thenable encoded, which the wire carries as text. */
 class EncodedSeed {
 	readonly text: string;
@@ -6937,7 +6930,8 @@ function recordHydrationSeed(
 ): void {
 	if (serial === null) return;
 	const encode = (thenable as any)?.[HYDRATION_SEED_ENCODER];
-	if (encode) value = new EncodedSeed(encode(value));
+	const text = encode ? encode(value) : undefined;
+	if (text !== undefined) value = new EncodedSeed(text);
 	serial.push(
 		directSite === undefined
 			? value

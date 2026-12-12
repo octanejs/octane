@@ -9,6 +9,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -489,6 +490,97 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(built.host).toBe('/app/_octane/worker.js');
 		expect(await built.call(1)).toEqual([1, 0, 2]);
 	});
+
+	it('preserves the worker across a page rebuild and restarts once for a worker-only edit', async () => {
+		const manifest = join(root, 'node_modules/octane/package.json');
+		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
+		octanePackage.exports['./internal/worker-rpc'] = './worker-rpc.cjs';
+		writeFileSync(manifest, JSON.stringify(octanePackage));
+		write(
+			root,
+			'node_modules/octane/worker-rpc.cjs',
+			'let restarts = 0; exports.__setWorkerHost = () => {};\n' +
+				'exports.__restartWorker = () => restarts++; exports.restarts = () => restarts;\n',
+		);
+		write(root, 'src/a.tsrx', 'module worker { export function counter() { return 1; } }');
+		write(root, 'src/b.tsrx', 'module worker { export function second() { return 2; } }');
+		const workerDependency = write(root, 'src/value.js', 'export const value = 3;');
+		write(
+			root,
+			'src/c.tsrx',
+			"module worker { import { value } from './value.js'; export function third() { return value; } }",
+		);
+		const pageOnly = write(root, 'src/page-only.cjs', 'module.exports = 1;');
+		write(
+			root,
+			'src/entry.cjs',
+			`require('./a.tsrx?octane-worker-url');
+require('./b.tsrx?octane-worker-url');
+require('./c.tsrx?octane-worker-url');
+exports.restarts = require('octane/internal/worker-rpc').restarts;
+exports.page = () => require('./page-only.cjs');
+module.hot.accept('./page-only.cjs', () => require('./page-only.cjs'));
+exports.update = () => module.hot.check(true);
+`,
+		);
+		const outputPath = join(root, 'dist-worker-hmr');
+		const compiler = rspack({
+			context: root,
+			mode: 'development',
+			target: 'node',
+			devtool: false,
+			entry: './src/entry.cjs',
+			resolve: { extensionAlias: { '.js': ['.ts', '.js'] } },
+			output: { path: outputPath, filename: 'entry.cjs', library: { type: 'commonjs2' } },
+			plugins: [
+				new rspack.HotModuleReplacementPlugin(),
+				new OctaneRspackPlugin({ environment: 'client', parallel: false }),
+			],
+		})!;
+		const build = (file?: string) =>
+			new Promise<void>((resolve, reject) => {
+				compiler.run(
+					(error, stats) => {
+						if (error) reject(error);
+						else if (stats?.hasErrors())
+							reject(new Error(stats.toString({ all: false, errors: true })));
+						else resolve();
+					},
+					{ modifiedFiles: file ? new Set([file]) : undefined },
+				);
+			});
+		try {
+			await build();
+			const entry = createRequire(import.meta.url)(join(outputPath, 'entry.cjs'));
+			expect(entry.page()).toBe(1);
+			expect(entry.restarts()).toBe(0);
+			const host = join(outputPath, '_octane/worker.js');
+			const initialHost = readFileSync(host, 'utf8');
+
+			writeFileSync(pageOnly, 'module.exports = 2;');
+			await build(pageOnly);
+			await entry.update();
+			expect(entry.page()).toBe(2);
+			expect(readFileSync(host, 'utf8')).toBe(initialHost);
+			expect(entry.restarts()).toBe(0);
+
+			writeFileSync(workerDependency, 'export const value = 4;');
+			await build(workerDependency);
+			await entry.update();
+			expect(readFileSync(host, 'utf8')).not.toBe(initialHost);
+			expect(entry.restarts()).toBe(1);
+
+			writeFileSync(pageOnly, 'module.exports = 3;');
+			await build(pageOnly);
+			await entry.update();
+			expect(entry.page()).toBe(3);
+			expect(entry.restarts()).toBe(1);
+		} finally {
+			await new Promise<void>((resolve, reject) =>
+				compiler.close((error) => (error ? reject(error) : resolve())),
+			);
+		}
+	}, 30_000);
 
 	it('types `?server` imports through a generated declaration, warning when two share a file name', async () => {
 		const owner = (name: string) =>

@@ -24,17 +24,20 @@ export function workerUrlModule(key, hot) {
 		`__setWorkerHost(__webpack_public_path__ + __webpack_require__.${WORKER_HOST_GLOBAL});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
-	// Any rebuild may change the worker's code, so each one starts a new worker.
 	return (
 		"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
 		code +
-		"import.meta.webpackHot?.addStatusHandler((status) => status === 'check' && __restartWorker());\n"
+		'__webpack_require__.octaneRestartWorker = __restartWorker;\n'
 	);
 }
 
-/** Names the host the page compilation built, at `file`, in its runtime. */
-export function workerHostRuntimeModule(compiler, file) {
-	const { RuntimeGlobals, RuntimeModule } = compiler.webpack;
+/**
+ * Names the host the page compilation built, at `file`, in its runtime.
+ * @param {typeof import('@rspack/core')} webpack
+ * @param {string} file
+ */
+export function workerHostRuntimeModule(webpack, file) {
+	const { RuntimeGlobals, RuntimeModule } = webpack;
 	return new (class extends RuntimeModule {
 		constructor() {
 			super('octane worker host');
@@ -42,6 +45,34 @@ export function workerHostRuntimeModule(compiler, file) {
 
 		generate() {
 			return `${RuntimeGlobals.require}.${WORKER_HOST_GLOBAL} = ${JSON.stringify(file)};`;
+		}
+	})();
+}
+
+/**
+ * A change to this runtime module travels with Rspack's normal hot update,
+ * including when no authored page module changed.
+ * @param {typeof import('@rspack/core')} webpack
+ * @param {string | null} hash
+ */
+export function createWorkerHmrRuntimeModule(webpack, hash) {
+	const { RuntimeGlobals, RuntimeModule } = webpack;
+	const require = RuntimeGlobals.require;
+	return new (class extends RuntimeModule {
+		constructor() {
+			super('octane worker host identity');
+		}
+
+		generate() {
+			return `
+// Declare the callback slot before HMR wraps require for each module.
+${require}.octaneRestartWorker ??= null;
+var previous = ${require}.octaneWorkerHash;
+${require}.octaneWorkerHash = ${JSON.stringify(hash)};
+if (previous !== undefined && previous !== ${require}.octaneWorkerHash) {
+	${require}.octaneRestartWorker?.();
+}
+`;
 		}
 	})();
 }
