@@ -1088,8 +1088,15 @@ output, through a throw or a render-phase update, first runs what it deferred,
 so slicing changes neither what renders nor which error a boundary catches.
 A retry of suspended content, a compact list's rows, and compiler leaf rows
 still render whole ([#3459](https://github.com/octanejs/octane/issues/3459)).
-A root inside a DOM boundary renders transition work in its DOM owner's next
-render. Queued transition work
+A root inside a DOM boundary, such as Three's `Canvas`, renders transition work
+as a DOM transition of its owner, in the DOM's transition task: the boundary
+re-renders inside `startTransition`, and the root's render yields when the DOM
+slice rendering it spends its budget. The DOM resumes it in that slice's
+deferred work, before the DOM render commits, so a throw in a later slice
+reaches the same DOM boundary. A DOM render that preempts or discards the
+boundary's render discards the paused root render with it, which restarts with
+the boundary's next render. A direct render, such as a `Canvas` prop change or
+its first mount, still renders whole. Queued transition work
 carries the root owner and renderer identity exactly as urgent updates do;
 introducing a mutable renderer switch is not an option.
 

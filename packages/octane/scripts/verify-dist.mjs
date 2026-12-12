@@ -239,6 +239,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 	'./internal/data-client': ['openDataClient', 'serveDataClient'],
 	'./internal/worker-rpc': [
 		'__restartWorker',
+		'__setCrossOriginWorkerHost',
 		'__setWorkerHost',
 		'__workerCall',
 		'__workerStream',

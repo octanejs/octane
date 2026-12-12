@@ -676,10 +676,16 @@ export class OctaneRspackPlugin {
 
 		compiler.options.module ??= {};
 		compiler.options.module.rules ??= [];
+		// The `module worker` host is served from the public path. Only a
+		// root-relative one keeps it on the page's origin: `auto`, Rspack's default
+		// when unset, follows the page's scripts, a relative one the document's
+		// base, and code may set `__webpack_public_path__` itself.
+		const publicPath = compiler.options.output?.publicPath;
 		const loaderOptions = {
 			root,
 			environment,
 			profile,
+			crossOriginWorkerHost: !(typeof publicPath === 'string' && /^\/(?!\/)/.test(publicPath)),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
 			...(this.options.strongDependencies === undefined
 				? null
@@ -738,9 +744,6 @@ export class OctaneRspackPlugin {
 			// of this one, gets none of the page's global entries (a dev server's
 			// client) or chunk splitting, which the worker could not load.
 			const workers = new WeakMap();
-			const hot = compiler.options.plugins?.some(
-				(plugin) => plugin instanceof compiler.webpack.HotModuleReplacementPlugin,
-			);
 			let builtWorker = false;
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
@@ -771,12 +774,7 @@ export class OctaneRspackPlugin {
 				const worker = await new Promise((resolve, reject) =>
 					child.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
-				const host = hot ? worker.getAsset(WORKER_HOST_PATH.slice(1)) : undefined;
-				const hash =
-					host === undefined
-						? null
-						: createHash('sha256').update(host.source.buffer()).digest('hex');
-				workers.set(compilation, { worker, hash });
+				workers.set(compilation, worker);
 				builtWorker = true;
 				compilation.errors.push(...worker.errors);
 				compilation.warnings.push(...worker.warnings);
@@ -786,20 +784,22 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
-				if (hot) {
-					compilation.hooks.additionalTreeRuntimeRequirements.tap(
-						PLUGIN_NAME,
-						(chunk, requirements) => {
-							if (!builtWorker || !chunk.hasRuntime()) return;
-							const hash = workers.get(compilation)?.hash ?? null;
-							requirements.add(compiler.webpack.RuntimeGlobals.require);
-							compilation.addRuntimeModule(
-								chunk,
-								createWorkerHmrRuntimeModule(compiler.webpack, hash),
-							);
-						},
-					);
-				}
+				// Each runtime with HMR, however it was applied: `rspack serve` applies
+				// the plugin itself, outside `plugins`.
+				compilation.hooks.runtimeRequirementInTree
+					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
+					.tap(PLUGIN_NAME, (chunk) => {
+						if (!builtWorker) return;
+						const host = workers.get(compilation)?.getAsset(WORKER_HOST_PATH.slice(1));
+						const hash =
+							host === undefined
+								? null
+								: createHash('sha256').update(host.source.buffer()).digest('hex');
+						compilation.addRuntimeModule(
+							chunk,
+							createWorkerHmrRuntimeModule(compiler.webpack, hash),
+						);
+					});
 
 				compilation.hooks.processAssets.tap(
 					{
@@ -807,7 +807,7 @@ export class OctaneRspackPlugin {
 						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
 					},
 					() => {
-						for (const { name, source, info } of workers.get(compilation)?.worker.getAssets() ?? [])
+						for (const { name, source, info } of workers.get(compilation)?.getAssets() ?? [])
 							compilation.emitAsset(name, source, info);
 					},
 				);

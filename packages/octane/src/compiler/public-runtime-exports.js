@@ -43,6 +43,7 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'setLayoutSnapshotTiming',
 	'startTransition',
 	'subSlot',
+	'tag',
 	'trustHTML',
 	'unstable_Activity',
 	'unstable_ViewTransition',

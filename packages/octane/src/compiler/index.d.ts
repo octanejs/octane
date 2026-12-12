@@ -113,6 +113,8 @@ export interface CompileOptions {
 	dev?: boolean;
 	/** Assert pure immutable-snapshot renders, enable bounded checks, and trust production call memoization. */
 	strong?: boolean;
+	/** Reject plain strings as dynamic JSX tags in this DOM module, including during SSR. */
+	restrictDynamicTags?: boolean;
 	/** Strong diagnostics check a call through one of these as a call to its built-in. Output does not change. */
 	builtinHookImports?: readonly BuiltinHookImport[];
 	profile?: boolean;

@@ -1671,6 +1671,12 @@ export function Total(props: { rows: number[] }) @{
   first call (a load error fails only that block's calls). Because the filename stays
   fixed across deploys, serve `_octane/worker.js` to be revalidated rather than cached as
   `immutable`. On the dev server, the worker imports each block on first call.
+- **A base on another origin.** When the base is on a CDN's origin, a page starts the
+  worker from a `blob:` URL of its own that imports `_octane/worker.js`. The CDN must
+  send `Access-Control-Allow-Origin`, and a page with a Content Security Policy must
+  allow `worker-src blob:`. Inside the worker, `self.location` is that `blob:` URL, so
+  build URLs with `new URL('./file', import.meta.url)`. The `octane/data` SharedWorker
+  can't start this way, so serve it from the page's origin.
 - **Isolation and imports.** A `.tsrx` file may declare at most one top-level
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside
