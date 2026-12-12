@@ -2,8 +2,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CliError } from '../../kernel/errors.js';
-import { resolveConfigLoader } from '../../kernel/octane-config.js';
+import { CliError } from '../kernel/errors.js';
+import { resolveConfigLoader } from '../kernel/octane-config.js';
 
 /**
  * The checked-in list of modules allowed to compile without Strong mode.
@@ -69,7 +69,7 @@ export const STALE = 'OCTANE_STRONG_COVERAGE_STALE';
  * one whose setting cannot be applied gets the `reason` to show beside the
  * diagnostics it could still produce.
  *
- * @param {import('../../kernel/project.js').Project} project
+ * @param {import('../kernel/project.js').Project} project
  * @param {{ required: boolean }} options
  * @returns {Promise<{ policy: StrongPolicy | null, reason?: string }>}
  */
@@ -344,7 +344,7 @@ export function compareCoverage({ modules, baseline, policy, complete, unmeasure
 	const measured = new Map(modules.map((module) => [module.file, module]));
 	const baselineDisplay = display(baseline.path);
 
-	/** @type {import('./index.js').Finding[]} */
+	/** @type {import('./engine.js').Finding[]} */
 	const findings = [];
 	/** @type {string[]} */
 	const regressions = [];

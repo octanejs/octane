@@ -14,7 +14,11 @@ const REPO = join(import.meta.dirname, '../../../..');
 // the sources that report them, so a new code cannot ship without a catalog entry.
 function reportedCodes() {
 	const codes = new Set<string>();
-	for (const dir of ['packages/octane/src/compiler', 'packages/cli/src/commands/analyze']) {
+	for (const dir of [
+		'packages/octane/src/compiler',
+		'packages/cli/src/commands/analyze',
+		'packages/cli/src/analysis',
+	]) {
 		for (const file of readdirSync(join(REPO, dir))) {
 			if (!file.endsWith('.js') || file === 'strong-diagnostics.js') continue;
 			const source = readFileSync(join(REPO, dir, file), 'utf8');
