@@ -793,8 +793,19 @@ module server {
 import { saveName } from 'server';
 ```
 
-Only named imports/exports are supported. Arguments and results use devalue, so
-Dates, Maps, Sets, `undefined`, and cyclic values survive the round trip.
+Only named imports/exports are supported. By default, arguments and results use
+devalue, so Dates, Maps, Sets, `BigInt`, `undefined`, and cyclic values survive
+the round trip. During server rendering, `use(load().then(format))` seeds the
+result of `format` just like a direct `use(load())`. Keep the promise chain
+intact: an unrelated promise, such as one returned by an `async` wrapper, does
+not inherit the call's encoder.
+
+An export with a final `ServerCallContext` parameter uses the streamed RPC
+protocol instead. It accepts acyclic plain data, not devalue objects, and
+stream-only pages do not load a devalue seed decoder. Keep the result you pass
+to `use()` JSON-safe too: for example, return dates as ISO strings, maps as
+entry arrays and big integers as decimal strings. A `BigInt` in a JSON seed
+throws during server rendering.
 
 Another module calls a file's server functions by importing the file with a
 `?server` query. It receives every export of the `module server` block and none

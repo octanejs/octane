@@ -51,6 +51,9 @@ export function Total(props: { rows: number[] }) @{
   [calls it back](#calling-back-the-page).
 - **Server rendering.** On the server an export runs in the same process, and
   `use()` seeds its result, so hydration uses it without calling the worker.
+  In `use(summarize(file).then(format))`, hydration receives the formatted
+  value. Chaining `then`, `catch` or `finally` preserves the call's encoder;
+  wrapping the call in a separate `async` function does not.
 - **Imports.** A block may import `octane/worker` and ordinary modules, but not
   the renderer or CSS.
 

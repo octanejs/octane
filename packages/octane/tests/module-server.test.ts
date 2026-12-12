@@ -12,7 +12,7 @@ import {
 // A browser call reads a server function's result as devalue, which JSON
 // cannot carry: hydration must get the server's Map, Date, BigInt, Set and
 // shared reference back.
-const source = `
+const seededSource = (call: string) => `
 module server {
 	export async function tally(words: string[]) {
 		// A later task, so a streamed render sends the boundary after its fallback.
@@ -28,7 +28,7 @@ import { use } from 'octane';
 import { tally } from 'server';
 
 function Tally(props: { words: string[] }) @{
-	const { counts, at, big, unique, list, same } = use(tally(props.words));
+	const { counts, at, big, unique, list, same } = use(${call});
 	<p>{[...counts].map(([word, n]) => word + '=' + n).join(',') + ' ' + at.getTime() + ' ' + big + ' ' + unique.size + ' ' + (list === same)}</p>
 }
 
@@ -77,14 +77,18 @@ export function Fail() @{
 	});
 
 	it.each([
-		['a prerendered page', (App: Seeded['App'], props: object) => prerender(App, props)],
+		['a prerendered page', prerender, 'tally(props.words)', 2n ** 64n],
+		['a streamed boundary', collectReadableStream, 'tally(props.words)', 2n ** 64n],
 		[
-			'a streamed boundary',
-			(App: Seeded['App'], props: object) => collectReadableStream(App, props),
+			'a chained call',
+			prerender,
+			'tally(props.words).then(row => ({ ...row, big: row.big + 1n })).then(row => row)',
+			2n ** 64n + 1n,
 		],
-	])(
+	] as const)(
 		'hydrates %s with the server function’s results, without calling the server',
-		async (_name, render) => {
+		async (_name, render, call, big) => {
+			const source = seededSource(call);
 			const server = loadCompiledFixtureSource<Seeded>(source, {
 				id,
 				mode: 'server',
@@ -97,7 +101,7 @@ export function Fail() @{
 				runtimeModules: { 'octane/internal/server-rpc': serverRpc },
 			});
 			const props = { words: ['a', 'b', 'a'] };
-			const text = 'a=2,b=1 0 18446744073709551616 2 true';
+			const text = `a=2,b=1 0 ${big} 2 true`;
 			const container = document.createElement('div');
 			container.innerHTML = (await render(server.App, props)).html;
 			document.body.appendChild(container);

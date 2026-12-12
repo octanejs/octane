@@ -179,7 +179,7 @@ export function __workerFunction(
 			settled = true;
 		}
 	};
-	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });
+	return (...args: unknown[]) => seedResult(call(args), encode);
 }
 
 /**
@@ -192,9 +192,30 @@ export function __serverFunction(fn: (...args: unknown[]) => unknown, name: stri
 	const encode = seedEncoder('Server', name);
 	return (...args: unknown[]) => {
 		const result = fn(...args);
-		if (result instanceof Promise) (result as any)[HYDRATION_SEED_ENCODER] = encode;
-		return result;
+		return result instanceof Promise ? seedResult(result, encode) : result;
 	};
+}
+
+// `use(load().then(format))` seeds the formatted result, not the input. Carry the
+// encoder to each new promise (catch and finally also call then), without adding
+// a reaction or changing the order in which the call settles. A cached promise
+// may pass through here more than once.
+function seedResult(
+	promise: Promise<unknown>,
+	encode: (value: unknown) => string,
+): Promise<unknown> {
+	if (HYDRATION_SEED_ENCODER in promise) return promise;
+	const then = promise.then;
+	return Object.defineProperties(promise, {
+		[HYDRATION_SEED_ENCODER]: { value: encode },
+		then: {
+			configurable: true,
+			writable: true,
+			value(this: Promise<unknown>, ...handlers: Parameters<typeof then>) {
+				return seedResult(then.apply(this, handlers), encode);
+			},
+		},
+	});
 }
 
 function seedEncoder(kind: string, name: string) {

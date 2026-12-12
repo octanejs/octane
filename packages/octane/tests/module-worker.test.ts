@@ -82,7 +82,7 @@ export function App() @{
 
 // Worker results are structured clones, which JSON cannot carry: hydration must
 // get the server's Map, Date, BigInt, bytes and shared reference back.
-const seededSource = `
+const seededSource = (call: string) => `
 module worker {
 	export async function tally(words: string[]) {
 		// A later task, so a streamed render sends the boundary after its fallback.
@@ -98,7 +98,7 @@ import { use } from 'octane';
 import { tally } from 'worker';
 
 function Tally(props: { words: string[] }) @{
-	const { counts, at, big, bytes, list, same } = use(tally(props.words));
+	const { counts, at, big, bytes, list, same } = use(${call});
 	<p>{[...counts].map(([word, n]) => word + '=' + n).join(',') + ' ' + at.getTime() + ' ' + big + ' ' + bytes.join('.') + ' ' + (list === same)}</p>
 }
 
@@ -1155,20 +1155,24 @@ export function Fail() @{
 	});
 
 	it.each([
-		['a prerendered page', (App: Seeded['App'], props: object) => prerender(App, props)],
+		['a prerendered page', prerender, 'tally(props.words)', 2n ** 64n],
+		['a streamed boundary', collectReadableStream, 'tally(props.words)', 2n ** 64n],
 		[
-			'a streamed boundary',
-			(App: Seeded['App'], props: object) => collectReadableStream(App, props),
+			'a chained call',
+			prerender,
+			'tally(props.words).then(row => ({ ...row, big: row.big + 1n })).finally(() => {})',
+			2n ** 64n + 1n,
 		],
-	])(
+	] as const)(
 		'hydrates %s with the server’s worker results, without calling the worker',
-		async (_name, render) => {
-			const server = loadCompiledFixtureSource<Seeded>(seededSource, {
+		async (_name, render, call, big) => {
+			const source = seededSource(call);
+			const server = loadCompiledFixtureSource<Seeded>(source, {
 				id,
 				mode: 'server',
 				compileOptions: { hmr: false, dev: false },
 			});
-			const client = loadCompiledFixtureSource<Seeded>(seededSource, {
+			const client = loadCompiledFixtureSource<Seeded>(source, {
 				id,
 				mode: 'client',
 				compileOptions: { hmr: false, dev: process.env.OCTANE_TEST_COMPILE_MODE !== 'prod' },
@@ -1178,7 +1182,7 @@ export function Fail() @{
 				},
 			});
 			const props = { words: ['a', 'b', 'a'] };
-			const text = 'a=2,b=1 0 18446744073709551616 1.2 true';
+			const text = `a=2,b=1 0 ${big} 1.2 true`;
 			const container = document.createElement('div');
 			container.innerHTML = (await render(server.App, props)).html;
 			document.body.appendChild(container);
