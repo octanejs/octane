@@ -29,17 +29,26 @@ export function Total(props: { rows: number[] }) @{
 
 - **Calls.** Each export is called as `(...args) => Promise<result>`, even when
   it is synchronous, and a generator returns an async iterator
-  ([streaming](#streaming-results)). One worker, at `_octane/worker.js` under
-  the app's base path (Vite's `base`, Rspack's `output.publicPath`), serves
-  every block on the page, so calls run one at a time, unless the export is
+  ([streaming](#streaming-results)). One worker, served under the app's base
+  path (Vite's `base`, Rspack's `output.publicPath`), which may be on
+  [another origin](#serving-the-worker-from-another-origin), serves every
+  block on the page, so calls run one at a time, unless the export is
   [pooled](#running-calls-in-parallel). Editors and `octane-tsc` type each
   import that way; `WorkerFunction` from `octane/worker` names the type.
 - **Loading.** In a production build, the worker's one file holds every block
   the page calls and the modules they import, so the worker starts with one
   request. A block's code still runs on its first call, so a block that throws
-  while loading fails only its own calls. The file keeps its name across
-  deploys, so serve it to be revalidated, not cached as immutable. On the dev
-  server, the worker imports each block when it is first called.
+  while loading fails only its own calls. The file is
+  `_octane/worker-<hash>.js`, and its hash changes whenever its contents do,
+  so serve it as immutable, like the build's other hashed files. The
+  [`octane/data`](./data.md) worker, `_octane/data-worker.js`, keeps its name,
+  so don't cache all of `_octane/` that way. A page that is already open
+  starts the worker on its first call, so keep the previous deploy's worker
+  file for a while, as you would its other hashed files. The dev server serves
+  the worker at `_octane/worker.js`, as an Rspack build with hot updates does,
+  and on Vite's the worker imports each block when it is first called. On the
+  dev server, an edit that reaches a block's code starts a new worker: module
+  state resets and calls in flight reject.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
   `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`
@@ -194,11 +203,45 @@ Isolation has costs, which is why Octane never requires it:
 Where those costs are acceptable, send the headers:
 
 - **Vite.** `octane({ crossOriginIsolation: true })` adds them to the dev and
-  preview servers' responses, `/_octane/worker.js` included. The plugin also
+  preview servers' responses, the worker's included. The plugin also
   sends any `server.headers` you set with the worker, so setting them yourself
   works too.
 - **Rsbuild and Rspack.** Set `server.headers` in the Rsbuild config, or
   `devServer.headers` in the Rspack config.
 - **Production.** Send them from your server or host for the page and for
-  `_octane/worker.js` under its base path. A worker served without the embedder policy fails to
-  start in an isolated page, and its calls reject.
+  the worker's file, `_octane/worker-<hash>.js` under its base path. A worker
+  served without the embedder policy fails to start in an isolated page, and
+  its calls reject.
+
+## Serving the worker from another origin
+
+An app whose base is on another origin, such as a CDN's, serves the worker
+from there too: Vite's `base: 'https://cdn.example.com/app/'`, Rsbuild's
+`output.assetPrefix`, or Rspack's `output.publicPath`. A page can't start a
+worker from another origin's script, so it starts one from a `blob:` URL of
+its own, which imports the worker's file.
+
+- **CORS.** The other origin must answer the worker's file with
+  `Access-Control-Allow-Origin`, set to the page's origin or `*`. A Vite page
+  already needs this, since it loads its own modules from there the same way.
+  Rsbuild and Rspack pages load classic scripts by default, which don't.
+  Without the header the worker fails to load, and its calls reject.
+- **Content Security Policy.** A page with a CSP must allow `blob:` in
+  `worker-src`, or in the directive it falls back to.
+- **Which builds.** The plugins add the `blob:` start only to builds whose base
+  may be on another origin: a Vite `base` that is a URL, or any base with
+  `experimental.renderBuiltUrl`, and an Rspack `output.publicPath` that isn't
+  a path from the site root, such as a URL, `auto` or a relative path. Other
+  builds leave it out. A page on the worker's own origin still starts the
+  worker from its file.
+- **`self.location`.** In the worker it is the `blob:` URL, against which a
+  relative URL, such as `fetch('data.json')`, doesn't resolve. Write
+  `new URL('./data.json', import.meta.url)` instead, which the bundlers resolve
+  to the file's own URL.
+- **Rspack's `publicPath: 'auto'`.** The worker works its public path out from
+  `self.location`, so a block's assets would load from the page's origin. Set
+  `output.publicPath` to the other origin's URL.
+
+The `octane/data` worker can't start this way, so serve it from the page's
+origin. It is a SharedWorker, which tabs share only when they start it from
+the same URL, and each tab would make a different `blob:` URL.

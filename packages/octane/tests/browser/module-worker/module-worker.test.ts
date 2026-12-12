@@ -1,6 +1,8 @@
-import { cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Browser, Page } from 'playwright';
 import { build, createBuilder, createServer, preview } from 'vite';
@@ -27,6 +29,8 @@ interface App {
 interface Bundler {
 	build(root: string, outDir: string, base?: string): Promise<App>;
 	dev(root: string, base?: string): Promise<App>;
+	/** A production build whose page loads its assets from `assets`, a URL or a path. */
+	buildFor(root: string, outDir: string, assets: string): Promise<void>;
 }
 
 async function previewVite(root: string, outDir: string, base?: string): Promise<App> {
@@ -43,6 +47,10 @@ async function previewVite(root: string, outDir: string, base?: string): Promise
 
 const vite: Bundler = {
 	async build(root, outDir, base) {
+		await vite.buildFor(root, outDir, base ?? '/');
+		return previewVite(root, outDir, base);
+	},
+	async buildFor(root, outDir, base) {
 		await build({
 			root,
 			base,
@@ -51,7 +59,6 @@ const vite: Bundler = {
 			plugins: [octane({ hmr: false })],
 			build: { outDir, minify: false },
 		});
-		return previewVite(root, outDir, base);
 	},
 	async dev(root, base) {
 		const server = await createServer({
@@ -128,6 +135,7 @@ async function createRsbuild(
 	outDir = 'dist',
 	headers = {},
 	base = '/',
+	assetPrefix?: string,
 ) {
 	const { createRsbuild } = (await import(
 		pathToFileURL(rsbuildPackage.resolve('@rsbuild/core')).href
@@ -143,7 +151,7 @@ async function createRsbuild(
 			logLevel: 'silent',
 			plugins: [pluginOctane(hmr ? {} : { hmr: false })],
 			source: { entry: { index: './main.ts' } },
-			output: { distPath: { root: outDir }, minify: false },
+			output: { distPath: { root: outDir }, minify: false, assetPrefix },
 			dev: { lazyCompilation: false },
 			server: { host: '127.0.0.1', headers, base },
 		},
@@ -161,7 +169,35 @@ const rsbuild: Bundler = {
 		const { port, server } = await instance.startDevServer({ getPortSilently: true });
 		return { url: `http://127.0.0.1:${port}${base}`, close: () => server.close() };
 	},
+	async buildFor(root, outDir, assets) {
+		await (await createRsbuild(root, false, outDir, {}, '/', assets)).build();
+	},
 };
+
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript' };
+
+/**
+ * Serves each request with the file `file(path)` names, on an origin of its own,
+ * and lists the paths asked for.
+ */
+async function serveFiles(file: (path: string) => string, headers = {}) {
+	const requests: string[] = [];
+	const server = createHttpServer((request, response) => {
+		const path = new URL(request.url!, 'http://localhost').pathname;
+		requests.push(path);
+		const name = file(path);
+		if (!existsSync(name) || !statSync(name).isFile()) return response.writeHead(404).end();
+		const type = TYPES[extname(name)] ?? 'application/octet-stream';
+		response.writeHead(200, { ...headers, 'Content-Type': type }).end(readFileSync(name));
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address() as AddressInfo;
+	return {
+		origin: `http://127.0.0.1:${port}`,
+		requests,
+		close: () => new Promise((resolve) => server.close(resolve)),
+	};
+}
 
 const BUNDLERS: Array<[string, Bundler]> = [
 	['vite', vite],
@@ -210,12 +246,16 @@ async function close(app: App) {
 	}
 }
 
-/** Run an app's blocks, which one worker serves from under the app's `base`. */
-async function expectBlocks(browser: Browser, app: App, base = '/') {
+/** Where a build serves the worker under `base`: by a name its content hashes. */
+const builtHost = (base = '/') =>
+	expect.stringMatching(new RegExp(`^${base}_octane/worker-[\\w-]{8}\\.js$`));
+
+/** Run an app's blocks, which one worker, at `host`, serves. */
+async function expectBlocks(browser: Browser, app: App, host: unknown) {
 	try {
 		const { page, workers, errors } = await open(browser, app.url);
 		expect(await callAll(page)).toEqual(FIRST_CALLS);
-		expect(workers).toEqual([base + WORKER_HOST_PATH.slice(1)]);
+		expect(workers).toEqual([host]);
 		expect(errors).toEqual([]);
 	} finally {
 		await close(app);
@@ -259,14 +299,45 @@ afterAll(() => browser?.close());
 describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 	it('runs a production build’s blocks in one worker', async () => {
 		const outDir = join(project.root, `dist-${bundlerName}`);
-		await expectBlocks(browser, await bundler.build(project.root, outDir));
+		await expectBlocks(browser, await bundler.build(project.root, outDir), builtHost());
 	});
 
 	it('starts the worker under the path the app is served from', async () => {
 		const base = '/app/';
 		const outDir = join(project.root, `dist-${bundlerName}-base`);
-		await expectBlocks(browser, await bundler.build(project.root, outDir, base), base);
-		await expectBlocks(browser, await bundler.dev(project.root, base), base);
+		await expectBlocks(browser, await bundler.build(project.root, outDir, base), builtHost(base));
+		// The dev server keeps one path.
+		await expectBlocks(
+			browser,
+			await bundler.dev(project.root, base),
+			base + WORKER_HOST_PATH.slice(1),
+		);
+	});
+
+	it('starts the worker when the app’s assets are served from another origin', async () => {
+		const outDir = join(project.root, `dist-${bundlerName}-cdn`);
+		// A CDN, which sends the CORS header a module from another origin needs.
+		const assets = await serveFiles((path) => join(outDir, path), {
+			'Access-Control-Allow-Origin': '*',
+		});
+		const site = await serveFiles(() => join(outDir, 'index.html'));
+		try {
+			await bundler.buildFor(project.root, outDir, `${assets.origin}/`);
+			const { page, workers, errors } = await open(browser, `${site.origin}/`);
+			expect(await callAll(page)).toEqual(FIRST_CALLS);
+			expect(workers).toHaveLength(1);
+			expect(assets.requests).toContainEqual(builtHost());
+			expect(site.requests).toEqual(['/']);
+			expect(errors).toEqual([]);
+
+			// A page on the assets' own origin starts the host from its own URL.
+			const local = await open(browser, `${assets.origin}/index.html`);
+			expect(await callAll(local.page)).toEqual(FIRST_CALLS);
+			expect(local.workers).toEqual([builtHost()]);
+			expect(local.errors).toEqual([]);
+		} finally {
+			await Promise.all([assets.close(), site.close()]);
+		}
 	});
 
 	it('restarts the worker with new code on a hot update, keeping the page', async () => {
@@ -359,7 +430,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 			expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
 			// The worker loads under the page's embedder policy.
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
-			expect(workers).toEqual([WORKER_HOST_PATH]);
+			expect(workers).toEqual([server === 'Vite preview' ? builtHost() : WORKER_HOST_PATH]);
 			expect(errors).toEqual([]);
 		} finally {
 			await close(app);
@@ -371,6 +442,6 @@ it.each(['before', 'after'] as const)(
 	'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
 	async (wait) => {
 		const outDir = join(project.root, `dist-vite-shared-${wait}`);
-		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
+		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait), builtHost());
 	},
 );

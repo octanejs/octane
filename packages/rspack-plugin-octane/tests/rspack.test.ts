@@ -353,60 +353,161 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(existsSync(join(root, 'dist-server/_octane'))).toBe(false);
 	});
 
-	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
-		// The page's call and the worker host each name the block; Rspack keeps the
-		// symlinked path when `resolve.symlinks` is off, and the names must agree.
-		// The page's call returns its message instead of posting it to a worker,
-		// and the page records where it would start the host.
+	/**
+	 * Build `src/page.js`, whose `module worker` calls return the message they
+	 * would post instead of posting it, and which records where it starts the
+	 * host. Returns the page as it ran and the call it makes on the built host.
+	 */
+	async function buildWorkerPage(
+		outputPath: string,
+		config: Record<string, unknown> = {},
+		build: (config: Record<string, unknown>) => Promise<any> = compile,
+	) {
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
 			'exports.__setWorkerHost = (url) => (globalThis.host = url);\n' +
-				'exports.__workerCall = (url, name, args) => [1, url, name, args, -1];\n',
+				'exports.__workerCall = (url, name, args) => [1, url, name, args, -1];\n' +
+				'exports.__restartWorker = () => {};\n',
 		);
 		const manifest = join(root, 'node_modules/octane/package.json');
 		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
 		octanePackage.exports['./internal/worker-rpc'] = './worker-rpc.cjs';
 		writeFileSync(manifest, JSON.stringify(octanePackage));
-		write(
-			root,
-			'shared/block.tsrx',
-			'module worker {\n\texport function double(value: number) {\n\t\treturn value * 2;\n\t}\n}\n',
-		);
-		symlinkSync(join(root, 'shared'), join(root, 'src/linked'), 'dir');
-		write(
-			root,
-			'src/page.js',
-			"import { double } from './linked/block.tsrx?octane-worker';\nglobalThis.double = double;\n",
-		);
-		const outputPath = join(root, 'dist-symlinked-block');
-		await compile({
+		const stats = await build({
 			context: root,
 			mode: 'production',
 			target: 'web',
 			entry: './src/page.js',
 			// The worker host imports Octane's own TypeScript source.
-			resolve: { symlinks: false, extensionAlias: { '.js': ['.ts', '.js'] } },
+			resolve: { extensionAlias: { '.js': ['.ts', '.js'] } },
 			// The host is served from the public path, as the page's chunks are.
-			output: { path: outputPath, filename: 'page.js', publicPath: '/app/' },
+			output: { path: outputPath, filename: 'page.[contenthash:8].js', publicPath: '/app/' },
 			optimization: { minimize: false },
 			plugins: [new OctaneRspackPlugin({ parallel: false, hmr: false })],
+			...config,
 		});
-
-		const page: { double?: (value: number) => unknown; host?: string } = {};
-		runInNewContext(readFileSync(join(outputPath, 'page.js'), 'utf8'), page);
-		expect(page.host).toBe('/app/_octane/worker.js');
-		let deliver!: (event: { data: unknown }) => void;
-		const replies: unknown[] = [];
-		runInNewContext(readFileSync(join(outputPath, '_octane/worker.js'), 'utf8'), {
-			self: {
+		const [file] = stats.toJson({ all: false, entrypoints: true }).entrypoints.main.assets;
+		const page: { call?: (value: number) => unknown; host?: string; self?: unknown } = {};
+		// A hot page's runtime names its global `self`, as a browser's does.
+		page.self = page;
+		runInNewContext(readFileSync(join(outputPath, file.name), 'utf8'), page);
+		/** The host as it runs, which records where a call from its blocks starts a worker. */
+		const worker: { self?: unknown; host?: string } = {};
+		/** Run the host the page starts, under the public path, and make the page's call on it. */
+		const call = async (value: number) => {
+			let deliver!: (event: { data: unknown }) => void;
+			const replies: unknown[] = [];
+			worker.self = {
 				addEventListener: (_type: string, listener: typeof deliver) => (deliver = listener),
 				postMessage: (message: unknown) => replies.push(message),
-			},
+				location: { href: `https://app.test${page.host}` },
+			};
+			const host = join(outputPath, page.host!.slice('/app/'.length));
+			runInNewContext(readFileSync(host, 'utf8'), worker);
+			deliver({ data: page.call!(value) });
+			// [call id, RESOLVED, value]
+			await vi.waitFor(() => expect(replies).toHaveLength(1));
+			return replies[0];
+		};
+		return { page: file.name as string, host: page.host!, call, worker };
+	}
+
+	const callingPage = (block: string) =>
+		`import { call } from '${block}?octane-worker';\nglobalThis.call = call;\n`;
+
+	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
+		// The page's call and the worker host each name the block; Rspack keeps the
+		// symlinked path when `resolve.symlinks` is off, and the names must agree.
+		write(
+			root,
+			'shared/block.tsrx',
+			'module worker {\n\texport function call(value: number) {\n\t\treturn value * 2;\n\t}\n}\n',
+		);
+		symlinkSync(join(root, 'shared'), join(root, 'src/linked'), 'dir');
+		write(root, 'src/page.js', callingPage('./linked/block.tsrx'));
+		const built = await buildWorkerPage(join(root, 'dist-symlinked-block'), {
+			resolve: { symlinks: false, extensionAlias: { '.js': ['.ts', '.js'] } },
 		});
-		deliver({ data: page.double!(21) });
-		// [call id, RESOLVED, value]
-		await vi.waitFor(() => expect(replies).toEqual([[1, 0, 42]]));
+		expect(await built.call(21)).toEqual([1, 0, 42]);
+	});
+
+	it('starts a `module worker` block’s call to another file’s block from the worker it runs in', async () => {
+		write(
+			root,
+			'src/inner.tsrx',
+			'module worker {\n\texport function inner(value: number) {\n\t\treturn value + 1;\n\t}\n}\n',
+		);
+		write(
+			root,
+			'src/outer.tsrx',
+			"module worker {\n\timport { inner } from './inner.tsrx?octane-worker';\n\texport function call(value: number) {\n\t\treturn inner(value);\n\t}\n}\n",
+		);
+		write(root, 'src/page.js', callingPage('./outer.tsrx'));
+		const built = await buildWorkerPage(join(root, 'dist-nested'));
+		expect(await built.call(1)).toEqual([1, 0, [1, 'src/inner.tsrx', 'inner', [1], -1]]);
+		expect(built.worker.host).toBe(`https://app.test${built.host}`);
+	});
+
+	it('names the `module worker` host by its content, so it can be cached as immutable', async () => {
+		const build = async (label: string, outputPath: string) => {
+			write(
+				root,
+				'src/block.tsrx',
+				`module worker {\n\texport function call(value: number) {\n\t\treturn '${label} ' + value;\n\t}\n}\n`,
+			);
+			write(root, 'src/page.js', callingPage('./block.tsrx'));
+			return buildWorkerPage(join(root, outputPath), { optimization: { minimize: true } });
+		};
+		const first = await build('first', 'dist-first');
+		expect(first.host).toMatch(/^\/app\/_octane\/worker-[0-9a-f]{8}\.js$/);
+		expect(await first.call(1)).toEqual([1, 0, 'first 1']);
+
+		// A change to the block's code renames the host, and the page, which
+		// names the host, so a cached page never starts a host a deploy removed.
+		const second = await build('second', 'dist-second');
+		expect(second.host).not.toBe(first.host);
+		expect(second.page).not.toBe(first.page);
+		expect(await second.call(2)).toEqual([1, 0, 'second 2']);
+
+		// The same code keeps the names, so a deploy keeps what browsers cached.
+		const again = await build('first', 'dist-again');
+		expect([again.page, again.host]).toEqual([first.page, first.host]);
+	});
+
+	it('keeps the `module worker` host’s path in a hot build, which hot updates restart it from', async () => {
+		write(
+			root,
+			'src/block.tsrx',
+			'module worker {\n\texport function call(value: number) {\n\t\treturn value + 1;\n\t}\n}\n',
+		);
+		write(root, 'src/page.js', callingPage('./block.tsrx'));
+		// As `rspack serve` builds: watching, with hot updates applied to the
+		// compiler, not listed in its plugins.
+		const serve = (config: Record<string, unknown>) => {
+			const compiler = rspack(config as any) as any;
+			new rspack.HotModuleReplacementPlugin().apply(compiler);
+			return new Promise<any>((resolve, reject) => {
+				const watching = compiler.watch({}, (error: Error | null, stats: any) =>
+					watching.close(() =>
+						error || stats.hasErrors()
+							? reject(error ?? new Error(stats.toString({ all: false, errors: true })))
+							: resolve(stats),
+					),
+				);
+			});
+		};
+		const outputPath = join(root, 'dist-watch');
+		const built = await buildWorkerPage(
+			outputPath,
+			{
+				output: { path: outputPath, filename: 'page.js', publicPath: '/app/' },
+				plugins: [new OctaneRspackPlugin({ parallel: false })],
+			},
+			serve,
+		);
+		expect(built.host).toBe('/app/_octane/worker.js');
+		expect(await built.call(1)).toEqual([1, 0, 2]);
 	});
 
 	it('preserves the worker across a page rebuild and restarts once for a worker-only edit', async () => {
@@ -417,7 +518,8 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
-			'let restarts = 0; exports.__setWorkerHost = () => {};\n' +
+			'let restarts = 0;\n' +
+				'exports.__setWorkerHost = exports.__setCrossOriginWorkerHost = () => {};\n' +
 				'exports.__restartWorker = () => restarts++; exports.restarts = () => restarts;\n',
 		);
 		write(root, 'src/a.tsrx', 'module worker { export function counter() { return 1; } }');
@@ -464,7 +566,7 @@ exports.update = () => module.hot.check(true);
 							reject(new Error(stats.toString({ all: false, errors: true })));
 						else resolve();
 					},
-					{ modifiedFiles: file ? new Set([file]) : undefined },
+					{ modifiedFiles: file ? new Set([realpathSync(file)]) : undefined },
 				);
 			});
 		try {
@@ -499,6 +601,104 @@ exports.update = () => module.hot.check(true);
 			);
 		}
 	}, 30_000);
+
+	it('restarts the `module worker` host on a hot update only when it reaches worker code', async () => {
+		// The page's runtime counts the restarts its `?octane-worker-url` module asks
+		// for, and a call answers with the count when it was made: the worker it reached.
+		write(
+			root,
+			'node_modules/octane/worker-rpc.cjs',
+			'exports.__setWorkerHost = () => {};\n' +
+				'exports.__workerCall = () => globalThis.workerRestarts;\n' +
+				'exports.__restartWorker = () => globalThis.workerRestarts++;\n',
+		);
+		const manifest = join(root, 'node_modules/octane/package.json');
+		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
+		octanePackage.exports['./internal/worker-rpc'] = './worker-rpc.cjs';
+		writeFileSync(manifest, JSON.stringify(octanePackage));
+		const block = (result: string) =>
+			"module worker {\n\timport { label } from './shared.js';\n\n" +
+			`\texport function describe() {\n\t\treturn ${result};\n\t}\n}\n`;
+		write(root, 'src/block.tsrx', block('label'));
+		write(root, 'src/shared.js', "export const label = 'one';\n");
+		write(root, 'src/page-only.js', "export const title = 'one';\n");
+		write(
+			root,
+			'src/page.js',
+			"import { describe } from './block.tsrx?octane-worker';\n" +
+				"import { label } from './shared.js';\n" +
+				"import { title } from './page-only.js';\n" +
+				'globalThis.page = { label, title, worker: describe() };\n',
+		);
+		write(
+			root,
+			'src/entry.cjs',
+			"require('./page.js');\n" +
+				"module.hot.accept('./page.js', () => require('./page.js'));\n" +
+				'exports.update = () => module.hot.check(true);\n',
+		);
+		const compiler = rspack({
+			context: root,
+			mode: 'development',
+			// Node loads hot updates from disk; the plugin builds for the page as on `web`.
+			target: 'node',
+			entry: './src/entry.cjs',
+			devtool: false,
+			// The worker host imports Octane's own TypeScript source.
+			resolve: { extensionAlias: { '.js': ['.ts', '.js'] } },
+			output: {
+				path: join(root, 'dist-worker-hmr'),
+				filename: 'entry.cjs',
+				publicPath: '/',
+				library: { type: 'commonjs2' },
+			},
+			plugins: [new OctaneRspackPlugin({ parallel: false, environment: 'client' })],
+		})!;
+		// As `rspack serve` applies it, outside the configured plugins.
+		new rspack.HotModuleReplacementPlugin().apply(compiler);
+		const build = (file?: string) =>
+			new Promise<void>((resolve, reject) =>
+				compiler.run(
+					(error, stats) => {
+						if (error) reject(error);
+						else if (stats?.hasErrors())
+							reject(new Error(stats.toString({ all: false, errors: true })));
+						else resolve();
+					},
+					{ modifiedFiles: file ? new Set([realpathSync(file)]) : undefined },
+				),
+			);
+		const page = () => (globalThis as any).page;
+		let entry: { update: () => Promise<unknown> };
+		const edit = async (file: string, content: string) => {
+			await build(write(root, file, content));
+			await entry.update();
+			return (globalThis as any).workerRestarts;
+		};
+		try {
+			await build();
+			(globalThis as any).workerRestarts = 0;
+			entry = createRequire(import.meta.url)(join(root, 'dist-worker-hmr/entry.cjs'));
+			expect(page().title).toBe('one');
+
+			// A page-only edit leaves the worker, and its module state, running.
+			expect(await edit('src/page-only.js', "export const title = 'two';\n")).toBe(0);
+			expect(page().title).toBe('two');
+			// A module the page and the block share updates both, and the page's call
+			// as the update re-runs it reaches the new worker.
+			expect(await edit('src/shared.js', "export const label = 'two';\n")).toBe(1);
+			expect(page()).toMatchObject({ label: 'two', worker: 1 });
+			// An edit only the worker's code sees.
+			expect(await edit('src/block.tsrx', block('label.toUpperCase()'))).toBe(2);
+			expect(await edit('src/page-only.js', "export const title = 'three';\n")).toBe(2);
+		} finally {
+			Reflect.deleteProperty(globalThis, 'page');
+			Reflect.deleteProperty(globalThis, 'workerRestarts');
+			await new Promise<void>((resolve, reject) =>
+				compiler.close((error) => (error ? reject(error) : resolve())),
+			);
+		}
+	});
 
 	it('types `?server` imports through a generated declaration, warning when two share a file name', async () => {
 		const owner = (name: string) =>
