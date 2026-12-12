@@ -523,7 +523,10 @@ dependency that shows every edit at once is not built in.
   off the page's thread, but each tab has its own owner, as each has its own
   store without one. It returns `null` where neither can start. A worker that
   fails to load makes each of its replicas a local store; a dedicated worker
-  that stops answering is terminated and replaced.
+  that stops answering is terminated and replaced. In a production build, the
+  data worker is one file holding the modules it imports, so it starts with
+  one request. The file keeps its name across deploys, so serve it to be
+  revalidated, not cached as immutable.
 - `createDataOwner({ fence: true })`, which `serveDataOwner` always sets,
   fences accounts. The origin has one account at a time, recorded in IndexedDB
   (`octane-data-account`) with a generation that increases on every sign-in

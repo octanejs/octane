@@ -618,15 +618,6 @@ export class OctaneRspackPlugin {
 			);
 		}
 		const dataWorker = this.options.dataWorker ?? (dataClient && dataClientWorkerPath);
-		if (dataWorker && environment === 'client') {
-			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
-			new compiler.webpack.EntryPlugin(compilerRoot, dataWorker, {
-				name: 'octane-data-worker',
-				filename: DATA_WORKER_PATH.slice(1),
-				// A worker has no document to load chunks into, so its dynamic imports stay in the file.
-				asyncChunks: false,
-			}).apply(compiler);
-		}
 		saltPersistentCacheVersion(compiler, {
 			root,
 			environment,
@@ -743,14 +734,25 @@ export class OctaneRspackPlugin {
 			});
 		}
 		if (environment === 'client') {
-			// The worker's entry holds every block the page calls, and the page's
-			// graph, built by now, names them. A child compilation, unlike an entry
-			// of this one, gets none of the page's global entries (a dev server's
-			// client) or chunk splitting, which the worker could not load.
+			// Each worker, the data worker and the `module worker` host, is the one
+			// file a child compilation builds. Unlike an entry of this one, it gets
+			// none of the page's global entries (a dev server's client) or chunk
+			// splitting, which the worker could not load, and no page's HTML loads it.
+			// Each page compilation's host, and its data worker.
 			const workers = new WeakMap();
+			const dataWorkers = new WeakMap();
 			/** Page compilations whose runtime takes hot updates. */
 			const hotCompilations = new WeakSet();
 			let builtWorker = false;
+			const compileWorker = (compilation, name, filename, request) =>
+				new Promise((resolve, reject) =>
+					compilation
+						.createChildCompiler(name, { filename }, [
+							// A worker has no document to load chunks into, so its dynamic imports stay in the file.
+							new compiler.webpack.EntryPlugin(compilerRoot, request, { name, asyncChunks: false }),
+						])
+						.compile((error, result) => (error ? reject(error) : resolve(result))),
+				);
 			/**
 			 * Where `compilation`'s host is served. A build names it by its content,
 			 * so it can be cached as immutable. A hot build, such as a dev server's,
@@ -767,6 +769,7 @@ export class OctaneRspackPlugin {
 			};
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
+				// The host holds every block the page calls, and the page's graph, built by now, names them.
 				const files = new Set();
 				for (const module of iterable(compilation.modules)) {
 					const resource = module.resource;
@@ -775,34 +778,36 @@ export class OctaneRspackPlugin {
 					if (typeof resource === 'string' && moduleBlockRequest(resource) === 'worker-url')
 						files.add(realRoot(cleanModuleId(resource)));
 				}
-				if (files.size === 0) return;
-				const blocks = Object.fromEntries(
-					[...files].sort().map((file) => [workerBlockKey(root, file), file]),
-				);
-				// `!!` runs only the host's own loader, which writes the entry from the query.
-				const request = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify(blocks))}`;
-				const child = compilation.createChildCompiler(
-					'octane-worker',
-					{ filename: WORKER_HOST_PATH.slice(1) },
-					[
-						new compiler.webpack.EntryPlugin(compilerRoot, request, {
-							name: 'octane-worker',
-							asyncChunks: false,
-						}),
-					],
-				);
-				const worker = await new Promise((resolve, reject) =>
-					child.compile((error, result) => (error ? reject(error) : resolve(result))),
-				);
-				workers.set(compilation, worker);
-				builtWorker = true;
-				compilation.errors.push(...worker.errors);
-				compilation.warnings.push(...worker.warnings);
-				addDependencies(compilation.fileDependencies, worker.fileDependencies);
-				addDependencies(compilation.missingDependencies, worker.missingDependencies);
+				let host = null;
+				if (files.size > 0) {
+					const blocks = Object.fromEntries(
+						[...files].sort().map((file) => [workerBlockKey(root, file), file]),
+					);
+					// `!!` runs only the host's own loader, which writes the entry from the query.
+					const request = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify(blocks))}`;
+					host = compileWorker(compilation, 'octane-worker', WORKER_HOST_PATH.slice(1), request);
+				}
+				// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
+				const data =
+					dataWorker &&
+					compileWorker(compilation, 'octane-data-worker', DATA_WORKER_PATH.slice(1), dataWorker);
+				const compiled = await Promise.all([host, data]);
+				if (compiled[0]) {
+					workers.set(compilation, compiled[0]);
+					builtWorker = true;
+				}
+				if (compiled[1]) dataWorkers.set(compilation, compiled[1]);
+				for (const worker of compiled) {
+					if (!worker) continue;
+					compilation.errors.push(...worker.errors);
+					compilation.warnings.push(...worker.warnings);
+					addDependencies(compilation.fileDependencies, worker.fileDependencies);
+					addDependencies(compilation.contextDependencies, worker.contextDependencies);
+					addDependencies(compilation.missingDependencies, worker.missingDependencies);
+				}
 			});
 			// Assets emitted before the page compilation seals are lost, so the
-			// worker's wait until now.
+			// workers' wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
 				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
 					if (!workers.has(compilation) || !chunk.hasRuntime()) return;
@@ -837,6 +842,8 @@ export class OctaneRspackPlugin {
 							const file = name === WORKER_HOST_PATH.slice(1) ? hostFile(compilation) : name;
 							compilation.emitAsset(file, source, info);
 						}
+						for (const { name, source, info } of dataWorkers.get(compilation)?.getAssets() ?? [])
+							compilation.emitAsset(name, source, info);
 					},
 				);
 			});

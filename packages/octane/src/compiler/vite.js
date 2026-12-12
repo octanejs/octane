@@ -951,7 +951,7 @@ function viteRolldown() {
  * The `module worker` host's chunk as it renders: its map of blocks, an import
  * nothing resolves until every block is built, becomes an `import()` of each
  * block's chunk. The chunk then runs as it is, and its name's hash covers every
- * block's chunk, and so the code `bundleWorkerHost` later puts in it.
+ * block's chunk, and so the code `bundleWorker` later puts in it.
  */
 async function renderWorkerHost(context, code, chunk, blocks) {
 	const { RolldownMagicString } = await viteRolldown();
@@ -977,16 +977,16 @@ async function renderWorkerHost(context, code, chunk, blocks) {
 }
 
 /**
- * Bundle a build's `module worker` host into one file, as the Rspack plugin's
- * child compiler does, so the worker fetches one file rather than each block's
- * chunks as calls first reach them. Rolldown keeps each block lazy in that
- * file: its code runs, or throws, on the block's first call. The page's graph
- * names every block only once it is built, too late to emit them into the
- * host's chunk, so this bundles the output, which every plugin has processed,
- * then drops the chunks only the worker loaded.
+ * Bundle a build's worker, the `module worker` host or the data worker, into
+ * its one `file`, as the Rspack plugin's child compiler does, so the worker
+ * fetches one file rather than a chain of chunks. Rolldown keeps each dynamic
+ * import, such as a host's block, lazy in that file: its code runs, or throws,
+ * on the block's first call. The page's graph names every block only once it
+ * is built, too late to emit them into the host's chunk, so this bundles the
+ * output, which every plugin has processed, then drops the chunks only the
+ * worker loaded.
  */
-async function bundleWorkerHost(context, outputOptions, bundle, worker, workerFiles) {
-	const host = context.getFileName(worker.host);
+async function bundleWorker(context, outputOptions, bundle, file, blocks, workerFiles) {
 	const { build, esbuild } = context.environment.config;
 	// Minify as this output was minified, so the file keeps the names its chunks
 	// kept: a worker error reaches the page by its class's name, and `keepNames`
@@ -1031,11 +1031,9 @@ async function bundleWorkerHost(context, outputOptions, bundle, worker, workerFi
 		keepNames = esbuild?.minifyIdentifiers === false;
 	}
 	const { rolldown, RolldownMagicString } = await viteRolldown();
-	const blockFiles = new Set(
-		[...worker.blocks.values()].map((chunk) => context.getFileName(chunk)),
-	);
+	const blockFiles = new Set([...blocks.values()].map((chunk) => context.getFileName(chunk)));
 	const bundled = await rolldown({
-		input: host,
+		input: file,
 		// The build's target, which the minifier writes for, as the build's own
 		// does: given as its own option, the minifier still writes `??=` for Chrome 80.
 		transform: { target: build.rolldownOptions.transform?.target ?? (build.target || undefined) },
@@ -1056,8 +1054,8 @@ async function bundleWorkerHost(context, outputOptions, bundle, worker, workerFi
 				// A chunk's code resolves relative URLs, such as its assets' under a
 				// relative `base`, against `import.meta.url`: keep that the chunk's own.
 				transform(code, id) {
-					if (id === host || !code.includes('import.meta')) return null;
-					const url = `new URL(${JSON.stringify(nodePath.posix.relative(nodePath.posix.dirname(host), id))}, import.meta.url).href`;
+					if (id === file || !code.includes('import.meta')) return null;
+					const url = `new URL(${JSON.stringify(nodePath.posix.relative(nodePath.posix.dirname(file), id))}, import.meta.url).href`;
 					const source = new RolldownMagicString(code);
 					walkWithEnclosingFunctions(this.parse(code), (node) => {
 						if (
@@ -1085,25 +1083,25 @@ async function bundleWorkerHost(context, outputOptions, bundle, worker, workerFi
 			keepNames,
 		});
 		const { code, map } = output[0];
-		Object.assign(bundle[host], { code, map, imports: [], dynamicImports: [] });
+		Object.assign(bundle[file], { code, map, imports: [], dynamicImports: [] });
 	} finally {
 		await bundled.close();
 	}
-	// What the page, or another entry, still loads.
+	// What the page, or another entry, such as the other worker, still loads.
 	const kept = new Set();
 	for (const chunk of Object.values(bundle)) {
 		if (
 			chunk.type === 'chunk' &&
 			chunk.isEntry &&
-			chunk.fileName !== host &&
+			chunk.fileName !== file &&
 			!blockFiles.has(chunk.fileName)
 		)
 			addChunks(bundle, chunk.fileName, kept);
 	}
-	for (const file of workerFiles) {
-		if (file === host || kept.has(file)) continue;
-		delete bundle[file];
-		delete bundle[`${file}.map`];
+	for (const workerFile of workerFiles) {
+		if (workerFile === file || kept.has(workerFile)) continue;
+		delete bundle[workerFile];
+		delete bundle[`${workerFile}.map`];
 	}
 }
 
@@ -1900,13 +1898,18 @@ export function octane(options = {}) {
 			const chunks = new Set();
 			workerChunks.set(this.environment, chunks);
 			const add = (fileName) => addChunks(bundle, fileName, chunks);
-			if (dataWorkerEntry() !== null) add(DATA_WORKER_PATH.slice(1));
+			// Vite's preload markers left in each worker's file are filled after this, with none.
+			if (dataWorkerEntry() !== null) {
+				const file = DATA_WORKER_PATH.slice(1);
+				add(file);
+				await bundleWorker(this, outputOptions, bundle, file, new Map(), chunks);
+			}
 			const worker = workerBuilds.get(this.environment);
 			if (worker !== undefined) {
-				add(this.getFileName(worker.host));
+				const file = this.getFileName(worker.host);
+				add(file);
 				for (const chunk of worker.blocks.values()) add(this.getFileName(chunk));
-				// Vite's preload markers left in the host are filled after this, with none.
-				await bundleWorkerHost(this, outputOptions, bundle, worker, chunks);
+				await bundleWorker(this, outputOptions, bundle, file, worker.blocks, chunks);
 			}
 			const clientReferences = clientReferenceManifest(this, bundle);
 			if (Object.keys(clientReferences.references).length > 0) {
