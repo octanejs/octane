@@ -11,7 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DEVELOPMENT_FLAG } from './compile-node-env.mjs';
+import { DEVELOPMENT_FLAG, TEST_FLAG } from './compile-node-env.mjs';
 
 // Required-subset contract for the package's public JavaScript namespaces.
 // Additive exports are intentionally harmless; removing one of these names is
@@ -771,8 +771,8 @@ export function missingPublishedPublicSubpaths(advertisedExports, publishedExpor
 // Volar graph) is copied rather than compiled, so it is held to neither.
 export function environmentReadViolations(dist) {
 	const declaration = new RegExp(
-		`^const ${DEVELOPMENT_FLAG} = process\\.env\\.NODE_ENV !== "production";$`,
-		'm',
+		`^const (?:${DEVELOPMENT_FLAG} = process\\.env\\.NODE_ENV !== "production"|${TEST_FLAG} = process\\.env\\.NODE_ENV === "test");$`,
+		'gm',
 	);
 	const violations = [];
 	for (const file of readdirSync(dist, { recursive: true })) {
@@ -780,10 +780,10 @@ export function environmentReadViolations(dist) {
 		const code = readFileSync(join(dist, file), 'utf8');
 		if (file.startsWith(`node${sep}`) || file.startsWith(`cjs${sep}`)) {
 			const reads = code.split('process.env.NODE_ENV').length - 1;
-			if (reads > 1 || (reads === 1 && !declaration.test(code))) {
-				violations.push(`${file}: reads process.env.NODE_ENV outside the module flag`);
+			if (reads !== (code.match(declaration)?.length ?? 0)) {
+				violations.push(`${file}: reads process.env.NODE_ENV outside the module flags`);
 			}
-		} else if (code.includes(DEVELOPMENT_FLAG)) {
+		} else if (code.includes(DEVELOPMENT_FLAG) || code.includes(TEST_FLAG)) {
 			violations.push(`${file}: bundler module hoists the environment flag`);
 		}
 	}
