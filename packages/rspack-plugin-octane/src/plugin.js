@@ -22,7 +22,11 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { createWorkerHmrRuntimeModule, workerBlockKey } from './worker-host.js';
+import {
+	createWorkerHmrRuntimeModule,
+	workerBlockKey,
+	workerHostRuntimeModule,
+} from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -737,6 +741,8 @@ export class OctaneRspackPlugin {
 			// Each page compilation's host, and its data worker.
 			const workers = new WeakMap();
 			const dataWorkers = new WeakMap();
+			/** Page compilations whose runtime takes hot updates. */
+			const hotCompilations = new WeakSet();
 			let builtWorker = false;
 			const compileWorker = (compilation, name, filename, request) =>
 				new Promise((resolve, reject) =>
@@ -747,6 +753,20 @@ export class OctaneRspackPlugin {
 						])
 						.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
+			/**
+			 * Where `compilation`'s host is served. A build names it by its content,
+			 * so it can be cached as immutable. A hot build, such as a dev server's,
+			 * keeps `WORKER_HOST_PATH`, which a worker restarted by a hot update loads
+			 * the new code from. A build shows it is hot only after the host is
+			 * built, so the host is built at `WORKER_HOST_PATH` and renamed here.
+			 */
+			const hostFile = (compilation) => {
+				const file = WORKER_HOST_PATH.slice(1);
+				const host = workers.get(compilation).getAsset(file);
+				if (host === undefined || hotCompilations.has(compilation)) return file;
+				const hash = createHash('sha256').update(host.source.buffer()).digest('hex');
+				return `_octane/worker-${hash.slice(0, 8)}.js`;
+			};
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
 				// The host holds every block the page calls, and the page's graph, built by now, names them.
@@ -789,11 +809,17 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// workers' wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
+					if (!workers.has(compilation) || !chunk.hasRuntime()) return;
+					const file = () => hostFile(compilation);
+					compilation.addRuntimeModule(chunk, workerHostRuntimeModule(compiler.webpack, file));
+				});
 				// Each runtime with HMR, however it was applied: `rspack serve` applies
 				// the plugin itself, outside `plugins`.
 				compilation.hooks.runtimeRequirementInTree
 					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
 					.tap(PLUGIN_NAME, (chunk) => {
+						hotCompilations.add(compilation);
 						if (!builtWorker) return;
 						const host = workers.get(compilation)?.getAsset(WORKER_HOST_PATH.slice(1));
 						const hash =
@@ -812,9 +838,12 @@ export class OctaneRspackPlugin {
 						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
 					},
 					() => {
-						for (const worker of [workers.get(compilation), dataWorkers.get(compilation)])
-							for (const { name, source, info } of worker?.getAssets() ?? [])
-								compilation.emitAsset(name, source, info);
+						for (const { name, source, info } of workers.get(compilation)?.getAssets() ?? []) {
+							const file = name === WORKER_HOST_PATH.slice(1) ? hostFile(compilation) : name;
+							compilation.emitAsset(file, source, info);
+						}
+						for (const { name, source, info } of dataWorkers.get(compilation)?.getAssets() ?? [])
+							compilation.emitAsset(name, source, info);
 					},
 				);
 			});

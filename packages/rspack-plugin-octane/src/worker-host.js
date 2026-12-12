@@ -4,23 +4,29 @@
 // lacks, so the entry can't import a block's chunk by URL as the Vite build
 // does. A page call names its block by key instead.
 import { relative } from 'node:path';
-import { WORKER_HOST_PATH } from 'octane/compiler/bundler';
 
 /** What a page call passes to name the block of `file`. */
 export function workerBlockKey(root, file) {
 	return relative(root, file).replaceAll('\\', '/');
 }
 
+/** Where the host is, under the public path, in the page's runtime. */
+const WORKER_HOST_GLOBAL = 'octaneWorker';
+
 /**
  * `x.tsrx?octane-worker-url`: the key the file's calls pass to the host. It
  * also tells the page where the host is served, under the public path, which
- * may be on another origin when `crossOrigin` is set.
+ * may be on another origin when `crossOrigin` is set, and which the page's
+ * runtime names: the host is built after the page's modules. The host's own
+ * bundle names none, since the host's name covers that bundle, so a block's
+ * call to another file's block starts the worker it runs in.
  */
 export function workerUrlModule(key, hot, crossOrigin) {
 	const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
+	const host = `__webpack_require__.${WORKER_HOST_GLOBAL}`;
 	const code =
 		`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
-		`${setter}(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
+		`${setter}(${host} === undefined ? self.location.href : __webpack_public_path__ + ${host});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
 	return (
@@ -28,6 +34,25 @@ export function workerUrlModule(key, hot, crossOrigin) {
 		code +
 		'__webpack_require__.octaneRestartWorker = __restartWorker;\n'
 	);
+}
+
+/**
+ * Names the host the page compilation built, at `file()`, in its runtime. The
+ * name is read as the runtime is generated, once the build knows whether it is hot.
+ * @param {typeof import('@rspack/core')} webpack
+ * @param {() => string} file
+ */
+export function workerHostRuntimeModule(webpack, file) {
+	const { RuntimeGlobals, RuntimeModule } = webpack;
+	return new (class extends RuntimeModule {
+		constructor() {
+			super('octane worker host');
+		}
+
+		generate() {
+			return `${RuntimeGlobals.require}.${WORKER_HOST_GLOBAL} = ${JSON.stringify(file())};`;
+		}
+	})();
 }
 
 /**
