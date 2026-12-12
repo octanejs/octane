@@ -325,8 +325,9 @@ describe('website routes', () => {
 		);
 		expect(whyQuestions).toEqual([
 			'What does moving a React app to Octane look like?',
-			'Why not build Octane on signals?',
+			'What does Strong mode add?',
 		]);
+		expect(findLink(why, '/docs/strong-mode')).toBeTruthy();
 		expect(why.querySelector('.why-coda')?.textContent?.trim()).toBeTruthy();
 		expect(findLink(why, '/docs/tsrx-vs-tsx')).toBeTruthy();
 		const bindingLinks = Array.from(why.querySelectorAll<HTMLAnchorElement>('.why-rail-tile'));
