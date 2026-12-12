@@ -18,6 +18,7 @@ import {
 } from '../worker-protocol.js';
 
 export * from '../runtime.server.js';
+export { checkDynamicTag } from '../shared-value-helpers.js';
 export { isContext } from '../context-identity.js';
 export { __methodDep } from '../method-dep.js';
 export {

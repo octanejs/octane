@@ -5,6 +5,7 @@
  */
 export * from '../runtime.js';
 export { reportListenerError as __reportListenerError } from '../runtime/events.js';
+export { checkDynamicTag } from '../shared-value-helpers.js';
 export { isContext } from '../context-identity.js';
 export {
 	__captureHydrationInput,

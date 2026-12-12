@@ -155,7 +155,9 @@ import {
 } from './hydration/strategy-attributes.js';
 import { streamedSignalBootstrapJs } from './server/early-signals.js';
 import {
+	VALID_TAG_NAME,
 	applyElementDefaultProps,
+	createLiteralTag,
 	childElementKey,
 	childrenIterator,
 	describeTextareaChild,
@@ -1581,6 +1583,11 @@ function scopedElementDescriptor(
 	Object.defineProperty(descriptor, 'children', SCOPED_CHILDREN_PROPERTY);
 	setScopedChildrenResolver(descriptor, children);
 	return finalizeElementDescriptor(descriptor);
+}
+
+/** Declare a host component at module scope, e.g. const Heading = tag`h2`. */
+export function tag(parts: TemplateStringsArray) {
+	return createLiteralTag(parts, createElement);
 }
 
 // Server `createElement(type, props, ...children)` — produces the SAME descriptor
@@ -3758,10 +3765,6 @@ export function ssrStyle(v: unknown): string {
 // VALID_ATTR_NAME (shared, constants.ts) rejects spread keys that would inject
 // markup (e.g. 'x onload=alert(1)' or 'a>'); the client's setAttribute applies
 // the identical gate.
-
-// Legal element tag name (React's VALID_TAG_REGEX): letters first, then
-// letters/digits/`:`/`.`/`-`/`_`. Anything else could open/close markup.
-const VALID_TAG_NAME = /^[a-zA-Z][a-zA-Z0-9:._-]*$/;
 
 // One prop entry → its ` name="value"` attribute fragment (or ''). The shared
 // filter/route used by ssrHostElement's attr loop and ssrSpread: key/ref/children

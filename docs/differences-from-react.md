@@ -1246,6 +1246,42 @@ Other current differences:
 - Child boundaries can leave empty comment anchors inside an `option`; its
   visible text and selected value are the supported observations.
 
+## Restricting dynamic JSX tags
+
+By default, a string used as a component type selects a host element, as in
+React. To prevent data from choosing arbitrary host names, pass
+`restrictDynamicTags: true` to `compile(source, filename, options)` from
+`octane/compiler` for each DOM module you want to protect. Use the same option
+for client and server builds. It's independent of Strong mode.
+
+In these modules, `<Tag />`, `<props.Tag />` and `<{expr} />` throw a
+`TypeError` at runtime if the evaluated tag is a string. Static JSX like
+`<button />` and component functions still work. Select among components or
+declare literal names with the `tag` template.
+
+```jsx
+import { tag } from 'octane';
+
+const Heading = tag`h2`;
+const Subheading = tag`h3`;
+
+function Title({ secondary, children }) {
+  const Tag = secondary ? Subheading : Heading;
+  return <Tag>{children}</Tag>;
+}
+```
+
+Declare these components at module scope to preserve their identity across
+renders. Use a single name without escapes or substitutions. The helper expects
+a frozen template array, as produced by native tagged templates. TypeScript
+checks event handlers and requires trusted HTML for `dangerouslySetInnerHTML`.
+It can't infer tag-specific attributes from template text.
+
+The check applies to compiled JSX in the selected module. It doesn't change
+explicit `createElement` calls, code compiled without the option, or native
+renderers. Authors still choose which tags and props are safe to expose.
+Neither the option nor `tag` sanitizes props or HTML.
+
 ## Trusted Types
 
 As in React 19.3, a Trusted Types object reaches its DOM sink as the object, not
