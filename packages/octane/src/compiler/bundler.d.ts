@@ -324,7 +324,12 @@ export function findLeadingJsxImportSourcePragma(code: string): string | null;
 
 export const HYDRATE_QUERY_PARAM: 'octane-hydrate';
 export const INDEPENDENT_HYDRATION_MANIFEST_FILENAME: 'octane-independent-hydration.json';
-/** Where the build plugins emit an app's data worker; see `sharedOwner` in `octane/data`. */
+/**
+ * Where the build plugins emit an app's data worker, under the app's base
+ * path. Off the site root, the generated `octane/data/manifest` passes the URL
+ * it is served from to `__setDataWorker` from `octane/internal/data-client`,
+ * for `sharedOwner` in `octane/data`.
+ */
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
 /**
  * Where the build plugins emit the worker that runs `module worker` blocks,

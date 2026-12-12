@@ -3,12 +3,13 @@
 /**
  * The Vite plugin's `dataClient` option: from the app's one data client
  * module it generates the data worker, emitted and served at the data
- * worker's stable path, and `octane/data/client`, whose `openDataStore`
- * opens a page's store over that worker with the build's contracts.
+ * worker's stable path under `base`, and `octane/data/client`, whose
+ * `openDataStore` opens a page's store over that worker with the build's
+ * contracts.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, createServer } from 'vite';
@@ -70,6 +71,25 @@ export { greeting, openDataStore };
 	for (const [file, source] of Object.entries(files))
 		writeFileSync(join(project.root, file), source);
 	return project.root;
+}
+
+/** The URL each data worker the page starts is given, which a stand-in SharedWorker records. */
+function startedWorkers(): string[] {
+	const started: string[] = [];
+	vi.stubGlobal(
+		'SharedWorker',
+		class extends EventTarget {
+			port: MessagePort;
+			constructor(url: string | URL) {
+				super();
+				started.push(String(url));
+				const channel = new MessageChannel();
+				this.port = channel.port2;
+				closers.push(() => (channel.port1.close(), channel.port2.close()));
+			}
+		},
+	);
+	return started;
 }
 
 describe('the Vite plugin’s data client', () => {
@@ -157,6 +177,80 @@ describe('the Vite plugin’s data client', () => {
 		const worker = await fetch(origin + imported);
 		expect(worker.status).toBe(200);
 	});
+
+	it.each(['/', '/app/', './'])(
+		'starts the data worker where a build under `base: %s` serves it',
+		async (base) => {
+			const root = fixture();
+			await build({
+				root,
+				base,
+				configFile: false,
+				logLevel: 'silent',
+				resolve: { alias },
+				plugins: [octane({ hmr: false, dataClient: 'data.client.ts' })],
+				build: {
+					outDir: 'dist',
+					minify: false,
+					rolldownOptions: {
+						input: join(root, 'page.ts'),
+						// The test calls the page's export, which an app's entry would not have.
+						preserveEntrySignatures: 'strict',
+						output: { entryFileNames: 'assets/page.js' },
+					},
+				},
+			});
+			const started = startedWorkers();
+			const dist = pathToFileURL(join(root, 'dist/')).href;
+			const page = (await import(`${dist}assets/page.js`)) as {
+				openDataStore(account: string): DataStore;
+			};
+			const store = page.openDataStore('ada');
+			closers.push(() => store.dispose());
+			expect(started).toHaveLength(1);
+			// The page ran from `dist` on disk, so a URL it resolved against its own
+			// module names a file there; a server serves that file under `base`.
+			const served = started[0]!.startsWith(dist)
+				? base + started[0]!.slice(dist.length)
+				: new URL(started[0]!, `https://site.test${base}assets/page.js`).pathname;
+			expect(served).toBe(`${base}_octane/data-worker.js`);
+			expect(existsSync(join(root, 'dist/_octane/data-worker.js'))).toBe(true);
+		},
+	);
+
+	// The dev server serves a relative `base` from the site root.
+	it.each(['/app/', './'])(
+		'starts the data worker under `base: %s` on the dev server',
+		async (base) => {
+			const root = fixture();
+			const server = await createServer({
+				root,
+				base,
+				configFile: false,
+				logLevel: 'silent',
+				resolve: { alias },
+				plugins: [octane({ dataClient: 'data.client.ts' })],
+				server: { port: 0, host: '127.0.0.1' },
+			});
+			closers.push(() => server.close());
+			await server.listen();
+			const started = startedWorkers();
+			const page = (await server.ssrLoadModule('/page.ts')) as {
+				openDataStore(account: string): DataStore;
+			};
+			const store = page.openDataStore('ada');
+			closers.push(() => store.dispose());
+			expect(started).toHaveLength(1);
+			// What the page requests, from a page under `base`, loads the generated worker.
+			const entry = await fetch(new URL(started[0]!, server.resolvedUrls!.local[0]));
+			expect(entry.headers.get('content-type')).toContain('javascript');
+			const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
+			expect(imported).toBeDefined();
+			const worker = await fetch(new URL(imported!, entry.url));
+			expect(worker.status).toBe(200);
+			expect(await worker.text()).toContain('serveDataClient');
+		},
+	);
 
 	it('refuses `dataClient` together with `dataWorker`, or without the manifest', () => {
 		expect(() => octane({ dataClient: 'a.ts', dataWorker: 'b.ts' })).toThrow(/not both/);

@@ -2,8 +2,8 @@
 
 /**
  * The Vite plugin's `dataWorker` option: client builds emit the app's data
- * worker as one file at the stable path every deploy's tabs construct, and
- * the dev server serves it there.
+ * worker as one file at the stable path every deploy's tabs construct, under
+ * `base`, and the dev server serves it there.
  */
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -81,27 +81,30 @@ describe('the Vite plugin’s data worker', () => {
 		expect(readFileSync(join(root, 'dist', asset), 'utf8')).toBe('worker data\n');
 	});
 
-	it('serves it at its stable path from the dev server', async () => {
-		const root = fixture();
-		const server = await createServer({
-			root,
-			configFile: false,
-			logLevel: 'silent',
-			plugins: [octane({ dataWorker: 'worker.js' })],
-			server: { port: 0, host: '127.0.0.1' },
-		});
-		try {
-			await server.listen();
-			const origin = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
-			const entry = await fetch(`${origin}/_octane/data-worker.js`);
-			expect(entry.headers.get('content-type')).toContain('javascript');
-			const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
-			expect(imported).toBeDefined();
-			const worker = await fetch(origin + imported);
-			expect(worker.status).toBe(200);
-			expect(await worker.text()).toContain('postMessage');
-		} finally {
-			await server.close();
-		}
-	});
+	it.each(['/', '/app/'])(
+		'serves it at its stable path under `base: %s` from the dev server',
+		async (base) => {
+			const root = fixture();
+			const server = await createServer({
+				root,
+				base,
+				configFile: false,
+				logLevel: 'silent',
+				plugins: [octane({ dataWorker: 'worker.js' })],
+				server: { port: 0, host: '127.0.0.1' },
+			});
+			try {
+				await server.listen();
+				const entry = await fetch(new URL('_octane/data-worker.js', server.resolvedUrls!.local[0]));
+				expect(entry.headers.get('content-type')).toContain('javascript');
+				const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
+				expect(imported).toBeDefined();
+				const worker = await fetch(new URL(imported!, entry.url));
+				expect(worker.status).toBe(200);
+				expect(await worker.text()).toContain('postMessage');
+			} finally {
+				await server.close();
+			}
+		},
+	);
 });

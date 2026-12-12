@@ -1430,6 +1430,27 @@ export function octane(options = {}) {
 				: null;
 	const dataClientFile = () =>
 		nodePath.resolve(projectRoot, options.dataClient).replaceAll('\\', '/');
+	/** Each environment's emitted data worker chunk. */
+	const dataWorkers = new Map();
+	/**
+	 * What `octane/data/manifest` adds to tell the page where the data worker is
+	 * served, which `base` moves. At the site root `sharedOwner` already starts it there.
+	 */
+	const setDataWorker = (context) => {
+		if (resolvedConfig.base === '/') return '';
+		let url;
+		if (resolvedConfig.command === 'build') {
+			const worker = dataWorkers.get(context.environment);
+			if (worker === undefined) return '';
+			url = `import.meta.ROLLUP_FILE_URL_${worker}`;
+		} else if (dataWorkerEntry() !== null) {
+			url = JSON.stringify(resolvedConfig.base + DATA_WORKER_PATH.slice(1));
+		} else return '';
+		return (
+			"import { __setDataWorker } from 'octane/internal/data-client';\n" +
+			`__setDataWorker(${url});\n`
+		);
+	};
 	let dataProgram = options.data === false ? null : createDataProgram(projectRoot);
 	const routeFiles = options.routes === true ? {} : options.routes || null;
 	/** @type {ReturnType<typeof createServerImportTypes> | null} */
@@ -1682,7 +1703,7 @@ export function octane(options = {}) {
 				server.watcher.on('unlink', refresh);
 			}
 			// Workers keep fixed paths, which import their real entries. This middleware
-			// runs before Vite strips `base`, so the module worker's paths carry it.
+			// runs before Vite strips `base`, so the paths carry it.
 			const { base } = server.config;
 			const workers = new Map([
 				[base + WORKER_HOST_PATH.slice(1), `${base}@id/__x00__${WORKER_HOST_ID.slice(1)}`],
@@ -1690,10 +1711,10 @@ export function octane(options = {}) {
 			const entry = dataWorkerEntry();
 			if (entry !== null) {
 				workers.set(
-					DATA_WORKER_PATH,
+					base + DATA_WORKER_PATH.slice(1),
 					entry === DATA_CLIENT_WORKER_ID
-						? `/@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
-						: `/@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`,
+						? `${base}@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
+						: `${base}@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`,
 				);
 			}
 			server.middlewares.use((request, response, next) => {
@@ -1806,9 +1827,13 @@ export function octane(options = {}) {
 			}
 			// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 			const entry = dataWorkerEntry();
+			dataWorkers.delete(this.environment);
 			if (entry !== null && resolvedConfig?.command === 'build' && emitClientReferenceManifest) {
 				exemptWorkerChunks(this);
-				this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) });
+				dataWorkers.set(
+					this.environment,
+					this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) }),
+				);
 			}
 			workerBuilds.delete(this.environment);
 			if (this.environment === undefined) {
@@ -2028,7 +2053,7 @@ export function octane(options = {}) {
 			const { code, files } = dataProgram.manifest();
 			for (const file of files) this.addWatchFile(file);
 			if (resolvedConfig?.command === 'serve') warnDataProgram();
-			return code;
+			return code + setDataWorker(this);
 		},
 		transform(code, id, transformOptions) {
 			if (dataProgram !== null && id[0] !== '\0') {

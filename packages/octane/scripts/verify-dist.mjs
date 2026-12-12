@@ -236,7 +236,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'__serverRpcSeeds',
 		'__serverRpcStream',
 	],
-	'./internal/data-client': ['openDataClient', 'serveDataClient'],
+	'./internal/data-client': ['__setDataWorker', 'openDataClient', 'serveDataClient'],
 	'./internal/worker-rpc': [
 		'__restartWorker',
 		'__setCrossOriginWorkerHost',

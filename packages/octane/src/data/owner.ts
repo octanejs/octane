@@ -79,7 +79,7 @@ import {
 	type Saving,
 	type Stored,
 } from './persist.js';
-import { DATA_WORKER_PATH } from './worker-path.js';
+import type { DATA_WORKER_PATH } from './worker-path.js';
 import { jsonExact } from './codec.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
@@ -1799,18 +1799,32 @@ const ACCOUNT_DATABASE = 'octane-data-account';
 const ACCOUNT_CHANNEL = 'octane-data:account';
 const EXPLICIT_ACCOUNT_DATABASE = 'octane-data-account-explicit';
 const EXPLICIT_ACCOUNT_CHANNEL = 'octane-data:account-explicit';
+/**
+ * Where the build serves the data worker, which `sharedOwner` starts. Spelled
+ * out, and checked against `DATA_WORKER_PATH`, so a page carries one string.
+ */
+let dataWorker: string = '/_octane/data-worker.js' satisfies typeof DATA_WORKER_PATH;
+
+/**
+ * Start the data worker at `url`: where an app served under a base path has
+ * it. What the generated `octane/data/manifest` calls.
+ * @internal
+ */
+export function __setDataWorker(url: string): void {
+	dataWorker = url;
+}
 
 /**
  * Connect to the owner every tab sharing `name` uses, such as the account's
- * partition, through the data worker the build plugins emit. Pass the port to
- * `createReplica`. Where SharedWorker is missing or cannot start, the page
- * runs the worker as a dedicated Worker of its own instead, which its
- * replicas of `name` share, so the owner's work stays off the page's thread
- * but is not shared with other tabs. Returns `null` where neither can start,
- * and `createReplica` then makes the tab a local store, as it does once a
- * worker that failed to load reports it.
+ * partition, through the data worker the build plugins emit under the app's
+ * base path. Pass the port to `createReplica`. Where SharedWorker is missing
+ * or cannot start, the page runs the worker as a dedicated Worker of its own
+ * instead, which its replicas of `name` share, so the owner's work stays off
+ * the page's thread but is not shared with other tabs. Returns `null` where
+ * neither can start, and `createReplica` then makes the tab a local store, as
+ * it does once a worker that failed to load reports it.
  */
-export function sharedOwner(name: string, url: string | URL = DATA_WORKER_PATH): OwnerPort | null {
+export function sharedOwner(name: string, url: string | URL = dataWorker): OwnerPort | null {
 	const options = { type: 'module', name: `octane-data:${PROTOCOL}:${name}` } as const;
 	let port: MessagePort | null = null;
 	let worker: SharedWorker | Worker;
