@@ -126,7 +126,7 @@ export function __setWorkerHost(url: string): void {
 	hostUrl = url;
 }
 
-let bootstrapped: string | undefined;
+let bootstrap: [url: string, blob: string] | undefined;
 
 /**
  * `__setWorkerHost` for a build that may serve the host from another origin,
@@ -138,15 +138,19 @@ let bootstrapped: string | undefined;
  * @internal
  */
 export function __setCrossOriginWorkerHost(url: string): void {
-	const host = new URL(url, document.baseURI);
-	if (host.origin === location.origin) hostUrl = url;
-	// Every file that calls a worker sets the build's one host: bootstrap it once.
-	else if (url !== bootstrapped) {
-		bootstrapped = url;
-		hostUrl = URL.createObjectURL(
-			new Blob([`import ${JSON.stringify(host.href)};`], { type: 'text/javascript' }),
-		);
+	// A block may import another file's calls, so this also runs in a worker,
+	// which has no document and resolves a URL against its own location.
+	const host = new URL(url, globalThis.document?.baseURI ?? location.href);
+	if (host.origin === location.origin) {
+		hostUrl = url;
+		return;
 	}
+	// Every file that calls a worker sets the build's one host: bootstrap it once.
+	if (bootstrap?.[0] !== url) {
+		const code = `import ${JSON.stringify(host.href)};`;
+		bootstrap = [url, URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))];
+	}
+	hostUrl = bootstrap[1];
 }
 
 /**
