@@ -22,7 +22,7 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { createWorkerHashRuntimeModule, workerBlockKey } from './worker-host.js';
+import { createWorkerHmrRuntimeModule, workerBlockKey } from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -738,6 +738,7 @@ export class OctaneRspackPlugin {
 			// of this one, gets none of the page's global entries (a dev server's
 			// client) or chunk splitting, which the worker could not load.
 			const workers = new WeakMap();
+			let builtWorker = false;
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
 				const files = new Set();
@@ -768,6 +769,7 @@ export class OctaneRspackPlugin {
 					child.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
 				workers.set(compilation, worker);
+				builtWorker = true;
 				compilation.errors.push(...worker.errors);
 				compilation.warnings.push(...worker.warnings);
 				addDependencies(compilation.fileDependencies, worker.fileDependencies);
@@ -776,15 +778,23 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
-				// Under HMR the page's runtime holds the worker's build hash, and
-				// restarts the worker when a hot update changes it.
+				// Each runtime with HMR, however it was applied: `rspack serve` applies
+				// the plugin itself, outside `plugins`.
 				compilation.hooks.runtimeRequirementInTree
 					.for(compiler.webpack.RuntimeGlobals.hmrDownloadManifest)
 					.tap(PLUGIN_NAME, (chunk) => {
-						const hash = workers.get(compilation)?.hash;
-						if (hash)
-							compilation.addRuntimeModule(chunk, createWorkerHashRuntimeModule(compiler, hash));
+						if (!builtWorker) return;
+						const host = workers.get(compilation)?.getAsset(WORKER_HOST_PATH.slice(1));
+						const hash =
+							host === undefined
+								? null
+								: createHash('sha256').update(host.source.buffer()).digest('hex');
+						compilation.addRuntimeModule(
+							chunk,
+							createWorkerHmrRuntimeModule(compiler.webpack, hash),
+						);
 					});
+
 				compilation.hooks.processAssets.tap(
 					{
 						name: PLUGIN_NAME,

@@ -21,9 +21,6 @@ export function workerUrlModule(key, hot) {
 		`__setWorkerHost(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
-	// `createWorkerHashRuntimeModule` calls `__restartWorker` when a hot update
-	// reaches the worker's code, before the update's modules run, so the calls
-	// they make reach a new worker.
 	return (
 		"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
 		code +
@@ -32,25 +29,31 @@ export function workerUrlModule(key, hot) {
 }
 
 /**
- * Under HMR, the page runtime's copy of the worker's build hash. Holding the
- * hash, the module is in a hot update only when the worker's code changed, and
- * it runs before the update's modules. Its first run makes the slot where the
- * page's `?octane-worker-url` modules register the restart: under HMR a
- * module's `__webpack_require__` passes on only the properties it had when the
- * module was created.
+ * A change to this runtime module travels with Rspack's normal hot update,
+ * including when no authored page module changed.
+ * @param {typeof import('@rspack/core')} webpack
+ * @param {string | null} hash
  */
-export function createWorkerHashRuntimeModule(compiler, workerHash) {
-	const { RuntimeGlobals, RuntimeModule } = compiler.webpack;
+export function createWorkerHmrRuntimeModule(webpack, hash) {
+	const { RuntimeGlobals, RuntimeModule } = webpack;
+	const require = RuntimeGlobals.require;
 	return new (class extends RuntimeModule {
-		generate() {
-			const r = RuntimeGlobals.require;
-			return (
-				`if (${r}.octaneRestartWorker) ${r}.octaneRestartWorker();\n` +
-				`else ${r}.octaneRestartWorker = null;\n` +
-				`${r}.octaneWorkerHash = ${JSON.stringify(workerHash)};\n`
-			);
+		constructor() {
+			super('octane worker host identity');
 		}
-	})('octane worker hash');
+
+		generate() {
+			return `
+// Declare the callback slot before HMR wraps require for each module.
+${require}.octaneRestartWorker ??= null;
+var previous = ${require}.octaneWorkerHash;
+${require}.octaneWorkerHash = ${JSON.stringify(hash)};
+if (previous !== undefined && previous !== ${require}.octaneWorkerHash) {
+	${require}.octaneRestartWorker?.();
+}
+`;
+		}
+	})();
 }
 
 export default function workerHostLoader() {

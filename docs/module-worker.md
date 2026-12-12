@@ -53,6 +53,10 @@ export function Total(props: { rows: number[] }) @{
   [calls it back](#calling-back-the-page).
 - **Server rendering.** On the server an export runs in the same process, and
   `use()` seeds its result, so hydration uses it without calling the worker.
+  `use(stats(rows).then(pick))` seeds the derived value the same way, as do
+  `catch` and `finally`. A promise built from the call by `Promise.all` or an
+  async function is seeded as JSON, as any other promise is, so a `Map` or
+  `Date` in its value does not survive.
 - **Imports.** A block may import `octane/worker` and ordinary modules, but not
   the renderer or CSS.
 

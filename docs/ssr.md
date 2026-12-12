@@ -796,6 +796,14 @@ import { saveName } from 'server';
 Only named imports/exports are supported. Arguments and results use devalue, so
 Dates, Maps, Sets, `undefined`, and cyclic values survive the round trip.
 
+On the server a component's call runs in the same process, and `use()` seeds its
+result into the page, so hydration uses it without calling the server. A promise
+derived from the call with `then`, `catch` or `finally` is seeded the same way;
+one built by `Promise.all` or an async function is seeded as JSON, as any other
+promise is. An export that takes a `ServerCallContext` returns plain data to the
+browser, so server rendering fails on a result the browser could not receive,
+such as a `Map` or a `BigInt`, or on a stream, which hydration cannot read back.
+
 Another module calls a file's server functions by importing the file with a
 `?server` query. It receives every export of the `module server` block and none
 of the component, so a route's loader module can call them before the
