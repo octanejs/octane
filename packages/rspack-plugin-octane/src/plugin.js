@@ -22,7 +22,7 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { workerBlockKey } from './worker-host.js';
+import { workerBlockKey, workerHostRuntimeModule } from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -45,6 +45,12 @@ const dataClientPath = fileURLToPath(new URL('./data-client.js', import.meta.url
 const workerHostPath = fileURLToPath(new URL('./worker-host.js', import.meta.url));
 const dataClientWorkerPath = fileURLToPath(new URL('./data-client-worker.js', import.meta.url));
 const DEFAULT_MAX_WORKERS = 4;
+/**
+ * A build names the `module worker` host by its content, so it can be cached as
+ * immutable. A watch build, such as a dev server's, keeps `WORKER_HOST_PATH`,
+ * which a worker restarted by a hot update loads the new code from.
+ */
+const WORKER_HOST_FILENAME = '_octane/worker-[contenthash:8].js';
 const OCTANE_RULE = /\.(?:tsrx|tsx|ts|js)$/i;
 const TYPESCRIPT_RULE = /\.(?:tsrx|tsx|ts)$/i;
 const RUNTIME_SUBPATHS = [
@@ -756,7 +762,7 @@ export class OctaneRspackPlugin {
 				const request = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify(blocks))}`;
 				const child = compilation.createChildCompiler(
 					'octane-worker',
-					{ filename: WORKER_HOST_PATH.slice(1) },
+					{ filename: compiler.watchMode ? WORKER_HOST_PATH.slice(1) : WORKER_HOST_FILENAME },
 					[
 						new compiler.webpack.EntryPlugin(compilerRoot, request, {
 							name: 'octane-worker',
@@ -776,6 +782,12 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				compilation.hooks.additionalTreeRuntimeRequirements.tap(PLUGIN_NAME, (chunk) => {
+					const worker = workers.get(compilation);
+					if (worker === undefined || !chunk.hasRuntime()) return;
+					const [file] = worker.entrypoints.get('octane-worker').getFiles();
+					compilation.addRuntimeModule(chunk, workerHostRuntimeModule(compiler, file));
+				});
 				compilation.hooks.processAssets.tap(
 					{
 						name: PLUGIN_NAME,

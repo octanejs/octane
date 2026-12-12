@@ -194,12 +194,16 @@ async function open(browser: Browser, url: string) {
 	return { page, workers, errors };
 }
 
-/** Run an app's blocks, which one worker serves from under the app's `base`. */
-async function expectBlocks(browser: Browser, app: App, base = '/') {
+/** Where a build serves the worker under `base`: by a name its content hashes. */
+const builtHost = (base = '/') =>
+	expect.stringMatching(new RegExp(`^${base}_octane/worker-[\\w-]{8}\\.js$`));
+
+/** Run an app's blocks, which one worker, at `host`, serves. */
+async function expectBlocks(browser: Browser, app: App, host: unknown) {
 	try {
 		const { page, workers, errors } = await open(browser, app.url);
 		expect(await callAll(page)).toEqual(FIRST_CALLS);
-		expect(workers).toEqual([base + WORKER_HOST_PATH.slice(1)]);
+		expect(workers).toEqual([host]);
 		expect(errors).toEqual([]);
 	} finally {
 		await app.close();
@@ -243,14 +247,19 @@ afterAll(() => browser?.close());
 describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 	it('runs a production build’s blocks in one worker', async () => {
 		const outDir = join(project.root, `dist-${bundlerName}`);
-		await expectBlocks(browser, await bundler.build(project.root, outDir));
+		await expectBlocks(browser, await bundler.build(project.root, outDir), builtHost());
 	});
 
 	it('starts the worker under the path the app is served from', async () => {
 		const base = '/app/';
 		const outDir = join(project.root, `dist-${bundlerName}-base`);
-		await expectBlocks(browser, await bundler.build(project.root, outDir, base), base);
-		await expectBlocks(browser, await bundler.dev(project.root, base), base);
+		await expectBlocks(browser, await bundler.build(project.root, outDir, base), builtHost(base));
+		// The dev server keeps one path.
+		await expectBlocks(
+			browser,
+			await bundler.dev(project.root, base),
+			base + WORKER_HOST_PATH.slice(1),
+		);
 	});
 
 	it('restarts the worker with new code on a hot update, keeping the page', async () => {
@@ -338,7 +347,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 			expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
 			// The worker loads under the page's embedder policy.
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
-			expect(workers).toEqual([WORKER_HOST_PATH]);
+			expect(workers).toEqual([server === 'Vite preview' ? builtHost() : WORKER_HOST_PATH]);
 			expect(errors).toEqual([]);
 		} finally {
 			await app.close();
@@ -350,6 +359,6 @@ it.each(['before', 'after'] as const)(
 	'runs the blocks of a Vite build whose plugin builds another environment %s it writes the bundle',
 	async (wait) => {
 		const outDir = join(project.root, `dist-vite-shared-${wait}`);
-		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait));
+		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait), builtHost());
 	},
 );
