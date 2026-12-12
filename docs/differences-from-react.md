@@ -565,7 +565,8 @@ The tuple also supports the same optional latest-value getter as `useState`.
 ## Optional Strong mode
 
 Strong modules infer effect dependencies and cache eligible declarations. They
-also require keyed `@for` lists and branded HTML values. Strong compiles `.tsrx`,
+also require keyed `@for` lists and branded HTML values, and [reject dynamic
+string tags](#restricting-dynamic-jsx-tags) at runtime. Strong compiles `.tsrx`,
 `.ts`, and `.js` modules; a `.tsx` or `.jsx` module that it reaches reports
 `OCTANE_STRONG_TSX_MODULE`, because its JSX lowers to element descriptors
 instead of compiled templates. See the
@@ -1249,17 +1250,16 @@ Other current differences:
 ## Restricting dynamic JSX tags
 
 By default, a string used as a component type selects a host element, as in
-React. To prevent data from choosing arbitrary host names, pass
-`restrictDynamicTags: true` to `compile(source, filename, options)` from
-`octane/compiler` for each DOM module you want to protect. Use the same option
-for client and server builds. It's independent of Strong mode.
+React. [Strong mode](#optional-strong-mode) prevents data from choosing an
+arbitrary host name in compiled DOM JSX, both on the client and during SSR.
 
-In these modules, `<Tag />`, `<props.Tag />` and `<{expr} />` throw a
+In Strong modules, `<Tag />`, `<props.Tag />` and `<{expr} />` throw a
 `TypeError` at runtime if the evaluated tag is a string. Static JSX like
 `<button />` and component functions still work. Select among components or
 declare literal names with the `tag` template.
 
-```jsx
+```tsrx
+'use strong';
 import { tag } from 'octane';
 
 const Heading = tag`h2`;
@@ -1277,10 +1277,10 @@ a frozen template array, as produced by native tagged templates. TypeScript
 checks event handlers and requires trusted HTML for `dangerouslySetInnerHTML`.
 It can't infer tag-specific attributes from template text.
 
-The check applies to compiled JSX in the selected module. It doesn't change
-explicit `createElement` calls, code compiled without the option, or native
-renderers. Authors still choose which tags and props are safe to expose.
-Neither the option nor `tag` sanitizes props or HTML.
+Compatibility modules and native renderers keep their existing behavior.
+Strong already disallows importing `createElement` from `octane`. Authors
+still choose which tags and props are safe to expose. The tag check doesn't
+sanitize props or HTML.
 
 ## Trusted Types
 

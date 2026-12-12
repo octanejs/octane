@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const playwright = vi.hoisted(() => ({
 	chromium: { launch: vi.fn() },
+	firefox: { launch: vi.fn() },
+	webkit: { launch: vi.fn() },
 	devices: {},
 }));
 
@@ -16,6 +18,7 @@ async function loadBrowserLauncher() {
 
 afterEach(() => {
 	vi.clearAllMocks();
+	vi.unstubAllEnvs();
 });
 
 function containsDirectPlaywrightBrowserAccess(source: string): boolean {
@@ -29,23 +32,42 @@ function containsDirectPlaywrightBrowserAccess(source: string): boolean {
 	].some((pattern) => pattern.test(source));
 }
 
-describe('repository Chromium launcher', () => {
-	it('always uses Chromium', async () => {
-		const selector = await loadBrowserLauncher();
+describe('repository browser launcher', () => {
+	it('launches Chromium unless PLAYWRIGHT_BROWSER names another engine', async () => {
+		vi.stubEnv('PLAYWRIGHT_BROWSER', undefined);
+		const chromium = await loadBrowserLauncher();
+		await chromium.launchBrowser({ headless: true });
 
-		expect(selector.browserName).toBe('chromium');
+		vi.stubEnv('PLAYWRIGHT_BROWSER', 'webkit');
+		const webkit = await loadBrowserLauncher();
+		await webkit.launchBrowser({ headless: true });
+
+		expect(chromium.browserName).toBe('chromium');
+		expect(webkit.browserName).toBe('webkit');
+		expect(playwright.chromium.launch).toHaveBeenCalledTimes(1);
+		expect(playwright.webkit.launch).toHaveBeenCalledTimes(1);
+		expect(playwright.firefox.launch).not.toHaveBeenCalled();
 	});
 
-	it('reports how to install missing Chromium and preserves the cause', async () => {
+	it('rejects an engine Playwright does not have', async () => {
+		vi.stubEnv('PLAYWRIGHT_BROWSER', 'safari');
+
+		await expect(loadBrowserLauncher()).rejects.toThrow(
+			'PLAYWRIGHT_BROWSER must be chromium, firefox or webkit, not "safari".',
+		);
+	});
+
+	it('reports how to install the missing engine and preserves the cause', async () => {
+		vi.stubEnv('PLAYWRIGHT_BROWSER', 'firefox');
 		const cause = new Error('Executable does not exist');
-		playwright.chromium.launch.mockRejectedValueOnce(cause);
+		playwright.firefox.launch.mockRejectedValueOnce(cause);
 		const { launchBrowser } = await loadBrowserLauncher();
 
 		const error = await launchBrowser({ headless: true }).catch((failure: unknown) => failure);
 
 		expect(error).toBeInstanceOf(Error);
-		expect(error.message).toContain('Chromium could not be launched');
-		expect(error.message).toContain('pnpm exec playwright install chromium');
+		expect(error.message).toContain("Playwright's firefox could not be launched");
+		expect(error.message).toContain('pnpm exec playwright install firefox');
 		expect(error.cause).toBe(cause);
 	});
 

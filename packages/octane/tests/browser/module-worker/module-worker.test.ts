@@ -1,13 +1,22 @@
 import { cpSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { createServer as createHttpServer } from 'node:http';
+import {
+	createServer as createHttpServer,
+	type IncomingMessage,
+	type ServerResponse,
+} from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Browser, Page } from 'playwright';
-import { build, createBuilder, createServer, preview } from 'vite';
+import { build, createBuilder, createServer, preview, type Plugin } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
+import {
+	nodeRequestToWebRequest,
+	sendWebResponse,
+} from '../../../../app-core/src/server/node-http.js';
+import { createServerFunctions } from '../../../../app-core/src/server/server-functions.js';
 import { octane } from '../../../src/compiler/vite.js';
 import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../../_temp-project.js';
@@ -15,8 +24,9 @@ import { createTempProject, type TempProject } from '../../_temp-project.js';
 // `module worker` blocks through each bundler plugin, in a production build and
 // on the dev server: one host worker serves a file's block whether the page
 // calls it from the same file or through `?octane-worker`, the block's own
-// imports, static and dynamic, load in the worker, which has no document, and a
-// hot update restarts the worker with the new code without reloading the page.
+// imports, static and dynamic, load in the worker, which has no document, its
+// `?server` import calls the app's server, and a hot update restarts the worker
+// with the new code without reloading the page.
 
 const FIXTURE = fileURLToPath(new URL('.', import.meta.url));
 
@@ -39,6 +49,7 @@ async function previewVite(root: string, outDir: string, base?: string): Promise
 		base,
 		configFile: false,
 		logLevel: 'silent',
+		plugins: [serverCalls],
 		build: { outDir },
 		preview: { host: '127.0.0.1', port: 0 },
 	});
@@ -66,7 +77,7 @@ const vite: Bundler = {
 			base,
 			configFile: false,
 			logLevel: 'silent',
-			plugins: [octane()],
+			plugins: [octane(), serverCalls],
 			server: { host: '127.0.0.1', port: 0 },
 		});
 		await server.listen();
@@ -153,7 +164,12 @@ async function createRsbuild(
 			source: { entry: { index: './main.ts' } },
 			output: { distPath: { root: outDir }, minify: false, assetPrefix },
 			dev: { lazyCompilation: false },
-			server: { host: '127.0.0.1', headers, base },
+			server: {
+				host: '127.0.0.1',
+				headers,
+				base,
+				setup: ({ server }) => void server.middlewares.use(answerServerCalls),
+			},
 		},
 	});
 }
@@ -177,19 +193,24 @@ const rsbuild: Bundler = {
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript' };
 
 /**
- * Serves each request with the file `file(path)` names, on an origin of its own,
- * and lists the paths asked for.
+ * Serves an app on an origin of its own: it answers the app's server calls, and
+ * each other request with the file `file(path)` names, listing the paths asked
+ * for.
  */
 async function serveFiles(file: (path: string) => string, headers = {}) {
 	const requests: string[] = [];
-	const server = createHttpServer((request, response) => {
-		const path = new URL(request.url!, 'http://localhost').pathname;
-		requests.push(path);
-		const name = file(path);
-		if (!existsSync(name) || !statSync(name).isFile()) return response.writeHead(404).end();
-		const type = TYPES[extname(name)] ?? 'application/octet-stream';
-		response.writeHead(200, { ...headers, 'Content-Type': type }).end(readFileSync(name));
-	});
+	const server = createHttpServer(
+		(request, response) =>
+			void answerServerCalls(request, response, () => {
+				const path = new URL(request.url!, 'http://localhost').pathname;
+				requests.push(path);
+				const name = file(path);
+				if (!existsSync(name) || !statSync(name).isFile())
+					return void response.writeHead(404).end();
+				const type = TYPES[extname(name)] ?? 'application/octet-stream';
+				response.writeHead(200, { ...headers, 'Content-Type': type }).end(readFileSync(name));
+			}),
+	);
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
 	return {
@@ -205,8 +226,19 @@ const BUNDLERS: Array<[string, Bundler]> = [
 ];
 
 let project: TempProject;
+/** The app's server: it answers the calls the worker's `?server` import makes. */
+let answerServerCalls: (
+	req: IncomingMessage,
+	res: ServerResponse,
+	next: () => void,
+) => Promise<void>;
+const serverCalls: Plugin = {
+	name: 'server-calls',
+	configureServer: (server) => void server.middlewares.use(answerServerCalls),
+	configurePreviewServer: (server) => void server.middlewares.use(answerServerCalls),
+};
 
-beforeAll(() => {
+beforeAll(async () => {
 	// The project sits in the workspace so `octane` resolves, and in a copy so
 	// the hot-reload edits never touch the fixture.
 	project = createTempProject('octane-module-worker', { insideWorkspace: true });
@@ -214,20 +246,54 @@ beforeAll(() => {
 		recursive: true,
 		filter: (source) => !source.endsWith('.test.ts'),
 	});
+	// Every app's server answers from one server build of `greeting.tsrx`, as a
+	// custom server does: a call names its function by the file's path.
+	const outDir = join(project.root, 'dist-server');
+	await build({
+		root: project.root,
+		configFile: false,
+		logLevel: 'silent',
+		plugins: [octane({ hmr: false })],
+		build: { ssr: 'greeting.tsrx', outDir },
+	});
+	const functions = createServerFunctions({
+		modules: { '/greeting.tsrx': await import(pathToFileURL(join(outDir, 'greeting.js')).href) },
+	});
+	answerServerCalls = async (req, res, next) => {
+		const response = functions.handle(nodeRequestToWebRequest(req, res));
+		if (response === null) return next();
+		await sendWebResponse(res, await response);
+	};
 });
 
 afterAll(() => project?.dispose());
 
+const pages: Page[] = [];
+
 /** Open the app, recording the workers it starts and any error. */
 async function open(browser: Browser, url: string) {
 	const page = await browser.newPage();
+	pages.push(page);
 	const workers: string[] = [];
 	const errors: string[] = [];
-	page.on('worker', (worker) => workers.push(new URL(worker.url()).pathname));
+	// Firefox gives the worker's URL as the page passed it.
+	page.on('worker', (worker) => workers.push(new URL(worker.url(), url).pathname));
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto(url);
 	await page.waitForFunction(() => window.__moduleWorker?.version !== undefined);
 	return { page, workers, errors };
+}
+
+/**
+ * Close the app's pages before its server: a dev page left open keeps
+ * reconnecting, and a later test's server can take the same port.
+ */
+async function close(app: App) {
+	try {
+		await Promise.all(pages.splice(0).map((page) => page.close()));
+	} finally {
+		await app.close();
+	}
 }
 
 /** Where a build serves the worker under `base`: by a name its content hashes. */
@@ -242,7 +308,7 @@ async function expectBlocks(browser: Browser, app: App, host: unknown) {
 		expect(workers).toEqual([host]);
 		expect(errors).toEqual([]);
 	} finally {
-		await app.close();
+		await close(app);
 	}
 }
 
@@ -259,6 +325,8 @@ function callAll(page: Page) {
 			filled: [...new Uint8Array(filled)],
 			// Unmarked, the argument was copied rather than moved.
 			kept: buffer.byteLength,
+			// The worker's first server calls load the response reader themselves.
+			greeting: await api.greeting('worker'),
 			version: await api.version(),
 		};
 	});
@@ -271,6 +339,7 @@ const FIRST_CALLS = {
 	lazy: '[undefined [deeper]]',
 	filled: [7, 7],
 	kept: 2,
+	greeting: 'hello worker over POST from undefined',
 	version: 'first',
 };
 
@@ -311,7 +380,8 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
 			expect(workers).toHaveLength(1);
 			expect(assets.requests).toContainEqual(builtHost());
-			expect(site.requests).toEqual(['/']);
+			// Firefox also asks the page's origin for its icon.
+			expect(site.requests.filter((path) => path !== '/favicon.ico')).toEqual(['/']);
 			expect(errors).toEqual([]);
 
 			// A page on the assets' own origin starts the host from its own URL.
@@ -335,22 +405,27 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
 			await page.evaluate(() => Object.assign(window, { kept: true }));
 
+			// A call in flight when the worker restarts rejects, and the poll calls
+			// again. The page handles it, since Firefox reports a rejection that
+			// `evaluate` returns as a page error.
 			// The block's own file.
 			edit('stats.tsrx', "return 'first'", "return 'second'");
-			await expect.poll(() => page.evaluate(() => window.__moduleWorker.version())).toBe('second');
+			await expect
+				.poll(() => page.evaluate(() => window.__moduleWorker.version().catch(String)))
+				.toBe('second');
 			// A new worker, so the block's state starts again.
 			expect(await page.evaluate(() => window.__moduleWorker.total([1]))).toBe('sum 1 after 1');
 
 			// A module only the worker imports.
 			edit('shared.ts', '`sum ', '`total ');
 			await expect
-				.poll(() => page.evaluate(() => window.__moduleWorker.total([2])))
+				.poll(() => page.evaluate(() => window.__moduleWorker.total([2]).catch(String)))
 				.toMatch(/^total 2 after /);
 
 			// A module the page imports too: both sides take the new code.
 			edit('label.ts', '`[${text}]`', '`<${text}>`');
 			await expect
-				.poll(() => page.evaluate(() => window.__moduleWorker.lazy()))
+				.poll(() => page.evaluate(() => window.__moduleWorker.lazy().catch(String)))
 				.toBe('<undefined <deeper>>');
 			await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
 
@@ -362,7 +437,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			edit('stats.tsrx', "return 'second'", "return 'first'");
 			edit('shared.ts', '`total ', '`sum ');
 			edit('label.ts', '`<${text}>`', '`[${text}]`');
-			await app.close();
+			await close(app);
 		}
 	});
 });
@@ -371,7 +446,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 	'serves a cross-origin isolated page’s worker on the %s server',
 	async (server) => {
 		const root = project.root;
-		const plugins = [octane({ hmr: false, crossOriginIsolation: true })];
+		const plugins = [octane({ hmr: false, crossOriginIsolation: true }), serverCalls];
 		let app: App;
 		if (server === 'Rsbuild dev') {
 			// Rsbuild apps set the headers themselves.
@@ -412,7 +487,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 			expect(workers).toEqual([server === 'Vite preview' ? builtHost() : WORKER_HOST_PATH]);
 			expect(errors).toEqual([]);
 		} finally {
-			await app.close();
+			await close(app);
 		}
 	},
 );

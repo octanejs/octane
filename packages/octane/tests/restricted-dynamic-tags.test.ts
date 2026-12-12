@@ -5,8 +5,11 @@ import { loadCompiledFixtureSource } from './_server-fixture.js';
 import { mount } from './_helpers.js';
 
 for (const dev of [true, false]) {
-	it(`rejects string tags in restricted templates and JSX values (dev: ${dev})`, () => {
+	it(`rejects string tags in Strong templates and JSX values (dev: ${dev})`, () => {
 		const source = `
+			'use strong';
+			import { Imported } from './tags';
+			export function FromImport({ attrs }) @{ <Imported {...attrs} /> }
 			function Tag() @{ <b /> }
 			export function Local({ Tag, attrs }) @{ <Tag {...attrs} /> }
 			export function Member(props) @{ <props.Tag key="item" {...props.attrs} /> }
@@ -15,19 +18,20 @@ for (const dev of [true, false]) {
 		`;
 		const options = {
 			id: '/restricted-tags.tsrx',
-			compileOptions: { dev, restrictDynamicTags: true },
+			runtimeModules: { './tags': { Imported: 'aside' } },
+			compileOptions: { dev },
 		};
 		const server = loadCompiledFixtureSource(source, { ...options, mode: 'server' });
 		const client = loadCompiledFixtureSource(source, { ...options, mode: 'client' });
 		const props = { Tag: 'aside', attrs: { title: 'example' } };
-		for (const name of ['Local', 'Member', 'Expression', 'Value']) {
+		for (const name of ['FromImport', 'Local', 'Member', 'Expression', 'Value']) {
 			expect(() => renderToString(server[name], props)).toThrow(TypeError);
 			expect(() => mount(client[name], props)).toThrow(TypeError);
 		}
 	});
 }
 
-it('hydrates and updates a literal host selected as a component in a restricted Strong module', () => {
+it('hydrates and updates a literal host selected as a component in a configured Strong module', () => {
 	const source = `
 		import { tag } from 'octane';
 		const Heading = tag\`h2\`;
@@ -39,7 +43,7 @@ it('hydrates and updates a literal host selected as a component in a restricted 
 	`;
 	const options = {
 		id: '/literal-tags.tsrx',
-		compileOptions: { strong: true, restrictDynamicTags: true },
+		compileOptions: { strong: true },
 	};
 	const server = loadCompiledFixtureSource(source, { ...options, mode: 'server' });
 	const client = loadCompiledFixtureSource(source, { ...options, mode: 'client' });
@@ -74,7 +78,7 @@ it('requires a literal tag name without substitutions', () => {
 	expect(() => tag(JSON.parse('["aside"]'))).toThrow(TypeError);
 });
 
-it('forwards controlled input props even outside restricted JSX', () => {
+it('forwards controlled input props even outside Strong JSX', () => {
 	const Input = tag`input`;
 	const view = mount(Input, { value: 'first', readOnly: true });
 	try {
