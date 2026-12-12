@@ -324,12 +324,21 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 	});
 
 	it('emits the data worker at its stable path as one file, for client builds only', async () => {
-		write(root, 'src/page.js', 'globalThis.pageRan = true;\n');
-		write(root, 'src/lazy.js', 'export const value = "loaded in the worker";\n');
+		write(root, 'src/shared.js', 'export const prefix = "loaded";\n');
+		write(
+			root,
+			'src/page.js',
+			"import { prefix } from './shared.js';\nglobalThis.pageRan = prefix;\n",
+		);
+		write(
+			root,
+			'src/lazy.js',
+			"import { prefix } from './shared.js';\nexport const value = `${prefix} in the worker`;\n",
+		);
 		write(
 			root,
 			'src/worker.js',
-			"import('./lazy.js').then(({ value }) => self.postMessage(value));\n",
+			"import { prefix } from './shared.js';\nimport('./lazy.js').then(({ value }) => self.postMessage([prefix, value]));\n",
 		);
 		const build = (target: string, path: string) =>
 			compile({
@@ -338,18 +347,24 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 				target,
 				entry: { page: './src/page.js' },
 				output: { path: join(root, path), filename: '[name].[contenthash:8].js' },
-				optimization: { minimize: false },
+				// The page's chunks split out what it shares, and its runtime, which a worker could not load.
+				optimization: {
+					minimize: false,
+					splitChunks: { chunks: 'all', minSize: 0 },
+					runtimeChunk: 'single',
+				},
 				plugins: [new OctaneRspackPlugin({ parallel: false, dataWorker: './src/worker.js' })],
 			});
 		await build('web', 'dist-client');
 		await build('node', 'dist-server');
 
-		// A worker has no document to load a chunk into, so its dynamic import is in the file.
+		// A worker has no document to load a chunk into, so its imports, static
+		// and dynamic, are in the file.
 		const messages: unknown[] = [];
 		runInNewContext(readFileSync(join(root, 'dist-client/_octane/data-worker.js'), 'utf8'), {
 			self: { postMessage: (message: unknown) => messages.push(message) },
 		});
-		await vi.waitFor(() => expect(messages).toEqual(['loaded in the worker']));
+		await vi.waitFor(() => expect(messages).toEqual([['loaded', 'loaded in the worker']]));
 		expect(existsSync(join(root, 'dist-server/_octane'))).toBe(false);
 	});
 

@@ -5,14 +5,16 @@
  * which holds every block the page calls, and still runs each block's code on
  * its first call, so a block that throws while loading fails only its calls.
  * Each file's calls reach its own block, and the file is minified as the
- * build's output is, so it keeps the names that output keeps.
+ * build's output is, so it keeps the names that output keeps. A data worker
+ * built beside it gets one file of its own.
  */
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type BuildOptions, type Rolldown } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { octane } from '../../src/compiler/vite.js';
+import { octane, type OctaneVitePluginOptions } from '../../src/compiler/vite.js';
+import { DATA_WORKER_PATH } from '../../src/data/worker-path.js';
 import { WORKER_HOST_PATH } from '../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../_temp-project.js';
 
@@ -33,7 +35,8 @@ const ROWS = ['posts', 'users', 'folder12456', 'folder30820'];
 
 const FILES: Record<string, string> = {
 	'package.json': JSON.stringify({ type: 'module' }),
-	// `label.ts` is shared with the page, and `later.ts` and `data.txt` are the worker's alone.
+	// `label.ts` is shared with the page, `later.ts` with the data worker, and
+	// `data.txt` is the worker's alone.
 	'math.tsrx': `module worker {
 	import { label } from './label.ts';
 
@@ -69,6 +72,8 @@ import { never } from 'worker';
 export const broken = { never };
 `,
 	'data.txt': 'worker data\n',
+	'data-worker.ts':
+		"import { label } from './label.ts';\nimport { later } from './later.ts';\nself.postMessage(label(later));\n",
 	'label.ts': 'export const label = (text: string) => `[${text}]`;\n',
 	'later.ts': "export const later = 'loaded later';\n",
 	'page.ts': `import { broken } from './broken.tsrx';
@@ -140,7 +145,11 @@ class AloneWorker {
 const projects: TempProject[] = [];
 
 /** Build an app from `files`, then load its page, whose worker runs the host alone. */
-async function buildApp<T>(files: Record<string, string>, options: BuildOptions) {
+async function buildApp<T>(
+	files: Record<string, string>,
+	options: BuildOptions,
+	plugin: OctaneVitePluginOptions = {},
+) {
 	// Inside the workspace, so the page's call stubs resolve `octane`.
 	const project = createTempProject('octane-module-worker-vite', { insideWorkspace: true });
 	projects.push(project);
@@ -155,7 +164,7 @@ async function buildApp<T>(files: Record<string, string>, options: BuildOptions)
 		logLevel: 'silent',
 		// A relative base, so the build writes each asset's URL relative to the chunk that uses it.
 		base: './',
-		plugins: [octane({ hmr: false })],
+		plugins: [octane({ hmr: false, ...plugin })],
 		build: {
 			outDir: dist,
 			assetsInlineLimit: 0,
@@ -182,7 +191,11 @@ const ran: string[] = [];
 
 beforeAll(async () => {
 	Object.assign(globalThis, { ran, Worker: AloneWorker });
-	({ dist, alone, page } = await buildApp<Page>(FILES, { minify: false }));
+	({ dist, alone, page } = await buildApp<Page>(
+		FILES,
+		{ minify: false },
+		{ dataWorker: 'data-worker.ts' },
+	));
 });
 
 afterAll(() => {
@@ -211,9 +224,13 @@ it('resolves a block’s relative URLs against the chunk its code was built into
 	expect(readFileSync(join(dist, relative(alone, url)), 'utf8')).toBe('worker data\n');
 });
 
-it('emits the worker’s code only in its one file', () => {
+it('emits each worker’s code only in its one file', () => {
 	const files = readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter(
-		(file) => file.endsWith('.js') && `/${file.replaceAll('\\', '/')}` !== WORKER_HOST_PATH,
+		(file) =>
+			file.endsWith('.js') &&
+			!([WORKER_HOST_PATH, DATA_WORKER_PATH] as string[]).includes(
+				`/${file.replaceAll('\\', '/')}`,
+			),
 	);
 	for (const file of files) {
 		const code = readFileSync(join(dist, file), 'utf8');
@@ -221,6 +238,20 @@ it('emits the worker’s code only in its one file', () => {
 		expect(code).not.toContain('loaded later');
 		for (const owner of ROWS) expect(code).not.toContain(`${owner} rows`);
 	}
+});
+
+it('runs the data worker built beside it from its own one file', async () => {
+	const worker = join(alone, DATA_WORKER_PATH);
+	copyFileSync(join(dist, DATA_WORKER_PATH), worker);
+	const messages: string[] = [];
+	const { self } = globalThis as { self?: unknown };
+	Object.assign(globalThis, { self: { postMessage: (message: string) => messages.push(message) } });
+	try {
+		await import(pathToFileURL(worker).href);
+	} finally {
+		Object.assign(globalThis, { self });
+	}
+	expect(messages).toEqual(['[loaded later]']);
 });
 
 it('runs each file’s own block when files share a name', async () => {
