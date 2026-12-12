@@ -203,8 +203,11 @@ async function open(browser: Browser, url: string) {
  * reconnecting, and a later test's server can take the same port.
  */
 async function close(app: App) {
-	await Promise.all(pages.splice(0).map((page) => page.close()));
-	await app.close();
+	try {
+		await Promise.all(pages.splice(0).map((page) => page.close()));
+	} finally {
+		await app.close();
+	}
 }
 
 /** Run an app's blocks, which one worker serves from under the app's `base`. */
