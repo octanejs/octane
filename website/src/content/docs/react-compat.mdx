@@ -123,10 +123,12 @@ const root = createRoot(container, { signalOwner: documentScope });
 <OctaneCompat clientSignalOwner={documentScope} component={Panel} props={panelProps} />;
 ```
 
-For React SSR, select the request owner through `installSignalOwnerEnvironment`.
-Pass `clientSignalOwner` only from the browser entry and use a browser owner
-with the same scope key as its server counterpart. Existing hydration sidecars
-carry each island's historical reads before it begins reading live values.
+For React SSR, pass `serverSignalOwner` to `octane/react/server`'s `OctaneCompat`
+(or `OctaneCompatInline`), or select the request owner through
+`installSignalOwnerEnvironment`. Pass `clientSignalOwner` only from the browser
+entry and use a browser owner with the same scope key as its server counterpart.
+Existing hydration sidecars carry each island's historical reads before it begins
+reading live values.
 
 <h2 id="render-react-in-octane">Render React in Octane</h2>
 

@@ -26,12 +26,12 @@ pnpm dlx @octanejs/cli doctor
 ```
 
 Every command takes the same global options: `--json`, `--cwd <dir>`, `--yes`,
-`--dry-run`, `--no-color`, `--verbose`, and `--help`.
+`--dry-run`, `--no-color`, `--verbose`, `--version` (`-v`), and `--help`.
 
 <h2 id="doctor">octane doctor</h2>
 
 Octane compiles ahead of time, so a misconfiguration usually degrades instead of
-erroring. `doctor` runs 20 checks over exactly the cases where that happens:
+erroring. `doctor` runs 21 checks over exactly the cases where that happens:
 
 ```bash
 octane doctor
@@ -53,17 +53,20 @@ typescript
 
 What it looks for, in the order it reports:
 
-- **environment** — Node 22.22.2 or newer, and a package manager it can read.
+- **environment** — Node 22 or newer (published packages require 22.22.2+), and a
+  package manager it can read.
 - **dependencies** — that `octane` resolves, that there is only **one** copy of
   it, that your Vite satisfies Octane's peer range, that every installed
   `@octanejs/*` binding agrees with your runtime version, and that
   `@tsrx/typescript-plugin` is present once you have `.tsrx` files.
-- **bundler** — that exactly one Octane plugin is registered, distinguishing the
+- **bundler** — that exactly one Octane plugin is registered (distinguishing the
   client-only `octane/compiler/vite` from the full `@octanejs/vite-plugin`, and
-  reporting both being wired at once.
+  reporting both being wired at once), and that your configured browser build
+  target does not fall below Octane's required API baseline.
 - **typescript** — `jsxImportSource: "octane"`, the TSRX language-service
-  plugin, a sane `moduleResolution`, a typecheck script that runs `tsrx-tsc`
-  rather than plain `tsc`, and no wildcard `.tsrx` module declaration.
+  plugin (and `@tsrx/content-mapper` when running TypeScript 7.1 native), a sane
+  `moduleResolution`, a typecheck script that runs `tsrx-tsc` rather than plain
+  `tsc`, and no wildcard `.tsrx` module declaration.
 - **config** — that `octane.config.ts` loads, that every route entry resolves to
   a real file with no duplicate paths, and that a configured deployment adapter
   is installed.
@@ -128,8 +131,9 @@ them.
 a count of what it would reject, by code. Findings in modules that are not Strong
 yet do not fail the run. `--fix` applies the compiler's suggested edits — converting
 lazy ref initialization to `useLazyRef`, setter-less `useState` to `useInitialValue`,
-scalar every-commit `useLayoutEffect` measurements to `useLayoutSnapshot`, and safe
-`{cond && <X />}` template children to `@if` — then reports what remains; add
+scalar every-commit `useLayoutEffect` measurements to `useLayoutSnapshot`, trivial
+`useMemo(() => value, deps)` wrappers to `value`, and safe `{cond && <X />}`
+template children to `@if` — then reports what remains; add
 `--dry-run` to see the fixes without writing them. See
 [Adopt it in an existing app](/docs/strong-mode#adopt-strong-mode).
 
@@ -161,10 +165,12 @@ octane create my-app --template data       # fullstack, plus octane/data
 
 Leave an argument off and you are asked for it. Dependencies are installed with
 the package manager that ran the command, since a directory this new has no
-lockfile to go by; `--no-install` skips that and prints the list instead.
+lockfile to go by; `--package-manager <name>` overrides that detection,
+`--typescript <version>` selects a TypeScript version (such as `next` for
+TypeScript 7.1), and `--no-install` skips installing and prints the list instead.
 
 Every template opens on a landing page that links back into these docs, and each
-are a working starting point rather than a directory of things to delete.
+is a working starting point rather than a directory of things to delete.
 `spa` mounts one component into an `index.html`:
 
 <FileTree label="Files created by the spa template" entries={spaFiles} />
@@ -212,7 +218,10 @@ octane init --mode data       # fullstack, plus octane/data
 
 `spa` wires `octane/compiler/vite`. `fullstack` wires `@octanejs/vite-plugin`
 and scaffolds the same files [`create`](#create) writes, including the
-`octane.config.ts` and the entry components its routes point at.
+`octane.config.ts` and the entry components its routes point at; `data` adds the
+`octane/data` contracts, worker client, and store files on top of `fullstack`.
+`init` also accepts `--no-install`, `--package-manager <name>`, and
+`--typescript <version>`.
 
 It never overwrites a script you already defined, and it will not rewrite an
 existing bundler config: an arbitrary `vite.config.ts` cannot be edited
@@ -299,12 +308,12 @@ have supplied it, never a hang.
 
 Exit codes are fixed:
 
-| Code | Meaning                                  |
-| ---- | ---------------------------------------- |
-| `0`  | Success                                  |
-| `1`  | The command ran and failed               |
-| `2`  | Usage error: unknown flag, missing input |
-| `3`  | `doctor` found error-severity problems   |
+| Code | Meaning                                             |
+| ---- | --------------------------------------------------- |
+| `0`  | Success                                             |
+| `1`  | The command ran and failed                          |
+| `2`  | Usage error: unknown flag, missing input            |
+| `3`  | `doctor` or `analyze` found error-severity problems |
 
 `octane info` prints the environment and project details worth pasting into a
 bug report.

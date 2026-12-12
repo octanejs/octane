@@ -61,11 +61,11 @@ export const PROTOCOL_KEY = '__octanePlayground';
 
 /**
  * React version pinned into the sandbox import map. Keep aligned with the
- * workspace catalog's `react: ^19.2.0` pin — every map entry uses the SAME
+ * workspace catalog's `react: 19.2.7` pin — every map entry uses the SAME
  * version so esm.sh dedupes react/react-dom onto one internal build (the
  * OctaneCompat host and user code must share a react singleton).
  */
-export const PLAYGROUND_REACT_VERSION = '19.2.0';
+export const PLAYGROUND_REACT_VERSION = '19.2.7';
 
 /** Shape of the runtime manifest built by the playgroundRuntime() vite plugin. */
 export interface RuntimeManifest {

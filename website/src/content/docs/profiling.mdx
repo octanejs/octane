@@ -134,8 +134,8 @@ builds must have zero profiler code.
 
 `summary()` aggregates attempts, completed renders, bails, total and average
 self time, maximum inclusive time, queue delay, and dominant causes by
-component. `why()` returns recent events for a component name or stable
-component ID. `exportTrace()` produces Chrome Trace Event data that can be
+component. `why()` returns recent events for a component function, component name,
+or stable component ID. `exportTrace()` produces Chrome Trace Event data that can be
 loaded into Perfetto for offline analysis.
 
 The default buffer retains the newest 10,000 events. Pass `bufferSize` to

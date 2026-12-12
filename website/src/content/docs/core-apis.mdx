@@ -493,8 +493,7 @@ hydration. Keep it free of side effects; use an effect for subscriptions and
 other work requiring cleanup. In Strong mode, the factory follows the rules of a
 lazy `useState` initializer: it may read a clock, randomness, or browser state,
 but it may not schedule work. The ref's `current` is read or changed from an
-event or effect, not during render. The experimental Valdi writer's existing
-adapter ABI does not support this hook.
+event or effect, not during render.
 
 ### Synchronize an external system with `useEffect`
 
@@ -665,7 +664,8 @@ and first hydration render use the mount-only `initial`, which defaults to
 `initial`, `previous` may be `undefined`.
 
 Keep the measurement synchronous and free of writes and resource setup. An
-oscillating measurement reaches the update depth limit. Use this hook in the DOM renderer.
+oscillating measurement reaches the update depth limit. Use this hook in the DOM
+renderer (or a universal renderer that implements layout snapshots).
 
 To follow resizes between commits, set up a native `ResizeObserver` in an
 effect and disconnect it during cleanup. Update state in the observer callback
@@ -803,8 +803,11 @@ export function ProfilePage(props: { data: Promise<ProfileData> }) @{
 ```
 
 The parent owns the loading and error experience; `Profile` can describe the successful
-case directly. Keep the Promise stable by creating it in your data layer or router rather
-than creating a new one on every render.
+case directly. In Octane, promises created directly during render and passed to `use` are
+memoized by the compiler at their declaration keyed on their inputs (see
+[Differences from React](/docs/differences-from-react#async-work)); create the promise in
+your data layer, router, or an event handler when you want to share or trigger the fetch
+outside this component.
 
 `.tsrx` also offers the same idea as template control flow:
 
@@ -1040,14 +1043,15 @@ whether the boundary adopts preserved server DOM or mounts client-only:
 </Hydrate>
 ```
 
-| Prop         | Type                                                  | Purpose                                                 |
-| ------------ | ----------------------------------------------------- | ------------------------------------------------------- |
-| `when`       | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                            |
-| `split`      | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.    |
-| `prefetch`   | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early. |
-| `fallback`   | renderable                                            | Loading UI for a later client-only mount or suspension. |
-| `onHydrated` | `() => void`                                          | Called once after the child successfully commits.       |
-| `children`   | renderable                                            | The subtree rendered on the server and deferred.        |
+| Prop          | Type                                                  | Purpose                                                                                                          |
+| ------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `when`        | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                                                                                     |
+| `split`       | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.                                                             |
+| `prefetch`    | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early.                                                          |
+| `fallback`    | renderable                                            | Loading UI for a later client-only mount or suspension.                                                          |
+| `onHydrated`  | `() => void`                                          | Called once after the child successfully commits.                                                                |
+| `independent` | `boolean`                                             | Hydrate as a standalone island root (dispatches `octane:hydrated` instead of `onHydrated`); defaults to `false`. |
+| `children`    | renderable                                            | The subtree rendered on the server and deferred.                                                                 |
 
 For compiler constraints, nesting behavior, event details, and the full procedural
 context, read the
@@ -1685,9 +1689,10 @@ export function Total(props: { rows: number[] }) @{
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside
   the block. Named exports only (no `export default`). Inside the block you may import
-  `octane/worker` and ordinary JavaScript or TypeScript modules, but no other Octane
-  entry (`octane`, `octane/server`, `octane/data`, and the rest; `import type` is fine)
-  and no CSS or stylesheets. Module blocks are not supported on Lynx.
+  `octane/worker`, ordinary JavaScript or TypeScript modules, and `module server`
+  functions via `./file.tsrx?server`, but no other Octane entry (`octane`,
+  `octane/server`, `octane/data`, and the rest; `import type` is fine) and no CSS or
+  stylesheets. Module blocks are not supported on Lynx.
 - **Structured clone and `transfer()`.** Arguments and results cross threads via
   structured clone. Wrap an argument the page passes, or a result the worker returns, in
   `transfer(value, buffers)` from `octane/worker` to move `ArrayBuffer`s and other
@@ -2166,7 +2171,18 @@ handlers; return here when you have a specific problem to solve.
 				<code>setSsrSuspenseTimeout</code>
 				{' / '}
 				<code>getSsrSuspenseTimeout</code>
-				<span>Configure the server's global deadline for unresolved async data.</span>
+				<span>
+					Configure the server's global deadline for unresolved async data (from{' '}
+					<code>octane/server</code>).
+				</span>
+			</li>
+			<li>
+				<code>FragmentInstance</code>
+				{' / '}
+				<code>tag</code>
+				<span>
+					Inspect fragment DOM bounds via refs, or create a branded value tag for Strong mode.
+				</span>
 			</li>
 			<li>
 				<code>version</code>
