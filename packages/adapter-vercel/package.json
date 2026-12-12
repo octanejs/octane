@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/adapter-vercel",
-  "version": "0.0.88",
+  "version": "0.0.89",
   "license": "MIT",
   "type": "module",
   "engines": {
