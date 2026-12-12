@@ -157,7 +157,14 @@ export default function octaneLoader(source, inputSourceMap) {
 		const blockRequest = moduleBlockRequest(id);
 		if (blockRequest === 'worker-url') {
 			const key = workerBlockKey(root, cleanModuleId(id));
-			this.callback(null, workerUrlModule(key, environment === 'client' && this.hot === true));
+			this.callback(
+				null,
+				workerUrlModule(
+					key,
+					environment === 'client' && this.hot === true,
+					options.crossOriginWorkerHost,
+				),
+			);
 			return;
 		}
 		// `x.tsrx?server` and the worker's requests hold only a block, so none of

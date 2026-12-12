@@ -937,6 +937,57 @@ describe('module worker', () => {
 		}
 	});
 
+	it('starts a host on another origin from a bootstrap of the page’s own, in a page or a worker', async () => {
+		FakeWorker.started = [];
+		vi.stubGlobal('Worker', FakeWorker);
+		vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+		const blobs = new Map<string, Blob>();
+		const createObjectURL = URL.createObjectURL;
+		URL.createObjectURL = (blob: Blob) => {
+			const url = `blob:${location.origin}/${blobs.size}`;
+			blobs.set(url, blob);
+			return url;
+		};
+		// What the next worker starts from: the host's URL, or a bootstrap's code.
+		const started = () => {
+			workerRpc.__workerCall('/App.worker.js', 'f', []).catch(() => {});
+			const { url } = FakeWorker.started.at(-1)!;
+			workerRpc.__restartWorker();
+			return blobs.get(url)?.text() ?? url;
+		};
+		const cdn = 'https://cdn.example/app/_octane/worker.js';
+		try {
+			workerRpc.__setCrossOriginWorkerHost(`${location.origin}/app/_octane/worker.js`);
+			expect(await started()).toBe(`${location.origin}/app/_octane/worker.js`);
+			workerRpc.__setCrossOriginWorkerHost(cdn);
+			expect(await started()).toBe(`import "${cdn}";`);
+			// Every file that calls a worker sets the host, and shares one bootstrap.
+			workerRpc.__setWorkerHost(WORKER_HOST_PATH);
+			workerRpc.__setCrossOriginWorkerHost(cdn);
+			expect(await started()).toBe(`import "${cdn}";`);
+			expect(blobs.size).toBe(1);
+			// A block that imports another file's calls sets it in a worker, which
+			// has no document, and which a bootstrap started at a `blob:` URL.
+			const { origin, protocol } = location;
+			vi.stubGlobal('document', undefined);
+			vi.stubGlobal('location', { href: `blob:${origin}/worker`, origin, protocol: 'blob:' });
+			workerRpc.__setCrossOriginWorkerHost('app/_octane/worker.js');
+			expect(await started()).toBe('app/_octane/worker.js');
+			workerRpc.__setCrossOriginWorkerHost('//cdn.example/other/_octane/worker.js');
+			expect(await started()).toBe(`import "${protocol}//cdn.example/other/_octane/worker.js";`);
+			// A worker with an opaque origin, such as a sandboxed page's, starts the
+			// host from the URL it was given.
+			vi.stubGlobal('location', { href: 'blob:null/worker', origin: 'null', protocol: 'blob:' });
+			workerRpc.__setCrossOriginWorkerHost(cdn);
+			expect(await started()).toBe(cdn);
+		} finally {
+			URL.createObjectURL = createObjectURL;
+			workerRpc.__restartWorker();
+			workerRpc.__setWorkerHost(WORKER_HOST_PATH);
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('calls back the page’s function arguments while the call runs, on the call’s worker', async () => {
 		const api = loadPage<CallbackApi>(callbackSource);
 		try {
