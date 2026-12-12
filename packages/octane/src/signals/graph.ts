@@ -536,7 +536,10 @@ function attachLink(newLink: Link, prevSub: Link | undefined): void {
 }
 
 function unlink(link: Link, sub = link.sub): Link | undefined {
-	const { prevDep, nextDep } = link;
+	const { dep, prevDep, nextDep, prevSub, nextSub } = link;
+	// Both nodes drop the link before any call, so an exhausted native stack
+	// stops an unlink either before it starts, when a retry still finds the link
+	// from either node, or once neither node can reach it.
 	if (nextDep !== undefined) {
 		nextDep.prevDep = prevDep;
 	} else {
@@ -547,16 +550,23 @@ function unlink(link: Link, sub = link.sub): Link | undefined {
 	} else {
 		sub.deps = nextDep;
 	}
-	detachLink(link, sub);
-	if (
-		SIGNAL_LEAN_COMPUTED_USED &&
-		!link.dep.subs &&
-		(link.dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0
-	)
-		(link.dep as PlainComputed)._disconnect();
+	if (nextSub !== undefined) {
+		nextSub.prevSub = prevSub;
+	} else {
+		dep.subsTail = prevSub;
+	}
+	if (prevSub !== undefined) {
+		prevSub.nextSub = nextSub;
+	} else {
+		dep.subs = nextSub;
+	}
+	detached(dep, sub);
+	if (SIGNAL_LEAN_COMPUTED_USED && !dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
+		(dep as PlainComputed)._disconnect();
 	return nextDep;
 }
 
+/** Remove a link from its dependency's subscribers only. */
 function detachLink(link: Link, sub: ReactiveNode): void {
 	const { dep, nextSub, prevSub } = link;
 	if (nextSub !== undefined) {
@@ -567,12 +577,17 @@ function detachLink(link: Link, sub: ReactiveNode): void {
 	if (prevSub !== undefined) {
 		prevSub.nextSub = nextSub;
 	} else {
-		// Scopes retain their producers independently of subscriber count.
 		dep.subs = nextSub;
-		if (plainCellReady && nextSub === undefined && dep.flags & REACTIVE_KEYLESS_CELL) {
-			const cell = dep as PlainCell;
-			cell.owner.heldCells?.delete(cell);
-		}
+	}
+	detached(dep, sub);
+}
+
+/** What a dependency owes once `sub` is no longer among its subscribers. */
+function detached(dep: ReactiveNode, sub: ReactiveNode): void {
+	// Scopes retain their producers independently of subscriber count.
+	if (plainCellReady && dep.subs === undefined && dep.flags & REACTIVE_KEYLESS_CELL) {
+		const cell = dep as PlainCell;
+		cell.owner.heldCells?.delete(cell);
 	}
 	if (watchDriver) watchDriver.unlink(dep, sub);
 }

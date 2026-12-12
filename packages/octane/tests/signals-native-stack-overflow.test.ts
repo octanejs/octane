@@ -14,6 +14,28 @@ import { mount, type MountResult } from './_helpers.js';
 const overflow = () => new RangeError('Maximum call stack size exceeded');
 const collectorEntry = { failAt: 0 };
 const subscription = { attachFailAt: 0, recordFailAt: 0, disposeFailAt: 0 };
+// A real overflow can also stop a release partway. The next release runs its stop
+// this many stack slots above where the native stack runs out, and whatever
+// exhausting the stack there throws reaches the release.
+const releaseNearLimit = { slots: -1 };
+function nearStackLimit(slots: number, run: () => void): void {
+	// A frame of `descend` is smaller than 32 slots, so its padding covers every slot.
+	const padding = new Array<undefined>(slots % 32).fill(undefined);
+	let frames = Math.floor(slots / 32);
+	let exhausted = false;
+	function descend(): void {
+		if (!exhausted) {
+			try {
+				descend();
+			} catch (error) {
+				if (exhausted || !(error instanceof RangeError)) throw error;
+				exhausted = true;
+			}
+		}
+		if (frames-- === 0) Reflect.apply(run, undefined, padding);
+	}
+	descend();
+}
 const armedSources = new WeakMap<NativeReadSource, NativeReadSource>();
 function armed(source: NativeReadSource): NativeReadSource {
 	let wrapper = armedSources.get(source);
@@ -27,7 +49,10 @@ function armed(source: NativeReadSource): NativeReadSource {
 				return () => {
 					if (subscription.disposeFailAt !== 0 && --subscription.disposeFailAt === 0)
 						throw overflow();
-					dispose();
+					const slots = releaseNearLimit.slots;
+					releaseNearLimit.slots = -1;
+					if (slots < 0) dispose();
+					else nearStackLimit(slots, dispose);
 				};
 			},
 		};
@@ -82,6 +107,7 @@ describe('signal writes after a render exhausts the native stack', () => {
 		subscription.attachFailAt = 0;
 		subscription.recordFailAt = 0;
 		subscription.disposeFailAt = 0;
+		releaseNearLimit.slots = -1;
 		Map.prototype.set = setEntry;
 		Set.prototype.add = addMember;
 		rendered?.unmount();
@@ -116,6 +142,22 @@ describe('signal writes after a render exhausts the native stack', () => {
 		client.flushSync(() => value$.set(next));
 		expect(rendered.find('output').textContent).toBe(String(next));
 	}
+
+	it('leaves no subscription when the native stack stops a failed render partway through releasing its read', () => {
+		// First: once later cases have run the release hot, the engine can inline
+		// its calls and leave no point between its steps where the stack runs out.
+		const value$ = source$('stack-overflow-partial-release');
+		// Each slot moves where releasing the child's read runs out of stack.
+		// Disposing the failed mount then stops that read again.
+		for (let slots = 0; slots < 256; slots++) {
+			collectorEntry.failAt = 3;
+			releaseNearLimit.slots = slots;
+			expect(() => mount(Reader, { value$, depth: 2 })).toThrow(RangeError);
+			expect(releaseNearLimit.slots).toBe(-1);
+			expect(subscribers()).toBe(0);
+		}
+		expectLiveRender(value$, 1);
+	});
 
 	it('allows a write after recursion overflows during render or its cleanup', () => {
 		const value$ = source$('stack-overflow-recursion');
