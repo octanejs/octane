@@ -1,5 +1,6 @@
 ---
 'octane': minor
+'@octanejs/mdx': minor
 ---
 
-Add the `restrictDynamicTags` DOM compiler option to reject string-valued JSX component types on the client and server. Use the new `tag` template to declare a host component from a literal name. Existing builds keep their current behavior.
+Strong DOM modules now reject string-valued JSX tags at runtime on the client and server. Replace string tags and Strong MDX component overrides with components, or declare a literal host at module scope with the new `tag` template. Compatibility mode still accepts strings.
