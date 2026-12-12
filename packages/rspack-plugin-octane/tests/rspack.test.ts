@@ -410,12 +410,13 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 	});
 
 	it('restarts the `module worker` host on a hot update only when it reaches worker code', async () => {
-		// The page's runtime counts the restarts its `?octane-worker-url` module asks for.
+		// The page's runtime counts the restarts its `?octane-worker-url` module asks
+		// for, and a call answers with the count when it was made: the worker it reached.
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
 			'exports.__setWorkerHost = () => {};\n' +
-				'exports.__workerCall = () => {};\n' +
+				'exports.__workerCall = () => globalThis.workerRestarts;\n' +
 				'exports.__restartWorker = () => globalThis.workerRestarts++;\n',
 		);
 		const manifest = join(root, 'node_modules/octane/package.json');
@@ -434,7 +435,7 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			"import { describe } from './block.tsrx?octane-worker';\n" +
 				"import { label } from './shared.js';\n" +
 				"import { title } from './page-only.js';\n" +
-				'globalThis.page = { describe, label, title };\n',
+				'globalThis.page = { label, title, worker: describe() };\n',
 		);
 		write(
 			root,
@@ -490,9 +491,10 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			// A page-only edit leaves the worker, and its module state, running.
 			expect(await edit('src/page-only.js', "export const title = 'two';\n")).toBe(0);
 			expect(page().title).toBe('two');
-			// A module the page and the block share updates both.
+			// A module the page and the block share updates both, and the page's call
+			// as the update re-runs it reaches the new worker.
 			expect(await edit('src/shared.js', "export const label = 'two';\n")).toBe(1);
-			expect(page().label).toBe('two');
+			expect(page()).toMatchObject({ label: 'two', worker: 1 });
 			// An edit only the worker's code sees.
 			expect(await edit('src/block.tsrx', block('label.toUpperCase()'))).toBe(2);
 			expect(await edit('src/page-only.js', "export const title = 'three';\n")).toBe(2);

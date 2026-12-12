@@ -744,8 +744,19 @@ export class OctaneRspackPlugin {
 					super('octane worker hash');
 					this.workerHash = workerHash;
 				}
+				// Holding the hash, this module is in a hot update only when the
+				// worker's code changed, and it runs before the update's modules. Its
+				// first run makes the slot where the page's `?octane-worker-url`
+				// modules register the restart: under HMR a module's
+				// `__webpack_require__` passes on only the properties it had when the
+				// module was created.
 				generate() {
-					return `${RuntimeGlobals.require}.octaneWorkerHash = ${JSON.stringify(this.workerHash)};\n`;
+					const r = RuntimeGlobals.require;
+					return (
+						`if (${r}.octaneRestartWorker) ${r}.octaneRestartWorker();\n` +
+						`else ${r}.octaneRestartWorker = null;\n` +
+						`${r}.octaneWorkerHash = ${JSON.stringify(this.workerHash)};\n`
+					);
 				}
 			}
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
@@ -786,9 +797,8 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
-				// Under HMR the page's runtime holds the worker's build hash. A hot
-				// update carries it only when the worker's code changed, and the
-				// page's `?octane-worker-url` modules restart the worker then.
+				// Under HMR the page's runtime holds the worker's build hash, and
+				// restarts the worker when a hot update changes it.
 				compilation.hooks.runtimeRequirementInTree
 					.for(RuntimeGlobals.hmrDownloadManifest)
 					.tap(PLUGIN_NAME, (chunk) => {
