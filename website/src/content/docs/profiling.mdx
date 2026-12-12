@@ -172,8 +172,10 @@ development metadata, such as a prebuilt package, has no location. The warning
 is silent when `NODE_ENV` is `test`, because a test environment's timings say
 nothing about a page's, and production builds contain none of this code.
 
-Profile builds also locate each effect at its own line and keep the times per
-call site. `timings()` returns them, most total time first:
+Profile builds also measure with `performance.now()` instead of the
+whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
+effect at its own line, and keep the times per call site. `timings()` returns
+them, most total time first:
 
 ```js
 console.table(globalThis.__OCTANE_PROFILER__.timings());

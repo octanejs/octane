@@ -17,7 +17,7 @@ function loc(marker: string): string {
 	return `${FILE}:${index + 1}:${lines[index].indexOf(marker)}`;
 }
 
-// Main-thread work, as `performance.now()` sees it.
+// Main-thread work, as the development clock (`Date.now()`) sees it.
 let clock = 0;
 function work(ms: number): void {
 	clock += ms;
@@ -32,13 +32,13 @@ function SlowEffect(props: { ms: number; cleanupMs: number }) @{
 		work(props.ms);
 		return () => work(props.cleanupMs);
 	});
-	<p>{props.ms as string}</p>
+	<p>{String(props.ms)}</p>
 }
 
 function SlowRender(props: { ms: number }) @{
 	const [count] = useState(0);
 	work(props.ms);
-	<p>{count as string}</p>
+	<p>{String(count)}</p>
 }
 
 function SlowLite(props: { ms: number }) @{
@@ -62,7 +62,7 @@ function FlushingButton() @{
 			flushSync(() => setCount(1));
 		}}
 	>
-		{count as string}
+		{String(count)}
 	</button>
 }
 
@@ -77,7 +77,7 @@ beforeEach(() => {
 	// Test environments are silent; this suite stands in for a dev server's page.
 	process.env.NODE_ENV = 'development';
 	clock = 0;
-	vi.spyOn(performance, 'now').mockImplementation(() => clock);
+	vi.spyOn(Date, 'now').mockImplementation(() => clock);
 	warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 

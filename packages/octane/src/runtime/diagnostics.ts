@@ -119,12 +119,20 @@ let longTaskSites: Set<string> | null = null;
 export function beginTiming(): number {
 	timedCallers.push(timedNested);
 	timedNested = 0;
-	return performance.now();
+	return clock();
+}
+
+// Plain development only compares against 50 ms, so it reads the cheaper
+// millisecond clock; profile builds keep the precise one their rows report.
+function clock(): number {
+	return typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__
+		? performance.now()
+		: Date.now();
 }
 
 // The call's self time, or -1 when it is short and no profiler records it.
 function endTiming(start: number): number {
-	const total = performance.now() - start;
+	const total = clock() - start;
 	const time = total - timedNested;
 	timedNested = timedCallers.pop()! + total;
 	return time > LONG_TASK_MS ||

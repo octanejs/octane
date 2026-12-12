@@ -1210,7 +1210,7 @@ it('keeps staged Activity cleanups on the commit that hid the subtree', async ()
 	}
 });
 
-// Main-thread work, as `performance.now()` sees it.
+// Main-thread work, as the profile build's clock (`performance.now()`) sees it.
 let timedClock = 0;
 function TimedApp() @{
 	const [count, setCount] = useState(0);
@@ -1227,7 +1227,7 @@ function TimedApp() @{
 			setCount(count + 1);
 		}}
 	>
-		{count as string}
+		{String(count)}
 	</button>
 }
 
