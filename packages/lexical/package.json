@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/lexical",
-  "version": "0.2.30",
+  "version": "0.2.31",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -120,7 +120,7 @@
     "yjs": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.34.0"
+    "octane": "workspace:^0.35.0"
   },
   "devDependencies": {
     "@lexical/react": "catalog:default",

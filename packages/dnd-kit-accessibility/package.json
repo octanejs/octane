@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/dnd-kit-accessibility",
-  "version": "0.0.19",
+  "version": "0.0.20",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -38,7 +38,7 @@
     "typecheck": "octane-tsc -p tsconfig.json"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.34.0"
+    "octane": "workspace:^0.35.0"
   },
   "devDependencies": {
     "@dnd-kit/accessibility": "catalog:default",
