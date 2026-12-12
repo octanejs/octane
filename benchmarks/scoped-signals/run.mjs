@@ -143,7 +143,7 @@ async function loadApi(request, label, engineDependency) {
 		format: 'esm',
 		platform: 'node',
 		target: 'node22',
-		define: { 'process.env.NODE_ENV': '"production"' },
+		define: { 'process.env.NODE_ENV': '"production"', __OCTANE_PROFILE_ENABLED__: 'false' },
 		logLevel: 'silent',
 		plugins: [
 			{
@@ -162,7 +162,8 @@ async function loadApi(request, label, engineDependency) {
 		],
 	});
 	const inputs = Object.keys(result.metafile.inputs);
-	const forbidden = inputs.filter((input) =>
+	const emittedInputs = Object.keys(Object.values(result.metafile.outputs)[0].inputs);
+	const forbidden = emittedInputs.filter((input) =>
 		/packages\/octane\/src\/(?:runtime(?:\.server)?\.ts|devtools-hook\.ts|server\/|compiler\/)|(?:^|\/)node_modules\/(?:react|react-dom)\//.test(
 			input.replaceAll('\\', '/'),
 		),

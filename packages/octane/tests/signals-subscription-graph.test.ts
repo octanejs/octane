@@ -293,3 +293,126 @@ it('rejects Unicode whitespace keys while accepting non-ASCII keys', () => {
 	const alpha$ = scope.signal$('α', 42);
 	expect(alpha$.get()).toBe(42);
 });
+
+it('single-leaf propagation fast path handles inner writes and unchanged derived values', () => {
+	const scope = owner();
+	const count$ = scope.signal$(null, 0);
+	const sign$ = scope.derived$(null, () => (count$.get() > 0 ? 1 : 0));
+	const seen: number[] = [];
+	scope.effect(() => {
+		const v = sign$.get();
+		seen.push(v);
+		// Trigger an inner write inside the effect on the first transition to 1.
+		if (v === 1 && count$.get() === 1) count$.set(2);
+	});
+	expect(seen).toEqual([0]);
+	count$.set(1);
+	// count$ moved 0 -> 1 (sign$ 0 -> 1, effect ran and wrote count$ = 2),
+	// then sign$ stayed 1 so the effect must not run a third time.
+	expect(seen).toEqual([0, 1]);
+	expect(count$.get()).toBe(2);
+
+	const obsSeen: number[] = [];
+	const keyedSrc$ = scope.signal$('src', 1);
+	const clamped$ = scope.derived$('clamped', () => Math.min(keyedSrc$.get(), 5));
+	clamped$.subscribe(() => {
+		obsSeen.push(clamped$.get());
+	});
+	expect(clamped$.get()).toBe(1);
+	keyedSrc$.set(5);
+	keyedSrc$.set(10); // clamped$ remains 5: single-leaf observer must stay silent
+	keyedSrc$.set(2);
+	expect(obsSeen).toEqual([5, 2]);
+});
+
+it('interoperates across mixed keyless and keyed chains via prototype dispatch', () => {
+	const scope = owner();
+	const keylessSrc$ = scope.signal$(null, 1);
+	const keyedMid$ = scope.derived$('mid', () => keylessSrc$.get() * 10);
+	const keylessLeaf$ = scope.derived$(null, () => keyedMid$.get() + 1);
+	const effectValues: number[] = [];
+	scope.effect(() => {
+		effectValues.push(keylessLeaf$.get());
+	});
+	expect(effectValues).toEqual([11]);
+
+	const keyedSrc$ = scope.signal$('ksrc', 2);
+	const keylessMid$ = scope.derived$(null, () => keyedSrc$.get() + 3);
+	const keyedLeaf$ = scope.derived$('kleaf', () => keylessMid$.get() * 2);
+	const observed: number[] = [];
+	keyedLeaf$.subscribe(() => {
+		observed.push(keyedLeaf$.get());
+	});
+	expect(keyedLeaf$.get()).toBe(10);
+
+	keylessSrc$.set(4);
+	keyedSrc$.set(7);
+	expect(effectValues).toEqual([11, 41]);
+	expect(observed).toEqual([20]);
+});
+
+it('preserves cold-state wakeups across plain flag resets and resolves on retirement', async () => {
+	const scope = owner();
+	const mode$ = scope.signal$('mode', 'plain');
+	let releasePending: (() => void) | undefined;
+	const pending = new Promise<void>((resolve) => {
+		releasePending = resolve;
+	});
+	const value$ = scope.derived$('val', () => {
+		if (mode$.get() === 'pending') throw pending;
+		return mode$.get().length;
+	});
+	expect(value$.get()).toBe(5);
+	mode$.set('pending');
+	const snap = value$.snapshot();
+	expect(snap.status).toBe('pending');
+	// Settle back to a plain value; cold state was allocated and REACTIVE_HAS_COLD must stay set.
+	mode$.set('ok');
+	expect(value$.get()).toBe(2);
+	// Enter pending again, then retire the scope: retireNodeCold must run and clean up.
+	mode$.set('pending');
+	let thrown: unknown;
+	try {
+		value$.get();
+	} catch (err) {
+		thrown = err;
+	}
+	expect(typeof (thrown as PromiseLike<unknown>)?.then).toBe('function');
+	let wakeupSettled = false;
+	const watched = Promise.resolve(thrown).then(() => {
+		wakeupSettled = true;
+	});
+	scope.dispose();
+	await watched;
+	expect(wakeupSettled).toBe(true);
+	releasePending?.();
+});
+
+it('runs returned cleanup and unlinks deps when an effect stops itself during execution', () => {
+	const scope = owner();
+	const count$ = scope.signal$(null, 0);
+	let cleanups = 0;
+	let runs = 0;
+	let stop: (() => void) | undefined;
+	stop = scope.effect(() => {
+		runs++;
+		const v = count$.get();
+		if (v === 1) {
+			stop!();
+			// Read after self-stop must not leave an active link behind.
+			count$.get();
+			return () => {
+				cleanups++;
+			};
+		}
+	});
+	expect(runs).toBe(1);
+	expect(cleanups).toBe(0);
+	count$.set(1);
+	expect(runs).toBe(2);
+	expect(cleanups).toBe(1);
+	// Subsequent writes must not re-run the stopped effect or re-run cleanup.
+	count$.set(2);
+	expect(runs).toBe(2);
+	expect(cleanups).toBe(1);
+});

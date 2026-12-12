@@ -336,17 +336,7 @@ export class ScopeImpl extends ScopeLifetime implements Scope, GraphOwner {
 	// installPublicScope adds null keys (PlainCell) and the `equals` option,
 	// which only createScope's scopes take.
 	signal$<T>(key: string | null, initial: T): WritableSignal<T> {
-		return this.keyedSignal(key as string, initial);
-	}
-
-	private keyedSignal<T>(key: string, initial: T): WritableSignal<T> {
-		const node = createScopeNode<T>(this, key, 'signal');
-		const seed = scopeAdoption
-			? (initialScopeSeed(this, key) ?? retainedScopeSeed(this, key))
-			: undefined;
-		initializeValue(node, seed ? (seed.value as T) : initial);
-		if (scopeAdoption) consumeScopeSeed(this, key);
-		return node as WritableSignal<T>;
+		return createKeyedSignal(this, key as string, initial);
 	}
 
 	// Hydration adopts internal owner scopes too. It reaches them through the
@@ -836,30 +826,39 @@ export function prepareDeclaredCellOptions<T>(
  * application that uses none of them ships none of it. The methods go on the
  * shared prototype, which keeps every scope one shape.
  */
+function createKeyedSignal<T>(owner: ScopeImpl, key: string, initial: T): WritableSignal<T> {
+	const node = createScopeNode<T>(owner, key, 'signal');
+	if (scopeAdoption && owner.seedEntries !== undefined) {
+		const seed = initialScopeSeed(owner, key) ?? retainedScopeSeed(owner, key);
+		initializeValue(node, seed ? (seed.value as T) : initial);
+		consumeScopeSeed(owner, key);
+	} else {
+		initializeValue(node, initial);
+	}
+	return node as WritableSignal<T>;
+}
+
+let plainDerivedInstalled = false;
+
 export function installPublicScope(): void {
 	if (publicScope) return;
 	publicScope = true;
 	markScopeAdoptionUsed();
 	enableStoredStates();
 	const prototype = ScopeImpl.prototype;
-	const plainSignal: (
-		this: ScopeImpl,
-		key: string | null,
-		initial: unknown,
-	) => WritableSignal<any> = prototype.signal$;
 	prototype.signal$ = function <T>(
 		this: ScopeImpl,
 		key: string | null,
 		initial: T,
 		options?: ScopeSignalOptions<T>,
 	): WritableSignal<T> {
-		const equals = equalsOption(options);
+		const equals = options !== undefined ? equalsOption(options) : undefined;
 		let signal$: WritableSignal<T>;
 		if (key === null) {
 			if (this.disposed) throw new ScopeDisposedError(this.key);
 			signal$ = new PlainCell(initial, this) as unknown as WritableSignal<T>;
 		} else {
-			signal$ = plainSignal.call(this, key, initial);
+			signal$ = createKeyedSignal(this, key, initial);
 		}
 		if (equals !== undefined) setEquals(signal$ as unknown as ScopedNode<T> | PlainCell<T>, equals);
 		if (options?.watched)
@@ -873,12 +872,15 @@ export function installPublicScope(): void {
 		options?: ScopeSignalOptions<T>,
 	): DerivedSignal<T> {
 		if (typeof compute !== 'function') throw new TypeError(formatClientError(122));
-		const equals = equalsOption(options);
+		const equals = options !== undefined ? equalsOption(options) : undefined;
 		if (key === null) {
 			return deriveKeyless(this, compute, options, equals);
 		}
-		installPlainDerived();
-		installDerivedSignalActions();
+		if (!plainDerivedInstalled) {
+			plainDerivedInstalled = true;
+			installPlainDerived();
+			installDerivedSignalActions();
+		}
 		const node = createScopeNode<T>(this, key, 'derived');
 		const read: () => T = equals ? computeEqual(node, compute, equals) : compute;
 		// A transition's shadow takes `compute` alone: its results compare with its own.
@@ -887,11 +889,13 @@ export function installPublicScope(): void {
 					derivedState(target, target === node ? read : computeEqual(target, compute, equals))
 			: computePlainDerived;
 		node.plain = read;
-		initializeScopeRetention(this, node);
-		// Live derived values always reflect live inputs, including edits made
-		// before this node was created. Only an adoption frame reads historical
-		// computed values from a seed.
-		consumeScopeSeed(this, key);
+		if (this.seedEntries !== undefined) {
+			initializeScopeRetention(this, node);
+			// Live derived values always reflect live inputs, including edits made
+			// before this node was created. Only an adoption frame reads historical
+			// computed values from a seed.
+			consumeScopeSeed(this, key);
+		}
 		if (options?.watched) setWatched(node, options.watched);
 		return node as DerivedSignal<T>;
 	};

@@ -22,7 +22,7 @@ import {
 import { installCssModuleConstants } from './css-module-constants.js';
 import { createStreamedSignalHmrRuntimeModule } from './streamed-signals-hmr.js';
 import { installVoidComponentProofs } from './void-component-proofs.js';
-import { workerBlockKey } from './worker-host.js';
+import { createWorkerHmrRuntimeModule, workerBlockKey } from './worker-host.js';
 import {
 	getOctaneRspackBuildInfo,
 	inferRspackEnvironment,
@@ -738,6 +738,10 @@ export class OctaneRspackPlugin {
 			// of this one, gets none of the page's global entries (a dev server's
 			// client) or chunk splitting, which the worker could not load.
 			const workers = new WeakMap();
+			const hot = compiler.options.plugins?.some(
+				(plugin) => plugin instanceof compiler.webpack.HotModuleReplacementPlugin,
+			);
+			let builtWorker = false;
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;
 				const files = new Set();
@@ -767,7 +771,13 @@ export class OctaneRspackPlugin {
 				const worker = await new Promise((resolve, reject) =>
 					child.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
-				workers.set(compilation, worker);
+				const host = hot ? worker.getAsset(WORKER_HOST_PATH.slice(1)) : undefined;
+				const hash =
+					host === undefined
+						? null
+						: createHash('sha256').update(host.source.buffer()).digest('hex');
+				workers.set(compilation, { worker, hash });
+				builtWorker = true;
 				compilation.errors.push(...worker.errors);
 				compilation.warnings.push(...worker.warnings);
 				addDependencies(compilation.fileDependencies, worker.fileDependencies);
@@ -776,13 +786,28 @@ export class OctaneRspackPlugin {
 			// Assets emitted before the page compilation seals are lost, so the
 			// worker's wait until now.
 			compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+				if (hot) {
+					compilation.hooks.additionalTreeRuntimeRequirements.tap(
+						PLUGIN_NAME,
+						(chunk, requirements) => {
+							if (!builtWorker || !chunk.hasRuntime()) return;
+							const hash = workers.get(compilation)?.hash ?? null;
+							requirements.add(compiler.webpack.RuntimeGlobals.require);
+							compilation.addRuntimeModule(
+								chunk,
+								createWorkerHmrRuntimeModule(compiler.webpack, hash),
+							);
+						},
+					);
+				}
+
 				compilation.hooks.processAssets.tap(
 					{
 						name: PLUGIN_NAME,
 						stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL,
 					},
 					() => {
-						for (const { name, source, info } of workers.get(compilation)?.getAssets() ?? [])
+						for (const { name, source, info } of workers.get(compilation)?.worker.getAssets() ?? [])
 							compilation.emitAsset(name, source, info);
 					},
 				);

@@ -21,12 +21,39 @@ export function workerUrlModule(key, hot) {
 		`__setWorkerHost(__webpack_public_path__ + ${JSON.stringify(WORKER_HOST_PATH.slice(1))});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
-	// Any rebuild may change the worker's code, so each one starts a new worker.
 	return (
 		"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
 		code +
-		"import.meta.webpackHot?.addStatusHandler((status) => status === 'check' && __restartWorker());\n"
+		'__webpack_require__.octaneRestartWorker = __restartWorker;\n'
 	);
+}
+
+/**
+ * A change to this runtime module travels with Rspack's normal hot update,
+ * including when no authored page module changed.
+ * @param {typeof import('@rspack/core')} webpack
+ * @param {string | null} hash
+ */
+export function createWorkerHmrRuntimeModule(webpack, hash) {
+	const { RuntimeGlobals, RuntimeModule } = webpack;
+	const require = RuntimeGlobals.require;
+	return new (class extends RuntimeModule {
+		constructor() {
+			super('octane worker host identity');
+		}
+
+		generate() {
+			return `
+// Declare the callback slot before HMR wraps require for each module.
+${require}.octaneRestartWorker ??= null;
+var previous = ${require}.octaneWorkerHash;
+${require}.octaneWorkerHash = ${JSON.stringify(hash)};
+if (previous !== undefined && previous !== ${require}.octaneWorkerHash) {
+	${require}.octaneRestartWorker?.();
+}
+`;
+		}
+	})();
 }
 
 export default function workerHostLoader() {
