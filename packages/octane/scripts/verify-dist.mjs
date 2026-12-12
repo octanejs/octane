@@ -684,7 +684,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'resolveRendererForFile',
 	],
 	'./compiler/diagnostics': ['strongDiagnostics'],
-	'./compiler/typescript': ['createTextTypeProject'],
+	'./compiler/typescript': ['createTextTypeProject', 'findDeprecatedUses'],
 	'./compiler/vite': ['discoverOctaneSourceDependencies', 'octane'],
 	'./compiler/volar': ['compileToVolarMappings'],
 	'./tsrx-iterable': ['map_iterable', 'map_iterable_async'],
