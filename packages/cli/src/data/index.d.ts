@@ -29,6 +29,17 @@ export declare const DATA: {
 		>;
 		recipes: { id: string; title: string; react: string; strong: string; codes: string[] }[];
 	};
+	/** Non-Strong compiler and CLI diagnostics, keyed by code. */
+	compilerDiagnostics: Record<
+		string,
+		{
+			severity: 'error' | 'warning' | 'hint';
+			category: string;
+			detects: string;
+			replacement: string;
+			url: string;
+		}
+	>;
 };
 export declare const ERROR_DOCS_URL: 'https://octanejs.dev/errors/';
 export declare const BINDINGS: Binding[];

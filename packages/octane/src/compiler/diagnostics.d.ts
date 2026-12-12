@@ -21,3 +21,29 @@ export interface StrongDiagnosticEntry {
 }
 
 export const strongDiagnostics: readonly StrongDiagnosticEntry[];
+
+export interface CompilerDiagnosticEntry {
+	readonly code: string;
+	readonly section:
+		| 'templates'
+		| 'components'
+		| 'hydration'
+		| 'renderer-boundaries'
+		| 'universal'
+		| 'client-only'
+		| 'native-reads'
+		| 'typescript'
+		| 'dom-bindings'
+		| 'tooling';
+	/** The strongest severity the code reports. */
+	readonly severity: 'error' | 'warning' | 'hint';
+	readonly category: StrongDiagnosticCategory;
+	readonly detects: string;
+	readonly replacement: string;
+	readonly primitives?: readonly string[];
+	/** Documentation page for the code. */
+	readonly url: string;
+}
+
+/** Every non-Strong compiler and CLI diagnostic, with the URL of its documentation. */
+export const compilerDiagnostics: readonly CompilerDiagnosticEntry[];

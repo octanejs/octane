@@ -677,6 +677,42 @@ export const docsMeta: DocMeta[] = [
 		],
 	},
 	{
+		slug: 'compiler-diagnostics',
+		title: 'Compiler diagnostics',
+		description:
+			'Look up every compiler and CLI error code other than Strong mode, with what it means and how to fix it.',
+		group: 'Learn Octane',
+		searchTerms: [
+			'OCTANE_',
+			'error code',
+			'compiler error',
+			'diagnostic',
+			'OCTANE_HYDRATE_DIRECT_HOOK',
+			'OCTANE_HOOK_IN_LOOP',
+			'OCTANE_PARSE_ERROR',
+			'OCTANE_COMPILE_ERROR',
+			'OCTANE_DEPRECATED_API',
+		],
+		sections: [
+			{ id: 'reading-a-diagnostic', title: 'Reading a diagnostic' },
+			{ id: 'diagnostic-reference', title: 'Diagnostic reference' },
+			{ id: 'diagnostics-templates', title: 'Templates, directives, and elements', level: 3 },
+			{ id: 'diagnostics-components', title: 'Components, hooks, and context', level: 3 },
+			{ id: 'diagnostics-hydration', title: 'Hydration boundaries', level: 3 },
+			{ id: 'diagnostics-renderer-boundaries', title: 'Renderer boundaries', level: 3 },
+			{ id: 'diagnostics-universal', title: 'Universal and Valdi renderers', level: 3 },
+			{ id: 'diagnostics-client-only', title: 'Server modules and client-only exports', level: 3 },
+			{ id: 'diagnostics-native-reads', title: 'Native signal reads', level: 3 },
+			{ id: 'diagnostics-typescript', title: 'TypeScript syntax', level: 3 },
+			{ id: 'diagnostics-dom-bindings', title: 'DOM bindings', level: 3 },
+			{
+				id: 'diagnostics-tooling',
+				title: 'Tooling: octane analyze and the deprecation scan',
+				level: 3,
+			},
+		],
+	},
+	{
 		slug: 'best-practices',
 		title: 'Best practices',
 		description:

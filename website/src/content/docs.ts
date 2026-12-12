@@ -13,6 +13,7 @@ import Data from './docs/data.mdx';
 import Styling from './docs/styling.mdx';
 import TsrxVsTsx from './docs/tsrx-vs-tsx.mdx';
 import StrongMode from './docs/strong-mode.mdx';
+import CompilerDiagnostics from './docs/compiler-diagnostics.mdx';
 import DifferencesFromReact from './docs/differences-from-react.mdx';
 import Lynx from './docs/lynx.mdx';
 import ReactCompat from './docs/react-compat.mdx';
@@ -48,6 +49,7 @@ const components: Record<string, DocEntry['component']> = {
 	styling: Styling,
 	'tsrx-vs-tsx': TsrxVsTsx,
 	'strong-mode': StrongMode,
+	'compiler-diagnostics': CompilerDiagnostics,
 	'best-practices': BestPractices,
 	'differences-from-react': DifferencesFromReact,
 	lynx: Lynx,
