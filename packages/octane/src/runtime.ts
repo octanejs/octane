@@ -375,6 +375,7 @@ export {
 	createScopedElement,
 	nativeCreateScopedElement,
 	createElement,
+	tag,
 	__createElement,
 	createHostElement,
 	createElementAt,
