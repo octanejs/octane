@@ -100,10 +100,10 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 // of it.
 
 /** Timed call kinds, in the profiler's `ProfileTiming['kind']` order. */
-export const TIMED_HANDLER = 0;
+const TIMED_HANDLER = 0;
 export const TIMED_EFFECT = 1;
 export const TIMED_CLEANUP = 2;
-export const TIMED_RENDER = 3;
+const TIMED_RENDER = 3;
 
 // A task over 50 ms delays input: the Long Tasks API threshold.
 const LONG_TASK_MS = 50;
