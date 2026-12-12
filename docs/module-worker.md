@@ -66,6 +66,14 @@ export function Total(props: { rows: number[] }) @{
   `Date` in its value does not survive.
 - **Imports.** A block may import `octane/worker` and ordinary modules, but not
   the renderer or CSS.
+- **Server functions.** A block may import a file's `module server` functions
+  through `./file.tsrx?server` and call them as the page does: the worker
+  calls the page's own server, even when it is
+  [served from another origin](#serving-the-worker-from-another-origin), so
+  the server's middleware and origin checks apply. A
+  worker has no document to wait on, so its first call also loads the code
+  that reads the reply, which a page loads once it is idle. On the server, the
+  export calls them in process, under the page's request.
 
 ## Call context
 
