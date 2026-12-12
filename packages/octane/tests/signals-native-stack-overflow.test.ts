@@ -143,6 +143,37 @@ describe('signal writes after a render exhausts the native stack', () => {
 		expectLiveRender(value$, 100);
 	});
 
+	it('finishes an unsubscribe the native stack interrupted when it runs again', () => {
+		const value$ = source$('stack-overflow-unsubscribe');
+		let interrupted = 0;
+		// Unsubscribes `room` frames above the deepest call the engine allows, with
+		// `pad` extra arguments, so each attempt runs out at a different point of
+		// its stop, one stack slot apart.
+		function atStackEnd(room: number, pad: unknown[], unsubscribe: (...pad: unknown[]) => void) {
+			let depth = 0;
+			try {
+				depth = atStackEnd(room, pad, unsubscribe) + 1;
+			} catch {}
+			if (depth === room) {
+				try {
+					unsubscribe(...pad);
+				} catch {
+					interrupted++;
+				}
+			}
+			return depth;
+		}
+		for (let room = 0; room < 24; room++) {
+			for (let slots = 0; slots < 24; slots++) {
+				const unsubscribe = value$.subscribe(() => {});
+				atStackEnd(room, new Array(slots).fill(0), unsubscribe);
+				unsubscribe();
+			}
+		}
+		expect(interrupted).toBeGreaterThan(0);
+		expect(subscribers()).toBe(0);
+	});
+
 	it.each([
 		['a child', 2],
 		['a grandchild', 3],
