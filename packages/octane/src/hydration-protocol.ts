@@ -65,6 +65,14 @@ export const HYDRATE_WHEN_ATTR = 'data-octane-hydrate-when';
 export const HYDRATE_ID_COUNT_ATTR = 'data-octane-hydrate-id-count';
 /** Direct-child JSON script carrying this boundary's `use()` seed slice. */
 export const HYDRATE_SEED_ATTR = 'data-octane-hydrate-seed';
+/**
+ * A thenable whose value JSON cannot carry names its own seed encoding with
+ * this key: a function from the value to text that the client's seed decoder
+ * (hydration/use-seeds.ts) reads back, or to `undefined` to seed the value as
+ * JSON. It may throw to fail the render. Worker and server function results
+ * use it. The key stays on the server; only the text reaches the wire.
+ */
+export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
 /** Matches any server-rendered deferred hydration boundary wrapper. */
 export const HYDRATE_MARKER_SELECTOR = '[data-octane-hydrate-id]';
 

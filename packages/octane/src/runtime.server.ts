@@ -51,6 +51,7 @@ import {
 	BOUNDARY_STREAMED,
 	formatUseId,
 	HYDRATION_PROTOCOL_VERSION,
+	HYDRATION_SEED_ENCODER,
 	HYDRATION_START,
 	isRangeOpen,
 	RANGE_OPEN_SOURCE,
@@ -6912,15 +6913,6 @@ interface HydrationSiteEvent {
 	[HYDRATION_SITE_EVENT]: string;
 	value: unknown;
 }
-
-/**
- * A thenable whose value JSON cannot carry names its own seed encoding with
- * this key: a function from the value to text that the client's seed decoder
- * (hydration/use-seeds.ts) reads back, or to `undefined` to seed the value as
- * JSON. It may throw to fail the render. Worker and server function results
- * use it.
- */
-export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
 
 /** A seed its thenable encoded, which the wire carries as text. */
 class EncodedSeed {

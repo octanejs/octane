@@ -1,5 +1,5 @@
 import { encodeSignalValue } from './data-encoding.js';
-import { HYDRATION_SEED_ENCODER } from './runtime.server.js';
+import { HYDRATION_SEED_ENCODER } from './hydration-protocol.js';
 
 /** Trusted, request-local capabilities. None of these fields are RPC arguments. */
 export interface ServerCallContext<Viewer = unknown> {
