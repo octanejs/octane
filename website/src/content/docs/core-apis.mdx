@@ -1662,17 +1662,21 @@ export function Total(props: { rows: number[] }) @{
   cross-file `./file.tsrx?octane-worker` imports, the Vite and Rspack plugins generate
   `src/workerImports.gen.d.ts` (commit it, and give two files imported this way distinct
   filenames).
-- **One host worker and lazy loading.** One host worker, served at `_octane/worker.js`
-  under the app's base path (Vite's `base` or Rspack's `output.publicPath`), starts on
-  the page's first worker call and serves every block on the page. Calls run one at a
-  time unless an export is wrapped in `pooled`. In a production Vite build, every
-  `module worker` block the page calls and its imports are bundled into `_octane/worker.js`
-  so the worker starts in one request, while each block still initializes lazily on its
-  first call (a load error fails only that block's calls). Because the filename stays
-  fixed across deploys, serve `_octane/worker.js` to be revalidated rather than cached as
-  `immutable`. On the dev server, the worker imports each block on first call.
+- **One host worker and lazy loading.** One host worker, served under the app's base
+  path (Vite's `base` or Rspack's `output.publicPath`), starts on the page's first worker
+  call and serves every block on the page. Calls run one at a time unless an export is
+  wrapped in `pooled`. In a production build, every `module worker` block the page calls
+  and its imports are bundled into one file, `_octane/worker-<hash>.js`, so the worker
+  starts in one request, while each block still initializes lazily on its first call (a
+  load error fails only that block's calls). The hash changes whenever the file's
+  contents do, so cache it as `immutable` like the build's other hashed files; the
+  `octane/data` worker, `_octane/data-worker.js`, keeps its name, so don't cache all of
+  `_octane/` that way. A page that is already open starts the worker on its first call,
+  so keep the previous deploy's worker file for a while, as you would its other hashed
+  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack build with
+  hot updates does, and Vite's imports each block on first call.
 - **A base on another origin.** When the base is on a CDN's origin, a page starts the
-  worker from a `blob:` URL of its own that imports `_octane/worker.js`. The CDN must
+  worker from a `blob:` URL of its own that imports the worker's file. The CDN must
   send `Access-Control-Allow-Origin`, and a page with a Content Security Policy must
   allow `worker-src blob:`. Inside the worker, `self.location` is that `blob:` URL, so
   build URLs with `new URL('./file', import.meta.url)`. The `octane/data` SharedWorker
@@ -1786,7 +1790,7 @@ another call. On the server, `pooled` is a no-op.
 **Cross-origin isolation** is optional and never required by Octane. Without it, aborting
 a tight non-awaiting loop rejects the page's promise immediately, while the worker keeps
 its core busy until the loop returns. Serving the document with both headers below — and
-`_octane/worker.js` with at least the second — turns `crossOriginIsolated` on so
+the worker's file with at least the second — turns `crossOriginIsolated` on so
 `context.aborted` reads a `SharedArrayBuffer` flag and stops the loop on its next check:
 
 ```http
@@ -1800,7 +1804,7 @@ popups (such as OAuth sign-in windows) lose `window.opener`. In Vite dev and pre
 `octane({ crossOriginIsolation: true })` adds both headers automatically (or set
 `server.headers` yourself). In Rsbuild and Rspack, set `server.headers` or
 `devServer.headers`. In production, send them from your server or host for the page and
-for `_octane/worker.js` under its base path.
+for the worker's file, `_octane/worker-<hash>.js` under its base path.
 
 <h3 id="when-to-use-worker-modules">
 	When to use <code>module worker</code>

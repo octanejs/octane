@@ -5,7 +5,8 @@
  * which holds every block the page calls, and still runs each block's code on
  * its first call, so a block that throws while loading fails only its calls.
  * Each file's calls reach its own block, and the file is minified as the
- * build's output is, so it keeps the names that output keeps.
+ * build's output is, so it keeps the names that output keeps. Its name has a
+ * hash of what it holds, so it can be cached as immutable.
  */
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -13,7 +14,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, type BuildOptions, type Rolldown } from 'vite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { octane } from '../../src/compiler/vite.js';
-import { WORKER_HOST_PATH } from '../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../_temp-project.js';
 
 const rowsFile = (owner: string) => `module worker {
@@ -163,26 +163,36 @@ async function buildApp<T>(files: Record<string, string>, options: BuildOptions)
 			rolldownOptions: { ...options.rolldownOptions, input: join(project.root, 'page.ts') },
 		},
 	})) as Rolldown.RolldownOutput;
-	const entry = output.output.find((chunk) => chunk.type === 'chunk' && chunk.name === 'page');
+	const file = (test: (chunk: Rolldown.OutputChunk) => boolean) =>
+		output.output.find((chunk) => chunk.type === 'chunk' && test(chunk))!.fileName;
+	const entry = file((chunk) => chunk.name === 'page');
+	const host = file((chunk) => chunk.fileName.startsWith('_octane/'));
 	// The worker gets the host alone, at its path in the build, so any file the
 	// host would import from beside it is missing.
 	const alone = join(project.root, 'alone');
-	const host = join(alone, WORKER_HOST_PATH);
-	mkdirSync(dirname(host), { recursive: true });
-	copyFileSync(join(dist, WORKER_HOST_PATH), host);
-	aloneHosts.set(join(dist, WORKER_HOST_PATH), host);
-	await import(pathToFileURL(join(dist, entry!.fileName)).href);
-	return { dist, alone, page: (globalThis as unknown as { page: T }).page };
+	mkdirSync(dirname(join(alone, host)), { recursive: true });
+	copyFileSync(join(dist, host), join(alone, host));
+	aloneHosts.set(join(dist, host), join(alone, host));
+	await import(pathToFileURL(join(dist, entry)).href);
+	return {
+		dist,
+		alone,
+		entry,
+		host,
+		page: (globalThis as unknown as { page: T }).page,
+		code: readFileSync(join(dist, host), 'utf8'),
+	};
 }
 
 let dist: string;
 let alone: string;
+let host: string;
 let page: Page;
 const ran: string[] = [];
 
 beforeAll(async () => {
 	Object.assign(globalThis, { ran, Worker: AloneWorker });
-	({ dist, alone, page } = await buildApp<Page>(FILES, { minify: false }));
+	({ dist, alone, host, page } = await buildApp<Page>(FILES, { minify: false }));
 });
 
 afterAll(() => {
@@ -213,7 +223,7 @@ it('resolves a block’s relative URLs against the chunk its code was built into
 
 it('emits the worker’s code only in its one file', () => {
 	const files = readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter(
-		(file) => file.endsWith('.js') && `/${file.replaceAll('\\', '/')}` !== WORKER_HOST_PATH,
+		(file) => file.endsWith('.js') && file.replaceAll('\\', '/') !== host,
 	);
 	for (const file of files) {
 		const code = readFileSync(join(dist, file), 'utf8');
@@ -225,6 +235,38 @@ it('emits the worker’s code only in its one file', () => {
 
 it('runs each file’s own block when files share a name', async () => {
 	for (const owner of ROWS) expect(await page.rows[owner]!.owner()).toBe(`${owner} rows`);
+});
+
+it('names the file by what it holds, so it can be cached as immutable', async () => {
+	// `later.ts` is the worker's alone, so only the file holds its code, which
+	// goes into the file after the build has named it.
+	const build = (later: string) =>
+		buildApp<Page>(
+			{
+				...FILES,
+				'later.ts': `export const later = '${later}';\n`,
+				'page.ts': `import { broken } from './broken.tsrx';
+import { math } from './math.tsrx';
+
+Object.assign(globalThis, { page: { broken, math } });
+`,
+			},
+			{},
+		);
+	const first = await build('first');
+	expect(first.host).toMatch(/^_octane\/worker-[\w-]{8}\.js$/);
+	expect(await first.page.math.later()).toBe('first');
+
+	// The page names the file, so its own name changes too, and a cached page
+	// never starts a worker that a deploy removed.
+	const second = await build('second');
+	expect(second.host).not.toBe(first.host);
+	expect(second.entry).not.toBe(first.entry);
+	expect(await second.page.math.later()).toBe('second');
+
+	// The same code keeps the names, so a deploy keeps what browsers cached.
+	const again = await build('first');
+	expect([again.entry, again.host]).toEqual([first.entry, first.host]);
 });
 
 // A worker error reaches the page as its name and message, so an error class
@@ -289,19 +331,17 @@ it.each<[string, Rolldown.OutputOptions]>([
 });
 
 it('minifies the file with the build’s own options', async () => {
-	const { dist } = await buildApp<NamedPage>(NAMED_FILES, {
+	const { code } = await buildApp<NamedPage>(NAMED_FILES, {
 		rolldownOptions: { output: { minify: { mangle: false } } },
 	});
-	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).toContain('parseRows(text)');
+	expect(code).toContain('parseRows(text)');
 });
 
 it('leaves the file whole when the build’s output isn’t minified', async () => {
-	const { dist } = await buildApp<NamedPage>(NAMED_FILES, {
+	const { code } = await buildApp<NamedPage>(NAMED_FILES, {
 		rolldownOptions: { output: { minify: false } },
 	});
-	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).toContain(
-		'function parseRows(text) {',
-	);
+	expect(code).toContain('function parseRows(text) {');
 });
 
 // `keepNames` names back what bundling renames through a helper that defines
@@ -311,10 +351,8 @@ it.each([
 	['terser', { minify: 'terser' }],
 	['esbuild', { minify: 'esbuild' }],
 ] as const)('names nothing back in the file when %s kept no names', async (_, options) => {
-	const { dist } = await buildApp<NamedPage>(NAMED_FILES, options);
-	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).not.toMatch(
-		/["'`]name["'`],\s*\{\s*value\b/,
-	);
+	const { code } = await buildApp<NamedPage>(NAMED_FILES, options);
+	expect(code).not.toMatch(/["'`]name["'`],\s*\{\s*value\b/);
 });
 
 it('keeps the names terser keeps, in blocks bundled beside each other', async () => {
@@ -331,6 +369,6 @@ it.each([
 	['Rolldown', {}],
 	['terser', { minify: 'terser' }],
 ] as const)('minifies the file for the build’s target, with %s', async (_, options) => {
-	const { dist } = await buildApp<NamedPage>(NAMED_FILES, { ...options, target: 'chrome80' });
-	expect(readFileSync(join(dist, WORKER_HOST_PATH), 'utf8')).not.toMatch(/\?\?=|\|\|=|&&=/);
+	const { code } = await buildApp<NamedPage>(NAMED_FILES, { ...options, target: 'chrome80' });
+	expect(code).not.toMatch(/\?\?=|\|\|=|&&=/);
 });

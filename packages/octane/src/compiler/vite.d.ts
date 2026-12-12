@@ -106,7 +106,7 @@ export interface OctaneVitePluginOptions {
 	 * Serve the dev and preview servers' responses with the COOP and COEP headers
 	 * that make the page cross-origin isolated, so a `module worker` call's
 	 * `aborted` sees the page's abort at once. Production servers must send the
-	 * same headers, `/_octane/worker.js` included.
+	 * same headers, the `module worker` file's included.
 	 */
 	crossOriginIsolation?: boolean;
 	/**

@@ -104,7 +104,7 @@ CSS pipeline — PostCSS, `css.modules`, `build.cssMinify`, and `?inline` — ne
 them, and there is no virtual CSS module to import or to list in `manifest.json`.
 Keep global stylesheets in ordinary `.css` files. See [Styling](/docs/styling#ordering).
 
-`module worker` blocks bundle into `_octane/worker.js` under the app's `base` path, and
+`module worker` blocks bundle into `_octane/worker-<hash>.js` under the app's `base` path, and
 the plugin generates `src/workerImports.gen.d.ts` for `?octane-worker` imports. Pass
 `octane({ crossOriginIsolation: true })` to send COOP/COEP headers on the dev and preview
 servers when worker loops poll `context.aborted`. See
