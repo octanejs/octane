@@ -199,29 +199,39 @@ export function __serverFunction(fn: (...args: unknown[]) => unknown, name: stri
 }
 
 /**
- * A worker or server function call's promise, which `use()` seeds as devalue
- * text. A promise derived from it with `then`, `catch` or `finally`, as in
- * `use(load(id).then(pick))`, is a `SeededCall` too, through `Symbol.species`,
- * and seeds its value as devalue text as well: the page that calls `load`
- * installs the decoder. The page computes a derived value itself, so a derived
- * value devalue cannot encode, such as a class instance, still seeds as JSON
- * rather than failing the render. A promise that `Promise.all` or an async
- * function makes from a call is a plain promise, and seeds as JSON.
+ * Inherit the native constructor so Promise.resolve(call) keeps the promise
+ * and its encoder. Share a non-enumerable then instead of installing one on
+ * each promise, which would invalidate V8's PromiseThenLookupChain protector.
+ * catch and finally delegate to then as well.
  */
-class SeededCall<T> extends Promise<T> {
-	[HYDRATION_SEED_ENCODER](value: unknown): string | undefined {
-		try {
-			return stringify(value);
-		} catch {
-			return undefined;
-		}
-	}
-}
+const seededPrototype = Object.create(Promise.prototype, {
+	then: {
+		configurable: true,
+		writable: true,
+		value(this: Promise<unknown>, ...handlers: Parameters<Promise<unknown>['then']>) {
+			const next = Promise.prototype.then.apply(this, handlers);
+			Object.setPrototypeOf(next, seededPrototype);
+			return next;
+		},
+	},
+	[HYDRATION_SEED_ENCODER]: {
+		writable: true,
+		// A value derived on the page can be a class instance. Unlike the
+		// original result it need not cross the wire, so allow a JSON seed.
+		value(value: unknown): string | undefined {
+			try {
+				return stringify(value);
+			} catch {
+				return undefined;
+			}
+		},
+	},
+});
 
 function seededCall(call: Promise<unknown>, encode: (value: unknown) => string) {
-	const seeded = new SeededCall<unknown>((resolve, reject) => call.then(resolve, reject));
-	seeded[HYDRATION_SEED_ENCODER] = encode;
-	return seeded;
+	const seeded = new Promise<unknown>((resolve, reject) => call.then(resolve, reject));
+	Object.setPrototypeOf(seeded, seededPrototype);
+	return Object.assign(seeded, { [HYDRATION_SEED_ENCODER]: encode });
 }
 
 function seedEncoder(kind: string, name: string) {

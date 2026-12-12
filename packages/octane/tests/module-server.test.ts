@@ -204,6 +204,12 @@ export function Derived() @{
 	const prerendered = (App: Seeded['App'], props: object) => prerender(App, props);
 	it.each([
 		['a prerendered page', prerendered, 'tally(props.words)'],
+		['a resolved call', prerendered, 'Promise.resolve(tally(props.words))'],
+		[
+			'a resolved derived call',
+			prerendered,
+			'Promise.resolve(tally(props.words).then((result) => ({ ...result })))',
+		],
 		[
 			'a streamed boundary',
 			(App: Seeded['App'], props: object) => collectReadableStream(App, props),
