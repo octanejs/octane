@@ -661,6 +661,10 @@ export default defineConfig({
 		// diagnostics, a CLI value such as `--silent=false` or
 		// `--silent=passed-only` overrides this default.
 		silent: true,
+		// Playwright 1.61's Firefox driver throws when a worker opens a WebSocket
+		// (microsoft/playwright#41742, fixed in 1.62), as every worker a Vite dev
+		// server serves does for its HMR client. Root-only, like `silent`.
+		onUnhandledError: (error) => !error.stack?.includes('FFPage._onWebSocketOpened'),
 		projects: [
 			{ ...tanstackVirtualAdapted, testExecution: { group: 'react-parity' } },
 			{ ...tanstackQueryAdapted, testExecution: { group: 'react-parity' } },

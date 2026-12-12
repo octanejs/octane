@@ -804,6 +804,8 @@ jobs:
     runs-on: ${{ github.repository == 'openai-oss-forks/octane' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
 
     strategy:
+      # Each engine reports its own result.
+      fail-fast: false
       matrix:
         include:
           - lane: browser

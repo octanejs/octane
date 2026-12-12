@@ -949,6 +949,8 @@ describe('CI workflow aggregation', () => {
 			['chromium', 'firefox', 'webkit'],
 		);
 		assert.equal((heavyIntegration.match(/- lane: browser$/gm) ?? []).length, 3);
+		// One engine failing must not cancel the others.
+		assert.match(heavyIntegration, /strategy:\n(?:\s+#.*\n)*\s+fail-fast: false\n/);
 		assert.equal((heavyIntegration.match(/playwright install --with-deps/g) ?? []).length, 1);
 		assert.match(heavyIntegration, /specs: discovered/);
 		assert.match(heavyIntegration, /PLAYWRIGHT_BROWSER: \$\{\{ matrix\.playwright_browser \}\}/);
