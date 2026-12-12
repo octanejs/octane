@@ -38203,7 +38203,7 @@ function isFragmentLongForm(node, ctx = null, bindingFragment = null) {
 	);
 }
 
-function tagExprNode(node, ctx) {
+function tagExprNode(node, ctx, provenLite = false) {
 	const name = node.openingElement?.name || node.id;
 	const value = jsxNameToExpr(name);
 	// An imported or shadowed binding may be a host string too. Only skip the
@@ -38211,6 +38211,7 @@ function tagExprNode(node, ctx) {
 	const checked =
 		ctx.strongDomTags &&
 		ctx.domRuntime &&
+		!provenLite &&
 		!isPrivateSplitContextProvider(node, ctx) &&
 		descriptorTagKind(ctx, name, true) === 'dynamic'
 			? b.call(requireRuntimeForContext(ctx, 'checkDynamicTag'), value)
@@ -39028,7 +39029,7 @@ function makeCompCall(
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), node)
 		: staticFragmentRenderer
 			? inheritOriginLoc(b.id(staticFragmentRenderer.name), node.openingElement?.name || node.id)
-			: tagExprNode(node, ctx);
+			: null;
 	// `</Card>` emits nothing — lend it the opening name's generated ranges so a
 	// closing tag is reachable for components the way it is for host elements.
 	registerOriginAlias(ctx, node.closingElement?.name, node.id || node.openingElement?.name);
@@ -39261,6 +39262,7 @@ function makeCompCall(
 	// The props object as a node; the call-site emit embeds it directly.
 	let propsExpr = staticFragmentRenderer?.props ?? inheritOriginLoc(b.object(propNodes), node);
 	if (descriptorConfig) {
+		compNode ??= tagExprNode(node, ctx);
 		// Dynamic tags can still select a host with function actions or a Fragment.
 		classifyDescriptorCapabilities(ctx, node.openingElement?.name || node.id, true, attrs);
 		if (ctx.strongRenderValues && !activityDescriptor && !isFragmentLongForm(node, ctx)) {
@@ -39627,6 +39629,8 @@ function makeCompCall(
 			}
 		}
 	}
+	// A lite edge has already proved that its tag is a compiled component.
+	compNode ??= tagExprNode(node, ctx, liteEligible);
 	// A tag bound in this body names a component no proof covers, yet a cached
 	// region may skip it. Arm its context reads so the region's refresh, which
 	// rendersOpaqueChild requests, finds them. A split module's certified
