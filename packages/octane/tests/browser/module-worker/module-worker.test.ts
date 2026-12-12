@@ -218,16 +218,32 @@ beforeAll(() => {
 
 afterAll(() => project?.dispose());
 
+const pages: Page[] = [];
+
 /** Open the app, recording the workers it starts and any error. */
 async function open(browser: Browser, url: string) {
 	const page = await browser.newPage();
+	pages.push(page);
 	const workers: string[] = [];
 	const errors: string[] = [];
-	page.on('worker', (worker) => workers.push(new URL(worker.url()).pathname));
+	// Firefox gives the worker's URL as the page passed it.
+	page.on('worker', (worker) => workers.push(new URL(worker.url(), url).pathname));
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto(url);
 	await page.waitForFunction(() => window.__moduleWorker?.version !== undefined);
 	return { page, workers, errors };
+}
+
+/**
+ * Close the app's pages before its server: a dev page left open keeps
+ * reconnecting, and a later test's server can take the same port.
+ */
+async function close(app: App) {
+	try {
+		await Promise.all(pages.splice(0).map((page) => page.close()));
+	} finally {
+		await app.close();
+	}
 }
 
 /** Where a build serves the worker under `base`: by a name its content hashes. */
@@ -242,7 +258,7 @@ async function expectBlocks(browser: Browser, app: App, host: unknown) {
 		expect(workers).toEqual([host]);
 		expect(errors).toEqual([]);
 	} finally {
-		await app.close();
+		await close(app);
 	}
 }
 
@@ -311,7 +327,8 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
 			expect(workers).toHaveLength(1);
 			expect(assets.requests).toContainEqual(builtHost());
-			expect(site.requests).toEqual(['/']);
+			// Firefox also asks the page's origin for its icon.
+			expect(site.requests.filter((path) => path !== '/favicon.ico')).toEqual(['/']);
 			expect(errors).toEqual([]);
 
 			// A page on the assets' own origin starts the host from its own URL.
@@ -335,22 +352,27 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
 			await page.evaluate(() => Object.assign(window, { kept: true }));
 
+			// A call in flight when the worker restarts rejects, and the poll calls
+			// again. The page handles it, since Firefox reports a rejection that
+			// `evaluate` returns as a page error.
 			// The block's own file.
 			edit('stats.tsrx', "return 'first'", "return 'second'");
-			await expect.poll(() => page.evaluate(() => window.__moduleWorker.version())).toBe('second');
+			await expect
+				.poll(() => page.evaluate(() => window.__moduleWorker.version().catch(String)))
+				.toBe('second');
 			// A new worker, so the block's state starts again.
 			expect(await page.evaluate(() => window.__moduleWorker.total([1]))).toBe('sum 1 after 1');
 
 			// A module only the worker imports.
 			edit('shared.ts', '`sum ', '`total ');
 			await expect
-				.poll(() => page.evaluate(() => window.__moduleWorker.total([2])))
+				.poll(() => page.evaluate(() => window.__moduleWorker.total([2]).catch(String)))
 				.toMatch(/^total 2 after /);
 
 			// A module the page imports too: both sides take the new code.
 			edit('label.ts', '`[${text}]`', '`<${text}>`');
 			await expect
-				.poll(() => page.evaluate(() => window.__moduleWorker.lazy()))
+				.poll(() => page.evaluate(() => window.__moduleWorker.lazy().catch(String)))
 				.toBe('<undefined <deeper>>');
 			await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
 
@@ -362,7 +384,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			edit('stats.tsrx', "return 'second'", "return 'first'");
 			edit('shared.ts', '`total ', '`sum ');
 			edit('label.ts', '`<${text}>`', '`[${text}]`');
-			await app.close();
+			await close(app);
 		}
 	});
 });
@@ -412,7 +434,7 @@ it.each(['Vite dev', 'Vite preview', 'Rsbuild dev'] as const)(
 			expect(workers).toEqual([server === 'Vite preview' ? builtHost() : WORKER_HOST_PATH]);
 			expect(errors).toEqual([]);
 		} finally {
-			await app.close();
+			await close(app);
 		}
 	},
 );
