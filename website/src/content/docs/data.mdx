@@ -1494,7 +1494,8 @@ import * as Shelf from './contracts.data.ts';
 
 export const handler = createDataHandler({ context }, (_, defineHandler) =>
 	defineHandler(Shelf, {
-		books: (input, { shelf }) => shelf.slice(input.offset, input.offset + input.limit),
+		books: (_, { shelf }) => shelf,
+		unread: (input, { shelf }) => windowOf(Shelf.unread.view)(input, { shelf }),
 		stats: (_, { shelf }) => ({ total: shelf.length }),
 		setRead: (input, { shelf }) => markRead(shelf, input.id, input.read),
 	}),
@@ -1515,8 +1516,8 @@ contract from another module, you can combine the two styles in one list with
 If several contracts share an implementation, write a small factory and call
 it for each key. The [contract check](#contract-check) needs to see where you
 use the contract, so pass the factory just the part it needs. For example,
-`books: windowOf(Shelf.books.view)` lets the build see the reference to
-`Shelf.books` even though `windowOf` does the work. If you need to name the
+`unread: windowOf(Shelf.unread.view)` lets the build see the reference to
+`Shelf.unread` even though `windowOf` does the work. If you need to name the
 function's type, `Implementation<C, T>` means “serves contract `T` with
 context `C`.”
 

@@ -253,7 +253,7 @@ describe('llms text', () => {
 		expect(LLMS_FULL_TXT).toContain(coreApis.markdown.trim());
 	});
 
-	it('lists the catalogued bindings package-for-package', () => {
+	it('lists the catalogued bindings package-for-package without duplicates', () => {
 		const bindingsGuide = LLMS_TXT.split(
 			'Bindings — reach for these when asked about the React equivalent:\n',
 		)[1]?.split('\n## Source')[0];
@@ -264,6 +264,7 @@ describe('llms text', () => {
 		);
 		const catalogued = BINDING_CATEGORIES.flatMap((category) => category.packages);
 		expect(new Set(mentioned)).toEqual(new Set(catalogued));
+		expect(mentioned).toHaveLength(new Set(mentioned).size);
 	});
 
 	it('does not list community projects in the llms binding inventory', () => {
@@ -272,11 +273,11 @@ describe('llms text', () => {
 		)[1]?.split('\n## Source')[0];
 		expect(bindingsGuide).toBeDefined();
 		const mentioned = Array.from(
-			bindingsGuide!.matchAll(/`(@octanejs\/[^`]+)`/g),
+			bindingsGuide!.matchAll(/`((?:@[a-z0-9-]+\/)?[a-z0-9-]+(?:\/[a-z0-9-]+)?)`/g),
 			(match) => match[1],
 		);
 		for (const packageName of mentioned) {
-			expect(communitySearchNames.has(packageName)).toBe(false);
+			expect(communitySearchNames.has(packageName), packageName).toBe(false);
 		}
 	});
 

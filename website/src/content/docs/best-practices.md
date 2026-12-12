@@ -43,7 +43,7 @@ If you're coming from React, the table is a good place to start. Some practices 
 | Use synthetic `onChange`, `forwardRef`, and `className` strings | The APIs change | Listen for keystrokes with native `onInput`, pass refs as props, and let `class` compose the values you give it. |
 | Expect StrictMode to invoke effects twice | React only | Strong checks your code at compile time. Each effect runs on its usual schedule, without a second invocation for checking. |
 | Use Server Components, `"use client"`, and Next.js helpers | React only | Octane has its own server rendering, streaming, and `module server` functions. |
-| Set `suppressHydrationWarning` | React only | Track down the mismatch. Strong reports `OCTANE_STRONG_SUPPRESSION_PROP` if you use the prop. |
+| Set `suppressHydrationWarning` | Compatibility mode only | Supported one level deep for text in compatibility mode; track down the mismatch instead. Strong reports `OCTANE_STRONG_SUPPRESSION_PROP` if you use the prop. |
 | Hoist static JSX out of components | Already handled | The compiler builds each static template once. |
 
 ## Choose where state lives
@@ -525,7 +525,7 @@ A `Tabs.List` and a `Tabs.Panel` both need to know which tab is active. That sha
 
 ## Keep effects for external systems
 
-An effect keeps your component in sync with something outside Octane. That might be a subscription you need to maintain, a timer, a widget from another library, or the title of the document. If you're struggling to name the external system, there's probably a simpler place for the work.
+An effect keeps your component in sync with something outside Octane. That might be a subscription you need to maintain, a timer, a DOM observer, or a widget from another library. (Document metadata like `<title>` doesn't need an effect—render `<title>` directly and Octane hoists it to `<head>`.) If you're struggling to name the external system, there's probably a simpler place for the work.
 
 ### Handle user actions in the event handler
 
@@ -1024,7 +1024,7 @@ On the server, call `handler.forms(request)` before rendering and use a fresh st
 
 Write the `use()` calls in the order that makes the component easy to read. When the compiler can prove that several reads are independent, it starts them together and suspends once for the group. A read that needs an earlier result waits for it. You can skip the `Promise.all` wrapper, which would tie the lifetimes of the reads together.
 
-Each read needs a stable promise across renders. Let your data layer, router, or imported loader keep a promise for each input. Creating a fresh promise each time the component renders would start the work over.
+In Octane, promise creations that feed `use()` are memoized by the compiler at their declaration, keyed on their inputs—you don't need React's `cache()` wrapper. Use your data layer or router when multiple components should share one cached request.
 
 ```tsrx
 import { use } from 'octane';
@@ -1162,8 +1162,8 @@ If you're looking up a name in the [package inventory](https://github.com/octane
 | Descriptor elements | `createElement`, `cloneElement`, `isValidElement`, `Children`, `descriptorChildren` | Advanced APIs for interop, rejected in Strong |
 | React compatibility | `StrictMode`, `unstable_batchedUpdates` | For compatibility with existing code, rejected in Strong |
 | Synchronous commit | `flushSync` | [Core APIs](https://octanejs.dev/docs/core-apis#create-portal), for integrations that must observe a commit before the next line |
-| Compiler ABI | Tier 2 of `packages/octane/src/index.ts`, such as `template` and `bag0` | For compiler output only |
-| Test hooks | Tier 3 of `packages/octane/src/index.ts`, such as `drainPassiveEffects` | For repository tests only |
+| Compiler ABI | `octane/internal/client` (`packages/octane/src/internal/client.ts`), such as `template` and `bag0` | For compiler output only |
+| Test hooks | `octane/testing` (`packages/octane/src/testing.ts`), such as `drainPassiveEffects` | For repository tests only |
 
 For the precise behavior of an API, the implementation in the package is the reference. We update the relevant section and its examples alongside changes to an API or diagnostic. The guide's tests catch examples that stop compiling and diagnostic codes the compiler no longer defines.
 

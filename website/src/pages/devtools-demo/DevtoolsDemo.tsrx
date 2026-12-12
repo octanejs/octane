@@ -68,7 +68,11 @@ export function DevtoolsDemo(): OctaneNode @{
 	const showDevtools = import.meta.env.DEV;
 	<main style={{ padding: '1rem' }}>
 		<h1>Octane DevTools demo</h1>
-		<p>Open the Octane panel (bottom corner) and explore the four tabs.</p>
+		@if (showDevtools) {
+			<p>Open the Octane panel (bottom corner) and explore the four tabs.</p>
+		} @else {
+			<p>Run the website in development mode to mount the Octane DevTools panel.</p>
+		}
 		<Counter />
 		<FilterList />
 		<Suspense

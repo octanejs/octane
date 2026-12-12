@@ -13,7 +13,7 @@
 
 import { trustHTML, useEffect, useState, type TrustedHTML } from 'octane';
 
-const LYNX_EXPLORER_GUIDE = 'https://lynx.dev/guide/start/quick-start';
+const LYNX_EXPLORER_GUIDE = 'https://lynxjs.org/guide/start/quick-start.html';
 
 interface DeviceScanProps {
 	/** Absolute URL of the `.lynx.bundle` Lynx Explorer should open. */

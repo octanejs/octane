@@ -42,6 +42,7 @@ export const docsMeta: DocMeta[] = [
 			'--template',
 			'spa',
 			'fullstack',
+			'data',
 		],
 		sections: [
 			{ id: 'scaffold', title: 'Create a new app' },
@@ -89,7 +90,7 @@ export const docsMeta: DocMeta[] = [
 		slug: 'cli',
 		title: 'CLI',
 		description:
-			'Diagnose a project with octane doctor, wire Octane in, install bindings, and decode runtime errors.',
+			'Scaffold apps with octane create, diagnose a project with octane doctor, analyze code, wire Octane in, install bindings, and decode runtime errors.',
 		group: 'Start here',
 		searchTerms: [
 			'octane doctor',
@@ -102,8 +103,11 @@ export const docsMeta: DocMeta[] = [
 			'--template',
 			'spa',
 			'fullstack',
+			'data',
 			'octane init',
+			'octane info',
 			'octane add',
+			'octane bindings',
 			'octane explain',
 			'octane mcp',
 			'@octanejs/cli',
