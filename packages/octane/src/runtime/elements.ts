@@ -9,9 +9,9 @@ import {
 	enableOrderedInputProps,
 } from './host-props.js';
 import { hasOwnProp } from '../has-own.js';
+import { createLiteralTag } from '../dynamic-tags.js';
 import {
 	applyElementDefaultProps,
-	createLiteralTag,
 	childElementKey,
 	escapeMappedElementKey,
 	childrenIterator,

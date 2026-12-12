@@ -154,10 +154,9 @@ import {
 	HYDRATE_VISIBLE_THRESHOLD_ATTR,
 } from './hydration/strategy-attributes.js';
 import { streamedSignalBootstrapJs } from './server/early-signals.js';
+import { VALID_TAG_NAME, createLiteralTag } from './dynamic-tags.js';
 import {
-	VALID_TAG_NAME,
 	applyElementDefaultProps,
-	createLiteralTag,
 	childElementKey,
 	childrenIterator,
 	describeTextareaChild,
