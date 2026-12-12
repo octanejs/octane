@@ -1,6 +1,7 @@
 module worker {
 	import { transfer } from 'octane/worker';
 	import { describe } from './shared.ts';
+	import { greet, requestMethod } from './greeting.tsrx?server';
 
 	let calls = 0;
 	export function total(values: number[]) {
@@ -16,6 +17,11 @@ module worker {
 	export function fill(buffer: ArrayBuffer) {
 		new Uint8Array(buffer).fill(7);
 		return transfer(buffer, [buffer]);
+	}
+	// The server functions' stubs run in the worker, which has no document.
+	export async function greeting(name: string) {
+		const [text, method] = await Promise.all([greet(name), requestMethod()]);
+		return `${text} over ${method} from ${typeof document}`;
 	}
 	export function version() {
 		return 'first';
