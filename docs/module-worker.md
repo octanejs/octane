@@ -41,9 +41,11 @@ export function Total(props: { rows: number[] }) @{
   `_octane/worker-<hash>.js`, and its hash changes whenever its contents do,
   so serve it as immutable, like the build's other hashed files. The
   [`octane/data`](./data.md) worker, `_octane/data-worker.js`, keeps its name,
-  so don't cache all of `_octane/` that way. The dev server serves the worker
-  at `_octane/worker.js`, as an Rspack watch build does, and on Vite's the
-  worker imports each block when it is first called.
+  so don't cache all of `_octane/` that way. A page that is already open
+  starts the worker on its first call, so keep the previous deploy's worker
+  file for a while, as you would its other hashed files. The dev server serves
+  the worker at `_octane/worker.js`, as an Rspack watch build does, and on
+  Vite's the worker imports each block when it is first called.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
   `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`

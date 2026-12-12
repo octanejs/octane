@@ -1671,8 +1671,10 @@ export function Total(props: { rows: number[] }) @{
   load error fails only that block's calls). The hash changes whenever the file's
   contents do, so cache it as `immutable` like the build's other hashed files; the
   `octane/data` worker, `_octane/data-worker.js`, keeps its name, so don't cache all of
-  `_octane/` that way. The dev server serves the worker at `_octane/worker.js`, as an
-  Rspack watch build does, and Vite's imports each block on first call.
+  `_octane/` that way. A page that is already open starts the worker on its first call,
+  so keep the previous deploy's worker file for a while, as you would its other hashed
+  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack watch
+  build does, and Vite's imports each block on first call.
 - **Isolation and imports.** A `.tsrx` file may declare at most one top-level
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside
