@@ -18,7 +18,14 @@ export declare const DATA: {
 	strongDiagnostics: {
 		diagnostics: Record<
 			string,
-			{ severity: string; detects: string; replacement: string; url: string }
+			{
+				severity: string;
+				category: string;
+				doctor?: 'advisory' | 'opt-in-only';
+				detects: string;
+				replacement: string;
+				url: string;
+			}
 		>;
 		recipes: { id: string; title: string; react: string; strong: string; codes: string[] }[];
 	};

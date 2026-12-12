@@ -683,6 +683,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'normalizeRendererConfig',
 		'resolveRendererForFile',
 	],
+	'./compiler/diagnostics': ['strongDiagnostics'],
 	'./compiler/typescript': ['createTextTypeProject'],
 	'./compiler/vite': ['discoverOctaneSourceDependencies', 'octane'],
 	'./compiler/volar': ['compileToVolarMappings'],

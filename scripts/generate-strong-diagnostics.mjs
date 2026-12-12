@@ -17,7 +17,7 @@ import {
 	STRONG_DIAGNOSTIC_SECTIONS,
 	STRONG_RECIPES,
 } from '../packages/octane/src/compiler/strong-diagnostics.js';
-import { STRONG_DOCS_URL, strongDocsUrl } from '../packages/octane/src/compiler/strong-fixes.js';
+import { STRONG_DOCS_URL, strongDocsUrl } from '../packages/octane/src/compiler/strong-docs-url.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = 'packages/octane/src/compiler/strong-diagnostics.js';
@@ -34,6 +34,8 @@ function fail(message) {
 	throw new Error(`Invalid Strong diagnostic catalog (${SOURCE}): ${message}`);
 }
 
+const CATEGORIES = ['Security', 'Bugs', 'Performance', 'Accessibility', 'Maintainability'];
+
 export function validateCatalog() {
 	const sections = new Set(STRONG_DIAGNOSTIC_SECTIONS.map((section) => section.id));
 	const codes = new Set();
@@ -45,6 +47,9 @@ export function validateCatalog() {
 		if (entry.severity !== 'error' && entry.severity !== 'hint') {
 			fail(`${entry.code} severity must be "error" or "hint".`);
 		}
+		if (!CATEGORIES.includes(entry.category)) fail(`${entry.code} needs a category.`);
+		const classes = entry.section === 'data' ? [undefined] : ['advisory', 'opt-in-only'];
+		if (!classes.includes(entry.doctor)) fail(`${entry.code} has the wrong doctor class.`);
 		for (const field of ['detects', 'replacement']) {
 			if (typeof entry[field] !== 'string' || entry[field].trim() === '') {
 				fail(`${entry.code} needs ${field}.`);
@@ -97,11 +102,13 @@ function region(text, start, end, body, file) {
 function checksTable(section) {
 	const rows = bySection(section.id).map(
 		(entry) =>
-			`| [\`${entry.code}\`](${strongDocsUrl(entry.code)}) | ${entry.detects} | ${entry.replacement} |`,
+			`| [\`${entry.code}\`](${strongDocsUrl(entry.code)}) | ${entry.category} | ${entry.doctor ?? 'n/a'} | ${entry.detects} | ${entry.replacement} |`,
 	);
-	return ['| Diagnostic | What it detects | Replacement |', '| --- | --- | --- |', ...rows].join(
-		'\n',
-	);
+	return [
+		'| Diagnostic | Category | Doctor | What it detects | Replacement |',
+		'| --- | --- | --- | --- | --- |',
+		...rows,
+	].join('\n');
 }
 
 function renderChecks(text) {
@@ -157,6 +164,8 @@ function renderReferenceMdx() {
 				`${entry.severity === 'hint' ? '**Hint.** ' : ''}${entry.detects}`,
 				'',
 				`**Replacement.** ${entry.replacement}`,
+				'',
+				`**Category.** ${entry.category}.${entry.doctor ? ` **Doctor.** ${entry.doctor}.` : ''}`,
 				'',
 			);
 		}

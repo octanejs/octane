@@ -7,6 +7,8 @@ import {
 	STRONG_DIAGNOSTICS,
 	STRONG_RECIPES,
 } from '../../src/compiler/strong-diagnostics.js';
+import { strongDiagnostics } from '../../src/compiler/diagnostics.js';
+import { strongDocsUrl } from '../../src/compiler/strong-fixes.js';
 
 const REPO = join(import.meta.dirname, '../../../..');
 
@@ -71,4 +73,43 @@ describe('Strong diagnostic catalog', () => {
 			expect(errorCodes(recipe.after, filename, recipe.codes)).toEqual([]);
 		});
 	}
+
+	const CATEGORIES = ['Security', 'Bugs', 'Performance', 'Accessibility', 'Maintainability'];
+	const OPT_IN_ONLY = ['OCTANE_STRONG_COMPAT_IMPORT', 'OCTANE_STRONG_SUPPRESSION_PROP'];
+
+	it('gives every code one of the five categories', () => {
+		for (const entry of STRONG_DIAGNOSTICS)
+			expect(CATEGORIES, entry.code).toContain(entry.category);
+	});
+
+	it('classifies every Strong code for doctor, and leaves the data section unclassified', () => {
+		const optIn = STRONG_DIAGNOSTICS.filter((entry) => entry.doctor === 'opt-in-only')
+			.map((entry) => entry.code)
+			.sort();
+		const expected = STRONG_DIAGNOSTICS.filter(
+			(entry) => entry.section === 'coverage' || OPT_IN_ONLY.includes(entry.code),
+		)
+			.map((entry) => entry.code)
+			.concat('OCTANE_NATIVE_TEXT_ONCHANGE')
+			.sort();
+		expect(optIn).toEqual(expected);
+		for (const entry of STRONG_DIAGNOSTICS) {
+			if (entry.section === 'data') expect(entry.doctor, entry.code).toBeUndefined();
+			else expect(['advisory', 'opt-in-only'], entry.code).toContain(entry.doctor);
+		}
+		const directive = STRONG_DIAGNOSTICS.find(
+			(entry) => entry.code === 'OCTANE_STRONG_DIRECTIVE_PLACEMENT',
+		);
+		expect(directive?.doctor).toBe('advisory');
+	});
+
+	it('exports every entry from the diagnostics subpath with its docs URL', () => {
+		expect(strongDiagnostics.map((entry) => entry.code)).toEqual(
+			STRONG_DIAGNOSTICS.map((entry) => entry.code),
+		);
+		for (const entry of strongDiagnostics) {
+			expect(entry.url).toBe(strongDocsUrl(entry.code));
+			expect(entry.category).toBeTruthy();
+		}
+	});
 });

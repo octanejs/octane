@@ -158,6 +158,10 @@
       "types": "./src/compiler/renderers.d.ts",
       "default": "./src/compiler/renderers.js"
     },
+    "./compiler/diagnostics": {
+      "types": "./src/compiler/diagnostics.d.ts",
+      "default": "./src/compiler/diagnostics.js"
+    },
     "./compiler/typescript": {
       "types": "./src/compiler/typescript.d.ts",
       "default": "./src/compiler/typescript.js"
@@ -582,6 +586,10 @@
       "./compiler/renderers": {
         "types": "./dist/compiler/renderers.d.ts",
         "default": "./dist/compiler/renderers.js"
+      },
+      "./compiler/diagnostics": {
+        "types": "./dist/compiler/diagnostics.d.ts",
+        "default": "./dist/compiler/diagnostics.js"
       },
       "./compiler/typescript": {
         "types": "./dist/compiler/typescript.d.ts",

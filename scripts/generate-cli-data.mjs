@@ -112,6 +112,8 @@ function buildStrongDiagnostics() {
 				entry.code,
 				{
 					severity: entry.severity,
+					category: entry.category,
+					...(entry.doctor && { doctor: entry.doctor }),
 					detects: entry.detects,
 					replacement: entry.replacement,
 					url: strongDocsUrl(entry.code),
