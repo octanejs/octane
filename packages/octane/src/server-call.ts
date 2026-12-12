@@ -1,3 +1,6 @@
+import { encodeSignalValue } from './data-encoding.js';
+import { HYDRATION_SEED_ENCODER } from './runtime.server.js';
+
 /** Trusted, request-local capabilities. None of these fields are RPC arguments. */
 export interface ServerCallContext<Viewer = unknown> {
 	readonly request: Request;
@@ -80,15 +83,36 @@ export function __registerServerFunction<Fn extends (...args: any[]) => any>(
 		throw new TypeError('Invalid server function context position');
 	}
 	const registered = Object.freeze({ fn, contextIndex, target: Object.freeze({ ...target }) });
+	// A browser call receives the result through the streamed protocol, which
+	// carries only plain data, and a JSON seed carries plain data intact. So
+	// `use()` seeds the result as JSON, and server rendering fails on a value the
+	// browser call cannot receive, such as a Map or a BigInt, or on a stream,
+	// which no seed can carry.
+	const seed = (value: unknown): undefined => {
+		try {
+			encodeSignalValue(value);
+		} catch (error) {
+			throw unseedable('Server', target.export, error);
+		}
+	};
 	const callable = (...args: unknown[]) => {
 		let options: ServerCallOptions | undefined;
 		if (args.length === contextIndex + 1) {
 			options = args.pop() as ServerCallOptions | undefined;
 		}
-		return __serverCall(callable, args, options);
+		return Object.assign(__serverCall(callable, args, options), {
+			[HYDRATION_SEED_ENCODER]: seed,
+		});
 	};
 	Object.defineProperty(callable, SERVER_FUNCTION, { value: registered });
 	return callable as ServerFunction<Fn>;
+}
+
+/** @internal Fails a server render whose call result hydration cannot get back. */
+export function unseedable(kind: string, name: string, error: unknown): TypeError {
+	return new TypeError(
+		`${kind} function \`${name}\` returned a value server rendering cannot seed for hydration: ${(error as Error).message}`,
+	);
 }
 
 /**

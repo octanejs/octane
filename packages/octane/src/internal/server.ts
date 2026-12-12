@@ -4,6 +4,7 @@
  */
 import { stringify } from 'devalue';
 import { HYDRATION_SEED_ENCODER } from '../runtime.server.js';
+import { unseedable } from '../server-call.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
 import {
 	callbackAnswer,
@@ -179,7 +180,7 @@ export function __workerFunction(
 			settled = true;
 		}
 	};
-	return (...args: unknown[]) => Object.assign(call(args), { [HYDRATION_SEED_ENCODER]: encode });
+	return (...args: unknown[]) => seededCall(call(args), encode);
 }
 
 /**
@@ -192,9 +193,34 @@ export function __serverFunction(fn: (...args: unknown[]) => unknown, name: stri
 	const encode = seedEncoder('Server', name);
 	return (...args: unknown[]) => {
 		const result = fn(...args);
-		if (result instanceof Promise) (result as any)[HYDRATION_SEED_ENCODER] = encode;
-		return result;
+		return result instanceof Promise ? seededCall(result, encode) : result;
 	};
+}
+
+/**
+ * A worker or server function call's promise, which `use()` seeds as devalue
+ * text. A promise derived from it with `then`, `catch` or `finally`, as in
+ * `use(load(id).then(pick))`, is a `SeededCall` too, through `Symbol.species`,
+ * and seeds its value as devalue text as well: the page that calls `load`
+ * installs the decoder. The page computes a derived value itself, so a derived
+ * value devalue cannot encode, such as a class instance, still seeds as JSON
+ * rather than failing the render. A promise that `Promise.all` or an async
+ * function makes from a call is a plain promise, and seeds as JSON.
+ */
+class SeededCall<T> extends Promise<T> {
+	[HYDRATION_SEED_ENCODER](value: unknown): string | undefined {
+		try {
+			return stringify(value);
+		} catch {
+			return undefined;
+		}
+	}
+}
+
+function seededCall(call: Promise<unknown>, encode: (value: unknown) => string) {
+	const seeded = new SeededCall<unknown>((resolve, reject) => call.then(resolve, reject));
+	seeded[HYDRATION_SEED_ENCODER] = encode;
+	return seeded;
 }
 
 function seedEncoder(kind: string, name: string) {
@@ -202,9 +228,7 @@ function seedEncoder(kind: string, name: string) {
 		try {
 			return stringify(value);
 		} catch (error) {
-			throw new TypeError(
-				`${kind} function \`${name}\` returned a value server rendering cannot seed for hydration: ${(error as Error).message}`,
-			);
+			throw unseedable(kind, name, error);
 		}
 	};
 }

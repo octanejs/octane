@@ -6916,8 +6916,9 @@ interface HydrationSiteEvent {
 /**
  * A thenable whose value JSON cannot carry names its own seed encoding with
  * this key: a function from the value to text that the client's seed decoder
- * (hydration/use-seeds.ts) reads back. Worker and server function results use
- * it.
+ * (hydration/use-seeds.ts) reads back, or to `undefined` to seed the value as
+ * JSON. It may throw to fail the render. Worker and server function results
+ * use it.
  */
 export const HYDRATION_SEED_ENCODER = Symbol('octane.hydration-seed-encoder');
 
@@ -6937,7 +6938,8 @@ function recordHydrationSeed(
 ): void {
 	if (serial === null) return;
 	const encode = (thenable as any)?.[HYDRATION_SEED_ENCODER];
-	if (encode) value = new EncodedSeed(encode(value));
+	const text = encode ? encode(value) : undefined;
+	if (text !== undefined) value = new EncodedSeed(text);
 	serial.push(
 		directSite === undefined
 			? value
