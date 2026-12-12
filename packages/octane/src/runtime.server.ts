@@ -51,13 +51,13 @@ import {
 	BOUNDARY_STREAMED,
 	formatUseId,
 	HYDRATION_PROTOCOL_VERSION,
-	HYDRATION_SEED_ENCODER,
 	HYDRATION_START,
 	isRangeOpen,
 	RANGE_OPEN_SOURCE,
 	selfDelimits,
 	STREAM_CATCH_COMMENT,
 } from './hydration-protocol.js';
+import { HYDRATION_SEED_ENCODER } from './hydration-seed-encoder.js';
 import {
 	ACTIVITY_TAG,
 	// Children-block tagging shares the client's key so identity holds across

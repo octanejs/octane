@@ -3,7 +3,7 @@
  * independent of the browser renderer and its DOM-specific feature tables.
  */
 import { stringify } from 'devalue';
-import { HYDRATION_SEED_ENCODER } from '../hydration-protocol.js';
+import { HYDRATION_SEED_ENCODER } from '../hydration-seed-encoder.js';
 import { unseedable } from '../server-call.js';
 import type { WorkerCallContext, WorkerCallOptions } from '../worker.js';
 import {
