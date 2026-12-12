@@ -784,6 +784,7 @@ export class OctaneRspackPlugin {
 					compilation.errors.push(...worker.errors);
 					compilation.warnings.push(...worker.warnings);
 					addDependencies(compilation.fileDependencies, worker.fileDependencies);
+					addDependencies(compilation.contextDependencies, worker.contextDependencies);
 					addDependencies(compilation.missingDependencies, worker.missingDependencies);
 				}
 			});
