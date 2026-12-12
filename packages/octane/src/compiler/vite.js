@@ -1190,12 +1190,15 @@ export function octane(options = {}) {
 	 * `x.tsrx?octane-worker-url`: what a call passes to name the file's `module
 	 * worker` block. A build's host holds every block, by key; the dev server's
 	 * imports each by URL. It also tells the page where the host is served,
-	 * which `base` moves.
+	 * which `base` moves. The host sits beside the page's chunks, so it can be
+	 * on another origin only where they are: under a URL `base`, or wherever
+	 * `renderBuiltUrl` puts them. The dev server serves `base`'s path alone.
 	 */
 	const workerUrlModule = (context, file) => {
-		const setHost = (url) =>
-			"import { __setWorkerHost } from 'octane/internal/worker-rpc';\n" +
-			`__setWorkerHost(${url});\n`;
+		const setHost = (url, crossOrigin = false) => {
+			const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
+			return `import { ${setter} } from 'octane/internal/worker-rpc';\n${setter}(${url});\n`;
+		};
 		if (resolvedConfig.command === 'build') {
 			exemptWorkerChunks(context);
 			let worker = workerBuilds.get(context.environment);
@@ -1222,8 +1225,11 @@ export function octane(options = {}) {
 				preserveSignature: 'strict',
 			});
 			worker.blocks.set(key, chunk);
+			const crossOrigin =
+				/^(?:[a-z][a-z\d+.-]*:)?\/\//i.test(resolvedConfig.base) ||
+				Boolean(resolvedConfig.experimental?.renderBuiltUrl);
 			return (
-				setHost(`import.meta.ROLLUP_FILE_URL_${worker.host}`) +
+				setHost(`import.meta.ROLLUP_FILE_URL_${worker.host}`, crossOrigin) +
 				`export default ${JSON.stringify(key)};\n`
 			);
 		}

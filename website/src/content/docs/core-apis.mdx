@@ -1673,8 +1673,14 @@ export function Total(props: { rows: number[] }) @{
   `octane/data` worker, `_octane/data-worker.js`, keeps its name, so don't cache all of
   `_octane/` that way. A page that is already open starts the worker on its first call,
   so keep the previous deploy's worker file for a while, as you would its other hashed
-  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack watch
-  build does, and Vite's imports each block on first call.
+  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack build with
+  hot updates does, and Vite's imports each block on first call.
+- **A base on another origin.** When the base is on a CDN's origin, a page starts the
+  worker from a `blob:` URL of its own that imports the worker's file. The CDN must
+  send `Access-Control-Allow-Origin`, and a page with a Content Security Policy must
+  allow `worker-src blob:`. Inside the worker, `self.location` is that `blob:` URL, so
+  build URLs with `new URL('./file', import.meta.url)`. The `octane/data` SharedWorker
+  can't start this way, so serve it from the page's origin.
 - **Isolation and imports.** A `.tsrx` file may declare at most one top-level
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside

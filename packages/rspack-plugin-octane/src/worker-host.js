@@ -16,12 +16,14 @@ const WORKER_HOST_GLOBAL = 'octaneWorker';
 /**
  * `x.tsrx?octane-worker-url`: the key the file's calls pass to the host. It
  * also tells the page where the host is served, under the public path, which
- * the page's runtime names: the host is built after the page's modules.
+ * may be on another origin when `crossOrigin` is set, and which the page's
+ * runtime names: the host is built after the page's modules.
  */
-export function workerUrlModule(key, hot) {
+export function workerUrlModule(key, hot, crossOrigin) {
+	const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
 	const code =
-		"import { __setWorkerHost } from 'octane/internal/worker-rpc';\n" +
-		`__setWorkerHost(__webpack_public_path__ + __webpack_require__.${WORKER_HOST_GLOBAL});\n` +
+		`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
+		`${setter}(__webpack_public_path__ + __webpack_require__.${WORKER_HOST_GLOBAL});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
 	return (
@@ -32,9 +34,10 @@ export function workerUrlModule(key, hot) {
 }
 
 /**
- * Names the host the page compilation built, at `file`, in its runtime.
+ * Names the host the page compilation built, at `file()`, in its runtime. The
+ * name is read as the runtime is generated, once the build knows whether it is hot.
  * @param {typeof import('@rspack/core')} webpack
- * @param {string} file
+ * @param {() => string} file
  */
 export function workerHostRuntimeModule(webpack, file) {
 	const { RuntimeGlobals, RuntimeModule } = webpack;
@@ -44,7 +47,7 @@ export function workerHostRuntimeModule(webpack, file) {
 		}
 
 		generate() {
-			return `${RuntimeGlobals.require}.${WORKER_HOST_GLOBAL} = ${JSON.stringify(file)};`;
+			return `${RuntimeGlobals.require}.${WORKER_HOST_GLOBAL} = ${JSON.stringify(file())};`;
 		}
 	})();
 }
