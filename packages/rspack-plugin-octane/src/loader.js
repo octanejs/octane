@@ -205,10 +205,13 @@ export default function octaneLoader(source, inputSourceMap) {
 			// their generic output for a later one-shot typed build either.
 			this.cacheable?.(false);
 		}
+		// A worker's child compiler holds no project and is never in watch mode
+		// itself, so both come from the page's compiler, its root.
+		const textTypeCompiler = this._compiler?.root;
 		const textTypes =
 			textTypeFilename !== undefined &&
-			this._compiler?.watchMode !== true &&
-			this._compiler?.options?.watch !== true;
+			textTypeCompiler?.watchMode !== true &&
+			textTypeCompiler?.options?.watch !== true;
 		const cssModuleConstants =
 			!blockOnly && this[CSS_MODULE_CONTEXT_KEY]?.enabled === true
 				? prepareCssModuleConstants(this, compiler, authoredSource, id, {
@@ -305,7 +308,7 @@ export default function octaneLoader(source, inputSourceMap) {
 				mayUseDescriptorImports ? loadDescriptorChildrenImports(this, authoredSource, id) : null,
 				textTypes
 					? textTypeFactsForLoader(
-							this._compiler,
+							textTypeCompiler,
 							options.textTypes.tsconfig,
 							compilerOptions.renderers,
 							cleanModuleId(id),

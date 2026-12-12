@@ -379,6 +379,48 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(existsSync(join(root, 'dist-server/_octane'))).toBe(false);
 	});
 
+	it('types the data worker’s modules with the page compiler’s `textTypes` project', async () => {
+		write(
+			root,
+			'src/label.tsrx',
+			'export function label(value: string): string {\n\treturn `[${value}]`;\n}\n',
+		);
+		write(
+			root,
+			'src/worker.js',
+			"import { label } from './label.tsrx';\nself.postMessage(label('typed'));\n",
+		);
+		write(root, 'src/page.js', 'globalThis.pageRan = true;\n');
+		const tsconfig = write(
+			root,
+			'tsconfig.json',
+			JSON.stringify({
+				compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'Bundler', types: [] },
+				include: ['src/**/*'],
+			}),
+		);
+		await compile({
+			context: root,
+			mode: 'production',
+			target: 'web',
+			entry: { page: './src/page.js' },
+			output: { path: join(root, 'dist-typed-worker'), filename: '[name].js' },
+			optimization: { minimize: false },
+			plugins: [
+				new OctaneRspackPlugin({
+					parallel: false,
+					dataWorker: './src/worker.js',
+					textTypes: { tsconfig },
+				}),
+			],
+		});
+		const messages: unknown[] = [];
+		runInNewContext(readFileSync(join(root, 'dist-typed-worker/_octane/data-worker.js'), 'utf8'), {
+			self: { postMessage: (message: unknown) => messages.push(message) },
+		});
+		expect(messages).toEqual(['[typed]']);
+	});
+
 	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
 		// The page's call and the worker host each name the block; Rspack keeps the
 		// symlinked path when `resolve.symlinks` is off, and the names must agree.
