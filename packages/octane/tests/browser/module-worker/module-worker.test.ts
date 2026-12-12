@@ -327,7 +327,8 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await callAll(page)).toEqual(FIRST_CALLS);
 			expect(workers).toHaveLength(1);
 			expect(assets.requests).toContainEqual(builtHost());
-			expect(site.requests).toEqual(['/']);
+			// Firefox also asks the page's origin for its icon.
+			expect(site.requests.filter((path) => path !== '/favicon.ico')).toEqual(['/']);
 			expect(errors).toEqual([]);
 
 			// A page on the assets' own origin starts the host from its own URL.
