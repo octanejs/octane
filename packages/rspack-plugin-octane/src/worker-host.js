@@ -17,13 +17,16 @@ const WORKER_HOST_GLOBAL = 'octaneWorker';
  * `x.tsrx?octane-worker-url`: the key the file's calls pass to the host. It
  * also tells the page where the host is served, under the public path, which
  * may be on another origin when `crossOrigin` is set, and which the page's
- * runtime names: the host is built after the page's modules.
+ * runtime names: the host is built after the page's modules. The host's own
+ * bundle names none, since the host's name covers that bundle, so a block's
+ * call to another file's block starts the worker it runs in.
  */
 export function workerUrlModule(key, hot, crossOrigin) {
 	const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
+	const host = `__webpack_require__.${WORKER_HOST_GLOBAL}`;
 	const code =
 		`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
-		`${setter}(__webpack_public_path__ + __webpack_require__.${WORKER_HOST_GLOBAL});\n` +
+		`${setter}(${host} === undefined ? self.location.href : __webpack_public_path__ + ${host});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
 	return (

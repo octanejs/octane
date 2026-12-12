@@ -760,9 +760,10 @@ export class OctaneRspackPlugin {
 			 */
 			const hostFile = (compilation) => {
 				const file = WORKER_HOST_PATH.slice(1);
-				if (hotCompilations.has(compilation)) return file;
-				const code = workers.get(compilation).getAsset(file).source.buffer();
-				return `_octane/worker-${createHash('sha256').update(code).digest('hex').slice(0, 8)}.js`;
+				const host = workers.get(compilation).getAsset(file);
+				if (host === undefined || hotCompilations.has(compilation)) return file;
+				const hash = createHash('sha256').update(host.source.buffer()).digest('hex');
+				return `_octane/worker-${hash.slice(0, 8)}.js`;
 			};
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
 				if (compilation.compiler.isChild()) return;

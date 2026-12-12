@@ -392,23 +392,25 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		// A hot page's runtime names its global `self`, as a browser's does.
 		page.self = page;
 		runInNewContext(readFileSync(join(outputPath, file.name), 'utf8'), page);
+		/** The host as it runs, which records where a call from its blocks starts a worker. */
+		const worker: { self?: unknown; host?: string } = {};
 		/** Run the host the page starts, under the public path, and make the page's call on it. */
 		const call = async (value: number) => {
 			let deliver!: (event: { data: unknown }) => void;
 			const replies: unknown[] = [];
+			worker.self = {
+				addEventListener: (_type: string, listener: typeof deliver) => (deliver = listener),
+				postMessage: (message: unknown) => replies.push(message),
+				location: { href: `https://app.test${page.host}` },
+			};
 			const host = join(outputPath, page.host!.slice('/app/'.length));
-			runInNewContext(readFileSync(host, 'utf8'), {
-				self: {
-					addEventListener: (_type: string, listener: typeof deliver) => (deliver = listener),
-					postMessage: (message: unknown) => replies.push(message),
-				},
-			});
+			runInNewContext(readFileSync(host, 'utf8'), worker);
 			deliver({ data: page.call!(value) });
 			// [call id, RESOLVED, value]
 			await vi.waitFor(() => expect(replies).toHaveLength(1));
 			return replies[0];
 		};
-		return { page: file.name as string, host: page.host!, call };
+		return { page: file.name as string, host: page.host!, call, worker };
 	}
 
 	const callingPage = (block: string) =>
@@ -428,6 +430,23 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			resolve: { symlinks: false, extensionAlias: { '.js': ['.ts', '.js'] } },
 		});
 		expect(await built.call(21)).toEqual([1, 0, 42]);
+	});
+
+	it('starts a `module worker` block’s call to another file’s block from the worker it runs in', async () => {
+		write(
+			root,
+			'src/inner.tsrx',
+			'module worker {\n\texport function inner(value: number) {\n\t\treturn value + 1;\n\t}\n}\n',
+		);
+		write(
+			root,
+			'src/outer.tsrx',
+			"module worker {\n\timport { inner } from './inner.tsrx?octane-worker';\n\texport function call(value: number) {\n\t\treturn inner(value);\n\t}\n}\n",
+		);
+		write(root, 'src/page.js', callingPage('./outer.tsrx'));
+		const built = await buildWorkerPage(join(root, 'dist-nested'));
+		expect(await built.call(1)).toEqual([1, 0, [1, 'src/inner.tsrx', 'inner', [1], -1]]);
+		expect(built.worker.host).toBe(`https://app.test${built.host}`);
 	});
 
 	it('names the `module worker` host by its content, so it can be cached as immutable', async () => {
