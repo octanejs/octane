@@ -7,7 +7,7 @@ export const VALID_TAG_NAME = /^[a-zA-Z][a-zA-Z0-9:._-]*$/;
 /** @internal Check the evaluated JSX tag before it can select the host renderer. */
 export function checkDynamicTag<T>(value: T): T {
 	if (typeof value === 'string') {
-		throw new TypeError('Dynamic JSX tags cannot be strings here. Use a component or tag`name`.');
+		throw new TypeError('Strong mode rejects string JSX tags. Use a component or tag`name`.');
 	}
 	return value;
 }

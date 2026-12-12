@@ -506,7 +506,7 @@ for (const mode of ['render', 'hydrate'] as const) {
 			submitted.push(String(data.get('draft')));
 		};
 		Client.flushSync(() =>
-			root!.render(compiled.View, { Tag: 'form', id: 'a', config: { action } }),
+			root!.render(compiled.View, { Tag: Client.tag`form`, id: 'a', config: { action } }),
 		);
 		container.querySelector('input')!.value = 'submitted';
 		await act(() =>
