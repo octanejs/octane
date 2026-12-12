@@ -15716,6 +15716,7 @@ function ssrCompileBody(
 	themeTouches = [],
 	unboxedHtml = false,
 ) {
+	node = lowerParamJsxValues(node, ctx);
 	const prevMapTemps = ctx.currentMapTemps;
 	ctx.currentMapTemps = [];
 	try {
@@ -20122,6 +20123,7 @@ function wrapRenderWriters(statements, ctx) {
  * bodies. `cssHash` selects the enclosing scoped-style expression fallback.
  */
 function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null, options = null) {
+	node = lowerParamJsxValues(node, ctx);
 	const previousScalarBindingClaims = ctx.scalarBindingClaims;
 	ctx.scalarBindingClaims = node._octaneScalarBindingClaims;
 	const previousPresentationHydration = ctx.presentationHydration;
@@ -24456,7 +24458,7 @@ function compileReturnJsxFunction(node, ctx, options) {
 	recordProfileComponent(ctx, node, name);
 	const beforeCss = ctx.cssInjections.length;
 	const scoping = applyStyleScopes(node, ctx);
-	node = scoping.node;
+	node = lowerParamJsxValues(scoping.node, ctx);
 	const cssHash = scoping.cssHash;
 	const cssEntries =
 		ctx.mode === 'server'
@@ -26928,6 +26930,28 @@ function rewriteModuleJsxValues(node, ctx) {
 	} finally {
 		ctx._valueDirectiveLowering = previous;
 		ctx.currentComponentLocals = previousLocals;
+	}
+}
+
+// A body compiler copies a function's parameters into the function it emits,
+// so JSX in a parameter default (`{ icon = <Icon /> }`) must be lowered first,
+// as it is for an arrow component. A default runs before the body, so it can
+// use neither the body's expression temps nor its directive helpers: a
+// directive there is reported as one in a module-level callback is.
+function lowerParamJsxValues(fn, ctx) {
+	if (!containsJsxNode(fn.params)) return fn;
+	const previousLowering = ctx._valueDirectiveLowering;
+	const previousLocals = ctx.currentComponentLocals;
+	const previousMapTemps = ctx.currentMapTemps;
+	ctx._valueDirectiveLowering = null;
+	ctx.currentComponentLocals = null;
+	ctx.currentMapTemps = null;
+	try {
+		return { ...fn, params: fn.params.map((param) => rewriteJsxValues(param, ctx)) };
+	} finally {
+		ctx._valueDirectiveLowering = previousLowering;
+		ctx.currentComponentLocals = previousLocals;
+		ctx.currentMapTemps = previousMapTemps;
 	}
 }
 
