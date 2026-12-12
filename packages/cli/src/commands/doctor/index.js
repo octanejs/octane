@@ -3,7 +3,17 @@ import { EXIT, usageError } from '../../kernel/errors.js';
 import { summarizeProject } from '../../kernel/project.js';
 import { fail, skip } from './check.js';
 import { CATEGORIES, CHECKS } from './registry.js';
-import { hasErrors, isRepairable, renderFindings, renderSummary, toJson } from './report.js';
+import { analyzeCode } from './code.js';
+import { loadRules } from './rules.js';
+import {
+	identify,
+	isRepairable,
+	renderCode,
+	renderFindings,
+	renderSummary,
+	setupFindings,
+	toJson,
+} from './report.js';
 
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
@@ -68,12 +78,57 @@ export default defineCommand({
 		renderFindings(ctx, findings);
 		renderSummary(ctx, findings);
 
+		// Setup filters select setup checks and leave the code alone.
+		const code = await checkCode(ctx, input.flags.only?.length > 0 || input.flags.category);
+		const report = {
+			...code,
+			findings: identify(project.root, [...setupFindings(findings), ...code.findings]),
+		};
+		renderCode(ctx, report);
+
 		return {
-			exitCode: hasErrors(findings) ? EXIT.DIAGNOSTIC : EXIT.OK,
-			json: toJson(findings, summarizeProject(project)),
+			exitCode: report.findings.some((finding) => finding.severity === 'error')
+				? EXIT.DIAGNOSTIC
+				: EXIT.OK,
+			json: toJson(findings, summarizeProject(project), report),
 		};
 	},
 });
+
+/**
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {boolean} filtered
+ * @returns {Promise<Omit<import('./report.js').CodeReport, 'findings'> & { findings: Omit<import('./report.js').ReportFinding, 'id'>[] }>}
+ */
+async function checkCode(ctx, filtered) {
+	if (filtered) {
+		return {
+			octaneVersion: null,
+			rulesSource: null,
+			findings: [],
+			skipped: [{ name: 'code', reason: 'setup checks only' }],
+			partial: [],
+			notes: [],
+		};
+	}
+	// A --fix may have rewritten the files the code analysis reads.
+	const project = ctx.refreshProject();
+	const rules = await loadRules(project.root);
+	if (rules.source === 'none') {
+		return {
+			octaneVersion: rules.version,
+			rulesSource: 'none',
+			findings: [],
+			skipped: [{ name: 'code', reason: 'octane has no compiler installed' }],
+			partial: [],
+			notes: ['Code was not checked: no octane compiler is installed in this project.'],
+		};
+	}
+	const spinner = ctx.ui.spinner('Checking code');
+	const analysis = await analyzeCode({ project, rules });
+	spinner.stop(`Checked ${project.tsrxFiles.length} .tsrx file(s) and the project's .tsx`);
+	return { octaneVersion: rules.version, rulesSource: rules.source, ...analysis };
+}
 
 /**
  * Repair what can be repaired, then re-run those checks so the report shows the

@@ -38,6 +38,8 @@ function usesNativeTypeScript(project) {
 /** @type {import('../check.js').Check} */
 const nativeTypeScriptCheck = {
 	id: 'ts.native-content-mapper',
+	docs: 'check-ts-native-content-mapper',
+	scoreCategory: 'Maintainability',
 	title: 'Native TypeScript content mapper',
 	category: 'typescript',
 	severity: 'error',
@@ -100,6 +102,8 @@ export const typescriptChecks = [
 	nativeTypeScriptCheck,
 	{
 		id: 'ts.jsx-import-source',
+		docs: 'check-ts-jsx-import-source',
+		scoreCategory: 'Bugs',
 		title: 'JSX import source',
 		category: 'typescript',
 		severity: 'error',
@@ -118,6 +122,8 @@ export const typescriptChecks = [
 	},
 	{
 		id: 'ts.tsrx-plugin',
+		docs: 'check-ts-tsrx-plugin',
+		scoreCategory: 'Maintainability',
 		title: 'TSRX language service',
 		category: 'typescript',
 		severity: 'error',
@@ -147,6 +153,8 @@ export const typescriptChecks = [
 	},
 	{
 		id: 'ts.module-resolution',
+		docs: 'check-ts-module-resolution',
+		scoreCategory: 'Maintainability',
 		title: 'Module resolution',
 		category: 'typescript',
 		severity: 'warning',
@@ -164,6 +172,8 @@ export const typescriptChecks = [
 	},
 	{
 		id: 'ts.typecheck-script',
+		docs: 'check-ts-typecheck-script',
+		scoreCategory: 'Maintainability',
 		title: 'Typecheck script',
 		category: 'typescript',
 		severity: 'warning',
@@ -203,6 +213,8 @@ export const typescriptChecks = [
 	},
 	{
 		id: 'ts.wildcard-tsrx-decl',
+		docs: 'check-ts-wildcard-tsrx-decl',
+		scoreCategory: 'Bugs',
 		title: 'No wildcard .tsrx declaration',
 		category: 'typescript',
 		severity: 'error',

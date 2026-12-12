@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { SYMBOLS } from '../../kernel/ui.js';
 import { CATEGORIES } from './registry.js';
 
@@ -131,14 +134,180 @@ export function renderSummary(ctx, findings) {
 	}
 }
 
+export const SCHEMA_VERSION = 1;
+
+/** Where each setup check is documented; the check's `docs` slug is the anchor. */
+const SETUP_DOCS_URL = 'https://octanejs.dev/docs/cli';
+
+/** Text output shows this many findings and points to `--json` for the rest. */
+export const TEXT_FINDING_LIMIT = 30;
+
+const SEVERITY_ORDER = { error: 0, warning: 1, advisory: 2, info: 3 };
+
+/**
+ * @typedef {Object} ReportFinding
+ * @property {string} id
+ * @property {'setup' | 'compiler' | 'strong-advisory' | 'deprecation'} source
+ * @property {string} code a diagnostic code, or the id of a setup check
+ * @property {string} category
+ * @property {'error' | 'warning' | 'advisory' | 'info'} severity
+ * @property {string | null} file project-relative; null for a setup finding
+ * @property {number | null} line 1-based
+ * @property {number | null} column 1-based
+ * @property {string} message
+ * @property {string} fix
+ * @property {string} docs
+ */
+
+/**
+ * The failed and warned setup checks, as findings, in the same shape as code
+ * findings. `checks` keeps reporting every check.
+ *
+ * @param {Finding[]} findings
+ * @returns {Omit<ReportFinding, 'id'>[]}
+ */
+export function setupFindings(findings) {
+	return findings.flatMap((finding) => {
+		const state = level(finding);
+		if (state === 'pass' || state === 'skip') return [];
+		const { check, result } = finding;
+		return [
+			{
+				source: /** @type {const} */ ('setup'),
+				code: check.id,
+				category: check.scoreCategory,
+				severity:
+					state === 'fail'
+						? /** @type {const} */ ('error')
+						: check.severity === 'info'
+							? /** @type {const} */ ('info')
+							: /** @type {const} */ ('warning'),
+				file: null,
+				line: null,
+				column: null,
+				message: result.message,
+				fix: (result.detail ?? []).join(' ') || result.message,
+				docs: `${SETUP_DOCS_URL}#${check.docs}`,
+			},
+		];
+	});
+}
+
+/**
+ * Sort findings by severity, file, line, column, then code, and give each an
+ * id that is a fingerprint of its code, file, trimmed source line, and
+ * occurrence among findings alike in those, so it survives line shifts.
+ *
+ * @param {string} root
+ * @param {Omit<ReportFinding, 'id'>[]} findings
+ * @returns {ReportFinding[]}
+ */
+export function identify(root, findings) {
+	/** @param {string | number | null} a @param {string | number | null} b */
+	const compare = (a, b) => (a === b ? 0 : (a ?? '') < (b ?? '') ? -1 : 1);
+	const sorted = [...findings].sort(
+		(a, b) =>
+			SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
+			compare(a.file, b.file) ||
+			compare(a.line, b.line) ||
+			compare(a.column, b.column) ||
+			compare(a.code, b.code),
+	);
+	/** @type {Map<string, string[]>} */
+	const lines = new Map();
+	/** @param {string | null} file @param {number | null} line */
+	const lineText = (file, line) => {
+		if (file === null || line === null) return '';
+		let text = lines.get(file);
+		if (text === undefined) {
+			try {
+				text = readFileSync(path.join(root, file), 'utf8').split('\n');
+			} catch {
+				text = [];
+			}
+			lines.set(file, text);
+		}
+		return (text[line - 1] ?? '').trim();
+	};
+	/** @type {Map<string, number>} */
+	const occurrences = new Map();
+	return sorted.map((finding) => {
+		const parts = [finding.code, finding.file ?? '', lineText(finding.file, finding.line)].join(
+			'\0',
+		);
+		const index = occurrences.get(parts) ?? 0;
+		occurrences.set(parts, index + 1);
+		const id = createHash('sha256').update(`${parts}\0${index}`).digest('hex').slice(0, 16);
+		return { id, ...finding };
+	});
+}
+
+/**
+ * @typedef {Object} CodeReport
+ * @property {string | null} octaneVersion
+ * @property {'package' | 'legacy' | 'none' | null} rulesSource null when code analysis did not run by choice
+ * @property {ReportFinding[]} findings setup and code findings together
+ * @property {{ name: string, reason: string }[]} skipped
+ * @property {string[]} partial
+ * @property {string[]} notes
+ */
+
+/**
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {CodeReport} report
+ */
+export function renderCode(ctx, report) {
+	const { colors } = ctx.ui;
+	const code = report.findings.filter((finding) => finding.source !== 'setup');
+	ctx.ui.log('');
+	ctx.ui.log(colors.bold('code'));
+	if (report.rulesSource !== null) {
+		ctx.ui.log(
+			`  ${colors.dim(`octane ${report.octaneVersion ?? 'unknown'} · rules: ${report.rulesSource}`)}`,
+		);
+	}
+	for (const note of report.notes) ctx.ui.log(`  ${colors.yellow(`${SYMBOLS.warn} ${note}`)}`);
+	for (const { name, reason } of report.skipped) {
+		ctx.ui.log(`  ${colors.dim(`${name} skipped: ${reason}`)}`);
+	}
+	if (report.partial.length > 0) {
+		ctx.ui.log(
+			`  ${colors.dim(`Checking stopped early in ${report.partial.join(', ')}; fixing its findings can reveal more.`)}`,
+		);
+	}
+
+	for (const finding of code.slice(0, TEXT_FINDING_LIMIT)) {
+		const mark =
+			finding.severity === 'error'
+				? colors.red(SYMBOLS.fail)
+				: finding.severity === 'warning'
+					? colors.yellow(SYMBOLS.warn)
+					: colors.dim(finding.severity);
+		ctx.ui.log(`  ${mark} ${finding.file}:${finding.line}:${finding.column}  ${finding.message}`);
+		ctx.ui.log(`      ${colors.dim(`${finding.code} · ${finding.severity} · ${finding.docs}`)}`);
+		ctx.ui.log(`      ${colors.dim(`fix: ${finding.fix}`)}`);
+	}
+	if (code.length > TEXT_FINDING_LIMIT) {
+		ctx.ui.log(
+			colors.dim(
+				`  Showing ${TEXT_FINDING_LIMIT} of ${code.length} findings. Run with --json for the rest.`,
+			),
+		);
+	}
+	if (code.length === 0 && report.rulesSource !== null && report.rulesSource !== 'none') {
+		ctx.ui.log(`  ${colors.green('No code findings.')}`);
+	}
+}
+
 /**
  * @param {Finding[]} findings
  * @param {Record<string, unknown>} project
+ * @param {CodeReport} code
  * @returns {Record<string, unknown>}
  */
-export function toJson(findings, project) {
+export function toJson(findings, project, code) {
 	return {
-		ok: !hasErrors(findings),
+		ok: !code.findings.some((finding) => finding.severity === 'error'),
 		summary: summarize(findings),
 		project,
 		checks: findings.map(({ check, result, fixed }) => ({
@@ -154,5 +323,11 @@ export function toJson(findings, project) {
 				? { fixed: { changed: fixed.changed, message: fixed.message, files: fixed.files ?? [] } }
 				: {}),
 		})),
+		schemaVersion: SCHEMA_VERSION,
+		octaneVersion: code.octaneVersion,
+		rulesSource: code.rulesSource,
+		findings: code.findings,
+		skipped: code.skipped,
+		partial: code.partial,
 	};
 }

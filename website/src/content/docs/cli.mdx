@@ -31,7 +31,7 @@ Every command takes the same global options: `--json`, `--cwd <dir>`, `--yes`,
 <h2 id="doctor">octane doctor</h2>
 
 Octane compiles ahead of time, so a misconfiguration usually degrades instead of
-erroring. `doctor` runs 20 checks over exactly the cases where that happens:
+erroring. `doctor` runs 21 checks over exactly the cases where that happens:
 
 ```bash
 octane doctor
@@ -99,6 +99,143 @@ Add `--dry-run` to see what it would do, `--yes` to skip the confirmation, and
 octane doctor --category typescript
 octane doctor --only deps.octane-duplicates --only ts.jsx-import-source
 ```
+
+<h3 id="checks">The setup checks</h3>
+
+Each check has an id, which `--only` takes, and an anchor that its finding links to.
+
+<h4 id="check-env-node-version">Node.js version</h4>
+
+`env.node-version`. Node is at the supported baseline, 22.22.2 or newer.
+
+<h4 id="check-env-package-manager">Package manager</h4>
+
+`env.package-manager`. A lockfile identifies the package manager.
+
+<h4 id="check-deps-octane-installed">Octane runtime</h4>
+
+`deps.octane-installed`. `octane` resolves from the project.
+
+<h4 id="check-deps-octane-duplicates">Single Octane runtime</h4>
+
+`deps.octane-duplicates`. Only one copy of `octane` is installed. Hook state and context are keyed per runtime instance.
+
+<h4 id="check-deps-vite-peer">Vite peer range</h4>
+
+`deps.vite-peer`. The installed Vite satisfies the peer range `octane` declares.
+
+<h4 id="check-deps-binding-peers">Binding peer ranges</h4>
+
+`deps.binding-peers`. Every installed `@octanejs/*` binding agrees with the installed `octane` version.
+
+<h4 id="check-deps-tsrx-toolchain">TSRX toolchain</h4>
+
+`deps.tsrx-toolchain`. `@tsrx/typescript-plugin` is installed once the project has `.tsrx` files.
+
+<h4 id="check-bundler-plugin-present">Octane bundler plugin</h4>
+
+`bundler.plugin-present`. Exactly one Octane plugin is registered in the bundler config.
+
+<h4 id="check-bundler-build-target">Build target</h4>
+
+`bundler.build-target`. The build targets `esnext`, which Octane output expects.
+
+<h4 id="check-config-loads">octane.config loads</h4>
+
+`config.loads`. `octane.config.ts` evaluates without throwing.
+
+<h4 id="check-config-routes-resolve">Route entries</h4>
+
+`config.routes-resolve`. Every route entry resolves to a real file, with no duplicate paths.
+
+<h4 id="check-config-adapter-installed">Deployment adapter</h4>
+
+`config.adapter-installed`. A configured deployment adapter is installed.
+
+<h4 id="check-source-jsx-pragma">JSX pragma on .tsx files</h4>
+
+`source.jsx-pragma`. `.tsx` files that import Octane declare `@jsxImportSource octane`.
+
+<h4 id="check-source-forward-ref">No forwardRef import</h4>
+
+`source.forward-ref`. `forwardRef` is not imported from `octane`; refs are plain props.
+
+<h4 id="check-source-react-node-type">Renderable type</h4>
+
+`source.react-node-type`. Renderables are typed `OctaneNode`, not `ReactNode`.
+
+<h4 id="check-ts-native-content-mapper">Native TypeScript content mapper</h4>
+
+`ts.native-content-mapper`. TypeScript 7.1 has `@tsrx/content-mapper` installed and a `contentMappers` entry for `.tsrx`.
+
+<h4 id="check-ts-jsx-import-source">JSX import source</h4>
+
+`ts.jsx-import-source`. `jsxImportSource` is `octane`.
+
+<h4 id="check-ts-tsrx-plugin">TSRX language service</h4>
+
+`ts.tsrx-plugin`. `@tsrx/typescript-plugin` is in `compilerOptions.plugins`.
+
+<h4 id="check-ts-module-resolution">Module resolution</h4>
+
+`ts.module-resolution`. `moduleResolution` is `bundler`.
+
+<h4 id="check-ts-typecheck-script">Typecheck script</h4>
+
+`ts.typecheck-script`. The typecheck script runs `tsrx-tsc`, not plain `tsc`.
+
+<h4 id="check-ts-wildcard-tsrx-decl">No wildcard .tsrx declaration</h4>
+
+`ts.wildcard-tsrx-decl`. No `declare module '*.tsrx'` silences `.tsrx` resolution.
+
+<h3 id="code-findings">Code findings</h3>
+
+Beyond the setup checks, a full run compiles the project's code with the
+project's own `octane` and reports what it finds, so the findings match the
+installed version. Every finding `octane analyze` reports with its default flags
+is reported here too, at the same position. On top of those, `doctor` reports:
+
+- **Strong advisories.** Modules that have not opted into Strong mode are
+  compiled once more as if they had, and the Strong checks that make sense
+  outside Strong mode (such as `OCTANE_STRONG_INDEX_KEY`) are reported as
+  `advisory` findings. Advisory findings never fail the run. Codes that only
+  make sense after opting in, such as `OCTANE_STRONG_COMPAT_IMPORT`, are not
+  reported for a module that has not opted in. In a module that has opted in,
+  Strong findings keep the compiler's severity.
+- **Deprecated APIs.** Any use of an API marked `@deprecated` in `octane` or an
+  `@octanejs/*` package, found through the project's TypeScript 5.9 or 6, is a
+  `warning` that names the replacement. The scan is listed in `skipped` when
+  TypeScript is missing, is version 7, or the project has no `tsconfig.json`.
+
+```bash
+octane doctor --json
+```
+
+The JSON keeps `ok`, `summary`, `project`, and `checks` as before (`summary`
+counts setup checks only) and adds:
+
+| Field           | Meaning                                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion` | `1`.                                                                                                                                                                                              |
+| `octaneVersion` | The `octane` version whose rules ran, or `null` when none was checked.                                                                                                                            |
+| `rulesSource`   | `package` (the installed `octane` supplied the rules), `legacy` (an older `octane`: build diagnostics only, from the CLI's snapshot), or `none` (no compiler installed, so code was not checked). |
+| `findings`      | Setup and code findings together, sorted by severity, file, line, column, then code.                                                                                                              |
+| `skipped`       | Scans or passes that could not run, each with a `name` and a `reason`.                                                                                                                            |
+| `partial`       | Modules whose checking stopped early, such as a file that does not parse. Fixing the finding can reveal more in the module.                                                                       |
+
+Each finding has `id`, `source` (`setup`, `compiler`, `strong-advisory`, or
+`deprecation`), `code`, `category` (`Security`, `Bugs`, `Performance`,
+`Accessibility`, or `Maintainability`), `severity` (`error`, `warning`,
+`advisory`, or `info`), `file`, `line`, `column` (both 1-based), `message`, `fix`,
+and `docs`. A setup finding's `code` is the check id and its position is `null`.
+The `id` is a fingerprint of the code, file, source line, and occurrence, so it
+survives lines being inserted above it. A finding whose fix is a compiler edit
+says that `octane analyze --fix` applies it.
+
+The exit code is 3 when any finding has `error` severity, setup or code. Text
+output shows the first 30 code findings and points to `--json` for the rest.
+`--only` and `--category` run setup checks and skip code analysis, and `--fix`
+repairs setup findings only.
 
 <h2 id="analyze">octane analyze</h2>
 
@@ -304,7 +441,7 @@ Exit codes are fixed:
 | `0`  | Success                                  |
 | `1`  | The command ran and failed               |
 | `2`  | Usage error: unknown flag, missing input |
-| `3`  | `doctor` found error-severity problems   |
+| `3`  | `doctor` found error-severity findings   |
 
 `octane info` prints the environment and project details worth pasting into a
 bug report.

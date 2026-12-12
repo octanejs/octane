@@ -38,7 +38,11 @@ const HEALTHY = {
 		"export default { plugins: [octane()], build: { target: 'esnext' } };\n",
 	'pnpm-lock.yaml': 'lockfileVersion: 9\n',
 	'src/App.tsrx': "export function App() @{ <div>{'hi' as string}</div> }\n",
-	...installed('octane', '0.1.17', { peerDependencies: { vite: '^8.0.16' } }),
+	// No `./compiler` export, so the project has no compiler to check code with.
+	...installed('octane', '0.1.17', {
+		exports: { '.': './index.js' },
+		peerDependencies: { vite: '^8.0.16' },
+	}),
 	...installed('vite', '8.1.5'),
 	...installed('@tsrx/typescript-plugin', '0.3.112'),
 };
@@ -182,6 +186,7 @@ describe('octane doctor', () => {
 		const { root } = fixture({
 			...HEALTHY,
 			...installed('octane', '0.1.17', {
+				exports: { '.': './index.js' },
 				peerDependencies: { vite: '>=8.0.0-beta.2 <8.0.0' },
 			}),
 			...installed('vite', version),
@@ -249,6 +254,24 @@ describe('octane doctor', () => {
 		).json();
 		expect(report.checks).toHaveLength(1);
 		expect(report.checks[0].id).toBe('env.node-version');
+	});
+});
+
+describe('octane doctor without a compiler', () => {
+	it('keeps the setup report and says code was not checked', async () => {
+		const { root } = fixture(HEALTHY);
+
+		const result = await runCli(['doctor', '--cwd', root, '--json']);
+		const report = result.json();
+
+		expect(report.summary.fail).toBe(0);
+		expect(report.checks).toHaveLength(21);
+		expect(report.rulesSource).toBe('none');
+		expect(report.octaneVersion).toBe('0.1.17');
+		expect(report.findings).toEqual([]);
+		expect(report.skipped).toEqual([{ name: 'code', reason: 'octane has no compiler installed' }]);
+		expect(result.exitCode).toBe(0);
+		expect((await runCli(['doctor', '--cwd', root])).stdout).toContain('Code was not checked');
 	});
 });
 
