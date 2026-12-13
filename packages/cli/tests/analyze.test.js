@@ -1246,7 +1246,7 @@ describe('octane analyze characterization', () => {
 			const result = await runCli(['analyze', '--cwd', root, ...args, '--json']);
 			report[name] = { exitCode: result.exitCode, stdout: result.stdout };
 		}
-		await expect(JSON.stringify(report, null, 2)).toMatchFileSnapshot(
+		await expect(`${JSON.stringify(report, null, 2)}\n`).toMatchFileSnapshot(
 			'./snapshots/analyze-characterization.json',
 		);
 	});
