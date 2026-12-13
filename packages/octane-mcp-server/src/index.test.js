@@ -355,6 +355,26 @@ describe('@octanejs/mcp-server helpers', () => {
 		}
 	});
 
+	it('serves the doctor skill, which names the changed-scope run and no rule', async () => {
+		const { client, close } = await connectUserServer();
+		try {
+			const { tools } = await client.listTools();
+			const skill = tools.find((tool) => tool.name === 'octane_skill');
+			expect(skill?.inputSchema.properties?.name?.enum).toContain('octane-doctor');
+			expect(skill?.description).toContain('octane-doctor');
+			const result = await client.callTool({
+				name: 'octane_skill',
+				arguments: { name: 'octane-doctor' },
+			});
+			const body = result.content[0].text;
+			expect(body).toContain('octane doctor --scope changed');
+			// Rules ship with the installed octane, so a skill that named them would go stale.
+			expect(body).not.toMatch(/OCTANE_[A-Z]/);
+		} finally {
+			await close();
+		}
+	});
+
 	it('keeps the Strong migration table in step with the recipe catalog', async () => {
 		// The skill's React-idiom table names each recipe by id so an agent can
 		// fetch it with octane_strong_explain. Every id it names must exist, and

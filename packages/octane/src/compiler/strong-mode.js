@@ -31,8 +31,8 @@ import {
 	layoutSnapshotEdits,
 	hookImportEditor,
 	readsLayout,
-	strongDocsUrl,
 } from './strong-fixes.js';
+import { strongDocsUrl } from './docs-url.js';
 
 export {
 	STRONG_EFFECT_DATA_FETCH,

@@ -28,6 +28,28 @@ import { compileToVolarMappings } from './volar.js';
 /** @typedef {import('typescript').Program} Program */
 /** @typedef {{ source: string, version: string, snapshot: import('typescript').IScriptSnapshot }} SourceRecord */
 
+/** @type {WeakMap<object, ClassicProjectInternals>} */
+const internals = new WeakMap();
+
+/**
+ * Internal, not public: the Program behind a classic text type project and the
+ * `.tsrx` virtual-code mapping, for scans that read the checker directly.
+ * @typedef {object} ClassicProjectInternals
+ * @property {(files: readonly string[]) => Program} program The Program, with each file a root.
+ * @property {(file: string) => import('@volar/language-core').SourceMap | null} sourceMap
+ *   Generated-TSX to authored-source mapping of a `.tsrx` file; null when it did not compile.
+ */
+
+/**
+ * @param {import('./typescript.js').TextTypeProject} project
+ * @returns {ClassicProjectInternals}
+ */
+export function classicProjectInternals(project) {
+	const found = internals.get(project);
+	if (found === undefined) throw new TypeError('Not a classic Octane text type project.');
+	return found;
+}
+
 /**
  * @param {typeof import('typescript')} ts
  * @returns {import('./text-types-shared.js').TextTypeHost}
@@ -425,5 +447,41 @@ export function createClassicTextTypeProject(ts, options) {
 	};
 
 	loadConfig();
-	return Object.freeze({ snapshot, invalidate, dispose });
+	const project = Object.freeze({ snapshot, invalidate, dispose });
+	internals.set(project, {
+		program(files) {
+			assertAlive();
+			for (const name of files) {
+				const file = normalize(name);
+				if (!loadConfig().fileNameSet.has(file) && !extraRoots.has(file)) {
+					extraRoots.add(file);
+					rootFileNames = null;
+					changed(file);
+				}
+			}
+			const program = ensureService().getProgram();
+			if (program === undefined) throw new Error('TypeScript did not create a Program.');
+			return program;
+		},
+		/**
+		 * Stand in this content for an existing file until the project is
+		 * disposed. Unlike `changed`, it keeps TypeScript's Program so the next one
+		 * reuses every file left alone: no file appears or disappears, which is
+		 * the case incremental reuse handles.
+		 */
+		override(name, source) {
+			assertAlive();
+			const file = normalize(name);
+			overrides.set(file, sourceRecord(source));
+			generation++;
+			virtualSources.delete(file);
+			language?.scripts.delete(file);
+			clearProofs();
+		},
+		sourceMap(name) {
+			const compilation = virtualSources.get(normalize(name))?.compilation;
+			return compilation ? new SourceMap(compilation.mappings) : null;
+		},
+	});
+	return project;
 }

@@ -84,6 +84,6 @@ Before handoff, reread the complete diff and try to reject it:
 6. Are accessibility, security, diagnostics, and maintainability at least as
    strong as before?
 
-Fix findings, rerun the relevant checks, and review the final diff again. Report
-validation, measured performance evidence, improvements made during self-review,
+Fix findings, rerun the relevant checks, and review the final diff again. Finish
+with the `octane-doctor` skill. Report validation, measured performance evidence, improvements made during self-review,
 and any residual risk. Never hide an unverified path behind “all tests pass.”

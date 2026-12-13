@@ -994,6 +994,8 @@ Effect setup calls a state updater or a signal handle's `.set()` synchronously. 
 
 **Replacement.** Move the update into the event handler that causes the change, or into the reducer or transition that handler starts, and start any delay there. Derive the value during render, or use `useLinkedState` when state follows another value. Compute a signal from other values with `derived$`, or load it with `query$`. When the effect copies a measurement of the committed DOM into state, render from `useLayoutSnapshot` instead, or from `useTrackedLayoutSnapshot` to measure only when its inputs change. Interval and external subscription callbacks remain event-driven.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-ref-state-update">
 	<code>OCTANE_STRONG_REF_STATE_UPDATE</code>
 </h4>
@@ -1001,6 +1003,8 @@ Effect setup calls a state updater or a signal handle's `.set()` synchronously. 
 A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks it defers, such as `startTransition`, `queueMicrotask`, `setTimeout` with any delay, `requestAnimationFrame`, and `requestIdleCallback`, count too. A component's `ref` prop is not checked, because the component decides when to call it.
 
 **Replacement.** Pass a ref object to keep the element, and read it from effects and event handlers. When the callback copies a measurement of the element into state, render from `useLayoutSnapshot` instead. Observer, listener, and interval callbacks the ref attaches remain event-driven.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-effect-data-fetch">
 	<code>OCTANE_STRONG_EFFECT_DATA_FETCH</code>
@@ -1010,6 +1014,8 @@ A state update runs after an `await`, or in a `.then`, `.catch`, or `.finally` c
 
 **Replacement.** Read asynchronous render data with `use()` or a query binding. For external synchronization, abort an `AbortController` whose `signal` is passed to the request, or set a flag declared in the effect from its cleanup and check it before the update.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-effect-hidden-dependency">
 	<code>OCTANE_STRONG_EFFECT_HIDDEN_DEPENDENCY</code>
 </h4>
@@ -1017,6 +1023,8 @@ A state update runs after an `await`, or in a `.then`, `.catch`, or `.finally` c
 Synchronous effect setup reads a reassigned module `let` or `var`. It is not an inferred dependency, so the effect does not re-run when it changes, and every instance shares it. Calling a state getter and reading or writing a ref's `current` in an effect stay legal; neither is a dependency.
 
 **Replacement.** Keep the value in state, a prop, or context and read its snapshot, or move the non-reactive read into a `useEffectEvent` callback. Octane never double-invokes effects, so `didInit` guards are unnecessary.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-effect-resource-leak">
 	<code>OCTANE_STRONG_EFFECT_RESOURCE_LEAK</code>
@@ -1026,6 +1034,8 @@ Effect setup acquires a platform listener, timer, observer, connection, or geolo
 
 **Replacement.** Release it in the returned cleanup. Acquire resources for a snapshot in a separate effect.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-layout-snapshot-async">
 	<code>OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC</code>
 </h4>
@@ -1033,6 +1043,8 @@ Effect setup acquires a platform listener, timer, observer, connection, or geolo
 A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every measurement, so the snapshot never converges.
 
 **Replacement.** Return the measurement synchronously, and read asynchronous render data with `use()` or a query binding.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-layout-snapshot-write">
 	<code>OCTANE_STRONG_LAYOUT_SNAPSHOT_WRITE</code>
@@ -1042,6 +1054,8 @@ A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement writes to an ele
 
 **Replacement.** Return the measurement only. Render the value from the snapshot, or move the write to `useLayoutEffect`.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-forced-layout">
 	<code>OCTANE_STRONG_FORCED_LAYOUT</code>
 </h4>
@@ -1049,6 +1063,8 @@ A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement writes to an ele
 **Hint.** A function writes to an element the template renders (its style, class, attributes, children, or scroll offset) and then reads its layout, such as `offsetHeight` or `getBoundingClientRect()`, before the browser has laid out. The read makes the browser lay out synchronously. In a loop that does both, every pass lays out again. A read whose value is dropped, such as `void element.offsetHeight`, is a deliberate flush and is not reported.
 
 **Replacement.** Read first, then write. In a loop, read every value in one pass and write in a second. Leave the read where it is when the value depends on the write.
+
+**Category.** Performance. **Doctor.** advisory.
 
 <h4 id="octane-strong-effect-chain">
 	<code>OCTANE_STRONG_EFFECT_CHAIN</code>
@@ -1058,6 +1074,8 @@ An effect reads state written by another effect's own execution or promise conti
 
 **Replacement.** Derive the value during render, use `useLinkedState`, or combine the external synchronization in one effect. External subscription and timer callbacks remain event-driven updates.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-unlinked-prop-state">
 	<code>OCTANE_STRONG_UNLINKED_PROP_STATE</code>
 </h4>
@@ -1065,6 +1083,8 @@ An effect reads state written by another effect's own execution or promise conti
 An eager `useState` initializer or two-argument `useReducer` initial state is derived from component props.
 
 **Replacement.** Use `useLinkedState(source, reconcile)` for state that follows a source. Use `useState(() => initialValue)` or an explicit third `useReducer` initializer for a deliberate initial capture.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-explicit-dependencies">
 	<code>OCTANE_STRONG_EXPLICIT_DEPENDENCIES</code>
@@ -1074,6 +1094,8 @@ An effect, imperative handle, or tracked layout snapshot dependency argument dif
 
 **Replacement.** Omit the dependency argument so the compiler infers inputs, or include every captured reactive value in an explicit `useMemo` dependency list.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-react-hook-order">
 	<code>OCTANE_STRONG_REACT_HOOK_ORDER</code>
 </h4>
@@ -1081,6 +1103,8 @@ An effect, imperative handle, or tracked layout snapshot dependency argument dif
 In React mode (a `/** @jsxImportSource react */` module, a React renderer target, or a React-rendered component such as a `ReactCompat` island), an order-sensitive React hook or custom hook is called conditionally, in a loop, or after an early return or throw. Native Octane components are unaffected because Octane keys hooks by call-site slot.
 
 **Replacement.** Move the hook call to the top level of the React component or custom hook, above any early return, or use `use()` for conditional reads.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-untracked-effect">
 	<code>OCTANE_STRONG_UNTRACKED_EFFECT</code>
@@ -1090,6 +1114,8 @@ An effect, imperative handle, or tracked layout snapshot receives `null` depende
 
 **Replacement.** Omit the argument so the compiler tracks reactive inputs. Declare and finish assigning what the hook reads before calling it, or keep a changing value in state or a ref.
 
+**Category.** Performance. **Doctor.** advisory.
+
 <h4 id="octane-strong-effect-event-dependency">
 	<code>OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY</code>
 </h4>
@@ -1098,6 +1124,8 @@ A statically known Effect Event is listed in an explicit hook dependency array.
 
 **Replacement.** Remove it. Effect Events are non-reactive, so they never belong in dependencies.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-automatic-memo-unsupported">
 	<code>OCTANE_STRONG_AUTOMATIC_MEMO_UNSUPPORTED</code>
 </h4>
@@ -1105,6 +1133,8 @@ A statically known Effect Event is listed in an explicit hook dependency array.
 A module compiled through the `manualSlots` integration option has a declaration Strong compilation would cache. That option cannot allocate the extra hook slots the cache needs.
 
 **Replacement.** Compile the module through the normal Octane integration, or keep it in compatibility mode.
+
+**Category.** Performance. **Doctor.** advisory.
 
 <h3 id="diagnostics-state">State values, updaters, and subscriptions</h3>
 
@@ -1116,6 +1146,8 @@ A `useState`, `useLinkedState`, or signal `.set()` updater, a `useReducer` reduc
 
 **Replacement.** Do the side effect or nondeterministic read in the event handler, effect, or Action, and pass its result in: `const now = Date.now(); setValue((current) => current + now)`.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-snapshot-mutation">
 	<code>OCTANE_STRONG_SNAPSHOT_MUTATION</code>
 </h4>
@@ -1123,6 +1155,8 @@ A `useState`, `useLinkedState`, or signal `.set()` updater, a `useReducer` reduc
 A state value is mutated outside render: in an event handler, effect, cleanup, deferred callback, or an updater or reducer's own state argument. Covers assignments, updates, `delete`, destructuring targets, `Object.assign` and `Reflect.set`-style targets, array mutators on state initialized with an array literal, and `Map`/`Set` mutators on state created with `new Map()` or `new Set()`.
 
 **Replacement.** Pass a new value, for example `setItems([...items, item])` or `setItems((current) => [...current, item])`. Keep mutable objects in `useRef`, or create one with `useLazyRef`.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-stale-state-update">
 	<code>OCTANE_STRONG_STALE_STATE_UPDATE</code>
@@ -1132,6 +1166,8 @@ After an `await`, or in a timer or promise callback, a setter or dispatch argume
 
 **Replacement.** Use the updater form, `setValue((current) => current + 1)`, compute from the state a reducer receives, or read the latest value with the state getter (the third tuple member).
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-read-after-set">
 	<code>OCTANE_STRONG_READ_AFTER_SET</code>
 </h4>
@@ -1139,6 +1175,8 @@ After an `await`, or in a timer or promise callback, a setter or dispatch argume
 **Hint.** A function calls a state setter or reducer dispatch as a statement, then reads that state later in the same block or a nested one, for example `setDraft(""); if (draft) send(draft)` or `setCount(count + 1); log(count)`. The read sees the render snapshot, not the value just set. Reads in the setter argument, in updater functions, in nested functions, through the state getter, through a parameter or local alias, and in a sibling branch are not reported.
 
 **Replacement.** Compute the next value once and use it for both: `const next = count + 1; setCount(next); log(next)`. When the old value is what you mean, name it first: `const previous = count; setCount(0); log(previous)`.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-read-only-state">
 	<code>OCTANE_STRONG_READ_ONLY_STATE</code>
@@ -1148,6 +1186,8 @@ A declaration takes the value from a `useState` call and discards its setter, fo
 
 **Replacement.** Derive render values from their inputs. Use `useInitialValue(value)` for a deliberate initial render snapshot. Pass a factory to initialize lazily. Use `useRef(value)` or `useLazyRef(() => createValue())` for mutable values kept for events or effects.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-write-only-state">
 	<code>OCTANE_STRONG_WRITE_ONLY_STATE</code>
 </h4>
@@ -1155,6 +1195,8 @@ A declaration takes the value from a `useState` call and discards its setter, fo
 A state tuple whose value is elided, unused, or read only to compute its own next value, whose getter is absent or unused, and whose setter is used. This is the force-update pattern, including `useReducer((x) => x + 1, 0)` and `useState(0)[1]`.
 
 **Replacement.** Subscribe with `useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)` and render its snapshot, or remove the unused state.
+
+**Category.** Maintainability. **Doctor.** advisory.
 
 <h4 id="octane-strong-derived-write">
 	<code>OCTANE_STRONG_DERIVED_WRITE</code>
@@ -1164,6 +1206,8 @@ A `derived$` computation writes to a signal (`.set()`), calls a component state 
 
 **Replacement.** Return the derived value without writing to signals, state, or the DOM. Perform writes from an `action$`, event handler, or effect instead.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-local-reassignment">
 	<code>OCTANE_STRONG_LOCAL_REASSIGNMENT</code>
 </h4>
@@ -1172,6 +1216,8 @@ A `let` or `var` declared in a component or hook body is assigned or updated (`=
 
 **Replacement.** Keep values read during render in `useState` or `useSignal$`, and values read only by events and effects in `useRef`.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-uncached-store-snapshot">
 	<code>OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT</code>
 </h4>
@@ -1179,6 +1225,8 @@ A `let` or `var` declared in a component or hook body is assigned or updated (`=
 Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` provably allocates: an object or array literal, `.map()`, `.filter()`, or another array copy, `Object.keys()`-style results, a standard constructor, or a same-module function or local constant that does so.
 
 **Replacement.** Return a value the store keeps, such as its current state object, or read each field with its own `useSyncExternalStore` call.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h3 id="diagnostics-render">Render snapshots and determinism</h3>
 
@@ -1190,6 +1238,8 @@ A `useState`, `useReducer`, or `useLinkedState` updater, or a signal handle's `.
 
 **Replacement.** Update state or write the signal in an event handler. Use `useLinkedState` when state needs to reset or change with another value, and `derived$` for a value computed from other signals or props.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-state-getter-call">
 	<code>OCTANE_STRONG_RENDER_STATE_GETTER_CALL</code>
 </h4>
@@ -1197,6 +1247,8 @@ A `useState`, `useReducer`, or `useLinkedState` updater, or a signal handle's `.
 A known third-tuple state getter is called during render. It can return scheduled state that differs from the render snapshot.
 
 **Replacement.** Render from the first tuple member. Call the getter in an event, effect, or deferred callback for the latest scheduled state.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-ref-read">
 	<code>OCTANE_STRONG_RENDER_REF_READ</code>
@@ -1206,6 +1258,8 @@ A `useRef` or `useLazyRef` object's `current` is read during render, including R
 
 **Replacement.** Read the ref in an event or effect, or render from state or `useLinkedState`. Create a value once with `useLazyRef(() => value)`, and render from a DOM measurement with `useLayoutSnapshot`. Pass the ref itself to a `ref` prop as usual.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-ref-write">
 	<code>OCTANE_STRONG_RENDER_REF_WRITE</code>
 </h4>
@@ -1213,6 +1267,8 @@ A `useRef` or `useLazyRef` object's `current` is read during render, including R
 A `useRef` object's `current` is assigned during render, including React's lazy initialization `ref.current = create()` and `ref.current ??= create()`, and the latest-value pattern `latest.current = value`.
 
 **Replacement.** Create a value once with `useLazyRef(() => create())`. Read the latest props or state from an effect with `useEffectEvent`. Otherwise move the write to an event or effect, or express the value as state. `octane analyze --fix` rewrites the lazy initialization idiom.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-module-state-read">
 	<code>OCTANE_STRONG_RENDER_MODULE_STATE_READ</code>
@@ -1222,6 +1278,8 @@ A reassigned module-scope `let` or `var` is read during render. It can change wi
 
 **Replacement.** Move the changing value into state or context, or pass an immutable snapshot as a prop.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-module-state-write">
 	<code>OCTANE_STRONG_RENDER_MODULE_STATE_WRITE</code>
 </h4>
@@ -1229,6 +1287,8 @@ A reassigned module-scope `let` or `var` is read during render. It can change wi
 A module-level variable is assigned or mutated during render (including property writes, deletions, and known array, `Map`, or `Set` mutators), even when the component never reads it back.
 
 **Replacement.** Keep per-instance data in component state or a ref, or perform module-level updates from an event handler or effect.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-ambient-read">
 	<code>OCTANE_STRONG_RENDER_AMBIENT_READ</code>
@@ -1238,6 +1298,8 @@ Unshadowed `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, 
 
 **Replacement.** Subscribe with `useSyncExternalStore` and a server snapshot for live browser state. Read a one-time value in an effect or a lazy `useState` initializer; lazy initializers also run during server rendering, so guard browser APIs there and keep server and client output the same.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-snapshot-mutation">
 	<code>OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION</code>
 </h4>
@@ -1245,6 +1307,8 @@ Unshadowed `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, 
 A provable state snapshot is mutated during render.
 
 **Replacement.** Derive a local copy, or pass a new value to the state updater from an event.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-prop-mutation">
 	<code>OCTANE_STRONG_RENDER_PROP_MUTATION</code>
@@ -1254,6 +1318,8 @@ A component prop is mutated during render, directly, through destructuring or a 
 
 **Replacement.** Derive a fresh local copy such as `{ ...item, name: next }` or `[...items]`, or request the change through a callback prop.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-retained-row-mutation">
 	<code>OCTANE_STRONG_RETAINED_ROW_MUTATION</code>
 </h4>
@@ -1261,6 +1327,8 @@ A component prop is mutated during render, directly, through destructuring or a 
 A retained keyed `@for` row mutates a binding declared outside that row. A retained row does not re-run when its item is unchanged.
 
 **Replacement.** Build mutable data before the `@for`, or derive each row only from its item. Fresh setup-local and row-local scratch data remain valid.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-impure-call">
 	<code>OCTANE_STRONG_RENDER_IMPURE_CALL</code>
@@ -1270,6 +1338,8 @@ Unshadowed `Date.now()`, `Math.random()`, `performance.now()`, `Date()`, `new Da
 
 **Replacement.** Read time or randomness in an event handler or effect and store the result in state, or pass it in as a prop. Use `useId()` for element IDs. Give each list item a stable ID from its data, such as `item.id`.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-locale-format">
 	<code>OCTANE_STRONG_RENDER_LOCALE_FORMAT</code>
 </h4>
@@ -1277,6 +1347,8 @@ Unshadowed `Date.now()`, `Math.random()`, `performance.now()`, `Date()`, `new Da
 During render, `toLocaleString()`, `toLocaleDateString()`, or `toLocaleTimeString()` on a provable `Date` without both a locale and a visible `timeZone` option; `toString()` or `toTimeString()` on a provable `Date`; an `Intl` service constructed without a locale (a `DateTimeFormat` also needs a `timeZone`); or a call on a module-level formatter created that way.
 
 **Replacement.** Pass an explicit locale and time zone, for example `toLocaleString('en-US', { timeZone: 'UTC' })` or `new Intl.DateTimeFormat(locale, { timeZone })`. Otherwise format in an event or effect and render the stored text.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-render-side-effect">
 	<code>OCTANE_STRONG_RENDER_SIDE_EFFECT</code>
@@ -1286,6 +1358,8 @@ Unshadowed `setTimeout()`, `setInterval()`, `queueMicrotask()`, `requestAnimatio
 
 **Replacement.** Schedule the work from an event handler, or from an effect that cancels it in cleanup. Defining a callback that schedules later stays valid; calling it during render does not.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-render-effect-event-call">
 	<code>OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL</code>
 </h4>
@@ -1293,6 +1367,8 @@ Unshadowed `setTimeout()`, `setInterval()`, `queueMicrotask()`, `requestAnimatio
 A statically known `useEffectEvent` result is called during render.
 
 **Replacement.** Call it from an effect, or from a later event or subscription callback.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h3 id="diagnostics-templates">Lists, templates, and compatibility APIs</h3>
 
@@ -1304,6 +1380,8 @@ In `.tsrx`, a `.map()` callback returns JSX, including known local callback alia
 
 **Replacement.** Use `@for` with a stable item key. Data-only mapping remains valid.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-logical-jsx">
 	<code>OCTANE_STRONG_LOGICAL_JSX</code>
 </h4>
@@ -1311,6 +1389,8 @@ In `.tsrx`, a `.map()` callback returns JSX, including known local callback alia
 In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.
 
 **Replacement.** Use `@if (cond) { <X /> }`. Falsy numbers such as `0` or `NaN` render nothing under `@if` instead of `"0"` or `"NaN"`. `octane analyze --fix` applies this rewrite when no comments sit between the tokens and the rewrite keeps behavior. It leaves JSX that contains a component with children or a hook call, and `&&` directly inside a component: in an `@if` arm a component receives a render block as `children` instead of a value, and the state of a hook ends when the arm hides.
+
+**Category.** Maintainability. **Doctor.** advisory.
 
 <h4 id="octane-strong-index-key">
 	<code>OCTANE_STRONG_INDEX_KEY</code>
@@ -1320,6 +1400,8 @@ An `@for` key uses the loop position as its identity, including arithmetic or te
 
 **Replacement.** Use an item ID that survives insertion, removal, and reordering. Looking up an item ID, such as `items[index].id`, remains valid.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-single-item-for">
 	<code>OCTANE_STRONG_SINGLE_ITEM_FOR</code>
 </h4>
@@ -1327,6 +1409,8 @@ An `@for` key uses the loop position as its identity, including arithmetic or te
 An `@for` iterates a one-item array literal, such as `@for (const item of [value]; key item)`, or a `const` holding one that nothing but `@for` headers reads. A one-row loop is a workaround for a keyed remount or a local binding.
 
 **Replacement.** To remount a subtree when a value changes, wrap it in `<Fragment key={value}>…</Fragment>` or put `key` on its only element or component. To render one value, render it directly. Literals with two or more items and spreads stay valid.
+
+**Category.** Maintainability. **Doctor.** advisory.
 
 <h4 id="octane-strong-for-static-id">
 	<code>OCTANE_STRONG_FOR_STATIC_ID</code>
@@ -1336,6 +1420,8 @@ A DOM element that every row of an `@for` renders has a static `id`: a string li
 
 **Replacement.** Call `useId()` in the row, which gives each row its own ID, or derive the ID from the row's key. The check skips `@if`, `@switch`, `@pending`, and `@catch` arms and a row that can end early, because a single row may be the only one to render them. A static ID there is still a duplicate once two rows render it.
 
+**Category.** Accessibility. **Doctor.** advisory.
+
 <h4 id="octane-strong-hook-locality">
 	<code>OCTANE_STRONG_HOOK_LOCALITY</code>
 </h4>
@@ -1343,6 +1429,8 @@ A DOM element that every row of an `@for` renders has a static `id`: a string li
 In `.tsrx`, a built-in hook value, or an effect that depends on it, is declared outside the sole nested `@{…}` block that uses it.
 
 **Replacement.** Move the hook into that block, before the JSX or local effect that uses its value. Hooks used only by conditional, keyed, switch, or try arms may stay in the parent scope to keep that lifetime.
+
+**Category.** Maintainability. **Doctor.** advisory.
 
 <h4 id="octane-strong-event-handler-locality">
 	<code>OCTANE_STRONG_EVENT_HANDLER_LOCALITY</code>
@@ -1352,6 +1440,8 @@ In `.tsrx`, a named native event handler is declared outside the sole deeper nes
 
 **Replacement.** Move the handler into that block, before the JSX that uses it, or inline it.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-directive-placement">
 	<code>OCTANE_STRONG_DIRECTIVE_PLACEMENT</code>
 </h4>
@@ -1359,6 +1449,8 @@ In `.tsrx`, a named native event handler is declared outside the sole deeper nes
 `"use strong"` appears somewhere other than the module's directive prologue, such as inside a function or after an import. It applies to a whole module, so the misplaced directive enables nothing.
 
 **Replacement.** Move `"use strong"` to the top of the file, before imports or other code.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h4 id="octane-strong-tsx-module">
 	<code>OCTANE_STRONG_TSX_MODULE</code>
@@ -1368,6 +1460,8 @@ A `.tsx` or `.jsx` module is Strong, through its own `"use strong"` directive or
 
 **Replacement.** Rename the module to `.tsrx` and write its markup as template JSX, with `@if`, `@for`, `@switch`, and `@try` blocks for control flow. A module without JSX can be `.ts` or `.js`; `root.render(App, props)` renders an entry point without JSX.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-suppression-prop">
 	<code>OCTANE_STRONG_SUPPRESSION_PROP</code>
 </h4>
@@ -1375,6 +1469,8 @@ A `.tsx` or `.jsx` module is Strong, through its own `"use strong"` directive or
 A DOM intrinsic uses `suppressHydrationWarning` or `suppressNativeChangeWarning`, including statically visible object spreads.
 
 **Replacement.** Fix the mismatch or use the intended native event. Component props with these names are unaffected.
+
+**Category.** Maintainability. **Doctor.** opt-in-only.
 
 <h4 id="octane-native-text-onchange">
 	<code>OCTANE_NATIVE_TEXT_ONCHANGE</code>
@@ -1384,6 +1480,8 @@ A native text `onChange` handler, which fires on blur rather than per edit. The 
 
 **Replacement.** Use `onInput` for per-edit changes. Native checkbox, radio, and select `onChange` semantics stay valid.
 
+**Category.** Maintainability. **Doctor.** opt-in-only.
+
 <h4 id="octane-strong-compat-import">
 	<code>OCTANE_STRONG_COMPAT_IMPORT</code>
 </h4>
@@ -1391,6 +1489,8 @@ A native text `onChange` handler, which fires on blur rather than per edit. The 
 Imports or known namespace accesses for `unstable_batchedUpdates` or `StrictMode` from `octane`.
 
 **Replacement.** Use normal Octane scheduling and component semantics.
+
+**Category.** Maintainability. **Doctor.** opt-in-only.
 
 <h4 id="octane-strong-flush-sync">
 	<code>OCTANE_STRONG_FLUSH_SYNC</code>
@@ -1400,6 +1500,8 @@ A `flushSync` call that runs during render, including in render callbacks, updat
 
 **Replacement.** Call `flushSync` from the event handler that causes the update, or from an interval, external subscription, or pending promise callback, when later code in the same task must observe the commit. The updates inside its callback follow the rules of the code that calls it.
 
+**Category.** Performance. **Doctor.** advisory.
+
 <h4 id="octane-strong-element-api">
 	<code>OCTANE_STRONG_ELEMENT_API</code>
 </h4>
@@ -1407,6 +1509,8 @@ A `flushSync` call that runs during render, including in render callbacks, updat
 Imports or known namespace accesses for `createElement`, `cloneElement`, `isValidElement`, `Children`, or `descriptorChildren` from `octane`, or for `jsx`, `jsxs`, `jsxDEV`, or `Fragment` from an Octane JSX runtime entry. The module creates or inspects element descriptors, which render through the generic descriptor renderer instead of compiled templates.
 
 **Replacement.** Write template JSX, pass the component itself (`icon={Plus}`), or pass a `() => @{ … }` render function. Type-only imports such as `ElementDescriptor` stay valid.
+
+**Category.** Maintainability. **Doctor.** advisory.
 
 <h4 id="octane-strong-wrong-renderer-hook">
 	<code>OCTANE_STRONG_WRONG_RENDERER_HOOK</code>
@@ -1416,6 +1520,8 @@ A hook imported from `react` or `react-dom` (including aliased, destructured, or
 
 **Replacement.** Import hooks from `octane` in Octane templates and hooks, and from `react` or `react-dom` in React-rendered components.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-nested-component">
 	<code>OCTANE_STRONG_NESTED_COMPONENT</code>
 </h4>
@@ -1424,6 +1530,8 @@ A component function (or `memo`/`lazy` wrapper) is defined during render and ren
 
 **Replacement.** Move the component declaration to module scope and pass changing values as props.
 
+**Category.** Performance. **Doctor.** advisory.
+
 <h4 id="octane-strong-try-jsx">
 	<code>OCTANE_STRONG_TRY_JSX</code>
 </h4>
@@ -1431,6 +1539,8 @@ A component function (or `memo`/`lazy` wrapper) is defined during render and ren
 JSX is constructed directly inside a JavaScript `try`/`catch` block during render. A JS `try`/`catch` cannot catch errors thrown while rendering child components. Ordinary non-JSX `try`/`catch`, `try`/`finally`, and native `@try`/`@catch` template boundaries remain valid.
 
 **Replacement.** Catch child render errors with a `@try`/`@catch` template boundary or `<ErrorBoundary>`, and keep JS `try`/`catch` around non-JSX work.
+
+**Category.** Bugs. **Doctor.** advisory.
 
 <h3 id="diagnostics-dom">DOM ownership and trusted HTML</h3>
 
@@ -1442,6 +1552,8 @@ A write through a ref to what the template owns on its element: its children, it
 
 **Replacement.** Render the value from state or props in the template.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-raw-html-write">
 	<code>OCTANE_STRONG_RAW_HTML_WRITE</code>
 </h4>
@@ -1449,6 +1561,8 @@ A write through a ref to what the template owns on its element: its children, it
 `innerHTML`, `outerHTML`, `insertAdjacentHTML()`, or `setHTMLUnsafe()` on an element Octane renders. A direct empty-string `innerHTML` assignment is allowed on a self-closing HTML element with one local object ref and no JSX spread, children, raw HTML, or custom-element props, when only such elements, never a fragment, component, or directive, sit between it and the component root.
 
 **Replacement.** Use `dangerouslySetInnerHTML={trustHTML(html)}` for trusted or already sanitized HTML.
+
+**Category.** Security. **Doctor.** advisory.
 
 <h4 id="octane-strong-own-markup-query">
 	<code>OCTANE_STRONG_OWN_MARKUP_QUERY</code>
@@ -1458,6 +1572,8 @@ A write through a ref to what the template owns on its element: its children, it
 
 **Replacement.** Attach a ref to the element and use `ref.current` in the event or effect.
 
+**Category.** Maintainability. **Doctor.** advisory.
+
 <h4 id="octane-strong-deferred-current-target">
 	<code>OCTANE_STRONG_DEFERRED_CURRENT_TARGET</code>
 </h4>
@@ -1466,6 +1582,8 @@ An event handler on a rendered element reads its event's `currentTarget` after i
 
 **Replacement.** Capture the element with `const element = event.currentTarget` at the top of the handler and use `element` afterwards.
 
+**Category.** Bugs. **Doctor.** advisory.
+
 <h4 id="octane-strong-untrusted-html">
 	<code>OCTANE_STRONG_UNTRUSTED_HTML</code>
 </h4>
@@ -1473,6 +1591,8 @@ An event handler on a rendered element reads its event's `currentTarget` after i
 A visibly raw value is passed to a Strong DOM intrinsic's `dangerouslySetInnerHTML`.
 
 **Replacement.** Pass `trustHTML(html)` after applying the application's sanitization policy. `trustHTML` marks trust and does not sanitize.
+
+**Category.** Security. **Doctor.** advisory.
 
 <h3 id="diagnostics-coverage">Coverage</h3>
 
@@ -1484,6 +1604,8 @@ A visibly raw value is passed to a Strong DOM intrinsic's `dangerouslySetInnerHT
 
 **Replacement.** Add `"use strong"` before its imports, or enable `compiler.strong`, and fix what Strong then reports.
 
+**Category.** Maintainability. **Doctor.** opt-in-only.
+
 <h4 id="octane-strong-coverage-stale">
 	<code>OCTANE_STRONG_COVERAGE_STALE</code>
 </h4>
@@ -1492,6 +1614,8 @@ A module listed in `octane-strong-baseline.json` is now Strong, no longer exists
 
 **Replacement.** Run `octane analyze --strong-baseline update`.
 
+**Category.** Maintainability. **Doctor.** opt-in-only.
+
 <h4 id="octane-strong-dependency">
 	<code>OCTANE_STRONG_DEPENDENCY</code>
 </h4>
@@ -1499,6 +1623,8 @@ A module listed in `octane-strong-baseline.json` is now Strong, no longer exists
 With `compiler.strongDependencies.require`, an application import reaches a module in another Octane package that compiles without Strong mode, directly, through re-exports, or behind that package's own Strong modules, or it reaches an `octane/react` (ReactCompat) boundary. The build fails at the import, and `octane analyze` reports the same error.
 
 **Replacement.** Make the package Strong and declare it with `"octane": { "strong": true }` or a list of its Strong paths in its package.json, or name the package (or `"octane/react"`) in `compiler.strongDependencies.allow`.
+
+**Category.** Maintainability. **Doctor.** opt-in-only.
 
 <h3 id="diagnostics-data">Data contracts (the octane/data check, not Strong mode)</h3>
 
@@ -1510,6 +1636,8 @@ A call to `entity`, `read`, `view`, `write`, or `feed` from `octane/data` is not
 
 **Replacement.** Declare each contract as `export const setRead = write({ name: 'books.setRead', … })` in a `*.data.ts` module. Instead of building contracts in a function, declare one contract whose `input` carries the value.
 
+**Category.** Bugs.
+
 <h4 id="octane-data-contract-module">
 	<code>OCTANE_DATA_CONTRACT_MODULE</code>
 </h4>
@@ -1517,6 +1645,8 @@ A call to `entity`, `read`, `view`, `write`, or `feed` from `octane/data` is not
 A contract is declared in a module whose file name does not end in `.data.ts` or `.data.js`, or a contract module has a top-level statement other than an import, a type, or a `const` declaration or export, or imports values from `octane/server` or `octane/data/server`. The browser and the server both import a contract module, so it must stay inert.
 
 **Replacement.** Move the contracts into a `*.data.ts` module, and move statements that run for effect, and server imports, into a module that imports the contracts.
+
+**Category.** Bugs.
 
 <h4 id="octane-data-contract-argument">
 	<code>OCTANE_DATA_CONTRACT_ARGUMENT</code>
@@ -1526,6 +1656,8 @@ A contract site, such as `store.write`, `store.read`, `useForm`, `handle`, `page
 
 **Replacement.** Name one contract binding at the site, such as `store.write(setRead, input)`, and pass the varying value in its input. A handler for several contracts may loop over an inline array of them: `[books, unread].map((list) => handle(list, …))`.
 
+**Category.** Bugs.
+
 <h4 id="octane-data-contract-escape">
 	<code>OCTANE_DATA_CONTRACT_ESCAPE</code>
 </h4>
@@ -1533,6 +1665,8 @@ A contract site, such as `store.write`, `store.read`, `useForm`, `handle`, `page
 A contract binding is used somewhere other than a contract site, an inline array a site loops over, an import or export, a type, or the object of a property read: for example passed to an app helper, stored in a variable, array, or map, or passed as a prop. The build could no longer find every use of the contract.
 
 **Replacement.** Pass a callback that names the contract, such as `submit(session, (store) => store.write(setRead, input))`, or move code that must take any contract into a module outside the check.
+
+**Category.** Bugs.
 
 <h4 id="octane-data-contract-unhandled">
 	<code>OCTANE_DATA_CONTRACT_UNHANDLED</code>
@@ -1542,6 +1676,8 @@ A read, view, write, or feed is used by the app, such as in `store.read` or `use
 
 **Replacement.** Serve each contract once: `handle(setRead, (input, call) => …)` inside `createDataHandler`, or `defineHandler(Books, { … })` for every contract `Books` exports.
 
+**Category.** Bugs.
+
 <h4 id="octane-data-contract-unused">
 	<code>OCTANE_DATA_CONTRACT_UNUSED</code>
 </h4>
@@ -1549,5 +1685,7 @@ A read, view, write, or feed is used by the app, such as in `store.read` or `use
 **Hint.** A contract nothing in the application uses: a read, view, write, or feed no module calls, though a handler may serve it, or an entity no contract names.
 
 **Replacement.** Remove the contract and its handler, or use it from the app.
+
+**Category.** Bugs.
 
 {/* strong-diagnostics:reference:end */}
