@@ -278,6 +278,72 @@ export function H(props: { v: string }) @{
 }`,
 		html: (v) => section(`<p>${v}?xy</p>`),
 	},
+	// JSX in a parameter default is an ordinary value, built when the default
+	// runs and only for an argument that leaves it unset.
+	'JSX defaults in parameter patterns': {
+		block: `function Leaf(props: { v: string }) @{ <i>{props.v}</i> }
+export function Two(
+	{ v, icon = <Leaf v={v} />, wrap: { mark = <u>{v}</u> } = {} }: Props,
+	second?: unknown,
+	{ tail = <s>{v}</s> }: { tail?: unknown } = {},
+	[last = <em>{'!'}</em>]: unknown[] = [],
+) @{
+	<p>{icon}{mark}{tail}{last}</p>
+}
+type Props = { v: string; icon?: unknown; wrap?: { mark?: unknown } };
+export function H(props: { v: string }) @{
+	<section><Two v={props.v} /><Two v={props.v} icon={<b>{'set'}</b>} /><b>x</b></section>
+}`,
+		returned: `function Leaf(props: { v: string }) @{ <i>{props.v}</i> }
+export function Two(
+	{ v, icon = <Leaf v={v} />, wrap: { mark = <u>{v}</u> } = {} }: Props,
+	second?: unknown,
+	{ tail = <s>{v}</s> }: { tail?: unknown } = {},
+	[last = <em>{'!'}</em>]: unknown[] = [],
+) {
+	return <p>{icon}{mark}{tail}{last}</p>;
+}
+type Props = { v: string; icon?: unknown; wrap?: { mark?: unknown } };
+export function H(props: { v: string }) @{
+	<section><Two v={props.v} /><Two v={props.v} icon={<b>{'set'}</b>} /><b>x</b></section>
+}`,
+		html: (v) => {
+			const rest = `<u>${v}</u><s>${v}</s><em>!</em>`;
+			return section(`<p><i>${v}</i>${rest}</p><p><b>set</b>${rest}</p>`);
+		},
+	},
+	'a JSX default in a directly called component': {
+		block: `export function Two(props: { v: string }, extra: unknown = <i>{props.v + '?'}</i>) @{
+	<p>{extra}</p>
+}
+export function H(props: { v: string }) @{
+	<section>{Two({ v: props.v })}<b>x</b></section>
+}`,
+		returned: `export function Two(props: { v: string }, extra: unknown = <i>{props.v + '?'}</i>) {
+	return <p>{extra}</p>;
+}
+export function H(props: { v: string }) @{
+	<section>{Two({ v: props.v })}<b>x</b></section>
+}`,
+		html: (v) => section(`<p><i>${v}?</i></p>`),
+	},
+	'a component with a JSX default declared in a component': {
+		block: `export function H(props: { v: string }) @{
+	const Two = ({ v, icon = <i>{v}</i> }: { v: string; icon?: unknown }) => @{ <p>{icon}</p> };
+	function Three({ v, icon = <s>{v}</s> }: { v: string; icon?: unknown }) @{
+		<p>{icon}</p>
+	}
+	<section><Two v={props.v} /><Three v={props.v} /><b>x</b></section>
+}`,
+		returned: `export function H(props: { v: string }) @{
+	const Two = ({ v, icon = <i>{v}</i> }: { v: string; icon?: unknown }) => <p>{icon}</p>;
+	function Three({ v, icon = <s>{v}</s> }: { v: string; icon?: unknown }) {
+		return <p>{icon}</p>;
+	}
+	<section><Two v={props.v} /><Three v={props.v} /><b>x</b></section>
+}`,
+		html: (v) => section(`<p><i>${v}</i></p><p><s>${v}</s></p>`),
+	},
 	// The server's returned-JSX body has a direct-call path, where each
 	// parameter holds the call's own argument.
 	'a directly called function': {
