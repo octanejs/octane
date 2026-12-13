@@ -163,4 +163,70 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 		expect(out({})).not.toContain(note);
 		expect(out({ dev: true, mode: 'server' })).not.toContain(note);
 	});
+	it('does not move synchronous page predicates across the worker callback boundary', () => {
+		const compilesWithNote = (bind: string, check: string) => {
+			const source = `'use strong';
+				import { useState } from 'octane';
+				function selectLines(text: string, matches?: (s: string) => boolean) {
+					return text.split('\\n').filter((s) => matches ? matches(s) : true).length;
+				}
+				export function LineCount(props: { keep: (line: string) => boolean }) @{
+					const [count, setCount] = useState(0);
+					<label>
+						<textarea onInput={(e) => {
+							${bind}
+							${check}
+							setCount(total);
+						}} />
+						{String(count)}
+					</label>
+				}`;
+			return dev(source).includes('registerWorkerNotes');
+		};
+		const filter = "const total = e.currentTarget.value.split('\\n').filter(keep).length;";
+		const loop =
+			"let total = 0; for (const line of e.currentTarget.value.split('\\n')) if (keep(line)) total++;";
+		for (const check of [filter, loop]) {
+			expect(compilesWithNote('const keep = props.keep;', check)).toBe(false);
+			expect(compilesWithNote('const { keep } = props;', check)).toBe(false);
+			expect(compilesWithNote('const keep = (s: string) => s.length > 0;', check)).toBe(true);
+		}
+		const call = (arg: string) =>
+			compilesWithNote('', `const total = selectLines(e.currentTarget.value, ${arg});`);
+		expect(call('props.keep')).toBe(false);
+		expect(call('e.currentTarget.value ? (s: string) => s.length > 0 : undefined')).toBe(true);
+	});
+
+	it('checks synchronous callbacks in the second argument of builtins', () => {
+		function withNote(body: string, format: string) {
+			return dev(`'use strong';
+				import { useState } from 'octane';
+				export function Labels(props: {format: (s: string) => string}) @{
+					const [text, setText] = useState('');
+					<><textarea onInput={(e) => {
+						const token = '#';
+						const rows = e.currentTarget.value.split(' ');
+						const result = ${body.replace('FORMAT', format)};
+						setText(result);
+					}} /><output>{text}</output></>
+				}`).includes('registerWorkerNotes');
+		}
+		const replace = "rows.map(s => s.replace(/[a-z]+/g, FORMAT)).join('/')";
+		const json = 'JSON.stringify(rows, FORMAT)';
+		for (const body of [
+			"Array.from(rows, FORMAT).sort().join('/')",
+			"JSON.parse(rows.join(''), FORMAT)",
+			json,
+			replace,
+			replace.replace('replace(', 'replaceAll('),
+		]) {
+			expect(withNote(body, 'props.format')).toBe(false);
+			expect(withNote(body, '(s: string) => s.toUpperCase()')).toBe(true);
+		}
+		expect(withNote(replace, "'#'")).toBe(true);
+		expect(withNote(replace, 'token')).toBe(true);
+		expect(withNote(replace, 'e.currentTarget.value')).toBe(true);
+		expect(withNote(json, '["title"]')).toBe(true);
+		expect(withNote(json, 'null')).toBe(true);
+	});
 });
