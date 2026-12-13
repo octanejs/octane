@@ -158,6 +158,8 @@ const SEVERITY_ORDER = { error: 0, warning: 1, advisory: 2, info: 3 };
  * @property {string} message
  * @property {string} fix
  * @property {string} docs
+ * @property {boolean} [compared] under `--scope changed`: false for a whole-project
+ *   finding, reported as it stands rather than compared with the base
  */
 
 /**
@@ -284,7 +286,9 @@ export function renderCode(ctx, report) {
 				: finding.severity === 'warning'
 					? colors.yellow(SYMBOLS.warn)
 					: colors.dim(finding.severity);
-		ctx.ui.log(`  ${mark} ${finding.file}:${finding.line}:${finding.column}  ${finding.message}`);
+		ctx.ui.log(
+			`  ${mark} ${finding.file}:${finding.line}:${finding.column}  ${finding.message}${finding.compared === false ? colors.dim(' (not compared)') : ''}`,
+		);
 		ctx.ui.log(`      ${colors.dim(`${finding.code} · ${finding.severity} · ${finding.docs}`)}`);
 		ctx.ui.log(`      ${colors.dim(`fix: ${finding.fix}`)}`);
 	}
@@ -297,6 +301,42 @@ export function renderCode(ctx, report) {
 	}
 	if (code.length === 0 && report.rulesSource !== null && report.rulesSource !== 'none') {
 		ctx.ui.log(`  ${colors.green('No code findings.')}`);
+	}
+}
+
+/**
+ * @typedef {Object} ScopeReport
+ * @property {'full' | 'changed'} mode
+ * @property {string | null} base the commit changes are measured against
+ * @property {'merge-base' | 'HEAD' | null} baseKind
+ * @property {string[]} changedFiles project-relative
+ * @property {import('./score.js').Score | null} before
+ * @property {import('./score.js').Score | null} after
+ * @property {number | null} difference after minus before
+ * @property {string[]} notes
+ */
+
+/**
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {ScopeReport} scope
+ */
+export function renderScope(ctx, scope) {
+	const { colors } = ctx.ui;
+	if (scope.mode === 'changed' && scope.base !== null) {
+		ctx.ui.log('');
+		ctx.ui.log(
+			colors.dim(
+				`scope: changed since ${scope.baseKind} ${scope.base.slice(0, 8)} (${scope.changedFiles.length} file(s))`,
+			),
+		);
+	}
+	for (const note of scope.notes) ctx.ui.log(`${colors.yellow(`${SYMBOLS.warn} ${note}`)}`);
+	if (scope.before !== null && scope.after !== null && scope.difference !== null) {
+		const sign = scope.difference > 0 ? '+' : '';
+		ctx.ui.log('');
+		ctx.ui.log(
+			`${colors.bold('Score')} ${scope.before.value} -> ${colors[scoreColor(scope.after.value)](`${scope.after.value} / 100`)} ${colors.dim(`(${sign}${scope.difference}, score v${scope.after.scoreVersion})`)}`,
+		);
 	}
 }
 
@@ -316,9 +356,10 @@ export function renderScore(ctx, score) {
  * @param {Finding[]} findings
  * @param {Record<string, unknown>} project
  * @param {CodeReport} code
+ * @param {ScopeReport} scope
  * @returns {Record<string, unknown>}
  */
-export function toJson(findings, project, code) {
+export function toJson(findings, project, code, scope) {
 	return {
 		ok: !hasErrors(code.findings),
 		summary: summarize(findings),
@@ -342,6 +383,7 @@ export function toJson(findings, project, code) {
 		findings: code.findings,
 		skipped: code.skipped,
 		partial: code.partial,
-		score: scoreFindings(code.findings, code.skipped),
+		score: scope.after ?? scoreFindings(code.findings, code.skipped),
+		scope,
 	};
 }

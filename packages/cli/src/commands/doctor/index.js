@@ -5,6 +5,7 @@ import { fail, skip } from './check.js';
 import { CATEGORIES, CHECKS } from './registry.js';
 import { analyzeCode } from './code.js';
 import { scoreFindings } from './score.js';
+import { compareScope, readAtBase, resolveChanges } from './scope.js';
 import { loadRules } from './rules.js';
 import {
 	hasErrors,
@@ -12,6 +13,7 @@ import {
 	isRepairable,
 	renderCode,
 	renderFindings,
+	renderScope,
 	renderScore,
 	renderSummary,
 	setupFindings,
@@ -52,6 +54,13 @@ export default defineCommand({
 			choices: CATEGORIES,
 			description: 'Run only one category of checks.',
 		},
+		scope: {
+			type: 'string',
+			placeholder: '<scope>',
+			choices: ['full', 'changed'],
+			description:
+				'`changed` reports only the code findings your change introduced, against the merge base.',
+		},
 	},
 
 	async run(ctx, input) {
@@ -82,17 +91,78 @@ export default defineCommand({
 		renderSummary(ctx, findings);
 
 		const setupOnly = input.flags.only?.length > 0 || Boolean(input.flags.category);
-		const code = await checkCode(ctx, setupOnly);
+		const changes =
+			input.flags.scope === 'changed' && !setupOnly
+				? await resolveChanges(ctx, project.root)
+				: null;
+		const code = await checkCode(
+			ctx,
+			setupOnly,
+			changes !== null && 'gitRoot' in changes ? changes : null,
+		);
+		const setup = setupFindings(findings);
+		/** @type {import('./report.js').ScopeReport} */
+		let scope = {
+			mode: 'full',
+			base: null,
+			baseKind: null,
+			changedFiles: [],
+			before: null,
+			after: null,
+			difference: null,
+			notes: [],
+		};
+		let reported = code.findings;
+		if (changes !== null && 'unavailable' in changes) {
+			scope.notes.push(changes.unavailable);
+		} else if (changes !== null) {
+			const current = ctx.refreshProject();
+			const known = new Set([...current.sourceFiles, ...current.tsrxFiles]);
+			const changed = new Set(
+				changes.files.filter((change) => known.has(change.absolute)).map((change) => change.file),
+			);
+			scope = {
+				mode: 'changed',
+				base: changes.base,
+				baseKind: changes.baseKind,
+				changedFiles: changes.files.map((change) => change.file),
+				before: null,
+				after: null,
+				difference: null,
+				notes: [],
+			};
+			if (changed.size === 0) {
+				reported = [];
+				scope.notes.push('No Octane module changed, so there is no code score to compare.');
+			} else if (code.rulesSource !== null && code.rulesSource !== 'none') {
+				const compared = compareScope({
+					root: project.root,
+					changed,
+					current: code.findings,
+					base: code.base,
+					baseSources: code.baseSources,
+					setup,
+					skipped: code.skipped,
+				});
+				reported = compared.reported;
+				scope.before = compared.before;
+				scope.after = compared.after;
+				scope.difference = compared.after.value - compared.before.value;
+			} else {
+				reported = [];
+			}
+		}
 		const report = {
 			...code,
-			findings: identify(project.root, [...setupFindings(findings), ...code.findings]),
+			findings: identify(project.root, [...setup, ...reported]),
 		};
 		renderCode(ctx, report);
-		renderScore(ctx, scoreFindings(report.findings, report.skipped));
+		renderScope(ctx, scope);
+		if (scope.after === null) renderScore(ctx, scoreFindings(report.findings, report.skipped));
 
 		return {
 			exitCode: hasErrors(report.findings) ? EXIT.DIAGNOSTIC : EXIT.OK,
-			json: toJson(findings, summarizeProject(project), report),
+			json: toJson(findings, summarizeProject(project), report, scope),
 		};
 	},
 });
@@ -100,9 +170,11 @@ export default defineCommand({
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {boolean} setupOnly
- * @returns {Promise<Omit<import('./report.js').CodeReport, 'findings'> & { findings: Omit<import('./report.js').ReportFinding, 'id'>[] }>}
+ * @param {import('./scope.js').Changes | null} changes
+ * @returns {Promise<Omit<import('./report.js').CodeReport, 'findings'> & { findings: import('./code.js').CodeFinding[],
+ *   base: import('./code.js').CodeFinding[], baseSources: Map<string, string> }>}
  */
-async function checkCode(ctx, setupOnly) {
+async function checkCode(ctx, setupOnly, changes) {
 	if (setupOnly) {
 		return {
 			octaneVersion: null,
@@ -111,6 +183,8 @@ async function checkCode(ctx, setupOnly) {
 			skipped: [{ name: 'code', reason: 'setup checks only' }],
 			partial: [],
 			notes: [],
+			base: [],
+			baseSources: new Map(),
 		};
 	}
 	const project = ctx.refreshProject();
@@ -123,10 +197,19 @@ async function checkCode(ctx, setupOnly) {
 			skipped: [{ name: 'code', reason: 'octane has no compiler installed' }],
 			partial: [],
 			notes: ['Code was not checked: no octane compiler is installed in this project.'],
+			base: [],
+			baseSources: new Map(),
 		};
 	}
 	const spinner = ctx.ui.spinner('Checking code');
-	const analysis = await analyzeCode({ project, rules });
+	const scope = changes && {
+		files: new Set(changes.files.map((change) => change.absolute)),
+		baseSource: (/** @type {string} */ absolute) => {
+			const change = changes.files.find((entry) => entry.absolute === absolute);
+			return change ? readAtBase(ctx, changes, change) : Promise.resolve(null);
+		},
+	};
+	const analysis = await analyzeCode({ project, rules, scope: scope ?? undefined });
 	spinner.stop(`Checked ${project.tsrxFiles.length} .tsrx file(s) and the project's .tsx`);
 	return { octaneVersion: rules.version, rulesSource: rules.source, ...analysis };
 }

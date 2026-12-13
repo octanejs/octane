@@ -31,6 +31,15 @@ import { GENERIC_DOCS_URL } from './rules.js';
 
 /** @typedef {{ name: string, reason: string }} Skipped */
 
+/** Findings about the project as a whole: coverage, Strong dependencies, data contracts. */
+const WHOLE_PROJECT = new WeakSet();
+
+/**
+ * @param {CodeFinding} finding
+ * @returns {boolean}
+ */
+export const isWholeProject = (finding) => WHOLE_PROJECT.has(finding);
+
 const SCANNED = /\.(?:tsx?|tsrx|mts)$/;
 
 /**
@@ -110,17 +119,97 @@ function attempt(skipped, name, step) {
 }
 
 /**
+ * Pass 1: each target compiled at the severities the build applies.
+ *
+ * @param {{ compiler: import('../../analysis/engine.js').Compiler, rules: import('./rules.js').Rules,
+ *   policy: import('../../analysis/strong-coverage.js').StrongPolicy | null,
+ *   builtinHookImports: ((source: string, absolute: string) => object[]) | null,
+ *   read: (absolute: string) => string, display: (absolute: string) => string,
+ *   targets: string[] }} options
+ */
+function buildPass({ compiler, rules, policy, builtinHookImports, read, display, targets }) {
+	const observed = observe(compiler, rules.strongCodes, true);
+	const checker = createModuleChecker({
+		compiler: observed.observed,
+		policy,
+		builtinHookImports,
+		read,
+		display,
+	});
+	/** @type {import('../../analysis/engine.js').Finding[]} */
+	const findings = [];
+	/** @type {Set<string>} */
+	const unreadable = new Set();
+	for (const absolute of targets) {
+		const result = checker.check(absolute);
+		findings.push(...result.findings);
+		if (result.findings.some((finding) => finding.code === 'OCTANE_READ_ERROR')) {
+			unreadable.add(display(absolute));
+		}
+	}
+	return { observed, checker, findings, unreadable };
+}
+
+/**
+ * Pass 2: the targets that are not Strong, compiled as if they were, keeping
+ * the Strong codes doctor classes as advisory. It never adds an error.
+ *
+ * @param {Parameters<typeof buildPass>[0] & { strong: Set<string>, seen: Set<string> }} options
+ * @returns {{ findings: CodeFinding[], stopped: Set<string> }}
+ */
+function previewPass({ strong, seen, ...options }) {
+	const { compiler, rules, policy, builtinHookImports, read, display, targets } = options;
+	const second = observe(compiler, rules.strongCodes, false);
+	const preview = createModuleChecker({
+		compiler: second.observed,
+		policy,
+		builtinHookImports,
+		read,
+		display,
+		preview: true,
+	});
+	/** @type {CodeFinding[]} */
+	const findings = [];
+	for (const absolute of targets) {
+		if (strong.has(absolute)) continue;
+		for (const finding of preview.check(absolute).findings) {
+			if (
+				!rules.strongCodes.has(finding.code) ||
+				rules.entries.get(finding.code)?.doctor !== 'advisory'
+			) {
+				continue;
+			}
+			const advisory = {
+				...classify(finding, rules, 'strong-advisory'),
+				severity: /** @type {const} */ ('advisory'),
+			};
+			if (seen.has(positionKey(advisory))) continue;
+			seen.add(positionKey(advisory));
+			findings.push(advisory);
+		}
+	}
+	return { findings, stopped: second.stopped };
+}
+
+/**
  * Every code finding the installed octane's rules produce for the project.
  *
  * Pass 1 is what `octane analyze` reports, at the severities the build applies.
  * Pass 2 compiles the modules that are not Strong as if they were, and keeps
  * only the Strong codes doctor classes as advisory; it never adds an error.
  *
+ * With `scope`, the deprecation scan covers only the changed files, and the
+ * changed modules are also compiled from their base sources, so the caller can
+ * tell what the change introduced. Whole-project findings are marked
+ * (`isWholeProject`).
+ *
  * @param {{ project: import('../../kernel/project.js').Project,
- *   rules: import('./rules.js').Rules }} options
- * @returns {Promise<{ findings: CodeFinding[], skipped: Skipped[], partial: string[], notes: string[] }>}
+ *   rules: import('./rules.js').Rules,
+ *   scope?: { files: Set<string>, baseSource: (absolute: string) => Promise<string | null> } }} options
+ * @returns {Promise<{ findings: CodeFinding[], skipped: Skipped[], partial: string[], notes: string[],
+ *   base: CodeFinding[], baseSources: Map<string, string> }>}
  */
-export async function analyzeCode({ project, rules }) {
+export async function analyzeCode({ project, rules, scope }) {
 	const { root } = project;
 	const compiler = /** @type {import('../../analysis/engine.js').Compiler} */ (rules.compiler);
 	/** @type {Skipped[]} */
@@ -165,26 +254,12 @@ export async function analyzeCode({ project, rules }) {
 	const builtinHookImports = await loadBuiltinHookImports(root);
 	const data = await loadDataProgram(root, project.sourceFiles);
 
-	const first = observe(compiler, rules.strongCodes, true);
-	const checker = createModuleChecker({
-		compiler: first.observed,
-		policy,
-		builtinHookImports,
-		read,
-		display,
-	});
-	/** @type {import('../../analysis/engine.js').Finding[]} */
-	const build = [];
-	/** @type {Set<string>} */
-	const partial = new Set();
-	for (const absolute of targets) {
-		const result = checker.check(absolute);
-		build.push(...result.findings);
-		if (result.findings.some((finding) => finding.code === 'OCTANE_READ_ERROR')) {
-			partial.add(display(absolute));
-		}
-	}
+	const env = { compiler, rules, policy, builtinHookImports, read, display };
+	const first = buildPass({ ...env, targets });
+	const build = first.findings;
+	const partial = new Set(first.unreadable);
 
+	const moduleCount = build.length;
 	const requireDependencies =
 		policy?.requireDependencies === true && policy.dependencyViolations !== null;
 	if ((baseline !== null || requireDependencies) && policy !== null) {
@@ -200,7 +275,7 @@ export async function analyzeCode({ project, rules }) {
 				targets,
 				whole: true,
 				read,
-				statusOf: checker.statusOf,
+				statusOf: first.checker.statusOf,
 			};
 			const { modules, unmeasured } = measureModules(measureOptions);
 			if (baseline !== null) {
@@ -221,46 +296,62 @@ export async function analyzeCode({ project, rules }) {
 	if (data !== null) build.push(...checkDataContracts({ data, project, display }));
 
 	/** @type {CodeFinding[]} */
-	const findings = build.map((finding) => classify(finding, rules, 'compiler'));
+	const findings = build.map((finding, index) => {
+		const classified = classify(finding, rules, 'compiler');
+		if (index >= moduleCount) WHOLE_PROJECT.add(classified);
+		return classified;
+	});
 
 	if (rules.source === 'package') {
-		const second = observe(compiler, rules.strongCodes, false);
-		const preview = createModuleChecker({
-			compiler: second.observed,
-			policy,
-			builtinHookImports,
-			read,
-			display,
-			preview: true,
-		});
 		const seen = new Set(findings.map(positionKey));
-		for (const absolute of targets) {
-			if (first.strong.has(absolute)) continue;
-			for (const finding of preview.check(absolute).findings) {
-				if (
-					!rules.strongCodes.has(finding.code) ||
-					rules.entries.get(finding.code)?.doctor !== 'advisory'
-				) {
-					continue;
-				}
-				const advisory = {
-					...classify(finding, rules, 'strong-advisory'),
-					severity: /** @type {const} */ ('advisory'),
-				};
-				if (seen.has(positionKey(advisory))) continue;
-				seen.add(positionKey(advisory));
-				findings.push(advisory);
-			}
-		}
-		for (const absolute of second.stopped) partial.add(display(absolute));
-		findings.push(...(await scanDeprecations({ project, rules, skipped, display })));
+		const preview = previewPass({ ...env, targets, strong: first.observed.strong, seen });
+		findings.push(...preview.findings);
+		for (const absolute of preview.stopped) partial.add(display(absolute));
+		const scanned = scope
+			? project.sourceFiles.filter((file) => scope.files.has(file))
+			: project.sourceFiles;
+		findings.push(
+			...(await scanDeprecations({ project, rules, skipped, display, files: scanned })),
+		);
 	} else {
 		const why = 'the installed octane does not provide octane/compiler/diagnostics';
 		skipped.push({ name: 'strong-preview', reason: why }, { name: 'deprecations', reason: why });
 	}
-	for (const absolute of first.stopped) partial.add(display(absolute));
+	for (const absolute of first.observed.stopped) partial.add(display(absolute));
 
-	return { findings, skipped, partial: [...partial].sort(), notes };
+	/** @type {CodeFinding[]} */
+	const base = [];
+	/** @type {Map<string, string>} */
+	const baseSources = new Map();
+	if (scope) {
+		/** @type {Map<string, string>} */
+		const sources = new Map();
+		const compilable = new Set(targets);
+		for (const absolute of project.sourceFiles.filter((file) => scope.files.has(file))) {
+			const source = await scope.baseSource(absolute);
+			if (source === null) continue;
+			baseSources.set(display(absolute), source);
+			if (compilable.has(absolute)) sources.set(absolute, source);
+		}
+		const baseEnv = {
+			...env,
+			read: (/** @type {string} */ file) => /** @type {string} */ (sources.get(file)),
+			targets: [...sources.keys()],
+		};
+		const baseFirst = buildPass(baseEnv);
+		base.push(...baseFirst.findings.map((finding) => classify(finding, rules, 'compiler')));
+		if (rules.source === 'package') {
+			base.push(
+				...previewPass({
+					...baseEnv,
+					strong: baseFirst.observed.strong,
+					seen: new Set(base.map(positionKey)),
+				}).findings,
+			);
+		}
+	}
+
+	return { findings, skipped, partial: [...partial].sort(), notes, base, baseSources };
 }
 
 /** @param {{ code: string, file: string, line: number, column: number }} finding */
@@ -300,17 +391,15 @@ function classify(finding, rules, source) {
  *
  * @param {{ project: import('../../kernel/project.js').Project,
  *   rules: import('./rules.js').Rules, skipped: Skipped[],
- *   display: (absolute: string) => string }} options
+ *   display: (absolute: string) => string, files: string[] }} options
  * @returns {Promise<CodeFinding[]>}
  */
-async function scanDeprecations({ project, rules, skipped, display }) {
+async function scanDeprecations({ project, rules, skipped, display, files: candidates }) {
 	const entry = rules.entries.get('OCTANE_DEPRECATED_API');
 	const docs = entry?.url ?? GENERIC_DOCS_URL;
 	try {
 		const scanner = await importFromProject(project.root, 'octane/compiler/typescript');
-		const files = project.sourceFiles.filter(
-			(file) => SCANNED.test(file) && !file.endsWith('.d.ts'),
-		);
+		const files = candidates.filter((file) => SCANNED.test(file) && !file.endsWith('.d.ts'));
 		const scan = scanner.findDeprecatedUses({ root: project.root, files });
 		if (scan.status !== 'ok') {
 			skipped.push({ name: 'deprecations', reason: scan.status });

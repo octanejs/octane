@@ -238,6 +238,65 @@ output shows the first 30 code findings and points to `--json` for the rest.
 `--only` and `--category` run setup checks and skip code analysis, and `--fix`
 repairs setup findings only.
 
+<h3 id="scope">Checking only your change</h3>
+
+```bash
+octane doctor --scope changed
+```
+
+`--scope changed` reports the code findings a change introduced, so an agent
+sees what its edit did and whether the score dropped. `--scope full` is the
+default.
+
+- **The base** is the merge base of `HEAD` with the remote default branch
+  (`origin/HEAD`), or `HEAD` when there is none. The changed files are the diff
+  against the base (committed, staged, and unstaged) plus untracked files git
+  does not ignore. Deleted files and files outside the project root are
+  ignored, and a renamed file is compared with its old path.
+- **Introduced findings.** Each changed module is checked as it is now and as it
+  was at the base, both under the current Strong policy, so a change to
+  `compiler.strong` alone introduces nothing. A current finding is introduced
+  when no base finding has the same code, file, source line text, and
+  occurrence, or when the matching base finding had a lower severity, as when a
+  module adopts `"use strong"`. Editing the line a finding sits on makes it
+  introduced. A deprecated call is introduced when the base file has no line
+  with the same text.
+- **Whole-project findings** in changed files (`octane/data` contracts, Strong
+  dependency errors, and coverage) are reported as they stand, with
+  `compared: false`. They count in both scores, so they never move the
+  difference.
+- **Setup checks always run**, and their findings are reported.
+- **The score** is reported before and after the change, over the changed
+  modules and the setup findings. The `before` score counts the changed
+  modules' base findings; `after` counts their current findings.
+- **The exit code** is 3 only when a reported finding has `error` severity. An
+  error already present at the base in a changed module is not reported and does
+  not fail the run.
+
+Outside a git work tree, `doctor` runs the full scope and says so. When no
+Octane module changed, there is no code score to compare and the output says so.
+
+The JSON gains `scope`:
+
+```json
+{
+	"mode": "changed",
+	"base": "5c1e0f4a...",
+	"baseKind": "merge-base",
+	"changedFiles": ["src/Cart.tsrx", "tsconfig.json"],
+	"before": { "value": 100, "scoreVersion": 1, "categories": {}, "skipped": [] },
+	"after": { "value": 98, "scoreVersion": 1, "categories": {}, "skipped": [] },
+	"difference": -2,
+	"notes": []
+}
+```
+
+`mode` is `full` for a full run, and then `base`, `before`, `after`, and
+`difference` are `null`. `baseKind` is `merge-base` or `HEAD`. `before`, `after`,
+and `difference` are also `null` when no Octane module changed. Each reported
+code finding gains `compared`, `true` for an introduced finding and `false` for a
+whole-project one. In this mode the top-level `score` is the `after` score.
+
 <h3 id="score">Score</h3>
 
 Every run ends with a 0-100 score. It is Octane's own, computed offline from the
