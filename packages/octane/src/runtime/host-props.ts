@@ -1781,10 +1781,13 @@ function resolveFastHostPropName(
 	return name;
 }
 
+const lookupGetter = (Object.prototype as any).__lookupGetter__ as
+	((this: unknown, prop: string) => unknown) | undefined;
+
 /**
  * Single-pass fast resolver for non-form elements when no alias collisions,
- * duplicate keys, or class-merge flags occur. Returns null to fall back to the
- * canonical two-Map resolver on any colliding or special case.
+ * duplicate keys, getters, or class-merge flags occur. Returns null to fall
+ * back to the canonical two-Map resolver without invoking spread getters twice.
  */
 function tryResolveHostPropSourcesFast(
 	el: Element,
@@ -1814,7 +1817,14 @@ function tryResolveHostPropSourcesFast(
 		for (const rawName in spreadObj) {
 			if (!isOwnEnumerable(spreadObj, rawName) || rawName === 'key') continue;
 			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
-			if (name === null || hasOwnProp.call(resolved, name)) return null;
+			if (
+				name === null ||
+				hasOwnProp.call(resolved, name) ||
+				lookupGetter === undefined ||
+				lookupGetter.call(spreadObj, rawName) !== undefined
+			) {
+				return null;
+			}
 			resolved[name] = spreadObj[rawName];
 		}
 	}

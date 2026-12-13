@@ -1332,11 +1332,15 @@ export function prepareSignalHostPropSources(
 	});
 }
 
+const lookupGetter = (Object.prototype as any).__lookupGetter__ as
+	((this: unknown, prop: string) => unknown) | undefined;
+
 function styleHasSignalHandle(style: unknown): boolean {
 	if (style === null || typeof style !== 'object') return false;
 	if (isSignalHandle(style)) return true;
 	const obj = style as Record<string, unknown>;
 	for (const key in obj) {
+		if (lookupGetter === undefined || lookupGetter.call(obj, key) !== undefined) return true;
 		const v = obj[key];
 		if (typeof v === 'object' && v !== null && isSignalHandle(v)) return true;
 	}
@@ -1360,6 +1364,8 @@ function sourcesHaveSignalHandle(sources: readonly HostPropSource[]): boolean {
 		const spreadObj = spread as Record<string, unknown>;
 		for (const name in spreadObj) {
 			if (name === 'children') continue;
+			if (lookupGetter === undefined || lookupGetter.call(spreadObj, name) !== undefined)
+				return true;
 			const v = spreadObj[name];
 			if (typeof v === 'object' && v !== null) {
 				if (name === 'style' ? styleHasSignalHandle(v) : isSignalHandle(v)) return true;
@@ -1370,6 +1376,7 @@ function sourcesHaveSignalHandle(sources: readonly HostPropSource[]): boolean {
 }
 
 interface PlainSignalHostPropSources {
+	readonly [SIGNAL_HOST_PROP_SOURCES]: false;
 	resolved: Record<string, unknown> | undefined;
 	cleanupRegistered: boolean;
 }
@@ -1392,9 +1399,11 @@ export function bindCompiledSignalHostPropSources(
 			: undefined;
 	if (binding === undefined && !sourcesHaveSignalHandle(sources)) {
 		const holder: PlainSignalHostPropSources =
-			typeof previous === 'object' && previous !== null
+			typeof previous === 'object' &&
+			previous !== null &&
+			(previous as PlainSignalHostPropSources)[SIGNAL_HOST_PROP_SOURCES] === false
 				? (previous as PlainSignalHostPropSources)
-				: { resolved: undefined, cleanupRegistered: false };
+				: { [SIGNAL_HOST_PROP_SOURCES]: false, resolved: undefined, cleanupRegistered: false };
 		if (TRANSITION_JOURNAL && previous === holder) journalObjectOnce(holder);
 		const resolved = setCompiledHostPropSources(
 			element,
@@ -1422,7 +1431,11 @@ export function bindCompiledSignalHostPropSources(
 			hasNestedChildren,
 			readStyle,
 		);
-		if (typeof previous === 'object' && previous !== null) {
+		if (
+			typeof previous === 'object' &&
+			previous !== null &&
+			(previous as PlainSignalHostPropSources)[SIGNAL_HOST_PROP_SOURCES] === false
+		) {
 			const priorHolder = previous as PlainSignalHostPropSources;
 			binding.resolved = priorHolder.resolved;
 			if (TRANSITION_JOURNAL) journalObjectOnce(priorHolder);

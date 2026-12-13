@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { renderToString } from 'octane/server';
 import * as SignalsClientRuntime from 'octane/signals/client';
+import { setHostPropSources } from '../src/runtime/host-props.js';
 import { mount, type MountResult } from './_helpers.js';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
 
@@ -51,9 +52,15 @@ describe(`JSX values in spread attributes (${dev ? 'dev' : 'prod'})`, () => {
 	it('preserves spread alias precedence, data-* coercion, URL sanitization, style updates, and plain-to-signal transitions', () => {
 		const mod = loadCompiledFixtureSource(
 			`
+			import { Activity } from 'octane';
 			import { useSignal$ } from 'octane/signals/client';
 			export function SpreadEdgeHost(props) @{
 				<div class={props.cls} style={props.style} {...props.extra} />
+			}
+			export function ActivityPlainSpread(props) @{
+				<Activity mode={props.mode}>
+					<div id="act-target" {...props.extra} />
+				</Activity>
 			}
 			export function SpreadUrlHosts(props) @{
 				<div>
@@ -174,5 +181,42 @@ describe(`JSX values in spread attributes (${dev ? 'dev' : 'prod'})`, () => {
 		expect(mounted.find('.html-node').namespaceURI).toBe('http://www.w3.org/1999/xhtml');
 		expect(mounted.find('circle').namespaceURI).toBe('http://www.w3.org/2000/svg');
 		expect(mounted.find('.after-svg').textContent).toBe('world');
+		mounted.unmount();
+
+		// 5. Activity hide/reveal detaches and re-attaches spread refs stored on PlainSignalHostPropSources.
+		const actRefs: unknown[] = [];
+		const actRef = (el: unknown) => actRefs.push(el);
+		mounted = mount(mod.ActivityPlainSpread, { mode: 'visible', extra: { ref: actRef } });
+		const actDiv = mounted.find('#act-target');
+		expect(actRefs).toEqual([actDiv]);
+		mounted.update(mod.ActivityPlainSpread, { mode: 'hidden', extra: { ref: actRef } });
+		expect(actRefs).toEqual([actDiv, null]);
+		mounted.update(mod.ActivityPlainSpread, { mode: 'visible', extra: { ref: actRef } });
+		expect(actRefs).toEqual([actDiv, null, actDiv]);
+		mounted.unmount();
+		expect(actRefs).toEqual([actDiv, null, actDiv, null]);
+
+		// 6. Spread getters only execute once even when a later key triggers fallback to resolveHostPropSources.
+		let getterReads = 0;
+		const liveSpread = {
+			get 'data-count'() {
+				getterReads++;
+				return 'once';
+			},
+			className: 'winner',
+		};
+		const rawEl = document.createElement('div');
+		setHostPropSources(
+			rawEl,
+			[
+				[false, 'class', 'first'],
+				[true, liveSpread],
+			],
+			undefined,
+			{} as any,
+		);
+		expect(getterReads).toBe(1);
+		expect(rawEl.getAttribute('data-count')).toBe('once');
+		expect(rawEl.className).toBe('winner');
 	});
 });

@@ -2122,14 +2122,12 @@ export function tryImplicitBail(block: Block): boolean {
 // over a current one so a still-pending refresh can't be masked by a fresher
 // read of the same context elsewhere in the ancestor's subtree.
 export function restampCtxDeps(block: Block): void {
-	const parent = block.parentBlock;
-	if (parent === null || !parent.memoInChain) return;
 	const reads = block.$$ctxReads;
 	const direct = block.$$ctxDirect;
 	const hasReads = reads !== null && reads.size > 0;
 	const hasDirect = direct !== null;
 	if (!hasReads && !hasDirect) return;
-	for (let b: Block | null = parent; b !== null; b = b.parentBlock) {
+	for (let b: Block | null = block.parentBlock; b !== null; b = b.parentBlock) {
 		if ((b.body as any)?.__memo !== true && b.$$implicitBail !== true) continue;
 		const m = (b.$$ctxReads ??= new Map());
 		if (hasReads) {
