@@ -743,8 +743,6 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding === null) return WORKER_VALUES.has(node.name);
 		if (isLocal(binding)) return true;
 		const value = classify(binding);
-		// Reading a helper we already carry (e.g. count.name) isn't a call.
-		if (value?.kind === 'helper' && activeHelpers.has(value.fn)) return true;
 		if (value?.kind === 'input') input(binding, node.name);
 		else if (value?.kind === 'constant') facts.carried.add(node.name);
 		else return false;
@@ -846,6 +844,9 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		}
 		if (object?.type === 'Identifier' && name !== null && node.computed !== true) {
 			const binding = bindingOf(object);
+			// Metadata can cross the boundary, but the function itself cannot.
+			if ((name === 'name' || name === 'length') && activeHelpers.has(declaredFunction(binding)))
+				return true;
 			if (binding && !isLocal(binding) && classify(binding)?.kind === 'input') {
 				input(binding, object.name, name);
 				return true;
@@ -863,6 +864,40 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			if (key !== null) facts.collections.add(key);
 		}
 		return scan(node.object) && (!node.computed || scan(node.property));
+	}
+
+	// A method name alone doesn't make its receiver a built-in. A page
+	// callback named test, get or has can hide behind a local object.
+	function pageMethod(object, name, depth = 0) {
+		object = unwrap(object);
+		if (depth > 4 || object?.type === 'SpreadElement') return true;
+		if (object?.type === 'Identifier') {
+			const binding = bindingOf(object);
+			const info = declarations.get(binding);
+			if (!info || info.path !== undefined) return false;
+			if (binding.reassigned) return true;
+			if (info.kind === 'param') {
+				if (components.has(info.fn)) return true;
+				const args = activeHelpers.get(info.fn)?.args;
+				if (args?.some((arg, i) => i <= info.index && arg.type === 'SpreadElement')) return true;
+				return pageMethod(args?.[info.index], name, depth + 1);
+			}
+			return info.kind === 'var' && pageMethod(info.init, name, depth + 1);
+		}
+		if (object?.type === 'ConditionalExpression')
+			return (
+				pageMethod(object.consequent, name, depth + 1) ||
+				pageMethod(object.alternate, name, depth + 1)
+			);
+		if (object?.type === 'LogicalExpression')
+			return pageMethod(object.left, name, depth + 1) || pageMethod(object.right, name, depth + 1);
+		if (object?.type !== 'ObjectExpression') return false;
+		return object.properties.some((property) => {
+			if (property.type === 'SpreadElement' || property.computed) return true;
+			const key = property.key.name ?? property.key.value;
+			const called = name === null ? READ_METHODS.has(key) || MUTATORS.has(key) : key === name;
+			return called && (property.kind !== 'init' || !callable(property.value));
+		});
 	}
 
 	function call(node) {
@@ -912,7 +947,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				return scan(args);
 			}
 		}
-		if (isNew) return false;
+		if (isNew || pageMethod(object, name)) return false;
 		if (MUTATORS.has(name)) {
 			if (fresh(callee.object) ? !scan(callee.object) : !write(callee.object)) return false;
 			if (name === 'sort') {
@@ -948,7 +983,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding.reassigned) return false;
 		const info = declarations.get(binding);
 		if (info?.kind === 'param' && info.path === undefined)
-			return activeHelpers.get(info.fn)?.has(info.index) === true;
+			return activeHelpers.get(info.fn)?.callbacks?.has(info.index) === true;
 		return declaredFunction(binding) !== null;
 	}
 
@@ -975,7 +1010,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (isLocal(binding)) return localFunction(binding);
 		const value = classify(binding);
 		// A builtin can re-enter a helper without its trusted callback arguments.
-		return value?.kind === 'helper' && activeHelpers.get(value.fn) == null;
+		return value?.kind === 'helper' && activeHelpers.get(value.fn)?.callbacks == null;
 	}
 
 	// These builtins may invoke their second argument synchronously. A static
@@ -1044,7 +1079,10 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		const active = activeHelpers.get(node);
 		if (active !== undefined) {
 			facts.recursion = true;
-			if (active !== null) for (const index of active) if (!callbacks?.has(index)) return false;
+			// A recursive call can supply a new object in place of a built-in.
+			if (args?.some((arg) => pageMethod(arg, null))) return false;
+			if (active.callbacks !== null)
+				for (const index of active.callbacks) if (!callbacks?.has(index)) return false;
 			return true;
 		}
 		const scope = functionScopes.get(node);
@@ -1057,7 +1095,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				items.push(lookup(scope, param.name));
 		});
 		for (const item of items) facts.perItem.add(item);
-		activeHelpers.set(node, callbacks);
+		activeHelpers.set(node, { callbacks, args });
 		ranges.push([node.start, node.end]);
 		try {
 			if (!fn(node)) return false;

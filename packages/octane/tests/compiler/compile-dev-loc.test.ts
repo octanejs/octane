@@ -274,4 +274,74 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 		expect(withNote(json, '["title"]')).toBe(true);
 		expect(withNote(json, 'null')).toBe(true);
 	});
+
+	it('allows helper metadata but not the helper itself in a worker result', () => {
+		function withNote(field: string) {
+			const code = dev(`'use strong';
+				import { useState } from 'octane';
+				function summarize(text: string) {
+					return { total: text.split(' ').filter(s => !!s).length, source: ${field} };
+				}
+				export function Lines() @{
+					const [summary, setSummary] = useState<{total: number, source: unknown} | null>(null);
+					<label><textarea onInput={e => {
+						const value = summarize(e.currentTarget.value);
+						setSummary(value);
+					}} />{String(summary?.total)}</label>
+				}`);
+			return code.includes('a `module worker` export');
+		}
+		expect(withNote('summarize')).toBe(false);
+		expect(withNote('summarize.name')).toBe(true);
+		expect(withNote('summarize.length')).toBe(true);
+	});
+
+	it('distinguishes page callbacks from built-in methods on local receivers', () => {
+		function withNote(bind: string, receiver: string, method = 'test') {
+			return dev(`'use strong';
+				import { useState } from 'octane';
+				export function Lines(props: { test: (s: string) => boolean }) @{
+					const [total, setTotal] = useState(0);
+					<label><textarea onInput={e => {
+						${bind}
+						const n = e.currentTarget.value.split(' ').filter(s => ${receiver}.${method}(s)).length;
+						setTotal(n);
+					}} />{String(total)}</label>
+				}`).includes('a `module worker` export');
+		}
+		expect(withNote('const matcher = { test: props.test };', 'matcher')).toBe(false);
+		expect(withNote('const m = { test: props.test }; const matcher = m;', 'matcher')).toBe(false);
+		expect(
+			withNote('const matcher = e.currentTarget.value ? /^a/ : { test: props.test };', 'matcher'),
+		).toBe(false);
+		expect(withNote('', 'props')).toBe(false);
+		expect(withNote('const matcher = { has: props.test };', 'matcher', 'has')).toBe(false);
+		expect(withNote('const matcher = { get: props.test };', 'matcher', 'get')).toBe(false);
+		expect(withNote("const words = new Set(['a']);", 'words', 'has')).toBe(true);
+		expect(withNote('const matcher = /^a/;', 'matcher')).toBe(true);
+		expect(withNote("const matcher = { test: (s: string) => s.startsWith('a') };", 'matcher')).toBe(
+			true,
+		);
+	});
+
+	it('rechecks a helper replacing its RegExp with a page callback', () => {
+		function withNote(next: string) {
+			return dev(`'use strong';
+				import { useState } from 'octane';
+				function count(text: string, matcher: { test: (s: string) => boolean },
+						other: (s: string) => boolean, n: number): number {
+					if (n > 0) return count(text, ${next}, other, n - 1);
+					return text.split(' ').filter(s => matcher.test(s)).length;
+				}
+				export function Lines(props: { keep: (s: string) => boolean }) @{
+					const [total, setTotal] = useState(0);
+					<label><textarea onInput={e => {
+						const n = count(e.currentTarget.value, /^a/, props.keep, 1);
+						setTotal(n);
+					}} />{String(total)}</label>
+				}`).includes('a `module worker` export');
+		}
+		expect(withNote('{ test: other }')).toBe(false);
+		expect(withNote('matcher')).toBe(true);
+	});
 });
