@@ -743,6 +743,8 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding === null) return WORKER_VALUES.has(node.name);
 		if (isLocal(binding)) return true;
 		const value = classify(binding);
+		// Reading a helper we already carry (e.g. count.name) isn't a call.
+		if (value?.kind === 'helper' && activeHelpers.has(value.fn)) return true;
 		if (value?.kind === 'input') input(binding, node.name);
 		else if (value?.kind === 'constant') facts.carried.add(node.name);
 		else return false;
@@ -969,10 +971,11 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (node == null || FUNCTIONS.has(node.type)) return true;
 		if (node.type !== 'Identifier') return false;
 		const binding = bindingOf(node);
-		return (
-			binding != null &&
-			(isLocal(binding) ? localFunction(binding) : classify(binding)?.kind === 'helper')
-		);
+		if (binding == null) return false;
+		if (isLocal(binding)) return localFunction(binding);
+		const value = classify(binding);
+		// A builtin can re-enter a helper without its trusted callback arguments.
+		return value?.kind === 'helper' && activeHelpers.get(value.fn) == null;
 	}
 
 	// These builtins may invoke their second argument synchronously. A static

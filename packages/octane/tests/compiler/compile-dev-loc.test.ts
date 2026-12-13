@@ -207,6 +207,7 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 			return dev(`'use strong';
 				import { useState } from 'octane';
 				${arrow ? 'const count = ' + args + ' =>' : 'function count' + args} {
+					if (n < 0) throw new RangeError(count.name);
 					if (n > 0) return count(text, ${next}, other, n - 1);
 					return text.split(' ').filter(keep).length;
 				}
@@ -222,6 +223,23 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 			expect(withNote('other', arrow)).toBe(false);
 			expect(withNote('keep', arrow)).toBe(true);
 		}
+	});
+
+	it('does not pass the active helper as an unchecked Array.from mapper', () => {
+		const code = dev(`'use strong';
+			import { useState } from 'octane';
+			function count(keep: (s: string) => boolean, index: number, other?: (s: string) => boolean): number {
+				if (other) return Array.from([other], count)[0] ?? 0;
+				return 'apple pear apricot'.split(' ').filter(keep).length;
+			}
+			export function Lines(props: { keep: (s: string) => boolean }) @{
+				const [total, setTotal] = useState(0);
+				<label><textarea onInput={e => {
+					const n = count(s => !!s, e.currentTarget.value.length, props.keep);
+					setTotal(n);
+				}} />{String(total)}</label>
+			}`);
+		expect(code).not.toContain('a `module worker` export');
 	});
 
 	it('checks synchronous callbacks in the second argument of builtins', () => {
