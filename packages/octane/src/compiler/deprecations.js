@@ -48,12 +48,17 @@ const isOctanePackage = (name) =>
 	name === 'octane' || (typeof name === 'string' && name.startsWith('@octanejs/'));
 
 /**
- * @param {{ root: string, files: readonly string[], typescript?: string }} input
+ * @param {{ root: string, files: readonly string[], typescript?: string,
+ *   base?: ReadonlyMap<string, string> }} input
  *   `root` is the absolute project root, `files` the absolute files to report on.
  *   `typescript` names the TypeScript to use, as for `createTextTypeProject`.
- * @returns {{ status: 'ok' | 'typescript-missing' | 'typescript-unsupported', findings: DeprecatedUse[] }}
+ *   `base` maps absolute files to earlier contents, such as a merge base's: each
+ *   is scanned again with that content in place of the file on disk, and its
+ *   uses return as `base`.
+ * @returns {{ status: 'ok' | 'typescript-missing' | 'typescript-unsupported',
+ *   findings: DeprecatedUse[], base?: DeprecatedUse[] }}
  */
-export function findDeprecatedUses({ root, files, typescript: request }) {
+export function findDeprecatedUses({ root, files, typescript: request, base }) {
 	let loaded;
 	try {
 		loaded = loadTypeScript(request, root);
@@ -67,38 +72,52 @@ export function findDeprecatedUses({ root, files, typescript: request }) {
 	const project = createClassicTextTypeProject(ts, { tsconfig, root, typescript: request });
 	try {
 		const internals = classicProjectInternals(project);
-		const program = internals.program(files);
-		const checker = program.getTypeChecker();
-		/** @type {DeprecatedUse[]} */
-		const findings = [];
-		for (const file of files) {
-			const sourceFile = program.getSourceFile(file);
-			if (sourceFile === undefined) continue;
-			const sourceMap = file.endsWith('.tsrx') ? internals.sourceMap(file) : null;
-			if (file.endsWith('.tsrx') && sourceMap === null) continue;
-			const authored = file.endsWith('.tsrx') ? readFileSync(file, 'utf8') : sourceFile.text;
-			const visit = (node) => {
-				if (ts.isIdentifier(node) && isUse(ts, node)) {
-					const tag = deprecation(ts, checker, node);
-					if (tag !== undefined) {
-						const generated = node.getStart(sourceFile);
-						let offset = generated;
-						if (sourceMap !== null) {
-							const mapped = sourceMap.toSourceLocation(generated).next().value;
-							if (mapped === undefined) return;
-							offset = mapped[0];
-						}
-						findings.push(finding(file, authored, offset, node.text, tag));
-					}
-				}
-				ts.forEachChild(node, visit);
-			};
-			visit(sourceFile);
-		}
-		return { status: 'ok', findings };
+		const findings = scan(ts, internals, files, (file) => readFileSync(file, 'utf8'));
+		if (base === undefined) return { status: 'ok', findings };
+		// The same project keeps every file the base leaves alone parsed.
+		for (const [file, source] of base) internals.override(file, source);
+		const before = scan(ts, internals, [...base.keys()], (file) => base.get(file) ?? '');
+		return { status: 'ok', findings, base: before };
 	} finally {
 		project.dispose();
 	}
+}
+
+/**
+ * @param {(file: string) => string} authoredText The authored text of a .tsrx file.
+ * @returns {DeprecatedUse[]}
+ */
+function scan(ts, internals, files, authoredText) {
+	const program = internals.program(files);
+	const checker = program.getTypeChecker();
+	/** @type {DeprecatedUse[]} */
+	const findings = [];
+	for (const file of files) {
+		const sourceFile = program.getSourceFile(file);
+		if (sourceFile === undefined) continue;
+		const tsrx = file.endsWith('.tsrx');
+		const sourceMap = tsrx ? internals.sourceMap(file) : null;
+		if (tsrx && sourceMap === null) continue;
+		const authored = tsrx ? authoredText(file) : sourceFile.text;
+		const visit = (node) => {
+			if (ts.isIdentifier(node) && isUse(ts, node)) {
+				const tag = deprecation(ts, checker, node);
+				if (tag !== undefined) {
+					const generated = node.getStart(sourceFile);
+					let offset = generated;
+					if (sourceMap !== null) {
+						const mapped = sourceMap.toSourceLocation(generated).next().value;
+						if (mapped === undefined) return;
+						offset = mapped[0];
+					}
+					findings.push(finding(file, authored, offset, node.text, tag));
+				}
+			}
+			ts.forEachChild(node, visit);
+		};
+		visit(sourceFile);
+	}
+	return findings;
 }
 
 /** An identifier that refers to something, not one that declares, imports, or exports it. */
@@ -113,18 +132,53 @@ function isUse(ts, node) {
 	) {
 		return false;
 	}
-	if (ts.isPropertyAccessExpression(parent) || ts.isJsxAttribute(parent)) return true;
+	// A destructured property without a rename reads the property it names.
+	if (ts.isBindingElement(parent) && parent.name === node) {
+		return parent.propertyName === undefined && ts.isObjectBindingPattern(parent.parent);
+	}
+	if (
+		ts.isPropertyAccessExpression(parent) ||
+		ts.isJsxAttribute(parent) ||
+		ts.isPropertyAssignment(parent) ||
+		ts.isShorthandPropertyAssignment(parent)
+	) {
+		return true;
+	}
 	return parent.name !== node;
+}
+
+/** The symbols a use can refer to: a shorthand property names both a value and a property. */
+function referencedSymbols(ts, checker, node) {
+	const parent = node.parent;
+	const key =
+		ts.isJsxAttribute(parent) ||
+		((ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) &&
+			parent.name === node);
+	if (key) {
+		// An attribute's or object literal key's own symbol is synthesized; the
+		// property is declared on the contextual type of the attributes or object.
+		const property = checker.getContextualType(parent.parent)?.getProperty(node.text);
+		return ts.isShorthandPropertyAssignment(parent)
+			? [checker.getShorthandAssignmentValueSymbol(parent), property]
+			: [property];
+	}
+	if (ts.isBindingElement(parent) && parent.name === node) {
+		return [checker.getTypeAtLocation(parent.parent).getProperty(node.text)];
+	}
+	return [checker.getSymbolAtLocation(node)];
 }
 
 /** The `@deprecated` tag text (possibly empty) when this use resolves to an Octane declaration marked so. */
 function deprecation(ts, checker, node) {
-	// An attribute's own symbol is synthesized; the prop is declared on the
-	// component's props type, which is the attributes object's contextual type.
-	let symbol = ts.isJsxAttribute(node.parent)
-		? checker.getContextualType(node.parent.parent)?.getProperty(node.text)
-		: checker.getSymbolAtLocation(node);
-	if (symbol === undefined) return undefined;
+	for (const symbol of referencedSymbols(ts, checker, node)) {
+		if (symbol === undefined) continue;
+		const tag = deprecationOf(ts, checker, node, symbol);
+		if (tag !== undefined) return tag;
+	}
+	return undefined;
+}
+
+function deprecationOf(ts, checker, node, symbol) {
 	if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
 	let declarations = symbol.declarations ?? [];
 	// A call picks one overload, and only that overload's tag applies.

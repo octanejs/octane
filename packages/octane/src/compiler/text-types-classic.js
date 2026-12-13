@@ -463,6 +463,21 @@ export function createClassicTextTypeProject(ts, options) {
 			if (program === undefined) throw new Error('TypeScript did not create a Program.');
 			return program;
 		},
+		/**
+		 * Stand in this content for an existing file until the project is
+		 * disposed. Unlike `changed`, it keeps TypeScript's Program so the next one
+		 * reuses every file left alone: no file appears or disappears, which is
+		 * the case incremental reuse handles.
+		 */
+		override(name, source) {
+			assertAlive();
+			const file = normalize(name);
+			overrides.set(file, sourceRecord(source));
+			generation++;
+			virtualSources.delete(file);
+			language?.scripts.delete(file);
+			clearProofs();
+		},
 		sourceMap(name) {
 			const compilation = virtualSources.get(normalize(name))?.compilation;
 			return compilation ? new SourceMap(compilation.mappings) : null;

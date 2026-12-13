@@ -407,6 +407,16 @@ describe('octane doctor deprecation findings', () => {
 		expect(result.exitCode).toBe(0);
 	});
 
+	it('reports a deprecated API used in a .js module', async () => {
+		const { root } = app({ ...BINDING, 'src/value.js': USES_LEGACY });
+
+		const report = (await doctor(root)).json();
+
+		expect(codeFindings(report, 'OCTANE_DEPRECATED_API')).toEqual([
+			expect.objectContaining({ file: 'src/value.js', line: 2, column: 22 }),
+		]);
+	});
+
 	it('lists the scan as skipped when the project has no tsconfig, without failing', async () => {
 		const { root } = app({ ...BINDING, 'src/value.ts': USES_LEGACY });
 		rmSync(path.join(root, 'tsconfig.json'));

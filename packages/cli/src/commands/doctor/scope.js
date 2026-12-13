@@ -163,9 +163,8 @@ export const uncompared = (findings) =>
  * Compare the current findings in changed files with the base's.
  *
  * Introduced: no base finding has the same fingerprint, or the one that does is
- * of lower severity. A deprecation is introduced when its line text now occurs
- * more often in the file than at the base. Whole-project findings are reported
- * as they are (`uncompared`) and count in both scores.
+ * of lower severity. Whole-project findings are reported as they are
+ * (`uncompared`) and count in both scores.
  *
  * @param {{ root: string, changed: Set<string>, current: import('./code.js').CodeFinding[],
  *   base: import('./code.js').CodeFinding[], baseSources: Map<string, string>,
@@ -190,37 +189,21 @@ export function compareScope({ root, changed, current, base, baseSources, setup,
 	const modular = current.filter(
 		(finding) => changed.has(finding.file) && !isWholeProject(finding),
 	);
-	const deprecations = modular.filter((finding) => finding.source === 'deprecation');
-	const compiled = modular.filter((finding) => finding.source !== 'deprecation');
 
 	const baseKeys = fingerprints(base, baseLines);
 	/** @type {Map<string, number>} */
 	const baseSeverity = new Map();
 	for (const [finding, key] of baseKeys) baseSeverity.set(key, SEVERITY_ORDER[finding.severity]);
-	const currentKeys = fingerprints(compiled, currentLines);
+	const currentKeys = fingerprints(modular, currentLines);
 
-	const introducedCompiled = compiled.filter((finding) => {
+	const introduced = modular.filter((finding) => {
 		const before = baseSeverity.get(/** @type {string} */ (currentKeys.get(finding)));
 		return before === undefined || before > SEVERITY_ORDER[finding.severity];
 	});
-	const existing = (/** @type {import('./code.js').CodeFinding} */ finding) => {
-		const lines = currentLines(finding.file);
-		const text = lines[finding.line - 1] ?? '';
-		const atBase = baseLines(finding.file).filter((line) => line === text).length;
-		return lines.slice(0, finding.line - 1).filter((line) => line === text).length < atBase;
-	};
-	const introducedDeprecations = deprecations.filter((finding) => !existing(finding));
-	const keptDeprecations = deprecations.filter(existing);
 
 	return {
-		reported: [
-			...[...introducedCompiled, ...introducedDeprecations].map((finding) => ({
-				...finding,
-				compared: true,
-			})),
-			...whole,
-		],
-		before: scoreFindings([...setup, ...base, ...keptDeprecations, ...whole], skipped),
+		reported: [...introduced.map((finding) => ({ ...finding, compared: true })), ...whole],
+		before: scoreFindings([...setup, ...base, ...whole], skipped),
 		after: scoreFindings([...setup, ...modular, ...whole], skipped),
 	};
 }

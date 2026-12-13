@@ -40,8 +40,6 @@ const WHOLE_PROJECT = new WeakSet();
  */
 export const isWholeProject = (finding) => WHOLE_PROJECT.has(finding);
 
-const SCANNED = /\.(?:tsx?|tsrx|mts)$/;
-
 /**
  * Wrap the compiler to record which modules compile as Strong, and which stop
  * early: a module that fails to compile, or, when `strongErrorsStop`, one where
@@ -302,36 +300,46 @@ export async function analyzeCode({ project, rules, scope }) {
 		return classified;
 	});
 
+	/** @type {CodeFinding[]} */
+	const base = [];
+	/** @type {Map<string, string>} */
+	const baseSources = new Map();
+	/** @type {Map<string, string>} Base contents of changed files that existed there. */
+	const baseModules = new Map();
+	const scanned = scope
+		? project.sourceFiles.filter((file) => scope.files.has(file))
+		: project.sourceFiles;
+	if (scope) {
+		for (const absolute of scanned) {
+			const source = await scope.baseSource(absolute);
+			if (source === null) continue;
+			baseSources.set(display(absolute), source);
+			baseModules.set(absolute, source);
+		}
+	}
+
 	if (rules.source === 'package') {
 		const seen = new Set(findings.map(positionKey));
 		const preview = previewPass({ ...env, targets, strong: first.observed.strong, seen });
 		findings.push(...preview.findings);
 		for (const absolute of preview.stopped) partial.add(display(absolute));
-		const scanned = scope
-			? project.sourceFiles.filter((file) => scope.files.has(file))
-			: project.sourceFiles;
-		findings.push(
-			...(await scanDeprecations({ project, rules, skipped, display, files: scanned })),
-		);
+		const scan = await scanDeprecations({
+			project,
+			rules,
+			skipped,
+			display,
+			files: scanned,
+			base: scope ? baseModules : undefined,
+		});
+		findings.push(...scan.findings);
+		base.push(...scan.base);
 	} else {
 		const why = 'the installed octane does not provide octane/compiler/diagnostics';
 		skipped.push({ name: 'strong-preview', reason: why }, { name: 'deprecations', reason: why });
 	}
 	for (const absolute of first.observed.stopped) partial.add(display(absolute));
 
-	/** @type {CodeFinding[]} */
-	const base = [];
-	/** @type {Map<string, string>} */
-	const baseSources = new Map();
 	if (scope) {
-		/** @type {Map<string, string>} */
-		const baseModules = new Map();
-		for (const absolute of project.sourceFiles.filter((file) => scope.files.has(file))) {
-			const source = await scope.baseSource(absolute);
-			if (source === null) continue;
-			baseSources.set(display(absolute), source);
-			baseModules.set(absolute, source);
-		}
 		// Compile from the base only what was an Octane module on both sides: a
 		// .tsx that gained the Octane pragma introduces everything it reports.
 		const now = new Set(targets);
@@ -350,13 +358,14 @@ export async function analyzeCode({ project, rules, scope }) {
 			targets: [...baseModules.keys()].filter((file) => now.has(file) && atBase.has(file)),
 		};
 		const baseFirst = buildPass(baseEnv);
-		base.push(...baseFirst.findings.map((finding) => classify(finding, rules, 'compiler')));
+		const compiled = baseFirst.findings.map((finding) => classify(finding, rules, 'compiler'));
+		base.push(...compiled);
 		if (rules.source === 'package') {
 			base.push(
 				...previewPass({
 					...baseEnv,
 					strong: baseFirst.observed.strong,
-					seen: new Set(base.map(positionKey)),
+					seen: new Set(compiled.map(positionKey)),
 				}).findings,
 			);
 		}
@@ -401,16 +410,20 @@ function classify(finding, rules, source) {
 }
 
 /**
- * The installed octane's deprecation scan over the project's sources.
+ * The installed octane's deprecation scan over the project's sources, and over
+ * `base`, the base contents of changed files, when a scope compares.
  *
  * @param {{ project: import('../../kernel/project.js').Project,
  *   rules: import('./rules.js').Rules, skipped: Skipped[],
- *   display: (absolute: string) => string, files: string[] }} options
- * @returns {Promise<CodeFinding[]>}
+ *   display: (absolute: string) => string, files: string[],
+ *   base: Map<string, string> | undefined }} options
+ * @returns {Promise<{ findings: CodeFinding[], base: CodeFinding[] }>}
  */
-async function scanDeprecations({ project, rules, skipped, display, files: candidates }) {
+async function scanDeprecations({ project, rules, skipped, display, files: candidates, base }) {
 	const entry = rules.entries.get('OCTANE_DEPRECATED_API');
 	const docs = entry?.url ?? GENERIC_DOCS_URL;
+	const none = { findings: [], base: [] };
+	const isSource = (/** @type {string} */ file) => !file.endsWith('.d.ts');
 	try {
 		const scanner = await importFromProject(project.root, 'octane/compiler/typescript');
 		if (typeof scanner.findDeprecatedUses !== 'function') {
@@ -418,15 +431,19 @@ async function scanDeprecations({ project, rules, skipped, display, files: candi
 				name: 'deprecations',
 				reason: 'the installed octane has no deprecation scan',
 			});
-			return [];
+			return none;
 		}
-		const files = candidates.filter((file) => SCANNED.test(file) && !file.endsWith('.d.ts'));
-		const scan = scanner.findDeprecatedUses({ root: project.root, files });
+		const scan = scanner.findDeprecatedUses({
+			root: project.root,
+			files: candidates.filter(isSource),
+			base: base && new Map([...base].filter(([file]) => isSource(file))),
+		});
 		if (scan.status !== 'ok') {
 			skipped.push({ name: 'deprecations', reason: scan.status });
-			return [];
+			return none;
 		}
-		return scan.findings.map((/** @type {any} */ use) => ({
+		/** @param {any} use @returns {CodeFinding} */
+		const toFinding = (use) => ({
 			source: /** @type {const} */ ('deprecation'),
 			code: use.code,
 			category: entry?.category ?? 'Maintainability',
@@ -437,12 +454,13 @@ async function scanDeprecations({ project, rules, skipped, display, files: candi
 			message: use.message,
 			fix: use.replacement ?? 'Replace it; the deprecation notice at its declaration says why.',
 			docs,
-		}));
+		});
+		return { findings: scan.findings.map(toFinding), base: (scan.base ?? []).map(toFinding) };
 	} catch (error) {
 		skipped.push({
 			name: 'deprecations',
 			reason: error instanceof Error ? error.message : String(error),
 		});
-		return [];
+		return none;
 	}
 }

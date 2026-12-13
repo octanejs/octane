@@ -65,6 +65,13 @@ export declare function legacy(): number;
 /** @deprecated */
 export declare function bare(): number;
 export declare function next(): number;
+export interface Options {
+	/** @deprecated Use tone instead. */
+	color?: string;
+	tone?: string;
+}
+export declare function configure(options: Options): void;
+export declare const defaults: Options;
 export declare function Panel(props: {
 	/** @deprecated Use tone instead. */
 	color?: string;
@@ -161,6 +168,61 @@ export function Screen() @{
 			replacement: 'Use tone instead.',
 			...position(source, 'color='),
 		});
+	});
+
+	it('reports deprecated properties written as object keys, shorthand, or destructured, and shorthand values', () => {
+		const source = `import { configure, defaults, legacy } from '@octanejs/fixture';
+configure({ color: 'blue' });
+const { color } = defaults;
+configure({ color });
+export const api = { legacy, color };
+`;
+		const consumer = project({ 'app.ts': source });
+		const result = findDeprecatedUses({ root: consumer.root, files: [consumer.file('app.ts')] });
+		expect(result.status).toBe('ok');
+		expect(result.findings.map(({ line, column, name }) => ({ line, column, name }))).toEqual([
+			{ line: 2, column: 12, name: 'color' },
+			{ line: 3, column: 8, name: 'color' },
+			{ line: 4, column: 12, name: 'color' },
+			{ line: 5, column: 21, name: 'legacy' },
+		]);
+	});
+
+	it('scans base contents in place of the files on disk and returns their uses as base', () => {
+		const current = `import { next } from '@octanejs/fixture';
+export const value = next();
+`;
+		const earlier = `import { legacy } from '@octanejs/fixture';
+
+export const value = legacy();
+`;
+		const component = (call: string) => `import { legacy, next } from '@octanejs/fixture';
+
+export function Count() @{
+	const total = ${call}();
+	<p>{total as number}</p>
+}
+`;
+		const consumer = project({ 'app.ts': current, 'Count.tsrx': component('next') });
+		const files = [consumer.file('app.ts'), consumer.file('Count.tsrx')];
+		const result = findDeprecatedUses({
+			root: consumer.root,
+			files,
+			base: new Map([
+				[files[0], earlier],
+				[files[1], component('legacy')],
+			]),
+		});
+		expect(result.status).toBe('ok');
+		expect(result.findings).toEqual([]);
+		expect(result.base).toEqual([
+			expect.objectContaining({ file: files[0], name: 'legacy', ...position(earlier, 'legacy()') }),
+			expect.objectContaining({
+				file: files[1],
+				name: 'legacy',
+				...position(component('legacy'), 'legacy()'),
+			}),
+		]);
 	});
 
 	it('does not count an import or export specifier as a use', () => {

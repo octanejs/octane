@@ -261,14 +261,14 @@ default.
   ignored, and a renamed file is compared with its old path. A `.tsx` file that
   becomes an Octane module in the change, for example by gaining the Octane
   pragma, has no base to compare with, so all its findings are introduced.
-- **Introduced findings.** Each changed module is checked as it is now and as it
+- **Introduced findings.** Each changed file is checked as it is now and as it
   was at the base, both under the current Strong policy, so a change to
   `compiler.strong` alone introduces nothing. A current finding is introduced
   when no base finding has the same code, file, source line text, and
   occurrence, or when the matching base finding had a lower severity, as when a
   module adopts `"use strong"`. Editing the line a finding sits on makes it
-  introduced. A deprecated call is introduced when its line text occurs more
-  often in the file than it did at the base.
+  introduced. Deprecated APIs are compared the same way, so an unchanged call
+  is introduced when the change points it at a deprecated API.
 - **Whole-project findings** (`octane/data` contracts, Strong dependency errors,
   and coverage) are reported as they stand wherever they fall, with
   `compared: false`, because a change can break one in a file it never touched,
@@ -276,8 +276,8 @@ default.
   fail the run. They count in both scores, so they never move the difference.
 - **Setup checks always run**, and their findings are reported.
 - **The score** is reported before and after the change, over the changed
-  modules and the setup findings. The `before` score counts the changed
-  modules' base findings; `after` counts their current findings.
+  files and the setup findings. The `before` score counts the changed files'
+  base findings; `after` counts their current findings.
 - **The exit code** is 3 only when a reported finding has `error` severity. An
   error already present at the base in a changed module is not reported and does
   not fail the run.

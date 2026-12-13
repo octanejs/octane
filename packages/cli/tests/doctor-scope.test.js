@@ -343,6 +343,37 @@ describe('octane doctor --scope changed: deprecations', () => {
 		expect(report.scope.after.value).toBeLessThan(100);
 	});
 
+	it('reports an unchanged call line that the change pointed at a deprecated API', async () => {
+		const LOCAL = "import { legacy } from './local';\nexport const value = legacy();\n";
+		const { root, write } = repo({
+			...BINDING,
+			'src/local.ts': 'export function legacy(): number {\n\treturn 1;\n}\n',
+			'src/value.ts': LOCAL,
+		});
+		write('src/value.ts', USES_LEGACY);
+
+		const report = (await scoped(root)).json();
+
+		expect(codeFindings(report, 'OCTANE_DEPRECATED_API')).toEqual([
+			expect.objectContaining({ file: 'src/value.ts', line: 2, compared: true }),
+		]);
+	});
+
+	it('raises the score when a change removes a deprecated call', async () => {
+		const { root, write } = repo({ ...BINDING, 'src/value.ts': USES_LEGACY });
+		write(
+			'src/value.ts',
+			"import { next } from '@octanejs/fixture';\nexport const value = next();\n",
+		);
+
+		const report = (await scoped(root)).json();
+
+		expect(codeOnly(report)).toEqual([]);
+		expect(report.scope.after.value).toBe(100);
+		expect(report.scope.before.value).toBeLessThan(100);
+		expect(report.scope.difference).toBeGreaterThan(0);
+	});
+
 	it('reports a pasted copy of a line with a deprecated call', async () => {
 		const { root, write } = repo({
 			...BINDING,
