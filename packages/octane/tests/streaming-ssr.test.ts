@@ -2857,6 +2857,57 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		const pendingHtml = await pendingHtmlPromise;
 		expect(pendingHtml.startsWith('<!DOCTYPE html>')).toBe(false);
 		expect(pendingHtml).toContain('settled-div');
+
+		// An authored root @catch arm that renders <html> must still be classified as
+		// a document root (emitting <!DOCTYPE html> and folding styles into <head>),
+		// for both plain boundary markers ([$!c…) and binding-view catch arms (;y2).
+		const caughtDocMod = loadCompiledFixtureSource(
+			`
+			import { useState } from 'octane';
+			function Boom() @{
+				throw new Error('boom');
+				<div />
+			}
+			function ErrBody() @{
+				<p class="err-doc">
+					{'caught-error'}
+					<style>
+						.err-doc { color: red; }
+					</style>
+				</p>
+			}
+			export function CaughtDoc() @{
+				const [label] = useState('err');
+				@try {
+					<Boom />
+				} @catch {
+					<html><head><title>{label as string}</title></head><body><ErrBody /></body></html>
+				}
+			}
+			export function BindingCaughtDoc() @{
+				@try {
+					<Boom />
+				} @catch {
+					<html><head><title>err</title></head><body><ErrBody /></body></html>
+				}
+			}
+		`,
+			{
+				id: 'streaming-caught-doc.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		for (const name of ['CaughtDoc', 'BindingCaughtDoc'] as const) {
+			const caughtStream = await ServerRT.renderToReadableStream(caughtDocMod[name], {});
+			const caughtHtml = await new Response(caughtStream).text();
+			expect(caughtHtml.startsWith('<!DOCTYPE html>'), name).toBe(true);
+			const cHeadEnd = caughtHtml.indexOf('</head>');
+			const cStyleStart = caughtHtml.indexOf('<style data-octane=');
+			expect(cStyleStart, name).toBeGreaterThan(-1);
+			expect(cStyleStart, name).toBeLessThan(cHeadEnd);
+			expect(caughtHtml, name).toContain('caught-error');
+		}
 	});
 
 	it('resolves multi-wave leaf and nested boundaries cleanly while discarding post-shell body', async () => {

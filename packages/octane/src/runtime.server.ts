@@ -43,7 +43,7 @@ import {
 	BINDING_OPEN_PREFIX,
 	bindingRootMarker,
 	encodeBindingKey,
-	isBindingTryPrimaryMarker,
+	parseBindingMarker,
 	type BindingKey,
 } from './dom-binding-protocol.js';
 import {
@@ -12058,6 +12058,15 @@ function sharedTextEncoder(): TextEncoder {
 }
 
 const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
+const BOUNDARY_CAUGHT_PREFIX = BOUNDARY_CLIENT + BOUNDARY_CLIENT_CAUGHT;
+const BINDING_SUSPENSE_COMMENT_OPEN = '<!--' + SUSPENSE_RESOLVED_COMMENT;
+const BINDING_CATCH_COMMENT_OPEN = '<!--' + STREAM_CATCH_COMMENT + ':';
+
+function skipCommentWithPrefix(body: string, i: number, prefix: string): number {
+	if (!body.startsWith(prefix, i)) return i;
+	const end = body.indexOf('-->', i + prefix.length);
+	return end === -1 ? i : end + 3;
+}
 
 function skipEmptyStreamBoundaryTemplate(body: string, i: number, expectedId?: string): number {
 	if (!body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) return i;
@@ -12082,11 +12091,13 @@ function skipLeadingDocumentPreamble(body: string): number {
 		if (end === -1) break;
 		const data = body.slice(i + 4, end);
 		const isCatchGuard = data.startsWith(BOUNDARY_CATCH_GUARD);
+		const isCaught = data.startsWith(BOUNDARY_CAUGHT_PREFIX);
+		const binding = data.startsWith(BINDING_OPEN_PREFIX) ? parseBindingMarker(data) : null;
 		// Never treat a pending or client-fallback arm as the document root.
 		if (
 			data.startsWith(BOUNDARY_STREAMED) ||
-			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard) ||
-			(data.startsWith(BINDING_OPEN_PREFIX) && data.endsWith(';y1'))
+			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard && !isCaught) ||
+			(binding?.kind === 'try' && binding.arm === 1)
 		) {
 			break;
 		}
@@ -12094,8 +12105,13 @@ function skipLeadingDocumentPreamble(body: string): number {
 		if (isCatchGuard) {
 			const guardId = data.slice(BOUNDARY_CATCH_GUARD.length);
 			if (guardId !== '') i = skipEmptyStreamBoundaryTemplate(body, i, guardId);
-		} else if (isBindingTryPrimaryMarker(data)) {
-			i = skipEmptyStreamBoundaryTemplate(body, i);
+		} else if (binding?.kind === 'try') {
+			if (binding.arm === 0) {
+				i = skipEmptyStreamBoundaryTemplate(body, i);
+				i = skipCommentWithPrefix(body, i, BINDING_SUSPENSE_COMMENT_OPEN);
+			} else if (binding.arm === 2) {
+				i = skipCommentWithPrefix(body, i, BINDING_CATCH_COMMENT_OPEN);
+			}
 		}
 	}
 	return i;
