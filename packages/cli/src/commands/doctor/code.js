@@ -1,7 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import {
 	checkCoverage,
 	checkDataContracts,
@@ -14,7 +12,7 @@ import {
 } from '../../analysis/engine.js';
 import { loadStrongPolicy, readBaseline } from '../../analysis/strong-coverage.js';
 import { CliError } from '../../kernel/errors.js';
-import { SOURCE_FILE_LIMIT } from '../../kernel/project.js';
+import { importFromProject, SOURCE_FILE_LIMIT } from '../../kernel/project.js';
 import { GENERIC_DOCS_URL } from './rules.js';
 
 /**
@@ -280,7 +278,7 @@ const positionKey = ({ code, file, line, column }) => `${code}\0${file}\0${line}
 function classify(finding, rules, source) {
 	const entry = rules.entries.get(finding.code);
 	const docs = entry?.url ?? GENERIC_DOCS_URL;
-	const parts = finding.suggestions.length > 0 ? [...finding.suggestions] : [];
+	const parts = [...finding.suggestions];
 	if (parts.length === 0 && entry?.replacement) parts.push(entry.replacement);
 	if (finding.edits) parts.push("`octane analyze --fix` applies the compiler's edit.");
 	return {
@@ -309,8 +307,7 @@ async function scanDeprecations({ project, rules, skipped, display }) {
 	const entry = rules.entries.get('OCTANE_DEPRECATED_API');
 	const docs = entry?.url ?? GENERIC_DOCS_URL;
 	try {
-		const require = createRequire(path.join(project.root, 'noop.js'));
-		const scanner = await import(pathToFileURL(require.resolve('octane/compiler/typescript')).href);
+		const scanner = await importFromProject(project.root, 'octane/compiler/typescript');
 		const files = project.sourceFiles.filter(
 			(file) => SCANNED.test(file) && !file.endsWith('.d.ts'),
 		);

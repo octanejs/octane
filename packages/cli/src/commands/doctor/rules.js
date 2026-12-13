@@ -1,9 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { DATA } from '../../data/index.js';
-import { readInstalled } from '../../kernel/project.js';
+import { importFromProject, readInstalled } from '../../kernel/project.js';
 import { loadCompiler } from '../../analysis/engine.js';
 
 /**
@@ -85,7 +84,7 @@ export async function loadRules(root) {
 	/** @type {any} */
 	let catalog;
 	try {
-		catalog = await import(pathToFileURL(require.resolve('octane/compiler/diagnostics')).href);
+		catalog = await importFromProject(root, 'octane/compiler/diagnostics');
 	} catch {
 		addSnapshot();
 		return { source: 'legacy', version, compiler, entries, strongCodes };

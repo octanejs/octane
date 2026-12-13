@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DATA } from '../data/index.js';
 import { CliError } from '../kernel/errors.js';
+import { importFromProject } from '../kernel/project.js';
 import { compareCoverage, isOctaneModule, loadJsxPragma, projectPath } from './strong-coverage.js';
 
 /**
@@ -71,8 +72,7 @@ export async function loadCompiler(root) {
  */
 export async function loadBuiltinHookImports(root) {
 	try {
-		const require = createRequire(path.join(root, 'noop.js'));
-		const bundler = await import(pathToFileURL(require.resolve('octane/compiler/bundler')).href);
+		const bundler = await importFromProject(root, 'octane/compiler/bundler');
 		const compiler = bundler.createOctaneCompiler?.({ root });
 		return typeof compiler?.builtinHookImports === 'function'
 			? (source, absolute) => compiler.builtinHookImports(source, absolute)
@@ -250,8 +250,7 @@ export const TEST_FILE = /\.(?:test|spec)\.[^/]+$/;
 export async function loadDataProgram(root, files) {
 	let data;
 	try {
-		const require = createRequire(path.join(root, 'noop.js'));
-		const bundler = await import(pathToFileURL(require.resolve('octane/compiler/bundler')).href);
+		const bundler = await importFromProject(root, 'octane/compiler/bundler');
 		data = bundler.createDataProgram?.(root, files) ?? null;
 	} catch {
 		return null;

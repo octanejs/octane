@@ -49,7 +49,6 @@ export function scoreFindings(findings, skipped) {
 		const seen = codes.get(key);
 		if (seen) {
 			seen.count++;
-			// A code's weight is its highest severity, so input order cannot matter.
 			if (weight(severity) > weight(seen.severity)) seen.severity = severity;
 		} else {
 			codes.set(key, { severity, category, count: 1 });

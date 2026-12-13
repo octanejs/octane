@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { CliError } from '../kernel/errors.js';
 import { resolveConfigLoader } from '../kernel/octane-config.js';
+import { importFromProject } from '../kernel/project.js';
 
 /**
  * The checked-in list of modules allowed to compile without Strong mode.
@@ -108,8 +107,7 @@ export async function loadStrongPolicy(project, { required }) {
 
 	let bundler;
 	try {
-		const require = createRequire(path.join(project.root, 'noop.js'));
-		bundler = await import(pathToFileURL(require.resolve('octane/compiler/bundler')).href);
+		bundler = await importFromProject(project.root, 'octane/compiler/bundler');
 	} catch {
 		return unavailable('Could not resolve `octane/compiler/bundler` from this project.');
 	}
@@ -155,8 +153,7 @@ export async function loadStrongPolicy(project, { required }) {
  */
 export async function loadJsxPragma(root) {
 	try {
-		const require = createRequire(path.join(root, 'noop.js'));
-		const bundler = await import(pathToFileURL(require.resolve('octane/compiler/bundler')).href);
+		const bundler = await importFromProject(root, 'octane/compiler/bundler');
 		return typeof bundler.findLeadingJsxImportSourcePragma === 'function'
 			? { jsxPragma: bundler.findLeadingJsxImportSourcePragma }
 			: null;

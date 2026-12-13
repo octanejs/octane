@@ -36,14 +36,14 @@ export function summarize(findings) {
 }
 
 /**
- * Only an `error`-severity finding makes the run itself unsuccessful. Warnings
- * are advice, and a `skip` means the check did not apply.
+ * Only an `error`-severity finding makes the run itself unsuccessful. Warning,
+ * advisory, and info findings are advice.
  *
- * @param {Finding[]} findings
+ * @param {readonly { severity: string }[]} findings
  * @returns {boolean}
  */
 export function hasErrors(findings) {
-	return findings.some((finding) => level(finding) === 'fail');
+	return findings.some((finding) => finding.severity === 'error');
 }
 
 /**
@@ -320,7 +320,7 @@ export function renderScore(ctx, score) {
  */
 export function toJson(findings, project, code) {
 	return {
-		ok: !code.findings.some((finding) => finding.severity === 'error'),
+		ok: !hasErrors(code.findings),
 		summary: summarize(findings),
 		project,
 		checks: findings.map(({ check, result, fixed }) => ({

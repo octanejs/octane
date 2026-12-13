@@ -25,6 +25,7 @@ import {
 } from '../packages/octane/src/compiler/compiler-diagnostics.js';
 import {
 	COMPILER_DOCS_URL,
+	docsAnchor as anchor,
 	STRONG_DOCS_URL,
 	strongDocsUrl,
 } from '../packages/octane/src/compiler/docs-url.js';
@@ -126,7 +127,6 @@ function assertPortableMarkdown(text, where) {
 	}
 }
 
-const anchor = (code) => code.toLowerCase().replaceAll('_', '-');
 const bySection = (id) => STRONG_DIAGNOSTICS.filter((entry) => entry.section === id);
 const withDirective = (source) => `"use strong";\n${source}`;
 

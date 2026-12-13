@@ -7,6 +7,7 @@ import { analyzeCode } from './code.js';
 import { scoreFindings } from './score.js';
 import { loadRules } from './rules.js';
 import {
+	hasErrors,
 	identify,
 	isRepairable,
 	renderCode,
@@ -80,8 +81,8 @@ export default defineCommand({
 		renderFindings(ctx, findings);
 		renderSummary(ctx, findings);
 
-		// Setup filters select setup checks and leave the code alone.
-		const code = await checkCode(ctx, input.flags.only?.length > 0 || input.flags.category);
+		const setupOnly = input.flags.only?.length > 0 || Boolean(input.flags.category);
+		const code = await checkCode(ctx, setupOnly);
 		const report = {
 			...code,
 			findings: identify(project.root, [...setupFindings(findings), ...code.findings]),
@@ -90,9 +91,7 @@ export default defineCommand({
 		renderScore(ctx, scoreFindings(report.findings, report.skipped));
 
 		return {
-			exitCode: report.findings.some((finding) => finding.severity === 'error')
-				? EXIT.DIAGNOSTIC
-				: EXIT.OK,
+			exitCode: hasErrors(report.findings) ? EXIT.DIAGNOSTIC : EXIT.OK,
 			json: toJson(findings, summarizeProject(project), report),
 		};
 	},
@@ -100,11 +99,11 @@ export default defineCommand({
 
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
- * @param {boolean} filtered
+ * @param {boolean} setupOnly
  * @returns {Promise<Omit<import('./report.js').CodeReport, 'findings'> & { findings: Omit<import('./report.js').ReportFinding, 'id'>[] }>}
  */
-async function checkCode(ctx, filtered) {
-	if (filtered) {
+async function checkCode(ctx, setupOnly) {
+	if (setupOnly) {
 		return {
 			octaneVersion: null,
 			rulesSource: null,
@@ -114,7 +113,6 @@ async function checkCode(ctx, filtered) {
 			notes: [],
 		};
 	}
-	// A --fix may have rewritten the files the code analysis reads.
 	const project = ctx.refreshProject();
 	const rules = await loadRules(project.root);
 	if (rules.source === 'none') {

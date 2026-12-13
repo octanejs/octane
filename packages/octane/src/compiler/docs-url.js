@@ -7,14 +7,15 @@ export const STRONG_DOCS_URL = 'https://octanejs.dev/docs/strong-mode';
 /** The website page whose per-code anchors document every other compiler diagnostic. */
 export const COMPILER_DOCS_URL = 'https://octanejs.dev/docs/compiler-diagnostics';
 
-const anchor = (code) => code.toLowerCase().replaceAll('_', '-');
+/** The heading id a code's docs entry carries, e.g. `octane-strong-index-key`. */
+export const docsAnchor = (code) => code.toLowerCase().replaceAll('_', '-');
 
 /**
  * @param {string} code e.g. `OCTANE_STRONG_RENDER_REF_READ`
  * @returns {string}
  */
 export function strongDocsUrl(code) {
-	return `${STRONG_DOCS_URL}#${anchor(code)}`;
+	return `${STRONG_DOCS_URL}#${docsAnchor(code)}`;
 }
 
 /**
@@ -22,5 +23,5 @@ export function strongDocsUrl(code) {
  * @returns {string}
  */
 export function compilerDocsUrl(code) {
-	return `${COMPILER_DOCS_URL}#${anchor(code)}`;
+	return `${COMPILER_DOCS_URL}#${docsAnchor(code)}`;
 }
