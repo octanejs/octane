@@ -213,10 +213,12 @@ place:
 
 - A handler becomes `async`. It calls `preventDefault()` and
   `stopPropagation()` and reads the event's fields before the call, since
-  neither works once the handler awaits. When the same handler runs again
-  before a call resolves, only the latest call's result lands.
-- An effect passes an `AbortController`'s signal to the export, aborts it from
-  its cleanup, and ignores a result that arrives after that.
+  neither works once the handler awaits. Code that does not use the result
+  runs before the call too. When the same handler runs again before a call
+  resolves, only the latest call's result lands.
+- A `useEffect` passes an `AbortController`'s signal to the export, aborts it
+  from its cleanup, and ignores a result that arrives after that. A layout
+  effect has to finish before paint, so the move leaves it alone.
 - A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
   which suspends until the export resolves.
 

@@ -128,13 +128,39 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	// after the call.
 	let top = null;
 	if (kind === EFFECT) {
+		const effect = callNames.get(site.anchor);
+		if (effect !== 'useEffect')
+			return `\`${effect}\` finishes before the browser paints, and a worker call resolves after that. Move the work into a \`useEffect\` first.`;
 		top = block ? fn.body.body.find((node) => node.start <= cut && cut < node.end) : null;
 		if (top == null || returnsFrom(fn.body, top.start))
 			return 'The effect returns its cleanup after this code, so it would return it only once the worker call resolves. Return the cleanup before it.';
 	}
 
+	// A handler reads its event before the call: a member read rooted at it.
+	const event = kind === HANDLER && fn.params[0]?.type === 'Identifier' ? fn.params[0] : null;
+	const eventBinding = event && resolve(fn.body, event.name);
+	const isEventRead = (node) => {
+		let root = node;
+		while (root.type === 'MemberExpression') root = root.object;
+		return eventBinding !== null && root.type === 'Identifier' && bindingOf(root) === eventBinding;
+	};
+
+	// A region inside a statement: what the statement evaluates before it
+	// would wait for the call, so it may only name values the call cannot
+	// change: a name nothing assigns, or an event read taken before the call.
+	if (expression) {
+		const settled = (node) =>
+			node.type === 'Identifier'
+				? !usesOf(bindingOf(node)).some((use) => isWrite(use, parents.get(use)))
+				: isEventRead(node);
+		const before = earlier(statement, first, last, settled);
+		if (before)
+			return `Line ${before.loc.start.line} evaluates \`${source.slice(before.start, before.end)}\` before this code, so it would then wait for the worker call. Give it a statement of its own first.`;
+	}
+
 	// The region's declarations that the code after it reads.
 	const outputs = [];
+	const outputBindings = [];
 	let reassigned = false;
 	if (!expression) {
 		for (const node of nodes) {
@@ -150,22 +176,62 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				if (declaredFunction(binding) !== null)
 					return `\`${id.name}\` is a function, which a worker cannot send back.`;
 				outputs.push(id.name);
+				outputBindings.push(binding);
 				reassigned ||= after.some((use) => isWrite(use, parents.get(use)));
 			}
 		}
 	}
 
+	// A handler's statements after the region, in the order they run. Those
+	// that use its result, directly or through a name one of them sets, wait
+	// for the call. Those that do not, written right after the region, run
+	// before it waits, so every event runs them, in order.
+	const valued = expression && (block || statement !== first);
+	const after = [];
+	const dependent = new Set();
+	const early = [];
+	if (kind === HANDLER) {
+		if (valued) after.push(statement);
+		for (let node = expression ? statement : last; node !== fn.body;) {
+			const parent = parents.get(node);
+			const list = statementList(parent);
+			if (list) after.push(...list.slice(list.indexOf(node) + 1));
+			node = parent;
+		}
+		const tainted = new Set(outputBindings);
+		for (const node of after) {
+			const inside = (at) => at >= node.start && at < node.end;
+			const reads = (binding) => usesOf(binding).some((use) => inside(use.start));
+			if (!(valued && node === statement) && ![...tainted].some(reads)) continue;
+			dependent.add(node);
+			for (const [binding, info] of declarations) if (inside(info.pos)) tainted.add(binding);
+			for (const [binding, list] of uses)
+				if (list.some((use) => inside(use.start) && isWrite(use, parents.get(use))))
+					tainted.add(binding);
+		}
+		const siblings = braced ? statementList(parents.get(expression ? statement : last)) : null;
+		for (const node of after) {
+			if (dependent.has(node) || !siblings?.includes(node)) break;
+			early.push(node);
+		}
+	}
+	const runsEarly = (use) => early.some((node) => use.start >= node.start && use.end <= node.end);
+
 	// The handler's later reads of its event move before the call.
 	const hoisted = [];
 	const captured = new Map();
 	const eventEdits = [];
-	const event = kind === HANDLER && fn.params[0]?.type === 'Identifier' ? fn.params[0] : null;
 	if (event !== null) {
 		// Code after an await the handler already had runs late already.
-		const late = fn.async ? (fn.body.body.find(awaits)?.start ?? Infinity) : Infinity;
+		const late = fn.async && block ? (fn.body.body.find(awaits)?.start ?? Infinity) : Infinity;
 		const atTop = block && fn.body.body.includes(statement);
-		for (const use of usesOf(resolve(fn.body, event.name))) {
-			if (use.start < cut || use.start >= late || (use.start >= first.start && use.end <= last.end))
+		for (const use of usesOf(eventBinding)) {
+			if (
+				use.start < cut ||
+				use.start >= late ||
+				(use.start >= first.start && use.end <= last.end) ||
+				runsEarly(use)
+			)
 				continue;
 			const member = parents.get(use);
 			if (member?.type !== 'MemberExpression' || member.object !== use || member.computed)
@@ -397,7 +463,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	} else {
 		// The region's value is bound before its statement, unless the region
 		// is an arrow's whole expression body.
-		const value = expression && (block || statement !== first) ? unique(names, 'value') : null;
+		const value = valued ? unique(names, 'value') : null;
 		const declare = value
 			? `const ${value} = `
 			: outputs.length === 0
@@ -414,23 +480,47 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				edits.push(removal(source, node));
 			}
 			for (const [read, local] of captured) callLines.push(`const ${local} = ${read};`);
-			// Only the latest call's result lands.
-			const guard = value !== null || (!expression && hasCodeAfter(fn.body, last.end));
-			const ref = guard ? unique(names, `${name}Call`) : null;
-			const latest = guard ? unique(names, 'call') : null;
-			if (guard) {
+			// The rest waits for the call, and only the latest call's result lands:
+			// a call a later event has replaced skips it.
+			const rest = after.filter((node) => !early.includes(node) && !hoisted.includes(node));
+			const waits = rest.find((node) => !dependent.has(node));
+			if (waits) {
+				const using = rest.find((node) => dependent.has(node) && node.start < waits.start);
+				return using
+					? `Line ${waits.loc.start.line} does not use the worker's result, but follows line ${using.loc.start.line}, which does, so a call that a later event replaces would skip it. Move it above line ${using.loc.start.line} first.`
+					: `Line ${waits.loc.start.line} does not use the worker's result, but would wait for it. Move it above this code first.`;
+			}
+			let check = null;
+			if (rest.length > 0) {
+				const component = entry.component;
+				if (!Array.isArray(component.body.body))
+					return 'The component has no block body to keep track of the latest call in. Give it one first.';
+				if (fn.start < component.start || fn.end > component.end)
+					return `The handler is declared outside \`${componentName(component, parents)}\`, which keeps track of its latest call. Declare it in the component first.`;
 				const problem = hook('useRef');
 				if (problem) return problem;
-				const head = entry.component.body.body[0];
+				const ref = unique(names, `${name}Call`);
+				const latest = unique(names, 'call');
+				// A template body without setup statements holds only its output.
+				const head = component.body.body[0] ?? component.body.render;
 				edits.push({
 					start: head.start,
 					end: head.start,
 					text: `const ${ref} = useRef(0);\n${indentAt(source, head.start)}`,
 				});
 				callLines.push(`const ${latest} = ++${ref}.current;`);
+				check = `if (${latest} !== ${ref}.current) return;`;
 			}
-			callLines.push(`${declare}await ${call};`);
-			if (guard) callLines.push(`if (${latest} !== ${ref}.current) return;`);
+			if (early.length > 0) {
+				const pending = unique(names, 'pending');
+				callLines.push(`const ${pending} = ${call};`);
+				for (const node of early) {
+					callLines.push(source.slice(node.start, node.end));
+					edits.push(removal(source, node));
+				}
+				callLines.push(`${declare}await ${pending};`);
+			} else callLines.push(`${declare}await ${call};`);
+			if (check) callLines.push(check);
 			if (!fn.async) edits.push({ start: fn.start, end: fn.start, text: 'async ' });
 		} else {
 			callLines.push(`${declare}await ${call};`, `if (${controller}.signal.aborted) return;`);
@@ -466,6 +556,10 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			);
 		}
 		if (kind === EFFECT) {
+			// The abort's rejection is expected. Any other failure stays a
+			// rejection, which is how the platform reports an async error: no
+			// boundary can catch it once the effect has returned, and
+			// `reportError` is missing where components are tested (jsdom).
 			const bodyEnd = fn.body.body.at(-1).end;
 			const outer = indentAt(source, top.start);
 			fold(
@@ -503,13 +597,16 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		if (item.kind !== 'import') edits.push(removal(source, item.statement));
 		else drop(item.specifier);
 	}
+	const removed = new Set();
 	for (const [declaration, dropped] of specifiers) {
 		const named = declaration.specifiers.filter(
 			(specifier) => specifier.type === 'ImportSpecifier',
 		);
 		const kept = named.filter((specifier) => !dropped.includes(specifier));
-		if (dropped.length === declaration.specifiers.length) edits.push(removal(source, declaration));
-		else if (kept.length > 0 && kept.length < named.length)
+		if (dropped.length === declaration.specifiers.length) {
+			edits.push(removal(source, declaration));
+			removed.add(declaration);
+		} else if (kept.length > 0 && kept.length < named.length)
 			edits.push({
 				start: named[0].start,
 				end: named.at(-1).end,
@@ -548,7 +645,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		);
 	}
 	if (pageLines.length > 0) {
-		const at = pageImportsEnd(ast);
+		const at = pageImportsEnd(ast, removed);
 		const text = pageLines.join('\n');
 		edits.push(
 			at === 0
@@ -674,6 +771,50 @@ function patternIds(pattern, into, at) {
 			patternIds(property.type === 'RestElement' ? property.argument : property.value, into, at);
 }
 
+// The statements `node` holds in order, or null.
+function statementList(node) {
+	const list = node.type === 'SwitchCase' ? node.consequent : node.body;
+	return Array.isArray(list) ? list : null;
+}
+
+// The first node in `node` that runs before the region from `first` to `last`
+// and does more than name a value, or null. `settled` says which names and
+// reads keep their value until the call.
+function earlier(node, first, last, settled) {
+	for (const child of children(node)) {
+		if (child.end <= first.start) {
+			if (!inert(child, node, settled)) return child;
+		} else if (child !== first && child.start <= first.start && child.end >= last.end) {
+			const found = earlier(child, first, last, settled);
+			if (found) return found;
+		}
+	}
+	return null;
+}
+
+function inert(node, parent, settled) {
+	if (settled(node)) return true;
+	switch (node.type) {
+		case 'Literal':
+		case 'ThisExpression':
+		case 'Super':
+			return true;
+		case 'TemplateLiteral':
+			return node.expressions.length === 0;
+		case 'MemberExpression':
+			// The method a call looks up.
+			return (
+				!node.computed &&
+				parent.type === 'CallExpression' &&
+				parent.callee === node &&
+				inert(node.object, node, settled)
+			);
+		default:
+			// A pattern binds once its value is computed.
+			return parent.type === 'VariableDeclarator' && parent.id === node;
+	}
+}
+
 function isWrite(node, parent) {
 	return (
 		(parent?.type === 'AssignmentExpression' && parent.left === node) ||
@@ -694,12 +835,6 @@ function returnsFrom(node, start) {
 			continue;
 		if (returnsFrom(child, start)) return true;
 	}
-	return false;
-}
-
-function hasCodeAfter(node, pos) {
-	for (const child of children(node))
-		if (child.start >= pos || (child.end > pos && hasCodeAfter(child, pos))) return true;
 	return false;
 }
 
@@ -776,7 +911,7 @@ function carriedDeclarations(carried, worker, parents, uses, ast, callNames) {
 			const kind = declarations.get(other)?.kind;
 			if (
 				other.scope.kind === 'module' &&
-				(kind === 'var' || kind === 'function') &&
+				(kind === 'var' || kind === 'function' || kind === 'import') &&
 				list.some((use) => use.start >= node.start && use.end <= node.end)
 			)
 				add(other);
@@ -878,14 +1013,15 @@ function paramType(input, declarations, callNames, source) {
 	return null;
 }
 
-// Where new page imports go: after the module's last import, or its
-// directives, or at its start.
-function pageImportsEnd(ast) {
+// Where new page imports go: after the module's last import the move keeps,
+// or its directives, or at its start.
+function pageImportsEnd(ast, removed) {
 	let end = 0;
 	let prologue = true;
 	for (const node of ast.body) {
-		if (node.type === 'ImportDeclaration') end = node.end;
-		else if (prologue && node.directive) end = Math.max(end, node.end);
+		if (node.type === 'ImportDeclaration') {
+			if (!removed.has(node)) end = node.end;
+		} else if (prologue && node.directive) end = Math.max(end, node.end);
 		else prologue = false;
 	}
 	return end;

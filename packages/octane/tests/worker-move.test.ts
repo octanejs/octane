@@ -29,12 +29,12 @@ function moved(source: string, at: string, name?: string) {
 }
 
 /** The block's exports, as its worker runs them. */
-function workerExports(text: string) {
+function workerExports(text: string, modules: Modules = {}) {
 	return evaluateCompiledFixtureCode<Record<string, (...args: unknown[]) => unknown>>(
 		compileWorkerChunk(text, id).code,
 		id,
 		'client',
-		{},
+		modules,
 	);
 }
 
@@ -90,17 +90,17 @@ function weigh(line: string): number {
 }
 
 export function WordCount() @{
-	const [total, setTotal] = useState(0);
+	const [presses, setPresses] = useState(0);
 	const [last, setLast] = useState('');
 	<label>
-		{\`\${total} \${last}\`}
+		{\`\${presses} \${last}\`}
 		<textarea
 			onKeyDown={(event) => {
 				let sum = 0;
 				for (const line of event.currentTarget.value.split('\\n')) sum += weigh(line);
 				event.preventDefault();
-				setLast(\`\${event.key}:\${event.currentTarget.value.length}\`);
-				setTotal(sum);
+				setPresses((count) => count + 1);
+				setLast(\`\${event.key}:\${event.currentTarget.value.length}:\${sum}\`);
 			}}
 		/>
 	</label>
@@ -187,37 +187,169 @@ describe('Move to module worker', () => {
 			['countWords', ['a b\nc']],
 			['countWords', ['a']],
 		]);
+		// What does not use the result runs before the call, for every event.
+		await act(async () => {});
+		expect(view.find('label').textContent).toBe('2 ');
 		// The later call resolves first. The earlier one lands after it, and is
 		// ignored, so a slow call cannot overwrite a newer result.
 		await act(async () => calls[1].resolve(2));
-		expect(view.find('label').textContent).toBe('2 x:1');
+		expect(view.find('label').textContent).toBe('2 x:1:2');
 		await act(async () => calls[0].resolve(6));
-		expect(view.find('label').textContent).toBe('2 x:1');
+		expect(view.find('label').textContent).toBe('2 x:1:2');
 	});
 
-	it('moves an arrow handler’s expression body, which then sets its result', async () => {
-		const text = moved(
-			`'use strong';
+	it.each(['() =>', 'async (event: MouseEvent) =>'])(
+		'moves an arrow handler’s expression body (%s), which then sets its result',
+		async (arrow) => {
+			const text = moved(
+				`'use strong';
 import { useState } from 'octane';
 
 export function LongLines(props: { text: string }) @{
 	const [total, setTotal] = useState(0);
-	<button onClick={() => setTotal(props.text.split('\\n').filter((line) => line.length > 3).length)}>
+	<button onClick={${arrow} setTotal(props.text.split('\\n').filter((line) => line.length > 3).length)}>
 		{String(total)}
 	</button>
 }
 `,
-			'onClick',
-			'countLong',
+				'onClick',
+				'countLong',
+			);
+			expect(workerExports(text).countLong('abcd\nab\nabcde')).toBe(2);
+			const { page, calls } = loadPage<{ LongLines: (props: { text: string }) => unknown }>(text);
+			view?.unmount();
+			view = mount(page.LongLines, { text: 'abcd' });
+			view.click('button');
+			expect(calls.map(({ name, args }) => [name, args])).toEqual([['countLong', ['abcd']]]);
+			await act(async () => calls[0].resolve(1));
+			expect(view.find('button').textContent).toBe('1');
+		},
+	);
+
+	it('waits only with the code that uses the result, and refuses code a replaced call would skip', () => {
+		// Code that uses the result through a name it declares waits with it.
+		moved(
+			WORD_COUNT.replace(
+				'setLast(`${event.key}:${event.currentTarget.value.length}:${sum}`);',
+				'const doubled = sum * 2;\n\t\t\t\tsetLast(`${event.key}:${doubled}`);',
+			),
+			'onKeyDown',
 		);
-		expect(workerExports(text).countLong('abcd\nab\nabcde')).toBe(2);
-		const { page, calls } = loadPage<{ LongLines: (props: { text: string }) => unknown }>(text);
+		// Code that does not, after code that does, would be skipped.
+		const after = move(
+			WORD_COUNT.replace('setPresses((count) => count + 1);\n\t\t\t\t', '').replace(
+				'${sum}`);',
+				'${sum}`);\n\t\t\t\tsetPresses((count) => count + 1);',
+			),
+			'onKeyDown',
+		);
+		expect(after?.message).toContain("Line 21 does not use the worker's result");
+		expect(after?.message).toContain('Move it above line 20 first.');
+		expect(after?.edits).toBeUndefined();
+	});
+
+	it('refuses a handler whose latest call the component cannot keep track of', () => {
+		const handler = `(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) => {
+	let sum = 0;
+	for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
+	record(sum);
+}`;
+		const outside = move(
+			`'use strong';
+import { record } from './log.ts';
+
+const onKey = ${handler};
+
+export function WordCount() @{
+	<textarea onKeyDown={onKey} />
+}
+`,
+			'let sum',
+		);
+		expect(outside?.message).toContain('declared outside `WordCount`');
+		expect(outside?.edits).toBeUndefined();
+
+		const expressionBody = move(
+			`'use strong';
+import { record } from './log.ts';
+
+export const WordCount = () => <textarea onKeyDown={${handler}} />;
+`,
+			'let sum',
+		);
+		expect(expressionBody?.message).toContain('no block body');
+		expect(expressionBody?.edits).toBeUndefined();
+	});
+
+	it('moves an argument only when what its statement evaluates first keeps its value', async () => {
+		const source = (first: string) => `'use strong';
+import { record, show } from './log.ts';
+
+export function LongLines(props: { text: string }) @{
+	<button
+		onClick={() => {
+			show(${first}, props.text.split('\\n').filter((line) => line.length > 3).length);
+		}}
+	>
+		{props.text}
+	</button>
+}
+`;
+		const refused = move(source('record(props.text)'), 'onClick');
+		expect(refused?.message).toContain('`record(props.text)`');
+		expect(refused?.edits).toBeUndefined();
+
+		const text = moved(source('props'), 'onClick');
+		const shown: unknown[][] = [];
+		const { page, calls } = loadPage<{ LongLines: (props: { text: string }) => unknown }>(text, {
+			'./log.ts': { record() {}, show: (...args: unknown[]) => shown.push(args) },
+		});
 		view = mount(page.LongLines, { text: 'abcd' });
 		view.click('button');
-		expect(calls.map(({ name, args }) => [name, args])).toEqual([['countLong', ['abcd']]]);
 		await act(async () => calls[0].resolve(1));
-		expect(view.find('button').textContent).toBe('1');
+		expect(shown).toEqual([[{ text: 'abcd' }, 1]]);
 	});
+
+	it('moves a constant’s import with it', () => {
+		const text = moved(
+			`'use strong';
+import { useState } from 'octane';
+import { marked } from 'marked';
+
+const HEADING = marked.parse('# x');
+
+function weigh(line: string): number {
+	return line.split(' ').length * HEADING.length;
+}
+
+export function WordCount() @{
+	const [total, setTotal] = useState(0);
+	<textarea
+		value={String(total)}
+		onKeyDown={(event) => {
+			let sum = 0;
+			for (const line of event.currentTarget.value.split('\\n')) sum += weigh(line);
+			setTotal(sum);
+		}}
+	/>
+}
+`,
+			'onKeyDown',
+			'countWords',
+		);
+		const marked = { parse: (text: string) => `<h1>${text.slice(2)}</h1>` };
+		expect(workerExports(text, { marked: { marked } }).countWords('a b')).toBe(20);
+		expect(text.slice(0, text.indexOf('module worker'))).not.toContain('marked');
+	});
+
+	it.each(['useLayoutEffect', 'useInsertionEffect'])(
+		'refuses %s, which has to finish before paint',
+		(hook) => {
+			const result = move(SIMULATION.replaceAll('useEffect', hook), `${hook}(`);
+			expect(result?.message).toContain(`\`${hook}\` finishes before the browser paints`);
+			expect(result?.edits).toBeUndefined();
+		},
+	);
 
 	it('moves an effect’s work into a call its cleanup aborts, and ignores the result once aborted', async () => {
 		const text = moved(SIMULATION, 'useEffect(', 'simulate');
