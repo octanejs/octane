@@ -231,7 +231,8 @@ Each finding has `id`, `source` (`setup`, `compiler`, `strong-advisory`, or
 and `docs`. A setup finding's `code` is the check id and its position is `null`.
 The `id` is a fingerprint of the code, file, source line, and occurrence, so it
 survives lines being inserted above it. A finding whose fix is a compiler edit
-says that `octane analyze --fix` applies it.
+says that `octane analyze --fix` applies it, or `octane analyze --strong-preview --fix`
+for an advisory finding in a module that has not opted into Strong.
 
 The exit code is 3 when any finding has `error` severity, setup or code. Text
 output shows the first 30 code findings and points to `--json` for the rest.

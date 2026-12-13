@@ -354,6 +354,17 @@ describe('octane doctor code findings', () => {
 		const other = codeFindings(report, 'OCTANE_STRONG_RENDER_REF_WRITE')[0];
 		expect(other.fix).not.toContain('octane analyze --fix');
 	});
+
+	it('names the preview fix command on an advisory finding that carries a compiler edit', async () => {
+		// Without --strong-preview, analyze --fix leaves a non-Strong module untouched.
+		const { root } = app({ 'src/Cart.tsrx': CART.replace('"use strong";\n', '') });
+
+		const report = (await doctor(root)).json();
+
+		const [finding] = codeFindings(report, 'OCTANE_STRONG_RENDER_REF_READ');
+		expect(finding.severity).toBe('advisory');
+		expect(finding.fix).toContain('`octane analyze --strong-preview --fix`');
+	});
 });
 
 describe('octane doctor deprecation findings', () => {
