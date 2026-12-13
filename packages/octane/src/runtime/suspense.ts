@@ -94,7 +94,7 @@ import {
 	renderBlock,
 } from './signal-owners.js';
 import { blockSubtreeDisposed } from './refs.js';
-import { sliceUnwindLength, wrapSliceBoundary } from './transitions.js';
+import { sliceUnwindLength, truncateSliceUnwind, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
 	inFlush,
@@ -1250,7 +1250,7 @@ export function errorBlock(
 						);
 					}
 				} catch (error) {
-					handleErrorBoundaryThrow(state, error);
+					handleErrorBoundaryThrow(state, error, mark);
 				}
 			});
 		} else {
@@ -1269,7 +1269,7 @@ export function errorBlock(
 					);
 				}
 			} catch (error) {
-				handleErrorBoundaryThrow(state, error);
+				handleErrorBoundaryThrow(state, error, unwindMark);
 			}
 		}
 	} else mountErrorBoundary(state, hydration);
@@ -1332,7 +1332,11 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	else renderErrorBody(state, body, hydration);
 }
 
-function handleErrorBoundaryThrow(state: ErrorSlot, error: unknown): void {
+// `unwindMark`: where the slice queue stood when the body began rendering. Its
+// continuations after that mark belong to the body the catch arm replaces, so
+// they must not run later outside this boundary.
+function handleErrorBoundaryThrow(state: ErrorSlot, error: unknown, unwindMark = -1): void {
+	if (TRANSITION_ROOT_DRIVER && unwindMark >= 0) truncateSliceUnwind(unwindMark, error);
 	if (
 		isHostContextRequest(error) ||
 		(ROOT_SUSPENSE && isSuspenseException(error)) ||
@@ -1370,7 +1374,7 @@ function renderErrorBody(
 			state.hasResolved = true;
 		}
 	} catch (error) {
-		handleErrorBoundaryThrow(state, error);
+		handleErrorBoundaryThrow(state, error, unwindMark);
 	}
 }
 

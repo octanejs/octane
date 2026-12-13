@@ -250,6 +250,50 @@ export function GuardedSlicedListApp(props: GuardedSlicedListProps) @{
 	}
 }
 
+export interface CatchDeferredSiblingControls {
+	fail: () => void;
+}
+
+function SlowLead(props: { failing: boolean; workMs: number }) @{
+	if (props.failing) burn(props.workMs);
+	<span id="lead">{props.failing ? 'failing' : 'ready'}</span>
+}
+
+// A Block of its own, so once the lead spends the budget the slice defers it.
+function DeferredSibling(props: {
+	failing: boolean;
+	onRender?: ((failing: boolean) => void) | undefined;
+}) @{
+	const [label] = useState('later');
+	props.onRender?.(props.failing);
+	if (props.failing) throw new Error('deferred sibling failed');
+	<span id="later">{label}</span>
+}
+
+// Hookless, so it renders in its parent's Block in the same pass.
+function SyncThrower(props: { failing: boolean }) @{
+	if (props.failing) throw new Error('sync sibling failed');
+	<span id="sync">{'ready'}</span>
+}
+
+export function CatchDeferredSiblingApp(props: {
+	workMs: number;
+	expose: (controls: CatchDeferredSiblingControls) => void;
+	onDeferredRender?: ((failing: boolean) => void) | undefined;
+}) @{
+	const [failing, setFailing] = useState(false);
+	props.expose({ fail: () => startTransition(() => setFailing(true)) });
+	@try {
+		<>
+			<SlowLead failing={failing} workMs={props.workMs} />
+			<DeferredSibling failing={failing} onRender={props.onDeferredRender} />
+			<SyncThrower failing={failing} />
+		</>
+	} @catch (error) {
+		<p id="caught">{(error as Error).message}</p>
+	}
+}
+
 export function UrgentPeerApp(props: {
 	expose: (setCount: (n: number) => void) => void;
 	onCommit: (n: number) => void;

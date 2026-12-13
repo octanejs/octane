@@ -18,6 +18,7 @@ import {
 	setTransitionFallbackTimeout,
 } from '../src/runtime.js';
 import {
+	CatchDeferredSiblingApp,
 	ComponentTreeApp,
 	DeferredListApp,
 	DisjointSuspenseRevealApp,
@@ -54,6 +55,7 @@ import {
 	TwoSiblingSuspenseApp,
 	TwoSlowOriginsApp,
 	UrgentPeerApp,
+	type CatchDeferredSiblingControls,
 	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
 	type IntraForControls,
@@ -917,6 +919,33 @@ describe('interruptible transitions', () => {
 		expect(container.querySelectorAll('li').length).toBe(0);
 		expect(rendered).toContain(0);
 		expect(rendered).not.toContain(10);
+	});
+
+	it('drops a deferred sibling when a catch-only @try catches a throw in the same slice', async () => {
+		let controls!: CatchDeferredSiblingControls;
+		const deferredRenders: boolean[] = [];
+		const uncaught: unknown[] = [];
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		const root = createRoot(container, { onUncaughtError: (error) => uncaught.push(error) });
+		roots.push({ root, container });
+		root.render(CatchDeferredSiblingApp, {
+			workMs: 8,
+			expose: (c: CatchDeferredSiblingControls) => (controls = c),
+			onDeferredRender: (failing: boolean) => deferredRenders.push(failing),
+		});
+		await waitFor(() => container.querySelector('#later') !== null);
+
+		// The lead spends the slice budget, so the slice defers DeferredSibling, and
+		// SyncThrower throws in the same pass. The catch arm replaces the body, so
+		// the deferred render must not run later outside the boundary.
+		controls.fail();
+		await waitFor(() => container.querySelector('#caught') !== null || uncaught.length !== 0);
+		for (let i = 0; i < 6; i++) await nextTask();
+
+		expect(uncaught).toEqual([]);
+		expect(container.querySelector('#caught')!.textContent).toBe('sync sibling failed');
+		expect(deferredRenders).toEqual([false]);
 	});
 
 	it('flushes an urgent update to a second root queued behind a yielding transition', async () => {

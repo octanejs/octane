@@ -1,4 +1,4 @@
-import { createContext, useLayoutEffect, useState } from 'octane';
+import { createContext, use, useLayoutEffect, useState } from 'octane';
 import { createUniversalHostBoundary } from '../../src/universal.js';
 
 export const UniversalTheme = createContext('default');
@@ -44,5 +44,36 @@ export function UniversalPendingBoundaryFixture(props) @{
 		<ObjectBoundary root={props.root} component={props.component} props={props.childProps} />
 	} @pending {
 		<p class="projected-pending">{'pending'}</p>
+	}
+}
+
+function SuspendAfterPrepare(props) @{
+	if (props.wait !== null) use(props.wait);
+	<span class="after">{'after'}</span>
+}
+
+export function UniversalSuspendingSiblingFixture(props) @{
+	const [suspend, setSuspend] = useState(false);
+	useLayoutEffect(() => props.captureUpdate(setSuspend), [props.captureUpdate, setSuspend]);
+	@try {
+		<>
+			<ObjectBoundary root={props.root} component={props.component} />
+			<SuspendAfterPrepare wait={suspend ? props.wait : null} />
+		</>
+	} @pending {
+		<p class="projected-pending">{'pending'}</p>
+	}
+}
+
+export function UniversalThrowingSiblingFixture(props) @{
+	const [fail, setFail] = useState(false);
+	useLayoutEffect(() => props.captureUpdate(setFail), [props.captureUpdate, setFail]);
+	@try {
+		<>
+			<ObjectBoundary root={props.root} component={props.component} />
+			<ThrowAfterPrepare fail={fail} />
+		</>
+	} @catch (error) {
+		<span class="caught">{'caught: ' + error.message}</span>
 	}
 }
