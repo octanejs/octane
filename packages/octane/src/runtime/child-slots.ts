@@ -94,6 +94,7 @@ import {
 	HTML_NS,
 	isHostElementOfType,
 	deoptChildNamespace,
+	lookupGetter,
 } from './host-props.js';
 import {
 	activityDescriptorDispatch,
@@ -359,7 +360,8 @@ export function mapSlot(
 			Object.getPrototypeOf(receiver) !== Array.prototype ||
 			hasOwnProp.call(receiver, 'constructor') ||
 			Object.getOwnPropertyDescriptor(Array.prototype, 'constructor')?.value !== Array ||
-			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER
+			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER ||
+			lookupGetter === undefined
 		) {
 			return false;
 		}
@@ -368,18 +370,19 @@ export function mapSlot(
 		if (accessor === undefined || accessor.length !== length) {
 			let found = false;
 			for (let index = 0; index < length; index++) {
-				const descriptor = Object.getOwnPropertyDescriptor(receiver, index);
-				if (descriptor === undefined || descriptor.get !== undefined) {
+				if (!hasOwnProp.call(receiver, index) || lookupGetter.call(receiver, index) !== undefined) {
 					found = true;
 					break;
 				}
 			}
 			accessor = { length, accessor: found };
 			NATIVE_ARRAY_ACCESSORS.set(receiver, accessor);
-		}
-		if (accessor.accessor) return false;
-		for (let index = 0; index < length; index++) {
-			if (!(index in receiver)) return false;
+			if (found) return false;
+		} else {
+			if (accessor.accessor) return false;
+			for (let index = 0; index < length; index++) {
+				if (!(index in receiver)) return false;
+			}
 		}
 		return true;
 	}

@@ -2749,4 +2749,225 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		expect(onShellError).not.toHaveBeenCalled();
 		expect(onError).not.toHaveBeenCalled();
 	});
+
+	it('detects document roots wrapped in a root Suspense or catch-guard boundary and folds styles into head', async () => {
+		const mod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			function StyledBody() @{
+				<p class="styled">
+					{'hello'}
+					<style>
+						.styled { color: teal; }
+					</style>
+				</p>
+			}
+			function PendingLeaf(props) @{
+				const v = use(props.p);
+				<span>{v as string}</span>
+			}
+			export function RootDoc() @{
+				@try {
+					<html>
+						<head><title>doc</title></head>
+						<body><StyledBody /></body>
+					</html>
+				} @pending {
+					<p>loading</p>
+				}
+			}
+			export function CatchGuardDoc(props) @{
+				@try {
+					<html>
+						<head><title>doc</title></head>
+						<body>
+							<StyledBody />
+							@try {
+								<PendingLeaf p={props.p} />
+							} @pending {
+								<em>wait</em>
+							}
+						</body>
+					</html>
+				} @catch {
+					<p>err</p>
+				}
+			}
+		`,
+			{
+				id: 'streaming-suspense-doc-root.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const stream = await ServerRT.renderToReadableStream(mod['RootDoc'], {});
+		const html = await new Response(stream).text();
+		expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+		const headEnd = html.indexOf('</head>');
+		const styleStart = html.indexOf('<style data-octane=');
+		expect(styleStart).toBeGreaterThan(-1);
+		expect(styleStart).toBeLessThan(headEnd);
+
+		const d = deferred<string>();
+		const guardedStream = await ServerRT.renderToReadableStream(mod['CatchGuardDoc'], {
+			p: d.promise,
+		});
+		const guardedHtmlPromise = new Response(guardedStream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		d.resolve('resolved-body');
+		const guardedHtml = await guardedHtmlPromise;
+		expect(guardedHtml.startsWith('<!DOCTYPE html>')).toBe(true);
+		const gHeadEnd = guardedHtml.indexOf('</head>');
+		const gStyleStart = guardedHtml.indexOf('<style data-octane=');
+		expect(gStyleStart).toBeGreaterThan(-1);
+		expect(gStyleStart).toBeLessThan(gHeadEnd);
+		expect(guardedHtml).toContain('resolved-body');
+
+		// A still-pending root Suspense boundary whose fallback renders <html> must NOT
+		// be classified as a document root (its temporary fallback is replaced on resolve).
+		const pendingDocMod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			function SlowBody(props) @{
+				const v = use(props.p);
+				<div>{v as string}</div>
+			}
+			export function PendingFallbackDoc(props) @{
+				@try {
+					<SlowBody p={props.p} />
+				} @pending {
+					<html><head><title>fallback</title></head><body>loading</body></html>
+				}
+			}
+		`,
+			{
+				id: 'streaming-pending-fallback-doc.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const pendingD = deferred<string>();
+		const pendingStream = await ServerRT.renderToReadableStream(
+			pendingDocMod['PendingFallbackDoc'],
+			{ p: pendingD.promise },
+		);
+		const pendingHtmlPromise = new Response(pendingStream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		pendingD.resolve('settled-div');
+		const pendingHtml = await pendingHtmlPromise;
+		expect(pendingHtml.startsWith('<!DOCTYPE html>')).toBe(false);
+		expect(pendingHtml).toContain('settled-div');
+
+		// An authored root @catch arm that renders <html> must still be classified as
+		// a document root (emitting <!DOCTYPE html> and folding styles into <head>),
+		// for both plain boundary markers ([$!c…) and binding-view catch arms (;y2).
+		const caughtDocMod = loadCompiledFixtureSource(
+			`
+			import { useState } from 'octane';
+			function Boom() @{
+				throw new Error('boom');
+				<div />
+			}
+			function ErrBody() @{
+				<p class="err-doc">
+					{'caught-error'}
+					<style>
+						.err-doc { color: red; }
+					</style>
+				</p>
+			}
+			export function CaughtDoc() @{
+				const [label] = useState('err');
+				@try {
+					<Boom />
+				} @catch {
+					<html><head><title>{label as string}</title></head><body><ErrBody /></body></html>
+				}
+			}
+			export function BindingCaughtDoc() @{
+				@try {
+					<Boom />
+				} @catch {
+					<html><head><title>err</title></head><body><ErrBody /></body></html>
+				}
+			}
+		`,
+			{
+				id: 'streaming-caught-doc.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		for (const name of ['CaughtDoc', 'BindingCaughtDoc'] as const) {
+			const caughtStream = await ServerRT.renderToReadableStream(caughtDocMod[name], {});
+			const caughtHtml = await new Response(caughtStream).text();
+			expect(caughtHtml.startsWith('<!DOCTYPE html>'), name).toBe(true);
+			const cHeadEnd = caughtHtml.indexOf('</head>');
+			const cStyleStart = caughtHtml.indexOf('<style data-octane=');
+			expect(cStyleStart, name).toBeGreaterThan(-1);
+			expect(cStyleStart, name).toBeLessThan(cHeadEnd);
+			expect(caughtHtml, name).toContain('caught-error');
+		}
+	});
+
+	it('resolves multi-wave leaf and nested boundaries cleanly while discarding post-shell body', async () => {
+		const mod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			function Leaf(props) @{
+				const v = use(props.p);
+				<span class={props.cls}>{v as string}</span>
+			}
+			function Outer(props) @{
+				const v = use(props.outerP);
+				<div class="outer-wrap">
+					<span class="outer-val">{v as string}</span>
+					@try {
+						<Leaf p={props.innerP} cls="inner-val" />
+					} @pending {
+						<span class="inner-fb">inner-wait</span>
+					}
+				</div>
+			}
+			export function App(props) @{
+				<main>
+					@try {
+						<Leaf p={props.leafP} cls="leaf-val" />
+					} @pending {
+						<span class="leaf-fb">leaf-wait</span>
+					}
+					@try {
+						<Outer outerP={props.outerP} innerP={props.innerP} />
+					} @pending {
+						<span class="outer-fb">outer-wait</span>
+					}
+				</main>
+			}
+		`,
+			{
+				id: 'streaming-multi-wave-skip.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const leaf = deferred<string>();
+		const outer = deferred<string>();
+		const inner = deferred<string>();
+		const stream = await ServerRT.renderToReadableStream(mod['App'], {
+			leafP: leaf.promise,
+			outerP: outer.promise,
+			innerP: inner.promise,
+		});
+		const htmlPromise = new Response(stream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		leaf.resolve('wave1-leaf');
+		await new Promise((r) => setTimeout(r, 10));
+		outer.resolve('wave2-outer');
+		await new Promise((r) => setTimeout(r, 10));
+		inner.resolve('wave3-inner');
+		const html = await htmlPromise;
+		expect(html).toContain('wave1-leaf');
+		expect(html).toContain('wave2-outer');
+		expect(html).toContain('wave3-inner');
+	});
 });

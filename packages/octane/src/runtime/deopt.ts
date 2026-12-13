@@ -135,6 +135,7 @@ import { childSlot, childTextHole } from './child-slots.js';
 import {
 	type ForSlot,
 	depsEqual,
+	INT_PREFIX_KEYS,
 	readListKey,
 	mountItemsLinear,
 	setSliceUpgradeDone,
@@ -790,7 +791,13 @@ function appendScopedDeoptKey(
 	// serializer there. JSON paths begin with '[', so they remain distinct from
 	// explicit 'k' keys; numeric indices are distinct from both string forms.
 	if (path.length === 0) {
-		outKeys.push(explicit ? 'k' + String(key) : index);
+		outKeys.push(
+			explicit
+				? typeof key === 'number' && (key | 0) === key && key >= 0 && key < 4096
+					? (INT_PREFIX_KEYS[key] ??= 'k' + key)
+					: 'k' + String(key)
+				: index,
+		);
 		return keyPrefix;
 	}
 	// Only inert keys can share a wrapper prefix. Keep custom coercion on the

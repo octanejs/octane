@@ -39,7 +39,13 @@ import type {
 	LayoutSnapshotOptionsWithInitial,
 } from './layout-snapshot-types.js';
 import type { ReducerDispatch } from './reducer-dispatch.js';
-import { bindingRootMarker, encodeBindingKey, type BindingKey } from './dom-binding-protocol.js';
+import {
+	BINDING_OPEN_PREFIX,
+	bindingRootMarker,
+	encodeBindingKey,
+	parseBindingMarker,
+	type BindingKey,
+} from './dom-binding-protocol.js';
 import {
 	BOUNDARY_CLIENT,
 	BOUNDARY_CLIENT_CAUGHT,
@@ -5011,8 +5017,8 @@ function captureComponentReplayState(scope: SSRScope, frame: Frame | null) {
 		vtStack: snapshotVtStack(),
 		stream,
 		streamNextId: stream?.nextId ?? 0,
-		streamActiveTryKeys: snapshotList(stream?.activeTryKeys),
-		streamActiveOwnerKeys: snapshotList(stream?.activeOwnerKeys),
+		streamActiveTryKeysLength: stream?.activeTryKeys.length ?? 0,
+		streamActiveOwnerKeysLength: stream?.activeOwnerKeys.length ?? 0,
 		streamPassBoundaryCount: stream?.activePassBoundaryKeys?.size ?? 0,
 		asyncScope: ASYNC_SCOPE,
 		streamReplayCheckpoint: stream?.replay?.length ?? 0,
@@ -5094,10 +5100,8 @@ function rewindComponentReplayState(
 				if (index++ >= snapshot.streamPassBoundaryCount) stream.activePassBoundaryKeys.delete(key);
 			}
 		}
-		stream.activeTryKeys.length = 0;
-		stream.activeTryKeys.push(...snapshot.streamActiveTryKeys);
-		stream.activeOwnerKeys.length = 0;
-		stream.activeOwnerKeys.push(...snapshot.streamActiveOwnerKeys);
+		stream.activeTryKeys.length = snapshot.streamActiveTryKeysLength;
+		stream.activeOwnerKeys.length = snapshot.streamActiveOwnerKeysLength;
 		rewindStreamBoundaryReplay(stream, snapshot.streamReplayCheckpoint);
 	}
 	scope.$$ctxValues = snapshot.context;
@@ -10373,7 +10377,7 @@ export async function prerenderToNodeStream(
 	if (getBuiltin === undefined) throw new Error(formatServerError(57));
 	const { Readable } = getBuiltin('node:stream');
 	const chunks: Uint8Array[] = [];
-	const encoder = new TextEncoder();
+	const encoder = sharedTextEncoder();
 	if (result.css !== '') chunks.push(encoder.encode(result.css));
 	chunks.push(encoder.encode(result.html));
 	return { prelude: Readable.from(chunks, { objectMode: false }) };
@@ -10723,6 +10727,8 @@ interface StreamState {
 	activeOwnerKeys: string[];
 	/** Undo log scoped to one synchronous full pass; null between passes. */
 	replay: StreamBoundaryReplayEntry[] | null;
+	/** True once the shell has been emitted and pass.body is no longer read. */
+	discardBody: boolean;
 }
 
 function hasPendingStreamBoundary(stream: StreamState): boolean {
@@ -11026,9 +11032,19 @@ export function ssrTry(
 	let ownerKeys: string[] = EMPTY_SNAPSHOT_LIST;
 	if (stream !== null) {
 		stream.activePassBoundaryKeys?.add(key);
+		entry = stream.boundaries.get(key);
+		if (
+			stream.discardBody &&
+			stream.activeTryKeys.length === 0 &&
+			entry !== undefined &&
+			entry.state === 'done' &&
+			entry.catchGuardIdCount === undefined &&
+			!stream.boundaryChildren.has(key)
+		) {
+			return '';
+		}
 		ancestorKeys = snapshotList(stream.activeTryKeys);
 		ownerKeys = snapshotList(stream.activeOwnerKeys);
-		entry = stream.boundaries.get(key);
 		if (entry !== undefined) {
 			recordStreamBoundaryMutation(stream, key);
 			if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
@@ -11131,6 +11147,9 @@ export function ssrTry(
 		// doomed. Render the placeholder shape without registering new stream work.
 		let fallback: string;
 		if (entry !== undefined && entry.state === 'done') {
+			// In post-shell waves at shell level, pass.body is discarded; skip the
+			// snapshot, fallback render, and rewind of an already-completed boundary.
+			if (stream !== null && stream.discardBody && stream.activeTryKeys.length === 0) return '';
 			// Once content completes, the fallback is permanently unobservable, but
 			// its HTML still supplies the balanced placeholder shape for this pass.
 			// Snapshot every pass-local output/work queue it can touch and rewind in
@@ -12033,9 +12052,73 @@ function documentTailStart(body: string): number {
 // a doctype-less `<html>` as "almost certainly a bug in React" — per
 // ReactDOMFizzServer-test.js:237, React canary b740af2). Buffered
 // renderToString/renderToStaticMarkup stay doctype-free, also per React.
-function isDocumentRoot(body: string): boolean {
+let SHARED_TEXT_ENCODER: TextEncoder | null = null;
+function sharedTextEncoder(): TextEncoder {
+	return (SHARED_TEXT_ENCODER ??= new TextEncoder());
+}
+
+const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
+const BOUNDARY_CAUGHT_PREFIX = BOUNDARY_CLIENT + BOUNDARY_CLIENT_CAUGHT;
+const BINDING_SUSPENSE_COMMENT_OPEN = '<!--' + SUSPENSE_RESOLVED_COMMENT;
+const BINDING_CATCH_COMMENT_OPEN = '<!--' + STREAM_CATCH_COMMENT + ':';
+
+function skipCommentWithPrefix(body: string, i: number, prefix: string): number {
+	if (!body.startsWith(prefix, i)) return i;
+	const end = body.indexOf('-->', i + prefix.length);
+	return end === -1 ? i : end + 3;
+}
+
+function skipEmptyStreamBoundaryTemplate(body: string, i: number, expectedId?: string): number {
+	if (!body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) return i;
+	const idStart = i + STREAM_BOUNDARY_TEMPLATE_OPEN.length;
+	if (expectedId !== undefined) {
+		const rest = expectedId + '"></template>';
+		return body.startsWith(rest, idStart) ? idStart + rest.length : i;
+	}
+	const closeStart = body.indexOf('"></template>', idStart);
+	if (closeStart <= idStart) return i;
+	for (let j = idStart; j < closeStart; j++) {
+		const ch = body.charCodeAt(j);
+		if (ch === 34 /* " */ || ch === 60 /* < */ || ch === 62 /* > */) return i;
+	}
+	return closeStart + 13;
+}
+
+function skipLeadingDocumentPreamble(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	while (body.startsWith('<!--[', i)) {
+		const end = body.indexOf('-->', i + 5);
+		if (end === -1) break;
+		const data = body.slice(i + 4, end);
+		const isCatchGuard = data.startsWith(BOUNDARY_CATCH_GUARD);
+		const isCaught = data.startsWith(BOUNDARY_CAUGHT_PREFIX);
+		const binding = data.startsWith(BINDING_OPEN_PREFIX) ? parseBindingMarker(data) : null;
+		// Never treat a pending or client-fallback arm as the document root.
+		if (
+			data.startsWith(BOUNDARY_STREAMED) ||
+			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard && !isCaught) ||
+			(binding?.kind === 'try' && binding.arm === 1)
+		) {
+			break;
+		}
+		i = end + 3;
+		if (isCatchGuard) {
+			const guardId = data.slice(BOUNDARY_CATCH_GUARD.length);
+			if (guardId !== '') i = skipEmptyStreamBoundaryTemplate(body, i, guardId);
+		} else if (binding?.kind === 'try') {
+			if (binding.arm === 0) {
+				i = skipEmptyStreamBoundaryTemplate(body, i);
+				i = skipCommentWithPrefix(body, i, BINDING_SUSPENSE_COMMENT_OPEN);
+			} else if (binding.arm === 2) {
+				i = skipCommentWithPrefix(body, i, BINDING_CATCH_COMMENT_OPEN);
+			}
+		}
+	}
+	return i;
+}
+
+function isDocumentRoot(body: string): boolean {
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<html', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12045,8 +12128,7 @@ function isDocumentRoot(body: string): boolean {
 // template supplies <html>. That head receives hoisted metadata, but does not
 // make this an <html> root or cause the streaming doctype to be emitted.
 function isLeadingHeadRoot(body: string): boolean {
-	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<head', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12254,6 +12336,7 @@ async function runStream(
 		activeTryKeys: [],
 		activeOwnerKeys: [],
 		replay: null,
+		discardBody: false,
 	};
 	const renderFullPass = (): {
 		pass: FullPassResult;
@@ -12716,6 +12799,7 @@ async function runStream(
 		}
 		const initialErrorWrite = flushRecoverableBoundaryErrors();
 		if (initialErrorWrite !== undefined) await initialErrorWrite;
+		stream.discardBody = true;
 		while (hasPendingStreamBoundary(stream)) {
 			signal?.throwIfAborted();
 			if (suspended.length === 0) {
@@ -13258,7 +13342,7 @@ export function renderToReadableStream(
 		);
 	}
 	return new Promise((resolveShell, rejectShell) => {
-		const encoder = new TextEncoder();
+		const encoder = sharedTextEncoder();
 		const renderController = new AbortController();
 		let removeOuterAbort: (() => void) | undefined;
 		if (options?.signal) {
