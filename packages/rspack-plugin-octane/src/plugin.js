@@ -733,14 +733,15 @@ export class OctaneRspackPlugin {
 				use: [{ loader: 'builtin:swc-loader', options: { detectSyntax: 'auto' } }],
 			});
 		}
+		// Each page compilation's data worker, whose modules the octane/data check also reads.
+		const dataWorkers = new WeakMap();
 		if (environment === 'client') {
 			// Each worker, the data worker and the `module worker` host, is the one
 			// file a child compilation builds. Unlike an entry of this one, it gets
 			// none of the page's global entries (a dev server's client) or chunk
 			// splitting, which the worker could not load, and no page's HTML loads it.
-			// Each page compilation's host, and its data worker.
+			// Each page compilation's host.
 			const workers = new WeakMap();
-			const dataWorkers = new WeakMap();
 			/** Page compilations whose runtime takes hot updates. */
 			const hotCompilations = new WeakSet();
 			let builtWorker = false;
@@ -943,6 +944,17 @@ export class OctaneRspackPlugin {
 			addDependencies(compilation.missingDependencies, current.missingDependencies);
 			if (dataProgram !== null) {
 				compilation.hooks.finishModules.tap(PLUGIN_NAME, (modules) => {
+					// The data worker's own modules, from its child compilation, built by now.
+					const worker = dataWorkers.get(compilation);
+					if (worker !== undefined) {
+						const resources = new Set(Array.from(modules, (module) => module.resource));
+						modules = [
+							...modules,
+							...Array.from(iterable(worker.modules)).filter(
+								(module) => !resources.has(module.resource),
+							),
+						];
+					}
 					// Opted in by `data: true` or by importing the manifest, which is in
 					// the graph by now.
 					if (
