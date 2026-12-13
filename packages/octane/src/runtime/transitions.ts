@@ -363,7 +363,10 @@ export function clearFlushedTransitions(): void {
 	CONSUMED_TRANSITION_BLOCKS = null;
 }
 
-export function scheduleTransitionBatch(batch: TransitionActionBatch): void {
+export function scheduleTransitionBatch(
+	batch: TransitionActionBatch,
+	owner?: RootRenderOwner,
+): void {
 	if (batch.blocks.length === 0) return;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
@@ -381,7 +384,7 @@ export function scheduleTransitionBatch(batch: TransitionActionBatch): void {
 		}
 	}
 	for (const block of batch.blocks) {
-		if (block.disposed) continue;
+		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
 		scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');

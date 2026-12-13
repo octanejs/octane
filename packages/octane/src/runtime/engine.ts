@@ -1550,6 +1550,21 @@ export function acceptHydrationHostEvents(transaction: RootRenderTransaction): b
 							SCHEDULED_VISIBILITY_DRIVER!.reveal!(state, 'urgent');
 					}
 				}
+				// The rollback kept the transitions' hook updates queued but discarded
+				// the render that applied them. A root request renders them again with
+				// it; otherwise queue this root's blocks of each folded batch now: a
+				// later render that consumes an update leaves its block nothing to do.
+				if (transaction.batches !== null && !transaction.rootRequest) {
+					TRANSITION_DEPTH++;
+					try {
+						for (const batch of transaction.batches) {
+							const root = rootTransitionBatch(batch);
+							if (transitionBatchReady(root)) scheduleTransitionBatch(root, owner);
+						}
+					} finally {
+						TRANSITION_DEPTH--;
+					}
+				}
 			}
 		}
 	}
