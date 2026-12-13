@@ -193,8 +193,35 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 		}
 		const call = (arg: string) =>
 			compilesWithNote('', `const total = selectLines(e.currentTarget.value, ${arg});`);
+		const check = 'const total = selectLines(e.currentTarget.value, keep);';
+		expect(compilesWithNote('const keep = (s: string) => s.length > 0;', check)).toBe(true);
+		expect(compilesWithNote('const keep = props.keep;', check)).toBe(false);
 		expect(call('props.keep')).toBe(false);
 		expect(call('e.currentTarget.value ? (s: string) => s.length > 0 : undefined')).toBe(true);
+	});
+
+	it('checks the predicate on recursive calls, not just the first call', () => {
+		function withNote(next: string, arrow: boolean) {
+			const args =
+				'(text: string, keep: (s: string) => boolean, other: (s: string) => boolean, n: number): number';
+			return dev(`'use strong';
+				import { useState } from 'octane';
+				${arrow ? 'const count = ' + args + ' =>' : 'function count' + args} {
+					if (n > 0) return count(text, ${next}, other, n - 1);
+					return text.split(' ').filter(keep).length;
+				}
+				export function Lines(props: { keep: (s: string) => boolean }) @{
+					const [total, setTotal] = useState(0);
+					<label><textarea onInput={e => {
+						const value = count(e.currentTarget.value, s => !!s, props.keep, 1);
+						setTotal(value);
+					}} />{String(total)}</label>
+				}`).includes('registerWorkerNotes');
+		}
+		for (const arrow of [false, true]) {
+			expect(withNote('other', arrow)).toBe(false);
+			expect(withNote('keep', arrow)).toBe(true);
+		}
 	});
 
 	it('checks synchronous callbacks in the second argument of builtins', () => {

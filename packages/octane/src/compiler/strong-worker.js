@@ -441,7 +441,11 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	const classified = new Map();
 
 	function isLocal(binding) {
-		const pos = declarations.get(binding)?.pos;
+		const info = declarations.get(binding);
+		// A function declaration's name falls inside its own range. Route a
+		// recursive call through helper() so it checks the new arguments.
+		if (info?.kind === 'function' && activeHelpers.has(info.fn)) return false;
+		const pos = info?.pos;
 		return pos !== undefined && ranges.some(([start, end]) => pos >= start && pos < end);
 	}
 
@@ -942,19 +946,20 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding.reassigned) return false;
 		const info = declarations.get(binding);
 		if (info?.kind === 'param' && info.path === undefined)
-			return inlineCallback(activeHelpers.get(info.fn)?.[info.index]);
+			return activeHelpers.get(info.fn)?.has(info.index) === true;
 		return declaredFunction(binding) !== null;
 	}
 
-	// A carried helper can receive a predicate created in the moved code,
-	// including a conditional optional predicate.
-	function inlineCallback(node) {
+	// A predicate defined in the moved code stays synchronous. Optional
+	// predicates may also be absent on one side of a conditional.
+	function callbackInput(node) {
 		node = unwrap(node);
 		if (node?.type === 'ConditionalExpression')
-			return inlineCallback(node.consequent) && inlineCallback(node.alternate);
+			return callbackInput(node.consequent) && callbackInput(node.alternate);
 		return (
-			FUNCTIONS.has(node?.type) ||
-			(node?.type === 'Identifier' && node.name === 'undefined' && bindingOf(node) === null)
+			node != null &&
+			(callable(node) ||
+				(node.type === 'Identifier' && node.name === 'undefined' && bindingOf(node) === null))
 		);
 	}
 
@@ -1023,8 +1028,20 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	// `args` are the call's arguments, or null when a builtin calls the helper
 	// once per element.
 	function helper(node, name, args) {
-		if (activeHelpers.has(node)) {
+		// Reuse a scan only if every callback it could rely on still moves.
+		// An argument spread makes positions after it unknown.
+		let callbacks = null;
+		if (args !== null) {
+			for (let i = 0; i < node.params.length && i < args.length; i++) {
+				if (args[i].type === 'SpreadElement') break;
+				if (node.params[i].type === 'Identifier' && callbackInput(args[i]))
+					(callbacks ??= new Set()).add(i);
+			}
+		}
+		const active = activeHelpers.get(node);
+		if (active !== undefined) {
 			facts.recursion = true;
+			if (active !== null) for (const index of active) if (!callbacks?.has(index)) return false;
 			return true;
 		}
 		const scope = functionScopes.get(node);
@@ -1037,7 +1054,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				items.push(lookup(scope, param.name));
 		});
 		for (const item of items) facts.perItem.add(item);
-		activeHelpers.set(node, args);
+		activeHelpers.set(node, callbacks);
 		ranges.push([node.start, node.end]);
 		try {
 			if (!fn(node)) return false;
