@@ -21,6 +21,10 @@ describe('parseJsonc', () => {
 		});
 	});
 
+	it('skips a leading UTF-8 BOM but preserves it in string values', () => {
+		expect(parseJsonc('\uFEFF{"value": "\uFEFFtext",}')).toEqual({ value: '\uFEFFtext' });
+	});
+
 	it('handles escaped quotes inside strings', () => {
 		expect(parseJsonc('{"a": "say \\"hi\\"", "b": 1}')).toEqual({ a: 'say "hi"', b: 1 });
 	});
