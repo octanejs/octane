@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
+
+// Each doctor run compiles the project and builds a TypeScript program.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** @type {{ cleanup: () => void }[]} */
 const fixtures = [];

@@ -11,11 +11,14 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
 
 // Transform the real compiler graph during suite collection, as analyze's tests do.
 import 'octane/compiler';
+
+// Each doctor run compiles the project and builds a TypeScript program.
+vi.setConfig({ testTimeout: 30_000 });
 
 const WORKSPACE = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const OCTANE = path.join(WORKSPACE, 'packages/octane');

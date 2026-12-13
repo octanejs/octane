@@ -5630,8 +5630,6 @@ export default defineConfig({
 					include: ['packages/cli/tests/**/*.test.js'],
 					environment: 'node',
 					globals: false,
-					// Doctor tests run the real compiler and a TypeScript program per run.
-					testTimeout: 30_000,
 				},
 			},
 			{
