@@ -14965,6 +14965,9 @@ function compileInternal(
 	const workerNoteNodes = [];
 	if (ctx.domRuntime) {
 		for (const { line, column, notes } of options?.__workerNotes ?? []) {
+			// Under HMR a component with no notes registers too, so an edit that
+			// leaves it none replaces the notes an earlier version registered.
+			if (notes.length === 0 && !ctx.hmr) continue;
 			ctx.runtimeNeeded.add('registerWorkerNotes');
 			workerNoteNodes.push(
 				inheritOriginLoc(

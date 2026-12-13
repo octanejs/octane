@@ -675,4 +675,66 @@ export function Measure(props: { rows: number[] }) @{
 		expect(result?.message).toContain('`weigh`');
 		expect(result?.edits).toBeUndefined();
 	});
+
+	// The action searches every window of a long handler. The development
+	// notes narrow their search past a budget, but a request to move does not.
+	it('moves a call to a local recursive helper in a long handler', () => {
+		const filler = Array.from(
+			{ length: 80 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		).join('\n');
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Fib(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler}
+			function fib(k: number): number {
+				return k < 2 ? k : fib(k - 1) + fib(k - 2);
+			}
+			let answer = 0;
+			answer = fib(props.n);
+			setValue(answer);
+		}}
+	>
+		{String(value)}
+	</button>
+}
+`;
+		const text = moved(source, 'answer = fib');
+		expect(text).toContain('module worker');
+		expect(text).toContain('fib(');
+	});
+
+	it('moves a region of four statements in a long handler', () => {
+		const filler = Array.from(
+			{ length: 80 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		).join('\n');
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Fib(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler}
+			function fib(k: number): number {
+				return k < 2 ? k : fib(k - 1) + fib(k - 2);
+			}
+			let answer = props.n;
+			answer *= 2;
+			answer += 1;
+			answer = fib(answer);
+			setValue(answer);
+		}}
+	>
+		{String(value)}
+	</button>
+}
+`;
+		const text = moved(source, 'answer = fib');
+		expect(text).toContain('module worker');
+		expect(text).toContain('fib(');
+	});
 });

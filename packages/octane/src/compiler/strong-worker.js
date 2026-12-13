@@ -47,6 +47,14 @@ const SKIP_KEYS = new Set([
 	'typeArguments',
 ]);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+// Built-in hooks that run a callback the component passes in their own
+// effect, which the runtime times as one of the component's effects.
+const CALLBACK_EFFECT_HOOKS = new Set([
+	'useImperativeHandle',
+	'useLayoutSnapshot',
+	'useSyncExternalStore',
+	'useTrackedLayoutSnapshot',
+]);
 // Hooks whose whole result is render data, and those whose first tuple member is.
 const VALUE_HOOKS = new Set(['useMemo', 'useDeferredValue', 'useId', 'useSyncExternalStore']);
 const TUPLE_VALUE_HOOKS = new Set([
@@ -285,6 +293,9 @@ const HEAVY_PACKAGES = [
 // A region gives up past this many visited nodes, counting helper bodies at
 // each call.
 const BUDGET = 20000;
+// One site's search for its best region gives up past this many visited
+// nodes, summed over every window of a run it tries.
+const SEARCH_BUDGET = 10 * BUDGET;
 
 export function unwrap(node) {
 	while (node && TRANSPARENT.has(node.type)) node = node.expression;
@@ -382,8 +393,9 @@ export function analyzeStrongWorkerNotes(config) {
 				note(site);
 			else if (site.kind === EFFECT && hooks === 1) note(site);
 		}
-		if (notes.length > 0)
-			result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
+		// Every component, with notes or not: under HMR the next version of the
+		// module replaces what an earlier one registered.
+		result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
 	}
 	return result;
 }
@@ -396,8 +408,11 @@ export function analyzeStrongWorkerNotes(config) {
  * @param {object} config.ast The authored module.
  * @param {object} config.analysis Shared lexical analysis from analyzeStrongHookBindings.
  * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
+ * @param {number} [config.searchBudget] The nodes one site's window search may visit before it
+ *   narrows to windows of up to three statements. The development notes keep the default; the
+ *   move action passes Infinity, since one explicit request can search every window.
  */
-export function analyzeStrongWorker({ ast, analysis, callNames }) {
+export function analyzeStrongWorker({ ast, analysis, callNames, searchBudget = SEARCH_BUDGET }) {
 	const { nodeScopes, functions } = analysis;
 	// How each binding was declared: `param`, `var`, `function`, `import` or `loop`.
 	const declarations = new Map();
@@ -1272,6 +1287,11 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		);
 	}
 
+	// The nodes the current site's window search may still visit, and the nodes
+	// the last scanned region visited.
+	let searchLeft = searchBudget;
+	let scanned = 0;
+
 	// Scan a candidate region, a run of statements or one expression, with the
 	// declarations from `start` on local to it.
 	function scanRegion(nodes, wholeBody, start = nodes[0].start) {
@@ -1280,6 +1300,7 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		const ok = nodes.every(scan) && (wholeBody || !facts.returns);
 		const result = facts;
 		facts = null;
+		scanned = BUDGET - result.budget;
 		return ok ? result : null;
 	}
 
@@ -1320,12 +1341,19 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 			}
 			let end = first;
 			while (end + 1 < statements.length && movable[end + 1]) end++;
-			// The longest run that moves on its own and has work worth moving.
+			// The longest run that moves on its own and has work worth moving. A
+			// shorter window can have work a longer one lacks, since a declaration it
+			// leaves out makes a call reach the helper's body, so each window scans on
+			// its own. A long run without work would scan every window, at a cost
+			// that grows with the cube of its length: past the site's search budget,
+			// a run scans only its whole length and windows of up to three statements.
 			search: for (let size = end - first + 1; size > 0; size--) {
+				if (searchLeft <= 0 && size > 3 && size < end - first + 1) size = 3;
 				for (let start = first; start + size - 1 <= end; start++) {
 					const nodes = statements.slice(start, start + size);
 					const wholeBody = body && start === 0 && start + size === statements.length;
 					const result = scanRegion(nodes, wholeBody);
+					searchLeft -= scanned;
 					if (result === null || !hasWork(result)) continue;
 					consider({
 						nodes,
@@ -1508,6 +1536,7 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		}
 		site = { kind, fn: fnNode };
 		classified.clear();
+		searchLeft = searchBudget;
 		const block = fnNode.body.type === 'BlockStatement' || fnNode.body.type === 'JSXCodeBlock';
 		const region =
 			statements.length === 0 ? null : bestRegion(statements, !fnNode.async, null, block);
@@ -1569,7 +1598,8 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		const sites = [];
 		// Handler attributes, and spreads that may carry some, per element line.
 		const handlerLines = new Map();
-		// Effect calls, and custom hook calls that may run effects of their own.
+		// Effect calls, built-in hook calls that run an effect, and custom hook
+		// calls that may run effects of their own.
 		let hooks = 0;
 		const visit = (node, nested) => {
 			const tag = node.type === 'JSXElement' ? node.openingElement.name : null;
@@ -1598,7 +1628,11 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 				const hook = callNames.get(node);
 				const callee = unwrap(node.callee);
 				const name = callee?.type === 'MemberExpression' ? memberName(callee) : callee?.name;
-				if (EFFECT_HOOKS.has(hook) || (hook === undefined && /^use[A-Z0-9]/.test(name ?? '')))
+				if (
+					EFFECT_HOOKS.has(hook) ||
+					CALLBACK_EFFECT_HOOKS.has(hook) ||
+					(hook === undefined && /^use[A-Z0-9]/.test(name ?? ''))
+				)
 					hooks++;
 				const callback =
 					EFFECT_HOOKS.has(hook) || hook === 'useMemo' ? functionOf(node.arguments[0]) : null;
