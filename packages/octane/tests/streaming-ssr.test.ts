@@ -2750,9 +2750,10 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		expect(onError).not.toHaveBeenCalled();
 	});
 
-	it('detects document roots wrapped in a root Suspense boundary and folds styles into head', async () => {
+	it('detects document roots wrapped in a root Suspense or catch-guard boundary and folds styles into head', async () => {
 		const mod = loadCompiledFixtureSource(
 			`
+			import { use } from 'octane';
 			function StyledBody() @{
 				<p class="styled">
 					{'hello'}
@@ -2760,6 +2761,10 @@ describe('server error boundaries distinguish errors from suspension', () => {
 						.styled { color: teal; }
 					</style>
 				</p>
+			}
+			function PendingLeaf(props) @{
+				const v = use(props.p);
+				<span>{v as string}</span>
 			}
 			export function RootDoc() @{
 				@try {
@@ -2769,6 +2774,23 @@ describe('server error boundaries distinguish errors from suspension', () => {
 					</html>
 				} @pending {
 					<p>loading</p>
+				}
+			}
+			export function CatchGuardDoc(props) @{
+				@try {
+					<html>
+						<head><title>doc</title></head>
+						<body>
+							<StyledBody />
+							@try {
+								<PendingLeaf p={props.p} />
+							} @pending {
+								<em>wait</em>
+							}
+						</body>
+					</html>
+				} @catch {
+					<p>err</p>
 				}
 			}
 		`,
@@ -2785,6 +2807,21 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		const styleStart = html.indexOf('<style data-octane=');
 		expect(styleStart).toBeGreaterThan(-1);
 		expect(styleStart).toBeLessThan(headEnd);
+
+		const d = deferred<string>();
+		const guardedStream = await ServerRT.renderToReadableStream(mod['CatchGuardDoc'], {
+			p: d.promise,
+		});
+		const guardedHtmlPromise = new Response(guardedStream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		d.resolve('resolved-body');
+		const guardedHtml = await guardedHtmlPromise;
+		expect(guardedHtml.startsWith('<!DOCTYPE html>')).toBe(true);
+		const gHeadEnd = guardedHtml.indexOf('</head>');
+		const gStyleStart = guardedHtml.indexOf('<style data-octane=');
+		expect(gStyleStart).toBeGreaterThan(-1);
+		expect(gStyleStart).toBeLessThan(gHeadEnd);
+		expect(guardedHtml).toContain('resolved-body');
 	});
 
 	it('resolves multi-wave leaf and nested boundaries cleanly while discarding post-shell body', async () => {

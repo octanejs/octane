@@ -1781,8 +1781,8 @@ function resolveFastHostPropName(
 	return name;
 }
 
-export const lookupGetter = (Object.prototype as any).__lookupGetter__ as
-	((this: unknown, prop: string) => unknown) | undefined;
+export const lookupGetter = /* @__PURE__ */ (() =>
+	(Object.prototype as { __lookupGetter__?: (key: PropertyKey) => unknown }).__lookupGetter__)();
 
 /**
  * Single-pass fast resolver for non-form elements when no alias collisions,

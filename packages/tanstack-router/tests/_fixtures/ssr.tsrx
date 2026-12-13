@@ -72,29 +72,36 @@ function makeStaggeredSuspensePage() {
 	const p2 = new Promise<string>((r) => setTimeout(() => r('wave-two'), 25));
 	const p3 = new Promise<string>((r) => setTimeout(() => r('wave-three'), 40));
 	return function StaggeredSuspensePage() @{
-		<main id="content">
-			<Suspense
-				fallback={@{
-					<em>wait-1</em>
-				}}
-			>
-				<AsyncChunk id="c1" promise={p1} />
-			</Suspense>
-			<Suspense
-				fallback={@{
-					<em>wait-2</em>
-				}}
-			>
-				<AsyncChunk id="c2" promise={p2} />
-			</Suspense>
-			<Suspense
-				fallback={@{
-					<em>wait-3</em>
-				}}
-			>
-				<AsyncChunk id="c3" promise={p3} />
-			</Suspense>
-		</main>
+		<>
+			<main id="content">
+				<Suspense
+					fallback={@{
+						<em>wait-1</em>
+					}}
+				>
+					<AsyncChunk id="c1" promise={p1} />
+				</Suspense>
+				<Suspense
+					fallback={@{
+						<em>wait-2</em>
+					}}
+				>
+					<AsyncChunk id="c2" promise={p2} />
+				</Suspense>
+				<Suspense
+					fallback={@{
+						<em>wait-3</em>
+					}}
+				>
+					<AsyncChunk id="c3" promise={p3} />
+				</Suspense>
+			</main>
+			<style>
+				#content {
+					color: rgb(34, 56, 78);
+				}
+			</style>
+		</>
 	};
 }
 

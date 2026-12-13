@@ -12051,18 +12051,40 @@ function sharedTextEncoder(): TextEncoder {
 	return (SHARED_TEXT_ENCODER ??= new TextEncoder());
 }
 
-function skipLeadingRangeOpens(body: string): number {
+const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
+
+function skipLeadingDocumentPreamble(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[', i)) {
-		const end = body.indexOf('-->', i + 5);
-		if (end === -1) break;
-		i = end + 3;
+	for (;;) {
+		if (body.startsWith('<!--[', i)) {
+			const end = body.indexOf('-->', i + 5);
+			if (end === -1) break;
+			i = end + 3;
+			continue;
+		}
+		if (body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) {
+			const idStart = i + STREAM_BOUNDARY_TEMPLATE_OPEN.length;
+			const closeStart = body.indexOf('"></template>', idStart);
+			if (closeStart === -1 || closeStart === idStart) break;
+			let valid = true;
+			for (let j = idStart; j < closeStart; j++) {
+				const ch = body.charCodeAt(j);
+				if (ch === 34 /* " */ || ch === 60 /* < */ || ch === 62 /* > */) {
+					valid = false;
+					break;
+				}
+			}
+			if (!valid) break;
+			i = closeStart + 13;
+			continue;
+		}
+		break;
 	}
 	return i;
 }
 
 function isDocumentRoot(body: string): boolean {
-	const i = skipLeadingRangeOpens(body);
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<html', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12072,7 +12094,7 @@ function isDocumentRoot(body: string): boolean {
 // template supplies <html>. That head receives hoisted metadata, but does not
 // make this an <html> root or cause the streaming doctype to be emitted.
 function isLeadingHeadRoot(body: string): boolean {
-	const i = skipLeadingRangeOpens(body);
+	const i = skipLeadingDocumentPreamble(body);
 	if (!body.startsWith('<head', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
