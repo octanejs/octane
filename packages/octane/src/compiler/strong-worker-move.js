@@ -147,12 +147,16 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 
 	// A region inside a statement: what the statement evaluates before it
 	// would wait for the call, so it may only name values the call cannot
-	// change: a name nothing assigns, or an event read taken before the call.
+	// change: the function's own names, which nothing else runs while it
+	// waits, a name nothing assigns, or an event read taken before the call.
 	if (expression) {
-		const settled = (node) =>
-			node.type === 'Identifier'
-				? !usesOf(bindingOf(node)).some((use) => isWrite(use, parents.get(use)))
-				: isEventRead(node);
+		const settled = (node) => {
+			if (node.type !== 'Identifier') return isEventRead(node);
+			const binding = bindingOf(node);
+			const at = binding ? declarations.get(binding)?.pos : undefined;
+			if (at !== undefined && at >= fn.start && at < fn.end) return true;
+			return !usesOf(binding).some((use) => isWrite(use, parents.get(use)));
+		};
 		const before = earlier(statement, first, last, settled);
 		if (before)
 			return `Line ${before.loc.start.line} evaluates \`${source.slice(before.start, before.end)}\` before this code, so it would then wait for the worker call. Give it a statement of its own first.`;
@@ -490,6 +494,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					? `Line ${waits.loc.start.line} does not use the worker's result, but follows line ${using.loc.start.line}, which does, so a call that a later event replaces would skip it. Move it above line ${using.loc.start.line} first.`
 					: `Line ${waits.loc.start.line} does not use the worker's result, but would wait for it. Move it above this code first.`;
 			}
+			let count = null;
 			let check = null;
 			if (rest.length > 0) {
 				const component = entry.component;
@@ -508,18 +513,21 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					end: head.start,
 					text: `const ${ref} = useRef(0);\n${indentAt(source, head.start)}`,
 				});
-				callLines.push(`const ${latest} = ++${ref}.current;`);
+				count = `const ${latest} = ++${ref}.current;`;
 				check = `if (${latest} !== ${ref}.current) return;`;
 			}
-			if (early.length > 0) {
-				const pending = unique(names, 'pending');
+			const pending = early.length > 0 ? unique(names, 'pending') : null;
+			if (pending) {
 				callLines.push(`const ${pending} = ${call};`);
 				for (const node of early) {
 					callLines.push(source.slice(node.start, node.end));
 					edits.push(removal(source, node));
 				}
-				callLines.push(`${declare}await ${pending};`);
-			} else callLines.push(`${declare}await ${call};`);
+			}
+			// The call counts once the early code has run: an event it returns
+			// from replaces no earlier call.
+			if (count) callLines.push(count);
+			callLines.push(`${declare}await ${pending ?? call};`);
 			if (check) callLines.push(check);
 			if (!fn.async) edits.push({ start: fn.start, end: fn.start, text: 'async ' });
 		} else {
@@ -793,6 +801,13 @@ function earlier(node, first, last, settled) {
 }
 
 function inert(node, parent, settled) {
+	// What `=` stores into is not read: a member target evaluates only its
+	// object and key first.
+	if (parent.type === 'AssignmentExpression' && parent.left === node && parent.operator === '=')
+		return (
+			node.type !== 'MemberExpression' ||
+			(inert(node.object, node, settled) && (!node.computed || inert(node.property, node, settled)))
+		);
 	if (settled(node)) return true;
 	switch (node.type) {
 		case 'Literal':

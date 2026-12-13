@@ -248,6 +248,107 @@ export function LongLines(props: { text: string }) @{
 		expect(after?.edits).toBeUndefined();
 	});
 
+	it('lets a press that returns before using the result leave an earlier call to land', async () => {
+		const text = moved(
+			WORD_COUNT.replace(
+				'setPresses((count) => count + 1);',
+				"setPresses((count) => count + 1);\n\t\t\t\tif (event.key === 'Shift') return;",
+			),
+			'onKeyDown',
+		);
+		const { page, calls } = loadPage<{ WordCount: () => unknown }>(text);
+		view = mount(page.WordCount);
+		const area = view.find('textarea') as HTMLTextAreaElement;
+		for (const [value, key] of [
+			['a b\nc', 'Enter'],
+			['a', 'Shift'],
+		]) {
+			area.value = value;
+			area.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+		}
+		await act(async () => calls[0].resolve(6));
+		expect(view.find('label').textContent).toBe('2 Enter:5:6');
+	});
+
+	it('keeps an async handler’s later code in order around its own await', async () => {
+		const text = moved(
+			`'use strong';
+import { useState } from 'octane';
+import { log, save } from './log.ts';
+
+export function Saved() @{
+	const [total, setTotal] = useState(0);
+	<label>
+		{String(total)}
+		<textarea
+			onKeyDown={async (event) => {
+				let sum = 0;
+				for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
+				log('a');
+				await save();
+				log('b');
+				setTotal(sum);
+			}}
+		/>
+	</label>
+}
+`,
+			'let sum',
+		);
+		const order: string[] = [];
+		let saved!: () => void;
+		const { page, calls } = loadPage<{ Saved: () => unknown }>(text, {
+			'./log.ts': {
+				log: (step: string) => order.push(`${step} after ${calls.length} call`),
+				save: () => new Promise<void>((resolve) => (saved = resolve)),
+			},
+		});
+		view = mount(page.Saved);
+		const area = view.find('textarea') as HTMLTextAreaElement;
+		area.value = 'a b\nc';
+		area.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
+		expect(order).toEqual(['a after 1 call']);
+		await act(async () => calls[0].resolve(3));
+		expect(order).toEqual(['a after 1 call']);
+		expect(view.find('label').textContent).toBe('0');
+		await act(async () => saved());
+		expect(order).toEqual(['a after 1 call', 'b after 1 call']);
+		expect(view.find('label').textContent).toBe('3');
+	});
+
+	it('moves the value an assignment stores, unless the assignment reads what another event can change', async () => {
+		const source = (operator: string) => `'use strong';
+let latest = 0;
+
+export function last() {
+	return latest;
+}
+
+export function LongLines(props: { text: string }) @{
+	<button
+		onClick={() => {
+			latest ${operator} props.text.split('\\n').filter((line) => line.length > 3).length;
+		}}
+	>
+		{props.text}
+	</button>
+}
+`;
+		const text = moved(source('='), 'onClick');
+		const { page, calls } = loadPage<{
+			LongLines: (props: { text: string }) => unknown;
+			last: () => number;
+		}>(text);
+		view = mount(page.LongLines, { text: 'abcd' });
+		view.click('button');
+		await act(async () => calls[0].resolve(1));
+		expect(page.last()).toBe(1);
+
+		const compound = move(source('+='), 'onClick');
+		expect(compound?.message).toContain('evaluates `latest`');
+		expect(compound?.edits).toBeUndefined();
+	});
+
 	it('refuses a handler whose latest call the component cannot keep track of', () => {
 		const handler = `(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) => {
 	let sum = 0;
@@ -308,6 +409,30 @@ export function LongLines(props: { text: string }) @{
 		view.click('button');
 		await act(async () => calls[0].resolve(1));
 		expect(shown).toEqual([[{ text: 'abcd' }, 1]]);
+
+		// The handler's own names keep their value while it waits, even ones it
+		// assigns.
+		moved(
+			`'use strong';
+import { useRef } from 'octane';
+import { show } from './log.ts';
+
+export function Widths(props: { text: string }) @{
+	const box = useRef<HTMLButtonElement>(null);
+	<button
+		ref={box}
+		onClick={() => {
+			let width = box.current!.offsetWidth;
+			width *= 2;
+			show(width, props.text.split('\\n').filter((line) => line.length > 3).length);
+		}}
+	>
+		{props.text}
+	</button>
+}
+`,
+			'onClick',
+		);
 	});
 
 	it('moves a constant’s import with it', () => {
