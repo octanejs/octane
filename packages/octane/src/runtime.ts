@@ -389,7 +389,7 @@ export {
 	Children,
 } from './runtime/elements.js';
 export type { OctaneNode } from './runtime/elements.js';
-export { devHtmlNesting } from './runtime/diagnostics.js';
+export { devHtmlNesting, registerWorkerNotes } from './runtime/diagnostics.js';
 export {
 	provideContext,
 	markSingleRoot,
