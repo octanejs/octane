@@ -1,5 +1,21 @@
 # @octanejs/docusaurus
 
+## 0.0.79
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+  - @octanejs/mdx@0.2.1
+  - @octanejs/remix-router@0.1.85
+  - @octanejs/seo@0.0.74
+
 ## 0.0.78
 
 ### Patch Changes
