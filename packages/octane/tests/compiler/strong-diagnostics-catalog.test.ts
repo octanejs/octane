@@ -8,7 +8,7 @@ import {
 	STRONG_RECIPES,
 } from '../../src/compiler/strong-diagnostics.js';
 import { strongDiagnostics } from '../../src/compiler/diagnostics.js';
-import { strongDocsUrl } from '../../src/compiler/strong-fixes.js';
+import { strongDocsUrl } from '../../src/compiler/docs-url.js';
 
 const REPO = join(import.meta.dirname, '../../../..');
 

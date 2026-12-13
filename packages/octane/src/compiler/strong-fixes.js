@@ -12,9 +12,6 @@ import {
 	isIdentifierReference,
 	isJsxBindingReference,
 } from './compile-universal.js';
-import { strongDocsUrl } from './docs-url.js';
-
-export { strongDocsUrl };
 
 const AST_SKIP_KEYS = new Set([
 	'type',

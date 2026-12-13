@@ -19,7 +19,7 @@ import {
 	STRONG_DIAGNOSTICS,
 	STRONG_RECIPES,
 } from '../packages/octane/src/compiler/strong-diagnostics.js';
-import { strongDocsUrl } from '../packages/octane/src/compiler/strong-fixes.js';
+import { strongDocsUrl } from '../packages/octane/src/compiler/docs-url.js';
 import { COMPILER_DIAGNOSTICS } from '../packages/octane/src/compiler/compiler-diagnostics.js';
 import { compilerDocsUrl } from '../packages/octane/src/compiler/docs-url.js';
 import { readEcosystemCatalogs } from './workspace-packages.mjs';
