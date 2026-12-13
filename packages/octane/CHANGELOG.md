@@ -1,5 +1,63 @@
 # octane
 
+## 0.36.0
+
+### Minor Changes
+
+- ba68452: Time event handlers, effects, effect cleanups and component renders in
+  development, and warn about long tasks.
+
+  A development build now measures the main-thread self time of each delegated
+  event handler, effect body and cleanup, and component render: its own time, less
+  the timed calls nested in it. A call over 50 ms, the Long Tasks API threshold,
+  logs one console warning per call site, naming the handler's element, the effect
+  hook or the component, with its source location. The warning is silent when
+  `NODE_ENV` is `test`, and production builds contain none of this code.
+
+  Profile builds also keep the times per call site, with each effect located at
+  its own line: `profiler.timings()` returns calls, total and maximum self time,
+  calls over 16 ms and calls over 50 ms. The DevTools Profiler tab lists the
+  slowest call sites, and the agent driver's `perf()` (the MCP `octane_app_perf`
+  tool) reports them since its previous call.
+- 3df6d8f: Explain a slow call in a Strong module: the development long-task warning now
+  names the lines of the handler, effect or render that a `module worker` export
+  could run, with the export's parameters, and says whether moving them would
+  help. Work that grows faster than its input, text and bytes pay to move. One
+  pass or a sort over object rows does not, so the warning suggests a `Set` or
+  `Map` index for a lookup nested in a loop, or keeping the rows in the worker so
+  each call sends only its query. Production builds carry none of these notes.
+
+### Patch Changes
+
+- 9063ed8: A component declaration whose parameter default holds JSX, such as
+  `function Card({ icon = <Icon /> }) @{ … }` or
+  `function Card({ icon = <Icon /> }) { return … }`, now compiles. The compiler
+  copied a declaration's parameters into its output unchanged, so the default
+  stayed as raw JSX and the module failed to load with `Unexpected token '<'`, on
+  the client and the server alike. Arrow components and plain helpers were not
+  affected. The default is now built as any other JSX value is, when the argument
+  leaves it unset, in a destructured, nested or array pattern, in a later
+  parameter, and in a `(…) => @{ … }` component declared inside another. A
+  control-flow directive in such a default is reported with the same error as one
+  in an arrow component's default.
+- 26160c0: Ship the rule metadata `octane doctor` reads, so a project's doctor always matches the `octane` it has installed.
+
+  - New `octane/compiler/diagnostics` subpath. It exports `strongDiagnostics` and `compilerDiagnostics`: every Strong code and every other compiler or CLI diagnostic, each with its section, severity, category (Security, Bugs, Performance, Accessibility, or Maintainability), what it detects, its replacement, and its docs URL. Strong entries also say whether doctor reports them as advisory in modules that have not opted in. The subpath loads no compiler code.
+  - The non-Strong compiler diagnostics are now documented, one anchor per code, on a new Compiler diagnostics page at https://octanejs.dev/docs/compiler-diagnostics.
+  - `octane/compiler/typescript` gains `findDeprecatedUses({ root, files, base })`. Through the project's TypeScript 5.9 or 6 checker, it reports each use of an API that `octane` or an `@octanejs/*` package marks `@deprecated`, quoting the tag's text as the replacement. Uses include property accesses, JSX attributes, object literal keys, and destructured properties. `base` maps files to earlier contents, which are scanned too on the same program and returned as `base`. It returns `typescript-unsupported` on TypeScript 7 and `typescript-missing` when no TypeScript resolves.
+- 5cd936e: Optimize hot paths across spread-bearing host elements, keyed list reconciliation, synchronous `useSignal$` compilation, and streaming SSR:
+
+  - Fast-path non-form spread host resolution, `data-*` attribute coercion, URL sanitization, `style` identity updates, and plain-to-signal spread binding transitions.
+  - Avoid per-item property descriptor allocations in `mapSlot`, inline integer list key caching (`0..4095`), and latch `enableDescriptorCapabilities`.
+  - Omit warm-plan registration for synchronous `useSignal$` chains and reuse a shared `<template>` per document in `parseTemplate`.
+  - Recognize document roots wrapped in leading range-open comments and empty catch-guard `<template data-oct-b>` placeholders natively in `renderToReadableStream`, reuse a shared `TextEncoder`, discard leaf `done` boundary re-renders post-shell, and use stack-length replay snapshots.
+  - Remove the redundant `finalizeDocumentShell` wrap in `@octanejs/tanstack-router`'s `renderRouterToStream`, and drain bot-mode streams concurrently with `stream.allReady` so multi-wave Suspense bot responses are fully buffered without backpressure deadlocks.
+- a9da31a: Server rendering again reads a `module server` export's promise at once when the export returns a promise that has already settled, such as one it memoizes, or one already fulfilled React-style with `status` and `value`. Since the previous release, each call wrapped the promise in a new one that did not know it had settled, so every streamed request showed the `@pending` fallback and sent the value in a later chunk, and `renderToStaticMarkup` rendered the fallback, or failed with "A component suspended without a Suspense boundary" when there was none. A call to an export whose memoized promise has rejected no longer reports that rejection again as unhandled.
+- 949d53b: Avoid suggesting a worker move when a Strong module uses a page callback
+  synchronously, for example as a filter predicate or an `Array.from` mapper.
+  In a worker the callback returns a promise. Slow calls still warn, and the
+  warning can still suggest moving a separate part that reads only data.
+
 ## 0.35.0
 
 ### Minor Changes
