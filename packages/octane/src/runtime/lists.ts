@@ -1288,14 +1288,7 @@ function closeRows(outer: number, from: number, error: unknown): unknown {
 
 export type ListKeySource<T> = readonly any[] | ((item: T, index: number) => any);
 
-const INT_PREFIX_KEYS: string[] = [];
-
-export function normalizeListKey(raw: unknown): string {
-	if (typeof raw === 'number' && (raw | 0) === raw && raw >= 0 && raw < 4096) {
-		return (INT_PREFIX_KEYS[raw] ??= 'k' + raw);
-	}
-	return 'k' + String(raw);
-}
+export const INT_PREFIX_KEYS: string[] = [];
 
 // Prepared descriptor keys already have their reconciliation encoding. Compiled
 // maps normalize each callback result at the original read site; ordinary @for
@@ -1309,7 +1302,10 @@ export function readListKey<T>(
 ): any {
 	if (typeof keySource !== 'function') return keySource[index];
 	const raw = keySource(item, index);
-	return normalizeKey ? normalizeListKey(raw) : raw;
+	if (!normalizeKey) return raw;
+	return typeof raw === 'number' && (raw | 0) === raw && raw >= 0 && raw < 4096
+		? (INT_PREFIX_KEYS[raw] ??= 'k' + raw)
+		: 'k' + String(raw);
 }
 
 /**

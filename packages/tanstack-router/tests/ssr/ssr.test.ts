@@ -344,4 +344,28 @@ describe('@octanejs/tanstack-router SSR', () => {
 			'<!DOCTYPE html><!--3--><html><head><title>t</title><style data-octane="a">.a{}</style></head><body></body></html>',
 		);
 	});
+
+	it('drains bot-mode streams without deadlocking across staggered Suspense waves', async () => {
+		const router = makeSsrRouter({ staggeredSuspense: true });
+		attachRouterServerSsrUtils({ router, manifest: undefined });
+		await router.load();
+		await router.serverSsr.dehydrate();
+
+		const streamResult = await renderRouterToStream({
+			request: new Request('http://localhost/', {
+				headers: { 'user-agent': 'Mozilla/5.0 HeadlessChrome/120.0.0.0' },
+			}),
+			router,
+			responseHeaders: new Headers({ 'content-type': 'text/html' }),
+			App: RouterServer,
+		});
+		const response =
+			streamResult instanceof Response
+				? streamResult
+				: (streamResult as { response: Response }).response;
+		const html = await response.text();
+		expect(html).toContain('wave-one');
+		expect(html).toContain('wave-two');
+		expect(html).toContain('wave-three');
+	}, 3000);
 });

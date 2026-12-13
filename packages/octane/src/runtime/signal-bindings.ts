@@ -79,6 +79,7 @@ import {
 	enableHostFormSources,
 	setCompiledHostPropSources,
 	setCompiledSpread,
+	lookupGetter,
 } from './host-props.js';
 import { coerceChildText, clearChildContent } from './component-slots.js';
 import { renderSignalChildSlot, type SignalChildSlotRenderer } from './child-slots.js';
@@ -1331,9 +1332,6 @@ export function prepareSignalHostPropSources(
 		};
 	});
 }
-
-const lookupGetter = (Object.prototype as any).__lookupGetter__ as
-	((this: unknown, prop: string) => unknown) | undefined;
 
 function styleHasSignalHandle(style: unknown): boolean {
 	if (style === null || typeof style !== 'object') return false;

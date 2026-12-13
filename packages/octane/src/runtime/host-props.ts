@@ -1781,7 +1781,7 @@ function resolveFastHostPropName(
 	return name;
 }
 
-const lookupGetter = (Object.prototype as any).__lookupGetter__ as
+export const lookupGetter = (Object.prototype as any).__lookupGetter__ as
 	((this: unknown, prop: string) => unknown) | undefined;
 
 /**
