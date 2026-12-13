@@ -186,7 +186,8 @@ Octane: The `input` handler on <textarea> at src/Editor.tsrx:31:2 in <Editor> to
 The page cannot respond to input during a task over 50 ms. The code at lines 34–35 in
 the `onInput` handler reads only `event.currentTarget.value`, and can move to a
 `module worker` export that takes `(value)`. A worker helps here: text costs little
-to copy, so the work outweighs the copy. This warns once per call site.
+to copy, so the work outweighs the copy. The `octane_move_to_worker` tool in Octane's
+MCP server makes this move. This warns once per call site.
 ```
 
 A worker pays for work that grows faster than its input, and for text and
@@ -200,6 +201,28 @@ outside a profile build an effect by its component alone. So it explains a
 handler only when no other handler or spread shares that line, and an effect
 only when its component has one effect and no custom hooks. Production builds
 carry none of these notes.
+
+Where a worker helps, the move is mechanical, so the note offers it. The
+[MCP server's](/docs/cli#mcp)
+`octane_move_to_worker` tool takes the file, line and column the warning names.
+Editors call `moveToWorker(source, filename, offset)` from `octane/compiler`,
+which returns the same verdict with the edits. The move writes the stretch as
+an export of the file's `module worker` block, adding the block if the file has
+none, with the helpers and constants it reads, and calls the export in its
+place:
+
+- A handler becomes `async`. It calls `preventDefault()` and
+  `stopPropagation()` and reads the event's fields before the call, since
+  neither works once the handler awaits. When the same handler runs again
+  before a call resolves, only the latest call's result lands.
+- An effect passes an `AbortController`'s signal to the export, aborts it from
+  its cleanup, and ignores a result that arrives after that.
+- A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
+  which suspends until the export resolves.
+
+Where a worker would not help, the tool answers with the note instead and
+changes nothing. It also refuses a move that would change what the code does,
+such as an event decision that depends on the result, and says why.
 
 Profile builds also measure with `performance.now()` instead of the
 whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each

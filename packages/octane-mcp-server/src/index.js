@@ -15,6 +15,7 @@ import {
 } from './bridge.js';
 import { registerAgentTools } from './agent.js';
 import { explainStrong, STRONG_EXPLAIN_TOOL } from './strong.js';
+import { moveToWorkerInFile } from './worker-move.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = resolve(dirname(__filename), '..');
@@ -609,6 +610,41 @@ function registerUserTools(server, repoRoot, repoMode) {
 		},
 		async (input) => {
 			const { ok, text: body } = explainStrong(input);
+			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		'octane_move_to_worker',
+		{
+			title: 'Move slow work to a module worker',
+			description:
+				"Use when Octane's development long-task warning names a slow handler, effect or render in a Strong module. Pass the file, line and column it names: moves that work into the file's `module worker` block and calls the export in its place, writing the file, or explains why a worker would not help and what would instead.",
+			inputSchema: {
+				file: z.string().describe('The module, absolute or relative to the project root.'),
+				line: z.number().int().positive().describe('The line the warning names, from 1.'),
+				column: z
+					.number()
+					.int()
+					.nonnegative()
+					.optional()
+					.describe(
+						"The column the warning names, from 0. Without it, the line's first character selects the work.",
+					),
+				name: z
+					.string()
+					.optional()
+					.describe("The worker export's name, in place of one derived from the code."),
+				strong: z
+					.boolean()
+					.optional()
+					.describe(
+						'Treat the module as Strong without its directive, for a project that compiles every module in Strong mode.',
+					),
+			},
+		},
+		async (input) => {
+			const { ok, text: body } = await moveToWorkerInFile(input, repoRoot);
 			return ok ? text(body) : { ...text(body), isError: true };
 		},
 	);

@@ -137,7 +137,7 @@ import {
 import { assertNoLiveClientOnlyImports, withoutProgramLoc } from './client-only-server.js';
 import { nsForChildren, nsForSelf } from './jsx-namespace.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
-import { analyzeStrongMode, assertStrongMode } from './strong-mode.js';
+import { analyzeStrongMode, assertStrongMode, moveStrongToWorker } from './strong-mode.js';
 import { applyStrongAutomaticMemo } from './strong-auto-memo.js';
 import {
 	assertNativeReadDiagnostics,
@@ -12649,6 +12649,22 @@ function prepareAuthoredAst(source, cleanFilename, options) {
 			return null;
 		});
 	return { ast, options };
+}
+
+/**
+ * The "Move to module worker" action (#3479) at `offset`: the editor offers it
+ * at a position, and the MCP server's `octane_move_to_worker` tool runs it.
+ * It reads only a Strong module, and the parsed tree is not changed.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @param {number} offset
+ * @param {any} [options] the options `compile()` would receive, and `name`
+ *   for the export
+ */
+export function moveToWorker(source, filename, offset, options) {
+	const prepared = prepareAuthoredAst(source, cleanCompileFilename(filename), options);
+	return moveStrongToWorker(prepared.ast, source, offset, prepared.options ?? {});
 }
 
 /**

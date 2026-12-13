@@ -12,9 +12,9 @@
 // parser tree; development builds hand the notes to the long-task warning.
 
 // Timed call kinds, as the runtime's long-task warning numbers them.
-const HANDLER = 0;
-const EFFECT = 1;
-const RENDER = 3;
+export const HANDLER = 0;
+export const EFFECT = 1;
+export const RENDER = 3;
 
 const TRANSPARENT = new Set([
 	'ChainExpression',
@@ -286,7 +286,7 @@ const HEAVY_PACKAGES = [
 // each call.
 const BUDGET = 20000;
 
-function unwrap(node) {
+export function unwrap(node) {
 	while (node && TRANSPARENT.has(node.type)) node = node.expression;
 	return node;
 }
@@ -299,14 +299,14 @@ function lookup(scope, name) {
 	return null;
 }
 
-function memberName(member) {
+export function memberName(member) {
 	if (member.computed !== true)
 		return member.property?.type === 'Identifier' ? member.property.name : null;
 	const property = unwrap(member.property);
 	return property?.type === 'Literal' && typeof property.value === 'string' ? property.value : null;
 }
 
-function* children(node) {
+export function* children(node) {
 	for (const key in node) {
 		if (SKIP_KEYS.has(key)) continue;
 		const value = node[key];
@@ -341,9 +341,20 @@ function list(names) {
 		: `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`;
 }
 
+/** Whether `node` awaits, outside the functions it holds. */
+export function awaits(node) {
+	if (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await))
+		return true;
+	if (FUNCTIONS.has(node.type)) return false;
+	for (const child of children(node)) if (awaits(child)) return true;
+	return false;
+}
+
 function lines(first, last) {
 	return first === last ? `line ${first}` : `lines ${first}–${last}`;
 }
+
+const MOVE_OFFER = "The `octane_move_to_worker` tool in Octane's MCP server makes this move.";
 
 /**
  * Notes per component: its declaration's line and column, and
@@ -355,7 +366,38 @@ function lines(first, last) {
  * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
  * @returns {{ line: number, column: number, notes: [number, number, string][] }[]}
  */
-export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
+export function analyzeStrongWorkerNotes(config) {
+	const result = [];
+	for (const { component, sites, handlerLines, hooks } of analyzeStrongWorker(config).components) {
+		const notes = [];
+		// Where a worker helps, the warning offers the move (#3479 Phase 4).
+		const note = (site) =>
+			site.region !== null &&
+			notes.push([site.kind, site.line, site.helps ? `${site.text} ${MOVE_OFFER}` : site.text]);
+		// A development build locates a handler by its element's line, and an
+		// effect by its component alone, so a note can name the slow call only
+		// when no other handler shares the line, or no other effect can run.
+		for (const site of sites) {
+			if (site.kind === RENDER || (site.kind === HANDLER && handlerLines.get(site.line) === 1))
+				note(site);
+			else if (site.kind === EFFECT && hooks === 1) note(site);
+		}
+		if (notes.length > 0)
+			result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
+	}
+	return result;
+}
+
+/**
+ * Each component's handler, effect, `useMemo` and render sites, with the
+ * region of each that can move, or null, and the verdict on moving it. The
+ * move action (strong-worker-move.js) reads the scope facts it returns.
+ * @param {object} config
+ * @param {object} config.ast The authored module.
+ * @param {object} config.analysis Shared lexical analysis from analyzeStrongHookBindings.
+ * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
+ */
+export function analyzeStrongWorker({ ast, analysis, callNames }) {
 	const { nodeScopes, functions } = analysis;
 	// How each binding was declared: `param`, `var`, `function`, `import` or `loop`.
 	const declarations = new Map();
@@ -431,7 +473,8 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return HEAVY_PACKAGES.find((name) => source === name || source.startsWith(`${name}/`)) ?? null;
 	}
 
-	const components = new Set(componentsOf());
+	// Each component function, with the module statement that declares it.
+	const components = componentsOf();
 	let site = null;
 	let facts = null;
 	// Source ranges whose declarations are local to the code being scanned:
@@ -557,7 +600,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	function newFacts() {
 		return {
 			inputs: new Map(),
-			carried: new Set(),
+			carried: new Map(),
 			collections: new Set(),
 			levels: [],
 			perItem: new Set(),
@@ -583,11 +626,15 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 
 	// Record a read of a free value: `field` when the region reads only that
 	// property of it, so the export takes the property instead of the object.
-	function input(key, name, field = null) {
-		const entry = facts.inputs.get(key);
-		if (entry === undefined) facts.inputs.set(key, { name, fields: field && new Set([field]) });
-		else if (field === null) entry.fields = null;
+	// `node` is the read, which the move rewrites to the export's parameter.
+	function input(key, name, field, node) {
+		let entry = facts.inputs.get(key);
+		if (entry === undefined) {
+			entry = { name, fields: field && new Set([field]), nodes: new Set() };
+			facts.inputs.set(key, entry);
+		} else if (field === null) entry.fields = null;
 		else entry.fields?.add(field);
+		entry.nodes.add(node);
 	}
 
 	// The key `facts.collections` uses for an iterated value.
@@ -744,8 +791,8 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding === null) return WORKER_VALUES.has(node.name);
 		if (isLocal(binding)) return true;
 		const value = classify(binding);
-		if (value?.kind === 'input') input(binding, node.name);
-		else if (value?.kind === 'constant') facts.carried.add(node.name);
+		if (value?.kind === 'input') input(binding, node.name, null, node);
+		else if (value?.kind === 'constant') facts.carried.set(node.name, binding);
 		else return false;
 		return true;
 	}
@@ -840,7 +887,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		const name = memberName(node);
 		const read = eventRead(node);
 		if (read !== null) {
-			input(read.path, name);
+			input(read.path, name, null, node);
 			return true;
 		}
 		if (object?.type === 'Identifier' && name !== null && node.computed !== true) {
@@ -849,7 +896,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			if ((name === 'name' || name === 'length') && activeHelpers.has(declaredFunction(binding)))
 				return true;
 			if (binding && !isLocal(binding) && classify(binding)?.kind === 'input') {
-				input(binding, object.name, name);
+				input(binding, object.name, name, node);
 				return true;
 			}
 		}
@@ -929,10 +976,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			const value = classify(binding);
 			if (value?.kind === 'heavy') {
 				facts.heavy ??= value.name;
+				facts.carried.set(callee.name, binding);
 				return scan(args);
 			}
 			return (
-				!isNew && value?.kind === 'helper' && scan(args) && helper(value.fn, callee.name, args)
+				!isNew &&
+				value?.kind === 'helper' &&
+				scan(args) &&
+				helper(value.fn, callee.name, args, binding)
 			);
 		}
 		if (FUNCTIONS.has(callee?.type)) return !isNew && scan(callee) && scan(args);
@@ -957,6 +1008,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			const value = binding && !isLocal(binding) ? classify(binding) : null;
 			if (value?.kind === 'heavy') {
 				facts.heavy ??= value.name;
+				facts.carried.set(object.name, binding);
 				return scan(args);
 			}
 		}
@@ -1055,7 +1107,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (node?.type === 'Identifier') {
 			const binding = bindingOf(node);
 			const value = binding && !isLocal(binding) ? classify(binding) : null;
-			if (value?.kind === 'helper') return helper(value.fn, node.name, null);
+			if (value?.kind === 'helper') return helper(value.fn, node.name, null, binding);
 		}
 		return scan(argument);
 	}
@@ -1078,7 +1130,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	// region's inputs.
 	// `args` are the call's arguments, or null when a builtin calls the helper
 	// once per element.
-	function helper(node, name, args) {
+	function helper(node, name, args, declared) {
 		// Reuse a scan only if every callback it could rely on still moves.
 		// An argument spread makes positions after it unknown.
 		let callbacks = null;
@@ -1124,7 +1176,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			activeHelpers.delete(node);
 			for (const item of items) facts.perItem.delete(item);
 		}
-		facts.carried.add(name);
+		facts.carried.set(name, declared);
 		return true;
 	}
 
@@ -1234,8 +1286,11 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	// The largest movable region among `statements`, descending into the
 	// branches of a statement that cannot move even with the statements before
 	// it. A loop that cannot move is not entered: a worker call per iteration
-	// costs more.
-	function bestRegion(statements, body) {
+	// costs more. `anchor` is null for a list of statements, or the statement
+	// a list of expressions belongs to; `braced` is whether that statement's
+	// list is a block's body. A region records the statement the move puts the
+	// worker call before.
+	function bestRegion(statements, body, anchor = null, braced = true) {
 		let best = null;
 		// Deeper loop nesting first, then the larger span.
 		const consider = (candidate) => {
@@ -1253,7 +1308,13 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		});
 		for (let first = 0; first < statements.length;) {
 			if (!movable[first]) {
-				for (const part of branches(statements[first])) consider(bestRegion(part, false));
+				for (const part of branches(statements[first])) {
+					consider(
+						part.list
+							? bestRegion(part.nodes, false, null, part.braced)
+							: bestRegion(part.nodes, false, anchor ?? statements[first], braced),
+					);
+				}
 				first++;
 				continue;
 			}
@@ -1266,7 +1327,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 					const wholeBody = body && start === 0 && start + size === statements.length;
 					const result = scanRegion(nodes, wholeBody);
 					if (result === null || !hasWork(result)) continue;
-					consider({ nodes, result, wholeBody, span: nodes.at(-1).end - nodes[0].start });
+					consider({
+						nodes,
+						result,
+						wholeBody,
+						span: nodes.at(-1).end - nodes[0].start,
+						statement: anchor ?? nodes[0],
+						braced,
+					});
 					break search;
 				}
 			}
@@ -1276,31 +1344,38 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	}
 
 	// Smaller candidates inside a statement that cannot move: the branches of
-	// an `if`, `try` or block, and the arguments and initializers it computes.
+	// an `if`, `try` or block, which are lists of statements, and the
+	// arguments and initializers it computes.
 	function branches(statement) {
 		const node = unwrap(statement);
+		const list = (nodes, braced = true) => ({ nodes, list: true, braced });
+		const value = (expression) => ({ nodes: [expression], list: false, braced: true });
 		switch (node?.type) {
 			case 'BlockStatement':
-				return [node.body];
+				return [list(node.body)];
 			case 'IfStatement':
 				return [node.consequent, node.alternate]
 					.filter(Boolean)
-					.map((branch) => (branch.type === 'BlockStatement' ? branch.body : [branch]))
-					.concat([[node.test]]);
+					.map((branch) =>
+						branch.type === 'BlockStatement' ? list(branch.body) : list([branch], false),
+					)
+					.concat([value(node.test)]);
 			case 'TryStatement':
-				return [node.block.body, node.handler?.body.body, node.finalizer?.body].filter(Boolean);
+				return [node.block.body, node.handler?.body.body, node.finalizer?.body]
+					.filter(Boolean)
+					.map((body) => list(body));
 			case 'ExpressionStatement':
 				return branches(node.expression);
 			case 'ReturnStatement':
-				return node.argument ? [[node.argument], ...branches(node.argument)] : [];
+				return node.argument ? [value(node.argument), ...branches(node.argument)] : [];
 			case 'VariableDeclaration':
-				return node.declarations.filter((decl) => decl.init).map((decl) => [decl.init]);
+				return node.declarations.filter((decl) => decl.init).map((decl) => value(decl.init));
 			case 'CallExpression':
 				return node.arguments
 					.filter((argument) => argument.type !== 'SpreadElement' && !FUNCTIONS.has(argument.type))
-					.map((argument) => [argument]);
+					.map(value);
 			case 'AssignmentExpression':
-				return [[node.right]];
+				return [value(node.right)];
 			default:
 				return [];
 		}
@@ -1317,25 +1392,34 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return `The ${what} at ${lines(first, last)}${siteName ? ` in the ${siteName}` : ''}`;
 	}
 
+	// The verdict on a region: the advice the long-task warning gives, and
+	// whether moving it would free the page. It also records the region's
+	// `inputs`, each with the reads it stands for, and `params`, the
+	// export's parameter for each.
 	function note(region, siteName, fnNode, kind) {
 		const result = region.result;
 		// One parameter per value read, or per property read of an object
 		// read only through its properties.
 		const inputs = [];
-		for (const [key, { name, fields }] of result.inputs) {
-			if (typeof key === 'string') inputs.push({ text: key, name, collection: false });
-			else if (fields === null) {
+		for (const [key, entry] of result.inputs) {
+			const { name, fields } = entry;
+			if (typeof key === 'string') {
+				inputs.push({ text: key, name, collection: false, binding: null, field: null, entry });
+			} else if (fields === null) {
 				const id = `b${key.id}`;
 				const collection = [...result.collections].some(
 					(item) => item === id || item.startsWith(`${id}.`),
 				);
-				inputs.push({ text: name, name, collection });
+				inputs.push({ text: name, name, collection, binding: key, field: null, entry });
 			} else {
 				for (const field of fields)
 					inputs.push({
 						text: `${name}.${field}`,
 						name: field,
 						collection: result.collections.has(`b${key.id}.${field}`),
+						binding: key,
+						field,
+						entry,
 					});
 			}
 		}
@@ -1346,8 +1430,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			for (let n = 2; params.includes(param); n++) param = `${item.name}${n}`;
 			params.push(param);
 		}
+		region.inputs = inputs;
+		region.params = params;
 		const reads = names.length === 0 ? 'reads no component values' : `reads only ${list(names)}`;
-		const carried = [...result.carried].filter((name) => !names.includes(name));
+		const carried = [...result.carried]
+			.filter(
+				([name, binding]) => !names.includes(name) && declarations.get(binding).kind !== 'import',
+			)
+			.map(([name]) => name);
 		const withPart = carried.length > 0 ? `, with ${list(carried)},` : '';
 		const read =
 			kind === RENDER ? `, read with \`use()\`${siteName ? ' in place of `useMemo`' : ''}` : '';
@@ -1356,14 +1446,19 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		const subject = describe(region, siteName, fnNode);
 		const collections = inputs.filter((item) => item.collection).map((item) => item.text);
 		const queries = inputs.filter((item) => !item.collection).map((item) => item.text);
-		const win = (reason) =>
-			`${subject} ${reads}, and can move${withPart} to ${exportText}. A worker helps here: ${reason}.`;
+		const win = (reason) => ({
+			text: `${subject} ${reads}, and can move${withPart} to ${exportText}. A worker helps here: ${reason}.`,
+			helps: true,
+		});
 		const lose = (reason) => {
 			const keep =
 				collections.length > 0 && queries.length > 0
 					? ` Keep ${list(collections)} in the worker instead, in the module state of a block that is not \`pooled\`, so each call sends only ${list(queries)}.`
 					: ' Make the work cheaper or split it up.';
-			return `${subject} ${reads}, and could move${withPart} to ${exportText}, but a worker would not help: ${reason}.${keep}`;
+			return {
+				text: `${subject} ${reads}, and could move${withPart} to ${exportText}, but a worker would not help: ${reason}.${keep}`,
+				helps: false,
+			};
 		};
 		if (result.bytes)
 			return win(
@@ -1377,8 +1472,11 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			const outer = result.outer ? ` of \`${result.outer}\`` : '';
 			const index = `${subject} scans ${scanned} once for each item${outer}, so its work grows with the product of their sizes. Index it once in a \`Set\` or \`Map\` before the loop, which makes the work one pass.`;
 			return NATIVE_SCANS.has(result.innerLookup.kind)
-				? index
-				: `${index} Otherwise it can move${withPart} to ${exportText}, where the work outweighs the copy.`;
+				? { text: index, helps: false }
+				: {
+						text: `${index} Otherwise it can move${withPart} to ${exportText}, where the work outweighs the copy.`,
+						helps: true,
+					};
 		}
 		if (result.maxDepth >= 2)
 			return win('the work grows faster than its input, so it outweighs the copy');
@@ -1393,36 +1491,43 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return lose('copying object rows to a worker costs the page more than one pass over them');
 	}
 
-	function awaits(node) {
-		if (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await))
-			return true;
-		if (FUNCTIONS.has(node.type)) return false;
-		for (const child of children(node)) if (awaits(child)) return true;
-		return false;
-	}
-
 	function bodyStatements(node) {
 		const body = node.body;
 		return body?.type === 'BlockStatement' || body?.type === 'JSXCodeBlock' ? body.body : [body];
 	}
 
-	function analyzeSite(kind, fnNode, siteName) {
+	// A handler, effect, `useMemo` or render site: the timed call kind, the
+	// line the warning names, the function, the node whose range selects it,
+	// the name a local function is referred to by, and its region and verdict.
+	function analyzeSite(kind, fnNode, siteName, line, anchor, reference) {
 		let statements = bodyStatements(fnNode);
 		// An async function's dispatch ends at its first await.
 		if (fnNode.async) {
 			const index = statements.findIndex(awaits);
 			if (index !== -1) statements = statements.slice(0, index);
 		}
-		if (statements.length === 0) return null;
 		site = { kind, fn: fnNode };
 		classified.clear();
-		const region = bestRegion(statements, !fnNode.async);
+		const block = fnNode.body.type === 'BlockStatement' || fnNode.body.type === 'JSXCodeBlock';
+		const region =
+			statements.length === 0 ? null : bestRegion(statements, !fnNode.async, null, block);
 		site = null;
-		return region === null ? null : note(region, siteName, fnNode, kind);
+		const verdict = region === null ? null : note(region, siteName, fnNode, kind);
+		return {
+			kind,
+			line,
+			fn: fnNode,
+			name: siteName,
+			anchor,
+			reference,
+			region,
+			text: verdict?.text ?? null,
+			helps: verdict?.helps ?? false,
+		};
 	}
 
 	function componentsOf() {
-		const found = [];
+		const found = new Map();
 		for (const statement of ast.body ?? []) {
 			const declaration =
 				statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
@@ -1432,14 +1537,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				declaration?.type === 'FunctionDeclaration' &&
 				/^[A-Z]/.test(declaration.id?.name ?? '')
 			) {
-				found.push(declaration);
+				found.set(declaration, statement);
 			} else if (declaration?.type === 'VariableDeclaration') {
 				for (const decl of declaration.declarations ?? []) {
 					if (!/^[A-Z]/.test(decl.id?.name ?? '')) continue;
 					let init = unwrap(decl.init);
 					if (init?.type === 'CallExpression' && callNames.get(init) === 'memo')
 						init = unwrap(init.arguments[0]);
-					if (FUNCTIONS.has(init?.type)) found.push(init);
+					if (FUNCTIONS.has(init?.type)) found.set(init, statement);
 				}
 			}
 		}
@@ -1455,11 +1560,13 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return binding ? declaredFunction(binding) : null;
 	}
 
+	const named = (expression) => {
+		const node = unwrap(expression);
+		return node?.type === 'Identifier' ? node : null;
+	};
 	const result = [];
-	for (const component of components) {
-		const notes = [];
-		const handlers = [];
-		const effects = [];
+	for (const [component, statement] of components) {
+		const sites = [];
 		// Handler attributes, and spreads that may carry some, per element line.
 		const handlerLines = new Map();
 		// Effect calls, and custom hook calls that may run effects of their own.
@@ -1472,12 +1579,20 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 					const name = attribute.name?.type === 'JSXIdentifier' ? attribute.name.name : '';
 					if (attribute.type !== 'JSXSpreadAttribute' && !/^on[A-Z]/.test(name)) continue;
 					handlerLines.set(line, (handlerLines.get(line) ?? 0) + 1);
-					const handler =
-						attribute.value?.type === 'JSXExpressionContainer'
-							? functionOf(attribute.value.expression)
-							: null;
-					const text = handler && analyzeSite(HANDLER, handler, `\`${name}\` handler`);
-					if (text) handlers.push([HANDLER, line, text]);
+					const expression =
+						attribute.value?.type === 'JSXExpressionContainer' ? attribute.value.expression : null;
+					const handler = expression && functionOf(expression);
+					if (handler)
+						sites.push(
+							analyzeSite(
+								HANDLER,
+								handler,
+								`\`${name}\` handler`,
+								line,
+								node.openingElement,
+								named(expression),
+							),
+						);
 				}
 			} else if (node.type === 'CallExpression' && !nested) {
 				const hook = callNames.get(node);
@@ -1488,21 +1603,29 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				const callback =
 					EFFECT_HOOKS.has(hook) || hook === 'useMemo' ? functionOf(node.arguments[0]) : null;
 				const kind = hook === 'useMemo' ? RENDER : EFFECT;
-				const text = callback && analyzeSite(kind, callback, `\`${hook}\` callback`);
-				if (text) (kind === EFFECT ? effects : notes).push([kind, node.loc.start.line, text]);
+				if (callback)
+					sites.push(
+						analyzeSite(
+							kind,
+							callback,
+							`\`${hook}\` callback`,
+							node.loc.start.line,
+							node,
+							named(node.arguments[0]),
+						),
+					);
 			}
 			for (const child of children(node)) visit(child, nested || FUNCTIONS.has(child.type));
 		};
 		visit(component.body, false);
-		// A development build locates a handler by its element's line, and an
-		// effect by its component alone, so a note can name the slow call only
-		// when no other handler shares the line, or no other effect can run.
-		for (const handler of handlers) if (handlerLines.get(handler[1]) === 1) notes.push(handler);
-		if (hooks === 1) notes.push(...effects);
-		const render = analyzeSite(RENDER, component, null);
-		if (render !== null) notes.push([RENDER, component.loc.start.line, render]);
-		if (notes.length > 0)
-			result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
+		sites.push(analyzeSite(RENDER, component, null, component.loc.start.line, statement, null));
+		result.push({ component, sites, handlerLines, hooks });
 	}
-	return result;
+	return {
+		components: result,
+		bindingOf,
+		declarations,
+		declaredFunction,
+		resolve: (node, name) => lookup(nodeScopes.get(node), name),
+	};
 }

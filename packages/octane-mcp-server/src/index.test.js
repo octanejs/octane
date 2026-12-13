@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +29,10 @@ const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(PACKAGE_ROOT, '../..');
 
 /** Connect a client to a server outside any octane checkout: the user-facing tools only. */
-async function connectUserServer() {
-	const server = createServer({ repoRoot: await mkdtemp(join(tmpdir(), 'octane-mcp-test-')) });
+async function connectUserServer(repoRoot) {
+	const server = createServer({
+		repoRoot: repoRoot ?? (await mkdtemp(join(tmpdir(), 'octane-mcp-test-'))),
+	});
 	const client = new Client({ name: 'octane-mcp-test', version: '1.0.0' });
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 	await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -623,6 +625,127 @@ describe('agent driver tools', () => {
 			}
 		} finally {
 			await close();
+		}
+	});
+});
+
+describe('octane_move_to_worker', () => {
+	// A project with the workspace's octane installed, and a Strong module
+	// whose handler a worker helps and whose other handler it would not.
+	const APP = `'use strong';
+import { useState } from 'octane';
+
+type Row = { id: number; n: number };
+
+export function WordCount() @{
+	const [total, setTotal] = useState(0);
+	<label>
+		{String(total)}
+		<textarea
+			onInput={(event) => {
+				let sum = 0;
+				for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
+				setTotal(sum);
+			}}
+		/>
+	</label>
+}
+
+export function SortRows(props: { rows: Row[] }) @{
+	const [sorted, setSorted] = useState(() => props.rows);
+	<button onClick={() => setSorted([...props.rows].sort((a, b) => a.n - b.n))}>
+		{String(sorted.length)}
+	</button>
+}
+`;
+	const lineOf = (needle) => APP.slice(0, APP.indexOf(needle)).split('\n').length;
+
+	async function project() {
+		const root = await mkdtemp(join(tmpdir(), 'octane-mcp-move-'));
+		await mkdir(join(root, 'node_modules'));
+		await symlink(resolve(REPO_ROOT, 'packages/octane'), join(root, 'node_modules/octane'), 'dir');
+		await mkdir(join(root, 'src'));
+		await writeFile(join(root, 'src/App.tsrx'), APP);
+		return root;
+	}
+
+	it('moves the work at the line and column the long-task warning names into the module worker block', async () => {
+		const root = await project();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const line = lineOf('<textarea');
+			const result = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: 'src/App.tsrx', line, column: 2, name: 'countWords' },
+			});
+			expect(result.isError).toBeFalsy();
+			expect(result.content[0].text).toMatch(/^Moved\. .*A worker helps here/);
+			const moved = await readFile(join(root, 'src/App.tsrx'), 'utf8');
+			expect(moved).toContain('module worker {');
+			expect(moved).toContain('await countWords(event.currentTarget.value)');
+			// The rewritten module still compiles, Strong checks included.
+			const { compile } = await import('../../octane/src/compiler/index.js');
+			expect(() => compile(moved, join(root, 'src/App.tsrx'), { dev: true })).not.toThrow();
+		} finally {
+			await close();
+		}
+	});
+
+	it('answers with the verdict, and leaves the file alone, where a worker would not help', async () => {
+		const root = await project();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const result = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: join(root, 'src/App.tsrx'), line: lineOf('<button') },
+			});
+			expect(result.isError).toBeFalsy();
+			expect(result.content[0].text).toMatch(/^Not moved\. .*would not help/);
+			expect(await readFile(join(root, 'src/App.tsrx'), 'utf8')).toBe(APP);
+
+			// A line with no handler, effect or render to move is an error.
+			const nothing = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: 'src/App.tsrx', line: lineOf('type Row') },
+			});
+			expect(nothing.isError).toBe(true);
+			expect(nothing.content[0].text).toContain('Nothing at src/App.tsrx:');
+		} finally {
+			await close();
+		}
+	});
+
+	it('names a compiler that cannot make the move', async () => {
+		// An octane without its compiler, and one whose compiler predates the action.
+		for (const [files, message] of [
+			[
+				{ 'package.json': '{ "name": "octane", "exports": { ".": "./index.js" } }' },
+				'`octane/compiler` does not resolve',
+			],
+			[
+				{
+					'package.json': '{ "name": "octane", "exports": { "./compiler": "./compiler.js" } }',
+					'compiler.js': 'export function compile() {}',
+				},
+				'no "Move to module worker" action',
+			],
+		]) {
+			const root = await mkdtemp(join(tmpdir(), 'octane-mcp-move-'));
+			await mkdir(join(root, 'node_modules/octane'), { recursive: true });
+			for (const [name, body] of Object.entries(files))
+				await writeFile(join(root, 'node_modules/octane', name), body);
+			await writeFile(join(root, 'App.tsrx'), APP);
+			const { client, close } = await connectUserServer(root);
+			try {
+				const result = await client.callTool({
+					name: 'octane_move_to_worker',
+					arguments: { file: 'App.tsrx', line: 1 },
+				});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain(message);
+			} finally {
+				await close();
+			}
 		}
 	});
 });
