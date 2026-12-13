@@ -839,6 +839,7 @@ export const docsMeta: DocMeta[] = [
 			{ id: 'enable-profiling', title: 'Enable profiling' },
 			{ id: 'record-in-chrome', title: 'Record in Chrome' },
 			{ id: 'console-api', title: 'Console API' },
+			{ id: 'main-thread-time', title: 'Main-thread time and long tasks' },
 			{ id: 'engine-counters', title: 'Engine counters' },
 			{ id: 'reading-the-data', title: 'Reading the data' },
 			{ id: 'render-causes', title: 'Render causes' },

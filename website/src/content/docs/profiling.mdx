@@ -147,6 +147,50 @@ timestamps.
 instrumentation. Call `start()` to begin recording again, or call `clear()`
 followed by `start()` to begin a fresh session.
 
+<h2 id="main-thread-time">Main-thread time and long tasks</h2>
+
+Every development build times each delegated event handler, effect body and
+cleanup, and component render. When one call holds the main thread for more
+than 50 ms, the [Long Tasks API](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceLongTaskTiming)
+threshold, the console warns once for that call site:
+
+```text
+Octane: The `click` handler on <button> at src/Table.tsrx:42:8 in <Table> took 140 ms.
+The page cannot respond to input during a task over 50 ms. Make the work cheaper,
+split it up, or move it into a `module worker` block. This warns once per call site.
+```
+
+Times are self times: a call's own time, less the timed calls nested in it.
+A render that `flushSync` runs inside a handler, or a child component's render,
+counts once, against itself, so the warning names the code that did the work.
+Only synchronous work counts; an awaited continuation runs in a later task.
+
+A handler is located at its element, and a render at its component's
+declaration. An effect outside a profile build, and every effect cleanup, names
+its component and that component's declaration. Code compiled without
+development metadata, such as a prebuilt package, has no location. The warning
+is silent when `NODE_ENV` is `test`, because a test environment's timings say
+nothing about a page's, and production builds contain none of this code.
+
+Profile builds also measure with `performance.now()` instead of the
+whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
+effect at its own line, and keep the times per call site. `timings()` returns
+them, most total time first:
+
+```js
+console.table(globalThis.__OCTANE_PROFILER__.timings());
+```
+
+Each row has the `kind` (`handler`, `effect`, `cleanup` or `render`), the
+event type, effect hook or component `name`, the owning `component`, its
+`source`, and its `calls`, `totalTime` and `maxTime` in milliseconds.
+`slowCalls` counts calls over 16 ms, a frame at 60 Hz, and `longTasks` the calls
+over 50 ms. `since` is the `performance.now()` at which the row began; a row that
+`clear()` or `bufferSize` dropped starts again with a new `since`. `clear()` resets the rows, and `bufferSize` bounds how many call
+sites are kept. The DevTools Profiler tab and the agent driver's `perf()` read
+the same rows. When a slow call can move off the main thread, see
+[worker modules](/docs/core-apis#when-to-use-worker-modules).
+
 <h2 id="engine-counters">Engine counters</h2>
 
 Beside component events, profile builds count the engine work around them:

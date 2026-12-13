@@ -93,10 +93,22 @@ describe('the agent driver', () => {
 			const afterTapPerf = await app.perf();
 			expect(afterTapPerf.totalRenders).toBeGreaterThan(0);
 			expect(afterTapPerf.domMutations.total).toBeGreaterThan(0);
+			// The tap's handler, located at its <button>, timed in real time.
+			expect(afterTapPerf.timings).toContainEqual(
+				expect.objectContaining({
+					kind: 'handler',
+					name: 'click',
+					component: 'App',
+					source: expect.stringMatching(/main\.tsrx:\d+:\d+$/),
+					calls: 1,
+					longTasks: 0,
+				}),
+			);
 
 			// No work between calls means zero deltas.
 			const idlePerf = await app.perf();
 			expect(idlePerf.totalRenders).toBe(0);
+			expect(idlePerf.timings).toEqual([]);
 			expect(idlePerf.domMutations.total).toBe(0);
 
 			await app.clock({ frame: true });
@@ -143,6 +155,14 @@ describe('the agent driver', () => {
 
 			expect(app.logs()).toContain('info: fixture booted');
 			expect(app.logs()).toEqual([]);
+
+			// A clear() restarts each call site's deltas, however few calls follow it.
+			await app.perf();
+			await app.page.evaluate(() => globalThis.__OCTANE_PROFILER__.clear());
+			await app.tap({ testId: 'add' });
+			expect((await app.perf()).timings).toContainEqual(
+				expect.objectContaining({ kind: 'handler', name: 'click', component: 'App', calls: 1 }),
+			);
 
 			const png = Buffer.from(await app.screenshot());
 			expect(png.subarray(1, 4).toString()).toBe('PNG');

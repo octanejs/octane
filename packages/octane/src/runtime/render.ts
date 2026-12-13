@@ -304,6 +304,7 @@ import {
 import { getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import type { SubmitDispatchRec } from './actions.js';
 import { type EventSlot, invokeEventSlot, reportListenerError } from './events.js';
+import { beginTiming, endHandlerTiming, endRenderTiming } from './diagnostics.js';
 import { ROOT_ROLLBACK, ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
@@ -880,6 +881,10 @@ export function renderBlockInner(block: Block): true | undefined {
 		(block.kind === 'root' || block.kind === 'dynamic' || block.kind === 'portal')
 			? __profileBeginRender(block, block.body, block.mounted)
 			: null;
+	// Root and component Blocks render a component body; control-flow arms are
+	// part of the component that renders them. A Block's kind never changes.
+	if (process.env.NODE_ENV !== 'production' && (block.kind === 'root' || block.kind === 'dynamic'))
+		beginTiming();
 	let profileDidThrow = false;
 	let profileThrown: unknown;
 	let renderCompleted = false;
@@ -963,6 +968,11 @@ export function renderBlockInner(block: Block): true | undefined {
 			profileFrame !== null
 		)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
+		if (
+			process.env.NODE_ENV !== 'production' &&
+			(block.kind === 'root' || block.kind === 'dynamic')
+		)
+			endRenderTiming(block);
 		if (!renderCompleted) {
 			if (renderRetry) block.renderStatus = RENDER_INVALID;
 			// A descendant may already have invalidated this live render stack.
@@ -1172,6 +1182,7 @@ export function componentSlotLite<P>(
 	// as a later sibling's props, evaluates in the parent's owner.
 	let previousSignalOwner: SignalOwner | null | undefined;
 	const previousOwnerScope = deferredOwnerScope;
+	if (process.env.NODE_ENV !== 'production') beginTiming();
 	try {
 		if (
 			(signalDocumentEnabled ||
@@ -1213,6 +1224,7 @@ export function componentSlotLite<P>(
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
+		if (process.env.NODE_ENV !== 'production') endRenderTiming(scope);
 		if (ROOT_SUSPENSE && ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
 		CURRENT_EFFECT_REACHED = effectReached;
@@ -1726,6 +1738,7 @@ export function fireEventSlot(
 	// render writes. A pure computation's own write guard stays in force, and
 	// Effect Event permission and signal ownership are unchanged.
 	const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
+	if (process.env.NODE_ENV !== 'production') beginTiming();
 	try {
 		// A handler's owner is recorded only once one of these flags is set (see
 		// setEventHandler), and each stays set.
@@ -1740,6 +1753,7 @@ export function fireEventSlot(
 	} catch (err) {
 		reportListenerError(err);
 	} finally {
+		if (process.env.NODE_ENV !== 'production') endHandlerTiming(event);
 		if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
 		CURRENT_SCOPE = previousScope;
 		CURRENT_BLOCK = previousBlock;
