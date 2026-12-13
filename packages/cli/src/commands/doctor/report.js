@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { SYMBOLS } from '../../kernel/ui.js';
 import { CATEGORIES } from './registry.js';
+import { scoreColor, scoreFindings } from './score.js';
 
 /**
  * @typedef {Object} Finding
@@ -300,6 +301,18 @@ export function renderCode(ctx, report) {
 }
 
 /**
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {import('./score.js').Score} score
+ */
+export function renderScore(ctx, score) {
+	const { colors } = ctx.ui;
+	ctx.ui.log('');
+	ctx.ui.log(
+		`${colors.bold('Score')} ${colors[scoreColor(score.value)](`${score.value} / 100`)} ${colors.dim(`(score v${score.scoreVersion})`)}`,
+	);
+}
+
+/**
  * @param {Finding[]} findings
  * @param {Record<string, unknown>} project
  * @param {CodeReport} code
@@ -329,5 +342,6 @@ export function toJson(findings, project, code) {
 		findings: code.findings,
 		skipped: code.skipped,
 		partial: code.partial,
+		score: scoreFindings(code.findings, code.skipped),
 	};
 }

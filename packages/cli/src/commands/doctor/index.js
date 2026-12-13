@@ -4,12 +4,14 @@ import { summarizeProject } from '../../kernel/project.js';
 import { fail, skip } from './check.js';
 import { CATEGORIES, CHECKS } from './registry.js';
 import { analyzeCode } from './code.js';
+import { scoreFindings } from './score.js';
 import { loadRules } from './rules.js';
 import {
 	identify,
 	isRepairable,
 	renderCode,
 	renderFindings,
+	renderScore,
 	renderSummary,
 	setupFindings,
 	toJson,
@@ -85,6 +87,7 @@ export default defineCommand({
 			findings: identify(project.root, [...setupFindings(findings), ...code.findings]),
 		};
 		renderCode(ctx, report);
+		renderScore(ctx, scoreFindings(report.findings, report.skipped));
 
 		return {
 			exitCode: report.findings.some((finding) => finding.severity === 'error')

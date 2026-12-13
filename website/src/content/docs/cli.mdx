@@ -222,6 +222,7 @@ counts setup checks only) and adds:
 | `findings`      | Setup and code findings together, sorted by severity, file, line, column, then code.                                                                                                              |
 | `skipped`       | Scans or passes that could not run, each with a `name` and a `reason`.                                                                                                                            |
 | `partial`       | Modules whose checking stopped early, such as a file that does not parse. Fixing the finding can reveal more in the module.                                                                       |
+| `score`         | The 0-100 score, described below.                                                                                                                                                                 |
 
 Each finding has `id`, `source` (`setup`, `compiler`, `strong-advisory`, or
 `deprecation`), `code`, `category` (`Security`, `Bugs`, `Performance`,
@@ -236,6 +237,55 @@ The exit code is 3 when any finding has `error` severity, setup or code. Text
 output shows the first 30 code findings and points to `--json` for the rest.
 `--only` and `--category` run setup checks and skip code analysis, and `--fix`
 repairs setup findings only.
+
+<h3 id="score">Score</h3>
+
+Every run ends with a 0-100 score. It is Octane's own, computed offline from the
+findings with no network call, and it makes no claim of matching any other
+tool's score. It uses the same five categories and the same colour bands, so
+it reads the same way.
+
+Each distinct code in a category costs a severity weight plus a smaller term
+that grows with the logarithm of how often it occurs:
+
+```text
+penalty(code)     = weight(severity) + 1 * log10(occurrences)
+penalty(category) = min(sum of penalty(code), 40)
+score             = max(0, round(100 - sum of penalty(category)))
+```
+
+The weights are `error` 30, `warning` 6, `advisory` 2, and `info` 0, so one
+code repeated 50 times costs less than 50 different codes. A code that appears
+at several severities counts at its highest. These constants are provisional;
+they are tuned against real projects and `scoreVersion` changes with them. They
+are chosen so that up to three distinct advisory codes stay at 75 or above, any
+error-severity finding puts the score below 75, and errors in three or more
+categories put it below 50.
+
+The JSON `score` holds `value`, `scoreVersion` (an integer, `1` today),
+`categories` (each category's `penalty` and `cap`), and `skipped`, the names of
+the sources that did not run, taken from the report's `skipped`. A run limited
+by `--only` or `--category` lists `code` there, because it checked no code.
+Two scores are comparable only when `octaneVersion`, `scoreVersion`,
+`rulesSource`, and `skipped` all match.
+
+```json
+{
+	"value": 70,
+	"scoreVersion": 1,
+	"categories": {
+		"Security": { "penalty": 0, "cap": 40 },
+		"Bugs": { "penalty": 30, "cap": 40 },
+		"Performance": { "penalty": 0, "cap": 40 },
+		"Accessibility": { "penalty": 0, "cap": 40 },
+		"Maintainability": { "penalty": 0, "cap": 40 }
+	},
+	"skipped": []
+}
+```
+
+Text output prints the score in green at 75 and above, yellow at 50 and above,
+and red below.
 
 <h2 id="analyze">octane analyze</h2>
 
