@@ -167,10 +167,13 @@ Only synchronous work counts; an awaited continuation runs in a later task.
 
 A handler is located at its element, and a render at its component's
 declaration. An effect outside a profile build, and every effect cleanup, names
-its component and that component's declaration. Code compiled without
+its component and that component's declaration. Element children render inside
+the component that receives them, so the warning names them as the children of
+that component, located at the element that passes them. Code compiled without
 development metadata, such as a prebuilt package, has no location. The warning
 is silent when `NODE_ENV` is `test`, because a test environment's timings say
-nothing about a page's, and production builds contain none of this code.
+nothing about a page's. Production builds contain none of this code, and a
+production-mode profile build records the times below without warning.
 
 In a [Strong](/docs/strong-mode) module, the warning also says what to do. The
 compiler finds the largest stretch of the slow handler, effect or render that a

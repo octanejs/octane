@@ -25,35 +25,42 @@ export function ProfilerTab(props: { client: OctaneDevtoolsEventClient }): Octan
 
 	return (
 		<div>
-			@if (snapshot === null || snapshot.summaries.length === 0) {
+			@if (
+				snapshot === null ||
+				(snapshot.summaries.length === 0 && snapshot.timings.length === 0)
+			) {
 				<div class="odt-empty">No profiling data yet — interact with the app.</div>
 			} @else {
 				<>
-					<div class="odt-h">Slowest components (self time)</div>
-					<table class="odt-table">
-						<thead>
-							<tr>
-								<th>Component</th>
-								<th class="odt-num">Renders</th>
-								<th class="odt-num">Self ms</th>
-								<th class="odt-num">Max ms</th>
-								<th class="odt-num">Queue ms</th>
-								<th>Cause</th>
-							</tr>
-						</thead>
-						<tbody>
-							@for (const s of snapshot.summaries; index i) {
-								<tr>
-									<td class="odt-name-cell">{s.component}</td>
-									<td class="odt-num">{s.attempts}</td>
-									<td class="odt-num">{fmt(s.totalSelfTime)}</td>
-									<td class="odt-num">{fmt(s.maxInclusiveTime)}</td>
-									<td class="odt-num">{fmt(s.averageQueueDelay)}</td>
-									<td class="odt-muted">{(s.dominantCause ?? '-') as string}</td>
-								</tr>
-							}
-						</tbody>
-					</table>
+					@if (snapshot.summaries.length > 0) {
+						<>
+							<div class="odt-h">Slowest components (self time)</div>
+							<table class="odt-table">
+								<thead>
+									<tr>
+										<th>Component</th>
+										<th class="odt-num">Renders</th>
+										<th class="odt-num">Self ms</th>
+										<th class="odt-num">Max ms</th>
+										<th class="odt-num">Queue ms</th>
+										<th>Cause</th>
+									</tr>
+								</thead>
+								<tbody>
+									@for (const s of snapshot.summaries; index i) {
+										<tr>
+											<td class="odt-name-cell">{s.component}</td>
+											<td class="odt-num">{s.attempts}</td>
+											<td class="odt-num">{fmt(s.totalSelfTime)}</td>
+											<td class="odt-num">{fmt(s.maxInclusiveTime)}</td>
+											<td class="odt-num">{fmt(s.averageQueueDelay)}</td>
+											<td class="odt-muted">{(s.dominantCause ?? '-') as string}</td>
+										</tr>
+									}
+								</tbody>
+							</table>
+						</>
+					}
 					@if (snapshot.timings.length > 0) {
 						<>
 							<div class="odt-h">Slowest handlers, effects and renders (self time)</div>

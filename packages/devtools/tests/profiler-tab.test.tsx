@@ -110,6 +110,33 @@ describe('ProfilerTab', () => {
 		expect(cells).toEqual(['handler', 'click in Table', '3', '141.5', '72.3', '3', '2']);
 	});
 
+	it('lists call-site timings when no component render was recorded', async () => {
+		const client = new OctaneDevtoolsEventClient();
+		render(<ProfilerTab client={client} />);
+		// As after clear() and a slow handler that sets no state.
+		client.emit('profile', {
+			summaries: [],
+			recentEvents: [],
+			timings: [
+				{
+					kind: 'handler',
+					name: 'click',
+					component: 'Table',
+					source: 'Table.tsrx:42:8',
+					calls: 1,
+					totalTime: 140,
+					maxTime: 140,
+					slowCalls: 1,
+					longTasks: 1,
+				},
+			],
+		});
+
+		expect(await screen.findByText('click in Table')).toBeInTheDocument();
+		expect(screen.queryByText(/no profiling data/i)).toBeNull();
+		expect(screen.queryByText(/slowest components/i)).toBeNull();
+	});
+
 	it('shows an empty state before any profile event', () => {
 		const client = new OctaneDevtoolsEventClient();
 		render(<ProfilerTab client={client} />);

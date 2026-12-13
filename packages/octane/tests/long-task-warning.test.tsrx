@@ -3,7 +3,7 @@
 // time passes the 50 ms long-task threshold.
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, useEffect, useState, type ComponentBody } from 'octane';
+import { flushSync, useEffect, useState, type ComponentBody, type OctaneNode } from 'octane';
 import { flushEffects, mount, type MountResult } from './_helpers';
 import { clock, resetClock, work } from './_fixtures/long-task-clock';
 import {
@@ -78,6 +78,47 @@ function FlushingButton() @{
 	</button>
 }
 
+// Text that takes `ms` to compute.
+function slowText(ms: number): string {
+	work(ms);
+	return String(ms);
+}
+
+function Card(props: { title: string; children?: OctaneNode }) @{
+	<div title={props.title}>{props.children}</div>
+}
+
+// Element children render inside <Card>, from the template that passes them.
+function CardChildren() @{
+	<>
+		<Card title="handler">
+			<button onClick={() => work(60)}>open</button>
+		</Card>
+		<Card title="first">
+			<b>{slowText(70)}</b>
+		</Card>
+		<Card title="second">
+			<i>{slowText(80)}</i>
+		</Card>
+	</>
+}
+
+function SlowMountEffect() @{
+	useEffect(() => work(70), []);
+	<p>effect</p>
+}
+
+function SlowMountRender() @{
+	const [count] = useState(0);
+	work(count === 0 ? 70 : 0);
+	<p>render</p>
+}
+
+function FlushCounter() @{
+	const [count, setCount] = useState(0);
+	<button onClick={() => flushSync(() => setCount(count + 1))}>{String(count)}</button>
+}
+
 let warn: ReturnType<typeof vi.spyOn>;
 const nodeEnv = process.env.NODE_ENV;
 
@@ -150,6 +191,24 @@ describe('development long-task warning', () => {
 		]);
 	});
 
+	it('names element children by the component they render in, at each element passing them', () => {
+		const mounted = mount(CardChildren);
+		try {
+			mounted.click('button');
+		} finally {
+			mounted.unmount();
+		}
+		const subjects = warnings().map((message) => message.slice(0, message.indexOf(' ms.') + 4));
+		if (dev)
+			expect(subjects).toEqual([
+				`Octane: The render of the children of <Card> at ${loc('<Card title="first">')} took 70 ms.`,
+				`Octane: The render of the children of <Card> at ${loc('<Card title="second">')} took 80 ms.`,
+				`Octane: The \`click\` handler on <button> at ${loc('<button onClick={() => work(60)}>open')} in the children of <Card> took 60 ms.`,
+			]);
+		// Without the dev stamps, the children of one component are one call site.
+		else expect(subjects[0]).toBe('Octane: A render of the children of <Card> took 70 ms.');
+	});
+
 	it('counts nested work once, against the call that did it', () => {
 		const mounted = mount(FlushingButton);
 		try {
@@ -159,6 +218,47 @@ describe('development long-task warning', () => {
 		}
 		expect(warnings()).toHaveLength(1);
 		expect(warnings()[0]).toMatch(/^Octane: \w+ render of <FlushingButton>.* took 60 ms\./);
+	});
+
+	// The warning is logged in the timed call's finally, before the runtime
+	// restores its render and effect state.
+	it.each([
+		['effect', SlowMountEffect],
+		['render', SlowMountRender],
+	])('restores the runtime when console.warn throws after a slow %s', async (_, Slow) => {
+		const thrown = new Error('warnings are errors here');
+		warn.mockImplementationOnce(() => {
+			throw thrown;
+		});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const queueMicrotask = globalThis.queueMicrotask;
+		const uncaught: unknown[] = [];
+		vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((callback) =>
+			queueMicrotask(() => {
+				try {
+					callback();
+				} catch (err) {
+					uncaught.push(err);
+				}
+			}),
+		);
+		const slow = mount(Slow);
+		try {
+			flushEffects();
+		} finally {
+			slow.unmount();
+		}
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The console's error surfaces later, as an uncaught error.
+		expect(uncaught).toEqual([thrown]);
+		const counter = mount(FlushCounter);
+		try {
+			counter.click('button');
+			expect(counter.container.textContent).toBe('1');
+		} finally {
+			counter.unmount();
+		}
+		expect(error).not.toHaveBeenCalled();
 	});
 
 	it('stays silent at the threshold', () => {

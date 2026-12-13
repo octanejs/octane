@@ -19,6 +19,7 @@ import {
 	type FragmentInstance,
 } from './refs.js';
 import { DISCRETE_EVENTS } from '../event-names.js';
+import { CHILDREN_BLOCK_TAG } from '../runtime-tags.js';
 import { hydrationStarted, hydrating } from '../hydration-flag.js';
 import { renderSlice } from '../render-slice.js';
 import { type BindingHandoff, releaseBindingHandoff } from '../dom-binding-handoff.js';
@@ -681,11 +682,19 @@ export function runEffectCleanupCallback(
 	const previousPhase = CURRENT_EFFECT_PHASE;
 	CURRENT_EFFECT_PHASE = phase;
 	EFFECT_BODY_DEPTH++;
-	if (process.env.NODE_ENV !== 'production') beginTiming();
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		runEffectLifecycleCallback(callback, scope);
 	} finally {
-		if (process.env.NODE_ENV !== 'production') endEffectTiming(TIMED_CLEANUP, phase, scope);
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endEffectTiming(TIMED_CLEANUP, phase, scope);
 		EFFECT_BODY_DEPTH--;
 		CURRENT_EFFECT_PHASE = previousPhase;
 	}
@@ -2148,25 +2157,31 @@ export function componentName(block: Block): string {
 }
 
 /**
- * DEV-only: the body that each hookless child's scope, and its LiteBlockImpl
- * stand-in, renders (componentSlotLite).
+ * DEV and profile builds: the body that each hookless child's scope, and its
+ * LiteBlockImpl stand-in, renders (componentSlotLite).
  */
 export const LITE_BODIES: WeakMap<Scope, ComponentBody> | null =
-	process.env.NODE_ENV === 'production' ? null : /* @__PURE__ */ new WeakMap();
+	process.env.NODE_ENV === 'production' &&
+	!(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		? null
+		: /* @__PURE__ */ new WeakMap();
 
 /**
- * DEV-only, for devtools sourceFor() and long-task warnings: the components
- * enclosing `scope`, innermost first, at most `max` of them, each with its
- * dev-compiled `__oct_src` declaration site. Control-flow arms and portals are
- * skipped: only root and component blocks and hookless child scopes render a
- * component body.
+ * DEV and profile builds, for devtools sourceFor(), long-task warnings and
+ * profiler timings: the components enclosing `scope`, innermost first, at most
+ * `max` of them, each with its dev-compiled `__oct_src` declaration site.
+ * Control-flow arms and portals are skipped: only root and component blocks
+ * and hookless child scopes render a component body. A component's element
+ * children compile to a body that renders inside the component receiving
+ * them; the chain marks it `children`, located at the element that passes
+ * them, and does not count it toward `max`.
  */
 export function sourceComponents(
 	scope: unknown,
 	max = Infinity,
-): Array<{ name: string; loc: unknown }> {
-	const chain: Array<{ name: string; loc: unknown }> = [];
-	for (let s = scope as Scope | null; s != null && chain.length < max;) {
+): Array<{ name: string; loc: unknown; children?: true }> {
+	const chain: Array<{ name: string; loc: unknown; children?: true }> = [];
+	for (let s = scope as Scope | null, found = 0; s != null && found < max;) {
 		const block = s as Partial<Block>;
 		const body =
 			LITE_BODIES?.get(s) ??
@@ -2174,8 +2189,10 @@ export function sourceComponents(
 		if (body !== undefined) {
 			let loc: unknown;
 			let name = 'Unknown';
+			let children = false;
 			try {
 				loc = (body as any).__oct_src ?? (body as any)[HMR]?.fn.__oct_src;
+				children = (body as any)[CHILDREN_BLOCK_TAG] === true;
 			} catch {
 				// A user proxy/getter must not break a devtools lookup.
 			}
@@ -2184,7 +2201,11 @@ export function sourceComponents(
 			} catch {
 				// Nor a throwing displayName getter, which a hydration report reads too.
 			}
-			chain.push({ name, loc });
+			if (children) chain.push({ name, loc, children });
+			else {
+				chain.push({ name, loc });
+				found++;
+			}
 		}
 		s = s.parent ?? block.parentBlock ?? null;
 	}
@@ -5144,7 +5165,11 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 		const previousPhase = CURRENT_EFFECT_PHASE;
 		CURRENT_EFFECT_PHASE = e.phase;
 		EFFECT_BODY_DEPTH++;
-		if (process.env.NODE_ENV !== 'production') beginTiming();
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			beginTiming();
 		try {
 			// Spread deps as positional args (see PendingEffect.args). A no-deps
 			// effect has args === undefined, which apply accepts as zero arguments.
@@ -5155,7 +5180,10 @@ export function runEffectBody(e: PendingEffect, snapshotUpdates?: LayoutSnapshot
 					? runWithBlockSignalOwner(e.scope, () => e.fn!.apply(null, e.args as []))
 					: e.fn.apply(null, e.args as []);
 		} finally {
-			if (process.env.NODE_ENV !== 'production')
+			if (
+				process.env.NODE_ENV !== 'production' ||
+				(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+			)
 				endEffectTiming(TIMED_EFFECT, e.phase, e.scope, e.slot);
 			EFFECT_BODY_DEPTH--;
 			CURRENT_EFFECT_PHASE = previousPhase;

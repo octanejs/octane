@@ -16,6 +16,7 @@ import {
 	ViewTransition,
 	useState,
 	useTransition,
+	type OctaneNode,
 } from 'octane';
 import { renderToString } from 'octane/server';
 import {
@@ -1231,6 +1232,27 @@ function TimedApp() @{
 	</button>
 }
 
+function timedText(ms: number): string {
+	timedClock += ms;
+	return String(ms);
+}
+
+function TimedCard(props: { title: string; children?: OctaneNode }) @{
+	<div title={props.title}>{props.children}</div>
+}
+
+// Element children render inside <TimedCard>, from the template that passes them.
+function TimedChildren() @{
+	<>
+		<TimedCard title="first">
+			<b>{timedText(30)}</b>
+		</TimedCard>
+		<TimedCard title="second">
+			<i>{timedText(40)}</i>
+		</TimedCard>
+	</>
+}
+
 describe('profile build main-thread timings', () => {
 	const nodeEnv = process.env.NODE_ENV;
 	beforeEach(() => {
@@ -1320,5 +1342,28 @@ describe('profile build main-thread timings', () => {
 
 		profiler.clear();
 		expect(profiler.timings()).toEqual([]);
+	});
+
+	it('keeps each site that passes element children in its own row', () => {
+		const lines = readFileSync('./packages/octane/tests/profiling-runtime.test.tsrx', 'utf8').split(
+			'\n',
+		);
+		const site = (marker: string) => {
+			const line = lines.findIndex((text) => text.includes(marker));
+			return new RegExp(
+				`profiling-runtime\\.test\\.tsrx:${line + 1}:${lines[line].indexOf(marker)}$`,
+			);
+		};
+		const mounted = mount(TimedChildren);
+		mounted.unmount();
+		const rows = profiler.timings().filter((row) => row.component === 'children of TimedCard');
+		expect(
+			rows.map(({ kind, name, calls, totalTime }) => ({ kind, name, calls, totalTime })),
+		).toEqual([
+			{ kind: 'render', name: 'children of TimedCard', calls: 1, totalTime: 40 },
+			{ kind: 'render', name: 'children of TimedCard', calls: 1, totalTime: 30 },
+		]);
+		expect(rows[0].source).toMatch(site('<TimedCard title="second">'));
+		expect(rows[1].source).toMatch(site('<TimedCard title="first">'));
 	});
 });

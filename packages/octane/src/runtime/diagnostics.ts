@@ -90,13 +90,14 @@ if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLE
 		'ref.detach',
 	]);
 
-// DEV: main-thread timing (#3479). Development builds time each delegated event
-// handler, effect body and cleanup, and component render. Times are self times:
-// a call's own time, less the timed calls nested in it, so a render that
-// flushSync runs inside a handler, or a child component's render, counts once,
-// against itself. A call over the Long Tasks API threshold warns once per call
-// site; profile builds also hand every time to `profiler.timings()`. Each call
-// site sits behind the development guard, so production keeps none of it.
+// DEV: main-thread timing (#3479). Development and profile builds time each
+// delegated event handler, effect body and cleanup, and component render. Times
+// are self times: a call's own time, less the timed calls nested in it, so a
+// render that flushSync runs inside a handler, or a child component's render,
+// counts once, against itself. In development, a call over the Long Tasks API
+// threshold warns once per call site; profile builds also hand every time to
+// `profiler.timings()`. Each call site sits behind the development or profile
+// guard, so production keeps none of it.
 
 /** Timed call kinds, in the profiler's `ProfileTiming['kind']` order. */
 const TIMED_HANDLER = 0;
@@ -184,7 +185,8 @@ export function endRenderTiming(scope: Scope): void {
 }
 
 // `site` is the call's own `file:line:col`. Without one, its component's
-// declaration locates it. A render's site is that declaration.
+// declaration locates it, or for element children, the element that passes
+// them. A render's site is that location.
 function reportTiming(
 	kind: number,
 	time: number,
@@ -193,22 +195,37 @@ function reportTiming(
 	site: unknown,
 	tag?: string,
 ): void {
-	const owner: { name: string; loc: unknown } | undefined = sourceComponents(scope, 1)[0];
-	const component = owner === undefined ? null : owner.name;
+	// The innermost body, then the component that renders it: element children
+	// compile to a body that renders inside the component receiving them.
+	const chain = sourceComponents(scope, 1);
+	const first = chain[0];
+	const children = first?.children === true;
+	const last = chain[chain.length - 1];
+	const owner = last?.children ? undefined : last;
+	const component = children ? `children of ${owner?.name ?? 'Unknown'}` : (owner?.name ?? null);
 	const render = kind === TIMED_RENDER;
-	if (render) site = owner?.loc;
+	if (render) site = first?.loc;
 	const exact = typeof site === 'string';
-	const source = exact ? (site as string) : typeof owner?.loc === 'string' ? owner.loc : '';
+	const source = exact ? (site as string) : typeof first?.loc === 'string' ? first.loc : '';
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileTiming(kind, render ? (component ?? 'Unknown') : name, component, source, time);
-	// A test environment's timings say nothing about a page's.
-	if (time <= LONG_TASK_MS || process.env.NODE_ENV === 'test') return;
+	// A test environment's timings say nothing about a page's, and a production
+	// profile build only records them.
+	if (
+		time <= LONG_TASK_MS ||
+		process.env.NODE_ENV === 'test' ||
+		process.env.NODE_ENV === 'production'
+	)
+		return;
+	const label = children
+		? `the children of <${owner?.name ?? 'Unknown'}>`
+		: `<${component ?? 'Unknown'}>`;
 	const what = render
-		? `render of <${component ?? 'Unknown'}>`
+		? `render of ${label}`
 		: kind === TIMED_HANDLER
 			? `\`${name}\` handler${tag ? ` on <${tag}>` : ''}`
 			: `\`${name}\`${kind === TIMED_CLEANUP ? ' cleanup' : ''}`;
-	const inComponent = component === null || render ? '' : ` in <${component}>`;
+	const inComponent = component === null || render ? '' : ` in ${label}`;
 	const subject = exact
 		? `The ${what} at ${source}${inComponent}`
 		: `A ${what}${inComponent}${source ? ` (${source})` : ''}`;
@@ -217,19 +234,32 @@ function reportTiming(
 	sites.add(subject);
 	// A note replaces the generic advice when it is the only one of the call's
 	// kind at the call's line, or in its component when the line is unknown.
+	// Children take none: the notes found would be for the component they
+	// render in, not the one that wrote them.
 	const parts = source.split(':');
 	const line = exact && !render ? Number(parts[parts.length - 2]) : 0;
-	const notes = workerNotes
-		?.get(owner?.loc as string)
-		?.filter((note) => note[0] === kind && (line === 0 || note[1] === line));
-	console.warn(
+	const notes = children
+		? undefined
+		: workerNotes
+				?.get(owner?.loc as string)
+				?.filter((note) => note[0] === kind && (line === 0 || note[1] === line));
+	const message =
 		`Octane: ${subject} took ${Math.round(time)} ms. The page cannot respond to input ` +
-			`during a task over ${LONG_TASK_MS} ms. ${
-				notes?.length === 1
-					? notes[0][2]
-					: 'Make the work cheaper, split it up, or move it into a `module worker` block.'
-			} This warns once per call site.`,
-	);
+		`during a task over ${LONG_TASK_MS} ms. ${
+			notes?.length === 1
+				? notes[0][2]
+				: 'Make the work cheaper, split it up, or move it into a `module worker` block.'
+		} This warns once per call site.`;
+	// This runs in the timed call's `finally`, before the runtime restores its
+	// render and effect state, so a console that throws must not escape here.
+	// Rethrow it later, as an uncaught error; console.error may throw as well.
+	try {
+		console.warn(message);
+	} catch (error) {
+		queueMicrotask(() => {
+			throw error;
+		});
+	}
 }
 
 /**
