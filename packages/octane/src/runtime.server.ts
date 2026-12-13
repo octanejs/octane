@@ -12052,33 +12052,22 @@ function sharedTextEncoder(): TextEncoder {
 }
 
 const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
+const STREAMED_OPEN_COMMENT = '<!--' + BOUNDARY_STREAMED;
+const CATCH_GUARD_OPEN_COMMENT = '<!--' + BOUNDARY_CATCH_GUARD;
 
 function skipLeadingDocumentPreamble(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	for (;;) {
-		if (body.startsWith('<!--[', i)) {
-			const end = body.indexOf('-->', i + 5);
-			if (end === -1) break;
-			i = end + 3;
-			continue;
+	while (body.startsWith('<!--[', i)) {
+		if (body.startsWith(STREAMED_OPEN_COMMENT, i)) break;
+		const end = body.indexOf('-->', i + 5);
+		if (end === -1) break;
+		const isCatchGuard = body.startsWith(CATCH_GUARD_OPEN_COMMENT, i);
+		const guardId = isCatchGuard ? body.slice(i + CATCH_GUARD_OPEN_COMMENT.length, end) : '';
+		i = end + 3;
+		if (isCatchGuard && guardId !== '') {
+			const placeholder = STREAM_BOUNDARY_TEMPLATE_OPEN + guardId + '"></template>';
+			if (body.startsWith(placeholder, i)) i += placeholder.length;
 		}
-		if (body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) {
-			const idStart = i + STREAM_BOUNDARY_TEMPLATE_OPEN.length;
-			const closeStart = body.indexOf('"></template>', idStart);
-			if (closeStart === -1 || closeStart === idStart) break;
-			let valid = true;
-			for (let j = idStart; j < closeStart; j++) {
-				const ch = body.charCodeAt(j);
-				if (ch === 34 /* " */ || ch === 60 /* < */ || ch === 62 /* > */) {
-					valid = false;
-					break;
-				}
-			}
-			if (!valid) break;
-			i = closeStart + 13;
-			continue;
-		}
-		break;
 	}
 	return i;
 }

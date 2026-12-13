@@ -2822,6 +2822,41 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		expect(gStyleStart).toBeGreaterThan(-1);
 		expect(gStyleStart).toBeLessThan(gHeadEnd);
 		expect(guardedHtml).toContain('resolved-body');
+
+		// A still-pending root Suspense boundary whose fallback renders <html> must NOT
+		// be classified as a document root (its temporary fallback is replaced on resolve).
+		const pendingDocMod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			function SlowBody(props) @{
+				const v = use(props.p);
+				<div>{v as string}</div>
+			}
+			export function PendingFallbackDoc(props) @{
+				@try {
+					<SlowBody p={props.p} />
+				} @pending {
+					<html><head><title>fallback</title></head><body>loading</body></html>
+				}
+			}
+		`,
+			{
+				id: 'streaming-pending-fallback-doc.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const pendingD = deferred<string>();
+		const pendingStream = await ServerRT.renderToReadableStream(
+			pendingDocMod['PendingFallbackDoc'],
+			{ p: pendingD.promise },
+		);
+		const pendingHtmlPromise = new Response(pendingStream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		pendingD.resolve('settled-div');
+		const pendingHtml = await pendingHtmlPromise;
+		expect(pendingHtml.startsWith('<!DOCTYPE html>')).toBe(false);
+		expect(pendingHtml).toContain('settled-div');
 	});
 
 	it('resolves multi-wave leaf and nested boundaries cleanly while discarding post-shell body', async () => {
