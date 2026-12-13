@@ -39,7 +39,13 @@ import type {
 	LayoutSnapshotOptionsWithInitial,
 } from './layout-snapshot-types.js';
 import type { ReducerDispatch } from './reducer-dispatch.js';
-import { bindingRootMarker, encodeBindingKey, type BindingKey } from './dom-binding-protocol.js';
+import {
+	BINDING_OPEN_PREFIX,
+	bindingRootMarker,
+	encodeBindingKey,
+	isBindingTryPrimaryMarker,
+	type BindingKey,
+} from './dom-binding-protocol.js';
 import {
 	BOUNDARY_CLIENT,
 	BOUNDARY_CLIENT_CAUGHT,
@@ -12052,21 +12058,44 @@ function sharedTextEncoder(): TextEncoder {
 }
 
 const STREAM_BOUNDARY_TEMPLATE_OPEN = '<template ' + STREAM_BOUNDARY_ATTR + '="';
-const STREAMED_OPEN_COMMENT = '<!--' + BOUNDARY_STREAMED;
-const CATCH_GUARD_OPEN_COMMENT = '<!--' + BOUNDARY_CATCH_GUARD;
+
+function skipEmptyStreamBoundaryTemplate(body: string, i: number, expectedId?: string): number {
+	if (!body.startsWith(STREAM_BOUNDARY_TEMPLATE_OPEN, i)) return i;
+	const idStart = i + STREAM_BOUNDARY_TEMPLATE_OPEN.length;
+	if (expectedId !== undefined) {
+		const rest = expectedId + '"></template>';
+		return body.startsWith(rest, idStart) ? idStart + rest.length : i;
+	}
+	const closeStart = body.indexOf('"></template>', idStart);
+	if (closeStart <= idStart) return i;
+	for (let j = idStart; j < closeStart; j++) {
+		const ch = body.charCodeAt(j);
+		if (ch === 34 /* " */ || ch === 60 /* < */ || ch === 62 /* > */) return i;
+	}
+	return closeStart + 13;
+}
 
 function skipLeadingDocumentPreamble(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
 	while (body.startsWith('<!--[', i)) {
-		if (body.startsWith(STREAMED_OPEN_COMMENT, i)) break;
 		const end = body.indexOf('-->', i + 5);
 		if (end === -1) break;
-		const isCatchGuard = body.startsWith(CATCH_GUARD_OPEN_COMMENT, i);
-		const guardId = isCatchGuard ? body.slice(i + CATCH_GUARD_OPEN_COMMENT.length, end) : '';
+		const data = body.slice(i + 4, end);
+		const isCatchGuard = data.startsWith(BOUNDARY_CATCH_GUARD);
+		// Never treat a pending or client-fallback arm as the document root.
+		if (
+			data.startsWith(BOUNDARY_STREAMED) ||
+			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard) ||
+			(data.startsWith(BINDING_OPEN_PREFIX) && data.endsWith(';y1'))
+		) {
+			break;
+		}
 		i = end + 3;
-		if (isCatchGuard && guardId !== '') {
-			const placeholder = STREAM_BOUNDARY_TEMPLATE_OPEN + guardId + '"></template>';
-			if (body.startsWith(placeholder, i)) i += placeholder.length;
+		if (isCatchGuard) {
+			const guardId = data.slice(BOUNDARY_CATCH_GUARD.length);
+			if (guardId !== '') i = skipEmptyStreamBoundaryTemplate(body, i, guardId);
+		} else if (isBindingTryPrimaryMarker(data)) {
+			i = skipEmptyStreamBoundaryTemplate(body, i);
 		}
 	}
 	return i;
