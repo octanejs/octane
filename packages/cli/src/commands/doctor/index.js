@@ -5,7 +5,7 @@ import { fail, skip } from './check.js';
 import { CATEGORIES, CHECKS } from './registry.js';
 import { analyzeCode } from './code.js';
 import { scoreFindings } from './score.js';
-import { compareScope, readAtBase, resolveChanges } from './scope.js';
+import { compareScope, readAtBase, resolveChanges, uncompared } from './scope.js';
 import { loadRules } from './rules.js';
 import {
 	hasErrors,
@@ -126,7 +126,7 @@ export default defineCommand({
 				changedFiles: available.files.map((change) => change.file),
 			};
 			if (changed.size === 0) {
-				reported = [];
+				reported = uncompared(code.findings);
 				scope.notes.push('No Octane module changed, so there is no code score to compare.');
 			} else if (code.rulesSource !== null && code.rulesSource !== 'none') {
 				const compared = compareScope({

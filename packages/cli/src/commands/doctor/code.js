@@ -325,18 +325,29 @@ export async function analyzeCode({ project, rules, scope }) {
 	const baseSources = new Map();
 	if (scope) {
 		/** @type {Map<string, string>} */
-		const sources = new Map();
-		const compilable = new Set(targets);
+		const baseModules = new Map();
 		for (const absolute of project.sourceFiles.filter((file) => scope.files.has(file))) {
 			const source = await scope.baseSource(absolute);
 			if (source === null) continue;
 			baseSources.set(display(absolute), source);
-			if (compilable.has(absolute)) sources.set(absolute, source);
+			baseModules.set(absolute, source);
 		}
+		// Compile from the base only what was an Octane module on both sides: a
+		// .tsx that gained the Octane pragma introduces everything it reports.
+		const now = new Set(targets);
+		const atBase = new Set(
+			(
+				await selectTargets({
+					project,
+					policy,
+					read: (file) => baseModules.get(file) ?? read(file),
+				})
+			).targets,
+		);
 		const baseEnv = {
 			...env,
-			read: (/** @type {string} */ file) => /** @type {string} */ (sources.get(file)),
-			targets: [...sources.keys()],
+			read: (/** @type {string} */ file) => /** @type {string} */ (baseModules.get(file)),
+			targets: [...baseModules.keys()].filter((file) => now.has(file) && atBase.has(file)),
 		};
 		const baseFirst = buildPass(baseEnv);
 		base.push(...baseFirst.findings.map((finding) => classify(finding, rules, 'compiler')));
@@ -372,11 +383,8 @@ function classify(finding, rules, source) {
 	const parts = [...finding.suggestions];
 	if (parts.length === 0 && entry?.replacement) parts.push(entry.replacement);
 	if (finding.edits) {
-		const command =
-			source === 'strong-advisory'
-				? 'octane analyze --strong-preview --fix'
-				: 'octane analyze --fix';
-		parts.push(`\`${command}\` applies the compiler's edit.`);
+		const preview = source === 'strong-advisory' ? ' --strong-preview' : '';
+		parts.push(`\`octane analyze${preview} --fix ${finding.file}\` applies the compiler's edit.`);
 	}
 	return {
 		source,
@@ -405,6 +413,13 @@ async function scanDeprecations({ project, rules, skipped, display, files: candi
 	const docs = entry?.url ?? GENERIC_DOCS_URL;
 	try {
 		const scanner = await importFromProject(project.root, 'octane/compiler/typescript');
+		if (typeof scanner.findDeprecatedUses !== 'function') {
+			skipped.push({
+				name: 'deprecations',
+				reason: 'the installed octane has no deprecation scan',
+			});
+			return [];
+		}
 		const files = candidates.filter((file) => SCANNED.test(file) && !file.endsWith('.d.ts'));
 		const scan = scanner.findDeprecatedUses({ root: project.root, files });
 		if (scan.status !== 'ok') {

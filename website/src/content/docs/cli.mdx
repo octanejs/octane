@@ -211,8 +211,9 @@ is reported here too, at the same position. On top of those, `doctor` reports:
 octane doctor --json
 ```
 
-The JSON keeps `ok`, `summary`, `project`, and `checks` as before (`summary`
-counts setup checks only) and adds:
+The JSON keeps `ok`, `summary`, `project`, and `checks`. `ok` is now `false`
+when any setup or code finding has `error` severity, matching exit code 3, while
+`summary` still counts setup checks only. The JSON adds:
 
 | Field           | Meaning                                                                                                                                                                                           |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -231,8 +232,9 @@ Each finding has `id`, `source` (`setup`, `compiler`, `strong-advisory`, or
 and `docs`. A setup finding's `code` is the check id and its position is `null`.
 The `id` is a fingerprint of the code, file, source line, and occurrence, so it
 survives lines being inserted above it. A finding whose fix is a compiler edit
-says that `octane analyze --fix` applies it, or `octane analyze --strong-preview --fix`
-for an advisory finding in a module that has not opted into Strong.
+names the command that applies it to that file, `octane analyze --fix <file>`, or
+`octane analyze --strong-preview --fix <file>` for an advisory finding in a module
+that has not opted into Strong. The path is relative to the project root.
 
 The exit code is 3 when any finding has `error` severity, setup or code. Text
 output shows the first 30 code findings and points to `--json` for the rest.
@@ -253,19 +255,22 @@ default.
   (`origin/HEAD`), or `HEAD` when there is none. The changed files are the diff
   against the base (committed, staged, and unstaged) plus untracked files git
   does not ignore. Deleted files and files outside the project root are
-  ignored, and a renamed file is compared with its old path.
+  ignored, and a renamed file is compared with its old path. A `.tsx` file that
+  becomes an Octane module in the change, for example by gaining the Octane
+  pragma, has no base to compare with, so all its findings are introduced.
 - **Introduced findings.** Each changed module is checked as it is now and as it
   was at the base, both under the current Strong policy, so a change to
   `compiler.strong` alone introduces nothing. A current finding is introduced
   when no base finding has the same code, file, source line text, and
   occurrence, or when the matching base finding had a lower severity, as when a
   module adopts `"use strong"`. Editing the line a finding sits on makes it
-  introduced. A deprecated call is introduced when the base file has no line
-  with the same text.
-- **Whole-project findings** in changed files (`octane/data` contracts, Strong
-  dependency errors, and coverage) are reported as they stand, with
-  `compared: false`. They count in both scores, so they never move the
-  difference.
+  introduced. A deprecated call is introduced when its line text occurs more
+  often in the file than it did at the base.
+- **Whole-project findings** (`octane/data` contracts, Strong dependency errors,
+  and coverage) are reported as they stand wherever they fall, with
+  `compared: false`, because a change can break one in a file it never touched,
+  such as the Strong baseline after a listed module is deleted. Their errors
+  fail the run. They count in both scores, so they never move the difference.
 - **Setup checks always run**, and their findings are reported.
 - **The score** is reported before and after the change, over the changed
   modules and the setup findings. The `before` score counts the changed

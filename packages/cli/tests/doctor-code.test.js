@@ -344,13 +344,13 @@ describe('octane doctor code findings', () => {
 		expect(report.partial).toEqual(['src/Broken.tsrx']);
 	});
 
-	it('names `octane analyze --fix` on a finding that carries a compiler edit', async () => {
+	it('names `octane analyze --fix` on the file of a finding that carries a compiler edit', async () => {
 		const { root } = app({ 'src/Cart.tsrx': CART });
 
 		const report = (await doctor(root)).json();
 
 		const [finding] = codeFindings(report, 'OCTANE_STRONG_RENDER_REF_READ');
-		expect(finding.fix).toContain('octane analyze --fix');
+		expect(finding.fix).toContain('`octane analyze --fix src/Cart.tsrx`');
 		const other = codeFindings(report, 'OCTANE_STRONG_RENDER_REF_WRITE')[0];
 		expect(other.fix).not.toContain('octane analyze --fix');
 	});
@@ -363,7 +363,7 @@ describe('octane doctor code findings', () => {
 
 		const [finding] = codeFindings(report, 'OCTANE_STRONG_RENDER_REF_READ');
 		expect(finding.severity).toBe('advisory');
-		expect(finding.fix).toContain('`octane analyze --strong-preview --fix`');
+		expect(finding.fix).toContain('`octane analyze --strong-preview --fix src/Cart.tsrx`');
 	});
 });
 

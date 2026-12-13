@@ -25,14 +25,15 @@ a docs link, and the run ends with a 0–100 score.
    position (`file`, `line`, `column`), a `message`, a `fix`, and a `docs`
    link. `fix` says what to change; `docs` explains the rule and its
    replacement. A finding with `"compared": false` comes from a project-wide
-   check and is reported as it stands now rather than as something the diff
-   introduced; fix it when it sits in code the task changed.
+   check and is reported as it stands now, wherever it is, rather than as
+   something the diff introduced. Its errors still fail the run: fix one the
+   change caused, and tell the user about one that predates the task.
 
 3. **Fix what the change introduced.**
    - Fix every `error` and `warning` finding. Any `error` makes doctor exit
      with code 3.
-   - When `fix` names an `octane analyze` command with `--fix`, run it on the
-     file to apply the compiler's edit, then review the diff.
+   - When `fix` names an `octane analyze --fix` command, run it as written
+     from the project root; it edits only the named file. Review the diff.
    - Fix `advisory` findings only in code written for this task. They are
      Strong-mode checks reported in modules that have not opted into Strong;
      they lower the score but never fail the run.
@@ -42,7 +43,10 @@ a docs link, and the run ends with a 0–100 score.
      setup findings that can be repaired automatically.
 
 4. **Run doctor again** until the change introduces no `error` or `warning`
-   finding and `scope.difference` is not negative.
+   finding and `scope.difference` is not negative. When `scope.difference` is
+   `null` there was nothing to compare, and `scope.notes` says why (no Octane
+   module changed, no git work tree, or no compiler installed); stop when no
+   `error` or `warning` finding remains.
 
 ## Never move the score this way
 

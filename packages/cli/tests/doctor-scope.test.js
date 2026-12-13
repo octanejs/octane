@@ -339,6 +339,20 @@ describe('octane doctor --scope changed: deprecations', () => {
 		expect(report.scope.before.value).toBe(report.scope.after.value);
 		expect(report.scope.after.value).toBeLessThan(100);
 	});
+
+	it('reports a pasted copy of a line with a deprecated call', async () => {
+		const { root, write } = repo({
+			...BINDING,
+			'src/value.ts': `${USES_LEGACY}export const one = 1;\n`,
+		});
+		write('src/value.ts', `${USES_LEGACY}export const one = 1;\nexport const value = legacy();\n`);
+
+		const report = (await scoped(root)).json();
+
+		expect(codeFindings(report, 'OCTANE_DEPRECATED_API')).toEqual([
+			expect.objectContaining({ file: 'src/value.ts', line: 4 }),
+		]);
+	});
 });
 
 describe('octane doctor --scope changed: severity and policy', () => {
@@ -387,7 +401,7 @@ describe('octane doctor --scope changed: severity and policy', () => {
 		expect(codeOnly(report)).toEqual([]);
 	});
 
-	it('reports a data-contract error in a changed file as not compared, with no change to the difference', async () => {
+	it('reports every data-contract error as not compared, in changed files and others, with no change to the difference', async () => {
 		const fixture = path.join(OCTANE, 'tests/compiler/_fixtures/data-program/src');
 		const names = [
 			'books.data.ts',
@@ -410,10 +424,57 @@ describe('octane doctor --scope changed: severity and policy', () => {
 		const result = await scoped(root);
 		const report = result.json();
 
-		expect(codeFindings(report, 'OCTANE_DATA_CONTRACT_UNHANDLED')).toEqual([
-			expect.objectContaining({ file, compared: false }),
-		]);
+		const everywhere = codeFindings(whole.json(), 'OCTANE_DATA_CONTRACT_UNHANDLED');
+		expect(everywhere.length).toBeGreaterThan(1);
+		expect(codeFindings(report, 'OCTANE_DATA_CONTRACT_UNHANDLED')).toEqual(
+			everywhere.map((/** @type {any} */ f) =>
+				expect.objectContaining({ file: f.file, line: f.line, compared: false }),
+			),
+		);
 		expect(report.scope.difference).toBe(0);
+		expect(result.exitCode).toBe(3);
+	});
+
+	it('reports every finding of a .tsx module that became Octane in the change, and exits 3', async () => {
+		// A slot-keyed hook in a plain loop compiles only outside Octane.
+		const LOOP =
+			'/** @jsxImportSource react */\n' +
+			"import { useState } from 'octane';\n" +
+			'export function List({ items }: { items: string[] }) {\n' +
+			'\tfor (const item of items) useState(item);\n' +
+			'\treturn <div />;\n' +
+			'}\n';
+		const { root, write } = repo({ 'src/List.tsx': LOOP });
+		write('src/List.tsx', LOOP.replace('@jsxImportSource react', '@jsxImportSource octane'));
+
+		const full = await runCli(['doctor', '--cwd', root, '--json']);
+		const result = await scoped(root);
+
+		const errors = (/** @type {any} */ report) =>
+			codeOnly(report).filter((/** @type {any} */ f) => f.severity === 'error');
+		expect(errors(full.json())).not.toEqual([]);
+		expect(errors(result.json()).map((/** @type {any} */ f) => f.code)).toEqual(
+			errors(full.json()).map((/** @type {any} */ f) => f.code),
+		);
+		expect(result.exitCode).toBe(3);
+	});
+
+	it('reports a stale Strong baseline entry after a listed module is deleted, and exits 3', async () => {
+		const { root } = repo({
+			'octane-strong-baseline.json': {
+				version: 1,
+				exceptions: ['src/Loose.tsrx', 'vite.config.ts'],
+			},
+			'src/Loose.tsrx': CLEAN,
+			'src/Kept.tsrx': `"use strong";\n${CLEAN}`,
+		});
+		rmSync(path.join(root, 'src/Loose.tsrx'));
+
+		const result = await scoped(root);
+
+		expect(codeFindings(result.json(), 'OCTANE_STRONG_COVERAGE_STALE')).toEqual([
+			expect.objectContaining({ file: 'octane-strong-baseline.json', compared: false }),
+		]);
 		expect(result.exitCode).toBe(3);
 	});
 });

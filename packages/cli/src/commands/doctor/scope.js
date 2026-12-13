@@ -72,7 +72,12 @@ export async function resolveChanges(ctx, root) {
 	/** @type {Map<string, string | null>} new path -> old path */
 	const changed = new Map();
 	const diff = await git(ctx, gitRoot, ['diff', '--name-status', '-z', '-M', base]);
-	const fields = (diff ?? '').split('\0');
+	if (diff === null) {
+		return {
+			unavailable: 'git could not list the changed files, so the full project was checked.',
+		};
+	}
+	const fields = diff.split('\0');
 	for (let i = 0; i < fields.length && fields[i] !== '';) {
 		const status = fields[i++];
 		if (status.startsWith('R') || status.startsWith('C')) {
@@ -145,12 +150,22 @@ function fingerprints(findings, lines) {
 }
 
 /**
+ * Whole-project findings, every one wherever it falls, reported as it stands: a
+ * change can break a project-wide contract in a file it never touched, such as
+ * the Strong baseline after a listed module is deleted.
+ *
+ * @param {import('./code.js').CodeFinding[]} findings
+ */
+export const uncompared = (findings) =>
+	findings.filter(isWholeProject).map((finding) => ({ ...finding, compared: false }));
+
+/**
  * Compare the current findings in changed files with the base's.
  *
  * Introduced: no base finding has the same fingerprint, or the one that does is
- * of lower severity. A deprecation is introduced when the base file lacks its
- * line text. Whole-project findings are reported as they are, not compared, and
- * count in both scores.
+ * of lower severity. A deprecation is introduced when its line text now occurs
+ * more often in the file than at the base. Whole-project findings are reported
+ * as they are (`uncompared`) and count in both scores.
  *
  * @param {{ root: string, changed: Set<string>, current: import('./code.js').CodeFinding[],
  *   base: import('./code.js').CodeFinding[], baseSources: Map<string, string>,
@@ -171,9 +186,10 @@ export function compareScope({ root, changed, current, base, baseSources, setup,
 	const currentLines = lineReader((file) => readCurrent(root, file));
 	const baseLines = lineReader((file) => baseSources.get(file) ?? '');
 
-	const here = current.filter((finding) => changed.has(finding.file));
-	const whole = here.filter(isWholeProject);
-	const modular = here.filter((finding) => !isWholeProject(finding));
+	const whole = uncompared(current);
+	const modular = current.filter(
+		(finding) => changed.has(finding.file) && !isWholeProject(finding),
+	);
 	const deprecations = modular.filter((finding) => finding.source === 'deprecation');
 	const compiled = modular.filter((finding) => finding.source !== 'deprecation');
 
@@ -187,8 +203,12 @@ export function compareScope({ root, changed, current, base, baseSources, setup,
 		const before = baseSeverity.get(/** @type {string} */ (currentKeys.get(finding)));
 		return before === undefined || before > SEVERITY_ORDER[finding.severity];
 	});
-	const existing = (/** @type {import('./code.js').CodeFinding} */ finding) =>
-		baseLines(finding.file).includes(currentLines(finding.file)[finding.line - 1] ?? '');
+	const existing = (/** @type {import('./code.js').CodeFinding} */ finding) => {
+		const lines = currentLines(finding.file);
+		const text = lines[finding.line - 1] ?? '';
+		const atBase = baseLines(finding.file).filter((line) => line === text).length;
+		return lines.slice(0, finding.line - 1).filter((line) => line === text).length < atBase;
+	};
 	const introducedDeprecations = deprecations.filter((finding) => !existing(finding));
 	const keptDeprecations = deprecations.filter(existing);
 
@@ -198,7 +218,7 @@ export function compareScope({ root, changed, current, base, baseSources, setup,
 				...finding,
 				compared: true,
 			})),
-			...whole.map((finding) => ({ ...finding, compared: false })),
+			...whole,
 		],
 		before: scoreFindings([...setup, ...base, ...keptDeprecations, ...whole], skipped),
 		after: scoreFindings([...setup, ...modular, ...whole], skipped),
