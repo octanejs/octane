@@ -573,6 +573,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			json: false,
 			counted: false,
 			recursion: false,
+			helperCalls: null,
 			heavy: null,
 			returns: false,
 			jumps: 0,
@@ -866,6 +867,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return scan(node.object) && (!node.computed || scan(node.property));
 	}
 
+	// A recursive call may appear before or after a method is used. Match
+	// each actual receiver with just the methods called on that parameter.
+	function pageArgument(args, index, name, depth) {
+		for (let i = 0; i <= index && i < args.length; i++)
+			if (args[i].type === 'SpreadElement') return true;
+		return pageMethod(args[index], name, depth + 1);
+	}
+
 	// A method name alone doesn't make its receiver a built-in. A page
 	// callback named test, get or has can hide behind a local object.
 	function pageMethod(object, name, depth = 0) {
@@ -878,9 +887,14 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			if (binding.reassigned) return true;
 			if (info.kind === 'param') {
 				if (components.has(info.fn)) return true;
-				const args = activeHelpers.get(info.fn)?.args;
-				if (args?.some((arg, i) => i <= info.index && arg.type === 'SpreadElement')) return true;
-				return pageMethod(args?.[info.index], name, depth + 1);
+				const calls = facts.helperCalls?.get(info.fn);
+				if (!calls) return false;
+				const { index } = info;
+				// Mark the pair first: a recursive call can pass this same receiver back.
+				const methods = (calls.methods ??= []);
+				if (methods.some((use) => use.index === index && use.name === name)) return false;
+				methods.push({ index, name });
+				return calls.args.some((args) => pageArgument(args, index, name, depth));
 			}
 			return info.kind === 'var' && pageMethod(info.init, name, depth + 1);
 		}
@@ -895,8 +909,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return object.properties.some((property) => {
 			if (property.type === 'SpreadElement' || property.computed) return true;
 			const key = property.key.name ?? property.key.value;
-			const called = name === null ? READ_METHODS.has(key) || MUTATORS.has(key) : key === name;
-			return called && (property.kind !== 'init' || !callable(property.value));
+			return key === name && (property.kind !== 'init' || !callable(property.value));
 		});
 	}
 
@@ -983,7 +996,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (binding.reassigned) return false;
 		const info = declarations.get(binding);
 		if (info?.kind === 'param' && info.path === undefined)
-			return activeHelpers.get(info.fn)?.callbacks?.has(info.index) === true;
+			return activeHelpers.get(info.fn)?.has(info.index) === true;
 		return declaredFunction(binding) !== null;
 	}
 
@@ -1010,7 +1023,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		if (isLocal(binding)) return localFunction(binding);
 		const value = classify(binding);
 		// A builtin can re-enter a helper without its trusted callback arguments.
-		return value?.kind === 'helper' && activeHelpers.get(value.fn)?.callbacks == null;
+		return value?.kind === 'helper' && activeHelpers.get(value.fn) == null;
 	}
 
 	// These builtins may invoke their second argument synchronously. A static
@@ -1075,14 +1088,21 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				if (node.params[i].type === 'Identifier' && callbackInput(args[i]))
 					(callbacks ??= new Set()).add(i);
 			}
+
+			// Recheck earlier method uses when a later call supplies new arguments.
+			const calls = (facts.helperCalls ??= new Map());
+			const prior = calls.get(node);
+			if (prior === undefined) calls.set(node, { args: [args], methods: null });
+			else {
+				prior.args.push(args);
+				if (prior.methods?.some(({ index, name }) => pageArgument(args, index, name, 0)))
+					return false;
+			}
 		}
 		const active = activeHelpers.get(node);
 		if (active !== undefined) {
 			facts.recursion = true;
-			// A recursive call can supply a new object in place of a built-in.
-			if (args?.some((arg) => pageMethod(arg, null))) return false;
-			if (active.callbacks !== null)
-				for (const index of active.callbacks) if (!callbacks?.has(index)) return false;
+			if (active !== null) for (const index of active) if (!callbacks?.has(index)) return false;
 			return true;
 		}
 		const scope = functionScopes.get(node);
@@ -1095,7 +1115,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				items.push(lookup(scope, param.name));
 		});
 		for (const item of items) facts.perItem.add(item);
-		activeHelpers.set(node, { callbacks, args });
+		activeHelpers.set(node, callbacks);
 		ranges.push([node.start, node.end]);
 		try {
 			if (!fn(node)) return false;

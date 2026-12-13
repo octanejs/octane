@@ -344,4 +344,33 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 		expect(withNote('{ test: other }')).toBe(false);
 		expect(withNote('matcher')).toBe(true);
 	});
+
+	it('keeps recursive data fields separate from actual method calls', () => {
+		function withNote(next: string, before: boolean) {
+			const read = "const hits = text.split(' ').filter(s => matcher.test(s)).length;";
+			const code = dev(`'use strong';
+				import { useState } from 'octane';
+				type Matcher = { test: (s: string) => boolean, map?: number };
+				function count(text: string, matcher: Matcher, data: { test: number },
+						keep: (s: string) => boolean, n: number): number {
+					${before ? read : ''}
+					if (n > 0) return count(text, ${next}, { test: data.test + 1 }, keep, n - 1);
+					${before ? '' : read}
+					return hits + data.test;
+				}
+				export function Lines(props: { keep: (s: string) => boolean }) @{
+					const [total, setTotal] = useState(0);
+					<label><textarea onInput={e => {
+						const n = count(e.currentTarget.value, /^a/, { test: 0 }, props.keep, 1);
+						setTotal(n);
+					}} />{String(total)}</label>
+				}`);
+			return code.includes('a `module worker` export');
+		}
+		for (const before of [false, true]) {
+			expect(withNote('matcher', before)).toBe(true);
+			expect(withNote('{ test: s => !!s, map: 1 }', before)).toBe(true);
+			expect(withNote('{ test: keep }', before)).toBe(false);
+		}
+	});
 });
