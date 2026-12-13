@@ -2,6 +2,7 @@
 // Strong components whose slow handler, effect or render the long-task
 // warning explains (#3479). `work` stands in for main-thread time.
 import { useEffect, useMemo, useRef, useState } from 'octane';
+import * as clock from './long-task-clock';
 import { record, work } from './long-task-clock';
 
 type Row = { id: number; parent: number; name: string; n: number };
@@ -139,5 +140,96 @@ export function TwoEffects(props: { steps: number }) @{
 		record(x);
 	});
 	useEffect(() => record(props.steps));
+	<p>{String(props.steps)}</p>
+}
+
+// The input's two handlers share its line: the warning cannot tell them apart.
+export function TagInput() @{
+	const box = useRef<HTMLInputElement>(null);
+	const [letters, setLetters] = useState(0);
+	<label>
+		{String(letters)}
+		<input
+			ref={box}
+			onInput={(event) => {
+				let total = 0;
+				for (const word of event.currentTarget.value.split(' ')) total += word.length;
+				setLetters(total);
+			}}
+			onKeyDown={() => {
+				work(60);
+				box.current!.select();
+			}}
+		/>
+	</label>
+}
+
+// A spread can carry handlers of its own.
+export function SpreadButton(props: { rows: Row[]; extra: { onKeyDown: () => void } }) @{
+	const [total, setTotal] = useState(0);
+	<button
+		{...props.extra}
+		onClick={() => {
+			let sum = 0;
+			for (const row of props.rows) sum += row.n;
+			setTotal(sum);
+		}}
+	>
+		{String(total)}
+	</button>
+}
+
+export function SpaceCount() @{
+	const [spaces, setSpaces] = useState(0);
+	<label>
+		{String(spaces)}
+		<textarea
+			onInput={(event) => {
+				work(60);
+				let total = 0;
+				for (const char of event.currentTarget.value) if (char === ' ') total++;
+				setSpaces(total);
+			}}
+		/>
+	</label>
+}
+
+export function Gaps(props: { rows: Row[] }) @{
+	const [gap, setGap] = useState(0);
+	<button
+		onClick={() => {
+			work(60);
+			let widest = 0;
+			for (let i = 0; i < props.rows.length - 1; i++)
+				widest = Math.max(widest, props.rows[i + 1].n - props.rows[i].n);
+			setGap(widest);
+		}}
+	>
+		{String(gap)}
+	</button>
+}
+
+export function FirstRows(props: { rows: Row[]; limit: number }) @{
+	const [total, setTotal] = useState(0);
+	<button
+		onClick={() => {
+			work(60);
+			let sum = 0;
+			for (let i = 0; i < props.limit; i++) sum += props.rows[i].n;
+			setTotal(sum);
+		}}
+	>
+		{String(total)}
+	</button>
+}
+
+// The custom hook runs an effect of its own.
+export function HookedSimulation(props: { steps: number }) @{
+	clock.useSlowEffect(80);
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});
 	<p>{String(props.steps)}</p>
 }

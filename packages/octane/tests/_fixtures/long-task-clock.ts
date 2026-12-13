@@ -1,3 +1,5 @@
+import { useEffect } from 'octane';
+
 // Main-thread time for the long-task warning tests, as the development clock
 // (`Date.now()`, which the tests mock to read `clock`) sees it.
 export let clock = 0;
@@ -12,3 +14,8 @@ export function resetClock(): void {
 
 // Where fixtures put a result so the work that computed it stays.
 export function record(_value: unknown): void {}
+
+// A custom hook whose own effect is slow.
+export function useSlowEffect(ms: number): void {
+	useEffect(() => work(ms));
+}

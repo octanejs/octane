@@ -251,6 +251,8 @@ const EVENT_FIELDS = new Set([
 	'type',
 ]);
 const TARGET_FIELDS = new Set(['checked', 'selectedIndex', 'value', 'valueAsNumber']);
+// The event and target fields that hold text.
+const TEXT_EVENT_FIELDS = new Set(['code', 'data', 'inputType', 'key', 'type', 'value']);
 // Packages that do synchronous CPU work on their input in every call. Imports
 // are opaque to Strong, so a call into one of these is the only imported call a
 // region may make.
@@ -555,6 +557,8 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			collections: new Set(),
 			levels: [],
 			perItem: new Set(),
+			// The counters of the counted loops the scan is in.
+			counters: new Set(),
 			outer: null,
 			depth: 0,
 			maxDepth: 0,
@@ -647,6 +651,7 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			const name = memberName(node.callee);
 			return name === 'split' || name === 'matchAll';
 		}
+		if (node?.type === 'MemberExpression') return TEXT_EVENT_FIELDS.has(eventRead(node)?.name);
 		if (node?.type !== 'Identifier' || depth > 4) return false;
 		const binding = bindingOf(node);
 		const info = binding && declarations.get(binding);
@@ -800,23 +805,38 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				collectNames(property.type === 'RestElement' ? property.argument : property.value, into);
 	}
 
-	function member(node) {
+	// `event.key` or `event.target.value`, which the page reads before the call:
+	// its path from the event and its field, or null.
+	function eventRead(node) {
 		const object = unwrap(node.object);
 		const name = memberName(node);
-		// `event.key` and `event.target.value` are read on the page before the call.
-		const eventPath =
+		const path =
 			object?.type === 'Identifier'
 				? EVENT_FIELDS.has(name) && [object, name]
 				: object?.type === 'MemberExpression' &&
 					unwrap(object.object)?.type === 'Identifier' &&
 					(memberName(object) === 'target' || memberName(object) === 'currentTarget') &&
 					TARGET_FIELDS.has(name) && [unwrap(object.object), `${memberName(object)}.${name}`];
-		if (eventPath) {
-			const binding = bindingOf(eventPath[0]);
-			if (binding && !isLocal(binding) && classify(binding)?.kind === 'event') {
-				input(`${eventPath[0].name}.${eventPath[1]}`, name);
-				return true;
-			}
+		const binding = path && bindingOf(path[0]);
+		return binding && !isLocal(binding) && classify(binding)?.kind === 'event'
+			? { path: `${path[0].name}.${path[1]}`, name }
+			: null;
+	}
+
+	function readsCounter(node) {
+		node = unwrap(node);
+		return node?.type === 'BinaryExpression'
+			? readsCounter(node.left) || readsCounter(node.right)
+			: node?.type === 'Identifier' && facts.counters.has(bindingOf(node));
+	}
+
+	function member(node) {
+		const object = unwrap(node.object);
+		const name = memberName(node);
+		const read = eventRead(node);
+		if (read !== null) {
+			input(read.path, name);
+			return true;
 		}
 		if (object?.type === 'Identifier' && name !== null && node.computed !== true) {
 			const binding = bindingOf(object);
@@ -824,6 +844,17 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 				input(binding, object.name, name);
 				return true;
 			}
+		}
+		// An input a counted loop indexes by its counter is walked, as one the
+		// loop iterates is.
+		if (node.computed === true && readsCounter(node.property)) {
+			const root = rootOf(node.object);
+			const binding = root && bindingOf(root);
+			const key =
+				binding && !isLocal(binding) && classify(binding)?.kind === 'input'
+					? collectionKey(node.object)
+					: null;
+			if (key !== null) facts.collections.add(key);
 		}
 		return scan(node.object) && (!node.computed || scan(node.property));
 	}
@@ -966,6 +997,32 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 		return true;
 	}
 
+	// The collection whose length bounds a loop: `rows` in `rows.length - 1`,
+	// `Math.min(rows.length, limit)` or a local holding either; null otherwise.
+	function boundCollection(bound, depth = 0) {
+		bound = unwrap(bound);
+		if (
+			bound?.type === 'MemberExpression' &&
+			(memberName(bound) === 'length' || memberName(bound) === 'size')
+		)
+			return bound.object;
+		const parts =
+			bound?.type === 'BinaryExpression'
+				? [bound.left, bound.right]
+				: bound?.type === 'CallExpression'
+					? bound.arguments
+					: [];
+		for (const part of parts) {
+			const collection = boundCollection(part, depth);
+			if (collection !== null) return collection;
+		}
+		const binding = bound?.type === 'Identifier' && depth < 4 ? bindingOf(bound) : null;
+		const info = binding && declarations.get(binding);
+		return info?.kind === 'var' && !binding.reassigned
+			? boundCollection(info.init, depth + 1)
+			: null;
+	}
+
 	function loop(node) {
 		facts.jumps++;
 		try {
@@ -991,14 +1048,20 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 						: null;
 				// A loop to a literal bound runs a fixed number of times.
 				if (bound !== null && isLiteralNumber(bound)) return scan(node.body);
-				const collection =
-					bound?.type === 'MemberExpression' &&
-					(memberName(bound) === 'length' || memberName(bound) === 'size')
-						? bound.object
-						: null;
+				const collection = bound === null ? null : boundCollection(bound);
 				// A loop to a number the region reads computes; one to a length walks data.
+				const counters =
+					bound !== null && collection === null && node.init?.type === 'VariableDeclaration'
+						? node.init.declarations.map((decl) => lookup(nodeScopes.get(decl), decl.id.name))
+						: [];
 				if (bound !== null && collection === null) facts.counted = true;
-				return scanLevel(collection, 'for', node.body, node.start, node.end);
+				if (collection !== null && isText(collection)) facts.text = true;
+				for (const counter of counters) facts.counters.add(counter);
+				try {
+					return scanLevel(collection, 'for', node.body, node.start, node.end);
+				} finally {
+					for (const counter of counters) facts.counters.delete(counter);
+				}
 			}
 			// A `while` loop over a regular expression's matches walks text.
 			if (!scan(node.test)) return false;
@@ -1264,28 +1327,32 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 	const result = [];
 	for (const component of components) {
 		const notes = [];
+		const handlers = [];
 		const effects = [];
+		// Handler attributes, and spreads that may carry some, per element line.
+		const handlerLines = new Map();
 		// Effect calls, and custom hook calls that may run effects of their own.
 		let hooks = 0;
 		const visit = (node, nested) => {
 			const tag = node.type === 'JSXElement' ? node.openingElement.name : null;
 			if (tag?.type === 'JSXIdentifier' && /^[a-z]/.test(tag.name)) {
+				const line = node.loc.start.line;
 				for (const attribute of node.openingElement.attributes) {
 					const name = attribute.name?.type === 'JSXIdentifier' ? attribute.name.name : '';
+					if (attribute.type !== 'JSXSpreadAttribute' && !/^on[A-Z]/.test(name)) continue;
+					handlerLines.set(line, (handlerLines.get(line) ?? 0) + 1);
 					const handler =
-						/^on[A-Z]/.test(name) && attribute.value?.type === 'JSXExpressionContainer'
+						attribute.value?.type === 'JSXExpressionContainer'
 							? functionOf(attribute.value.expression)
 							: null;
 					const text = handler && analyzeSite(HANDLER, handler, `\`${name}\` handler`);
-					if (text) notes.push([HANDLER, node.loc.start.line, text]);
+					if (text) handlers.push([HANDLER, line, text]);
 				}
 			} else if (node.type === 'CallExpression' && !nested) {
 				const hook = callNames.get(node);
 				const callee = unwrap(node.callee);
-				if (
-					EFFECT_HOOKS.has(hook) ||
-					(hook === undefined && /^use[A-Z0-9]/.test(callee?.name ?? ''))
-				)
+				const name = callee?.type === 'MemberExpression' ? memberName(callee) : callee?.name;
+				if (EFFECT_HOOKS.has(hook) || (hook === undefined && /^use[A-Z0-9]/.test(name ?? '')))
 					hooks++;
 				const callback =
 					EFFECT_HOOKS.has(hook) || hook === 'useMemo' ? functionOf(node.arguments[0]) : null;
@@ -1296,8 +1363,10 @@ export function analyzeStrongWorkerNotes({ ast, analysis, callNames }) {
 			for (const child of children(node)) visit(child, nested || FUNCTIONS.has(child.type));
 		};
 		visit(component.body, false);
-		// A development build locates an effect by its component alone, so a
-		// note can name the slow effect only when the component runs no other.
+		// A development build locates a handler by its element's line, and an
+		// effect by its component alone, so a note can name the slow call only
+		// when no other handler shares the line, or no other effect can run.
+		for (const handler of handlers) if (handlerLines.get(handler[1]) === 1) notes.push(handler);
 		if (hooks === 1) notes.push(...effects);
 		const render = analyzeSite(RENDER, component, null);
 		if (render !== null) notes.push([RENDER, component.loc.start.line, render]);

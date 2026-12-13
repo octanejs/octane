@@ -8,11 +8,17 @@ import { flushEffects, mount, type MountResult } from './_helpers';
 import { clock, resetClock, work } from './_fixtures/long-task-clock';
 import {
 	Brightness,
+	FirstRows,
+	Gaps,
+	HookedSimulation,
 	MeasureRows,
 	SearchRows,
 	SelectedRows,
 	Simulation,
 	SortRows,
+	SpaceCount,
+	SpreadButton,
+	TagInput,
 	TreeTotals,
 	TwoEffects,
 	WordCount,
@@ -204,6 +210,12 @@ describe('development long-task warning in a Strong module', () => {
 		{ id: 2, parent: 1, name: 'ab', n: 2 },
 	];
 	const click = (mounted: MountResult) => mounted.click('button');
+	// Type into the first `selector` and dispatch a bubbling `type` event at it.
+	const fire = (selector: string, type: string) => (mounted: MountResult) => {
+		const field = mounted.container.querySelector<HTMLInputElement>(selector)!;
+		field.value = 'one two\nthree';
+		field.dispatchEvent(new Event(type, { bubbles: true }));
+	};
 
 	it.each([
 		[
@@ -217,12 +229,15 @@ describe('development long-task warning in a Strong module', () => {
 			'text work on an event value, which a worker helps',
 			WordCount,
 			undefined,
-			(mounted: MountResult) => {
-				const area = mounted.container.querySelector('textarea')!;
-				area.value = 'one two\nthree';
-				area.dispatchEvent(new Event('input', { bubbles: true }));
-			},
+			fire('textarea', 'input'),
 			`The code at ${span('WordCount', 'let total', 'for (const line')} in the \`onInput\` handler reads only \`event.currentTarget.value\`, and can move to a \`module worker\` export that takes \`(value)\`. A worker helps here: text costs little to copy, so the work outweighs the copy.`,
+		],
+		[
+			'a loop over an event value',
+			SpaceCount,
+			undefined,
+			fire('textarea', 'input'),
+			`The code at ${span('SpaceCount', 'let total', 'for (const char')} in the \`onInput\` handler reads only \`event.currentTarget.value\`, and can move to a \`module worker\` export that takes \`(value)\`. A worker helps here: text costs little to copy, so the work outweighs the copy.`,
 		],
 		[
 			'a sort of object rows, which a worker does not help',
@@ -237,6 +252,20 @@ describe('development long-task warning in a Strong module', () => {
 			{ rows, query: 'a' },
 			click,
 			`The code at ${span('SearchRows', 'const ranked')} in the \`onClick\` handler reads only \`props.rows\` and \`props.query\`, and could move, with \`WEIGHT\` and \`score\`, to a \`module worker\` export that takes \`(rows, query)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Keep \`props.rows\` in the worker instead, in the module state of a block that is not \`pooled\`, so each call sends only \`props.query\`.`,
+		],
+		[
+			'an indexed walk over rows to their length less one',
+			Gaps,
+			{ rows },
+			click,
+			`The code at ${span('Gaps', 'let widest', 'widest = Math.max(')} in the \`onClick\` handler reads only \`props.rows\`, and could move to a \`module worker\` export that takes \`(rows)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Make the work cheaper or split it up.`,
+		],
+		[
+			'an indexed walk over rows to a number, whose rows can stay in the worker',
+			FirstRows,
+			{ rows, limit: 2 },
+			click,
+			`The code at ${span('FirstRows', 'let sum', 'for (let i')} in the \`onClick\` handler reads only \`props.limit\` and \`props.rows\`, and could move to a \`module worker\` export that takes \`(limit, rows)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Keep \`props.rows\` in the worker instead, in the module state of a block that is not \`pooled\`, so each call sends only \`props.limit\`.`,
 		],
 		[
 			'bytes, which move with transfer()',
@@ -259,11 +288,21 @@ describe('development long-task warning in a Strong module', () => {
 			() => {},
 			`The code at ${span('Simulation', 'let x', 'for (let i')} in the \`useEffect\` callback reads only \`props.steps\`, and can move to a \`module worker\` export that takes \`(steps)\`. A worker helps here: its input is a number, so the work outweighs the copy.`,
 		],
-		// A handler that reads a ref, beside one that could move, and an effect
-		// the warning cannot tell from its component's other effect, keep the
-		// generic advice.
+		// A handler that reads a ref, beside one that could move, and calls the
+		// warning cannot tell from a movable one, keep the generic advice: a
+		// handler sharing its element with another, or with a spread, and an
+		// effect beside another effect or a custom hook's.
 		['a handler reading layout', MeasureRows, { rows }, click, GENERIC],
+		['a handler beside a movable one', TagInput, undefined, fire('input', 'keydown'), GENERIC],
+		[
+			'a spread handler beside a movable one',
+			SpreadButton,
+			{ rows, extra: { onKeyDown: () => work(60) } },
+			fire('button', 'keydown'),
+			GENERIC,
+		],
 		['one of two effects', TwoEffects, { steps: 10 }, () => {}, GENERIC],
+		['an effect beside a custom hook', HookedSimulation, { steps: 10 }, () => {}, GENERIC],
 	] as const)('explains %s', (_, App, props, act, expected) => {
 		const mounted = mount(App as ComponentBody<unknown>, props);
 		try {

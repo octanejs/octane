@@ -195,9 +195,11 @@ page more than one pass or a sort over them, so in that case the warning says a
 worker would not help. When a lookup nested in a loop makes the work quadratic,
 it suggests a `Set` or `Map` index. When a call reads a large collection and a
 small query, it suggests keeping the collection in the worker so each call
-sends only the query. Outside a profile build the warning cannot tell one effect
-from another, so it names an effect only when its component has one effect and
-no custom hooks. Production builds carry none of these notes.
+sends only the query. The warning locates a handler by its element's line, and
+outside a profile build an effect by its component alone. So it explains a
+handler only when no other handler or spread shares that line, and an effect
+only when its component has one effect and no custom hooks. Production builds
+carry none of these notes.
 
 Profile builds also measure with `performance.now()` instead of the
 whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
