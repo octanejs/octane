@@ -7140,10 +7140,17 @@ function classifySameModuleWarmPotential(ctx) {
 					return;
 				}
 				const hook = stableHookCallName(node);
+				const isSyncSignalHook =
+					node.type === 'CallExpression' &&
+					!followsOptionalLink(node) &&
+					(node._octaneImportedHook ?? node._octaneHookRuntimeImportedHook) === 'useSignal$' &&
+					node.arguments.length <= 1 &&
+					(node.arguments.length === 0 || isInvariantLiteral(unwrapTsExpr(node.arguments[0])));
 				if (
-					hook !== 'useState' ||
-					node.arguments.length > 1 ||
-					(node.arguments.length === 1 && !isInvariantLiteral(unwrapTsExpr(node.arguments[0])))
+					!isSyncSignalHook &&
+					(hook !== 'useState' ||
+						node.arguments.length > 1 ||
+						(node.arguments.length === 1 && !isInvariantLiteral(unwrapTsExpr(node.arguments[0]))))
 				) {
 					opaque = true;
 					return;
@@ -7182,16 +7189,18 @@ function classifySameModuleWarmPotential(ctx) {
 				}
 				(requiredProps ??= new Set()).add(key.name);
 			} else if (node.type === 'AssignmentExpression') {
+				const rhs = unwrapTsExpr(node.right);
+				const isDeferredFn = rhs !== null && FN_TYPES.has(rhs.type);
 				if (
 					node.operator !== '=' ||
 					node.left?.type !== 'Identifier' ||
 					node.left.name === propsName ||
-					node.right?.type !== 'Identifier' ||
-					!invariant.has(node.right.name)
+					(!isDeferredFn && (rhs?.type !== 'Identifier' || !invariant.has(rhs.name)))
 				) {
 					opaque = true;
 					return;
 				}
+				if (isDeferredFn) return;
 			} else if (
 				node.type === 'AwaitExpression' ||
 				node.type === 'YieldExpression' ||

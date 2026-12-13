@@ -51,6 +51,22 @@ export function sanitizeURL(url) {
  * only on `<object>`; arbitrary `data` attributes remain ordinary text.
  */
 export function shouldSanitizeURLAttribute(tag, name) {
+	// Fast length gate before any `.toLowerCase()` allocation: only the 7 URL
+	// sink attribute names below have lengths 3, 4, 6, 9, or 10.
+	const len = name.length;
+	if (len !== 3 && len !== 4 && len !== 6 && len !== 9 && len !== 10) return false;
+	const lowerName = name.toLowerCase();
+	if (
+		lowerName !== 'src' &&
+		lowerName !== 'href' &&
+		lowerName !== 'action' &&
+		lowerName !== 'formaction' &&
+		lowerName !== 'xlink:href' &&
+		lowerName !== 'xlinkhref' &&
+		lowerName !== 'data'
+	) {
+		return false;
+	}
 	// HTML tag/attribute names are ASCII case-insensitive. Normalize here so a
 	// dynamic `createElement('OBJECT', {data: ...})` or spread-supplied `HREF`
 	// cannot serialize unsafely on the server and then become a lowercase URL
@@ -59,16 +75,7 @@ export function shouldSanitizeURLAttribute(tag, name) {
 	if (tag !== undefined && tag.includes('-') && !RESERVED_HYPHENATED_NATIVE_TAGS.has(tag)) {
 		return false;
 	}
-	name = name.toLowerCase();
-	return (
-		name === 'src' ||
-		name === 'href' ||
-		name === 'action' ||
-		name === 'formaction' ||
-		name === 'xlink:href' ||
-		name === 'xlinkhref' ||
-		(name === 'data' && tag === 'object')
-	);
+	return lowerName !== 'data' || tag === 'object';
 }
 
 /** Sanitize an already-coerced value when `(tag, name)` is a URL sink. */

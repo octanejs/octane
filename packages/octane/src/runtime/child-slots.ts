@@ -174,6 +174,8 @@ const NATIVE_ARRAY_FILTER = /* @__PURE__ */ (() => Array.prototype.filter)();
 export const NATIVE_REFLECT_APPLY = Reflect.apply;
 const NATIVE_ARRAY_SPECIES_GETTER = /* @__PURE__ */ (() =>
 	Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get)();
+const NATIVE_LOOKUP_GETTER = /* @__PURE__ */ (() =>
+	(Object.prototype as { __lookupGetter__?: (key: PropertyKey) => unknown }).__lookupGetter__)();
 // Components hand the reconciler immutable array snapshots. Memoizing indexed
 // accessor classification by snapshot identity avoids a descriptor allocation
 // per row on every unchanged parent render; holes and intrinsic overrides are
@@ -367,19 +369,33 @@ export function mapSlot(
 		let accessor = NATIVE_ARRAY_ACCESSORS.get(receiver);
 		if (accessor === undefined || accessor.length !== length) {
 			let found = false;
-			for (let index = 0; index < length; index++) {
-				const descriptor = Object.getOwnPropertyDescriptor(receiver, index);
-				if (descriptor === undefined || descriptor.get !== undefined) {
-					found = true;
-					break;
+			if (NATIVE_LOOKUP_GETTER !== undefined) {
+				for (let index = 0; index < length; index++) {
+					if (
+						!hasOwnProp.call(receiver, index) ||
+						NATIVE_LOOKUP_GETTER.call(receiver, index) !== undefined
+					) {
+						found = true;
+						break;
+					}
+				}
+			} else {
+				for (let index = 0; index < length; index++) {
+					const descriptor = Object.getOwnPropertyDescriptor(receiver, index);
+					if (descriptor === undefined || descriptor.get !== undefined) {
+						found = true;
+						break;
+					}
 				}
 			}
 			accessor = { length, accessor: found };
 			NATIVE_ARRAY_ACCESSORS.set(receiver, accessor);
-		}
-		if (accessor.accessor) return false;
-		for (let index = 0; index < length; index++) {
-			if (!(index in receiver)) return false;
+			if (found) return false;
+		} else {
+			if (accessor.accessor) return false;
+			for (let index = 0; index < length; index++) {
+				if (!(index in receiver)) return false;
+			}
 		}
 		return true;
 	}

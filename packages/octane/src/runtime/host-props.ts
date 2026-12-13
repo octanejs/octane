@@ -479,18 +479,26 @@ export function setDangerouslySetInnerHTMLSources(
 			(typeof sourceOrName !== 'object' && typeof sourceOrName !== 'function')
 		)
 			continue;
-		for (const key of Object.keys(Object(sourceOrName))) {
-			if (key === 'dangerouslySetInnerHTML') {
-				foundDanger = true;
-				danger = (sourceOrName as Record<string, unknown>)[key];
-			} else if (!ignoreSourceChildren && key === 'children') {
-				foundChild = true;
-				child = (sourceOrName as Record<string, unknown>)[key];
-			}
+		const spreadObj = sourceOrName as Record<string, unknown>;
+		if (isOwnEnumerable(spreadObj, 'dangerouslySetInnerHTML')) {
+			foundDanger = true;
+			danger = spreadObj['dangerouslySetInnerHTML'];
+		}
+		if (!ignoreSourceChildren && isOwnEnumerable(spreadObj, 'children')) {
+			foundChild = true;
+			child = spreadObj['children'];
 		}
 	}
 	const resolved = foundDanger && danger != null ? danger : null;
 	const resolvedChild = foundChild ? child : null;
+	if (
+		resolved === null &&
+		resolvedChild === null &&
+		!DANGER_HTML_EVER_ACTIVE &&
+		!hasOwnProp.call(el, DANGER_HTML_SPREAD_CHILD)
+	) {
+		return;
+	}
 	if (VOID_ELEMENTS.has(el.localName) && (resolved !== null || resolvedChild != null)) {
 		throw new Error(formatClientError(8, el.localName));
 	}
@@ -884,16 +892,22 @@ export function setAttribute(el: Element, name: string, value: any): void {
 	// `'x onload=…'`) would make the platform throw InvalidCharacterError and
 	// crash the whole render. Skip it — dev-warn only — mirroring the SSR
 	// serializer's identical VALID_ATTR_NAME gate (shared in constants.ts).
-	if (!VALID_ATTR_NAME.test(name)) {
-		if (process.env.NODE_ENV !== 'production' && (el as any).__oct_loc !== undefined) {
-			devWarnAttributeOnce(el, name, `Invalid attribute name: \`${name}\` (skipped).`);
+	if (!VALIDATED_ATTR_NAMES.has(name)) {
+		if (!VALID_ATTR_NAME.test(name)) {
+			if (process.env.NODE_ENV !== 'production' && (el as any).__oct_loc !== undefined) {
+				devWarnAttributeOnce(el, name, `Invalid attribute name: \`${name}\` (skipped).`);
+			}
+			return;
 		}
-		return;
+		if (VALIDATED_ATTR_NAMES.size < 512) VALIDATED_ATTR_NAMES.add(name);
 	}
 	const raw = typeof value === 'object' ? trustedOr(value, next) : next;
 	if (ns) el.setAttributeNS(ns, name, raw);
 	else el.setAttribute(name, raw);
 }
+
+// Bounded cache of attribute names already cleared by VALID_ATTR_NAME.
+const VALIDATED_ATTR_NAMES = /* @__PURE__ */ new Set<string>();
 
 // React's `warnedProperties` cache is module-global and keyed by prop name: once
 // one root reports a host-property problem, later roots using the same property
@@ -1135,15 +1149,18 @@ export function coerceAttrValue(el: Element, name: string, value: any): string |
 			: String(value);
 	}
 	const t = typeof value;
+	// data-* attributes pass strings/booleans/nulls through without table lookups.
+	if (name.charCodeAt(0) === 100 /* d */ && name.startsWith('data-')) {
+		if (t === 'string') return value;
+		if (value == null) return null;
+		if (t === 'boolean') return value ? 'true' : 'false';
+	}
 	// spellcheck / contenteditable / draggable are ENUMERATED too — `false` must
 	// WRITE "false" (an ABSENT attribute means "inherit / UA default", which is a
 	// different state), and `true` writes "true". The generic boolean handling
 	// (false → remove) would silently flip e.g. contentEditable={false} back to
 	// inherited editability. Matched case-insensitively (JSX arrives camelCase).
 	if (t === 'boolean' && isEnumeratedBooleanAttr(name)) return value ? 'true' : 'false';
-	// data-* attributes stringify booleans: `data-x={false}` must write "false" —
-	// a dataset consumer reads the string, so removing would lose the value.
-	if (t === 'boolean' && name.startsWith('data-')) return value ? 'true' : 'false';
 	// Function and symbol values are never meaningful attribute text (React
 	// removes them); stringifying a function would leak its source into the DOM.
 	if (t === 'function' || t === 'symbol') {
@@ -1553,16 +1570,15 @@ export function applyStyleProperty(
 	} else {
 		s = cssStyleValue(name, value);
 	}
-	// CodeQL flagged the prior `/\s*!important\s*$/` test+replace combo as
-	// polynomial-regex-on-uncontrolled-input. Same job in linear time using
-	// built-in trimEnd() + endsWith() — no regex, no backtracking risk.
-	const tail = s.trimEnd();
-	if (tail.endsWith(IMPORTANT_SUFFIX)) {
-		style.setProperty(
-			prop,
-			tail.slice(0, tail.length - IMPORTANT_SUFFIX.length).trimEnd(),
-			'important',
-		);
+	// cssStyleValue already trims string values and emits trimmed numeric forms.
+	// Check the last char ('t') before endsWith('!important') to skip scanning
+	// ordinary values, and use linear-time slicing (no regex backtracking risk).
+	if (
+		s.length >= IMPORTANT_SUFFIX.length &&
+		s.charCodeAt(s.length - 1) === 116 /* t */ &&
+		s.endsWith(IMPORTANT_SUFFIX)
+	) {
+		style.setProperty(prop, s.slice(0, s.length - IMPORTANT_SUFFIX.length).trimEnd(), 'important');
 	} else {
 		style.setProperty(prop, s);
 	}
@@ -1650,13 +1666,24 @@ export function removeHostProp(el: Element, name: string, prevValue?: unknown): 
 export function snapshotSpread(value: unknown): Record<string, unknown> | null {
 	if (value == null) return null;
 	const source = Object(value) as Record<PropertyKey, unknown>;
-	const snapshot: Record<string, unknown> = Object.create(null);
+	const snapshot: Record<string, unknown> = {};
 	for (const key of Reflect.ownKeys(source)) {
 		if (!Object.prototype.propertyIsEnumerable.call(source, key)) continue;
 		const next = source[key];
 		// JSX spread evaluates enumerable symbol getters, but DOM prop routing has
 		// no symbol-key surface. Preserve the observable read and discard the key.
-		if (typeof key === 'string') snapshot[key] = next;
+		if (typeof key === 'string') {
+			if (key === '__proto__') {
+				Object.defineProperty(snapshot, key, {
+					value: next,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				});
+			} else {
+				snapshot[key] = next;
+			}
+		}
 	}
 	return snapshot;
 }
@@ -1719,6 +1746,84 @@ function normalizedHostProp(el: Element, rawName: string): string {
  * stays last-writer-wins because its hash is baked into that authored value
  * and carries no merge flag.
  */
+function hasAsciiUpper(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c >= 65 && c <= 90) return true;
+	}
+	return false;
+}
+
+function resolveFastHostPropName(
+	rawName: string,
+	html: boolean,
+	custom: boolean,
+	canFormAction: boolean,
+): string | null {
+	if (rawName === '__proto__') return null;
+	if (process.env.NODE_ENV !== 'production' && (rawName === 'tabIndex' || rawName === 'htmlFor'))
+		return null;
+	let name: string;
+	if (rawName === 'class' || rawName === 'className') {
+		name = 'class';
+	} else if (
+		canFormAction &&
+		(rawName === 'action' || rawName === 'formAction' || rawName === 'formaction')
+	) {
+		return null;
+	} else if (!custom) {
+		const alias = ATTRIBUTE_ALIASES.get(rawName);
+		name = alias !== undefined ? alias : rawName;
+	} else {
+		name = rawName;
+	}
+	if (html && hasAsciiUpper(name) && !isHostPropIdentityKey(rawName)) return null;
+	return name;
+}
+
+/**
+ * Single-pass fast resolver for non-form elements when no alias collisions,
+ * duplicate keys, or class-merge flags occur. Returns null to fall back to the
+ * canonical two-Map resolver on any colliding or special case.
+ */
+function tryResolveHostPropSourcesFast(
+	el: Element,
+	sources: readonly HostPropSource[],
+	readStyle: ((value: unknown) => unknown) | undefined,
+): Record<string, unknown> | null {
+	const resolved: Record<string, unknown> = {};
+	const html = el.namespaceURI === HTML_NS;
+	const localName = el.localName;
+	const custom = html && localName.indexOf('-') !== -1;
+	const canFormAction = localName === 'form' || localName === 'button' || localName === 'input';
+
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (!source[0]) {
+			if (source[3] === true) return null;
+			const rawName = source[1];
+			if (typeof rawName !== 'string' || rawName === 'key') continue;
+			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
+			if (name === null || hasOwnProp.call(resolved, name)) return null;
+			resolved[name] = source[2];
+			continue;
+		}
+		const spread = source[1];
+		if (spread == null || (typeof spread !== 'object' && typeof spread !== 'function')) continue;
+		const spreadObj = spread as Record<string, unknown>;
+		for (const rawName in spreadObj) {
+			if (!isOwnEnumerable(spreadObj, rawName) || rawName === 'key') continue;
+			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
+			if (name === null || hasOwnProp.call(resolved, name)) return null;
+			resolved[name] = spreadObj[rawName];
+		}
+	}
+	if (readStyle !== undefined && hasOwnProp.call(resolved, 'style')) {
+		resolved['style'] = readStyle(resolved['style']);
+	}
+	return resolved;
+}
+
 export function resolveHostPropSources(
 	el: Element,
 	sources: readonly HostPropSource[],
@@ -2019,13 +2124,19 @@ function setHostPropSources(
 	readStyle?: (value: unknown) => unknown,
 	deferControl = false,
 ): Record<string, unknown> {
-	const props = new Map<string, HostPropWriter>();
-	const resolved = resolveHostPropSources(el, sources, props, readStyle);
 	const tag = el.localName;
 	const applyInput = APPLY_INPUT_SOURCES;
 	const orderedInput = applyInput && tag === 'input';
 	const formHost =
 		orderedInput || !!(APPLY_FORM_SOURCES && (tag === 'textarea' || tag === 'select'));
+	let props: Map<string, HostPropWriter> | null = null;
+	let resolved: Record<string, unknown> | null = formHost
+		? null
+		: tryResolveHostPropSourcesFast(el, sources, readStyle);
+	if (resolved === null) {
+		props = new Map<string, HostPropWriter>();
+		resolved = resolveHostPropSources(el, sources, props, readStyle);
+	}
 	const inputWrites = setSpread(el, resolved, prev, scope, true, orderedInput ? 'input' : formHost);
 	setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
 	// Form writers use the exact JSX spelling, independently of DOM aliases:
@@ -2047,7 +2158,7 @@ function setHostPropSources(
 				undefined,
 				setAttribute,
 				false,
-				deferControl ? undefined : props,
+				deferControl ? undefined : props!,
 				applyInput,
 			);
 		}
@@ -2055,12 +2166,12 @@ function setHostPropSources(
 		APPLY_FORM_SOURCES(
 			el,
 			tag,
-			props.get('value')?.value,
-			props.get('defaultValue')?.value,
-			props.get('checked')?.value,
-			props.get('defaultChecked')?.value,
-			props.get('multiple')?.value,
-			hasNestedChildren || props.has('children'),
+			props!.get('value')?.value,
+			props!.get('defaultValue')?.value,
+			props!.get('checked')?.value,
+			props!.get('defaultChecked')?.value,
+			props!.get('multiple')?.value,
+			hasNestedChildren || props!.has('children'),
 		);
 	return resolved;
 }
@@ -2405,6 +2516,7 @@ export function setHostProps(
 			continue;
 		}
 		if (k === 'style') {
+			if (v === pv && !initialHydration && hiddenStyleWriter === null) continue;
 			setStyle(el as HTMLElement, v, pv);
 			continue;
 		}

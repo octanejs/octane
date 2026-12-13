@@ -50,7 +50,7 @@ import { queueOwnRefDetach } from './refs.js';
 import { FRAGMENT_REFS, DANGER_HTML_EVER_ACTIVE } from '../capability-flags.js';
 import { journalUndo, journalRootProperty, activeFragments, scheduleRender } from './engine.js';
 import { registerHookCleanup } from './hooks.js';
-import { CURSOR, type HydrationCapability } from './hydration.js';
+import { CURSOR, KEPT_TEXT_CONTENT, type HydrationCapability } from './hydration.js';
 import {
 	teardownPortalState,
 	registerValuePortalFragmentOwners,
@@ -1332,6 +1332,48 @@ export function prepareSignalHostPropSources(
 	});
 }
 
+function styleHasSignalHandle(style: unknown): boolean {
+	if (style === null || typeof style !== 'object') return false;
+	if (isSignalHandle(style)) return true;
+	const obj = style as Record<string, unknown>;
+	for (const key in obj) {
+		const v = obj[key];
+		if (typeof v === 'object' && v !== null && isSignalHandle(v)) return true;
+	}
+	return false;
+}
+
+function sourcesHaveSignalHandle(sources: readonly HostPropSource[]): boolean {
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (!source[0]) {
+			const name = source[1];
+			if (name === 'children') continue;
+			const v = source[2];
+			if (typeof v === 'object' && v !== null) {
+				if (name === 'style' ? styleHasSignalHandle(v) : isSignalHandle(v)) return true;
+			}
+			continue;
+		}
+		const spread = source[1];
+		if (spread === null || typeof spread !== 'object') continue;
+		const spreadObj = spread as Record<string, unknown>;
+		for (const name in spreadObj) {
+			if (name === 'children') continue;
+			const v = spreadObj[name];
+			if (typeof v === 'object' && v !== null) {
+				if (name === 'style' ? styleHasSignalHandle(v) : isSignalHandle(v)) return true;
+			}
+		}
+	}
+	return false;
+}
+
+interface PlainSignalHostPropSources {
+	resolved: Record<string, unknown> | undefined;
+	cleanupRegistered: boolean;
+}
+
 /** @internal Compiler target that uses the installed host capabilities. */
 export function bindCompiledSignalHostPropSources(
 	scope: Scope,
@@ -1348,6 +1390,29 @@ export function bindCompiledSignalHostPropSources(
 		(previous as SignalHostPropSourcesBinding)[SIGNAL_HOST_PROP_SOURCES] === true
 			? (previous as SignalHostPropSourcesBinding)
 			: undefined;
+	if (binding === undefined && !sourcesHaveSignalHandle(sources)) {
+		const holder: PlainSignalHostPropSources =
+			typeof previous === 'object' && previous !== null
+				? (previous as PlainSignalHostPropSources)
+				: { resolved: undefined, cleanupRegistered: false };
+		if (TRANSITION_JOURNAL && previous === holder) journalObjectOnce(holder);
+		const resolved = setCompiledHostPropSources(
+			element,
+			sources,
+			holder.resolved,
+			scope,
+			hasNestedChildren,
+			readStyle,
+		);
+		holder.resolved = resolved;
+		if (!holder.cleanupRegistered && Object.prototype.hasOwnProperty.call(resolved, 'ref')) {
+			holder.cleanupRegistered = true;
+			registerHookCleanup(scope, () => {
+				if (holder.resolved !== undefined) queueOwnRefDetach(holder.resolved, element);
+			});
+		}
+		return holder;
+	}
 	if (binding === undefined) {
 		binding = createSignalHostPropSourcesBinding(
 			scope,
@@ -1357,6 +1422,12 @@ export function bindCompiledSignalHostPropSources(
 			hasNestedChildren,
 			readStyle,
 		);
+		if (typeof previous === 'object' && previous !== null) {
+			const priorHolder = previous as PlainSignalHostPropSources;
+			binding.resolved = priorHolder.resolved;
+			if (TRANSITION_JOURNAL) journalObjectOnce(priorHolder);
+			priorHolder.resolved = undefined;
+		}
 	} else {
 		// The resolved props must roll back with the DOM; otherwise a retry
 		// mistakes discarded event/control writes for already committed values.
@@ -1543,6 +1614,16 @@ function bindSignalChildWith(
 		!(DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value))
 	)
 		return value;
+	if (
+		onlyChild &&
+		previous === null &&
+		value == null &&
+		!hydrating &&
+		(!hydrationStarted || KEPT_TEXT_CONTENT === null) &&
+		!(DANGER_HTML_EVER_ACTIVE && dangerouslySetInnerHTMLOwnsChild(domParent, value)) &&
+		parentScope.slots[slotKey] === undefined
+	)
+		return null;
 	const prior =
 		typeof previous === 'object' &&
 		previous !== null &&

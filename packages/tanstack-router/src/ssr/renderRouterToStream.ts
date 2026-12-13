@@ -59,7 +59,7 @@ export async function renderRouterToStream({
 		const rendererAbort = bot ? new AbortController() : undefined;
 		const responseStream = transformReadableStreamWithRouter(
 			router,
-			finalizeDocumentShell(stream as unknown as ReadableStream<Uint8Array>),
+			stream as unknown as ReadableStream<Uint8Array>,
 			{
 				rendererSafePoint: 'script-close',
 				signal,

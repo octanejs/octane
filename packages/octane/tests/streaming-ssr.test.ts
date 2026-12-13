@@ -2749,4 +2749,102 @@ describe('server error boundaries distinguish errors from suspension', () => {
 		expect(onShellError).not.toHaveBeenCalled();
 		expect(onError).not.toHaveBeenCalled();
 	});
+
+	it('detects document roots wrapped in a root Suspense boundary and folds styles into head', async () => {
+		const mod = loadCompiledFixtureSource(
+			`
+			function StyledBody() @{
+				<p class="styled">
+					{'hello'}
+					<style>
+						.styled { color: teal; }
+					</style>
+				</p>
+			}
+			export function RootDoc() @{
+				@try {
+					<html>
+						<head><title>doc</title></head>
+						<body><StyledBody /></body>
+					</html>
+				} @pending {
+					<p>loading</p>
+				}
+			}
+		`,
+			{
+				id: 'streaming-suspense-doc-root.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const stream = await ServerRT.renderToReadableStream(mod['RootDoc'], {});
+		const html = await new Response(stream).text();
+		expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+		const headEnd = html.indexOf('</head>');
+		const styleStart = html.indexOf('<style data-octane=');
+		expect(styleStart).toBeGreaterThan(-1);
+		expect(styleStart).toBeLessThan(headEnd);
+	});
+
+	it('resolves multi-wave leaf and nested boundaries cleanly while discarding post-shell body', async () => {
+		const mod = loadCompiledFixtureSource(
+			`
+			import { use } from 'octane';
+			function Leaf(props) @{
+				const v = use(props.p);
+				<span class={props.cls}>{v as string}</span>
+			}
+			function Outer(props) @{
+				const v = use(props.outerP);
+				<div class="outer-wrap">
+					<span class="outer-val">{v as string}</span>
+					@try {
+						<Leaf p={props.innerP} cls="inner-val" />
+					} @pending {
+						<span class="inner-fb">inner-wait</span>
+					}
+				</div>
+			}
+			export function App(props) @{
+				<main>
+					@try {
+						<Leaf p={props.leafP} cls="leaf-val" />
+					} @pending {
+						<span class="leaf-fb">leaf-wait</span>
+					}
+					@try {
+						<Outer outerP={props.outerP} innerP={props.innerP} />
+					} @pending {
+						<span class="outer-fb">outer-wait</span>
+					}
+				</main>
+			}
+		`,
+			{
+				id: 'streaming-multi-wave-skip.tsrx',
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const leaf = deferred<string>();
+		const outer = deferred<string>();
+		const inner = deferred<string>();
+		const stream = await ServerRT.renderToReadableStream(mod['App'], {
+			leafP: leaf.promise,
+			outerP: outer.promise,
+			innerP: inner.promise,
+		});
+		const htmlPromise = new Response(stream).text();
+		await new Promise((r) => setTimeout(r, 5));
+		leaf.resolve('wave1-leaf');
+		await new Promise((r) => setTimeout(r, 10));
+		outer.resolve('wave2-outer');
+		await new Promise((r) => setTimeout(r, 10));
+		inner.resolve('wave3-inner');
+		const html = await htmlPromise;
+		expect(html).toContain('wave1-leaf');
+		expect(html).toContain('wave2-outer');
+		expect(html).toContain('wave3-inner');
+	});
 });

@@ -5011,8 +5011,8 @@ function captureComponentReplayState(scope: SSRScope, frame: Frame | null) {
 		vtStack: snapshotVtStack(),
 		stream,
 		streamNextId: stream?.nextId ?? 0,
-		streamActiveTryKeys: snapshotList(stream?.activeTryKeys),
-		streamActiveOwnerKeys: snapshotList(stream?.activeOwnerKeys),
+		streamActiveTryKeysLength: stream?.activeTryKeys.length ?? 0,
+		streamActiveOwnerKeysLength: stream?.activeOwnerKeys.length ?? 0,
 		streamPassBoundaryCount: stream?.activePassBoundaryKeys?.size ?? 0,
 		asyncScope: ASYNC_SCOPE,
 		streamReplayCheckpoint: stream?.replay?.length ?? 0,
@@ -5094,10 +5094,8 @@ function rewindComponentReplayState(
 				if (index++ >= snapshot.streamPassBoundaryCount) stream.activePassBoundaryKeys.delete(key);
 			}
 		}
-		stream.activeTryKeys.length = 0;
-		stream.activeTryKeys.push(...snapshot.streamActiveTryKeys);
-		stream.activeOwnerKeys.length = 0;
-		stream.activeOwnerKeys.push(...snapshot.streamActiveOwnerKeys);
+		stream.activeTryKeys.length = snapshot.streamActiveTryKeysLength;
+		stream.activeOwnerKeys.length = snapshot.streamActiveOwnerKeysLength;
 		rewindStreamBoundaryReplay(stream, snapshot.streamReplayCheckpoint);
 	}
 	scope.$$ctxValues = snapshot.context;
@@ -10373,7 +10371,7 @@ export async function prerenderToNodeStream(
 	if (getBuiltin === undefined) throw new Error(formatServerError(57));
 	const { Readable } = getBuiltin('node:stream');
 	const chunks: Uint8Array[] = [];
-	const encoder = new TextEncoder();
+	const encoder = sharedTextEncoder();
 	if (result.css !== '') chunks.push(encoder.encode(result.css));
 	chunks.push(encoder.encode(result.html));
 	return { prelude: Readable.from(chunks, { objectMode: false }) };
@@ -10723,6 +10721,8 @@ interface StreamState {
 	activeOwnerKeys: string[];
 	/** Undo log scoped to one synchronous full pass; null between passes. */
 	replay: StreamBoundaryReplayEntry[] | null;
+	/** True once the shell has been emitted and pass.body is no longer read. */
+	discardBody: boolean;
 }
 
 function hasPendingStreamBoundary(stream: StreamState): boolean {
@@ -11026,9 +11026,19 @@ export function ssrTry(
 	let ownerKeys: string[] = EMPTY_SNAPSHOT_LIST;
 	if (stream !== null) {
 		stream.activePassBoundaryKeys?.add(key);
+		entry = stream.boundaries.get(key);
+		if (
+			stream.discardBody &&
+			stream.activeTryKeys.length === 0 &&
+			entry !== undefined &&
+			entry.state === 'done' &&
+			entry.catchGuardIdCount === undefined &&
+			!stream.boundaryChildren.has(key)
+		) {
+			return '';
+		}
 		ancestorKeys = snapshotList(stream.activeTryKeys);
 		ownerKeys = snapshotList(stream.activeOwnerKeys);
-		entry = stream.boundaries.get(key);
 		if (entry !== undefined) {
 			recordStreamBoundaryMutation(stream, key);
 			if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
@@ -11131,6 +11141,9 @@ export function ssrTry(
 		// doomed. Render the placeholder shape without registering new stream work.
 		let fallback: string;
 		if (entry !== undefined && entry.state === 'done') {
+			// In post-shell waves at shell level, pass.body is discarded; skip the
+			// snapshot, fallback render, and rewind of an already-completed boundary.
+			if (stream !== null && stream.discardBody && stream.activeTryKeys.length === 0) return '';
 			// Once content completes, the fallback is permanently unobservable, but
 			// its HTML still supplies the balanced placeholder shape for this pass.
 			// Snapshot every pass-local output/work queue it can touch and rewind in
@@ -12033,9 +12046,23 @@ function documentTailStart(body: string): number {
 // a doctype-less `<html>` as "almost certainly a bug in React" — per
 // ReactDOMFizzServer-test.js:237, React canary b740af2). Buffered
 // renderToString/renderToStaticMarkup stay doctype-free, also per React.
-function isDocumentRoot(body: string): boolean {
+let SHARED_TEXT_ENCODER: TextEncoder | null = null;
+function sharedTextEncoder(): TextEncoder {
+	return (SHARED_TEXT_ENCODER ??= new TextEncoder());
+}
+
+function skipLeadingRangeOpens(body: string): number {
 	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	while (body.startsWith('<!--[', i)) {
+		const end = body.indexOf('-->', i + 5);
+		if (end === -1) break;
+		i = end + 3;
+	}
+	return i;
+}
+
+function isDocumentRoot(body: string): boolean {
+	const i = skipLeadingRangeOpens(body);
 	if (!body.startsWith('<html', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12045,8 +12072,7 @@ function isDocumentRoot(body: string): boolean {
 // template supplies <html>. That head receives hoisted metadata, but does not
 // make this an <html> root or cause the streaming doctype to be emitted.
 function isLeadingHeadRoot(body: string): boolean {
-	let i = body.startsWith(PROTOCOL_MARK) ? PROTOCOL_MARK.length : 0;
-	while (body.startsWith('<!--[-->', i)) i += 8;
+	const i = skipLeadingRangeOpens(body);
 	if (!body.startsWith('<head', i)) return false;
 	const next = body.charCodeAt(i + 5);
 	return next === 62 /* > */ || next === 32 || next === 9 || next === 10 || next === 13;
@@ -12254,6 +12280,7 @@ async function runStream(
 		activeTryKeys: [],
 		activeOwnerKeys: [],
 		replay: null,
+		discardBody: false,
 	};
 	const renderFullPass = (): {
 		pass: FullPassResult;
@@ -12716,6 +12743,7 @@ async function runStream(
 		}
 		const initialErrorWrite = flushRecoverableBoundaryErrors();
 		if (initialErrorWrite !== undefined) await initialErrorWrite;
+		stream.discardBody = true;
 		while (hasPendingStreamBoundary(stream)) {
 			signal?.throwIfAborted();
 			if (suspended.length === 0) {
@@ -13258,7 +13286,7 @@ export function renderToReadableStream(
 		);
 	}
 	return new Promise((resolveShell, rejectShell) => {
-		const encoder = new TextEncoder();
+		const encoder = sharedTextEncoder();
 		const renderController = new AbortController();
 		let removeOuterAbort: (() => void) | undefined;
 		if (options?.signal) {
