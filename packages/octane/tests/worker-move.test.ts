@@ -155,6 +155,29 @@ export function Longest(props: { text: string }) @{
 }
 `;
 
+// A handler that awaits its own work after the slow part.
+const SAVED = `'use strong';
+import { useState } from 'octane';
+import { log, save } from './log.ts';
+
+export function Saved() @{
+	const [total, setTotal] = useState(0);
+	<label>
+		{String(total)}
+		<textarea
+			onKeyDown={async (event) => {
+				let sum = 0;
+				for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
+				log('a');
+				await save();
+				log('b');
+				setTotal(sum);
+			}}
+		/>
+	</label>
+}
+`;
+
 const rows = [
 	{ id: 1, parent: 0, n: 1 },
 	{ id: 2, parent: 1, n: 2 },
@@ -271,30 +294,7 @@ export function LongLines(props: { text: string }) @{
 	});
 
 	it('keeps an async handler’s later code in order around its own await', async () => {
-		const text = moved(
-			`'use strong';
-import { useState } from 'octane';
-import { log, save } from './log.ts';
-
-export function Saved() @{
-	const [total, setTotal] = useState(0);
-	<label>
-		{String(total)}
-		<textarea
-			onKeyDown={async (event) => {
-				let sum = 0;
-				for (const line of event.currentTarget.value.split('\\n')) sum += line.split(' ').length;
-				log('a');
-				await save();
-				log('b');
-				setTotal(sum);
-			}}
-		/>
-	</label>
-}
-`,
-			'let sum',
-		);
+		const text = moved(SAVED, 'let sum');
 		const order: string[] = [];
 		let saved!: () => void;
 		const { page, calls } = loadPage<{ Saved: () => unknown }>(text, {
@@ -313,6 +313,32 @@ export function Saved() @{
 		expect(view.find('label').textContent).toBe('0');
 		await act(async () => saved());
 		expect(order).toEqual(['a after 1 call', 'b after 1 call']);
+		expect(view.find('label').textContent).toBe('3');
+	});
+
+	it('lands the call whose later code the handler ran last before the move', async () => {
+		const text = moved(SAVED, 'let sum');
+		const saves: Array<() => void> = [];
+		const { page, calls } = loadPage<{ Saved: () => unknown }>(text, {
+			'./log.ts': {
+				log() {},
+				save: () => new Promise<void>((resolve) => saves.push(resolve)),
+			},
+		});
+		view = mount(page.Saved);
+		const area = view.find('textarea') as HTMLTextAreaElement;
+		for (const value of ['a b c', 'a']) {
+			area.value = value;
+			area.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true }));
+		}
+		// The second save finishes first, so the first event sets its total
+		// last, as it did before the move.
+		await act(async () => saves[1]());
+		await act(async () => saves[0]());
+		await act(async () => {
+			calls[0].resolve(3);
+			calls[1].resolve(1);
+		});
 		expect(view.find('label').textContent).toBe('3');
 	});
 
@@ -347,6 +373,21 @@ export function LongLines(props: { text: string }) @{
 		const compound = move(source('+='), 'onClick');
 		expect(compound?.message).toContain('evaluates `latest`');
 		expect(compound?.edits).toBeUndefined();
+
+		// A cast does not hide the object a member target evaluates first.
+		const cast = move(
+			source('=')
+				.replace('let latest = 0;', 'let latest = { count: 0 };')
+				.replace('return latest;', 'return latest.count;')
+				.replace('latest = props', '(latest.count as number) = props')
+				.replace(
+					'export function last()',
+					'export function reset() {\n\tlatest = { count: 0 };\n}\n\nexport function last()',
+				),
+			'onClick',
+		);
+		expect(cast?.message).toContain('evaluates `latest.count as number`');
+		expect(cast?.edits).toBeUndefined();
 	});
 
 	it('refuses a handler whose latest call the component cannot keep track of', () => {

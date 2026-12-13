@@ -524,8 +524,10 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					edits.push(removal(source, node));
 				}
 			}
-			// The call counts once the early code has run: an event it returns
-			// from replaces no earlier call.
+			// The call counts once the early code has run, so the latest call is
+			// the one whose later code the handler ran last before the move,
+			// even when early code awaits, and an event that returns early
+			// replaces no earlier call.
 			if (count) callLines.push(count);
 			callLines.push(`${declare}await ${pending ?? call};`);
 			if (check) callLines.push(check);
@@ -801,13 +803,18 @@ function earlier(node, first, last, settled) {
 }
 
 function inert(node, parent, settled) {
-	// What `=` stores into is not read: a member target evaluates only its
-	// object and key first.
-	if (parent.type === 'AssignmentExpression' && parent.left === node && parent.operator === '=')
-		return (
-			node.type !== 'MemberExpression' ||
-			(inert(node.object, node, settled) && (!node.computed || inert(node.property, node, settled)))
-		);
+	// What `=` stores into is not read. A pattern is evaluated only once the
+	// value is computed; a member target, cast or not, evaluates its object
+	// and key first.
+	if (parent.type === 'AssignmentExpression' && parent.left === node && parent.operator === '=') {
+		const target = unwrap(node);
+		if (target.type === 'MemberExpression')
+			return (
+				inert(target.object, target, settled) &&
+				(!target.computed || inert(target.property, target, settled))
+			);
+		return ['Identifier', 'ArrayPattern', 'ObjectPattern'].includes(target.type);
+	}
 	if (settled(node)) return true;
 	switch (node.type) {
 		case 'Literal':
