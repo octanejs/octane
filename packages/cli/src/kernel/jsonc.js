@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 export function parseJsonc(text) {
 	let out = '';
 	let lastMeaningful = -1;
-	let i = 0;
+	let i = text.startsWith('\uFEFF') ? 1 : 0;
 
 	const push = (/** @type {string} */ ch) => {
 		if ((ch === '}' || ch === ']') && lastMeaningful >= 0 && out[lastMeaningful] === ',') {
