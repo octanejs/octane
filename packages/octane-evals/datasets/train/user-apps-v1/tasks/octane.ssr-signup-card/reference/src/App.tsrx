@@ -2,7 +2,7 @@ import { useId, useState } from 'octane';
 
 export function App(props: { initialName: string }) @{
 	const nameId = useId();
-	const [name, setName] = useState(props.initialName);
+	const [name, setName] = useState(() => props.initialName);
 	const [submitted, setSubmitted] = useState(0);
 	const greeting = name.trim() || 'guest';
 
