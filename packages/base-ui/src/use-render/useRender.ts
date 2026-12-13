@@ -2,7 +2,7 @@
 import type * as React from 'octane';
 import type { ComponentRenderFn } from '../internals/types';
 import type { HTMLProps } from '../internals/types';
-import { useRenderElement } from '../internals/useRenderElement.tsrx';
+import { useRenderElement, type DefaultTagName } from '../internals/useRenderElement.tsrx';
 import type { StateAttributesMapping } from '../internals/getStateAttributesProps';
 
 /**
@@ -80,10 +80,10 @@ export interface UseRenderParameters<
 	 */
 	enabled?: Enabled | undefined;
 	/**
-	 * The default tag name to use for the rendered element when `render` is not provided.
+	 * One of Base UI's built-in host names. Use `render` to choose any other host.
 	 * @default 'div'
 	 */
-	defaultTagName?: keyof React.JSX.IntrinsicElements | undefined;
+	defaultTagName?: DefaultTagName | undefined;
 }
 
 export type UseRenderReturnValue<Enabled extends boolean | undefined> = Enabled extends false

@@ -67,6 +67,7 @@ describe('PerfModelTab', () => {
 					causes: ['state'],
 				},
 			],
+			timings: [],
 		});
 		// Slowest mount by self time = Heavy (20ms).
 		expect(await screen.findByText(/Heavy/)).toBeInTheDocument();

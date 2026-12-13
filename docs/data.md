@@ -511,19 +511,25 @@ dependency that shows every edit at once is not built in.
   newest.
 - `serveDataOwner(options)` is the data worker module's entry. The `dataWorker`
   option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`,
-  and of `OctaneRspackPlugin`, emits it at `/_octane/data-worker.js`. Their
+  and of `OctaneRspackPlugin`, emits it at `_octane/data-worker.js` under the
+  app's base path (Vite's `base`, Rspack's `output.publicPath`). Their
   `dataClient` option emits a worker generated from the data client module
   instead, which calls `serveDataOwner` with the client's `transport`,
   `listen`, `persist` and the manifest's `contracts`. The two options are
   exclusive, and `dataClient` refuses `data: false`.
   `sharedOwner(name, url?)` returns that SharedWorker's port, named by protocol
-  version and `name`. Where SharedWorker is missing or cannot start, it runs
+  version and `name`. Off the site root, it learns where the build serves the
+  worker from the generated `octane/data/manifest`, which a page imports for
+  its `contracts`; a page built with `data: false` passes `url`. Where SharedWorker is missing or cannot start, it runs
   the same module as a dedicated `Worker` of the page, which the page's
   replicas of `name` share: the owner's requests, feeds and persistence stay
   off the page's thread, but each tab has its own owner, as each has its own
   store without one. It returns `null` where neither can start. A worker that
   fails to load makes each of its replicas a local store; a dedicated worker
-  that stops answering is terminated and replaced.
+  that stops answering is terminated and replaced. In a production build, the
+  data worker is one file holding the modules it imports, so it starts with
+  one request. The file keeps its name across deploys, so serve it to be
+  revalidated, not cached as immutable.
 - `createDataOwner({ fence: true })`, which `serveDataOwner` always sets,
   fences accounts. The origin has one account at a time, recorded in IndexedDB
   (`octane-data-account`) with a generation that increases on every sign-in

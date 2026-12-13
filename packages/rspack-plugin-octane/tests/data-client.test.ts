@@ -2,13 +2,13 @@
 
 /**
  * The Rspack plugin's `dataClient` option: from the app's one data client
- * module it builds the data worker at its stable path, and generates
+ * module it builds the data worker at its stable path under the public path, and generates
  * `octane/data/client`, whose `openDataStore` opens a page's store over that
  * worker with the build's contracts. The worker and the page are separate
  * bundles, each with its own copy of `octane/data`, as in a browser.
  */
 import { createRequire } from 'node:module';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInThisContext } from 'node:vm';
 import rspack, { type Configuration, type Stats } from '@rspack/core';
@@ -29,6 +29,7 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 	Reflect.deleteProperty(globalThis, 'validations');
 	Reflect.deleteProperty(globalThis, 'sent');
+	Reflect.deleteProperty(globalThis, 'store');
 });
 
 function fixture() {
@@ -89,7 +90,8 @@ describe('the Rspack plugin’s data client', () => {
 			...base,
 			target: 'web',
 			entry: {},
-			output: { path: join(root, 'dist-client') },
+			// Served from the site root, so the worker needs no public path of its own.
+			output: { path: join(root, 'dist-client'), publicPath: '/' },
 			optimization: { minimize: false },
 		});
 		await compile({
@@ -142,6 +144,47 @@ describe('the Rspack plugin’s data client', () => {
 		// One request and one validation, both in the worker, for both tabs.
 		expect((globalThis as { sent?: string[] }).sent).toEqual(['greeting']);
 		expect((globalThis as { validations?: number }).validations).toBe(1);
+	}, 60_000);
+
+	it('starts the data worker under the public path, where the build emits it', async () => {
+		const root = fixture();
+		writeFileSync(
+			join(root, 'src/start.ts'),
+			"import { openDataStore } from 'octane/data/client';\nglobalThis.store = openDataStore('ada');\n",
+		);
+		await compile({
+			context: root,
+			mode: 'production',
+			devtool: false,
+			target: 'web',
+			entry: { start: './src/start.ts' },
+			output: { path: join(root, 'dist-client'), publicPath: '/app/' },
+			optimization: { minimize: false },
+			resolve: { extensionAlias: { '.js': ['.ts', '.js'] } },
+			plugins: [
+				new OctaneRspackPlugin({ hmr: false, parallel: false, dataClient: './src/data.client.ts' }),
+			],
+		});
+
+		const started: string[] = [];
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor(url: string | URL) {
+					super();
+					started.push(String(url));
+					const channel = new MessageChannel();
+					this.port = channel.port2;
+					closers.push(() => (channel.port1.close(), channel.port2.close()));
+				}
+			},
+		);
+		runInThisContext(readFileSync(join(root, 'dist-client/start.js'), 'utf8'));
+		closers.push(() => (globalThis as { store?: { dispose(): void } }).store?.dispose());
+		// The public path serves the output directory, so the page names the worker the build wrote.
+		expect(started).toEqual(['/app/_octane/data-worker.js']);
+		expect(existsSync(join(root, 'dist-client/_octane/data-worker.js'))).toBe(true);
 	}, 60_000);
 
 	it('refuses `dataClient` together with `dataWorker`, or without the manifest', () => {

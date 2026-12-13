@@ -36,12 +36,16 @@ beforeAll(async () => {
 				// Ahead of Vite's own handlers, as the build plugins serve it in dev.
 				configureServer(devServer) {
 					devServer.middlewares.use((request, response, next) => {
+						// Every response carries the embedder policy, as with the plugins'
+						// `crossOriginIsolation`: an isolated page's worker must be served
+						// with it, and WebKit then loads only the worker's imports that
+						// carry it too.
+						response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 						const path = request.url?.split('?')[0];
 						if (path === '/' || path === '/isolated') {
-							// These headers make the page cross-origin isolated.
+							// With the embedder policy, this makes the page cross-origin isolated.
 							if (path === '/isolated') {
 								response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-								response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 							}
 							response.setHeader('Content-Type', 'text/html');
 							response.end('<!doctype html><html><body></body></html>');
@@ -51,8 +55,6 @@ beforeAll(async () => {
 								response.end();
 								return;
 							}
-							// An isolated page's worker must be served with its embedder policy.
-							response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
 							response.setHeader('Content-Type', 'text/javascript');
 							response.end(
 								"import { serveWorkerCalls } from '/packages/octane/src/internal/worker-rpc.ts';\n" +

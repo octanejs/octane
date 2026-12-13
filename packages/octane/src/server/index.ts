@@ -171,4 +171,5 @@ export {
 	type FormStatus,
 	descriptorChildren,
 	createElement,
+	tag,
 } from '../runtime.server.js';

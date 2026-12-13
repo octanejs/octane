@@ -1684,7 +1684,13 @@ interface UniversalOwnerRecord {
 
 interface BoundaryOwner {
 	readContext<T>(context: UniversalContext<T>): T;
-	invalidate(): void;
+	// `transition`: only transition work waits, so the owner renders it as a
+	// transition of its own renderer, in that renderer's transition task.
+	invalidate(transition: boolean): void;
+	// Whether the owner's own time-sliced render has spent its budget. A
+	// transition render the owner prepares yields when it has, and the owner
+	// resumes it in its own deferred work (__resumeBoundary).
+	shouldYield(): boolean;
 }
 
 interface RenderAttempt {
@@ -3420,11 +3426,13 @@ interface UniversalSlice {
 	readonly unwound: (() => void)[];
 	// Infinity for a render that must finish without yielding.
 	readonly deadline: number;
+	// A bridged root's owner, whose slice budget this render shares.
+	readonly owner: BoundaryOwner | null;
 	units: number;
 	yielded: boolean;
 }
 
-interface UniversalPausedRender {
+export interface UniversalPausedRender {
 	readonly status: 'paused';
 	readonly attempt: RenderAttempt;
 	readonly component: UniversalComponent<any>;
@@ -3457,7 +3465,12 @@ function universalSliceYielded(slice: UniversalSlice): boolean {
 	if (!slice.yielded && slice.deadline !== Infinity) {
 		// No time passes within a task on a test clock, so its budget counts owners.
 		const units = HOST_CLOCK ? HOST_CLOCK.budgetUnits : 0;
-		slice.yielded = units !== 0 ? ++slice.units > units : hostNow() >= slice.deadline;
+		slice.yielded =
+			slice.owner !== null
+				? slice.owner.shouldYield()
+				: units !== 0
+					? ++slice.units > units
+					: hostNow() >= slice.deadline;
 	}
 	return slice.yielded;
 }
@@ -3538,7 +3551,7 @@ function runUniversalSliceWork(slice: UniversalSlice, work: (() => void)[]): boo
 // Runs the continuations queued after `mark` now, without yielding.
 function finishUniversalSliceWork(slice: UniversalSlice, mark: number): void {
 	const warmPlans = ACTIVE_UNIVERSAL_WARM_PLANS.slice();
-	UNIVERSAL_SLICE = { unwound: [], deadline: Infinity, units: 0, yielded: false };
+	UNIVERSAL_SLICE = { unwound: [], deadline: Infinity, owner: null, units: 0, yielded: false };
 	try {
 		runUniversalSliceWork(UNIVERSAL_SLICE, takeUniversalSliceWork(slice, mark));
 	} finally {
@@ -10687,7 +10700,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			return;
 		}
 		if (this.bridge !== null) {
-			this.bridge.invalidate();
+			this.bridge.invalidate(!this.scheduledUrgent);
 		} else if (
 			!this.scheduledUrgent &&
 			this.queuedReplay?.active === true &&
@@ -10801,7 +10814,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (this.bridge !== null) {
 			this.scheduled = false;
 			SCHEDULED_UNIVERSAL_ROOTS.delete(this);
-			this.bridge.invalidate();
+			this.bridge.invalidate(!this.scheduledUrgent);
 			return;
 		}
 		if (this.waitsForTask()) {
@@ -11165,7 +11178,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	// transition task. An urgent reveal keeps the microtask, including one a
 	// transition retry carries.
 	private scheduleReplay(replay: SuspendedMemoReplay): void {
-		if (this.bridge !== null) this.bridge.invalidate();
+		if (this.bridge !== null)
+			this.bridge.invalidate(replay.transitionRender && !replay.revealsFallback);
 		else if (replay.transitionRender && !replay.revealsFallback) this.markScheduled();
 		else this.__scheduleMicrotask(() => this.runReplay(replay));
 	}
@@ -11362,12 +11376,15 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 	}
 
-	/** @internal Separates renderer-root invalidation from coalesced host input updates. */
+	/**
+	 * @internal Separates renderer-root invalidation from coalesced host input
+	 * updates. A transition render yields when its owner's render does.
+	 */
 	__prepareBoundaryScheduled(
 		component: UniversalComponent<any>,
 		props: any,
 	): {
-		readonly attempt: UniversalPreparedAttempt;
+		readonly attempt: UniversalPreparedAttempt | UniversalPausedRender;
 		readonly transition: boolean;
 		readonly projectedThenable: PromiseLike<unknown> | null;
 	} {
@@ -11403,7 +11420,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			urgentSuspension === null && !this.scheduledUrgent && !urgentReplay && !inputsChanged;
 		return {
 			attempt: transition
-				? this.__prepareScheduled(component, props)
+				? this.__prepareScheduled(component, props, true)
 				: this.prepare(component, props),
 			transition,
 			projectedThenable: null,
@@ -11669,9 +11686,13 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// The task a paused render scheduled resumes it. Urgent work (every owner
 		// and full-root update), a newer transition and any direct render start
 		// over; whatever else could change its input prepares, and so aborts it.
+		// A bridged root's paused render belongs to the owner render that paused
+		// it, which resumes it (__resumeBoundary): any other owner render, whose
+		// context the paused owners never read, starts over.
 		const paused = this.paused;
 		if (
 			paused !== null &&
+			this.bridge === null &&
 			this.scheduledPreparationDepth > 0 &&
 			!this.scheduledUrgent &&
 			this.scheduledTransitionBatches.size === 0
@@ -11881,6 +11902,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 							now - started < UNIVERSAL_SLICE_EXPIRATION_MS
 								? now + UNIVERSAL_SLICE_BUDGET_MS
 								: Infinity,
+						owner: this.bridge,
 						units: 0,
 						yielded: false,
 					};
@@ -12000,11 +12022,26 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	// A sliced render that yielded. The task this schedules resumes it, unless
-	// other work reaches the root first (prepare()).
+	// other work reaches the root first (prepare()). A bridged root's owner
+	// resumes it in its own deferred work instead (__resumeBoundary).
 	private pauseRender(paused: UniversalPausedRender): UniversalPausedRender {
 		this.paused = paused;
-		this.markScheduled();
+		if (this.bridge === null) this.markScheduled();
 		return paused;
+	}
+
+	/** @internal Resumes the render a DOM-owned boundary paused, unless it was discarded. */
+	__resumeBoundary(
+		paused: UniversalPausedRender,
+	): UniversalPreparedAttempt | UniversalPausedRender | null {
+		return this.paused === paused ? this.resumePausedRender(paused, true) : null;
+	}
+
+	/** @internal The boundary render that paused this one was discarded: start over. */
+	__abortBoundary(paused: UniversalPausedRender): void {
+		if (this.paused !== paused) return;
+		this.abortPausedRender();
+		this.ensureScheduledTransitionWork();
 	}
 
 	// When a sliced render of `transitionBatches` counts its 5 s from: the start
@@ -12037,6 +12074,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				slice && now - paused.started < UNIVERSAL_SLICE_EXPIRATION_MS
 					? now + UNIVERSAL_SLICE_BUDGET_MS
 					: Infinity,
+			owner: this.bridge,
 			units: 0,
 			yielded: false,
 		};

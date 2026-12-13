@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { compile } from 'octane/compiler';
 
@@ -150,5 +151,16 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 		expect(declaration).toMatch(/export default function\s*\(\)\s*\{/);
 		expect(declaration).toContain('__octane_loc:');
 		expect(declaration).not.toContain('export default (');
+	});
+
+	// #3479: the long-task warning's advice for a Strong module's slow calls.
+	it('carries Strong movability notes only in a development client', () => {
+		const source = readFileSync('packages/octane/tests/_fixtures/worker-notes.tsrx', 'utf8');
+		const note = 'a `module worker` export';
+		const out = (options: { dev?: boolean; mode?: 'server' }) =>
+			compile(source, 'App.tsrx', options).code;
+		expect(out({ dev: true })).toContain(note);
+		expect(out({})).not.toContain(note);
+		expect(out({ dev: true, mode: 'server' })).not.toContain(note);
 	});
 });

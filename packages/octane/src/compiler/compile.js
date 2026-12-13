@@ -1703,6 +1703,7 @@ function requireRuntimeForContext(ctx, name) {
 	ctx.runtimeNeeded.add(name);
 	if (
 		name === 'isContext' ||
+		name === 'checkDynamicTag' ||
 		name === '__delegateEvents' ||
 		name === '__delegateCaptureEvents' ||
 		name === '__sameHydrationInput' ||
@@ -12170,7 +12171,7 @@ function instrumentProfileComponents(ast, ctx) {
  * Compile a .tsrx source string into JS targeting `octane`.
  * @param {string} source
  * @param {string} filename
- * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> } }} [options] —
+ * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
  *   `dev: true` emits client hydration source-location metadata (per-component
  *   `__s.locs`/`__s.locFile`) and, in server mode, source-located native-element
  *   scopes for invalid HTML nesting diagnostics. Both are strictly gated so
@@ -12858,6 +12859,7 @@ function compileAuthored(source, filename, options, bundlerMetadata, analyzed = 
 					// source offsets, which the copy-on-write transforms preserve.
 					__nativeChangeAnalysis: strongAnalysis.nativeChangeAnalysis,
 					__nativeChangeDiagnostics: strongAnalysis.nativeChangeAnalysis.diagnostics,
+					__workerNotes: strongAnalysis.workerNotes,
 				}
 			: options,
 		constantAst,
@@ -13400,6 +13402,7 @@ function compileInternal(
 		privateSplitContextProviders: splitPrivateContexts?.providers,
 		splitModuleFunctions,
 		autoMemo: autoMemoEnabled,
+		strongDomTags: strongModeEnabled && options?.__valdiAbiGuard === undefined,
 		strongRenderValues: strongModeEnabled && options?.__universal == null,
 		strongMemo: strongMemoEnabled,
 		knownSpreadRenderLocals: !moduleHasDirectEval,
@@ -14931,6 +14934,27 @@ function compileInternal(
 		ctx.runtimeNeeded.add('__vtRelay');
 		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtRelay'))), moduleOrigin));
 	}
+	// DEV: a Strong module's movability notes (#3479), registered before any
+	// component renders, keyed by each component's declaration site. Strong
+	// analysis computes them only for a development client.
+	const workerNoteNodes = [];
+	if (ctx.domRuntime) {
+		for (const { line, column, notes } of options?.__workerNotes ?? []) {
+			ctx.runtimeNeeded.add('registerWorkerNotes');
+			workerNoteNodes.push(
+				inheritOriginLoc(
+					b.stmt(
+						b.call(
+							rtAlias('registerWorkerNotes'),
+							devSrcLiteral(ctx, `${ctx.mapSourceName}:${line}:${column}`),
+							jsonValueToNode(notes),
+						),
+					),
+					moduleOrigin,
+				),
+			);
+		}
+	}
 	const signalBindingNodes = [];
 	if (
 		ctx.signalBindingsUsed &&
@@ -14984,6 +15008,7 @@ function compileInternal(
 		...nativeReadActivationNodes(ctx, moduleOrigin),
 		...signalBindingNodes,
 		...vtHintNodes,
+		...workerNoteNodes,
 		...delegateNodes,
 		...styleNodes,
 		...templateNodes,
@@ -15198,6 +15223,7 @@ function compileServer(
 		usedCompilerNames: collectIdentifierNames(ast),
 		compilerNameSuffixes: null,
 		mode: 'server',
+		strongDomTags: strongModeEnabled,
 		strongRenderValues: strongModeEnabled,
 		nativeReads: options?.nativeReads === true,
 		opaqueSignalHandles:
@@ -17866,7 +17892,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	const descriptorConfig = activityDescriptor || hasKeyedSpreadConfig(node);
 	const compExpr = activityDescriptor
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), node)
-		: tagExprNode(node);
+		: tagExprNode(node, ctx);
 	const attrs = node.attributes || node.openingElement?.attributes || [];
 	const propNodes = [];
 	let keyExpr = null;
@@ -19875,6 +19901,7 @@ function preparePresentationHydration(body, node, ctx, hostEnd) {
 		// Registration stores the compiler-owned plan; it does not invoke it or write DOM.
 		preparation.add('registerWarmPlan');
 		preparation.add('presentationStructure');
+		preparation.add('checkDynamicTag');
 		preparation.add('bindingText');
 		preparation.add('bindingChildSlot');
 		preparation.add('markBindingChildren');
@@ -27856,7 +27883,7 @@ function jsxElementToCreateElement(node, ctx, eagerRoot = false) {
 	const compNode = activity
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), nameNode)
 		: componentTag
-			? jsxNameToExpr(nameNode)
+			? tagExprNode(node, ctx)
 			: inheritOriginLoc(
 					b.literal(nameNode.name != null ? nameNode.name : String(nameNode)),
 					nameNode,
@@ -38199,9 +38226,20 @@ function isFragmentLongForm(node, ctx = null, bindingFragment = null) {
 	);
 }
 
-function tagExprNode(node) {
+function tagExprNode(node, ctx, provenLite = false) {
 	const name = node.openingElement?.name || node.id;
-	return inheritOriginLoc(jsxNameToExpr(name), name.loc ? name : node);
+	const value = jsxNameToExpr(name);
+	// An imported or shadowed binding may be a host string too. Only skip the
+	// check when the lexical proof rules that out.
+	const checked =
+		ctx.strongDomTags &&
+		ctx.domRuntime &&
+		!provenLite &&
+		!isPrivateSplitContextProvider(node, ctx) &&
+		descriptorTagKind(ctx, name, true) === 'dynamic'
+			? b.call(requireRuntimeForContext(ctx, 'checkDynamicTag'), value)
+			: value;
+	return inheritOriginLoc(checked, name.loc ? name : node);
 }
 
 // Bare component binding name for same-module/import analysis. Member and
@@ -39014,7 +39052,7 @@ function makeCompCall(
 		? inheritOriginLoc(b.id(requireRuntimeForContext(ctx, 'Activity')), node)
 		: staticFragmentRenderer
 			? inheritOriginLoc(b.id(staticFragmentRenderer.name), node.openingElement?.name || node.id)
-			: tagExprNode(node);
+			: null;
 	// `</Card>` emits nothing — lend it the opening name's generated ranges so a
 	// closing tag is reachable for components the way it is for host elements.
 	registerOriginAlias(ctx, node.closingElement?.name, node.id || node.openingElement?.name);
@@ -39247,6 +39285,7 @@ function makeCompCall(
 	// The props object as a node; the call-site emit embeds it directly.
 	let propsExpr = staticFragmentRenderer?.props ?? inheritOriginLoc(b.object(propNodes), node);
 	if (descriptorConfig) {
+		compNode ??= tagExprNode(node, ctx);
 		// Dynamic tags can still select a host with function actions or a Fragment.
 		classifyDescriptorCapabilities(ctx, node.openingElement?.name || node.id, true, attrs);
 		if (ctx.strongRenderValues && !activityDescriptor && !isFragmentLongForm(node, ctx)) {
@@ -39613,6 +39652,8 @@ function makeCompCall(
 			}
 		}
 	}
+	// A lite edge has already proved that its tag is a compiled component.
+	compNode ??= tagExprNode(node, ctx, liteEligible);
 	// A tag bound in this body names a component no proof covers, yet a cached
 	// region may skip it. Arm its context reads so the region's refresh, which
 	// rendersOpaqueChild requests, finds them. A split module's certified
@@ -39645,7 +39686,8 @@ function makeCompCall(
 		hasSpreadProp &&
 		!hasChildrenProp &&
 		propsExpr.type === 'ObjectExpression' &&
-		compNode.type === 'Identifier' &&
+		// Check the authored binding: Strong wraps its emitted reference in a tag check.
+		compName !== null &&
 		ctx.importedComponentBindings?.has(compName) &&
 		isImmutableComponentTag(node.openingElement?.name ?? node.id, ctx);
 

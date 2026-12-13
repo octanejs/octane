@@ -1,8 +1,23 @@
-import { chromium, devices, type Browser, type LaunchOptions } from 'playwright';
+import { chromium, devices, firefox, webkit, type Browser, type LaunchOptions } from 'playwright';
 
 export { devices };
 
-export const browserName = 'chromium' as const;
+const ENGINES = { chromium, firefox, webkit };
+type BrowserName = keyof typeof ENGINES;
+
+/**
+ * The engine `launchBrowser` starts: the one `PLAYWRIGHT_BROWSER` names, or
+ * Chromium. CI runs the suites whose Vitest project lists other engines in
+ * `testExecution.browsers` once per engine with this set.
+ */
+export const browserName = selectBrowser(process.env.PLAYWRIGHT_BROWSER);
+
+function selectBrowser(name = 'chromium'): BrowserName {
+	if (Object.hasOwn(ENGINES, name)) return name as BrowserName;
+	throw new Error(
+		`PLAYWRIGHT_BROWSER must be chromium, firefox or webkit, not ${JSON.stringify(name)}.`,
+	);
+}
 
 const CHROMIUM_WEBGL_ARGS = ['--enable-webgl', '--ignore-gpu-blocklist', '--use-angle=swiftshader'];
 
@@ -12,7 +27,7 @@ export function webglLaunchOptions(): LaunchOptions {
 
 export async function launchBrowser(options?: LaunchOptions): Promise<Browser> {
 	try {
-		return await chromium.launch(options);
+		return await ENGINES[browserName].launch(options);
 	} catch (cause) {
 		const detail = cause instanceof Error ? cause.message : String(cause);
 		if (
@@ -21,7 +36,7 @@ export async function launchBrowser(options?: LaunchOptions): Promise<Browser> {
 			throw cause;
 		}
 		throw new Error(
-			'Chromium could not be launched. Install it with `pnpm exec playwright install chromium`.',
+			`Playwright's ${browserName} could not be launched. Install it with \`pnpm exec playwright install ${browserName}\`.`,
 			{ cause },
 		);
 	}

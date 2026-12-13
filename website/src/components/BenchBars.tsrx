@@ -54,7 +54,7 @@ function fmtBytes(value: unknown): string {
 // uncompiled control remains visibly distinct. Full labels stay in the table.
 function shortLabel(label: string): string {
 	return label
-		.replace(/\s+[\d][\d.]*(?:\s+beta)?(?=\s+(?:\+ Compiler|\(uncompiled control\))|$)/, '')
+		.replace(/\s+[\d][\d.]*(?:\s+(?:beta|RC))?(?=\s+(?:\+ Compiler|\(uncompiled control\))|$)/, '')
 		.replace(' (uncompiled control)', ' (uncompiled)');
 }
 

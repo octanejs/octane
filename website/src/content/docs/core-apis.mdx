@@ -493,8 +493,7 @@ hydration. Keep it free of side effects; use an effect for subscriptions and
 other work requiring cleanup. In Strong mode, the factory follows the rules of a
 lazy `useState` initializer: it may read a clock, randomness, or browser state,
 but it may not schedule work. The ref's `current` is read or changed from an
-event or effect, not during render. The experimental Valdi writer's existing
-adapter ABI does not support this hook.
+event or effect, not during render.
 
 ### Synchronize an external system with `useEffect`
 
@@ -665,7 +664,8 @@ and first hydration render use the mount-only `initial`, which defaults to
 `initial`, `previous` may be `undefined`.
 
 Keep the measurement synchronous and free of writes and resource setup. An
-oscillating measurement reaches the update depth limit. Use this hook in the DOM renderer.
+oscillating measurement reaches the update depth limit. Use this hook in the DOM
+renderer (or a universal renderer that implements layout snapshots).
 
 To follow resizes between commits, set up a native `ResizeObserver` in an
 effect and disconnect it during cleanup. Update state in the observer callback
@@ -803,8 +803,11 @@ export function ProfilePage(props: { data: Promise<ProfileData> }) @{
 ```
 
 The parent owns the loading and error experience; `Profile` can describe the successful
-case directly. Keep the Promise stable by creating it in your data layer or router rather
-than creating a new one on every render.
+case directly. In Octane, promises created directly during render and passed to `use` are
+memoized by the compiler at their declaration keyed on their inputs (see
+[Differences from React](/docs/differences-from-react#async-work)); create the promise in
+your data layer, router, or an event handler when you want to share or trigger the fetch
+outside this component.
 
 `.tsrx` also offers the same idea as template control flow:
 
@@ -1040,14 +1043,15 @@ whether the boundary adopts preserved server DOM or mounts client-only:
 </Hydrate>
 ```
 
-| Prop         | Type                                                  | Purpose                                                 |
-| ------------ | ----------------------------------------------------- | ------------------------------------------------------- |
-| `when`       | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                            |
-| `split`      | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.    |
-| `prefetch`   | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early. |
-| `fallback`   | renderable                                            | Loading UI for a later client-only mount or suspension. |
-| `onHydrated` | `() => void`                                          | Called once after the child successfully commits.       |
-| `children`   | renderable                                            | The subtree rendered on the server and deferred.        |
+| Prop          | Type                                                  | Purpose                                                                                                          |
+| ------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `when`        | `HydrationStrategy \| (() => HydrationStrategy)`      | Required activation trigger.                                                                                     |
+| `split`       | `boolean`                                             | Generate a deferred child chunk; defaults to `true`.                                                             |
+| `prefetch`    | strategy or `({ preload, waitFor, signal, element })` | Prepare the split chunk or application resources early.                                                          |
+| `fallback`    | renderable                                            | Loading UI for a later client-only mount or suspension.                                                          |
+| `onHydrated`  | `() => void`                                          | Called once after the child successfully commits.                                                                |
+| `independent` | `boolean`                                             | Hydrate as a standalone island root (dispatches `octane:hydrated` instead of `onHydrated`); defaults to `false`. |
+| `children`    | renderable                                            | The subtree rendered on the server and deferred.                                                                 |
 
 For compiler constraints, nesting behavior, event details, and the full procedural
 context, read the
@@ -1662,22 +1666,33 @@ export function Total(props: { rows: number[] }) @{
   cross-file `./file.tsrx?octane-worker` imports, the Vite and Rspack plugins generate
   `src/workerImports.gen.d.ts` (commit it, and give two files imported this way distinct
   filenames).
-- **One host worker and lazy loading.** One host worker, served at `_octane/worker.js`
-  under the app's base path (Vite's `base` or Rspack's `output.publicPath`), starts on
-  the page's first worker call and serves every block on the page. Calls run one at a
-  time unless an export is wrapped in `pooled`. In a production Vite build, every
-  `module worker` block the page calls and its imports are bundled into `_octane/worker.js`
-  so the worker starts in one request, while each block still initializes lazily on its
-  first call (a load error fails only that block's calls). Because the filename stays
-  fixed across deploys, serve `_octane/worker.js` to be revalidated rather than cached as
-  `immutable`. On the dev server, the worker imports each block on first call.
+- **One host worker and lazy loading.** One host worker, served under the app's base
+  path (Vite's `base` or Rspack's `output.publicPath`), starts on the page's first worker
+  call and serves every block on the page. Calls run one at a time unless an export is
+  wrapped in `pooled`. In a production build, every `module worker` block the page calls
+  and its imports are bundled into one file, `_octane/worker-<hash>.js`, so the worker
+  starts in one request, while each block still initializes lazily on its first call (a
+  load error fails only that block's calls). The hash changes whenever the file's
+  contents do, so cache it as `immutable` like the build's other hashed files; the
+  `octane/data` worker, `_octane/data-worker.js`, keeps its name, so don't cache all of
+  `_octane/` that way. A page that is already open starts the worker on its first call,
+  so keep the previous deploy's worker file for a while, as you would its other hashed
+  files. The dev server serves the worker at `_octane/worker.js`, as an Rspack build with
+  hot updates does, and Vite's imports each block on first call.
+- **A base on another origin.** When the base is on a CDN's origin, a page starts the
+  worker from a `blob:` URL of its own that imports the worker's file. The CDN must
+  send `Access-Control-Allow-Origin`, and a page with a Content Security Policy must
+  allow `worker-src blob:`. Inside the worker, `self.location` is that `blob:` URL, so
+  build URLs with `new URL('./file', import.meta.url)`. The `octane/data` SharedWorker
+  can't start this way, so serve it from the page's origin.
 - **Isolation and imports.** A `.tsrx` file may declare at most one top-level
   `module worker` block, and it can sit alongside a `module server` block. The block
   cannot capture bindings from the surrounding file — import everything it needs inside
   the block. Named exports only (no `export default`). Inside the block you may import
-  `octane/worker` and ordinary JavaScript or TypeScript modules, but no other Octane
-  entry (`octane`, `octane/server`, `octane/data`, and the rest; `import type` is fine)
-  and no CSS or stylesheets. Module blocks are not supported on Lynx.
+  `octane/worker`, ordinary JavaScript or TypeScript modules, and `module server`
+  functions via `./file.tsrx?server`, but no other Octane entry (`octane`,
+  `octane/server`, `octane/data`, and the rest; `import type` is fine) and no CSS or
+  stylesheets. Module blocks are not supported on Lynx.
 - **Structured clone and `transfer()`.** Arguments and results cross threads via
   structured clone. Wrap an argument the page passes, or a result the worker returns, in
   `transfer(value, buffers)` from `octane/worker` to move `ArrayBuffer`s and other
@@ -1780,7 +1795,7 @@ another call. On the server, `pooled` is a no-op.
 **Cross-origin isolation** is optional and never required by Octane. Without it, aborting
 a tight non-awaiting loop rejects the page's promise immediately, while the worker keeps
 its core busy until the loop returns. Serving the document with both headers below — and
-`_octane/worker.js` with at least the second — turns `crossOriginIsolated` on so
+the worker's file with at least the second — turns `crossOriginIsolated` on so
 `context.aborted` reads a `SharedArrayBuffer` flag and stops the loop on its next check:
 
 ```http
@@ -1794,7 +1809,7 @@ popups (such as OAuth sign-in windows) lose `window.opener`. In Vite dev and pre
 `octane({ crossOriginIsolation: true })` adds both headers automatically (or set
 `server.headers` yourself). In Rsbuild and Rspack, set `server.headers` or
 `devServer.headers`. In production, send them from your server or host for the page and
-for `_octane/worker.js` under its base path.
+for the worker's file, `_octane/worker-<hash>.js` under its base path.
 
 <h3 id="when-to-use-worker-modules">
 	When to use <code>module worker</code>
@@ -2156,7 +2171,18 @@ handlers; return here when you have a specific problem to solve.
 				<code>setSsrSuspenseTimeout</code>
 				{' / '}
 				<code>getSsrSuspenseTimeout</code>
-				<span>Configure the server's global deadline for unresolved async data.</span>
+				<span>
+					Configure the server's global deadline for unresolved async data (from{' '}
+					<code>octane/server</code>).
+				</span>
+			</li>
+			<li>
+				<code>FragmentInstance</code>
+				{' / '}
+				<code>tag</code>
+				<span>
+					Inspect fragment DOM bounds via refs, or create a branded value tag for Strong mode.
+				</span>
 			</li>
 			<li>
 				<code>version</code>

@@ -153,6 +153,7 @@ export {
 	setEventHandler,
 	devEventListener,
 	devHtmlNesting,
+	registerWorkerNotes,
 	stampSources,
 	htext,
 	htextSwap,

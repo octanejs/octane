@@ -565,7 +565,8 @@ The tuple also supports the same optional latest-value getter as `useState`.
 ## Optional Strong mode
 
 Strong modules infer effect dependencies and cache eligible declarations. They
-also require keyed `@for` lists and branded HTML values. Strong compiles `.tsrx`,
+also require keyed `@for` lists and branded HTML values, and [reject dynamic
+string tags](#restricting-dynamic-jsx-tags) at runtime. Strong compiles `.tsrx`,
 `.ts`, and `.js` modules; a `.tsx` or `.jsx` module that it reaches reports
 `OCTANE_STRONG_TSX_MODULE`, because its JSX lowers to element descriptors
 instead of compiled templates. See the
@@ -1246,6 +1247,41 @@ Other current differences:
 - Child boundaries can leave empty comment anchors inside an `option`; its
   visible text and selected value are the supported observations.
 
+## Restricting dynamic JSX tags
+
+By default, a string used as a component type selects a host element, as in
+React. [Strong mode](#optional-strong-mode) prevents data from choosing an
+arbitrary host name in compiled DOM JSX, both on the client and during SSR.
+
+In Strong modules, `<Tag />`, `<props.Tag />` and `<{expr} />` throw a
+`TypeError` at runtime if the evaluated tag is a string. Static JSX like
+`<button />` and component functions still work. Select among components or
+declare literal names with the `tag` template.
+
+```tsrx
+'use strong';
+import { tag } from 'octane';
+
+const Heading = tag`h2`;
+const Subheading = tag`h3`;
+
+function Title({ secondary, children }) {
+  const Tag = secondary ? Subheading : Heading;
+  return <Tag>{children}</Tag>;
+}
+```
+
+Declare these components at module scope to preserve their identity across
+renders. Use a single name without escapes or substitutions. The helper expects
+a frozen template array, as produced by native tagged templates. TypeScript
+checks event handlers and requires trusted HTML for `dangerouslySetInnerHTML`.
+It can't infer tag-specific attributes from template text.
+
+Compatibility modules and native renderers keep their existing behavior.
+Strong already disallows importing `createElement` from `octane`. Authors
+still choose which tags and props are safe to expose. The tag check doesn't
+sanitize props or HTML.
+
 ## Trusted Types
 
 As in React 19.3, a Trusted Types object reaches its DOM sink as the object, not
@@ -1628,7 +1664,8 @@ once every component has rendered. Urgent work, a newer transition, or a direct
 A retry of suspended content, compact list rows, and compiler leaf rows still
 render whole ([#3459](https://github.com/octanejs/octane/issues/3459)). A
 universal root inside a DOM boundary, such as Three's `Canvas`, renders that
-work in its DOM owner's next render. A host with no timers can pass
+work as a DOM transition of the boundary, sharing the DOM's ~5 ms slices and
+commit; a `Canvas` prop change or first mount still renders whole. A host with no timers can pass
 `scheduleTask`; without it, the root renders that work on its microtask
 scheduler.
 

@@ -49,6 +49,9 @@ function transform({
 	const cacheable: boolean[] = [];
 	const module = { buildInfo: {} as Record<string, unknown> };
 	let output: LoaderOutput | undefined;
+	// Rspack's page compiler is its own `root`.
+	const compiler: Record<string, unknown> = { watchMode: true, options: { watch: true } };
+	compiler.root = compiler;
 	octaneLoader.call(
 		{
 			rootContext: root,
@@ -56,7 +59,7 @@ function transform({
 			resourcePath,
 			target,
 			hot,
-			...(watch ? { _compiler: { watchMode: true, options: { watch: true } } } : null),
+			...(watch ? { _compiler: compiler } : null),
 			mode,
 			sourceMap: true,
 			_module: module,

@@ -327,7 +327,9 @@ jobs:
                 "typecheck",
                 "validate publishable packages",
                 "heavy integration (package builds, eval corpus, runtime loaders, Astro)",
-                "heavy integration (browser - chromium)",
+                ...["chromium", "firefox", "webkit"].map(
+                  (engine) => `heavy integration (browser - ${engine})`,
+                ),
                 ...["1/3", "2/3", "3/3"].map(
                   (shard) => `example apps (${shard})`,
                 ),
@@ -802,10 +804,20 @@ jobs:
     runs-on: ${{ github.repository == 'openai-oss-forks/octane' && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
 
     strategy:
+      # Each engine reports its own result.
+      fail-fast: false
       matrix:
         include:
           - lane: browser
             playwright_browser: chromium
+            specs: discovered
+          # Only suites whose Vitest project lists the engine in
+          # `testExecution.browsers`.
+          - lane: browser
+            playwright_browser: firefox
+            specs: discovered
+          - lane: browser
+            playwright_browser: webkit
             specs: discovered
 
     steps:
@@ -831,14 +843,18 @@ jobs:
           pnpm exec playwright install --with-deps ${{ matrix.playwright_browser }}
 
       - name: Verify Chromium diagnostic tracing
+        if: ${{ matrix.playwright_browser == 'chromium' }}
         run: node --test scripts/react-parity/tests/browser-diagnostics.smoke.mjs
 
       - name: Verify browser benchmark timing boundaries
+        if: ${{ matrix.playwright_browser == 'chromium' }}
         run: node --test benchmarks/js-framework/timing.test.mjs
 
       - name: Run ${{ matrix.lane }} integration tests
+        env:
+          PLAYWRIGHT_BROWSER: ${{ matrix.playwright_browser }}
         run: |
-          SPECS="$(node scripts/discover-heavy-browser-specs.mjs)"
+          SPECS="$(node scripts/discover-heavy-browser-specs.mjs "$PLAYWRIGHT_BROWSER")"
           pnpm vitest run ${SPECS} --maxWorkers=1
 
       # One sample exercises the canonical DOM and production-call guards.

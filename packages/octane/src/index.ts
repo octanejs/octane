@@ -120,6 +120,7 @@ export {
 	type PortalDescriptor,
 	// Elements
 	createElement,
+	tag,
 	cloneElement,
 	isValidElement,
 	isChildrenBlock,

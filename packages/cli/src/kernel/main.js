@@ -148,6 +148,23 @@ async function dispatch(argv, options) {
 }
 
 /**
+ * Recover the output format even when command resolution or flag parsing fails.
+ * Match the boolean flag's last-value-wins rule up to the argument terminator.
+ * @param {string[]} argv
+ */
+function wantsJsonErrors(argv) {
+	let json = false;
+	for (const token of argv) {
+		if (token === '--') break;
+		if (token === '--json' || token === '--json=true') json = true;
+		else if (token === '--json=false' || token === '--no-json' || token.startsWith('--no-json=')) {
+			json = false;
+		}
+	}
+	return json;
+}
+
+/**
  * Entry point. Never throws: every failure is rendered and turned into an exit
  * code, in the caller's chosen output format.
  *
@@ -157,17 +174,13 @@ async function dispatch(argv, options) {
  */
 export async function main(argv, options = {}) {
 	const stderr = options.stderr ?? process.stderr;
-	// Read from raw argv: a failure can happen before the flags are parsed, and
-	// the parser accepts `--json=true` as well as the bare form.
-	const json = argv.some((token) => token === '--json' || token.startsWith('--json='));
-
 	try {
 		return await dispatch(argv, options);
 	} catch (error) {
 		const known = error instanceof CliError;
 		const message = error instanceof Error ? error.message : String(error);
 
-		if (json) {
+		if (wantsJsonErrors(argv)) {
 			stderr.write(`${JSON.stringify({ ok: false, error: message }, null, 2)}\n`);
 		} else {
 			stderr.write(`\n${message}\n`);

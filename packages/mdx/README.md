@@ -82,8 +82,9 @@ export function Page() @{
 ```
 
 A mapping can also be passed per-document: `<Doc components={{ h1: FancyHeading }} />`.
-Mapping values are octane components or replacement host tag names (`{ em: 'i' }`);
-the special `wrapper` key is the document layout.
+Mapping values are Octane components. Compatibility documents also accept
+replacement host tag names (`{ em: 'i' }`). The special `wrapper` key is the
+document layout.
 
 The client and server providers are authored as Strong `.tsrx` templates. Both
 generated document functions also compile as templates. Authored JavaScript
@@ -117,6 +118,17 @@ use a fixed override list when the application only replaces a few tags.
 Pass the application's shared Strong setting to `octaneMdx` as well as its
 Octane plugin. Strong checks apply to the whole MDX module, including authored
 expressions; enabling them can reject code accepted in compatibility mode.
+A Strong document rejects strings used as JSX tags, including overrides for
+Markdown elements, named components and `wrapper`. To select a host element,
+declare its component at module scope and pass it in the mapping.
+
+```ts
+import { tag } from 'octane';
+
+const Italic = tag`i`;
+const components = { em: Italic };
+```
+
 The default remains compatibility mode. Use the same options for client and
 server compilation so their hydration structure agrees.
 

@@ -52,6 +52,11 @@
       "reason": "Exercises Octane component integration and is not counted as React parity."
     },
     {
+      "path": "packages/base-ui/tests/default-hosts.test.ts",
+      "disposition": "octane-only-framework-contract",
+      "reason": "Exercises the Strong mode restriction on default host names and preservation of host keys and refs."
+    },
+    {
       "path": "packages/base-ui/tests/dialog.test.ts",
       "disposition": "octane-only-framework-contract",
       "reason": "Exercises Octane component integration and is not counted as React parity."

@@ -11,6 +11,7 @@ import { analyzeStrongDOM, classifyDomWrite } from './strong-dom.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
 import { createStrongTemplatePolicy } from './strong-template-policy.js';
 import { createStrongEffectPolicy } from './strong-effects.js';
+import { analyzeStrongWorkerNotes } from './strong-worker.js';
 import {
 	createStrongStatePolicy,
 	SNAPSHOT_MUTATION_MESSAGE,
@@ -7102,7 +7103,24 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		strong: true,
 	});
 	diagnostics.push(...nativeChangeAnalysis.diagnostics);
-	return { enabled, diagnostics, nativeChangeAnalysis, strongHookAnalysis: emittedHookAnalysis };
+	// Only a development DOM client times calls, so only it reads the notes.
+	const workerNotes =
+		options.dev === true &&
+		options.mode !== 'server' &&
+		(options.renderer?.target ?? 'dom') === 'dom'
+			? analyzeStrongWorkerNotes({
+					ast,
+					analysis: strongHookAnalysis.analysis,
+					callNames: strongHookAnalysis.callNames,
+				})
+			: null;
+	return {
+		enabled,
+		diagnostics,
+		nativeChangeAnalysis,
+		strongHookAnalysis: emittedHookAnalysis,
+		workerNotes,
+	};
 }
 
 /**

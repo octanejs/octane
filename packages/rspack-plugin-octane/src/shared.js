@@ -34,7 +34,7 @@ export function inferRspackEnvironment(target) {
 	return 'client';
 }
 
-const LOADER_OPTION_KEYS = new Set([
+const SHARED_OPTION_KEYS = [
 	'root',
 	'environment',
 	'hmr',
@@ -49,9 +49,11 @@ const LOADER_OPTION_KEYS = new Set([
 	'universalRuntime',
 	'layerSpecializations',
 	'textTypes',
-]);
+];
+// The plugin sets `crossOriginWorkerHost` from Rspack's `output.publicPath`.
+const LOADER_OPTION_KEYS = new Set([...SHARED_OPTION_KEYS, 'crossOriginWorkerHost']);
 const PLUGIN_OPTION_KEYS = new Set([
-	...LOADER_OPTION_KEYS,
+	...SHARED_OPTION_KEYS,
 	'parallel',
 	'runtime',
 	'transpile',
@@ -248,6 +250,7 @@ function normalizeOptions(value, plugin) {
 	assertBooleanOption(options, 'profile');
 	assertBooleanOption(options, 'strong');
 	assertBooleanOption(options, 'requireDirective');
+	assertBooleanOption(options, 'crossOriginWorkerHost');
 	if (
 		options.exclude !== undefined &&
 		(!Array.isArray(options.exclude) || options.exclude.some((entry) => typeof entry !== 'string'))
@@ -309,6 +312,9 @@ function normalizeOptions(value, plugin) {
 		...(options.textTypes === undefined
 			? null
 			: { textTypes: Object.freeze({ tsconfig: options.textTypes.tsconfig }) }),
+		...(options.crossOriginWorkerHost === undefined
+			? null
+			: { crossOriginWorkerHost: options.crossOriginWorkerHost }),
 		...(plugin && parallel !== undefined ? { parallel } : null),
 		...(plugin && options.clientBuildMode !== undefined
 			? { clientBuildMode: options.clientBuildMode }

@@ -8,6 +8,7 @@ export const api = {} as {
 	localTotal(values: number[]): Promise<string>;
 	lazy(): Promise<string>;
 	fill(buffer: ArrayBuffer): Promise<ArrayBuffer>;
+	greeting(name: string): Promise<string>;
 	version(): Promise<string>;
 };
 

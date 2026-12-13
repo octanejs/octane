@@ -353,8 +353,11 @@ function-based `ErrorBoundary` component:
 };
 ```
 
-An uncaught error is reported through `console.error` rather than React's
-`onUncaughtError` callback.
+`createRoot` and `hydrateRoot` support React 19's `onCaughtError`, `onUncaughtError`,
+and `onRecoverableError` root options. Each callback receives only `(error)` — there
+is no second `errorInfo` or `componentStack` argument, because owner stacks are not
+part of Octane's API. Without `onUncaughtError`, unclaimed render errors rethrow out
+of the flush and effect-channel errors log via `console.error`.
 
 Framework-authored errors in the core DOM client and server runtimes retain their
 complete messages in development. Optimized production builds replace those messages
@@ -367,8 +370,11 @@ Buffered server rendering returns `{ html, css }`; the extra `css` field carries
 and everything below them) of the components that rendered, collected per request inside each component body rather than at module
 load, deduplicated by hash. Streaming flushes each scoped `<style>` inline with the
 content that uses it and still reveals Suspense content as it becomes ready.
-During hydration, value mismatches are patched and structural mismatches are rebuilt
-in place with a warning instead of being thrown to a boundary.
+During hydration, mismatches match React 19: nothing is repaired in place. A
+structural or text mismatch makes the nearest fallback boundary (`Suspense`, `@try`,
+`<Hydrate>`, or the root) discard its server DOM and render on the client, reporting
+via `onRecoverableError`. Attributes are never patched (development logs one warning
+per hydration pass; production compares nothing).
 
 <details className="deep-dive">
 	<summary>Less common observable differences</summary>
@@ -409,8 +415,9 @@ not include:
 - `StrictMode` double-invocation, `Profiler`, or `SuspenseList`.
 - `forwardRef` or `createRef`. Refs are ordinary props, including callback refs,
   object refs, and arrays of refs.
-- Most `React.Children` utilities. Keyed `@for` is the normal collection API.
 
-`useDebugValue` exists for library compatibility but has no visible runtime effect.
+`Children` (`forEach`, `map`, `count`, `toArray`, `only`) is exported for library
+compatibility, though keyed `@for` is the normal collection API and Strong mode
+rejects `Children`. `useDebugValue` exists for library compatibility but has no visible runtime effect.
 Resource hints such as `preload`, `preinit`, `preconnect`, and `prefetchDNS` are
 supported.

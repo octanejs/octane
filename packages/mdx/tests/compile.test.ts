@@ -142,7 +142,9 @@ describe('compileMdxSync', () => {
 			});
 			const Doc = evalModuleCode(code, { octane: Octane, '@octanejs/mdx': Provider }).default;
 			try {
-				const { container } = render(Doc, { props: { components: { 'custom-note': 'aside' } } });
+				const { container } = render(Doc, {
+					props: { components: { 'custom-note': Octane.tag`aside` } },
+				});
 				expect(
 					container.querySelector(overridableTags?.length === 0 ? 'custom-note' : 'aside')
 						?.textContent,

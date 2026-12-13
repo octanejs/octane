@@ -179,6 +179,24 @@ TypeScript picks up Strong JSX types automatically in Strong `.tsrx` files, so
 `ComponentProps<'span'>` follow along. Plain `.ts` files declaring host props for Strong
 components can import those narrowed types from `octane/strong`.
 
+Strong DOM modules also reject strings used as dynamic JSX tags at runtime,
+on the client and during SSR. Use static JSX or select among components.
+The `tag` template declares a host component from a literal name without
+substitutions. Declare it at module scope to preserve its identity.
+
+```tsrx
+'use strong';
+import { tag } from 'octane';
+
+const Heading = tag`h2`;
+const Subheading = tag`h3`;
+
+function Title({ secondary, children }) {
+	const Tag = secondary ? Subheading : Heading;
+	return <Tag>{children}</Tag>;
+}
+```
+
 <h2 id="adopt-strong-mode">Adopt it in an existing app</h2>
 
 Convert an existing app gradually with the CLI:

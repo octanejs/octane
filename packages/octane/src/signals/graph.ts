@@ -536,7 +536,11 @@ function attachLink(newLink: Link, prevSub: Link | undefined): void {
 }
 
 function unlink(link: Link, sub = link.sub): Link | undefined {
-	const { prevDep, nextDep } = link;
+	// The dependency's list lets go first, in a call that makes none of its own,
+	// and `sub.deps` before any other call. An exhausted native stack can stop
+	// any call, and a stop that runs again finds the link only through `sub.deps`.
+	detachLink(link);
+	const { dep, prevDep, nextDep } = link;
 	if (nextDep !== undefined) {
 		nextDep.prevDep = prevDep;
 	} else {
@@ -547,17 +551,14 @@ function unlink(link: Link, sub = link.sub): Link | undefined {
 	} else {
 		sub.deps = nextDep;
 	}
-	detachLink(link, sub);
-	if (
-		SIGNAL_LEAN_COMPUTED_USED &&
-		!link.dep.subs &&
-		(link.dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0
-	)
-		(link.dep as PlainComputed)._disconnect();
+	detached(dep, sub);
+	if (SIGNAL_LEAN_COMPUTED_USED && !dep.subs && (dep.flags & REACTIVE_KEYLESS_COMPUTED) !== 0)
+		(dep as PlainComputed)._disconnect();
 	return nextDep;
 }
 
-function detachLink(link: Link, sub: ReactiveNode): void {
+/** Takes the link out of its dependency's list. It makes no call, so the native stack cannot stop it partway. */
+function detachLink(link: Link): void {
 	const { dep, nextSub, prevSub } = link;
 	if (nextSub !== undefined) {
 		nextSub.prevSub = prevSub;
@@ -569,10 +570,14 @@ function detachLink(link: Link, sub: ReactiveNode): void {
 	} else {
 		// Scopes retain their producers independently of subscriber count.
 		dep.subs = nextSub;
-		if (plainCellReady && nextSub === undefined && dep.flags & REACTIVE_KEYLESS_CELL) {
-			const cell = dep as PlainCell;
-			cell.owner.heldCells?.delete(cell);
-		}
+	}
+}
+
+/** What a dependency releases once `sub` no longer subscribes to it. */
+function detached(dep: ReactiveNode, sub: ReactiveNode): void {
+	if (plainCellReady && !dep.subs && dep.flags & REACTIVE_KEYLESS_CELL) {
+		const cell = dep as PlainCell;
+		cell.owner.heldCells?.delete(cell);
 	}
 	if (watchDriver) watchDriver.unlink(dep, sub);
 }
@@ -3230,7 +3235,8 @@ function disconnect(node: PlainComputed): void {
 			for (let link: Link | undefined = node.deps; link; link = link.nextDep) {
 				const dep = link.dep;
 				link.version = (dep as ScopedNode).revision;
-				detachLink(link, node);
+				detachLink(link);
+				detached(dep, node);
 				link.prevSub = link.nextSub = undefined;
 				if (!dep.subs && dep instanceof PlainComputed) {
 					if (dep.flags & (REACTIVE_DIRTY | REACTIVE_PENDING)) root.checkedAt = -1;
@@ -4498,7 +4504,8 @@ export function retireGraph(owner: GraphOwner, nodes: Iterable<ScopedNode>): voi
 							const next: Link | undefined = link.nextDep;
 							const dep = link.dep;
 							if ((dep as ScopedNode).owner !== owner) {
-								detachLink(link, node);
+								detachLink(link);
+								detached(dep, node);
 								if (
 									SIGNAL_LEAN_COMPUTED_USED &&
 									!dep.subs &&

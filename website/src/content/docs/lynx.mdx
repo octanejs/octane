@@ -58,8 +58,10 @@ export function Gallery({ pictureData }: { pictureData: Picture[] }) @{
 		const gallery = galleryMTSRef.current;
 		if (!scrollbar || !gallery) return;
 
-		const listHeight = SystemInfo.pixelHeight / SystemInfo.pixelRatio - 48;
+		const listHeight = event.detail.listHeight ?? SystemInfo.pixelHeight / SystemInfo.pixelRatio;
+		const scrollbarHeight = listHeight * (listHeight / event.detail.scrollHeight);
 		const scrollbarTop = listHeight * (event.detail.scrollTop / event.detail.scrollHeight);
+		__AddInlineStyle(scrollbar, 'height', scrollbarHeight + 'px');
 		__AddInlineStyle(scrollbar, 'top', scrollbarTop + 'px');
 		__FlushElementTree();
 
@@ -141,7 +143,7 @@ effects, refs and most application logic. Octane compiles one component for both
 environments; you mark only the parts that need to run on the main thread:
 
 ```tsrx
-const onTouchMove = (event: MainThread.TouchEvent) => {
+const onTouchMove = (event: { detail: { x: number; y: number } }) => {
 	'main thread';
 	// Runs on the frame that produced the touch.
 };
@@ -164,7 +166,7 @@ cd octane && pnpm install
 pnpm --filter @octanejs/rspeedy-plugin exec rspeedy dev --root examples/gallery --environment lynx
 ```
 
-Install [Lynx Explorer](https://lynx.dev/guide/start/quick-start) on a phone or simulator,
+Install [Lynx Explorer](https://lynxjs.org/guide/start/quick-start.html) on a phone or simulator,
 then scan the QR code printed by the development server. Lynx Explorer loads the bundle
 and runs it with the native engine, so you can test the example on a device.
 

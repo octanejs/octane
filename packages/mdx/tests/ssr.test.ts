@@ -36,6 +36,22 @@ function stripMarkers(html: string): string {
 }
 
 describe('SSR', () => {
+	it.each(['h1', 'Widget', 'wrapper'])('Strong rejects a string override for %s', (name) => {
+		const { code } = compileMdxSync('# Heading\n\n<Widget />', '/docs/overrides.mdx', {
+			mode: 'server',
+			strong: true,
+		});
+		const Doc = evalModuleCode(code, {
+			'octane/server': ServerRT,
+			'@octanejs/mdx/server': ServerProvider,
+		}).default;
+		expect(() =>
+			ServerRT.renderToString(Doc, {
+				components: { Widget: ServerRT.tag`span`, [name]: 'script' },
+			}),
+		).toThrow(/string JSX tags/);
+	});
+
 	it.each([undefined, ['h1'], []])(
 		'preserves server mapping precedence with overridable tags %j',
 		(overridableTags) => {
@@ -52,9 +68,9 @@ describe('SSR', () => {
 				components: { h1: 'h2', em: 'i', Widget: 'strong', wrapper: 'section' },
 				children: ServerRT.createElement(Doc, {
 					components: {
-						h1: 'h3',
-						em: 'b',
-						Widget: 'small',
+						h1: ServerRT.tag`h3`,
+						em: ServerRT.tag`b`,
+						Widget: ServerRT.tag`small`,
 						wrapper: (props: { children?: unknown }) =>
 							ServerRT.createElement('main', null, props.children),
 					},

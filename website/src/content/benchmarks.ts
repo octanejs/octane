@@ -101,7 +101,7 @@ export interface BenchCard {
 // Vue can't wear its brand green — it collapses into Solid's under tritan
 // simulation — so it wears orchid.
 // ---------------------------------------------------------------------------
-// Versions are the pnpm-catalog pins the fixtures actually run.
+// Versions match the recorded benchmark baseline snapshot (benchmarks/baselines/website-refresh.md).
 const FRAMEWORKS: SeriesDef[] = [
 	{ key: 'octane-tsrx', label: 'Octane (.tsrx)', color: '#ff415a' },
 	{ key: 'octane-jsx', label: 'Octane (.tsx)', color: '#c98500' },

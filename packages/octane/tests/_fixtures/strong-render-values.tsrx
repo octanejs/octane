@@ -9,6 +9,7 @@ import {
 	useState,
 	type OctaneNode,
 } from 'octane';
+import { DynamicHost } from './dynamic-host-tag.tsrx';
 
 const Channel = createContext('author');
 type Subscribe = (channel: string) => () => void;
@@ -342,10 +343,6 @@ export function PureLocalRenderValue(props: { label: string }) @{
 			<span>{label}</span>
 		}}
 	/>
-}
-
-export function DynamicHost(props: { tag: 'div'; content: OctaneNode }) @{
-	<props.tag children={props.content} />
 }
 
 export function PureLeafRenderValue(props: { label: string; visible: boolean }) @{

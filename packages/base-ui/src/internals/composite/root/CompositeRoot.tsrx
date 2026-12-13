@@ -4,7 +4,7 @@ import { EMPTY_ARRAY, EMPTY_OBJECT } from '@octanejs/base-ui-utils/empty';
 import { CompositeList, type CompositeMetadata } from '../list/CompositeList.tsrx';
 import { useCompositeRoot } from './useCompositeRoot';
 import { CompositeRootContext } from './CompositeRootContext';
-import { useRenderElement } from '../../useRenderElement.tsrx';
+import { useRenderElement, type DefaultTagName } from '../../useRenderElement.tsrx';
 import type { BaseUIComponentProps, BaseUIEvent } from '../../types';
 import type { ModifierKey } from '../composite';
 import type { CompositeGridNavigator } from './gridNavigation';
@@ -105,7 +105,7 @@ export interface CompositeRootProps<Metadata, State extends Record<string, any>>
 	state?: State | undefined;
 	stateAttributesMapping?: StateAttributesMapping<State> | undefined;
 	refs?: React.Ref<HTMLElement | null>[] | undefined;
-	tag?: keyof React.JSX.IntrinsicElements | undefined;
+	tag?: DefaultTagName | undefined;
 	orientation?: 'horizontal' | 'vertical' | 'both' | undefined;
 	grid?: CompositeGridNavigator | undefined;
 	loopFocus?: boolean | undefined;

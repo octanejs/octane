@@ -122,7 +122,7 @@ for the pinned Docusaurus version, theme setup, and current scope.
 
 Use `@octanejs/tanstack-start` for a full-stack Octane app built on TanStack Start. It
 includes file-based routing, route splitting, server functions, streaming SSR, hydration,
-and the Vite setup for development and production. This website uses it.
+and Vite (or Rsbuild) integration for development and production. This website uses it.
 
 <PackageInstall
 	packages="octane @octanejs/tanstack-start @octanejs/tanstack-router @tsrx/oxc@0.24.0"
@@ -149,7 +149,7 @@ import { createFileRoute } from '@octanejs/tanstack-router';
 
 See the
 [`@octanejs/tanstack-start` package guide](https://github.com/octanejs/octane/tree/main/packages/tanstack-start)
-for the client, server, RPC, hydration, and Vite entry points. TanStack Start is the
+for the client, server, RPC, hydration, Vite, and Rsbuild (`@octanejs/tanstack-start/plugin/rsbuild`) entry points. TanStack Start is the
 framework. Query, Form, Store, Table, Virtual, Router, and the other TanStack packages are
 libraries; you’ll find their Octane ports in the
 [TanStack bindings directory](/docs/bindings?q=TanStack&kind=binding#find-a-binding).

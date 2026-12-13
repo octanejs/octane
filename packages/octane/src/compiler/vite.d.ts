@@ -81,9 +81,9 @@ export interface OctaneVitePluginOptions {
 	requireDirective?: boolean;
 	/**
 	 * The app's data worker module, which calls `serveDataOwner` from
-	 * `octane/data`. Client builds emit it at `/_octane/data-worker.js`, and the
-	 * dev server serves it there, so every deploy's tabs share one owner through
-	 * `sharedOwner`. Resolved from the Vite project root.
+	 * `octane/data`. Client builds emit it at `_octane/data-worker.js` under
+	 * `base`, and the dev server serves it there, so every deploy's tabs share
+	 * one owner through `sharedOwner`. Resolved from the Vite project root.
 	 */
 	dataWorker?: string;
 	/**
@@ -106,7 +106,7 @@ export interface OctaneVitePluginOptions {
 	 * Serve the dev and preview servers' responses with the COOP and COEP headers
 	 * that make the page cross-origin isolated, so a `module worker` call's
 	 * `aborted` sees the page's abort at once. Production servers must send the
-	 * same headers, `/_octane/worker.js` included.
+	 * same headers, the `module worker` file's included.
 	 */
 	crossOriginIsolation?: boolean;
 	/**
