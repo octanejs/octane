@@ -114,6 +114,18 @@ const EFFECT_HOOK_NAMES = ['useInsertionEffect', 'useLayoutEffect', 'useEffect']
 let timedNested = 0;
 const timedCallers: number[] = [];
 let longTaskSites: Set<string> | null = null;
+// A Strong module's movability notes, by component declaration site: for each
+// handler, effect and render region a `module worker` export could run, its
+// timed call kind, the line of its element or call, and the advice.
+let workerNotes: Map<string, ReadonlyArray<readonly [number, number, string]>> | null = null;
+
+/** DEV: record a Strong component's movability notes for the long-task warning. */
+export function registerWorkerNotes(
+	component: string,
+	notes: ReadonlyArray<readonly [number, number, string]>,
+): void {
+	(workerNotes ??= new Map()).set(component, notes);
+}
 
 /** DEV: start timing a call. Its end function must run in a `finally`. */
 export function beginTiming(): void {
@@ -203,10 +215,20 @@ function reportTiming(
 	const sites = (longTaskSites ??= new Set());
 	if (sites.has(subject)) return;
 	sites.add(subject);
+	// A note replaces the generic advice when it is the only one of the call's
+	// kind at the call's line, or in its component when the line is unknown.
+	const parts = source.split(':');
+	const line = exact && !render ? Number(parts[parts.length - 2]) : 0;
+	const notes = workerNotes
+		?.get(owner?.loc as string)
+		?.filter((note) => note[0] === kind && (line === 0 || note[1] === line));
 	console.warn(
 		`Octane: ${subject} took ${Math.round(time)} ms. The page cannot respond to input ` +
-			`during a task over ${LONG_TASK_MS} ms. Make the work cheaper, split it up, or move it ` +
-			'into a `module worker` block. This warns once per call site.',
+			`during a task over ${LONG_TASK_MS} ms. ${
+				notes?.length === 1
+					? notes[0][2]
+					: 'Make the work cheaper, split it up, or move it into a `module worker` block.'
+			} This warns once per call site.`,
 	);
 }
 

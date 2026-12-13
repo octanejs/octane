@@ -3,8 +3,26 @@
 // time passes the 50 ms long-task threshold.
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, useEffect, useState } from 'octane';
-import { flushEffects, mount } from './_helpers';
+import { flushSync, useEffect, useState, type ComponentBody } from 'octane';
+import { flushEffects, mount, type MountResult } from './_helpers';
+import { clock, resetClock, work } from './_fixtures/long-task-clock';
+import {
+	Brightness,
+	FirstRows,
+	Gaps,
+	HookedSimulation,
+	MeasureRows,
+	SearchRows,
+	SelectedRows,
+	Simulation,
+	SortRows,
+	SpaceCount,
+	SpreadButton,
+	TagInput,
+	TreeTotals,
+	TwoEffects,
+	WordCount,
+} from './_fixtures/worker-notes.tsrx';
 
 const FILE = '/packages/octane/tests/long-task-warning.test.tsrx';
 // The octane-prod project compiles without dev, which stamps no locations.
@@ -15,12 +33,6 @@ const lines = readFileSync(`.${FILE}`, 'utf8').split('\n');
 function loc(marker: string): string {
 	const index = lines.findIndex((line) => line.includes(marker));
 	return `${FILE}:${index + 1}:${lines[index].indexOf(marker)}`;
-}
-
-// Main-thread work, as the development clock (`Date.now()`) sees it.
-let clock = 0;
-function work(ms: number): void {
-	clock += ms;
 }
 
 function SlowButton(props: { ms: number }) @{
@@ -76,7 +88,7 @@ function warnings(): string[] {
 beforeEach(() => {
 	// Test environments are silent; this suite stands in for a dev server's page.
 	process.env.NODE_ENV = 'development';
-	clock = 0;
+	resetClock();
 	vi.spyOn(Date, 'now').mockImplementation(() => clock);
 	warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -174,5 +186,137 @@ describe('development long-task warning', () => {
 			flushEffects();
 		}
 		expect(warnings()).toEqual([]);
+	});
+});
+
+// A Strong module also carries the movability analysis (#3479 Phase 2): the
+// warning names the region of the slow call that a `module worker` export could
+// run, with the export's parameters, and says whether moving it would help.
+describe('development long-task warning in a Strong module', () => {
+	const FIXTURE = './packages/octane/tests/_fixtures/worker-notes.tsrx';
+	const fixture = readFileSync(FIXTURE, 'utf8').split('\n');
+	// The 1-based line of the first line holding `marker` after `component`'s declaration.
+	function at(component: string, marker: string): number {
+		const start = fixture.findIndex((text) => text.includes(`function ${component}(`));
+		return fixture.findIndex((text, index) => index > start && text.includes(marker)) + 1;
+	}
+	function span(component: string, first: string, last = first): string {
+		const [from, to] = [at(component, first), at(component, last)];
+		return from === to ? `line ${from}` : `lines ${from}–${to}`;
+	}
+	const GENERIC = 'Make the work cheaper, split it up, or move it into a `module worker` block.';
+	const rows = [
+		{ id: 1, parent: 0, name: 'a', n: 1 },
+		{ id: 2, parent: 1, name: 'ab', n: 2 },
+	];
+	const click = (mounted: MountResult) => mounted.click('button');
+	// Type into the first `selector` and dispatch a bubbling `type` event at it.
+	const fire = (selector: string, type: string) => (mounted: MountResult) => {
+		const field = mounted.container.querySelector<HTMLInputElement>(selector)!;
+		field.value = 'one two\nthree';
+		field.dispatchEvent(new Event(type, { bubbles: true }));
+	};
+
+	it.each([
+		[
+			'a lookup nested in a loop, which an index fixes',
+			SelectedRows,
+			{ rows, ids: [2] },
+			click,
+			`The code at ${span('SelectedRows', 'let hits', 'for (const row')} in the \`onClick\` handler scans \`props.ids\` once for each item of \`props.rows\`, so its work grows with the product of their sizes. Index it once in a \`Set\` or \`Map\` before the loop, which makes the work one pass.`,
+		],
+		[
+			'text work on an event value, which a worker helps',
+			WordCount,
+			undefined,
+			fire('textarea', 'input'),
+			`The code at ${span('WordCount', 'let total', 'for (const line')} in the \`onInput\` handler reads only \`event.currentTarget.value\`, and can move to a \`module worker\` export that takes \`(value)\`. A worker helps here: text costs little to copy, so the work outweighs the copy.`,
+		],
+		[
+			'a loop over an event value',
+			SpaceCount,
+			undefined,
+			fire('textarea', 'input'),
+			`The code at ${span('SpaceCount', 'let total', 'for (const char')} in the \`onInput\` handler reads only \`event.currentTarget.value\`, and can move to a \`module worker\` export that takes \`(value)\`. A worker helps here: text costs little to copy, so the work outweighs the copy.`,
+		],
+		[
+			'a sort of object rows, which a worker does not help',
+			SortRows,
+			{ rows },
+			click,
+			`The code at ${span('SortRows', 'setSorted([')} in the \`onClick\` handler reads only \`props.rows\`, and could move to a \`module worker\` export that takes \`(rows)\`, but a worker would not help: copying object rows to a worker costs the page more than sorting them. Make the work cheaper or split it up.`,
+		],
+		[
+			'one pass over rows with a query, whose rows can stay in the worker',
+			SearchRows,
+			{ rows, query: 'a' },
+			click,
+			`The code at ${span('SearchRows', 'const ranked')} in the \`onClick\` handler reads only \`props.rows\` and \`props.query\`, and could move, with \`WEIGHT\` and \`score\`, to a \`module worker\` export that takes \`(rows, query)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Keep \`props.rows\` in the worker instead, in the module state of a block that is not \`pooled\`, so each call sends only \`props.query\`.`,
+		],
+		[
+			'an indexed walk over rows to their length less one',
+			Gaps,
+			{ rows },
+			click,
+			`The code at ${span('Gaps', 'let widest', 'widest = Math.max(')} in the \`onClick\` handler reads only \`props.rows\`, and could move to a \`module worker\` export that takes \`(rows)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Make the work cheaper or split it up.`,
+		],
+		[
+			'an indexed walk over rows to a number, whose rows can stay in the worker',
+			FirstRows,
+			{ rows, limit: 2 },
+			click,
+			`The code at ${span('FirstRows', 'let sum', 'for (let i')} in the \`onClick\` handler reads only \`props.limit\` and \`props.rows\`, and could move to a \`module worker\` export that takes \`(limit, rows)\`, but a worker would not help: copying object rows to a worker costs the page more than one pass over them. Keep \`props.rows\` in the worker instead, in the module state of a block that is not \`pooled\`, so each call sends only \`props.limit\`.`,
+		],
+		[
+			'bytes, which move with transfer()',
+			Brightness,
+			{ pixels: new Uint8ClampedArray(8) },
+			click,
+			`The code at ${span('Brightness', 'const copy', 'for (let i')} in the \`onClick\` handler reads only \`props.pixels\`, and can move to a \`module worker\` export that takes \`(pixels)\`. A worker helps here: pass the buffers with \`transfer()\` from \`octane/worker\` so they move instead of being copied.`,
+		],
+		[
+			'a loop nested in useMemo, which use() reads from a worker',
+			TreeTotals,
+			{ rows },
+			() => {},
+			`The \`useMemo\` callback at ${span('TreeTotals', 'useMemo(', '}, [props.rows])')} reads only \`props.rows\`, and can move to a \`module worker\` export that takes \`(rows)\`, read with \`use()\` in place of \`useMemo\`. A worker helps here: the work grows faster than its input, so it outweighs the copy.`,
+		],
+		[
+			'an effect computing from a number',
+			Simulation,
+			{ steps: 10 },
+			() => {},
+			`The code at ${span('Simulation', 'let x', 'for (let i')} in the \`useEffect\` callback reads only \`props.steps\`, and can move to a \`module worker\` export that takes \`(steps)\`. A worker helps here: its input is a number, so the work outweighs the copy.`,
+		],
+		// A handler that reads a ref, beside one that could move, and calls the
+		// warning cannot tell from a movable one, keep the generic advice: a
+		// handler sharing its element with another, or with a spread, and an
+		// effect beside another effect or a custom hook's.
+		['a handler reading layout', MeasureRows, { rows }, click, GENERIC],
+		['a handler beside a movable one', TagInput, undefined, fire('input', 'keydown'), GENERIC],
+		[
+			'a spread handler beside a movable one',
+			SpreadButton,
+			{ rows, extra: { onKeyDown: () => work(60) } },
+			fire('button', 'keydown'),
+			GENERIC,
+		],
+		['one of two effects', TwoEffects, { steps: 10 }, () => {}, GENERIC],
+		['an effect beside a custom hook', HookedSimulation, { steps: 10 }, () => {}, GENERIC],
+	] as const)('explains %s', (_, App, props, act, expected) => {
+		const mounted = mount(App as ComponentBody<unknown>, props);
+		try {
+			act(mounted);
+			flushEffects();
+		} finally {
+			mounted.unmount();
+		}
+		const advice = warnings().map((message) =>
+			message.slice(message.indexOf('50 ms. ') + 7, message.lastIndexOf(' This warns')),
+		);
+		if (dev) expect(advice).toEqual([expected]);
+		// A production compile carries no notes. Nor does it locate a handler, so
+		// one warning covers every `click` handler on a <button>.
+		else expect(advice.filter((text) => text !== GENERIC)).toEqual([]);
 	});
 });

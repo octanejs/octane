@@ -172,6 +172,35 @@ development metadata, such as a prebuilt package, has no location. The warning
 is silent when `NODE_ENV` is `test`, because a test environment's timings say
 nothing about a page's, and production builds contain none of this code.
 
+In a [Strong](/docs/strong-mode) module, the warning also says what to do. The
+compiler finds the largest stretch of the slow handler, effect or render that a
+`module worker` export could run. That stretch reads only values a structured
+clone copies: props, state, primitive event fields read up front, and module
+constants. It touches nothing that exists only on the page, such as the DOM,
+refs, setters or signals. It calls only functions that pass the same test, or
+a listed compute-heavy package. The warning names those lines and the export's
+parameters, and says whether moving them would help:
+
+```text
+Octane: The `input` handler on <textarea> at src/Editor.tsrx:31:2 in <Editor> took 90 ms.
+The page cannot respond to input during a task over 50 ms. The code at lines 34–35 in
+the `onInput` handler reads only `event.currentTarget.value`, and can move to a
+`module worker` export that takes `(value)`. A worker helps here: text costs little
+to copy, so the work outweighs the copy. This warns once per call site.
+```
+
+A worker pays for work that grows faster than its input, and for text and
+bytes, which cost little to send. Copying object rows to a worker costs the
+page more than one pass or a sort over them, so in that case the warning says a
+worker would not help. When a lookup nested in a loop makes the work quadratic,
+it suggests a `Set` or `Map` index. When a call reads a large collection and a
+small query, it suggests keeping the collection in the worker so each call
+sends only the query. The warning locates a handler by its element's line, and
+outside a profile build an effect by its component alone. So it explains a
+handler only when no other handler or spread shares that line, and an effect
+only when its component has one effect and no custom hooks. Production builds
+carry none of these notes.
+
 Profile builds also measure with `performance.now()` instead of the
 whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
 effect at its own line, and keep the times per call site. `timings()` returns

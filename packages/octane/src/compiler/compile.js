@@ -12171,7 +12171,7 @@ function instrumentProfileComponents(ast, ctx) {
  * Compile a .tsrx source string into JS targeting `octane`.
  * @param {string} source
  * @param {string} filename
- * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> } }} [options] —
+ * @param {{ hmr?: boolean | 'vite' | 'webpack', mode?: 'client' | 'server', dev?: boolean, strong?: boolean, profile?: boolean, profileFilename?: string, autoMemo?: boolean, inlineHookMemo?: boolean, dataCallbackHooks?: readonly string[], valdiWriterFacts?: import('./compile-valdi.js').ValdiWriterFacts, textTypeFacts?: { version: 1, filename: string, sourceVersion: string, projectVersion: string, stringChildRanges: readonly (readonly [number, number])[], primitiveTextChildRanges?: readonly (readonly [number, number])[] }, renderer?: { id: string, module: string, target: 'dom' | 'universal' | 'valdi', server?: string }, rendererBoundaries?: Readonly<Record<string, Readonly<Record<string, { ownerRenderer: string, childRenderer: string, prop: string, server?: string }>>>>, rendererRegistry?: Readonly<Record<string, { module: string, target: 'dom' | 'universal' | 'valdi', server?: string }>>, clientOnlyImports?: readonly unknown[], __hydratePrepared?: boolean, __hydrateBoundaryModule?: boolean, __nativeChangeDiagnostics?: readonly unknown[], __nativeChangeAnalysis?: { diagnostics: readonly unknown[], classifications: Map<number, string> }, __workerNotes?: readonly { line: number, column: number, notes: readonly (readonly [number, number, string])[] }[] | null }} [options] —
  *   `dev: true` emits client hydration source-location metadata (per-component
  *   `__s.locs`/`__s.locFile`) and, in server mode, source-located native-element
  *   scopes for invalid HTML nesting diagnostics. Both are strictly gated so
@@ -12859,6 +12859,7 @@ function compileAuthored(source, filename, options, bundlerMetadata, analyzed = 
 					// source offsets, which the copy-on-write transforms preserve.
 					__nativeChangeAnalysis: strongAnalysis.nativeChangeAnalysis,
 					__nativeChangeDiagnostics: strongAnalysis.nativeChangeAnalysis.diagnostics,
+					__workerNotes: strongAnalysis.workerNotes,
 				}
 			: options,
 		constantAst,
@@ -14933,6 +14934,27 @@ function compileInternal(
 		ctx.runtimeNeeded.add('__vtRelay');
 		vtHintNodes.push(inheritOriginLoc(b.stmt(b.call(rtAlias('__vtRelay'))), moduleOrigin));
 	}
+	// DEV: a Strong module's movability notes (#3479), registered before any
+	// component renders, keyed by each component's declaration site. Strong
+	// analysis computes them only for a development client.
+	const workerNoteNodes = [];
+	if (ctx.domRuntime) {
+		for (const { line, column, notes } of options?.__workerNotes ?? []) {
+			ctx.runtimeNeeded.add('registerWorkerNotes');
+			workerNoteNodes.push(
+				inheritOriginLoc(
+					b.stmt(
+						b.call(
+							rtAlias('registerWorkerNotes'),
+							devSrcLiteral(ctx, `${ctx.mapSourceName}:${line}:${column}`),
+							jsonValueToNode(notes),
+						),
+					),
+					moduleOrigin,
+				),
+			);
+		}
+	}
 	const signalBindingNodes = [];
 	if (
 		ctx.signalBindingsUsed &&
@@ -14986,6 +15008,7 @@ function compileInternal(
 		...nativeReadActivationNodes(ctx, moduleOrigin),
 		...signalBindingNodes,
 		...vtHintNodes,
+		...workerNoteNodes,
 		...delegateNodes,
 		...styleNodes,
 		...templateNodes,
