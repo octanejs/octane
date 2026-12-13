@@ -147,6 +147,9 @@ Returns a skill by name. Bundled skills (shipped with this package):
 - `migrate-to-strong`: moving a module or app to Strong mode, from
   `octane analyze --strong-preview` through the coverage baseline, with the
   React idiom replacements and the non-fixes to avoid.
+- `octane-doctor`: checking a change with `octane doctor --scope changed`
+  before finishing, fixing what it introduced from each finding's fix and docs
+  link, and keeping the score from dropping.
 - `react-divergences`: Octane's intentional differences from React.
 - `setup-ssr`: server rendering and hydration setup.
 
