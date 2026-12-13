@@ -143,7 +143,7 @@ const SETUP_DOCS_URL = 'https://octanejs.dev/docs/cli';
 /** Text output shows this many findings and points to `--json` for the rest. */
 export const TEXT_FINDING_LIMIT = 30;
 
-const SEVERITY_ORDER = { error: 0, warning: 1, advisory: 2, info: 3 };
+export const SEVERITY_ORDER = { error: 0, warning: 1, advisory: 2, info: 3 };
 
 /**
  * @typedef {Object} ReportFinding

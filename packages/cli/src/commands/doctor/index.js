@@ -95,11 +95,9 @@ export default defineCommand({
 			input.flags.scope === 'changed' && !setupOnly
 				? await resolveChanges(ctx, project.root)
 				: null;
-		const code = await checkCode(
-			ctx,
-			setupOnly,
-			changes !== null && 'gitRoot' in changes ? changes : null,
-		);
+		const available = changes !== null && 'gitRoot' in changes ? changes : null;
+		const current = setupOnly ? project : ctx.refreshProject();
+		const code = await checkCode(ctx, current, setupOnly, available);
 		const setup = setupFindings(findings);
 		/** @type {import('./report.js').ScopeReport} */
 		let scope = {
@@ -115,21 +113,17 @@ export default defineCommand({
 		let reported = code.findings;
 		if (changes !== null && 'unavailable' in changes) {
 			scope.notes.push(changes.unavailable);
-		} else if (changes !== null) {
-			const current = ctx.refreshProject();
+		} else if (available !== null) {
 			const known = new Set([...current.sourceFiles, ...current.tsrxFiles]);
 			const changed = new Set(
-				changes.files.filter((change) => known.has(change.absolute)).map((change) => change.file),
+				available.files.filter((change) => known.has(change.absolute)).map((change) => change.file),
 			);
 			scope = {
+				...scope,
 				mode: 'changed',
-				base: changes.base,
-				baseKind: changes.baseKind,
-				changedFiles: changes.files.map((change) => change.file),
-				before: null,
-				after: null,
-				difference: null,
-				notes: [],
+				base: available.base,
+				baseKind: available.baseKind,
+				changedFiles: available.files.map((change) => change.file),
 			};
 			if (changed.size === 0) {
 				reported = [];
@@ -169,12 +163,13 @@ export default defineCommand({
 
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {import('../../kernel/project.js').Project} project
  * @param {boolean} setupOnly
  * @param {import('./scope.js').Changes | null} changes
  * @returns {Promise<Omit<import('./report.js').CodeReport, 'findings'> & { findings: import('./code.js').CodeFinding[],
  *   base: import('./code.js').CodeFinding[], baseSources: Map<string, string> }>}
  */
-async function checkCode(ctx, setupOnly, changes) {
+async function checkCode(ctx, project, setupOnly, changes) {
 	if (setupOnly) {
 		return {
 			octaneVersion: null,
@@ -187,7 +182,6 @@ async function checkCode(ctx, setupOnly, changes) {
 			baseSources: new Map(),
 		};
 	}
-	const project = ctx.refreshProject();
 	const rules = await loadRules(project.root);
 	if (rules.source === 'none') {
 		return {
@@ -202,10 +196,11 @@ async function checkCode(ctx, setupOnly, changes) {
 		};
 	}
 	const spinner = ctx.ui.spinner('Checking code');
+	const byAbsolute = new Map(changes?.files.map((change) => [change.absolute, change]));
 	const scope = changes && {
-		files: new Set(changes.files.map((change) => change.absolute)),
+		files: new Set(byAbsolute.keys()),
 		baseSource: (/** @type {string} */ absolute) => {
-			const change = changes.files.find((entry) => entry.absolute === absolute);
+			const change = byAbsolute.get(absolute);
 			return change ? readAtBase(ctx, changes, change) : Promise.resolve(null);
 		},
 	};

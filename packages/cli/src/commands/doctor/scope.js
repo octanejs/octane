@@ -2,6 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { scoreFindings } from './score.js';
 import { isWholeProject } from './code.js';
+import { SEVERITY_ORDER } from './report.js';
 
 /**
  * @typedef {Object} Change
@@ -115,8 +116,6 @@ export async function readAtBase(ctx, changes, change) {
 	return git(ctx, changes.gitRoot, ['show', `${changes.base}:${change.before}`]);
 }
 
-const RANK = { info: 0, advisory: 1, warning: 2, error: 3 };
-
 /** @param {string} text */
 const linesOf = (text) => text.split('\n').map((line) => line.trim());
 
@@ -181,12 +180,12 @@ export function compareScope({ root, changed, current, base, baseSources, setup,
 	const baseKeys = fingerprints(base, baseLines);
 	/** @type {Map<string, number>} */
 	const baseSeverity = new Map();
-	for (const [finding, key] of baseKeys) baseSeverity.set(key, RANK[finding.severity]);
+	for (const [finding, key] of baseKeys) baseSeverity.set(key, SEVERITY_ORDER[finding.severity]);
 	const currentKeys = fingerprints(compiled, currentLines);
 
 	const introducedCompiled = compiled.filter((finding) => {
 		const before = baseSeverity.get(/** @type {string} */ (currentKeys.get(finding)));
-		return before === undefined || before < RANK[finding.severity];
+		return before === undefined || before > SEVERITY_ORDER[finding.severity];
 	});
 	const existing = (/** @type {import('./code.js').CodeFinding} */ finding) =>
 		baseLines(finding.file).includes(currentLines(finding.file)[finding.line - 1] ?? '');

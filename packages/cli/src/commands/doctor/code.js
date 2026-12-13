@@ -372,7 +372,6 @@ function classify(finding, rules, source) {
 	const parts = [...finding.suggestions];
 	if (parts.length === 0 && entry?.replacement) parts.push(entry.replacement);
 	if (finding.edits) {
-		// Analyze computes a non-Strong module's Strong edits only under --strong-preview.
 		const command =
 			source === 'strong-advisory'
 				? 'octane analyze --strong-preview --fix'
