@@ -479,14 +479,42 @@ export function renderPortalState(
 			renderPortalState(prev, parentBlock, target, rawBody, rawProps, host, env, key),
 		);
 	}
-	const norm = normalizePortalBody(rawBody, rawProps);
+	let body: ComponentBody;
+	let props: any;
+	let childType: unknown;
+	if (typeof rawBody === 'function') {
+		body = rawBody as ComponentBody;
+		props = rawProps;
+		childType = null;
+	} else {
+		// An unkeyed component element renders as the portal Block itself. A keyed
+		// one takes the generic path below, whose childSlot remounts it when its key
+		// changes, exactly as for a keyed host element.
+		// Each field read of a scoped JSX value resolves its record again.
+		const type =
+			rawBody != null && (rawBody as any).$$kind === ELEMENT_TAG
+				? (rawBody as any).type
+				: undefined;
+		if (typeof type === 'function' && (rawBody as any).key === null) {
+			body = type as ComponentBody;
+			props = (rawBody as any).props;
+		} else {
+			// Host element / array / primitive / keyed or non-function component element →
+			// render via childSlot inside the portal Block (genericPortalBody has stable
+			// identity, so the portal reconciles its content across re-renders rather than
+			// rebuilding).
+			body = genericPortalBody as unknown as ComponentBody;
+			props = rawBody;
+		}
+		childType = body;
+	}
 	return renderPortalStateImpl(
 		prev,
 		parentBlock,
 		target,
-		norm.body,
-		norm.props,
-		portalChildType(rawBody, norm.body),
+		body,
+		props,
+		childType,
 		rawBody,
 		host,
 		env,
@@ -575,7 +603,7 @@ function renderPortalStateCore(
 		const transaction = ROOT_RENDER_TRANSACTION;
 		const into =
 			transaction !== null && !transaction.aborted && !ROOT_RENDER_ROLLBACK
-				? queueFrontier(parentBlock, target, null)
+				? queueFrontier(parentBlock, target, null, true)
 				: target;
 		into.appendChild(start);
 		into.appendChild(end);
@@ -621,7 +649,17 @@ function renderPortalStateCore(
 				journalUndo(() => releasePortalTarget(created));
 			}
 		}
-		renderBlock(block);
+		if (into !== target) {
+			try {
+				renderBlock(block);
+			} catch (err) {
+				state.target = null;
+				unmountBlock(block, true);
+				throw err;
+			}
+		} else {
+			renderBlock(block);
+		}
 	} else {
 		if (state.host !== host) {
 			journalRootProperty(state, 'host', state.host);
@@ -688,7 +726,7 @@ function teardownRegisteredPortalState(state: PortalSlot): void {
 		!isCreatedInRootRender(transaction, state.block) &&
 		state.target !== null
 	) {
-		queueRootDeletion(() => teardownPortalState(state), state.start, state.end);
+		queueRootDeletion(state, state.start, state.end);
 		return;
 	}
 	if (state.block) {
@@ -716,45 +754,6 @@ function releaseRegisteredPortalTarget(state: PortalSlot): void {
 		}
 		state.target = null;
 	}
-}
-
-// A portal body may be a ComponentBody (the octane contract + the compiler fast
-// path), an inline component element `createPortal(<Comp .../>, …)` (lowered to an
-// ElementDescriptor at value position), or any other renderable (host/array/text).
-// Normalize to a ComponentBody + props the portal Block can render directly.
-function normalizePortalBody(rawBody: any, rawProps: any): { body: ComponentBody; props: any } {
-	if (typeof rawBody === 'function') {
-		return { body: rawBody as ComponentBody, props: rawProps };
-	}
-	// An unkeyed component element renders as the portal Block itself. A keyed
-	// one takes the generic path below, whose childSlot remounts it when its key
-	// changes, exactly as for a keyed host element.
-	// Each field read of a scoped JSX value resolves its record again.
-	const type = rawBody != null && rawBody.$$kind === ELEMENT_TAG ? rawBody.type : undefined;
-	if (typeof type === 'function' && rawBody.key === null) {
-		return {
-			body: type as ComponentBody,
-			props: rawBody.props,
-		};
-	}
-	// Host element / array / primitive / keyed or non-function component element →
-	// render via childSlot inside the portal Block (genericPortalBody has stable
-	// identity, so the portal reconciles its content across re-renders rather than
-	// rebuilding).
-	return {
-		body: genericPortalBody as unknown as ComponentBody,
-		props: rawBody,
-	};
-}
-
-// The child identity a portal keeps its body Block for, alongside its target and
-// its own key: the unwrapped component type, or genericPortalBody for any other
-// renderable (whose childSlot reconciles type and key changes itself). A change
-// rebuilds the portal, so `createPortal(<A/>, t)` → `createPortal(<B/>, t)`
-// remounts like React. A raw function body is an Octane render function whose
-// identity may change every render (an inline arrow), so it never rebuilds.
-function portalChildType(rawBody: unknown, body: ComponentBody): unknown {
-	return typeof rawBody === 'function' ? null : body;
 }
 
 function genericPortalBody(value: any, scope: Block): void {

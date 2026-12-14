@@ -173,7 +173,12 @@ import {
 	compactTemplateIr,
 	serializeTemplateIr,
 } from './template-ir.js';
-import { collectProvenContextBindings, isProvenContextUse } from './context-use.js';
+import {
+	collectProvenContextBindings,
+	isProvenContextUse,
+	provenContextBindingName,
+	provenProviderContextName,
+} from './context-use.js';
 import { assertNoLegacyContextProviders } from './context-provider.js';
 import { applyCssModuleConstants } from './css-module-constants.js';
 import { isCssRequest } from './css-module-imports.js';
@@ -13500,6 +13505,9 @@ function compileInternal(
 		ownedCssInjections: new Set(),
 		componentOwners: [],
 		currentComponentOwner: null,
+		blockedContextLite: null,
+		blockedContexts: null,
+		allProvenContexts: null,
 		signalBindingsUsed: ast._octaneSignalDeclarations === true,
 		signalBindingsEager: ast._octaneSignalDeclarations === true,
 		currentComponentLocals: null, // Set<string> while compiling a component body; null otherwise
@@ -14131,6 +14139,8 @@ function compileInternal(
 		// Block, which re-runs this body without an observable difference.
 		let eligible = info.voidOutput && !info.autoMemoImportedHook;
 		let liteHooks = false;
+		let liteContextOnly = false;
+		let liteContextBindings = null;
 		for (const n of free) {
 			if (
 				HOOK_NAMES.has(n) ||
@@ -14139,8 +14149,13 @@ function compileInternal(
 				n === 'memo' ||
 				n === 'createPortal'
 			) {
-				if (strongLiteHooks && STRONG_LITE_HOOKS.has(ctx.octaneImportLocals.get(n))) {
+				const imported = ctx.octaneImportLocals.get(n);
+				if (strongLiteHooks && STRONG_LITE_HOOKS.has(imported)) {
 					liteHooks = true;
+					continue;
+				}
+				if (!strongLiteHooks && (imported === 'use' || imported === 'useContext')) {
+					liteContextOnly = true;
 					continue;
 				}
 				eligible = false;
@@ -14184,21 +14199,27 @@ function compileInternal(
 				if (t === 'TryStatement' || t === 'JSXTryExpression') return true;
 				// `use` stays lite only as `use(Context)`: any other argument, or a
 				// call through `use` passed on as a value, may read a thenable.
-				if (liteHooks && t === 'Identifier' && ctx.octaneImportLocals.get(n.name) === 'use')
+				const allowLiteContext = liteHooks || liteContextOnly;
+				if (allowLiteContext && t === 'Identifier' && ctx.octaneImportLocals.get(n.name) === 'use')
 					return true;
 				if (t === 'CallExpression' && n.callee && n.callee.type === 'Identifier') {
 					const cname = n.callee.name;
-					if (liteHooks && ctx.octaneImportLocals.get(cname) === 'use')
-						return (
-							n.optional === true ||
-							n.arguments.length !== 1 ||
-							!isProvenContextUse(n.arguments[0], ctx.provenContextBindings)
-						);
+					const importedCallee = allowLiteContext ? ctx.octaneImportLocals.get(cname) : undefined;
+					if (importedCallee === 'use' || (liteContextOnly && importedCallee === 'useContext')) {
+						const ctxBinding =
+							n.optional === true || n.arguments.length !== 1
+								? null
+								: provenContextBindingName(n.arguments[0], ctx.provenContextBindings);
+						if (ctxBinding === null) return true;
+						if (liteContextOnly) (liteContextBindings ??= new Set()).add(ctxBinding);
+						return false;
+					}
 					if (
 						!locals.has(cname) &&
 						!ctx.componentInfo.has(cname) &&
 						!HOOK_NAMES.has(cname) &&
-						!(liteHooks && (cname === 'useContext' || cname === methodDepLocal)) &&
+						!(allowLiteContext && importedCallee === 'useContext') &&
+						!(liteHooks && cname === methodDepLocal) &&
 						!isConversionGlobalCall(n)
 					) {
 						return true;
@@ -14251,14 +14272,15 @@ function compileInternal(
 		}
 		info.eligible = eligible && !compNode._octaneBindingView;
 		info.liteHooks = info.eligible && liteHooks;
+		info.liteContextBindings =
+			info.eligible && liteContextOnly && liteContextBindings !== null ? liteContextBindings : null;
+		info.liteContextRead = info.liteContextBindings !== null;
 		// Whether a lite edge to this body can bring hook state into its caller's
 		// Block: settled across same-module callees below.
 		info.liteStateful =
 			info.liteHooks ||
 			(strongLiteHooks && info.eligible && [...free].some((name) => isStrongLiteImport(ctx, name)));
-		info.liteCallees = strongLiteHooks
-			? [...free].filter((name) => ctx.componentInfo.has(name))
-			: [];
+		info.liteCallees = info.eligible ? [...free].filter((name) => ctx.componentInfo.has(name)) : [];
 		// Single-ELEMENT-root output: the component's body renders exactly one plain
 		// DOM element (not a component tag, fragment, or control-flow). Such a
 		// component self-delimits via that element on CLIENT mount — its
@@ -14375,14 +14397,238 @@ function compileInternal(
 		info.autoMemoImportedComponents = [...state.importedComponents].sort();
 		info.autoMemoMayReadContext = state.mayReadContext;
 	}
-	for (let changed = strongLiteHooks; changed;) {
+	let hasLiteContextRead = false;
+	for (const info of ctx.componentInfo.values()) {
+		if (info.liteContextRead === true) {
+			hasLiteContextRead = true;
+			break;
+		}
+	}
+	for (let changed = strongLiteHooks || hasLiteContextRead; changed;) {
 		changed = false;
 		for (const info of ctx.componentInfo.values()) {
-			if (info.eligible !== true || info.liteStateful) continue;
-			if (info.liteCallees.some((name) => ctx.componentInfo.get(name).liteStateful)) {
+			if (info.eligible !== true) continue;
+			if (
+				strongLiteHooks &&
+				!info.liteStateful &&
+				info.liteCallees.some((name) => ctx.componentInfo.get(name).liteStateful)
+			) {
 				info.liteStateful = changed = true;
 			}
+			if (hasLiteContextRead) {
+				for (const calleeName of info.liteCallees) {
+					const calleeBindings = ctx.componentInfo.get(calleeName).liteContextBindings;
+					if (calleeBindings === null) continue;
+					if (info.liteContextBindings === null) info.liteContextBindings = new Set();
+					for (const b of calleeBindings) {
+						if (!info.liteContextBindings.has(b)) {
+							info.liteContextBindings.add(b);
+							info.liteContextRead = true;
+							changed = true;
+						}
+					}
+				}
+			}
 		}
+	}
+	if (hasLiteContextRead) {
+		const exportedLocals = ctx.exportedLocals ?? collectExportedLocals(ast.body);
+		const allContexts = new Set(ctx.provenContextBindings || []);
+		const externallyReachableContexts = new Set();
+		for (const c of allContexts) {
+			if (exportedLocals.has(c)) externallyReachableContexts.add(c);
+		}
+		// Any component wrapped in `memo(...)` or escaping as a value/descriptor can
+		// be placed behind a bailout boundary for any in-module context. Exported
+		// components only see bailout boundaries for contexts that can reach outside
+		// this module (exported/escaping contexts or providers wrapping dynamic children).
+		const exportedComponents = new Set();
+		const internalUnsafe = new Set();
+		for (const statement of ast.body) {
+			if (
+				(statement.type === 'ExportDefaultDeclaration' ||
+					statement.type === 'ExportNamedDeclaration') &&
+				statement.declaration?.type === 'FunctionDeclaration' &&
+				statement.declaration.id
+			) {
+				exportedComponents.add(statement.declaration.id.name);
+			}
+		}
+		for (const local of exportedLocals.keys()) {
+			if (ctx.componentInfo.has(local)) exportedComponents.add(local);
+		}
+		const memoBindings = getMemoTargetBindings(ctx);
+		if (memoBindings !== null) {
+			for (const name of memoBindings.inlineNodes.keys()) internalUnsafe.add(name);
+			for (const target of memoBindings.targets.values()) internalUnsafe.add(target);
+		}
+		const declIds = new Set();
+		const declNodes = new Map();
+		for (const [name, info] of ctx.componentInfo) {
+			if (info.node?.id) declIds.add(info.node.id);
+			if (info.node) declNodes.set(info.node, name);
+		}
+		for (const statement of ast.body) {
+			const decl =
+				statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+					? statement.declaration
+					: statement;
+			if (decl?.type === 'VariableDeclaration') {
+				for (const d of decl.declarations || []) {
+					if (d.id?.type === 'Identifier' && allContexts.has(d.id.name)) declIds.add(d.id);
+				}
+			}
+		}
+		const edges = [];
+		const seen = new WeakSet();
+		const scanEscapes = (n, inTemplate, caller, cleared, opaque) => {
+			if (!n || typeof n !== 'object') return;
+			if (Array.isArray(n)) {
+				for (const item of n) scanEscapes(item, inTemplate, caller, cleared, opaque);
+				return;
+			}
+			if (!n.type || seen.has(n)) return;
+			seen.add(n);
+			const t = n.type;
+			const compOwner = declNodes.get(n);
+			if (compOwner !== undefined) {
+				for (const k in n) {
+					if (AST_WALK_SKIP_KEYS.has(k)) continue;
+					scanEscapes(n[k], false, compOwner, null, false);
+				}
+				return;
+			}
+			if (t === 'CallExpression' && n.callee?.type === 'Identifier') {
+				const imported = ctx.octaneImportLocals.get(n.callee.name);
+				if (
+					(imported === 'use' || imported === 'useContext') &&
+					!n.optional &&
+					n.arguments.length === 1 &&
+					provenContextBindingName(n.arguments[0], allContexts) !== null
+				) {
+					return;
+				}
+			}
+			if (t === 'Identifier') {
+				if (ctx.componentInfo.has(n.name) && !declIds.has(n)) internalUnsafe.add(n.name);
+				if (allContexts.has(n.name) && !declIds.has(n)) externallyReachableContexts.add(n.name);
+				return;
+			}
+			if (t === 'JSXCodeBlock') {
+				if (n.body) scanEscapes(n.body, false, caller, null, true);
+				if (n.render) scanEscapes(n.render, true, caller, cleared, opaque);
+				return;
+			}
+			if (t === 'Element' || t === 'JSXElement') {
+				const tagId = n.openingElement?.name ?? n.id;
+				const isSimpleTag =
+					tagId && (tagId.type === 'Identifier' || tagId.type === 'JSXIdentifier');
+				const providerCtx = inTemplate ? provenProviderContextName(tagId, allContexts) : null;
+				if (isSimpleTag && ctx.componentInfo.has(tagId.name)) {
+					if (!inTemplate) internalUnsafe.add(tagId.name);
+					else edges.push([caller, tagId.name, cleared, opaque]);
+				} else if (providerCtx === null && tagId) {
+					scanEscapes(tagId, false, caller, null, true);
+				}
+				const attrs = n.openingElement?.attributes ?? n.attributes;
+				if (attrs) scanEscapes(attrs, false, caller, null, true);
+				if (n.children) {
+					let childCaller = caller;
+					let childCleared = cleared;
+					let childOpaque = opaque;
+					if (providerCtx !== null) {
+						childCleared = new Set(cleared || []);
+						childCleared.add(providerCtx);
+						// If a provider renders dynamic expression children (e.g. `{props.children}`),
+						// external components can be rendered inside this provider.
+						for (const ch of n.children) {
+							if (ch && ch.type === 'JSXExpressionContainer') {
+								externallyReachableContexts.add(providerCtx);
+								break;
+							}
+						}
+					} else if (
+						(isSimpleTag && (ctx.componentInfo.has(tagId.name) || /^[A-Z]/.test(tagId.name))) ||
+						(tagId && !isSimpleTag)
+					) {
+						childCaller = null;
+						childCleared = null;
+						childOpaque = true;
+					}
+					scanEscapes(n.children, inTemplate, childCaller, childCleared, childOpaque);
+				}
+				return;
+			}
+			if (t === 'JSXFragment' || t === 'Fragment') {
+				if (n.children) scanEscapes(n.children, inTemplate, caller, cleared, opaque);
+				return;
+			}
+			if (
+				inTemplate &&
+				(t === 'JSXIfExpression' ||
+					t === 'JSXSwitchExpression' ||
+					t === 'JSXSwitchCase' ||
+					t === 'JSXForOfExpression' ||
+					t === 'JSXTryExpression' ||
+					t === 'IfStatement' ||
+					t === 'SwitchStatement' ||
+					t === 'SwitchCase' ||
+					t === 'ForOfStatement' ||
+					t === 'TryStatement' ||
+					t === 'BlockStatement')
+			) {
+				for (const k in n) {
+					if (AST_WALK_SKIP_KEYS.has(k)) continue;
+					const childInTemplate =
+						k === 'consequent' ||
+						k === 'alternate' ||
+						k === 'cases' ||
+						k === 'body' ||
+						k === 'empty' ||
+						k === 'block' ||
+						k === 'pending' ||
+						k === 'handler' ||
+						k === 'catch';
+					scanEscapes(
+						n[k],
+						childInTemplate,
+						childInTemplate ? caller : null,
+						childInTemplate ? cleared : null,
+						childInTemplate ? opaque : true,
+					);
+				}
+				return;
+			}
+			for (const k in n) {
+				if (AST_WALK_SKIP_KEYS.has(k)) continue;
+				scanEscapes(n[k], false, null, null, true);
+			}
+		};
+		for (const statement of ast.body) scanEscapes(statement, false, null, null, false);
+		const blocked = new Map();
+		for (const name of ctx.componentInfo.keys()) {
+			if (internalUnsafe.has(name)) blocked.set(name, new Set(allContexts));
+			else if (exportedComponents.has(name))
+				blocked.set(name, new Set(externallyReachableContexts));
+			else blocked.set(name, new Set());
+		}
+		for (let changed = true; changed;) {
+			changed = false;
+			for (let i = 0; i < edges.length; i++) {
+				const [caller, callee, cleared, opaque] = edges[i];
+				const calleeBlocked = blocked.get(callee);
+				const source = opaque || caller === null ? allContexts : blocked.get(caller);
+				for (const c of source) {
+					if (cleared !== null && cleared.has(c)) continue;
+					if (!calleeBlocked.has(c)) {
+						calleeBlocked.add(c);
+						changed = true;
+					}
+				}
+			}
+		}
+		ctx.blockedContexts = blocked;
+		ctx.allProvenContexts = allContexts;
 	}
 	if (ctx.autoMemo) {
 		classifyStableHookfulChildCalls(ast.body, ctx);
@@ -19435,6 +19681,7 @@ function collectLiteComponentExports(body, ctx, stateful) {
 		if (
 			info?.eligible !== true ||
 			info.liteStateful !== stateful ||
+			info.liteContextRead === true ||
 			(info.autoMemoSafe && info.autoMemoMayReadContext) ||
 			ctx._universalRuntimeUnitsByBinding.has(local)
 		)
@@ -19552,6 +19799,7 @@ function compileComponent(node, ctx, options) {
 	const prevKnownChildStr = ctx.knownStringChildLocals;
 	const prevProfileComponentId = ctx.currentProfileComponentId;
 	const previousComponentOwner = ctx.currentComponentOwner;
+	const prevBlockedContextLite = ctx.blockedContextLite;
 	ctx.currentComponentLocals = collectComponentLocals(node);
 	ctx.currentAutoMemoCallsitesSafe = ctx.componentInfo.get(name)?.autoMemoCallsitesSafe !== false;
 	ctx.currentAutoMemoLocalHazards = ctx.componentInfo.get(name)?.autoMemoLocalHazards ?? null;
@@ -19560,6 +19808,7 @@ function compileComponent(node, ctx, options) {
 		? collectKnownStringLocals(node, isKnownStringChildExpression, true)
 		: ctx.knownStringLocals;
 	ctx.currentComponentOwner = owner;
+	ctx.blockedContextLite = ctx.blockedContexts?.get(name) ?? ctx.allProvenContexts;
 	if (ctx.profile) ctx.currentProfileComponentId = profileComponentId(ctx, name, node);
 	let fnNode;
 	try {
@@ -19585,6 +19834,7 @@ function compileComponent(node, ctx, options) {
 		ctx.knownStringChildLocals = prevKnownChildStr;
 		ctx.currentProfileComponentId = prevProfileComponentId;
 		ctx.currentComponentOwner = previousComponentOwner;
+		ctx.blockedContextLite = prevBlockedContextLite;
 	}
 	if (owner !== null) owner.styles = ctx.cssInjections.slice(firstStyle);
 
@@ -20519,7 +20769,10 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			? null
 			: eventCaptureLocals(node, statements, jsxNodes, prevEventCaptureLocals);
 	const prevBodyIsComponentScope = ctx.currentBodyIsComponentScope;
+	const prevBlockedContextLite = ctx.blockedContextLite;
 	ctx.currentBodyIsComponentScope = options?.autoCallback === true;
+	if (options?.autoCallback !== true && options?.preserveContextLite !== true)
+		ctx.blockedContextLite = ctx.allProvenContexts;
 	// M3 inherit-range: only a real `@{ … }` (JSXCodeBlock) component body spans
 	// its block's whole range — synthetic sub-bodies (@if/@for/@try arms,
 	// children render-fns) pass statement arrays and stay unflagged. planJsx
@@ -20596,6 +20849,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	ctx.currentEventInvariantLocals = prevEventInvariantLocals;
 	ctx.currentDirtyBindingStates = prevDirtyBindingStates;
 	ctx.currentBodyIsComponentScope = prevBodyIsComponentScope;
+	ctx.blockedContextLite = prevBlockedContextLite;
 	ctx.currentEventCaptureLocals = prevEventCaptureLocals;
 	ctx._inheritBody = prevInheritBody;
 	ctx._fnOrigin = prevFnOrigin;
@@ -37843,6 +38097,7 @@ function hoistBodyHelper(
 		// the original tuple into a nested arm. A union-only name can instead
 		// name an authored local shadow and must get a fresh environment.
 		inheritedEnvNames,
+		preserveContextLite: true,
 	};
 	if (envNames == null) {
 		inlinedSubs.push(compileFunctionBody(fake, ctx, helperName, parentNs, cssHash, helperOptions));
@@ -39289,16 +39544,37 @@ function makeCompCall(
 			// Phase 2 NOTE: children render-fns stay INLINE (envNames=null) — they are
 			// invoked through props (childrenAsBody / render-prop checks), not through
 			// a construct block, so there is no block.extra channel for captures.
-			const childrenHelperName = hoistBodyHelper(
-				ctx,
-				inlinedSubs,
-				'__children',
-				children,
-				[],
-				childrenParentNs,
-				cssHash,
-				null,
+			const prevBlockedContextLite = ctx.blockedContextLite;
+			const providerCtx = provenProviderContextName(
+				node.openingElement?.name ?? node.id,
+				ctx.provenContextBindings,
 			);
+			if (providerCtx !== null) {
+				if (prevBlockedContextLite !== null && prevBlockedContextLite.has(providerCtx)) {
+					const nextBlocked = new Set(prevBlockedContextLite);
+					nextBlocked.delete(providerCtx);
+					ctx.blockedContextLite = nextBlocked;
+				} else {
+					ctx.blockedContextLite = prevBlockedContextLite;
+				}
+			} else {
+				ctx.blockedContextLite = ctx.allProvenContexts;
+			}
+			let childrenHelperName;
+			try {
+				childrenHelperName = hoistBodyHelper(
+					ctx,
+					inlinedSubs,
+					'__children',
+					children,
+					[],
+					childrenParentNs,
+					cssHash,
+					null,
+				);
+			} finally {
+				ctx.blockedContextLite = prevBlockedContextLite;
+			}
 			// Tag the children-block render fn so a consumer can tell it from a render-prop
 			// function child (`<C>{(x) => …}</C>`, passed RAW above) — both are `typeof === 'function'`,
 			// so React-ecosystem `typeof children === 'function'` checks need `isChildrenBlock` to
@@ -39463,8 +39739,16 @@ function makeCompCall(
 			// selecting Lite could add a new runtime helper to the app's bundle.
 			voidComponent = !ctx.hmr && (calleeInfo.voidOutput === true || !!staticFragmentRenderer);
 			if (keyExpr == null) {
-				if (calleeInfo.eligible) liteEligible = callSiteOk;
-				else if (calleeInfo.singleRoot) singleRoot = callSiteOk;
+				if (
+					calleeInfo.eligible &&
+					(calleeInfo.liteContextBindings == null ||
+						ctx.blockedContextLite === null ||
+						![...calleeInfo.liteContextBindings].some((b) => ctx.blockedContextLite.has(b)))
+				) {
+					liteEligible = callSiteOk;
+				} else if (calleeInfo.singleRoot) {
+					singleRoot = callSiteOk;
+				}
 			}
 		} else if (
 			keyExpr == null &&

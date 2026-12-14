@@ -272,7 +272,11 @@ export function slotFrontier(
 	before: Node | null,
 ): DocumentFragment {
 	const next = slotNext(slot);
-	if (next.frag === null) openFrontier(next, owner, parent, before);
+	if (next.frag === null) {
+		const pf = ROOT_RENDER_TRANSACTION!.portalFrontiers;
+		if (pf !== null) pf.delete(parent);
+		openFrontier(next, owner, parent, before);
+	}
 	return next.frag!;
 }
 
@@ -285,8 +289,22 @@ export function queueFrontier(
 	owner: Block | null,
 	parent: Node,
 	before: Node | null,
+	coalesce = false,
 ): DocumentFragment {
 	const tx = ROOT_RENDER_TRANSACTION!;
+	const canCoalesce =
+		coalesce &&
+		!TRANSITION_JOURNAL &&
+		!tx.hasDeletions &&
+		tx.retired === null &&
+		tx.hydrating !== true;
+	let map = tx.portalFrontiers;
+	if (canCoalesce) {
+		let existing: SlotNext | undefined;
+		if (map !== null && (existing = map.get(parent)) !== undefined) return existing.frag!;
+	} else if (map !== null) {
+		map.delete(parent);
+	}
 	const next: SlotNext = {
 		tx,
 		out: [],
@@ -300,7 +318,12 @@ export function queueFrontier(
 		bound: null,
 	};
 	tx.ops.push(applySlotNext, { next });
-	return openFrontier(next, owner, parent, before);
+	const frag = openFrontier(next, canCoalesce ? null : owner, parent, canCoalesce ? null : before);
+	if (canCoalesce) {
+		if (map === null) tx.portalFrontiers = map = new Map();
+		map.set(parent, next);
+	}
+	return frag;
 }
 
 /** A detached arm root's members: none, and nothing adds any (it has no fragment). */
@@ -382,6 +405,9 @@ export function queueSlotDeletion(
 	first: Node | null,
 	last: Node | null,
 ): void {
+	const tx = ROOT_RENDER_TRANSACTION!;
+	tx.hasDeletions = true;
+	tx.portalFrontiers = null;
 	retireRootBlock(owner.block);
 	slotNext(slot).out.push(owner, first, last);
 }
@@ -404,7 +430,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	applyOutgoing(out, parent);
 	const members = next.members;
 	// A deletion cleanup can unmount the slot's owner before its content lands.
-	if (members === null || next.owner!.disposed) return;
+	if (members === null || (next.owner !== null && next.owner.disposed)) return;
 	const frag = next.frag;
 	// A branch arm's detached root lands alone, with no members to rehome.
 	if (frag !== null || next.root !== null) parent.insertBefore(frag ?? next.root!, before);
@@ -437,7 +463,7 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	(frag as any).$$next = undefined;
 	// Nothing names a committed frontier any more (assertRehomed).
 	if (
-		SPARE_FRONTIERS.length < 64 &&
+		SPARE_FRONTIERS.length < 256 &&
 		getFirstChild(frag) === null &&
 		frag.ownerDocument === document
 	)
@@ -572,8 +598,14 @@ export function placeHydratedText([parent, node, before, replaces]: [
 
 /** Queue outgoing content no slot record owns: one `out` entry of its own. */
 export function queueRootDeletion(owner: unknown, first: Node | null, last: Node | null): void {
-	ROOT_RENDER_TRANSACTION!.ops.push(applyOutgoing, [owner, first, last]);
+	const tx = ROOT_RENDER_TRANSACTION!;
+	tx.hasDeletions = true;
+	tx.portalFrontiers = null;
+	tx.ops.push(applyOutgoing, [owner, first, last]);
 }
+
+/** Re-entrant scratch stack for applyOutgoing's range snapshots (zero per-call array allocs). */
+const OUTGOING_NODES: Node[] = [];
 
 /**
  * Delete outgoing content at commit, in React's commitDeletionEffects order.
@@ -610,18 +642,23 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 			if (first!.parentNode === host) host.removeChild(first!);
 			continue;
 		}
-		const nodes: Node[] = [];
+		const base = OUTGOING_NODES.length;
 		if (host !== null) {
 			for (let node: Node | null = first; node !== null; node = getNextSibling(node)) {
-				nodes.push(node);
+				OUTGOING_NODES.push(node);
 				if (node === last) break;
 			}
 		}
-		for (let j = 0; j < nodes.length; j++) retireEventHostTree(nodes[j]);
-		if (kind !== null) releaseOutgoing(kind);
-		for (let j = 0; j < nodes.length; j++) {
-			const node = nodes[j];
-			if (node.parentNode === host) host!.removeChild(node);
+		const end = OUTGOING_NODES.length;
+		try {
+			for (let j = base; j < end; j++) retireEventHostTree(OUTGOING_NODES[j]!);
+			if (kind !== null) releaseOutgoing(kind);
+			for (let j = base; j < end; j++) {
+				const node = OUTGOING_NODES[j]!;
+				if (node.parentNode === host) host!.removeChild(node);
+			}
+		} finally {
+			OUTGOING_NODES.length = base;
 		}
 	}
 }
@@ -629,7 +666,7 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 /** Run an outgoing owner's deletion cleanups: a Block's, a lite arm's, a slot's, or a callback. */
 function releaseOutgoing(owner: any): void {
 	if (typeof owner === 'function') owner();
-	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false);
+	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false, false);
 	else if (owner.block === owner) unmountBlock(owner, false);
 	else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
 }
@@ -644,6 +681,7 @@ export function dropRootOps(
 	from: number,
 	retired: number,
 ): void {
+	transaction.portalFrontiers = null;
 	const ops = transaction.ops;
 	for (let i = from; i < ops.length; i += 2) {
 		const target = ops[i + 1];
@@ -745,6 +783,7 @@ export function listNext(state: ForSlot, parentBlock: Block, at: number): SlotNe
 	// is it parentless, so an ordinary list update makes no extra call.
 	const parent = state.end.parentNode ?? markerParent(state.end)!;
 	if ((HOST_BODY && state.adopt !== null) || !usesFrontier(parentBlock, parent)) return null;
+	if (tx.portalFrontiers !== null) tx.portalFrontiers.delete(parent);
 	const owner = !parentBlock.block
 		? (parentBlock as unknown as LiteBlockImpl).ownerBlock
 		: parentBlock;

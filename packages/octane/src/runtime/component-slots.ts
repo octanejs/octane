@@ -176,8 +176,12 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
  * component bindings — e.g. `@octanejs/motion`'s `MotionConfig` and variant
  * propagation.)
  */
+/** Latched when provideContext ever writes onto a non-Block (lite) Scope. */
+export let SCOPE_CTX_VALUES_USED = false;
+
 export function provideContext<T>(scope: Scope, context: Context<T>, value: T): void {
 	if (!CONTEXT_USED) markContextUsed();
+	if (scope !== scope.block && !SCOPE_CTX_VALUES_USED) SCOPE_CTX_VALUES_USED = true;
 	if (scope.$$ctxValues === null) scope.$$ctxValues = new Map();
 	const values = scope.$$ctxValues;
 	const had = values.has(context);

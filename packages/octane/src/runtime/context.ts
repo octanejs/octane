@@ -53,6 +53,7 @@ import { findSuspenseHiddenTry, findHiddenActivity, findTryHandler } from './sus
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import {
 	provideContext,
+	SCOPE_CTX_VALUES_USED,
 	CHILDREN_BODY,
 	isChildrenBlock,
 	childrenAsBody,
@@ -987,21 +988,29 @@ function readContextFrom<T>(reader: Scope | null, block: Block | null, context: 
 		}
 	}
 
-	let scope: Scope | null = reader;
-	while (scope !== null) {
-		const values = scope.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, scope);
-			return values.get(context) as T;
+	if (SCOPE_CTX_VALUES_USED && reader !== block) {
+		let scope: Scope | null = reader;
+		while (scope !== null && scope !== block) {
+			const values = scope.$$ctxValues;
+			if (values !== null) {
+				const v = values.get(context);
+				if (v !== undefined || values.has(context)) {
+					cacheContextOwner(reader, context, scope);
+					return v as T;
+				}
+			}
+			scope = scope.parent;
 		}
-		scope = scope.parent;
 	}
-	let current = block?.parentBlock ?? null;
+	let current: Block | null = block;
 	while (current !== null) {
 		const values = current.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, current);
-			return values.get(context) as T;
+		if (values !== null) {
+			const v = values.get(context);
+			if (v !== undefined || values.has(context)) {
+				cacheContextOwner(reader, context, current);
+				return v as T;
+			}
 		}
 		current = current.parentBlock;
 	}
