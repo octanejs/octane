@@ -141,7 +141,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'SignalSerializationError',
 		'SignalWriteError',
 	],
-	'./signals/client': ['useSignal$'],
+	'./signals/client': ['createStore', 'useSignal$'],
 	'./signals/core': [
 		'createKeylessScope',
 		'createFamily',
@@ -166,7 +166,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'setSignalDeclarationInvocation',
 		'isThenable',
 	],
-	'./signals/server': ['useSignal$'],
+	'./signals/server': ['createStore', 'useSignal$'],
 	'./signals/universal': ['useSignal$'],
 	'./signals/react': ['SignalScopeProvider', 'useSignalScope', 'useSignalValue'],
 	'./react/server': ['OctaneCompat', 'OctaneCompatInline'],

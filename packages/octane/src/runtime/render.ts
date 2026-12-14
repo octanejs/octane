@@ -144,6 +144,7 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	CATCH_ARM_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
+	STORE_HYDRATION_USED,
 	WARM_EVER,
 	BRANCH_SLOTS_USED,
 	enableBranchSlots,
@@ -297,6 +298,7 @@ import {
 	DETACHED_ROOT,
 	newDetachedRoot,
 	listRoots,
+	atCommit,
 	journalObjectOnce,
 	journalForSlot,
 	rollbackTransitionJournal,
@@ -2307,10 +2309,30 @@ export function renderInitialSuspenseHydration(
 	if (initial.waits !== undefined) {
 		queryCapture ??= initial.queryCapture;
 		if (queryCapture !== undefined) initial.queryCapture = queryCapture;
-		const taken = waitForStreamedArm(state, initial);
-		if (taken === null) return;
-		initial = taken;
+		try {
+			const taken = waitForStreamedArm(state, initial);
+			if (taken !== null) hydrateResolvedArm(state, taken, queryCapture);
+		} finally {
+			// Observe live readers from the shell onward. A newly revealed arm
+			// takes its own holds before the previous stream wait is released.
+			if (STORE_HYDRATION_USED) {
+				atCommit(() => {
+					if (initialSuspenseHydrations?.get(state) === initial)
+						initial.releaseStores ??= initial.reader!.watchStoreStream();
+					else initial.releaseStores?.();
+				}, undefined);
+			}
+		}
+		return;
 	}
+	hydrateResolvedArm(state, initial, queryCapture);
+}
+
+function hydrateResolvedArm(
+	state: TrySlot,
+	initial: InitialSuspenseHydration,
+	queryCapture: InitialHydrationQueryCapture | undefined,
+): void {
 	state.idState.next = initial.idStart;
 	const firstAttempt = state.branch === -1;
 	const block = TRY_OPS!.createBody(state, initial.start, initial.end);
@@ -2433,6 +2455,14 @@ export function renderInitialSuspenseHydration(
 		return;
 	}
 	if (suspended !== null) {
+		// Register only after the surrounding attempt accepts this server arm.
+		// An enclosing suspension can still discard the entire attempt.
+		if (STORE_HYDRATION_USED && !initial.releaseStores) {
+			atCommit(() => {
+				if (initialSuspenseHydrations?.get(state) === initial)
+					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
+			}, undefined);
+		}
 		state.pendingThenable = suspended;
 		resumeOnSettle(suspended, () => {
 			if (

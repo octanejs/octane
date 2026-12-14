@@ -542,6 +542,13 @@ export interface TransitionActionBatch {
 }
 
 export interface RootRenderOwner {
+	/** Only a root adopting stores can have readers waiting for their server HTML. */
+	storeHydration?: {
+		ids: WeakMap<object, number>;
+		bound: Set<number>;
+		pending: Map<number, { count: number; readers: Set<Block> }>;
+		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
+	};
 	current: Block | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
