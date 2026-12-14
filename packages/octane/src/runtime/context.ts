@@ -7,7 +7,7 @@
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './transitions.js';
 import { hydrating } from '../hydration-flag.js';
-import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
+import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -53,7 +53,6 @@ import { findSuspenseHiddenTry, findHiddenActivity, findTryHandler } from './sus
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import {
 	provideContext,
-	SCOPE_CTX_VALUES_USED,
 	CHILDREN_BODY,
 	isChildrenBlock,
 	childrenAsBody,
