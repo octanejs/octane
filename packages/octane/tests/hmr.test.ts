@@ -3,7 +3,7 @@ import { renderToString } from 'octane/server';
 import { useState, flushSync, hydrateRoot, type ComponentBody } from '../src/index.js';
 import { bagOf, clone, hmr, HMR, template, type Scope } from '../src/internal/client.js';
 import { setRenderText } from '../src/runtime.js';
-import { mount } from './_helpers';
+import { flushEffects, mount } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture';
 
 /**
@@ -42,7 +42,7 @@ interface TestHotContext {
 	invalidate(): void;
 }
 
-type HmrTestOptions = { hmr?: 'vite' | 'webpack'; hot?: TestHotContext };
+type HmrTestOptions = { hmr?: 'vite' | 'webpack'; hot?: TestHotContext; dev?: boolean };
 
 async function compileHmrComponent(
 	source: string,
@@ -67,7 +67,7 @@ async function compileHmrModule(
 		import('../src/index.js'),
 		import('octane/internal/client'),
 	]);
-	const code = compile(source, filename, { hmr: options.hmr ?? 'webpack' }).code;
+	const code = compile(source, filename, { hmr: options.hmr ?? 'webpack', dev: options.dev }).code;
 	// Export clauses name the module binding behind a renamed export, including
 	// an anonymous default export, which has no authored binding.
 	const locals = new Map<string, string>();
@@ -1123,6 +1123,60 @@ describe('hmr — runtime wrapper', () => {
 		expect(r.find('p').textContent).toBe('memo after');
 		expect(log.splice(0)).toEqual(['cleanup before', 'mount after']);
 		r.unmount();
+	});
+
+	// #3479: a Strong module's development build registers each component's
+	// long-task advice as it evaluates, so the edited module's registrations
+	// replace the earlier version's, including for a component left with none.
+	it('replaces the long-task advice an earlier Strong module version registered', async () => {
+		let clock = 0;
+		const modules = {
+			'./clock': {
+				record() {},
+				work(ms: number) {
+					clock += ms;
+				},
+			},
+		};
+		const source = (effects: string) => `'use strong';
+import { useEffect } from 'octane';
+import { record, work } from './clock';
+export function App(props: { steps: number }) @{
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});${effects}
+	<p>{String(props.steps)}</p>
+}`;
+		const options = { hmr: 'vite', dev: true } as const;
+		const load = (effects: string) =>
+			compileHmrComponent(source(effects), 'App', '/src/Notes.tsrx', modules, options);
+		const nodeEnv = process.env.NODE_ENV;
+		process.env.NODE_ENV = 'development';
+		vi.spyOn(Date, 'now').mockImplementation(() => clock);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			// One effect: the advice names its loop.
+			const initial = await load('');
+			const r = mount(initial, { steps: 10 });
+			flushEffects();
+			// A second, slow effect: the warning cannot tell which effect ran.
+			const updated = await load('\n\tuseEffect(() => work(80));');
+			flushSync(() => {
+				expect((initial as any)[HMR].update(updated)).toBe(true);
+			});
+			flushEffects();
+			r.unmount();
+			expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+				expect.stringContaining(
+					'took 80 ms. The page cannot respond to input during a task over 50 ms. Make the work cheaper, split it up, or move it into a `module worker` block.',
+				),
+			]);
+		} finally {
+			process.env.NODE_ENV = nodeEnv;
+			vi.restoreAllMocks();
+		}
 	});
 
 	it('publishes an edited signal declaration closure during refresh', async () => {

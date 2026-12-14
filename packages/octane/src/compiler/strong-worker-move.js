@@ -62,7 +62,7 @@ const EVENT_TYPES = new Map([
  * @returns {{ message: string, edits?: { start: number, end: number, text: string }[] } | null}
  */
 export function moveToWorker({ ast, source, analysis, callNames, offset, name }) {
-	const worker = analyzeStrongWorker({ ast, analysis, callNames });
+	const worker = analyzeStrongWorker({ ast, analysis, callNames, searchBudget: Infinity });
 	let found = null;
 	let span = Infinity;
 	let tied = [];

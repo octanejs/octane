@@ -47,6 +47,14 @@ const SKIP_KEYS = new Set([
 	'typeArguments',
 ]);
 const EFFECT_HOOKS = new Set(['useEffect', 'useLayoutEffect', 'useInsertionEffect']);
+// Built-in hooks that run a callback the component passes in their own
+// effect, which the runtime times as one of the component's effects.
+const CALLBACK_EFFECT_HOOKS = new Set([
+	'useImperativeHandle',
+	'useLayoutSnapshot',
+	'useSyncExternalStore',
+	'useTrackedLayoutSnapshot',
+]);
 // Hooks whose whole result is render data, and those whose first tuple member is.
 const VALUE_HOOKS = new Set(['useMemo', 'useDeferredValue', 'useId', 'useSyncExternalStore']);
 const TUPLE_VALUE_HOOKS = new Set([
@@ -285,6 +293,9 @@ const HEAVY_PACKAGES = [
 // A region gives up past this many visited nodes, counting helper bodies at
 // each call.
 const BUDGET = 20000;
+// One site's search for its best region gives up past this many visited
+// nodes, summed over the windows of a run it scans.
+const SEARCH_BUDGET = 10 * BUDGET;
 
 export function unwrap(node) {
 	while (node && TRANSPARENT.has(node.type)) node = node.expression;
@@ -382,8 +393,9 @@ export function analyzeStrongWorkerNotes(config) {
 				note(site);
 			else if (site.kind === EFFECT && hooks === 1) note(site);
 		}
-		if (notes.length > 0)
-			result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
+		// Every component, with notes or not: under HMR the next version of the
+		// module replaces what an earlier one registered.
+		result.push({ line: component.loc.start.line, column: component.loc.start.column, notes });
 	}
 	return result;
 }
@@ -396,8 +408,21 @@ export function analyzeStrongWorkerNotes(config) {
  * @param {object} config.ast The authored module.
  * @param {object} config.analysis Shared lexical analysis from analyzeStrongHookBindings.
  * @param {Map<object, string>} config.callNames Canonical Octane names for authored calls.
+ * @param {number} [config.searchBudget] The nodes one site's window search may visit before it
+ *   narrows to windows of up to three statements. The search skips the windows that cannot
+ *   move or have no work, so it reaches the budget only in a run whose windows mostly pass
+ *   that test and still fail the scan. The development notes keep the default; the move action
+ *   passes Infinity, since one explicit request can search every window.
+ * @param {boolean} [config.checkWindows] Test hook: scan every window the search skips, and
+ *   throw if one could move and has work.
  */
-export function analyzeStrongWorker({ ast, analysis, callNames }) {
+export function analyzeStrongWorker({
+	ast,
+	analysis,
+	callNames,
+	searchBudget = SEARCH_BUDGET,
+	checkWindows = false,
+}) {
 	const { nodeScopes, functions } = analysis;
 	// How each binding was declared: `param`, `var`, `function`, `import` or `loop`.
 	const declarations = new Map();
@@ -482,6 +507,8 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 	let ranges = [];
 	const activeHelpers = new Map();
 	const classified = new Map();
+	// The bindings classified since the window filter began, so it can drop them.
+	let classifiedSince = null;
 
 	function isLocal(binding) {
 		const info = declarations.get(binding);
@@ -510,6 +537,7 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		}
 		if (classified.has(binding)) return classified.get(binding);
 		classified.set(binding, null);
+		classifiedSince?.push(binding);
 		const result = classifyDeclaration(binding, info);
 		classified.set(binding, result);
 		return result;
@@ -1272,6 +1300,11 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		);
 	}
 
+	// The nodes the current site's window search may still visit, and the nodes
+	// the last scanned region visited.
+	let searchLeft = searchBudget;
+	let scanned = 0;
+
 	// Scan a candidate region, a run of statements or one expression, with the
 	// declarations from `start` on local to it.
 	function scanRegion(nodes, wholeBody, start = nodes[0].start) {
@@ -1280,7 +1313,523 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		const ok = nodes.every(scan) && (wholeBody || !facts.returns);
 		const result = facts;
 		facts = null;
+		scanned = BUDGET - result.budget;
 		return ok ? result : null;
+	}
+
+	// Whether a function's code, or any function it can reach, may have work:
+	// a loop, an iterator, a sort, JSON, a typed array or a heavy package, or a
+	// call cycle that makes a call recursive.
+	const reaches = new Map();
+	function functionFacts(fnNode) {
+		let facts = reaches.get(fnNode);
+		if (facts === undefined) {
+			const into = { work: false, bindings: new Set() };
+			for (const param of fnNode.params) syntaxPattern(param, into);
+			syntax(fnNode.body, into);
+			facts = { work: into.work, bindings: into.bindings, calls: new Set() };
+			for (const binding of into.bindings) {
+				const callee = declaredFunction(binding);
+				if (callee !== null) facts.calls.add(callee);
+			}
+			reaches.set(fnNode, facts);
+		}
+		return facts;
+	}
+
+	const mayWork = new Map();
+	function functionMayWork(fnNode) {
+		const known = mayWork.get(fnNode);
+		if (known !== undefined) return known;
+		// Depth-first over the functions reachable from this one: any work in
+		// one of them, or a cycle among them, may make a scan find work. Every
+		// function on the path to such a find reaches it too, and a function
+		// whose calls were all visited without a find reaches nothing.
+		const state = new Map([[fnNode, 1]]);
+		const frames = [{ calls: [...functionFacts(fnNode).calls], next: 0, fn: fnNode }];
+		let answer = functionFacts(fnNode).work;
+		while (!answer && frames.length > 0) {
+			const frame = frames.at(-1);
+			if (frame.next === frame.calls.length) {
+				// Everything it reaches was visited and found nothing.
+				state.set(frame.fn, 2);
+				mayWork.set(frame.fn, false);
+				frames.pop();
+				continue;
+			}
+			const next = frame.calls[frame.next++];
+			const seen = state.get(next);
+			const cached = mayWork.get(next);
+			if (seen === 1 || cached === true) answer = true;
+			else if (seen === undefined && cached === undefined) {
+				const facts = functionFacts(next);
+				state.set(next, 1);
+				frames.push({ calls: [...facts.calls], next: 0, fn: next });
+				answer = facts.work;
+			}
+		}
+		if (answer) for (const frame of frames) mayWork.set(frame.fn, true);
+		return answer;
+	}
+
+	// The bindings whose declaration a classification of `binding` can read: the
+	// function a function binding names, or the initializer of the rest.
+	const edgeCache = new Map();
+	function bindingEdges(binding) {
+		let edges = edgeCache.get(binding);
+		if (edges === undefined) {
+			const info = declarations.get(binding);
+			const callee = declaredFunction(binding);
+			if (callee !== null) edges = functionFacts(callee).bindings;
+			else {
+				const into = { work: false, bindings: new Set() };
+				if (info?.kind === 'var' && info.init != null) syntax(info.init, into);
+				else if (info?.kind === 'loop' && info.loop) syntax(info.loop.right, into);
+				edges = into.bindings;
+			}
+			edgeCache.set(binding, edges);
+		}
+		return edges;
+	}
+
+	// Whether `roots`, or any binding they lead to, is part of a cycle that holds
+	// a binding that is not a function. Classifying such a binding scans its
+	// initializer, which reaches the binding again, so the answer is cached
+	// from inside the cycle, and what a later scan finds depends on which
+	// scan came first. What the graph reaches from a binding does not change,
+	// so each binding's answer is kept.
+	const leadsToCycle = new Set();
+	const leadsToNone = new Set();
+	function hasVariableCycle(roots) {
+		const order = new Map();
+		const low = new Map();
+		const open = new Set();
+		const stack = [];
+		const frames = [];
+		const visit = (binding) => {
+			order.set(binding, order.size);
+			low.set(binding, order.get(binding));
+			stack.push(binding);
+			open.add(binding);
+			frames.push({ binding, edges: [...bindingEdges(binding)], next: 0 });
+		};
+		const finish = (cyclic) => {
+			if (cyclic) for (const { binding } of frames) leadsToCycle.add(binding);
+			return cyclic;
+		};
+		for (const root of roots) {
+			if (leadsToCycle.has(root)) return finish(true);
+			if (order.has(root) || leadsToNone.has(root)) continue;
+			visit(root);
+			while (frames.length > 0) {
+				const frame = frames.at(-1);
+				const { binding } = frame;
+				if (frame.next < frame.edges.length) {
+					const next = frame.edges[frame.next++];
+					if (leadsToCycle.has(next)) return finish(true);
+					if (leadsToNone.has(next)) continue;
+					if (!order.has(next)) visit(next);
+					else if (open.has(next)) low.set(binding, Math.min(low.get(binding), order.get(next)));
+					continue;
+				}
+				frames.pop();
+				if (frames.length > 0) {
+					const parent = frames.at(-1).binding;
+					low.set(parent, Math.min(low.get(parent), low.get(binding)));
+				}
+				if (low.get(binding) !== order.get(binding)) continue;
+				const group = [];
+				let member;
+				do {
+					member = stack.pop();
+					open.delete(member);
+					group.push(member);
+				} while (member !== binding);
+				if (
+					(group.length > 1 || bindingEdges(binding).has(binding)) &&
+					group.some((item) => declaredFunction(item) === null)
+				) {
+					for (const item of group) leadsToCycle.add(item);
+					return finish(true);
+				}
+				// Everything this group reaches was completed without a cycle.
+				for (const item of group) leadsToNone.add(item);
+			}
+		}
+		return finish(false);
+	}
+
+	// Everything in `node`, all of it, that could give a scan work: it sets
+	// `into.work` for work in the code itself and collects each binding the
+	// code refers to. It may find work a scan never reaches, never the reverse.
+	function syntax(node, into) {
+		if (node == null) return;
+		if (node.type.startsWith('TS') && !TRANSPARENT.has(node.type)) return;
+		switch (node.type) {
+			case 'Identifier': {
+				const binding = bindingOf(node);
+				if (!binding) return;
+				const info = declarations.get(binding);
+				if (info?.kind === 'import' && info.source && heavyPackage(info.source) !== null)
+					into.work = true;
+				if (info !== undefined) into.bindings.add(binding);
+				return;
+			}
+			case 'ForStatement':
+			case 'ForOfStatement':
+			case 'ForInStatement':
+			case 'WhileStatement':
+			case 'DoWhileStatement':
+				into.work = true;
+				break;
+			case 'CallExpression':
+			case 'NewExpression': {
+				const callee = unwrap(node.callee);
+				if (callee?.type === 'MemberExpression') {
+					const name = memberName(callee);
+					const object = unwrap(callee.object);
+					if (
+						ITERATORS.has(name) ||
+						NATIVE_SCANS.has(name) ||
+						name === 'sort' ||
+						name === 'toSorted' ||
+						(object?.type === 'Identifier' && object.name === 'JSON')
+					)
+						into.work = true;
+				} else if (
+					node.type === 'NewExpression' &&
+					callee?.type === 'Identifier' &&
+					BYTE_TYPES.test(callee.name)
+				)
+					into.work = true;
+				break;
+			}
+			case 'VariableDeclarator':
+				syntaxPattern(node.id, into);
+				syntax(node.init, into);
+				return;
+			case 'FunctionDeclaration':
+			case 'FunctionExpression':
+			case 'ArrowFunctionExpression': {
+				// A function's facts are worked out once, whatever it is nested in.
+				const inner = functionFacts(node);
+				if (inner.work) into.work = true;
+				for (const binding of inner.bindings) into.bindings.add(binding);
+				return;
+			}
+			case 'CatchClause':
+				syntaxPattern(node.param, into);
+				syntax(node.body, into);
+				return;
+			case 'MemberExpression':
+				syntax(node.object, into);
+				if (node.computed) syntax(node.property, into);
+				return;
+			case 'Property':
+				if (node.computed) syntax(node.key, into);
+				syntax(node.value, into);
+				return;
+			default:
+		}
+		for (const child of children(node)) syntax(child, into);
+	}
+
+	// The defaults and computed keys inside a binding pattern.
+	function syntaxPattern(node, into) {
+		node = unwrap(node);
+		if (node == null) return;
+		if (node.type === 'AssignmentPattern') {
+			syntaxPattern(node.left, into);
+			syntax(node.right, into);
+		} else if (node.type === 'RestElement') syntaxPattern(node.argument, into);
+		else if (node.type === 'ArrayPattern')
+			for (const item of node.elements) syntaxPattern(item, into);
+		else if (node.type === 'ObjectPattern')
+			for (const property of node.properties) {
+				if (property.type === 'RestElement') syntaxPattern(property.argument, into);
+				else {
+					if (property.computed) syntax(property.key, into);
+					syntaxPattern(property.value, into);
+				}
+			}
+	}
+
+	// A necessary test for a window of `statements` to be worth scanning: a
+	// window that fails it cannot be both movable and have work, and scanning
+	// every other window decides the rest. It returns a function of a window's
+	// first statement and end, or null when every window may pass.
+	//
+	// Classifying a binding is cached for the site, and a classification that
+	// leads back to itself caches from wherever a scan entered it. The scans
+	// of such code differ by the order they run in, so a list with it scans
+	// every window. Only the statements that move on their own are examined,
+	// since no window holds another.
+	//
+	// A window's scan depends on which statements it holds only through the
+	// declarations in them, which are local to it, and through the single
+	// `return` a window may not hold unless it is the whole body. So:
+	// - A write to a binding, and a use of one that cannot move on its own
+	//   (not an input, constant, helper or heavy package), needs the statement
+	//   that declares it in the window. A binding declared outside the list
+	//   can never be in a window.
+	// - Work comes from the statements' own code, or from a helper whose
+	//   declaration the window leaves out, since a declaration in the window
+	//   is not entered at its calls.
+	function windowFilterOf(statements, body, movable) {
+		// A list with no cycle through a value classifies the same wherever a scan
+		// starts, so what the filter classifies stays cached. A chain of bindings
+		// too long for the stack leaves the search unfiltered, and drops what the
+		// failed classification left in the cache.
+		const added = [];
+		classifiedSince = added;
+		try {
+			return buildWindowFilter(statements, body, movable);
+		} catch (error) {
+			if (!(error instanceof RangeError)) throw error;
+			for (const binding of added) classified.delete(binding);
+			return null;
+		} finally {
+			classifiedSince = null;
+		}
+	}
+
+	function buildWindowFilter(statements, body, movable) {
+		const count = statements.length;
+		const indexOf = (pos) => {
+			let low = 0;
+			let high = count - 1;
+			while (low <= high) {
+				const mid = (low + high) >> 1;
+				if (pos < statements[mid].start) high = mid - 1;
+				else if (pos >= statements[mid].end) low = mid + 1;
+				else return mid;
+			}
+			return -1;
+		};
+		const low = Array.from({ length: count }, (_, index) => index);
+		const high = low.slice();
+		const never = new Array(count).fill(false);
+		const returns = new Array(count).fill(false);
+		const work = new Array(count).fill(false);
+		// Each use of a function that may have work, with the statement that
+		// declares it: (user, declaring statement).
+		const uses = [];
+
+		// Statement `index` is movable only in a window that holds the statement
+		// declaring `binding`, which must be local to it.
+		const needs = (binding, index) => {
+			const pos = declarations.get(binding)?.pos;
+			if (pos === undefined) return;
+			const declaring = indexOf(pos);
+			if (declaring === index) return;
+			if (declaring === -1) never[index] = true;
+			else {
+				low[index] = Math.min(low[index], declaring);
+				high[index] = Math.max(high[index], declaring);
+			}
+		};
+		// A binding outside the window moves only as a helper or heavy package, a
+		// callee aside, or as an input or constant, read as a value.
+		const reads = (identifier, index, callee) => {
+			const binding = bindingOf(identifier);
+			if (!binding) return;
+			const pos = declarations.get(binding)?.pos;
+			if (pos === undefined || indexOf(pos) === index) return;
+			const kind = classify(binding)?.kind;
+			if (kind === 'helper' || kind === 'heavy') return;
+			if (!callee && kind !== undefined) return;
+			needs(binding, index);
+		};
+		const writes = (target, index) => {
+			target = unwrap(target);
+			if (target?.type !== 'Identifier' && target?.type !== 'MemberExpression') return;
+			const root = target.type === 'Identifier' ? target : rootOf(target);
+			const binding = root && bindingOf(root);
+			if (!binding) return;
+			// A call on a heavy package's namespace is not a write.
+			if (target.type === 'Identifier' && classify(binding)?.kind === 'heavy') return;
+			needs(binding, index);
+		};
+
+		const visit = (node, index) => {
+			if (node == null) return;
+			if (TRANSPARENT.has(node.type)) return visit(node.expression, index);
+			if (node.type.startsWith('TS')) return;
+			switch (node.type) {
+				case 'Identifier':
+					return reads(node, index, false);
+				case 'MemberExpression':
+					visit(node.object, index);
+					if (node.computed) visit(node.property, index);
+					return;
+				case 'CallExpression':
+				case 'NewExpression': {
+					const callee = unwrap(node.callee);
+					if (callee?.type === 'Identifier') reads(callee, index, true);
+					else {
+						visit(callee, index);
+						if (
+							node.type === 'CallExpression' &&
+							callee?.type === 'MemberExpression' &&
+							MUTATORS.has(memberName(callee))
+						) {
+							const object = unwrap(callee.object);
+							if (object?.type === 'Identifier' || object?.type === 'MemberExpression')
+								writes(object, index);
+						}
+					}
+					for (const argument of node.arguments ?? []) visit(argument, index);
+					return;
+				}
+				case 'AssignmentExpression':
+					writes(node.left, index);
+					return visit(node.right, index);
+				case 'UpdateExpression':
+					return writes(node.argument, index);
+				case 'UnaryExpression':
+					if (node.operator === 'delete') return writes(node.argument, index);
+					return visit(node.argument, index);
+				case 'Property':
+					if (node.computed) visit(node.key, index);
+					return visit(node.value, index);
+				case 'VariableDeclarator':
+					return visit(node.init, index);
+				case 'ArrowFunctionExpression':
+				case 'FunctionExpression':
+				case 'FunctionDeclaration':
+					return visit(node.body, index);
+				case 'CatchClause':
+					return visit(node.body, index);
+				case 'ForOfStatement':
+				case 'ForInStatement':
+					visit(node.right, index);
+					return visit(node.body, index);
+				case 'ReturnStatement':
+					return visit(node.argument, index);
+				case 'Literal':
+				case 'TemplateElement':
+				case 'ClassDeclaration':
+				case 'ClassExpression':
+				case 'LabeledStatement':
+				case 'WithStatement':
+				case 'TaggedTemplateExpression':
+				case 'AwaitExpression':
+				case 'YieldExpression':
+				case 'ThisExpression':
+				case 'Super':
+				case 'MetaProperty':
+				case 'ImportExpression':
+					return;
+				default:
+					if (node.type.startsWith('JSX')) return;
+					for (const child of children(node)) visit(child, index);
+			}
+		};
+		// A `return` outside every nested function.
+		const returning = (node) => {
+			if (node == null || FUNCTIONS.has(node.type)) return false;
+			if (node.type.startsWith('TS') && !TRANSPARENT.has(node.type)) return false;
+			if (node.type === 'ReturnStatement') return true;
+			for (const child of children(node)) if (returning(child)) return true;
+			return false;
+		};
+
+		// Windows hold only statements that move on their own.
+		const found = statements.map((statement, index) => {
+			const into = { work: false, bindings: new Set() };
+			if (movable[index]) syntax(statement, into);
+			return into;
+		});
+		if (hasVariableCycle(new Set(found.flatMap((into) => [...into.bindings])))) return null;
+
+		for (let index = 0; index < count; index++) {
+			if (!movable[index]) continue;
+			visit(statements[index], index);
+			returns[index] = returning(statements[index]);
+			work[index] = found[index].work;
+			for (const binding of found[index].bindings) {
+				const callee = declaredFunction(binding);
+				if (callee === null || !functionMayWork(callee)) continue;
+				const declaring = indexOf(declarations.get(binding).pos);
+				if (declaring === -1) work[index] = true;
+				else if (declaring !== index) uses.push([index, declaring]);
+			}
+		}
+
+		// Range minimum and maximum over the statements' reach, for windows as long
+		// as the longest run of statements that move.
+		let longest = 0;
+		for (let index = 0, run = 0; index < count; index++) {
+			run = movable[index] ? run + 1 : 0;
+			longest = Math.max(longest, run);
+		}
+		const levels = [{ low, high }];
+		for (let span = 1; span * 2 <= longest; span *= 2) {
+			const last = levels.at(-1);
+			const next = { low: [], high: [] };
+			for (let index = 0; index + span * 2 <= count; index++) {
+				next.low.push(Math.min(last.low[index], last.low[index + span]));
+				next.high.push(Math.max(last.high[index], last.high[index + span]));
+			}
+			levels.push(next);
+		}
+		const prefix = (flags) => {
+			const sums = [0];
+			for (const flag of flags) sums.push(sums.at(-1) + (flag ? 1 : 0));
+			return sums;
+		};
+		const blocked = prefix(never);
+		const returned = prefix(returns);
+		const nextWork = new Array(count + 1).fill(Infinity);
+		for (let index = count - 1; index >= 0; index--)
+			nextWork[index] = work[index] ? index : nextWork[index + 1];
+		// The first user at or after `start` of a function declared before it, and
+		// the last user before `end` of one declared at or after it. Each index
+		// takes the first range to reach it, in the order that makes that the best.
+		const firstUse = new Array(count + 1).fill(Infinity);
+		const lastUse = new Array(count + 1).fill(-1);
+		const sweep = (ranges, assign) => {
+			const next = Array.from({ length: count + 2 }, (_, index) => index);
+			const find = (index) => {
+				while (next[index] !== index) {
+					next[index] = next[next[index]];
+					index = next[index];
+				}
+				return index;
+			};
+			for (const [low, high, user] of ranges)
+				for (let at = find(low); at <= high; at = find(at)) {
+					assign(at, user);
+					next[at] = at + 1;
+				}
+		};
+		sweep(
+			uses
+				.filter(([user, declaring]) => declaring < user)
+				.sort((a, b) => a[0] - b[0])
+				.map(([user, declaring]) => [declaring + 1, user, user]),
+			(at, user) => (firstUse[at] = user),
+		);
+		sweep(
+			uses
+				.filter(([user, declaring]) => declaring > user)
+				.sort((a, b) => b[0] - a[0])
+				.map(([user, declaring]) => [user + 1, declaring, user]),
+			(at, user) => (lastUse[at] = user),
+		);
+
+		return (start, end) => {
+			if (blocked[end] !== blocked[start]) return false;
+			if (returned[end] !== returned[start] && !(body && start === 0 && end === count))
+				return false;
+			const size = end - start;
+			const level = 31 - Math.clz32(size);
+			const row = levels[level];
+			const other = end - (1 << level);
+			if (Math.min(row.low[start], row.low[other]) < start) return false;
+			if (Math.max(row.high[start], row.high[other]) >= end) return false;
+			return nextWork[start] < end || firstUse[start] < end || lastUse[end] >= start;
+		};
 	}
 
 	// The largest movable region among `statements`, descending into the
@@ -1302,6 +1851,8 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 			)
 				best = candidate;
 		};
+		let windowFilter = null;
+		let filtered = false;
 		const movable = statements.map((statement) => {
 			const result = scanRegion([statement], true, statements[0].start);
 			return result !== null;
@@ -1320,12 +1871,36 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 			}
 			let end = first;
 			while (end + 1 < statements.length && movable[end + 1]) end++;
-			// The longest run that moves on its own and has work worth moving.
+			// The longest window of the run that moves and has work worth moving. A
+			// shorter window can have work a longer one lacks, since a declaration it
+			// leaves out makes a call reach the helper's body, so each window scans on
+			// its own. Scanning all of them costs the cube of the run's length, so a
+			// window that cannot both move and have work is not scanned (see
+			// windowFilterOf), which leaves the answer as it was. The site's search
+			// budget stays as a bound for the windows that pass: past it, a run
+			// scans only its whole length and windows of up to three statements.
+			if (end > first && !filtered) {
+				filtered = true;
+				windowFilter = windowFilterOf(statements, body, movable);
+			}
+			if (checkWindows && windowFilter !== null) {
+				for (let size = end - first + 1; size > 0; size--)
+					for (let start = first; start + size - 1 <= end; start++) {
+						if (windowFilter(start, start + size)) continue;
+						const wholeBody = body && start === 0 && start + size === statements.length;
+						const result = scanRegion(statements.slice(start, start + size), wholeBody);
+						if (result !== null && hasWork(result))
+							throw new Error('window filter skipped a movable window');
+					}
+			}
 			search: for (let size = end - first + 1; size > 0; size--) {
+				if (searchLeft <= 0 && size > 3 && size < end - first + 1) size = 3;
 				for (let start = first; start + size - 1 <= end; start++) {
+					if (windowFilter !== null && !windowFilter(start, start + size)) continue;
 					const nodes = statements.slice(start, start + size);
 					const wholeBody = body && start === 0 && start + size === statements.length;
 					const result = scanRegion(nodes, wholeBody);
+					searchLeft -= scanned;
 					if (result === null || !hasWork(result)) continue;
 					consider({
 						nodes,
@@ -1508,6 +2083,7 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		}
 		site = { kind, fn: fnNode };
 		classified.clear();
+		searchLeft = searchBudget;
 		const block = fnNode.body.type === 'BlockStatement' || fnNode.body.type === 'JSXCodeBlock';
 		const region =
 			statements.length === 0 ? null : bestRegion(statements, !fnNode.async, null, block);
@@ -1569,7 +2145,8 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 		const sites = [];
 		// Handler attributes, and spreads that may carry some, per element line.
 		const handlerLines = new Map();
-		// Effect calls, and custom hook calls that may run effects of their own.
+		// Effect calls, built-in hook calls that run an effect, and custom hook
+		// calls that may run effects of their own.
 		let hooks = 0;
 		const visit = (node, nested) => {
 			const tag = node.type === 'JSXElement' ? node.openingElement.name : null;
@@ -1598,7 +2175,11 @@ export function analyzeStrongWorker({ ast, analysis, callNames }) {
 				const hook = callNames.get(node);
 				const callee = unwrap(node.callee);
 				const name = callee?.type === 'MemberExpression' ? memberName(callee) : callee?.name;
-				if (EFFECT_HOOKS.has(hook) || (hook === undefined && /^use[A-Z0-9]/.test(name ?? '')))
+				if (
+					EFFECT_HOOKS.has(hook) ||
+					CALLBACK_EFFECT_HOOKS.has(hook) ||
+					(hook === undefined && /^use[A-Z0-9]/.test(name ?? ''))
+				)
 					hooks++;
 				const callback =
 					EFFECT_HOOKS.has(hook) || hook === 'useMemo' ? functionOf(node.arguments[0]) : null;
