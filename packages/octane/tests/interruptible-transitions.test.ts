@@ -43,6 +43,10 @@ import {
 	ParentOwnedRetiredMemoApp,
 	ParentOwnedTransitionMemoApp,
 	ParentOwnedUnmemoizedChildApp,
+	PreemptedCondApp,
+	PreemptedMemoOwnerApp,
+	PreemptedProviderApp,
+	PreemptedThemeReader,
 	SlicedCatchCapturedWorkApp,
 	SlicedTransitionApp,
 	SlowSingleRootPairApp,
@@ -60,6 +64,9 @@ import {
 	type KeyedPrefixEdgeControls,
 	type MultiOriginControls,
 	type ParentReuseControls,
+	type PreemptedCondControls,
+	type PreemptedMemoOwnerControls,
+	type PreemptedProviderControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
 } from './_fixtures/interruptible-transitions.tsrx';
@@ -3390,4 +3397,166 @@ describe('interruptible transitions', () => {
 			Array.from(container.querySelectorAll('#trunc-rows li'), (el) => el.textContent),
 		).toEqual(['short:0', 'short:1']);
 	});
+
+	it("shows a preempted transition's Provider value in consumers rendered before the preemption", async () => {
+		let controls!: PreemptedProviderControls;
+		let sentUrgent = false;
+		let statusAtUrgent: string | null = null;
+		const rendered: string[] = [];
+		const onRender = (id: number, theme: string) => {
+			rendered.push(`${id}:${theme}`);
+			if (!sentUrgent && theme === 'dark') {
+				sentUrgent = true;
+				// Posted while the first slice renders: it lands between slices and
+				// preempts the paused transition after this consumer rendered 'dark'.
+				postTask(() => {
+					statusAtUrgent = container.querySelector('#preempted-status')!.textContent;
+					controls.setUrgent(1);
+				});
+			}
+		};
+		const readers = Array.from({ length: 16 }, (_, id) =>
+			h(PreemptedThemeReader, { id, onRender }),
+		);
+		const { container } = mount(PreemptedProviderApp, {
+			readers,
+			workMs: 2,
+			expose: (c) => (controls = c),
+		});
+		const themes = () =>
+			Array.from(container.querySelectorAll('#preempted-readers b'), (el) => el.textContent);
+		expect(themes()).toEqual(Array(16).fill('light'));
+
+		rendered.length = 0;
+		controls.startTheme('dark');
+		await waitFor(
+			() =>
+				container.querySelector('#preempted-status')!.textContent === 'idle' &&
+				container.querySelector('#preempted-urgent')!.textContent === '1',
+		);
+		for (let i = 0; i < 5; i++) await nextTask();
+
+		// The urgent update landed while the transition was paused, after it had
+		// rendered a consumer with the new value.
+		expect(statusAtUrgent).toBe('pending');
+		expect(rendered).toContain('0:dark');
+		expect(themes()).toEqual(Array(16).fill('dark'));
+	});
+
+	// A memo owner rendered by the paused attempt keeps its bailout through the
+	// preemption, so its context reads must still cover the rows it never reached.
+	it.each([
+		['an urgent Provider change reaches a row the attempt never rendered', 'urgent'],
+		['an urgent update that changes no context leaves rendered readers bailed', 'note'],
+	] as const)('preempted memo owner: %s', async (_name, urgentKind) => {
+		let controls!: PreemptedMemoOwnerControls;
+		let transitioning = false;
+		let preempted = false;
+		let duringUrgent = false;
+		let readerRendersDuringUrgent = 0;
+		let atUrgent: { status: string | null; urgent: string | null; rendered: number } | null = null;
+		const rowsRendered = new Set<number>();
+		const { container } = mount(PreemptedMemoOwnerApp, {
+			count: 12,
+			workMs: 2,
+			expose: (c) => (controls = c),
+			onRowRender: (id) => {
+				if (!transitioning) return;
+				rowsRendered.add(id);
+				if (preempted) return;
+				preempted = true;
+				postTask(() => {
+					duringUrgent = true;
+					if (urgentKind === 'urgent') controls.setUrgent('u1');
+					else controls.setNote('n1');
+					// Queued behind the urgent flush, before the restarted transition's task.
+					queueMicrotask(() => {
+						duringUrgent = false;
+						atUrgent = {
+							status: container.querySelector('#preempted-memo-status')!.textContent,
+							urgent: container.querySelector('.urgent-reader')!.textContent,
+							rendered: rowsRendered.size,
+						};
+					});
+				});
+			},
+			onReaderRender: () => {
+				if (duringUrgent) readerRendersDuringUrgent++;
+			},
+		});
+		const marks = () =>
+			Array.from(container.querySelectorAll('#preempted-memo-rows b'), (b) =>
+				b.getAttribute('data-mark'),
+			);
+
+		transitioning = true;
+		controls.select(3);
+		await waitFor(
+			() =>
+				container.querySelector('#preempted-memo-status')!.textContent === 'idle' &&
+				marks().every((mark) => mark === '3'),
+		);
+
+		expect(atUrgent).toEqual({
+			status: 'pending',
+			urgent: urgentKind === 'urgent' ? 'u1' : 'u0',
+			rendered: expect.any(Number),
+		});
+		// The urgent update landed while the attempt had rendered only some rows.
+		expect(atUrgent!.rendered).toBeLessThan(12);
+		// The memo owner and the readers the attempt rendered still bail: the
+		// urgent update changed nothing they read.
+		expect(readerRendersDuringUrgent).toBe(0);
+	});
+
+	// The attempt renders row 0 without its context read; the rollback keeps the
+	// row bail-valid over its committed output, which did read the context.
+	it.each([
+		['keeps the transition', false],
+		['reverts the transition', true],
+	] as const)(
+		'an urgent Provider change reaches a reader whose preempted render skipped the read, when the urgent update %s',
+		async (_name, deselect) => {
+			let controls!: PreemptedCondControls;
+			let transitioning = false;
+			let preempted = false;
+			let atUrgent: { status: string | null; values: Array<string | null> } | null = null;
+			const { container } = mount(PreemptedCondApp, {
+				count: 12,
+				workMs: 2,
+				expose: (c) => (controls = c),
+				onRender: (id, value) => {
+					if (!transitioning || preempted || id !== 0 || value !== 'none') return;
+					preempted = true;
+					postTask(() => {
+						controls.darken(deselect);
+						// Queued behind the urgent flush, before the restarted transition's task.
+						queueMicrotask(() => {
+							atUrgent = {
+								status: container.querySelector('#preempted-cond-status')!.textContent,
+								values: values(),
+							};
+						});
+					});
+				},
+			});
+			const values = () =>
+				Array.from(container.querySelectorAll('#preempted-cond-rows b'), (b) => b.textContent);
+			expect(values()).toEqual(Array(12).fill('light'));
+
+			transitioning = true;
+			controls.select(0);
+			await waitFor(
+				() =>
+					container.querySelector('#preempted-cond-status')!.textContent === 'idle' &&
+					atUrgent !== null,
+			);
+			for (let i = 0; i < 5; i++) await nextTask();
+
+			expect(atUrgent).toEqual({ status: 'pending', values: Array(12).fill('dark') });
+			expect(values()).toEqual(
+				deselect ? Array(12).fill('dark') : ['none', ...Array(11).fill('dark')],
+			);
+		},
+	);
 });

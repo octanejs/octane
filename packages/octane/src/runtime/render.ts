@@ -852,6 +852,10 @@ export function renderBlockInner(block: Block): true | undefined {
 			) {
 				state.contextChanged = !depsVerified && CONTEXT_DEPENDENCIES.directChanged(block);
 			}
+			// A preempted time slice keeps this Block bail-valid while restoring
+			// its committed output, so it must restore the reads that output used.
+			if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
+				journalRootProperty(block, '$$ctxDirect', direct);
 			block.$$ctxDirect = null;
 		}
 		// Stamp the dependencies' consistency epoch: kept entries are current or
