@@ -2146,6 +2146,8 @@ function sameCommittedHostProps(
 ): boolean {
 	let keys = 0;
 	for (const k in next) {
+		// setHostProps reads own keys only; an enumerable prototype key is no prop.
+		if (!hasOwnProp.call(next, k)) continue;
 		const v = next[k];
 		if (
 			v !== prev[k] ||

@@ -112,6 +112,27 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 		}
 	});
 
+	it('removes a spread key that only an enumerable prototype key still names', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		const r = mount(client.DivRow, { row: { cls: 'a', attrs: { 'data-inherited': 'x' } } });
+		const div = r.find('#div-row');
+		// The full diff reads own keys only, so an inherited key is not a prop.
+		Object.defineProperty(Object.prototype, 'data-inherited', {
+			value: 'x',
+			enumerable: true,
+			configurable: true,
+			writable: true,
+		});
+		try {
+			expect(div.getAttribute('data-inherited')).toBe('x');
+			r.update(client.DivRow, { row: { cls: 'a', attrs: {} } });
+			expect(div.hasAttribute('data-inherited')).toBe(false);
+		} finally {
+			delete (Object.prototype as Record<string, unknown>)['data-inherited'];
+			r.unmount();
+		}
+	});
+
 	it('observes in-place mutation of the same spread object when its host re-renders', () => {
 		vi.stubEnv('NODE_ENV', environment);
 		const attrs: Bag = { 'data-a': '1', title: 'first' };
