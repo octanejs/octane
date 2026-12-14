@@ -50,11 +50,30 @@ export async function moveToWorkerInFile({ file, line, column, name, strong }, r
 	let text = source;
 	for (const edit of [...result.edits].sort((a, b) => b.start - a.start))
 		text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+	// A name or a file the move cannot handle would leave a module that does
+	// not compile, so the file is written only if the result compiles, or if
+	// the file did not compile before the move either.
+	const problem = compileError(compiler, text, path);
+	if (problem !== null && compileError(compiler, source, path) === null)
+		return {
+			ok: false,
+			text: `${at} was not moved: the moved module does not compile (${problem}). The file is unchanged.`,
+		};
 	await writeFile(path, text);
 	return {
 		ok: true,
 		text: `Moved. ${result.message}\n\n${path} now calls the export from its \`module worker\` block.`,
 	};
+}
+
+function compileError(compiler, text, path) {
+	if (typeof compiler.compile !== 'function') return null;
+	try {
+		compiler.compile(text, path, { dev: true });
+		return null;
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
 }
 
 function offsetOf(source, line, column) {

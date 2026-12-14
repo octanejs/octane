@@ -715,6 +715,59 @@ export function SortRows(props: { rows: Row[] }) @{
 		}
 	});
 
+	it('does not write a module that fails to compile, and returns the error', async () => {
+		const root = await project();
+		const { client, close } = await connectUserServer(root);
+		try {
+			// The compiler's own check refuses a reserved word, so the module
+			// stays as it was. A compiler that does not refuse the name would
+			// still be stopped by the compile before the write.
+			const line = lineOf('<textarea');
+			for (const name of ['delete', 'useRef']) {
+				const result = await client.callTool({
+					name: 'octane_move_to_worker',
+					arguments: { file: 'src/App.tsrx', line, column: 2, name },
+				});
+				expect(await readFile(join(root, 'src/App.tsrx'), 'utf8'), name).toBe(APP);
+				expect(result.content[0].text, name).toContain(`\`${name}\``);
+			}
+		} finally {
+			await close();
+		}
+	});
+
+	it('returns the compile error and leaves the file when the moved module does not compile', async () => {
+		// A compiler whose move produces text it cannot compile.
+		const root = await mkdtemp(join(tmpdir(), 'octane-mcp-move-'));
+		await mkdir(join(root, 'node_modules/octane'), { recursive: true });
+		await writeFile(
+			join(root, 'node_modules/octane/package.json'),
+			'{ "name": "octane", "exports": { "./compiler": "./compiler.js" } }',
+		);
+		await writeFile(
+			join(root, 'node_modules/octane/compiler.js'),
+			`export function moveToWorker(source) {
+	return { message: 'ok', edits: [{ start: 0, end: source.length, text: 'broken(' }] };
+}
+export function compile(text) {
+	if (text.includes('broken')) throw new SyntaxError('Unexpected end of input');
+}`,
+		);
+		await writeFile(join(root, 'App.tsrx'), APP);
+		const { client, close } = await connectUserServer(root);
+		try {
+			const result = await client.callTool({
+				name: 'octane_move_to_worker',
+				arguments: { file: 'App.tsrx', line: 1 },
+			});
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain('does not compile (Unexpected end of input)');
+			expect(await readFile(join(root, 'App.tsrx'), 'utf8')).toBe(APP);
+		} finally {
+			await close();
+		}
+	});
+
 	it('names a compiler that cannot make the move', async () => {
 		// An octane without its compiler, and one whose compiler predates the action.
 		for (const [files, message] of [

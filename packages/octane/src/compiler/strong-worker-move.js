@@ -80,17 +80,22 @@ export function moveToWorker({ ast, source, analysis, callNames, offset, name })
 			for (const [start, end] of ranges) {
 				if (offset < start || offset > end || end - start > span) continue;
 				if (end - start < span) tied = [];
-				if (!tied.includes(site)) tied.push(site);
+				if (!tied.some((item) => item.site === site)) tied.push({ site, entry });
 				span = end - start;
 				found = { site, entry };
 			}
 		}
 	}
-	if (tied.length > 1) {
+	// A site without a region has nothing to move, so it does not compete for
+	// the position: a handler beside a slow one on the same element (the
+	// warning names the element) still leaves one move to offer.
+	const movable = tied.filter((item) => item.site.region !== null);
+	if (movable.length > 1) {
 		return {
-			message: `The ${tied.map((site) => site.name).join(' and ')} share this position. Point inside the one to move.`,
+			message: `The ${movable.map((item) => item.site.name).join(' and ')} share this position. Point inside the one to move: at its function, or its call for an effect.`,
 		};
 	}
+	if (movable.length === 1) found = movable[0];
 	if (found === null || found.site.region === null) return null;
 	const { site } = found;
 	if (!site.helps) return { message: site.text };
@@ -310,7 +315,12 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 
 	let name = requested;
 	if (name !== undefined) {
-		if (!/^[A-Za-z_$][\w$]*$/.test(name) || names.has(name))
+		if (!IDENTIFIER.test(name) || RESERVED.has(name))
+			return `\`${name}\` is not a name a function can have.`;
+		// The move imports `use` or `useRef` onto the page for its call, and
+		// `WorkerCallContext` into the block for an effect.
+		const imported = kind === HANDLER ? 'useRef' : kind === RENDER ? 'use' : 'WorkerCallContext';
+		if (name === imported || names.has(name))
 			return `\`${name}\` is not a name the module leaves free.`;
 		names.add(name);
 	} else {
@@ -663,8 +673,25 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				: { start: at, end: at, text: `\n${text}` },
 		);
 	}
+	// New lines follow the file's line ending, so a CRLF file stays CRLF.
+	if (source.indexOf('\r\n') !== -1 && source.indexOf('\r\n') === source.indexOf('\n') - 1) {
+		for (const edit of edits) edit.text = edit.text.replace(/(?<!\r)\n/g, '\r\n');
+	}
 	return normalize(edits);
 }
+
+// ASCII only: the worker proxy module cannot export any other name.
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+// Words an export cannot be named: keywords, the strict-mode and module
+// reserved words, and the names that are not words but cannot be declared.
+const RESERVED = new Set(
+	(
+		'break case catch class const continue debugger default delete do else enum export extends ' +
+		'false finally for function if import in instanceof new null return super switch this throw ' +
+		'true try typeof var void while with yield let static implements interface package private ' +
+		'protected public await eval arguments undefined NaN Infinity'
+	).split(' '),
+);
 
 const capitalize = (name) => name[0].toUpperCase() + name.slice(1);
 
@@ -1058,11 +1085,16 @@ function removal(source, node) {
 	const lineEnd = source.indexOf('\n', end);
 	if (
 		/^[ \t]*$/.test(source.slice(from, start)) &&
-		/^[ \t]*$/.test(source.slice(end, lineEnd === -1 ? source.length : lineEnd))
+		/^[ \t]*\r?$/.test(source.slice(end, lineEnd === -1 ? source.length : lineEnd))
 	) {
 		start = from;
 		end = lineEnd === -1 ? source.length : lineEnd + 1;
-		if (source[end] === '\n' && (start < 2 || source[start - 2] === '\n')) end++;
+		const blank = source.startsWith('\r\n', end) ? 2 : source[end] === '\n' ? 1 : 0;
+		if (
+			blank > 0 &&
+			(start < 2 || /(?:^|\n)\r?\n$/.test(source.slice(Math.max(0, start - 3), start)))
+		)
+			end += blank;
 	}
 	return { start, end, text: '' };
 }
