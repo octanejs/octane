@@ -65,6 +65,19 @@ function rowsWithOneReader(Reader: unknown) {
 	return items;
 }
 
+// Positive control: a Provider change that reaches the live consumer walks
+// the subtree, so a counter stuck at 0 means the spy no longer sees the walker.
+function expectCountedWalk(
+	change: () => void,
+	expectedText: string,
+	root: { find(s: string): Element },
+) {
+	walks.mockClear();
+	change();
+	expect(root.find('b').textContent).toBe(expectedText);
+	expect(walks.mock.calls.length).toBeGreaterThan(0);
+}
+
 describe('context reads of an unmounted consumer', () => {
 	it.each([
 		['below the Providers', '<MemoList items={props.items} />'],
@@ -74,6 +87,11 @@ describe('context reads of an unmounted consumer', () => {
 		const items = rowsWithOneReader(Reader);
 		const root = mount(App, { items, theme: 't1', accent: 'a1' });
 		try {
+			expectCountedWalk(
+				() => root.update(App, { items, theme: 't1b', accent: 'a1' }),
+				'r0:t1b',
+				root,
+			);
 			root.click('#drop');
 			root.update(App, { items, theme: 't2', accent: 'a1' });
 			walks.mockClear();
@@ -85,8 +103,9 @@ describe('context reads of an unmounted consumer', () => {
 		}
 	});
 
-	// The owner's own update unmounts the consumer in the same batch that changes
-	// the context it read.
+	// Behaviour and cost check, not a regression oracle: the owner's own update
+	// unmounts the consumer in the same batch that changes the context it read.
+	// No known faulty variant fails it.
 	it('is dropped when the consumer unmounts in the update that changes the context', () => {
 		const { App, Reader } = loadCompiledFixtureSource(
 			`import { memo, useContext, useState } from 'octane';
@@ -103,6 +122,7 @@ describe('context reads of an unmounted consumer', () => {
 				};
 				<div>
 					<button id="drop-retheme" onClick={dropAndRetheme}>{'drop'}</button>
+					<button id="retheme" onClick={() => props.setTheme('t1b')}>{'retheme'}</button>
 					<ul>
 						@for (const item of props.items.slice(first); key item.id) {
 							<li>{item.content}</li>
@@ -128,6 +148,7 @@ describe('context reads of an unmounted consumer', () => {
 		const root = mount(App, { items, accent: 'a1' });
 		try {
 			expect(root.find('b').textContent).toBe('r0:t1');
+			expectCountedWalk(() => root.click('#retheme'), 'r0:t1b', root);
 			root.click('#drop-retheme');
 			expect(root.findAll('b')).toEqual([]);
 			walks.mockClear();

@@ -2219,8 +2219,10 @@ export function restampCachedContextScope(root: Scope): void {
  * `direct` is the previous render's own reads. A stale entry for one of them is
  * the usual reason this Block rerenders, and its own read renews it. Any other
  * stale entry belongs to a descendant that has not refreshed yet, or to one
- * that has since unmounted: rebuild the map from the live subtree, so removed
- * consumers do not keep forcing refresh descents.
+ * that has since unmounted. Rebuild the map from the live subtree then, so the
+ * epoch this render stamps never covers an entry it knows is stale. The
+ * rebuild is a deliberately redundant shortcut: settleCtxReads repairs the
+ * same state on the next refresh descent, so no test can tell them apart.
  */
 export function renewCtxReads(block: Block, direct: DirectContextReads | null): void {
 	const reads = block.$$ctxReads!;
