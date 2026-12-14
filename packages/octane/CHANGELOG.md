@@ -1,5 +1,55 @@
 # octane
 
+## 0.37.0
+
+### Minor Changes
+
+- 4392cee: Add experimental `createStore(initial, reducer?)` from `octane/signals/client`
+  and `use(store)` from `octane` for shared state backed by Signals. Components
+  subscribe to the stores they read and `store.update` schedules a transition
+  by default.
+- 9fcbff2: Add the "Move to module worker" action. Where the development long-task warning
+  says a worker helps a slow handler, effect or render in a Strong module, the
+  `octane_move_to_worker` MCP tool, or `moveToWorker` from `octane/compiler` in an
+  editor, moves that work into an export of the file's `module worker` block and
+  calls it in its place. A handler reads its event fields and calls
+  `preventDefault()` before the call and keeps only its latest call's result; an
+  effect aborts its call from its cleanup; a `useMemo` callback or render region
+  reads the result with `use()`. Where a worker would not help, it returns the
+  warning's verdict and changes nothing.
+
+### Patch Changes
+
+- 00ccdc2: Keep a rerendering memo owner's context reads instead of walking its skipped list rows.
+
+  A memo or armed component that rerendered used to clear the context reads its
+  subtree had recorded, so every pure-skipped list row was walked to restore
+  them. Returned JSX arms the component a Provider child renders, so changing one
+  row of a 1000-row `.map` under a Provider walked all 1000 rows. The owner now
+  keeps its reads while they are current, and rebuilds them from its live subtree
+  only when one is stale and not its own, so a Provider change still reaches every
+  consumer in the skipped rows.
+- 117a556: Restore native signal read collection speed once memo witnesses are attached (always during server rendering). The witness state the collector shares with its controller no longer uses an accessor, which had put it in V8 dictionary mode and made every scope and native read a slow property lookup.
+- 111e0d7: Optimize portal batch mounting and teardown (coalesced append-only portal frontiers, raised spare frontier pool, zero-closure deferred portal teardown, HTML descriptor class fast path, and fresh de-opt host child paths), lower unblocked context-only components to `componentSlotLite`, and trim context/branch/signal-owner hot paths.
+- 752d0b3: Show the latest context value in consumers after an urgent update preempts a time-sliced transition. A consumer the interrupted attempt had already rendered, including one whose discarded render skipped its context read, could keep its old output for good.
+- 739e7de: Fix a transition `root.render` whose render suspends inside an already-visible Suspense boundary in a later time slice. If a component rendered past the 5 ms slice budget and a later component then suspended, the root's new props were handled differently from a suspension in the first slice. Alone, the `root.render` committed its new props around the boundary while the boundary kept its old content. Together with a state update, it was rolled back and never rendered again, so the screen kept the old props after the data resolved and `isPending` turned off. The boundary now holds the `root.render` with the rest of the transition and renders it again once the data resolves, as it already did when the suspension happened in the first slice.
+- 56e3b21: Keep eligible inline and named callback refs attached to the same DOM node
+  across unrelated renders in both Strong and compatibility modes. Changing a
+  captured value still detaches the old callback before attaching its replacement.
+- 91bddbb: Optimize streaming SSR hot paths: per-pass `PASS_DEV` caching, direct sibling seed scripts in stream carriers, zero-closure `ssrTry`, early direct-`pipe()` shell flush, allocation-free single-entry frame counters, and cached `asyncIdentityKey` strings.
+- a72c279: Keep the long-task advice for a slow call in a Strong module accurate. A slow
+  `useImperativeHandle`, `useLayoutSnapshot`, `useTrackedLayoutSnapshot` or
+  `useSyncExternalStore` callback no longer gets the advice written for a
+  `useEffect` beside it. A long handler or render body no longer slows the
+  development compile: one with 400 statements took about 12 seconds and now
+  compiles in under a tenth of a second. After a hot update leaves a component
+  with no advice, its warning no longer shows the advice from before the edit.
+- a72c279: Speed up the search for the code in a long Strong handler that can move to a
+  module worker. The "Move to module worker" action took about 10 seconds on a
+  handler of 400 statements and now takes a few milliseconds, and it still picks
+  the same code. The development long-task notes no longer miss a region of
+  several statements in a handler of 60 or more statements.
+
 ## 0.36.0
 
 ### Minor Changes
