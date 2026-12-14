@@ -83,6 +83,17 @@ function burnMs(ms: number): void {
 	}
 }
 
+// Slicing reads performance.now() twice over: a slice yields once its 5 ms
+// budget is spent, and a transition older than 5 s stops slicing. On a loaded
+// machine the OS can deschedule this process anywhere, so wall time moves the
+// yield points and can expire a transition outright. Tests that assert where a
+// slice yields run on this clock instead: it advances 0.01 ms per read, so the
+// burn loops, and therefore every yield point, depend only on the work done.
+function useVirtualClock(): void {
+	let now = 0;
+	vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01));
+}
+
 function nextTask(): Promise<void> {
 	return new Promise((resolve) => postTask(resolve));
 }
@@ -116,6 +127,7 @@ afterEach(() => {
 		root.unmount();
 		container.remove();
 	}
+	vi.restoreAllMocks();
 });
 
 describe('interruptible transitions', () => {
@@ -850,6 +862,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('drains a sliced transition completely inside act()', async () => {
+		useVirtualClock();
 		let controls!: SlicedListControls;
 		const { container } = mount(SlicedTransitionApp, {
 			count: 16,
@@ -2661,6 +2674,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('reuses paused work for a bailed memoized row before updating rows in the same @for', async () => {
+		useVirtualClock();
 		let controls!: IntraForControls;
 		const rowCounts = new Array<number>(16).fill(0);
 		let urgentSnapshot: {
@@ -3141,6 +3155,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('yields in O(1) across keyed middle survivor walk and middle inserts while preserving identity and @try routing', async () => {
+		useVirtualClock();
 		const initial = Array.from({ length: 18 }, (_, i) => ({ key: `k${i}`, label: 'init' }));
 		let controls!: KeyedPrefixEdgeControls;
 		const timeline: string[] = [];
@@ -3329,6 +3344,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('yields before removing the truncated tail of an unkeyed list when the slice budget is exhausted', async () => {
+		useVirtualClock();
 		let trigger!: (label: string, count: number) => void;
 		const timeline: string[] = [];
 		let armed = false;
@@ -3336,7 +3352,7 @@ describe('interruptible transitions', () => {
 		function SlowTruncRow({ index, label }: { index: number; label: string }) {
 			if (label !== 'init') {
 				// Only the last survivor is slow, so the slice yields after it, before
-				// the tail, however much the slice spent before row 0 on a loaded machine.
+				// the tail.
 				const end = performance.now() + (index === 1 ? 8 : 0);
 				while (performance.now() < end) {}
 				timeline.push(`row:${index}`);
