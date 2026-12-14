@@ -625,6 +625,10 @@ export interface RootRenderTransaction {
 	 * keeps their hook updates queued but discards the renders that applied them.
 	 */
 	origins: Map<Block, number> | null;
+	/** Coalesced append-only portal frontiers keyed by target (queuePortalFrontier). */
+	portalFrontiers: Map<Node, SlotNext> | null;
+	/** Whether any deletion has been queued in this transaction. */
+	hasDeletions: boolean;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */

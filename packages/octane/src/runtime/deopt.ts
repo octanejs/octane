@@ -94,6 +94,7 @@ import {
 	dangerHtmlChildrenError,
 	validateDangerouslySetInnerHTMLValue,
 	HTML_NS,
+	SVG_NS,
 	isHtmlCustomElement,
 	isHostElementOfType,
 	inferTagNs,
@@ -106,6 +107,7 @@ import {
 	setInputProps,
 	formActionAttributeName,
 	DESCRIPTOR_HOST,
+	DESCRIPTOR_HTML_HOST,
 	setHostProps,
 	DESCRIPTOR_FORM_ACTION,
 	enableDescriptorFormActions,
@@ -1081,12 +1083,21 @@ function reconcileDeoptHostImpl(
 			pending = pendingDeoptOrder(el);
 			desc = changedDeoptRecord(el, value, pending);
 		} else {
-			setHostProps(el, value.props, getDeoptDesc(el)?.props ?? null, ownerBlock, DESCRIPTOR_HOST);
+			const hydratingAdoption = hydrating && CURSOR !== null;
+			setHostProps(
+				el,
+				value.props,
+				getDeoptDesc(el)?.props ?? null,
+				ownerBlock,
+				elNs === undefined && !hydratingAdoption
+					? DESCRIPTOR_HOST | DESCRIPTOR_HTML_HOST
+					: DESCRIPTOR_HOST,
+			);
 			// Hydration orders an adopted host's children at commit, after what
 			// its reconcile removes, and stamps its record there: an attempt that
 			// never commits leaves the server node without one, so the next
 			// attempt applies its props, ref included, as the first did.
-			if (hydrating && CURSOR !== null && ROOT_RENDER_TRANSACTION !== null) {
+			if (hydratingAdoption && ROOT_RENDER_TRANSACTION !== null) {
 				defer = true;
 				desc = deoptRecord(el, value);
 				owner = null;
@@ -1102,7 +1113,13 @@ function reconcileDeoptHostImpl(
 			elNs !== undefined
 				? document.createElementNS(elNs, value.type)
 				: document.createElement(value.type);
-		setHostProps(el, value.props, undefined, ownerBlock, DESCRIPTOR_HOST);
+		setHostProps(
+			el,
+			value.props,
+			undefined,
+			ownerBlock,
+			elNs === undefined ? DESCRIPTOR_HOST | DESCRIPTOR_HTML_HOST : DESCRIPTOR_HOST,
+		);
 	}
 	if (desc === null) setDeoptDesc(el, value);
 	const nodes = hasHostPropContent(value)
@@ -1115,6 +1132,7 @@ function reconcileDeoptHostImpl(
 				ownerBlock,
 				defer,
 				pending,
+				elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
 			);
 	if (desc !== null || nodes !== null)
 		queueDeoptOrder(applyDeoptOrder, el, owner, desc, nodes, null);
@@ -1139,6 +1157,7 @@ function reconcileDeoptChildren(
 	ownerBlock: Block,
 	defer: boolean,
 	pendingOrder: DeoptOrder | null,
+	childNs: string | undefined,
 ): Node[] | null {
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileCount(ProfileCounter.BLOCK_DEOPT);
@@ -1149,6 +1168,13 @@ function reconcileDeoptChildren(
 	// different array position, a nested wrapper, or independently inserted DOM.
 	const type = typeof children;
 	if ((type === 'string' && children !== '') || type === 'number' || type === 'bigint') {
+		if (pending === null && firstChild === null && !hydrating) {
+			const text = document.createTextNode(String(children));
+			(text as any).$$deoptKey = 0;
+			if (defer) return [text];
+			el.appendChild(text);
+			return null;
+		}
 		if (
 			firstChild !== null &&
 			firstChild.nodeType === 3 &&
@@ -1175,19 +1201,48 @@ function reconcileDeoptChildren(
 		firstChild === null
 	)
 		return null;
-	// The element that owns these children is authoritative. This matters when a
-	// component or dynamic tag made the lexical namespace unknowable, and when an
-	// SVG foreignObject resets its descendants to HTML.
-	const childNs = deoptChildNamespace(el);
+	// Fresh non-hydrating host with a lone host child or a flat children array:
+	// build and append directly without allocating flatten/built scratch arrays.
+	if (pending === null && firstChild === null && !hydrating) {
+		if (type === 'object' && isHostDescriptor(children)) {
+			const node = reconcileDeoptHostImpl(null, children, ownerBlock, childNs);
+			const k = children.key != null ? children.key : 0;
+			(node as any).$$deoptKey = typeof k === 'string' && k[0] === ':' ? ':' + k : k;
+			if (defer) return [node];
+			el.appendChild(node);
+			return null;
+		}
+		if (!defer && Array.isArray(children)) {
+			let flat = true;
+			for (let i = 0; i < children.length; i++) {
+				if (Array.isArray(children[i])) {
+					flat = false;
+					break;
+				}
+			}
+			if (flat) {
+				const warnMissing =
+					process.env.NODE_ENV !== 'production' ? !POSITIONAL_CHILDREN.has(children) : false;
+				for (let i = 0; i < children.length; i++) {
+					const item = children[i];
+					if (item == null || item === false || item === true || item === '') continue;
+					const k = ownListKey(item, warnMissing) ?? i;
+					const node =
+						typeof item === 'object' && isHostDescriptor(item)
+							? reconcileDeoptHostImpl(null, item, ownerBlock, childNs)
+							: reconcileDeoptNode(null, item, ownerBlock);
+					if (node !== null) {
+						(node as any).$$deoptKey = typeof k === 'string' && k[0] === ':' ? ':' + k : k;
+						el.appendChild(node);
+					}
+				}
+				return null;
+			}
+		}
+	}
 	const next: any[] = [];
 	const nextKeys: any[] = [];
 	flattenDeoptChildrenKeyed(next, nextKeys, children, '');
-	const journal =
-		ROOT_RENDER_TRANSACTION !== null &&
-		el.parentNode !== null &&
-		(ownerBlock.mounted ||
-			ROOT_RENDER_TRANSACTION.hydrating ||
-			ROOT_RENDER_TRANSACTION.retainedCreated?.has(ownerBlock));
 	// Fresh element (first build / fresh client mount) — nothing to reconcile against,
 	// so just build + append each child. Skips the keyed-match Map / Set / reorder
 	// bookkeeping below, which is the hot path for large initial mounts.
@@ -1195,7 +1250,7 @@ function reconcileDeoptChildren(
 		// Hydrating, an adopted host with no server children cannot hold these.
 		if (next.length !== 0 && hydrating)
 			ensureHydrationOptionalDom().deoptMismatch(HYDRATION_PASS!, el, next[0]);
-		const built: Node[] = [];
+		let built: Node[] | null = null;
 		for (let i = 0; i < next.length; i++) {
 			const child = next[i];
 			const node =
@@ -1204,12 +1259,18 @@ function reconcileDeoptChildren(
 					: reconcileDeoptNode(null, child, ownerBlock);
 			if (node !== null) {
 				(node as any).$$deoptKey = nextKeys[i];
-				if (defer) built.push(node);
+				if (defer) (built ??= []).push(node);
 				else el.appendChild(node);
 			}
 		}
-		return built.length !== 0 ? built : null;
+		return built;
 	}
+	const journal =
+		ROOT_RENDER_TRANSACTION !== null &&
+		el.parentNode !== null &&
+		(ownerBlock.mounted ||
+			ROOT_RENDER_TRANSACTION.hydrating ||
+			ROOT_RENDER_TRANSACTION.retainedCreated?.has(ownerBlock));
 	// Nothing to render, and we have never put children here: every node present came from
 	// somewhere else, so leave it alone rather than reconciling against an empty list and
 	// sweeping it away. (Going from rendered children to none still clears — the flag is set.)
