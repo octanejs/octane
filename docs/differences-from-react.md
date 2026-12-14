@@ -2181,6 +2181,13 @@ function Search({ ref }) @{
 A ref may be a callback, a `{ current }` object, or an array of refs as shown
 above.
 
+In both compatibility and Strong modes, the compiler can keep an inline
+arrow or a local `const` arrow used only as a DOM ref attached across renders.
+When the node stays mounted and the values captured by the arrow stay the same,
+an unrelated update leaves its cleanup alone. A changed capture replaces the
+callback and runs the previous cleanup before attaching the new one. Use
+`useCallback(callback, null)` to request a fresh callback on every render.
+
 Octane also supports lazy initialization of a mutable ref with
 `useLazyRef(() => createValue())`. Plain `useRef(callback)` retains React-compatible
 behavior and stores the callback itself. The lazy factory runs during render, so

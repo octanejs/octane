@@ -1,7 +1,95 @@
 import { describe, it, expect } from 'vitest';
 import { attachRef } from '../src/internal/client.js';
 import { mount } from './_helpers';
-import { ActivityIdentityRef, IdentityRef } from './_fixtures/ref-identity.tsrx';
+import { loadCompiledFixtureSource } from './_server-fixture';
+import {
+	ActivityIdentityRef,
+	IdentityRef,
+	MeasuredButton,
+	RefWrites,
+} from './_fixtures/ref-identity.tsrx';
+
+describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
+	it.each(['inline', 'named'])('keeps the %s ref attached until a capture changes', (form) => {
+		const callback = `node => {
+			if (!node) return;
+			props.record('attach', props.version);
+			return () => props.record('cleanup', props.version);
+		}`;
+		const { App } = loadCompiledFixtureSource(
+			`export function App(props) @{
+				${form === 'named' ? `const observe = ${callback};` : ''}
+				<div title={props.title} ref={${form === 'named' ? 'observe' : callback}} />
+			}`,
+			{
+				id: '/src/CallbackRef.tsrx',
+				mode: 'client',
+				compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
+			},
+		);
+		const log: string[] = [];
+		const record = (action: string, version: number) => log.push(action + version);
+		const root = mount(App, { record, version: 1, title: 'first' });
+		try {
+			const host = root.find('div');
+			root.update(App, { record, version: 1, title: 'second' });
+			expect(root.find('div')).toBe(host);
+			expect(host.getAttribute('title')).toBe('second');
+			expect(log).toEqual(['attach1']);
+
+			root.update(App, { record, version: 2, title: 'second' });
+			expect(root.find('div')).toBe(host);
+			expect(log).toEqual(['attach1', 'cleanup1', 'attach2']);
+		} finally {
+			root.unmount();
+		}
+		expect(log).toEqual(['attach1', 'cleanup1', 'attach2', 'cleanup2']);
+	});
+});
+
+it('leaves getter reads in the returned JSX ref callback', () => {
+	const calls: (Element | null)[] = [];
+	let reads = 0;
+	const sink = {
+		get watch() {
+			reads++;
+			return (node: Element | null) => {
+				calls.push(node);
+			};
+		},
+	};
+	const root = mount(MeasuredButton, { sink });
+	const button = root.find('button');
+	try {
+		root.click('button');
+		expect(button.textContent).toBe('1');
+		expect(reads).toBe(1);
+		expect(calls).toEqual([button]);
+	} finally {
+		root.unmount();
+	}
+	expect(calls).toEqual([button, null]);
+});
+
+it('keeps ref writes in the render that reads them', () => {
+	const seen: (Element | null)[] = [];
+	const report = (node: Element | null) => {
+		seen.push(node);
+	};
+	const first = { count: 0 };
+	const second = { count: 0 };
+	const root = mount(RefWrites, { sink: first, report });
+	try {
+		const button = root.find('button');
+		root.update(RefWrites, { sink: first, report: (node: Element | null) => report(node) });
+		root.update(RefWrites, { sink: second, report });
+		expect(seen).toEqual([button, button, button]);
+		expect(first.count).toBe(1);
+		expect(second.count).toBe(1);
+	} finally {
+		root.unmount();
+	}
+});
 
 describe('callback ref identity change (React 19 detach-before-attach)', () => {
 	it('swapping the callback runs the old cleanup-return before attaching the new', () => {
