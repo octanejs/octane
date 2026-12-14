@@ -2301,10 +2301,30 @@ export function renderInitialSuspenseHydration(
 	if (initial.waits !== undefined) {
 		queryCapture ??= initial.queryCapture;
 		if (queryCapture !== undefined) initial.queryCapture = queryCapture;
-		const taken = waitForStreamedArm(state, initial);
-		if (taken === null) return;
-		initial = taken;
+		try {
+			const taken = waitForStreamedArm(state, initial);
+			if (taken !== null) hydrateResolvedArm(state, taken, queryCapture);
+		} finally {
+			// Observe live readers from the shell onward. A newly revealed arm
+			// takes its own holds before the previous stream wait is released.
+			if (STORE_HYDRATION_USED) {
+				atCommit(() => {
+					if (initialSuspenseHydrations?.get(state) === initial)
+						initial.releaseStores ??= initial.reader!.watchStoreStream();
+					else initial.releaseStores?.();
+				}, undefined);
+			}
+		}
+		return;
 	}
+	hydrateResolvedArm(state, initial, queryCapture);
+}
+
+function hydrateResolvedArm(
+	state: TrySlot,
+	initial: InitialSuspenseHydration,
+	queryCapture: InitialHydrationQueryCapture | undefined,
+): void {
 	state.idState.next = initial.idStart;
 	const firstAttempt = state.branch === -1;
 	const block = TRY_OPS!.createBody(state, initial.start, initial.end);

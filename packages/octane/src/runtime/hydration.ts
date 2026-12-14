@@ -61,6 +61,7 @@ import type {
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
 import { renderBlock } from './signal-owners.js';
+import { enqueueEffectEventCommitAction } from './block.js';
 import {
 	QUEUE,
 	journalUndo,
@@ -439,8 +440,15 @@ export let HYDRATION_PASS: HydrationCapability | null = null;
 /** The current pass while it adopts server DOM: null while a render suspends it. */
 export let CURSOR: HydrationCapability | null = null;
 
+function wakeStoreReaders(readers: Set<Block> | undefined): void {
+	if (readers) for (const block of readers) if (!block.disposed) scheduleNativeRead(block);
+}
+
 export function bindHydratingStore(store: object): void {
-	CURSOR?.bindStore(store);
+	// The server records the accepted body only. A render-phase retry may
+	// switch stores, so discard its first read with the other commit actions.
+	const pass = CURSOR;
+	if (pass !== null) enqueueEffectEventCommitAction(() => pass.bindStore(store));
 }
 
 /**
@@ -648,8 +656,7 @@ export class HydrationCapability {
 	bindStore(store: object): void {
 		const ids = this.storeReads();
 		if (!ids) return;
-		// Render-phase updates may replay the same reads. Match each distinct
-		// store once, skipping repeated server reads and nested dependencies.
+		// Skip repeated reads and dependencies of nested arms.
 		const state = this.storeState();
 		if (!state || state.ids.has(store)) return;
 		while (this.storeCursor < ids.length) {
@@ -660,6 +667,20 @@ export class HydrationCapability {
 				return;
 			}
 		}
+	}
+
+	/** A shell can start showing live values before its next arm arrives. */
+	watchStoreStream(): (() => void) | undefined {
+		const state = this.storeState();
+		if (!state) return;
+		const stream = (state.stream ??= { count: 0, readers: new Map() });
+		stream.count++;
+		return () => {
+			if (--stream.count === 0) {
+				state.stream = undefined;
+				for (const readers of stream.readers.values()) readers.clear();
+			}
+		};
 	}
 
 	/** Retain only the stores this still-visible server arm actually read. */
@@ -683,8 +704,13 @@ export class HydrationCapability {
 					pending.set(id, { count: 1, readers: new Set() });
 					// A segment arriving after an update can put the server
 					// snapshot back on screen. Reconcile its live readers too.
-					const readers = state.stream?.readers.get(state.bound.has(id) ? id : undefined);
-					if (readers) for (const block of readers) if (!block.disposed) scheduleNativeRead(block);
+					const readers = state.stream?.readers;
+					if (readers) {
+						wakeStoreReaders(readers.get(id));
+						// A different segment may have identified these readers since
+						// they committed. Recheck their current bindings on reveal.
+						wakeStoreReaders(readers.get(undefined));
+					}
 				}
 			}
 		};
@@ -717,17 +743,13 @@ export class HydrationCapability {
 					const id = (next as Element).getAttribute(STREAM_BOUNDARY_ATTR)!;
 					const open = node as Comment & { [STREAM_RETRY_PROP]?: (() => void) | undefined };
 					const previous = open[STREAM_RETRY_PROP];
-					const stream = (state.stream ??= { count: 0, readers: new Map() });
-					stream.count++;
+					const release = this.watchStoreStream();
 					let waiting = true;
 					const detach = () => {
 						if (!waiting) return;
 						waiting = false;
 						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
-						if (--stream.count === 0) {
-							state.stream = undefined;
-							for (const readers of stream.readers.values()) readers.clear();
-						}
+						release?.();
 					};
 					const retry = () => {
 						if (waiting) segment(id);
@@ -746,7 +768,7 @@ export class HydrationCapability {
 				const hold = pending.get(id)!;
 				if (--hold.count !== 0) continue;
 				pending.delete(id);
-				for (const block of hold.readers) if (!block.disposed) scheduleNativeRead(block);
+				wakeStoreReaders(hold.readers);
 				hold.readers.clear();
 			}
 		};

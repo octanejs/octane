@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { act, createRoot, hydrateRoot, startTransition } from 'octane';
-import { renderToString } from 'octane/server';
+import { renderToReadableStream, renderToString } from 'octane/server';
 import { mount } from './_helpers';
 import * as ServerSignals from 'octane/signals/server';
 import { prerender } from 'octane/static';
@@ -388,6 +388,53 @@ it.each([false, true])(
 	},
 );
 
+it.each([false, true])(
+	'forgets a temporary binding from a discarded pass (switch=%s)',
+	async (firstPassOnly) => {
+		const wait = deferred<void>();
+		const gate = { pending: true, promise: wait.promise };
+		const container = document.createElement('div');
+		container.innerHTML = renderToString(server.SwitchPair, {
+			store: server.makeStore(),
+			temporary: server.makeStore(),
+			firstPassOnly,
+		}).html;
+		const hosts = () => Array.from(container.querySelectorAll('output'));
+		const original = hosts();
+		const values = () => hosts().map((node) => node.textContent);
+		const store = client.makeStore();
+		const temporary = client.makeStore();
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			client.SwitchPair,
+			{ store, temporary, gate, firstPassOnly },
+			{ onRecoverableError: (error: unknown) => errors.push(error) },
+		);
+		document.body.append(container);
+		try {
+			await act(() => {});
+			expect(values()).toEqual(['A', 'A']);
+			// The retry adopts the same shared store on the client and on the server.
+			// A store read only by a discarded pass must still be free to update.
+			await act(() => temporary.update('T'));
+			await act(() => container.querySelector('button')!.click());
+			expect(values()).toEqual(['A', 'A', 'T']);
+			await act(() => store.update('B'));
+			expect(values()).toEqual(['A', 'A', 'T']);
+			gate.pending = false;
+			await act(() => wait.resolve());
+			expect(values()).toEqual(['B', 'B', 'T']);
+			original.forEach((node, i) => expect(hosts()[i]).toBe(node));
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+			if (gate.pending) wait.resolve();
+			container.remove();
+		}
+	},
+);
+
 it('holds a new reader until its initially unidentified server sibling hydrates', async () => {
 	const container = document.createElement('div');
 	container.innerHTML = renderToString(server.UnboundPair, {
@@ -417,6 +464,109 @@ it('holds a new reader until its initially unidentified server sibling hydrates'
 	} finally {
 		root.unmount();
 		container.remove();
+	}
+});
+
+function streamView(stream: ReadableStream<Uint8Array>) {
+	const reader = stream.getReader();
+	const decoder = new TextDecoder();
+	const container = document.createElement('div');
+	document.body.append(container);
+	return {
+		container,
+		values: () => Array.from(container.querySelectorAll('output,i'), (node) => node.textContent),
+		async reveal() {
+			const { value } = await reader.read();
+			container.insertAdjacentHTML('beforeend', decoder.decode(value));
+			await act(() => activateStreamedMarkup(container));
+		},
+		close() {
+			container.remove();
+			resetStreamRuntimeGlobals();
+			return reader.cancel();
+		},
+	};
+}
+
+it('holds a live reader when another segment has since identified its store', async () => {
+	const first = deferred<void>();
+	const second = deferred<void>();
+	const shared = { store: server.makeStore(), nested: true };
+	const stream = await renderToReadableStream(server.UnboundPair, {
+		first: { ...shared, slow: first.promise },
+		second: { ...shared, slow: second.promise },
+	});
+	const { container, values, reveal, close } = streamView(stream);
+	const wait = deferred<void>();
+	const gate = { pending: true, promise: wait.promise };
+	const store = client.makeStore();
+	const visible = { store, nested: true, slow: new Promise<void>(() => {}) };
+	const blocked = { ...visible, gate, slow: new Promise<void>(() => {}) };
+	let root: ReturnType<typeof hydrateRoot> | undefined;
+	try {
+		await reveal();
+		root = hydrateRoot(container, client.UnboundPair, { first: visible, second: blocked });
+		await act(() => store.update('B'));
+		await act(() => container.querySelector('button')!.click());
+		expect(values()).toEqual(['Inner', 'Inner', 'B']);
+		first.resolve();
+		await reveal();
+		expect(values()).toEqual(['B', 'Inner', 'B']);
+		second.resolve();
+		await reveal();
+		expect(values()).toEqual(['A', 'A', 'A']);
+		gate.pending = false;
+		await act(() => wait.resolve());
+		expect(values()).toEqual(['B', 'B', 'B']);
+	} finally {
+		root?.unmount();
+		await close();
+	}
+});
+
+it('holds a reader that was live before the parent of a streamed boundary arrived', async () => {
+	const outer = deferred<void>();
+	const inner = deferred<void>();
+	const serverGate = { pending: true, promise: outer.promise };
+	const props = { early: true, nested: true, unrelated: false };
+	const stream = await renderToReadableStream(server.Pair, {
+		...props,
+		store: server.makeStore(),
+		gate: serverGate,
+		slow: inner.promise,
+	});
+	const { container, values, reveal, close } = streamView(stream);
+	const store = client.makeStore();
+	const wait = deferred<void>();
+	const gate = { pending: true, promise: wait.promise };
+	const errors: unknown[] = [];
+	let root: ReturnType<typeof hydrateRoot> | undefined;
+	try {
+		await reveal();
+		root = hydrateRoot(
+			container,
+			client.Pair,
+			{ ...props, store, gate, slow: new Promise<void>(() => {}) },
+			{ onRecoverableError: (error: unknown) => errors.push(error) },
+		);
+		await act(() => store.update('B'));
+		expect(values()).toEqual(['B', 'Loading']);
+
+		serverGate.pending = false;
+		outer.resolve();
+		await reveal();
+		expect(values()).toEqual(['B', 'Inner']);
+
+		inner.resolve();
+		await reveal();
+		expect(values()).toEqual(['A', 'A']);
+		gate.pending = false;
+		await act(() => wait.resolve());
+		expect(values()).toEqual(['B', 'B']);
+		expect(errors).toEqual([]);
+	} finally {
+		root?.unmount();
+		await close();
 	}
 });
 

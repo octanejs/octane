@@ -149,3 +149,25 @@ export function RenderProbe(props: Props & { probe: () => void }) @{
 	props.probe();
 	<output>{value}</output>
 }
+
+interface SwitchProps extends Props {
+	temporary: Props['store'];
+	firstPassOnly: boolean;
+}
+
+function SwitchReader(props: SwitchProps) @{
+	const [n, setN] = useState(0);
+	const value = use(props.firstPassOnly && n === 0 ? props.temporary : props.store);
+	if (n === 0) setN(1);
+	<output>{value}</output>
+}
+
+export function SwitchPair(props: SwitchProps) @{
+	<>
+		<SwitchReader {...props} />
+		<Suspense fallback={<i>Loading</i>}>
+			<BehindGate store={props.store} early={true} unrelated={false} gate={props.gate} />
+		</Suspense>
+		<Opener store={props.temporary} />
+	</>
+}
