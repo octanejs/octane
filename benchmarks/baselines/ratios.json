@@ -5395,6 +5395,30 @@
     "note": "Ownerless and compact compiler-leaf controls retain ordinary host prop shapes and public output."
   },
   {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "witness-hook",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
+  },
+  {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "witness-controller",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
+  },
+  {
+    "suite": "runtime-object-shapes",
+    "op": "dictionary_records",
+    "target": "collector",
+    "reference": "witness-work",
+    "maxRatio": 0,
+    "note": "The record an attached native-read witness controller shares with its collector, the controller, and the collector keep V8 fast properties; nested, detached and replayed witness outcomes match. An accessor on the shared record put it in dictionary mode after #3319."
+  },
+  {
     "suite": "universal-preparation",
     "op": "update_templateNodes",
     "target": "ordinary-0",
