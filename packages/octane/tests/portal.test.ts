@@ -397,4 +397,81 @@ describe('portal — keyed rebuilds under a mounted owner', () => {
 			portalTarget.remove();
 		}
 	});
+
+	it('preserves Suspense handling when a portal inside @try/@pending suspends beside an outer portal', async () => {
+		const { App } = loadCompiledFixtureSource(
+			`
+			import { createPortal, use } from 'octane';
+
+			function AsyncPortalBody(props) @{
+				const text = use(props.promise);
+				<span class="p">{text as string}</span>
+			}
+
+			export function App(props) @{
+				<div>
+					@if (props.open) {
+						<span class="host">
+							{createPortal(<span class="p">{'outer'}</span>, props.target)}
+							@try {
+								<span class="inner">
+									{createPortal(<AsyncPortalBody promise={props.promise} />, props.target)}
+								</span>
+							} @pending {
+								<span class="pending">{'loading'}</span>
+							}
+						</span>
+					}
+				</div>
+			}
+			`,
+			{
+				id: 'portal-coalesced-suspense.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+
+		const container = document.createElement('div');
+		const portalTarget = document.createElement('section');
+		document.body.appendChild(container);
+		document.body.appendChild(portalTarget);
+		const pending = deferred<string>();
+		const root = createRoot(container);
+		try {
+			root.render(App, { open: false, promise: pending.promise, target: portalTarget });
+			expect(portalTarget.childNodes).toHaveLength(0);
+
+			// Opening mounts the outer portal while the inner portal suspends cleanly into @pending.
+			flushSync(() =>
+				root.render(App, { open: true, promise: pending.promise, target: portalTarget }),
+			);
+			expect(container.querySelector('.pending')?.textContent).toBe('loading');
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'outer',
+			]);
+
+			// Resolving reveals the suspended portal alongside the outer portal.
+			await act(async () => {
+				pending.resolve('resolved');
+				await pending.promise;
+			});
+			expect(container.querySelector('.pending')).toBeNull();
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'outer',
+				'resolved',
+			]);
+
+			flushSync(() =>
+				root.render(App, { open: false, promise: pending.promise, target: portalTarget }),
+			);
+			expect(portalTarget.querySelectorAll('.p')).toHaveLength(0);
+			expect(portalTarget.textContent).toBe('');
+		} finally {
+			pending.resolve('late');
+			root.unmount();
+			container.remove();
+			portalTarget.remove();
+		}
+	});
 });

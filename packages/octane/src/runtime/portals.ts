@@ -649,17 +649,7 @@ function renderPortalStateCore(
 				journalUndo(() => releasePortalTarget(created));
 			}
 		}
-		if (into !== target) {
-			try {
-				renderBlock(block);
-			} catch (err) {
-				state.target = null;
-				unmountBlock(block, true);
-				throw err;
-			}
-		} else {
-			renderBlock(block);
-		}
+		renderBlock(block);
 	} else {
 		if (state.host !== host) {
 			journalRootProperty(state, 'host', state.host);

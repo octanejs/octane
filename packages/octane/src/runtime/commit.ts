@@ -50,8 +50,10 @@ import {
 	TRANSITION_JOURNAL_DEPTH,
 	OPS_CHECKPOINT,
 	BAGS_STAGED,
+	RENDERER_REGION_OWNER_COUNT,
 } from './drivers.js';
-import { PORTAL_EVENTS_USED } from '../capability-flags.js';
+import { CATCH_ARM_ENABLED, PORTAL_EVENTS_USED } from '../capability-flags.js';
+import { ROOT_SUSPENSE } from '../rollback-flag.js';
 
 // The consumer's bundler substitutes the whole Node environment expression below,
 // so the source guard must stay written out literally. Declared module-locally — never
@@ -292,12 +294,29 @@ export function queueFrontier(
 	coalesce = false,
 ): DocumentFragment {
 	const tx = ROOT_RENDER_TRANSACTION!;
-	const canCoalesce =
+	let canCoalesce =
 		coalesce &&
 		!TRANSITION_JOURNAL &&
 		!tx.hasDeletions &&
 		tx.retired === null &&
-		tx.hydrating !== true;
+		tx.hydrating !== true &&
+		RENDERER_REGION_OWNER_COUNT === 0;
+	if (canCoalesce && (CATCH_ARM_ENABLED || ROOT_SUSPENSE)) {
+		for (
+			let b: Block | null = owner === null ? null : owningBlock(owner);
+			b !== null;
+			b = b.parentBlock
+		) {
+			const rare = b.rare;
+			if (
+				rare !== null &&
+				(rare.tryHandler !== null || rare.suspenseHandler !== null || rare.trySlot !== null)
+			) {
+				canCoalesce = false;
+				break;
+			}
+		}
+	}
 	let map = tx.portalFrontiers;
 	if (canCoalesce) {
 		let existing: SlotNext | undefined;
