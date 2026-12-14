@@ -192,3 +192,8 @@ export let HOST_CONTEXT_REQUEST_USED = false;
 export function markHostContextRequestUsed(): void {
 	HOST_CONTEXT_REQUEST_USED = true;
 }
+
+export let SCOPE_CTX_VALUES_USED = false;
+export function markScopeCtxValuesUsed(): void {
+	SCOPE_CTX_VALUES_USED = true;
+}

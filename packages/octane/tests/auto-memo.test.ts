@@ -2885,7 +2885,10 @@ describe('Strong hookful lite edges', () => {
 
 	function runUseContextScenario(mode: StrongMode, hydrate: boolean): string[] {
 		const { client, lite } = loadLiteScenario(USE_CONTEXT_SOURCE, mode, 'lite-use-context');
-		expect(lite).toEqual(mode === 'strong' ? ['Label', 'Counter', 'Label', 'Counter'] : []);
+		// In default mode `<Label name="a" />` sits directly inside `<Theme>`, which
+		// dominates its sole proven context read (`Theme`), so it lowers to lite while
+		// `<Label name="m" />` inside `memo(Frame)` stays a full Block.
+		expect(lite).toEqual(mode === 'strong' ? ['Label', 'Counter', 'Label', 'Counter'] : ['Label']);
 		const container = document.createElement('div');
 		document.body.appendChild(container);
 		const props = { theme: 'light' };
@@ -2939,6 +2942,127 @@ describe('Strong hookful lite edges', () => {
 			]);
 		},
 	);
+
+	it('lowers provider-dominated recursive context trees to lite without breaching memo walls or unrelated siblings', () => {
+		const SOURCE = `
+			import { createContext, memo, useContext } from 'octane';
+
+			const Outer = createContext('o0');
+			const Inner = createContext('i0');
+
+			function Leaf(props) @{
+				const v = useContext(Inner);
+				<span class="leaf">{(props.id + ':' + v) as string}</span>
+			}
+
+			function Node(props) @{
+				@if (props.depth === 0) {
+					<Leaf id={props.id} />
+				} @else {
+					<div class="node">
+						<Node depth={props.depth - 1} id={props.id + 'L'} />
+						<Node depth={props.depth - 1} id={props.id + 'R'} />
+					</div>
+				}
+			}
+
+			function OuterReader() @{
+				const v = useContext(Outer);
+				<b class="outer">{v as string}</b>
+			}
+
+			function Sibling(props) @{
+				props.onRender();
+				<em class="sib">{'sib'}</em>
+			}
+
+			const MemoWall = memo(function MemoWall(props) @{
+				props.onWallRender();
+				<Inner value="fixed">
+					<OuterReader />
+					<Sibling onRender={props.onSiblingRender} />
+				</Inner>
+			});
+
+			export function App(props) @{
+				<Outer value={props.outer}>
+					<Inner value={props.inner}>
+						<Node depth={2} id="r" />
+					</Inner>
+					<MemoWall
+						onWallRender={props.onWallRender}
+						onSiblingRender={props.onSiblingRender}
+					/>
+				</Outer>
+			}
+		`;
+		const { client, lite } = loadLiteScenario(SOURCE, 'default', 'context-dominated-lite');
+		// Node and Leaf are dominated by <Inner>, so both lower to lite.
+		// OuterReader reads Outer (not provided by <Inner> inside MemoWall), so it stays a Block.
+		expect(lite).toContain('Node');
+		expect(lite).toContain('Leaf');
+		expect(lite).not.toContain('OuterReader');
+
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		let wallRenders = 0;
+		let siblingRenders = 0;
+		const onWallRender = () => wallRenders++;
+		const onSiblingRender = () => siblingRenders++;
+		const root = createRoot(container);
+		try {
+			root.render(client.App, {
+				outer: 'o1',
+				inner: 'i1',
+				onWallRender,
+				onSiblingRender,
+			});
+			expect(Array.from(container.querySelectorAll('.leaf'), (n) => n.textContent)).toEqual([
+				'rLL:i1',
+				'rLR:i1',
+				'rRL:i1',
+				'rRR:i1',
+			]);
+			expect(container.querySelector('.outer')!.textContent).toBe('o1');
+			expect(wallRenders).toBe(1);
+			expect(siblingRenders).toBe(1);
+
+			// Updating Outer must update OuterReader through MemoWall without re-rendering
+			// MemoWall or its unrelated Sibling.
+			flushSync(() =>
+				root.render(client.App, {
+					outer: 'o2',
+					inner: 'i1',
+					onWallRender,
+					onSiblingRender,
+				}),
+			);
+			expect(container.querySelector('.outer')!.textContent).toBe('o2');
+			expect(wallRenders).toBe(1);
+			expect(siblingRenders).toBe(1);
+
+			// Updating Inner updates every lite recursive Leaf.
+			flushSync(() =>
+				root.render(client.App, {
+					outer: 'o2',
+					inner: 'i2',
+					onWallRender,
+					onSiblingRender,
+				}),
+			);
+			expect(Array.from(container.querySelectorAll('.leaf'), (n) => n.textContent)).toEqual([
+				'rLL:i2',
+				'rLR:i2',
+				'rRL:i2',
+				'rRR:i2',
+			]);
+			expect(wallRenders).toBe(1);
+			expect(siblingRenders).toBe(1);
+		} finally {
+			root.unmount();
+			container.remove();
+		}
+	});
 
 	// Each read below may reach a thenable, which use() stores on the Block.
 	it.each([
