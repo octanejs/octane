@@ -547,6 +547,7 @@ export interface RootRenderOwner {
 		ids: WeakMap<object, number>;
 		bound: Set<number>;
 		pending: Map<number, { count: number; readers: Set<Block> }>;
+		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
 	};
 	current: Block | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */

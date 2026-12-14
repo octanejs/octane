@@ -165,12 +165,14 @@ it.each([
 );
 
 it.each([
-	['before', false],
-	['before', true],
-	['after', false],
-	['after', true],
+	['before hydration', false],
+	['before hydration', true],
+	['during hydration', false],
+	['during hydration', true],
+	['after a store update', false],
+	['after a store update', true],
 ] as const)(
-	'holds stores read by nested segments revealed %s hydration starts (unrelated=%s)',
+	'holds stores read by nested segments revealed %s (unrelated=%s)',
 	async (timing, unrelated) => {
 		const slow = deferred<void>();
 		const props = { early: true, nested: true, unrelated };
@@ -182,14 +184,17 @@ it.each([
 		expect(response.errors).toEqual([]);
 		expect(response.chunks.length).toBeGreaterThan(1);
 		const container = document.createElement('div');
-		container.innerHTML = timing === 'before' ? response.html : response.chunks[0];
+		container.innerHTML = timing === 'before hydration' ? response.html : response.chunks[0];
 		document.body.append(container);
 		const wait = deferred<void>();
 		const gate = { pending: true, promise: wait.promise };
 		const store = client.makeStore();
 		const errors: unknown[] = [];
 		let root: ReturnType<typeof hydrateRoot> | undefined;
+		const host = document.createElement('div');
+		const other = createRoot(host);
 		try {
+			await act(() => other.render(client.Reader, { store }));
 			activateStreamedMarkup(container);
 			const values = () =>
 				Array.from(container.querySelectorAll('output,button'), (node) => node.textContent);
@@ -200,19 +205,29 @@ it.each([
 				{ onRecoverableError: (error: unknown) => errors.push(error) },
 			);
 			await act(() => {});
-			if (timing === 'after') {
+			if (timing === 'after a store update') {
+				await act(() => store.update('B'));
+				expect(values()).toEqual(['B']);
+			}
+			if (timing !== 'before hydration') {
 				expect(container.querySelector('i')?.textContent).toBe('Inner');
 				container.insertAdjacentHTML('beforeend', response.chunks.slice(1).join(''));
-				activateStreamedMarkup(container);
+				await act(() => activateStreamedMarkup(container));
 			}
-			expect(values()).toEqual(['A', unrelated ? 'other' : 'A']);
-			await act(() => store.update('B'));
+			if (timing !== 'after a store update') {
+				expect(values()).toEqual(['A', unrelated ? 'other' : 'A']);
+				await act(() => store.update('B'));
+			}
 			expect(values()).toEqual(unrelated ? ['B', 'other'] : ['A', 'A']);
+			expect(host.querySelector('output')?.textContent).toBe('B');
 			gate.pending = false;
 			await act(() => wait.resolve());
 			expect(values()).toEqual(['B', unrelated ? 'other' : 'B']);
+			await act(() => store.update('C'));
+			expect(values()).toEqual(['C', unrelated ? 'other' : 'C']);
 			expect(errors).toEqual([]);
 		} finally {
+			other.unmount();
 			root?.unmount();
 			container.remove();
 			resetStreamRuntimeGlobals();

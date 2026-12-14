@@ -56,6 +56,7 @@ import type {
 	ChildSlot,
 	TrySlot,
 	RootContainer,
+	RootRenderOwner,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
@@ -638,7 +639,7 @@ export class HydrationCapability {
 		return STORE_HYDRATION_USED ? getSeeds(this)?.stores : undefined;
 	}
 
-	private storeState() {
+	private storeState(): RootRenderOwner['storeHydration'] {
 		const root = this.rootBlock.idState.renderOwner;
 		if (root)
 			return (root.storeHydration ??= { ids: new WeakMap(), bound: new Set(), pending: new Map() });
@@ -667,8 +668,9 @@ export class HydrationCapability {
 		const reads = this.storeReads();
 		const stash = typeof window !== 'undefined' ? (window as any).$OCTS : undefined;
 		if (!reads && !stash) return;
-		const pending = this.storeState()?.pending;
-		if (!pending) return;
+		const state = this.storeState();
+		if (!state) return;
+		const { pending } = state;
 		const ids = new Set<number>();
 		const retain = (stores: number[]) => {
 			for (const store of stores) {
@@ -677,7 +679,13 @@ export class HydrationCapability {
 				ids.add(id);
 				const hold = pending.get(id);
 				if (hold) hold.count++;
-				else pending.set(id, { count: 1, readers: new Set() });
+				else {
+					pending.set(id, { count: 1, readers: new Set() });
+					// A segment arriving after an update can put the server
+					// snapshot back on screen. Reconcile its live readers too.
+					const readers = state.stream?.readers.get(state.bound.has(id) ? id : undefined);
+					if (readers) for (const block of readers) if (!block.disposed) scheduleNativeRead(block);
+				}
 			}
 		};
 		if (reads) retain(reads);
@@ -709,14 +717,25 @@ export class HydrationCapability {
 					const id = (next as Element).getAttribute(STREAM_BOUNDARY_ATTR)!;
 					const open = node as Comment & { [STREAM_RETRY_PROP]?: (() => void) | undefined };
 					const previous = open[STREAM_RETRY_PROP];
+					const stream = (state.stream ??= { count: 0, readers: new Map() });
+					stream.count++;
+					let waiting = true;
+					const detach = () => {
+						if (!waiting) return;
+						waiting = false;
+						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
+						if (--stream.count === 0) {
+							state.stream = undefined;
+							for (const readers of stream.readers.values()) readers.clear();
+						}
+					};
 					const retry = () => {
-						segment(id);
+						if (waiting) segment(id);
+						detach();
 						previous?.();
 					};
 					open[STREAM_RETRY_PROP] = retry;
-					(cleanups ??= []).push(() => {
-						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
-					});
+					(cleanups ??= []).push(detach);
 				} else if (streamed) segment(data.slice(BOUNDARY_STREAMED.length));
 			}
 		}

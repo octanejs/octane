@@ -499,8 +499,22 @@ type NotAnElementDescriptor = { $$kind?: never };
 // hydrated. In that case retry as each still-unidentified arm retires.
 function heldStore(block: Block, store: object, subscribe: boolean): boolean {
 	const state = block.idState.renderOwner?.storeHydration;
-	if (!state?.pending.size) return false;
+	if (!state || (!state.pending.size && !state.stream)) return false;
 	const id = state.ids.get(store);
+	// A still-streaming descendant can reveal the old value after a live
+	// write. Watch only readers that have diverged from the server snapshot.
+	if (!subscribe && state.stream) {
+		const stream = state.stream;
+		const reader = owningBlock(block);
+		if (!stream.readers.get(id)?.has(reader)) {
+			enqueueEffectEventCommitAction(() => {
+				if (reader.disposed || state.stream !== stream) return;
+				let readers = stream.readers.get(id);
+				if (!readers) stream.readers.set(id, (readers = new Set()));
+				waitForStore(reader, readers);
+			});
+		}
+	}
 	if (id !== undefined) {
 		const hold = state.pending.get(id);
 		if (!hold) return false;
