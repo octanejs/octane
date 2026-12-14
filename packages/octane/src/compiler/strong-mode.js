@@ -12,6 +12,7 @@ import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
 import { createStrongTemplatePolicy } from './strong-template-policy.js';
 import { createStrongEffectPolicy } from './strong-effects.js';
 import { analyzeStrongWorkerNotes } from './strong-worker.js';
+import { moveToWorker } from './strong-worker-move.js';
 import {
 	createStrongStatePolicy,
 	SNAPSHOT_MUTATION_MESSAGE,
@@ -7121,6 +7122,24 @@ export function analyzeStrongMode(ast, source, filename, options = {}) {
 		strongHookAnalysis: emittedHookAnalysis,
 		workerNotes,
 	};
+}
+
+/**
+ * The "Move to module worker" action (#3479) at `offset` of a Strong module,
+ * or null for any other module.
+ *
+ * @param {any} ast
+ * @param {string} source
+ * @param {number} offset
+ * @param {{ strong?: boolean, name?: string, builtinHookImports?: readonly unknown[] }} [options]
+ */
+export function moveStrongToWorker(ast, source, offset, options = {}) {
+	if (options.strong !== true && !(source.includes('use strong') && declaresStrongMode(ast)))
+		return null;
+	const { analysis, callNames } = options.builtinHookImports?.length
+		? analyzeStrongHookBindings(ast, options, options.builtinHookImports)
+		: analyzeStrongHookBindings(ast, options);
+	return moveToWorker({ ast, source, analysis, callNames, offset, name: options.name });
 }
 
 /**

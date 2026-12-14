@@ -160,11 +160,11 @@ export function collectLazyRefIdioms(ast) {
 	return idioms;
 }
 
-function octaneImport(ast) {
+function namedImport(ast, request) {
 	for (const statement of ast?.body ?? []) {
 		if (
 			statement.type === 'ImportDeclaration' &&
-			statement.source?.value === 'octane' &&
+			statement.source?.value === request &&
 			statement.importKind !== 'type'
 		) {
 			const named = statement.specifiers?.filter(
@@ -176,9 +176,13 @@ function octaneImport(ast) {
 	return null;
 }
 
-/** An edit that adds `name` to the module's `import { … } from 'octane'`. */
-function importEdit(ast, name) {
-	const found = octaneImport(ast);
+/**
+ * An edit that adds `name` to the module's `import { … } from 'octane'`, or
+ * from `request`: null when it imports `name` already, undefined when it has
+ * no such import to extend.
+ */
+export function importEdit(ast, name, request = 'octane') {
+	const found = namedImport(ast, request);
 	if (found === null) return undefined;
 	if (
 		found.named.some(
