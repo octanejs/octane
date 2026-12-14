@@ -831,12 +831,14 @@ export function renderBlockInner(block: Block): true | undefined {
 		}
 	}
 	if (ROOT_SUSPENSE) (block as any).__thenableDone = false;
-	// Clear last render's recorded context dependencies; this render repopulates
-	// them (its own reads + descendant reads propagated up). Only memo/armed
-	// blocks hold dependency collections; the common case has nothing to clear.
+	// Replace last render's direct reads and renew its transitive ones; this
+	// render records its own reads and descendant reads propagated up. Only
+	// memo/armed blocks hold dependency collections; the common case has nothing
+	// to renew.
 	if (CONTEXT_DEPENDENCIES) {
-		if (block.$$ctxReads !== null) block.$$ctxReads.clear();
-		if (block.$$ctxDirect !== null) {
+		const depsVerified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
+		const direct = block.$$ctxDirect;
+		if (direct !== null) {
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
 			const state = block.slots[0] as HydrateSlot | undefined;
@@ -846,17 +848,20 @@ export function renderBlockInner(block: Block): true | undefined {
 				!state.independent &&
 				!state.hydrated
 			) {
-				state.contextChanged =
-					block.$$ctxDepsEpoch !== EPOCH_CELL.value && CONTEXT_DEPENDENCIES.directChanged(block);
+				state.contextChanged = !depsVerified && CONTEXT_DEPENDENCIES.directChanged(block);
 			}
 			block.$$ctxDirect = null;
 		}
-		// Stamp the dependencies' consistency epoch: entries written during this render
-		// record live versions, so while the global epoch still equals this sample
-		// no recorded dep can be stale. Sampling at the TOP is deliberate — a
-		// provider commit mid-render advances the epoch past this stamp, so the
-		// bail scans still run and see any mixed-version entries.
+		// Stamp the dependencies' consistency epoch: kept entries are current or
+		// renewed by this render's own reads, and entries written during this
+		// render record live versions, so while the global epoch still equals this
+		// sample no recorded dep can be stale.
+		// Sampling at the TOP is deliberate — a provider commit mid-render advances
+		// the epoch past this stamp, so the bail scans still run and see any
+		// mixed-version entries. Renewing after the stamp keeps the poison a stale
+		// merged read sets.
 		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (block.$$ctxReads !== null && !depsVerified) CONTEXT_DEPENDENCIES.renew(block, direct);
 	}
 	// Capture the render priority. Explicit pendingMode (set by scheduleRender)
 	// wins. Otherwise INHERIT from the outer block — re-entrant renders (try,

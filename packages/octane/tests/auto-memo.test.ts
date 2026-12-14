@@ -5,11 +5,13 @@ import { compile } from '../src/compiler/compile.js';
 import {
 	createContext,
 	createElement,
+	createPortal,
 	createRoot,
 	flushSync,
 	hydrateRoot,
 	use,
 } from '../src/index.js';
+import { markChildrenBlock } from '../src/runtime.js';
 import { act, flushEffects, mount } from './_helpers';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
 import { AutoMemoApp } from './_fixtures/auto-memo.tsrx';
@@ -4514,6 +4516,442 @@ describe('compiler-owned component-region memoization', () => {
 			expect(root.find('b').textContent).toBe('r3:t1');
 			root.update(App, { items, theme: 't2' });
 			expect(root.find('b').textContent).toBe('r3:t2');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// A memo owner that rerenders must still know about the consumers in the rows
+	// it skipped. Each case below changes the owner's rows or state, then changes
+	// a Provider above the bailing owner: every consumer on screen must update.
+	function loadOwnerRows(name: string, source: string, ext: 'tsrx' | 'tsx' = 'tsrx') {
+		return loadCompiledFixtureSource(
+			`import { memo, useContext, useState } from 'octane';
+			 import { Theme, Accent } from './contexts';
+			 ${source}`,
+			{
+				id: `auto-memo-owner-rows-${name}.${ext}`,
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+				runtimeModules: {
+					'./contexts': { Theme: createContext('t0'), Accent: createContext('a0') },
+				},
+			},
+		);
+	}
+	const leafTexts = (root: { container: Element }) =>
+		Array.from(root.container.querySelectorAll('b'), (node) => node.textContent);
+
+	it('refreshes skipped rows of a returned-JSX Provider child after one row changes', () => {
+		// The Provider's state-derived child is cached, so a theme change bails the
+		// Rows component the earlier row change rerendered.
+		const { App } = loadCompiledFixtureSource(
+			`import { createContext, memo, useContext, useState } from 'octane';
+			 const Theme = createContext('t0');
+			 function Leaf(props) {
+				const theme = useContext(Theme);
+				return <b>{props.label + ':' + theme}</b>;
+			 }
+			 // A changed row drops its consumer, so only the skipped rows hold one.
+			 const Row = memo(function RowImpl(props) {
+				return <li>{props.value > 0 ? <i>{props.label + props.value}</i> : <Leaf label={props.label} />}</li>;
+			 });
+			 function Rows(props) {
+				return <ul>{props.items.map((it) => <Row key={it.id} label={it.label} value={it.value} />)}</ul>;
+			 }
+			 const INITIAL = [1, 2, 3].map((id) => ({ id, label: 'r' + id, value: 0 }));
+			 export function App() {
+				const [items, setItems] = useState(INITIAL);
+				const [theme, setTheme] = useState('t1');
+				const bump = () =>
+					setItems(items.map((it) => (it.id === 2 ? { ...it, value: it.value + 1 } : it)));
+				return (
+					<section>
+						<button id="bump" onClick={bump}>bump</button>
+						<button id="theme" onClick={() => setTheme('t' + (Number(theme.slice(1)) + 1))}>theme</button>
+						<Theme value={theme}>
+							<Rows items={items} />
+						</Theme>
+					</section>
+				);
+			 }`,
+			{
+				id: 'auto-memo-owner-rows-returned-provider.tsx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const root = mount(App);
+		try {
+			expect(leafTexts(root)).toEqual(['r1:t1', 'r2:t1', 'r3:t1']);
+			root.click('#bump');
+			expect(leafTexts(root)).toEqual(['r1:t1', 'r3:t1']);
+			root.click('#theme');
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:t2']);
+			root.click('#bump');
+			root.click('#bump');
+			root.click('#theme');
+			expect(leafTexts(root)).toEqual(['r1:t3', 'r3:t3']);
+			expect(root.find('i').textContent).toBe('r23');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('refreshes skipped rows below a memo owner for each of two nested Providers', () => {
+		const { App, ThemeReader, AccentReader } = loadOwnerRows(
+			'nested-providers',
+			`export function ThemeReader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 export function AccentReader(props) @{
+				const accent = useContext(Accent);
+				<b>{(props.label + ':' + accent) as string}</b>
+			 }
+			 function List(props) @{
+				const [first, setFirst] = useState(0);
+				// Selection matches no row id, so selecting rerenders only the owner.
+				const [selected, setSelected] = useState(0);
+				<div>
+					<button id="drop-first" onClick={() => setFirst(first + 1)}>{'drop'}</button>
+					<button id="select" onClick={() => setSelected(selected - 1)}>{'select'}</button>
+					<ul>
+						@for (const item of props.items.slice(first); key item.id) {
+							<li class={selected === item.id ? 'on' : ''}>{item.content}</li>
+						}
+					</ul>
+				</div>
+			 }
+			 const MemoList = memo(List);
+			 export function App(props) @{
+				<Theme value={props.theme}>
+					<Accent value={props.accent}><MemoList items={props.items} /></Accent>
+				</Theme>
+			 }`,
+		);
+		const items = [
+			{ id: 1, content: createElement(ThemeReader, { label: 'r1' }) },
+			{ id: 2, content: 'r2' },
+			{ id: 3, content: createElement(AccentReader, { label: 'r3' }) },
+		];
+		const root = mount(App, { items, theme: 't1', accent: 'a1' });
+		try {
+			root.click('#select');
+			root.update(App, { items, theme: 't2', accent: 'a1' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:a1']);
+			root.click('#select');
+			root.update(App, { items, theme: 't2', accent: 'a2' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:a2']);
+			// Removing the only Theme consumer leaves the owner's Theme read stale
+			// after the next Theme change. The owner's following update must still
+			// keep the Accent read of the row it skips.
+			root.click('#drop-first');
+			root.update(App, { items, theme: 't3', accent: 'a2' });
+			root.click('#select');
+			root.update(App, { items, theme: 't3', accent: 'a3' });
+			expect(leafTexts(root)).toEqual(['r3:a3']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('refreshes consumer rows a memo owner adds or removes between Provider changes', () => {
+		const { App, Reader } = loadOwnerRows(
+			'add-remove',
+			`export function Reader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 function List(props) @{
+				const [ids, setIds] = useState([1, 2, 3]);
+				// Selection matches no row id, so selecting rerenders only the owner.
+				const [selected, setSelected] = useState(0);
+				const rows = ids.map((id) => props.rows[id]);
+				<div>
+					<button id="drop-first" onClick={() => setIds(ids.slice(1))}>{'drop'}</button>
+					<button id="add" onClick={() => setIds([...ids, ids.length === 0 ? 4 : ids[ids.length - 1] + 1])}>{'add'}</button>
+					<button id="select" onClick={() => setSelected(selected - 1)}>{'select'}</button>
+					<ul>
+						@for (const row of rows; key row.id) {
+							<li class={selected === row.id ? 'on' : ''}>{row.content}</li>
+						}
+					</ul>
+				</div>
+			 }
+			 const MemoList = memo(List);
+			 export function App(props) @{
+				<Theme value={props.theme}><MemoList rows={props.rows} /></Theme>
+			 }`,
+		);
+		const rows: Record<number, { id: number; content: unknown }> = {};
+		for (let id = 1; id <= 8; id++) {
+			rows[id] = { id, content: createElement(Reader, { label: 'r' + id }) };
+		}
+		const root = mount(App, { rows, theme: 't1' });
+		try {
+			root.click('#drop-first');
+			root.click('#add');
+			root.update(App, { rows, theme: 't2' });
+			expect(leafTexts(root)).toEqual(['r2:t2', 'r3:t2', 'r4:t2']);
+			// With every consumer gone, a Provider change reaches none. The owner's
+			// next update, and the rows it adds afterwards, must still see later
+			// Provider changes.
+			root.click('#drop-first');
+			root.click('#drop-first');
+			root.click('#drop-first');
+			expect(leafTexts(root)).toEqual([]);
+			root.update(App, { rows, theme: 't3' });
+			root.click('#select');
+			root.click('#add');
+			root.click('#select');
+			root.update(App, { rows, theme: 't4' });
+			expect(leafTexts(root)).toEqual(['r4:t4']);
+			root.click('#add');
+			root.click('#select');
+			root.update(App, { rows, theme: 't5' });
+			expect(leafTexts(root)).toEqual(['r4:t5', 'r5:t5']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['the list owner', '#list-select'],
+		['the memo ancestor', '#panel-tick'],
+	])('refreshes skipped @for rows under a memo ancestor after %s updates', (_, button) => {
+		const { App, Reader } = loadOwnerRows(
+			`memo-ancestor-${button.slice(1)}`,
+			`export function Reader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 function List(props) @{
+				const [selected, setSelected] = useState(0);
+				<ul>
+					<button id="list-select" onClick={() => setSelected(selected + 1)}>{'select'}</button>
+					@for (const item of props.items.filter(Boolean); key item.id) {
+						<li class={selected === item.id ? 'on' : ''}>{item.content}</li>
+					}
+				</ul>
+			 }
+			 function Panel(props) @{
+				const [tick, setTick] = useState(0);
+				<section data-tick={tick as number}>
+					<button id="panel-tick" onClick={() => setTick(tick + 1)}>{'tick'}</button>
+					<List items={props.items} />
+				</section>
+			 }
+			 const MemoPanel = memo(Panel);
+			 export function App(props) @{
+				<Theme value={props.theme}><MemoPanel items={props.items} /></Theme>
+			 }`,
+		);
+		const items = [1, 2, 3].map((id) => ({
+			id,
+			content: createElement(Reader, { label: 'r' + id }),
+		}));
+		const root = mount(App, { items, theme: 't1' });
+		try {
+			root.click(button);
+			root.click(button);
+			root.update(App, { items, theme: 't2' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r2:t2', 'r3:t2']);
+			root.click(button);
+			root.update(App, { items, theme: 't3' });
+			expect(leafTexts(root)).toEqual(['r1:t3', 'r2:t3', 'r3:t3']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// Random owner updates, row moves, adds, removes, and Provider changes over
+	// rows that hold direct, memoized, portaled, and fragment consumers of two
+	// contexts. After every step each consumer must show its Provider's value.
+	it('keeps every consumer current through random owner and Provider updates', () => {
+		const fixture = loadCompiledFixtureSource(
+			`import { memo, use, useContext, useState } from 'octane';
+			 import { Theme, Accent } from './contexts';
+			 export function ThemeReader(props) @{
+				const t = useContext(Theme);
+				<b>{(props.label + '|T|' + t) as string}</b>
+			 }
+			 export function AccentReader(props) @{
+				const a = useContext(Accent);
+				<b>{(props.label + '|A|' + a) as string}</b>
+			 }
+			 export const MemoThemeReader = memo(ThemeReader);
+			 function List(props) @{
+				const [ids, setIds] = useState(props.initial);
+				const [sel, setSel] = useState(0);
+				<div>
+					<button id="l-sel" onClick={() => setSel(sel - 1)}>{'s'}</button>
+					<button id="l-drop" onClick={() => setIds(ids.slice(1))}>{'d'}</button>
+					<button id="l-add" onClick={() => setIds([...ids, props.next()])}>{'a'}</button>
+					<button id="l-rev" onClick={() => setIds(ids.slice().reverse())}>{'r'}</button>
+					<ul>
+						@for (const id of ids; key id) {
+							<li class={sel === id ? 'on' : ''}>{props.rows[id]}</li>
+						}
+					</ul>
+				</div>
+			 }
+			 const MemoList = memo(List);
+			 function Outer(props) @{
+				const [tick, setTick] = useState(0);
+				const [reads, setReads] = useState(false);
+				const t = reads ? use(Theme) : 'none';
+				<section data-tick={tick as number}>
+					<button id="o-tick" onClick={() => setTick(tick + 1)}>{'t'}</button>
+					<button id="o-read" onClick={() => setReads(!reads)}>{'r'}</button>
+					<i>{t as string}</i>
+					<MemoList rows={props.rows} initial={props.initial} next={props.next} />
+				</section>
+			 }
+			 export const MemoOuter = memo(Outer);
+			 export function App(props) @{
+				<Theme value={props.theme}>
+					<Accent value={props.accent}>
+						<MemoOuter rows={props.rows} initial={props.initial} next={props.next} />
+					</Accent>
+				</Theme>
+			 }`,
+			{
+				id: 'auto-memo-owner-rows-fuzz.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+				runtimeModules: {
+					'./contexts': { Theme: createContext('t0'), Accent: createContext('a0') },
+				},
+			},
+		);
+		const portalHost = document.createElement('div');
+		document.body.appendChild(portalHost);
+		const ops = [
+			'theme',
+			'accent',
+			'#l-sel',
+			'#l-drop',
+			'#l-add',
+			'#l-rev',
+			'#o-tick',
+			'#o-read',
+			'both',
+		];
+		const failures: string[] = [];
+		try {
+			for (let seed = 1; seed <= 24 && failures.length === 0; seed++) {
+				let state = seed;
+				const random = () => {
+					state = (state * 1103515245 + 12345) & 0x7fffffff;
+					return state / 0x7fffffff;
+				};
+				const rows: Record<number, unknown> = {};
+				for (let id = 1; id <= 40; id++) {
+					const label = 'r' + id;
+					const kind = Math.floor(random() * 6);
+					rows[id] =
+						kind === 0
+							? createElement(fixture.ThemeReader, { label })
+							: kind === 1
+								? createElement(fixture.AccentReader, { label })
+								: kind === 2
+									? createElement(fixture.MemoThemeReader, { label })
+									: kind === 3
+										? createPortal(createElement(fixture.ThemeReader, { label }), portalHost)
+										: kind === 4
+											? [
+													createElement(fixture.AccentReader, { label: label + 'a' }),
+													createElement(fixture.MemoThemeReader, { label: label + 'b' }),
+												]
+											: label;
+				}
+				let nextId = 5;
+				const props = { rows, initial: [1, 2, 3, 4], next: () => nextId++ };
+				let theme = 1;
+				let accent = 1;
+				let reads = false;
+				const root = mount(fixture.App, { ...props, theme: 't1', accent: 'a1' });
+				const steps: string[] = [];
+				try {
+					for (let step = 0; step < 30 && failures.length === 0; step++) {
+						const op = ops[Math.floor(random() * ops.length)];
+						steps.push(op);
+						if (op === 'theme' || op === 'both') theme++;
+						if (op === 'accent' || op === 'both') accent++;
+						if (op === 'theme' || op === 'accent' || op === 'both') {
+							root.update(fixture.App, { ...props, theme: 't' + theme, accent: 'a' + accent });
+						} else {
+							if (op === '#o-read') reads = !reads;
+							root.click(op);
+						}
+						const texts = [
+							...Array.from(root.container.querySelectorAll('b'), (node) => node.textContent!),
+							...Array.from(portalHost.querySelectorAll('b'), (node) => node.textContent!),
+						];
+						for (const text of texts) {
+							const [label, kind, value] = text.split('|');
+							if (value !== (kind === 'T' ? 't' + theme : 'a' + accent)) {
+								failures.push(`seed ${seed}: ${label} shows ${value} after ${steps.join(',')}`);
+								break;
+							}
+						}
+						if (root.find('i').textContent !== (reads ? 't' + theme : 'none')) {
+							failures.push(`seed ${seed}: owner shows a stale Theme after ${steps.join(',')}`);
+						}
+					}
+				} finally {
+					root.unmount();
+					portalHost.textContent = '';
+				}
+			}
+		} finally {
+			portalHost.remove();
+		}
+		expect(failures).toEqual([]);
+	});
+
+	// A render-function slot that switches to a tagged children body in place
+	// becomes an implicit-bail boundary over a subtree that already read context.
+	// The skipped rows' reads must reach it before a Provider change bails it.
+	it('refreshes skipped rows below a render-function slot armed in place', () => {
+		const { ArmApp, Items, Reader } = loadOwnerRows(
+			'armed-in-place',
+			`export function Reader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 export function Items(props) @{
+				<ul>
+					@for (const item of props.items.filter(Boolean); key item.id) {
+						<li>{item.content}</li>
+					}
+				</ul>
+			 }
+			 function Host(props) @{
+				<div>{props.kids}</div>
+			 }
+			 export function ArmApp(props) @{
+				<Theme value={props.theme}><Host kids={props.kids} /></Theme>
+			 }`,
+		);
+		const items = [1, 2, 3].map((id) => ({
+			id,
+			content: createElement(Reader, { label: 'r' + id }),
+		}));
+		const untagged = (_props: unknown, scope: unknown, extra: unknown) =>
+			Items({ items }, scope, extra);
+		const tagged = markChildrenBlock((_props: unknown, scope: unknown, extra: unknown) =>
+			Items({ items }, scope, extra),
+		);
+		const root = mount(ArmApp, { kids: untagged, theme: 't1' });
+		try {
+			root.update(ArmApp, { kids: tagged, theme: 't1' });
+			expect(leafTexts(root)).toEqual(['r1:t1', 'r2:t1', 'r3:t1']);
+			root.update(ArmApp, { kids: tagged, theme: 't2' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r2:t2', 'r3:t2']);
+			root.update(ArmApp, { kids: tagged, theme: 't3' });
+			expect(leafTexts(root)).toEqual(['r1:t3', 'r2:t3', 'r3:t3']);
 		} finally {
 			root.unmount();
 		}

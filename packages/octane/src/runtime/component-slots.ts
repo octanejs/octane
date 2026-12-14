@@ -1996,10 +1996,33 @@ export function ctxDirectChanged(block: Block): boolean {
 export function ctxBailDepsClean(block: Block): boolean {
 	if (block.$$ctxDepsEpoch !== EPOCH_CELL.value) {
 		if (ctxDirectChanged(block)) return false;
-		if (ctxDepsChanged(block)) refreshContext(block, false);
-		else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (ctxDepsChanged(block)) {
+			refreshContext(block, false);
+			settleCtxReads(block);
+		} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	}
 	return true;
+}
+
+// Runs after a refresh descent below a memo or armed block. Every consumer that
+// can re-read has done so and restamped its version, so an entry still stale
+// belongs to a consumer that has unmounted or whose render was deferred. A
+// rerender keeps the block's reads (renewCtxReads), so an unmounted consumer's
+// entry would otherwise send every later epoch move through this whole subtree.
+// Rebuild the reads from the live subtree once instead; a deferred consumer's
+// stale read comes back and keeps the block unverified.
+function settleCtxReads(block: Block): void {
+	if (!ctxDepsChanged(block)) {
+		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		return;
+	}
+	const reads = block.$$ctxReads!;
+	reads.clear();
+	for (let entry = block.$$ctxDirect; entry !== null; entry = entry.next) {
+		reads.set(entry.context, typeof entry.read === 'number' ? entry.read : entry.read.version);
+	}
+	restampContextSubtree(block);
+	if (!ctxDepsChanged(block)) block.$$ctxDepsEpoch = EPOCH_CELL.value;
 }
 
 /**
@@ -2030,8 +2053,10 @@ function refreshContext(root: Block, self: boolean): void {
 			// A clean scan re-stamps it — direct was already verified above — so a
 			// re-reach inside the same epoch prunes without rescanning.
 			if (!verified) {
-				if (ctxDepsChanged(block)) forEachSubtreeChild(block, visitScope, false);
-				else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+				if (ctxDepsChanged(block)) {
+					forEachSubtreeChild(block, visitScope, false);
+					settleCtxReads(block);
+				} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 			}
 		} else {
 			// A non-memo intermediate (control-flow branch, plain wrapper) isn't stamped
@@ -2184,6 +2209,44 @@ export function restampCachedContextScope(root: Scope): void {
 		forEachSubtreeChild(scope, walk);
 	}
 	walk(root);
+}
+
+/**
+ * Start a memo or armed Block's rerender with dependencies that cover its
+ * subtree. Reads stay valid across the rerender: each stamps every memo and
+ * armed ancestor, so the map already holds the reads of the descendants this
+ * render skips (pure list rows, cached regions), and the reads this render
+ * makes overwrite their own entries. Keeping the map avoids walking those
+ * skipped descendants on every rerender.
+ *
+ * `direct` is the previous render's own reads. A stale entry for one of them is
+ * the usual reason this Block rerenders, and its own read renews it. Any other
+ * stale entry belongs to a descendant that has not refreshed yet, or to one
+ * that has since unmounted. Rebuild the map from the live subtree then, so the
+ * epoch this render stamps never covers an entry it knows is stale. The
+ * rebuild is a deliberately redundant shortcut: settleCtxReads repairs the
+ * same state on the next refresh descent, so no test can tell them apart.
+ */
+export function renewCtxReads(block: Block, direct: DirectContextReads | null): void {
+	const reads = block.$$ctxReads!;
+	for (const [ctx, version] of reads) {
+		if (ctx.$$version === version) continue;
+		let own = direct;
+		while (own !== null && own.context !== ctx) own = own.next;
+		if (own !== null) continue;
+		reads.clear();
+		restampContextSubtree(block);
+		return;
+	}
+}
+
+/**
+ * Merge a Block's existing descendants' reads onto it and its memo ancestors.
+ * Needed when a Block becomes a stamping target after its subtree has read
+ * context, because those reads stamped only the targets that existed then.
+ */
+export function restampContextSubtree(block: Block): void {
+	forEachSubtreeChild(block, restampCachedContextScope);
 }
 
 export function restampCachedSlotContext(slot: any): void {
