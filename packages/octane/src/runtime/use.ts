@@ -13,7 +13,7 @@ import {
 	adoptMemoEntry,
 	publishMemoEntry,
 } from './hooks.js';
-import { STORE_TAG } from '../runtime-tags.js';
+import { getStoreData } from '../store.js';
 import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout } from '../host-task.js';
 import { EXTERNAL_HYDRATION_PROMISE } from '../constants.js';
@@ -421,8 +421,7 @@ function holdBatchThenables(items: any[]): TrackedThenable<any>[] | null {
 		if (it == null || typeof it.then !== 'function') {
 			// The batch throws before any unwrap runs. Keep retry interest in
 			// stores the component would have read before the first suspension.
-			if (pending === null && it !== null && typeof it === 'object' && STORE_TAG in it)
-				it[STORE_TAG].value$.get();
+			if (pending === null) getStoreData(it)?.read();
 			continue;
 		}
 		trackThenable(it);

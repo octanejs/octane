@@ -1,7 +1,6 @@
 declare const process: { env: { NODE_ENV?: string } };
 
-import { STORE_TAG } from './runtime-tags.js';
-import type { Store } from './store.js';
+import { getStoreData, type Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
 /**
@@ -6989,19 +6988,20 @@ export function use<T>(
 	if (externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
 	if (usable == null || typeof (usable as any).then !== 'function') {
 		if (!externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
-		if (usable !== null && typeof usable === 'object' && STORE_TAG in usable) {
+		const store = getStoreData<T>(usable);
+		if (store) {
 			// A client boundary can suspend before reaching this read. Record
 			// which snapshots its visible HTML depends on, without sending values.
 			if (MARKERS && SERIAL !== null && RESOLVED !== null) {
 				const ids = (RESOLVED.storeIds ??= new Map());
-				let id = ids.get(usable);
+				let id = ids.get(store);
 				if (id === undefined) {
 					id = ids.size + 1;
-					ids.set(usable, id);
+					ids.set(store, id);
 				}
 				SERIAL.push({ [HYDRATION_SITE_EVENT]: id });
 			}
-			return usable[STORE_TAG].initial;
+			return store.initial;
 		}
 		// Cold path: a FOREIGN host context inside a hosted server pass reads
 		// through the installed host hook (§6.4); anything else diagnoses.

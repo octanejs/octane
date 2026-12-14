@@ -229,12 +229,31 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 				? 'action'
 				: false;
 	}
-	// A new reader has no queued transition of its own. Until the task or
-	// flushSync adopts the queue, it must agree with its committed siblings.
+	// While transition work is queued, urgent reads see the committed value
+	// of every pending signal whose batch has blocks. A batch without blocks
+	// can still publish independently of unrelated queued work.
 	const transition = block.currentRenderMode === 'transition';
 	const root = rootTransitionBatch(batch as TransitionActionBatch);
-	if (!transition && TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0) return false;
-	return foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION);
+	const queued = !transition && TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0;
+	if (!queued && foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION)) return true;
+	// A reader that arrived after the write missed the original subscription
+	// walk. Enlist it only if this render commits, so it switches with its siblings.
+	if (!transition && ROOT_RENDER_TRANSACTION !== null) {
+		const reader = owningBlock(block);
+		if (!root.blocks.includes(reader))
+			ROOT_RENDER_TRANSACTION.ops.push(joinPendingSignalReader, [root, reader]);
+	}
+	return false;
+}
+
+function joinPendingSignalReader([batch, reader]: [TransitionActionBatch, Block]): void {
+	const root = rootTransitionBatch(batch);
+	if (reader.disposed || root.signals === null || root.blocks.includes(reader)) return;
+	noteTransitionBlock(root, reader);
+	// An open Action schedules the whole batch when it settles. An already
+	// scheduled batch needs its late reader added to the same task.
+	if (transitionBatchReady(root) && TRANSITION_QUEUE.length !== 0)
+		queuePausedBlock(reader, false, false);
 }
 
 /** A batch's signals promote once its work and holds are over and every batch entangled into it has flushed. */

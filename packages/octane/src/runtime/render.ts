@@ -2429,10 +2429,10 @@ export function renderInitialSuspenseHydration(
 	if (suspended !== null) {
 		// Register only after the surrounding attempt accepts this server arm.
 		// An enclosing suspension can still discard the entire attempt.
-		if (STORE_HYDRATION_USED && initial.seedRaw !== null && !initial.releaseStores) {
+		if (STORE_HYDRATION_USED && !initial.releaseStores) {
 			atCommit(() => {
 				if (initialSuspenseHydrations?.get(state) === initial)
-					initial.releaseStores ??= hydration.holdStores();
+					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
 			}, undefined);
 		}
 		state.pendingThenable = suspended;

@@ -1,8 +1,16 @@
 /** Optional component hooks for the native-read DOM compiler mode. */
 export * from './index.js';
-import { nativeLocalHook } from '../runtime.js';
+import { storeFactory, type Store } from '../store.js';
+import { nativeLocalHook, startTransition, enableNativeReadCollection } from '../runtime.js';
 import { createLocalScope } from './engine.js';
 import type { OwnerScope, WritableSignal } from './types.js';
+
+export type { Store };
+export const createStore = /* @__PURE__ */ storeFactory(
+	createLocalScope,
+	startTransition,
+	enableNativeReadCollection,
+);
 
 interface LocalSignalCell<T> {
 	scope: OwnerScope;

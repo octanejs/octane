@@ -6,7 +6,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './transitions.js';
-import type { Store } from '../store.js';
+import { getStoreData, type Store } from '../store.js';
 import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
@@ -14,7 +14,6 @@ import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
-	STORE_TAG,
 	REACT_CONTEXT_TAG as REACT_FOREIGN_CONTEXT_TAG,
 	RENDERER_REGION_OWNER_TAG as RENDERER_REGION_OWNER,
 } from '../runtime-tags.js';
@@ -56,7 +55,7 @@ import {
 } from './engine.js';
 import { ensureHooks, devMemoComputeDepth } from './hooks.js';
 import { type TrackedThenable, SuspenseException, useThenable } from './use.js';
-import { CURSOR, HYDRATION_PASS } from './hydration.js';
+import { bindHydratingStore, HYDRATION_PASS } from './hydration.js';
 import {
 	enqueueEffectEventCommitAction,
 	setReturnedOutputOwner,
@@ -496,6 +495,36 @@ export interface ForeignHostContext<T> {
  */
 type NotAnElementDescriptor = { $$kind?: never };
 
+// A first client reader can mount before any matching server read has
+// hydrated. In that case retry as each still-unidentified arm retires.
+function heldStore(block: Block, store: object, subscribe: boolean): boolean {
+	const state = block.idState.renderOwner?.storeHydration;
+	if (!state?.pending.size) return false;
+	const id = state.ids.get(store);
+	if (id !== undefined) {
+		const hold = state.pending.get(id);
+		if (!hold) return false;
+		if (subscribe) waitForStore(block, hold.readers);
+		return true;
+	}
+	let held = false;
+	for (const [key, hold] of state.pending) {
+		if (state.bound.has(key)) continue;
+		if (!subscribe) return true;
+		waitForStore(block, hold.readers);
+		held = true;
+	}
+	return held;
+}
+
+function waitForStore(block: Block, readers: Set<Block>): void {
+	if (readers.has(block)) return;
+	readers.add(block);
+	registerHookCleanup(block, () => {
+		readers.delete(block);
+	});
+}
+
 export function useImpl<T>(
 	usable:
 		| Context<T>
@@ -513,34 +542,22 @@ export function useImpl<T>(
 		return useContextInternal(usable as Context<T>);
 	}
 	if (usable == null || typeof (usable as any).then !== 'function') {
-		if (usable !== null && typeof usable === 'object' && STORE_TAG in usable) {
+		const store = getStoreData<T>(usable);
+		if (store) {
 			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
-			const store = usable[STORE_TAG];
-			const value = store.value$.get();
-			const adoption = hydrating ? CURSOR : null;
-			if (adoption !== null) adoption.bindStore(store);
-			if (hydrationStarted) {
-				const state = CURRENT_BLOCK.idState.renderOwner?.storeHydration;
-				const id = state?.ids.get(store);
-				if (adoption !== null || (id !== undefined && state!.pending.has(id))) {
-					// Subscribe to live changes, but keep this root on the snapshot
-					// while the same store is visible in an unhydrated sibling.
-					if (!Object.is(value, store.initial)) {
-						const block = owningBlock(CURRENT_BLOCK);
-						enqueueEffectEventCommitAction(() => {
-							const hold = id === undefined ? undefined : state!.pending.get(id);
-							if (block.disposed) return;
-							if (!hold) scheduleNativeRead(block);
-							else if (!hold.readers.has(block)) {
-								hold.readers.add(block);
-								registerHookCleanup(block, () => {
-									hold.readers.delete(block);
-								});
-							}
-						});
-					}
-					return store.initial;
-				}
+			const value = store.read();
+			// A portal suspends DOM adoption, but it still renders the snapshot.
+			if (hydrating) bindHydratingStore(store);
+			if (
+				hydrationStarted &&
+				!Object.is(value, store.initial) &&
+				(hydrating || heldStore(CURRENT_BLOCK, store, false))
+			) {
+				const block = owningBlock(CURRENT_BLOCK);
+				enqueueEffectEventCommitAction(() => {
+					if (!block.disposed && !heldStore(block, store, true)) scheduleNativeRead(block);
+				});
+				return store.initial;
 			}
 			return value;
 		}

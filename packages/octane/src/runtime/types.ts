@@ -545,6 +545,7 @@ export interface RootRenderOwner {
 	/** Only a root adopting stores can have readers waiting for their server HTML. */
 	storeHydration?: {
 		ids: WeakMap<object, number>;
+		bound: Set<number>;
 		pending: Map<number, { count: number; readers: Set<Block> }>;
 	};
 	current: Block | null;

@@ -21918,10 +21918,57 @@ function parallelUseMemoizePass(stmts, ctx, componentName, creations, guards, lo
 	}
 
 	function rewriteUseCall(call, activeGuards) {
-		const arg = unwrapTsExpr(call.arguments[0]);
-		// A nested use(store) must run on every attempt, even when the store
-		// identity is stable. Only cache arguments safe to run inside a memo.
-		if (isTrivialUseArg(arg) || containsHookCall(arg, false, ctx._parallelUseAliases)) return call;
+		let arg = unwrapTsExpr(call.arguments[0]);
+		if (isTrivialUseArg(arg)) return call;
+		const aliases = ctx._parallelUseAliases;
+		let inputs;
+		if (containsHookCall(arg, false, aliases)) {
+			// Never cache a hook itself (use(use(store))). For load(use(store)),
+			// evaluate the inputs at the creation site on each attempt, then
+			// cache the request by their values. Keep guarded calls lazy.
+			if (
+				(arg.type !== 'CallExpression' && arg.type !== 'NewExpression') ||
+				arg.optional ||
+				!isTrivialUseArg(arg.callee) ||
+				containsHookCall({ ...arg, arguments: [] }, false, aliases) ||
+				arg.arguments.some((input) => input.type === 'SpreadElement')
+			)
+				return call;
+			// Earlier arguments must still run before the hook. Leave later
+			// creations (e.g. an options literal) inside the request memo.
+			const last = arg.arguments.findLastIndex((input) => containsHookCall(input, false, aliases));
+			inputs = [];
+			// Keep literal containers inside the memo. A new object in the
+			// dependency list would force the request to restart on every retry.
+			function capture(input) {
+				if (!input || input.type === 'Literal' || FN_TYPES.has(input.type)) return input;
+				if (
+					input.type === 'ObjectExpression' &&
+					input.properties.every(
+						(p) => p.type === 'Property' && !p.computed && !p.method && p.kind === 'init',
+					)
+				) {
+					return {
+						...input,
+						properties: input.properties.map((p) => ({
+							...p,
+							shorthand: false,
+							value: capture(p.value),
+						})),
+					};
+				}
+				if (
+					input.type === 'ArrayExpression' &&
+					!input.elements.some((el) => el?.type === 'SpreadElement')
+				)
+					return { ...input, elements: input.elements.map(capture) };
+				const name = allocCompilerName(ctx, '__puInput');
+				inputs.push(inheritOriginLoc(b.const(name, input), input));
+				return inheritOriginLoc(b.id(name), input);
+			}
+			const args = arg.arguments.map((input, index) => (index > last ? input : capture(input)));
+			arg = { ...arg, arguments: args };
+		}
 		// Only a direct creation can be paired with this exact use() on both
 		// compiles. Existing thenables, conditional references, creation chains,
 		// and another renderer's runtime must retain their original ownership.
@@ -21940,11 +21987,12 @@ function parallelUseMemoizePass(stmts, ctx, componentName, creations, guards, lo
 			arg,
 			activeGuards,
 			locals,
-			creations,
+			inputs ? null : creations,
 			call,
 			null,
 			hydrationSite,
 		);
+		if (inputs) memoCall.metadata = { ...memoCall.metadata, octanePuInputs: inputs };
 		return {
 			...call,
 			arguments: [memoCall, ...call.arguments.slice(1)],
@@ -22010,7 +22058,7 @@ function makeCreationMemoCall(
 		ctx._puInlineLowering === true && !ctx.nativeReads
 			? rtAlias(memoHelper)
 			: requireRuntimeForContext(ctx, memoHelper);
-	creations.push({ symVar, expr, deps, guards: [...guards], locals });
+	creations?.push({ symVar, expr, deps, guards: [...guards], locals });
 	// Keep the original expression in the warm plan and on the server. Only
 	// the client-owned direct creation can consult its matching seeded site;
 	// production lowering places this callback strictly on the puTake miss.
@@ -22945,7 +22993,8 @@ function rewriteParallelUse(statements, ctx, componentName, warmThunk, staticPla
 			const call = stmt && typeof stmt === 'object' ? useCallOfStatement(stmt, ctx) : null;
 			if (call) {
 				const creation = unwrapTsExpr(call.arguments[0]);
-				const free = collectFreeIdentifiers(creation, []);
+				const inputs = creation.metadata?.octanePuInputs;
+				const free = collectFreeIdentifiers(inputs ? [inputs, creation] : creation, []);
 				let conflict = false;
 				if (run) {
 					for (const id of free) {
@@ -23047,6 +23096,9 @@ function rewriteParallelUse(statements, ctx, componentName, warmThunk, staticPla
 			tempOf.set(m.call, name);
 		}
 		for (const t of temps) {
+			// Keep hook reads with their creation so independent requests still start together.
+			const inputs = t.init.metadata?.octanePuInputs;
+			if (inputs) out.push(...inputs);
 			// The hoisted temp maps to the creation expression it captures.
 			out.push(inheritOriginLoc(b.const(t.name, t.init), t.init));
 		}
@@ -42131,6 +42183,11 @@ function containsHookCall(node, slotKeyed = false, hookAliases = null) {
 			return false;
 		if (value.type === 'CallExpression') {
 			if (value._octaneLocalStateAlias === true) return true;
+			const imported =
+				value._octaneImportedHook ??
+				value._octaneHookRuntimeImportedHook ??
+				value._octaneCustomHookCall;
+			if (imported && isHookName(imported)) return true;
 			const callee = value.callee;
 			if (callee?.type === 'Identifier' && isHookName(callee.name)) return true;
 			// An imported custom hook under an ordinary alias (`importedHookAliases`).

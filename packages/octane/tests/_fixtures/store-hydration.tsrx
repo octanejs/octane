@@ -1,4 +1,5 @@
-import { createStore, Suspense, use, useLayoutEffect, useState } from 'octane';
+import { createStore } from 'octane/signals/client';
+import { createPortal, Suspense, use, useLayoutEffect, useState } from 'octane';
 
 export function makeStore() {
 	return createStore('A');
@@ -33,17 +34,29 @@ interface PairProps extends Props {
 	second?: Props['store'] | undefined;
 	controls?: boolean;
 	nested?: boolean;
+	slow?: Promise<void>;
 	abort?: Promise<void> | undefined;
+}
+
+function Inner(props: PairProps) @{
+	if (props.slow) use(props.slow);
+	@if (props.unrelated) {
+		<button>other</button>
+	} @else {
+		<Reader store={props.second ?? props.store} />
+	}
 }
 
 function BehindGate(props: PairProps) @{
 	if (props.early && props.gate?.pending) use(props.gate.promise);
-	@if (props.unrelated) {
+	@if (props.nested) {
+		<section>
+			<Suspense fallback={<i>Inner</i>}>
+				<Inner {...props} />
+			</Suspense>
+		</section>
+	} @else if (props.unrelated) {
 		<button>other</button>
-	} @else if (props.nested) {
-		<Suspense fallback={<i>Inner</i>}>
-			<Reader store={props.second ?? props.store} />
-		</Suspense>
 	} @else {
 		<Reader
 			store={props.second ?? props.store}
@@ -63,6 +76,15 @@ function Counter() @{
 	<input type="button" value={String(count)} onClick={() => setCount(count + 1)} />
 }
 
+export function PortalPair(props: Props & { target: HTMLElement }) @{
+	<>
+		<Pair store={props.store} gate={props.gate} early={true} unrelated={false} />
+		<div>
+			{createPortal(<Reader store={props.store} onCommit={props.onCommit} />, props.target)}
+		</div>
+	</>
+}
+
 export function Pair(props: PairProps) @{
 	const [removed, setRemoved] = useState(false);
 	<>
@@ -80,4 +102,50 @@ export function Pair(props: PairProps) @{
 			</>
 		}
 	</>
+}
+
+function Eager(props: Props & { repeat: boolean }) @{
+	const [n, setN] = useState(0);
+	const value = use(props.store);
+	const text = props.repeat ? value + use(props.store) : value;
+	if (n === 0) setN(1);
+	<output>{text}</output>
+}
+
+export function ReplayPair(props: Props & { other: Props['store']; repeat: boolean }) @{
+	<>
+		<Eager store={props.store} repeat={props.repeat} />
+		<Reader store={props.other} />
+		<Suspense fallback={<i>Waiting</i>}>
+			<BehindGate {...props} early={true} unrelated={false} />
+		</Suspense>
+	</>
+}
+
+function Opener(props: Props) @{
+	const [open, setOpen] = useState(false);
+	<>
+		<button onClick={() => setOpen(true)}>Open</button>
+		@if (open) {
+			<Reader store={props.store} />
+		}
+	</>
+}
+
+export function UnboundPair(props: { first: Props; second: Props }) @{
+	<>
+		<Suspense fallback={<i>Waiting</i>}>
+			<BehindGate {...props.first} early={true} unrelated={false} />
+		</Suspense>
+		<Suspense fallback={<i>Waiting</i>}>
+			<BehindGate {...props.second} early={true} unrelated={false} />
+		</Suspense>
+		<Opener store={props.second.store} />
+	</>
+}
+
+export function RenderProbe(props: Props & { probe: () => void }) @{
+	const value = use(props.store);
+	props.probe();
+	<output>{value}</output>
 }

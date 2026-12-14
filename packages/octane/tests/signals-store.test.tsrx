@@ -1,16 +1,8 @@
 // Behavioral ports from react/react#38728. Line numbers refer to
 // https://github.com/react/react/blob/487b0a9ba5cb53b47560a3e0125e4e858acdc516/packages/react-reconciler/src/__tests__/ReactUseStore-test.js
 import { expect, it, onTestFinished, vi } from 'vitest';
-import {
-	createStore,
-	flushSync,
-	startTransition,
-	type Store,
-	Suspense,
-	use,
-	useLayoutEffect,
-	useState,
-} from 'octane';
+import { createStore, SignalWriteError, type Store } from 'octane/signals/client';
+import { flushSync, startTransition, Suspense, use, useLayoutEffect, useState } from 'octane';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -53,6 +45,7 @@ function Greeting({ store }: { store: Store<() => string> }) @{
 // Per ReactUseStore-test.js:230,248.
 it('accepts writes before the first read and keeps functions as values', async () => {
 	const store = createStore<() => string>(() => 'first');
+	expect(Reflect.ownKeys(store)).toEqual(['update']);
 	await act(() => store.update(() => 'second'));
 	const view = mount(Greeting, { store });
 	onTestFinished(view.unmount);
@@ -191,10 +184,10 @@ it('mounts a new reader at the committed value until its sibling can switch too'
 	expect(values()).toEqual(['2', '2']);
 });
 
-function RevealReader({ store, onReveal }: { store: Store<number>; onReveal: () => void }) @{
+function RevealReader({ store, onCommit }: { store: Store<number>; onCommit: () => void }) @{
 	const [show, setShow] = useState(false);
 	useLayoutEffect(() => {
-		if (show) onReveal();
+		if (show) onCommit();
 	});
 	<button onClick={() => setShow(true)} aria-label="Show another reader">
 		@if (show) {
@@ -203,32 +196,52 @@ function RevealReader({ store, onReveal }: { store: Store<number>; onReveal: () 
 	</button>
 }
 
-function UrgentPair(props: { store: Store<number>; onReveal: () => void }) @{
+function InitialReader({ store, onCommit }: { store: Store<number>; onCommit: () => void }) @{
+	const value = use(store);
+	useLayoutEffect(() => {
+		if (value === 2) onCommit();
+	});
+	<output>{String(value)}</output>
+}
+
+function UrgentPair(props: { store: Store<number>; onCommit: () => void }) @{
 	<>
-		<Reader store={props.store} />
+		<InitialReader {...props} />
 		<RevealReader {...props} />
 	</>
 }
 
 // Per ReactUseStore-test.js:1738,2004.
-it('keeps an urgent new reader in sync with its sibling before a transition starts', async () => {
-	const store = createStore(1);
-	let layout: string | null = null;
-	const view = mount(UrgentPair, {
-		store,
-		onReveal: () => {
-			layout = view.container.textContent;
-		},
-	});
-	onTestFinished(view.unmount);
-	expect(view.container.textContent).toBe('1');
-	store.update(2);
-	(view.find('button') as HTMLButtonElement).click();
-	await Promise.resolve();
-	expect([layout, view.container.textContent]).toEqual(['11', '11']);
-	await act(() => {});
-	expect(view.container.textContent).toBe('22');
-});
+it.each([false, true])(
+	'keeps an urgent new reader in sync with its sibling through a transition (held: %s)',
+	async (held) => {
+		const store = createStore(1);
+		const layouts: (string | null)[] = [];
+		const view = mount(UrgentPair, {
+			store,
+			onCommit: () => {
+				layouts.push(view.container.textContent);
+			},
+		});
+		onTestFinished(view.unmount);
+		expect(view.container.textContent).toBe('1');
+		const gate = held ? deferred<void>() : null;
+		if (gate) {
+			onTestFinished(() => gate.resolve());
+			startTransition(() => {
+				store.update(2);
+				return gate.promise;
+			});
+		} else store.update(2);
+		(view.find('button') as HTMLButtonElement).click();
+		await Promise.resolve();
+		expect(layouts).toEqual(['11']);
+		expect(view.container.textContent).toBe('11');
+		await act(() => gate?.resolve());
+		expect(layouts).toEqual(['11', '22']);
+		expect(view.container.textContent).toBe('22');
+	},
+);
 
 // Per ReactUseStore-test.js:230,2442. A write with no readers is independent of
 // pending work on another store in a separate root.
@@ -239,7 +252,7 @@ it.each([false, true])(
 		const unrelated = createStore(3);
 		const other = mount(Reader, { store: unrelated });
 		onTestFinished(other.unmount);
-		const view = mount(RevealReader, { store, onReveal: () => {} });
+		const view = mount(RevealReader, { store, onCommit: () => {} });
 		onTestFinished(view.unmount);
 		if (queued) unrelated.update(4);
 		store.update(2);
@@ -473,4 +486,13 @@ it('reveals independent store transitions in separate boundaries as each resolve
 	expect(view.container.textContent).toBe('Ab');
 	await act(() => first.resolve('a'));
 	expect(view.container.textContent).toBe('ab');
+});
+
+it('rejects dispatch from a store reducer', () => {
+	const other = createStore(0);
+	const store = createStore(0, (total, amount: number) => {
+		other.update(amount);
+		return total + amount;
+	});
+	expect(() => store.update(1)).toThrow(SignalWriteError);
 });

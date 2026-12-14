@@ -42,7 +42,11 @@ import {
 	isRangeOpen,
 } from '../hydration-protocol.js';
 import { PORTAL_TAG } from '../runtime-tags.js';
-import { isBlockOpen, isRendererStreamBoundaryTemplate } from '../stream-protocol.js';
+import {
+	isBlockOpen,
+	isRendererStreamBoundaryTemplate,
+	STREAM_RETRY_PROP,
+} from '../stream-protocol.js';
 import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
 import type { NativeAdoptionState } from '../signals/native-adoption.js';
 import type {
@@ -434,6 +438,10 @@ export let HYDRATION_PASS: HydrationCapability | null = null;
 /** The current pass while it adopts server DOM: null while a render suspends it. */
 export let CURSOR: HydrationCapability | null = null;
 
+export function bindHydratingStore(store: object): void {
+	CURSOR?.bindStore(store);
+}
+
 /**
  * Make `next` the current hydration pass, keeping the `hydrating` flag in step,
  * and return the pass it replaces. Only hydration entry points and
@@ -632,34 +640,89 @@ export class HydrationCapability {
 
 	private storeState() {
 		const root = this.rootBlock.idState.renderOwner;
-		if (root) return (root.storeHydration ??= { ids: new WeakMap(), pending: new Map() });
+		if (root)
+			return (root.storeHydration ??= { ids: new WeakMap(), bound: new Set(), pending: new Map() });
 	}
 
 	bindStore(store: object): void {
 		const ids = this.storeReads();
 		if (!ids) return;
+		// Render-phase updates may replay the same reads. Match each distinct
+		// store once, skipping repeated server reads and nested dependencies.
+		const state = this.storeState();
+		if (!state || state.ids.has(store)) return;
 		while (this.storeCursor < ids.length) {
 			const id = ids[this.storeCursor++];
-			if (id > 0) {
-				this.storeState()?.ids.set(store, id);
+			if (id > 0 && !state.bound.has(id)) {
+				state.ids.set(store, id);
+				state.bound.add(id);
 				return;
 			}
 		}
 	}
 
 	/** Retain only the stores this still-visible server arm actually read. */
-	holdStores(): (() => void) | undefined {
+	holdStores(start: Node, end: Node): (() => void) | undefined {
+		if (!STORE_HYDRATION_USED) return;
 		const reads = this.storeReads();
-		if (!reads) return;
-		const ids = new Set(reads.map(Math.abs));
+		const stash = typeof window !== 'undefined' ? (window as any).$OCTS : undefined;
+		if (!reads && !stash) return;
 		const pending = this.storeState()?.pending;
 		if (!pending) return;
-		for (const id of ids) {
-			const hold = pending.get(id);
-			if (hold) hold.count++;
-			else pending.set(id, { count: 1, readers: new Set() });
+		const ids = new Set<number>();
+		const retain = (stores: number[]) => {
+			for (const store of stores) {
+				const id = Math.abs(store);
+				if (ids.has(id)) continue;
+				ids.add(id);
+				const hold = pending.get(id);
+				if (hold) hold.count++;
+				else pending.set(id, { count: 1, readers: new Set() });
+			}
+		};
+		if (reads) retain(reads);
+		let cleanups: (() => void)[] | undefined;
+		// A streamed child can reveal after the parent flushed its own seeds.
+		// Read only markers inside this arm, leaving each child's seeds for its retry.
+		const parent = stash ? start.parentNode : null;
+		if (parent && parent === end.parentNode) {
+			const segment = (id: string) => {
+				const raw = stash[id];
+				const stores = typeof raw === 'string' && parseSeedJson(raw)?.stores;
+				if (stores) retain(stores);
+			};
+			const walker = start.ownerDocument!.createTreeWalker(parent, 128 /* SHOW_COMMENT */);
+			walker.currentNode = start;
+			let node: Node | null;
+			while ((node = walker.nextNode()) !== null && node !== end) {
+				const data = (node as Comment).data;
+				if (data.startsWith(STREAM_SEED_COMMENT)) {
+					segment(data.slice(STREAM_SEED_COMMENT.length));
+					continue;
+				}
+				const streamed = data.startsWith(BOUNDARY_STREAMED);
+				if (!streamed && !data.startsWith(BINDING_OPEN_PREFIX)) continue;
+				const next = getNextSibling(node);
+				if (next?.nodeType === 1 && isRendererStreamBoundaryTemplate(next as Element)) {
+					// The shell arrived first. The reveal hook runs after the stream
+					// publishes this child's seeds, before the next store update.
+					const id = (next as Element).getAttribute(STREAM_BOUNDARY_ATTR)!;
+					const open = node as Comment & { [STREAM_RETRY_PROP]?: (() => void) | undefined };
+					const previous = open[STREAM_RETRY_PROP];
+					const retry = () => {
+						segment(id);
+						previous?.();
+					};
+					open[STREAM_RETRY_PROP] = retry;
+					(cleanups ??= []).push(() => {
+						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
+					});
+				} else if (streamed) segment(data.slice(BOUNDARY_STREAMED.length));
+			}
 		}
+		if (!ids.size && !cleanups) return;
 		return () => {
+			if (cleanups) for (const cleanup of cleanups) cleanup();
 			for (const id of ids) {
 				const hold = pending.get(id)!;
 				if (--hold.count !== 0) continue;
