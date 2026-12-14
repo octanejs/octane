@@ -846,11 +846,10 @@ let DEV_SSR_CUSTOM_HOST_DEPTH = 0;
 // including every production and discovery pass, so each witness site costs
 // one null check on a branch that already drops or reads the construct. The
 // environment check after it lets a production bundle drop the site entirely.
-// Cached per-pass dev check so Node SSR (where bundlers leave
-// `process.env.NODE_ENV` live at runtime) avoids repeated C++ `getenv()` lookups
-// on hot paths. Defaults to `true` outside a pass so direct helper calls still
-// observe live `process.env.NODE_ENV`, and every guarded site retains the
-// `process.env.NODE_ENV !== 'production'` expression so bundler DCE still folds
+// Cached per-pass dev check so Node SSR (where bundlers leave NODE_ENV live at
+// runtime) avoids repeated C++ `getenv()` lookups on hot paths. Defaults to
+// `true` outside a pass so direct helper calls still observe live NODE_ENV, and
+// every guarded site retains the inline production check so bundler DCE folds
 // dev branches away completely.
 let PASS_DEV = true;
 
