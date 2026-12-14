@@ -2183,6 +2183,42 @@ export function restampCachedContextScope(root: Scope): void {
 	walk(root);
 }
 
+/**
+ * Start a memo or armed Block's rerender with dependencies that cover its
+ * subtree. Reads stay valid across the rerender: each stamps every memo and
+ * armed ancestor, so the map already holds the reads of the descendants this
+ * render skips (pure list rows, cached regions), and the reads this render
+ * makes overwrite their own entries. Keeping the map avoids walking those
+ * skipped descendants on every rerender.
+ *
+ * `direct` is the previous render's own reads. A stale entry for one of them is
+ * the usual reason this Block rerenders, and its own read renews it. Any other
+ * stale entry belongs to a descendant that has not refreshed yet, or to one
+ * that has since unmounted: rebuild the map from the live subtree, so removed
+ * consumers do not keep forcing refresh descents.
+ */
+export function renewCtxReads(block: Block, direct: DirectContextReads | null): void {
+	const reads = block.$$ctxReads!;
+	for (const [ctx, version] of reads) {
+		if (ctx.$$version === version) continue;
+		let own = direct;
+		while (own !== null && own.context !== ctx) own = own.next;
+		if (own !== null) continue;
+		reads.clear();
+		restampContextSubtree(block);
+		return;
+	}
+}
+
+/**
+ * Merge a Block's existing descendants' reads onto it and its memo ancestors.
+ * Needed when a Block becomes a stamping target after its subtree has read
+ * context, because those reads stamped only the targets that existed then.
+ */
+export function restampContextSubtree(block: Block): void {
+	forEachSubtreeChild(block, restampCachedContextScope);
+}
+
 export function restampCachedSlotContext(slot: any): void {
 	if (FOR_SLOTS_USED && slot.__kind === 'forBlockSlot') {
 		for (let item: Block | null = slot.head; item !== null; item = item.nextSibling) {

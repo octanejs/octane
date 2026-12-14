@@ -4395,6 +4395,250 @@ describe('compiler-owned component-region memoization', () => {
 		}
 	});
 
+	// A memo owner that rerenders must still know about the consumers in the rows
+	// it skipped. Each case below changes the owner's rows or state, then changes
+	// a Provider above the bailing owner: every consumer on screen must update.
+	function loadOwnerRows(name: string, source: string, ext: 'tsrx' | 'tsx' = 'tsrx') {
+		return loadCompiledFixtureSource(
+			`import { memo, useContext, useState } from 'octane';
+			 import { Theme, Accent } from './contexts';
+			 ${source}`,
+			{
+				id: `auto-memo-owner-rows-${name}.${ext}`,
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+				runtimeModules: {
+					'./contexts': { Theme: createContext('t0'), Accent: createContext('a0') },
+				},
+			},
+		);
+	}
+	const leafTexts = (root: { container: Element }) =>
+		Array.from(root.container.querySelectorAll('b'), (node) => node.textContent);
+
+	it('refreshes skipped rows of a returned-JSX Provider child after one row changes', () => {
+		// The Provider's state-derived child is cached, so a theme change bails the
+		// Rows component the earlier row change rerendered.
+		const { App } = loadCompiledFixtureSource(
+			`import { createContext, memo, useContext, useState } from 'octane';
+			 const Theme = createContext('t0');
+			 function Leaf(props) {
+				const theme = useContext(Theme);
+				return <b>{props.label + ':' + theme}</b>;
+			 }
+			 // A changed row drops its consumer, so only the skipped rows hold one.
+			 const Row = memo(function RowImpl(props) {
+				return <li>{props.value > 0 ? <i>{props.label + props.value}</i> : <Leaf label={props.label} />}</li>;
+			 });
+			 function Rows(props) {
+				return <ul>{props.items.map((it) => <Row key={it.id} label={it.label} value={it.value} />)}</ul>;
+			 }
+			 const INITIAL = [1, 2, 3].map((id) => ({ id, label: 'r' + id, value: 0 }));
+			 export function App() {
+				const [items, setItems] = useState(INITIAL);
+				const [theme, setTheme] = useState('t1');
+				const bump = () =>
+					setItems(items.map((it) => (it.id === 2 ? { ...it, value: it.value + 1 } : it)));
+				return (
+					<section>
+						<button id="bump" onClick={bump}>bump</button>
+						<button id="theme" onClick={() => setTheme('t' + (Number(theme.slice(1)) + 1))}>theme</button>
+						<Theme value={theme}>
+							<Rows items={items} />
+						</Theme>
+					</section>
+				);
+			 }`,
+			{
+				id: 'auto-memo-owner-rows-returned-provider.tsx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+		const root = mount(App);
+		try {
+			expect(leafTexts(root)).toEqual(['r1:t1', 'r2:t1', 'r3:t1']);
+			root.click('#bump');
+			expect(leafTexts(root)).toEqual(['r1:t1', 'r3:t1']);
+			root.click('#theme');
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:t2']);
+			root.click('#bump');
+			root.click('#bump');
+			root.click('#theme');
+			expect(leafTexts(root)).toEqual(['r1:t3', 'r3:t3']);
+			expect(root.find('i').textContent).toBe('r23');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('refreshes skipped rows below a memo owner for each of two nested Providers', () => {
+		const { App, ThemeReader, AccentReader } = loadOwnerRows(
+			'nested-providers',
+			`export function ThemeReader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 export function AccentReader(props) @{
+				const accent = useContext(Accent);
+				<b>{(props.label + ':' + accent) as string}</b>
+			 }
+			 function List(props) @{
+				const [first, setFirst] = useState(0);
+				// Selection matches no row id, so selecting rerenders only the owner.
+				const [selected, setSelected] = useState(0);
+				<div>
+					<button id="drop-first" onClick={() => setFirst(first + 1)}>{'drop'}</button>
+					<button id="select" onClick={() => setSelected(selected - 1)}>{'select'}</button>
+					<ul>
+						@for (const item of props.items.slice(first); key item.id) {
+							<li class={selected === item.id ? 'on' : ''}>{item.content}</li>
+						}
+					</ul>
+				</div>
+			 }
+			 const MemoList = memo(List);
+			 export function App(props) @{
+				<Theme value={props.theme}>
+					<Accent value={props.accent}><MemoList items={props.items} /></Accent>
+				</Theme>
+			 }`,
+		);
+		const items = [
+			{ id: 1, content: createElement(ThemeReader, { label: 'r1' }) },
+			{ id: 2, content: 'r2' },
+			{ id: 3, content: createElement(AccentReader, { label: 'r3' }) },
+		];
+		const root = mount(App, { items, theme: 't1', accent: 'a1' });
+		try {
+			root.click('#select');
+			root.update(App, { items, theme: 't2', accent: 'a1' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:a1']);
+			root.click('#select');
+			root.update(App, { items, theme: 't2', accent: 'a2' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r3:a2']);
+			// Removing the only Theme consumer leaves the owner's Theme read stale
+			// after the next Theme change. The owner's following update must still
+			// keep the Accent read of the row it skips.
+			root.click('#drop-first');
+			root.update(App, { items, theme: 't3', accent: 'a2' });
+			root.click('#select');
+			root.update(App, { items, theme: 't3', accent: 'a3' });
+			expect(leafTexts(root)).toEqual(['r3:a3']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('refreshes consumer rows a memo owner adds or removes between Provider changes', () => {
+		const { App, Reader } = loadOwnerRows(
+			'add-remove',
+			`export function Reader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 function List(props) @{
+				const [ids, setIds] = useState([1, 2, 3]);
+				// Selection matches no row id, so selecting rerenders only the owner.
+				const [selected, setSelected] = useState(0);
+				const rows = ids.map((id) => props.rows[id]);
+				<div>
+					<button id="drop-first" onClick={() => setIds(ids.slice(1))}>{'drop'}</button>
+					<button id="add" onClick={() => setIds([...ids, ids.length === 0 ? 4 : ids[ids.length - 1] + 1])}>{'add'}</button>
+					<button id="select" onClick={() => setSelected(selected - 1)}>{'select'}</button>
+					<ul>
+						@for (const row of rows; key row.id) {
+							<li class={selected === row.id ? 'on' : ''}>{row.content}</li>
+						}
+					</ul>
+				</div>
+			 }
+			 const MemoList = memo(List);
+			 export function App(props) @{
+				<Theme value={props.theme}><MemoList rows={props.rows} /></Theme>
+			 }`,
+		);
+		const rows: Record<number, { id: number; content: unknown }> = {};
+		for (let id = 1; id <= 8; id++) {
+			rows[id] = { id, content: createElement(Reader, { label: 'r' + id }) };
+		}
+		const root = mount(App, { rows, theme: 't1' });
+		try {
+			root.click('#drop-first');
+			root.click('#add');
+			root.update(App, { rows, theme: 't2' });
+			expect(leafTexts(root)).toEqual(['r2:t2', 'r3:t2', 'r4:t2']);
+			// With every consumer gone, a Provider change reaches none. The owner's
+			// next update, and the rows it adds afterwards, must still see later
+			// Provider changes.
+			root.click('#drop-first');
+			root.click('#drop-first');
+			root.click('#drop-first');
+			expect(leafTexts(root)).toEqual([]);
+			root.update(App, { rows, theme: 't3' });
+			root.click('#select');
+			root.click('#add');
+			root.click('#select');
+			root.update(App, { rows, theme: 't4' });
+			expect(leafTexts(root)).toEqual(['r4:t4']);
+			root.click('#add');
+			root.click('#select');
+			root.update(App, { rows, theme: 't5' });
+			expect(leafTexts(root)).toEqual(['r4:t5', 'r5:t5']);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['the list owner', '#list-select'],
+		['the memo ancestor', '#panel-tick'],
+	])('refreshes skipped @for rows under a memo ancestor after %s updates', (_, button) => {
+		const { App, Reader } = loadOwnerRows(
+			`memo-ancestor-${button.slice(1)}`,
+			`export function Reader(props) @{
+				const theme = useContext(Theme);
+				<b>{(props.label + ':' + theme) as string}</b>
+			 }
+			 function List(props) @{
+				const [selected, setSelected] = useState(0);
+				<ul>
+					<button id="list-select" onClick={() => setSelected(selected + 1)}>{'select'}</button>
+					@for (const item of props.items.filter(Boolean); key item.id) {
+						<li class={selected === item.id ? 'on' : ''}>{item.content}</li>
+					}
+				</ul>
+			 }
+			 function Panel(props) @{
+				const [tick, setTick] = useState(0);
+				<section data-tick={tick as number}>
+					<button id="panel-tick" onClick={() => setTick(tick + 1)}>{'tick'}</button>
+					<List items={props.items} />
+				</section>
+			 }
+			 const MemoPanel = memo(Panel);
+			 export function App(props) @{
+				<Theme value={props.theme}><MemoPanel items={props.items} /></Theme>
+			 }`,
+		);
+		const items = [1, 2, 3].map((id) => ({
+			id,
+			content: createElement(Reader, { label: 'r' + id }),
+		}));
+		const root = mount(App, { items, theme: 't1' });
+		try {
+			root.click(button);
+			root.click(button);
+			root.update(App, { items, theme: 't2' });
+			expect(leafTexts(root)).toEqual(['r1:t2', 'r2:t2', 'r3:t2']);
+			root.click(button);
+			root.update(App, { items, theme: 't3' });
+			expect(leafTexts(root)).toEqual(['r1:t3', 'r2:t3', 'r3:t3']);
+		} finally {
+			root.unmount();
+		}
+	});
+
 	it('preserves dependency, context, child-state, and custom-comparator behavior', () => {
 		const root = mount(AutoMemoApp);
 		const initialOpaqueVersion = trailingVersion(root.find('.opaque').textContent);

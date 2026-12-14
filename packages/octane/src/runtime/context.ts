@@ -62,6 +62,8 @@ import {
 	ctxDirectChanged,
 	refreshBlockForContext,
 	restampCachedSlotContext,
+	renewCtxReads,
+	restampContextSubtree,
 } from './component-slots.js';
 import { forEachSubtreeChild } from './activity.js';
 import { refreshSkippedRows } from './lists.js';
@@ -95,6 +97,8 @@ export let CONTEXT_DEPENDENCIES: {
 	refresh: typeof refreshBlockForContext;
 	restampSlot: typeof restampCachedSlotContext;
 	skippedRows: typeof refreshSkippedRows;
+	renew: typeof renewCtxReads;
+	restampSubtree: typeof restampContextSubtree;
 } | null = null;
 export let CONTEXT_CHILD: typeof useContextInternal | null = null;
 const RENDERER_REGION_DOM_OWNERS = new WeakMap<Block, RendererRegionOwnerBridge>();
@@ -736,6 +740,8 @@ function recordContextDependency(
 		refresh: refreshBlockForContext,
 		restampSlot: restampCachedSlotContext,
 		skippedRows: refreshSkippedRows,
+		renew: renewCtxReads,
+		restampSubtree: restampContextSubtree,
 	};
 	const direct = findDirectContextRead(block.$$ctxDirect, context);
 	const previous = direct?.read;
