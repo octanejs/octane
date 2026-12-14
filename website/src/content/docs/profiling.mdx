@@ -220,11 +220,17 @@ place:
   from its cleanup, and ignores a result that arrives after that. A layout
   effect has to finish before paint, so the move leaves it alone.
 - A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
-  which suspends until the export resolves.
+  which suspends until the export resolves. It suspends on every change of its
+  inputs, not only on the first render, so the nearest `Suspense` boundary
+  shows its fallback each time while the call runs. The original ran
+  synchronously and never showed one.
 
 Where a worker would not help, the tool answers with the note instead and
 changes nothing. It also refuses a move that would change what the code does,
-such as an event decision that depends on the result, and says why.
+such as an event decision that depends on the result, or code that waits for
+the result and reads a ref's `current`, a module `let` something assigns, the
+page or the clock, which can change while the worker runs. Read the value into a
+`const` above the stretch first, and the move goes ahead.
 
 Profile builds also measure with `performance.now()` instead of the
 whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each
