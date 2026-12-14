@@ -646,46 +646,61 @@ function structuralSignalInstanceKey(
 	hasKey: boolean,
 ): string {
 	let base = resolveSignalInstanceKey(parentScope);
-	const itemTokens: SignalIdentityToken[] = [];
-	const visited = new Set<Block>();
-	let scope: Scope | null = parentScope;
-	while (base === undefined && scope !== null) {
-		const block = scope.block;
-		if (!visited.has(block)) {
-			visited.add(block);
-			if (block.forSlot) itemTokens.push(signalIdentityToken(block.key, block.itemIndex));
+	let itemTokens: SignalIdentityToken[] | null = null;
+	if (base === undefined) {
+		const visited = FOR_SLOTS_USED ? new Set<Block>() : null;
+		let scope: Scope | null = parentScope;
+		while (base === undefined && scope !== null) {
+			const block = scope.block;
+			if (visited === null) {
+				base = resolveSignalInstanceKey(block);
+			} else if (!visited.has(block)) {
+				visited.add(block);
+				if (block.forSlot)
+					(itemTokens ??= []).push(signalIdentityToken(block.key, block.itemIndex));
+				base = resolveSignalInstanceKey(block);
+			}
+			scope = scope.parent;
+			if (base === undefined && scope !== null) base = resolveSignalInstanceKey(scope);
+		}
+		let block: Block | null = parentScope.block;
+		while (base === undefined && block !== null) {
+			if (visited !== null && !visited.has(block)) {
+				visited.add(block);
+				if (block.forSlot)
+					(itemTokens ??= []).push(signalIdentityToken(block.key, block.itemIndex));
+			}
 			base = resolveSignalInstanceKey(block);
+			block = block.parentBlock;
 		}
-		scope = scope.parent;
-		if (base === undefined && scope !== null) base = resolveSignalInstanceKey(scope);
+		base ??= rootSignalInstanceKey(parentScope.block.idState);
 	}
-	let block: Block | null = parentScope.block;
-	while (base === undefined && block !== null) {
-		if (!visited.has(block)) {
-			visited.add(block);
-			if (block.forSlot) itemTokens.push(signalIdentityToken(block.key, block.itemIndex));
-		}
-		base = resolveSignalInstanceKey(block);
-		block = block.parentBlock;
+	const site = invocationSite ?? 'legacy';
+	if (itemTokens === null && !hasKey) {
+		return base + '[' + JSON.stringify(site) + ',[],""]';
 	}
-	base ??= rootSignalInstanceKey(parentScope.block.idState);
-	itemTokens.reverse();
 	const ids = parentScope.block.idState;
-	let itemKeys = itemTokens as string[];
-	for (const token of itemTokens) {
-		if (typeof token === 'string') continue;
+	let itemKeys: string[];
+	if (itemTokens === null) {
 		itemKeys = [];
-		for (const entry of itemTokens) {
-			itemKeys.push(signalIdentityKey(entry, base, invocationSite, itemKeys, false, ids));
+	} else {
+		itemTokens.reverse();
+		itemKeys = itemTokens as string[];
+		for (const token of itemTokens) {
+			if (typeof token === 'string') continue;
+			itemKeys = [];
+			for (const entry of itemTokens) {
+				itemKeys.push(signalIdentityKey(entry, base, invocationSite, itemKeys, false, ids));
+			}
+			break;
 		}
-		break;
 	}
 	// Encode only the new segment: re-encoding the ancestor JSON doubles its
 	// escaping at every level and exhausts string limits on deeply nested trees.
 	return (
 		base +
 		JSON.stringify([
-			invocationSite ?? 'legacy',
+			site,
 			itemKeys,
 			hasKey
 				? signalIdentityKey(signalIdentityToken(key), base, invocationSite, itemKeys, true, ids)

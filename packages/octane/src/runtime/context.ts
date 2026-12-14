@@ -10,7 +10,7 @@ import { getStoreData, type Store } from '../store.js';
 import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
-import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
+import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -1063,21 +1063,29 @@ function readContextFrom<T>(reader: Scope | null, block: Block | null, context: 
 		}
 	}
 
-	let scope: Scope | null = reader;
-	while (scope !== null) {
-		const values = scope.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, scope);
-			return values.get(context) as T;
+	if (SCOPE_CTX_VALUES_USED && reader !== block) {
+		let scope: Scope | null = reader;
+		while (scope !== null && scope !== block) {
+			const values = scope.$$ctxValues;
+			if (values !== null) {
+				const v = values.get(context);
+				if (v !== undefined || values.has(context)) {
+					cacheContextOwner(reader, context, scope);
+					return v as T;
+				}
+			}
+			scope = scope.parent;
 		}
-		scope = scope.parent;
 	}
-	let current = block?.parentBlock ?? null;
+	let current: Block | null = block;
 	while (current !== null) {
 		const values = current.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, current);
-			return values.get(context) as T;
+		if (values !== null) {
+			const v = values.get(context);
+			if (v !== undefined || values.has(context)) {
+				cacheContextOwner(reader, context, current);
+				return v as T;
+			}
 		}
 		current = current.parentBlock;
 	}

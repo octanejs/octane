@@ -441,6 +441,8 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			texts: null,
 			rehides: null,
 			origins: null,
+			portalFrontiers: null,
+			hasDeletions: false,
 			aborted: false,
 			rootRequest: false,
 		};
@@ -2045,6 +2047,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	// is still hydrating.
 	const hydration = hydrating ? CURSOR : null;
 	const transaction = ROOT_RENDER_TRANSACTION;
+	if (transaction !== null) transaction.portalFrontiers = null;
 	const opsFrom = transaction === null ? 0 : transaction.ops.length;
 	const retiredFrom = transaction?.retired?.size ?? 0;
 	if (capture !== null) WIP_CAPTURE = capture;

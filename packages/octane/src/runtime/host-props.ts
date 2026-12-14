@@ -603,8 +603,10 @@ export const deoptChildNamespace = function deoptChildNamespace(parent: Node): s
 		return next === undefined ? undefined : deoptChildNamespace(next.parent!);
 	}
 	const el = parent as Element;
-	if (el.namespaceURI === SVG_NS) return el.localName === 'foreignObject' ? undefined : SVG_NS;
-	if (el.namespaceURI === MATHML_NS) return MATHML_NS;
+	const ns = el.namespaceURI;
+	if (ns === HTML_NS) return undefined;
+	if (ns === SVG_NS) return el.localName === 'foreignObject' ? undefined : SVG_NS;
+	if (ns === MATHML_NS) return MATHML_NS;
 	return undefined;
 };
 
@@ -1344,7 +1346,12 @@ export function setClassName(el: Element, value: unknown, foreign?: boolean): vo
 // the generic setAttribute this binding routed through before clsx composition
 // existed).
 export function setClassAttr(el: Element, value: unknown): void {
-	const cls = value == null || value === false ? null : normalizeClass(value);
+	const cls =
+		value == null || value === false
+			? null
+			: typeof value === 'string'
+				? value
+				: normalizeClass(value);
 	if (hydrating && CURSOR !== null) {
 		CURSOR.adopts(el);
 		if (process.env.NODE_ENV !== 'production') unpatchedClass(CURSOR, el, cls, false);
@@ -2354,6 +2361,8 @@ export const DESCRIPTOR_HOST = 4;
 // Only setHostPropSources takes ownership of the remaining input writes.
 // Older setSpread callers using the boolean flag still apply ordinary attrs.
 const COLLECT_INPUT_PROPS = 8;
+/** Set alongside DESCRIPTOR_HOST when the element is provably HTML (not SVG/MathML). */
+export const DESCRIPTOR_HTML_HOST = 16;
 let SKIP_SPREAD_KEY: typeof skipSpreadKey | null = null;
 function skipSpreadKey(el: Element, k: string, flags: number): boolean {
 	if ((flags & SKIP_RAW_HTML) !== 0 && k === 'dangerouslySetInnerHTML') return true;
@@ -2440,6 +2449,7 @@ export function setHostProps(
 	// flag exists to suppress). A vanished key is reset by the removal loop below.
 	if (
 		value != null &&
+		(value.suppressHydrationWarning !== undefined || (el as any).__oct_suppress === true) &&
 		Object.prototype.propertyIsEnumerable.call(Object(value), 'suppressHydrationWarning')
 	) {
 		(el as any).__oct_suppress = value.suppressHydrationWarning === true;
@@ -2521,8 +2531,10 @@ export function setHostProps(
 			if (v === pv && !initialHydration) continue;
 			// Hydration-aware + SVG-safe class write (suppress/warn parity with a
 			// direct class binding); nullish/false removes the attribute.
-			if (DESCRIPTOR_HOSTS_USED && descriptor) setClassAttr(el, v);
-			else setHostPropClassAttr(el, v, pv);
+			if (DESCRIPTOR_HOSTS_USED && descriptor) {
+				if ((flags & DESCRIPTOR_HTML_HOST) !== 0) setClassName(el, v, prev !== undefined);
+				else setClassAttr(el, v);
+			} else setHostPropClassAttr(el, v, pv);
 			continue;
 		}
 		if (k === 'style') {

@@ -3565,8 +3565,10 @@ function switchToCatchInner(state: TrySlot, err: any, reportInline: boolean): vo
 	const oldTry = state.tryBlock;
 	const priorVisible = state.block;
 	const transaction = ROOT_RENDER_TRANSACTION;
-	if (oldTry !== null && transaction !== null && !transaction.aborted)
+	if (oldTry !== null && transaction !== null && !transaction.aborted) {
+		transaction.portalFrontiers = null;
 		dropBodyOps(transaction, oldTry);
+	}
 	if (oldTry) {
 		let suppressedRefs: SuspenseRefEntry[] | null = null;
 		if (hadDetachedRefs) {

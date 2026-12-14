@@ -79,6 +79,8 @@ import {
 	CONTEXT_USED,
 	markContextUsed,
 	markChildrenSignalOwnersUsed,
+	markScopeCtxValuesUsed,
+	SCOPE_CTX_VALUES_USED,
 } from '../capability-flags.js';
 import {
 	type SignalInstanceKey,
@@ -178,6 +180,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
  */
 export function provideContext<T>(scope: Scope, context: Context<T>, value: T): void {
 	if (!CONTEXT_USED) markContextUsed();
+	if (scope !== scope.block && !SCOPE_CTX_VALUES_USED) markScopeCtxValuesUsed();
 	if (scope.$$ctxValues === null) scope.$$ctxValues = new Map();
 	const values = scope.$$ctxValues;
 	const had = values.has(context);
