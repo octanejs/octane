@@ -1993,10 +1993,33 @@ export function ctxDirectChanged(block: Block): boolean {
 export function ctxBailDepsClean(block: Block): boolean {
 	if (block.$$ctxDepsEpoch !== EPOCH_CELL.value) {
 		if (ctxDirectChanged(block)) return false;
-		if (ctxDepsChanged(block)) refreshContext(block, false);
-		else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (ctxDepsChanged(block)) {
+			refreshContext(block, false);
+			settleCtxReads(block);
+		} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 	}
 	return true;
+}
+
+// Runs after a refresh descent below a memo or armed block. Every consumer that
+// can re-read has done so and restamped its version, so an entry still stale
+// belongs to a consumer that has unmounted or whose render was deferred. A
+// rerender keeps the block's reads (renewCtxReads), so an unmounted consumer's
+// entry would otherwise send every later epoch move through this whole subtree.
+// Rebuild the reads from the live subtree once instead; a deferred consumer's
+// stale read comes back and keeps the block unverified.
+function settleCtxReads(block: Block): void {
+	if (!ctxDepsChanged(block)) {
+		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		return;
+	}
+	const reads = block.$$ctxReads!;
+	reads.clear();
+	for (let entry = block.$$ctxDirect; entry !== null; entry = entry.next) {
+		reads.set(entry.context, typeof entry.read === 'number' ? entry.read : entry.read.version);
+	}
+	restampContextSubtree(block);
+	if (!ctxDepsChanged(block)) block.$$ctxDepsEpoch = EPOCH_CELL.value;
 }
 
 /**
@@ -2027,8 +2050,10 @@ function refreshContext(root: Block, self: boolean): void {
 			// A clean scan re-stamps it — direct was already verified above — so a
 			// re-reach inside the same epoch prunes without rescanning.
 			if (!verified) {
-				if (ctxDepsChanged(block)) forEachSubtreeChild(block, visitScope, false);
-				else block.$$ctxDepsEpoch = EPOCH_CELL.value;
+				if (ctxDepsChanged(block)) {
+					forEachSubtreeChild(block, visitScope, false);
+					settleCtxReads(block);
+				} else block.$$ctxDepsEpoch = EPOCH_CELL.value;
 			}
 		} else {
 			// A non-memo intermediate (control-flow branch, plain wrapper) isn't stamped

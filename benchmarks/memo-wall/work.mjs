@@ -256,7 +256,10 @@ try {
 			// A list owner that rerenders keeps its skipped rows' context reads, so
 			// no operation walks the memoized rows to restore them. Returned JSX
 			// arms the Provider child that owns wall A, where that walk cost 1000
-			// row visits per one_change_A.
+			// row visits per one_change_A. Refresh descents through the rows go
+			// through other functions, so this count does not see a kept read that
+			// keeps forcing them; packages/octane/tests/context-reads-walks.test.ts
+			// guards that case.
 			restampCachedContextScope: 0,
 		};
 		for (const metric of METRICS) {
