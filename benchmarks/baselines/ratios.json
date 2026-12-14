@@ -2877,6 +2877,41 @@
   },
   {
     "suite": "activity",
+    "op": "hide_reveal_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "Each of the 16 public hide/reveal renders passes through the Activity exactly once. The lower bound also fails if coverage stops attributing calls to the boundary (the exported activityBlock is an alias of activityBlockImpl, so a name mismatch reads as zero)."
+  },
+  {
+    "suite": "activity",
+    "op": "hidden_burst_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "Each of the 12 urgent shell commits renders the hidden Activity exactly once; deferred hidden row work must not re-enter the boundary."
+  },
+  {
+    "suite": "activity",
+    "op": "nested_hide_reveal_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 1,
+    "minRatio": 1,
+    "note": "32 public renders each pass once through the outer Activity and the 16 group Activities: 544 calls. A per-row or repeated boundary render breaches the upper bound."
+  },
+  {
+    "suite": "activity",
+    "op": "hidden_descendant_updates_activityBlock",
+    "target": "octane-tsrx-work",
+    "reference": "activity-work-model",
+    "maxRatio": 0,
+    "note": "Retained row setters re-render only their rows; the hidden Activity boundary itself must not render."
+  },
+  {
+    "suite": "activity",
     "op": "deep_ref_replacements_registerActivityRef",
     "target": "octane-tsrx-refs-cold-work",
     "reference": "activity-ref-model",
