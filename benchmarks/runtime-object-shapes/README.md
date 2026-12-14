@@ -83,3 +83,27 @@ Removing only the two list constructors' seeded optional fields from a separate
 bundle makes the structural guard fail with three list maps instead of one.
 That negative control changes no shared source. Behavioral tests continue to
 allow alternative internal layouts that preserve the same observable contract.
+
+## Native-read witness record
+
+`native-read-witness.mjs` is the `runtime-object-shapes` suite in
+`benchmarks/bench.mjs`. It bundles `native-read-collector.ts` with the package's
+esbuild, attaches witnesses, and runs nested, detached, and replayed witnesses
+for twelve rounds, with a scope for another owner inside an open witness and a
+render nested in a detached witness. Witness contents and each owner's
+collected reads are the semantic control; dropping any witness base or detached
+update in the collector fails it. `dictionary_records` counts which of the shared witness
+record, the controller, and the collector fail V8's `%HasFastProperties`; the
+`witness-work` reference makes those zero-ratio guards.
+
+Once witnesses are attached (always on the server, after the first memo witness
+on the client), every scope and native read touches the shared record. #3319
+gave it a `get detached()` accessor, which put the literal in dictionary mode
+and made attached collection two to three times slower in the collector
+microbenchmark. `BENCH_SOURCE_REF` substitutes the collector from a Git
+revision; `--observe` records a revision without failing.
+
+```sh
+node benchmarks/runtime-object-shapes/native-read-witness.mjs
+BENCH_SOURCE_REF=9fcbff2e3 node benchmarks/runtime-object-shapes/native-read-witness.mjs --observe
+```
