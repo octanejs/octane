@@ -144,6 +144,7 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	CATCH_ARM_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
+	STORE_HYDRATION_USED,
 	WARM_EVER,
 	BRANCH_SLOTS_USED,
 	enableBranchSlots,
@@ -297,6 +298,7 @@ import {
 	DETACHED_ROOT,
 	newDetachedRoot,
 	listRoots,
+	atCommit,
 	journalObjectOnce,
 	journalForSlot,
 	rollbackTransitionJournal,
@@ -2425,6 +2427,14 @@ export function renderInitialSuspenseHydration(
 		return;
 	}
 	if (suspended !== null) {
+		// Register only after the surrounding attempt accepts this server arm.
+		// An enclosing suspension can still discard the entire attempt.
+		if (STORE_HYDRATION_USED && initial.seedRaw !== null && !initial.releaseStores) {
+			atCommit(() => {
+				if (initialSuspenseHydrations?.get(state) === initial)
+					initial.releaseStores ??= hydration.holdStores();
+			}, undefined);
+		}
 		state.pendingThenable = suspended;
 		resumeOnSettle(suspended, () => {
 			if (

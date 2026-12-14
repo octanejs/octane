@@ -82,6 +82,8 @@ import {
 	reportNativeRead,
 	setNativeAdoptionResolver,
 	setNativeReadObserver,
+	NATIVE_TRANSITION_CONSUMER,
+	type NativeTransitionNotify,
 	type NativeReadInspection,
 	type NativeReadSource,
 	type NativeReadSubscription,
@@ -997,13 +999,21 @@ function drain(): void {
  * the batch: a promoted transition updates its DOM bindings before any public
  * subscriber hears of it (pending.ts).
  */
-function presentQueued(): void {
+function presentQueued(promoting: boolean): void {
 	let firstError: unknown;
 	let failed = false;
 	untrack(() => {
 		for (let at = queueIndex; at < queueLength; at++) {
 			const work = queue[at];
 			if (!(work instanceof SignalObserver) || !work.native) continue;
+			// Leave render subscriptions in the batch until the commit accepts
+			// their pending reads. Acceptance releases the old subscription, so
+			// a reader that already rendered this value won't render it twice.
+			if (
+				promoting &&
+				(work.notify as NativeTransitionNotify | undefined)?.[NATIVE_TRANSITION_CONSUMER]
+			)
+				continue;
 			dequeue(work);
 			try {
 				runObserver(work);
@@ -1024,7 +1034,7 @@ function presentQueued(): void {
  * wait for the outer flush.
  */
 export function presentDuringFlush(): void {
-	if (PRESENT_DURING_FLUSH_USED && flushing && batchDepth === 0) presentQueued();
+	if (PRESENT_DURING_FLUSH_USED && flushing && batchDepth === 0) presentQueued(false);
 }
 
 export function readyState<T>(
@@ -4615,7 +4625,7 @@ function buildGraphBridge(): GraphBridge {
 		pure,
 		untrack,
 		signalBatch,
-		presentQueued,
+		presentQueued: () => presentQueued(true),
 		publishNode,
 		invalidateNode,
 		readyState,

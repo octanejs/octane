@@ -1236,7 +1236,11 @@ export function nativePresentationBinding(
 /** @internal Enable invocation collection before an opted-in module renders. */
 export function enableNativeReadCollection(abi = 1): void {
 	if (abi !== 1) throw new Error(formatClientError(58));
-	ensureNativeReadDriver();
+	if (NATIVE_READ_DRIVER) return;
+	const driver = ensureNativeReadDriver();
+	// A component can create the first store in a state initializer, after
+	// the renderer would normally have opened this invocation's read frame.
+	if (CURRENT_BLOCK !== null) driver.beginRender(CURRENT_BLOCK);
 }
 
 /** @internal Compiler/runtime native-read capability version 1. */

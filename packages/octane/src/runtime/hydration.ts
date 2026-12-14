@@ -54,7 +54,7 @@ import type {
 	RootContainer,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED } from '../capability-flags.js';
+import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
 import { renderBlock } from './signal-owners.js';
 import {
 	QUEUE,
@@ -63,6 +63,7 @@ import {
 	inRootHydrationAttempt,
 	acceptHydrationHostEvents,
 	placeRun,
+	scheduleNativeRead,
 	sourceComponents,
 } from './engine.js';
 import {
@@ -622,7 +623,52 @@ export class HydrationCapability {
 	 */
 	replayDepth = -1;
 	seedCursor = 0;
-	seeds: unknown[] | null | undefined = undefined;
+	seeds: HydrationSeedArray | null | undefined = undefined;
+	storeCursor = 0;
+
+	private storeReads() {
+		return STORE_HYDRATION_USED ? getSeeds(this)?.stores : undefined;
+	}
+
+	private storeState() {
+		const root = this.rootBlock.idState.renderOwner;
+		if (root) return (root.storeHydration ??= { ids: new WeakMap(), pending: new Map() });
+	}
+
+	bindStore(store: object): void {
+		const ids = this.storeReads();
+		if (!ids) return;
+		while (this.storeCursor < ids.length) {
+			const id = ids[this.storeCursor++];
+			if (id > 0) {
+				this.storeState()?.ids.set(store, id);
+				return;
+			}
+		}
+	}
+
+	/** Retain only the stores this still-visible server arm actually read. */
+	holdStores(): (() => void) | undefined {
+		const reads = this.storeReads();
+		if (!reads) return;
+		const ids = new Set(reads.map(Math.abs));
+		const pending = this.storeState()?.pending;
+		if (!pending) return;
+		for (const id of ids) {
+			const hold = pending.get(id);
+			if (hold) hold.count++;
+			else pending.set(id, { count: 1, readers: new Set() });
+		}
+		return () => {
+			for (const id of ids) {
+				const hold = pending.get(id)!;
+				if (--hold.count !== 0) continue;
+				pending.delete(id);
+				for (const block of hold.readers) if (!block.disposed) scheduleNativeRead(block);
+				hold.readers.clear();
+			}
+		};
+	}
 	/** Pairs discovered while matching an outer range; released with this hydration pass. */
 	private matchingCloses: WeakMap<Node, Comment> | null = null;
 	/**
@@ -1232,13 +1278,14 @@ export interface HydrationUseSeeds {
 	): T;
 }
 
-export function createHydrationUseSeeds(): HydrationUseSeeds {
-	function getSeeds(h: HydrationCapability): unknown[] | null {
-		if (h.seeds === undefined) {
-			h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
-		}
-		return h.seeds;
+function getSeeds(h: HydrationCapability): HydrationSeedArray | null {
+	if (h.seeds === undefined) {
+		h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
 	}
+	return h.seeds;
+}
+
+export function createHydrationUseSeeds(): HydrationUseSeeds {
 	return {
 		consumesSeeds: (h) => h.depth === 0 || h.depth === h.replayDepth,
 		seeds: getSeeds,
@@ -2355,7 +2402,7 @@ class EncodedSeed {
  * unescapes prefix-leading user strings. Returns null on malformed input (the
  * caller re-suspends client-side).
  */
-export function parseSeedJson(raw: string): unknown[] | null {
+export function parseSeedJson(raw: string): HydrationSeedArray | null {
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
 	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
@@ -2418,8 +2465,15 @@ export function parseSeedJson(raw: string): unknown[] | null {
 			if (queue === undefined) queues.set(entry[0], [index]);
 			else queue.push(index);
 		}
-		if (seededSites.size === 0) return null;
-		values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
+		const stores = envelope.stores;
+		if (
+			Array.isArray(stores) &&
+			stores.length &&
+			stores.every((id) => Number.isSafeInteger(id) && id !== 0)
+		)
+			values.stores = stores;
+		if (seededSites.size === 0 && !values.stores) return null;
+		if (seededSites.size !== 0) values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
 		return values;
 	} catch {
 		return null;

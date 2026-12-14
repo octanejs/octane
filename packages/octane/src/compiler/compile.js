@@ -21919,7 +21919,9 @@ function parallelUseMemoizePass(stmts, ctx, componentName, creations, guards, lo
 
 	function rewriteUseCall(call, activeGuards) {
 		const arg = unwrapTsExpr(call.arguments[0]);
-		if (isTrivialUseArg(arg)) return call;
+		// A nested use(store) must run on every attempt, even when the store
+		// identity is stable. Only cache arguments safe to run inside a memo.
+		if (isTrivialUseArg(arg) || containsHookCall(arg, false, ctx._parallelUseAliases)) return call;
 		// Only a direct creation can be paired with this exact use() on both
 		// compiles. Existing thenables, conditional references, creation chains,
 		// and another renderer's runtime must retain their original ownership.

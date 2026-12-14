@@ -229,11 +229,12 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 				? 'action'
 				: false;
 	}
-	return foldTransitionUpdate(
-		batch as TransitionActionBatch,
-		block.currentRenderMode === 'transition',
-		ROOT_RENDER_TRANSACTION,
-	);
+	// A new reader has no queued transition of its own. Until the task or
+	// flushSync adopts the queue, it must agree with its committed siblings.
+	const transition = block.currentRenderMode === 'transition';
+	const root = rootTransitionBatch(batch as TransitionActionBatch);
+	if (!transition && TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0) return false;
+	return foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION);
 }
 
 /** A batch's signals promote once its work and holds are over and every batch entangled into it has flushed. */

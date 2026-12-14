@@ -1,5 +1,7 @@
 declare const process: { env: { NODE_ENV?: string } };
 
+import { STORE_TAG } from './runtime-tags.js';
+import type { Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
 /**
@@ -6916,7 +6918,7 @@ function normalizeThrownServerThenable(error: unknown): unknown {
 const HYDRATION_SITE_EVENT = Symbol('octane.ssr.hydration-site');
 
 interface HydrationSiteEvent {
-	[HYDRATION_SITE_EVENT]: string;
+	[HYDRATION_SITE_EVENT]: string | number;
 	value: unknown;
 }
 
@@ -6964,12 +6966,12 @@ function hasExternalHydrationOwner(thenable: PromiseLike<unknown>): boolean {
 // promise protocol is type-level-only (the React 19 tag gate) and poisoned —
 // mirrors the client runtime's `use()` (see NotAnElementDescriptor there).
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T;
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T {
@@ -6987,6 +6989,20 @@ export function use<T>(
 	if (externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
 	if (usable == null || typeof (usable as any).then !== 'function') {
 		if (!externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
+		if (usable !== null && typeof usable === 'object' && STORE_TAG in usable) {
+			// A client boundary can suspend before reaching this read. Record
+			// which snapshots its visible HTML depends on, without sending values.
+			if (MARKERS && SERIAL !== null && RESOLVED !== null) {
+				const ids = (RESOLVED.storeIds ??= new Map());
+				let id = ids.get(usable);
+				if (id === undefined) {
+					id = ids.size + 1;
+					ids.set(usable, id);
+				}
+				SERIAL.push({ [HYDRATION_SITE_EVENT]: id });
+			}
+			return usable[STORE_TAG].initial;
+		}
 		// Cold path: a FOREIGN host context inside a hosted server pass reads
 		// through the installed host hook (§6.4); anything else diagnoses.
 		return readHostedForeignContext(usable, 'use');
@@ -8866,10 +8882,11 @@ export function getSsrSuspenseTimeout(): number {
 	return SUSPENSE_TIMEOUT_MS;
 }
 
-function serializeSuspenseSeedJson(values: unknown[]): string {
+function serializeSuspenseSeedJson(values: unknown[], boundary = false): string {
 	let wireValues: unknown[] | null = null;
 	let sites: Array<[string, number]> | null = null;
 	let hasSeededSite = false;
+	let stores: number[] | undefined;
 	for (let i = 0; i < values.length; i++) {
 		let value = values[i];
 		if (
@@ -8878,15 +8895,22 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 			hasOwnProp.call(value, HYDRATION_SITE_EVENT)
 		) {
 			wireValues ??= values.slice(0, i);
-			sites ??= [];
 			const event = value as HydrationSiteEvent;
+			const site = event[HYDRATION_SITE_EVENT];
+			if (typeof site === 'number') {
+				// Positive ids match this arm's reads in order. Negative ids
+				// belong to nested arms whose HTML can be waiting behind it.
+				if (site > 0 || boundary) (stores ??= []).push(site);
+				continue;
+			}
+			sites ??= [];
 			value = event.value;
 			if (value === HYDRATION_SITE_EVENT) {
-				sites.push([event[HYDRATION_SITE_EVENT], -1]);
+				sites.push([site, -1]);
 				continue;
 			}
 			hasSeededSite = true;
-			sites.push([event[HYDRATION_SITE_EVENT], wireValues.length]);
+			sites.push([site, wireValues.length]);
 		}
 		if (wireValues !== null) wireValues.push(value);
 	}
@@ -8896,9 +8920,17 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 	// fulfilled user values cannot collide with the protocol. Unseeded site
 	// outcomes matter only when a seeded site exists in the same scope;
 	// otherwise the client can safely execute every request factory.
-	const payload = !hasSeededSite
-		? actualValues
-		: { [REJECTION_SENTINEL_KEY]: { version: 2, values: actualValues, sites: sites! } };
+	const payload =
+		!hasSeededSite && !stores
+			? actualValues
+			: {
+					[REJECTION_SENTINEL_KEY]: {
+						version: 2,
+						values: actualValues,
+						sites: sites ?? [],
+						...(stores && { stores }),
+					},
+				};
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
 	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
@@ -8933,7 +8965,7 @@ function serializeSuspenseSeeds(
 	// `use(thenable)` that resolved to `undefined` round-trips to `undefined` on
 	// the client — not `null`. Prefix-leading user strings are escaped first, so
 	// neither sentinel-shaped objects nor user strings can collide with it.
-	const json = serializeSuspenseSeedJson(values);
+	const json = serializeSuspenseSeedJson(values, attr === SUSPENSE_RESOLVED_SEED_ATTR);
 	if (json === '[]') return '';
 	return '<script type="application/json" ' + attr + nonceAttr + '>' + json + '</script>';
 }
@@ -8983,6 +9015,8 @@ type SuspenseOutcome = SuspenseResult & {
 //              can't know the unwraps' string keys, but puMemo makes instance
 //              identity stable across passes);
 type ResolvedMap = Map<string, SuspenseOutcome> & {
+	/** Request-local store identities, shared across the shell and its boundaries. */
+	storeIds?: Map<object, number>;
 	/** Pending streaming subscriptions shared across this request's settle waves. */
 	streamSettlements?: StreamSettlements | undefined;
 	/** Recoverable buffered-boundary errors are reported once across async retries. */
@@ -11363,6 +11397,14 @@ export function ssrTry(
 				// A client-owned promise can suspend even though the server resolved it.
 				const idCount = ID_COUNTER - outerIdCounter;
 				const seeds = isolateSerial(serialStart);
+				// A parent can suspend before discovering this boundary. Preserve
+				// its dependencies separately from the parent's positional reads.
+				if (SERIAL && RESOLVED?.storeIds) {
+					for (const seed of seeds) {
+						const site = (seed as HydrationSiteEvent | null)?.[HYDRATION_SITE_EVENT];
+						if (typeof site === 'number') SERIAL.push({ [HYDRATION_SITE_EVENT]: -Math.abs(site) });
+					}
+				}
 				const native = NATIVE_READ_COLLECTOR?.serialize(
 					nativeReads,
 					RESOLVED?.initialDocumentSignals,
@@ -12203,7 +12245,7 @@ function findFragmentHeadClose(body: string, from: number): number {
 function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 	let seedScript = '';
 	if (b.seeds.length > 0) {
-		const json = serializeSuspenseSeedJson(b.seeds);
+		const json = serializeSuspenseSeedJson(b.seeds, true);
 		if (json !== '[]') {
 			seedScript =
 				'<script type="application/json" ' +

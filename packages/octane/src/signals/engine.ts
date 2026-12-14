@@ -989,7 +989,7 @@ export function createSeededOwnerScope(scopeKey: string, seed: ScopeSeed): Owner
 	return new ScopeImpl(scopeKey, true, decodeSeed(scopeKey, seed), 0);
 }
 
-/** Only the native hook adapter may create a component-owned, non-serializable scope. */
+/** A private, non-serializable scope for local hooks and stores. */
 export function createLocalScope(scopeKey: string): OwnerScope {
 	return new ScopeImpl(scopeKey, false, undefined, 0);
 }

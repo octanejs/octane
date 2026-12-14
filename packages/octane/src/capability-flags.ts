@@ -192,3 +192,8 @@ export let HOST_CONTEXT_REQUEST_USED = false;
 export function markHostContextRequestUsed(): void {
 	HOST_CONTEXT_REQUEST_USED = true;
 }
+
+export let STORE_HYDRATION_USED = false;
+export function markStoreHydrationUsed(): void {
+	STORE_HYDRATION_USED = true;
+}

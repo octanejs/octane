@@ -18,6 +18,8 @@ export const PORTAL_TAG = /* @__PURE__ */ Symbol.for('octane.portal');
 export const FRAGMENT_TAG: unique symbol = /* @__PURE__ */ Symbol.for('octane.Fragment');
 /** React-19 `<Activity>` sentinel. */
 export const ACTIVITY_TAG: unique symbol = /* @__PURE__ */ Symbol.for('octane.Activity');
+/** Private access to a store's initial value and live signal. */
+export const STORE_TAG = /* @__PURE__ */ Symbol.for('octane.store');
 /** Native Octane context object marker. */
 export const CONTEXT_TAG = /* @__PURE__ */ Symbol.for('octane.context');
 /** `lazy()` wrapper marker. */

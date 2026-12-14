@@ -1,3 +1,6 @@
+import { storeFactory, type Store } from './store.js';
+import { startTransition, enableNativeReadCollection } from './runtime.js';
+
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 // Read and write phases for layout work. Kept apart from the reconciling
 // runtime so an app that never queues layout work does not ship the queue.
@@ -147,3 +150,9 @@ export type {
 
 export { ServerCallUncertainError } from './server-rpc-protocol.js';
 export { batchServerCalls, type ServerCallBatchOptions } from './server-rpc-batch-client.js';
+
+export type { Store };
+export const createStore = /* @__PURE__ */ storeFactory(
+	startTransition,
+	enableNativeReadCollection,
+);

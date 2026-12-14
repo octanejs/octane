@@ -1,3 +1,6 @@
+import { storeFactory, type Store } from '../store.js';
+import { startTransition } from '../runtime.server.js';
+
 export { trustHTML, type TrustedHTML } from '../trusted-html.js';
 export type {
 	LayoutSnapshotOptions,
@@ -173,3 +176,6 @@ export {
 	createElement,
 	tag,
 } from '../runtime.server.js';
+
+export type { Store };
+export const createStore = /* @__PURE__ */ storeFactory(startTransition);

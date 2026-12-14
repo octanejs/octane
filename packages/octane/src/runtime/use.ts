@@ -13,6 +13,7 @@ import {
 	adoptMemoEntry,
 	publishMemoEntry,
 } from './hooks.js';
+import { STORE_TAG } from '../runtime-tags.js';
 import { hydrating } from '../hydration-flag.js';
 import { setHostTimeout } from '../host-task.js';
 import { EXTERNAL_HYDRATION_PROMISE } from '../constants.js';
@@ -96,6 +97,7 @@ export const HYDRATION_SITE_EVENTS = Symbol('octane.hydration.site-events');
 
 export interface HydrationSeedArray extends Array<unknown> {
 	[HYDRATION_SITE_EVENTS]?: SeedSites;
+	stores?: number[];
 }
 
 /**
@@ -416,7 +418,13 @@ function holdBatchThenables(items: any[]): TrackedThenable<any>[] | null {
 	let pending: TrackedThenable<any>[] | null = null;
 	for (let i = 0, at = rare.thenableIdx * 2; i < items.length; i++) {
 		let it = items[i];
-		if (it == null || typeof it.then !== 'function') continue;
+		if (it == null || typeof it.then !== 'function') {
+			// The batch throws before any unwrap runs. Keep retry interest in
+			// stores the component would have read before the first suspension.
+			if (pending === null && it !== null && typeof it === 'object' && STORE_TAG in it)
+				it[STORE_TAG].value$.get();
+			continue;
+		}
 		trackThenable(it);
 		// Held entries survive only the replays of one suspension episode.
 		const kept = held[at];

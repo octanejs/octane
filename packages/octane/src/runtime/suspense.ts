@@ -196,6 +196,7 @@ import {
 } from './activity.js';
 import { removeRange } from './lists.js';
 import {
+	atCommit,
 	withRefDetachSuppression,
 	JOURNAL_BAG,
 	JOURNAL_PROP,
@@ -1820,6 +1821,7 @@ function mountHiddenTryBody(state: TrySlot): Block {
 }
 
 export interface InitialSuspenseHydration {
+	releaseStores?: (() => void) | undefined;
 	metadata: ChildNode[];
 	consume?: () => void;
 	/**
@@ -1860,12 +1862,16 @@ export function retireInitialSuspenseHydration(
 	state: TrySlot,
 	restoreOnRollback?: InitialSuspenseHydration,
 ): void {
-	if (initialSuspenseHydrations?.delete(state)) {
+	const initial = initialSuspenseHydrations?.get(state);
+	if (initial && initialSuspenseHydrations!.delete(state)) {
+		// An abandoned attempt must leave the visible server snapshot held.
+		if (initial.releaseStores) atCommit(initial.releaseStores, undefined);
 		changePendingInitialHydrations(-1);
-		if (restoreOnRollback !== undefined)
+		const restore = initial.releaseStores ? initial : restoreOnRollback;
+		if (restore !== undefined)
 			journalUndo(() => {
 				if (!state.parentBlock.disposed && !initialSuspenseHydrations?.has(state))
-					registerInitialSuspenseHydration(state, restoreOnRollback);
+					registerInitialSuspenseHydration(state, restore);
 			});
 	}
 }

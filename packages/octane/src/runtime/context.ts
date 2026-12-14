@@ -6,11 +6,15 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './transitions.js';
-import { hydrating } from '../hydration-flag.js';
+import type { Store } from '../store.js';
+import { owningBlock } from './branches.js';
+import { registerHookCleanup } from './hooks.js';
+import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
+	STORE_TAG,
 	REACT_CONTEXT_TAG as REACT_FOREIGN_CONTEXT_TAG,
 	RENDERER_REGION_OWNER_TAG as RENDERER_REGION_OWNER,
 } from '../runtime-tags.js';
@@ -44,11 +48,20 @@ import {
 	replayNativeReadWitness,
 } from './signal-owners.js';
 import { blockSubtreeDisposed } from './refs.js';
-import { DOM_ROOT_DISPOSERS, journalUndo, journalRootProperty } from './engine.js';
+import {
+	DOM_ROOT_DISPOSERS,
+	journalUndo,
+	journalRootProperty,
+	scheduleNativeRead,
+} from './engine.js';
 import { ensureHooks, devMemoComputeDepth } from './hooks.js';
 import { type TrackedThenable, SuspenseException, useThenable } from './use.js';
-import { HYDRATION_PASS } from './hydration.js';
-import { setReturnedOutputOwner, resetScopeChildren } from './block.js';
+import { CURSOR, HYDRATION_PASS } from './hydration.js';
+import {
+	enqueueEffectEventCommitAction,
+	setReturnedOutputOwner,
+	resetScopeChildren,
+} from './block.js';
 import { findSuspenseHiddenTry, findHiddenActivity, findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import {
@@ -486,6 +499,7 @@ type NotAnElementDescriptor = { $$kind?: never };
 export function useImpl<T>(
 	usable:
 		| Context<T>
+		| Store<T, never>
 		| (PromiseLike<T> & NotAnElementDescriptor)
 		| (TrackedThenable<T> & NotAnElementDescriptor)
 		| ForeignHostContext<T>,
@@ -499,6 +513,37 @@ export function useImpl<T>(
 		return useContextInternal(usable as Context<T>);
 	}
 	if (usable == null || typeof (usable as any).then !== 'function') {
+		if (usable !== null && typeof usable === 'object' && STORE_TAG in usable) {
+			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
+			const store = usable[STORE_TAG];
+			const value = store.value$.get();
+			const adoption = hydrating ? CURSOR : null;
+			if (adoption !== null) adoption.bindStore(store);
+			if (hydrationStarted) {
+				const state = CURRENT_BLOCK.idState.renderOwner?.storeHydration;
+				const id = state?.ids.get(store);
+				if (adoption !== null || (id !== undefined && state!.pending.has(id))) {
+					// Subscribe to live changes, but keep this root on the snapshot
+					// while the same store is visible in an unhydrated sibling.
+					if (!Object.is(value, store.initial)) {
+						const block = owningBlock(CURRENT_BLOCK);
+						enqueueEffectEventCommitAction(() => {
+							const hold = id === undefined ? undefined : state!.pending.get(id);
+							if (block.disposed) return;
+							if (!hold) scheduleNativeRead(block);
+							else if (!hold.readers.has(block)) {
+								hold.readers.add(block);
+								registerHookCleanup(block, () => {
+									hold.readers.delete(block);
+								});
+							}
+						});
+					}
+					return store.initial;
+				}
+			}
+			return value;
+		}
 		// Cold path: not an Octane context, not a thenable. Under a hosted root
 		// this may be a FOREIGN host-renderer context (a real React context
 		// inside an octane/react island) — the owner bridge resolves it to a
