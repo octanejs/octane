@@ -1558,7 +1558,7 @@ export function methodDepFlags(method) {
 // the authored member's source range so source maps and the surgical pass's
 // offset expectations stay anchored to the authored expression, while the
 // cloned root identifier keeps its own authored position.
-function methodDepNode(dependency, helperLocal) {
+export function methodDepNode(dependency, helperLocal) {
 	// Every synthesized node is stamped with the authored member's origin — the
 	// bundler print path asserts a loc on each printed node, including the
 	// helper's callee identifier.
@@ -1578,8 +1578,9 @@ function methodDepNode(dependency, helperLocal) {
 	};
 }
 
-function collectDependencies(expression, callbackScope, analysis) {
+function collectDependencies(expression, callbackScope, analysis, deferred = false) {
 	const dependencies = [];
+	let unsupportedRead = false;
 	const seen = new Set();
 	// Only mixed guarded/unconditional captures need promotion. Keep the
 	// ordinary duplicate-read path free of dependency-array scans.
@@ -1677,7 +1678,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 	// cannot be moved into render without bypassing its authored protection.
 	// Own data fields retain their values through a descriptor probe; getters
 	// and inherited fields track receivers while the callback retains the read.
-	let guardedDepth = 0;
+	let guardedDepth = deferred ? 1 : 0;
 
 	function walkGuarded(node) {
 		guardedDepth++;
@@ -1715,6 +1716,22 @@ function collectDependencies(expression, callbackScope, analysis) {
 			return;
 		}
 		if (node.type?.startsWith('TS')) return;
+		// A deferred write like sink.count++ must follow the sink, even if
+		// two sinks have the same count. A tagged call also receives its object.
+		if (deferred) {
+			if (
+				node.type === 'UpdateExpression' ||
+				(node.type === 'UnaryExpression' && node.operator === 'delete')
+			) {
+				walkAssignmentTarget(node.argument);
+				return;
+			}
+			if (node.type === 'TaggedTemplateExpression') {
+				walkAssignmentTarget(node.tag);
+				walk(node.quasi);
+				return;
+			}
+		}
 		switch (node.type) {
 			case 'BlockStatement':
 				return walkStatements(node.body);
@@ -1747,7 +1764,8 @@ function collectDependencies(expression, callbackScope, analysis) {
 				return walkGuarded(node.body) & 5;
 			case 'ForInStatement':
 			case 'ForOfStatement':
-				walkGuarded(node.left);
+				if (deferred && node.left.type !== 'VariableDeclaration') walkAssignmentTarget(node.left);
+				else walkGuarded(node.left);
 				walk(node.right);
 				return walkGuarded(node.body) & 5;
 			case 'WhileStatement':
@@ -1810,6 +1828,19 @@ function collectDependencies(expression, callbackScope, analysis) {
 				const info = staticMemberInfo(node);
 				if (info) addStaticMember(info, guardedDepth > 0);
 				else {
+					// A deferred ref cannot compare a deeper or computed field
+					// by its receiver alone, nor invoke its getters during render.
+					if (deferred) {
+						const root = callbackReferenceRoot(node);
+						const scope = root && analysis.nodeScopes.get(root);
+						const binding = scope && resolveBinding(scope, root.name);
+						if (
+							binding &&
+							!binding.dependencyOmission &&
+							!scopeIsWithin(binding.scope, callbackScope)
+						)
+							unsupportedRead = true;
+					}
 					walk(node.object);
 					if (node.computed && followsOptionalLink(node)) walkGuarded(node.property);
 					else if (node.computed) walk(node.property);
@@ -1826,7 +1857,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 				walk(node.value);
 				return;
 			case 'AssignmentExpression':
-				if (node.operator === '=') walkAssignmentTarget(node.left);
+				if (deferred || node.operator === '=') walkAssignmentTarget(node.left);
 				else walk(node.left);
 				walk(node.right);
 				return;
@@ -1904,12 +1935,15 @@ function collectDependencies(expression, callbackScope, analysis) {
 
 	function walkAssignmentTarget(target) {
 		if (!target) return;
-		if (TS_VALUE_WRAPPERS.has(target.type)) {
+		if (TS_VALUE_WRAPPERS.has(target.type) || (deferred && target.type === 'ChainExpression')) {
 			walkAssignmentTarget(target.expression);
 			return;
 		}
 		switch (target.type) {
 			case 'Identifier':
+				// Include write-only captures so the reassignment check can reject
+				// a ref that would keep writing an earlier render's local binding.
+				if (deferred) addIdentifier(target);
 				return;
 			case 'MemberExpression':
 				// Writing `object[key]` reads the receiver and computed key, but not
@@ -1973,7 +2007,7 @@ function collectDependencies(expression, callbackScope, analysis) {
 	}
 
 	walk(expression);
-	return dependencies;
+	return unsupportedRead ? null : dependencies;
 }
 
 function collectCallbackReference(expression, analysis) {
@@ -2120,7 +2154,8 @@ export function analyzeHookDependencies(ast, options = {}) {
  * later. A capture initialized after that offset, including one whose own
  * initializer holds the callback, is in its temporal dead zone or still
  * undefined there, and a reassigned one may change before the callback reads
- * it, so such a callback reports null.
+ * it, so such a callback reports null. `deferred` guards even unconditional
+ * reads against getters and tracks the receivers of deferred writes.
  */
 export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 	const analysis = buildScopes(
@@ -2134,7 +2169,12 @@ export function analyzeCallbackDependencies(ast, callbacks, options = {}) {
 	for (const original of callbacks) {
 		const callback = unwrapValue(original);
 		let dependencies = isFunction(callback)
-			? collectDependencies(callback, analysis.functionScopes.get(callback) || null, analysis)
+			? collectDependencies(
+					callback,
+					analysis.functionScopes.get(callback) || null,
+					analysis,
+					options.deferred,
+				)
 			: collectCallbackReference(callback, analysis);
 		const at = declaredAt === null ? undefined : options.evaluatedAt(original);
 		if (

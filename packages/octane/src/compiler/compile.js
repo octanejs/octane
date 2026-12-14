@@ -68,6 +68,7 @@ import {
 	forEachHoistedVarPattern,
 	isInvariantLiteral,
 	methodDepFlags,
+	methodDepNode,
 } from './hook-deps.js';
 import {
 	analyzeInlineMemoCall,
@@ -3363,6 +3364,8 @@ function stableHookCallName(call) {
  *     state belongs in hooks, not in module scope)
  */
 function isArrowStableOver(arrow, stable, componentLocals) {
+	// A declined ref must not regain a weaker, binding-only cache here.
+	if (arrow._octaneUncachedRef) return false;
 	const paramScope = new Set();
 	for (const p of arrow.params || []) collectBindings(p, paramScope);
 	const free = collectFreeIdentifiers(arrow.body, paramScope);
@@ -3372,6 +3375,97 @@ function isArrowStableOver(arrow, stable, componentLocals) {
 		return false;
 	}
 	return true;
+}
+
+// Ref identity controls a commit lifetime. Give direct host callbacks the same
+// cache as an authored useCallback, without putting hooks in deferred children,
+// loops, or JSX factories that can run outside a render scope.
+function memoizeHostRefCallbacks(ast, ctx) {
+	const effectsAfter = new Map();
+	const body = mapNodes(ast.body, (statement) => {
+		const fn = moduleStatementDeclaration(statement);
+		// Binding leases validate the prepared view's helpers before hydration.
+		// Adding a callback cache would invalidate that proof.
+		if (fn?._octanePresentationHydration) return statement;
+		const template = isComponentFunction(fn);
+		if (!template && !isReturnJsxFunction(fn)) return statement;
+		const setup = fn.body.body;
+		const last = setup.at(-1);
+		const firstHook = template ? -1 : setup.findIndex(establishesRenderScope);
+		if (!template && (last?.type !== 'ReturnStatement' || firstHook < 0)) return statement;
+		const root = template ? fn.body.render : last.argument;
+		let hasEffects = containsRenderCall([root], null, isRenderWrite);
+		const declarations = [];
+		const reads = new Set();
+		const names = new Set();
+		const render = mapAst(root, (node) => {
+			if (node.type === 'JSXFragment' || node.type === 'JSXOpeningElement') return null;
+			if (node.type === 'JSXElement' && !isComponentTag(node)) return null;
+			if (node.type !== 'JSXAttribute' || jsxAttrRawName(node) !== 'ref') return node;
+			const value = node.value;
+			const ref = unwrapTsExpr(value?.expression);
+			if (ref?.type === 'Identifier') {
+				names.add(ref.name);
+				reads.add(ref);
+			} else if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref)) {
+				const name = allocCompilerName(ctx, '__ref');
+				effectsAfter.set(ref, hasEffects);
+				declarations.push(inheritOriginLoc(b.const(name, ref), ref));
+				return { ...node, value: { ...value, expression: b.id(name, ref) } };
+			}
+			return node;
+		});
+		if (names.size) {
+			// A callback used elsewhere can also have its identity observed there.
+			const escaped = collectFreeIdentifiers([...setup, root], [], reads);
+			// A named ref samples at its declaration, before the rest of setup.
+			for (let index = setup.length - 1; index > firstHook; index--) {
+				const item = setup[index];
+				if (!template && item === last) continue;
+				hasEffects ||= containsRenderCall([item], null, isRenderWrite);
+				const decl = calculationDeclarator(item);
+				if (decl && names.has(decl.id.name) && !escaped.has(decl.id.name)) {
+					const ref = unwrapTsExpr(decl.init);
+					if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref))
+						effectsAfter.set(ref, hasEffects);
+				}
+			}
+		}
+		if (render === root) return statement;
+		const next = template
+			? { ...fn.body, body: [...setup, ...declarations], render }
+			: {
+					...fn.body,
+					body: [...setup.slice(0, -1), ...declarations, { ...last, argument: render }],
+				};
+		const updated = { ...fn, body: next };
+		return fn === statement ? updated : { ...statement, declaration: updated };
+	});
+	if (!effectsAfter.size) return ast;
+
+	// Attach and cleanup run after render. Never invoke their getters while
+	// computing dependencies, or read a later declaration before it initializes.
+	const inferred = analyzeCallbackDependencies(ast, effectsAfter.keys(), {
+		deferred: true,
+		evaluatedAt: (callback) => callback.start,
+	});
+	return mapAst({ ...ast, body }, (node) => {
+		if (!inferred.has(node)) return null;
+		const deps = inferred.get(node);
+		// A later call such as Object.assign can change a sampled field.
+		// Direct captures have already passed the binding reassignment check.
+		if (!deps || (effectsAfter.get(node) && deps.some((dep) => dep.method)))
+			return { ...node, _octaneUncachedRef: true };
+		const inputs = deps.map((dep) =>
+			dep.method
+				? methodDepNode(dep, requireRuntimeForContext(ctx, METHOD_DEP_IMPORT))
+				: { ...dep.node },
+		);
+		return inheritOriginLoc(
+			b.call({ ...b.id('useCallback'), _octaneGenerated: true }, node, b.array(inputs)),
+			node,
+		);
+	});
 }
 
 /**
@@ -13388,8 +13482,10 @@ function compileInternal(
 		options?.__universal == null;
 	// Direct eval can observe generated render-body bindings, including their
 	// TDZ before the declaration. Share the module check across both optimizations.
+	const hasRefs =
+		/\bref\b/.test(source) && options?.nativeReads !== true && options?.__universal == null;
 	const moduleHasDirectEval =
-		(inlineHookMemoEligible || options?.knownAttributeSpreads?.length > 0) &&
+		(hasRefs || inlineHookMemoEligible || options?.knownAttributeSpreads?.length > 0) &&
 		(source.includes('eval') || source.includes('\\u')) &&
 		hasInlineMemoDirectEval(ast);
 	// Same production-only gate as the tiers above, and for the same reason: a
@@ -13576,6 +13672,14 @@ function compileInternal(
 	if (hookDepHelperLocal !== null) {
 		ctx.runtimeNeeded.add(METHOD_DEP_IMPORT);
 		(ctx.privateRuntimeAliases ??= new Map()).set(METHOD_DEP_IMPORT, hookDepHelperLocal);
+	}
+	if (
+		hasRefs &&
+		!universalUnits.length &&
+		!moduleHasDirectEval &&
+		!ctx.usedCompilerNames.has(rtAlias('useCallback'))
+	) {
+		ast = memoizeHostRefCallbacks(ast, ctx);
 	}
 	{
 		const imports = collectOctaneImportBindings(ast.body);
