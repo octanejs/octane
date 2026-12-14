@@ -758,8 +758,13 @@ function noteTransitionBatch(
  * was folded and no root request applied, or every holder already stopped
  * holding, and the transaction then commits as before, with any boundary
  * holding on its own.
+ *
+ * `resumed`: a resumed time slice suspended (resumePausedTransitions). No origin
+ * is drained then, and the drains that rendered the transaction's origins have
+ * ended, so it holds every batch and any root request the transaction applied
+ * at transition priority.
  */
-export function dropTransitionRender(transaction: RootRenderTransaction): boolean {
+export function dropTransitionRender(transaction: RootRenderTransaction, resumed = false): boolean {
 	const holders = transaction.holders!;
 	transaction.holders = null;
 	const owner = transaction.owner;
@@ -770,12 +775,14 @@ export function dropTransitionRender(transaction: RootRenderTransaction): boolea
 		(origin === null
 			? transaction.batches
 			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
-	// So does the root request it applied at transition priority.
+	// So does the root request it applied at transition priority; after a resumed
+	// slice, whichever origin applied it.
+	const root = owner.current;
 	const request =
 		transaction.rootRequest &&
-		origin !== null &&
-		origin === owner.current &&
-		origin.currentRenderMode === 'transition';
+		root !== null &&
+		(resumed || origin === root) &&
+		root.currentRenderMode === 'transition';
 	if ((batches.length === 0 && !request) || owner.disposed) return false;
 	// A root that suspended retries its request itself (suspendRootRender).
 	let live = false;
@@ -1855,7 +1862,7 @@ export function resumePausedTransitions(
 				discardSliceTasks(paused.work, 0, suspended);
 				// Through the driver, as drainQueue drops, so the holders' retry can
 				// release what they hold (ensureTransitionSuspense).
-				if (suspended) TRANSITION_ROOT_DRIVER!.drop(tx);
+				if (suspended) TRANSITION_ROOT_DRIVER!.drop(tx, true);
 				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				if (tx.aborted && owner.transaction === tx) owner.transaction = null;
