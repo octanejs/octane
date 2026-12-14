@@ -69,7 +69,12 @@ import {
 } from './signal-owners.js';
 import { journalRootProperty, isCreatedInRootRender } from './engine.js';
 import { type TrackedThenable, useThenable } from './use.js';
-import { CONTEXT_CHILD, type Context, promoteMemoAncestry } from './context.js';
+import {
+	CONTEXT_CHILD,
+	CONTEXT_DEPENDENCIES,
+	type Context,
+	promoteMemoAncestry,
+} from './context.js';
 import { KEPT_TEXT_CONTENT, clearKeptTextContent, CURSOR } from './hydration.js';
 import { isBlockOpen } from '../stream-protocol.js';
 import { PORTAL_CHILD } from './portals.js';
@@ -1285,9 +1290,11 @@ export function childSlot(
 			const wasImplicitlyArmed = state.block.$$implicitBail;
 			if (taggedChildren && !wasImplicitlyArmed) {
 				// The slot previously hosted an arbitrary render function. Arm before
-				// rendering the tagged body so its context reads stamp this block.
+				// rendering the tagged body so its context reads stamp this block, and
+				// collect the reads its retained subtree already made.
 				state.block.$$implicitBail = true;
 				if (CONTEXT_USED && !state.block.memoInChain) promoteMemoAncestry(state.block);
+				if (CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.restampSubtree(state.block);
 			}
 			if (
 				wasImplicitlyArmed &&

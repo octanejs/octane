@@ -67,7 +67,7 @@ import {
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
 import { isElementDescriptor, isHostDescriptor } from './elements.js';
-import { restampCachedContextScope, refreshBlockForContext } from './component-slots.js';
+import { refreshBlockForContext } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
 	frontierSentinel,
@@ -615,37 +615,33 @@ export const forBlock: typeof forBlockImpl = /* @__PURE__ */ focusEntry(forBlock
 // A pure row skip bypasses the row's render, and with it the context work its
 // slots would do: a value hole can still mount a consumer, as an armed
 // childSlot that records its reads. So, as a memo bail does, a skipped row
-// refreshes after a Provider commit when it is stamped at an older epoch, and
-// under memo ancestry restores its reads onto the ancestors whose render
-// cleared them. A pure body is hookless, so a row with no child scope or slot
-// reads no context.
-function runSkippedRows(list: ForSlot, owner: Block): void {
+// refreshes after a Provider commit when it is stamped at an older epoch. Its
+// reads stay recorded on the memo ancestors that rerender (renewCtxReads). A
+// pure body is hookless, so a row with no child scope or slot reads no context.
+function runSkippedRows(list: ForSlot): void {
 	const epoch = EPOCH_CELL.value;
-	const refresh = list.ctxEpoch !== epoch;
-	if (!refresh && !owner.memoInChain) return;
 	for (let item: Block | null = list.head; item !== null; item = item.nextSibling) {
 		if (item._slots === null && item.children === null) continue;
-		if (refresh && item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
-		if (owner.memoInChain) restampCachedContextScope(item);
+		if (item.$$ctxDepsEpoch !== epoch) refreshBlockForContext(item);
 	}
 	list.ctxEpoch = epoch;
 }
 
 export function refreshSkippedRows(list: ForSlot, owner: Block): void {
-	if (list.ctxEpoch === EPOCH_CELL.value && !owner.memoInChain) return;
+	if (list.ctxEpoch === EPOCH_CELL.value) return;
 	if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
 		// Target the whole ForSlot: runSkippedRows walks every row for context
-		// refresh/restamp, so an urgent update inside this list must preempt.
+		// refresh, so an urgent update inside this list must preempt.
 		TRANSITION_ROOT_DRIVER.defer(
 			() => {
-				if (!owner.disposed) runSkippedRows(list, owner);
+				if (!owner.disposed) runSkippedRows(list);
 			},
 			undefined,
 			list,
 		);
 		return;
 	}
-	runSkippedRows(list, owner);
+	runSkippedRows(list);
 }
 
 /**

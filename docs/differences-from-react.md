@@ -533,6 +533,19 @@ can be observed, preserving the existing runtime path and allocation profile for
 ordinary two-item destructuring. Escaped or ambiguous tuples conservatively
 receive the complete three-item shape.
 
+## Experimental shared stores
+
+Octane's `createStore` from `octane/signals/client` supports readers in
+multiple roots. [React's experimental store proposal](https://github.com/react/react/pull/38728)
+limits a store to one root at a time. Each Octane root hydrates independently.
+A visible server snapshot can delay readers in its own root while readers
+in another root already show the latest value. Unmounting one root leaves
+subscribers in other roots connected.
+
+Octane enforces the Signals write guard. Calling `store.update` during a
+render or in a reducer throws `SignalWriteError`. Dispatch in an event or
+effect instead.
+
 ## Linked state updates without a render-time setter
 
 React sometimes keeps local state in sync with a changing prop by calling a
