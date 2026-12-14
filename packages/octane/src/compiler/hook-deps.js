@@ -1580,6 +1580,7 @@ export function methodDepNode(dependency, helperLocal) {
 
 function collectDependencies(expression, callbackScope, analysis, deferred = false) {
 	const dependencies = [];
+	let unsupportedRead = false;
 	const seen = new Set();
 	// Only mixed guarded/unconditional captures need promotion. Keep the
 	// ordinary duplicate-read path free of dependency-array scans.
@@ -1827,6 +1828,19 @@ function collectDependencies(expression, callbackScope, analysis, deferred = fal
 				const info = staticMemberInfo(node);
 				if (info) addStaticMember(info, guardedDepth > 0);
 				else {
+					// A deferred ref cannot compare a deeper or computed field
+					// by its receiver alone, nor invoke its getters during render.
+					if (deferred) {
+						const root = callbackReferenceRoot(node);
+						const scope = root && analysis.nodeScopes.get(root);
+						const binding = scope && resolveBinding(scope, root.name);
+						if (
+							binding &&
+							!binding.dependencyOmission &&
+							!scopeIsWithin(binding.scope, callbackScope)
+						)
+							unsupportedRead = true;
+					}
 					walk(node.object);
 					if (node.computed && followsOptionalLink(node)) walkGuarded(node.property);
 					else if (node.computed) walk(node.property);
@@ -1993,7 +2007,7 @@ function collectDependencies(expression, callbackScope, analysis, deferred = fal
 	}
 
 	walk(expression);
-	return dependencies;
+	return unsupportedRead ? null : dependencies;
 }
 
 function collectCallbackReference(expression, analysis) {

@@ -3364,8 +3364,11 @@ function stableHookCallName(call) {
  *     state belongs in hooks, not in module scope)
  */
 function isArrowStableOver(arrow, stable, componentLocals) {
-	// Parameter defaults and computed destructuring keys can also capture locals.
-	const free = collectFreeIdentifiers(arrow, []);
+	// A declined ref must not regain a weaker, binding-only cache here.
+	if (arrow._octaneUncachedRef) return false;
+	const paramScope = new Set();
+	for (const p of arrow.params || []) collectBindings(p, paramScope);
+	const free = collectFreeIdentifiers(arrow.body, paramScope);
 	for (const name of free) {
 		if (!componentLocals.has(name)) continue; // module-level
 		if (stable.has(name)) continue;
@@ -3444,10 +3447,12 @@ function memoizeHostRefCallbacks(ast, ctx) {
 		evaluatedAt: (callback) => callback.start,
 	});
 	return mapAst({ ...ast, body }, (node) => {
+		if (!inferred.has(node)) return null;
 		const deps = inferred.get(node);
 		// A later call such as Object.assign can change a sampled field.
 		// Direct captures have already passed the binding reassignment check.
-		if (!deps || (effectsAfter.get(node) && deps.some((dep) => dep.method))) return null;
+		if (!deps || (effectsAfter.get(node) && deps.some((dep) => dep.method)))
+			return { ...node, _octaneUncachedRef: true };
 		const inputs = deps.map((dep) =>
 			dep.method
 				? methodDepNode(dep, requireRuntimeForContext(ctx, METHOD_DEP_IMPORT))

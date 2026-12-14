@@ -55,6 +55,19 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 			'<div title={Object.assign(box, { value: version }).value} ref={node => { if (node) record(box.value) }} />',
 		],
 		[
+			'inline with a stable receiver',
+			`const report = useCallback(value => record(value), [record]);
+			<div title={Object.assign(report, { value: version }).value}
+				ref={node => { if (node) report(report.value) }} />`,
+		],
+		[
+			'named with a stable receiver',
+			`const report = useCallback(value => record(value), [record]);
+			const observe = node => { if (node) report(report.value) };
+			Object.assign(report, { value: version });
+			<div title={version} ref={observe} />`,
+		],
+		[
 			'inline with parameter defaults',
 			`<div title={Object.assign(box, { value: version }).value}
 				ref={(node, value = box.value, report = record) => { if (node) report(value) }} />`,
@@ -67,7 +80,8 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 		],
 	])('observes render-time mutations in the %s ref', (_, render) => {
 		const { App } = compileApp(
-			`export function App({ version, record }) @{
+			`import { useCallback } from 'octane';
+			export function App({ version, record }) @{
 				const box = { value: 0 };
 				${render}
 			}`,
@@ -105,6 +119,25 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 			root.update(App, { title: 'B', record });
 			expect(root.find('div').getAttribute('title')).toBe('B');
 			expect(seen).toEqual([root.find('div')]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('observes a changed field on the same nested object', () => {
+		const { App } = compileApp(
+			`export function App({ item, record, title }) @{
+				<div title={title} ref={node => { if (node) record(item.meta.id) }} />
+			}`,
+		);
+		const meta = { id: 1 };
+		const seen: number[] = [];
+		const record = (value: number) => seen.push(value);
+		const root = mount(App, { item: { meta }, record, title: 'A' });
+		try {
+			meta.id = 2;
+			root.update(App, { item: { meta }, record, title: 'B' });
+			expect(seen).toEqual([1, 2]);
 		} finally {
 			root.unmount();
 		}
