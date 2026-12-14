@@ -22,7 +22,6 @@ jobs:
     # `pull_request_target` is what gives a fork pull request a writable token.
     # Nothing here checks out or executes the pull request's code.
     permissions:
-      contents: write
       issues: read
       pull-requests: write
 
@@ -140,69 +139,3 @@ jobs:
                 `#${number}: applied [${add.join(", ") || "none"}], removed [${remove.join(", ") || "none"}].`,
               );
             }
-
-      - name: Convert an agent-authored pull request back to draft
-        # A label written with GITHUB_TOKEN cannot trigger the separate `labeled`
-        # workflow. Enforce the draft policy here, after the label API call, so a
-        # ready agent pull request is handled in the same workflow run.
-        if: always()
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          retries: 3
-          # GitHub's GraphQL permission mapping requires `contents: write`
-          # alongside `pull-requests: write` for this mutation, even though no
-          # repository content changes. An app or PAT can still take over where
-          # the repository defines one.
-          github-token: ${{ secrets.DRAFT_PR_TOKEN || secrets.GITHUB_TOKEN }}
-          script: |
-            const { owner, repo } = context.repo;
-            const number = context.payload.pull_request.number;
-
-            // Refetch after the preceding step: the event payload predates the
-            // label that this workflow may just have applied.
-            const { data: pull } = await github.rest.pulls.get({
-              owner,
-              repo,
-              pull_number: number,
-            });
-            if (pull.draft || pull.state !== "open") {
-              return;
-            }
-            if (!pull.labels.some((label) => label.name === "agent-authored")) {
-              return;
-            }
-
-            // Marking a pull request ready for review is a deliberate act, and
-            // ordinary body edits keep arriving afterwards. Without this the
-            // next edit would drag a reviewed pull request back into draft.
-            const timeline = await github.paginate(
-              github.rest.issues.listEventsForTimeline,
-              { owner, repo, issue_number: number, per_page: 100 },
-            );
-            if (timeline.some((event) => event.event === "ready_for_review")) {
-              core.notice(
-                `#${number} was already marked ready for review; leaving it as is.`,
-              );
-              return;
-            }
-
-            try {
-              await github.graphql(
-                `mutation ($id: ID!) {
-                   convertPullRequestToDraft(input: { pullRequestId: $id }) {
-                     clientMutationId
-                   }
-                 }`,
-                { id: pull.node_id },
-              );
-            } catch (error) {
-              core.setFailed(
-                `Could not convert #${number} to a draft: ${error.message}. ` +
-                  "Convert it manually; repository CI starts after a maintainer marks it ready.",
-              );
-              return;
-            }
-
-            core.notice(
-              `Converted #${number} to a draft. Repository CI will start after a maintainer marks it ready for review.`,
-            );

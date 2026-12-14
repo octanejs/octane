@@ -56,8 +56,8 @@ Targeted alternatives are acceptable for small changes, but PR body must say wha
 
 ## Performance review gate
 
-Load the `perf-review` skill and run it on the final diff before the first
-`gh pr ready` whenever the diff touches any of:
+Load the `perf-review` skill and run it on the final diff before the PR is
+first ready for review whenever the diff touches any of:
 
 - `packages/octane/src/`: runtime, signals, hydration, server, or compiler;
 - code that changes compiled output, such as `vite-plugin-octane` or
@@ -73,9 +73,9 @@ these paths, write `perf-review: not applicable`.
 ## Concision gate
 
 Load the `concise-code` skill and run its simplification pass on the final diff
-before the first `gh pr ready`, for every PR with authored code. Put its report
-line in the PR body under Validation, including the smaller alternatives you
-rejected and why.
+before the PR is first ready for review, for every PR with authored code. Put
+its report line in the PR body under Validation, including the smaller
+alternatives you rejected and why.
 
 ## PR body template
 
@@ -137,7 +137,7 @@ git status --short
 git add <files>
 git commit -m "<type>: <summary>"
 git push -u origin <branch>
-gh pr create --draft --body-file <file>
+gh pr create --body-file <file>
 ```
 
 Write the body to a temp file and pass it explicitly. Do not use `--fill`: it
@@ -150,14 +150,15 @@ both labels as a bot, which does.
 
 ## Draft and readiness gates
 
-Open every PR as a draft. Nothing has run against the pushed diff yet, and the
-draft state is what says so. A request to create a PR through completion
-authorizes the agent to mark it ready after every non-CI gate below and all
-relevant local validation pass, unless the user explicitly asks to leave it as
-a draft. The required-check gate has this bootstrap exception: when Actions has
-produced no required checks for the current head because the PR is still a
-draft, the first transition to ready is allowed after every non-CI gate passes.
-That transition starts CI; it is not evidence that CI passed.
+Open the PR ready for review once relevant local validation and the
+performance and concision gates pass; opening it ready starts repository CI.
+Pass `--draft` instead when the work is incomplete, one of those gates has not
+run, or the user asks for a draft. A request to create a PR through completion
+authorizes marking such a draft ready with `gh pr ready` once those gates pass,
+unless the user explicitly asks to leave it as a draft. Opening ready or marking
+ready starts CI; it is not evidence that CI passed.
+
+The work is done only when every one of these holds:
 
 - every required and relevant CI check is terminal and successful;
 - every actionable review comment and review thread is resolved on the current head;
@@ -170,13 +171,13 @@ That transition starts CI; it is not evidence that CI passed.
 
 These are independent gates. Green checks do not prove that review feedback is
 resolved, and resolved feedback does not prove that the branch still merges.
-After the bootstrap transition, keep the PR ready while required checks run. Do
-not describe the work as done, complete, fully ready, or merge-ready until every
-required and relevant CI check for the current pushed head is terminal and
-successful; if a check fails, address it, push the fix, and restart the gates.
-Re-check mergeability and the live base after the last push and immediately
-before `gh pr ready`. If the base moved, incorporate it without rewriting a
-published branch, rerun sync and validation, push, and start the gates again.
+Keep the PR ready while required checks run. Do not describe the work as done,
+complete, fully ready, or merge-ready until every required and relevant CI
+check for the current pushed head is terminal and successful; if a check fails,
+address it, push the fix, and restart the gates. Re-check mergeability and the
+live base after the last push. If the base moved, incorporate it without
+rewriting a published branch, rerun sync and validation, push, and start the
+gates again.
 
 Monitor required and relevant CI checks after the PR is ready and continue
 through failures until the current pushed head is green. Use bounded polling
