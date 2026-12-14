@@ -314,6 +314,13 @@ describe('octane doctor code findings', () => {
 			},
 			'node_modules/@kit/cards/src/Card.tsrx': 'export function Card() @{ <b /> }\n',
 		});
+		// Doctor evaluates octane.config.ts with the project's own @octanejs/app-core.
+		mkdirSync(path.join(root, 'node_modules/@octanejs'), { recursive: true });
+		symlinkSync(
+			path.join(WORKSPACE, 'packages/app-core'),
+			path.join(root, 'node_modules/@octanejs/app-core'),
+			'dir',
+		);
 
 		const result = await doctor(root);
 
