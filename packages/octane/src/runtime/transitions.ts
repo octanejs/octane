@@ -761,7 +761,8 @@ function noteTransitionBatch(
  *
  * `resumed`: a resumed time slice suspended (resumePausedTransitions). No origin
  * is drained then, and the drains that rendered the transaction's origins have
- * ended, so it holds every batch and any root request the transaction applied.
+ * ended, so it holds every batch and any root request the transaction applied
+ * at transition priority.
  */
 export function dropTransitionRender(transaction: RootRenderTransaction, resumed = false): boolean {
 	const holders = transaction.holders!;
@@ -774,7 +775,8 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		(origin === null
 			? transaction.batches
 			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
-	// So does the root request it applied at transition priority.
+	// So does the root request it applied at transition priority; after a resumed
+	// slice, whichever origin applied it.
 	const root = owner.current;
 	const request =
 		transaction.rootRequest &&

@@ -107,30 +107,62 @@ describe.each([
 		expect(committed).toEqual(['v1 idle', 'v1 pending', 'v2 idle']);
 	});
 
+	function RootApp({ label, promise }: { label: string; promise: Promise<string> | null }) {
+		return h(
+			'div',
+			null,
+			h('em', null, `${label} `),
+			h(
+				Suspense,
+				{ fallback: h('s', null, 'fallback') },
+				h(Burner, { ms: burn }),
+				promise ? h(Lazy, { promise }) : h('b', null, 'none'),
+			),
+		);
+	}
+
 	it('keeps a suspended root.render transition off screen until its data resolves', async () => {
 		const data = deferred();
-		function App({ label, promise }: { label: string; promise: Promise<string> | null }) {
-			return h(
-				'div',
-				null,
-				h('em', null, `${label} `),
-				h(
-					Suspense,
-					{ fallback: h('s', null, 'fallback') },
-					h(Burner, { ms: burn }),
-					promise ? h(Lazy, { promise }) : h('b', null, 'none'),
-				),
-			);
-		}
-		const { root, container } = mount(App, { label: 'v1', promise: null });
+		const { root, container } = mount(RootApp, { label: 'v1', promise: null });
 
 		await act(async () => {
-			startTransition(() => root.render(App, { label: 'v2', promise: data.promise }));
+			startTransition(() => root.render(RootApp, { label: 'v2', promise: data.promise }));
 		});
 		expect(container.textContent).toBe('v1 burnnone');
 
 		await act(async () => data.resolve('ready'));
 		await act(async () => {});
 		expect(container.textContent).toBe('v2 burnready');
+	});
+
+	it('keeps an urgent root.render that replaced the held one after its data resolves', async () => {
+		const data = deferred();
+		const { root, container } = mount(RootApp, { label: 'v1', promise: null });
+
+		await act(async () => {
+			startTransition(() => root.render(RootApp, { label: 'v2', promise: data.promise }));
+		});
+		flushSync(() => root.render(RootApp, { label: 'v3', promise: null }));
+		expect(container.textContent).toBe('v3 burnnone');
+
+		await act(async () => data.resolve('ready'));
+		await act(async () => {});
+		expect(container.textContent).toBe('v3 burnnone');
+	});
+
+	it('abandons the held root.render when the root unmounts', async () => {
+		const data = deferred();
+		const handle = mount(RootApp, { label: 'v1', promise: null });
+
+		await act(async () => {
+			startTransition(() => handle.root.render(RootApp, { label: 'v2', promise: data.promise }));
+		});
+		roots.splice(roots.indexOf(handle), 1);
+		handle.root.unmount();
+
+		await act(async () => data.resolve('ready'));
+		await act(async () => {});
+		expect(handle.container.textContent).toBe('');
+		handle.container.remove();
 	});
 });
