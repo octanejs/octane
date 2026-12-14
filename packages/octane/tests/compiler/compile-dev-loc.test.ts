@@ -407,6 +407,40 @@ ${filler.join('\n')}
 		);
 	});
 
+	// A region of several statements after a long run has work only in windows
+	// that start after the helper's declaration and keep the `let` it writes.
+	// The search finds it without scanning every window, however long the run.
+	it('notes a four-statement region after a long run of statements', () => {
+		const filler = Array.from(
+			{ length: 300 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		);
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Fib(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler.join('\n')}
+			function fib(k: number): number {
+				return k < 2 ? k : fib(k - 1) + fib(k - 2);
+			}
+			let answer = props.n;
+			answer *= 2;
+			answer += 1;
+			answer = fib(answer);
+			setValue(answer);
+		}}
+	>
+		{String(value)}
+	</button>
+}`;
+		const line = filler.length + 10;
+		expect(compile(source, 'Fib.tsrx', { dev: true }).code).toContain(
+			`The code at lines ${line}\u2013${line + 3} in the \`onClick\` handler reads only \`props.n\`, and can move, with \`fib\`, to a \`module worker\` export that takes \`(n)\``,
+		);
+	});
+
 	// Scanning every window of a long run of statements without work cost the
 	// cube of its length: a handler of 400 took 12 seconds to compile in
 	// development and 60 ms in production. The test compares the two on one

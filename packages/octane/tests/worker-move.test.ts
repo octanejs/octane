@@ -707,6 +707,89 @@ ${filler}
 		expect(text).toContain('fib(');
 	});
 
+	// The search skips windows that cannot move or have no work, so a handler of
+	// hundreds of statements takes milliseconds, not the seconds that scanning
+	// every window cost (about 10 s for 400 statements). The bound is far above
+	// the time it takes, so a slow runner does not fail it.
+	// Classifying `total` runs `weigh`, which reads `total`. What the search
+	// finds there must not depend on which windows it scans.
+	it('moves a call in a handler whose value and helper read each other', () => {
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Mutual(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+			const weigh = (k: number): number => (k ? total + weigh(k - 1) : 0),
+				total = weigh(0);
+			weigh(props.n), total;
+			setValue(total);
+		}}
+	>
+		{String(value)}
+	</button>
+}
+`;
+		const text = moved(source, 'weigh(props.n)');
+		expect(text).toContain('module worker');
+	});
+
+	it('moves a region of four statements in a handler of 400 statements', () => {
+		const filler = Array.from(
+			{ length: 400 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		).join('\n');
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Fib(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler}
+			function fib(k: number): number {
+				return k < 2 ? k : fib(k - 1) + fib(k - 2);
+			}
+			let answer = props.n;
+			answer *= 2;
+			answer += 1;
+			answer = fib(answer);
+			setValue(answer);
+		}}
+	>
+		{String(value)}
+	</button>
+}
+`;
+		const start = performance.now();
+		const result = move(source, 'answer = fib');
+		expect(performance.now() - start).toBeLessThan(3000);
+		expect(result?.edits).toBeDefined();
+	});
+
+	it('finds no region in a handler of 400 statements without work, in a moment', () => {
+		const filler = Array.from(
+			{ length: 400 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		).join('\n');
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Plain(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler}
+			setValue(v0);
+		}}
+	>
+		{String(value)}
+	</button>
+}
+`;
+		const start = performance.now();
+		expect(move(source, 'onClick')).toBe(null);
+		expect(performance.now() - start).toBeLessThan(3000);
+	});
+
 	it('moves a region of four statements in a long handler', () => {
 		const filler = Array.from(
 			{ length: 80 },
