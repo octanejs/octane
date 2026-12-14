@@ -2149,7 +2149,7 @@ function sameCommittedHostProps(
 		const v = next[k];
 		if (
 			v !== prev[k] ||
-			(v === undefined && !hasOwnProp.call(prev, k)) ||
+			!hasOwnProp.call(prev, k) ||
 			k === 'children' ||
 			k === 'dangerouslySetInnerHTML'
 		)

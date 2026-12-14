@@ -79,6 +79,39 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 		}
 	});
 
+	it('skips the committed-prop diff when a fresh row repeats every value', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		const attrs: Bag = { 'data-a': '1', suppressHydrationWarning: true };
+		const r = mount(client.DivRow, { row: { cls: 'a', attrs } });
+		const div = r.find('#div-row') as Element & { __oct_suppress?: unknown };
+		try {
+			// The full diff restamps this flag from the spread on every commit, so
+			// a sentinel survives only when the unchanged commit is skipped.
+			expect(div.__oct_suppress).toBe(true);
+			div.__oct_suppress = 'sentinel';
+			r.update(client.DivRow, { row: { cls: 'a', attrs } });
+			expect(div.__oct_suppress).toBe('sentinel');
+			r.update(client.DivRow, { row: { cls: 'b', attrs } });
+			expect(div.__oct_suppress).toBe(true);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('treats a key inherited by the committed props as a change', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		const r = mount(client.DivRow, { row: { cls: 'a', attrs: { title: 'x' } } });
+		const div = r.find('#div-row');
+		try {
+			// `constructor` equals the committed props' inherited Object.prototype
+			// member, and both bags hold one own key.
+			r.update(client.DivRow, { row: { cls: 'a', attrs: { constructor: Object } } });
+			expect(div.hasAttribute('title')).toBe(false);
+		} finally {
+			r.unmount();
+		}
+	});
+
 	it('observes in-place mutation of the same spread object when its host re-renders', () => {
 		vi.stubEnv('NODE_ENV', environment);
 		const attrs: Bag = { 'data-a': '1', title: 'first' };
