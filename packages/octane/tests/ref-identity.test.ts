@@ -10,22 +10,25 @@ import {
 } from './_fixtures/ref-identity.tsrx';
 
 describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
+	function compileApp(source: string) {
+		return loadCompiledFixtureSource(source, {
+			id: '/src/CallbackRef.tsrx',
+			mode: 'client',
+			compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
+		});
+	}
+
 	it.each(['inline', 'named'])('keeps the %s ref attached until a capture changes', (form) => {
 		const callback = `node => {
 			if (!node) return;
 			props.record('attach', props.version);
 			return () => props.record('cleanup', props.version);
 		}`;
-		const { App } = loadCompiledFixtureSource(
+		const { App } = compileApp(
 			`export function App(props) @{
 				${form === 'named' ? `const observe = ${callback};` : ''}
 				<div title={props.title} ref={${form === 'named' ? 'observe' : callback}} />
 			}`,
-			{
-				id: '/src/CallbackRef.tsrx',
-				mode: 'client',
-				compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
-			},
 		);
 		const log: string[] = [];
 		const record = (action: string, version: number) => log.push(action + version);
@@ -52,22 +55,22 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 			'<div title={Object.assign(box, { value: version }).value} ref={node => { if (node) record(box.value) }} />',
 		],
 		[
+			'inline with parameter defaults',
+			`<div title={Object.assign(box, { value: version }).value}
+				ref={(node, value = box.value, report = record) => { if (node) report(value) }} />`,
+		],
+		[
 			'named',
 			`const observe = node => { if (node) record(box.value) };
 			Object.assign(box, { value: version });
 			<div title={version} ref={observe} />`,
 		],
 	])('observes render-time mutations in the %s ref', (_, render) => {
-		const { App } = loadCompiledFixtureSource(
+		const { App } = compileApp(
 			`export function App({ version, record }) @{
 				const box = { value: 0 };
 				${render}
 			}`,
-			{
-				id: '/src/MutatedRef.tsrx',
-				mode: 'client',
-				compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
-			},
 		);
 		const seen: number[] = [];
 		const record = (value: number) => seen.push(value);
@@ -75,6 +78,33 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 		try {
 			root.update(App, { version: 2, record });
 			expect(seen).toEqual([1, 2]);
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it.each([
+		['inline', '<div title={title.toUpperCase()} ref={node => { if (node) record(node) }} />'],
+		[
+			'named',
+			`const observe = node => { if (node) record(node) };
+			useEffect(() => {}, []);
+			<div title={title} ref={observe} />`,
+		],
+	])('keeps the %s ref attached across unrelated calls', (_, render) => {
+		const { App } = compileApp(
+			`import { useEffect } from 'octane';
+			export function App({ title, record }) @{
+				${render}
+			}`,
+		);
+		const seen: Element[] = [];
+		const record = (node: Element) => seen.push(node);
+		const root = mount(App, { title: 'A', record });
+		try {
+			root.update(App, { title: 'B', record });
+			expect(root.find('div').getAttribute('title')).toBe('B');
+			expect(seen).toEqual([root.find('div')]);
 		} finally {
 			root.unmount();
 		}

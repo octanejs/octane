@@ -3364,9 +3364,8 @@ function stableHookCallName(call) {
  *     state belongs in hooks, not in module scope)
  */
 function isArrowStableOver(arrow, stable, componentLocals) {
-	const paramScope = new Set();
-	for (const p of arrow.params || []) collectBindings(p, paramScope);
-	const free = collectFreeIdentifiers(arrow.body, paramScope);
+	// Parameter defaults and computed destructuring keys can also capture locals.
+	const free = collectFreeIdentifiers(arrow, []);
 	for (const name of free) {
 		if (!componentLocals.has(name)) continue; // module-level
 		if (stable.has(name)) continue;
@@ -3379,19 +3378,17 @@ function isArrowStableOver(arrow, stable, componentLocals) {
 // cache as an authored useCallback, without putting hooks in deferred children,
 // loops, or JSX factories that can run outside a render scope.
 function memoizeHostRefCallbacks(ast, ctx) {
-	const callbacks = new Set();
+	const effectsAfter = new Map();
 	const body = mapNodes(ast.body, (statement) => {
 		const fn = moduleStatementDeclaration(statement);
 		const template = isComponentFunction(fn);
 		if (!template && !isReturnJsxFunction(fn)) return statement;
 		const setup = fn.body.body;
 		const last = setup.at(-1);
-		if (!template && (last?.type !== 'ReturnStatement' || !setup.some(establishesRenderScope)))
-			return statement;
+		const firstHook = template ? -1 : setup.findIndex(establishesRenderScope);
+		if (!template && (last?.type !== 'ReturnStatement' || firstHook < 0)) return statement;
 		const root = template ? fn.body.render : last.argument;
-		// Calls such as Object.assign can change a captured field between
-		// sampling the dependencies and attaching the ref.
-		if (containsRenderCall([root], null, isRenderWrite)) return statement;
+		let hasEffects = containsRenderCall([root], null, isRenderWrite);
 		const declarations = [];
 		const reads = new Set();
 		const names = new Set();
@@ -3406,7 +3403,7 @@ function memoizeHostRefCallbacks(ast, ctx) {
 				reads.add(ref);
 			} else if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref)) {
 				const name = allocCompilerName(ctx, '__ref');
-				callbacks.add(ref);
+				effectsAfter.set(ref, hasEffects);
 				declarations.push(inheritOriginLoc(b.const(name, ref), ref));
 				return { ...node, value: { ...value, expression: b.id(name, ref) } };
 			}
@@ -3415,17 +3412,16 @@ function memoizeHostRefCallbacks(ast, ctx) {
 		if (names.size) {
 			// A callback used elsewhere can also have its identity observed there.
 			const escaped = collectFreeIdentifiers([...setup, root], [], reads);
-			// Named refs sample at their declaration. Stop at the last effect,
-			// which also keeps returned JSX refs after the hook that proves scope.
-			for (let index = setup.length - 1; index >= 0; index--) {
+			// A named ref samples at its declaration, before the rest of setup.
+			for (let index = setup.length - 1; index > firstHook; index--) {
 				const item = setup[index];
 				if (!template && item === last) continue;
-				if (containsRenderCall([item], null, isRenderWrite)) break;
+				hasEffects ||= containsRenderCall([item], null, isRenderWrite);
 				const decl = calculationDeclarator(item);
 				if (decl && names.has(decl.id.name) && !escaped.has(decl.id.name)) {
 					const ref = unwrapTsExpr(decl.init);
 					if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref))
-						callbacks.add(ref);
+						effectsAfter.set(ref, hasEffects);
 				}
 			}
 		}
@@ -3439,17 +3435,19 @@ function memoizeHostRefCallbacks(ast, ctx) {
 		const updated = { ...fn, body: next };
 		return fn === statement ? updated : { ...statement, declaration: updated };
 	});
-	if (!callbacks.size) return ast;
+	if (!effectsAfter.size) return ast;
 
 	// Attach and cleanup run after render. Never invoke their getters while
 	// computing dependencies, or read a later declaration before it initializes.
-	const inferred = analyzeCallbackDependencies(ast, callbacks, {
+	const inferred = analyzeCallbackDependencies(ast, effectsAfter.keys(), {
 		deferred: true,
 		evaluatedAt: (callback) => callback.start,
 	});
 	return mapAst({ ...ast, body }, (node) => {
 		const deps = inferred.get(node);
-		if (!deps) return null;
+		// A later call such as Object.assign can change a sampled field.
+		// Direct captures have already passed the binding reassignment check.
+		if (!deps || (effectsAfter.get(node) && deps.some((dep) => dep.method))) return null;
 		const inputs = deps.map((dep) =>
 			dep.method
 				? methodDepNode(dep, requireRuntimeForContext(ctx, METHOD_DEP_IMPORT))
