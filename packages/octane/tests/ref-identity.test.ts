@@ -45,6 +45,40 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 		}
 		expect(log).toEqual(['attach1', 'cleanup1', 'attach2', 'cleanup2']);
 	});
+
+	it.each([
+		[
+			'inline',
+			'<div title={Object.assign(box, { value: version }).value} ref={node => { if (node) record(box.value) }} />',
+		],
+		[
+			'named',
+			`const observe = node => { if (node) record(box.value) };
+			Object.assign(box, { value: version });
+			<div title={version} ref={observe} />`,
+		],
+	])('observes render-time mutations in the %s ref', (_, render) => {
+		const { App } = loadCompiledFixtureSource(
+			`export function App({ version, record }) @{
+				const box = { value: 0 };
+				${render}
+			}`,
+			{
+				id: '/src/MutatedRef.tsrx',
+				mode: 'client',
+				compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
+			},
+		);
+		const seen: number[] = [];
+		const record = (value: number) => seen.push(value);
+		const root = mount(App, { version: 1, record });
+		try {
+			root.update(App, { version: 2, record });
+			expect(seen).toEqual([1, 2]);
+		} finally {
+			root.unmount();
+		}
+	});
 });
 
 it('leaves getter reads in the returned JSX ref callback', () => {

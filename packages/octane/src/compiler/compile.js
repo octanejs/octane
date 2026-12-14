@@ -3389,8 +3389,9 @@ function memoizeHostRefCallbacks(ast, ctx) {
 		if (!template && (last?.type !== 'ReturnStatement' || !setup.some(establishesRenderScope)))
 			return statement;
 		const root = template ? fn.body.render : last.argument;
-		// Setup may mutate an object after a named callback captures it.
-		if (renderTreeWrites(fn.body)) return statement;
+		// Calls such as Object.assign can change a captured field between
+		// sampling the dependencies and attaching the ref.
+		if (containsRenderCall([root], null, isRenderWrite)) return statement;
 		const declarations = [];
 		const reads = new Set();
 		const names = new Set();
@@ -3414,15 +3415,18 @@ function memoizeHostRefCallbacks(ast, ctx) {
 		if (names.size) {
 			// A callback used elsewhere can also have its identity observed there.
 			const escaped = collectFreeIdentifiers([...setup, root], [], reads);
-			let established = template;
-			for (const item of setup) {
+			// Named refs sample at their declaration. Stop at the last effect,
+			// which also keeps returned JSX refs after the hook that proves scope.
+			for (let index = setup.length - 1; index >= 0; index--) {
+				const item = setup[index];
+				if (!template && item === last) continue;
+				if (containsRenderCall([item], null, isRenderWrite)) break;
 				const decl = calculationDeclarator(item);
-				if (established && decl && names.has(decl.id.name) && !escaped.has(decl.id.name)) {
+				if (decl && names.has(decl.id.name) && !escaped.has(decl.id.name)) {
 					const ref = unwrapTsExpr(decl.init);
 					if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref))
 						callbacks.add(ref);
 				}
-				established ||= establishesRenderScope(item);
 			}
 		}
 		if (render === root) return statement;
