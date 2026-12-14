@@ -1,7 +1,16 @@
 'use strong';
 // Strong components whose slow handler, effect or render the long-task
 // warning explains (#3479). `work` stands in for main-thread time.
-import { useEffect, useMemo, useRef, useState } from 'octane';
+import {
+	useEffect,
+	useImperativeHandle,
+	useLayoutSnapshot,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+	useTrackedLayoutSnapshot,
+} from 'octane';
 import * as clock from './long-task-clock';
 import { record, work } from './long-task-clock';
 
@@ -226,6 +235,72 @@ export function FirstRows(props: { rows: Row[]; limit: number }) @{
 // The custom hook runs an effect of its own.
 export function HookedSimulation(props: { steps: number }) @{
 	clock.useSlowEffect(80);
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});
+	<p>{String(props.steps)}</p>
+}
+
+// Built-in hooks that run a slow callback in an effect of their own, beside
+// one movable effect.
+export function SnapshotBeside(props: { steps: number }) @{
+	const width = useLayoutSnapshot(
+		() => {
+			work(80);
+			return 1;
+		},
+		{ initial: 0 },
+	);
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});
+	<p>{String(props.steps + width)}</p>
+}
+
+export function TrackedSnapshotBeside(props: { steps: number }) @{
+	const width = useTrackedLayoutSnapshot(
+		() => {
+			work(80);
+			return 1;
+		},
+		{ initial: 0 },
+	);
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});
+	<p>{String(props.steps + width)}</p>
+}
+
+function subscribeSlowly(_notify: () => void): () => void {
+	work(80);
+	return () => {};
+}
+
+function storeValue(): number {
+	return 1;
+}
+
+export function StoreBeside(props: { steps: number }) @{
+	const value = useSyncExternalStore(subscribeSlowly, storeValue, storeValue);
+	useEffect(() => {
+		let x = 0;
+		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
+		record(x);
+	});
+	<p>{String(props.steps + value)}</p>
+}
+
+export function HandleBeside(props: { steps: number; handle: { current: unknown } }) @{
+	useImperativeHandle(props.handle, () => {
+		work(80);
+		return {};
+	});
 	useEffect(() => {
 		let x = 0;
 		for (let i = 0; i < props.steps; i++) x = (x * 31 + i) % 1000003;
