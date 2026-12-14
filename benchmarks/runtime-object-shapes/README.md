@@ -89,10 +89,14 @@ allow alternative internal layouts that preserve the same observable contract.
 `native-read-witness.mjs` is the `runtime-object-shapes` suite in
 `benchmarks/bench.mjs`. It bundles `native-read-collector.ts` with the package's
 esbuild, attaches witnesses, and runs nested, detached, and replayed witnesses
-for twelve rounds, with a scope for another owner inside an open witness and a
-render nested in a detached witness. Witness contents and each owner's
-collected reads are the semantic control; dropping any witness base or detached
-update in the collector fails it. `dictionary_records` counts which of the shared witness
+for twelve rounds. Inside an open witness it enters a scope for another owner,
+a nested render of the same owner, and a suspended region; inside a detached
+witness it enters helper scopes before and after a nested component render.
+Witness contents and each owner's collected reads are the semantic control.
+Dropping the collector's owner-change, render, or leave-time base update, the
+leave-time detached restore, or the detached reset on render fails it. The base
+reset in `suspend` has no observable effect here: entering a null owner already
+moves the base or stops observation. `dictionary_records` counts which of the shared witness
 record, the controller, and the collector fail V8's `%HasFastProperties`; the
 `witness-work` reference makes those zero-ratio guards.
 

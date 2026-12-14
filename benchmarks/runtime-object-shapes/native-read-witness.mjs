@@ -103,7 +103,7 @@ host.attach = (record) => {
 const witnesses = attachNativeReadWitnesses(collector);
 assert.ok(hook !== null, 'attachNativeReadWitnesses must attach a record to the collector');
 
-const sources = Array.from({ length: 5 }, (_, id) => ({
+const sources = Array.from({ length: 7 }, (_, id) => ({
 	id,
 	version: 1,
 	getVersion() {
@@ -129,6 +129,13 @@ for (let round = 0; round < 12; round++) {
 	const other = collector.beginScope(child);
 	reportNativeRead(sources[4], 1);
 	collector.endScope(other);
+	// So do a nested render of the same owner and a suspended region.
+	const nestedRender = collector.beginRender(owner);
+	reportNativeRead(sources[5], 1);
+	collector.endRender(nestedRender);
+	const suspended = collector.suspend();
+	reportNativeRead(sources[6], 1);
+	collector.resume(suspended);
 	reportNativeRead(sources[2], 1);
 	const outerWitness = witnesses.finishWitness(outer, true);
 	// A detached witness (warm plan) collects reads without the render owner.
@@ -140,6 +147,10 @@ for (let round = 0; round < 12; round++) {
 	const childRender = collector.beginRender(child);
 	reportNativeRead(sources[3], 2);
 	collector.endRender(childRender);
+	// Leaving that render restores the warm plan's detached collection.
+	const laterHelper = collector.beginScope({ name: 'detached' });
+	reportNativeRead(sources[5], 2);
+	collector.endScope(laterHelper);
 	const detachedWitness = witnesses.finishWitness(detached, true);
 	witnesses.replay(innerWitness);
 	collector.endScope(scope);
@@ -162,16 +173,23 @@ assert.deepEqual(outcomes[0], [
 		],
 		false,
 	],
-	[[[3, 1]], false],
+	[
+		[
+			[3, 1],
+			[5, 2],
+		],
+		false,
+	],
 ]);
 // The owner sees its own reads and the replay, never the detached read; a
 // render nested in the detached witness collects for its own owner only.
 assert.deepEqual(
-	collected.slice(0, 7),
+	collected.slice(0, 8),
 	[
 		['owner', 0, 1],
 		['owner', 1, 1],
 		['child', 4, 1],
+		['owner', 5, 1],
 		['owner', 2, 1],
 		['child', 3, 2],
 		['owner', 0, 1],
@@ -179,7 +197,7 @@ assert.deepEqual(
 	],
 	'Each render owner must collect its own reads and replayed reads only',
 );
-assert.equal(collected.length, 12 * 7);
+assert.equal(collected.length, 12 * 8);
 
 const records = [
 	{ name: 'witness-hook', record: hook },
