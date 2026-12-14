@@ -95,8 +95,9 @@ witness it enters helper scopes before and after a nested component render.
 Witness contents and each owner's collected reads are the semantic control.
 Dropping the collector's owner-change, render, or leave-time base update, the
 leave-time detached restore, or the detached reset on render fails it. The base
-reset in `suspend` has no observable effect here: entering a null owner already
-moves the base or stops observation. `dictionary_records` counts which of the shared witness
+reset in `suspend` has no observable effect in this probe. It matters only for a
+`replay` that runs directly in a region suspended inside a detached witness,
+which this probe does not exercise. `dictionary_records` counts which of the shared witness
 record, the controller, and the collector fail V8's `%HasFastProperties`; the
 `witness-work` reference makes those zero-ratio guards.
 
