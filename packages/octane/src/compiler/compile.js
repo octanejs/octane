@@ -3384,6 +3384,9 @@ function memoizeHostRefCallbacks(ast, ctx) {
 	const effectsAfter = new Map();
 	const body = mapNodes(ast.body, (statement) => {
 		const fn = moduleStatementDeclaration(statement);
+		// Binding leases validate the prepared view's helpers before hydration.
+		// Adding a callback cache would invalidate that proof.
+		if (fn?._octanePresentationHydration) return statement;
 		const template = isComponentFunction(fn);
 		if (!template && !isReturnJsxFunction(fn)) return statement;
 		const setup = fn.body.body;
