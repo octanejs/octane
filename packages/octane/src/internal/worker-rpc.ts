@@ -341,7 +341,9 @@ export function __setCrossOriginWorkerHost(url: string): void {
  * form: such a host fails to start, and its calls reject. A build that also
  * serves the blocks from the data worker passes where that is, and `build`,
  * which names the blocks it bundled there: the host's file name, which a build
- * hashes from them, unless given.
+ * hashes from them, unless given. Every module of a page names one build, and
+ * only a restart names another: a dev server's hot update runs a block's
+ * module again, which names the build the page loaded with.
  * @internal
  */
 export function __setSharedWorkerHost(
@@ -350,7 +352,7 @@ export function __setSharedWorkerHost(
 	build = url.slice(url.lastIndexOf('/') + 1),
 ): void {
 	sharedUrl = url;
-	dataHost = dataWorker === undefined ? undefined : { url: dataWorker, build };
+	dataHost = dataWorker === undefined ? undefined : (dataHost ?? { url: dataWorker, build });
 }
 
 /**

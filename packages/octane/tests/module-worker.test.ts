@@ -1879,6 +1879,9 @@ describe('module sharedWorker in the data worker', () => {
 		const restarted = a.hold('a');
 		await vi.waitFor(async () => expect(await b.seen()).toEqual(['a']));
 		a.rpc.__restartSharedWorker('dev-2');
+		// The update then runs the block's URL module again, which names the code
+		// the page loaded with, from the module the browser already has.
+		a.rpc.__setSharedWorkerHost(BUILT, DATA_WORKER_PATH, 'dev-1');
 		await expect(restarted).rejects.toThrow(stopped('hold', 'the worker restarted'));
 		// The data worker ends the tab's call there, and keeps serving the others.
 		await vi.waitFor(async () => expect(await b.seen()).toEqual(['a', 'aborted a']));
