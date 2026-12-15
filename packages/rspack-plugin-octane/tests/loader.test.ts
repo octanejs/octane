@@ -13,6 +13,9 @@ vi.mock('octane/compiler/bundler', () => ({
 	cleanModuleId: mocks.cleanModuleId,
 	createOctaneCompiler: mocks.createOctaneCompiler,
 	moduleBlockRequest: () => null,
+	// The worker hosts' paths, which src/worker-host.js reads as it loads.
+	SHARED_WORKER_HOST_PATH: '/_octane/shared-worker.js',
+	WORKER_HOST_PATH: '/_octane/worker.js',
 }));
 
 import octaneLoader from '../src/loader.js';
