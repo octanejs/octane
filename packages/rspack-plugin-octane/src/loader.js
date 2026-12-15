@@ -164,6 +164,7 @@ export default function octaneLoader(source, inputSourceMap) {
 					environment === 'client' && this.hot === true,
 					options.crossOriginWorkerHost,
 					WORKER_HOSTS[blockRequest],
+					options.sharedWorkerHost === 'dataWorker',
 				),
 			);
 			return;

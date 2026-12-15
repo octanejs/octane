@@ -1,10 +1,12 @@
 import { markStoreHydrationUsed } from './capability-flags.js';
 import type { createLocalScope } from './signals/engine.js';
+import type { SignalHandle } from './signals/types.js';
 
 declare const STORE_VALUE: unique symbol;
 
 interface StoreData<T> {
 	readonly initial: T;
+	readonly value$: SignalHandle<T>;
 	read(): T;
 }
 
@@ -52,7 +54,7 @@ export function storeFactory(
 				if (failure) throw failure.cause;
 			},
 		};
-		stores.set(store, { initial, read: () => value$.get() });
+		stores.set(store, { initial, value$, read: () => value$.get() });
 		return store as Store<T, A>;
 	}
 	return createStore;

@@ -25,6 +25,7 @@ import {
 	WORKER_HOSTS,
 	createWorkerHmrRuntimeModule,
 	workerBlockKey,
+	workerHostEntry,
 	workerHostRuntimeModule,
 } from './worker-host.js';
 import {
@@ -46,7 +47,6 @@ const finalizeLoaderPath = fileURLToPath(new URL('./finalize-loader.js', import.
 const parallelLoaderPath = fileURLToPath(new URL('./parallel-loader.js', import.meta.url));
 const dataManifestPath = fileURLToPath(new URL('./data-manifest.js', import.meta.url));
 const dataClientPath = fileURLToPath(new URL('./data-client.js', import.meta.url));
-const workerHostPath = fileURLToPath(new URL('./worker-host.js', import.meta.url));
 const dataClientWorkerPath = fileURLToPath(new URL('./data-client-worker.js', import.meta.url));
 const DEFAULT_MAX_WORKERS = 4;
 const OCTANE_RULE = /\.(?:tsrx|tsx|ts|js)$/i;
@@ -618,6 +618,8 @@ export class OctaneRspackPlugin {
 			);
 		}
 		const dataWorker = this.options.dataWorker ?? (dataClient && dataClientWorkerPath);
+		/** Whether the data worker also serves the app's `module sharedWorker` blocks. */
+		const sharesDataWorker = this.options.sharedWorkerHost === 'dataWorker';
 		saltPersistentCacheVersion(compiler, {
 			root,
 			environment,
@@ -681,6 +683,9 @@ export class OctaneRspackPlugin {
 			environment,
 			profile,
 			crossOriginWorkerHost: !(typeof publicPath === 'string' && /^\/(?!\/)/.test(publicPath)),
+			...(this.options.sharedWorkerHost === undefined
+				? null
+				: { sharedWorkerHost: this.options.sharedWorkerHost }),
 			...(this.options.strong === undefined ? null : { strong: this.options.strong }),
 			...(this.options.strongDependencies === undefined
 				? null
@@ -747,15 +752,34 @@ export class OctaneRspackPlugin {
 			const hotCompilations = new WeakSet();
 			/** The hosts, by request, that any page compilation has built. */
 			const builtWorkers = new Set();
-			const compileWorker = (compilation, name, filename, request) =>
+			/** Builds `requests`, which run in order, into one worker file. */
+			const compileWorker = (compilation, name, filename, ...requests) =>
 				new Promise((resolve, reject) =>
 					compilation
-						.createChildCompiler(name, { filename }, [
+						.createChildCompiler(
+							name,
+							{ filename },
 							// A worker has no document to load chunks into, so its dynamic imports stay in the file.
-							new compiler.webpack.EntryPlugin(compilerRoot, request, { name, asyncChunks: false }),
-						])
+							requests.map(
+								(request) =>
+									new compiler.webpack.EntryPlugin(compilerRoot, request, {
+										name,
+										asyncChunks: false,
+									}),
+							),
+						)
 						.compile((error, result) => (error ? reject(error) : resolve(result))),
 				);
+			const contentHash = (asset) =>
+				createHash('sha256').update(asset.source.buffer()).digest('hex');
+			/** The content hash of `compilation`'s host for `request`, unless it built none. */
+			const hostHash = (compilation, request) => {
+				const host = workers
+					.get(compilation)
+					?.get(request)
+					?.getAsset(WORKER_HOSTS[request].path.slice(1));
+				return host && contentHash(host);
+			};
 			/**
 			 * Where `compilation`'s host for `request` is served. A build names it by
 			 * its content, so it can be cached as immutable. A hot build, such as a
@@ -765,9 +789,8 @@ export class OctaneRspackPlugin {
 			 */
 			const hostFile = (compilation, request) => {
 				const file = WORKER_HOSTS[request].path.slice(1);
-				const host = workers.get(compilation).get(request).getAsset(file);
-				if (host === undefined || hotCompilations.has(compilation)) return file;
-				const hash = createHash('sha256').update(host.source.buffer()).digest('hex');
+				const hash = hostHash(compilation, request);
+				if (hash === undefined || hotCompilations.has(compilation)) return file;
 				return file.replace(/\.js$/, `-${hash.slice(0, 8)}.js`);
 			};
 			compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
@@ -783,22 +806,42 @@ export class OctaneRspackPlugin {
 						files.get(moduleBlockRequest(resource))?.add(realRoot(cleanModuleId(resource)));
 				}
 				const hosts = [];
+				let dataRequests = [dataWorker];
 				for (const [request, blocks] of files) {
 					if (blocks.size === 0) continue;
 					const keys = Object.fromEntries(
 						[...blocks].sort().map((file) => [workerBlockKey(root, file), file]),
 					);
 					const { name, path } = WORKER_HOSTS[request];
-					// `!!` runs only the host's own loader, which writes the entry from the query.
-					const entry = `!!${workerHostPath}!${workerHostPath}?${encodeURIComponent(JSON.stringify([request, keys]))}`;
-					hosts.push(
-						compileWorker(compilation, name, path.slice(1), entry).then((host) => [request, host]),
+					const host = compileWorker(
+						compilation,
+						name,
+						path.slice(1),
+						workerHostEntry(request, keys),
 					);
+					hosts.push(host.then((built) => [request, built]));
+					// The data worker serves the shared blocks too, ahead of its own
+					// module, for the tabs of the build the host's content names, so it
+					// waits for the host.
+					if (sharesDataWorker && request === 'shared-worker-url')
+						dataRequests = host.then((built) => {
+							const asset = built.getAsset(path.slice(1));
+							if (asset === undefined) return [dataWorker];
+							const build = contentHash(asset);
+							return [workerHostEntry(request, keys, build), dataWorker];
+						});
 				}
 				// The data worker keeps one path across deploys, so every tab shares one SharedWorker.
 				const data =
 					dataWorker &&
-					compileWorker(compilation, 'octane-data-worker', DATA_WORKER_PATH.slice(1), dataWorker);
+					Promise.resolve(dataRequests).then((requests) =>
+						compileWorker(
+							compilation,
+							'octane-data-worker',
+							DATA_WORKER_PATH.slice(1),
+							...requests,
+						),
+					);
 				const [built, dataBuilt] = await Promise.all([Promise.all(hosts), data]);
 				if (built.length > 0) workers.set(compilation, new Map(built));
 				for (const [request] of built) builtWorkers.add(request);
@@ -819,9 +862,13 @@ export class OctaneRspackPlugin {
 					if (!chunk.hasRuntime()) return;
 					for (const request of workers.get(compilation)?.keys() ?? []) {
 						const file = () => hostFile(compilation, request);
+						const build =
+							sharesDataWorker && request === 'shared-worker-url'
+								? () => hostHash(compilation, request)
+								: undefined;
 						compilation.addRuntimeModule(
 							chunk,
-							workerHostRuntimeModule(compiler.webpack, file, WORKER_HOSTS[request]),
+							workerHostRuntimeModule(compiler.webpack, file, WORKER_HOSTS[request], build),
 						);
 					}
 				});
@@ -832,15 +879,13 @@ export class OctaneRspackPlugin {
 					.tap(PLUGIN_NAME, (chunk) => {
 						hotCompilations.add(compilation);
 						for (const request of builtWorkers) {
-							const kind = WORKER_HOSTS[request];
-							const host = workers.get(compilation)?.get(request)?.getAsset(kind.path.slice(1));
-							const hash =
-								host === undefined
-									? null
-									: createHash('sha256').update(host.source.buffer()).digest('hex');
 							compilation.addRuntimeModule(
 								chunk,
-								createWorkerHmrRuntimeModule(compiler.webpack, hash, kind),
+								createWorkerHmrRuntimeModule(
+									compiler.webpack,
+									hostHash(compilation, request) ?? null,
+									WORKER_HOSTS[request],
+								),
 							);
 						}
 					});
