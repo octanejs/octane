@@ -317,14 +317,16 @@ try {
 		target('flat-256', result.work.flatMount),
 		target('unrelated-update', result.work.unrelatedUpdate),
 		target('reorder', result.work.reorder),
+		// insertBefore and fragmentInsertBefore each include the root mount's
+		// single insert of the DocumentFragment its render builds off-document.
 		target('work-model', {
-			insertBefore: 770,
-			fragmentInsertBefore: 256,
+			insertBefore: 771,
+			fragmentInsertBefore: 257,
 			replaceChild: 512,
 			appendChild: 4,
 			labelTextCreates: 1,
 		}),
-		target('flat-work-model', { insertBefore: 258 }),
+		target('flat-work-model', { insertBefore: 259 }),
 		target('reorder-work-model', { insertBefore: 1294 }),
 	];
 	console.log(`PASS dom-template-mount: ${JSON.stringify(result.work)}`);
