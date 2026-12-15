@@ -942,6 +942,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('drops a deferred sibling when a catch-only @try catches a throw in the same slice', async () => {
+		useVirtualClock();
 		let controls!: CatchDeferredSiblingControls;
 		const deferredRenders: boolean[] = [];
 		const uncaught: unknown[] = [];
