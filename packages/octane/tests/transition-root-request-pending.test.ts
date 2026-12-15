@@ -582,3 +582,50 @@ it('shows the cue of a second transition whose request supersedes a held one', a
 	await act(async () => {});
 	expect(container.textContent).toBe('v3 -.ready');
 });
+
+describe.each([
+	['in a Suspense boundary', true],
+	['at the root', false],
+])('a transition that renders two roots, each held %s', (_, boundary) => {
+	// Superseding one root's request leaves the other root's held request alone.
+	it.each([
+		['an urgent root.render replaces one', (a: ReturnType<typeof setup>) => a.render('v3', null)],
+		[
+			'a later transition root.render replaces one',
+			(a: ReturnType<typeof setup>) => a.start2(() => a.render('v3', null)),
+		],
+		[
+			'one unmounts',
+			(a: ReturnType<typeof setup>) => {
+				forget(a.root);
+				a.root.unmount();
+			},
+		],
+	])('keeps the other root pending when %s', async (__, supersede) => {
+		const a = setup(boundary);
+		const b = setup(boundary);
+		const never = deferred();
+		const data = deferred();
+		await act(async () =>
+			b.start(() => {
+				a.render('v2', never.promise);
+				b.render('v2', data.promise);
+			}),
+		);
+		expect(a.container.textContent).toBe('v1 -.none');
+		expect(b.container.textContent).toBe('v1 *.none');
+
+		await act(async () => supersede(a));
+		await act(async () => {});
+		expect(b.container.textContent).toBe('v1 *.none');
+
+		await act(async () => data.resolve('ready'));
+		await act(async () => {});
+		expect(b.container.textContent).toBe('v2 -.ready');
+		expect(b.log.filter((entry) => !entry.includes(' B'))).toEqual([
+			'v1 idle',
+			'v1 pending',
+			'v2 idle',
+		]);
+	});
+});
