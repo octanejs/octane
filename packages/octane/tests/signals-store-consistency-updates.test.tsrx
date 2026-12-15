@@ -12,6 +12,7 @@ import {
 	useState,
 	useTransition,
 } from 'octane';
+import { createScope } from 'octane/signals';
 import { createStore, SignalWriteError, type Store } from 'octane/signals/client';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
@@ -68,6 +69,25 @@ it.each(['startTransition', 'useTransition', 'transition after implicit'])(
 		expect(layouts).toEqual(['1/1', '2/2']);
 	},
 );
+
+it('preserves explicit priority when a signal links the transition before its first store write', async () => {
+	const scope = createScope({ scopeKey: 'before-store' });
+	onTestFinished(() => scope.dispose());
+	const peer$ = scope.signal$('peer', 0);
+	const store = createStore(1);
+	const layouts: string[] = [];
+	const root = createRoot(document.createElement('div'));
+	onTestFinished(() => root.unmount());
+	await act(() => {
+		startTransition(() => peer$.set(1));
+		startTransition(() => {
+			peer$.set(2);
+			store.update(2);
+		});
+		flushSync(() => root.render(Pair, { store, layouts }));
+	});
+	expect(layouts).toEqual(['1/1', '2/2']);
+});
 
 it('keeps a standalone write implicit when its reducer catches a rejected nested write', async () => {
 	const other = createStore(0);

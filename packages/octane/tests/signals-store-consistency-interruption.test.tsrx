@@ -248,45 +248,54 @@ it('clears pending when only signals link a held store to a queued batch', async
 	expect(view.container.textContent).toBe('ready1/2');
 });
 
-it('wakes a held reader when the action it joined is last to flush', async () => {
-	const reader = pendingReader(false);
-	const action = deferred<void>();
-	onTestFinished(() => action.resolve());
-	let set!: (n: number) => void;
-	function Peer() @{
-		const [n, update] = useState(0);
-		useLayoutEffect(() => {
-			set = update;
-		}, []);
-		<p>{String(n)}</p>
-	}
-	// The effect has its own transition. Writing the same hook cell
-	// links the held store to the still-open outer action.
-	function Link() @{
-		useLayoutEffect(() => {
+it.each(['explicit', 'implicit'])(
+	'wakes a held %s reader when the action it joined is last to flush',
+	async (mode) => {
+		const reader = pendingReader(false);
+		const action = deferred<void>();
+		onTestFinished(() => action.resolve());
+		let set!: (n: number) => void;
+		function Peer() @{
+			const [n, update] = useState(0);
+			useLayoutEffect(() => {
+				set = update;
+			}, []);
+			<p>{String(n)}</p>
+		}
+		// The first setter joins an existing batch before the store write.
+		// The second links the group to the still-open outer action.
+		function Link() @{
+			const [n, local] = useState(0);
+			const [pending, start] = useTransition();
+			useLayoutEffect(() => {
+				startTransition(() => local(3));
+				start(() => {
+					local(2);
+					reader.store.update(2);
+					set(2);
+				});
+			}, []);
+			<p>{(pending ? 'waiting' : 'ready') + n}</p>
+		}
+		const peer = mount(Peer);
+		onTestFinished(peer.unmount);
+		const explicit = mode === 'explicit';
+		await act(() => (explicit ? reader.begin() : reader.store.update(1)));
+		let link!: ReturnType<typeof mount>;
+		await act(async () => {
 			startTransition(() => {
-				reader.store.update(2);
-				set(2);
+				set(3);
+				link = mount(Link);
+				return action.promise;
 			});
-		}, []);
-		<></>
-	}
-	const peer = mount(Peer);
-	onTestFinished(peer.unmount);
-	await act(() => reader.begin());
-	let unmount!: () => void;
-	await act(async () => {
-		startTransition(() => {
-			set(3);
-			unmount = mount(Link).unmount;
-			return action.promise;
 		});
-	});
-	onTestFinished(unmount);
-	expect([reader.text(), peer.container.textContent]).toEqual(['waiting0', '0']);
-	await act(() => action.resolve());
-	expect([reader.text(), peer.container.textContent]).toEqual(['ready2', '2']);
-});
+		onTestFinished(link.unmount);
+		const screen = () => [reader.text(), peer.container.textContent, link.container.textContent];
+		expect(screen()).toEqual([explicit ? 'waiting0' : 'ready0', '0', 'waiting0']);
+		await act(() => action.resolve());
+		expect(screen()).toEqual(['ready2', '2', 'ready2']);
+	},
+);
 
 it('retries both boundaries when a synchronous replacement also suspends', async () => {
 	const store = createStore(0);
