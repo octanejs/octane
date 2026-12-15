@@ -20,8 +20,10 @@ environment, and output hashes are included in individual results.
 replay helpers. It separately counts list snapshots. The fixture seeds 32 CSS
 and resource-hint groups, then renders unchanged or resource-writing descendants.
 Empty collectors, the growing prefix alone, and a nested synchronous stream are
-controls. Clean and observed bundles must produce identical complete HTML/CSS;
-the fixture checks resource order, resources, CSS and leaf output.
+controls. Component replay no longer copies the stream's key lists, so a
+Suspense boundary inside the stream is the control that proves the list
+observer still runs. Clean and observed bundles must produce identical complete
+HTML/CSS; the fixture checks resource order, resources, CSS and leaf output.
 
 `streaming.mjs` counts actual recorder starts, `Promise.race` reactions, and
 subscriptions on public thenables. It includes both a compiled component with

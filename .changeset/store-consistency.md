@@ -2,4 +2,4 @@
 "octane": patch
 ---
 
-Keep store reads consistent when a transition suspends or a reader mounts late. Replacing a pending promise can now reveal the newer value and its companion updates without waiting for the obsolete promise.
+Keep late store reads consistent with visible state while transitions suspend. Queued action results and their store writes now appear together, and synchronous replacements retry held readers before returning.

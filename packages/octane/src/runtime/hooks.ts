@@ -421,11 +421,11 @@ export function queueHookUpdate(
 ): void {
 	if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);
 	enqueueHookUpdate(cell, batch, action);
-	if (batch === null) {
+	if (!TRANSITION_ROOT_DRIVER || batch === null) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileSchedule(block, type, slot);
 		scheduleRender(block);
-	} else TRANSITION_ROOT_DRIVER!.queue(cell, batch, block, type, slot);
+	} else TRANSITION_ROOT_DRIVER.queue(cell, batch, block, type, slot);
 	if (ROOT_SUSPENSE && TRANSITION_HOLDERS !== null && TRANSITION_HOLDERS.size !== 0)
 		markRootUpdated(block);
 }
@@ -645,7 +645,7 @@ export function useLinkedState<Source, Value>(
 				if (
 					!renderingDraft &&
 					state!.renderPending === true &&
-					transitionActionBatchForUpdate() === null
+					(!TRANSITION_ROOT_DRIVER || transitionActionBatchForUpdate() === null)
 				) {
 					updatingParkedDraft = state!.renderParked === true;
 					if (!updatingParkedDraft && (block as any).__thenableDone === true) {
@@ -674,7 +674,7 @@ export function useLinkedState<Source, Value>(
 					return;
 				}
 				// Select after evaluating the updater: user code can open an Action.
-				const batch = transitionActionBatchForUpdate(block);
+				const batch = TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null;
 				if (batch !== null || state!.queue !== null) {
 					queueHookUpdate(state!, block, batch, next, 'state', slot);
 					return;
@@ -882,7 +882,14 @@ function readReducerHook<S, A, I>(
 			// state applies to the actions it receives.
 			dispatch: (action) => {
 				if (block.disposed) return;
-				queueHookUpdate(s!, block, transitionActionBatchForUpdate(block), action, 'reducer', slot);
+				queueHookUpdate(
+					s!,
+					block,
+					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
+					action,
+					'reducer',
+					slot,
+				);
 			},
 			getter: undefined,
 		};

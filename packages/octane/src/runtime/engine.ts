@@ -884,10 +884,16 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
-	if (root !== batch) root.waiting--;
+	if (root !== batch) {
+		root.waiting--;
+		if (ROOT_SUSPENSE && root.waiting === 0) {
+			// A write can link a held store to a queued one. The old holder
+			// still counts against its member, not the resulting root.
+			const store = STORE_USED && batch.storeWrite !== undefined;
+			if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
+		}
+	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
-	if (STORE_USED && ROOT_SUSPENSE && root !== batch && batch.storeWrite && !root.waiting)
-		TRANSITION_SUSPENSE_DRIVER?.wake(root);
 }
 /**
  * True only while useDeferredValue's spawned swap dispatches its re-render
@@ -1155,35 +1161,39 @@ export function retryTransitionHolder(holder: TrySlot | RootRenderOwner): boolea
  * it again in the transition task, after the update commits on its own. A
  * boundary keeps isPending until it commits that work.
  */
-export function wakeHeldTransitions(source: Block | TransitionActionBatch): void {
+export function wakeHeldTransitions(block: Block): void {
+	const owner = block.idState.renderOwner;
+	for (const holder of TRANSITION_HOLDERS!.keys()) {
+		if (
+			(holder as TrySlot).__kind === 'trySlotSlot'
+				? (holder as TrySlot).parentBlock.idState.renderOwner === owner
+				: holder === owner
+		)
+			(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+	}
+	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
+}
+
+/**
+ * A batch that joined a held one is a new update to the held work (React's
+ * markRootUpdated). Its holders render it again in the transition task, so the
+ * newest value can reveal without waiting for the data the held render
+ * suspended on.
+ */
+function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
 	if (!TRANSITION_HOLDERS) return;
 	let retries: (TrySlot | RootRenderOwner)[] | undefined;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
-		if ('idState' in source) {
-			const owner =
-				(holder as TrySlot).__kind === 'trySlotSlot'
-					? (holder as TrySlot).parentBlock.idState.renderOwner
-					: holder;
-			if (owner !== source.idState.renderOwner) continue;
-		} else if (STORE_USED) {
-			// A replacement can make an old store wakeable obsolete. The
-			// holder may predate a later write linking two suspended batches.
-			if (!hold.suspends || !holdsBatch(hold, source)) continue;
-			if (syncFlush) {
-				(retries ??= []).push(holder as TrySlot | RootRenderOwner);
-				continue;
+		for (const held of hold.batches)
+			if (rootTransitionBatch(held) === root) {
+				if (sync && hold.suspends) (retries ??= []).push(holder as TrySlot | RootRenderOwner);
+				else (WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				break;
 			}
-		}
-		(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 	}
 	// A retry can suspend again and reinsert its holder into the live map.
 	if (retries) for (const holder of retries) retryTransitionHolder(holder);
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
-}
-
-function holdsBatch(hold: TransitionHold, root: TransitionActionBatch): boolean {
-	for (const batch of hold.batches) if (rootTransitionBatch(batch) === root) return true;
-	return false;
 }
 
 /** The transition task renders the work held back while urgent work committed. */
@@ -5469,7 +5479,7 @@ export function readStateHook<T>(
 						queueHookUpdate(
 							cell,
 							block,
-							transitionActionBatchForUpdate(block),
+							TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
 							next,
 							'state',
 							slot,
@@ -5478,10 +5488,11 @@ export function readStateHook<T>(
 					}
 					// Select after evaluating the updater: user code can open an Action.
 					// A handler or flushSync outside any Action selects none (inline).
-					const batch =
-						ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
+					const batch = TRANSITION_ROOT_DRIVER
+						? ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
 							? null
-							: transitionActionBatchForUpdate(block);
+							: transitionActionBatchForUpdate(block)
+						: null;
 					if (Object.is(computed, cell.value)) return;
 					if (batch === null) {
 						if (collectingRefStateUpdates && REF_CALLBACK_DEPTH > 0) {
@@ -5504,7 +5515,14 @@ export function readStateHook<T>(
 					queueHookUpdate(cell, block, batch, next, 'state', slot);
 					return;
 				}
-				queueHookUpdate(cell, block, transitionActionBatchForUpdate(block), next, 'state', slot);
+				queueHookUpdate(
+					cell,
+					block,
+					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
+					next,
+					'state',
+					slot,
+				);
 			},
 			getter: undefined,
 		};

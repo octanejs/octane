@@ -917,7 +917,7 @@ export function renderBlockInner(block: Block): true | undefined {
 		// must still restore this render's state before a caller catches the error.
 		if (keepsTransition !== null) CUE_RENDERS.push(block);
 		if (NATIVE_READ_DRIVER) NATIVE_READ_DRIVER.beginRender(block);
-		NATIVE_BLOCK_RETRIES?.get(block)?.clear();
+		if (NATIVE_BLOCK_RETRIES) NATIVE_BLOCK_RETRIES.get(block)?.clear();
 		const out = (block.body as (p: any, s: Scope, e: any) => unknown)(
 			block.props,
 			block,
@@ -1052,7 +1052,7 @@ export function renderBlockInner(block: Block): true | undefined {
 				NATIVE_READ_DRIVER.endRender(
 					block,
 					renderCompleted,
-					ROOT_SUSPENSE && isSuspenseException(profileThrown),
+					ROOT_SUSPENSE ? isSuspenseException(profileThrown) : false,
 				);
 		} finally {
 			if (keepsTransition !== null) {
@@ -3624,7 +3624,7 @@ function wrapHiddenActivitySlice(
 				);
 			} catch (propagated) {
 				if (!ROOT_RENDER_TRANSACTION?.aborted) {
-					const suspense = ROOT_SUSPENSE && isSuspenseException(propagated);
+					const suspense = ROOT_SUSPENSE ? isSuspenseException(propagated) : false;
 					if (EFFECT_HOOKS) {
 						withholdHiddenActivityInsertions(
 							state,
@@ -3755,7 +3755,11 @@ export function mountFastHostItems<T>(
 		CURRENT_BLOCK = previousBlock;
 		if (current !== null) {
 			if (NATIVE_READ_DRIVER)
-				NATIVE_READ_DRIVER.endRender(current, false, ROOT_SUSPENSE && isSuspenseException(error));
+				NATIVE_READ_DRIVER.endRender(
+					current,
+					false,
+					ROOT_SUSPENSE ? isSuspenseException(error) : false,
+				);
 			// A value-position child can throw or suspend after commitBag inserted
 			// its host. The still-unregistered row owns that host and any nested
 			// child scopes, so dispose it before unwinding the completed prefix.

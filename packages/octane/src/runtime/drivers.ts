@@ -25,8 +25,10 @@ import {
 	registerSignalDeclarationStage,
 	supplyNativeAdoptionMiss,
 } from '../signals/read-protocol.js';
-import { NATIVE_PRODUCER_PUBLICATION_USED } from '../signals/signal-flags.js';
-import { signalOwnerUse } from '../signals/owner-context.js';
+import {
+	NATIVE_PRODUCER_PUBLICATION_USED,
+	markSignalOwnerActive,
+} from '../signals/signal-flags.js';
 import { enableSignalDocument } from '../signals/document-owner.js';
 import type { VtScopeDriver, VtCallbackDriver, VtRelayDriver } from './view-transition.js';
 import type {
@@ -848,7 +850,7 @@ export function enableSignalBindings(abi = 1, potentialOnly = false): void {
 	if (abi !== 1) throw new TypeError(formatClientError(74));
 	markSignalBindingsEnabled();
 	installCapture();
-	signalOwnerUse.active = true;
+	markSignalOwnerActive();
 	SIGNAL_CHILD = bindImplicitSignalChild;
 	SIGNAL_COMMIT_RETRY = retryPendingCommit;
 	if (!potentialOnly) enableSignalDocument(abi);
