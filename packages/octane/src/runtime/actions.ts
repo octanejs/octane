@@ -9,7 +9,7 @@ import { hydrating } from '../hydration-flag.js';
 import { EVENT_DISCRETE } from '../event-names.js';
 import { __profileSchedule } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import type { HookSlot, Block, TransitionActionBatch } from './types.js';
+import type { QueuedCell, HookSlot, Block, TransitionActionBatch } from './types.js';
 import {
 	resolveSlot,
 	noop,
@@ -27,7 +27,13 @@ import {
 	scheduleRender,
 	scheduleHookPublication,
 } from './engine.js';
-import { ensureHooks, registerHookCleanup, missingSlot } from './hooks.js';
+import {
+	foldHookQueue,
+	queueHookUpdate,
+	ensureHooks,
+	registerHookCleanup,
+	missingSlot,
+} from './hooks.js';
 import {
 	transitionActionBatchForUpdate,
 	onTransitionBatchFinished,
@@ -380,8 +386,8 @@ function handleFormSubmit(
 // skipped for useActionState forms (typed-in values are kept), matching React.
 // ---------------------------------------------------------------------------
 
-interface ActionStateSlot<S> {
-	state: S;
+interface ActionStateSlot<S> extends QueuedCell {
+	value: { result: S };
 	isPending: boolean;
 	pendingCount: number;
 	chain: Promise<S>;
@@ -410,8 +416,14 @@ export function useActionState<S>(
 	const block = CURRENT_BLOCK!;
 	let s = scope.hooks?.get(slot) as ActionStateSlot<S> | undefined;
 	if (s === undefined) {
+		const initial = { result: initialState };
 		const slotRef: ActionStateSlot<S> = {
-			state: initialState,
+			value: initial,
+			base: initial,
+			queue: null,
+			last: null,
+			stamp: 0,
+			at: 0,
 			isPending: false,
 			pendingCount: 0,
 			chain: Promise.resolve(initialState),
@@ -454,6 +466,7 @@ export function useActionState<S>(
 							if (slotRef.pendingCount === 0) setPending(false);
 						};
 						startTransition(() => {
+							const batch = transitionActionBatchForUpdate();
 							let p: Promise<S>;
 							try {
 								const result = run(prevState, payload);
@@ -483,16 +496,12 @@ export function useActionState<S>(
 							}
 							p.then(
 								(result) => {
-									slotRef.state = result;
+									// Thread completed results through the promise chain, but
+									// publish them with their writes, even if rendering the
+									// result suspends before the first store read.
+									if (!block.disposed)
+										queueHookUpdate(slotRef, block, batch, { result }, 'action-state', slot);
 									finish();
-									if (!block.disposed) {
-										if (
-											typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
-											__OCTANE_PROFILE_ENABLED__
-										)
-											__profileSchedule(block, 'action-state', slot);
-										scheduleRender(block);
-									}
 									resolveResult(result);
 								},
 								(err) => {
@@ -517,7 +526,10 @@ export function useActionState<S>(
 	}
 	// Keep the action reference fresh across renders (closures over latest props).
 	s.action = action;
-	return [s.state, s.dispatch, s.isPending];
+	// A cue that skipped the last result still presents the pending state.
+	// The envelope distinguishes equal results and keeps functions as values.
+	const value = s.queue === null ? s.value : foldHookQueue(s, null);
+	return [value.result, s.dispatch, s.isPending || (s.last !== null && s.last.action !== value)];
 }
 
 // ---------------------------------------------------------------------------
