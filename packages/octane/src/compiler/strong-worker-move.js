@@ -251,11 +251,13 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		}
 	}
 	const runsEarly = (use) => early.some((node) => use.start >= node.start && use.end <= node.end);
-	// The handler's first `await` of its own, as a statement of its own at the
-	// top. That statement reads what it reads before it suspends; the code after
-	// it ran late in the original too.
-	const waiting =
-		kind === HANDLER && block
+
+	// The statements that wait for the call read what they read once it
+	// resolves, so they may not read what can change in the meantime. Code
+	// after an `await` the handler already had, as a statement of its own at
+	// the top, runs late already.
+	if (kind === HANDLER) {
+		const waiting = block
 			? fn.body.body.find(
 					(node) =>
 						(node.type === 'ExpressionStatement' &&
@@ -266,11 +268,6 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 							)),
 				)
 			: undefined;
-
-	// The statements that wait for the call read what they read once it
-	// resolves, so they may not read what can change in the meantime. An
-	// `await` that may not run leaves later code as early as it was.
-	if (kind === HANDLER) {
 		const late = waiting === undefined ? Infinity : waiting.end;
 		const own = (binding) => {
 			const at = binding ? declarations.get(binding)?.pos : undefined;
@@ -351,11 +348,13 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			if (FUNCTIONS.has(node.type)) {
 				let held = node;
 				let holder = parent;
-				// Through a cast, or either branch of a choice between functions.
+				// Through a cast, or a choice between functions. A function an `&&`
+				// or a conditional only tests is never what it passes on.
 				while (
 					holder &&
 					(TRANSPARENT.has(holder.type) ||
-						holder.type === 'LogicalExpression' ||
+						(holder.type === 'LogicalExpression' &&
+							(holder.operator !== '&&' || holder.right === held)) ||
 						(holder.type === 'ConditionalExpression' && holder.test !== held))
 				) {
 					held = holder;
@@ -436,12 +435,27 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	const eventEdits = [];
 	if (event !== null) {
 		// The browser is done with the event once the handler first suspends,
-		// so later uses stay where they are. An `await` statement of its own
-		// reads what it passes first; a statement that may suspend part way,
-		// such as an `if` that awaits, keeps all of its uses.
+		// so later uses stay where they are. A statement that suspends only at
+		// its end, `await f(…)` or `const x = await f(…)`, reads all it passes
+		// first; any other, such as an `if` that awaits or an `await` inside
+		// what is awaited, keeps all of its uses.
 		const suspends = block ? fn.body.body.find(awaits) : undefined;
+		const only =
+			suspends?.type === 'VariableDeclaration' && suspends.declarations.length === 1
+				? suspends.declarations[0]
+				: null;
+		const awaited =
+			suspends?.type === 'ExpressionStatement'
+				? unwrap(suspends.expression)
+				: only?.id.type === 'Identifier' && only.init
+					? unwrap(only.init)
+					: null;
 		const late =
-			suspends === undefined ? Infinity : suspends === waiting ? suspends.end : suspends.start;
+			suspends === undefined
+				? Infinity
+				: awaited?.type === 'AwaitExpression' && !awaits(awaited.argument)
+					? suspends.end
+					: suspends.start;
 		const atTop = block && fn.body.body.includes(statement);
 		for (const use of usesOf(eventBinding)) {
 			if (
