@@ -67,6 +67,13 @@ export function Total(props: { rows: number[] }) @{
   `Date` in its value does not survive.
 - **Imports.** A block may import `octane/worker` and ordinary modules, but not
   the renderer or CSS.
+- **Globals.** Editors and `octane-tsc` type a block's globals as its worker
+  has them, while the page's code in the same file keeps the DOM's: `self` is
+  a `DedicatedWorkerGlobalScope` (a `SharedWorkerGlobalScope` in a
+  [shared block](#sharing-one-worker-between-tabs)), and a page global the
+  worker lacks, such as `document` or `window`, is a type error. Both scope
+  types can be imported from `octane/worker`. The block's own bindings and
+  imports keep their types.
 - **Server functions.** A block may import a file's `module server` functions
   through `./file.tsrx?server` and call them as the page does: the worker
   calls the page's own server, even when it is
@@ -261,8 +268,7 @@ import { visit } from 'sharedWorker';
   so serve it from the page's origin. Its imports and exports follow the
   `module worker` rules, reported with `OCTANE_SHARED_WORKER_MODULE_*` codes.
   The page shares no memory with it, so `context.aborted` follows
-  `signal.aborted`, and editors type its body as the page's code, not as a
-  worker's.
+  `signal.aborted`. Its scope has no `postMessage`, which editors report.
 
 ### Serving them from the data worker
 
