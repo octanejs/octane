@@ -1894,6 +1894,28 @@ interface UniversalTransitionBatch {
 	optimisticReverts: (() => void)[] | null;
 }
 
+/**
+ * A root.render, renderAsync or prepare made inside a universal transition, held
+ * until it commits. Its batches keep the root in each batch's `roots`, so
+ * isPending stays raised; a later transition request entangles them. It is
+ * released by its commit, an urgent direct render, the root's unmount, a render
+ * that throws, and an abort or rejection of the attempt that call returned
+ * (suspended or prepared).
+ */
+interface UniversalRootRequest {
+	readonly batches: Set<UniversalTransitionBatch>;
+	input: readonly [UniversalComponent<any>, any];
+	// The attempt (prepared or suspended) the request's own call returned, until
+	// the runtime prepares again. Its caller owns it: when it ends uncommitted
+	// (aborted, or rejected by the host) the request ends rather than retrying,
+	// while its transitions' state still renders.
+	attempt: object | null;
+	// What urgent work renders while the request is held: the input in effect
+	// before the first request, as React renders an urgent update against the
+	// root element the transition has not replaced yet.
+	readonly base: readonly [UniversalComponent<any>, any] | null;
+}
+
 const EMPTY_UNIVERSAL_TRANSITION_BATCHES: ReadonlySet<UniversalTransitionBatch> = new Set();
 
 interface RendererRegionBridgeCell {
@@ -7279,7 +7301,11 @@ function promoteUniversalTransitionBatch(batch: UniversalTransitionBatch): void 
 	// updater closures from already-committed roots alive.
 	batch.updates.clear();
 	for (const root of [...batch.roots]) {
-		if (!scheduledRoots.has(root)) finishUniversalTransitionRoot(batch, root);
+		// A root whose root.render request holds the batch releases it when that
+		// request commits, is superseded or unmounts.
+		if (!scheduledRoots.has(root) && !root.holdsTransitionRequest(batch)) {
+			finishUniversalTransitionRoot(batch, root);
+		}
 	}
 	if (batch.roots.size === 0) settleUniversalTransitionBatch(batch);
 }
@@ -9777,6 +9803,7 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	private attemptFullRootScheduled = false;
 	private readonly scheduledTransitionBatches = new Set<UniversalTransitionBatch>();
 	private readonly unattemptedTransitionBatches = new Set<UniversalTransitionBatch>();
+	private request: UniversalRootRequest | null = null;
 	private eventScopeDepth = 0;
 	private eventScopePriority: UniversalEventPriority | null = null;
 	private eventScopeHandlers: ReadonlyMap<number, CommittedEvent> | null = null;
@@ -10595,6 +10622,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 	}
 
 	private scheduledRenderInput(): readonly [UniversalComponent<any>, any] | null {
+		// A held root.render request is transition work: transition passes render
+		// it, and urgent work renders the input it has not replaced yet.
+		const request = this.request;
+		if (request !== null) return this.scheduledUrgent ? request.base : request.input;
 		// A transition retry can inherit newer explicit props from an urgent
 		// suspension. Preserve that desired input if another urgent state update
 		// arrives before the resource settles; falling back to lastProps would
@@ -10934,7 +10965,45 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		}
 	}
 
+	/** @internal Whether this root's held root.render request belongs to `batch`. */
+	holdsTransitionRequest(batch: UniversalTransitionBatch): boolean {
+		return this.request !== null && this.request.batches.has(batch);
+	}
+
+	// Records a direct render as the root's request: in `batch`'s transition, or
+	// urgent (null), which releases a held request. Its batches stay queued or in
+	// an aborted attempt until ensureScheduledTransitionWork() finishes them.
+	// Returns the input a held request had before, to restore if this render throws.
+	private holdRequest(
+		batch: UniversalTransitionBatch | null,
+		component: UniversalComponent<any>,
+		props: any,
+	): readonly [UniversalComponent<any>, any] | null {
+		if (batch === null) {
+			this.request = null;
+			return null;
+		}
+		let request = this.request;
+		const previous = request === null ? null : request.input;
+		if (request === null) {
+			const base = this.scheduledRenderInput();
+			request = this.request = {
+				batches: new Set(),
+				input: [component, props],
+				attempt: null,
+				base,
+			};
+		}
+		request.input = [component, props];
+		request.batches.add(batch);
+		batch.roots.add(this);
+		return previous;
+	}
+
 	private transitionQueueState(batch: UniversalTransitionBatch): 'none' | 'blocked' | 'runnable' {
+		// A request renders the whole root, so a requeued request-only batch (after
+		// urgent work aborted its attempt) still gets its transition pass.
+		if (this.holdsTransitionRequest(batch)) return 'runnable';
 		let state: 'none' | 'blocked' | 'runnable' = 'none';
 		const needsFirstAttempt = this.unattemptedTransitionBatches.has(batch);
 		const visit = (owner: UniversalOwnerRecord): void => {
@@ -11004,6 +11073,12 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 
 	/** @internal Drops canceled lane entries without disturbing later rebase updates. */
 	discardTransitionBatch(batch: UniversalTransitionBatch): void {
+		// A request whose every batch ended (its render threw, the root unmounted)
+		// has no transition left to render it.
+		const request = this.request;
+		if (request !== null && request.batches.delete(batch) && request.batches.size === 0) {
+			this.request = null;
+		}
 		this.scheduledTransitionBatches.delete(batch);
 		this.unattemptedTransitionBatches.delete(batch);
 		for (const owner of batch.updates.keys()) {
@@ -11286,8 +11361,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				if (this.queuedReplay !== null) this.queuedReplay.active = false;
 				this.queuedReplay = null;
 			}
-			if (preserveTransitions) this.requeueTransitionBatches(attempt.transitionBatches);
-			else this.finishTransitionBatches(attempt.transitionBatches);
+			if (preserveTransitions) {
+				this.requeueTransitionBatches(attempt.transitionBatches);
+			} else if (this.request !== null && this.request.attempt === attempt) {
+				// The caller aborted its request's suspended attempt: as for a prepared
+				// one (finish()), the request ends and its transitions' state renders.
+				this.request = null;
+				this.requeueTransitionBatches(attempt.transitionBatches);
+				this.ensureScheduledTransitionWork();
+			} else {
+				this.finishTransitionBatches(attempt.transitionBatches);
+			}
 			// Only a live attempt or its pending retry still stands in for the
 			// displaced replay. Once the retry ran, a late abort must not revive it.
 			this.reviveDisplacedReplay(attempt);
@@ -11689,6 +11773,10 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		// A bridged root's paused render belongs to the owner render that paused
 		// it, which resumes it (__resumeBoundary): any other owner render, whose
 		// context the paused owners never read, starts over.
+		// Only the caller can abandon the attempt its request returned. Once the
+		// runtime prepares again, that attempt is merely stale: aborting it below
+		// requeues the request, which this or a later pass renders.
+		if (this.request !== null) this.request.attempt = null;
 		const paused = this.paused;
 		if (
 			paused !== null &&
@@ -11706,7 +11794,29 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			this.scheduledOwners.size !== 0
 				? this.resolveScopedTarget()
 				: undefined;
-		const scheduledUrgent = this.scheduledUrgent || this.scheduledPreparationDepth === 0;
+		const direct = this.scheduledPreparationDepth === 0;
+		// A direct render inside a universal startTransition scope is a request in
+		// that transition: it renders as transition work, keeps retained content,
+		// and holds isPending until it commits. Only the synchronous scope counts,
+		// as in React: a render after an action's await, while the action is still
+		// pending, is urgent. A bridged root renders for its DOM owner, and the
+		// first render mounts synchronously, so both stay urgent.
+		// OCTANE DIVERGENCE: React defers a transition root.render to the
+		// transition's lane; here it still renders at once and returns its attempt,
+		// which is suspended (with no fallback committed) while its data loads.
+		const requestBatch =
+			direct &&
+			UNIVERSAL_TRANSITION_DEPTH > 0 &&
+			this.bridge === null &&
+			this.lastComponent !== null
+				? ACTIVE_UNIVERSAL_TRANSITION_BATCH
+				: null;
+		// Urgent work already scheduled (such as useTransition's isPending cue)
+		// renders inside the request too; if the request does not commit now, it
+		// still needs its own urgent pass.
+		const urgentWork = requestBatch !== null && this.scheduledUrgent;
+		const scheduledUrgent = requestBatch === null && (this.scheduledUrgent || direct);
+		const previousRequestInput = direct ? this.holdRequest(requestBatch, component, props) : null;
 		// Scheduling is not always a hook update: a boundary invalidation (resolved
 		// thenable, routed error, Activity reveal) re-renders its owner with an
 		// empty update queue. scheduleOwned() already epoch-stamped every
@@ -11769,9 +11879,14 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		const displacedReplay = supersededReplay ?? this.displaceableReplay();
 		const absorbedReplay = displacedReplay?.component === component ? displacedReplay : null;
 		this.cancelSuspendedReplays(true);
-		const scheduledTransitions = scheduledUrgent
+		let scheduledTransitions = scheduledUrgent
 			? EMPTY_UNIVERSAL_TRANSITION_BATCHES
 			: this.takeScheduledTransitionBatches();
+		// A request also takes the scheduled batches, including an earlier request's
+		// requeued by the abort above, so they commit together.
+		if (requestBatch !== null) {
+			scheduledTransitions = new Set(scheduledTransitions).add(requestBatch);
+		}
 		// A fresh render is a new suspension episode. Keep consumed warm entries
 		// across automatic retries, but never let their tombstones suppress a later
 		// update or remount that returns to the same dependency values.
@@ -11802,9 +11917,17 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			if (scheduledUrgent && attempt.status === 'suspended') {
 				this.ensureScheduledTransitionWork();
 			}
+			if (urgentWork && attempt.status !== 'prepared') this.schedule();
+			if (requestBatch !== null && this.request !== null) this.request.attempt = attempt;
 			return attempt;
 		} catch (error) {
 			this.finishTransitionBatches(scheduledTransitions);
+			// Batches held elsewhere can keep the request alive: it renders the input
+			// it had before this call, not the one that threw.
+			if (previousRequestInput !== null && this.request !== null) {
+				this.request.input = previousRequestInput;
+			}
+			if (urgentWork) this.schedule();
 			// An uncaught urgent render has no automatic retry owner. Cancel promoted
 			// transition work that it deliberately left queued so global pending state
 			// and owner-local lane entries cannot remain stranded forever.
@@ -14680,9 +14803,24 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		if (this.pending === transaction) {
 			this.pending = null;
 			if (transaction.status === 'committed') {
+				const request = this.request;
+				if (request !== null) {
+					for (const batch of transaction.transitionBatches) {
+						if (!request.batches.has(batch)) continue;
+						this.request = null;
+						break;
+					}
+				}
 				this.completeTransitionBatches(transaction.transitionBatches);
 			} else {
 				this.requeueTransitionBatches(transaction.transitionBatches);
+				// The caller aborted the attempt its request returned, or the host
+				// rejected it: the request ends instead of retrying in every
+				// transition pass. Its batches stay requeued, so state the transition
+				// staged on this root still renders against the committed input.
+				if (this.request !== null && this.request.attempt === transaction) {
+					this.request = null;
+				}
 			}
 			if (this.hostAttachments !== null) this.queueHostAttachmentFlush();
 			this.ensureScheduledTransitionWork();
@@ -14955,6 +15093,8 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 				this.scheduledFullRoot = false;
 				this.scheduledOwners.clear();
 				SCHEDULED_UNIVERSAL_ROOTS.delete(this);
+				// Unmount ends the request outright, so the abort below finishes its batches.
+				this.request = null;
 				const transitionBatches = new Set(this.takeScheduledTransitionBatches());
 				for (const transition of stagedTransitionBatches) transitionBatches.add(transition);
 				this.finishTransitionBatches(transitionBatches);
