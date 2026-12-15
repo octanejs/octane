@@ -12,7 +12,7 @@ import {
 	useState,
 	useTransition,
 } from 'octane';
-import { createStore, type Store } from 'octane/signals/client';
+import { createStore, SignalWriteError, type Store } from 'octane/signals/client';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
 
@@ -68,6 +68,20 @@ it.each(['startTransition', 'useTransition', 'transition after implicit'])(
 		expect(layouts).toEqual(['1/1', '2/2']);
 	},
 );
+
+it('keeps a standalone write implicit when its reducer catches a rejected nested write', async () => {
+	const other = createStore(0);
+	const store = createStore(0, (n, amount: number) => {
+		expect(() => other.update(amount)).toThrow(SignalWriteError);
+		return n + amount;
+	});
+	const layouts: string[] = [];
+	store.update(1);
+	const view = mount(Pair, { store, layouts });
+	onTestFinished(view.unmount);
+	await act(() => {});
+	expect(layouts).toEqual(['1/1']);
+});
 
 // Per ReactUseStoreConsistency-test.js:182,255.
 it('waits for both actions even when the first write had no reader', async () => {

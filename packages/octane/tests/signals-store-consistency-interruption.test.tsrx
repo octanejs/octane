@@ -11,6 +11,7 @@ import {
 	useState,
 	useTransition,
 } from 'octane';
+import { createScope } from 'octane/signals';
 import { createStore } from 'octane/signals/client';
 import { act, mount } from './_helpers';
 import { deferred } from './_fixtures/signals-async-controls.js';
@@ -209,3 +210,125 @@ it.each([
 		expect([a.text(), b.text()]).toEqual(['ready2', 'ready2']);
 	},
 );
+
+it('clears pending when only signals link a held store to a queued batch', async () => {
+	const scope = createScope({ scopeKey: 'linked-store' });
+	onTestFinished(() => scope.dispose());
+	const revision$ = scope.signal$('revision', 0);
+	const peer$ = scope.signal$('peer', 0);
+	const store = createStore(0);
+	const gate = deferred<void>();
+	onTestFinished(() => gate.resolve());
+	let begin!: () => void;
+	function Reader() @{
+		const [pending, start] = useTransition();
+		const value = use(store);
+		const revision = revision$.get();
+		if (revision === 1) use(gate.promise);
+		useLayoutEffect(() => {
+			begin = () =>
+				start(() => {
+					store.update(1);
+					revision$.set(1);
+				});
+		}, []);
+		<p>{(pending ? 'waiting' : 'ready') + value + '/' + revision}</p>
+	}
+	const view = mount(Reader);
+	onTestFinished(view.unmount);
+	await act(() => begin());
+	expect(view.container.textContent).toBe('waiting0/0');
+	await act(async () => {
+		startTransition(() => peer$.set(3));
+		startTransition(() => {
+			revision$.set(2);
+			peer$.set(2);
+		});
+	});
+	expect(view.container.textContent).toBe('ready1/2');
+});
+
+it('wakes a held reader when the action it joined is last to flush', async () => {
+	const reader = pendingReader(false);
+	const action = deferred<void>();
+	onTestFinished(() => action.resolve());
+	let set!: (n: number) => void;
+	function Peer() @{
+		const [n, update] = useState(0);
+		useLayoutEffect(() => {
+			set = update;
+		}, []);
+		<p>{String(n)}</p>
+	}
+	// The effect has its own transition. Writing the same hook cell
+	// links the held store to the still-open outer action.
+	function Link() @{
+		useLayoutEffect(() => {
+			startTransition(() => {
+				reader.store.update(2);
+				set(2);
+			});
+		}, []);
+		<></>
+	}
+	const peer = mount(Peer);
+	onTestFinished(peer.unmount);
+	await act(() => reader.begin());
+	let unmount!: () => void;
+	await act(async () => {
+		startTransition(() => {
+			set(3);
+			unmount = mount(Link).unmount;
+			return action.promise;
+		});
+	});
+	onTestFinished(unmount);
+	expect([reader.text(), peer.container.textContent]).toEqual(['waiting0', '0']);
+	await act(() => action.resolve());
+	expect([reader.text(), peer.container.textContent]).toEqual(['ready2', '2']);
+});
+
+it('retries both boundaries when a synchronous replacement also suspends', async () => {
+	const store = createStore(0);
+	const first = deferred<void>();
+	const second = deferred<void>();
+	const replacement = deferred<void>();
+	onTestFinished(() => first.resolve());
+	onTestFinished(() => second.resolve());
+	onTestFinished(() => replacement.resolve());
+	let begin!: () => void;
+	function Child({ n, left }: { n: number; left: boolean }) @{
+		if (n === 1) use(left ? first.promise : second.promise);
+		if (n === 2 && left) use(replacement.promise);
+		<span>{String(n)}</span>
+	}
+	function App() @{
+		const [pending, start] = useTransition();
+		const n = use(store);
+		useLayoutEffect(() => {
+			begin = () => start(() => store.update(1));
+		}, []);
+		<div>
+			{pending ? 'waiting' : 'ready'}
+			<Suspense fallback={<i>L</i>}>
+				<Child n={n} left={true} />
+			</Suspense>
+			<Suspense fallback={<i>R</i>}>
+				<Child n={n} left={false} />
+			</Suspense>
+		</div>
+	}
+	const view = mount(App);
+	onTestFinished(view.unmount);
+	await act(() => begin());
+	expect(view.container.textContent).toBe('waiting00');
+	flushSync(() => store.update(2));
+	expect(view.container.textContent).toBe('waiting00');
+	await act(() => replacement.resolve());
+	expect(view.container.textContent).toBe('ready22');
+	await act(() => {
+		first.resolve();
+		second.resolve();
+	});
+	expect(view.container.textContent).toBe('ready22');
+});

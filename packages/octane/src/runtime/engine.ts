@@ -884,14 +884,12 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
-	if (root !== batch) {
-		root.waiting--;
-		if (ROOT_SUSPENSE && root.waiting === 0) {
-			// A write can link a held store to a queued one. The old holder
-			// still counts against its member, not the resulting root.
-			const store = STORE_USED && batch.storeWrite !== undefined;
-			if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
-		}
+	if (root !== batch) root.waiting--;
+	// Either a member or the root's own Action can be the last to flush.
+	// A linked store can still have a holder on a member, not the root.
+	if (ROOT_SUSPENSE && root.members !== null && root.flushed && root.waiting === 0) {
+		const store = STORE_USED && (batch.storeWrite !== undefined || root.storeWrite !== undefined);
+		if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
 	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
 }
@@ -6015,7 +6013,7 @@ export function runTransition(
 	const pendingActionBatch = IN_FLIGHT_TRANSITION_ACTION_BATCH;
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
-	if (STORE_USED && store) actionBatch.storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
+	if (STORE_USED && store) actionBatch.storeWrite ??= ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
