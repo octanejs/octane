@@ -7,7 +7,7 @@
  * `openDataStore` opens a page's store over that worker with the build's
  * contracts.
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
@@ -176,6 +176,27 @@ describe('the Vite plugin’s data client', () => {
 		const imported = (await entry.text()).match(/^import "([^"]+)";/)?.[1];
 		const worker = await fetch(origin + imported);
 		expect(worker.status).toBe(200);
+	});
+
+	it('writes the source map the generated data worker names', async () => {
+		const root = fixture();
+		await build({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			resolve: { alias },
+			plugins: [octane({ hmr: false, dataClient: 'data.client.ts' })],
+			build: {
+				outDir: 'dist',
+				minify: false,
+				sourcemap: true,
+				rolldownOptions: { input: join(root, 'page.ts') },
+			},
+		});
+		const worker = join(root, 'dist/_octane/data-worker.js');
+		expect(readFileSync(worker, 'utf8')).toMatch(/\/\/# sourceMappingURL=data-worker\.js\.map\s*$/);
+		const map = JSON.parse(readFileSync(`${worker}.map`, 'utf8'));
+		expect(map.sources).toContain('../../data.client.ts');
 	});
 
 	it.each(['/', '/app/', './'])(

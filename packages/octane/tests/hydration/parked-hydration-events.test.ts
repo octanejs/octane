@@ -29,6 +29,30 @@ export function Observer(props) @{
   <div><button data-begin onClick={() => start(async () => { setValue('saving'); await props.wait; })}>begin</button><output data-observer>{value as string}:{String(pending)}</output></div>;
 }`;
 
+const transitionSource = `import { useState, useLayoutEffect, startTransition } from 'octane';
+export function Other(props) @{
+  const [value, setValue] = useState(0);
+  props.probe.growOther = setValue;
+  useLayoutEffect(() => { props.probe.otherCommits.push(value); }, null);
+  <i>{value as string}</i>;
+}
+function Plain(props) @{
+  const [count, setCount] = useState(1);
+  props.probe.grow = (more) => startTransition(() => { setCount(2); more?.(); });
+  useLayoutEffect(() => { props.probe.commits.push(count); }, null);
+  if (count === 2 && props.probe.wakes === 0) { props.probe.wakes++; props.probe.wake(); }
+  <b>{count as string}</b>;
+}
+function Later(props) @{
+  @try {
+    const value = props.read();
+    <x-second onpulse={props.onPulse}>{value as string}</x-second>;
+  } @pending { <span>pending</span>; }
+}
+export function Gate(props) @{
+  <section><Plain probe={props.probe} /><Later read={props.read} onPulse={props.onPulse} /></section>;
+}`;
+
 const concurrentSource = `${source}
 import { useState } from 'octane';
 function Later(props) @{
@@ -265,6 +289,99 @@ describe.each([false, true])('events in a parked hydration reveal (dev: %s)', (d
 				container.remove();
 				setTransitionFallbackTimeout(previousTimeout);
 				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each(['state update', 'with a root request', 'with another root'] as const)(
+		'renders a transition update once after a sibling hydration recovery rolls its render back: %s',
+		async (scenario) => {
+			let ready = true;
+			const subscribers: Array<() => void> = [];
+			const blocker = { then: (callback: () => void) => subscribers.push(callback) };
+			const wake = () => {
+				ready = true;
+				subscribers.splice(0).forEach((callback) => callback());
+			};
+			const probe: {
+				grow?: (more?: () => void) => void;
+				growOther?: (value: number) => void;
+				wakes: number;
+				wake: () => void;
+				commits: number[];
+				otherCommits: number[];
+			} = { wakes: 0, wake, commits: [], otherCommits: [] };
+			const props = {
+				probe,
+				read: () => {
+					if (!ready) throw blocker;
+					return 'ready';
+				},
+				onPulse: () => {},
+			};
+			const loadModule = (mode: 'client' | 'server') =>
+				loadCompiledFixtureSource(transitionSource, {
+					id: '/hydration-recovery-transition.tsrx',
+					mode,
+					compileOptions: { dev, hmr: false },
+				});
+			const load = (mode: 'client' | 'server') => loadModule(mode)['Gate'];
+			const otherComponent = loadModule('client')['Other'];
+			const container = document.createElement('div');
+			document.body.append(container);
+			container.innerHTML = renderToString(load('server'), props).html;
+			const second = container.querySelector('x-second')!;
+			const failure = new Error('registration failed');
+			const add = second.addEventListener;
+			second.addEventListener = function (
+				type: string,
+				listener: EventListenerOrEventListenerObject,
+				options?: boolean | AddEventListenerOptions,
+			) {
+				if (type === 'pulse' && listener === props.onPulse) throw failure;
+				add.call(this, type, listener, options);
+			};
+			ready = false;
+			const errors: unknown[] = [];
+			const client = load('client');
+			const root = hydrateRoot(container, client, props, {
+				onRecoverableError: (error) => errors.push(error),
+			});
+			const otherContainer = document.createElement('div');
+			document.body.append(otherContainer);
+			const otherRoot = createRoot(otherContainer);
+			try {
+				await act(() => {});
+				expect(container.querySelector('b')?.textContent).toBe('1');
+				if (scenario === 'with another root') {
+					await act(() => otherRoot.render(otherComponent, props));
+					probe.otherCommits.length = 0;
+				}
+				await act(() =>
+					probe.grow!(
+						scenario === 'with a root request'
+							? () => root.render(client, { ...props })
+							: scenario === 'with another root'
+								? () => probe.growOther!(1)
+								: undefined,
+					),
+				);
+				// The recovery rolled the render back; the update must still land, once.
+				expect(container.querySelector('b')?.textContent).toBe('2');
+				expect(probe.commits).toEqual([1, 2]);
+				if (scenario === 'with another root') {
+					expect(otherContainer.querySelector('i')?.textContent).toBe('1');
+					expect(probe.otherCommits).toEqual([1]);
+				}
+				expect(container.querySelector('x-second')).not.toBe(second);
+				expect(container.querySelector('x-second')?.textContent).toBe('ready');
+				expect(errors).toHaveLength(1);
+				expect((errors[0] as Error).cause).toBe(failure);
+			} finally {
+				root.unmount();
+				otherRoot.unmount();
+				container.remove();
+				otherContainer.remove();
 			}
 		},
 	);
