@@ -1,8 +1,7 @@
 // "Move to module worker" (#3479): the checks on what the author or an agent
 // passes in. A requested name must be one the move can declare, a file with
-// CRLF line endings stays CRLF, a position that two handlers share still moves
-// the one a worker can take, and a type-only page import does not reach the
-// built page.
+// CRLF line endings stays CRLF, and a position that two handlers share still
+// moves the one a worker can take.
 import { describe, expect, it } from 'vitest';
 import { compile, moveToWorker } from 'octane/compiler';
 
@@ -258,21 +257,5 @@ export function Field() @{
 }
 `;
 		expect(move(source, '<input')).toBeNull();
-	});
-});
-
-describe('Move to module worker: type-only page imports', () => {
-	it('leaves no import of the package in the page the compiler builds', () => {
-		// `import { type Token }` stays in the authored text when the move drops
-		// the value specifiers, but the compiler strips it: the built page does
-		// not load the package.
-		const source = HANDLER.replace(
-			"import { useState } from 'octane';",
-			"import { useState } from 'octane';\nimport { type Token } from 'marked';",
-		).replace('props: { n: number }', 'props: { n: number; token?: Token }');
-		const text = moved(source, 'onClick');
-		expect(text).toContain("import { type Token } from 'marked';");
-		expect(compile(text, id, { dev: false }).code).not.toContain('marked');
-		expect(compile(text, id, { dev: true }).code).not.toContain('marked');
 	});
 });

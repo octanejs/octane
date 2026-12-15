@@ -683,7 +683,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 // ASCII only: the worker proxy module cannot export any other name.
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 // Words an export cannot be named: keywords, the strict-mode and module
-// reserved words, and the names that are not words but cannot be declared.
+// reserved words, and the global values a module declaration would shadow.
 const RESERVED = new Set(
 	(
 		'break case catch class const continue debugger default delete do else enum export extends ' +
