@@ -29,7 +29,7 @@ jobs:
           PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
         run: |
           fails=0
-          for i in 1 2 3 4 5 6 7 8; do
+          for i in 1 2 3 4 5 6 7 8 9 10; do
             echo "=== run $i"
             pnpm vitest run packages/octane/tests/browser/module-worker/module-worker.test.ts -t "shares one worker between" --maxWorkers=1 || fails=$((fails+1))
           done

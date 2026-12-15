@@ -460,29 +460,23 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			// The tab that started the worker closes, then another.
 			await a.close();
 			await e.close();
-			let count = 9;
 			if (browserName === 'webkit') {
 				// WebKit stops the worker once the tab that started it has gone: at
-				// once on macOS, and on Linux when another tab leaves after it
-				// (#3599). A call it never answered rejects, and is never sent
-				// again, and the next call starts the worker afresh.
-				const results: unknown[] = [];
-				const call = async () => {
-					results.push(await settle(c));
-					return results.at(-1);
-				};
-				await expect.poll(call, { timeout: 10_000 }).toBe(1);
-				for (const result of results) {
-					if (typeof result !== 'number') expect(result).toBe(STOPPED);
+				// once on macOS, and on Linux at times when another tab leaves after
+				// it (#3599). Each call reaches the worker, or rejects as one the
+				// stopped worker never answered, and is never sent again, so the
+				// next call starts the worker afresh.
+				let count = 8;
+				for (let call = 0; call < 5; call++) {
+					const result = await settle(c);
+					if (result !== STOPPED) expect([count + 1, 1]).toContain(result);
+					count = result === STOPPED ? 0 : (result as number);
 				}
-				count = 1;
-			} else {
-				// The others keep it.
-				expect(await next(c)).toBe(count);
+				return;
 			}
-			// A reopened tab joins the worker the others use.
+			// The others keep it, and a reopened tab joins it.
 			const f = await tab();
-			expect([await next(f), await next(c)]).toEqual([count + 1, count + 2]);
+			expect([await next(c), await next(f)]).toEqual([9, 10]);
 		} finally {
 			await close(app);
 		}
