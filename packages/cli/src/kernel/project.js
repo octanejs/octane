@@ -1,6 +1,21 @@
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { readJsonc } from './jsonc.js';
+
+/**
+ * Import a module as the project resolves it, so the CLI uses the project's
+ * installed packages rather than its own.
+ *
+ * @param {string} root
+ * @param {string} specifier
+ * @returns {Promise<any>}
+ */
+export async function importFromProject(root, specifier) {
+	const require = createRequire(path.join(root, 'noop.js'));
+	return import(pathToFileURL(require.resolve(specifier)).href);
+}
 
 const IGNORED_DIRS = new Set([
 	'node_modules',

@@ -1,5 +1,53 @@
 # @octanejs/devtools
 
+## 0.1.1
+
+### Patch Changes
+
+- Updated dependencies [4392cee]
+- Updated dependencies [00ccdc2]
+- Updated dependencies [9fcbff2]
+- Updated dependencies [117a556]
+- Updated dependencies [111e0d7]
+- Updated dependencies [752d0b3]
+- Updated dependencies [739e7de]
+- Updated dependencies [56e3b21]
+- Updated dependencies [91bddbb]
+- Updated dependencies [a72c279]
+- Updated dependencies [a72c279]
+  - octane@0.37.0
+
+## 0.1.0
+
+### Minor Changes
+
+- ba68452: Time event handlers, effects, effect cleanups and component renders in
+  development, and warn about long tasks.
+
+  A development build now measures the main-thread self time of each delegated
+  event handler, effect body and cleanup, and component render: its own time, less
+  the timed calls nested in it. A call over 50 ms, the Long Tasks API threshold,
+  logs one console warning per call site, naming the handler's element, the effect
+  hook or the component, with its source location. The warning is silent when
+  `NODE_ENV` is `test`, and production builds contain none of this code.
+
+  Profile builds also keep the times per call site, with each effect located at
+  its own line: `profiler.timings()` returns calls, total and maximum self time,
+  calls over 16 ms and calls over 50 ms. The DevTools Profiler tab lists the
+  slowest call sites, and the agent driver's `perf()` (the MCP `octane_app_perf`
+  tool) reports them since its previous call.
+
+### Patch Changes
+
+- Updated dependencies [9063ed8]
+- Updated dependencies [ba68452]
+- Updated dependencies [26160c0]
+- Updated dependencies [5cd936e]
+- Updated dependencies [a9da31a]
+- Updated dependencies [3df6d8f]
+- Updated dependencies [949d53b]
+  - octane@0.36.0
+
 ## 0.0.75
 
 ### Patch Changes

@@ -15,6 +15,7 @@ import {
 } from './bridge.js';
 import { registerAgentTools } from './agent.js';
 import { explainStrong, STRONG_EXPLAIN_TOOL } from './strong.js';
+import { moveToWorkerInFile } from './worker-move.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const PACKAGE_ROOT = resolve(dirname(__filename), '..');
@@ -29,6 +30,7 @@ export const BUNDLED_SKILLS = {
 	'build-octane-software': 'skills/build-octane-software.md',
 	'migrate-react-component': 'skills/migrate-react-component.md',
 	'migrate-to-strong': 'skills/migrate-to-strong.md',
+	'octane-doctor': 'skills/octane-doctor.md',
 	'react-divergences': 'skills/react-divergences.md',
 	'setup-ssr': 'skills/setup-ssr.md',
 };
@@ -146,6 +148,7 @@ export const BENCHMARK_SUITES = [
 	'universal-draft-lookup',
 	'scoped-descriptor-shapes',
 	'memo-wrapper-shapes',
+	'runtime-object-shapes',
 	'universal-external-store',
 	'lynx-render',
 	'lynx-table',
@@ -528,7 +531,7 @@ function registerUserTools(server, repoRoot, repoMode) {
 		{
 			title: 'Octane skill',
 			description:
-				'Fetch an Octane agent skill by name. Call when starting work the skill covers: build-octane-software for engineering gates, bridge-react-package for porting a React library, migrate-react-component for JSX to .tsrx, migrate-to-strong for moving modules to Strong mode, react-divergences before assuming React behavior, setup-ssr for server rendering.' +
+				'Fetch an Octane agent skill by name. Call when starting work the skill covers: build-octane-software for engineering gates, bridge-react-package for porting a React library, migrate-react-component for JSX to .tsrx, migrate-to-strong for moving modules to Strong mode, octane-doctor before finishing a code change, react-divergences before assuming React behavior, setup-ssr for server rendering.' +
 				(repoMode ? ' Repo skills cover octane maintainer workflows.' : ''),
 			inputSchema: {
 				name: z.enum(Object.keys(skills)),
@@ -608,6 +611,41 @@ function registerUserTools(server, repoRoot, repoMode) {
 		},
 		async (input) => {
 			const { ok, text: body } = explainStrong(input);
+			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		'octane_move_to_worker',
+		{
+			title: 'Move slow work to a module worker',
+			description:
+				"Use when Octane's development long-task warning names a slow handler, effect or render in a Strong module. Pass the file, line and column it names: moves that work into the file's `module worker` block and calls the export in its place, writing the file, or explains why a worker would not help and what would instead.",
+			inputSchema: {
+				file: z.string().describe('The module, absolute or relative to the project root.'),
+				line: z.number().int().positive().describe('The line the warning names, from 1.'),
+				column: z
+					.number()
+					.int()
+					.nonnegative()
+					.optional()
+					.describe(
+						"The column the warning names, from 0. Without it, the line's first character selects the work.",
+					),
+				name: z
+					.string()
+					.optional()
+					.describe("The worker export's name, in place of one derived from the code."),
+				strong: z
+					.boolean()
+					.optional()
+					.describe(
+						'Treat the module as Strong without its directive, for a project that compiles every module in Strong mode.',
+					),
+			},
+		},
+		async (input) => {
+			const { ok, text: body } = await moveToWorkerInFile(input, repoRoot);
 			return ok ? text(body) : { ...text(body), isError: true };
 		},
 	);

@@ -43,6 +43,48 @@ components. The store shows optimistic edits and rolls them back, seeds
 hydration from a server render, applies realtime feeds, persists encrypted
 values for offline use, and can share one owner across tabs.
 
+## Experimental shared stores
+
+Import `createStore` from `octane/signals/client` and read it with `use` from
+`octane`. The server compiler redirects the factory to `octane/signals/server`.
+Use that entry directly in uncompiled server code.
+Each component subscribes to the stores it reads, including in a condition or loop.
+
+```tsx
+import { use } from 'octane';
+import { createStore } from 'octane/signals/client';
+
+const sales = createStore(0, (total, amount: number) => total + amount);
+
+export function Sales() {
+	const total = use(sales);
+	return <button onClick={() => sales.update(1)}>{total}</button>;
+}
+```
+
+Without a reducer, `store.update(value)` replaces the value, including when
+the value is a function. With a reducer, each action runs synchronously against
+the latest pending value. Updates run in transitions by default. Wrap a write in
+`flushSync` when the DOM needs to reflect it immediately. For a controlled
+input, keep the text in local state or update it synchronously. Otherwise
+the input can revert to its previous value until the transition commits.
+
+Call `store.update` from an event or effect. Dispatch during client or server
+rendering, or from inside a reducer, throws `SignalWriteError`. A consumer
+that only reads a store can accept `Store<T, never>`.
+
+A store uses a private signal. It can have readers in multiple roots. The server
+and initial hydration render the value passed to `createStore`. If a visible
+Suspense boundary still shows that server snapshot, other readers of the same
+store in that root wait for the boundary to hydrate or unmount. Other roots
+and identified stores update independently.
+
+Hydration matches stores by request-local numbers. A boundary can suspend
+before a store has any live readers. Until the client identifies that store,
+a newly mounted reader of another unidentified store in that root can wait
+too. Create request-specific stores per request and supply the same initial
+value on the client.
+
 ## Dynamically selected compiled views
 
 In a template, use `CompiledOutlet` when all dynamically selected components

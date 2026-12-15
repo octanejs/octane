@@ -1,5 +1,14 @@
 # create-octane
 
+## 0.0.31
+
+### Patch Changes
+
+- Updated dependencies [a3b0013]
+- Updated dependencies [26160c0]
+- Updated dependencies [9a4a749]
+  - @octanejs/cli@0.4.5
+
 ## 0.0.30
 
 ### Patch Changes

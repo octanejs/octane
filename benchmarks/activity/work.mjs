@@ -1,4 +1,4 @@
-import { CYCLE_COUNT, ROW_COUNT, UPDATE_COUNT, WORK_OPERATIONS } from './contract.mjs';
+import { CYCLE_COUNT, GROUPS, ROW_COUNT, UPDATE_COUNT, WORK_OPERATIONS } from './contract.mjs';
 import { collectPreciseCalls } from '../lib/precise-work.mjs';
 import {
 	checkBrowserErrors,
@@ -59,11 +59,17 @@ try {
 							'__activityConfirm',
 							'__activityCleanup',
 						],
-						metrics: [...METRICS, 'detachRegisteredSubtreeRefs'],
+						metrics: [...METRICS, 'detachRegisteredSubtreeRefs', 'activityBlockImpl'],
 					});
 					// Preserve the existing work key across the collector's ownership rename.
 					calls.detachSubtreeRefs += calls.detachRegisteredSubtreeRefs;
 					delete calls.detachRegisteredSubtreeRefs;
+					// Coverage names calls by V8 function name, and the exported
+					// `activityBlock` is an identity alias of `activityBlockImpl`, so every
+					// call is recorded under the implementation. Summing both names keeps
+					// the key for revisions built before or after the alias.
+					calls.activityBlock += calls.activityBlockImpl;
+					delete calls.activityBlockImpl;
 					for (const [metric, value] of Object.entries(calls)) {
 						ops[`${operation}_${metric}`] = countStat(value);
 					}
@@ -125,6 +131,18 @@ try {
 			budget[`${operation}_hideActivityRange`] = countStat(1);
 			budget[`${operation}_rehideActivityAfterDescendantRender`] = countStat(1);
 		}
+		// One public render passes through each mounted Activity once: two renders
+		// per flat cycle, one per shell commit, and four per nested cycle across
+		// the outer boundary and every group's boundary.
+		const activityRenders =
+			operation === 'hide_reveal'
+				? CYCLE_COUNT * 2
+				: operation === 'hidden_burst'
+					? UPDATE_COUNT
+					: operation === 'nested_hide_reveal'
+						? CYCLE_COUNT * 4 * (GROUPS.length + 1)
+						: 0;
+		if (activityRenders > 0) budget[`${operation}_activityBlock`] = countStat(activityRenders);
 		budget[`${operation}_addedRows`] = countStat(1);
 		budget[`${operation}_removedRows`] = countStat(1);
 	}

@@ -1,5 +1,113 @@
 # octane
 
+## 0.37.0
+
+### Minor Changes
+
+- 4392cee: Add experimental `createStore(initial, reducer?)` from `octane/signals/client`
+  and `use(store)` from `octane` for shared state backed by Signals. Components
+  subscribe to the stores they read and `store.update` schedules a transition
+  by default.
+- 9fcbff2: Add the "Move to module worker" action. Where the development long-task warning
+  says a worker helps a slow handler, effect or render in a Strong module, the
+  `octane_move_to_worker` MCP tool, or `moveToWorker` from `octane/compiler` in an
+  editor, moves that work into an export of the file's `module worker` block and
+  calls it in its place. A handler reads its event fields and calls
+  `preventDefault()` before the call and keeps only its latest call's result; an
+  effect aborts its call from its cleanup; a `useMemo` callback or render region
+  reads the result with `use()`. Where a worker would not help, it returns the
+  warning's verdict and changes nothing.
+
+### Patch Changes
+
+- 00ccdc2: Keep a rerendering memo owner's context reads instead of walking its skipped list rows.
+
+  A memo or armed component that rerendered used to clear the context reads its
+  subtree had recorded, so every pure-skipped list row was walked to restore
+  them. Returned JSX arms the component a Provider child renders, so changing one
+  row of a 1000-row `.map` under a Provider walked all 1000 rows. The owner now
+  keeps its reads while they are current, and rebuilds them from its live subtree
+  only when one is stale and not its own, so a Provider change still reaches every
+  consumer in the skipped rows.
+- 117a556: Restore native signal read collection speed once memo witnesses are attached (always during server rendering). The witness state the collector shares with its controller no longer uses an accessor, which had put it in V8 dictionary mode and made every scope and native read a slow property lookup.
+- 111e0d7: Optimize portal batch mounting and teardown (coalesced append-only portal frontiers, raised spare frontier pool, zero-closure deferred portal teardown, HTML descriptor class fast path, and fresh de-opt host child paths), lower unblocked context-only components to `componentSlotLite`, and trim context/branch/signal-owner hot paths.
+- 752d0b3: Show the latest context value in consumers after an urgent update preempts a time-sliced transition. A consumer the interrupted attempt had already rendered, including one whose discarded render skipped its context read, could keep its old output for good.
+- 739e7de: Fix a transition `root.render` whose render suspends inside an already-visible Suspense boundary in a later time slice. If a component rendered past the 5 ms slice budget and a later component then suspended, the root's new props were handled differently from a suspension in the first slice. Alone, the `root.render` committed its new props around the boundary while the boundary kept its old content. Together with a state update, it was rolled back and never rendered again, so the screen kept the old props after the data resolved and `isPending` turned off. The boundary now holds the `root.render` with the rest of the transition and renders it again once the data resolves, as it already did when the suspension happened in the first slice.
+- 56e3b21: Keep eligible inline and named callback refs attached to the same DOM node
+  across unrelated renders in both Strong and compatibility modes. Changing a
+  captured value still detaches the old callback before attaching its replacement.
+- 91bddbb: Optimize streaming SSR hot paths: per-pass `PASS_DEV` caching, direct sibling seed scripts in stream carriers, zero-closure `ssrTry`, early direct-`pipe()` shell flush, allocation-free single-entry frame counters, and cached `asyncIdentityKey` strings.
+- a72c279: Keep the long-task advice for a slow call in a Strong module accurate. A slow
+  `useImperativeHandle`, `useLayoutSnapshot`, `useTrackedLayoutSnapshot` or
+  `useSyncExternalStore` callback no longer gets the advice written for a
+  `useEffect` beside it. A long handler or render body no longer slows the
+  development compile: one with 400 statements took about 12 seconds and now
+  compiles in under a tenth of a second. After a hot update leaves a component
+  with no advice, its warning no longer shows the advice from before the edit.
+- a72c279: Speed up the search for the code in a long Strong handler that can move to a
+  module worker. The "Move to module worker" action took about 10 seconds on a
+  handler of 400 statements and now takes a few milliseconds, and it still picks
+  the same code. The development long-task notes no longer miss a region of
+  several statements in a handler of 60 or more statements.
+
+## 0.36.0
+
+### Minor Changes
+
+- ba68452: Time event handlers, effects, effect cleanups and component renders in
+  development, and warn about long tasks.
+
+  A development build now measures the main-thread self time of each delegated
+  event handler, effect body and cleanup, and component render: its own time, less
+  the timed calls nested in it. A call over 50 ms, the Long Tasks API threshold,
+  logs one console warning per call site, naming the handler's element, the effect
+  hook or the component, with its source location. The warning is silent when
+  `NODE_ENV` is `test`, and production builds contain none of this code.
+
+  Profile builds also keep the times per call site, with each effect located at
+  its own line: `profiler.timings()` returns calls, total and maximum self time,
+  calls over 16 ms and calls over 50 ms. The DevTools Profiler tab lists the
+  slowest call sites, and the agent driver's `perf()` (the MCP `octane_app_perf`
+  tool) reports them since its previous call.
+- 3df6d8f: Explain a slow call in a Strong module: the development long-task warning now
+  names the lines of the handler, effect or render that a `module worker` export
+  could run, with the export's parameters, and says whether moving them would
+  help. Work that grows faster than its input, text and bytes pay to move. One
+  pass or a sort over object rows does not, so the warning suggests a `Set` or
+  `Map` index for a lookup nested in a loop, or keeping the rows in the worker so
+  each call sends only its query. Production builds carry none of these notes.
+
+### Patch Changes
+
+- 9063ed8: A component declaration whose parameter default holds JSX, such as
+  `function Card({ icon = <Icon /> }) @{ … }` or
+  `function Card({ icon = <Icon /> }) { return … }`, now compiles. The compiler
+  copied a declaration's parameters into its output unchanged, so the default
+  stayed as raw JSX and the module failed to load with `Unexpected token '<'`, on
+  the client and the server alike. Arrow components and plain helpers were not
+  affected. The default is now built as any other JSX value is, when the argument
+  leaves it unset, in a destructured, nested or array pattern, in a later
+  parameter, and in a `(…) => @{ … }` component declared inside another. A
+  control-flow directive in such a default is reported with the same error as one
+  in an arrow component's default.
+- 26160c0: Ship the rule metadata `octane doctor` reads, so a project's doctor always matches the `octane` it has installed.
+
+  - New `octane/compiler/diagnostics` subpath. It exports `strongDiagnostics` and `compilerDiagnostics`: every Strong code and every other compiler or CLI diagnostic, each with its section, severity, category (Security, Bugs, Performance, Accessibility, or Maintainability), what it detects, its replacement, and its docs URL. Strong entries also say whether doctor reports them as advisory in modules that have not opted in. The subpath loads no compiler code.
+  - The non-Strong compiler diagnostics are now documented, one anchor per code, on a new Compiler diagnostics page at https://octanejs.dev/docs/compiler-diagnostics.
+  - `octane/compiler/typescript` gains `findDeprecatedUses({ root, files, base })`. Through the project's TypeScript 5.9 or 6 checker, it reports each use of an API that `octane` or an `@octanejs/*` package marks `@deprecated`, quoting the tag's text as the replacement. Uses include property accesses, JSX attributes, object literal keys, and destructured properties. `base` maps files to earlier contents, which are scanned too on the same program and returned as `base`. It returns `typescript-unsupported` on TypeScript 7 and `typescript-missing` when no TypeScript resolves.
+- 5cd936e: Optimize hot paths across spread-bearing host elements, keyed list reconciliation, synchronous `useSignal$` compilation, and streaming SSR:
+
+  - Fast-path non-form spread host resolution, `data-*` attribute coercion, URL sanitization, `style` identity updates, and plain-to-signal spread binding transitions.
+  - Avoid per-item property descriptor allocations in `mapSlot`, inline integer list key caching (`0..4095`), and latch `enableDescriptorCapabilities`.
+  - Omit warm-plan registration for synchronous `useSignal$` chains and reuse a shared `<template>` per document in `parseTemplate`.
+  - Recognize document roots wrapped in leading range-open comments and empty catch-guard `<template data-oct-b>` placeholders natively in `renderToReadableStream`, reuse a shared `TextEncoder`, discard leaf `done` boundary re-renders post-shell, and use stack-length replay snapshots.
+  - Remove the redundant `finalizeDocumentShell` wrap in `@octanejs/tanstack-router`'s `renderRouterToStream`, and drain bot-mode streams concurrently with `stream.allReady` so multi-wave Suspense bot responses are fully buffered without backpressure deadlocks.
+- a9da31a: Server rendering again reads a `module server` export's promise at once when the export returns a promise that has already settled, such as one it memoizes, or one already fulfilled React-style with `status` and `value`. Since the previous release, each call wrapped the promise in a new one that did not know it had settled, so every streamed request showed the `@pending` fallback and sent the value in a later chunk, and `renderToStaticMarkup` rendered the fallback, or failed with "A component suspended without a Suspense boundary" when there was none. A call to an export whose memoized promise has rejected no longer reports that rejection again as unhandled.
+- 949d53b: Avoid suggesting a worker move when a Strong module uses a page callback
+  synchronously, for example as a filter predicate or an `Array.from` mapper.
+  In a worker the callback returns a promise. Slow calls still warn, and the
+  warning can still suggest moving a separate part that reads only data.
+
 ## 0.35.0
 
 ### Minor Changes
