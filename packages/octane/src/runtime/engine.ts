@@ -911,7 +911,10 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	const holders = (TRANSITION_HOLDERS ??= new Map());
 	let hold = holders.get(holder);
 	if (hold === undefined)
-		holders.set(holder, (hold = { batches: new Set(), suspends: true, request: -1 }));
+		holders.set(
+			holder,
+			(hold = { batches: new Set(), suspends: true, request: -1, requestBatch: null }),
+		);
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
 		hold.suspends = true;
@@ -1650,6 +1653,8 @@ export function commitRootRenders(): void {
 				) {
 					owner.wakeable = null;
 					owner.generation++;
+					// A later request no longer supersedes this one's transition.
+					owner.requestBatch = null;
 				}
 				if (
 					owner.wakeable === null &&
@@ -6254,6 +6259,7 @@ export function makeRoot(
 		signalOwner,
 		retry: noop,
 		request: null,
+		requestBatch: null,
 		generation: 0,
 		wakeable: null,
 		retryKey: null,
@@ -6574,6 +6580,8 @@ export function makeRoot(
 					props = bodyOrElement;
 				}
 			}
+			// This request supersedes the previous one, and its transition.
+			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, true);
 			// A same-component props refresh can update the retained screen while
 			// its state transition still waits. Keep that wakeup, but retry it using
 			// the new props below. Identity changes discard the old held state.
@@ -6672,7 +6680,10 @@ export function makeRoot(
 			)
 				clearSignalRetryOwners(renderOwner);
 			renderOwner.retry = noop;
-			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			if (TRANSITION_ROOT_DRIVER) {
+				TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, false);
+				TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			}
 			renderOwner.generation++;
 			renderOwner.wakeable = null;
 			renderOwner.request = null;

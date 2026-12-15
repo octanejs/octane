@@ -1615,7 +1615,17 @@ transition's components, or when the transition updates nothing. When `flushSync
 first and the falling edge takes a later task. A cue keeps transition priority and renders the
 transition's work with it when that work is not hook state, inside a Suspense
 boundary that is holding a suspended transition, when `flushSync` drains both, or
-when the cue starts during a render, a commit, or the transition's task. An urgent
+when the cue starts during a render, a commit, or the transition's task. If that
+combined render suspends into a hold, the cue renders again on its own, against
+the committed work. A `root.render` inside a transition is part of the transition,
+as React queues it in the transition's lane: `isPending` falls when the request
+commits and stays raised while its render is held. A later `root.render`
+supersedes a held one, as both share the root's queue. A transition request keeps
+the earlier transition pending with its own, and an urgent request ends it, so
+that transition's `isPending` falls after the urgent commit. A `root.render` made
+after `await` in an Action joins the pending Action like Octane's other post-`await`
+updates, so a held render keeps the screen and `isPending`; React renders it at
+default priority. An urgent
 update to a component whose transition is waiting renders it in the microtask
 flush. `flushSync` and `act()` drain both priorities.
 
