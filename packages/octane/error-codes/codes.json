@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 377,
+  "nextCode": 378,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2258,6 +2258,12 @@
     },
     "376": {
       "message": "This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.",
+      "argumentCount": 0,
+      "runtime": ["client"],
+      "status": "active"
+    },
+    "377": {
+      "message": "Hooks, including use(), cannot run inside a client cache() function. A cache hit skips the function body. Call the hook in the component and pass its result as an argument instead.",
       "argumentCount": 0,
       "runtime": ["client"],
       "status": "active"

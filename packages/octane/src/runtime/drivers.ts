@@ -11,6 +11,7 @@
 import { hydrating, startHydration } from '../hydration-flag.js';
 import { RESTORE_EVENT_LIST, RESTORE_EVENT_FLAGS } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
+import { compute, rejectCachedHook, type Entry, type Fn } from '../client-cache-shared.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	type NativeReadDriver,
@@ -529,12 +530,11 @@ export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
 export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
 // Installed only by cache(fn). No per-root or per-block fields for other applications.
 interface ClientCacheDriver {
-	calling: boolean;
 	schedule(owner: RootRenderOwner): void;
 	suspend(transaction: RootRenderTransaction): void;
 	claim(transaction: RootRenderTransaction): void;
 	release(owner: RootRenderOwner, commit?: RootRenderTransaction): void;
-	layout(held: RootRenderTransaction[], active: boolean): void;
+	layout(transactions: RootRenderTransaction[], active: boolean): void;
 	hold(boundary: object): void;
 	reveal(boundary: object): void;
 }
@@ -549,10 +549,24 @@ export function installClientCache(driver: ClientCacheDriver): void {
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
 	slot,
 ) => {
-	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (process.env.NODE_ENV !== 'production' && slot !== undefined) checkHookOwner();
 	return slot;
 };
+
+function invalidCacheHook(): never {
+	throw new Error(formatClientError(377));
+}
+
+export function computeClientCache(fn: Fn, args: unknown[]): Entry {
+	const previous = resolveSlot;
+	resolveSlot = invalidCacheHook;
+	try {
+		return compute(fn, args, invalidCacheHook);
+	} finally {
+		resolveSlot = previous;
+	}
+}
+
 // Only controlled bindings install event restoration. Keeping its concrete
 // entry points at that owner lets event-only applications drop the restore
 // graph without adding a wrapper call to dispatch. Read the live capability:
@@ -1074,7 +1088,8 @@ export function invokeManualHook<T>(
 
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
-	resolveSlot = resolveCustomSlot;
+	// A cached function may itself call a custom hook. Preserve its throwing resolver.
+	if (!rejectCachedHook) resolveSlot = resolveCustomSlot;
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;
 	const active = driver?.active ?? false;

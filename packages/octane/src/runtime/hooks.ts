@@ -231,7 +231,6 @@ export function resolveCustomSlot(
 ): HookSlot | undefined {
 	const n = slotStack.length;
 	// A hook with neither a slot nor a path keeps the missingSlot diagnostic.
-	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (process.env.NODE_ENV !== 'production' && (slot !== undefined || n !== 0)) checkHookOwner();
 	if (n === 0) return slot;
 	if (slot === undefined) {

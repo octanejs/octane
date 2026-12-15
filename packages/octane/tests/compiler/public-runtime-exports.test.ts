@@ -89,6 +89,22 @@ describe('public runtime entries', () => {
 		expect([...violations]).toEqual([]);
 	}, 120_000);
 
+	it('routes cached reads to the selected universal renderer', () => {
+		const source = `import { cache, cacheSignal } from 'octane';
+			const read = cache(() => String(cacheSignal()));
+			export function Panel() @{
+				<view>{read() as string}</view>
+			}`;
+		const renderer = { id: 'native', module: 'octane/universal/native', target: 'universal' };
+		const { code } = compile(source, 'panel.tsrx', { dev: false, hmr: false, renderer });
+		const requests = (parseModule(code, 'panel.js').body as any[])
+			.filter((statement) => statement.type === 'ImportDeclaration')
+			.map((statement) => statement.source.value);
+		expect(requests).toContain('octane/universal/native');
+		expect(requests).not.toContain('octane');
+		expect(requests).not.toContain('octane/internal/client');
+	});
+
 	it('imports the universal method-dependency helper from a renderer-neutral entry', () => {
 		// An inferred method dependency emits `__methodDep`. Universal output can run
 		// without the DOM runtime, so it must not import the DOM internal entry.

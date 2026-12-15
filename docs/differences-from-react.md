@@ -1912,6 +1912,12 @@ Other consequences:
 
 ## Client `cache(fn)`
 
+In stable React 19, a client `cache(fn)` wrapper calls `fn` every time.
+Octane follows the experimental behavior in [React PR #38698](https://github.com/react/react/pull/38698)
+at [`9898074`](https://github.com/react/react/commit/989807424b23890bcb0e51c1351f5b5f3f15cffa).
+The proposal is still open and may change. When porting code that needs a
+fresh object on every call, call `fn` directly.
+
 A transition can preload a result by calling a cached function before scheduling
 an update. Readers of the same function and arguments can share that result
 across roots while work is pending. Suspense and hidden Activity boundaries

@@ -10,6 +10,7 @@ import {
 	startTransition,
 	Suspense,
 	use,
+	useContext,
 	useLayoutEffect,
 	useState,
 } from 'octane';
@@ -577,10 +578,18 @@ it('renders a fresh outside value but retries the suspended reader with its orig
 // Per ReactClientCache-test.js:745,766.
 it('rejects hooks and use(context) inside a cached function', () => {
 	const theme = createContext('light');
-	const withState = cache(() => String(useState(0)[0]));
-	const withContext = cache(() => use(theme));
-	expect(() => mount(Value, { read: withState })).toThrow();
-	expect(() => mount(Value, { read: withContext })).toThrow();
+	function useCount() {
+		return String(useState(0)[0]);
+	}
+	const message = /Hooks.*cache\(\).*cache hit skips the function body/i;
+	for (const read of [
+		cache(() => String(useState(0)[0])),
+		cache(() => useCount()),
+		cache(() => use(theme)),
+		cache(() => useContext(theme)),
+	]) {
+		expect(() => mount(Value, { read })).toThrow(message);
+	}
 });
 
 function WithHook({ read }: { read: Read }) @{
