@@ -43118,18 +43118,21 @@ function lowerJsxReturnBranchComponents(ast) {
  * function, or written inline as an argument, normally compiles as a render
  * body instead, which receives its Scope as an argument and renders into it.
  * That is sound only while the runtime is the one calling it: a `{helper}`
- * child, a `<Helper />` tag, a render prop, or a portal body. A direct call
- * `helper(v)` passes no Scope, so the body reads `__s.slots` of undefined, and
- * `rows.map(helper)` passes the row index where the Scope would go.
+ * child, a `<Helper />` tag, or a portal body. A direct call `helper(v)` passes
+ * no Scope, so the body reads `__s.slots` of undefined, and `rows.map(helper)`
+ * passes the row index where the Scope would go.
  *
  * Lower such a function to its returned-JSX form, so a call returns a JSX value
  * exactly as the `=> <jsx>` form does on the client and the server, whenever
  * other code may call it:
  *
  * - a nested binding that code which can see it calls directly (`helper(v)`,
- *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`);
- * - an inline function passed straight to a call or `new`, at any depth,
- *   module scope included: `rows.map((row) => @{ <li /> })`.
+ *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`)
+ *   or to a component prop (`<List row={helper} />`);
+ * - an inline function passed straight to a call, `new`, or a component prop,
+ *   at any depth, module scope included: `rows.map((row) => @{ <li /> })`,
+ *   `<List row={(row) => @{ <li /> }} />`. A component may call a prop, as a
+ *   React render prop is called, and the compiler cannot see which it does.
  *
  * The runtime's own calls render the lowered value too, so this costs only the
  * template fast path. A call through a shadowing binding of the same name also

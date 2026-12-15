@@ -206,6 +206,19 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
 	};
 	walkWithEnclosingFunctions(ast.body, (node, functions) => {
 		const type = node.type;
+		// What receives a function attribute may call it, as a component calls a
+		// React render prop. The children body hydrate-boundaries.js gives a
+		// `<Hydrate independent>` boundary is the runtime's to render, and stays a
+		// template body.
+		if (type === 'JSXAttribute') {
+			const value = unwrapTsExpr(node.value?.expression);
+			if (expressions.has(value)) {
+				if (value.body._octaneHydrateBoundary !== true) lowered.add(value);
+			} else if (value?.type === 'Identifier' && names.has(value.name)) {
+				markCalled(functions, value.name);
+			}
+			return;
+		}
 		if (
 			type !== 'CallExpression' &&
 			type !== 'OptionalCallExpression' &&
