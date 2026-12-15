@@ -21100,7 +21100,9 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	// Inlined sub-helpers (children render fns, legacy-placement construct
 	// bodies, hoisted `<tsrx>` blocks) are function DECLARATION nodes embedded
 	// directly in the body — they hoist, so their placement after the setup
-	// statements matches the historical text splice.
+	// statements matches the historical text splice. Dev and profile builds add
+	// the statements that stamp a children fn's `__oct_src`, which run here,
+	// before the template passes that fn on.
 	bodyStatements.push(...inlinedSubs);
 	// DEV ONLY: stash this component's hydration source-location table on the scope
 	// before any slot calls run (so a mismatch in this render can read it). Set once per
@@ -39735,6 +39737,27 @@ function makeCompCall(
 				);
 			} finally {
 				ctx.blockedContextLite = prevBlockedContextLite;
+			}
+			// DEV and profile builds: locate the children at the element that
+			// passes them, which the long-task warning and profiler timings name.
+			const childrenLoc = ctx.mode !== 'server' && (ctx.dev || ctx.profile) && node.loc?.start;
+			if (childrenLoc) {
+				const at = `:${childrenLoc.line}:${childrenLoc.column}`;
+				const src = `${ctx.profileFilename || '<anon>'}${at}`;
+				inlinedSubs.push(
+					inheritOriginLoc(
+						b.stmt(
+							b.assignment(
+								'=',
+								b.member(b.id(childrenHelperName), '__oct_src'),
+								ctx.dev
+									? devSrcLiteral(ctx, ctx.mapSourceName + at)
+									: b.literal(src, JSON.stringify(src)),
+							),
+						),
+						node,
+					),
+				);
 			}
 			// Tag the children-block render fn so a consumer can tell it from a render-prop
 			// function child (`<C>{(x) => …}</C>`, passed RAW above) — both are `typeof === 'function'`,

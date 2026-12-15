@@ -5,7 +5,7 @@
  * worker as one file at the stable path every deploy's tabs construct, under
  * `base`, and the dev server serves it there.
  */
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +79,55 @@ describe('the Vite plugin’s data worker', () => {
 		// The asset's URL resolves where the build put it, beside the chunk that names it.
 		const asset = relative(join(root, 'alone'), fileURLToPath(data!));
 		expect(readFileSync(join(root, 'dist', asset), 'utf8')).toBe('worker data\n');
+	});
+
+	/**
+	 * Build a page and a worker that share a module, with no dynamic import, so
+	 * Vite has no preload in the worker's file to fill.
+	 */
+	async function buildShared(options: {
+		sourcemap: boolean | 'hidden';
+		output?: { sourcemap: boolean };
+	}) {
+		const project = createTempProject('octane-data-worker-vite-map');
+		projects.push(project);
+		const { root } = project;
+		const files: Record<string, string> = {
+			'package.json': JSON.stringify({ type: 'module' }),
+			'page.js': "import { tag } from './shared.js';\nglobalThis.page = tag('page');\n",
+			'shared.js': 'export const tag = (value) => `[${value}]`;\n',
+			'worker.js': "import { tag } from './shared.js';\nself.postMessage(tag('worker'));\n",
+		};
+		for (const [file, source] of Object.entries(files)) writeFileSync(join(root, file), source);
+		await build({
+			root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false, dataWorker: 'worker.js' })],
+			build: {
+				outDir: 'dist',
+				minify: false,
+				sourcemap: options.sourcemap,
+				rolldownOptions: { input: join(root, 'page.js'), output: options.output ?? {} },
+			},
+		});
+		return join(root, 'dist/_octane/data-worker.js');
+	}
+
+	it.each([true, 'hidden'] as const)(
+		'writes the source map of its one file under `sourcemap: %s`',
+		async (sourcemap) => {
+			const worker = await buildShared({ sourcemap });
+			const map = JSON.parse(readFileSync(`${worker}.map`, 'utf8'));
+			// The worker's file holds its own copy of `shared.js`, which the page's chunk also holds.
+			expect(map.sources).toEqual(['../../shared.js', '../../worker.js']);
+		},
+	);
+
+	it('writes no source map when the output turns them off', async () => {
+		const worker = await buildShared({ sourcemap: true, output: { sourcemap: false } });
+		expect(readFileSync(worker, 'utf8')).not.toContain('sourceMappingURL');
+		expect(existsSync(`${worker}.map`)).toBe(false);
 	});
 
 	it.each(['/', '/app/'])(

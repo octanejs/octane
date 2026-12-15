@@ -6,7 +6,8 @@ import { parseSync } from 'vite';
 import { createRequire } from 'node:module';
 import { resolve, sep } from 'node:path';
 import { build } from 'esbuild';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ProfileTiming } from '../src/profiling';
 
 const require = createRequire(import.meta.url);
 const { foldProfileGuards } = require('../src/compiler/profile-guards.js') as {
@@ -119,6 +120,69 @@ describe('custom esbuild production profiling', () => {
 			expect(profiled.retainedInputs.some((input) => input.endsWith(optionalModule))).toBe(true);
 		}
 	});
+});
+
+// `vite build --mode profile` is a production-mode build. Its timings come from
+// profiling, not development: every call is recorded, and none warns.
+it('records main-thread timings in a production-mode profiling build without warning', async () => {
+	const { dom } = await buildCustomEsbuildApp(
+		true,
+		`
+		import { createRoot, useLayoutEffect, useState } from 'octane';
+		let now = 0;
+		performance.now = () => now;
+		globalThis.warnings = [];
+		console.warn = (message) => globalThis.warnings.push(String(message));
+		function slowText(ms) {
+			now += ms;
+			return String(ms);
+		}
+		function Leaf() @{
+			now += 70;
+			<i>leaf</i>
+		}
+		function Card(props) @{
+			<div>{props.children}</div>
+		}
+		function App() @{
+			const [count, setCount] = useState(0);
+			now += 20;
+			useLayoutEffect(() => {
+				now += 60;
+			}, [count]);
+			<main>
+				<button onClick={() => { now += 35; setCount(count + 1); }}>{String(count)}</button>
+				<Leaf />
+				<Card><b>{slowText(5)}</b></Card>
+				<Card><s>{slowText(12)}</s></Card>
+			</main>
+		}
+		createRoot(document.getElementById('app')).render(App);
+	`,
+	);
+	const button = dom.window.document.querySelector('button')!;
+	button.click();
+	await vi.waitFor(() => expect(button.textContent).toBe('1'));
+	const timings: ProfileTiming[] = (dom.window as any).__OCTANE_PROFILER__.timings();
+	// A minified build may rename components, so rows are matched by their times.
+	expect(timings.map(({ kind, calls, totalTime }) => [kind, calls, totalTime])).toEqual([
+		// The hookless child keeps its own row, apart from App's.
+		['render', 2, 140],
+		['effect', 2, 120],
+		['render', 2, 40],
+		['handler', 1, 35],
+		['render', 2, 24],
+		['render', 2, 10],
+		['render', 4, 0],
+	]);
+	// Each element passing children to <Card> is its own call site.
+	const children = timings.filter((row) => row.totalTime === 24 || row.totalTime === 10);
+	for (const row of children) {
+		expect(row.name).toMatch(/^children of /);
+		expect(row.source).toMatch(/custom-esbuild-profile\.tsrx:\d+:\d+$/);
+	}
+	expect(children[0].source).not.toBe(children[1].source);
+	expect((dom.window as any).warnings).toEqual([]);
 });
 
 // Keep identifiers: adding a dead import can reorder a minifier's short names.

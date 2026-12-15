@@ -8,6 +8,7 @@ import { build, createServer, type Rollup } from 'vite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { octane } from '../../octane/src/compiler/vite.js';
 import { OctaneRspackPlugin } from '../src/index.js';
+import type { OctaneRspackPluginOptions } from '../types/index.js';
 import { createFixture, write } from './_css-module-build.js';
 
 const FIXTURE = fileURLToPath(
@@ -72,7 +73,7 @@ async function viteBuild(root: string) {
 	return { manifest, errors: lines([error]).errors, warnings: lines(warnings).errors };
 }
 
-async function rspackBuild(root: string) {
+async function rspackBuild(root: string, options: OctaneRspackPluginOptions = {}) {
 	const compiler = rspack({
 		context: root,
 		mode: 'production',
@@ -83,7 +84,7 @@ async function rspackBuild(root: string) {
 		externals: [EXTERNAL],
 		output: { path: join(root, 'dist-rspack'), library: { type: 'commonjs2' } },
 		optimization: { minimize: false },
-		plugins: [new OctaneRspackPlugin({ hmr: false, parallel: false })],
+		plugins: [new OctaneRspackPlugin({ hmr: false, parallel: false, ...options })],
 	});
 	const stats = await new Promise<Stats>((resolve, reject) =>
 		compiler.run((error, result) => (error ? reject(error) : resolve(result!))),
@@ -138,6 +139,37 @@ describe('octane/data contract check in the build plugins', () => {
 		const escape = expect.stringMatching(/^src\/page\.ts:2:\d+ \[OCTANE_DATA_CONTRACT_ESCAPE\]/);
 		expect((await viteBuild(root)).errors).toEqual(expect.arrayContaining([escape]));
 		expect((await rspackBuild(root)).errors).toEqual(expect.arrayContaining([escape]));
+	}, 60_000);
+
+	it('reports the rule violations of a module only the data worker imports', async () => {
+		const root = fixture();
+		writeFileSync(
+			join(root, 'src/helper.ts'),
+			`import { stats } from './books.data.ts';\nexport const load = () => remember(stats);\n`,
+		);
+		writeFileSync(
+			join(root, 'src/worker.ts'),
+			`import { load } from './helper.ts';\nself.postMessage(load());\n`,
+		);
+		const escape = expect.stringMatching(/^src\/helper\.ts:2:\d+ \[OCTANE_DATA_CONTRACT_ESCAPE\]/);
+		expect((await rspackBuild(root, { dataWorker: './src/worker.ts' })).errors).toEqual(
+			expect.arrayContaining([escape]),
+		);
+	}, 60_000);
+
+	it('checks the program when only the data worker imports the manifest', async () => {
+		const root = fixture();
+		writeFileSync(join(root, 'src/entry.ts'), `export { load } from './page.ts';\n`);
+		writeFileSync(
+			join(root, 'src/worker.ts'),
+			`import { contracts } from 'octane/data/manifest';\nself.postMessage(contracts.length);\n`,
+		);
+		const { errors } = await rspackBuild(root, { dataWorker: './src/worker.ts' });
+		expect(errors).toEqual(
+			expect.arrayContaining([
+				expect.stringMatching(/^src\/books\.data\.ts:12:14 \[OCTANE_DATA_CONTRACT_UNHANDLED\]/),
+			]),
+		);
 	}, 60_000);
 
 	it('leaves an app that does not import the manifest alone', async () => {

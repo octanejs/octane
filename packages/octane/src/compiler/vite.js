@@ -1079,11 +1079,20 @@ async function bundleWorker(context, outputOptions, bundle, file, blocks, worker
 			format: 'es',
 			codeSplitting: false,
 			minify,
-			sourcemap: build.sourcemap,
+			// As this output, which an output option can set apart from `build.sourcemap`.
+			sourcemap: outputOptions.sourcemap,
 			keepNames,
 		});
 		const { code, map } = output[0];
 		Object.assign(bundle[file], { code, map, imports: [], dynamicImports: [] });
+		// The map file Rolldown wrote describes the chunk before this pass, and
+		// Vite rewrites it only when it fills a preload in the file.
+		if (map && outputOptions.sourcemap !== 'inline') {
+			const source = map.toString();
+			const asset = bundle[`${file}.map`];
+			if (asset?.type === 'asset') asset.source = source;
+			else context.emitFile({ type: 'asset', fileName: `${file}.map`, source });
+		}
 	} finally {
 		await bundled.close();
 	}

@@ -899,7 +899,11 @@ export function renderBlockInner(block: Block): true | undefined {
 			: null;
 	// Root and component Blocks render a component body; control-flow arms are
 	// part of the component that renders them. A Block's kind never changes.
-	if (process.env.NODE_ENV !== 'production' && (block.kind === 'root' || block.kind === 'dynamic'))
+	if (
+		(process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)) &&
+		(block.kind === 'root' || block.kind === 'dynamic')
+	)
 		beginTiming();
 	let profileDidThrow = false;
 	let profileThrown: unknown;
@@ -985,7 +989,8 @@ export function renderBlockInner(block: Block): true | undefined {
 		)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
 		if (
-			process.env.NODE_ENV !== 'production' &&
+			(process.env.NODE_ENV !== 'production' ||
+				(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)) &&
 			(block.kind === 'root' || block.kind === 'dynamic')
 		)
 			endRenderTiming(block);
@@ -1146,7 +1151,10 @@ export function componentSlotLite<P>(
 		if (!BRANCH_SLOTS_USED) enableBranchSlots();
 		scope.block = new LiteBlockImpl(host, endMarker, parentScope.block) as unknown as Block;
 		if (host.nodeType === 11) noteFrontierMember(host, scope);
-		if (process.env.NODE_ENV !== 'production') {
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		) {
 			LITE_BODIES!.set(scope, comp as ComponentBody);
 			// A full child Block reaches this component through parentBlock, the stand-in.
 			LITE_BODIES!.set(scope.block, comp as ComponentBody);
@@ -1198,7 +1206,11 @@ export function componentSlotLite<P>(
 	// as a later sibling's props, evaluates in the parent's owner.
 	let previousSignalOwner: SignalOwner | null | undefined;
 	const previousOwnerScope = deferredOwnerScope;
-	if (process.env.NODE_ENV !== 'production') beginTiming();
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		if (
 			(signalDocumentEnabled ||
@@ -1240,7 +1252,11 @@ export function componentSlotLite<P>(
 		if (nativeToken >= 0) NATIVE_READ_DRIVER!.endScope(nativeToken);
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileEndRender(profileFrame, profileDidThrow, profileThrown);
-		if (process.env.NODE_ENV !== 'production') endRenderTiming(scope);
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endRenderTiming(scope);
 		if (ROOT_SUSPENSE && ACTIVE_WARM_PLANS.length !== warmPlanCheckpoint)
 			ACTIVE_WARM_PLANS.length = warmPlanCheckpoint;
 		CURRENT_EFFECT_REACHED = effectReached;
@@ -1754,7 +1770,11 @@ export function fireEventSlot(
 	// render writes. A pure computation's own write guard stays in force, and
 	// Effect Event permission and signal ownership are unchanged.
 	const nativeFrame = NATIVE_READ_DRIVER ? NATIVE_READ_DRIVER.pauseLifecycle() : -1;
-	if (process.env.NODE_ENV !== 'production') beginTiming();
+	if (
+		process.env.NODE_ENV !== 'production' ||
+		(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+	)
+		beginTiming();
 	try {
 		// A handler's owner is recorded only once one of these flags is set (see
 		// setEventHandler), and each stays set.
@@ -1769,7 +1789,11 @@ export function fireEventSlot(
 	} catch (err) {
 		reportListenerError(err);
 	} finally {
-		if (process.env.NODE_ENV !== 'production') endHandlerTiming(event);
+		if (
+			process.env.NODE_ENV !== 'production' ||
+			(typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+		)
+			endHandlerTiming(event);
 		if (nativeFrame >= 0) NATIVE_READ_DRIVER!.resumeLifecycle(nativeFrame);
 		CURRENT_SCOPE = previousScope;
 		CURRENT_BLOCK = previousBlock;
