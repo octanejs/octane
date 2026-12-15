@@ -1,7 +1,8 @@
-// Types for `x.tsrx?server` and `x.tsrx?octane-worker` imports. TypeScript
-// resolves a specifier only to a file, and no file is named for a query, so the
-// import falls through to an ambient module whose pattern ends in the imported
-// file's name. Each module is typed by the `_$_server_$_` or `_$_worker_$_` type
+// Types for `x.tsrx?server`, `x.tsrx?octane-worker` and
+// `x.tsrx?octane-shared-worker` imports. TypeScript resolves a specifier only
+// to a file, and no file is named for a query, so the import falls through to
+// an ambient module whose pattern ends in the imported file's name. Each module
+// is typed by the `_$_server_$_`, `_$_worker_$_` or `_$_sharedWorker_$_` type
 // that file's editor view exports (`compiler/volar.js`), the block's functions
 // as a browser caller sees them.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { scanSourceFiles } from './data-contracts.js';
 
 const QUERY_IMPORT =
-	/\b(?:from|import)\s*\(?\s*(['"])([^'"\r\n]+?\.(?:tsrx|tsx)\?(?:server|octane-worker))\1/g;
+	/\b(?:from|import)\s*\(?\s*(['"])([^'"\r\n]+?\.(?:tsrx|tsx)\?(?:server|octane-(?:shared-)?worker))\1/g;
 const SOURCE_FILE = /\.(?:tsrx|[cm]?[jt]sx?)$/;
 // Each query, the block that answers it, and the declaration that types it.
 const KINDS = [
@@ -24,6 +25,12 @@ const KINDS = [
 		query: '?octane-worker',
 		owns: /\bmodule\s+worker\s*\{/,
 		output: 'workerImports.gen.d.ts',
+	},
+	{
+		kind: 'sharedWorker',
+		query: '?octane-shared-worker',
+		owns: /\bmodule\s+sharedWorker\s*\{/,
+		output: 'sharedWorkerImports.gen.d.ts',
 	},
 ];
 
@@ -40,11 +47,11 @@ function read(file) {
 }
 
 /**
- * The declarations typing each `?server` and `?octane-worker` import under
- * `<root>/src`, one file per query. A pattern matches the specifier as written,
- * not the file it names, so two files with one file name imported with one
- * query cannot both be typed: neither is declared, and `write()` reports the
- * pair.
+ * The declarations typing each `?server`, `?octane-worker` and
+ * `?octane-shared-worker` import under `<root>/src`, one file per query. A
+ * pattern matches the specifier as written, not the file it names, so two
+ * files with one file name imported with one query cannot both be typed:
+ * neither is declared, and `write()` reports the pair.
  *
  * @param {string} root
  */
@@ -68,7 +75,12 @@ export function createServerImportTypes(root) {
 	const record = (map, file) => {
 		const source = read(file);
 		const specifiers =
-			source === null || !(source.includes('?server') || source.includes('?octane-worker'))
+			source === null ||
+			!(
+				source.includes('?server') ||
+				source.includes('?octane-worker') ||
+				source.includes('?octane-shared-worker')
+			)
 				? []
 				: [...source.matchAll(QUERY_IMPORT)].map((match) => match[2]);
 		const previous = map.get(file) ?? [];

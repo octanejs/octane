@@ -175,6 +175,7 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	COMMIT_ERROR_REPORTED,
+	STORE_HYDRATION_USED as STORE_USED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
 	CONTEXT_USED,
@@ -883,9 +884,12 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
-	if (root !== batch) {
-		root.waiting--;
-		if (ROOT_SUSPENSE && root.waiting === 0 && root.suspended !== 0) wakeBatchHolders(root);
+	if (root !== batch) root.waiting--;
+	// Either a member or the root's own Action can be the last to flush.
+	// A linked store can still have a holder on a member, not the root.
+	if (ROOT_SUSPENSE && root.members !== null && root.flushed && root.waiting === 0) {
+		const store = STORE_USED && root.storeWrite !== undefined;
+		if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
 	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
 }
@@ -1174,14 +1178,19 @@ export function wakeHeldTransitions(block: Block): void {
  * newest value can reveal without waiting for the data the held render
  * suspended on.
  */
-function wakeBatchHolders(root: TransitionActionBatch): void {
-	for (const [holder, hold] of TRANSITION_HOLDERS!) {
+function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
+	if (!TRANSITION_HOLDERS) return;
+	let retries: (TrySlot | RootRenderOwner)[] | undefined;
+	for (const [holder, hold] of TRANSITION_HOLDERS) {
 		for (const held of hold.batches)
 			if (rootTransitionBatch(held) === root) {
-				(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				if (sync && hold.suspends) (retries ??= []).push(holder as TrySlot | RootRenderOwner);
+				else (WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 				break;
 			}
 	}
+	// A retry can suspend again and reinsert its holder into the live map.
+	if (retries) for (const holder of retries) retryTransitionHolder(holder);
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 
@@ -5989,7 +5998,11 @@ function failSyncTransition(
 	reportTransitionError(err, hook);
 }
 
-export function runTransition(fn: () => void | Promise<unknown>, hook?: TransitionHookSlot): void {
+export function runTransition(
+	fn: () => void | Promise<unknown>,
+	hook?: TransitionHookSlot,
+	store?: boolean,
+): void {
 	// Install the optional off-screen swap graph before any listener or user
 	// update can observe transition priority.
 	ensureTransitionDrivers();
@@ -6000,6 +6013,9 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	const pendingActionBatch = IN_FLIGHT_TRANSITION_ACTION_BATCH;
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
+	// An earlier hook or signal write may have already linked this action.
+	if (STORE_USED && store && actionBatch.storeWrite === undefined)
+		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);

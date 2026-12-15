@@ -1702,6 +1702,14 @@ export function Total(props: { rows: number[] }) @{
   process with structured-clone copies and the same abort and callback rules. Reading a
   non-streaming export through `use()` seeds its result into the server HTML, so
   hydration adopts it without starting the worker.
+- **One worker for every tab.** A `module sharedWorker { … }` block runs in one
+  SharedWorker that every same-origin tab of the app shares, imported from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker` and called the same way. Each
+  tab's aborts, callbacks and streams stay its own, a closed tab's calls abort in the
+  worker, and a call a stopped worker never answered rejects rather than running again.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key their
+  own worker. It never runs on the server, and a browser without `SharedWorker` runs it
+  as each tab's own worker.
 
 <h3 id="worker-context-and-streaming">Call context, streaming, and callbacks</h3>
 

@@ -8,17 +8,17 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { Browser, Page } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import { build, createBuilder, createServer, preview, type Plugin } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { launchBrowser } from '../../../../../test-utils/playwright-browser.js';
+import { browserName, launchBrowser } from '../../../../../test-utils/playwright-browser.js';
 import {
 	nodeRequestToWebRequest,
 	sendWebResponse,
 } from '../../../../app-core/src/server/node-http.js';
 import { createServerFunctions } from '../../../../app-core/src/server/server-functions.js';
 import { octane } from '../../../src/compiler/vite.js';
-import { WORKER_HOST_PATH } from '../../../src/worker-path.js';
+import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../../_temp-project.js';
 
 // `module worker` blocks through each bundler plugin, in a production build and
@@ -26,7 +26,8 @@ import { createTempProject, type TempProject } from '../../_temp-project.js';
 // calls it from the same file or through `?octane-worker`, the block's own
 // imports, static and dynamic, load in the worker, which has no document, its
 // `?server` import calls the app's server, and a hot update restarts the worker
-// with the new code without reloading the page.
+// with the new code without reloading the page. `module sharedWorker` blocks run
+// in one worker every tab of the app shares, which keeps each tab's calls its own.
 
 const FIXTURE = fileURLToPath(new URL('.', import.meta.url));
 
@@ -269,6 +270,7 @@ beforeAll(async () => {
 afterAll(() => project?.dispose());
 
 const pages: Page[] = [];
+const contexts: BrowserContext[] = [];
 
 /** Open the app, recording the workers it starts and any error. */
 async function open(browser: Browser, url: string) {
@@ -291,6 +293,7 @@ async function open(browser: Browser, url: string) {
 async function close(app: App) {
 	try {
 		await Promise.all(pages.splice(0).map((page) => page.close()));
+		await Promise.all(contexts.splice(0).map((context) => context.close()));
 	} finally {
 		await app.close();
 	}
@@ -343,6 +346,42 @@ const FIRST_CALLS = {
 	version: 'first',
 };
 
+/** Where a build serves the shared worker under `base`: by a name its content hashes. */
+const builtSharedHost = (base = '/') =>
+	expect.stringMatching(new RegExp(`^${base}_octane/shared-worker-[\\w-]{8}\\.js$`));
+
+declare global {
+	interface Window {
+		held?: Promise<string>;
+		abortHeld?: () => void;
+	}
+}
+
+/** Opens tabs of the app at `url` in one browser profile, whose tabs share workers. */
+async function openTabs(url: string) {
+	const context = await browser.newContext();
+	contexts.push(context);
+	return async () => {
+		const page = await context.newPage();
+		await page.goto(url);
+		await page.waitForFunction(() => window.__moduleWorker?.next !== undefined);
+		return page;
+	};
+}
+
+const next = (page: Page) => page.evaluate(() => window.__moduleWorker.next());
+const seen = (page: Page) => page.evaluate(() => window.__moduleWorker.seen());
+/** Starts a call the worker holds in `page`'s tab, which `abortHeld` there aborts. */
+const hold = (page: Page, key: string) =>
+	page.evaluate((key) => {
+		const controller = new AbortController();
+		window.abortHeld = () => controller.abort();
+		window.held = window.__moduleWorker
+			.hold(key, { signal: controller.signal })
+			.catch((error: Error) => `${error.name}: ${error.message}`);
+	}, key);
+const held = (page: Page) => page.evaluate(() => window.held);
+
 let browser: Browser;
 beforeAll(async () => {
 	browser = await launchBrowser({ headless: true });
@@ -365,6 +404,79 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			await bundler.dev(project.root, base),
 			base + WORKER_HOST_PATH.slice(1),
 		);
+	});
+
+	it('shares one worker between the app’s tabs, which keep their calls their own', async () => {
+		const base = '/app/';
+		const outDir = join(project.root, `dist-${bundlerName}-shared`);
+		const app = await bundler.build(project.root, outDir, base);
+		try {
+			const tab = await openTabs(app.url);
+			const [a, b] = [await tab(), await tab()];
+			expect(await a.evaluate(() => window.__moduleWorker.where())).toEqual({
+				path: builtSharedHost(base),
+				shared: true,
+			});
+			const counts = [];
+			for (const page of [a, b, a, b, a]) counts.push(await next(page));
+			expect(counts).toEqual([1, 2, 3, 4, 5]);
+
+			// Two new tabs' first calls have one id, and each tab's abort and reply
+			// reach only its own call.
+			const [c, d] = [await tab(), await tab()];
+			await hold(c, 'c');
+			await hold(d, 'd');
+			await expect.poll(() => seen(a)).toEqual({ held: ['c', 'd'], aborted: [] });
+			await c.evaluate(() => window.abortHeld!());
+			await expect.poll(() => seen(a)).toEqual({ held: ['c', 'd'], aborted: ['c'] });
+			await a.evaluate(() => window.__moduleWorker.release('d', 'kept'));
+			expect(await held(d)).toBe('kept');
+			expect(await held(c)).toMatch(/^AbortError: /);
+
+			// WebKit can stop the worker when one of its tabs leaves, so it checks
+			// only tabs that stay open (#3599).
+			if (browserName === 'webkit') return;
+			// The tab that started the worker closes, and the others keep it.
+			await a.close();
+			expect(await next(b)).toBe(6);
+			// A reopened tab joins it.
+			const e = await tab();
+			expect(await next(e)).toBe(7);
+			// The newest tab closes this time, and the oldest keeps it.
+			await e.close();
+			expect(await next(b)).toBe(8);
+
+			// A new scope moves the tab to another worker, and a reply from the old
+			// one to a call it started there never reaches it.
+			await hold(b, 'b');
+			await expect.poll(async () => (await seen(c)).held).toContain('b');
+			await b.evaluate(() => window.__moduleWorker.scope('alice'));
+			expect(await held(b)).toBe(
+				'Error: Worker function `hold` did not return: the shared worker scope changed.',
+			);
+			expect(await next(b)).toBe(1);
+			await c.evaluate(() => window.__moduleWorker.release('b', 'late'));
+			expect(await next(b)).toBe(2);
+			expect(await next(c)).toBe(9);
+		} finally {
+			await close(app);
+		}
+	});
+
+	it('shares the dev server’s worker between tabs, under the path the app is served from', async () => {
+		const base = '/app/';
+		const app = await bundler.dev(project.root, base);
+		try {
+			const tab = await openTabs(app.url);
+			const [a, b] = [await tab(), await tab()];
+			expect(await a.evaluate(() => window.__moduleWorker.where())).toEqual({
+				path: base + SHARED_WORKER_HOST_PATH.slice(1),
+				shared: true,
+			});
+			expect([await next(a), await next(b), await next(a)]).toEqual([1, 2, 3]);
+		} finally {
+			await close(app);
+		}
 	});
 
 	it('starts the worker when the app’s assets are served from another origin', async () => {
@@ -429,6 +541,13 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 				.toBe('<undefined <deeper>>');
 			await expect.poll(() => page.locator('p').first().textContent()).toBe('<stats>');
 
+			// A shared block's file: its worker restarts with the new code too.
+			expect(await next(page)).toBe(1);
+			edit('tally.tsrx', 'return ++count;', 'return 100 + ++count;');
+			await expect
+				.poll(() => page.evaluate(() => window.__moduleWorker.next().catch(String)))
+				.toBe(101);
+
 			expect(await page.evaluate(() => 'kept' in window)).toBe(true);
 			expect(workers.length).toBeGreaterThanOrEqual(4);
 			expect(new Set(workers)).toEqual(new Set([WORKER_HOST_PATH]));
@@ -437,6 +556,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			edit('stats.tsrx', "return 'second'", "return 'first'");
 			edit('shared.ts', '`total ', '`sum ');
 			edit('label.ts', '`<${text}>`', '`[${text}]`');
+			edit('tally.tsrx', 'return 100 + ++count;', 'return ++count;');
 			await close(app);
 		}
 	});

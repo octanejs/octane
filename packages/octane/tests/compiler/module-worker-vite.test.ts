@@ -6,8 +6,9 @@
  * its first call, so a block that throws while loading fails only its calls.
  * Each file's calls reach its own block, and the file is minified as the
  * build's output is, so it keeps the names that output keeps. Its name has a
- * hash of what it holds, so it can be cached as immutable. A data worker built
- * beside it gets one file of its own.
+ * hash of what it holds, so it can be cached as immutable. `module
+ * sharedWorker` blocks get a host file of their own, and a data worker built
+ * beside them gets one too.
  */
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -71,23 +72,38 @@ import { never } from 'worker';
 
 export const broken = { never };
 `,
+	'counter.tsrx': `module sharedWorker {
+	import { label } from './label.ts';
+
+	let count = 0;
+	export function next() {
+		return label('shared tally ' + ++count);
+	}
+}
+
+import { next } from 'sharedWorker';
+
+export const counter = { next };
+`,
 	'data.txt': 'worker data\n',
 	'data-worker.ts':
 		"import { label } from './label.ts';\nimport { later } from './later.ts';\nself.postMessage(label(later));\n",
 	'label.ts': 'export const label = (text: string) => `[${text}]`;\n',
 	'later.ts': "export const later = 'loaded later';\n",
 	'page.ts': `import { broken } from './broken.tsrx';
+import { counter } from './counter.tsrx';
 import { label } from './label.ts';
 import { math } from './math.tsrx';
 ${ROWS.map((owner) => `import { ${owner} } from './${owner}/rows.tsrx';`).join('\n')}
 
-Object.assign(globalThis, { page: { broken, label, math, rows: { ${ROWS.join(', ')} } } });
+Object.assign(globalThis, { page: { broken, counter, label, math, rows: { ${ROWS.join(', ')} } } });
 `,
 	...Object.fromEntries(ROWS.map((owner) => [`${owner}/rows.tsrx`, rowsFile(owner)])),
 };
 
 interface Page {
 	broken: { never(): Promise<number> };
+	counter: { next(): Promise<string> };
 	label(text: string): string;
 	math: {
 		data(): Promise<string>;
@@ -176,18 +192,24 @@ async function buildApp<T>(
 		output.output.find((chunk) => chunk.type === 'chunk' && test(chunk))!.fileName;
 	const entry = file((chunk) => chunk.name === 'page');
 	const host = file((chunk) => chunk.fileName.startsWith('_octane/worker'));
-	// The worker gets the host alone, at its path in the build, so any file the
+	const shared = output.output.find((chunk) =>
+		chunk.fileName.startsWith('_octane/shared-worker'),
+	)?.fileName;
+	// The worker gets its host alone, at its path in the build, so any file the
 	// host would import from beside it is missing.
 	const alone = join(project.root, 'alone');
-	mkdirSync(dirname(join(alone, host)), { recursive: true });
-	copyFileSync(join(dist, host), join(alone, host));
-	aloneHosts.set(join(dist, host), join(alone, host));
+	for (const file of shared ? [host, shared] : [host]) {
+		mkdirSync(dirname(join(alone, file)), { recursive: true });
+		copyFileSync(join(dist, file), join(alone, file));
+		aloneHosts.set(join(dist, file), join(alone, file));
+	}
 	await import(pathToFileURL(join(dist, entry)).href);
 	return {
 		dist,
 		alone,
 		entry,
 		host,
+		shared,
 		page: (globalThis as unknown as { page: T }).page,
 		code: readFileSync(join(dist, host), 'utf8'),
 	};
@@ -196,12 +218,13 @@ async function buildApp<T>(
 let dist: string;
 let alone: string;
 let host: string;
+let shared: string | undefined;
 let page: Page;
 const ran: string[] = [];
 
 beforeAll(async () => {
 	Object.assign(globalThis, { ran, Worker: AloneWorker });
-	({ dist, alone, host, page } = await buildApp<Page>(
+	({ dist, alone, host, shared, page } = await buildApp<Page>(
 		FILES,
 		{ minify: false },
 		{ dataWorker: 'data-worker.ts' },
@@ -234,16 +257,28 @@ it('resolves a block’s relative URLs against the chunk its code was built into
 	expect(readFileSync(join(dist, relative(alone, url)), 'utf8')).toBe('worker data\n');
 });
 
+it('runs `module sharedWorker` blocks from a host file of their own', async () => {
+	expect(shared).toMatch(/^_octane\/shared-worker-[\w-]{8}\.js$/);
+	// Node has no SharedWorker, so the page runs the shared host as its own worker.
+	expect([await page.counter.next(), await page.counter.next()]).toEqual([
+		'[shared tally 1]',
+		'[shared tally 2]',
+	]);
+	expect(readFileSync(join(dist, host), 'utf8')).not.toContain('shared tally');
+	expect(readFileSync(join(dist, shared!), 'utf8')).not.toContain('broken block');
+});
+
 it('emits each worker’s code only in its one file', () => {
 	const files = readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter(
 		(file) =>
 			file.endsWith('.js') &&
-			![host, DATA_WORKER_PATH.slice(1)].includes(file.replaceAll('\\', '/')),
+			![host, shared, DATA_WORKER_PATH.slice(1)].includes(file.replaceAll('\\', '/')),
 	);
 	for (const file of files) {
 		const code = readFileSync(join(dist, file), 'utf8');
 		expect(code).not.toContain('broken block');
 		expect(code).not.toContain('loaded later');
+		expect(code).not.toContain('shared tally');
 		for (const owner of ROWS) expect(code).not.toContain(`${owner} rows`);
 	}
 });

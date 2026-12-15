@@ -286,7 +286,7 @@ function validateRuntimeImports(ast, state) {
 		)
 			continue;
 		const request = node.source?.value;
-		if (request === 'server' || request === 'worker') {
+		if (request === 'server' || request === 'worker' || request === 'sharedWorker') {
 			throw valdiError(state, node, `\`module ${request}\` imports are not supported yet.`);
 		}
 		if (typeof request !== 'string' || (request !== 'octane' && !request.startsWith('octane/')))

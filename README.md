@@ -287,7 +287,8 @@ In this repository:
 - [Data](./docs/data.md): the `octane/data` reference: entry points, store
   guarantees, the wire protocol, and the cross-tab owner.
 - [`module worker` blocks](./docs/module-worker.md): calling worker code from
-  the page, aborts and progress, and the cross-origin isolation headers.
+  the page, aborts and progress, the cross-origin isolation headers, and
+  `module sharedWorker` blocks, which every tab shares.
 - [Router](./docs/router.md): `octane/router`, the data router: nested routes
   with parallel loaders, validated search, preloading, actions and forms, and
   SSR seeds that hydration adopts without refetching.

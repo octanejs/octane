@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { compile } from 'octane/compiler';
 import { normalizeRendererConfig } from 'octane/compiler/renderers';
 import * as authoringConfig from '../src/config.js';
 import * as runtimeConfig from '../src/config.runtime.js';
@@ -73,6 +74,18 @@ describe('@octanejs/lynx renderer preset', () => {
 		expect(config.rules).toEqual([{ include: ['**/*.lynx.tsrx'], exclude: [], renderer: 'lynx' }]);
 		expect(normalizeRendererConfig(lynxRspeedyRenderers).default).toBe('lynx');
 		expect(lynxRspeedyRenderers).toBe(lynxRspeedyBackgroundRenderers);
+	});
+
+	// Lynx has no Web Workers or server functions, so a block of any kind would never run.
+	it.each(['server', 'worker', 'sharedWorker'])('rejects `module %s` blocks', (kind) => {
+		const source = `module ${kind} { export function load() { return 1; } }\nexport function App() @{ <view /> }`;
+		expect(() =>
+			compile(source, '/src/App.lynx.tsrx', {
+				hmr: false,
+				renderer: { ...authoringConfig.lynxBackgroundRenderer, id: 'lynx' },
+				universalRuntime: { runtime: 'lynx', thread: 'background' },
+			}),
+		).toThrow(`renderer "lynx" forbids \`module ${kind}\` blocks.`);
 	});
 
 	it('keeps Native Modules and platform APIs on the background thread', () => {

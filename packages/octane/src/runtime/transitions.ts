@@ -5,6 +5,7 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 import { isSuspenseException } from './use.js';
+import { STORE_HYDRATION_USED as STORE_USED } from '../capability-flags.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
 import { hydrating } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
@@ -218,6 +219,12 @@ export interface HookUpdate {
 // committed readers hear of it once that commit ends.
 // ─────────────────────────────────────────────────────────────────────────────
 
+function coversStoreReader(blocks: Block[], block: Block): boolean {
+	const reader = owningBlock(block);
+	for (const owner of blocks) if (owner === reader || blockIsAncestorOf(owner, reader)) return true;
+	return false;
+}
+
 /**
  * Whether the current read sees `batch`'s pending signals (PendingHost.visible):
  * a render folds them exactly when it folds the batch's hook updates.
@@ -232,26 +239,69 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 				? 'action'
 				: false;
 	}
-	// While transition work is queued, urgent reads see the committed value
-	// of every pending signal whose batch has blocks. A batch without blocks
-	// can still publish independently of unrelated queued work.
 	const transition = block.currentRenderMode === 'transition';
-	const root = rootTransitionBatch(batch as TransitionActionBatch);
-	const queued = !transition && TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0;
-	if (!queued && foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION)) return true;
+	const write = rootTransitionBatch(batch as TransitionActionBatch);
+	let root = write;
+	// Match the suspended reader, not just its root: two sibling
+	// boundaries can reveal different pairs independently.
+	if (STORE_USED && root.storePeers) {
+		for (const peer of root.storePeers.keys()) {
+			if (coversStoreReader(peer.blocks, block)) {
+				root = rootTransitionBatch(peer);
+				break;
+			}
+		}
+	}
+	// An explicit transition and an optimistic cue both have a committed
+	// screen to preserve, even if this is the store's first reader. An
+	// unrelated implicit write with no readers can still publish immediately.
+	const queued =
+		!transition &&
+		((TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0) ||
+			(STORE_USED &&
+				((root.storeWrite === 'explicit' && !root.workComplete) ||
+					(root.storeWrite === 'implicit' &&
+						TRANSITION_CUE_EPOCH === QUEUE_REINDEX_EPOCH &&
+						coversStoreReader(TRANSITION_CUES, block)))));
+	if (
+		!queued &&
+		(root === write || transitionBatchReady(write)) &&
+		foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION)
+	) {
+		// Once a reader presents this write, its value is the new base even
+		// when other possible companions remain suspended.
+		if (STORE_USED && write.storePeers?.size && ROOT_RENDER_TRANSACTION !== null)
+			ROOT_RENDER_TRANSACTION.ops.push(commitUnreadStore, write);
+		return true;
+	}
 	// A reader that arrived after the write missed the original subscription
 	// walk. Enlist it only if this render commits, so it switches with its siblings.
 	if (!transition && ROOT_RENDER_TRANSACTION !== null) {
 		const reader = owningBlock(block);
-		if (!root.blocks.includes(reader))
-			ROOT_RENDER_TRANSACTION.ops.push(joinPendingSignalReader, [root, reader]);
+		if (root !== write || !root.blocks.includes(reader))
+			ROOT_RENDER_TRANSACTION.ops.push(joinPendingSignalReader, [root, reader, write]);
 	}
 	return false;
 }
 
-function joinPendingSignalReader([batch, reader]: [TransitionActionBatch, Block]): void {
+function joinPendingSignalReader([batch, reader, write]: [
+	TransitionActionBatch,
+	Block,
+	TransitionActionBatch,
+]): void {
 	const root = rootTransitionBatch(batch);
-	if (reader.disposed || root.signals === null || root.blocks.includes(reader)) return;
+	if (reader.disposed || root.signals === null) return;
+	// Only the accepted read identifies the companion. Later writes to
+	// either store must now wait for both, including an open Action.
+	if (STORE_USED && batch !== write) {
+		const other = rootTransitionBatch(write);
+		if (other !== root) entangleTransitionBatches(root, other);
+	}
+	if (root.blocks.includes(reader)) return;
+	// With no original readers there was no scheduled render to keep the
+	// falling edge behind this urgent commit. Reuse the pending cue's epoch.
+	if (STORE_USED && root.storeWrite === 'explicit' && !root.blocks.length && !root.workComplete)
+		root.cueEpoch = QUEUE_REINDEX_EPOCH;
 	noteTransitionBlock(root, reader);
 	// An open Action schedules the whole batch when it settles. An already
 	// scheduled batch needs its late reader added to the same task.
@@ -259,11 +309,53 @@ function joinPendingSignalReader([batch, reader]: [TransitionActionBatch, Block]
 		queuePausedBlock(reader, false, false);
 }
 
+// A standalone store update may suspend before reaching another store
+// written in either order in this drain. Preserve that store's committed
+// value until its first reader identifies a suspended companion. Don't
+// entangle unrelated roots just because both suspended in the same drain.
+function deferUnreadStores(peer: TransitionActionBatch): void {
+	let unread: Set<TransitionActionBatch> | undefined;
+	for (let i = 0; i < ARMED_TRANSITION_FALLS.length; i += 2) {
+		const write = ARMED_TRANSITION_FALLS[i] as TransitionActionBatch;
+		if (write.storeWrite !== 'implicit') continue;
+		const batch = rootTransitionBatch(write);
+		if (batch.storeWrite !== 'implicit' || batch.blocks.length || !batch.signals || batch === peer)
+			continue;
+		const peers = (batch.storePeers ??= new Map());
+		if (peers.has(peer)) continue;
+		(unread ??= new Set()).add(batch);
+		peers.set(peer, unread);
+	}
+	if (unread)
+		onTransitionBatchFinished(peer, () => {
+			for (const batch of unread) {
+				batch.storePeers!.delete(peer);
+				settleTransitionSignals(batch);
+			}
+		});
+}
+
+function commitUnreadStore(write: TransitionActionBatch): void {
+	// A prior commit op can have transferred its slots to a held batch.
+	if (write.merged || !write.storePeers?.size) return;
+	forgetStorePeers(write);
+	settleTransitionSignals(write);
+}
+
+// An adopted write is no longer a candidate for other roots. An
+// unrelated unresolved peer must not retain its new owner.
+function forgetStorePeers(batch: TransitionActionBatch): void {
+	if (!batch.storePeers) return;
+	for (const unread of batch.storePeers.values()) unread.delete(batch);
+	batch.storePeers.clear();
+}
+
 /** A batch's signals promote once its work and holds are over and every batch entangled into it has flushed. */
 function settleTransitionSignals(batch: TransitionActionBatch): void {
 	const root = rootTransitionBatch(batch);
 	const slots = root.signals;
-	if (!slots || !root.finished || root.waiting !== 0) return;
+	if (!slots || !root.finished || root.waiting !== 0 || (STORE_USED && root.storePeers?.size))
+		return;
 	root.signals = null;
 	queuePendingSignalPromotion(slots);
 }
@@ -297,6 +389,7 @@ export function installPendingSignalHost(): void {
 export function createTransitionActionBatch(): TransitionActionBatch {
 	return {
 		blocks: [],
+		storeWrite: undefined,
 		pendingActions: 0,
 		closed: false,
 		flushed: false,
@@ -720,9 +813,15 @@ export function rootTransitionBatch(batch: TransitionActionBatch): TransitionAct
  * part of `into`, and its hooks stay pending until `into` finishes.
  */
 function entangleTransitionBatches(into: TransitionActionBatch, from: TransitionActionBatch): void {
+	if (STORE_USED) {
+		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
+		forgetStorePeers(from);
+	}
 	from.merged = into;
 	(into.members ??= []).push(from);
-	if (!from.flushed) into.waiting++;
+	// A previously flushed group can still be waiting on a newer member.
+	// Each such member decrements the final root when it flushes.
+	into.waiting += from.waiting + (from.flushed ? 0 : 1);
 	for (const block of from.blocks) noteTransitionBlock(into, block);
 	const signals = from.signals;
 	if (signals) {
@@ -730,6 +829,8 @@ function entangleTransitionBatches(into: TransitionActionBatch, from: Transition
 		if (into.signals === null) queuePendingSignalPromotion(signals);
 		else (into.signals ??= []).push(...signals);
 	}
+	// Settle only after transferring the signals and counting pending work.
+	if (STORE_USED && from.blocks.length && into.storePeers?.size) commitUnreadStore(into);
 }
 
 /**
@@ -761,7 +862,7 @@ export function queueTransitionUpdate(
 	cell: QueuedCell,
 	batch: TransitionActionBatch,
 	block: Block,
-	type: 'state' | 'reducer',
+	type: 'state' | 'reducer' | 'action-state',
 	slot: HookSlot,
 ): void {
 	let into = rootTransitionBatch(batch);
@@ -840,6 +941,7 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	let first = false;
 	for (const batch of batches) {
 		if (!batch.held) first = batch.held = true;
+		if (STORE_USED && batch.storeWrite === 'implicit') deferUnreadStores(batch);
 	}
 	// A pending cue rendered with the request it announces is lost with it, as is
 	// urgent work: the origins holding a cue no drop has rendered again render again.
@@ -918,7 +1020,8 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 	)
 		return true;
 	for (const batch of hold.batches)
-		if (transaction === null || batch.stamp !== transaction.createdStamp) return true;
+		if (transaction === null || rootTransitionBatch(batch).stamp !== transaction.createdStamp)
+			return true;
 	return false;
 }
 
@@ -2331,7 +2434,10 @@ export function armTransitionFalls(): void {
 		// A flushSync or act() drain can render a cue with the transition it
 		// announces. The cue commits first, and its falling edge takes a later
 		// task. That drain advances the epoch, so the edge waits only once.
-		if (batch.cueEpoch === QUEUE_REINDEX_EPOCH && QUEUE.length !== 0) {
+		if (
+			batch.cueEpoch === QUEUE_REINDEX_EPOCH &&
+			(QUEUE.length !== 0 || (STORE_USED && batch.storeWrite === 'explicit'))
+		) {
 			falls[waiting++] = batch;
 			falls[waiting++] = falls[i + 1];
 		} else armTransitionFall(batch, falls[i + 1] as SubmitDispatchRec | null | undefined);
@@ -2393,6 +2499,10 @@ function startTransitionImpl(fn: () => void | Promise<unknown>): void {
 
 export const startTransition: (fn: () => void | Promise<unknown>) => void =
 	/* @__PURE__ */ signalPendingEntry(startTransitionImpl);
+
+export const startStoreTransition = /* @__PURE__ */ signalPendingEntry((update: () => void) =>
+	runTransition(update, undefined, true),
+);
 
 export interface TransitionHookSlot {
 	isPending: boolean;
