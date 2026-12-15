@@ -16749,6 +16749,23 @@ function ssrSubCall(fnName, args, origin) {
 	return inheritOriginLoc(b.call(fnName, ...args, b.id('__s')), origin);
 }
 
+/**
+ * `ssrRenderComponent(ssrEnterComponent(scope, comp, props, site, ...optional))`:
+ * a component call's setup completes before its body renders, so the call site
+ * adds no runtime frame of its own to each level of a recursive tree, which
+ * bounds how deeply a cold server render can nest. `optional` is
+ * `[inherit, key, identityScoped, bindingMarker]`, null where absent; trailing
+ * absent arguments are left out, which keeps the calling frame small too.
+ */
+function ssrComponentCall(required, optional, ctx, origin) {
+	let end = optional.length;
+	while (end > 0 && optional[end - 1] === null) end--;
+	const args = [...required, ...optional.slice(0, end).map((arg) => arg ?? undefinedNode())];
+	ctx.runtimeNeeded.add('ssrEnterComponent');
+	ctx.runtimeNeeded.add('ssrRenderComponent');
+	return ssrCall('ssrRenderComponent', [ssrCall('ssrEnterComponent', args, origin)], origin);
+}
+
 function ssrSourcePair(present, value, origin) {
 	return inheritOriginLoc(b.array([present, value]), origin);
 }
@@ -18328,18 +18345,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// Component identity participates in SSR async replay keys, so this body
 		// must stay stable when an ancestor suspends and renders again.
 		ctx.hoistedHelpers.push(sub.fn);
-		ctx.runtimeNeeded.add('ssrComponent');
-		return ssrCall(
-			'ssrComponent',
-			[
-				b.id('__s'),
-				b.id(sub.fnName),
-				fragment.propsExpr,
-				b.literal(false),
-				fragment.keyExpr,
-				undefinedNode(),
-				b.literal(invocationSite),
-			],
+		return ssrComponentCall(
+			[b.id('__s'), b.id(sub.fnName), fragment.propsExpr, b.literal(invocationSite)],
+			[null, fragment.keyExpr],
+			ctx,
 			node,
 		);
 	}
@@ -18542,25 +18551,31 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 			node,
 		);
 	}
-	const explicitNamespace = componentNs !== null;
-	const helper = explicitNamespace ? 'ssrComponentNS' : 'ssrComponent';
-	ctx.runtimeNeeded.add(helper);
-	const args = [b.id('__s'), compExpr, inheritOriginLoc(b.object(propNodes), node)];
+	const props = inheritOriginLoc(b.object(propNodes), node);
 	const inheritArg = b.literal(inherit, inherit === 2 ? '2' : inherit ? 'true' : 'false');
-	if (explicitNamespace) {
-		args.push(
-			b.literal(componentNs, JSON.stringify(componentNs)),
-			inheritArg,
-			keyExpr ?? undefinedNode(),
-			b.literal(invocationSite),
+	const marker = node._octaneBindingSite
+		? b.literal(bindingMarker(node._octaneBindingSite, 'v'))
+		: null;
+	if (componentNs === null) {
+		return ssrComponentCall(
+			[b.id('__s'), compExpr, props, b.literal(invocationSite)],
+			[inherit ? inheritArg : null, keyExpr ?? null, null, marker],
+			ctx,
+			node,
 		);
-	} else {
-		args.push(inheritArg, keyExpr ?? undefinedNode(), undefinedNode(), b.literal(invocationSite));
 	}
-	if (node._octaneBindingSite) {
-		args.push(b.literal(bindingMarker(node._octaneBindingSite, 'v')));
-	}
-	return ssrCall(helper, args, node);
+	ctx.runtimeNeeded.add('ssrComponentNS');
+	const args = [
+		b.id('__s'),
+		compExpr,
+		props,
+		b.literal(componentNs, JSON.stringify(componentNs)),
+		inheritArg,
+		keyExpr ?? undefinedNode(),
+		b.literal(invocationSite),
+	];
+	if (marker !== null) args.push(marker);
+	return ssrCall('ssrComponentNS', args, node);
 }
 
 function bindingMarker(site, kind) {
@@ -18693,29 +18708,24 @@ function ssrEmitIf(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs)
 	const thenCall = thenSub
 		? ssrSubCall(thenSub.fnName, [b.id('undefined')], node.consequent)
 		: null;
+	// A borrowing arm passes its body and scope to ssrArm rather than a thunk,
+	// so a recursive arm adds no closure frame to each nesting level. The body
+	// keeps its call's origin, which for an @else arm is the keyword.
+	const ssrArmBody = (fnName, call, origin) =>
+		borrowBranchRange
+			? [inheritOriginLoc(b.id(fnName), call), b.id('__s')]
+			: [ssrThunk(ssrCall('ssrBlock', [call], origin), origin)];
 	const thenInner = thenSub
 		? ssrCall(
 				'ssrArm',
-				[
-					b.literal('then', '"then"'),
-					ssrThunk(
-						borrowBranchRange ? thenCall : ssrCall('ssrBlock', [thenCall], node.consequent),
-						node.consequent,
-					),
-				],
+				[b.literal('then', '"then"'), ...ssrArmBody(thenSub.fnName, thenCall, node.consequent)],
 				node.consequent,
 			)
 		: ssrHtmlTemplate([], node, ctx);
 	const elseInner = node.alternate
 		? ssrCall(
 				'ssrArm',
-				[
-					b.literal('else', '"else"'),
-					ssrThunk(
-						borrowBranchRange ? elseCall : ssrCall('ssrBlock', [elseCall], node.alternate),
-						node.alternate,
-					),
-				],
+				[b.literal('else', '"else"'), ...ssrArmBody(elseFnName, elseCall, node.alternate)],
 				node.alternate,
 			)
 		: ssrHtmlTemplate([], node, ctx);
@@ -18959,7 +18969,7 @@ function ssrEmitFor(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	const itemNeedsIdentity =
 		containsComponentCallOrControlFlow(itemBody) ||
 		containsRenderCall(itemBody) ||
-		ssrAstCallsAny(itemSub.fn, ['_$ssrChild', '_$ssrComponent']);
+		ssrAstCallsAny(itemSub.fn, ['_$ssrChild', '_$ssrComponent', '_$ssrEnterComponent']);
 	const explicitKey = forRowKeyAttribute(node, ctx) ?? node.key ?? null;
 	const snapshot =
 		itemId.type !== 'Identifier' && explicitKey !== null && (itemNeedsIdentity || bindingSite)
@@ -19468,20 +19478,17 @@ function ssrEmitTsrxExpression(node, ctx, name, inlinedSubs, parentNs, cssHash, 
 			true,
 		);
 		inlinedSubs.push(sub.fn);
-		ctx.runtimeNeeded.add('ssrComponent');
-		return ssrCall(
-			'ssrComponent',
+		return ssrComponentCall(
 			[
 				b.id('__s'),
 				b.id(sub.fnName),
 				b.object([]),
-				returnedRoot ? b.literal(2) : b.literal(false),
-				undefinedNode(),
-				undefinedNode(),
 				// Like the client's lowerHostFragment renderer, this one keeps the
 				// enclosing component's signal identity.
 				b.literal(RENDERER_INVOCATION_SITE),
 			],
+			[returnedRoot ? b.literal(2) : null],
+			ctx,
 			node,
 		);
 	}

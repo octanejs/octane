@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 379,
+  "nextCode": 380,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2269,6 +2269,13 @@
       "status": "active"
     },
     "378": {
+      "message": "The JavaScript call stack overflowed while server rendering a component %s levels deep. Server rendering keeps stack frames for every level of component nesting, so a very deep tree can exhaust the stack: flatten it, or render in a Worker with a larger resourceLimits.stackSizeMb. At a shallow depth, look for unbounded recursion inside a component instead.",
+      "argumentCount": 1,
+      "runtime": ["server"],
+      "status": "active",
+      "note": "The original RangeError is the error's cause. React recovers from a deep tree by resuming the deep subtree in a fresh task; Octane does not, so the whole render fails. With the default stack, a fresh Node process renders about 1,000 nested components, and more once the process has warmed up."
+    },
+    "379": {
       "message": "storeBinding requires a store from createStore.",
       "argumentCount": 0,
       "runtime": ["client", "server"],

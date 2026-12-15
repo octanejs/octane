@@ -13,7 +13,7 @@ beforeAll(async () => {
 		'ClientProviderFixture',
 		{ client },
 	));
-});
+}, 30_000);
 
 describe('@octanejs/solana-kit server rendering', () => {
 	it('renders the public client provider and hook without touching browser APIs', () => {

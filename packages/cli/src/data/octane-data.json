@@ -7826,6 +7826,11 @@
       "status": "active"
     },
     "378": {
+      "message": "The JavaScript call stack overflowed while server rendering a component %s levels deep. Server rendering keeps stack frames for every level of component nesting, so a very deep tree can exhaust the stack: flatten it, or render in a Worker with a larger resourceLimits.stackSizeMb. At a shallow depth, look for unbounded recursion inside a component instead.",
+      "runtime": ["server"],
+      "status": "active"
+    },
+    "379": {
       "message": "storeBinding requires a store from createStore.",
       "runtime": ["client", "server"],
       "status": "active"

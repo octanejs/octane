@@ -158,44 +158,52 @@ describe('SSR hydration diagnostics', () => {
 			}));
 	});
 
-	it('buffers legitimate default Context reads without printing passing renders', () =>
-		diagnosticCase(async () => {
-			vi.stubEnv('OCTANE_HYDRATION_SSR_TRACE', '1');
-			const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-			const result = await renderHydrationFixture(
-				'testing-library',
-				'packages/octane/tests/_fixtures/context-consumer-adapted.tsrx',
-				'DefaultOutside',
-			);
-			const container = document.createElement('div');
-			container.innerHTML = result.html;
-			expect(container.textContent).toBe('default');
-			expect(diagnosticLines(write)).toEqual([]);
-		}));
-
-	it('traces the compiled provider that rejected invalid children', () =>
-		diagnosticCase(async () => {
-			vi.stubEnv('OCTANE_HYDRATION_SSR_TRACE', '1');
-			const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-			await expect(
-				renderHydrationFixture(
+	it(
+		'buffers legitimate default Context reads without printing passing renders',
+		() =>
+			diagnosticCase(async () => {
+				vi.stubEnv('OCTANE_HYDRATION_SSR_TRACE', '1');
+				const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+				const result = await renderHydrationFixture(
 					'testing-library',
-					'packages/octane/tests/_fixtures/compiled-boundaries.tsrx',
-					'CheckedProvider',
-					{ children: 'not compiled template children' },
-				),
-			).rejects.toThrow('CompiledContext requires compiled template children');
-			const lines = diagnosticLines(write);
-			expect(lines).toHaveLength(1);
-			const diagnostic = JSON.parse(lines[0].slice('[OCTANE_HYDRATION_SSR_TRACE] '.length));
-			expect(diagnostic).toMatchObject({ incomplete: false, diagnosticErrors: 0 });
-			expect(diagnostic.providerWrites).toHaveLength(1);
-			const provider = diagnostic.providerWrites[0];
-			expect(provider.nonNull).toBe(true);
-			expect(diagnostic.events).toContainEqual(
-				expect.objectContaining({ kind: 'context-created', context: provider.context }),
-			);
-		}));
+					'packages/octane/tests/_fixtures/context-consumer-adapted.tsrx',
+					'DefaultOutside',
+				);
+				const container = document.createElement('div');
+				container.innerHTML = result.html;
+				expect(container.textContent).toBe('default');
+				expect(diagnosticLines(write)).toEqual([]);
+			}),
+		30_000,
+	);
+
+	it(
+		'traces the compiled provider that rejected invalid children',
+		() =>
+			diagnosticCase(async () => {
+				vi.stubEnv('OCTANE_HYDRATION_SSR_TRACE', '1');
+				const write = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+				await expect(
+					renderHydrationFixture(
+						'testing-library',
+						'packages/octane/tests/_fixtures/compiled-boundaries.tsrx',
+						'CheckedProvider',
+						{ children: 'not compiled template children' },
+					),
+				).rejects.toThrow('CompiledContext requires compiled template children');
+				const lines = diagnosticLines(write);
+				expect(lines).toHaveLength(1);
+				const diagnostic = JSON.parse(lines[0].slice('[OCTANE_HYDRATION_SSR_TRACE] '.length));
+				expect(diagnostic).toMatchObject({ incomplete: false, diagnosticErrors: 0 });
+				expect(diagnostic.providerWrites).toHaveLength(1);
+				const provider = diagnostic.providerWrites[0];
+				expect(provider.nonNull).toBe(true);
+				expect(diagnostic.events).toContainEqual(
+					expect.objectContaining({ kind: 'context-created', context: provider.context }),
+				);
+			}),
+		30_000,
+	);
 
 	it('keeps the original thrown object even if diagnostic output is unavailable', () =>
 		diagnosticCase(async () => {

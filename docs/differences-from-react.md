@@ -2363,6 +2363,17 @@ server hooks are no-ops; a server hook's transition starter does not invoke its
 callback. Portals emit an empty placeholder. A pending promise with no boundary
 makes a synchronous buffered render throw instead of returning partial HTML.
 
+Server rendering recurses once per nested component, so the JavaScript call
+stack bounds how deeply a tree can nest. Fizz resumes a subtree that overflows
+the stack in a fresh task; Octane does not, so the overflow fails the render
+with a `RangeError` that names the depth it reached and keeps the engine's error
+as its `cause` (production error 378). In a fresh Node process with the default
+stack, a component that returns its child nests past 2,000 levels, one that
+renders its child from an `@if` arm or through `createElement` past 1,000, and
+an `@for` row past 850. Levels that keep more of their own frames reach less,
+and a process the JIT has warmed reaches more. For deeper trees, flatten the
+nesting or render in a `Worker` created with a larger `resourceLimits.stackSizeMb`.
+
 ### Streaming
 
 `renderToPipeableStream` and `renderToReadableStream` stream out-of-order

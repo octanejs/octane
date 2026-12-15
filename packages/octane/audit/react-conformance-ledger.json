@@ -30014,20 +30014,25 @@
     },
     {
       "caseId": "react-case-v1:62597fe0f12c514b11ab",
-      "status": "covered",
+      "status": "documented",
       "risk": "high",
       "sourceFile": "packages/react-dom/src/__tests__/ReactDOMFizzServer-test.js",
       "title": "can recover from very deep trees to avoid stack overflow",
       "baselines": ["canary", "stable"],
-      "classification": "portable",
+      "classification": "divergence",
       "owner": "SSR + hydration",
       "workstream": "Fizz streaming",
-      "rationale": "Executable public-API tests cover the equivalent Fizz transport, serialization, error, Suspense, or hydration outcome.",
+      "rationale": "React resumes a subtree that overflows the call stack in a fresh task, so it renders arbitrarily deep trees. Octane's server renderer recurses once per nested component and does not resume, so an overflow fails the render with a RangeError that names the nesting depth (catalog error 378) and keeps the original as its cause. A fresh Node process with the default stack renders this case's component-returns-child tree past 1,000 levels, and every nesting shape to at least 850; see docs/differences-from-react.md.",
       "evidence": [
         {
-          "file": "packages/octane/tests/conformance/fizz-streaming.test.ts",
-          "testName": "renders a component tree one thousand levels deep",
-          "modes": ["server-stream", "production-compile"]
+          "file": "packages/octane/tests/ssr-cold-stack-depth.test.ts",
+          "testName": "nests %s (%s) %i levels deep",
+          "modes": ["server-string", "server-stream", "production-compile"]
+        },
+        {
+          "file": "packages/octane/tests/ssr-cold-stack-depth.test.ts",
+          "testName": "reports the depth where %s (%s) exhausts the stack",
+          "modes": ["server-string", "server-stream", "production-compile"]
         }
       ]
     },

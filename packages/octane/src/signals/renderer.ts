@@ -51,7 +51,7 @@ export function storeBinding<T>(store: Store<T, never>): StoreBinding<T> {
 	let binding = bindings.get(store) as StoreBinding<T> | undefined;
 	if (binding === undefined) {
 		const value$ = getStoreData<T>(store)?.value$;
-		if (value$ === undefined) throw new TypeError(formatClientError(378));
+		if (value$ === undefined) throw new TypeError(formatClientError(379));
 		binding = {
 			subscribe: (notify: () => void) => value$[SIGNAL_BINDING_SUBSCRIBE](notify),
 			getSnapshot: () => value$[SIGNAL_BINDING_READ](),
