@@ -264,6 +264,7 @@ type ServerErrorArguments = {
 	372: [];
 	373: [];
 	374: [];
+	378: [unknown];
 };
 
 export function formatServerError<Code extends keyof ServerErrorArguments>(
@@ -1086,6 +1087,11 @@ export function formatServerError<Code extends keyof ServerErrorArguments>(
 			case 374:
 				return formatDevErrorMessage(
 					'useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.',
+					args,
+				);
+			case 378:
+				return formatDevErrorMessage(
+					'The JavaScript call stack overflowed while server rendering a component %s levels deep. Server rendering keeps stack frames for every level of component nesting, so a very deep tree can exhaust the stack: flatten it, or render in a Worker with a larger resourceLimits.stackSizeMb. At a shallow depth, look for unbounded recursion inside a component instead.',
 					args,
 				);
 			default:
