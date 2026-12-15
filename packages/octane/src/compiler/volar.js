@@ -33,6 +33,7 @@ import {
 	createVolarMappingsResult,
 	dedupeMappings,
 	error as collectCompileError,
+	extractIdentifiers,
 	TSRX_ERRORS,
 } from '@tsrx/core';
 import { assertNoBareHoles } from './bare-holes.js';
@@ -547,7 +548,8 @@ function projectWorkerScopes(ast) {
 	for (const kind of ['worker', 'sharedWorker']) {
 		const declaration = moduleBlock(ast, kind);
 		if (declaration === undefined) continue;
-		// Names the block declares, and those it imports as values or as types.
+		// The values the block declares or imports, and the names it declares or
+		// imports only as types, which leave the global's value in scope.
 		const bound = new Set();
 		const boundTypes = new Set();
 		for (const statement of declaration.body.body) {
@@ -558,7 +560,14 @@ function projectWorkerScopes(ast) {
 					(typeOnly ? boundTypes : bound).add(specifier.local.name);
 				}
 			} else if (node?.type === 'VariableDeclaration') {
-				for (const item of node.declarations) collectIdentifiers(item.id, bound);
+				for (const item of node.declarations) {
+					for (const id of extractIdentifiers(item.id)) bound.add(id.name);
+				}
+			} else if (
+				node?.type === 'TSInterfaceDeclaration' ||
+				node?.type === 'TSTypeAliasDeclaration'
+			) {
+				boundTypes.add(node.id.name);
 			} else if (node?.id?.type === 'Identifier') {
 				bound.add(node.id.name);
 			}

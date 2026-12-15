@@ -2807,6 +2807,7 @@ export const reported: Promise<number> = resize(2, { onProgress: () => {} });
 	}
 }
 module worker {
+	// dedicated top
 	export function report() {
 		self.postMessage('ready');
 		onmessage = (event) => event.data;
@@ -2820,32 +2821,60 @@ postMessage('ready', '*');
 		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-scope-'));
 		try {
 			writeFileSync(join(root, 'dom.ts'), "export const document = { title: 'worker' };\n");
-			const check = (shared: string, dedicated = '') =>
+			const check = (code: { shared?: string; dedicated?: string; dedicatedTop?: string }) =>
 				workerBlockDiagnostics(
 					root,
-					source.replace('// shared', shared).replace('// dedicated', dedicated),
+					source
+						.replace('// shared', code.shared ?? '')
+						.replace('// dedicated top', code.dedicatedTop ?? '')
+						.replace('// dedicated', code.dedicated ?? ''),
 				);
 			// The block's own `document` import and `name` keep their types.
-			expect(check('')).toEqual([]);
+			expect(check({})).toEqual([]);
 			// A shared worker has no `postMessage`, on its scope or as a global.
-			expect(check("self.postMessage('ready');")).toEqual([
+			expect(check({ shared: "self.postMessage('ready');" })).toEqual([
 				expect.objectContaining({ code: 2339 }),
 			]);
-			expect(check("postMessage('ready');")).toEqual([
+			expect(check({ shared: "postMessage('ready');" })).toEqual([
 				expect.objectContaining({
 					code: 2349,
 					message: expect.stringContaining('NotAWorkerGlobal<"postMessage">'),
 				}),
 			]);
 			// Neither kind of worker has the page's other globals.
-			expect(check('window.focus();', 'document.title;')).toEqual([
+			expect(check({ shared: 'window.focus();', dedicated: 'document.title;' })).toEqual([
 				expect.objectContaining({ code: 2339, message: expect.stringContaining('"window"') }),
 				expect.objectContaining({ code: 2339, message: expect.stringContaining('"document"') }),
 			]);
 			// Only a shared worker hears connections.
-			expect(check('', 'self.onconnect = null;')).toEqual([
+			expect(check({ dedicated: 'self.onconnect = null;' })).toEqual([
 				expect.objectContaining({ code: 2339 }),
 			]);
+			// A destructured key or default, or a type, of a global's name binds no
+			// value of that name, so the global stays the worker's.
+			const missingDocument = [
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"document"') }),
+			];
+			expect(
+				check({
+					dedicatedTop: 'const { document: page = location.href } = {} as { document?: string };',
+					dedicated: 'page; document.title;',
+				}),
+			).toEqual(missingDocument);
+			expect(
+				check({
+					dedicatedTop: 'type document = string;',
+					dedicated: "const kind: document = 'x'; kind; document.title;",
+				}),
+			).toEqual(missingDocument);
+			// A block's own type of a scope's name is the one its code means.
+			expect(
+				check({
+					dedicatedTop: 'type DedicatedWorkerGlobalScope = { mine: true };',
+					dedicated:
+						'const mine: DedicatedWorkerGlobalScope = { mine: true }; mine; self instanceof DedicatedWorkerGlobalScope;',
+				}),
+			).toEqual([]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
