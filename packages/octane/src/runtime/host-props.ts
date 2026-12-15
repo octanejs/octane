@@ -2132,6 +2132,36 @@ export function enableHostFormSources(el: Element): void {
 	else if (tag === 'form' || tag === 'button') enableDescriptorFormActions();
 }
 
+/**
+ * True when `next`, freshly resolved from this render's sources, binds exactly
+ * `prev`'s keys to identical values, so setHostProps would skip every key.
+ * Values are compared, not spread references, so an in-place mutation of a
+ * spread object still differs from the committed props. Form hosts, whose
+ * controlled values reassert on every commit, never reach the fast resolver;
+ * raw HTML and its children keep the full commit, which owns their validation.
+ */
+function sameCommittedHostProps(
+	next: Record<string, unknown>,
+	prev: Record<string, unknown>,
+): boolean {
+	let keys = 0;
+	for (const k in next) {
+		// setHostProps reads own keys only; an enumerable prototype key is no prop.
+		if (!hasOwnProp.call(next, k)) continue;
+		const v = next[k];
+		if (
+			v !== prev[k] ||
+			!hasOwnProp.call(prev, k) ||
+			k === 'children' ||
+			k === 'dangerouslySetInnerHTML'
+		)
+			return false;
+		keys++;
+	}
+	for (const k in prev) if (hasOwnProp.call(prev, k)) keys--;
+	return keys === 0;
+}
+
 function setHostPropSources(
 	el: Element,
 	sources: readonly HostPropSource[],
@@ -2153,6 +2183,14 @@ function setHostPropSources(
 	if (resolved === null) {
 		props = new Map<string, HostPropWriter>();
 		resolved = resolveHostPropSources(el, sources, props, readStyle);
+	} else if (
+		prev !== undefined &&
+		!hydrating &&
+		hiddenStyleWriter === null &&
+		sameCommittedHostProps(resolved, prev)
+	) {
+		// A fresh render of an unchanged host: setSpread would skip every key.
+		return prev;
 	}
 	const inputWrites = setSpread(el, resolved, prev, scope, true, orderedInput ? 'input' : formHost);
 	setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
