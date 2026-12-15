@@ -80,8 +80,15 @@ async function bundle(observed) {
 			{
 				name: 'snapshot-source',
 				setup(plugin) {
-					plugin.onResolve({ filter: /^octane(?:\/server)?$/ }, () => ({
-						path: path.join(sourceRoot, 'packages/octane/src/server/index.ts'),
+					// Compiled server components import octane/internal/server; without
+					// it, a SSR_SOURCE_ROOT run bundles a second runtime from this checkout.
+					plugin.onResolve({ filter: /^octane(?:\/server|\/internal\/server)?$/ }, (args) => ({
+						path: path.join(
+							sourceRoot,
+							args.path === 'octane/internal/server'
+								? 'packages/octane/src/internal/server.ts'
+								: 'packages/octane/src/server/index.ts',
+						),
 					}));
 					if (observed)
 						plugin.onLoad({ filter: /runtime\.server\.ts$/ }, () => ({
@@ -101,14 +108,17 @@ async function bundle(observed) {
 		sha256: hash(text),
 	};
 }
-function workload(rt, seeds, leaves, mutate, stream = false) {
+function workload(rt, seeds, leaves, mutate, stream = false, boundary = false) {
 	const { createElement: h, fixture } = rt;
 	function Root() {
+		const leafNodes = Array.from({ length: leaves }, (_, i) =>
+			h(fixture.Leaf, { index: i, mutate }),
+		);
 		return h(
 			'main',
 			null,
 			...Array.from({ length: seeds }, (_, i) => h(fixture['Seed' + i])),
-			...Array.from({ length: leaves }, (_, i) => h(fixture.Leaf, { index: i, mutate })),
+			...(boundary ? [h(rt.Suspense, { fallback: null }, ...leafNodes)] : leafNodes),
 		);
 	}
 	if (!stream) return () => rt.renderToString(Root);
@@ -121,14 +131,17 @@ try {
 	const clean = await bundle(false),
 		observed = await bundle(true),
 		targets = [];
-	for (const [name, seeds, leaves, mutate, stream] of [
+	for (const [name, seeds, leaves, mutate, stream, boundary] of [
 		['empty', 0, 128, false],
 		['populated-seed', seedCount, 0, false],
 		['populated-stable', seedCount, 128, false],
 		['populated-changing', seedCount, 128, true],
 		['nested-stream', seedCount, 16, false, true],
+		// Component replay keeps the stream's key-list lengths instead of copies, so
+		// only a boundary inside the stream still snapshots them (ssrTry).
+		['nested-stream-boundary', seedCount, 16, false, true, true],
 	]) {
-		const render = workload(clean.runtime, seeds, leaves, mutate, stream),
+		const render = workload(clean.runtime, seeds, leaves, mutate, stream, boundary),
 			expected = await render();
 		assert.equal((expected.html.match(/<span>/g) || []).length, leaves);
 		for (let i = 0; i < seeds; i++) {
@@ -138,14 +151,16 @@ try {
 		for (let i = 0; i < leaves; i++)
 			if (mutate) assert.ok(expected.html.includes('/leaf-' + i + '.js'));
 		globalThis.__snapshotWork = { copies: 0, entries: 0, lists: 0, listEntries: 0 };
-		const result = await workload(observed.runtime, seeds, leaves, mutate, stream)();
+		const result = await workload(observed.runtime, seeds, leaves, mutate, stream, boundary)();
 		assert.deepEqual(result, expected, 'observers preserve complete HTML/CSS');
 		const work = { ...globalThis.__snapshotWork };
-		if (stream)
+		if (boundary)
 			assert.ok(
 				work.lists > 0 && work.listEntries > 0,
 				'nested stream activates list-copy observer',
 			);
+		else if (stream)
+			assert.equal(work.lists, 0, 'component replay in a stream copies no key lists');
 		const samples = [];
 		if (!stream && process.env.SNAPSHOT_TIMING === '1') {
 			for (let i = 0; i < 30; i++) Buffer.byteLength(render().html);
@@ -178,7 +193,14 @@ try {
 						}
 					: {}),
 			},
-			meta: { seeds, leaves, mutate, stream: !!stream, outputHash: hash(JSON.stringify(expected)) },
+			meta: {
+				seeds,
+				leaves,
+				mutate,
+				stream: !!stream,
+				boundary: !!boundary,
+				outputHash: hash(JSON.stringify(expected)),
+			},
 		});
 	}
 	const payload = {

@@ -520,6 +520,19 @@ const ranges = resolveDeclarationRanges(
 		{ name: 'applyDerivedBridge', source: 'signals/graph.ts' },
 		{ name: 'declarationViewFork', source: 'signals/graph.ts' },
 		{ name: 'initializeScopeRetention', source: 'signals/engine.ts' },
+		{ name: 'SIGNAL_OWNER_ACTIVE', source: 'signals/signal-flags.ts' },
+		{ name: 'setEventHandler', source: 'runtime/hydration-presentation.ts' },
+		{ name: 'consumeBindingEvent', source: 'dom-binding-handoff.ts' },
+		{ name: 'beginBindingEvent', source: 'dom-binding-handoff.ts' },
+		{ name: 'initEpochCell', source: 'context-epoch.ts' },
+		{ name: 'EPOCH_CELL', source: 'context-epoch.ts' },
+		{ name: 'HostClockTimer', source: 'host-task.ts' },
+		{ name: 'RenderingPhase', source: 'layout-phases.ts' },
+		{ name: 'transitionActionBatchForUpdate', source: 'runtime/transitions.ts' },
+		{ name: 'ensureHydrationSuspense', source: 'runtime/drivers.ts' },
+		{ name: 'takeNativeFreshArm', source: 'runtime/signal-owners.ts' },
+		{ name: 'reserveHydrationIds', source: 'runtime/hydrate-boundary.ts' },
+		{ name: 'discardServerArm', source: 'runtime/suspense.ts' },
 	],
 );
 
@@ -7376,5 +7389,102 @@ export async function run(container) {
 			unmountedCleanups: 1,
 		});
 		expect(retained.has('retryTransitionHolder')).toBe(false);
+	});
+
+	it('drops signal owner, binding handoff, context epoch, layout phase, test clock, transition batch, and hydration suspense machinery from apps that do not use them', async () => {
+		// 1. Signal-free, context-free, transition-free interactive app drops event
+		//    owner registration, binding-event handoff, context-epoch init,
+		//    RenderingPhase, HostClockTimer, and transitionActionBatchForUpdate.
+		const { retained: plainRetained, chunk: plainChunk } = await buildApp(
+			`import { createRoot, flushSync, useState } from 'octane';
+function Counter() @{
+	const [count, setCount] = useState(0);
+	<button id="t5-btn" onClick={() => setCount(count + 1)}>
+		{String(count) as string}
+	</button>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(Counter));
+	const before = container.querySelector('#t5-btn').textContent;
+	flushSync(() => container.querySelector('#t5-btn').click());
+	const after = container.querySelector('#t5-btn').textContent;
+	root.unmount();
+	return { before, after, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(plainChunk)).toEqual({ before: '0', after: '1', empty: true });
+		for (const name of [
+			'SIGNAL_OWNER_ACTIVE',
+			'setEventHandler',
+			'consumeBindingEvent',
+			'beginBindingEvent',
+			'initEpochCell',
+			'EPOCH_CELL',
+			'HostClockTimer',
+			'RenderingPhase',
+			'transitionActionBatchForUpdate',
+		]) {
+			expect(plainRetained.has(name), `plain interactive app should drop ${name}`).toBe(false);
+		}
+
+		// 2. Hydration-free ErrorBoundary app drops hydration suspense, native fresh
+		//    arm claiming, hydration id reservation, and server arm discard while
+		//    catching and recovering from render throws cleanly.
+		const { retained: errRetained, chunk: errChunk } = await buildApp(
+			`import { createRoot, ErrorBoundary, flushSync, useState } from 'octane';
+function Boom(props) @{
+	if (props.fail) throw new Error('boom');
+	<span id="t5-ok">{'ok'}</span>
+}
+function App() @{
+	const [fail, setFail] = useState(false);
+	<div>
+		<button id="t5-fail" onClick={() => setFail(true)}>{'fail'}</button>
+		<ErrorBoundary
+			fallback={(err, reset) => (
+				<button
+					id="t5-reset"
+					onClick={() => {
+						setFail(false);
+						reset();
+					}}
+				>
+					{(err as Error).message}
+				</button>
+			)}
+		>
+			<Boom fail={fail} />
+		</ErrorBoundary>
+	</div>
+}
+export function run(container) {
+	const root = createRoot(container);
+	flushSync(() => root.render(App));
+	const before = container.querySelector('#t5-ok')?.textContent ?? null;
+	flushSync(() => container.querySelector('#t5-fail').click());
+	const caught = container.querySelector('#t5-reset')?.textContent ?? null;
+	flushSync(() => container.querySelector('#t5-reset').click());
+	const recovered = container.querySelector('#t5-ok')?.textContent ?? null;
+	root.unmount();
+	return { before, caught, recovered, empty: container.childNodes.length === 0 };
+}`,
+		);
+		expect(await run(errChunk)).toEqual({
+			before: 'ok',
+			caught: 'boom',
+			recovered: 'ok',
+			empty: true,
+		});
+		for (const name of [
+			'ensureHydrationSuspense',
+			'takeNativeFreshArm',
+			'reserveHydrationIds',
+			'discardServerArm',
+		]) {
+			expect(errRetained.has(name), `client-only ErrorBoundary app should drop ${name}`).toBe(
+				false,
+			);
+		}
 	});
 });

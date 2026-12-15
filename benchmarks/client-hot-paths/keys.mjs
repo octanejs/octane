@@ -39,31 +39,35 @@ export function Slot(p) @{ <Leaf key={p.id} label={p.label} /> }
 `;
 
 function instrument(text) {
-	const replacements = [
+	// Each observer prefixes one statement with its counter. The flat push has two
+	// accepted shapes: the one-line form, and the multi-line form that serves small
+	// integer keys from a cache. Exactly one shape must occur, exactly once.
+	const observers = [
 		[
+			"globalThis.__keyWork[explicit ? 'flat_explicit' : 'flat_implicit']++; ",
 			"outKeys.push(explicit ? 'k' + String(key) : index);",
-			"globalThis.__keyWork[explicit ? 'flat_explicit' : 'flat_implicit']++; outKeys.push(explicit ? 'k' + String(key) : index);",
+			'outKeys.push(\n\t\t\texplicit\n\t\t\t\t? typeof key ===',
 		],
+		['globalThis.__keyWork.path_json++; ', "return '[' + JSON.stringify(path) + ',';"],
 		[
-			"return '[' + JSON.stringify(path) + ',';",
-			"globalThis.__keyWork.path_json++; return '[' + JSON.stringify(path) + ',';",
-		],
-		[
+			"globalThis.__keyWork[explicit ? 'scalar_json' : 'nested_implicit']++; ",
 			'outKeys.push(\n\t\t\t\texplicit\n',
-			"globalThis.__keyWork[explicit ? 'scalar_json' : 'nested_implicit']++; outKeys.push(\n\t\t\t\texplicit\n",
 		],
 		[
+			'globalThis.__keyWork.tuple_json++; ',
 			"outKeys.push(JSON.stringify([path, explicit ? 'key' : 'index', explicit ? String(key) : index]));",
-			"globalThis.__keyWork.tuple_json++; outKeys.push(JSON.stringify([path, explicit ? 'key' : 'index', explicit ? String(key) : index]));",
 		],
 		[
+			'if(key !== undefined) globalThis.__keyWork.component_coercions++; ',
 			"const nextKey = key === undefined ? NO_KEY : '' + key;",
-			"if(key !== undefined) globalThis.__keyWork.component_coercions++; const nextKey = key === undefined ? NO_KEY : '' + key;",
 		],
 	];
-	for (const [before, after] of replacements) {
+	for (const [counter, ...shapes] of observers) {
+		const found = shapes.filter((shape) => text.includes(shape));
+		assert.equal(found.length, 1, 'review changed key observer: ' + shapes.join(' | '));
+		const [before] = found;
 		assert.equal(text.split(before).length, 2, 'review changed key observer: ' + before);
-		text = text.replace(before, after);
+		text = text.replace(before, counter + before);
 	}
 	return text;
 }
