@@ -338,16 +338,19 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 });
 
 describe('spread-host edge-case invariants', () => {
-	it('applies legacy length-2 raw-HTML host sources', () => {
+	it('applies and clears legacy length-2 raw-HTML host sources', () => {
 		const el = document.createElement('div');
-		setHostPropSources(
+		const first = setHostPropSources(
 			el,
-			[[false, { __html: '<i>legacy</i>' }] as never],
+			[[false, 'id', 'legacy'], [false, { __html: '<i>legacy</i>' }] as never],
 			undefined,
 			{} as never,
 			false,
 		);
 		expect(el.innerHTML).toBe('<i>legacy</i>');
+		// Removing the legacy length-2 source while other props stay unchanged must clear raw HTML.
+		setHostPropSources(el, [[false, 'id', 'legacy']], first, {} as never, false);
+		expect(el.innerHTML).toBe('');
 	});
 
 	it('ignores own non-enumerable children in hostSourceChildren', () => {

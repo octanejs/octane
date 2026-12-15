@@ -1816,7 +1816,11 @@ function tryResolveHostPropSourcesFast(
 	const html = el.namespaceURI === HTML_NS;
 	const custom = html && localName.indexOf('-') !== -1;
 	const canFormAction = localName === 'form' || localName === 'button' || localName === 'input';
-	let allSame = prev !== undefined && !hydrating && hiddenStyleWriter === null;
+	let allSame =
+		prev !== undefined &&
+		!hydrating &&
+		hiddenStyleWriter === null &&
+		(!DANGER_HTML_EVER_ACTIVE || (el as any)[DANGER_HTML_ACTIVE] !== true);
 	let keyCount = 0;
 	let hasDangerOrChild = false;
 
