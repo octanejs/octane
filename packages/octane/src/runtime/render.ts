@@ -480,6 +480,7 @@ export function beginHydratingRootRender(owner: RootRenderOwner): RootRenderFram
 	const frame = beginRootRender(owner);
 	owner.transaction!.rootRequest = true;
 	owner.transaction!.hydrating = true;
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.claim(owner.transaction!);
 	ROOT_DISCARD_STAMP = -1;
 	return frame;
 }

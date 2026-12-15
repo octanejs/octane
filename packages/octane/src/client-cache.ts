@@ -68,10 +68,14 @@ function transitionCache(batch: TransitionActionBatch): Cache {
 	return storage;
 }
 
+function renderBatch(transaction: RootRenderTransaction) {
+	return ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
+}
+
 function renderCache(transaction: RootRenderTransaction): Cache {
 	let storage = renders.get(transaction);
 	if (!storage) {
-		const batch = ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
+		const batch = renderBatch(transaction);
 		storage = batch ? transitionCache(batch) : (pending.get(transaction.owner) ?? new WeakMap());
 		renders.set(transaction, storage);
 	}
@@ -103,7 +107,10 @@ const driver = {
 	// Only the scheduled render can claim a preload. A detached Suspense
 	// retry on the same root may open and close its own transaction first.
 	claim(transaction: RootRenderTransaction) {
-		const storage = scheduled.get(transaction.owner) ?? preload;
+		// A resumed adoption already owns the suspended root's cache.
+		if (transaction.hydrating && pending.has(transaction.owner)) return;
+		const storage =
+			scheduled.get(transaction.owner) ?? (renderBatch(transaction) ? undefined : preload);
 		if (!storage) return;
 		scheduled.delete(transaction.owner);
 		if (!renders.has(transaction)) renders.set(transaction, storage);
@@ -189,6 +196,16 @@ function read(fn: Fn, args: unknown[]): unknown {
 		if (!entry && transaction) {
 			const queued = scheduled.get(transaction.owner);
 			if (queued) entry = find(queued, fn, args);
+			// A root can be rendering a transition before it records its first batch.
+			if (
+				!entry &&
+				preload &&
+				own &&
+				own !== preload &&
+				CURRENT_BLOCK?.currentRenderMode !== 'transition' &&
+				!renderBatch(transaction)
+			)
+				entry = find(preload, fn, args);
 		}
 		if (!entry) {
 			for (const storage of pending.values()) {

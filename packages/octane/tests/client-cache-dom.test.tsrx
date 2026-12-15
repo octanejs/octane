@@ -90,6 +90,40 @@ it('lets a pending cached promise be collected after unmount', async () => {
 	expect(typeof read).toBe('function');
 });
 
+it('uses an urgent preload for hydration and releases it on commit', () => {
+	const container = document.createElement('div');
+	container.innerHTML = renderToString(server.Value, { read: () => 'X1' }).html;
+	const original = container.querySelector('span');
+	const errors: unknown[] = [];
+	const read = counter();
+	expect(read()).toBe('X1');
+	const root = hydrateRoot(
+		container,
+		Value,
+		{ read },
+		{ onRecoverableError: (error) => errors.push(error) },
+	);
+	onTestFinished(() => root.unmount());
+	expect(container.textContent).toBe('X1');
+	expect(container.querySelector('span')).toBe(original);
+	expect(errors).toEqual([]);
+	expect(read()).toBe('X2');
+});
+
+it('isolates transition hydration from an urgent preload', () => {
+	const container = document.createElement('div');
+	container.innerHTML = renderToString(server.Value, { read: () => 'X2' }).html;
+	const original = container.querySelector('span');
+	const read = counter();
+	expect(read()).toBe('X1');
+	startTransition(() => {
+		const root = hydrateRoot(container, Value, { read });
+		onTestFinished(() => root.unmount());
+	});
+	expect(container.textContent).toBe('X2');
+	expect(container.querySelector('span')).toBe(original);
+});
+
 // DOM:164,238,297.
 for (const boundary of ['Suspense', 'Activity'] as const) {
 	for (const mismatch of boundary === 'Activity' ? [false, true] : [false]) {

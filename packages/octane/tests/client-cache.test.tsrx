@@ -269,6 +269,20 @@ it.each([false, true])(
 	},
 );
 
+it.each([false, true])(
+	'isolates a transition root render from a live urgent preload (mounted: %s)',
+	(mounted) => {
+		const read = versioned();
+		const view = createView();
+		if (mounted) flushSync(() => view.render(Value, { read: () => 'ready' }));
+		flushSync(() => {
+			expect(read('X')).toBe('X1');
+			startTransition(() => view.render(Value, { read }));
+		});
+		expect(view.text()).toBe('X2');
+	},
+);
+
 it('shares an urgent preload made after scheduling the render in the same event', () => {
 	const read = versioned();
 	const view = createView();
@@ -291,6 +305,57 @@ function RetryOrRead({ read, gate }: { read: Read; gate?: Promise<void> }) @{
 		</Suspense>
 	}
 }
+
+it('reuses a live urgent preload when Suspense retries without a root update', async () => {
+	const read = versioned();
+	const view = createView();
+	const gate = deferred<void>();
+	await act(() => view.render(RetryOrRead, { gate: gate.promise, read }));
+	expect(view.text()).toBe('Loading');
+	await act(async () => {
+		gate.resolve();
+		expect(read('X')).toBe('X1');
+		await Promise.resolve();
+	});
+	expect(view.text()).toBe('X1');
+	expect(read('X')).toBe('X2');
+});
+
+it.each(['X', 'Y'])(
+	'prefers a queued transition match when retrying X (queued: %s)',
+	async (key) => {
+		const read = versioned();
+		const retry = vi.fn(read);
+		const view = createView();
+		const gate = deferred<void>();
+		await act(() => view.render(RetryOrRead, { gate: gate.promise, read: retry }));
+		await act(async () => {
+			gate.resolve();
+			expect(read('X')).toBe('X1');
+			startTransition(() => {
+				expect(read(key)).toBe(key + '2');
+				view.render(RetryOrRead, { read: () => read(key) });
+			});
+			await Promise.resolve();
+		});
+		expect(retry).toHaveReturnedWith(key === 'X' ? 'X2' : 'X1');
+		expect(view.text()).toBe(key + '2');
+	},
+);
+
+it('prefers the suspended reader’s held result to a live urgent preload', async () => {
+	const gate = deferred<void>();
+	const read = versioned();
+	const view = createView();
+	await act(() => view.render(Held, { read, gate: gate.promise }));
+	expect(view.text()).toBe('Loading');
+	await act(async () => {
+		gate.resolve();
+		expect(read('X')).toBe('X2');
+		await Promise.resolve();
+	});
+	expect(view.text()).toBe('X1');
+});
 
 it.each([false, true])(
 	'keeps a queued root preload through an earlier Suspense retry (resolve first: %s)',
