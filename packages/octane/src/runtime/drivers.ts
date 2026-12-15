@@ -1280,6 +1280,10 @@ export function ensureActivityRefOwners(): WeakMap<Block, boolean> {
 export function retainActivityTracking(): void {
 	markActivitySlotsUsed();
 	if (liveActivityCount++ === 0) {
+		// A hidden Activity withholds its subtree's insertion effects from the
+		// queue it read before rendering that subtree. A capture installed later,
+		// by the subtree's first effect hook, would take those effects instead.
+		installCapture();
 		activityTrackingGeneration++;
 		activityPortalCreated = registerActivityPortal;
 		activityRefCreated = registerActivityRef;

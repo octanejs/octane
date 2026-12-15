@@ -1978,6 +1978,7 @@ describe('interruptible transitions', () => {
 	});
 
 	it('preserves a preempted held-transition hidden reveal when a descendant transition drains first', async () => {
+		useVirtualClock();
 		const previousTimeout = getTransitionFallbackTimeout();
 		setTransitionFallbackTimeout(15);
 		try {
@@ -2046,6 +2047,7 @@ describe('interruptible transitions', () => {
 					'div',
 					null,
 					h('span', { id: 'entangled-urgent' }, urgent),
+					h('span', { id: 'entangled-route' }, route.name),
 					h(Suspense, {
 						fallback: h('p', { id: 'main-pending' }, 'main-loading'),
 						children: h(MainContent, { name: route.name, p: route.p }),
@@ -2061,7 +2063,10 @@ describe('interruptible transitions', () => {
 			expect(container.querySelector('#main-content')).not.toBeNull();
 			expect(container.querySelector('#other-content')?.textContent).toBe('init');
 
-			// Entangle both boundaries in one transition; after fallback timeout both show @pending.
+			// Entangle both boundaries in one transition; after fallback timeout both show
+			// @pending and the transition commits around them. The timeout's swap queues that
+			// commit as a separate task, so wait for the committed route as well: a check that
+			// lands between the swap and that task would resolve main against the old route.
 			startTransition(() => {
 				setRoute({ name: 'v2', p: mainPromise });
 				setSibling('hold');
@@ -2069,6 +2074,7 @@ describe('interruptible transitions', () => {
 			await vi.waitFor(() => {
 				expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
 				expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
+				expect(container.querySelector('#entangled-route')?.textContent).toBe('v2');
 			});
 
 			// Resolve only mainPromise; preemption + descendant transition must NOT cause
@@ -2077,8 +2083,15 @@ describe('interruptible transitions', () => {
 			await vi.waitFor(() => {
 				expect(container.querySelector('#entangled-urgent')?.textContent).toBe('u1');
 			});
-			// Give the re-queued descendant + main reveal time to settle into STAGED_REVEALS.
-			await new Promise((r) => setTimeout(r, 40));
+			// The descendant transition drains inside the hidden primary, then the re-queued
+			// main reveal gets a few tasks to run and settle into STAGED_REVEALS.
+			await vi.waitFor(() => {
+				expect(container.querySelector('#desc-badge')?.textContent).toBe('1');
+			});
+			for (let i = 0; i < 10; i++) await nextTask();
+			// The 15 ms fallback timeout is a real host timer, so also wait past it: a
+			// regression that reveals main when that timer fires must fail here.
+			await new Promise((resolve) => setTimeout(resolve, 40));
 			expect(container.querySelector('#main-pending')?.textContent).toBe('main-loading');
 			expect(container.querySelector('#other-pending')?.textContent).toBe('other-loading');
 
