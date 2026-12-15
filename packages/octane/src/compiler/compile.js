@@ -26975,10 +26975,13 @@ function rewriteTsrxBlocks(
 			fakeBody.generator = n.generator;
 			if (n.returnType !== undefined) fakeBody.returnType = n.returnType;
 			// A direct child slot consumes the return value, just as ssrChild does.
-			const options =
-				directRenderChild && n === node && n.async !== true && hasOnlyLowerableNullishExits(n)
-					? { returnedOutput: true }
-					: null;
+			// Like a construct arm, the helper renders in a scope of its own, so a
+			// Strong literal such as a ref array keeps its identity there.
+			const options = {
+				returnedOutput:
+					directRenderChild && n === node && n.async !== true && hasOnlyLowerableNullishExits(n),
+				memoizeRenderLiterals: true,
+			};
 			inlinedSubs.push(
 				withNestedTemplateScope(fakeBody, ctx, () =>
 					compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
@@ -27532,11 +27535,15 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const previousWarm = ctx._pendingWarm;
 			// Like a component declaration (and the server path), a body that can
 			// return a value renders its template through the same return ABI.
+			// Otherwise it renders in a scope of its own and keeps Strong literals.
 			const returnedOutput = ctx.mode !== 'server' && hasOwnValueReturn(n);
 			const compile = () =>
 				ctx.mode === 'server'
 					? ssrCompileBody(n, ctx, name, null, [], 'opaque')
-					: compileFunctionBody(n, ctx, name, 'opaque', null, { returnedOutput });
+					: compileFunctionBody(n, ctx, name, 'opaque', null, {
+							returnedOutput,
+							memoizeRenderLiterals: true,
+						});
 			try {
 				// A missing fold marks a module-level callback, whose names only this
 				// function's closure can reach.
