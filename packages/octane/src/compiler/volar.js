@@ -40,6 +40,7 @@ import { mapArmExits } from './arm-exits.js';
 import { collectDescriptorChildrenBindings, soleRenderPropChild } from './descriptor-lowering.js';
 import { buildFatSegments, decodeSourceMappings } from './fat-segments.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
+import { PAGE_ONLY_GLOBALS } from './page-globals.js';
 import { isComponentTag } from './render-classification.js';
 import { analyzeStrongMode, withStrongDocs } from './strong-mode.js';
 import { analyzeNativeReadDiagnostics, nativeReadOptions } from './native-read-diagnostics.js';
@@ -369,8 +370,8 @@ function projectModuleBoundaries(ast, filename) {
 	return ast;
 }
 
-/** @param {'server' | 'worker' | 'sharedWorker'} kind */
-function projectModuleBoundary(ast, filename, kind) {
+// The file's `module <kind> { … }` block, if it has one with a body.
+function moduleBlock(ast, kind) {
 	const declaration = ast.body.find(
 		(node) =>
 			node.type === 'TSModuleDeclaration' &&
@@ -378,7 +379,13 @@ function projectModuleBoundary(ast, filename, kind) {
 			!node.declare &&
 			(node.id?.name ?? node.id?.value) === kind,
 	);
-	if (!Array.isArray(declaration?.body?.body)) return ast;
+	return Array.isArray(declaration?.body?.body) ? declaration : undefined;
+}
+
+/** @param {'server' | 'worker' | 'sharedWorker'} kind */
+function projectModuleBoundary(ast, filename, kind) {
+	const declaration = moduleBlock(ast, kind);
+	if (declaration === undefined) return ast;
 	const statements = declaration.body.body;
 	const functions = collectServerFunctionNodes(statements);
 	const imports = callContextTypeImports(statements, kind);
@@ -419,18 +426,7 @@ function projectModuleBoundary(ast, filename, kind) {
 	let helper = null;
 	if (callerExports.size > 0) {
 		const names = new Set();
-		const collectNames = (node) => {
-			if (!node || typeof node !== 'object') return;
-			if (Array.isArray(node)) {
-				for (const child of node) collectNames(child);
-				return;
-			}
-			if (node.type === 'Identifier') names.add(node.name);
-			for (const key in node) {
-				if (key !== 'metadata' && key !== 'loc' && key !== 'parent') collectNames(node[key]);
-			}
-		};
-		collectNames(ast);
+		collectIdentifiers(ast, names);
 		helper = `__octane_${BOUNDARY_CALLERS[kind].typeName}`;
 		while (names.has(helper)) helper += '_';
 	}
@@ -502,6 +498,140 @@ function projectModuleBoundary(ast, filename, kind) {
 		body.unshift(b.imports([[typeName, helper]], source, [], 'type'));
 	}
 	return { ...ast, body };
+}
+
+// The globals a worker block's scope types apart from the page's: those of
+// `WorkerGlobal` in `octane/worker` that the DOM lib lacks or types for the
+// page, and its constructors, which are types too (WORKER_TYPES).
+const WORKER_GLOBALS = new Set([
+	'self',
+	'name',
+	'location',
+	'navigator',
+	'fonts',
+	'close',
+	'onconnect',
+	'postMessage',
+	'onmessage',
+	'onmessageerror',
+	'onerror',
+	'onlanguagechange',
+	'onoffline',
+	'ononline',
+	'onrejectionhandled',
+	'onunhandledrejection',
+	'addEventListener',
+	'removeEventListener',
+	'importScripts',
+	'requestAnimationFrame',
+	'cancelAnimationFrame',
+	'WorkerGlobalScope',
+	'DedicatedWorkerGlobalScope',
+	'SharedWorkerGlobalScope',
+]);
+const WORKER_TYPES = {
+	worker: new Set(['WorkerGlobalScope', 'DedicatedWorkerGlobalScope']),
+	sharedWorker: new Set(['WorkerGlobalScope', 'SharedWorkerGlobalScope']),
+};
+
+/**
+ * Types a `module worker` or `module sharedWorker` block's body against its
+ * worker's global scope rather than the page's DOM lib. One program cannot
+ * load lib.webworker beside lib.dom, so the block's namespace shadows each
+ * global it reads whose type differs: `self` is the block's scope, and a page
+ * global such as `document` gets a type that every use rejects. A name the
+ * block binds at its top level is its own and stays as authored.
+ */
+function projectWorkerScopes(ast) {
+	let helper = null;
+	for (const kind of ['worker', 'sharedWorker']) {
+		const declaration = moduleBlock(ast, kind);
+		if (declaration === undefined) continue;
+		// Names the block declares, and those it imports as values or as types.
+		const bound = new Set();
+		const boundTypes = new Set();
+		for (const statement of declaration.body.body) {
+			const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+			if (node?.type === 'ImportDeclaration') {
+				for (const specifier of node.specifiers) {
+					const typeOnly = node.importKind === 'type' || specifier.importKind === 'type';
+					(typeOnly ? boundTypes : bound).add(specifier.local.name);
+				}
+			} else if (node?.type === 'VariableDeclaration') {
+				for (const item of node.declarations) collectIdentifiers(item.id, bound);
+			} else if (node?.id?.type === 'Identifier') {
+				bound.add(node.id.name);
+			}
+		}
+		const read = new Set();
+		const typed = new Set();
+		collectIdentifiers(declaration.body.body, read, typed);
+		const shadows = [];
+		const global = (name) =>
+			b.ts_type_reference(
+				b.id(helper),
+				b.ts_type_parameter_instantiation([
+					b.ts_literal_type(b.literal(kind)),
+					b.ts_literal_type(b.literal(name)),
+				]),
+			);
+		for (const name of read) {
+			if (bound.has(name) || !(WORKER_GLOBALS.has(name) || PAGE_ONLY_GLOBALS.has(name))) continue;
+			if (helper === null) {
+				const names = new Set();
+				collectIdentifiers(ast, names);
+				helper = '__octane_WorkerGlobal';
+				while (names.has(helper)) helper += '_';
+			}
+			// `var`, as lib.webworker declares globals, so `onmessage = …` assigns.
+			shadows.push({
+				...b.declaration('var', [
+					b.declarator({ ...b.id(name), typeAnnotation: b.ts_type_annotation(global(name)) }),
+				]),
+				declare: true,
+			});
+			// A constructor named as a type is its instances' type.
+			if (typed.has(name) && !boundTypes.has(name) && WORKER_TYPES[kind].has(name)) {
+				shadows.push(
+					b.ts_type_alias(
+						b.id(name),
+						b.ts_type_reference(
+							b.id('InstanceType'),
+							b.ts_type_parameter_instantiation([global(name)]),
+						),
+					),
+				);
+			}
+		}
+		if (shadows.length === 0) continue;
+		const block = {
+			...declaration,
+			body: { ...declaration.body, body: [...shadows, ...declaration.body.body] },
+		};
+		ast = { ...ast, body: ast.body.map((node) => (node === declaration ? block : node)) };
+	}
+	if (helper === null) return ast;
+	return {
+		...ast,
+		body: [b.imports([['WorkerGlobal', helper]], 'octane/worker', [], 'type'), ...ast.body],
+	};
+}
+
+// Adds every identifier name under `node` to `names`, and to `types` each one a
+// type reference names.
+function collectIdentifiers(node, names, types) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) collectIdentifiers(child, names, types);
+		return;
+	}
+	if (node.type === 'Identifier') names.add(node.name);
+	if (types && node.type === 'TSTypeReference' && node.typeName?.type === 'Identifier')
+		types.add(node.typeName.name);
+	for (const key in node) {
+		if (key !== 'metadata' && key !== 'loc' && key !== 'parent')
+			collectIdentifiers(node[key], names, types);
+	}
 }
 
 // What the shared transform reports for a return in a directive arm: an `@for`,
@@ -853,14 +983,16 @@ export function compileToVolarMappings(source, filename, options) {
 	// original parse, and replacement nodes keep authored locations so
 	// mappings/hover still work.
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
-	const projected = projectModuleBoundaries(
-		renderer.target === 'dom'
-			? projectComponentChildren(
-					projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
-					comments,
-				)
-			: transformAst,
-		filename,
+	const projected = projectWorkerScopes(
+		projectModuleBoundaries(
+			renderer.target === 'dom'
+				? projectComponentChildren(
+						projectNativeDomReads(transformAst, options?.knownAttributeSpreads),
+						comments,
+					)
+				: transformAst,
+			filename,
+		),
 	);
 	const typePragmaModule = jsxImportSourcePragmaModule(
 		(typePragma ?? rendererPragma ?? authoredPragma)?.value ?? '',
@@ -1122,11 +1254,13 @@ export function compileTypesInspection(source, filename, options) {
 		renderer.target === 'valdi' ? dynamicJsxTypes.ast : projectArmExits(dynamicJsxTypes.ast);
 	const transform = selectOctaneTransform(dynamicJsxTypes?.componentAlias);
 	const transformed = transform(
-		projectModuleBoundaries(
-			renderer.target === 'dom'
-				? projectComponentChildren(projectNativeDomReads(transformAst), comments)
-				: projectValdiRuntimeImports(transformAst, renderer, true),
-			filename,
+		projectWorkerScopes(
+			projectModuleBoundaries(
+				renderer.target === 'dom'
+					? projectComponentChildren(projectNativeDomReads(transformAst), comments)
+					: projectValdiRuntimeImports(transformAst, renderer, true),
+				filename,
+			),
 		),
 		source,
 		filename,

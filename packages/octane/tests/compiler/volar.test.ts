@@ -51,6 +51,38 @@ function writeOctaneJsxRuntimeStub(root: string, intrinsics: string): void {
 }
 
 /**
+ * Typecheck the virtual TSX of `authored`, a file with module blocks, in `root`
+ * under the DOM lib, and return its TypeScript diagnostics.
+ */
+function workerBlockDiagnostics(root: string, authored: string) {
+	const result = compileToVolarMappings(authored, '/src/Blocks.tsrx');
+	expect(result.errors).toEqual([]);
+	const file = join(root, 'Blocks.tsx');
+	writeFileSync(file, result.code);
+	const program = ts.createProgram({
+		rootNames: [file],
+		options: {
+			allowImportingTsExtensions: true,
+			lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
+			module: ts.ModuleKind.ESNext,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			noEmit: true,
+			noUnusedLocals: true,
+			skipLibCheck: true,
+			strict: true,
+			target: ts.ScriptTarget.ESNext,
+			paths: {
+				'octane/worker': [fileURLToPath(new URL('../../src/worker.ts', import.meta.url))],
+			},
+		},
+	});
+	return ts.getPreEmitDiagnostics(program).map((diagnostic) => ({
+		code: diagnostic.code,
+		message: ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
+	}));
+}
+
+/**
  * Type-check virtual TSX files, keyed by name, against this package's own
  * `octane` types, and return each file's TypeScript diagnostic codes.
  */
@@ -2741,33 +2773,7 @@ export const reported: Promise<number> = resize(2, { onProgress: () => {} });
 		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-module-'));
 		try {
 			writeFileSync(join(root, 'math.ts'), 'export const scale = (value: number) => value * 2;\n');
-			const check = (authored: string) => {
-				const result = compileToVolarMappings(authored, '/src/Calls.tsrx');
-				expect(result.errors).toEqual([]);
-				const file = join(root, 'Calls.tsx');
-				writeFileSync(file, result.code);
-				const program = ts.createProgram({
-					rootNames: [file],
-					options: {
-						allowImportingTsExtensions: true,
-						lib: ['lib.esnext.d.ts', 'lib.dom.d.ts'],
-						module: ts.ModuleKind.ESNext,
-						moduleResolution: ts.ModuleResolutionKind.Bundler,
-						noEmit: true,
-						noUnusedLocals: true,
-						skipLibCheck: true,
-						strict: true,
-						target: ts.ScriptTarget.ESNext,
-						paths: {
-							'octane/worker': [fileURLToPath(new URL('../../src/worker.ts', import.meta.url))],
-						},
-					},
-				});
-				return ts.getPreEmitDiagnostics(program).map((diagnostic) => ({
-					code: diagnostic.code,
-					message: ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
-				}));
-			};
+			const check = (authored: string) => workerBlockDiagnostics(root, authored);
 			expect(check(source)).toEqual([]);
 			// A worker function's result reaches the page only as a promise.
 			expect(check(source + 'export const now: number = total([1]);\n')).toEqual([
@@ -2783,6 +2789,62 @@ export const reported: Promise<number> = resize(2, { onProgress: () => {} });
 			// A function without a context takes exactly its own parameters.
 			expect(check(source + 'total([1], {});\n')).toEqual([
 				expect.objectContaining({ code: 2554 }),
+			]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("types `module sharedWorker` and `module worker` bodies against their worker's scope, and the page against the DOM", () => {
+		const source = `module sharedWorker {
+	import { document } from './dom.ts';
+	const name = 1;
+	export function connect() {
+		const scope: SharedWorkerGlobalScope = self;
+		if (self instanceof SharedWorkerGlobalScope) scope.onconnect = (event) => event.ports[0];
+		// shared
+		return [document.title, self.name, name.toFixed(), self.Math.PI, location.pathname];
+	}
+}
+module worker {
+	export function report() {
+		self.postMessage('ready');
+		onmessage = (event) => event.data;
+		// dedicated
+		return [name, navigator.hardwareConcurrency];
+	}
+}
+export const page: [string, Window, string] = [document.title, self, location.href];
+postMessage('ready', '*');
+`;
+		const root = mkdtempSync(join(tmpdir(), 'octane-volar-worker-scope-'));
+		try {
+			writeFileSync(join(root, 'dom.ts'), "export const document = { title: 'worker' };\n");
+			const check = (shared: string, dedicated = '') =>
+				workerBlockDiagnostics(
+					root,
+					source.replace('// shared', shared).replace('// dedicated', dedicated),
+				);
+			// The block's own `document` import and `name` keep their types.
+			expect(check('')).toEqual([]);
+			// A shared worker has no `postMessage`, on its scope or as a global.
+			expect(check("self.postMessage('ready');")).toEqual([
+				expect.objectContaining({ code: 2339 }),
+			]);
+			expect(check("postMessage('ready');")).toEqual([
+				expect.objectContaining({
+					code: 2349,
+					message: expect.stringContaining('NotAWorkerGlobal<"postMessage">'),
+				}),
+			]);
+			// Neither kind of worker has the page's other globals.
+			expect(check('window.focus();', 'document.title;')).toEqual([
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"window"') }),
+				expect.objectContaining({ code: 2339, message: expect.stringContaining('"document"') }),
+			]);
+			// Only a shared worker hears connections.
+			expect(check('', 'self.onconnect = null;')).toEqual([
+				expect.objectContaining({ code: 2339 }),
 			]);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
