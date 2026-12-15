@@ -307,7 +307,13 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			if (FUNCTIONS.has(node.type)) {
 				let held = node;
 				let holder = parent;
-				while (holder && TRANSPARENT.has(holder.type)) {
+				// Through a cast, or either branch of a choice between functions.
+				while (
+					holder &&
+					(TRANSPARENT.has(holder.type) ||
+						holder.type === 'LogicalExpression' ||
+						(holder.type === 'ConditionalExpression' && holder.test !== held))
+				) {
 					held = holder;
 					holder = parents.get(holder);
 				}
@@ -354,24 +360,40 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				if (node.type === 'AssignmentExpression') return settledObject(unwrap(node.right));
 				if (node.init != null) return settledObject(unwrap(node.init));
 				const head = parents.get(parents.get(node));
-				if (head?.type !== 'ForOfStatement') return true;
-				const items = unwrap(head.right);
+				return head?.type !== 'ForOfStatement' || settledItems(head.right);
+			};
+			const settledItems = (right) => {
+				const items = unwrap(right);
 				return (
 					items.type === 'ArrayExpression' &&
 					items.elements.every((item) => item !== null && unwrap(item).type === 'ObjectExpression')
+				);
+			};
+			// Whether `object` is a global object, named so or held in a name
+			// declared with one and never reassigned.
+			const globalObject = (object, depth = 0) => {
+				if (object?.type !== 'Identifier' || depth > 8) return false;
+				const binding = bindingOf(object);
+				if (binding === null) return GLOBAL_OBJECTS.has(object.name);
+				const info = binding ? declarations.get(binding) : undefined;
+				return (
+					info?.kind === 'var' &&
+					info.path === undefined &&
+					!binding.reassigned &&
+					globalObject(info.init, depth + 1)
 				);
 			};
 			if (node.type === 'MemberExpression') {
 				const property = propertyName(node);
 				const object = unwrap(node.object);
 				if (property === 'current' && !stored && !settledObject(object)) return node;
-				if (
-					ENVIRONMENT.has(property) &&
-					object.type === 'Identifier' &&
-					GLOBAL_OBJECTS.has(object.name) &&
-					bindingOf(object) === null
-				)
-					return node;
+				if (ENVIRONMENT.has(property) && globalObject(object)) return node;
+			} else if (
+				node.type === 'ForOfStatement' &&
+				node.left.type !== 'VariableDeclaration' &&
+				destructuresCurrent(node.left, () => settledItems(node.right))
+			) {
+				return node.left;
 			} else if (
 				(node.type === 'VariableDeclarator' || node.type === 'AssignmentExpression') &&
 				destructuresCurrent(node.type === 'VariableDeclarator' ? node.id : node.left, () =>
