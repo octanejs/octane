@@ -175,6 +175,7 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	COMMIT_ERROR_REPORTED,
+	STORE_HYDRATION_USED as STORE_USED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
 	CONTEXT_USED,
@@ -885,6 +886,8 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	const root = rootTransitionBatch(batch);
 	if (root !== batch) root.waiting--;
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
+	if (STORE_USED && ROOT_SUSPENSE && root !== batch && batch.storeWrite && !root.waiting)
+		TRANSITION_SUSPENSE_DRIVER?.wake(root);
 }
 /**
  * True only while useDeferredValue's spawned swap dispatches its re-render
@@ -1152,17 +1155,32 @@ export function retryTransitionHolder(holder: TrySlot | RootRenderOwner): boolea
  * it again in the transition task, after the update commits on its own. A
  * boundary keeps isPending until it commits that work.
  */
-export function wakeHeldTransitions(block: Block): void {
-	const owner = block.idState.renderOwner;
-	for (const holder of TRANSITION_HOLDERS!.keys()) {
-		if (
-			(holder as TrySlot).__kind === 'trySlotSlot'
-				? (holder as TrySlot).parentBlock.idState.renderOwner === owner
-				: holder === owner
-		)
-			(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+export function wakeHeldTransitions(source: Block | TransitionActionBatch): void {
+	if (!TRANSITION_HOLDERS) return;
+	for (const [holder, hold] of TRANSITION_HOLDERS) {
+		if ('idState' in source) {
+			const owner =
+				(holder as TrySlot).__kind === 'trySlotSlot'
+					? (holder as TrySlot).parentBlock.idState.renderOwner
+					: holder;
+			if (owner !== source.idState.renderOwner) continue;
+		} else if (STORE_USED) {
+			// A replacement can make an old store wakeable obsolete. The
+			// holder may predate a later write linking two suspended batches.
+			if (!hold.suspends || !holdsBatch(hold, source)) continue;
+			if (syncFlush) {
+				retryTransitionHolder(holder as TrySlot | RootRenderOwner);
+				continue;
+			}
+		}
+		(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 	}
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
+}
+
+function holdsBatch(hold: TransitionHold, root: TransitionActionBatch): boolean {
+	for (const batch of hold.batches) if (rootTransitionBatch(batch) === root) return true;
+	return false;
 }
 
 /** The transition task renders the work held back while urgent work committed. */
@@ -5961,7 +5979,11 @@ function failSyncTransition(
 	reportTransitionError(err, hook);
 }
 
-export function runTransition(fn: () => void | Promise<unknown>, hook?: TransitionHookSlot): void {
+export function runTransition(
+	fn: () => void | Promise<unknown>,
+	hook?: TransitionHookSlot,
+	store?: boolean,
+): void {
 	// Install the optional off-screen swap graph before any listener or user
 	// update can observe transition priority.
 	ensureTransitionDrivers();
@@ -5972,6 +5994,7 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	const pendingActionBatch = IN_FLIGHT_TRANSITION_ACTION_BATCH;
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
+	if (STORE_USED && store) actionBatch.storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);

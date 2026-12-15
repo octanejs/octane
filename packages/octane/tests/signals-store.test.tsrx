@@ -333,32 +333,44 @@ it('follows the selected store and observes its later updates', async () => {
 	expect(view.container.textContent).toBe('1');
 });
 
-// Per ReactUseStore-test.js:1488,1791.
-it('holds a companion write until the newest overlapping transition can reveal', async () => {
-	const store = createStore(Promise.resolve('A'));
-	const companion = createStore(0);
-	const second = deferred<string>();
-	const third = deferred<string>();
-	const inbox = mount(Inbox, { store });
-	onTestFinished(inbox.unmount);
-	const badge = mount(Reader, { store: companion });
-	onTestFinished(badge.unmount);
-	const pair = () => [inbox.container.textContent, badge.container.textContent];
-	await act(() => {});
-	expect(pair()).toEqual(['A', '0']);
-	await act(() =>
-		startTransition(() => {
-			store.update(second.promise);
-			companion.update(1);
-		}),
-	);
-	expect(pair()).toEqual(['A', '0']);
-	await act(() => store.update(third.promise));
-	await act(() => second.resolve('B'));
-	expect(pair()).toEqual(['A', '0']);
-	await act(() => third.resolve('C'));
-	expect(pair()).toEqual(['C', '1']);
-});
+// Per ReactUseStore-test.js:1488,1791 and octanejs/octane#3572.
+it.each(['B', 'C'])(
+	'reveals the newest mail with its badge when %s resolves first',
+	async (first) => {
+		const store = createStore(Promise.resolve('A'));
+		const companion = createStore(0);
+		const second = deferred<string>();
+		const third = deferred<string>();
+		const inbox = mount(Inbox, { store });
+		onTestFinished(inbox.unmount);
+		const badge = mount(Reader, { store: companion });
+		onTestFinished(badge.unmount);
+		onTestFinished(() => second.resolve('B'));
+		onTestFinished(() => third.resolve('C'));
+		const pair = () => [inbox.container.textContent, badge.container.textContent];
+		await act(() => {});
+		expect(pair()).toEqual(['A', '0']);
+		await act(() =>
+			startTransition(() => {
+				store.update(second.promise);
+				companion.update(1);
+			}),
+		);
+		expect(pair()).toEqual(['A', '0']);
+		await act(() => store.update(third.promise));
+		expect(pair()).toEqual(['A', '0']);
+		if (first === 'B') {
+			await act(() => second.resolve('B'));
+			expect(pair()).toEqual(['A', '0']);
+		}
+		await act(() => third.resolve('C'));
+		expect(pair()).toEqual(['C', '1']);
+		if (first === 'C') {
+			await act(() => second.resolve('B'));
+			expect(pair()).toEqual(['C', '1']);
+		}
+	},
+);
 
 // OCTANE DIVERGENCE: unlike react/react#38728, a store can have readers in multiple roots.
 it('keeps the surviving reader live after the other root unmounts', async () => {

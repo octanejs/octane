@@ -496,6 +496,10 @@ export interface QueuedCell {
 }
 
 export interface TransitionActionBatch {
+	/** Only standalone store writes share the drain's unread companions. */
+	storeWrite: 'implicit' | 'explicit' | undefined;
+	// Suspended peers and their still-unclaimed writes (deferUnreadStores).
+	storePeers?: Map<TransitionActionBatch, Set<TransitionActionBatch>>;
 	/** Blocks whose hook cells queued this batch's updates; they render when it is ready. */
 	blocks: Block[];
 	pendingActions: number;
