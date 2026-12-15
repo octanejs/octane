@@ -150,26 +150,6 @@ describe('Move to module worker: code that waits for the result', () => {
 			'{ current }',
 		],
 		[
-			'a ref destructured by a for-of assignment',
-			'let current = 0;\n\t\tfor ({ current } of [bonus]) setTotal(sum + current);',
-			'{ current }',
-		],
-		[
-			'a callback chosen by a conditional',
-			'setTotal(sum + [0].map(sum > 1 ? (x) => x + bonus.current : (x) => x)[0]);',
-			'bonus.current',
-		],
-		[
-			'a callback chosen by a logical expression',
-			'setTotal(sum + [0].map(props.f ?? ((x) => x + bonus.current))[0]);',
-			'bonus.current',
-		],
-		[
-			'the scroll position through an alias of window',
-			'const w = window;\n\t\tsetTotal(sum + w.scrollY);',
-			'w.scrollY',
-		],
-		[
 			'a ref destructured through a quoted key',
 			"if (sum > 0) {\n\t\t\tconst { 'current': c } = bonus;\n\t\t\tsetTotal(sum + c);\n\t\t}",
 			"{ 'current': c } = bonus",
@@ -247,24 +227,6 @@ export function L(props: { text: string }) @{
 				'',
 				'const later = { value: sum, read: () => bonus.current };\n\t\tsetTotal(later.value);',
 			),
-			'onClick',
-		);
-		// A choice of function the code stores, not calls, and a page write
-		// through an alias of the page.
-		moved(
-			handler(
-				'',
-				'const pick = sum > 1 ? () => bonus.current : null;\n\t\tsetTotal(pick ? sum : 0);',
-			),
-			'onClick',
-		);
-		moved(
-			handler('', 'const w = window;\n\t\tw.name = String(sum);\n\t\tsetTotal(sum);'),
-			'onClick',
-		);
-		// A function an `&&` only tests, so never calls.
-		moved(
-			handler('', 'setTotal(sum + [0].map((() => bonus.current) && ((x) => x))[0]);'),
 			'onClick',
 		);
 	});

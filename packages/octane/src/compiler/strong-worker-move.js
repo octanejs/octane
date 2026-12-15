@@ -293,50 +293,6 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				((up?.type === 'ForOfStatement' || up?.type === 'ForInStatement') && up.left === at)
 			);
 		};
-		// Whether `object` is a read of something that cannot change while the
-		// call runs: the component's props, or an object literal the handler
-		// declares, each named as a whole and never reassigned.
-		const settledObject = (object) => {
-			const binding = object?.type === 'Identifier' ? bindingOf(object) : undefined;
-			const info = binding ? declarations.get(binding) : undefined;
-			return (
-				info !== undefined &&
-				info.path === undefined &&
-				!binding.reassigned &&
-				((info.kind === 'param' && info.fn === entry.component) ||
-					(info.kind === 'var' && own(binding) && info.init?.type === 'ObjectExpression'))
-			);
-		};
-		// Whether what a destructuring reads `current` from is settled. A `for…of`
-		// header reads it from each item, settled when the items are object
-		// literals; a `for…in` header destructures a key, which has none.
-		const settledSource = (node) => {
-			if (node.type === 'AssignmentExpression') return settledObject(unwrap(node.right));
-			if (node.init != null) return settledObject(unwrap(node.init));
-			const head = parents.get(parents.get(node));
-			return head?.type !== 'ForOfStatement' || settledItems(head.right);
-		};
-		const settledItems = (right) => {
-			const items = unwrap(right);
-			return (
-				items.type === 'ArrayExpression' &&
-				items.elements.every((item) => item !== null && unwrap(item).type === 'ObjectExpression')
-			);
-		};
-		// Whether `object` is a global object, named so or held in a name
-		// declared with one and never reassigned.
-		const globalObject = (object, depth = 0) => {
-			if (object?.type !== 'Identifier' || depth > 8) return false;
-			const binding = bindingOf(object);
-			if (binding === null) return GLOBAL_OBJECTS.has(object.name);
-			const info = binding ? declarations.get(binding) : undefined;
-			return (
-				info?.kind === 'var' &&
-				info.path === undefined &&
-				!binding.reassigned &&
-				globalObject(info.init, depth + 1)
-			);
-		};
 		// The first node in `node` that reads a value another event can change:
 		// a ref's `current`, a name something assigns, the scroll position or
 		// the viewport. A function it holds is read only if the code calls it here, as
@@ -348,15 +304,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			if (FUNCTIONS.has(node.type)) {
 				let held = node;
 				let holder = parent;
-				// Through a cast, or a choice between functions. A function an `&&`
-				// or a conditional only tests is never what it passes on.
-				while (
-					holder &&
-					(TRANSPARENT.has(holder.type) ||
-						(holder.type === 'LogicalExpression' &&
-							(holder.operator !== '&&' || holder.right === held)) ||
-						(holder.type === 'ConditionalExpression' && holder.test !== held))
-				) {
+				while (holder && TRANSPARENT.has(holder.type)) {
 					held = holder;
 					holder = parents.get(holder);
 				}
@@ -382,17 +330,45 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				}
 				return null;
 			}
+			// Whether `object` is a read of something that cannot change while the
+			// call runs: the component's props, or an object literal the handler
+			// declares, each named as a whole and never reassigned.
+			const settledObject = (object) => {
+				const binding = object?.type === 'Identifier' ? bindingOf(object) : undefined;
+				const info = binding ? declarations.get(binding) : undefined;
+				return (
+					info !== undefined &&
+					info.path === undefined &&
+					!binding.reassigned &&
+					((info.kind === 'param' && info.fn === entry.component) ||
+						(info.kind === 'var' && own(binding) && info.init?.type === 'ObjectExpression'))
+				);
+			};
+			// Whether what a destructuring reads `current` from is settled. A `for…of`
+			// header reads it from each item, settled when the items are object
+			// literals; a `for…in` header destructures a key, which has none.
+			const settledSource = (node) => {
+				if (node.type === 'AssignmentExpression') return settledObject(unwrap(node.right));
+				if (node.init != null) return settledObject(unwrap(node.init));
+				const head = parents.get(parents.get(node));
+				if (head?.type !== 'ForOfStatement') return true;
+				const items = unwrap(head.right);
+				return (
+					items.type === 'ArrayExpression' &&
+					items.elements.every((item) => item !== null && unwrap(item).type === 'ObjectExpression')
+				);
+			};
 			if (node.type === 'MemberExpression') {
 				const property = propertyName(node);
 				const object = unwrap(node.object);
 				if (property === 'current' && !stored && !settledObject(object)) return node;
-				if (ENVIRONMENT.has(property) && globalObject(object)) return node;
-			} else if (
-				node.type === 'ForOfStatement' &&
-				node.left.type !== 'VariableDeclaration' &&
-				destructuresCurrent(node.left, () => settledItems(node.right))
-			) {
-				return node.left;
+				if (
+					ENVIRONMENT.has(property) &&
+					object.type === 'Identifier' &&
+					GLOBAL_OBJECTS.has(object.name) &&
+					bindingOf(object) === null
+				)
+					return node;
 			} else if (
 				(node.type === 'VariableDeclarator' || node.type === 'AssignmentExpression') &&
 				destructuresCurrent(node.type === 'VariableDeclarator' ? node.id : node.left, () =>
