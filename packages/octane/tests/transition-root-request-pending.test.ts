@@ -584,6 +584,109 @@ it('shows the cue of a second transition whose request supersedes a held one', a
 });
 
 describe.each([
+	['both in a Suspense boundary', true, true],
+	['both at the root', false, false],
+	['A in a boundary and B at the root', true, false],
+	['A at the root and B in a boundary', false, true],
+])('a transition that root.renders two roots that suspend %s', (_, boundaryA, boundaryB) => {
+	// Each root shows its label, its own useTransition indicator and its data,
+	// suspending in a boundary or, without one, at the root. The transition starts
+	// from root B's hook, so B's indicator shows whether the transition is still
+	// pending while root A's request is superseded.
+	function setupRoots() {
+		const starts: Record<string, (fn: () => void) => void> = {};
+		function App({ label, promise }: Props) {
+			const [isPending, start] = useTransition();
+			starts[label[0]] = start;
+			const content = promise ? h(Lazy, { promise }) : 'none';
+			return h(
+				'div',
+				null,
+				`${label} `,
+				isPending ? '*' : '-',
+				(label[0] === 'A' ? boundaryA : boundaryB)
+					? h(Suspense, { fallback: 'fallback' }, content)
+					: content,
+			);
+		}
+		const a = mount(App, { label: 'A1', promise: null });
+		const b = mount(App, { label: 'B1', promise: null });
+		const dataA = deferred();
+		const dataB = deferred();
+		const render = (handle: typeof a, label: string, promise: Promise<string> | null) =>
+			handle.root.render(App, { label, promise });
+		const text = () => `${a.container.textContent} | ${b.container.textContent}`;
+		const start = async () => {
+			await act(async () =>
+				starts.B(() => {
+					render(a, 'A2', dataA.promise);
+					render(b, 'B2', dataB.promise);
+				}),
+			);
+			expect(text()).toBe('A1 -none | B1 *none');
+		};
+		return { a, b, starts, dataA, dataB, render, text, start };
+	}
+
+	it('keeps the other root held and pending when an urgent root.render supersedes one', async () => {
+		const t = setupRoots();
+		await t.start();
+		await act(async () => t.render(t.a, 'A3', null));
+		await act(async () => {});
+		expect(t.text()).toBe('A3 -none | B1 *none');
+
+		await act(async () => t.dataB.resolve('ready'));
+		await act(async () => {});
+		expect(t.text()).toBe('A3 -none | B2 -ready');
+	});
+
+	it('keeps the other root held and pending when a later transition supersedes one', async () => {
+		// OCTANE DIVERGENCE: the later transition entangles with the held one, so
+		// root A's indicator stays pending with it. React keeps each root's lanes
+		// apart and shows `A3 -none` here.
+		const t = setupRoots();
+		await t.start();
+		await act(async () => t.starts.A(() => t.render(t.a, 'A3', null)));
+		expect(t.text()).toBe('A3 *none | B1 *none');
+
+		await act(async () => t.dataB.resolve('ready'));
+		await act(async () => {});
+		expect(t.text()).toBe('A3 -none | B2 -ready');
+	});
+
+	it('keeps the other root held and pending when one root unmounts', async () => {
+		const t = setupRoots();
+		await t.start();
+		forget(t.a.root);
+		await act(async () => t.a.root.unmount());
+		await act(async () => {});
+		expect(t.text()).toBe(' | B1 *none');
+
+		await act(async () => t.dataB.resolve('ready'));
+		await act(async () => {});
+		expect(t.text()).toBe(' | B2 -ready');
+	});
+
+	it.each([
+		['A', 'B'],
+		['B', 'A'],
+	])('commits each root when its data resolves, %s first', async (firstRoot) => {
+		// OCTANE DIVERGENCE: isPending stays raised until the whole transition
+		// commits. React lets root B's indicator fall once B commits.
+		const t = setupRoots();
+		await t.start();
+		const [first, second] = firstRoot === 'A' ? [t.dataA, t.dataB] : [t.dataB, t.dataA];
+		await act(async () => first.resolve('ready'));
+		await act(async () => {});
+		expect(t.text()).toBe(firstRoot === 'A' ? 'A2 -ready | B1 *none' : 'A1 -none | B2 *ready');
+
+		await act(async () => second.resolve('ready'));
+		await act(async () => {});
+		expect(t.text()).toBe('A2 -ready | B2 -ready');
+	});
+});
+
+describe.each([
 	['in a Suspense boundary', true],
 	['at the root', false],
 ])('a transition that renders two roots, each held %s', (_, boundary) => {

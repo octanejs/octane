@@ -410,8 +410,28 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	const captured = new Map();
 	const eventEdits = [];
 	if (event !== null) {
-		// Code after an await the handler already had runs late already.
-		const late = fn.async && block ? (fn.body.body.find(awaits)?.start ?? Infinity) : Infinity;
+		// The browser is done with the event once the handler first suspends,
+		// so later uses stay where they are. A statement that suspends only at
+		// its end, `await f(…)` or `const x = await f(…)`, reads all it passes
+		// first; any other, such as an `if` that awaits or an `await` inside
+		// what is awaited, keeps all of its uses.
+		const suspends = block ? fn.body.body.find(awaits) : undefined;
+		const only =
+			suspends?.type === 'VariableDeclaration' && suspends.declarations.length === 1
+				? suspends.declarations[0]
+				: null;
+		const awaited =
+			suspends?.type === 'ExpressionStatement'
+				? unwrap(suspends.expression)
+				: only?.id.type === 'Identifier' && only.init
+					? unwrap(only.init)
+					: null;
+		const late =
+			suspends === undefined
+				? Infinity
+				: awaited?.type === 'AwaitExpression' && !awaits(awaited.argument)
+					? suspends.end
+					: suspends.start;
 		const atTop = block && fn.body.body.includes(statement);
 		for (const use of usesOf(eventBinding)) {
 			if (
