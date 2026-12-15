@@ -911,7 +911,10 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	const holders = (TRANSITION_HOLDERS ??= new Map());
 	let hold = holders.get(holder);
 	if (hold === undefined)
-		holders.set(holder, (hold = { batches: new Set(), suspends: true, request: -1 }));
+		holders.set(
+			holder,
+			(hold = { batches: new Set(), suspends: true, request: -1, requestBatch: null }),
+		);
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
 		hold.suspends = true;
@@ -6239,6 +6242,7 @@ export function makeRoot(
 		signalOwner,
 		retry: noop,
 		request: null,
+		requestBatch: null,
 		generation: 0,
 		wakeable: null,
 		retryKey: null,
@@ -6559,6 +6563,10 @@ export function makeRoot(
 					props = bodyOrElement;
 				}
 			}
+			// This request supersedes the previous one, and its transition.
+			const previousRequest = TRANSITION_ROOT_DRIVER
+				? TRANSITION_ROOT_DRIVER.abandonRequest(renderOwner)
+				: null;
 			// A same-component props refresh can update the retained screen while
 			// its state transition still waits. Keep that wakeup, but retry it using
 			// the new props below. Identity changes discard the old held state.
@@ -6598,6 +6606,7 @@ export function makeRoot(
 			if (renderOwner.transaction?.aborted === true) renderOwner.transaction = null;
 			renderOwner.retry = (deferred) =>
 				renderResolved(body, props, nextKey, deferred ? 'transition' : undefined, deferred);
+			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setRequest(renderOwner, previousRequest);
 			renderResolved(body, props, nextKey);
 		},
 		unmount() {
@@ -6657,7 +6666,10 @@ export function makeRoot(
 			)
 				clearSignalRetryOwners(renderOwner);
 			renderOwner.retry = noop;
-			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			if (TRANSITION_ROOT_DRIVER) {
+				TRANSITION_ROOT_DRIVER.abandonRequest(renderOwner);
+				TRANSITION_ROOT_DRIVER.discard(renderOwner);
+			}
 			renderOwner.generation++;
 			renderOwner.wakeable = null;
 			renderOwner.request = null;

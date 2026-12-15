@@ -105,6 +105,8 @@ import {
 	dropTransitionRender,
 	holdsUnrenderedTransition,
 	discardHeldRoot,
+	abandonRootRequest,
+	setRootRequestBatch,
 	placeUrgentBeforeTransitions,
 	queueTransitionBlock,
 	splitsTransitionCue,
@@ -891,6 +893,8 @@ export function ensureTransitionDrivers(): void {
 				return dropTransitionRender(transaction, resumed);
 			},
 			discard: discardHeldRoot,
+			abandonRequest: abandonRootRequest,
+			setRequest: setRootRequestBatch,
 			placeUrgent: placeUrgentBeforeTransitions,
 			drainYielded: false,
 			paused: false,

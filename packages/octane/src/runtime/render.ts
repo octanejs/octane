@@ -539,7 +539,10 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	// rollback, whose disposal of the root's Block clears it.
 	const spawning = block.currentRenderDeferred ? owner.wakeable : null;
 	// A transition render holds its batches at the root; the origin's end drops it.
-	if (block.currentRenderMode === 'transition' && transaction.batches !== null)
+	if (
+		block.currentRenderMode === 'transition' &&
+		(transaction.batches !== null || (transaction.rootRequest && owner.requestBatch !== null))
+	)
 		(transaction.holders ??= []).push(owner);
 	if (WARM_EVER && transaction.created !== null) {
 		// Only fresh subtrees are destroyed by this rollback. Their warm

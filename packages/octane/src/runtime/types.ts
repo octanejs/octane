@@ -569,6 +569,8 @@ export interface RootRenderOwner {
 	/** Render the latest request again; `deferred` renders it as a spawned deferred pass. */
 	retry: (deferred?: boolean) => void;
 	request: ((mode: 'urgent' | 'transition') => void) | null;
+	/** The transition the latest root.render request belongs to, or null (setRootRequestBatch). */
+	requestBatch: TransitionActionBatch | null;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
 	/** Lazily allocated only by adapters carrying metadata across fresh retry scopes. */
