@@ -195,6 +195,7 @@ test('offline posts and concurrent likes all remain retryable after reconnecting
 test('rapid optimistic likes settle when acknowledgements arrive out of order', async ({
 	page,
 }) => {
+	await page.clock.install();
 	await page.setViewportSize({ width: 800, height: 900 });
 	await openReadyHome(page);
 	const primary = page.getByRole('navigation', { name: 'Primary navigation' });
@@ -205,20 +206,45 @@ test('rapid optimistic likes settle when acknowledgements arrive out of order', 
 	const mayaReaction = reaction(page, 'Maya Chen');
 	const kaiReaction = reaction(page, 'Kai Bell');
 
-	await mayaReaction.click();
-	await kaiReaction.click();
-	await mayaReaction.click();
-	await expect(mayaReaction).toHaveAttribute('aria-busy', 'true');
-	await expect(kaiReaction).toHaveAttribute('aria-busy', 'true');
-	await expect(mayaReaction).toContainText('84');
-	await expect(kaiReaction).toContainText('62');
+	// The demo service acknowledges a Kai reaction after 170 ms and a Maya
+	// reaction after 440 ms. The paused clock delivers each acknowledgement only
+	// when the test advances it, so a slow runner cannot skip a pending state.
+	const browserNow = await page.evaluate(() => Date.now());
+	await page.clock.pauseAt(browserNow + 1_000);
+	try {
+		// t=0: like Maya, acknowledged at t=440.
+		await mayaReaction.click();
+		// t=50: like Kai, acknowledged at t=220.
+		await page.clock.runFor(50);
+		await kaiReaction.click();
+		// t=100: unlike Maya, superseding the like; acknowledged at t=540.
+		await page.clock.runFor(50);
+		await mayaReaction.click();
+		await expect(mayaReaction).toHaveAttribute('aria-busy', 'true');
+		await expect(kaiReaction).toHaveAttribute('aria-busy', 'true');
+		await expect(mayaReaction).toHaveAttribute('aria-pressed', 'false');
+		await expect(kaiReaction).toHaveAttribute('aria-pressed', 'true');
+		await expect(mayaReaction).toContainText('84');
+		await expect(kaiReaction).toContainText('62');
 
-	await expect(kaiReaction).toHaveAttribute('aria-busy', 'false');
-	await expect(mayaReaction).toHaveAttribute('aria-busy', 'true');
-	await expect(mayaReaction).toHaveAttribute('aria-busy', 'false');
+		// Kai's acknowledgement overtakes Maya's earlier, still pending request.
+		await page.clock.runFor(120);
+		await expect(kaiReaction).toHaveAttribute('aria-busy', 'false');
+		await expect(mayaReaction).toHaveAttribute('aria-busy', 'true');
+
+		// The acknowledgement of Maya's superseded like must not settle her unlike.
+		await page.clock.runFor(220);
+		await expect(mayaReaction).toHaveAttribute('aria-busy', 'true');
+
+		await page.clock.runFor(100);
+		await expect(mayaReaction).toHaveAttribute('aria-busy', 'false');
+	} finally {
+		await page.clock.resume();
+	}
 	await expect(mayaReaction).toHaveAttribute('aria-pressed', 'false');
 	await expect(mayaReaction).toContainText('84');
 	await expect(kaiReaction).toHaveAttribute('aria-pressed', 'true');
+	await expect(kaiReaction).toContainText('62');
 });
 
 test('retains an optimistic publish across initial load failure and seed recovery', async ({
