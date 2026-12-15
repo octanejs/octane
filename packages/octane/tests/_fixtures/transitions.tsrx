@@ -138,6 +138,37 @@ export function DeferredValueWithSuspense(props) @{
 }
 
 // ---------------------------------------------------------------------------
+// useDeferredValue over overlapping requests: select B, then C, while B's
+// deferred render is still suspended. The child follows the deferred key.
+// ---------------------------------------------------------------------------
+type RequestKey = 'A' | 'B' | 'C';
+type Requests = Record<RequestKey, Promise<string>>;
+
+function DeferredRequest(props: { id: RequestKey; requests: Requests }) @{
+	const label = use(props.requests[props.id]);
+	<span id="value">{(props.id + '=' + label) as string}</span>
+}
+
+export function DeferredOverlappingRequests(props: { requests: Requests }) @{
+	const [selected, setSelected] = useState<RequestKey>('A');
+	const shown = useDeferredValue(selected);
+	<div>
+		<button id="select-b" onClick={() => setSelected('B')}>
+			{'B'}
+		</button>
+		<button id="select-c" onClick={() => setSelected('C')}>
+			{'C'}
+		</button>
+		<span id="keys">{(selected + '|' + shown) as string}</span>
+		@try {
+			<DeferredRequest id={shown} requests={props.requests} />
+		} @pending {
+			<span id="fallback">{'waiting'}</span>
+		}
+	</div>
+}
+
+// ---------------------------------------------------------------------------
 // Urgent updates preempt: an urgent setter after a transition setter forces
 // the next render to be urgent. If that render suspends, the fallback SHOULD
 // show (no DOM preservation, because the user explicitly asked for urgent).
