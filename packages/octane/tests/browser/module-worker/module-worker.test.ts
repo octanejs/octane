@@ -435,7 +435,45 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 
 			// WebKit can stop the worker when one of its tabs leaves, so it checks
 			// only tabs that stay open (#3599).
-			if (browserName === 'webkit') return;
+			if (browserName === 'webkit') {
+				// TEMPORARY #3599 diagnostics: trace every step, never throw.
+				const t0 = Date.now();
+				const step = async (label: string, run: () => Promise<unknown>) => {
+					const result = await Promise.race([
+						run().then(
+							(value) => JSON.stringify(value),
+							(error: Error) => `THREW ${error.message.split('\n')[0]}`,
+						),
+						new Promise((resolve) => setTimeout(() => resolve('HUNG 20s'), 20_000)),
+					]);
+					console.log(`[3599 ${bundlerName}] +${Date.now() - t0}ms ${label}: ${result}`);
+				};
+				const nextOrError = (page: Page) =>
+					page.evaluate(() => window.__moduleWorker.next().catch((e: Error) => e.message));
+				await step('close a', () => a.close());
+				await step('next b', () => nextOrError(b));
+				await step('next c', () => nextOrError(c));
+				await step('next d', () => nextOrError(d));
+				let e!: Page;
+				await step('open e', async () => void (e = await tab()));
+				await step('next e', () => nextOrError(e));
+				await step('close e', () => e.close());
+				await step('next b', () => nextOrError(b));
+				await step('hold b', () => hold(b, 'b'));
+				await step('seen c', () => seen(c).catch((e: Error) => e.message));
+				await step('scope b', () => b.evaluate(() => window.__moduleWorker.scope('alice')));
+				await step('held b', () => held(b));
+				await step('next b', () => nextOrError(b));
+				await step('release b from c', () =>
+					c.evaluate(() =>
+						window.__moduleWorker.release('b', 'late').catch((e: Error) => e.message),
+					),
+				);
+				await step('next b', () => nextOrError(b));
+				await step('next c', () => nextOrError(c));
+				await step('next d', () => nextOrError(d));
+				return;
+			}
 			// The tab that started the worker closes, and the others keep it.
 			await a.close();
 			expect(await next(b)).toBe(6);
