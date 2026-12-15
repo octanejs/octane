@@ -463,6 +463,22 @@ Refs are ordinary props in Octane, so your own component can accept `ref` direct
 There is no `forwardRef` wrapper. A host element can also receive several refs at once,
 for example `ref={[inputRef, measurementRef]}`.
 
+If you use `useCallback` for a host ref, call it in the component body and pass
+the result as the ref. In Octane 0.37, calling it directly inside `ref={...}`
+can omit the hook slot and fail on mount
+([issue #3561](https://github.com/octanejs/octane/issues/3561)).
+
+```tsrx
+import { useCallback } from 'octane';
+
+export function ObservedPanel(props: { observe: (element: HTMLDivElement | null) => void }) @{
+	const observe = props.observe;
+	const panelRef = useCallback((element: HTMLDivElement | null) => observe(element), [observe]);
+
+	<div ref={panelRef} />
+}
+```
+
 <h3 id="use-lazy-ref">
 	Initialize a ref lazily with <code>useLazyRef</code>
 </h3>
