@@ -21,6 +21,7 @@ import {
 	CatchDeferredSiblingApp,
 	ComponentTreeApp,
 	DeferredListApp,
+	DeferredMemoRowsApp,
 	DisjointSuspenseRevealApp,
 	DisjointWorkReuseApp,
 	FreshSuspenseRouteApp,
@@ -60,6 +61,7 @@ import {
 	TwoSlowOriginsApp,
 	UrgentPeerApp,
 	type CatchDeferredSiblingControls,
+	type DeferredMemoRowsControls,
 	type DisjointWorkReuseControls,
 	type HiddenRevealSliceControls,
 	type IntraForControls,
@@ -2005,6 +2007,34 @@ describe('interruptible transitions', () => {
 			expect(container.querySelector('#lead-single-root')?.textContent).toBe('first-ok');
 			expect(container.querySelector('#tail-single-root')?.textContent).toBe('second-ok');
 		});
+	});
+
+	it('removes a keyed row whose sole memo child mounted in a later useDeferredValue slice', async () => {
+		useVirtualClock();
+		let controls!: DeferredMemoRowsControls;
+		const { container } = mount(DeferredMemoRowsApp, {
+			workMs: 8,
+			expose: (c: DeferredMemoRowsControls) => (controls = c),
+		});
+		const labels = () => Array.from(container.querySelectorAll('li'), (li) => li.textContent);
+		const settled = (count: string) =>
+			container.querySelector(`section[aria-busy="false"][data-count="${count}"]`) !== null;
+		const first = container.querySelector('li');
+		expect(labels()).toEqual(['0']);
+
+		// Each expand yields between mounting the second row and mounting its
+		// child, so every collapse must remove the child's <li> with its row.
+		for (let i = 0; i < 3; i++) {
+			controls.toggle();
+			await waitFor(() => settled('2'));
+			expect(labels()).toEqual(['0', '1']);
+			expect(container.querySelector('li')).toBe(first);
+
+			controls.toggle();
+			await waitFor(() => settled('1'));
+			expect(labels()).toEqual(['0']);
+			expect(container.querySelector('li')).toBe(first);
+		}
 	});
 
 	it('preserves a preempted held-transition hidden reveal when a descendant transition drains first', async () => {
