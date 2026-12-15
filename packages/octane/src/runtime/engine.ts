@@ -1643,7 +1643,7 @@ export function commitRootRenders(): void {
 						!TRANSITION_ROOT_DRIVER.paused ||
 						!TRANSITION_ROOT_DRIVER.isPaused(owner))
 				) {
-					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(owner, transaction);
+					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(owner, true);
 					owner.retryKey = null;
 					if (ROOT_SUSPENSE) owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from

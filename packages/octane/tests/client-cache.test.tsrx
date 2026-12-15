@@ -224,6 +224,29 @@ it.each([false, true])(
 	},
 );
 
+function MountPair({ run }: { run: () => void }) @{
+	useLayoutEffect(run, []);
+	<span />
+}
+
+it.each([false, true])(
+	'retires a preload after two renders in one transaction (read: %s)',
+	async (consume) => {
+		const read = versioned();
+		const owner = createView();
+		const target = createView();
+		const run = () => {
+			read('X');
+			target.render(Value, { read: () => 'first' });
+			target.render(Value, { read: consume ? read : () => 'second' });
+		};
+		await act(() => owner.render(MountPair, { run }));
+		expect(target.text()).toBe(consume ? 'X1' : 'second');
+		flushSync(() => target.render(Value, { read }));
+		expect(target.text()).toBe('X2');
+	},
+);
+
 function Cleanup({ onRemove }: { onRemove: () => void }) @{
 	useLayoutEffect(() => onRemove, []);
 	<span />

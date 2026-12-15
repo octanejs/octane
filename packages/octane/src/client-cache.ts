@@ -53,7 +53,7 @@ function find(storage: Cache, fn: Fn, args: unknown[]): Entry | undefined {
 // Only a pending root or transition is visible to other renders. A committed
 // fallback and a hidden Activity keep their storage privately until reveal.
 const pending = new Map<object, Cache>();
-const scheduled = new WeakMap<RootRenderOwner, { storage: Cache; after: number | undefined }>();
+const scheduled = new WeakMap<RootRenderOwner, Cache>();
 const renders = new WeakMap<RootRenderTransaction, Cache>();
 const held = new WeakMap<object, Cache>();
 let preload: Cache | undefined;
@@ -68,16 +68,24 @@ function transitionCache(batch: TransitionActionBatch): Cache {
 	return storage;
 }
 
+function takeSchedule(owner: RootRenderOwner): Cache | undefined {
+	const storage = scheduled.get(owner);
+	if (storage) {
+		scheduled.delete(owner);
+		if (storage === preload) preload = undefined;
+	}
+	return storage;
+}
+
 function renderCache(transaction: RootRenderTransaction): Cache {
 	let storage = renders.get(transaction);
 	if (!storage) {
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
 		storage =
-			scheduled.get(transaction.owner)?.storage ??
+			takeSchedule(transaction.owner) ??
 			(batch
 				? transitionCache(batch)
 				: (pending.get(transaction.owner) ?? preload ?? new WeakMap()));
-		scheduled.delete(transaction.owner);
 		if (storage === preload) preload = undefined;
 		renders.set(transaction, storage);
 	}
@@ -104,7 +112,14 @@ const driver = {
 	schedule(owner: RootRenderOwner) {
 		const batch = transitionActionBatchForUpdate();
 		const storage = batch ? transitionCache(batch) : preload;
-		if (storage) scheduled.set(owner, { storage, after: owner.transaction?.createdStamp });
+		if (storage) scheduled.set(owner, storage);
+	},
+	finish(transaction: RootRenderTransaction) {
+		// A render that read nothing can still be followed by another pass in
+		// the same transaction. Claim its preload before other roots commit
+		// and schedule independent work, even for a nested component.
+		const storage = takeSchedule(transaction.owner);
+		if (storage && !renders.has(transaction)) renders.set(transaction, storage);
 	},
 	suspend(transaction: RootRenderTransaction) {
 		pending.set(transaction.owner, renderCache(transaction));
@@ -116,16 +131,11 @@ const driver = {
 			else pending.delete(transaction);
 		}
 	},
-	release(owner: RootRenderOwner, commit?: RootRenderTransaction) {
+	release(owner: RootRenderOwner, committed = false) {
 		// The empty commit of a queued first mount precedes the actual render.
-		if (commit && owner.current?.pending && !owner.current.mounted) return;
+		if (committed && owner.current?.pending && !owner.current.mounted) return;
 		pending.delete(owner);
-		// Another root's cleanup can schedule fresh work after this render
-		// finished but before it committed. Only retire our own preload.
-		const queued = scheduled.get(owner);
-		if (!queued || (commit && queued.after === commit.createdStamp)) return;
-		if (queued.storage === preload) preload = undefined;
-		scheduled.delete(owner);
+		if (!committed) takeSchedule(owner);
 	},
 	hold(boundary: object) {
 		if (ROOT_RENDER_TRANSACTION && !held.has(boundary))
