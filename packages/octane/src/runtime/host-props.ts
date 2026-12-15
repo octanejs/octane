@@ -1824,6 +1824,11 @@ function tryResolveHostPropSourcesFast(
 		const source = sources[i];
 		if (!source[0]) {
 			if (source[3] === true) return null;
+			if (source.length === 2) {
+				hasDangerOrChild = true;
+				allSame = false;
+				continue;
+			}
 			const rawName = source[1];
 			if (typeof rawName !== 'string' || rawName === 'key') continue;
 			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
@@ -2298,17 +2303,13 @@ export function bagRecordHost(
 	const resolveSignals = signals === true && (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled);
 	const needStyle = readStyle !== undefined || !resolveSignals;
 	let hasDangerOrChild = DANGER_HTML_EVER_ACTIVE || hasOwnProp.call(el, DANGER_HTML_SPREAD_CHILD);
-	let style: unknown;
-	let foundStyle = false;
+	let styleSource: HostPropSource | null = null;
 	for (let i = 0; i < sources.length; i++) {
 		const source = sources[i];
 		if (!source[0]) {
 			const name = source[1];
 			if (name === 'style') {
-				if (needStyle) {
-					style = source[2];
-					foundStyle = true;
-				}
+				if (needStyle) styleSource = source;
 			} else if (
 				!hasDangerOrChild &&
 				(source.length === 2 ||
@@ -2322,21 +2323,26 @@ export function bagRecordHost(
 		const spread = source[1];
 		if (spread == null || (typeof spread !== 'object' && typeof spread !== 'function')) continue;
 		const spreadObj = spread as Record<string, unknown>;
-		if (needStyle && hasOwnProp.call(spreadObj, 'style')) {
-			style = spreadObj['style'];
-			foundStyle = true;
+		if (needStyle && hasOwnProp.call(spreadObj, 'style') && isOwnEnumerable(spreadObj, 'style')) {
+			styleSource = source;
 		}
 		if (
 			!hasDangerOrChild &&
-			(hasOwnProp.call(spreadObj, 'dangerouslySetInnerHTML') ||
-				(!hasNestedChildren && hasOwnProp.call(spreadObj, 'children')))
+			((hasOwnProp.call(spreadObj, 'dangerouslySetInnerHTML') &&
+				isOwnEnumerable(spreadObj, 'dangerouslySetInnerHTML')) ||
+				(!hasNestedChildren &&
+					hasOwnProp.call(spreadObj, 'children') &&
+					isOwnEnumerable(spreadObj, 'children')))
 		) {
 			hasDangerOrChild = true;
 		}
 	}
 	if (hasDangerOrChild) setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
 	if (resolveSignals) resolveSignalHostPropSources(sources, readStyle);
-	if (foundStyle) {
+	if (styleSource !== null) {
+		const style = styleSource[0]
+			? (styleSource[1] as Record<string, unknown>)['style']
+			: styleSource[2];
 		if (readStyle !== undefined) readStyle(style);
 		else if (style !== null && typeof style === 'object' && !Array.isArray(style)) {
 			// Observe style property getters during render so failures roll back
@@ -2359,14 +2365,21 @@ export function hostSourceChildren(
 ): unknown {
 	const sources = next === null ? null : next[cell];
 	if (!Array.isArray(sources))
-		return hasOwnProp.call(committed, 'children') ? committed['children'] : undefined;
+		return hasOwnProp.call(committed, 'children') && isOwnEnumerable(committed, 'children')
+			? committed['children']
+			: undefined;
 	let children: unknown;
 	for (let i = 0; i < sources.length; i++) {
 		const source = sources[i] as HostPropSource;
 		const value = source[1] as any;
 		if (!source[0]) {
 			if (value === 'children') children = source[2];
-		} else if (value != null && hasOwnProp.call(value, 'children')) children = value.children;
+		} else if (
+			value != null &&
+			hasOwnProp.call(value, 'children') &&
+			isOwnEnumerable(value, 'children')
+		)
+			children = value.children;
 	}
 	return children;
 }

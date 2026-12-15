@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { snapshotSpread, setHostPropSources } from '../src/runtime/host-props.js';
+import {
+	bagRecordHost,
+	hostSourceChildren,
+	setHostPropSources,
+	snapshotSpread,
+} from '../src/runtime/host-props.js';
 import { mount } from './_helpers.js';
 import * as client from './_fixtures/spread-host-unchanged.tsrx';
 
@@ -301,9 +306,17 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 		const div = r.find('#spread-html');
 		try {
 			expect(div.textContent).toBe('');
-			// Transition empty -> spread children -> empty -> raw HTML.
+			// Transition empty -> spread children -> raw HTML with undefined children
+			// (must replace text cleanly rather than overwriting the Text node).
 			r.update(client.SpreadHtml, { row: { attrs: { children: 'hello' } } });
 			expect(div.textContent).toBe('hello');
+			r.update(client.SpreadHtml, {
+				row: {
+					attrs: { dangerouslySetInnerHTML: { __html: '<b>owned</b>' }, children: undefined },
+				},
+			});
+			expect(div.innerHTML).toBe('<b>owned</b>');
+			// Transition raw HTML -> empty -> raw HTML -> conflict throws.
 			r.update(client.SpreadHtml, { row: { attrs: { 'data-a': '2' } } });
 			expect(div.textContent).toBe('');
 			r.update(client.SpreadHtml, {
@@ -321,6 +334,48 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 		} finally {
 			r.unmount();
 		}
+	});
+});
+
+describe('spread-host edge-case invariants', () => {
+	it('applies legacy length-2 raw-HTML host sources', () => {
+		const el = document.createElement('div');
+		setHostPropSources(
+			el,
+			[[false, { __html: '<i>legacy</i>' }] as never],
+			undefined,
+			{} as never,
+			false,
+		);
+		expect(el.innerHTML).toBe('<i>legacy</i>');
+	});
+
+	it('ignores own non-enumerable children in hostSourceChildren', () => {
+		const committed: Record<string, unknown> = {};
+		Object.defineProperty(committed, 'children', { value: 'hidden', enumerable: false });
+		expect(hostSourceChildren(null, 0, committed)).toBeUndefined();
+
+		const spread: Record<string, unknown> = {};
+		Object.defineProperty(spread, 'children', { value: 'hidden', enumerable: false });
+		expect(hostSourceChildren([[[true, spread]]], 0, {})).toBeUndefined();
+	});
+
+	it('validates raw HTML before reading spread style getters in bagRecordHost', () => {
+		const el = document.createElement('div');
+		let styleReads = 0;
+		const spread: Record<string, unknown> = {
+			dangerouslySetInnerHTML: { __html: '<b>x</b>' },
+			children: 'conflict',
+		};
+		Object.defineProperty(spread, 'style', {
+			enumerable: true,
+			get() {
+				styleReads++;
+				return { color: 'red' };
+			},
+		});
+		expect(() => bagRecordHost({} as never, null, 0, [[true, spread]], el, false)).toThrow();
+		expect(styleReads).toBe(0);
 	});
 });
 
