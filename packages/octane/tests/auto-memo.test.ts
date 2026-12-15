@@ -10182,6 +10182,20 @@ describe('components handed to a cached call as values', () => {
 			),
 		],
 		[
+			'an imported component the children of a cached call render through a local',
+			imported(`function Box(props) @{ <span>{props.children}</span> }
+			 export function App({ name }) @{
+				const C = Impure;
+				<div><Box>{C}</Box><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'an imported component the children of a cached call render through a prop',
+			imported(`function Box(props) @{ <span>{props.children}</span> }
+			 function Mid({ icon }) @{ <section><Box><p>{icon}</p></Box></section> }
+			 export function App({ name }) @{ <div><Mid icon={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
 			'an imported component a list renders as a bare value',
 			imported(`export function App({ name, rows }) @{
 				<div>

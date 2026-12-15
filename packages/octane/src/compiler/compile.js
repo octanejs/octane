@@ -6090,8 +6090,8 @@ function rendersOpaqueChild(root, locals, ctx) {
 // rendered when the callee renders that key (null: a spread, any key).
 // `componentAliases`: the same-module components each body binding may hold.
 // A value reached through a member or a list item is compared by identity, as
-// React.memo compares it. `children` is aside: a call that passes them is not
-// cached.
+// React.memo compares it. `children` is aside: a cached call witnesses the
+// children it passes as an inline value.
 function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 	// Every source of each binding: a key destructured from the props, an
 	// initializer, an assignment, or a default. A name destructured from anything
@@ -40673,6 +40673,8 @@ function makeCompCall(
 					)
 						witnessValue(value);
 				}
+				// Compiled children are an inline value the callee renders.
+				if (childReads !== null) witnessValue(b.jsx_fragment(sourceChildren));
 				if (stableHookful && (tagWitnesses.size > 0 || valueWitnesses.size > 0 || valueContext))
 					depsSafe = false;
 				if (depsSafe && renderBlockPropNodes.length > 0) {
