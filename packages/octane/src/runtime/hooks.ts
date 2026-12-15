@@ -43,6 +43,7 @@ import {
 	WARM_RECORD,
 	installMutationEffectDrivers,
 	installPassiveEffectDrivers,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	WARM_EVER,
@@ -556,6 +557,7 @@ export function cancelHiddenRevealAction(
 }
 
 export function publishHiddenRevealActions(boundary: ScheduledVisibilityOwner): void {
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.reveal(boundary);
 	const queue = HIDDEN_REVEAL_ACTIONS?.get(boundary);
 	if (queue === undefined) return;
 	const entries = queue.entries;
