@@ -8462,6 +8462,15 @@ export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args
 	}
 }
 
+// Only the client renderer owns cache lifetimes. Never share calls across SSR requests.
+export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
+	return ((...args: never[]) => fn.apply(null, args)) as F;
+}
+
+export function cacheSignal(): AbortSignal | null {
+	return null;
+}
+
 // startTransition — on the client this bumps a priority flag and schedules
 // transition-priority renders; on the server there is no scheduler and a render
 // is synchronous, so run the callback inline (matching the server no-op transition

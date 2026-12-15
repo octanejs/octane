@@ -88,6 +88,7 @@ import {
 	installHydrationDriver,
 	PRESENTATION_HYDRATION_DRIVER,
 	installPresentationHydrationDriver,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -1230,6 +1231,7 @@ function hydrateRootWithOutputHandler(
 				}
 			} else if (error instanceof NativeAdoptionMiss) {
 				nativeRecovery = error;
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.suspend(owner.transaction!);
 				rollbackRootRender(owner.transaction!);
 				unmountBlock(rootBlock, false);
 			} else {

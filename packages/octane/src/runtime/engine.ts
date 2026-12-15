@@ -157,6 +157,7 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	markRootRenderRollback,
 	BAGS_STAGED,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -1642,6 +1643,8 @@ export function commitRootRenders(): void {
 						!TRANSITION_ROOT_DRIVER.paused ||
 						!TRANSITION_ROOT_DRIVER.isPaused(owner))
 				) {
+					// A queued transition mount first commits an empty root.
+					if (CLIENT_CACHE_DRIVER && !owner.current?.pending) CLIENT_CACHE_DRIVER.release(owner);
 					owner.retryKey = null;
 					if (ROOT_SUSPENSE) owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
@@ -2290,6 +2293,8 @@ export function scheduleRender(
 		(renderPhaseSelf && block.currentRenderMode === 'transition')
 			? 'transition'
 			: 'urgent';
+	if (CLIENT_CACHE_DRIVER && CURRENT_BLOCK === null && block.idState.renderOwner)
+		CLIENT_CACHE_DRIVER.schedule(block.idState.renderOwner);
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
@@ -2710,6 +2715,7 @@ function captureDrainError(
 	} catch (unhandled) {
 		const transaction = block.idState.renderOwner?.transaction;
 		if (transaction != null) {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(transaction.owner);
 			rollbackRootRender(transaction);
 			transaction.holders = null;
 		}
@@ -2986,6 +2992,7 @@ function drainQueue(): { err: any } | null {
 			} catch (unhandled) {
 				const transaction = block.idState.renderOwner?.transaction;
 				if (transaction != null) {
+					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(transaction.owner);
 					rollbackRootRender(transaction);
 					transaction.holders = null;
 				}
@@ -3849,10 +3856,12 @@ function vtFlush(
 		const observers = [...documents].map(([owner, recs]) => vtObserveChanges(owner, recs));
 		VT_DRAIN = true;
 		try {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.layout(held, true);
 			completeDeferredLayouts(layoutCapture, interrupted);
 		} catch (error) {
 			drainError ??= { error };
 		} finally {
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.layout(held, false);
 			VT_DRAIN = false;
 			for (const observe of observers) observe();
 		}
@@ -5924,7 +5933,8 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	// entangles with that form's status (manual-action useFormStatus activation —
 	// see publishRegisteredManualFormPending). Registered here; every settle path below
 	// notifies the record exactly once.
-	const submitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
+	let submitRec = SUBMIT_DISPATCH_DRIVER ? ACTIVE_SUBMIT_DISPATCH : null;
+	const initialWork = submitRec?.updates;
 	if (submitRec !== null) {
 		submitRec.transitions++;
 	}
@@ -5936,6 +5946,10 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 			if (result != null && typeof (result as { then?: unknown }).then === 'function') {
 				actionBatch.pendingActions++;
 				IN_FLIGHT_TRANSITION_ACTION_BATCH = actionBatch;
+			} else if (submitRec && hook === undefined && initialWork === submitRec.updates) {
+				// A synchronous preload alone schedules no form work.
+				submitRec.transitions--;
+				submitRec = null;
 			}
 			if (ownsActionBatch) {
 				actionBatch.closed = true;
@@ -6465,6 +6479,7 @@ export function makeRoot(
 					return;
 				}
 				if (hydrationStarted) renderOwner.hydrationFallback?.(true);
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(renderOwner);
 				if (!reportUncaughtError(mountedRoot, error)) throw error;
 				return;
 			}
@@ -6593,6 +6608,9 @@ export function makeRoot(
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);
+			if (SUBMIT_DISPATCH_DRIVER && ACTIVE_SUBMIT_DISPATCH && ACTIVE_TRANSITION_ACTION_BATCH)
+				ACTIVE_SUBMIT_DISPATCH.updates++;
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.schedule(renderOwner);
 			renderOwner.retryKey = null;
 			renderOwner.request = null;
 			if (renderOwner.transaction?.aborted === true) renderOwner.transaction = null;
@@ -6656,6 +6674,7 @@ export function makeRoot(
 				renderOwner.retrySignalOwners !== undefined
 			)
 				clearSignalRetryOwners(renderOwner);
+			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(renderOwner);
 			renderOwner.retry = noop;
 			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.discard(renderOwner);
 			renderOwner.generation++;

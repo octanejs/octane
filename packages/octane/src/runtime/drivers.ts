@@ -527,11 +527,28 @@ export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
 let NATIVE_READ_PUBLICATIONS_FACTORY: (() => NativeReadPublications) | null = null;
 export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
 export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
+// Installed only by cache(fn). No per-root or per-block fields for other applications.
+interface ClientCacheDriver {
+	calling: boolean;
+	schedule(owner: RootRenderOwner): void;
+	suspend(transaction: RootRenderTransaction): void;
+	release(owner: RootRenderOwner): void;
+	layout(held: RootRenderTransaction[], active: boolean): void;
+	hold(boundary: object): void;
+	reveal(boundary: object): void;
+}
+
+export let CLIENT_CACHE_DRIVER: ClientCacheDriver | null = null;
+export function installClientCache(driver: ClientCacheDriver): void {
+	CLIENT_CACHE_DRIVER = driver;
+}
+
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
 	slot,
 ) => {
+	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (process.env.NODE_ENV !== 'production' && slot !== undefined) checkHookOwner();
 	return slot;
 };

@@ -43,6 +43,7 @@ import {
 	WARM_RECORD,
 	installMutationEffectDrivers,
 	installPassiveEffectDrivers,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	WARM_EVER,
@@ -230,6 +231,7 @@ export function resolveCustomSlot(
 ): HookSlot | undefined {
 	const n = slotStack.length;
 	// A hook with neither a slot nor a path keeps the missingSlot diagnostic.
+	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (process.env.NODE_ENV !== 'production' && (slot !== undefined || n !== 0)) checkHookOwner();
 	if (n === 0) return slot;
 	if (slot === undefined) {
@@ -556,6 +558,7 @@ export function cancelHiddenRevealAction(
 }
 
 export function publishHiddenRevealActions(boundary: ScheduledVisibilityOwner): void {
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.reveal(boundary);
 	const queue = HIDDEN_REVEAL_ACTIONS?.get(boundary);
 	if (queue === undefined) return;
 	const entries = queue.entries;

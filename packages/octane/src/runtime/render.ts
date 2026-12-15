@@ -135,6 +135,7 @@ import {
 	closeJournalWindow,
 	SLICE_ACTIVE,
 	SLICE_YIELDED,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	NON_ROOT_CAPTURE,
@@ -534,6 +535,7 @@ export function suspendRootRender(block: Block, wakeable: PromiseLike<unknown>):
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
 	if (transaction === null) return false;
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.suspend(transaction);
 	// A deferred pass does not supersede the attempt that spawned it: whichever
 	// of their wakeables settles first retries the root. Read it before the
 	// rollback, whose disposal of the root's Block clears it.
@@ -2445,6 +2447,7 @@ function hydrateResolvedArm(
 	}
 	if (!failed) {
 		if (state.retrySignalOwners !== undefined) clearSignalRetryOwners(state);
+		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.reveal(state);
 		retireInitialSuspenseHydration(
 			state,
 			capture.hostEvents !== undefined && transaction?.rootRequest === true ? initial : undefined,
@@ -2467,6 +2470,7 @@ function hydrateResolvedArm(
 					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
 			}, undefined);
 		}
+		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);
 		state.pendingThenable = suspended;
 		resumeOnSettle(suspended, () => {
 			if (

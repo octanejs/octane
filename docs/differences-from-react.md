@@ -1910,6 +1910,18 @@ Other consequences:
   ported code gating on `version >= '19'` must not rely on it. The same value is
   exported by the client, server, and static entry points.
 
+## Client `cache(fn)`
+
+A transition can preload a result by calling a cached function before scheduling
+an update. Readers of the same function and arguments can share that result
+across roots while work is pending. Suspense and hidden Activity boundaries
+keep entries for retries until the content becomes visible. The compiler still
+memoizes ordinary promise creations feeding `use()` independently.
+
+Octane's server renderer calls the wrapped function directly on every call.
+There is no request-scoped Server Components cache. `cacheSignal()` returns
+`null` on both entry points.
+
 ## Parallel `use()`: no suspense waterfalls
 
 The compiler always applies its
@@ -2551,8 +2563,7 @@ scheduling, and browser support.
 Octane does not implement:
 
 - class components or legacy `ReactDOM.render` roots;
-- Server Components/RSC, including `cache()`, `cacheSignal()`, and
-  `hydrateRoot`'s `formState` option;
+- Server Components/RSC and `hydrateRoot`'s `formState` option;
 - `StrictMode` double-invoke;
 - `Profiler`, `SuspenseList`, `forwardRef`, or `createRef`;
 - `captureOwnerStack` and development owner-stack collection (diagnostics

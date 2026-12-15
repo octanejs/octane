@@ -84,8 +84,9 @@ choices, not gaps, and they are written down in
 - **Editable state that follows its source.** `useLinkedState` resets or adjusts
   local state as soon as an input changes, with no effect and no state update
   during render.
-- **Promises in render are safe.** No `cache()` wrapper: creations feeding
-  `use()` are memoized at their declarations, including local `.then` chains.
+- **Promises in render are safe.** The compiler memoizes creations feeding
+  `use()` at their declarations, including local `.then` chains. Use `cache(fn)`
+  to share a request across client components and transition preloads.
   Independent requests start together, one suspension per stratum, and descendant
   fetch trees prefetch while an ancestor is still suspended.
 - **Streaming SSR and byte-stable hydration**, with out-of-order Suspense

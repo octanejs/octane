@@ -1,0 +1,209 @@
+import { atCommit } from './runtime/commit.js';
+import { installClientCache } from './runtime/drivers.js';
+import { ACTIVE_TRANSITION_ACTION_BATCH } from './runtime/engine.js';
+import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './runtime/render.js';
+import {
+	onTransitionBatchFinished,
+	rootTransitionBatch,
+	transitionActionBatchForUpdate,
+} from './runtime/transitions.js';
+import type {
+	Block,
+	RootRenderOwner,
+	RootRenderTransaction,
+	TransitionActionBatch,
+} from './runtime/types.js';
+
+type Fn = (...args: any[]) => any;
+type Cache = WeakMap<Fn, Node>;
+interface Node {
+	objects?: WeakMap<object, Node>;
+	primitives?: Map<unknown, Node>;
+	entry?: Entry;
+}
+interface Entry {
+	threw: boolean;
+	value: unknown;
+	expired?: boolean;
+}
+
+// Key by the original function and every argument, including arity. Probing
+// another render must not populate it with empty paths on a miss.
+function lookup(storage: Cache, fn: Fn, args: unknown[], create = false): Node | undefined {
+	let node = storage.get(fn);
+	if (!node && create) storage.set(fn, (node = {}));
+	for (const arg of args) {
+		if (!node) break;
+		const weak = typeof arg === 'function' || (typeof arg === 'object' && arg !== null);
+		let children = weak ? node.objects : node.primitives;
+		if (!children && create) {
+			children = weak ? (node.objects = new WeakMap()) : (node.primitives = new Map());
+		}
+		node = children?.get(arg as object);
+		if (!node && create) children!.set(arg as object, (node = {}));
+	}
+	return node;
+}
+
+function find(storage: Cache, fn: Fn, args: unknown[]): Entry | undefined {
+	const entry = lookup(storage, fn, args)?.entry;
+	return entry?.expired ? undefined : entry;
+}
+
+// Only a pending root or transition is visible to other renders. A committed
+// fallback and a hidden Activity keep their storage privately until reveal.
+const pending = new Map<object, Cache>();
+const scheduled = new WeakMap<RootRenderOwner, Cache>();
+const renders = new WeakMap<RootRenderTransaction, Cache>();
+const held = new WeakMap<object, Cache>();
+let preload: Cache | undefined;
+
+function transitionCache(batch: TransitionActionBatch): Cache {
+	const root = rootTransitionBatch(batch);
+	let storage = pending.get(root);
+	if (!storage) {
+		pending.set(root, (storage = new WeakMap()));
+		onTransitionBatchFinished(root, () => pending.delete(root));
+	}
+	return storage;
+}
+
+function renderCache(transaction: RootRenderTransaction): Cache {
+	let storage = renders.get(transaction);
+	if (!storage) {
+		const batch = ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
+		storage =
+			scheduled.get(transaction.owner) ??
+			(batch
+				? transitionCache(batch)
+				: (pending.get(transaction.owner) ?? preload ?? new WeakMap()));
+		scheduled.delete(transaction.owner);
+		if (storage === preload) preload = undefined;
+		renders.set(transaction, storage);
+	}
+	return storage;
+}
+
+function outsideCache(): Cache {
+	const batch = transitionActionBatchForUpdate();
+	if (batch) return transitionCache(batch);
+	if (preload) return preload;
+	const storage: Cache = (preload = new WeakMap());
+	queueMicrotask(() => {
+		if (preload === storage) preload = undefined;
+	});
+	return storage;
+}
+
+function releaseBoundary(boundary: object): void {
+	held.delete(boundary);
+}
+
+const driver = {
+	calling: false,
+	schedule(owner: RootRenderOwner) {
+		const batch = transitionActionBatchForUpdate();
+		if (batch) scheduled.set(owner, transitionCache(batch));
+		else if (preload) scheduled.set(owner, preload);
+	},
+	suspend(transaction: RootRenderTransaction) {
+		pending.set(transaction.owner, renderCache(transaction));
+	},
+	layout(held: RootRenderTransaction[], active: boolean) {
+		for (const transaction of held) {
+			const storage = renders.get(transaction);
+			if (storage && active) pending.set(transaction, storage);
+			else pending.delete(transaction);
+		}
+	},
+	release(owner: RootRenderOwner) {
+		if (preload && scheduled.get(owner) === preload) preload = undefined;
+		scheduled.delete(owner);
+		pending.delete(owner);
+	},
+	hold(boundary: object) {
+		if (ROOT_RENDER_TRANSACTION && !held.has(boundary))
+			held.set(boundary, renderCache(ROOT_RENDER_TRANSACTION));
+	},
+	reveal(boundary: object) {
+		if (held.has(boundary)) atCommit(releaseBoundary, boundary);
+	},
+};
+
+function compute(fn: Fn, args: unknown[]): Entry {
+	const previous = driver.calling;
+	driver.calling = true;
+	try {
+		return { threw: false, value: fn.apply(null, args) };
+	} catch (value) {
+		const entry: Entry = { threw: true, value };
+		// A thrown wakeable asks the renderer to retry the function. A returned
+		// promise is the result itself and must remain stable through settlement.
+		if (value != null && typeof (value as PromiseLike<unknown>).then === 'function') {
+			const expire = () => {
+				entry.expired = true;
+			};
+			(value as PromiseLike<unknown>).then(expire, expire);
+		}
+		return entry;
+	} finally {
+		driver.calling = previous;
+	}
+}
+
+function read(fn: Fn, args: unknown[]): unknown {
+	const transaction = ROOT_RENDER_TRANSACTION;
+	let own = transaction ? renderCache(transaction) : CURRENT_BLOCK ? undefined : outsideCache();
+	let holders: Cache[] | undefined;
+	for (let block: Block | null = CURRENT_BLOCK; block; block = block.parentBlock) {
+		const activity = block.rare?.activitySlot;
+		const slot = block.rare?.trySlot;
+		const boundary = activity ?? (slot?.tryBlock === block ? slot : null);
+		if (!boundary) continue;
+		let storage = held.get(boundary);
+		if (activity?.hidden) {
+			if (!storage) held.set(boundary, (storage = new WeakMap()));
+			own = undefined;
+		}
+		if (storage) (holders ??= []).push(storage);
+	}
+
+	let entry = own && find(own, fn, args);
+	let fromHolder: Entry | undefined;
+	if (holders) {
+		for (const storage of holders) {
+			fromHolder = find(storage, fn, args);
+			if (fromHolder) break;
+		}
+	}
+	if (!entry) {
+		entry = fromHolder;
+		if (!entry) {
+			for (const storage of pending.values()) {
+				entry = find(storage, fn, args);
+				if (entry) break;
+			}
+		}
+		if (!entry) entry = compute(fn, args);
+		if (own) lookup(own, fn, args, true)!.entry = entry;
+	}
+	// A miss seeds all enclosing holders. Never promote an inner hit into
+	// another boundary that happened to suspend in the same commit.
+	if (holders && !fromHolder) {
+		for (const storage of holders) lookup(storage, fn, args, true)!.entry = entry;
+	}
+	if (entry.threw) throw entry.value;
+	return entry.value;
+}
+
+/** Share a result across pending client work and its Suspense retries. */
+export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
+	installClientCache(driver);
+	return ((...args: never[]) =>
+		typeof window === 'undefined' ? fn.apply(null, args) : read(fn, args)) as F;
+}
+
+/** Client cache entries have no abortable request lifetime. */
+export function cacheSignal(): AbortSignal | null {
+	return null;
+}

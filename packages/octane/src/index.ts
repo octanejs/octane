@@ -130,6 +130,7 @@ export {
 	type ComponentBody,
 	type OctaneNode,
 } from './runtime.js';
+export { cache, cacheSignal } from './client-cache.js';
 
 export type {
 	HydrateOptions,

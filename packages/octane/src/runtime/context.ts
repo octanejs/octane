@@ -38,6 +38,7 @@ import {
 	SLICE_ACTIVE,
 	RENDERER_REGION_OWNER_COUNT,
 	updateRendererRegionOwnerCount,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	beginNativeReadScope,
@@ -551,6 +552,7 @@ export function useImpl<T>(
 		| (TrackedThenable<T> & NotAnElementDescriptor)
 		| ForeignHostContext<T>,
 ): T {
+	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (process.env.NODE_ENV !== 'production' && devMemoComputeDepth !== 0) {
 		console.error(
 			'Do not call use() inside a useMemo() factory. Cached factories can skip context or promise reads; call use() before useMemo() and memoize the returned value instead.',
@@ -627,6 +629,7 @@ export function useRendererThenableImpl<T>(thenable: PromiseLike<T>): T {
  * React-19 idiom and remains the primary form.
  */
 export function useContext<T>(context: Context<T> | ForeignHostContext<T>): T {
+	if (CLIENT_CACHE_DRIVER && CLIENT_CACHE_DRIVER.calling) throw new Error(formatClientError(362));
 	if (context && (context as any).$$kind === CONTEXT_TAG) {
 		return useContextInternal(context as Context<T>);
 	}
