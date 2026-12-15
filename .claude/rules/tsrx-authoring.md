@@ -25,9 +25,8 @@ function getX() { return <div />; }
 ```
 
 So a `(v) => @{ … }` passed to a component is a function returning JSX, like
-`(v) => <jsx>`: the component may call it (`props.row(v)`) or render it. If the
-component only renders it, pass the block itself, `content={@{ … }}`, which
-compiles to a template value.
+`(v) => <jsx>`: the component may call it (`props.row(v)`) or render it
+(`{props.row}`).
 
 Inside JSX, a nested `@{ … }` block owns a child render scope at its authored
 sibling position. Its setup may use hooks and capture parent locals; the scope

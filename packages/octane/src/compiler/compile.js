@@ -25806,7 +25806,10 @@ function collectFunctionScopeBindings(params, statements, into) {
 					}
 				}
 				return;
+			// A compiled nested `function F() @{ … }` stands as a statement in its
+			// expression form, which prints as the declaration it was.
 			case 'FunctionDeclaration':
+			case 'FunctionExpression':
 			case 'ClassDeclaration':
 				if (topLevel && statement.id) into.add(statement.id.name);
 				return;
@@ -27040,8 +27043,12 @@ function rewriteTsrxBlocks(
 				memoizeRenderLiterals: true,
 			};
 			inlinedSubs.push(
-				withNestedTemplateScope(fakeBody, ctx, () =>
-					compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
+				withCallableTwin(
+					withNestedTemplateScope(fakeBody, ctx, () =>
+						compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
+					),
+					n,
+					ctx,
 				),
 			);
 			return inheritOriginLoc(b.id(helperName), n);
@@ -27604,7 +27611,11 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			try {
 				// A missing fold marks a module-level callback, whose names only this
 				// function's closure can reach.
-				const compiled = withNestedTemplateScope(n, ctx, compile, lower == null);
+				const compiled = withCallableTwin(
+					withNestedTemplateScope(n, ctx, compile, lower == null),
+					n,
+					ctx,
+				);
 				// The body pass above slotted this function's hooks. The server's
 				// expression-position hook pass (tsrxExprNode) runs over JSX-lowered
 				// prop values afterwards and must leave the compiled body alone.
@@ -43127,12 +43138,9 @@ function lowerJsxReturnBranchComponents(ast) {
  * other code may call it:
  *
  * - a nested binding that code which can see it calls directly (`helper(v)`,
- *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`)
- *   or to a component prop (`<List row={helper} />`);
- * - an inline function passed straight to a call, `new`, or a component prop,
- *   at any depth, module scope included: `rows.map((row) => @{ <li /> })`,
- *   `<List row={(row) => @{ <li /> }} />`. A component may call a prop, as a
- *   React render prop is called, and the compiler cannot see which it does.
+ *   `helper.call(…)`), or passes to a call (`rows.map(helper)`, `run(helper)`);
+ * - an inline function passed straight to a call or `new`, at any depth,
+ *   module scope included: `rows.map((row) => @{ <li /> })`.
  *
  * The runtime's own calls render the lowered value too, so this costs only the
  * template fast path. A call through a shadowing binding of the same name also
@@ -43144,6 +43152,12 @@ function lowerJsxReturnBranchComponents(ast) {
  * `Object.assign(Button, { Item })` does: the component is rendered later, and
  * inside a module-level function only its template body can own a directive.
  *
+ * A component prop, `<List row={helper} />` or `<List row={(row) => @{ … }} />`,
+ * may be called, as a React render prop is, or rendered, and the compiler cannot
+ * see which. It keeps its template body for the runtime to render, whose Scope
+ * holds Strong literals among the rest, and withCallableTwin gives a direct call
+ * the returned-JSX form, on the client and the server alike.
+ *
  * Module-level template bindings are components, which this pass leaves to
  * the component pipeline. Async and generator functions keep their bodies,
  * because their returned-JSX forms return a promise or an iterator instead of
@@ -43151,8 +43165,15 @@ function lowerJsxReturnBranchComponents(ast) {
  */
 function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
 	const portalBinding = portalImportBinding(ast);
-	const lowered = findDirectlyCalledTemplateFunctions(ast, portalBinding);
-	if (lowered.size === 0 && portalBinding === null && localStateAliases === undefined) return ast;
+	const passed = new Set();
+	const lowered = findDirectlyCalledTemplateFunctions(ast, passed, portalBinding);
+	if (
+		lowered.size === 0 &&
+		passed.size === 0 &&
+		portalBinding === null &&
+		localStateAliases === undefined
+	)
+		return ast;
 	const markSetup =
 		localStateAliases === undefined ? null : localStateSetupMarker(ast, localStateAliases);
 	const moduleStatements =
@@ -43164,6 +43185,10 @@ function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
 				return returnedJsxFunction(body === n.body ? n : { ...n, body }, (node) =>
 					lower(node, markNested),
 				);
+			}
+			if (passed.has(n)) {
+				const body = markNested ? markSetup(n.body) : n.body;
+				return { ...n, body: lower(body, markNested), _octaneCallableTemplate: true };
 			}
 			if (markNested && n._octaneDirectCallTwin === true) {
 				const body = markSetup(n.body);
@@ -43320,6 +43345,20 @@ function withDirectCallGuard(fn, node, ctx) {
 			body: [...body.slice(0, bound), directCallGuard(node, ctx), ...body.slice(bound)],
 		},
 	};
+}
+
+// A template function passed as a component prop keeps its body for the
+// runtime to render, and a direct call runs its returned-JSX form, as a module
+// component's does. The body has bound the parameters, so the form needs none,
+// and its own scope keeps its setup apart from the template's.
+function withCallableTwin(fn, node, ctx) {
+	if (node._octaneCallableTemplate !== true) return fn;
+	const twin = returnedJsxFunction(
+		inheritOriginLoc(b.arrow([], cloneAstNode(node.body)), node),
+		(value) => value,
+	);
+	const name = rewriteJsxValues(twin, ctx);
+	return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
 }
 
 function isJsxNode(node) {

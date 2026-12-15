@@ -403,6 +403,27 @@ export function H(props: { xs: string[] }) @{
 }`,
 		html: (xs) => section(`<div><i>${xs.join('+')}</i></div>`),
 	},
+	'a render prop helper that a returned-JSX component renders as a child': {
+		block: `import type { OctaneNode } from 'octane';
+function Slot(props: { content: OctaneNode }) @{
+	<div>{props.content}</div>
+}
+export function H(props: { xs: string[] }) {
+	function body() @{ <i>{props.xs.join('+')}</i> }
+	return <section><Slot content={body} /><b>x</b></section>;
+}`,
+		returned: `import type { OctaneNode } from 'octane';
+function Slot(props: { content: OctaneNode }) @{
+	<div>{props.content}</div>
+}
+export function H(props: { xs: string[] }) {
+	function body() {
+		return <i>{props.xs.join('+')}</i>;
+	}
+	return <section><Slot content={body} /><b>x</b></section>;
+}`,
+		html: (xs) => section(`<div><i>${xs.join('+')}</i></div>`),
+	},
 	'a render prop': {
 		block: `import type { OctaneNode } from 'octane';
 function Each(props: { xs: string[]; row: (row: { x: string }) => OctaneNode }) @{
