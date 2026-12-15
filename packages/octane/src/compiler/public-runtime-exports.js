@@ -18,6 +18,8 @@ const SHARED_PUBLIC_RUNTIME_EXPORTS = [
 	'ViewTransition',
 	'addTransitionType',
 	'batchServerCalls',
+	'cache',
+	'cacheSignal',
 	'cloneElement',
 	'createCompiledContext',
 	'createContext',

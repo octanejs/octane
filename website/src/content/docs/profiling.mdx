@@ -167,10 +167,16 @@ Only synchronous work counts; an awaited continuation runs in a later task.
 
 A handler is located at its element, and a render at its component's
 declaration. An effect outside a profile build, and every effect cleanup, names
-its component and that component's declaration. Code compiled without
+its component and that component's declaration. Element children render inside
+the component that receives them, so the warning names them as the children of
+that component, located at the element that passes them. Code compiled without
 development metadata, such as a prebuilt package, has no location. The warning
 is silent when `NODE_ENV` is `test`, because a test environment's timings say
-nothing about a page's, and production builds contain none of this code.
+nothing about a page's. Production builds contain none of this code. A
+production-mode profile build, such as `vite build --mode profile`, records
+these times in `profiler.timings()` without warning. It carries no development
+metadata, so its handler and render rows have no location, and the handlers of
+one event type share a row; effects and element children keep theirs.
 
 In a [Strong](/docs/strong-mode) module, the warning also says what to do. The
 compiler finds the largest stretch of the slow handler, effect or render that a
@@ -220,11 +226,17 @@ place:
   from its cleanup, and ignores a result that arrives after that. A layout
   effect has to finish before paint, so the move leaves it alone.
 - A `useMemo` callback, or a stretch of the render, becomes a `use()` call,
-  which suspends until the export resolves.
+  which suspends until the export resolves. It suspends on every change of its
+  inputs, not only on the first render, so outside a transition the nearest
+  `Suspense` boundary shows its fallback each time while the call runs. The
+  original ran synchronously and never showed one.
 
 Where a worker would not help, the tool answers with the note instead and
 changes nothing. It also refuses a move that would change what the code does,
-such as an event decision that depends on the result, and says why.
+such as an event decision that depends on the result, or code that waits for
+the result and reads a ref's `current`, a module `let` something assigns, or
+the scroll position or viewport size, which can change while the worker runs.
+Read the value into a `const` above the stretch first, and the move goes ahead.
 
 Profile builds also measure with `performance.now()` instead of the
 whole-millisecond `Date.now()` that suffices for the 50 ms check, locate each

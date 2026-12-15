@@ -85,6 +85,46 @@ a newly mounted reader of another unidentified store in that root can wait
 too. Create request-specific stores per request and supply the same initial
 value on the client.
 
+## Sharing a request across client components
+
+Use `cache(fn)` when independent components need the same result. For example,
+a product page can start loading a product in a transition. Its title and price
+can then read the same promise, including when Suspense retries the render.
+
+```tsx
+import { cache, startTransition, use } from 'octane';
+
+const getProduct = cache(async (id: string) => {
+	const response = await fetch('/products/' + encodeURIComponent(id));
+	if (!response.ok) throw new Error('Product unavailable');
+	return response.json() as Promise<{ title: string; price: string }>;
+});
+
+function select(id: string, show: (id: string) => void) {
+	startTransition(() => {
+		void getProduct(id);
+		show(id);
+	});
+}
+
+function Title({ id }: { id: string }) @{
+	const product = use(getProduct(id));
+	<h1>{product.title}</h1>
+}
+```
+
+Octane keys a call by the original function and its arguments. Objects and
+functions match by identity. A returned promise, a value or a thrown error
+can be reused while work is pending. A thrown promise allows another attempt
+once it settles. Keep hooks and `use()` in the component since a cache hit
+skips the function body.
+
+A fallback or hidden Activity can keep results for its own retries. A later
+independent update can fetch fresh data after the work commits. Ordinary
+promise reads still use Octane's existing compiler optimizations. On the
+server the wrapper calls the function directly. `cacheSignal()` returns
+`null`.
+
 ## Dynamically selected compiled views
 
 In a template, use `CompiledOutlet` when all dynamically selected components

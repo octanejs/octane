@@ -12657,19 +12657,21 @@ function expandKnownAttributeSpreads(attributes) {
 // read their attributes through this, which keeps client and server in step,
 // and the handler, bundle, and lift analyses then see the lowered form they
 // emit. Copy-on-write: an attribute without value JSX keeps its identity.
-function lowerHostAttributeValues(attributes, ctx) {
+// `slot` is the client's slotTemplateHooks rewrite; the server slots each value
+// as it emits it.
+function lowerHostAttributeValues(attributes, ctx, slot = null) {
 	attributes = withoutScriptExecutionOption(attributes);
 	let out = null;
 	for (let i = 0; i < attributes.length; i++) {
 		const attr = attributes[i];
 		let lowered = attr;
 		if (attr.knownSource || attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
-			const argument = rewriteJsxValues(attr.argument, ctx);
+			const argument = rewriteJsxValues(slot ? slot(attr.argument) : attr.argument, ctx);
 			if (argument !== attr.argument) lowered = { ...attr, argument };
 		} else if (attr.value != null && (attr.type === 'Attribute' || attr.type === 'JSXAttribute')) {
 			const value = attr.value;
 			const expression = value.type === 'JSXExpressionContainer' ? value.expression : value;
-			const rewritten = rewriteJsxValues(expression, ctx);
+			const rewritten = rewriteJsxValues(slot ? slot(expression) : expression, ctx);
 			if (rewritten !== expression) {
 				lowered = {
 					...attr,
@@ -20937,6 +20939,18 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			cssHash,
 		);
 	} else {
+		// A hook called in this body's template takes its slot where planJsx first
+		// reads the expression (see slotTemplateHooks). Nested bodies publish their own.
+		// As in setup, the fold runs first: a block or directive arm it compiles as a
+		// body of its own has its own slots, and rewriteHookCalls leaves it alone.
+		const prevTemplateHookSlots = ctx._templateHookSlots;
+		ctx._templateHookSlots = (expression) =>
+			rewriteHookCalls(
+				lowerSetupValueDirectives(expression, lowerBodyValueDirective),
+				ctx,
+				name,
+				options?.localHookSlots === true,
+			);
 		plan = planJsx(
 			jsxNodes,
 			ctx,
@@ -20951,6 +20965,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			options?.inheritedEnvNames ?? null,
 			pendingOutputGuard,
 		);
+		ctx._templateHookSlots = prevTemplateHookSlots;
 	}
 	ctx.currentInvariantLocals = prevInvariantLocals;
 	ctx.currentEventInvariantLocals = prevEventInvariantLocals;
@@ -21100,7 +21115,9 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	// Inlined sub-helpers (children render fns, legacy-placement construct
 	// bodies, hoisted `<tsrx>` blocks) are function DECLARATION nodes embedded
 	// directly in the body — they hoist, so their placement after the setup
-	// statements matches the historical text splice.
+	// statements matches the historical text splice. Dev and profile builds add
+	// the statements that stamp a children fn's `__oct_src`, which run here,
+	// before the template passes that fn on.
 	bodyStatements.push(...inlinedSubs);
 	// DEV ONLY: stash this component's hydration source-location table on the scope
 	// before any slot calls run (so a mismatch in this render can read it). Set once per
@@ -31183,6 +31200,51 @@ function emitInlineRenderableUpdate(previous, cachedNode, slowCall) {
 	);
 }
 
+// The client's counterpart of the per-hole rewriteHookCalls in the ssrEmit*
+// functions. Every mount and update read of a template expression shares the
+// node returned here, so a hook in it takes one slot, from the body whose render
+// evaluates it: a text hole, a directive's head, or the test of a JSX ternary
+// that emitElementHtml lowers to an @if. Arms, item bodies and component children
+// compile as bodies of their own; rich holes keep their own lowering.
+function slotTemplateHooks(nodes, ctx) {
+	const slot = ctx._templateHookSlots;
+	if (!slot) return nodes;
+	// Returning the node itself keeps mapAst out of it, and keeps its identity.
+	return mapAst(nodes, (node) => {
+		switch (node.type) {
+			case 'Text':
+				return withSlottedField(node, 'expression', slot);
+			case 'IfStatement':
+				return withSlottedField(node, 'test', slot);
+			case 'SwitchStatement':
+				return withSlottedField(node, 'discriminant', slot);
+			case 'ActivityStatement':
+				return withSlottedField(node, 'mode', slot);
+			case 'ForOfStatement': {
+				// A `.map` lowered to @for evaluates its receiver, not `right`.
+				const map = node.nativeArrayMap;
+				if (map === undefined) return withSlottedField(node, 'right', slot);
+				const nativeArrayMap = withSlottedField(map, 'receiver', slot);
+				return nativeArrayMap === map ? node : { ...node, nativeArrayMap };
+			}
+			case 'TSRXExpression': {
+				if (!isConditionalJsx(node.expression)) return node;
+				const expression = withSlottedField(node.expression, 'test', slot);
+				return expression === node.expression ? node : { ...node, expression };
+			}
+			default:
+				return node;
+		}
+	});
+}
+
+function withSlottedField(node, field, slot) {
+	const value = node[field];
+	if (value == null) return node;
+	const slotted = slot(value);
+	return slotted === value ? node : { ...node, [field]: slotted };
+}
+
 function planJsx(
 	jsxNodesRaw,
 	ctx,
@@ -31216,7 +31278,7 @@ function planJsx(
 	// arm's sub-plan owns its own list, keeping arm-conditional hoists scoped.
 	const _prevNestedHeads = ctx._nestedHeadHoists;
 	ctx._nestedHeadHoists = [];
-	const allNodes = normalizeChildren(jsxNodesRaw, parentNs === 'svg', ctx);
+	const allNodes = slotTemplateHooks(normalizeChildren(jsxNodesRaw, parentNs === 'svg', ctx), ctx);
 	// Partition hoisted `<title>`/`<meta>`/eligible `<link>` out of the BODY-root set:
 	// `jsxNodes` (the body) drives single/multi-root + the template, while head
 	// elements are mounted out-of-band into document.head. Excluding them (like
@@ -36336,6 +36398,7 @@ function emitElementHtml(
 	const attrs = lowerHostAttributeValues(
 		expandKnownAttributeSpreads(node.attributes || node.openingElement?.attributes || []),
 		ctx,
+		ctx._templateHookSlots,
 	);
 	// A null/undefined child alongside direct raw HTML is semantically absent.
 	// Suppress its child binding so hydration cannot clear the raw HTML that the
@@ -37399,7 +37462,10 @@ function emitElementHtml(
 		appendTemplatePart(html, escapeInlineScriptContent(authoredStaticScriptContent), 'raw');
 	}
 
-	let children = normalizeChildren(sourceChildren, childNs === 'svg', ctx, tag === 'noscript');
+	let children = slotTemplateHooks(
+		normalizeChildren(sourceChildren, childNs === 'svg', ctx, tag === 'noscript'),
+		ctx,
+	);
 	// Before metadata lifting, so a `<title>` inside a textarea is rejected here
 	// exactly as the server rejects it.
 	const textareaParts = textareaTextParts(tag, hostNs, children, ctx);
@@ -39586,12 +39652,20 @@ function makeCompCall(
 			}
 		}
 	}
+	// Props and the key evaluate in this body's render.
+	const slot = ctx._templateHookSlots;
+	const slotProp = (value) => (slot ? slot(value) : value);
 	for (const attr of attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
 			hasSpreadProp = true;
 			propNodes.push(
 				b.spread(
-					tsrxExprNode(rewriteJsxValues(attr.argument, ctx), ctx, componentName, inlinedSubs),
+					tsrxExprNode(
+						rewriteJsxValues(slotProp(attr.argument), ctx),
+						ctx,
+						componentName,
+						inlinedSubs,
+					),
 				),
 			);
 			continue;
@@ -39605,7 +39679,7 @@ function makeCompCall(
 			// `<Foo key/>` (no value) is meaningless — skip silently.
 			if (val == null) continue;
 			const keyInner = val.type === 'JSXExpressionContainer' ? val.expression : val;
-			keyExpr = tsrxExprNode(keyInner, ctx, componentName, inlinedSubs);
+			keyExpr = tsrxExprNode(slotProp(keyInner), ctx, componentName, inlinedSubs);
 			continue;
 		}
 		if (val == null) {
@@ -39633,7 +39707,8 @@ function makeCompCall(
 				continue;
 			}
 		} else {
-			inner = compileComponentPropValue(inner, ctx, renderBlockPropNodes);
+			// Slot after lowering: Strong compiles a render block here, not in the fold.
+			inner = slotProp(compileComponentPropValue(inner, ctx, renderBlockPropNodes));
 		}
 		inner = resolveStyleExpr(inner, cssHash);
 		propNodes.push(
@@ -39735,6 +39810,27 @@ function makeCompCall(
 				);
 			} finally {
 				ctx.blockedContextLite = prevBlockedContextLite;
+			}
+			// DEV and profile builds: locate the children at the element that
+			// passes them, which the long-task warning and profiler timings name.
+			const childrenLoc = ctx.mode !== 'server' && (ctx.dev || ctx.profile) && node.loc?.start;
+			if (childrenLoc) {
+				const at = `:${childrenLoc.line}:${childrenLoc.column}`;
+				const src = `${ctx.profileFilename || '<anon>'}${at}`;
+				inlinedSubs.push(
+					inheritOriginLoc(
+						b.stmt(
+							b.assignment(
+								'=',
+								b.member(b.id(childrenHelperName), '__oct_src'),
+								ctx.dev
+									? devSrcLiteral(ctx, ctx.mapSourceName + at)
+									: b.literal(src, JSON.stringify(src)),
+							),
+						),
+						node,
+					),
+				);
 			}
 			// Tag the children-block render fn so a consumer can tell it from a render-prop
 			// function child (`<C>{(x) => …}</C>`, passed RAW above) — both are `typeof === 'function'`,

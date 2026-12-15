@@ -26,6 +26,7 @@ import type {
 } from './types.js';
 import type { ForSlot, ForSliceRange } from './lists.js';
 import {
+	SUBMIT_DISPATCH_DRIVER,
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_HOOK_DRIVER,
@@ -129,7 +130,7 @@ import {
 } from './commit.js';
 import { EPOCH_CELL } from '../context-epoch.js';
 import type { SubmitDispatchRec } from './actions.js';
-import { _dispatchDepth, reportListenerError } from './events.js';
+import { _dispatchDepth, reportListenerError, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -368,6 +369,7 @@ export function transitionBatchReady(batch: TransitionActionBatch): boolean {
 
 /** Record a Block whose render must process this batch's queued work. */
 export function noteTransitionBlock(batch: TransitionActionBatch, block: Block): void {
+	if (SUBMIT_DISPATCH_DRIVER && ACTIVE_SUBMIT_DISPATCH) ACTIVE_SUBMIT_DISPATCH.updates++;
 	if (batch.blocks.indexOf(block) === -1) batch.blocks.push(block);
 }
 
@@ -386,7 +388,10 @@ export function clearFlushedTransitions(): void {
 	CONSUMED_TRANSITION_BLOCKS = null;
 }
 
-export function scheduleTransitionBatch(batch: TransitionActionBatch): void {
+export function scheduleTransitionBatch(
+	batch: TransitionActionBatch,
+	owner?: RootRenderOwner,
+): void {
 	if (batch.blocks.length === 0) return;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
 		// A queued update that settles on the committed value is not a cause.
@@ -404,7 +409,7 @@ export function scheduleTransitionBatch(batch: TransitionActionBatch): void {
 		}
 	}
 	for (const block of batch.blocks) {
-		if (block.disposed) continue;
+		if (block.disposed || (owner !== undefined && block.idState.renderOwner !== owner)) continue;
 		scheduleRender(block);
 		// A block already queued for its pending cue keeps this update for the task.
 		if (TRANSITION_TASK_DRIVER) TRANSITION_TASK_DRIVER.upgrade(block, 'transition');
@@ -981,9 +986,9 @@ function holdsBatchHook(batch: TransitionActionBatch, block: Block): boolean {
 /**
  * A new root.render (`render`), or the root's unmount, supersedes its latest
  * request: the root's holders stop holding that request's transition, which
- * falls with the next drain unless another root still holds it. A transition
- * request entangles that transition into its own, so both stay pending until
- * the new request commits; an urgent one ends it.
+ * falls with the next drain unless another root it rendered still holds it. A
+ * transition request entangles that transition into its own, so both stay
+ * pending until the new request commits; an urgent one ends it.
  */
 export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): void {
 	const previous = rootRequestBatch(owner);
@@ -996,24 +1001,18 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	if (root !== previous) entangleTransitionBatches(previous, root);
 }
 
-/**
- * Release the holds of `owner`'s superseded request. One transition can render
- * several roots: another root's holds keep the transition pending for its own
- * request.
- */
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
 	if (TRANSITION_HOLDERS === null) return;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
 		const held = hold.requestBatch;
+		if (held === null) continue;
+		// Another root the transition rendered keeps holding its own request.
+		const root =
+			(holder as TrySlot).__kind === 'trySlotSlot'
+				? (holder as TrySlot).parentBlock.idState.renderOwner
+				: holder;
 		// The held batch may have entangled into `batch` since it was held.
-		if (held === null || rootTransitionBatch(held) !== batch) continue;
-		// Only the root itself or a boundary inside it; another root holds its own.
-		if (
-			holder !== owner &&
-			((holder as TrySlot).__kind !== 'trySlotSlot' ||
-				(holder as TrySlot).parentBlock.idState.renderOwner !== owner)
-		)
-			continue;
+		if (root !== owner || rootTransitionBatch(held) !== batch) continue;
 		hold.requestBatch = null;
 		// A root holding nothing else stops holding: its retry would be stale.
 		if (holder === owner && hold.batches.size === 0) {

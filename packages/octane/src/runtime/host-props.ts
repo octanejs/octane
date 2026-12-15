@@ -695,6 +695,23 @@ export function enableFormControlAttrs(): void {
 
 export function setAttribute(el: Element, name: string, value: any): void {
 	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
+	// Already-validated `data-*` string attributes never alias, sanitize URLs,
+	// route to form properties/events, or emit dev warnings.
+	if (
+		typeof value === 'string' &&
+		name.charCodeAt(0) === 100 /* d */ &&
+		name.startsWith('data-') &&
+		VALIDATED_ATTR_NAMES.has(name)
+	) {
+		if (hydrating && CURSOR !== null) {
+			CURSOR.adopts(el);
+			if (process.env.NODE_ENV !== 'production') unpatchedAttribute(CURSOR, el, name, value);
+			return;
+		}
+		if (TRANSITION_JOURNAL) journalBag();
+		el.setAttribute(name, value);
+		return;
+	}
 	if (name === 'innerText' || name === 'textContent') return;
 	if (
 		process.env.NODE_ENV !== 'production' &&
@@ -1671,28 +1688,7 @@ export function removeHostProp(el: Element, name: string, prevValue?: unknown): 
 
 /** Snapshot a JSX spread with own-enumerable Object.assign semantics. */
 export function snapshotSpread(value: unknown): Record<string, unknown> | null {
-	if (value == null) return null;
-	const source = Object(value) as Record<PropertyKey, unknown>;
-	const snapshot: Record<string, unknown> = {};
-	for (const key of Reflect.ownKeys(source)) {
-		if (!Object.prototype.propertyIsEnumerable.call(source, key)) continue;
-		const next = source[key];
-		// JSX spread evaluates enumerable symbol getters, but DOM prop routing has
-		// no symbol-key surface. Preserve the observable read and discard the key.
-		if (typeof key === 'string') {
-			if (key === '__proto__') {
-				Object.defineProperty(snapshot, key, {
-					value: next,
-					enumerable: true,
-					configurable: true,
-					writable: true,
-				});
-			} else {
-				snapshot[key] = next;
-			}
-		}
-	}
-	return snapshot;
+	return value == null ? null : { ...(value as Record<string, unknown>) };
 }
 
 export interface HostPropWriter {
@@ -1768,15 +1764,19 @@ function resolveFastHostPropName(
 	canFormAction: boolean,
 ): string | null {
 	if (rawName === '__proto__') return null;
+	// Every alias in ATTRIBUTE_ALIASES that renames its key contains an uppercase
+	// ASCII letter (`panose-1` maps to itself), and lowercase names never hit
+	// HTML case-folding collisions or dev tabIndex/htmlFor guards.
+	if (!hasAsciiUpper(rawName)) {
+		if (canFormAction && (rawName === 'action' || rawName === 'formaction')) return null;
+		return rawName;
+	}
 	if (process.env.NODE_ENV !== 'production' && (rawName === 'tabIndex' || rawName === 'htmlFor'))
 		return null;
 	let name: string;
-	if (rawName === 'class' || rawName === 'className') {
+	if (rawName === 'className') {
 		name = 'class';
-	} else if (
-		canFormAction &&
-		(rawName === 'action' || rawName === 'formAction' || rawName === 'formaction')
-	) {
+	} else if (canFormAction && rawName === 'formAction') {
 		return null;
 	} else if (!custom) {
 		const alias = ATTRIBUTE_ALIASES.get(rawName);
@@ -1791,53 +1791,96 @@ function resolveFastHostPropName(
 export const lookupGetter = /* @__PURE__ */ (() =>
 	(Object.prototype as { __lookupGetter__?: (key: PropertyKey) => unknown }).__lookupGetter__)();
 
+// Scratch results from tryResolveHostPropSourcesFast, consumed immediately by
+// setHostPropSources before any user-observable code can re-enter.
+let FAST_HOST_ALL_SAME = false;
+let FAST_HOST_KEY_COUNT = 0;
+let FAST_HOST_HAS_DANGER_OR_CHILD = false;
+
 /**
  * Single-pass fast resolver for non-form elements when no alias collisions,
  * duplicate keys, getters, or class-merge flags occur. Returns null to fall
  * back to the canonical two-Map resolver without invoking spread getters twice.
+ * Also tracks whether every resolved key matches `prev` (for the unchanged-host
+ * skip) and whether raw-HTML/children keys appeared (to skip redundant walks).
  */
 function tryResolveHostPropSourcesFast(
 	el: Element,
+	localName: string,
 	sources: readonly HostPropSource[],
+	prev: Record<string, unknown> | undefined,
 	readStyle: ((value: unknown) => unknown) | undefined,
+	snapshotted: boolean,
 ): Record<string, unknown> | null {
 	const resolved: Record<string, unknown> = {};
 	const html = el.namespaceURI === HTML_NS;
-	const localName = el.localName;
 	const custom = html && localName.indexOf('-') !== -1;
 	const canFormAction = localName === 'form' || localName === 'button' || localName === 'input';
+	let allSame =
+		prev !== undefined &&
+		!hydrating &&
+		hiddenStyleWriter === null &&
+		(!DANGER_HTML_EVER_ACTIVE || (el as any)[DANGER_HTML_ACTIVE] !== true);
+	let keyCount = 0;
+	let hasDangerOrChild = false;
 
 	for (let i = 0; i < sources.length; i++) {
 		const source = sources[i];
 		if (!source[0]) {
 			if (source[3] === true) return null;
+			if (source.length === 2) {
+				hasDangerOrChild = true;
+				allSame = false;
+				continue;
+			}
 			const rawName = source[1];
 			if (typeof rawName !== 'string' || rawName === 'key') continue;
 			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
 			if (name === null || hasOwnProp.call(resolved, name)) return null;
-			resolved[name] = source[2];
+			const val = source[2];
+			resolved[name] = val;
+			if (name === 'dangerouslySetInnerHTML' || name === 'children') {
+				hasDangerOrChild = true;
+				allSame = false;
+			} else if (allSame) {
+				if (val !== prev![name] || !hasOwnProp.call(prev, name)) allSame = false;
+				else keyCount++;
+			}
 			continue;
 		}
 		const spread = source[1];
 		if (spread == null || (typeof spread !== 'object' && typeof spread !== 'function')) continue;
 		const spreadObj = spread as Record<string, unknown>;
 		for (const rawName in spreadObj) {
-			if (!isOwnEnumerable(spreadObj, rawName) || rawName === 'key') continue;
+			if (!hasOwnProp.call(spreadObj, rawName) || rawName === 'key') continue;
 			const name = resolveFastHostPropName(rawName, html, custom, canFormAction);
 			if (
 				name === null ||
 				hasOwnProp.call(resolved, name) ||
-				lookupGetter === undefined ||
-				lookupGetter.call(spreadObj, rawName) !== undefined
+				(!snapshotted &&
+					(lookupGetter === undefined || lookupGetter.call(spreadObj, rawName) !== undefined))
 			) {
 				return null;
 			}
-			resolved[name] = spreadObj[rawName];
+			const val = spreadObj[rawName];
+			resolved[name] = val;
+			if (name === 'dangerouslySetInnerHTML' || name === 'children') {
+				hasDangerOrChild = true;
+				allSame = false;
+			} else if (allSame) {
+				if (val !== prev![name] || !hasOwnProp.call(prev, name)) allSame = false;
+				else keyCount++;
+			}
 		}
 	}
 	if (readStyle !== undefined && hasOwnProp.call(resolved, 'style')) {
-		resolved['style'] = readStyle(resolved['style']);
+		const nextStyle = readStyle(resolved['style']);
+		resolved['style'] = nextStyle;
+		if (allSame && nextStyle !== prev!['style']) allSame = false;
 	}
+	FAST_HOST_ALL_SAME = allSame;
+	FAST_HOST_KEY_COUNT = keyCount;
+	FAST_HOST_HAS_DANGER_OR_CHILD = hasDangerOrChild;
 	return resolved;
 }
 
@@ -2132,36 +2175,6 @@ export function enableHostFormSources(el: Element): void {
 	else if (tag === 'form' || tag === 'button') enableDescriptorFormActions();
 }
 
-/**
- * True when `next`, freshly resolved from this render's sources, binds exactly
- * `prev`'s keys to identical values, so setHostProps would skip every key.
- * Values are compared, not spread references, so an in-place mutation of a
- * spread object still differs from the committed props. Form hosts, whose
- * controlled values reassert on every commit, never reach the fast resolver;
- * raw HTML and its children keep the full commit, which owns their validation.
- */
-function sameCommittedHostProps(
-	next: Record<string, unknown>,
-	prev: Record<string, unknown>,
-): boolean {
-	let keys = 0;
-	for (const k in next) {
-		// setHostProps reads own keys only; an enumerable prototype key is no prop.
-		if (!hasOwnProp.call(next, k)) continue;
-		const v = next[k];
-		if (
-			v !== prev[k] ||
-			!hasOwnProp.call(prev, k) ||
-			k === 'children' ||
-			k === 'dangerouslySetInnerHTML'
-		)
-			return false;
-		keys++;
-	}
-	for (const k in prev) if (hasOwnProp.call(prev, k)) keys--;
-	return keys === 0;
-}
-
 function setHostPropSources(
 	el: Element,
 	sources: readonly HostPropSource[],
@@ -2170,6 +2183,7 @@ function setHostPropSources(
 	hasNestedChildren = false,
 	readStyle?: (value: unknown) => unknown,
 	deferControl = false,
+	snapshotted = true,
 ): Record<string, unknown> {
 	const tag = el.localName;
 	const applyInput = APPLY_INPUT_SOURCES;
@@ -2179,21 +2193,37 @@ function setHostPropSources(
 	let props: Map<string, HostPropWriter> | null = null;
 	let resolved: Record<string, unknown> | null = formHost
 		? null
-		: tryResolveHostPropSourcesFast(el, sources, readStyle);
+		: tryResolveHostPropSourcesFast(el, tag, sources, prev, readStyle, snapshotted);
+	let hasDangerOrChild = true;
 	if (resolved === null) {
 		props = new Map<string, HostPropWriter>();
 		resolved = resolveHostPropSources(el, sources, props, readStyle);
-	} else if (
-		prev !== undefined &&
-		!hydrating &&
-		hiddenStyleWriter === null &&
-		sameCommittedHostProps(resolved, prev)
-	) {
-		// A fresh render of an unchanged host: setSpread would skip every key.
-		return prev;
+	} else {
+		hasDangerOrChild = FAST_HOST_HAS_DANGER_OR_CHILD;
+		if (FAST_HOST_ALL_SAME) {
+			let remaining = FAST_HOST_KEY_COUNT;
+			for (const k in prev!) {
+				if (hasOwnProp.call(prev, k)) remaining--;
+			}
+			if (remaining === 0) return prev!;
+		}
 	}
-	const inputWrites = setSpread(el, resolved, prev, scope, true, orderedInput ? 'input' : formHost);
-	setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
+	const inputWrites = setSpread(
+		el,
+		resolved,
+		prev,
+		scope,
+		true,
+		orderedInput ? 'input' : formHost,
+		true,
+	);
+	if (
+		hasDangerOrChild ||
+		DANGER_HTML_EVER_ACTIVE ||
+		hasOwnProp.call(el, DANGER_HTML_SPREAD_CHILD)
+	) {
+		setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
+	}
 	// Form writers use the exact JSX spelling, independently of DOM aliases:
 	// e.g. a later VALUE attribute must not replace the controlled value prop.
 	// The raw writer Map already resolved source precedence and getter reads.
@@ -2241,7 +2271,16 @@ function setDynamicHostPropSources(
 	deferControl = false,
 ): Record<string, unknown> {
 	enableHostFormSources(el);
-	return setHostPropSources(el, sources, prev, scope, hasNestedChildren, readStyle, deferControl);
+	return setHostPropSources(
+		el,
+		sources,
+		prev,
+		scope,
+		hasNestedChildren,
+		readStyle,
+		deferControl,
+		false,
+	);
 }
 
 export const setCompiledHostPropSources = setHostPropSources;
@@ -2265,30 +2304,54 @@ export function bagRecordHost(
 	signals?: boolean,
 	readStyle?: (value: unknown) => unknown,
 ): any[] {
-	setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
 	const resolveSignals = signals === true && (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled);
-	if (resolveSignals) resolveSignalHostPropSources(sources, readStyle);
-	if (readStyle !== undefined || !resolveSignals) {
-		let style: unknown;
-		let found = false;
-		for (const source of sources) {
-			if (!source[0]) {
-				if (source[1] === 'style') {
-					style = source[2];
-					found = true;
-				}
-			} else if (source[1] != null && isOwnEnumerable(source[1] as object, 'style')) {
-				style = (source[1] as Record<string, unknown>)['style'];
-				found = true;
+	const needStyle = readStyle !== undefined || !resolveSignals;
+	let hasDangerOrChild = DANGER_HTML_EVER_ACTIVE || hasOwnProp.call(el, DANGER_HTML_SPREAD_CHILD);
+	let styleSource: HostPropSource | null = null;
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (!source[0]) {
+			const name = source[1];
+			if (name === 'style') {
+				if (needStyle) styleSource = source;
+			} else if (
+				!hasDangerOrChild &&
+				(source.length === 2 ||
+					name === 'dangerouslySetInnerHTML' ||
+					(!hasNestedChildren && name === 'children'))
+			) {
+				hasDangerOrChild = true;
 			}
+			continue;
 		}
-		if (found) {
-			if (readStyle !== undefined) readStyle(style);
-			else if (style !== null && typeof style === 'object' && !Array.isArray(style)) {
-				// Observe style property getters during render so failures roll back
-				// the render instead of deferring to the commit-phase error path.
-				for (const key in style) (style as Record<string, unknown>)[key];
-			}
+		const spread = source[1];
+		if (spread == null || (typeof spread !== 'object' && typeof spread !== 'function')) continue;
+		const spreadObj = spread as Record<string, unknown>;
+		if (needStyle && hasOwnProp.call(spreadObj, 'style') && isOwnEnumerable(spreadObj, 'style')) {
+			styleSource = source;
+		}
+		if (
+			!hasDangerOrChild &&
+			((hasOwnProp.call(spreadObj, 'dangerouslySetInnerHTML') &&
+				isOwnEnumerable(spreadObj, 'dangerouslySetInnerHTML')) ||
+				(!hasNestedChildren &&
+					hasOwnProp.call(spreadObj, 'children') &&
+					isOwnEnumerable(spreadObj, 'children')))
+		) {
+			hasDangerOrChild = true;
+		}
+	}
+	if (hasDangerOrChild) setDangerouslySetInnerHTMLSources(el, sources, hasNestedChildren);
+	if (resolveSignals) resolveSignalHostPropSources(sources, readStyle);
+	if (styleSource !== null) {
+		const style = styleSource[0]
+			? (styleSource[1] as Record<string, unknown>)['style']
+			: styleSource[2];
+		if (readStyle !== undefined) readStyle(style);
+		else if (style !== null && typeof style === 'object' && !Array.isArray(style)) {
+			// Observe style property getters during render so failures roll back
+			// the render instead of deferring to the commit-phase error path.
+			for (const key in style) (style as Record<string, unknown>)[key];
 		}
 	}
 	// Recorded every render: the bag is no committed value.
@@ -2306,13 +2369,21 @@ export function hostSourceChildren(
 ): unknown {
 	const sources = next === null ? null : next[cell];
 	if (!Array.isArray(sources))
-		return isOwnEnumerable(committed, 'children') ? committed['children'] : undefined;
+		return hasOwnProp.call(committed, 'children') && isOwnEnumerable(committed, 'children')
+			? committed['children']
+			: undefined;
 	let children: unknown;
-	for (const source of sources as HostPropSource[]) {
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i] as HostPropSource;
 		const value = source[1] as any;
 		if (!source[0]) {
 			if (value === 'children') children = source[2];
-		} else if (value != null && isOwnEnumerable(value, 'children')) children = value.children;
+		} else if (
+			value != null &&
+			hasOwnProp.call(value, 'children') &&
+			isOwnEnumerable(value, 'children')
+		)
+			children = value.children;
 	}
 	return children;
 }
@@ -2336,6 +2407,7 @@ function setSpread(
 	mountScope?: Scope,
 	skipDangerouslySetInnerHTML = false,
 	skipFormControls: boolean | 'input' = false,
+	resolvedHostProps = false,
 ): unknown[] | null {
 	// Spread-only key skipping stays out of descriptor-only bundles. Form-action
 	// and controlled-form capabilities are installed by tag-aware installers
@@ -2344,15 +2416,12 @@ function setSpread(
 	// drop form actions, transitions, and controlled-input machinery.
 	SKIP_SPREAD_KEY = skipSpreadKey;
 	if (!skipDangerouslySetInnerHTML) {
-		if (value != null && Object.prototype.propertyIsEnumerable.call(Object(value), 'children')) {
+		if (value != null && propIsEnumerable.call(Object(value), 'children')) {
 			(el as any)[DANGER_HTML_SPREAD_CHILD] = value.children;
 			if (value.children != null && (el as any)[DANGER_HTML_ACTIVE] === true) {
 				throw dangerHtmlChildrenError();
 			}
-		} else if (
-			prev != null &&
-			Object.prototype.propertyIsEnumerable.call(Object(prev), 'children')
-		) {
+		} else if (prev != null && propIsEnumerable.call(Object(prev), 'children')) {
 			(el as any)[DANGER_HTML_SPREAD_CHILD] = undefined;
 		}
 	}
@@ -2363,7 +2432,8 @@ function setSpread(
 		mountScope,
 		(skipDangerouslySetInnerHTML ? SKIP_RAW_HTML : 0) |
 			(skipFormControls ? SKIP_FORM_CONTROLS : 0) |
-			(skipFormControls === 'input' ? COLLECT_INPUT_PROPS : 0),
+			(skipFormControls === 'input' ? COLLECT_INPUT_PROPS : 0) |
+			(resolvedHostProps ? RESOLVED_HOST_PROPS : 0),
 	);
 }
 
@@ -2384,9 +2454,11 @@ function setDynamicSpread(
 export const setCompiledSpread = setSpread;
 export { setDynamicSpread as setSpread };
 
+const propIsEnumerable = Object.prototype.propertyIsEnumerable;
+
 // A spread copies own enumerable keys. Descriptor props are plain own objects.
 function isOwnEnumerable(object: unknown, key: string): boolean {
-	return Object.prototype.propertyIsEnumerable.call(object, key);
+	return propIsEnumerable.call(object, key);
 }
 
 // setHostProps flags. A compiled spread skips the keys its host's own bindings
@@ -2401,6 +2473,8 @@ export const DESCRIPTOR_HOST = 4;
 const COLLECT_INPUT_PROPS = 8;
 /** Set alongside DESCRIPTOR_HOST when the element is provably HTML (not SVG/MathML). */
 export const DESCRIPTOR_HTML_HOST = 16;
+/** Set when `value` was built by setHostPropSources (all own keys are enumerable). */
+const RESOLVED_HOST_PROPS = 32;
 let SKIP_SPREAD_KEY: typeof skipSpreadKey | null = null;
 function skipSpreadKey(el: Element, k: string, flags: number): boolean {
 	if ((flags & SKIP_RAW_HTML) !== 0 && k === 'dangerouslySetInnerHTML') return true;
@@ -2425,6 +2499,16 @@ function previousSpreadClass(value: unknown): string | null | undefined {
 // Fresh host props can normalize to the class already on a spread's element.
 // Keep direct compiler class bindings on setClassAttr's write-only path.
 function setHostPropClassAttr(el: Element, value: unknown, prevValue: unknown): void {
+	if (typeof value === 'string' && (prevValue === undefined || typeof prevValue === 'string')) {
+		if (hydrating && CURSOR !== null) {
+			CURSOR.adopts(el);
+			if (process.env.NODE_ENV !== 'production') unpatchedClass(CURSOR, el, value, false);
+			return;
+		}
+		if (TRANSITION_JOURNAL) journalBag();
+		el.setAttribute('class', value);
+		return;
+	}
 	const prevCls = previousSpreadClass(prevValue);
 	const cls = value == null || value === false ? null : normalizeClass(value);
 	if ((typeof value === 'object' && value !== null) || typeof value === 'function')
@@ -2506,13 +2590,22 @@ export function setHostProps(
 	) {
 		setNativeChangeDiagnosticMetadata(el, value.__octaneNativeChangeDiagnostic);
 	}
+	const skipSpreadKeys = (flags & SKIP_SPREAD_KEYS) !== 0;
+	const skipRawHtml = (flags & SKIP_RAW_HTML) !== 0;
+	const skipFormControls = (flags & SKIP_FORM_CONTROLS) !== 0;
 	// Remove keys present in prev but absent in value (removeHostProp routes each to
 	// the removal that mirrors its SET path — class, style, innerHTML, suppress flag,
 	// event slot, aliased/namespaced attribute).
 	if (prev) {
+		const resolvedProps = (flags & RESOLVED_HOST_PROPS) !== 0;
 		for (const k in prev) {
-			if (k === 'key' || k === 'children' || (!descriptor && !isOwnEnumerable(prev, k))) continue;
-			if ((flags & SKIP_SPREAD_KEYS) !== 0 && SKIP_SPREAD_KEY!(el, k, flags)) continue;
+			if (k === 'key' || k === 'children' || (!descriptor && !hasOwnProp.call(prev, k))) continue;
+			if (
+				skipSpreadKeys &&
+				((skipRawHtml && k === 'dangerouslySetInnerHTML') ||
+					(skipFormControls && SKIP_SPREAD_KEY!(el, k, flags)))
+			)
+				continue;
 			if (k === 'ref') {
 				// Detach the prior ref when it's removed from the spread or its
 				// identity changed (the value loop re-attaches a changed ref).
@@ -2527,7 +2620,15 @@ export function setHostProps(
 				if (prev.ref != null && prev.ref !== nextRef) queueRefDetach(prev.ref, el);
 				continue;
 			}
-			if (value != null && (descriptor ? k in value : isOwnEnumerable(value, k))) continue;
+			if (
+				value != null &&
+				(descriptor
+					? k in value
+					: resolvedProps
+						? hasOwnProp.call(value, k)
+						: isOwnEnumerable(value, k))
+			)
+				continue;
 			if (input !== null && ORDERED_INPUT_PROPS!.matches(k)) (inputWrites ??= []).push(k, null);
 			else removeHostProp(el, k, prev[k]);
 		}
@@ -2536,8 +2637,13 @@ export function setHostProps(
 	const hydration = prev === undefined && hydrating ? CURSOR : null;
 	const initialHydration = hydration !== null;
 	for (const k in value) {
-		if (k === 'key' || k === 'children' || (!descriptor && !isOwnEnumerable(value, k))) continue;
-		if ((flags & SKIP_SPREAD_KEYS) !== 0 && SKIP_SPREAD_KEY!(el, k, flags)) continue;
+		if (k === 'key' || k === 'children' || (!descriptor && !hasOwnProp.call(value, k))) continue;
+		if (
+			skipSpreadKeys &&
+			((skipRawHtml && k === 'dangerouslySetInnerHTML') ||
+				(skipFormControls && SKIP_SPREAD_KEY!(el, k, flags)))
+		)
+			continue;
 		const v = value[k];
 		const pv = prev ? prev[k] : undefined;
 		if (needsCheckedInitialization && (k === 'defaultChecked' || (k === 'checked' && v != null)))

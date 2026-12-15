@@ -7819,6 +7819,11 @@
       "message": "This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.",
       "runtime": ["client"],
       "status": "active"
+    },
+    "377": {
+      "message": "Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.",
+      "runtime": ["client"],
+      "status": "active"
     }
   },
   "strongDiagnostics": {

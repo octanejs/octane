@@ -18,16 +18,20 @@ describe.each([false, true])('compiled callback refs (strong=%s)', (strong) => {
 		});
 	}
 
-	it.each(['inline', 'named'])('keeps the %s ref attached until a capture changes', (form) => {
+	// `useCallback` calls the hook inside the ref attribute itself.
+	const refForms = ['inline', 'named', 'useCallback'];
+	it.each(refForms)('keeps the %s ref attached until a capture changes', (form) => {
 		const callback = `node => {
 			if (!node) return;
 			props.record('attach', props.version);
 			return () => props.record('cleanup', props.version);
 		}`;
+		const ref = form === 'named' ? 'observe' : callback;
 		const { App } = compileApp(
-			`export function App(props) @{
+			`import { useCallback } from 'octane';
+			export function App(props) @{
 				${form === 'named' ? `const observe = ${callback};` : ''}
-				<div title={props.title} ref={${form === 'named' ? 'observe' : callback}} />
+				<div title={props.title} ref={${form === 'useCallback' ? `useCallback(${ref})` : ref}} />
 			}`,
 		);
 		const log: string[] = [];
