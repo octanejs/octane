@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { usageError } from '../../kernel/errors.js';
 import { scoreFindings } from './score.js';
 import { isWholeProject } from './code.js';
 import { SEVERITY_ORDER } from './report.js';
@@ -32,15 +33,17 @@ async function git(ctx, cwd, args) {
 }
 
 /**
- * The files the working tree changed against its base: the merge base with the
- * remote default branch, else `HEAD`. Deleted files and files outside the
- * project root drop out, and a renamed file keeps its old path to compare with.
+ * The files the working tree changed against its base: the merge base with
+ * `against` or else the remote default branch, else `HEAD`. Deleted files and
+ * files outside the project root drop out, and a renamed file keeps its old path
+ * to compare with.
  *
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {string} root
+ * @param {string} [against] the `--base` ref; with no merge base it is a usage error
  * @returns {Promise<Changes | { unavailable: string }>}
  */
-export async function resolveChanges(ctx, root) {
+export async function resolveChanges(ctx, root, against) {
 	const notRepo = {
 		unavailable: 'The project is not in a git work tree, so the full project was checked.',
 	};
@@ -58,14 +61,19 @@ export async function resolveChanges(ctx, root) {
 
 	let base = head.trim();
 	let baseKind = /** @type {'merge-base' | 'HEAD'} */ ('HEAD');
-	const remoteHead = (
-		await git(ctx, gitRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
-	)?.trim();
-	if (remoteHead) {
-		const merge = (await git(ctx, gitRoot, ['merge-base', 'HEAD', remoteHead]))?.trim();
+	const target =
+		against ??
+		(await git(ctx, gitRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
+	if (target !== undefined) {
+		const merge = (await git(ctx, gitRoot, ['merge-base', 'HEAD', target]))?.trim();
 		if (merge) {
 			base = merge;
 			baseKind = 'merge-base';
+		} else if (against !== undefined) {
+			throw usageError(
+				`git found no merge base of HEAD and \`${against}\`.`,
+				'Pass `--base` a branch or commit that shares history with HEAD.',
+			);
 		}
 	}
 

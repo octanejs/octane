@@ -61,6 +61,12 @@ export default defineCommand({
 			description:
 				'`changed` reports only the code findings your change introduced, against the merge base.',
 		},
+		base: {
+			type: 'string',
+			placeholder: '<ref>',
+			description:
+				'With `--scope changed`, take the merge base with this branch or commit instead of origin/HEAD.',
+		},
 	},
 
 	async run(ctx, input) {
@@ -72,6 +78,12 @@ export default defineCommand({
 
 		if (selected.length === 0) {
 			throw usageError('No checks matched.', 'Run `octane doctor --help` to see the filters.');
+		}
+		if (input.flags.base !== undefined && input.flags.scope !== 'changed') {
+			throw usageError(
+				'`--base` applies only with `--scope changed`.',
+				'Run `octane doctor --scope changed --base <ref>`.',
+			);
 		}
 
 		const project = ctx.project();
@@ -93,7 +105,7 @@ export default defineCommand({
 		const setupOnly = input.flags.only?.length > 0 || Boolean(input.flags.category);
 		const changes =
 			input.flags.scope === 'changed' && !setupOnly
-				? await resolveChanges(ctx, project.root)
+				? await resolveChanges(ctx, project.root, input.flags.base)
 				: null;
 		const available = changes !== null && 'gitRoot' in changes ? changes : null;
 		const current = setupOnly ? project : ctx.refreshProject();

@@ -21,6 +21,10 @@ a docs link, and the run ends with a 0–100 score.
    tree doctor checks the whole project instead, and `scope.notes` says so.
    `octane doctor --json` always checks the whole project.
 
+   When `scope.baseKind` is `HEAD`, the base is the last commit, so anything
+   you committed during the task is not checked. Run again with the commit the
+   task started from: `octane doctor --scope changed --base <commit> --json`.
+
 2. **Read each finding.** Every entry in `findings` has a `severity`, a
    position (`file`, `line`, `column`), a `message`, a `fix`, and a `docs`
    link. `fix` says what to change; `docs` explains the rule and its
