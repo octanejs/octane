@@ -271,6 +271,59 @@ scenarios.octaneOrderPing = async (context) => {
 	await sleep(1000);
 	await ping('1s later');
 };
+// Stop the worker the way each platform does (closing the tab that started it,
+// then another tab), then have every surviving tab connect a NEW SharedWorker:
+// in the grant of the worker's lock, or repeatedly while the stop happens.
+async function stopWorker(context: BrowserContext) {
+	const open = new Map<string, Page>();
+	for (const name of ['a', 'b', 'c', 'd']) open.set(name, await tab(context, 'w', true));
+	for (const name of ['b', 'c', 'd']) await open.get(name)!.evaluate(() => window.call('next'));
+	return open;
+}
+scenarios.newConnectionAfterStop = async (context) => {
+	const open = await stopWorker(context);
+	const waits = ['b', 'c', 'd'].map((name) =>
+		open.get(name)!.evaluate(() => window.reconnectOnStop(-1)).then((v) => `${name}=${fmt(v)}`),
+	);
+	await open.get('a')!.close();
+	const e = await tab(context, 'w', true);
+	await e.evaluate(() => window.call('next'));
+	await e.close();
+	out(`  a and e closed; new SharedWorker in the grant: ${(await Promise.race([Promise.all(waits).then((r) => r.join(' ')), sleep(15000).then(() => 'no grant in 15s')]))}`);
+	for (const name of ['b', 'c', 'd']) await state(name, open.get(name)!);
+};
+scenarios.newConnectionsDuringStop = async (context) => {
+	const open = await stopWorker(context);
+	const d = open.get('d')!;
+	// d keeps its old port, and opens a new SharedWorker every 25 ms for 3 s.
+	const probes = d.evaluate(async () => {
+		const results: string[] = [];
+		const end = performance.now() + 3000;
+		const tries: Promise<void>[] = [];
+		while (performance.now() < end) {
+			const sw = new SharedWorker('/sw.js', { name: 'w' });
+			const at = Math.round(performance.now());
+			tries.push(new Promise<void>((resolve) => {
+				const timer = setTimeout(() => { results.push(`${at}:DEAD`); resolve(); }, 4000);
+				sw.port.onmessage = ({ data: [, v] }) => { clearTimeout(timer); results.push(`${at}:${v.id}`); resolve(); };
+				sw.port.postMessage([0, 'ping']);
+			}));
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		await Promise.all(tries);
+		return results;
+	});
+	await open.get('a')!.close();
+	const e = await tab(context, 'w', true);
+	await e.evaluate(() => window.call('next'));
+	await e.close();
+	const results = await probes;
+	const ids = new Map<string, number>();
+	for (const r of results) { const id = r.split(':')[1]!; ids.set(id, (ids.get(id) ?? 0) + 1); }
+	out(`  ${results.length} new connections during the stop reached: ${JSON.stringify(Object.fromEntries(ids))}`);
+	const dead = results.filter((r) => r.endsWith('DEAD'));
+	if (dead.length) out(`  dead at (ms): ${dead.map((r) => r.split(':')[0]).join(' ')}; first/last probe at ${results[0]!.split(':')[0]}/${results.at(-1)!.split(':')[0]}`);
+};
 const pick = process.argv.slice(2);
 const runs = Number(process.env.RUNS ?? 1);
 for (const [name, scenario] of Object.entries(scenarios)) {

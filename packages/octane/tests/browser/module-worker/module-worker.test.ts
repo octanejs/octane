@@ -444,7 +444,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 							(value) => JSON.stringify(value),
 							(error: Error) => `THREW ${error.message.split('\n')[0]}`,
 						),
-						new Promise((resolve) => setTimeout(() => resolve('HUNG 20s'), 20_000)),
+						new Promise((resolve) => setTimeout(() => resolve('HUNG 40s'), 40_000)),
 					]);
 					console.log(`[3599 ${bundlerName}] +${Date.now() - t0}ms ${label}: ${result}`);
 				};
