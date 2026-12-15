@@ -519,6 +519,19 @@ function sameWireValue(a: unknown, b: unknown): boolean {
 	}
 }
 
+/** A port sends a class instance's public fields, not its prototype. */
+function validatingInput(input: unknown): string | undefined {
+	if (!input || typeof input !== 'object') return;
+	try {
+		return devalue.stringify(input, undefined, {
+			operations: { shapeOf: (value) => ({ kind: 'plain', keys: Object.keys(value) }) },
+		});
+	} catch {
+		// A custom transport may accept values the wire codec cannot represent.
+		return;
+	}
+}
+
 /** Canonicalize object field order while retaining the types and references used on the wire. */
 const keyEncoding: NonNullable<Parameters<typeof devalue.stringify>[2]> = {
 	operations: {
@@ -2384,12 +2397,17 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				return Promise.reject(error);
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
-			return parsed instanceof Promise
-				? parsed.then((value) => {
-						assertLive();
-						return send(write, value, input);
-					})
-				: send(write, parsed, input);
+			if (!(parsed instanceof Promise)) return send(write, parsed, input);
+			const before = validatingInput(input);
+			return parsed.then((value) => {
+				assertLive();
+				if (before !== undefined && before !== validatingInput(input)) {
+					throw new DataError('invalid', undefined, [
+						{ message: 'Write input changed during validation' },
+					]);
+				}
+				return send(write, value, input);
+			});
 		},
 		form(write, key = '') {
 			if (retired) return RETIRED_FORM;

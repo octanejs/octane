@@ -299,6 +299,66 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(two()).toHaveLength(1));
 	});
 
+	it.each(['before the change', 'after the change', 'without a change'])(
+		'checks the row an async validator reads %s on a connected replica',
+		async (when) => {
+			class Edit {
+				#done = true;
+				id = 'a';
+				get done() {
+					return this.#done;
+				}
+			}
+			const checking = Promise.withResolvers<void>();
+			const save = write({
+				name: 'save',
+				patches: Todo,
+				input: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						async validate(input) {
+							if (when === 'after the change') await checking.promise;
+							const { id, done } = input as Edit;
+							await checking.promise;
+							return { value: { id, done } };
+						},
+					},
+				},
+			});
+			const sent: unknown[] = [];
+			const { port1, port2 } = new MessageChannel();
+			const store = createReplica(port2, { transport: unshared, contracts: [todos, save] });
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			createDataOwner({
+				transport: async ({ input }) => {
+					sent.push(input);
+					return { ok: true, value: 'saved' };
+				},
+			}).connect(port1);
+			await store.publish(todos, undefined, [
+				{ id: 'a', title: 'Tides', done: false },
+				{ id: 'b', title: 'Lagoon', done: false },
+			]);
+			const todoList = store.read(todos);
+			const edit = new Edit();
+			const saved = store.write(save, edit);
+			if (when !== 'without a change') edit.id = 'b';
+			checking.resolve();
+			if (when === 'without a change') {
+				await expect(saved).resolves.toBe('saved');
+				expect(sent).toEqual([{ id: 'a' }]);
+			} else {
+				await expect(saved).rejects.toMatchObject({
+					code: 'invalid',
+					issues: [{ message: 'Write input changed during validation' }],
+				});
+				expect(sent).toEqual([]);
+				expect(todoList.getSnapshot().value?.map((row) => row.done)).toEqual([false, false]);
+			}
+		},
+	);
+
 	it('shows a write from one tab in the other before its reply, and the same rollback when it is refused', async () => {
 		const server = createServer();
 		let release!: () => void;
