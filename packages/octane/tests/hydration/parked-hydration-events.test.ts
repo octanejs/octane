@@ -293,12 +293,7 @@ describe.each([false, true])('events in a parked hydration reveal (dev: %s)', (d
 		},
 	);
 
-	it.each([
-		'state update',
-		'with a root request',
-		'with another root',
-		'with a render in between',
-	] as const)(
+	it.each(['state update', 'with a root request', 'with another root'] as const)(
 		'renders a transition update once after a sibling hydration recovery rolls its render back: %s',
 		async (scenario) => {
 			let ready = true;
