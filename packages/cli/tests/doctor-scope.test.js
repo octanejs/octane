@@ -298,16 +298,27 @@ describe('octane doctor --scope changed', () => {
 		]);
 	});
 
-	it('rejects --base without --scope changed, and a ref git cannot find', async () => {
-		const { root } = repo({ 'src/Rows.tsrx': KEYED });
+	it('rejects --base without --scope changed, and a ref git cannot find, before fixing anything', async () => {
+		// `--fix` would rewrite this bare tsc to tsrx-tsc.
+		const { root } = repo({
+			'src/Rows.tsrx': KEYED,
+			'package.json': { ...SETUP['package.json'], scripts: { typecheck: 'tsc --noEmit' } },
+		});
+		const typecheck = () =>
+			JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.typecheck;
 
 		const full = await runCli(['doctor', '--cwd', root, '--base', 'HEAD', '--json'], { env: ENV });
 		expect(full.exitCode).toBe(2);
 		expect(JSON.parse(full.stderr).error).toMatch(/only with `--scope changed`/);
 
-		const missing = await scoped(root, ['--base', 'no-such-branch']);
+		const missing = await scoped(root, ['--base', 'no-such-branch', '--fix', '--yes']);
 		expect(missing.exitCode).toBe(2);
 		expect(JSON.parse(missing.stderr).error).toMatch(/no merge base of HEAD and `no-such-branch`/);
+		expect(typecheck()).toBe('tsc --noEmit');
+
+		// The same fix does apply once the base resolves.
+		await scoped(root, ['--base', 'HEAD', '--fix', '--yes']);
+		expect(typecheck()).toBe('tsrx-tsc --noEmit');
 	});
 
 	it('runs full scope outside a git work tree and says so', async () => {

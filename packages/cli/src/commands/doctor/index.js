@@ -5,7 +5,7 @@ import { fail, skip } from './check.js';
 import { CATEGORIES, CHECKS } from './registry.js';
 import { analyzeCode } from './code.js';
 import { scoreFindings } from './score.js';
-import { compareScope, readAtBase, resolveChanges, uncompared } from './scope.js';
+import { compareScope, readAtBase, resolveBase, resolveChanges, uncompared } from './scope.js';
 import { loadRules } from './rules.js';
 import {
 	hasErrors,
@@ -87,6 +87,12 @@ export default defineCommand({
 		}
 
 		const project = ctx.project();
+		const setupOnly = input.flags.only?.length > 0 || Boolean(input.flags.category);
+		// Before any check or fix, so a `--base` git cannot resolve changes nothing.
+		const base =
+			input.flags.scope === 'changed' && !setupOnly
+				? await resolveBase(ctx, project.root, input.flags.base)
+				: null;
 		ctx.ui.intro('octane doctor');
 
 		const spinner = ctx.ui.spinner(`Checking ${project.root}`);
@@ -102,11 +108,8 @@ export default defineCommand({
 		renderFindings(ctx, findings);
 		renderSummary(ctx, findings);
 
-		const setupOnly = input.flags.only?.length > 0 || Boolean(input.flags.category);
 		const changes =
-			input.flags.scope === 'changed' && !setupOnly
-				? await resolveChanges(ctx, project.root, input.flags.base)
-				: null;
+			base === null || 'unavailable' in base ? base : await resolveChanges(ctx, project.root, base);
 		const available = changes !== null && 'gitRoot' in changes ? changes : null;
 		const current = setupOnly ? project : ctx.refreshProject();
 		const code = await checkCode(ctx, current, setupOnly, available);

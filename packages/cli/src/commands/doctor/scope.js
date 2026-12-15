@@ -14,12 +14,13 @@ import { SEVERITY_ORDER } from './report.js';
  */
 
 /**
- * @typedef {Object} Changes
+ * @typedef {Object} Base
  * @property {string} gitRoot
  * @property {string} base a commit
  * @property {'merge-base' | 'HEAD'} baseKind
- * @property {Change[]} files
  */
+
+/** @typedef {Base & { files: Change[] }} Changes */
 
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
@@ -33,17 +34,15 @@ async function git(ctx, cwd, args) {
 }
 
 /**
- * The files the working tree changed against its base: the merge base with
- * `against` or else the remote default branch, else `HEAD`. Deleted files and
- * files outside the project root drop out, and a renamed file keeps its old path
- * to compare with.
+ * The commit a changed scope compares with: the merge base with `against` or
+ * else the remote default branch, else `HEAD`.
  *
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {string} root
  * @param {string} [against] the `--base` ref; with no merge base it is a usage error
- * @returns {Promise<Changes | { unavailable: string }>}
+ * @returns {Promise<Base | { unavailable: string }>}
  */
-export async function resolveChanges(ctx, root, against) {
+export async function resolveBase(ctx, root, against) {
 	const notRepo = {
 		unavailable: 'The project is not in a git work tree, so the full project was checked.',
 	};
@@ -76,7 +75,20 @@ export async function resolveChanges(ctx, root, against) {
 			);
 		}
 	}
+	return { gitRoot, base, baseKind };
+}
 
+/**
+ * The files the working tree changed against `base`. Deleted files and files
+ * outside the project root drop out, and a renamed file keeps its old path to
+ * compare with.
+ *
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {string} root
+ * @param {Base} resolved
+ * @returns {Promise<Changes | { unavailable: string }>}
+ */
+export async function resolveChanges(ctx, root, { gitRoot, base, baseKind }) {
 	/** @type {Map<string, string | null>} new path -> old path */
 	const changed = new Map();
 	const diff = await git(ctx, gitRoot, ['diff', '--name-status', '-z', '-M', base]);
