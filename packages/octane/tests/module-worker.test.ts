@@ -1632,6 +1632,40 @@ describe('module sharedWorker', () => {
 		expect(await a.next()).toBe(3);
 	});
 
+	it('fails the calls of a worker that stops before naming its lock, once it has had time to', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			shareWorkers();
+			// A tab whose worker named its lock keeps it past the wait.
+			const b = await openTab();
+			const kept = b.hold('b');
+			await vi.waitFor(async () => expect(await b.seen()).toEqual(['b']));
+			// A worker that took the tab's connection and stopped before answering it.
+			vi.stubGlobal(
+				'SharedWorker',
+				class {
+					port = new MessageChannel().port1;
+					addEventListener() {}
+				},
+			);
+			const a = await openTab();
+			let outcome: string | undefined;
+			void a.hold('a').then(String, (error: Error) => (outcome = error.message));
+			await vi.advanceTimersByTimeAsync(29_999);
+			expect(outcome).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(outcome).toBe(stopped('hold', 'the shared worker stopped'));
+			// The next call starts a worker afresh, and the call that failed never ran.
+			vi.stubGlobal('SharedWorker', FakeSharedWorker);
+			expect(await a.next()).toBe(1);
+			expect(await a.seen()).toEqual(['b']);
+			await b.release('b', 'kept');
+			expect(await kept).toBe('kept');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('fails the calls a lost worker never answers, without sending them again', async () => {
 		shareWorkers();
 		const [a, b] = [await openTab(), await openTab()];

@@ -234,9 +234,9 @@ import { visit } from 'sharedWorker';
   next call starts a new worker, whose module state starts again. Octane never
   sends a call twice, so a call that changes data either ran or failed. Keep
   what the app must not lose in storage such as IndexedDB. A tab learns the
-  worker has stopped through a lock the worker names when the tab connects, so
-  if the worker stops before naming it, that tab's calls wait until the page
-  reloads.
+  worker has stopped through a lock the worker names when the tab connects. A
+  worker that hasn't named it 30 seconds after the tab connected counts as
+  stopped too.
 - **Blocks calling blocks.** A shared block that imports another file's
   shared exports calls them in the same worker, on the one copy every tab
   shares.

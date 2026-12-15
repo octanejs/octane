@@ -149,13 +149,23 @@ let sharedPort: MessagePort | undefined;
 let sharedUrl: string = SHARED_WORKER_HOST_PATH;
 
 /**
+ * How long a tab waits for a shared worker it connects to to name its lock. A
+ * worker that stops before then leaves the tab nothing to watch, so the tab
+ * takes it for stopped. Starting one fetches a host file of a few kilobytes,
+ * which loads its blocks only on their first calls, but a dev server can hold
+ * that fetch while it optimizes dependencies, and a worker can be busy.
+ */
+const SHARED_WORKER_STARTUP_MS = 30_000;
+
+/**
  * The shared host: a SharedWorker that every tab of the build joins, named for
  * the scope `sharedWorkerScope` set. Each side holds a lock while it runs and
  * requests the other's, which the browser grants once that side has gone: a
  * tab's calls on a host that was lost fail then, never sent again, and the host
- * ends the calls of a tab that closed. Where the page can't share a worker or
- * hold a lock, it runs the host as a dedicated worker of its own, as for
- * `module worker`, so its blocks' module state is the page's alone.
+ * ends the calls of a tab that closed. Until the host names its lock, a timer
+ * stands in for it. Where the page can't share a worker or hold a lock, it runs
+ * the host as a dedicated worker of its own, as for `module worker`, so its
+ * blocks' module state is the page's alone.
  */
 function sharedHost(): Host {
 	if (shared) return shared;
@@ -191,10 +201,15 @@ function sharedHost(): Host {
 	const { signal } = leaving;
 	const host = (shared = connect(port1, worker, () => {
 		shared = sharedPort = undefined;
+		clearTimeout(startup);
 		leaving.abort();
 		port1.close();
 		port.close();
 	}));
+	const startup = setTimeout(
+		() => host.stop('the shared worker stopped'),
+		SHARED_WORKER_STARTUP_MS,
+	);
 	const mine = `octane-shared-worker-page:${crypto.randomUUID()}`;
 	locks!
 		.request(mine, { signal }, () => {
@@ -206,6 +221,7 @@ function sharedHost(): Host {
 		.catch(() => {});
 	// The host's message names the lock it holds while it runs.
 	port.addEventListener('message', (event) => {
+		clearTimeout(startup);
 		locks!
 			.request(event.data as string, { signal }, () => host.stop('the shared worker stopped'))
 			.catch(() => {});
