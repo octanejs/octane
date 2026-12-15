@@ -16205,6 +16205,11 @@ function ssrCompileBodyWithMapTemps(
 		jsxNodes = node.body.render
 			? [returnedOutput ? ssrReturnedJsxNode(node.body.render, ctx) : node.body.render]
 			: [];
+		// The client's return ABI hands a direct call its template as a value, so
+		// the server's direct call returns that value too, not the body's HTML.
+		if (returnedOutput && node.body.render && node._octaneDirectCallReturn === 'nested') {
+			directCallRoot = node.body.render;
+		}
 	} else {
 		// `node.body` may be a BlockStatement (`function f() { … return <jsx> }`, the
 		// desugared `@{}` form) or, for legacy/synthetic callers, the statement array
@@ -16364,7 +16369,17 @@ function ssrCompileBodyWithMapTemps(
 	// body call renders now. Its fragment sub is declared only in that branch, and
 	// it is lowered after the body template so body-call output is unchanged.
 	let directCall = null;
-	const directCallKind = directCallRoot === null ? null : directCallReturnKind(directCallRoot, ctx);
+	let directCallKind = directCallRoot === null ? null : directCallReturnKind(directCallRoot, ctx);
+	if (directCallKind === null && directCallRoot !== null && returnedOutput) {
+		// A body call's HTML is never a returned template's value. Like the
+		// client's lowerReturnJsx, a host root renders through a fragment and any
+		// other root is a value.
+		directCallKind =
+			(directCallRoot.type === 'Element' || directCallRoot.type === 'JSXElement') &&
+			!isComponentTag(directCallRoot)
+				? 'fragment'
+				: 'value';
+	}
 	if (directCallKind === 'value') {
 		// Directives in the returned value fold into helpers owned by the direct
 		// call, so a body call never declares them.
@@ -16481,7 +16496,12 @@ function ssrCompileBodyWithMapTemps(
 			[...rewritten, ...inlinedSubs],
 			new Set([...mapTemps, '__s', '__extra']),
 		);
-		const captures = directCallCaptures(node, scopeNames, directCall.subs, directCall.value);
+		// A nested function's branch can read its enclosing body's bindings, which a
+		// module-level helper cannot see.
+		const captures =
+			node._octaneDirectCallReturn === 'nested'
+				? null
+				: directCallCaptures(node, scopeNames, directCall.subs, directCall.value);
 		const branch =
 			captures === null
 				? [...directCall.subs, b.return(directCall.value)]
@@ -27595,9 +27615,12 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			// return a value renders its template through the same return ABI.
 			// Otherwise it renders in a scope of its own and keeps Strong literals.
 			const returnedOutput = ctx.mode !== 'server' && hasOwnValueReturn(n);
+			// A host can also call the value directly. isRenderCall tells that call
+			// from a body call only until an await has run.
+			const serverNode = n.async || n.generator ? n : { ...n, _octaneDirectCallReturn: 'nested' };
 			const compile = () =>
 				ctx.mode === 'server'
-					? ssrCompileBody(n, ctx, name, null, [], 'opaque')
+					? ssrCompileBody(serverNode, ctx, name, null, [], 'opaque')
 					: compileFunctionBody(n, ctx, name, 'opaque', null, {
 							returnedOutput,
 							memoizeRenderLiterals: true,
