@@ -100,7 +100,9 @@ function componentChildren(code: string, component: string): unknown {
 				factories.add(specifier.local.name);
 			if (
 				specifier.type === 'ImportSpecifier' &&
-				['componentSlot', 'componentSlotVoid', 'ssrComponent'].includes(specifier.imported?.name)
+				['componentSlot', 'componentSlotVoid', 'ssrEnterComponent'].includes(
+					specifier.imported?.name,
+				)
 			)
 				componentSlots.add(specifier.local.name);
 		}

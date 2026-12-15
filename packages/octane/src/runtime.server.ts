@@ -817,7 +817,7 @@ let FRAME: Frame | null = null;
 // Discovery jobs surfaced THIS pass/round (innermost suspending components).
 let DEFERRED: Job[] | null = null;
 // The innermost component currently rendering, so a suspending use() can capture
-// it as a discovery job. Set by renderComponentFramed (and by render() for the
+// it as a discovery job. Set by enterComponentFrame (and by render() for the
 // root, whose bare use() has no enclosing sub-component).
 let CURRENT_COMP: ServerComponent | null = null;
 let CURRENT_PROPS: any = null;
@@ -2466,20 +2466,20 @@ function descriptorProps(d: ElementDescriptor): any {
 }
 
 // `keyScoped` says the caller's `child-key` membrane already encodes `d.key`.
-function ssrComponentDescriptor(
+function enterComponentDescriptor(
 	d: ElementDescriptor,
 	scope: SSRScope,
-	keyScoped?: 'key',
-	inherit?: 2,
-): string {
-	return ssrComponent(
+	keyScoped: 'key' | undefined,
+	inherit: 2 | undefined,
+): ComponentCall | string {
+	return ssrEnterComponent(
 		scope,
 		d.type as ServerComponent,
 		descriptorProps(d),
+		d.__octaneInvocationSite,
 		inherit,
 		d.key ?? undefined,
 		keyScoped,
-		d.__octaneInvocationSite,
 	);
 }
 
@@ -2531,10 +2531,11 @@ function ssrChildValue(
 	v: unknown,
 	scope: SSRScope,
 	includeKeyedSingle: boolean,
-	selfMarkItem: boolean = false,
+	// No defaults: a default copies every parameter into this recursive frame.
+	selfMarkItem?: boolean,
 	// A component's returned value (see ssrChild).
-	returned: boolean = false,
-	mapped: boolean = false,
+	returned?: boolean,
+	mapped?: boolean,
 ): string {
 	if (v !== null && typeof v === 'object' && SERVER_HTML in v) {
 		return (v as ServerHtml)[SERVER_HTML];
@@ -2601,29 +2602,7 @@ function ssrChildValue(
 		);
 	if (typeof v === 'object') {
 		if ((v as any).$$kind === ELEMENT_TAG) {
-			const d = v as ElementDescriptor;
-			// HOST descriptor (`createElement('span', …)`, from value-position JSX) →
-			// serialize the element directly; its content REPLACES the childSlot range
-			// the client adopts (de-opt host children are rebuilt, not adopted in place,
-			// so only the outer marker pair must line up). COMPONENT descriptor →
-			// ssrComponent, passing `children` through (don't drop them).
-			const render = (): string => {
-				if (typeof d.type === 'string') {
-					// Keep the established argument evaluation order and read each
-					// public descriptor field exactly once. Only the ACTUAL children
-					// handed to the serializer can prove a self-delimiting host.
-					const type = d.type;
-					const props = d.props;
-					const children = d.children;
-					const html = ssrHostElement(type, props, children, scope);
-					return inRange || (selfMarkItem && selfDelimits(type, SSR_HOST_CHILD_BLOCKS))
-						? html
-						: ssrBlock(html);
-				}
-				return ssrComponentDescriptor(d, scope, 'key', returned ? 2 : undefined);
-			};
-			const renderType = () => withAsyncIdentity('child-type', d.type, render);
-			return d.key != null ? withAsyncIdentity('child-key', d.key, renderType, true) : renderType();
+			return ssrElementChild(v as ElementDescriptor, scope, inRange, selfMarkItem, returned);
 		}
 		// A portal as a value: its body renders into a foreign target client-side —
 		// server-side the site leaves the anchor placeholder (see ssrPortal).
@@ -2633,6 +2612,43 @@ function ssrChildValue(
 		throw invalidChildError(v as object);
 	}
 	return inRange ? escapeHtml(v) : ssrBlock(escapeHtml(v));
+}
+
+// An element descriptor child under its `child-key` and `child-type` identity
+// membranes. A recursive createElement component renders its child inside this
+// frame, so the membranes are installed here rather than through callbacks.
+// HOST descriptor (`createElement('span', …)`, from value-position JSX) →
+// serialize the element directly; its content REPLACES the childSlot range
+// the client adopts (de-opt host children are rebuilt, not adopted in place,
+// so only the outer marker pair must line up). COMPONENT descriptor →
+// ssrComponent, passing `children` through (don't drop them).
+function ssrElementChild(
+	d: ElementDescriptor,
+	scope: SSRScope,
+	inRange: boolean | undefined,
+	selfMarkItem: boolean | undefined,
+	returned: boolean | undefined,
+): string {
+	const previous = ASYNC_SCOPE;
+	try {
+		if (d.key != null) ASYNC_SCOPE = previous + '|@child-key:' + asyncIdentityKey(d.key, true);
+		ASYNC_SCOPE = ASYNC_SCOPE + '|@child-type:' + asyncIdentityKey(d.type, false);
+		if (typeof d.type === 'string') {
+			// Keep the established argument evaluation order and read each
+			// public descriptor field exactly once. Only the ACTUAL children
+			// handed to the serializer can prove a self-delimiting host.
+			const type = d.type;
+			const props = d.props;
+			const children = d.children;
+			const html = ssrHostElement(type, props, children, scope);
+			return inRange || (selfMarkItem && selfDelimits(type, SSR_HOST_CHILD_BLOCKS))
+				? html
+				: ssrBlock(html);
+		}
+		return ssrRenderComponent(enterComponentDescriptor(d, scope, 'key', returned ? 2 : undefined));
+	} finally {
+		ASYNC_SCOPE = previous;
+	}
 }
 
 // An ONLY-CHILD `{expr}` value hole (the host's sole content). A primitive
@@ -3040,7 +3056,7 @@ function ssrDescriptorPart(v: unknown, scope: SSRScope): string {
 		const html =
 			typeof d.type === 'string'
 				? ssrHostElement(d.type, d.props, d.children, scope)
-				: ssrComponentDescriptor(d, scope);
+				: ssrRenderComponent(enterComponentDescriptor(d, scope, undefined, undefined));
 		SSR_DESCRIPTOR_TEXT_TAIL = false;
 		return html;
 	}
@@ -3285,17 +3301,36 @@ function withSsrDeoptItem(key: unknown, index: number, fn: () => string): string
 	}
 }
 
-/** Compiler-emitted identity membrane for one @if/@switch/@for instance. */
+/**
+ * Compiler-emitted identity membrane for one @if/@switch/@for instance. A
+ * recursive component renders its child inside this frame, so the membrane is
+ * entered in a completed call rather than through withAsyncIdentity's frame.
+ * It restores in a catch and after the try rather than in a finally, which
+ * takes more interpreter registers; ssrArm, ssrForItem and ssrRenderComponent,
+ * the other frames each nesting level keeps, do the same.
+ */
 export function ssrControl<T>(siteKey: string, fn: () => T): T {
+	const previous = ASYNC_SCOPE;
+	const previousSignalControl = SIGNAL_CONTROL_SITE;
+	let result: T;
+	try {
+		enterAsyncControl(siteKey);
+		result = fn();
+	} catch (error) {
+		ASYNC_SCOPE = previous;
+		SIGNAL_CONTROL_SITE = previousSignalControl;
+		throw error;
+	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_CONTROL_SITE = previousSignalControl;
+	return result;
+}
+
+function enterAsyncControl(siteKey: string): void {
 	const frame = FRAME;
 	const occurrence = frame === null ? 0 : nextFrameOccurrence(frame, '@control:' + siteKey);
-	const previousSignalControl = SIGNAL_CONTROL_SITE;
 	SIGNAL_CONTROL_SITE = siteKey;
-	try {
-		return withAsyncIdentity('control:' + siteKey, occurrence, fn);
-	} finally {
-		SIGNAL_CONTROL_SITE = previousSignalControl;
-	}
+	ASYNC_SCOPE = ASYNC_SCOPE + '|@control:' + siteKey + ':' + asyncIdentityKey(occurrence, false);
 }
 
 function enterAsyncArm(armKey: unknown, mapped = false, signalSite?: string): void {
@@ -3329,17 +3364,31 @@ function enterAsyncArm(armKey: unknown, mapped = false, signalSite?: string): vo
 	ASYNC_SCOPE = previous + '|@arm:' + asyncIdentityKey(armKey, false, fallbackPosition);
 }
 
-/** Compiler-emitted identity membrane for one arm/item inside ssrControl. */
-export function ssrArm<T>(armKey: unknown, fn: () => T): T {
+/**
+ * Compiler-emitted identity membrane for one arm/item inside ssrControl. An arm
+ * body is passed with its scope, `ssrArm(key, __sarm, __s)`, rather than in a
+ * thunk, so a recursive arm keeps one less frame on the stack. A thunk ignores
+ * the arguments.
+ */
+export function ssrArm<T>(
+	armKey: unknown,
+	fn: (props: undefined, scope: SSRScope) => T,
+	scope?: SSRScope,
+): T {
 	const previous = ASYNC_SCOPE;
 	const previousSignalKeys = SIGNAL_LIST_KEYS;
+	let result: T;
 	try {
 		enterAsyncArm(armKey);
-		return fn();
-	} finally {
+		result = fn(undefined, scope!);
+	} catch (error) {
 		ASYNC_SCOPE = previous;
 		SIGNAL_LIST_KEYS = previousSignalKeys;
+		throw error;
 	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_LIST_KEYS = previousSignalKeys;
+	return result;
 }
 
 /** Invoke a compiled list body without allocating a callback per item. */
@@ -3350,50 +3399,69 @@ export function ssrForItem(
 	index: number | undefined,
 	scope: SSRScope,
 	block: boolean,
-	mapped = false,
+	// No defaults here: a default copies every parameter into this recursive frame.
+	mapped?: boolean,
 	signalSite?: string,
 ): string {
 	const previous = ASYNC_SCOPE;
 	const previousSignalKeys = SIGNAL_LIST_KEYS;
-	const previousSignalOwnerActive = SERVER_SIGNAL_OWNER_ACTIVE;
-	let previousOwner: SignalOwner | null | undefined;
+	let html: string;
 	try {
 		enterAsyncArm(armKey, mapped, signalSite);
-		// Inline declarations belong to the row, while child components and
-		// discovery retries still inherit the enclosing component's identity.
-		const owner =
-			signalSite !== undefined &&
-			RESOLVED !== null &&
-			(SERVER_SIGNAL_BINDINGS_ENABLED || RESOLVED.signalOwner !== undefined)
-				? serverSignalOwner(
-						FRAME,
-						serverStructuralSignalInstanceKey(signalSite, undefined),
-						previousSignalKeys,
-					)
-				: undefined;
 		// Preserve the authored body's parameter/default evaluation and exact
 		// argument count, including an @for that declares no index binding.
-		let html: string;
-		if (owner === undefined) {
-			html = index === undefined ? fn(item, scope) : fn(item, index, scope);
-		} else {
-			SERVER_SIGNAL_OWNER_ACTIVE = true;
-			const injection = (RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection;
-			if (
-				injection?.observeSignalAttempt !== undefined ||
-				(previousOwner = enterSynchronousSignalOwner(owner)) === undefined
-			) {
-				html = invokeServerSignalForItem(owner, fn, item, index, scope);
-			} else {
-				html = index === undefined ? fn(item, scope) : fn(item, index, scope);
-			}
+		// A recursive row renders its child inside this frame, so a row with
+		// signal declarations renders through its own call.
+		html =
+			signalSite !== undefined
+				? renderSignalForItem(signalSite, previousSignalKeys, fn, item, index, scope)
+				: index === undefined
+					? fn(item, scope)
+					: fn(item, index, scope);
+	} catch (error) {
+		ASYNC_SCOPE = previous;
+		SIGNAL_LIST_KEYS = previousSignalKeys;
+		throw error;
+	}
+	ASYNC_SCOPE = previous;
+	SIGNAL_LIST_KEYS = previousSignalKeys;
+	return block ? ssrBlock(html) : html;
+}
+
+// Inline declarations belong to the row, while child components and discovery
+// retries still inherit the enclosing component's identity.
+function renderSignalForItem(
+	signalSite: string,
+	enclosingKeys: ServerSignalListKeys | null,
+	fn: (...args: any[]) => string,
+	item: unknown,
+	index: number | undefined,
+	scope: SSRScope,
+): string {
+	const owner =
+		RESOLVED !== null && (SERVER_SIGNAL_BINDINGS_ENABLED || RESOLVED.signalOwner !== undefined)
+			? serverSignalOwner(
+					FRAME,
+					serverStructuralSignalInstanceKey(signalSite, undefined),
+					enclosingKeys,
+				)
+			: undefined;
+	if (owner === undefined) return index === undefined ? fn(item, scope) : fn(item, index, scope);
+	const previousSignalOwnerActive = SERVER_SIGNAL_OWNER_ACTIVE;
+	SERVER_SIGNAL_OWNER_ACTIVE = true;
+	let previousOwner: SignalOwner | null | undefined;
+	try {
+		if (
+			(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection?.observeSignalAttempt !==
+				undefined ||
+			(previousOwner = enterSynchronousSignalOwner(owner)) === undefined
+		) {
+			return invokeServerSignalForItem(owner, fn, item, index, scope);
 		}
-		return block ? ssrBlock(html) : html;
+		return index === undefined ? fn(item, scope) : fn(item, index, scope);
 	} finally {
 		if (previousOwner !== undefined) restoreSynchronousSignalOwner(previousOwner);
 		SERVER_SIGNAL_OWNER_ACTIVE = previousSignalOwnerActive;
-		ASYNC_SCOPE = previous;
-		SIGNAL_LIST_KEYS = previousSignalKeys;
 	}
 }
 
@@ -5485,9 +5553,24 @@ function invokeComponentBody(
 	}
 }
 
-function captureServerComponentContext() {
-	// Keep the restore state off the recursive component stack. Constructing this
-	// envelope in its own completed call also avoids retaining its initializer slots.
+/**
+ * One component call: the render state it restores when it exits, then its own
+ * bookkeeping. Server rendering recurses once per nested component, and a
+ * process's first render runs in the interpreter, where every local and every
+ * argument a function passes takes a slot in its stack frame. Compiled code
+ * runs ssrEnterComponent to completion and passes its call to
+ * ssrRenderComponent, which stays on the stack while the component's children
+ * render, so the call keeps this state on one object instead of in that frame.
+ * The frames each nesting level keeps bound how deeply a cold render can nest.
+ */
+function captureServerComponentContext(
+	frame: Frame,
+	inherit: boolean | 2 | undefined,
+	bindingMarker: string | undefined,
+	rendererListKeys: ServerSignalListKeys | null | undefined,
+	enclosingOwner: SignalRendererOwnerIdentity | undefined,
+	compiledOnly: true | undefined,
+) {
 	return {
 		scope: CURRENT_SCOPE,
 		frame: FRAME,
@@ -5500,10 +5583,28 @@ function captureServerComponentContext() {
 		signalControl: SIGNAL_CONTROL_SITE,
 		signalListKeys: SIGNAL_LIST_KEYS,
 		returnInRange: RETURN_IN_RANGE,
+		hookPass: HOOK_PASS,
+		bodyFrame: frame,
+		// Every component gets an independent replay boundary. A body with no
+		// syntactic calls can still execute user code through a getter, Proxy, or
+		// coercion; that code may call hooks or schedule render-phase updates.
+		bodyHookPass: { hooks: null, occ: null, update: false } as HookPass,
+		replaySnapshot: null as ReturnType<typeof captureComponentReplayState> | null,
+		// The warm-plan length to restore with the hook pass; -1 once restored.
+		warmPlanCheckpoint: -1,
+		nativeToken: -1,
+		nativeCompleted: false,
+		inherit,
+		bindingMarker,
+		rendererListKeys,
+		enclosingOwner,
+		compiledOnly,
 		owner: undefined as SignalRendererOwnerIdentity | undefined,
 		previousOwner: undefined as SignalOwner | null | undefined,
 	};
 }
+
+type ComponentCall = ReturnType<typeof captureServerComponentContext>;
 
 /**
  * Whether a range bounds the rendering component's output: its own frame, its
@@ -5513,11 +5614,9 @@ function captureServerComponentContext() {
  */
 let RETURN_IN_RANGE = false;
 
-// Render a component body under an explicit frame, tracking it as the innermost
-// component (so a suspending use() inside it captures it as a discovery job). The
-// output shape is byte-identical to a bare invocation: the body's HTML wrapped in
-// one hydration block range.
-function renderComponentFramed(
+// Install a component body under an explicit frame as the innermost component,
+// so a suspending use() inside it captures it as a discovery job.
+function enterComponentFrame(
 	comp: ServerComponent,
 	props: any,
 	parent: SSRScope | null,
@@ -5528,20 +5627,25 @@ function renderComponentFramed(
 	// is still created (use() path keys / seed order unchanged); the client's
 	// componentSlot(inherit) borrows the parent range instead of adopting.
 	// 2: the call is a returned value, and its component's range bounds it.
-	inherit?: boolean | 2,
-	instanceKey?: ServerSignalInstanceKey,
-	bindingMarker?: string,
+	inherit: boolean | 2 | undefined,
+	instanceKey: ServerSignalInstanceKey | undefined,
+	bindingMarker: string | undefined,
 	// A fragment renderer's frame continues the list keys pending at its call
 	// site; `undefined` starts a component's own list scope.
-	rendererListKeys?: ServerSignalListKeys | null,
+	rendererListKeys: ServerSignalListKeys | null | undefined,
 	// The owner a template block renders inside (see TEMPLATE_INVOCATION_SITE).
-	enclosingOwner?: SignalRendererOwnerIdentity,
-	// Do not default a callback here: parameter initialization enlarges every
-	// recursive frame, reducing the maximum supported nesting of ordinary SSR.
-	compiledOnly?: true,
-): string {
-	const previous = captureServerComponentContext();
-	const parentScope = parent ?? previous.scope;
+	enclosingOwner: SignalRendererOwnerIdentity | undefined,
+	compiledOnly: true | undefined,
+): ComponentCall {
+	const call = captureServerComponentContext(
+		frame,
+		inherit,
+		bindingMarker,
+		rendererListKeys,
+		enclosingOwner,
+		compiledOnly,
+	);
+	const parentScope = parent ?? call.scope;
 	const scope = ssrScope(parentScope);
 	CURRENT_SCOPE = scope;
 	FRAME = frame;
@@ -5553,97 +5657,131 @@ function renderComponentFramed(
 	if (instanceKey !== undefined) SIGNAL_COMPONENT_INSTANCE_KEY = instanceKey;
 	SIGNAL_CONTROL_SITE = '';
 	SIGNAL_LIST_KEYS = rendererListKeys ?? null;
-	const nativeToken = NATIVE_READ_COLLECTOR === null ? -1 : beginActiveNativeReadScope(scope);
-	let nativeCompleted = false;
+	if (NATIVE_READ_COLLECTOR !== null) call.nativeToken = beginActiveNativeReadScope(scope);
+	call.replaySnapshot = captureComponentReplayState(scope, frame);
+	call.warmPlanCheckpoint = ACTIVE_PU_WARM_PLANS.length;
+	HOOK_PASS = call.bodyHookPass;
+	return call;
+}
+
+/**
+ * Compiler ABI: render the call ssrEnterComponent returned. The output shape is
+ * byte-identical to a bare invocation: the body's HTML wrapped in one hydration
+ * block range. The first pass runs directly in this frame; signal owners and
+ * render-phase retries are uncommon, so their work runs in separate calls.
+ */
+export function ssrRenderComponent(call: ComponentCall | string): string {
+	// A host tag rendered during setup, or the pass is being discarded.
+	if (typeof call === 'string') return call;
+	let html: string;
 	try {
+		let out: unknown;
+		if (enterComponentSignalOwner(call)) {
+			out = CURRENT_COMP!(CURRENT_PROPS ?? {}, CURRENT_SCOPE!, undefined);
+		} else {
+			out = invokeServerSignalComponent(CURRENT_COMP!, CURRENT_PROPS, CURRENT_SCOPE!, call.owner);
+		}
+		if (call.previousOwner !== undefined) leaveComponentSignalOwner(call);
+		if (call.bodyHookPass.update) out = replayComponentCall(call);
+		leaveComponentHookPass(call);
 		// The compiled body normally returns its HTML string, but a component that
 		// early-returns non-template JSX (the de-opt path — e.g. a `.tsx` `if (…)
 		// return <div/>`) returns a `createElement` DESCRIPTOR / array / primitive
 		// instead, mirroring the client where such a return flows through the block's
 		// childSlot. Normalize it the same way (ssrChild = the server childSlot), or it
-		// would stringify to `[object Object]`.
-		// Every component gets an independent replay boundary. Invoke its first
-		// pass directly in this frame: otherwise each recursive component retains
-		// an extra invokeComponentBody frame and a legitimate 1,000-level Fizz tree
-		// exceeds the cold JavaScript stack. Render-phase retries are uncommon, so
-		// their shared loop lives behind a cold branch without charging that extra
-		// frame to normal component nesting.
-		const previousHookPass = HOOK_PASS;
-		const hookPass: HookPass = { hooks: null, occ: null, update: false };
-		const replaySnapshot = captureComponentReplayState(scope, frame);
-		const warmPlanCheckpoint = ACTIVE_PU_WARM_PLANS.length;
-		let out: unknown;
-		HOOK_PASS = hookPass;
-		try {
-			ACTIVE_PU_WARM_PLANS.length = warmPlanCheckpoint;
-			previous.owner = serverSignalOwner(frame, undefined, undefined, enclosingOwner);
-			if (previous.owner === undefined) {
-				out = comp(props ?? {}, scope, undefined);
-			} else if (
-				(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection
-					?.observeSignalAttempt !== undefined ||
-				(previous.previousOwner = enterSynchronousSignalOwner(previous.owner)) === undefined
-			) {
-				out = invokeServerSignalComponent(comp, props, scope, previous.owner);
-			} else {
-				try {
-					SERVER_SIGNAL_OWNER_ACTIVE = true;
-					out = comp(props ?? {}, scope, undefined);
-				} finally {
-					SERVER_SIGNAL_OWNER_ACTIVE = previous.signalOwnerActive;
-					restoreSynchronousSignalOwner(previous.previousOwner);
-				}
-			}
-			if (hookPass.update) {
-				out = replayUpdatedComponentBody(
-					comp,
-					props,
-					scope,
-					frame,
-					hookPass,
-					replaySnapshot,
-					warmPlanCheckpoint,
-				);
-			}
-		} finally {
-			ACTIVE_PU_WARM_PLANS.length = warmPlanCheckpoint;
-			HOOK_PASS = previousHookPass;
-		}
-		const inner = compiledOnly
+		// would stringify to `[object Object]`. A returned element renders from
+		// this frame, so a createElement tree keeps one less frame per level.
+		const inner = call.compiledOnly
 			? checkedCompiledOutput(out)
-			: serverComponentOutput(out, scope, previous.owner, true);
-		// Wrap the child's output in a hydration block range so the client's
-		// componentSlot can ADOPT it during hydration (its `<!--[-->`/`<!--]-->`
-		// become the slot's start/end markers, exactly like control-flow blocks).
-		// `renderToStaticMarkup` sets MARKERS=false — no hydration, so no markers.
-		// An inherit-range site (M3) skips the wrap: the parent's own pair bounds
-		// this output, and the client borrows it instead of adopting.
-		nativeCompleted = true;
-		if (!MARKERS || inherit) return inner;
-		const marker =
-			bindingMarker ??
-			(out !== null && typeof out === 'object'
-				? (out as { [BINDING_HTML_ROOT]?: string })[BINDING_HTML_ROOT]
-				: undefined);
-		return (marker === undefined ? BLOCK_OPEN : '<!--' + marker + '-->') + inner + BLOCK_CLOSE;
+			: call.owner === undefined && out !== null && typeof out === 'object' && !(SERVER_HTML in out)
+				? ssrChild(out, CURRENT_SCOPE!, true)
+				: serverComponentOutput(out, CURRENT_SCOPE!, call.owner, true);
+		call.nativeCompleted = true;
+		html = wrapComponentHtml(call, out, inner);
 	} catch (error) {
-		throw normalizeThrownServerThenable(error);
-	} finally {
-		if (nativeToken >= 0) NATIVE_READ_COLLECTOR!.endScope(nativeToken, nativeCompleted);
-		CURRENT_SCOPE = previous.scope;
-		FRAME = previous.frame;
-		CURRENT_COMP = previous.comp;
-		CURRENT_PROPS = previous.props;
-		CURRENT_PARENT_SCOPE = previous.parent;
-		ASYNC_SCOPE = previous.asyncScope;
-		SIGNAL_COMPONENT_INSTANCE_KEY = previous.signalInstance;
-		SERVER_SIGNAL_OWNER_ACTIVE = previous.signalOwnerActive;
-		SIGNAL_CONTROL_SITE = previous.signalControl;
-		SIGNAL_LIST_KEYS = previous.signalListKeys;
-		RETURN_IN_RANGE = previous.returnInRange;
-		if (rendererListKeys != null && frame.deferred)
-			retainRendererJobListKeys(frame, rendererListKeys);
+		const thrown = normalizeThrownServerThenable(error);
+		exitComponentFrame(call);
+		throw thrown;
 	}
+	exitComponentFrame(call);
+	return html;
+}
+
+/** Whether the body can run directly, outside invokeServerSignalComponent. */
+function enterComponentSignalOwner(call: ComponentCall): boolean {
+	const owner = serverSignalOwner(FRAME, undefined, undefined, call.enclosingOwner);
+	call.owner = owner;
+	if (owner === undefined) return true;
+	if (
+		(RESOLVED?.resourceOptions as StreamOptions | undefined)?.injection?.observeSignalAttempt !==
+		undefined
+	)
+		return false;
+	const previousOwner = enterSynchronousSignalOwner(owner);
+	if (previousOwner === undefined) return false;
+	call.previousOwner = previousOwner;
+	SERVER_SIGNAL_OWNER_ACTIVE = true;
+	return true;
+}
+
+function leaveComponentSignalOwner(call: ComponentCall): void {
+	SERVER_SIGNAL_OWNER_ACTIVE = call.signalOwnerActive;
+	restoreSynchronousSignalOwner(call.previousOwner!);
+	call.previousOwner = undefined;
+}
+
+function replayComponentCall(call: ComponentCall): unknown {
+	return replayUpdatedComponentBody(
+		CURRENT_COMP!,
+		CURRENT_PROPS,
+		CURRENT_SCOPE!,
+		call.bodyFrame,
+		call.bodyHookPass,
+		call.replaySnapshot!,
+		call.warmPlanCheckpoint,
+	);
+}
+
+function leaveComponentHookPass(call: ComponentCall): void {
+	ACTIVE_PU_WARM_PLANS.length = call.warmPlanCheckpoint;
+	HOOK_PASS = call.hookPass;
+	call.warmPlanCheckpoint = -1;
+}
+
+// Wrap the child's output in a hydration block range so the client's
+// componentSlot can ADOPT it during hydration (its `<!--[-->`/`<!--]-->`
+// become the slot's start/end markers, exactly like control-flow blocks).
+// `renderToStaticMarkup` sets MARKERS=false — no hydration, so no markers.
+// An inherit-range site (M3) skips the wrap: the parent's own pair bounds
+// this output, and the client borrows it instead of adopting.
+function wrapComponentHtml(call: ComponentCall, out: unknown, inner: string): string {
+	if (!MARKERS || call.inherit) return inner;
+	const marker =
+		call.bindingMarker ??
+		(out !== null && typeof out === 'object'
+			? (out as { [BINDING_HTML_ROOT]?: string })[BINDING_HTML_ROOT]
+			: undefined);
+	return (marker === undefined ? BLOCK_OPEN : '<!--' + marker + '-->') + inner + BLOCK_CLOSE;
+}
+
+function exitComponentFrame(call: ComponentCall): void {
+	if (call.previousOwner !== undefined) leaveComponentSignalOwner(call);
+	if (call.warmPlanCheckpoint >= 0) leaveComponentHookPass(call);
+	if (call.nativeToken >= 0)
+		NATIVE_READ_COLLECTOR!.endScope(call.nativeToken, call.nativeCompleted);
+	CURRENT_SCOPE = call.scope;
+	FRAME = call.frame;
+	CURRENT_COMP = call.comp;
+	CURRENT_PROPS = call.props;
+	CURRENT_PARENT_SCOPE = call.parent;
+	ASYNC_SCOPE = call.asyncScope;
+	SIGNAL_COMPONENT_INSTANCE_KEY = call.signalInstance;
+	SERVER_SIGNAL_OWNER_ACTIVE = call.signalOwnerActive;
+	SIGNAL_CONTROL_SITE = call.signalControl;
+	SIGNAL_LIST_KEYS = call.signalListKeys;
+	RETURN_IN_RANGE = call.returnInRange;
+	if (call.rendererListKeys != null && call.bodyFrame.deferred)
+		retainRendererJobListKeys(call.bodyFrame, call.rendererListKeys);
 }
 
 // A discovery job replays one frame on its own. The list keys a renderer frame
@@ -5681,6 +5819,40 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 	bindingMarker?: string,
 	compiledOnly?: CompiledOnly,
 ): string {
+	return ssrRenderComponent(
+		ssrEnterComponent(
+			parent,
+			comp,
+			props,
+			invocationSite,
+			inherit,
+			key,
+			identityScoped,
+			bindingMarker,
+			compiledOnly,
+		),
+	);
+}
+
+/**
+ * Compiler ABI: ssrComponent's setup, run to completion before the component
+ * renders, so a compiled call site keeps no frame of its own on the stack:
+ * `ssrRenderComponent(ssrEnterComponent(…))`. Returns the entered component call,
+ * or the finished HTML of a host tag or a discarded pass. The invocation site
+ * comes before the arguments a call site usually leaves out, so the compiler
+ * can drop those and keep the calling frame small.
+ */
+export function ssrEnterComponent(
+	parent: SSRScope,
+	comp: ServerComponent<unknown> | string | typeof Activity,
+	props: any,
+	invocationSite?: string,
+	inherit?: boolean | 2,
+	key?: unknown,
+	identityScoped?: boolean | 'key',
+	bindingMarker?: string,
+	compiledOnly?: true,
+): ComponentCall | string {
 	if (inDiscardedPass()) return '';
 	// A runtime-resolved Activity is a symbol, not a callable component. Keep its
 	// original identity for async keys, then use the stable cold body below. A
@@ -5706,11 +5878,9 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 		!renderer && SERVER_SIGNAL_BINDINGS_ENABLED && RESOLVED !== null
 			? serverStructuralSignalInstanceKey(invocationSite, key)
 			: undefined;
-	// Component recursion is one of SSR's hottest and deepest paths. Install the
-	// same async-identity membrane inline instead of recursing back through
-	// ssrComponent from two wrapper callbacks. Besides avoiding callback overhead,
-	// this keeps realistically deep function-component trees below the engine's
-	// call-stack ceiling while preserving the exact identity path bytes.
+	// Install the async-identity membrane inline instead of recursing back
+	// through ssrComponent from two wrapper callbacks. The entered call restores
+	// the scope outside it when the component exits.
 	const previousIdentityScope = ASYNC_SCOPE;
 	if (identityScoped !== true) {
 		ASYNC_SCOPE = previousIdentityScope + '|@component-type:' + asyncIdentityKey(comp, false);
@@ -5720,6 +5890,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 			ASYNC_SCOPE += '|@component-key:' + asyncIdentityKey(key, true);
 		}
 	}
+	let call: ComponentCall | undefined;
 	try {
 		const explicitNamespace = NEXT_COMPONENT_NAMESPACE;
 		NEXT_COMPONENT_NAMESPACE = null;
@@ -5766,7 +5937,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 					// convention and a stray `<!--[-->…<!--]-->` around the element's content.
 					// A non-compiled fn (a render-prop child on a tag that resolved to a
 					// string) returns a descriptor, not HTML — normalize via ssrChild, exactly
-					// like renderComponentFramed normalizes a de-opt body's return.
+					// like ssrRenderComponent normalizes a de-opt body's return.
 					const out = (kids as any)(undefined, parent);
 					const inner = serverComponentOutput(out, parent);
 					const html = ssrHostElement(tag, props, null, parent, inner);
@@ -5823,7 +5994,7 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 		// namespace through arbitrary wrapper chains; an explicitly compiled host
 		// transition (`<svg>`, `<math>`, or `<foreignObject>`) overrides it for the
 		// next component frame through ssrComponentNS.
-		return renderComponentFramed(
+		call = enterComponentFrame(
 			comp as ServerComponent,
 			props,
 			parent,
@@ -5842,8 +6013,11 @@ export function ssrComponent<CompiledOnly extends true | undefined = undefined>(
 						: authorChildrenSignalOwner(comp, props),
 			compiledOnly,
 		);
+		call.asyncScope = previousIdentityScope;
+		return call;
 	} finally {
-		if (identityScoped !== true) ASYNC_SCOPE = previousIdentityScope;
+		// A host tag, or setup that threw, leaves the membrane here.
+		if (call === undefined) ASYNC_SCOPE = previousIdentityScope;
 	}
 }
 
@@ -6736,7 +6910,7 @@ function vtSsrStrip(html: string, rawHtml: boolean): string {
  * `<ViewTransition>` — the server twin of the client boundary builtin
  * (docs/view-transitions-plan.md). Renders the children transparently in the
  * same nested-block byte shape the client produces (componentSlot's comp pair
- * around the body's childSlot pair — renderComponentFramed adds the outer
+ * around the body's childSlot pair — ssrRenderComponent adds the outer
  * frame; ssrChild already frames descriptor, primitive and array children as
  * the inner childSlot range, so the explicit ssrBlock below adds it only for
  * a compiled children body or a compiler HTML carrier), stamped with the
@@ -6952,6 +7126,17 @@ export function ssrIsSuspense(err: unknown): boolean {
 
 function normalizeThrownServerThenable(error: unknown): unknown {
 	if (error === null || typeof error !== 'object') return error;
+	if (error instanceof RangeError && FRAME !== null && isStackOverflow(error)) {
+		try {
+			return serverStackOverflowError(error, FRAME);
+		} catch {
+			// Building the message needs stack too, and fails with whatever error
+			// the exhausted stack produces (a regular expression compiles lazily,
+			// so its overflow is a SyntaxError). Rethrow the original; the next
+			// component out has more stack.
+			return error;
+		}
+	}
 	try {
 		if (typeof (error as PromiseLike<unknown>).then !== 'function') return error;
 	} catch {
@@ -6977,6 +7162,24 @@ function normalizeThrownServerThenable(error: unknown): unknown {
 		});
 	}
 	return SSR_SUSPENSE;
+}
+
+// V8's and JavaScriptCore's message for an exhausted call stack.
+function isStackOverflow(error: RangeError): boolean {
+	return error.message.startsWith('Maximum call stack size exceeded');
+}
+
+/**
+ * Server rendering recurses once per nested component and does not resume a
+ * deep subtree in a fresh task as React's Fizz does, so an exhausted stack
+ * fails the render. Name the nesting depth in the RangeError it surfaces. The
+ * innermost component whose catch has the stack to build the message
+ * converts it, keeping the original as the cause.
+ */
+function serverStackOverflowError(error: RangeError, frame: Frame): RangeError {
+	let depth = 0;
+	for (let f: Frame | null = frame; f !== null; f = f.parent) depth++;
+	return new RangeError(formatServerError(378, depth), { cause: error });
 }
 
 const HYDRATION_SITE_EVENT = Symbol('octane.ssr.hydration-site');
@@ -7775,7 +7978,7 @@ export function lazy<C>(load: () => PromiseLike<{ default: C } | C>): C & { disp
 // Hooks — server semantics. All accept the compiler-injected trailing slot
 // symbol. Most ignore it (a server render has no cross-render tracking), but
 // useState/useReducer key their render-phase-update records by it (see the
-// stateHook machinery above renderComponentFramed).
+// stateHook machinery above ssrRenderComponent).
 // ---------------------------------------------------------------------------
 
 export function useState<T = undefined>(): [
@@ -9707,15 +9910,19 @@ function runDiscoveryRound(
 				namespace: undefined,
 			};
 			try {
-				renderComponentFramed(
-					job.comp,
-					job.props,
-					job.parentScope,
-					frame,
-					undefined,
-					job.signalInstanceKey,
-					undefined,
-					job.signalListKeys,
+				ssrRenderComponent(
+					enterComponentFrame(
+						job.comp,
+						job.props,
+						job.parentScope,
+						frame,
+						undefined,
+						job.signalInstanceKey,
+						undefined,
+						job.signalListKeys,
+						undefined,
+						undefined,
+					),
 				);
 			} catch (err) {
 				// A bare (@try-less) use() in the job body rethrows SSR_SUSPENSE; the
