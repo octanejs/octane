@@ -368,15 +368,9 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					return node;
 			} else if (
 				(node.type === 'VariableDeclarator' || node.type === 'AssignmentExpression') &&
-				(node.type === 'VariableDeclarator' ? node.id : node.left)?.type === 'ObjectPattern' &&
-				(node.type === 'VariableDeclarator' ? node.id : node.left).properties.some(
-					(property) =>
-						property.type === 'Property' &&
-						(property.computed
-							? unwrap(property.key).type !== 'Literal' || unwrap(property.key).value === 'current'
-							: property.key.name === 'current'),
-				) &&
-				!settledSource(node)
+				destructuresCurrent(node.type === 'VariableDeclarator' ? node.id : node.left, () =>
+					settledSource(node),
+				)
 			) {
 				return node;
 			} else if (
@@ -1077,6 +1071,35 @@ function propertyName(member) {
 	return key?.type === 'TemplateLiteral' && key.expressions.length === 0
 		? (key.quasis[0].value.cooked ?? null)
 		: null;
+}
+
+// Whether a destructuring `pattern` reads a `current` that may be a ref's: at
+// its top level unless what it destructures is `settled()`, and in a nested
+// pattern always, since only the top of the value is known.
+function destructuresCurrent(pattern, settled) {
+	switch (pattern?.type) {
+		case 'AssignmentPattern':
+			return destructuresCurrent(pattern.left, settled);
+		case 'ArrayPattern':
+			return pattern.elements.some((element) => destructuresCurrent(element, () => false));
+		case 'ObjectPattern':
+			return pattern.properties.some(
+				(property) =>
+					property.type === 'Property' &&
+					((currentKey(property) && !settled()) ||
+						destructuresCurrent(property.value, () => false)),
+			);
+		default:
+			return false;
+	}
+}
+
+// Whether a pattern property may be named `current`: so named or quoted, or
+// computed from anything but another literal.
+function currentKey(property) {
+	const key = unwrap(property.key);
+	if (property.computed) return key.type !== 'Literal' || key.value === 'current';
+	return (key.type === 'Identifier' ? key.name : key.value) === 'current';
 }
 
 // The default values in a parameter pattern, at any depth: each runs when the
