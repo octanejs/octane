@@ -1,11 +1,13 @@
 import { parse } from 'devalue';
 import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
+import { DATA_WORKER_NAME } from '../data/worker-path.js';
 import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 import {
 	CALLED,
 	PROGRESS,
 	RESOLVED,
+	SHARED_JOIN,
 	YIELDED,
 	callbackAnswer,
 	checkCallbackAnswer,
@@ -132,21 +134,33 @@ function connect(port: HostPort, worker: Worker | SharedWorker | undefined, end:
 		if (state === RESOLVED || state === YIELDED) call.resolve(value);
 		else call.reject(rethrown(state, value));
 	});
-	// An error a block throws outside a call reaches the page as an ErrorEvent,
-	// and the worker carries on. Any other error means the worker stopped or
-	// never loaded: its calls fail, and the next call starts another.
-	worker?.addEventListener('error', (event) => {
-		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
-		host.stop('the worker stopped');
-	});
+	if (worker) stopped(worker, () => host.stop('the worker stopped'));
 	return host;
 }
 
+/**
+ * Calls `then` once `worker` stops or never loads. An error a block throws
+ * outside a call reaches the page as an ErrorEvent, and the worker carries on.
+ * Any other error means the worker has gone: its calls fail, and the next call
+ * starts another.
+ */
+function stopped(worker: Worker | SharedWorker, then: () => void): void {
+	worker.addEventListener('error', (event) => {
+		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
+		then();
+	});
+}
+
 // The page's `module sharedWorker` host, until it stops or the scope changes,
-// and the port the shared worker connected it on.
+// and the port its build's own shared worker connected it on.
 let shared: Host | undefined;
 let sharedPort: MessagePort | undefined;
 let sharedUrl: string = SHARED_WORKER_HOST_PATH;
+/**
+ * Where the build also serves its blocks from the data worker, and which build
+ * of them, while the build does (`sharedWorkerHost: 'dataWorker'`).
+ */
+let dataHost: { url: string; build: string } | undefined;
 
 /**
  * How long a tab waits for a shared worker it connects to to name its lock. A
@@ -166,6 +180,12 @@ const SHARED_WORKER_STARTUP_MS = 30_000;
  * stands in for it. Where the page can't share a worker or hold a lock, it runs
  * the host as a dedicated worker of its own, as for `module worker`, so its
  * blocks' module state is the page's alone.
+ *
+ * A build that serves its blocks from the data worker joins the scope's data
+ * worker first, which another build's tab may have started. The page's calls
+ * stay on the page until that worker names its lock, as it does only for the
+ * build it runs. Where it doesn't, or fails to start, the tab takes them,
+ * none of which has run, to its build's own host.
  */
 function sharedHost(): Host {
 	if (shared) return shared;
@@ -179,54 +199,92 @@ function sharedHost(): Host {
 	// A new scope gets another host, and what the old one sends goes unheard.
 	sharedScope.changed = () => shared?.stop('the shared worker scope changed');
 	const { key } = sharedScope;
-	const options = { type: 'module', name: `octane-shared-worker${key && ':'}${key}` } as const;
+	const name = `octane-shared-worker${key && ':'}${key}`;
 	const { locks } = globalThis.navigator;
-	let worker: SharedWorker | undefined;
-	try {
-		if (typeof SharedWorker === 'function' && locks) worker = new SharedWorker(sharedUrl, options);
-	} catch {}
+	const start = (url: string, name: string) => {
+		try {
+			return new SharedWorker(url, { type: 'module', name });
+		} catch {}
+	};
+	const sharing = typeof SharedWorker === 'function' && locks !== undefined;
+	const owner = sharing && dataHost ? start(dataHost.url, DATA_WORKER_NAME + key) : undefined;
+	const worker = owner ?? (sharing ? start(sharedUrl, name) : undefined);
 	if (worker === undefined) {
-		const dedicated = new Worker(sharedUrl, options);
+		const dedicated = new Worker(sharedUrl, { type: 'module', name });
 		return (shared = connect(dedicated, dedicated, () => {
 			shared = undefined;
 			dedicated.terminate();
 		}));
 	}
-	const port = (sharedPort = worker.port);
 	// The page's calls go on a channel of their own, whose far end reaches the
 	// host only with the lock the page holds until it leaves: the host runs no
 	// call from a tab it can't tell has gone.
 	const { port1, port2 } = new MessageChannel();
 	const leaving = new AbortController();
 	const { signal } = leaving;
-	const host = (shared = connect(port1, worker, () => {
+	let port: MessagePort;
+	let startup: ReturnType<typeof setTimeout> | undefined;
+	const host = (shared = connect(port1, undefined, () => {
 		shared = sharedPort = undefined;
 		clearTimeout(startup);
 		leaving.abort();
 		port1.close();
 		port.close();
 	}));
-	const startup = setTimeout(
-		() => host.stop('the shared worker stopped'),
-		SHARED_WORKER_STARTUP_MS,
-	);
 	const mine = `octane-shared-worker-page:${crypto.randomUUID()}`;
-	locks!
-		.request(mine, { signal }, () => {
-			// A grant can still run once the page has left.
-			if (signal.aborted) return;
-			port.postMessage([mine, port2], [port2]);
-			return new Promise((resolve) => signal.addEventListener('abort', resolve));
-		})
-		.catch(() => {});
-	// The host's message names the lock it holds while it runs.
-	port.addEventListener('message', (event) => {
-		clearTimeout(startup);
+	const held = new Promise<void>((granted) => {
 		locks!
-			.request(event.data as string, { signal }, () => host.stop('the shared worker stopped'))
+			.request(mine, { signal }, () => {
+				// A grant can still run once the page has left.
+				if (signal.aborted) return;
+				granted();
+				return new Promise((resolve) => signal.addEventListener('abort', resolve));
+			})
 			.catch(() => {});
 	});
-	port.start();
+	/** Joins `worker` as `build`'s data worker, or as the build's own host. */
+	const join = (worker: SharedWorker, build?: string) => {
+		const joining = (port = worker.port);
+		// Only the build's own host closes when a block's code changes.
+		sharedPort = build === undefined ? joining : undefined;
+		let named = false;
+		// Whether the page still waits on this worker: a stopped host waits on none.
+		const waiting = () => host.live && port === joining && !named;
+		const own = () => {
+			if (!waiting()) return;
+			clearTimeout(startup);
+			joining.close();
+			const worker = start(sharedUrl, name);
+			if (worker) join(worker);
+			else host.stop('the shared worker stopped');
+		};
+		stopped(worker, () => {
+			if (build !== undefined && !named) own();
+			else if (port === joining) host.stop('the worker stopped');
+		});
+		startup = setTimeout(
+			() => (build === undefined ? host.stop('the shared worker stopped') : own()),
+			SHARED_WORKER_STARTUP_MS,
+		);
+		// The host's answer names the lock it holds while it runs. A data worker of
+		// another build answers `false`, and one built without the blocks a hello's
+		// reply, as its owner does.
+		joining.addEventListener('message', ({ data }) => {
+			if (!waiting()) return;
+			if (typeof data !== 'string') return own();
+			named = true;
+			clearTimeout(startup);
+			void held.then(() => {
+				if (!signal.aborted) joining.postMessage([mine, port2], [port2]);
+			});
+			locks!
+				.request(data, { signal }, () => host.stop('the shared worker stopped'))
+				.catch(() => {});
+		});
+		joining.start();
+		joining.postMessage([SHARED_JOIN, build]);
+	};
+	join(worker, owner && dataHost!.build);
 	port1.start();
 	return host;
 }
@@ -280,11 +338,21 @@ export function __setCrossOriginWorkerHost(url: string): void {
 /**
  * `__setWorkerHost` for the `module sharedWorker` host. A page can't share a
  * worker it starts from another origin's script, so there is no cross-origin
- * form: such a host fails to start, and its calls reject.
+ * form: such a host fails to start, and its calls reject. A build that also
+ * serves the blocks from the data worker passes where that is, and `build`,
+ * which names the blocks it bundled there: the host's file name, which a build
+ * hashes from them, unless given. Every module of a page names one build, and
+ * only a restart names another: a dev server's hot update runs a block's
+ * module again, which names the build the page loaded with.
  * @internal
  */
-export function __setSharedWorkerHost(url: string): void {
+export function __setSharedWorkerHost(
+	url: string,
+	dataWorker?: string,
+	build = url.slice(url.lastIndexOf('/') + 1),
+): void {
 	sharedUrl = url;
+	dataHost = dataWorker === undefined ? undefined : (dataHost ?? { url: dataWorker, build });
 }
 
 /**
@@ -299,10 +367,13 @@ export function __restartWorker(): void {
 /**
  * `__restartWorker` for a `module sharedWorker` block. Other tabs share the
  * host, so the page also asks it to close: their calls in flight reject too,
- * and every tab's next call starts a host with the new code.
+ * and every tab's next call starts a host with the new code. The data worker
+ * keeps the blocks it loaded, and serves the data owner, so it never closes:
+ * the dev server names the new code `build`, which that worker refuses.
  * @internal
  */
-export function __restartSharedWorker(): void {
+export function __restartSharedWorker(build?: string): void {
+	if (dataHost && build !== undefined) dataHost.build = build;
 	sharedPort?.postMessage(null);
 	shared?.stop('the worker restarted');
 }

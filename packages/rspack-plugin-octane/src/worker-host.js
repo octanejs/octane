@@ -4,7 +4,12 @@
 // the entry can't import a block's chunk by URL as the Vite build does. A page
 // call names its block by key instead.
 import { relative } from 'node:path';
-import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from 'octane/compiler/bundler';
+import { fileURLToPath } from 'node:url';
+import {
+	DATA_WORKER_PATH,
+	SHARED_WORKER_HOST_PATH,
+	WORKER_HOST_PATH,
+} from 'octane/compiler/bundler';
 
 /** What a page call passes to name the block of `file`. */
 export function workerBlockKey(root, file) {
@@ -51,15 +56,20 @@ const hashSlot = (host) => `${host.global}Hash`;
  * after the page's modules. The host's own bundle names none, since the host's
  * name covers that bundle, so a block's call to another file's block starts
  * the worker it runs in. A page can't share a worker from another origin, so
- * the shared host never starts that way.
+ * the shared host never starts that way. With `dataWorker`, the data worker
+ * serves the shared blocks too, for the tabs of the build the runtime names.
  */
-export function workerUrlModule(key, hot, crossOrigin, host) {
+export function workerUrlModule(key, hot, crossOrigin, host, dataWorker = false) {
 	const setter =
 		crossOrigin && host.global === 'octaneWorker' ? '__setCrossOriginWorkerHost' : host.setHost;
 	const url = `__webpack_require__.${host.global}`;
+	const served =
+		dataWorker && host.global === 'octaneSharedWorker'
+			? `, __webpack_public_path__ + ${JSON.stringify(DATA_WORKER_PATH.slice(1))}, ${url}Build`
+			: '';
 	const code =
 		`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
-		`${setter}(${url} === undefined ? self.location.href : __webpack_public_path__ + ${url});\n` +
+		`${setter}(${url} === undefined ? self.location.href : __webpack_public_path__ + ${url}${served});\n` +
 		`export default ${JSON.stringify(key)};\n`;
 	if (!hot) return code;
 	return (
@@ -71,11 +81,13 @@ export function workerUrlModule(key, hot, crossOrigin, host) {
 
 /**
  * Names the host the page compilation built, at `file()`, in its runtime. The
- * name is read as the runtime is generated, once the build knows whether it is hot.
+ * name is read as the runtime is generated, once the build knows whether it is
+ * hot. With `build`, it also names the blocks the data worker serves.
  * @param {typeof import('@rspack/core')} webpack
  * @param {() => string} file
+ * @param {(() => string) | undefined} build
  */
-export function workerHostRuntimeModule(webpack, file, host) {
+export function workerHostRuntimeModule(webpack, file, host, build) {
 	const { RuntimeGlobals, RuntimeModule } = webpack;
 	return new (class extends RuntimeModule {
 		constructor() {
@@ -83,7 +95,9 @@ export function workerHostRuntimeModule(webpack, file, host) {
 		}
 
 		generate() {
-			return `${RuntimeGlobals.require}.${host.global} = ${JSON.stringify(file())};`;
+			const global = `${RuntimeGlobals.require}.${host.global}`;
+			const named = `${global} = ${JSON.stringify(file())};`;
+			return build ? `${named}\n${global}Build = ${JSON.stringify(build())};` : named;
 		}
 	})();
 }
@@ -111,15 +125,26 @@ ${restart} ??= null;
 var previous = ${current};
 ${current} = ${JSON.stringify(hash)};
 if (previous !== undefined && previous !== ${current}) {
-	${restart}?.();
+	${restart}?.(${current});
 }
 `;
 		}
 	})();
 }
 
+/**
+ * The request for a host of `request`'s blocks, keyed by `keys`. With `build`,
+ * the data worker's: it serves them as the blocks of `build`.
+ */
+export function workerHostEntry(request, keys, build) {
+	const loader = fileURLToPath(import.meta.url);
+	// `!!` runs only the host's own loader, which writes the entry from the query.
+	const query = build === undefined ? [request, keys] : [request, keys, build];
+	return `!!${loader}!${loader}?${encodeURIComponent(JSON.stringify(query))}`;
+}
+
 export default function workerHostLoader() {
-	const [request, keys] = JSON.parse(decodeURIComponent(this.resourceQuery.slice(1)));
+	const [request, keys, build] = JSON.parse(decodeURIComponent(this.resourceQuery.slice(1)));
 	const { serve, chunk } = WORKER_HOSTS[request];
 	const blocks = Object.entries(keys).map(
 		([key, file]) => `${JSON.stringify(key)}: () => import(${JSON.stringify(`${file}?${chunk}`)})`,
@@ -127,6 +152,6 @@ export default function workerHostLoader() {
 	return (
 		`import { ${serve} } from 'octane/internal/worker-rpc';\n` +
 		`const blocks = { ${blocks.join(', ')} };\n` +
-		`${serve}(self, (key) => blocks[key]());\n`
+		`${serve}(self, (key) => blocks[key]()${build === undefined ? '' : `, ${JSON.stringify(build)}`});\n`
 	);
 }

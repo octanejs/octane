@@ -196,6 +196,16 @@ export interface OctaneRspackPluginOptions extends OctaneRspackLoaderOptions {
 	 */
 	dataClient?: string;
 	/**
+	 * Where the app's `module sharedWorker` blocks run. By default, in a worker
+	 * of their own, `_octane/shared-worker-<hash>.js`. `'dataWorker'` also
+	 * builds them into the data worker, which then serves a tab's calls and its
+	 * data store on separate ports of one worker per `sharedWorkerScope`: pass
+	 * the scope the same name the tab opens its store with. A tab whose build's
+	 * blocks the data worker doesn't run, such as one of a newer deploy, still
+	 * runs them in their own worker. Needs `dataWorker` or `dataClient`.
+	 */
+	sharedWorkerHost?: 'dataWorker';
+	/**
 	 * The `octane/data` contract check and the generated `octane/data/manifest`.
 	 * On once the app imports `octane/data/manifest`; `true` turns the check on
 	 * without it, and `false` turns both off.
