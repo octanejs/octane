@@ -883,8 +883,28 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
-	if (root !== batch) root.waiting--;
+	if (root !== batch) {
+		root.waiting--;
+		if (ROOT_SUSPENSE && root.waiting === 0 && root.suspended !== 0) wakeBatchHolders(root);
+	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
+}
+
+/**
+ * A batch that joined a held one is a new update to the held work (React's
+ * markRootUpdated). Its holders render it again in the transition task, so the
+ * newest value can reveal without waiting for the data the held render
+ * suspended on.
+ */
+function wakeBatchHolders(root: TransitionActionBatch): void {
+	for (const [holder, hold] of TRANSITION_HOLDERS!) {
+		for (const held of hold.batches)
+			if (rootTransitionBatch(held) === root) {
+				(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				break;
+			}
+	}
+	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 /**
  * True only while useDeferredValue's spawned swap dispatches its re-render
