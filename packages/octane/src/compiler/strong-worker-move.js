@@ -46,10 +46,14 @@ const TARGETS = new Set(['currentTarget', 'target']);
 const ENVIRONMENT = new Set([
 	'scrollX',
 	'scrollY',
+	'pageXOffset',
+	'pageYOffset',
 	'innerWidth',
 	'innerHeight',
 	'devicePixelRatio',
 ]);
+// The global objects those values are also read from, as `window.scrollY`.
+const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self']);
 // The event and target fields a region may read that are not numbers.
 const EVENT_TYPES = new Map([
 	...['altKey', 'checked', 'ctrlKey', 'isComposing', 'metaKey', 'repeat', 'shiftKey'].map(
@@ -170,6 +174,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		const settled = (node) => {
 			if (node.type !== 'Identifier') return isEventRead(node);
 			const binding = bindingOf(node);
+			if (binding === null && ENVIRONMENT.has(node.name)) return false;
 			const at = binding ? declarations.get(binding)?.pos : undefined;
 			if (at !== undefined && at >= fn.start && at < fn.end) return true;
 			return !usesOf(binding).some((use) => isWrite(use, parents.get(use)));
@@ -303,15 +308,20 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					held = holder;
 					holder = parents.get(holder);
 				}
+				// `fn.call(…)` and `fn.apply(…)` call it on the spot too.
+				const via =
+					holder?.type === 'MemberExpression' &&
+					holder.object === held &&
+					(memberName(holder) === 'call' || memberName(holder) === 'apply')
+						? parents.get(holder)
+						: null;
 				const called =
-					(holder?.type === 'CallExpression' || holder?.type === 'NewExpression') &&
-					(holder.callee === held || holder.arguments.includes(held));
+					(via?.type === 'CallExpression' && via.callee === holder) ||
+					((holder?.type === 'CallExpression' || holder?.type === 'NewExpression') &&
+						(holder.callee === held || holder.arguments.includes(held)));
 				if (!called) return null;
-				// The names a parameter declares are not reads; its default is.
-				const parts = node.params.flatMap((param) =>
-					param.type === 'AssignmentPattern' ? [param.right] : [],
-				);
-				for (const child of [...parts, node.body]) {
+				// The names a parameter declares are not reads; its defaults are.
+				for (const child of [...node.params.flatMap(defaults), node.body]) {
 					const found = changing(child);
 					if (found) return found;
 				}
@@ -319,22 +329,43 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			}
 			// Whether `object` is a read of something that cannot change while the
 			// call runs: the component's props, or an object literal the handler
-			// declares.
+			// declares, each named as a whole and never reassigned.
 			const settledObject = (object) => {
-				const info =
-					object?.type === 'Identifier' ? declarations.get(bindingOf(object)) : undefined;
+				const binding = object?.type === 'Identifier' ? bindingOf(object) : undefined;
+				const info = binding ? declarations.get(binding) : undefined;
 				return (
 					info !== undefined &&
+					info.path === undefined &&
+					!binding.reassigned &&
 					((info.kind === 'param' && info.fn === entry.component) ||
-						(info.kind === 'var' &&
-							own(bindingOf(object)) &&
-							info.init?.type === 'ObjectExpression'))
+						(info.kind === 'var' && own(binding) && info.init?.type === 'ObjectExpression'))
+				);
+			};
+			// Whether what a destructuring reads `current` from is settled. A `for…of`
+			// header reads it from each item, settled when the items are object
+			// literals; a `for…in` header destructures a key, which has none.
+			const settledSource = (node) => {
+				if (node.type === 'AssignmentExpression') return settledObject(unwrap(node.right));
+				if (node.init != null) return settledObject(unwrap(node.init));
+				const head = parents.get(parents.get(node));
+				if (head?.type !== 'ForOfStatement') return true;
+				const items = unwrap(head.right);
+				return (
+					items.type === 'ArrayExpression' &&
+					items.elements.every((item) => item !== null && unwrap(item).type === 'ObjectExpression')
 				);
 			};
 			if (node.type === 'MemberExpression') {
 				const property = propertyName(node);
 				const object = unwrap(node.object);
 				if (property === 'current' && !stored && !settledObject(object)) return node;
+				if (
+					ENVIRONMENT.has(property) &&
+					object.type === 'Identifier' &&
+					GLOBAL_OBJECTS.has(object.name) &&
+					bindingOf(object) === null
+				)
+					return node;
 			} else if (
 				(node.type === 'VariableDeclarator' || node.type === 'AssignmentExpression') &&
 				(node.type === 'VariableDeclarator' ? node.id : node.left)?.type === 'ObjectPattern' &&
@@ -345,9 +376,7 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 							? unwrap(property.key).type !== 'Literal' || unwrap(property.key).value === 'current'
 							: property.key.name === 'current'),
 				) &&
-				// A loop header's declarator has no value of its own.
-				(node.type === 'VariableDeclarator' ? node.init : node.right) != null &&
-				!settledObject(unwrap(node.type === 'VariableDeclarator' ? node.init : node.right))
+				!settledSource(node)
 			) {
 				return node;
 			} else if (
@@ -1048,6 +1077,25 @@ function propertyName(member) {
 	return key?.type === 'TemplateLiteral' && key.expressions.length === 0
 		? (key.quasis[0].value.cooked ?? null)
 		: null;
+}
+
+// The default values in a parameter pattern, at any depth: each runs when the
+// function is called.
+function defaults(pattern) {
+	switch (pattern?.type) {
+		case 'AssignmentPattern':
+			return [pattern.right, ...defaults(pattern.left)];
+		case 'ObjectPattern':
+			return pattern.properties.flatMap((property) =>
+				defaults(property.type === 'RestElement' ? property.argument : property.value),
+			);
+		case 'ArrayPattern':
+			return pattern.elements.flatMap(defaults);
+		case 'RestElement':
+			return defaults(pattern.argument);
+		default:
+			return [];
+	}
 }
 
 // The `return;` statements in `node`, outside the functions it holds.

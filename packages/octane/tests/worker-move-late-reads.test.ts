@@ -123,9 +123,51 @@ describe('Move to module worker: code that waits for the result', () => {
 			'setTotal([sum].map((x) => x + bonus.current)[0]);',
 			'bonus.current',
 		],
+		['the scroll position through window', 'setTotal(sum + window.scrollY);', 'window.scrollY'],
+		[
+			'a default nested in a destructured parameter',
+			'setTotal([{}].map(({ x = bonus.current }) => x + sum)[0]);',
+			'bonus.current',
+		],
+		[
+			'a function called through .call',
+			'setTotal(sum + (() => bonus.current).call(null));',
+			'bonus.current',
+		],
+		[
+			'a ref destructured in a loop header',
+			'for (const { current } of [bonus]) setTotal(sum + current);',
+			'{ current }',
+		],
+		[
+			'a ref reached through a reassigned local',
+			'let local = { current: 0 };\n\t\tlocal = bonus;\n\t\tsetTotal(sum + local.current);',
+			'local.current',
+		],
+		[
+			'a ref pulled out of an object literal',
+			'const { r } = { r: bonus };\n\t\tsetTotal(sum + r.current);',
+			'r.current',
+		],
 	])('refuses %s', (_label, tail, read) => {
 		const result = move(handler('', tail), 'onClick');
 		expect(result?.message).toContain(`reads \`${read}`);
+	});
+
+	it('refuses a scroll position its statement reads before a moved expression', () => {
+		const result = move(
+			`'use strong';
+import { log } from './log.ts';
+export function L(props: { text: string }) @{
+	<button onClick={() => {
+		log(scrollY, props.text.split('\\n').filter((line) => line.length > 3).length);
+	}}>{props.text}</button>
+}
+`,
+			'onClick',
+		);
+		expect(result?.edits).toBeUndefined();
+		expect(result?.message).toContain('evaluates `scrollY`');
 	});
 
 	it('sees a module let that is assigned through a pattern or a for-of', () => {
