@@ -26,10 +26,10 @@ import { formatClientError } from '../error-codes.client.generated.js';
 import { beginNativeEventBatch } from '../signals/native-read-events.js';
 import { nativeBatchHooks } from '../signals/read-protocol.js';
 import {
-	signalOwnerUse,
 	activeSynchronousSignalOwner,
 	activeSignalOwnerEnvironment,
 } from '../signals/owner-context.js';
+import { BINDING_HANDOFF_EVENTS_USED, SIGNAL_OWNER_ACTIVE } from '../signals/signal-flags.js';
 import { signalDocumentEnabled } from '../signals/document-owner.js';
 import type { SignalOwner } from '../signals/types.js';
 import type { RootRenderTransaction } from './types.js';
@@ -325,12 +325,12 @@ function publishEventOwner(next: any[]): void {
 
 // A mount installs its bundle directly unless setEventHandler has more to do:
 // journal the slot (see its ROOT_DISCARD_STAMP case) or publish authority
-// (signalOwnerUse over-approximates its owner check).
+// (SIGNAL_OWNER_ACTIVE over-approximates its owner check).
 export function evt0(el: Element, key: string, fn: any): HandlerBundle {
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: EMPTY_ARGS, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -364,7 +364,7 @@ export function evt1(el: Element, key: string, fn: any, a0: any): HandlerBundle 
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -399,7 +399,7 @@ export function evt2(el: Element, key: string, fn: any, a0: any, a1: any): Handl
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: 2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -438,7 +438,7 @@ export function evt1e(el: Element, key: string, fn: any, a0: any): HandlerBundle
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -1, a0, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -452,7 +452,7 @@ export function evt2e(el: Element, key: string, fn: any, a0: any, a1: any): Hand
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args: -2, a0, a1, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -466,7 +466,7 @@ export function evtN(el: Element, key: string, fn: any, args: any[]): HandlerBun
 	HANDLER_BUNDLES_USED = true;
 	const d: HandlerBundle = { fn, args, el, [EVENT_SLOT_KIND]: HANDLER_BUNDLE_KIND };
 	if (
-		signalOwnerUse.active ||
+		SIGNAL_OWNER_ACTIVE ||
 		(TRANSITION_JOURNAL &&
 			(TRANSITION_JOURNAL_DEPTH !== 1 ||
 				CURRENT_SCOPE?.block.createdStamp !== ROOT_DISCARD_STAMP ||
@@ -544,7 +544,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 	// One public root without portals needs only the epoch; its bubble listener
 	// can build the path once, after native target listeners have run.
 	if (_delegationTargets.size === 1 && (!PORTAL_EVENTS_USED || portalEventTargetCount === 0)) {
-		beginBindingEvent(event);
+		if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		return;
@@ -556,7 +556,7 @@ function prepareDelegatedEvent(event: Event, listener: Node): EventTarget[] | un
 function prepareComplexDelegatedEvent(event: Event, listener: Node): EventTarget[] {
 	const path = event.composedPath();
 	if (PORTAL_EVENTS_USED && _delegationTargets.size === 1) {
-		beginBindingEvent(event);
+		if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 		if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 		(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 		if (portalEventTargetCount !== 0) {
@@ -568,7 +568,7 @@ function prepareComplexDelegatedEvent(event: Event, listener: Node): EventTarget
 	for (let i = path.length - 1; i >= 0; i--) {
 		if (_delegationTargets.has(path[i] as Node)) {
 			if (path[i] === listener) {
-				beginBindingEvent(event);
+				if (BINDING_HANDOFF_EVENTS_USED) beginBindingEvent(event);
 				if (CONTROLLED_RESTORE_DRIVER) CONTROLLED_RESTORE_DRIVER.begin(event, true);
 				(event as any)[EVENT_ROOT_EPOCH] = eventRootEpoch;
 				if (PORTAL_EVENTS_USED && portalEventTargetCount !== 0) {
@@ -1466,7 +1466,10 @@ function dispatchDelegated(this: Node, event: Event): void {
 			// Target-only native families never transfer a handler to a root boundary.
 			if (targetOnly && current !== event.target) break;
 			const slot = CAPTURE_SLOTS[i];
-			if (slot != null && !consumeBindingEvent(event, current, false)) {
+			if (
+				slot != null &&
+				!(BINDING_HANDOFF_EVENTS_USED && consumeBindingEvent(event, current, false))
+			) {
 				setCurrentTarget(event, current, frame);
 				fireEventSlot(slot, event, CAPTURE_OWNERS?.[i]);
 				if ((frame.flags & 1) !== 0) break;
@@ -1560,7 +1563,10 @@ function runCaptureDispatch(
 			frame = beginDelegatedPropagation(event, stop, immediate);
 			for (let i = CAPTURE_PATH.length - 1; i >= pathBase; i--) {
 				const slot = CAPTURE_SLOTS[i];
-				if (slot != null && !consumeBindingEvent(event, CAPTURE_PATH[i], true)) {
+				if (
+					slot != null &&
+					!(BINDING_HANDOFF_EVENTS_USED && consumeBindingEvent(event, CAPTURE_PATH[i], true))
+				) {
 					setCurrentTarget(event, CAPTURE_PATH[i], frame);
 					fireEventSlot(slot, event, CAPTURE_OWNERS?.[i]);
 					if ((frame.flags & 1) !== 0) break;

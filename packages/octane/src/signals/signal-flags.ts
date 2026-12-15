@@ -83,3 +83,15 @@ export function nativeReadRebaseEntry<T>(entry: T): T {
 	NATIVE_READ_REBASE_USED = true;
 	return entry;
 }
+
+/**
+ * @internal Set once anything can give a handler signal authority: an owner
+ * frame or environment, the signal document, or module signal bindings. A
+ * compiled template skips an unchanged handler's record only while it is unset
+ * (bagRecord rereads the exact state). A top-level `let` here so signal-free
+ * bundles constant-fold every event-handler owner check away.
+ */
+export let SIGNAL_OWNER_ACTIVE = false;
+export function markSignalOwnerActive(): void {
+	SIGNAL_OWNER_ACTIVE = true;
+}

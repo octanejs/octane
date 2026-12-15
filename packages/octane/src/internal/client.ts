@@ -20,5 +20,5 @@ export {
 	__observeHydrationOptionalInput,
 } from '../hydration-inputs.js';
 export { markSingleRoot as __s } from '../runtime.js';
-export { signalOwnerUse } from '../signals/owner-context.js';
+export { SIGNAL_OWNER_ACTIVE } from '../signals/signal-flags.js';
 export { __methodDep } from '../method-dep.js';
