@@ -150,9 +150,15 @@ export function portalImportBinding(ast) {
 
 /**
  * The template functions that lowerDirectlyCalledTemplateFunctions rewrites to
- * their returned-JSX form. Its comment in compile.js states the rules.
+ * their returned-JSX form. Its comment in compile.js states the rules. A
+ * function that only escapes as a component prop goes in `passed` instead, to
+ * keep its template body beside a direct-call path.
  */
-export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalImportBinding(ast)) {
+export function findDirectlyCalledTemplateFunctions(
+	ast,
+	passed,
+	portalBinding = portalImportBinding(ast),
+) {
 	// Template function expressions, found anywhere.
 	const expressions = new Set();
 	// Nested template function node → [binding name, the function declaring it].
@@ -195,17 +201,33 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
 	};
 	const lowered = new Set();
 	const names = new Set([...candidates.values()].map(([name]) => name));
-	// Function node → candidate names that code inside it calls or passes on.
+	// Function node → candidate names that code inside it calls or passes on,
+	// and those it passes as a component prop.
 	const calledIn = new Map();
-	const markCalled = (functions, name) => {
+	const passedIn = new Map();
+	const mark = (map, functions, name) => {
 		for (const fn of functions) {
-			let called = calledIn.get(fn);
-			if (called === undefined) calledIn.set(fn, (called = new Set()));
+			let called = map.get(fn);
+			if (called === undefined) map.set(fn, (called = new Set()));
 			called.add(name);
 		}
 	};
+	const markCalled = (functions, name) => mark(calledIn, functions, name);
 	walkWithEnclosingFunctions(ast.body, (node, functions) => {
 		const type = node.type;
+		// What receives a function attribute may call it, as a component calls a
+		// React render prop. Only the runtime renders the children body that
+		// hydrate-boundaries.js gives a `<Hydrate independent>` boundary, so it
+		// needs no direct-call form.
+		if (type === 'JSXAttribute') {
+			const value = unwrapTsExpr(node.value?.expression);
+			if (expressions.has(value)) {
+				if (value.body._octaneHydrateBoundary !== true) passed.add(value);
+			} else if (value?.type === 'Identifier' && names.has(value.name)) {
+				mark(passedIn, functions, value.name);
+			}
+			return;
+		}
 		if (
 			type !== 'CallExpression' &&
 			type !== 'OptionalCallExpression' &&
@@ -229,6 +251,7 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
 	});
 	for (const [fn, [name, owner]] of candidates) {
 		if (calledIn.get(owner)?.has(name)) lowered.add(fn);
+		else if (passedIn.get(owner)?.has(name)) passed.add(fn);
 	}
 	return lowered;
 }
@@ -237,7 +260,8 @@ export function findDirectlyCalledTemplateFunctions(ast, portalBinding = portalI
  * The `@{ … }` bodies of a module whose JSX also lowers to element
  * descriptors: each module-level component that code calls directly, which
  * splitDirectlyCalledComponents gives a returned-JSX twin, and each function
- * findDirectlyCalledTemplateFunctions finds. Bodies are keyed by their block,
+ * findDirectlyCalledTemplateFunctions finds, component props included, whose
+ * direct calls run a returned-JSX form. Bodies are keyed by their block,
  * which normalizeArrowComponents keeps for `const X = () => @{ … }`, so an
  * authored module answers for the module the compiler lowers.
  */
@@ -267,7 +291,9 @@ export function findReturnedJsxTemplateBodies(ast) {
 			components.set(node.id.name, node.body);
 	}
 	const bodies = new Set();
-	for (const fn of findDirectlyCalledTemplateFunctions(ast)) bodies.add(fn.body);
+	const passed = new Set();
+	for (const fn of findDirectlyCalledTemplateFunctions(ast, passed)) bodies.add(fn.body);
+	for (const fn of passed) bodies.add(fn.body);
 	for (const name of findDirectlyCalledNames(statements, new Set(components.keys())))
 		bodies.add(components.get(name));
 	return bodies;

@@ -778,6 +778,52 @@ export function App(props) @{
 		},
 	);
 
+	// The host renders the prop, so the owner's rerender passes a fresh function.
+	it.each(
+		[
+			{
+				shape: 'an inline render prop',
+				render: `<Host render={() => @{ <button ref={[anchor, props.observe]}>{props.label as string}</button> }} />`,
+			},
+			{
+				shape: 'a setup helper passed as a render prop',
+				render: `const view = () => @{ <button ref={[anchor, props.observe]}>{props.label as string}</button> };
+  <Host render={view} />`,
+			},
+		].flatMap((row) => [false, true].map((dev) => ({ ...row, dev }))),
+	)('keeps the refs of $shape attached while its owner rerenders (dev=$dev)', ({ render, dev }) => {
+		const { App } = loadCompiledFixtureSource(
+			`"use strong";
+import { useRef } from 'octane';
+function Host(props) @{ <div>{props.render}</div> }
+export function App(props) @{
+  const anchor = useRef(null);
+  ${render}
+}`,
+			{
+				id: '/src/StrongRenderPropOwnerRefs.tsrx',
+				mode: 'client',
+				compileOptions: { dev, hmr: false },
+			},
+		);
+		const lifecycle: string[] = [];
+		const observe = (element: Element | null) => {
+			lifecycle.push(element ? 'attach' : 'null');
+			return () => lifecycle.push('cleanup');
+		};
+		const mounted = mount(App, { label: 'A', observe });
+		try {
+			const button = mounted.find('button');
+			mounted.update(App, { label: 'B', observe });
+			expect(mounted.find('button')).toBe(button);
+			expect(button.textContent).toBe('B');
+			expect(lifecycle).toEqual(['attach']);
+		} finally {
+			mounted.unmount();
+		}
+		expect(lifecycle).toEqual(['attach', 'cleanup']);
+	});
+
 	it.each([false, true])(
 		'lets a host call a render function that can return early outside render (dev=%s)',
 		(dev) => {
