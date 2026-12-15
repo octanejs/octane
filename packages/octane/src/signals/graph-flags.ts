@@ -34,6 +34,8 @@ export const REACTIVE_VALUE_ONLY = 131072;
 export const REACTIVE_SIGNAL = 262144;
 export const REACTIVE_STORED_STATE = 524288;
 export const REACTIVE_HAS_PENDING = 1048576;
+/** A keyless check encountered a thenable the component has not yet read. */
+export const REACTIVE_UNREAD_THENABLE = 2097152;
 /** ScopedNode flag bits preserved across whole-word flag resets. */
 export const REACTIVE_SCOPED_STATIC =
 	REACTIVE_SLOW |
