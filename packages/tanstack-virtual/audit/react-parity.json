@@ -528,7 +528,7 @@
         {
           "path": "packages/tanstack-virtual/tests/ssr-hydration.test.ts",
           "role": "test",
-          "sha256": "065e77299f23478ac7df310fea322a601d8bb91c8c16abe78824c9a56a14509d",
+          "sha256": "344db1c2829ae3d83b1e5f6b147a3377755b06dac83458856bfd2747921caeef",
           "cases": [
             {
               "id": "conformance:virtual-hydration",
