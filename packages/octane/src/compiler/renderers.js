@@ -115,8 +115,8 @@ function validateGlobalName(value, path) {
 }
 
 function validateModuleBlockKind(value, path) {
-	if (value !== 'server' && value !== 'worker') {
-		throw configError(`${path} must be "server" or "worker".`);
+	if (value !== 'server' && value !== 'worker' && value !== 'sharedWorker') {
+		throw configError(`${path} must be "server", "worker" or "sharedWorker".`);
 	}
 	return value;
 }

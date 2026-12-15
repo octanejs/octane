@@ -20,7 +20,7 @@ export interface OctaneRendererValidationOptions {
 	/** Package IDs whose static imports, subpaths, and CommonJS requires are forbidden. */
 	forbiddenImports?: readonly string[];
 	/** `module server` / `module worker` blocks a renderer without that transport rejects. */
-	forbiddenModuleBlocks?: readonly ('server' | 'worker')[];
+	forbiddenModuleBlocks?: readonly ('server' | 'worker' | 'sharedWorker')[];
 	/** Named value imports from octane that the Valdi adapter does not implement. */
 	forbiddenRuntimeImports?: readonly string[];
 	/** Allowed static JSX attributes by host name; `*` supplies shared patterns. */

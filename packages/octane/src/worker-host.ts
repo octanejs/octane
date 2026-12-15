@@ -7,6 +7,7 @@ import {
 	namedCloneError,
 	reply,
 	rethrown,
+	sharedScope,
 	thrown,
 	transfersOf,
 	type StepMethod,
@@ -34,33 +35,45 @@ interface Stream {
 	flush: (() => void) | undefined;
 }
 
-/** The worker's global scope, as `serveWorkerCalls` uses it. */
+/** The worker's global scope, or a shared worker's port, as `serveWorkerCalls` uses it. */
 export interface WorkerScope {
 	addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
 	postMessage(message: unknown, transfer: Transferable[]): void;
 }
 
+/** A shared worker's global scope, or a dedicated one's where the page can't share it. */
+interface SharedScope extends WorkerScope {
+	addEventListener(type: 'connect', listener: (event: MessageEvent) => void): void;
+	addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+	close(): void;
+}
+
+type Load = (url: string) => Promise<Block>;
+
 /**
  * Answer the page's `__workerCall`s: what the worker the build plugins emit at
  * WORKER_HOST_PATH calls with `self`. Each call loads the block named by the
  * call's URL, once, and calls the named export. A bundle that can't import its
- * chunks by URL passes `load` to look the block up instead.
+ * chunks by URL passes `load` to look the block up instead. Returns what ends
+ * the page's calls once it has gone, as a shared worker's tab may.
  * @internal
  */
 export function serveWorkerCalls(
 	scope: WorkerScope,
-	load: (url: string) => Promise<Block> = (url) =>
-		import(/* @vite-ignore */ /* webpackIgnore: true */ url),
-): void {
+	load: Load = (url) => import(/* @vite-ignore */ /* webpackIgnore: true */ url),
+): () => void {
 	const aborts = new Map<number, AbortController>();
 	const streams = new Map<number, Stream>();
 	// Calls whose function arguments still call back the page, and the callbacks
 	// waiting for the page's reply.
 	const open = new Set<number>();
 	const waiting = new Map<number, [(value: unknown) => void, (reason: unknown) => void]>();
+	// Why the page will answer no more callbacks, once it has gone.
+	let gone: DOMException | undefined;
 	let nextRequest = 0;
 	const callBack = (id: number, name: string, index: number, values: unknown[]) =>
 		new Promise((resolve, reject) => {
+			if (gone) throw gone;
 			if (!open.has(id)) {
 				throw new Error(`Worker function \`${name}\` called back the page after it returned.`);
 			}
@@ -84,6 +97,8 @@ export function serveWorkerCalls(
 		open.delete(id);
 	};
 	scope.addEventListener('message', async (event) => {
+		// What a page sent before it went has no one to answer.
+		if (gone) return;
 		const message = event.data as number | Call | Step | Reply;
 		if (typeof message === 'number') {
 			aborts.get(message)?.abort();
@@ -180,6 +195,59 @@ export function serveWorkerCalls(
 			open.delete(id);
 			await stop(id, stream!);
 		}
+	});
+	// The page has gone, so nothing it started still needs to run: its calls'
+	// signals abort, its streams stop, and the callbacks waiting on it reject.
+	return () => {
+		gone = new DOMException('The page that made this call has gone.', 'AbortError');
+		for (const controller of aborts.values()) controller.abort(gone);
+		for (const [id, stream] of streams) void stop(id, stream);
+		for (const [, reject] of waiting.values()) reject(gone);
+		waiting.clear();
+	};
+}
+
+/**
+ * Answer the page's `__sharedWorkerCall`s: what the shared worker the build
+ * plugins emit at SHARED_WORKER_HOST_PATH calls with `self`. It serves each tab
+ * that connects on that tab's port as `serveWorkerCalls` serves a page, so a
+ * tab's call ids, aborts and callbacks are its own, while every tab shares the
+ * blocks' module state. Each side holds a lock while it runs and requests the
+ * other's, which the browser grants once that side has gone: the host names
+ * its lock to each tab, which then fails the calls a lost host never answers,
+ * and a tab sends the port for its calls with the name of its own, so the host
+ * ends the calls of a tab that closed. A tab whose code changed asks the host
+ * to close, with `null`. A page that can't share a worker starts this as its
+ * own dedicated one, which serves only that page.
+ * @internal
+ */
+export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
+	// A block's call to another block's export runs here too, on the one copy of
+	// the blocks that the tabs share.
+	sharedScope.serve = (port) => {
+		serveWorkerCalls(port, load);
+		port.start();
+	};
+	if (!('onconnect' in scope)) return void serveWorkerCalls(scope, load);
+	const lock = `octane-shared-worker:${crypto.randomUUID()}`;
+	const held = new Promise<void>((resolve) => {
+		void navigator.locks.request(lock, () => {
+			resolve();
+			return new Promise(() => {});
+		});
+	});
+	scope.addEventListener('connect', (event) => {
+		const port = event.ports[0]!;
+		port.addEventListener('message', (event) => {
+			const message = event.data as [page: string, calls: MessagePort] | null;
+			if (message === null) return scope.close();
+			const [page, calls] = message;
+			const leave = serveWorkerCalls(calls, load);
+			calls.start();
+			void navigator.locks.request(page, leave);
+		});
+		port.start();
+		void held.then(() => port.postMessage(lock));
 	});
 }
 

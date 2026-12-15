@@ -18,7 +18,8 @@
     "./**/*.test-d.ts",
     "./**/*.test-d.tsx",
     "./server-imports/src/serverImports.gen.d.ts",
-    "./worker-imports/src/workerImports.gen.d.ts"
+    "./worker-imports/src/workerImports.gen.d.ts",
+    "./shared-worker-imports/src/sharedWorkerImports.gen.d.ts"
   ],
   "exclude": ["./exact-optional", "./router-paths"]
 }

@@ -10,6 +10,13 @@ export const api = {} as {
 	fill(buffer: ArrayBuffer): Promise<ArrayBuffer>;
 	greeting(name: string): Promise<string>;
 	version(): Promise<string>;
+	// `module sharedWorker` calls, which every tab of the app shares.
+	next(): Promise<number>;
+	hold(key: string, options?: { signal?: AbortSignal }): Promise<string>;
+	release(key: string, value: string): Promise<void>;
+	seen(): Promise<{ held: string[]; aborted: string[] }>;
+	where(): Promise<{ path: string; shared: boolean }>;
+	scope(key: string): void;
 };
 
 declare global {
