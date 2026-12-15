@@ -8928,7 +8928,7 @@ describe('compiler-owned component-region memoization', () => {
 			/if \([^{}]*!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlotLite\([^;]*, Rows,/,
 		);
 		expect(defaultBuild).toMatch(
-			/if \([^{}]*!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlotFunction\([^;]*, Returned,/,
+			/if \([^{}]*!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlotFunction\([^;]*, Returned,/,
 		);
 		expectNoCompilerRegion(optedOut);
 		expectNoCompilerRegion(hmrBuild);
@@ -8946,7 +8946,7 @@ describe('compiler-owned component-region memoization', () => {
 		expectCompilerRegion(typed);
 		expect(typed).toContain('componentSlotVoid as');
 		expect(typed).toMatch(
-			/if \([^{}]*!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlotVoid\([^;]*, Child,/,
+			/if \([^{}]*!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlotVoid\([^;]*, Child,/,
 		);
 		expect(typed).not.toMatch(/const __memoDep[\w$]* = \(?Foo\)?;/);
 
@@ -9187,7 +9187,7 @@ describe('compiler-owned component-region memoization', () => {
 		).code;
 		expectCompilerRegion(unrelatedRefRead);
 		expect(unrelatedRefRead).toMatch(
-			/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlot[\w$]*\([^;]*, Child,/,
+			/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlot[\w$]*\([^;]*, Child,/,
 		);
 
 		// Laundering the read through locals — directly, transitively, or via a
@@ -9466,13 +9466,13 @@ describe('compiler-owned component-region memoization', () => {
 				autoMemo: true,
 			}).code;
 			expect(
-				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlot[A-Za-z]*\([^;]*, Clean,/.test(
+				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlot[A-Za-z]*\([^;]*, Clean,/.test(
 					code,
 				),
 				`${order}: the component reading no import should memoize`,
 			).toBe(true);
 			expect(
-				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlot[A-Za-z]*\([^;]*, Dirty,/.test(
+				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlot[A-Za-z]*\([^;]*, Dirty,/.test(
 					code,
 				),
 				`${order}: the component reading an imported member should not memoize`,
@@ -9811,6 +9811,209 @@ describe('autoMemo — conversion globals in component regions', () => {
 			setLive('v1');
 			root.update(App, { tick: 1, source: live });
 			expect(root.find('#shadowed-string-child').textContent).toBe('v1');
+		} finally {
+			root.unmount();
+		}
+	});
+});
+
+describe('components handed to a cached call as values', () => {
+	// Strong rejects the mutable module read these fixtures depend on.
+	const LEAF = `let suffix = 'a';
+		 export function setSuffix(next) { suffix = next; }
+		 export function Impure() @{ <i id="value-probe">{('t' + suffix) as string}</i> }`;
+	const SLOT = `function Slot(props) @{ <span>{props.content}</span> }`;
+	const load = (
+		source: string,
+		id: string,
+		runtimeModules: Record<string, Record<string, any>> = {},
+		compileOptions: Record<string, unknown> = {},
+	) =>
+		loadCompiledFixtureSource(source, {
+			id,
+			mode: 'client',
+			compileOptions: { hmr: false, dev: false, ...compileOptions },
+			runtimeModules,
+		});
+	const sameModule = (app: string) => () => load(`${LEAF}\n${app}`, 'value-component-local.tsrx');
+	const imported = (app: string) => () => {
+		const leaf = load(LEAF, 'value-component-leaf.tsrx');
+		const { App } = load(`import { Impure } from './leaf';\n${app}`, 'value-component-app.tsrx', {
+			'./leaf': leaf,
+		});
+		return { App, setSuffix: leaf['setSuffix'] };
+	};
+
+	it.each([
+		[
+			'an imported component passed to a prop the callee renders',
+			imported(`${SLOT}
+			 export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a local alias of a component passed to a callee that renders it as a tag',
+			sameModule(`function Wrapper(props) @{ const X = props.comp; <span><X /></span> }
+			 export function App({ name }) @{
+				const C = Impure;
+				<div><Wrapper comp={C} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a same-module component passed to a prop the callee renders',
+			sameModule(`${SLOT}
+			 export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a same-module wrapper of an imported component passed to a prop the callee renders',
+			imported(`${SLOT}
+			 function Wrap() @{ <Impure /> }
+			 export function App({ name }) @{ <div><Slot content={Wrap} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a render value passed to a prop the callee renders holds',
+			imported(`${SLOT}
+			 export function App({ name }) @{
+				<div><Slot content={@{ <p>{Impure}</p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'an imported component a function passed to a prop the callee renders returns',
+			imported(`${SLOT}
+			 export function App({ name }) @{
+				<div><Slot content={() => @{ <p><Impure /></p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a component a pure callee forwards to a callee that renders it',
+			imported(`${SLOT}
+			 function Mid({ comp }) @{ <Slot content={comp} /> }
+			 export function App({ name }) @{ <div><Mid comp={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a callee body renders as a bare value',
+			imported(`function Body() @{ <aside>{Impure}</aside> }
+			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a callee body passes to a slot',
+			imported(`${SLOT}
+			 function Body() @{ <aside><Slot content={Impure} /></aside> }
+			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a nested callee renders as a bare value',
+			imported(`function Inner() @{ <p>{Impure}</p> }
+			 function Outer() @{ <section><Inner /></section> }
+			 export function App({ name }) @{ <div><Outer /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a list row hands to a slot',
+			imported(`${SLOT}
+			 export function App({ name, rows }) @{
+				<div>
+					<ul>@for (const row of rows; key row) { <li><Slot content={Impure} /></li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+		[
+			'an imported component a list row renders beside its item',
+			imported(`export function App({ name, rows }) @{
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{row as string}{Impure}</li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+		[
+			'a component a list row renders from its parent',
+			imported(`function List({ rows, icon }) @{
+				<ul>@for (const row of rows; key row) { <li>{row as string}{icon}</li> }</ul>
+			 }
+			 export function App({ name, rows }) @{ <div><List rows={rows} icon={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a list renders as a bare value',
+			imported(`export function App({ name, rows }) @{
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{Impure}</li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+	])('re-renders %s after its module state changes', (_label, loadApp) => {
+		const { App, setSuffix } = loadApp();
+		const rows = ['r'];
+		const root = mount(App, { name: 'Ada', rows });
+		try {
+			expect(root.find('#value-probe').textContent).toBe('ta');
+			setSuffix('b');
+			root.update(App, { name: 'Grace', rows });
+			expect(root.find('#value-probe').textContent).toBe('tb');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps the cache for rendered values that keep their identity', () => {
+		const { App } = load(
+			`function Pure() @{ <i>{'pure'}</i> }
+			 function Pair(props) @{ <span id="value-pair">{props.content}{props.items}{props.note}</span> }
+			 export function App({ name, items }) @{
+				<div><Pair content={Pure} items={items} note={@{ <u>{items}</u> }} /><b>{name as string}</b></div>
+			 }`,
+			'value-component-kept.tsrx',
+		);
+		const items = ['x'];
+		const root = mount(App, { name: 'Ada', items });
+		try {
+			expect(root.find('#value-pair').textContent).toBe('purexx');
+			// Equal identities skip the call, as React.memo does, so an in-place
+			// push stays unseen until the array itself changes.
+			items.push('y');
+			root.update(App, { name: 'Grace', items });
+			expect(root.find('b').textContent).toBe('Grace');
+			expect(root.find('#value-pair').textContent).toBe('purexx');
+			root.update(App, { name: 'Grace', items: [...items] });
+			expect(root.find('#value-pair').textContent).toBe('purexyxy');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	const SLOT_MODULE = `export ${SLOT}`;
+	it.each([
+		[
+			'a same-module component',
+			`export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`,
+		],
+		[
+			'a same-module component, by a callee body,',
+			`function Body() @{ <aside><Slot content={Impure} /></aside> }
+			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`,
+		],
+	])('re-renders %s handed to an imported callee after its module state changes', (_label, app) => {
+		const options = { mode: 'client', hmr: false, dev: false } as const;
+		// The bundler admits an imported call only for an export that published a proof.
+		const proven = new Set(
+			compile(SLOT_MODULE, 'value-component-slot.tsrx', options).compilerMemoExports,
+		);
+		const slot = load(SLOT_MODULE, 'value-component-slot.tsrx');
+		const { App, setSuffix } = load(
+			`import { Slot } from './slot';\n${LEAF}\n${app}`,
+			'value-component-imported-slot.tsrx',
+			{ './slot': slot },
+			{
+				isCompilerMemoImport: (request: string, name: string) =>
+					request === './slot' && proven.has(name),
+			},
+		);
+		const root = mount(App, { name: 'Ada' });
+		try {
+			expect(root.find('#value-probe').textContent).toBe('ta');
+			setSuffix('b');
+			root.update(App, { name: 'Grace' });
+			expect(root.find('#value-probe').textContent).toBe('tb');
 		} finally {
 			root.unmount();
 		}

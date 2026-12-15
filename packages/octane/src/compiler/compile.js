@@ -6079,6 +6079,220 @@ function rendersOpaqueChild(root, locals, ctx) {
 	);
 }
 
+// How a body renders values that no proof names. A cached call compares a prop
+// by identity, which proves nothing about a component the prop holds, so the
+// call witnesses each prop the body renders as a value through that
+// component's own proof (compilerMemoWitness). `props`: the keys it renders
+// directly, through a body alias, or as a local tag; true for any. `values`:
+// the rendered expressions that read the props or an `outer` binding, for a
+// cache over part of the body. `imports`: the
+// live imports it renders, which its own proof witnesses. `forwards`: the keys
+// it hands a same-module callee, rendered when the callee renders that key
+// (null: a spread, any key). A value reached through a member or a list item
+// is compared by identity, as React.memo compares it. `children` is aside: a
+// call that passes them is not cached.
+function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
+	const keys = new Map();
+	let rest = null;
+	if (param?.type === 'ObjectPattern') {
+		for (const property of param.properties) {
+			if (property.type === 'RestElement') rest = property.argument.name;
+			else if (property.value?.type === 'Identifier')
+				keys.set(property.value.name, property.key?.name ?? property.key?.value);
+		}
+	}
+	const propsName = param?.type === 'Identifier' ? param.name : null;
+	// Every source of each body binding: an initializer, an assignment, or a key
+	// destructured from the props object.
+	const aliases = new Map();
+	const alias = (name, source) => {
+		const sources = aliases.get(name);
+		if (sources === undefined) aliases.set(name, [source]);
+		else sources.push(source);
+	};
+	const seen = new WeakSet();
+	(function collect(node) {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const item of node) collect(item);
+			return;
+		}
+		if (node.type === 'VariableDeclarator' && node.init) {
+			if (node.id.type === 'Identifier') alias(node.id.name, { expression: node.init });
+			else if (node.id.type === 'ObjectPattern' && unwrapTsExpr(node.init)?.name === propsName)
+				for (const property of node.id.properties) {
+					if (property.type === 'RestElement') alias(property.argument.name, { key: null });
+					else if (property.value?.type === 'Identifier')
+						alias(property.value.name, { key: property.key?.name ?? property.key?.value });
+				}
+		} else if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
+			alias(node.left.name, { expression: node.right });
+		}
+		for (const key in node) if (!AST_WALK_SKIP_KEYS.has(key)) collect(node[key]);
+	})(root);
+
+	const flow = { props: new Set(), values: [], imports: new Set(), forwards: [], tags: false };
+	const addKey = (out, key) => {
+		if (key === 'children' || out.props === true) return;
+		if (key === null) out.props = true;
+		else out.props.add(key);
+	};
+	const reads = (expression, out, visited = new Set()) => {
+		const node = unwrapTsExpr(expression);
+		if (node?.type === 'ConditionalExpression') {
+			reads(node.consequent, out, visited);
+			reads(node.alternate, out, visited);
+		} else if (node?.type === 'LogicalExpression') {
+			reads(node.left, out, visited);
+			reads(node.right, out, visited);
+		} else if (node?.type === 'ArrayExpression') {
+			for (const element of node.elements) reads(element, out, visited);
+		} else if (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
+			const name = node.name;
+			if (aliases.has(name)) {
+				if (visited.has(name)) return;
+				visited.add(name);
+				for (const source of aliases.get(name)) {
+					if (source.expression === undefined) addKey(out, source.key);
+					else reads(source.expression, out, visited);
+				}
+				return;
+			}
+			if (name === propsName || name === rest) addKey(out, null);
+			else if (keys.has(name)) addKey(out, keys.get(name));
+			else if (ctx.importedNames.has(name) && !locals.has(name)) {
+				out.imports.add(name);
+				return;
+			} else if (!outer?.has(name)) return;
+			out.values?.push(node);
+		} else if (
+			(node?.type === 'MemberExpression' || node?.type === 'JSXMemberExpression') &&
+			!node.computed &&
+			!node.optional &&
+			unwrapTsExpr(node.object)?.name === propsName &&
+			propsName !== null
+		) {
+			addKey(out, node.property.name);
+			out.values?.push(node);
+		}
+	};
+	const render = (expression) => {
+		if (isOpaqueRenderable(expression)) reads(expression, flow);
+	};
+	const walked = new WeakSet();
+	// `nested`: inside a function the body creates, whose returns render nothing here.
+	(function walk(node, hole, nested) {
+		if (!node || typeof node !== 'object' || walked.has(node)) return;
+		walked.add(node);
+		if (Array.isArray(node)) {
+			for (const item of node) walk(item, hole, nested);
+			return;
+		}
+		if (hole && node.type === 'JSXExpressionContainer') render(node.expression);
+		else if (!nested && node.type === 'ReturnStatement') render(node.argument);
+		else if ((node.type === 'Element' || node.type === 'JSXElement') && isComponentTag(node)) {
+			flow.tags = true;
+			const tag = node.openingElement?.name || node.id;
+			const name = tagBindingName(node);
+			const module = name !== null && !locals.has(name) && !aliases.has(name);
+			const callee = module && ctx.componentInfo.has(name) ? name : null;
+			if (!module) reads(tag, flow);
+			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
+				const spread =
+					attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute';
+				const value = spread
+					? attribute.argument
+					: (attribute.value?.expression ?? attribute.value);
+				if (value == null || typeof value !== 'object') continue;
+				const key = spread ? null : jsxAttrRawName(attribute);
+				if (key === 'children') render(value);
+				else if (callee !== null) {
+					const out = { props: new Set(), values: [], imports: new Set() };
+					reads(value, out);
+					if (out.props === true || out.props.size > 0 || out.imports.size > 0)
+						flow.forwards.push({ callee, key, ...out });
+				}
+			}
+		} else if (node.type === 'Element' || node.type === 'JSXElement') {
+			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
+				if (attribute.name && jsxAttrRawName(attribute) === 'children')
+					render(attribute.value?.expression ?? attribute.value);
+			}
+		}
+		const inner =
+			nested ||
+			node.type === 'ArrowFunctionExpression' ||
+			node.type === 'FunctionExpression' ||
+			node.type === 'FunctionDeclaration';
+		for (const key in node) {
+			if (AST_WALK_SKIP_KEYS.has(key)) continue;
+			// A `@switch` case holds its output hole directly, not under `children`.
+			const child = key === 'children' || (key === 'consequent' && node.type === 'SwitchCase');
+			walk(node[key], child, inner);
+		}
+	})(root, false, false);
+	return flow;
+}
+
+const INLINE_RENDER_VALUE_TYPES = new Set([
+	'JSXElement',
+	'JSXFragment',
+	'JSXCodeBlock',
+	'Element',
+	'JSXIfExpression',
+	'JSXForExpression',
+	'JSXSwitchExpression',
+	'JSXTryExpression',
+	'ArrowFunctionExpression',
+	'FunctionExpression',
+]);
+
+// `member`'s own data value, read without invoking an accessor (__methodDep),
+// for a body whose reads wait until it is inserted.
+function autoMemoGuardedLeafRead(ctx, member) {
+	return inheritOriginLoc(
+		b.call(
+			requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
+			member.object,
+			b.literal(member.property.name),
+			...methodDepFlags({ guarded: true, read: true }).map((flag) => b.literal(flag)),
+		),
+		member,
+	);
+}
+
+// A region's witness for a value it renders or hands on (compilerMemoWitness).
+function autoMemoValueWitness(ctx, value) {
+	return b.call(requireRuntimeForContext(ctx, 'compilerMemoWitness'), value, b.literal(true));
+}
+
+// Whether a same-module component renders the value its prop `key` holds (null:
+// any prop, as a spread hands them all).
+function autoMemoRendersProp(info, key) {
+	const props = info?.autoMemoRenderedProps;
+	return props === true || (props != null && (key === null ? props.size > 0 : props.has(key)));
+}
+
+// What a flow (autoMemoValueFlow) renders as a value, directly or through a
+// same-module callee that renders the prop it is handed: the live imports, and
+// for a cache over part of a body, the reads of props and `outer` bindings.
+function autoMemoRenderedValues(flow, ctx) {
+	const imports = new Set(flow.imports);
+	const values = new Map();
+	const add = (node) => {
+		const value = jsxNameToExpr(node);
+		values.set(astStructuralKey(value), value);
+	};
+	for (const node of flow.values) add(node);
+	for (const forward of flow.forwards) {
+		if (!autoMemoRendersProp(ctx.componentInfo.get(forward.callee), forward.key)) continue;
+		for (const name of forward.imports) imports.add(name);
+		for (const node of forward.values) add(node);
+	}
+	return { imports: [...imports].sort(), values: [...values.values()], tags: flow.tags };
+}
+
 // A child value that may hold a component built elsewhere: anything but text,
 // JSX written here, nullish/boolean literals, and lists of those.
 function isOpaqueRenderable(expression) {
@@ -14017,6 +14231,9 @@ function compileInternal(
 				autoMemoComponentDeps: [],
 				autoMemoImportedComponents: [],
 				autoMemoMayReadContext: false,
+				autoMemoRenderedProps: null,
+				autoMemoValueFlow: null,
+				autoMemoValueImports: [],
 				node: compNode,
 				returnJsx: isReturnJsxFunction(compNode),
 				voidOutput:
@@ -14281,6 +14498,9 @@ function compileInternal(
 		info.autoMemoCaptures = autoMemoSafe ? autoMemoCaptures.sort() : [];
 		info.autoMemoComponentDeps = autoMemoSafe ? autoMemoComponentDeps.sort() : [];
 		info.autoMemoImportedComponents = autoMemoSafe ? [...autoMemoImportedComponents].sort() : [];
+		info.autoMemoValueFlow = ctx.autoMemo
+			? autoMemoValueFlow(root, locals, ctx, compNode.params?.[0])
+			: null;
 		const contextReads = autoMemoSafe
 			? autoMemoContextReads(root, ctx, ctx.strongMemo === true && info.voidOutput)
 			: 0;
@@ -14479,6 +14699,34 @@ function compileInternal(
 			}
 		}
 	}
+	// A body also renders the props it hands a same-module callee that renders
+	// them (see autoMemoValueFlow).
+	for (const info of ctx.componentInfo.values()) {
+		const props = info.autoMemoValueFlow?.props;
+		info.autoMemoRenderedProps = props === undefined ? null : props === true || new Set(props);
+	}
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const info of ctx.componentInfo.values()) {
+			if (info.autoMemoRenderedProps === true || info.autoMemoValueFlow === null) continue;
+			for (const forward of info.autoMemoValueFlow.forwards) {
+				if (!autoMemoRendersProp(ctx.componentInfo.get(forward.callee), forward.key)) continue;
+				for (const key of forward.props === true ? [null] : forward.props) {
+					if (key === null) info.autoMemoRenderedProps = true;
+					else if (!info.autoMemoRenderedProps.has(key)) info.autoMemoRenderedProps.add(key);
+					else continue;
+					changed = true;
+				}
+				if (info.autoMemoRenderedProps === true) break;
+			}
+		}
+	}
+	// A live import the body renders or hands on joins its proof as a value
+	// witness, so a cache over the body misses when the import's own proof does.
+	for (const info of ctx.componentInfo.values()) {
+		if (info.autoMemoSafe && info.autoMemoValueFlow !== null)
+			info.autoMemoValueImports = autoMemoRenderedValues(info.autoMemoValueFlow, ctx).imports;
+	}
 	// Pull live imported captures through the safe same-module call graph. Work
 	// flows from a dependency to its dependents, so declaration order cannot turn
 	// an A -> B -> C chain into one whole-module scan per edge. Pending deltas also
@@ -14496,9 +14744,11 @@ function compileInternal(
 		const state = {
 			captures: new Set(info.autoMemoCaptures),
 			importedComponents: new Set(info.autoMemoImportedComponents),
+			valueImports: new Set(info.autoMemoValueImports),
 			mayReadContext: info.autoMemoMayReadContext,
 			pendingCaptures: [...info.autoMemoCaptures],
 			pendingImportedComponents: [...info.autoMemoImportedComponents],
+			pendingValueImports: [...info.autoMemoValueImports],
 			pendingContext: info.autoMemoMayReadContext,
 			queued: false,
 		};
@@ -14506,6 +14756,7 @@ function compileInternal(
 		if (
 			state.pendingCaptures.length > 0 ||
 			state.pendingImportedComponents.length > 0 ||
+			state.pendingValueImports.length > 0 ||
 			state.pendingContext
 		) {
 			enqueueAutoMemo(name, state);
@@ -14525,9 +14776,11 @@ function compileInternal(
 		state.queued = false;
 		const pendingCaptures = state.pendingCaptures;
 		const pendingImportedComponents = state.pendingImportedComponents;
+		const pendingValueImports = state.pendingValueImports;
 		const pendingContext = state.pendingContext;
 		state.pendingCaptures = [];
 		state.pendingImportedComponents = [];
+		state.pendingValueImports = [];
 		state.pendingContext = false;
 		for (const dependent of autoMemoDependents.get(name) ?? []) {
 			const dependentState = autoMemoPropagation.get(dependent);
@@ -14544,6 +14797,12 @@ function compileInternal(
 				dependentState.pendingImportedComponents.push(component);
 				changed = true;
 			}
+			for (const name of pendingValueImports) {
+				if (dependentState.valueImports.has(name)) continue;
+				dependentState.valueImports.add(name);
+				dependentState.pendingValueImports.push(name);
+				changed = true;
+			}
 			if (pendingContext && !dependentState.mayReadContext) {
 				dependentState.mayReadContext = true;
 				dependentState.pendingContext = true;
@@ -14556,6 +14815,7 @@ function compileInternal(
 		const info = ctx.componentInfo.get(name);
 		info.autoMemoCaptures = [...state.captures].sort();
 		info.autoMemoImportedComponents = [...state.importedComponents].sort();
+		info.autoMemoValueImports = [...state.valueImports].sort();
 		info.autoMemoMayReadContext = state.mayReadContext;
 	}
 	let hasLiteContextRead = false;
@@ -19921,6 +20181,7 @@ function compilerMemoCaptures(ctx, info, name, exported) {
 		...info.autoMemoImportedComponents.map((component) =>
 			b.call(requireRuntimeForContext(ctx, 'compilerMemoWitness'), b.id(component)),
 		),
+		...info.autoMemoValueImports.map((name) => autoMemoValueWitness(ctx, b.id(name))),
 	];
 }
 
@@ -19997,6 +20258,8 @@ function compileComponent(node, ctx, options) {
 	ctx.currentComponentLocals = collectComponentLocals(node);
 	ctx.currentAutoMemoCallsitesSafe = ctx.componentInfo.get(name)?.autoMemoCallsitesSafe !== false;
 	ctx.currentAutoMemoLocalHazards = ctx.componentInfo.get(name)?.autoMemoLocalHazards ?? null;
+	const prevAutoMemoParam = ctx.currentAutoMemoParam;
+	ctx.currentAutoMemoParam = node.params?.[0] ?? null;
 	ctx.knownStringLocals = collectKnownStringLocals(node);
 	ctx.knownStringChildLocals = ctx.hasStringChildProofs
 		? collectKnownStringLocals(node, isKnownStringChildExpression, true)
@@ -20024,6 +20287,7 @@ function compileComponent(node, ctx, options) {
 		ctx.currentComponentLocals = prevLocals;
 		ctx.currentAutoMemoCallsitesSafe = prevAutoMemoCallsitesSafe;
 		ctx.currentAutoMemoLocalHazards = prevAutoMemoLocalHazards;
+		ctx.currentAutoMemoParam = prevAutoMemoParam;
 		ctx.knownStringLocals = prevKnownStr;
 		ctx.knownStringChildLocals = prevKnownChildStr;
 		ctx.currentProfileComponentId = prevProfileComponentId;
@@ -31126,10 +31390,12 @@ function emitAutoMemoRegion(
 		depDecls.push(
 			b.const(
 				componentNames[index],
-				b.call(
-					requireRuntimeForContext(ctx, 'compilerMemoWitness'),
-					b.id(componentWitnesses[index]),
-				),
+				typeof componentWitnesses[index] === 'string'
+					? b.call(
+							requireRuntimeForContext(ctx, 'compilerMemoWitness'),
+							b.id(componentWitnesses[index]),
+						)
+					: autoMemoValueWitness(ctx, componentWitnesses[index]),
 			),
 		);
 	}
@@ -40201,6 +40467,88 @@ function makeCompCall(
 						depsSafe = false;
 					}
 				}
+				// A prop the callee renders as a value is witnessed through the proof of
+				// the component it holds (autoMemoValueFlow): a local's or an import's by
+				// compilerMemoWitness, a same-module component's by its own captures.
+				const tagWitnesses = new Set();
+				const valueWitnesses = new Map();
+				const witness = (value) => valueWitnesses.set(astStructuralKey(value), value);
+				const witnessName = (name) => {
+					if (ctx.currentComponentLocals.has(name)) depsSafe = false;
+					witness(b.id(name));
+				};
+				for (const name of memoCallee.autoMemoValueImports ?? []) witnessName(name);
+				let valueContext = false;
+				const witnessValue = (expression) => {
+					const value = unwrapTsExpr(expression);
+					if (value == null || isPrimitiveValueExpression(value)) return;
+					if (value.type === 'ArrayExpression') {
+						for (const element of value.elements) witnessValue(element);
+						return;
+					}
+					if (INLINE_RENDER_VALUE_TYPES.has(value.type)) {
+						// An inline value witnesses what it renders, as a body does, and
+						// reads a prop as its deferred body does; a component tag in it
+						// declines, as hasComponentValue does for JSX.
+						const locals = ctx.currentComponentLocals;
+						const rendered = autoMemoRenderedValues(
+							autoMemoValueFlow(value, locals, ctx, ctx.currentAutoMemoParam, locals),
+							ctx,
+						);
+						if (rendered.tags) depsSafe = false;
+						for (const name of rendered.imports) witnessName(name);
+						for (const node of rendered.values)
+							witness(node.type === 'MemberExpression' ? autoMemoGuardedLeafRead(ctx, node) : node);
+						return;
+					}
+					let root = value;
+					while (root.type === 'MemberExpression' && !root.computed && !root.optional)
+						root = unwrapTsExpr(root.object);
+					const name = root.type === 'Identifier' ? root.name : null;
+					const local = name !== null && ctx.currentComponentLocals.has(name);
+					const component = value === root && !local ? ctx.componentInfo.get(name) : undefined;
+					if (local) {
+						witness(value);
+					} else if (value === root && ctx.importedNames.has(name)) {
+						witnessName(name);
+					} else if (component?.autoMemoSafe === true) {
+						// As for the callee's own captures, a caller-local shadow declines.
+						for (const capture of component.autoMemoCaptures) {
+							if (ctx.currentComponentLocals.has(capture)) depsSafe = false;
+							deps.add(capture);
+						}
+						for (const witness of component.autoMemoImportedComponents) {
+							if (ctx.currentComponentLocals.has(witness)) depsSafe = false;
+							tagWitnesses.add(witness);
+						}
+						for (const witness of component.autoMemoValueImports) witnessName(witness);
+						valueContext ||= component.autoMemoMayReadContext;
+					} else if (!(
+						value === root &&
+						(ctx.defaultMemoBindings.has(name) || isConversionGlobal(name, ctx))
+					)) {
+						depsSafe = false;
+					}
+				};
+				// An imported callee's rendered props are unknown here, so each
+				// same-module component it is handed is witnessed.
+				const opaque = memoCallee !== calleeInfo;
+				if (opaque || autoMemoRendersProp(memoCallee, null)) {
+					for (const attribute of attrs) {
+						const key = jsxAttrRawName(attribute);
+						const value = attribute.value?.expression ?? attribute.value;
+						if (
+							key !== 'key' &&
+							(opaque
+								? value?.type === 'Identifier' &&
+									!ctx.currentComponentLocals.has(value.name) &&
+									ctx.componentInfo.has(value.name)
+								: autoMemoRendersProp(memoCallee, key))
+						)
+							witnessValue(value);
+					}
+				}
+				if (stableHookful && (tagWitnesses.size > 0 || valueWitnesses.size > 0)) depsSafe = false;
 				if (depsSafe && renderBlockPropNodes.length > 0) {
 					// Body reads are deferred until insertion. Witness own data leaves
 					// without invoking hidden accessors; deeper paths keep ordinary entry
@@ -40213,18 +40561,7 @@ function makeCompCall(
 							depsSafe = false;
 							break;
 						}
-						callsiteDeps.dependencyNodes.set(
-							key,
-							inheritOriginLoc(
-								b.call(
-									requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
-									member.object,
-									b.literal(member.property.name),
-									...methodDepFlags({ guarded: true, read: true }).map((flag) => b.literal(flag)),
-								),
-								member,
-							),
-						);
+						callsiteDeps.dependencyNodes.set(key, autoMemoGuardedLeafRead(ctx, member));
 					}
 				}
 				if (depsSafe) {
@@ -40244,8 +40581,13 @@ function makeCompCall(
 						autoMemoLite = liteEligible;
 						autoMemoPublicationWitnesses = memoCallee.stableHookfulChild.publications;
 					} else {
-						autoMemoWitnesses = [...(memoCallee.autoMemoImportedComponents || [])];
-						autoMemoContextAware = memoCallee.autoMemoMayReadContext === true;
+						autoMemoWitnesses = [
+							...[
+								...new Set([...(memoCallee.autoMemoImportedComponents || []), ...tagWitnesses]),
+							].sort(),
+							...valueWitnesses.values(),
+						];
+						autoMemoContextAware = memoCallee.autoMemoMayReadContext === true || valueContext;
 						// A context-aware cache hit refreshes, retries, or reconnects
 						// the skipped child's Block (compilerCacheContext), so that
 						// child needs a real one. So do native reads: a lite callee's
@@ -41509,6 +41851,16 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hasRenderCall &&
 			!containsAutoMemoUnsafeStructure(subStmts, ctx) &&
 			!containsImportedMemberRead(bodyAst, ctx.importedNames);
+		// Item identity proves nothing about a component the row renders as a value.
+		const outerScope = new Set([...rowLocals].filter((name) => !bodyScope.has(name)));
+		const rowScope = new Set([...rowLocals, ...bodyScope]);
+		const param = ctx.currentAutoMemoParam;
+		const rowValues = autoMemoRenderedValues(
+			autoMemoValueFlow(bodyAst, rowScope, ctx, param, outerScope),
+			ctx,
+		);
+		const rowRendersValue = rowValues.imports.length > 0 || rowValues.values.length > 0;
+		if (rowRendersValue) itemMemo = false;
 		if (itemMemo) {
 			itemMemoWitnesses = [
 				...collectImportedComponentReferences(bodyAst, ctx.importedNames),
@@ -41595,6 +41947,14 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!containsImportedMemberRead(regionAst, ctx.importedNames);
 		const listDeps = new Set();
 		const witnesses = collectImportedComponentReferences(regionAst, ctx.importedNames);
+		const listValues = autoMemoRenderedValues(
+			autoMemoValueFlow(regionAst, rowScope, ctx, param, outerScope),
+			ctx,
+		);
+		const listValueWitnesses = new Map();
+		const witnessListValue = (value) => listValueWitnesses.set(astStructuralKey(value), value);
+		for (const name of listValues.imports) witnessListValue(b.id(name));
+		for (const value of listValues.values) witnessListValue(value);
 		let listMayReadContext =
 			witnesses.size > 0 ||
 			autoMemoContextReads(regionAst, ctx) ||
@@ -41626,6 +41986,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 					for (const witness of child.autoMemoImportedComponents || []) {
 						witnesses.add(witness);
 					}
+					for (const name of child.autoMemoValueImports) witnessListValue(b.id(name));
 					if (child.autoMemoMayReadContext) listMayReadContext = true;
 					continue;
 				}
@@ -41644,7 +42005,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		}
 		if (listSafe) {
 			autoMemoDeps = [...listDeps].sort();
-			autoMemoWitnesses = [...witnesses].sort();
+			autoMemoWitnesses = [...[...witnesses].sort(), ...listValueWitnesses.values()];
 			autoMemoContextAware = listMayReadContext;
 		}
 
@@ -41673,6 +42034,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hasHook &&
 			!hasRenderCall &&
 			!hasAmbientRead &&
+			!rowRendersValue &&
 			(!hasNestedComp || hostConditionalPure);
 		const structuredHostDepEligible =
 			ctx.autoMemo === true &&
@@ -41699,6 +42061,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hostPure &&
 			!hasHook &&
 			!hasAmbientRead &&
+			!rowRendersValue &&
 			hasParentClosure &&
 			(!hasNestedComp || structuredHostDepEligible) &&
 			!hasRenderCall;
