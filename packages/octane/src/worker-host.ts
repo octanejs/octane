@@ -229,7 +229,9 @@ export function serveWorkerCalls(
  * tab takes its calls, which it has not sent yet, to its own build's host. A
  * port whose first message is not a join is a data replica's, left to the
  * owner. A tab's messages never reach the owner, and `null` never closes the
- * worker the owner runs in.
+ * worker the owner runs in. WebKit can start a stopped worker's code again on
+ * its tabs' old ports, which never join again, so the new copy names its lock
+ * to none of the tabs whose calls the stopped one had (#3599).
  * @internal
  */
 export function serveSharedWorkerCalls(scope: SharedScope, load?: Load, build?: string): void {

@@ -371,6 +371,10 @@ async function openTabs(url: string) {
 }
 
 const next = (page: Page) => page.evaluate(() => window.__moduleWorker.next());
+/** `next`, or the message it rejects with. */
+const settle = (page: Page) =>
+	page.evaluate(() => window.__moduleWorker.next().catch((error: Error) => error.message));
+const STOPPED = 'Worker function `next` did not return: the shared worker stopped.';
 const seen = (page: Page) => page.evaluate(() => window.__moduleWorker.seen());
 /** Starts a call the worker holds in `page`'s tab, which `abortHeld` there aborts. */
 const hold = (page: Page, key: string) =>
@@ -434,18 +438,12 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await held(d)).toBe('kept');
 			expect(await held(c)).toMatch(/^AbortError: /);
 
-			// WebKit can stop the worker when one of its tabs leaves, so it checks
-			// only tabs that stay open (#3599).
-			if (browserName === 'webkit') return;
-			// The tab that started the worker closes, and the others keep it.
-			await a.close();
+			// The newest tab closes, and the others keep the worker.
+			await d.close();
 			expect(await next(b)).toBe(6);
 			// A reopened tab joins it.
 			const e = await tab();
 			expect(await next(e)).toBe(7);
-			// The newest tab closes this time, and the oldest keeps it.
-			await e.close();
-			expect(await next(b)).toBe(8);
 
 			// A new scope moves the tab to another worker, and a reply from the old
 			// one to a call it started there never reaches it.
@@ -458,7 +456,35 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await next(b)).toBe(1);
 			await c.evaluate(() => window.__moduleWorker.release('b', 'late'));
 			expect(await next(b)).toBe(2);
-			expect(await next(c)).toBe(9);
+			expect(await next(c)).toBe(8);
+
+			// The tab that started the worker closes, then another.
+			await a.close();
+			await e.close();
+			if (browserName === 'webkit') {
+				// WebKit stops the worker once the tab that started it has gone: at
+				// once on macOS, and on Linux at times when another tab leaves after
+				// it (#3599), so calls go on for a second. Each reaches the worker,
+				// or rejects as one the stopped worker never answered, and is never
+				// sent again, so the next call starts the worker afresh.
+				const until = Date.now() + 1000;
+				let count = 8;
+				while (Date.now() < until) {
+					const result = await settle(c);
+					if (result === STOPPED) {
+						expect(await next(c)).toBe(1);
+						count = 1;
+					} else {
+						expect([count + 1, 1]).toContain(result);
+						count = result as number;
+					}
+					await c.waitForTimeout(50);
+				}
+				return;
+			}
+			// The others keep it, and a reopened tab joins it.
+			const f = await tab();
+			expect([await next(c), await next(f)]).toEqual([9, 10]);
 		} finally {
 			await close(app);
 		}

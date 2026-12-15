@@ -1648,7 +1648,31 @@ describe('module sharedWorker', () => {
 		expect(await a.next()).toBe(3);
 	});
 
-	it('fails the calls of a worker that stops before naming its lock, once it has had time to', async () => {
+	it.each([
+		[
+			'takes the tab’s connection and stops before answering it',
+			class {
+				port = new MessageChannel().port1;
+				addEventListener() {}
+			},
+		],
+		[
+			'stops, and is started again on the tab’s port by a copy that never had its calls',
+			// WebKit starts a stopped worker's code again and connects it to the
+			// ports of its tabs, though what a tab sent went to the old copy (#3599).
+			class {
+				port: MessagePort;
+				constructor(url: string, options: { name: string }) {
+					const { port1, port2 } = new MessageChannel();
+					this.port = port1;
+					const copy = new MessageChannel();
+					copy.port1.onmessage = (event) => port2.postMessage(event.data);
+					FakeSharedWorker.hosts.get(`${url} ${options.name}`)!.connect(copy.port2);
+				}
+				addEventListener() {}
+			},
+		],
+	])('fails the calls of a worker that %s, once it has had time to answer', async (_, stub) => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {
 			shareWorkers();
@@ -1656,17 +1680,12 @@ describe('module sharedWorker', () => {
 			const b = await openTab();
 			const kept = b.hold('b');
 			await vi.waitFor(async () => expect(await b.seen()).toEqual(['b']));
-			// A worker that took the tab's connection and stopped before answering it.
-			vi.stubGlobal(
-				'SharedWorker',
-				class {
-					port = new MessageChannel().port1;
-					addEventListener() {}
-				},
-			);
+			vi.stubGlobal('SharedWorker', stub);
 			const a = await openTab();
 			let outcome: string | undefined;
 			void a.hold('a').then(String, (error: Error) => (outcome = error.message));
+			// Whatever the worker sends the tab arrives before the wait runs out.
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
 			await vi.advanceTimersByTimeAsync(29_999);
 			expect(outcome).toBeUndefined();
 			await vi.advanceTimersByTimeAsync(1);
