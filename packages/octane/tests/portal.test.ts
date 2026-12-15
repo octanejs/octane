@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { flushSync } from '../src/index.js';
+import { createRoot, flushSync } from '../src/index.js';
 import { act, collectGarbage, flushEffects, mount } from './_helpers';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	App,
 	InlineModal,
@@ -310,4 +311,167 @@ describe('portal — keyed rebuilds under a mounted owner', () => {
 			}
 		},
 	);
+
+	it('coalesces multiple portals into one target, preserves order across mixed updates, and isolates throws', () => {
+		const { App } = loadCompiledFixtureSource(
+			`
+			import { createPortal } from 'octane';
+
+			function Boom() @{
+				throw new Error('portal boom');
+				<span>{'never'}</span>
+			}
+
+			export function App(props) @{
+				<div>
+					@if (props.phase === 'batch') {
+						<span class="host">
+							{createPortal(<span class="p">{'one'}</span>, props.target)}
+							{createPortal(<span class="p">{'two'}</span>, props.target)}
+							{createPortal(<span class="p">{'three'}</span>, props.target)}
+						</span>
+					}
+					@if (props.phase === 'swap') {
+						<span class="host">
+							{createPortal(<span class="p">{'four'}</span>, props.target)}
+						</span>
+					}
+					@if (props.phase === 'throw') {
+						<span class="host">
+							{createPortal(<span class="p">{'before'}</span>, props.target)}
+							@try {
+								<span class="inner">{createPortal(<Boom />, props.target)}</span>
+							} @catch {
+								<span class="caught">{'caught'}</span>
+							}
+							{createPortal(<span class="p">{'after'}</span>, props.target)}
+						</span>
+					}
+				</div>
+			}
+			`,
+			{
+				id: 'portal-coalesced-frontier.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+
+		const container = document.createElement('div');
+		const portalTarget = document.createElement('section');
+		document.body.appendChild(container);
+		document.body.appendChild(portalTarget);
+		const root = createRoot(container);
+		try {
+			root.render(App, { phase: 'empty', target: portalTarget });
+			expect(portalTarget.childNodes).toHaveLength(0);
+
+			// 3 portals mount in one root transaction into the same target -> exact order.
+			flushSync(() => root.render(App, { phase: 'batch', target: portalTarget }));
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'one',
+				'two',
+				'three',
+			]);
+
+			// Mixed teardown (3 portals removed) + mount (1 portal added) in one flush.
+			flushSync(() => root.render(App, { phase: 'swap', target: portalTarget }));
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'four',
+			]);
+
+			// Throwing portal inside @try/@catch does not leak markers or break sibling portals.
+			flushSync(() => root.render(App, { phase: 'throw', target: portalTarget }));
+			expect(container.querySelector('.caught')?.textContent).toBe('caught');
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'before',
+				'after',
+			]);
+
+			// Closing everything leaves zero orphan comment markers or elements in target.
+			flushSync(() => root.render(App, { phase: 'empty', target: portalTarget }));
+			expect(portalTarget.childNodes).toHaveLength(0);
+		} finally {
+			root.unmount();
+			container.remove();
+			portalTarget.remove();
+		}
+	});
+
+	it('preserves Suspense handling when a portal inside @try/@pending suspends beside an outer portal', async () => {
+		const { App } = loadCompiledFixtureSource(
+			`
+			import { createPortal, use } from 'octane';
+
+			function AsyncPortalBody(props) @{
+				const text = use(props.promise);
+				<span class="p">{text as string}</span>
+			}
+
+			export function App(props) @{
+				<div>
+					@if (props.open) {
+						<span class="host">
+							{createPortal(<span class="p">{'outer'}</span>, props.target)}
+							@try {
+								<span class="inner">
+									{createPortal(<AsyncPortalBody promise={props.promise} />, props.target)}
+								</span>
+							} @pending {
+								<span class="pending">{'loading'}</span>
+							}
+						</span>
+					}
+				</div>
+			}
+			`,
+			{
+				id: 'portal-coalesced-suspense.tsrx',
+				mode: 'client',
+				compileOptions: { hmr: false, dev: false },
+			},
+		);
+
+		const container = document.createElement('div');
+		const portalTarget = document.createElement('section');
+		document.body.appendChild(container);
+		document.body.appendChild(portalTarget);
+		const pending = deferred<string>();
+		const root = createRoot(container);
+		try {
+			root.render(App, { open: false, promise: pending.promise, target: portalTarget });
+			expect(portalTarget.childNodes).toHaveLength(0);
+
+			// Opening mounts the outer portal while the inner portal suspends cleanly into @pending.
+			flushSync(() =>
+				root.render(App, { open: true, promise: pending.promise, target: portalTarget }),
+			);
+			expect(container.querySelector('.pending')?.textContent).toBe('loading');
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'outer',
+			]);
+
+			// Resolving reveals the suspended portal alongside the outer portal.
+			await act(async () => {
+				pending.resolve('resolved');
+				await pending.promise;
+			});
+			expect(container.querySelector('.pending')).toBeNull();
+			expect(Array.from(portalTarget.querySelectorAll('.p'), (el) => el.textContent)).toEqual([
+				'outer',
+				'resolved',
+			]);
+
+			flushSync(() =>
+				root.render(App, { open: false, promise: pending.promise, target: portalTarget }),
+			);
+			expect(portalTarget.querySelectorAll('.p')).toHaveLength(0);
+			expect(portalTarget.textContent).toBe('');
+		} finally {
+			pending.resolve('late');
+			root.unmount();
+			container.remove();
+			portalTarget.remove();
+		}
+	});
 });

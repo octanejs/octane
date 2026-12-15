@@ -67,9 +67,11 @@ const OPS = [
 	{
 		name: 'one_change_A',
 		hook: '__oneChangeA',
+		// The keyed reconciler reuses the unchanged prefix and suffix around the
+		// one changed item, so only that item's survivor is visited.
 		expect: {
 			RowsA: 1,
-			updateSurvivor: ROWS,
+			updateSurvivor: 1,
 			itemBody: 1,
 			buildValueRows: 0,
 			createElement: 0,
@@ -149,7 +151,7 @@ const OPS = [
 // allocations differ from TSRX even when both dialects do the same keyed-list
 // work. Keep the consumer-visible bodies and the optimized list work exact:
 // an unchanged wall must visit no keyed survivors, while a changed item must
-// visit the survivors but run exactly one item/row/inner/leaf body.
+// visit only its own survivor and run exactly one item/row/inner/leaf body.
 const JSX_EXPECTATIONS = {
 	mount: { createElement: 11007 },
 	equal_A: { RowsA: 0, createElement: 1 },
@@ -180,6 +182,12 @@ const JSX_MAXIMUMS = {
 	equal_B_control: { createElement: 1 },
 };
 
+// Every descriptor is built by createElementFromConfig: returned JSX calls it
+// directly and the public createElement (bundled as `__createElement`) calls
+// it once per element. Counting only the public name read 0 for every
+// operation; counting both would count wall B's rows twice.
+const DESCRIPTOR_FACTORY = 'createElementFromConfig';
+
 function callCounts(coverage) {
 	const counts = Object.fromEntries(METRICS.map((name) => [name, 0]));
 	for (const script of coverage.result) {
@@ -188,8 +196,9 @@ function callCounts(coverage) {
 			if (fn.functionName.startsWith('__item$')) {
 				counts.itemBody += fn.ranges[0]?.count ?? 0;
 			}
-			if (Object.prototype.hasOwnProperty.call(counts, fn.functionName)) {
-				counts[fn.functionName] += fn.ranges[0]?.count ?? 0;
+			const name = fn.functionName === DESCRIPTOR_FACTORY ? 'createElement' : fn.functionName;
+			if (Object.prototype.hasOwnProperty.call(counts, name)) {
+				counts[name] += fn.ranges[0]?.count ?? 0;
 			}
 		}
 	}
@@ -244,8 +253,13 @@ try {
 		const expected = {
 			...op.expect,
 			...(DIALECT === 'jsx' ? JSX_EXPECTATIONS[op.name] : {}),
-			// Legacy context-aware list regions must never walk their memoized rows
-			// merely because the owning JSX fragment has an implicit-bail ancestor.
+			// A list owner that rerenders keeps its skipped rows' context reads, so
+			// no operation walks the memoized rows to restore them. Returned JSX
+			// arms the Provider child that owns wall A, where that walk cost 1000
+			// row visits per one_change_A. Refresh descents through the rows go
+			// through other functions, so this count does not see a kept read that
+			// keeps forcing them; packages/octane/tests/context-reads-walks.test.ts
+			// guards that case.
 			restampCachedContextScope: 0,
 		};
 		for (const metric of METRICS) {

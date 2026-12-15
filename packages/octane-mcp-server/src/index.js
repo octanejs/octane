@@ -148,6 +148,7 @@ export const BENCHMARK_SUITES = [
 	'universal-draft-lookup',
 	'scoped-descriptor-shapes',
 	'memo-wrapper-shapes',
+	'runtime-object-shapes',
 	'universal-external-store',
 	'lynx-render',
 	'lynx-table',

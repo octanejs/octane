@@ -356,8 +356,12 @@ export async function measureRspackVoidRoots() {
 			}
 			// Only the root's proof differs: every other module, including each
 			// component call the adapter proved inside the tree, is identical.
+			// Sorted by file: Rspack finishes sibling modules in no fixed order,
+			// so the capture order differs between variants with equal bytes.
 			const unchanged = (sources) =>
-				[...sources].filter(([file]) => file !== 'entry.ts' && file !== path.normalize(REEXPORT));
+				[...sources]
+					.filter(([file]) => file !== 'entry.ts' && file !== path.normalize(REEXPORT))
+					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 			assert.deepEqual(unchanged(modules.proven), unchanged(modules.control));
 			const authored = Object.keys(fixture.scenario.files).sort();
 			assert.deepEqual([...modules.proven.keys()].sort(), authored);

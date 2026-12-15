@@ -506,6 +506,8 @@ export interface TransitionActionBatch {
 	origin: Block | null;
 	/** Whether a dropped render held this batch before (dropTransitionRender). */
 	held: boolean;
+	/** Whether a dropped root request rendered its hooks' cues again (takeRequestCues). */
+	cueRendered: boolean;
 	/** The batch this one entangled into by sharing a hook cell, and its own members. */
 	merged: TransitionActionBatch | null;
 	members: TransitionActionBatch[] | null;
@@ -542,6 +544,13 @@ export interface TransitionActionBatch {
 }
 
 export interface RootRenderOwner {
+	/** Only a root adopting stores can have readers waiting for their server HTML. */
+	storeHydration?: {
+		ids: WeakMap<object, number>;
+		bound: Set<number>;
+		pending: Map<number, { count: number; readers: Set<Block> }>;
+		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
+	};
 	current: Block | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
@@ -562,6 +571,8 @@ export interface RootRenderOwner {
 	/** Render the latest request again; `deferred` renders it as a spawned deferred pass. */
 	retry: (deferred?: boolean) => void;
 	request: ((mode: 'urgent' | 'transition') => void) | null;
+	/** The transition the latest root.render request belongs to, or null (supersedeRootRequest). */
+	requestBatch: TransitionActionBatch | null;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
 	/** Lazily allocated only by adapters carrying metadata across fresh retry scopes. */
@@ -625,6 +636,10 @@ export interface RootRenderTransaction {
 	 * keeps their hook updates queued but discards the renders that applied them.
 	 */
 	origins: Map<Block, number> | null;
+	/** Coalesced append-only portal frontiers keyed by target (queuePortalFrontier). */
+	portalFrontiers: Map<Node, SlotNext> | null;
+	/** Whether any deletion has been queued in this transaction. */
+	hasDeletions: boolean;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */

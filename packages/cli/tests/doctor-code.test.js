@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CHECKS } from '../src/commands/doctor/registry.js';
+import { SOURCE_FILE_LIMIT } from '../src/kernel/project.js';
 import { createFixture, installed, runCli } from './helpers/fixture.js';
 
 // Transform the real compiler graph during suite collection, as analyze's tests do.
@@ -275,6 +276,62 @@ describe('octane doctor code findings', () => {
 
 		expect(codeFindings(result.json(), 'OCTANE_STRONG_COVERAGE_REGRESSION')).toEqual([
 			expect.objectContaining({ severity: 'error', file: 'src/Dropped.tsrx' }),
+		]);
+		expect(result.exitCode).toBe(3);
+	});
+
+	it('lists Strong coverage as skipped when a baselined project reaches the source-file limit', async () => {
+		// The baseline project above, filled to exactly the limit (vite.config.ts,
+		// Dropped.tsrx, and declaration files, which count as sources but are never
+		// compiled or scanned). Exactly the limit keeps Dropped.tsrx in the scan.
+		const declarations = Object.fromEntries(
+			Array.from({ length: SOURCE_FILE_LIMIT - 2 }, (_, index) => [`types/t${index}.d.ts`, '']),
+		);
+		const { root } = app({
+			'octane-strong-baseline.json': { version: 1, exceptions: ['vite.config.ts'] },
+			'src/Dropped.tsrx': 'export function Dropped() @{ <div /> }\n',
+			...declarations,
+		});
+
+		const report = (await doctor(root)).json();
+
+		expect(report.skipped).toContainEqual({
+			name: 'strong-coverage',
+			reason: `The project has more than ${SOURCE_FILE_LIMIT} source files, so Strong coverage cannot be measured completely.`,
+		});
+		expect(codeFindings(report, 'OCTANE_STRONG_COVERAGE_REGRESSION')).toEqual([]);
+	});
+
+	it('reports a dependency that compiler.strongDependencies.require rejects as an error', async () => {
+		const { root } = app({
+			'octane.config.ts':
+				'export default { compiler: { strong: true, strongDependencies: { require: true, allow: [] } } };\n',
+			'src/App.tsrx': "import { Card } from '@kit/cards';\nexport function App() @{ <Card /> }\n",
+			'node_modules/@kit/cards/package.json': {
+				name: '@kit/cards',
+				peerDependencies: { octane: '*' },
+				exports: './src/Card.tsrx',
+			},
+			'node_modules/@kit/cards/src/Card.tsrx': 'export function Card() @{ <b /> }\n',
+		});
+		// Doctor evaluates octane.config.ts with the project's own @octanejs/app-core.
+		mkdirSync(path.join(root, 'node_modules/@octanejs'), { recursive: true });
+		symlinkSync(
+			path.join(WORKSPACE, 'packages/app-core'),
+			path.join(root, 'node_modules/@octanejs/app-core'),
+			'dir',
+		);
+
+		const result = await doctor(root);
+
+		expect(codeFindings(result.json(), 'OCTANE_STRONG_DEPENDENCY')).toEqual([
+			expect.objectContaining({
+				severity: 'error',
+				file: 'src/App.tsrx',
+				line: 1,
+				column: 22,
+				message: expect.stringContaining('@kit/cards (src/Card.tsrx)'),
+			}),
 		]);
 		expect(result.exitCode).toBe(3);
 	});
