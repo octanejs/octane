@@ -19,6 +19,7 @@ import { CompilerNameCollisionApp } from './_fixtures/auto-memo-name-collisions.
 import { ParentCaptureApp } from './_fixtures/auto-memo-parent-capture.tsrx';
 import { EffectImportRow } from './_fixtures/auto-memo-effect-row.tsrx';
 import { setEffectRowImports } from './_fixtures/auto-memo-effect-imports';
+import { ChildrenCaptureApp } from './_fixtures/auto-memo-children-capture.tsrx';
 import { AutoMemoCycleA } from './_fixtures/auto-memo-cycle-a.tsrx';
 import { setAutoMemoCycleValue } from './_fixtures/auto-memo-cycle-b.tsrx';
 import {
@@ -1494,13 +1495,17 @@ describe('imported component regions', () => {
 		expect(admitted).not.toContain('_$compilerMemoWitness(Stateful)');
 		expectNoCompilerRegion(compileParent([]));
 
-		const withChildren = compile(
-			`import { Card } from './card';
-			 export function App(props) @{ <p data-tick={props.tick}><Card label={props.label}><b /></Card></p> }`,
-			'imported-memo-children.tsrx',
-			{ hmr: false, autoMemo: true, isCompilerMemoImport: () => true },
-		).code;
-		expectNoCompilerRegion(withChildren);
+		// Host-only children add nothing to prove, so they keep a proven
+		// import's region and cannot earn one for an unproven import.
+		const compileWithChildren = (proven: boolean) =>
+			compile(
+				`import { Card } from './card';
+				 export function App(props) @{ <p data-tick={props.tick}><Card label={props.label}><b /></Card></p> }`,
+				'imported-memo-children.tsrx',
+				{ hmr: false, autoMemo: true, isCompilerMemoImport: () => proven },
+			).code;
+		expectCompilerRegion(compileWithChildren(true));
+		expectNoCompilerRegion(compileWithChildren(false));
 	});
 
 	it('re-renders a proven import whose imported child is unproven', () => {
@@ -3184,6 +3189,20 @@ it('updates a tag whose local binding shadows a module component', () => {
 	}
 });
 
+function loadChildrenCacheFixture(
+	source: string,
+	id: string,
+	strong = false,
+	runtimeModules?: Record<string, any>,
+) {
+	return loadCompiledFixtureSource(source, {
+		id,
+		mode: 'client',
+		compileOptions: { hmr: false, dev: false, strong },
+		runtimeModules,
+	});
+}
+
 describe('compiler-owned component-region memoization', () => {
 	it.each([
 		['module', 'const undefined = 123;', '{ value }', ''],
@@ -4269,6 +4288,189 @@ describe('compiler-owned component-region memoization', () => {
 			expect(texts()).toEqual(['tag:t2', 'row:t2', 'returned:t2']);
 		} finally {
 			root.unmount();
+		}
+	});
+
+	describe.each([
+		['default', false],
+		['strong', true],
+	] as const)('compiled children of a cached call (%s)', (_mode, strong) => {
+		const load = (source: string, id: string, runtimeModules?: Record<string, any>) =>
+			loadChildrenCacheFixture(source, id, strong, runtimeModules);
+
+		// #3618: SidePanel's only input is its children, and a name change
+		// touches none of the values they read.
+		const SKIP_SOURCE = `
+			function SidePanel({ children }) @{ <aside id="children-cache-panel">{children}</aside> }
+			function Leaf({ title }) @{ <span id="children-cache-leaf">{title as string}</span> }
+			export function App({ name, title, entry }) @{
+				<div>
+					<SidePanel>
+						<Leaf title={title} />
+						<b id="children-cache-entry">{entry.label as string}</b>
+					</SidePanel>
+					<span id="children-cache-name">{name as string}</span>
+				</div>
+			}`;
+
+		it('skips a wrapper whose children read only unchanged values', () => {
+			const { App } = load(SKIP_SOURCE, 'children-cache-skip.tsrx');
+			const entry = { label: 'first' };
+			const root = mount(App, { name: 'Ada', title: 'side', entry });
+			try {
+				const panel = root.find('#children-cache-panel');
+				const leaf = root.find('#children-cache-leaf');
+				const entryText = () => root.find('#children-cache-entry').textContent;
+				// The skip is the bail React.memo performs: `entry` keeps its
+				// identity, so its in-place mutation stays invisible.
+				entry.label = 'mutated';
+				root.update(App, { name: 'Grace', title: 'side', entry });
+				expect(root.find('#children-cache-name').textContent).toBe('Grace');
+				expect(entryText()).toBe('first');
+				// A value only the children read re-renders the wrapper and its leaf.
+				root.update(App, { name: 'Grace', title: 'main', entry });
+				expect(leaf.textContent).toBe('main');
+				expect(entryText()).toBe('mutated');
+				root.update(App, { name: 'Grace', title: 'main', entry: { label: 'second' } });
+				expect(entryText()).toBe('second');
+				expect(root.find('#children-cache-panel')).toBe(panel);
+				expect(root.find('#children-cache-leaf')).toBe(leaf);
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('hydrates a cached wrapper and keeps its children live', () => {
+			const id = 'children-cache-hydration.tsrx';
+			const server = loadCompiledFixtureSource(SKIP_SOURCE, {
+				id,
+				mode: 'server',
+				compileOptions: { hmr: false, dev: false, strong },
+			});
+			const client = load(SKIP_SOURCE, id);
+			const entry = { label: 'first' };
+			const props = { name: 'Ada', title: 'side', entry };
+			const container = document.createElement('div');
+			container.innerHTML = ServerRuntime.renderToString(server.App, props).html;
+			const panel = container.querySelector('#children-cache-panel');
+			const leaf = container.querySelector('#children-cache-leaf');
+			const root = hydrateRoot(container, client.App, props);
+			try {
+				expect(container.querySelector('#children-cache-panel')).toBe(panel);
+				expect(container.querySelector('#children-cache-leaf')).toBe(leaf);
+				entry.label = 'mutated';
+				flushSync(() => root.render(client.App, { ...props, name: 'Grace' }));
+				expect(container.querySelector('#children-cache-name')?.textContent).toBe('Grace');
+				expect(container.querySelector('#children-cache-entry')?.textContent).toBe('first');
+				flushSync(() => root.render(client.App, { ...props, name: 'Grace', title: 'main' }));
+				expect(container.querySelector('#children-cache-leaf')).toBe(leaf);
+				expect(leaf?.textContent).toBe('main');
+				expect(container.querySelector('#children-cache-entry')?.textContent).toBe('mutated');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('re-renders children that read a root a prop path also reads', () => {
+			const { App } = load(
+				`function SidePanel(props) @{ <aside data-label={props.label}>{props.children}</aside> }
+				 function Leaf({ title }) @{ <span id="children-cache-covered">{title as string}</span> }
+				 export function App(props) @{
+					<SidePanel label={props.label}><Leaf title={props.title} /></SidePanel>
+				 }`,
+				'children-cache-covered-root.tsrx',
+			);
+			const root = mount(App, { label: 'l', title: 'a' });
+			try {
+				root.update(App, { label: 'l', title: 'b' });
+				expect(root.find('#children-cache-covered').textContent).toBe('b');
+			} finally {
+				root.unmount();
+			}
+		});
+
+		it('refreshes a context reader the children of a skipped call render', () => {
+			const { App, Reader } = load(
+				`import { useContext } from 'octane';
+				 import { Theme } from './theme';
+				 export function Reader({ label }) @{
+					const theme = useContext(Theme);
+					<b id="children-cache-theme">{(label + ':' + theme) as string}</b>
+				 }
+				 function SidePanel({ children }) @{ <aside>{children}</aside> }
+				 export function App({ theme, content }) @{
+					<Theme value={theme}><p><SidePanel>{content}</SidePanel></p></Theme>
+				 }`,
+				'children-cache-context.tsrx',
+				{ './theme': { Theme: createContext('light') } },
+			);
+			// The same element reaches the children, so the call's cache hits
+			// in the commit that changes the Provider.
+			const content = createElement(Reader, { label: 'panel' });
+			const root = mount(App, { theme: 'light', content });
+			try {
+				root.update(App, { theme: 'dark', content });
+				expect(root.find('#children-cache-theme').textContent).toBe('panel:dark');
+			} finally {
+				root.unmount();
+			}
+		});
+	});
+
+	// Strong rejects the mutable module reads these fixtures depend on.
+	const SUFFIX_LEAF = `let suffix = 'a';
+		 export function setSuffix(next) { suffix = next; }
+		 export function Leaf() @{ <i id="children-cache-leaf">{('t' + suffix) as string}</i> }`;
+	const suffixPanel = (child: string, setup = '') => `
+		 function SidePanel({ children }) @{ <aside>{children}</aside> }
+		 export function App({ name }) @{
+			${setup}
+			<div><SidePanel>${child}</SidePanel><span>{name as string}</span></div>
+		 }`;
+	const sameModule = (child: string, setup?: string) => () =>
+		loadChildrenCacheFixture(
+			`${SUFFIX_LEAF}\n${suffixPanel(child, setup)}`,
+			'children-cache-local.tsrx',
+		);
+	const imported = (child: string) => () => {
+		const leaf = loadChildrenCacheFixture(SUFFIX_LEAF, 'children-cache-leaf.tsrx');
+		const { App } = loadChildrenCacheFixture(
+			`import { Leaf } from './leaf';\n${suffixPanel(child)}`,
+			'children-cache-imported.tsrx',
+			false,
+			{ './leaf': leaf },
+		);
+		return { App, setSuffix: leaf.setSuffix };
+	};
+	it.each([
+		['a same-module child that reads module state', sameModule('<Leaf />')],
+		['an imported child whose module state changed', imported('<Leaf />')],
+		// A local tag hides which component it renders from the proof.
+		['a local alias of an unproven child', sameModule('<Child />', 'const Child = Leaf;')],
+		['an imported component rendered as a bare value', imported('{Leaf}')],
+	])('re-renders %s in the children of a cached call', (_label, load) => {
+		const { App, setSuffix } = load();
+		const root = mount(App, { name: 'Ada' });
+		try {
+			setSuffix('b');
+			root.update(App, { name: 'Grace' });
+			expect(root.find('#children-cache-leaf').textContent).toBe('tb');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('re-renders a child in the children whose live import changed', () => {
+		setEffectRowImports(() => {}, 1);
+		const root = mount(ChildrenCaptureApp, { name: 'Ada' });
+		try {
+			expect(root.find('.children-capture').textContent).toBe('t:1');
+			setEffectRowImports(() => {}, 2);
+			root.update(ChildrenCaptureApp, { name: 'Grace' });
+			expect(root.find('.children-capture').textContent).toBe('t:2');
+		} finally {
+			root.unmount();
+			setEffectRowImports(() => {}, 0);
 		}
 	});
 
