@@ -365,6 +365,96 @@ export function H(props: { xs: string[] }) @{
 		html: (xs) =>
 			section(`<ul>${xs.map((x) => `<li><i>${x.toUpperCase()}</i></li>`).join('')}</ul>`),
 	},
+	'a render prop whose directives read its parameter, called by the component': {
+		block: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	<section>
+		<Each
+			xs={props.xs}
+			row={(x) => @{
+				@if (x === props.xs[0]) {
+					<b>{x}</b>
+				} @else {
+					@for (const c of [x, x + x]; key c) {
+						<i>{c}</i>
+					}
+				}
+			}}
+		/>
+		<b>x</b>
+	</section>
+}`,
+		returned: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	<section>
+		<Each
+			xs={props.xs}
+			row={(x) =>
+				x === props.xs[0] ? <b>{x}</b> : [x, x + x].map((c) => <i key={c}>{c}</i>)
+			}
+		/>
+		<b>x</b>
+	</section>
+}`,
+		html: (xs) =>
+			section(
+				`<ul>${xs.map((x, i) => `<li>${i === 0 ? `<b>${x}</b>` : `<i>${x}</i><i>${x + x}</i>`}</li>`).join('')}</ul>`,
+			),
+	},
+	'a helper whose directives read its parameter, passed as a render prop and called': {
+		block: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	const row = (x: string) => @{
+		const label = x.toUpperCase();
+		@if (x === props.xs[0]) {
+			<b>{label}</b>
+		} @else {
+			<i>{label}</i>
+		}
+	};
+	<section><Each xs={props.xs} row={row} /><b>x</b></section>
+}`,
+		returned: `import type { OctaneNode } from 'octane';
+function Each(props: { xs: string[]; row: (x: string) => OctaneNode }) @{
+	<ul>
+		@for (const x of props.xs; key x) {
+			<li>{props.row(x)}</li>
+		}
+	</ul>
+}
+export function H(props: { xs: string[] }) @{
+	const row = (x: string) => {
+		const label = x.toUpperCase();
+		return x === props.xs[0] ? <b>{label}</b> : <i>{label}</i>;
+	};
+	<section><Each xs={props.xs} row={row} /><b>x</b></section>
+}`,
+		html: (xs) =>
+			section(
+				`<ul>${xs.map((x, i) => `<li>${i === 0 ? `<b>${x.toUpperCase()}</b>` : `<i>${x.toUpperCase()}</i>`}</li>`).join('')}</ul>`,
+			),
+	},
 	'a render prop helper in a returned-JSX component': {
 		block: `import type { OctaneNode } from 'octane';
 function Frame(props: { xs: string[]; body: (xs: string[]) => OctaneNode }) @{

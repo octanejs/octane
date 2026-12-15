@@ -27043,12 +27043,12 @@ function rewriteTsrxBlocks(
 				memoizeRenderLiterals: true,
 			};
 			inlinedSubs.push(
-				withCallableTwin(
-					withNestedTemplateScope(fakeBody, ctx, () =>
+				withNestedTemplateScope(fakeBody, ctx, () =>
+					withCallableTwin(
 						compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
+						n,
+						ctx,
 					),
-					n,
-					ctx,
 				),
 			);
 			return inheritOriginLoc(b.id(helperName), n);
@@ -27611,10 +27611,11 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			try {
 				// A missing fold marks a module-level callback, whose names only this
 				// function's closure can reach.
-				const compiled = withCallableTwin(
-					withNestedTemplateScope(n, ctx, compile, lower == null),
+				const compiled = withNestedTemplateScope(
 					n,
 					ctx,
+					() => withCallableTwin(compile(), n, ctx),
+					lower == null,
 				);
 				// The body pass above slotted this function's hooks. The server's
 				// expression-position hook pass (tsrxExprNode) runs over JSX-lowered
@@ -43351,14 +43352,27 @@ function withDirectCallGuard(fn, node, ctx) {
 // runtime to render, and a direct call runs its returned-JSX form, as a module
 // component's does. The body has bound the parameters, so the form needs none,
 // and its own scope keeps its setup apart from the template's.
+//
+// The form compiles in the function's nested template scope, and its
+// directives fold to helpers its owner declares, where the parameters are not
+// in scope. They reach those helpers as an authored callback's do: the client
+// threads the scope's locals, and the server threads the callback scope's names.
 function withCallableTwin(fn, node, ctx) {
 	if (node._octaneCallableTemplate !== true) return fn;
 	const twin = returnedJsxFunction(
 		inheritOriginLoc(b.arrow([], cloneAstNode(node.body)), node),
 		(value) => value,
 	);
-	const name = rewriteJsxValues(twin, ctx);
-	return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
+	const previousCallbackScope = ctx._callbackScopeNames;
+	const callbackScope = new Set(previousCallbackScope);
+	for (const param of node.params) collectBindings(param, callbackScope);
+	ctx._callbackScopeNames = callbackScope;
+	try {
+		const name = rewriteJsxValues(twin, ctx);
+		return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
+	} finally {
+		ctx._callbackScopeNames = previousCallbackScope;
+	}
 }
 
 function isJsxNode(node) {
