@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { usageError } from '../../kernel/errors.js';
 import { scoreFindings } from './score.js';
 import { isWholeProject } from './code.js';
 import { SEVERITY_ORDER } from './report.js';
@@ -13,12 +14,13 @@ import { SEVERITY_ORDER } from './report.js';
  */
 
 /**
- * @typedef {Object} Changes
+ * @typedef {Object} Base
  * @property {string} gitRoot
  * @property {string} base a commit
  * @property {'merge-base' | 'HEAD'} baseKind
- * @property {Change[]} files
  */
+
+/** @typedef {Base & { files: Change[] }} Changes */
 
 /**
  * @param {import('../../kernel/context.js').Ctx} ctx
@@ -32,15 +34,15 @@ async function git(ctx, cwd, args) {
 }
 
 /**
- * The files the working tree changed against its base: the merge base with the
- * remote default branch, else `HEAD`. Deleted files and files outside the
- * project root drop out, and a renamed file keeps its old path to compare with.
+ * The commit a changed scope compares with: the merge base with `against` or
+ * else the remote default branch, else `HEAD`.
  *
  * @param {import('../../kernel/context.js').Ctx} ctx
  * @param {string} root
- * @returns {Promise<Changes | { unavailable: string }>}
+ * @param {string} [against] the `--base` ref; with no merge base it is a usage error
+ * @returns {Promise<Base | { unavailable: string }>}
  */
-export async function resolveChanges(ctx, root) {
+export async function resolveBase(ctx, root, against) {
 	const notRepo = {
 		unavailable: 'The project is not in a git work tree, so the full project was checked.',
 	};
@@ -58,17 +60,35 @@ export async function resolveChanges(ctx, root) {
 
 	let base = head.trim();
 	let baseKind = /** @type {'merge-base' | 'HEAD'} */ ('HEAD');
-	const remoteHead = (
-		await git(ctx, gitRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
-	)?.trim();
-	if (remoteHead) {
-		const merge = (await git(ctx, gitRoot, ['merge-base', 'HEAD', remoteHead]))?.trim();
+	const target =
+		against ??
+		(await git(ctx, gitRoot, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']))?.trim();
+	if (target !== undefined) {
+		const merge = (await git(ctx, gitRoot, ['merge-base', 'HEAD', target]))?.trim();
 		if (merge) {
 			base = merge;
 			baseKind = 'merge-base';
+		} else if (against !== undefined) {
+			throw usageError(
+				`git found no merge base of HEAD and \`${against}\`.`,
+				'Pass `--base` a branch or commit that shares history with HEAD.',
+			);
 		}
 	}
+	return { gitRoot, base, baseKind };
+}
 
+/**
+ * The files the working tree changed against `base`. Deleted files and files
+ * outside the project root drop out, and a renamed file keeps its old path to
+ * compare with.
+ *
+ * @param {import('../../kernel/context.js').Ctx} ctx
+ * @param {string} root
+ * @param {Base} resolved
+ * @returns {Promise<Changes | { unavailable: string }>}
+ */
+export async function resolveChanges(ctx, root, { gitRoot, base, baseKind }) {
 	/** @type {Map<string, string | null>} new path -> old path */
 	const changed = new Map();
 	const diff = await git(ctx, gitRoot, ['diff', '--name-status', '-z', '-M', base]);
