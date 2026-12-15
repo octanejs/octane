@@ -9837,13 +9837,13 @@ describe('components handed to a cached call as values', () => {
 			runtimeModules,
 		});
 	const sameModule = (app: string) => () => load(`${LEAF}\n${app}`, 'value-component-local.tsrx');
-	const imported = (app: string) => () => {
-		const leaf = load(LEAF, 'value-component-leaf.tsrx');
-		const { App } = load(`import { Impure } from './leaf';\n${app}`, 'value-component-app.tsrx', {
-			'./leaf': leaf,
-		});
-		return { App, setSuffix: leaf['setSuffix'] };
-	};
+	const imported =
+		(app: string, id = 'value-component-app.tsrx') =>
+		() => {
+			const leaf = load(LEAF, 'value-component-leaf.tsrx');
+			const { App } = load(`import { Impure } from './leaf';\n${app}`, id, { './leaf': leaf });
+			return { App, setSuffix: leaf['setSuffix'] };
+		};
 
 	it.each([
 		[
@@ -9902,6 +9902,42 @@ describe('components handed to a cached call as values', () => {
 			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
 		],
 		[
+			'an imported component a function renders through a defaulted binding',
+			imported(`${SLOT}
+			 export function App({ name }) @{
+				<div><Slot content={() => @{ const { C = Impure } = {}; <p><C /></p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'an imported component a callee renders through a defaulted prop inside a function',
+			imported(`${SLOT}
+			 function Mid(props) @{
+				<section><Slot content={() => @{ const { content = null } = props; <p>{content}</p> }} /></section>
+			 }
+			 export function App({ name }) @{ <div><Mid content={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a callee renders beside a nested binding of the same name',
+			imported(`function Slot({ content }) @{
+				const pick = (content = null) => content;
+				<span>{content}</span>
+			 }
+			 export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a callee body renders through a destructured alias',
+			imported(`function Body() @{ const { C } = { C: Impure }; <aside><C /></aside> }
+			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a function spreads into a callee that renders it',
+			imported(`${SLOT}
+			 function Inner(props) @{ <span>{props.content}</span> }
+			 export function App({ name }) @{
+				<div><Slot content={() => @{ <p><Inner {...{ content: Impure }} /></p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
 			'an imported component a nested callee renders as a bare value',
 			imported(`function Inner() @{ <p>{Impure}</p> }
 			 function Outer() @{ <section><Inner /></section> }
@@ -9932,6 +9968,16 @@ describe('components handed to a cached call as values', () => {
 				<ul>@for (const row of rows; key row) { <li>{row as string}{icon}</li> }</ul>
 			 }
 			 export function App({ name, rows }) @{ <div><List rows={rows} icon={Impure} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'an imported component a JSX list renders through a local',
+			imported(
+				`export function App({ name, rows }) {
+					const icon = Impure;
+					return <div><ul>{rows.map((row) => <li key={row}>{icon}</li>)}</ul><b>{name}</b></div>;
+				 }`,
+				'value-component-app.tsx',
+			),
 		],
 		[
 			'an imported component a list renders as a bare value',
@@ -10051,6 +10097,13 @@ describe('components handed to a cached call as values', () => {
 				 }`,
 				true,
 			),
+		],
+		[
+			'a destructured alias of a same-module component',
+			withImportedSlot(`export function App({ name }) @{
+				const { C } = { C: Impure };
+				<div><Slot content={C} /><b>{name as string}</b></div>
+			 }`),
 		],
 		[
 			'a function rendering a same-module component',

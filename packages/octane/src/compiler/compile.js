@@ -6093,24 +6093,27 @@ function rendersOpaqueChild(root, locals, ctx) {
 // React.memo compares it. `children` is aside: a call that passes them is not
 // cached.
 function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
-	const keys = new Map();
-	let rest = null;
-	if (param?.type === 'ObjectPattern') {
-		for (const property of param.properties) {
-			if (property.type === 'RestElement') rest = property.argument.name;
-			else if (property.value?.type === 'Identifier')
-				keys.set(property.value.name, property.key?.name ?? property.key?.value);
-		}
-	}
-	const propsName = param?.type === 'Identifier' ? param.name : null;
-	// Every source of each body binding: an initializer, an assignment, or a key
-	// destructured from the props object.
+	// Every source of each binding: a key destructured from the props, an
+	// initializer, an assignment, or a default. A name destructured from anything
+	// else may hold any part of it. Names are not scoped, so a nested binding
+	// adds to the sources of the name it shadows.
 	const aliases = new Map();
 	const alias = (name, source) => {
 		const sources = aliases.get(name);
 		if (sources === undefined) aliases.set(name, [source]);
 		else sources.push(source);
 	};
+	const destructureProps = (pattern) => {
+		for (const property of pattern.properties) {
+			const value =
+				property.value?.type === 'AssignmentPattern' ? property.value.left : property.value;
+			if (property.type === 'RestElement') alias(property.argument.name, { key: null });
+			else if (value?.type === 'Identifier')
+				alias(value.name, { key: property.key?.name ?? property.key?.value });
+		}
+	};
+	if (param?.type === 'ObjectPattern') destructureProps(param);
+	const propsName = param?.type === 'Identifier' ? param.name : null;
 	const seen = new WeakSet();
 	(function collect(node) {
 		if (!node || typeof node !== 'object' || seen.has(node)) return;
@@ -6120,14 +6123,15 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			return;
 		}
 		if (node.type === 'VariableDeclarator' && node.init) {
-			if (node.id.type === 'Identifier') alias(node.id.name, { expression: node.init });
-			else if (node.id.type === 'ObjectPattern' && unwrapTsExpr(node.init)?.name === propsName)
-				for (const property of node.id.properties) {
-					if (property.type === 'RestElement') alias(property.argument.name, { key: null });
-					else if (property.value?.type === 'Identifier')
-						alias(property.value.name, { key: property.key?.name ?? property.key?.value });
-				}
-		} else if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
+			if (node.id.type === 'ObjectPattern' && unwrapTsExpr(node.init)?.name === propsName)
+				destructureProps(node.id);
+			else
+				for (const name of collectPatternNames(node.id, new Set()))
+					alias(name, { expression: node.init });
+		} else if (node.type === 'AssignmentExpression') {
+			for (const name of collectPatternNames(node.left, new Set()))
+				alias(name, { expression: node.right });
+		} else if (node.type === 'AssignmentPattern' && node.left.type === 'Identifier') {
 			alias(node.left.name, { expression: node.right });
 		}
 		for (const key in node) if (!AST_WALK_SKIP_KEYS.has(key)) collect(node[key]);
@@ -6155,19 +6159,27 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			reads(node.right, out, visited);
 		} else if (node?.type === 'ArrayExpression') {
 			for (const element of node.elements) reads(element, out, visited);
+		} else if (node?.type === 'ObjectExpression') {
+			for (const property of node.properties)
+				reads(property.type === 'SpreadElement' ? property.argument : property.value, out, visited);
 		} else if (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
 			const name = node.name;
 			if (aliases.has(name)) {
 				if (visited.has(name)) return;
 				visited.add(name);
+				let prop = false;
 				for (const source of aliases.get(name)) {
-					if (source.expression === undefined) addKey(out, source.key);
-					else reads(source.expression, out, visited);
+					if (source.expression !== undefined) reads(source.expression, out, visited);
+					else {
+						addKey(out, source.key);
+						prop = true;
+					}
 				}
+				// A binding of the props in the cache's scope is rendered as itself.
+				if (prop && (outer === null || outer.has(name))) out.values?.push(node);
 				return;
 			}
-			if (name === propsName || name === rest) addKey(out, null);
-			else if (keys.has(name)) addKey(out, keys.get(name));
+			if (name === propsName) addKey(out, null);
 			else if (ctx.importedNames.has(name) && !locals.has(name)) {
 				out.imports.add(name);
 				return;
@@ -27008,6 +27020,15 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				// Its lexical witnesses therefore need the same component-side holes as
 				// the runtime deps tuple; otherwise it would read dangling setup locals.
 				rec.autoMemoDeps = rec.autoMemoDeps.map(captureDependency);
+				// So does a rendered value's witness: a name shares its dependency
+				// hole, and any other expression is read component-side into its own.
+				rec.autoMemoWitnesses = rec.autoMemoWitnesses.map((witness) => {
+					if (typeof witness === 'string') return witness;
+					if (witness.type === 'Identifier') return helperRefNode(captureDependency(witness.name));
+					const witnessHole = `h${holeProps.length}`;
+					holeProps.push(objectProp(witnessHole, witness));
+					return b.member(b.id('props'), witnessHole);
+				});
 			}
 			fc.directiveCalls.forCalls.push(rec);
 			newChildren.push({
