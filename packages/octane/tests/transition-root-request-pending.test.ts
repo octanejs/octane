@@ -583,21 +583,30 @@ it('shows the cue of a second transition whose request supersedes a held one', a
 	expect(container.textContent).toBe('v3 -.ready');
 });
 
-describe('a transition that root.renders two roots that both suspend', () => {
-	// Each root shows its label, its own useTransition indicator and a boundary.
-	// The transition starts from root B's hook, so B's indicator shows whether the
-	// transition is still pending while root A's request is superseded.
+describe.each([
+	['both in a Suspense boundary', true, true],
+	['both at the root', false, false],
+	['A in a boundary and B at the root', true, false],
+	['A at the root and B in a boundary', false, true],
+])('a transition that root.renders two roots that suspend %s', (_, boundaryA, boundaryB) => {
+	// Each root shows its label, its own useTransition indicator and its data,
+	// suspending in a boundary or, without one, at the root. The transition starts
+	// from root B's hook, so B's indicator shows whether the transition is still
+	// pending while root A's request is superseded.
 	function setupRoots() {
 		const starts: Record<string, (fn: () => void) => void> = {};
 		function App({ label, promise }: Props) {
 			const [isPending, start] = useTransition();
 			starts[label[0]] = start;
+			const content = promise ? h(Lazy, { promise }) : 'none';
 			return h(
 				'div',
 				null,
 				`${label} `,
 				isPending ? '*' : '-',
-				h(Suspense, { fallback: 'fallback' }, promise ? h(Lazy, { promise }) : 'none'),
+				(label[0] === 'A' ? boundaryA : boundaryB)
+					? h(Suspense, { fallback: 'fallback' }, content)
+					: content,
 			);
 		}
 		const a = mount(App, { label: 'A1', promise: null });

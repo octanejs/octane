@@ -1007,7 +1007,13 @@ function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatc
 		const held = hold.requestBatch;
 		// The held batch may have entangled into `batch` since it was held.
 		if (held === null || rootTransitionBatch(held) !== batch) continue;
-		if (holder !== owner && (holder as TrySlot).parentBlock.idState.renderOwner !== owner) continue;
+		// Only the root itself or a boundary inside it; another root holds its own.
+		if (
+			holder !== owner &&
+			((holder as TrySlot).__kind !== 'trySlotSlot' ||
+				(holder as TrySlot).parentBlock.idState.renderOwner !== owner)
+		)
+			continue;
 		hold.requestBatch = null;
 		// A root holding nothing else stops holding: its retry would be stale.
 		if (holder === owner && hold.batches.size === 0) {
