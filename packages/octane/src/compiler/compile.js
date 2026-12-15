@@ -32300,8 +32300,6 @@ function planJsx(
 		else updateLines.push(updateEmit);
 	}
 	updateLines.push(...deferredCommitLines);
-	if (commit?.owners)
-		updateLines.unshift(inheritOriginLoc(commitOwnersDeclaration(ctx), planOrigin));
 	if (commit?.resumed)
 		updateLines.unshift(inheritOriginLoc(commitResumedDeclaration(), planOrigin));
 	const commitName = commit !== null ? emitCommitFunction(ctx, commit, planOrigin) : null;
@@ -34750,8 +34748,6 @@ function makeCommitPlan() {
 		careful: false,
 		/** An update binding compares inline, so the update branch declares `_r`. */
 		resumed: false,
-		/** A handler compares inline, so the update branch declares `_o`. */
-		owners: false,
 		/** Register a binding's commit statement once (keyed selection re-emits it). */
 		write: (cell, make) => {
 			writes[cell] ??= make;
@@ -34801,9 +34797,9 @@ function commitRuntimeHelpers(bind) {
 			bind.signalSite !== null ? 'commitCompiledHostSources' : 'commitPlainHostSources',
 		];
 	if (bind.kind === 'event')
-		return ['bagRecord', 'setEventSlot', 'setEventHandler', 'signalOwnerUse'];
+		return ['bagRecord', 'setEventSlot', 'setEventHandler', 'SIGNAL_OWNER_ACTIVE'];
 	if (bind.kind === 'event-bundle')
-		return ['bagRecord', 'commitEventBundle', 'setEventHandler', 'signalOwnerUse'];
+		return ['bagRecord', 'commitEventBundle', 'setEventHandler', 'SIGNAL_OWNER_ACTIVE'];
 	return ['bagRecord'];
 }
 
@@ -34868,12 +34864,6 @@ function aliasSharedOrigins(ctx, copy, canonical, seen) {
 /** `_r`: an earlier render of this transaction staged the bag (see bagRecord). */
 function commitResumedDeclaration() {
 	return b.const('_r', b.binary('>', b.member(b.id('_b'), '$'), b.literal(COMMIT_MAX_CELLS)));
-}
-
-/** `_o`: something may give a handler signal authority (signalOwnerUse). */
-function commitOwnersDeclaration(ctx) {
-	ctx.runtimeNeeded.add('signalOwnerUse');
-	return b.const('_o', b.member(b.id('_$signalOwnerUse'), 'active'));
 }
 
 // A render whose recorders staged the bag without queueing it (its state word
@@ -34974,14 +34964,14 @@ function emitCommitBindingUpdate(bind, bag, commit, F, org, inline) {
 		return local === V ? b.block([b.const('_v', value), stmt]) : stmt;
 	};
 	// A handler refreshes its signal authority every render once anything can
-	// give it one (`_o`; setEventHandler moves only an authority that changed),
-	// and records when it changed or its bag resumed (`_r`). Handlers are never
-	// deferred, so they always land in the update branch that declares both.
+	// give it one (SIGNAL_OWNER_ACTIVE; setEventHandler moves only an authority
+	// that changed), and records when it changed or its bag resumed (`_r`).
+	// Reading the flag directly in `if` lets OXC fold it away in signal-free apps.
 	const recordHandler = (locals, host, changes, call) => {
-		commit.resumed = commit.owners = true;
+		commit.resumed = true;
 		return b.block([
 			...locals,
-			b.if(b.id('_o'), b.stmt(b.call('_$setEventHandler', host)), null),
+			b.if(b.id('_$SIGNAL_OWNER_ACTIVE'), b.stmt(b.call('_$setEventHandler', host)), null),
 			changes.length === 0 ? call() : b.if(orChain([b.id('_r'), ...changes]), call(), null),
 		]);
 	};

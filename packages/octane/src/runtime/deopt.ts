@@ -785,7 +785,7 @@ function appendScopedDeoptKey(
 	// explicit keys carry a 'k' prefix, and nested paths are JSON strings. These
 	// namespaces keep index 0 distinct from key="0" and user keys distinct from
 	// nested wrapper paths without allocating a string for every unkeyed child.
-	const explicit = KEYED_LISTS_USED && key !== null;
+	const explicit = KEYED_LISTS_USED ? key !== null : false;
 	// The unwrapped top level — a plain children array or a single-layer Fragment,
 	// which is what every `{items.map(...)}` list and every binding's rendered
 	// output produces — is the hot path: it re-keys EVERY child on EVERY parent
@@ -917,7 +917,7 @@ export function prepareDeoptList(
 			return {
 				items: [DESCRIPTOR_FRAGMENT_REF!(value)],
 				keys: [singleDeoptKey(value, value.key ?? 0)],
-				keyed: KEYED_LISTS_USED && value.key != null,
+				keyed: KEYED_LISTS_USED ? value.key != null : false,
 			};
 		}
 		const items: any[] = [];
@@ -950,7 +950,7 @@ export function prepareDeoptList(
 		return {
 			items: [value],
 			keys: [singleDeoptKey(value, k ?? 0)],
-			keyed: KEYED_LISTS_USED && k !== null,
+			keyed: KEYED_LISTS_USED ? k !== null : false,
 		};
 	}
 	return null;
@@ -1083,7 +1083,7 @@ function reconcileDeoptHostImpl(
 			pending = pendingDeoptOrder(el);
 			desc = changedDeoptRecord(el, value, pending);
 		} else {
-			const hydratingAdoption = hydrating && CURSOR !== null;
+			const hydratingAdoption = hydrating ? CURSOR !== null : false;
 			setHostProps(
 				el,
 				value.props,
@@ -1743,7 +1743,9 @@ export function deoptItemBody(item: any, scope: Scope): void {
 		// pair is the server's one range for the item, which mountItem adopted
 		// and the slot's first render claims (lentSlot). Above a passthrough
 		// owner the item's pair is the client's (mountPassthroughListItem).
-		const lent = hydrating && hydration !== null && stale === null && !hydration.passthroughRanges;
+		const lent = hydrating
+			? hydration !== null && stale === null && !hydration.passthroughRanges
+			: false;
 		if (
 			(hydration === null || lent) &&
 			scope.slots[0] === undefined &&
@@ -2593,7 +2595,11 @@ export function renderPreparedChildList(
 		: false;
 	let passthroughStart: Comment | null = null;
 	let passthroughEnd: Comment | null = null;
-	if (preparedList.items.length === 0 && hydration === null && state.ownerHost !== null) {
+	if (
+		preparedList.items.length === 0 &&
+		(!hydrating || hydration === null) &&
+		state.ownerHost !== null
+	) {
 		// An owns-parent slot needs no list anchors while empty. This also lets
 		// an upgraded host retain its element after its last component disappears,
 		// without leaving an otherwise empty element framed by list comments.
@@ -2609,7 +2615,8 @@ export function renderPreparedChildList(
 		// hydrateNode chain) the de-opt list is about to adopt. The pure-host →
 		// blocks upgrade adopts the SAME way (the element's raw children ARE the
 		// incoming items), so it must not sweep either.
-		if (hydration === null && !(DESCRIPTOR_HOSTS_USED && upgradeArmed)) clearChildContent(state);
+		if ((!hydrating || hydration === null) && !(DESCRIPTOR_HOSTS_USED && upgradeArmed))
+			clearChildContent(state);
 		// A text-mode sole-child write wiped the host wholesale and took the
 		// minted markers with it. Anchoring the new list on those detached
 		// comments would insert into a null parent — drop them and re-mint.

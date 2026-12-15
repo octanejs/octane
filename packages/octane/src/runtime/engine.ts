@@ -5448,7 +5448,7 @@ export function readStateHook<T>(
 						queueHookUpdate(
 							cell,
 							block,
-							transitionActionBatchForUpdate(block),
+							TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
 							next,
 							'state',
 							slot,
@@ -5457,10 +5457,11 @@ export function readStateHook<T>(
 					}
 					// Select after evaluating the updater: user code can open an Action.
 					// A handler or flushSync outside any Action selects none (inline).
-					const batch =
-						ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
+					const batch = TRANSITION_ROOT_DRIVER
+						? ACTIVE_TRANSITION_ACTION_BATCH === null && (_dispatchDepth > 0 || syncFlush)
 							? null
-							: transitionActionBatchForUpdate(block);
+							: transitionActionBatchForUpdate(block)
+						: null;
 					if (Object.is(computed, cell.value)) return;
 					if (batch === null) {
 						if (collectingRefStateUpdates && REF_CALLBACK_DEPTH > 0) {
@@ -5483,7 +5484,14 @@ export function readStateHook<T>(
 					queueHookUpdate(cell, block, batch, next, 'state', slot);
 					return;
 				}
-				queueHookUpdate(cell, block, transitionActionBatchForUpdate(block), next, 'state', slot);
+				queueHookUpdate(
+					cell,
+					block,
+					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
+					next,
+					'state',
+					slot,
+				);
 			},
 			getter: undefined,
 		};

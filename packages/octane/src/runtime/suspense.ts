@@ -84,6 +84,8 @@ import {
 	PORTAL_EVENTS_USED,
 	enableCatchArm,
 	markCommitErrorReported,
+	setHiddenStyleWriter,
+	setHiddenTextWriter,
 } from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER, setHydrateSuspenseDriver } from '../hydrate-suspense-driver.js';
 import { focusEntry } from '../focus-flag.js';
@@ -404,13 +406,6 @@ export const TsrxErrorBoundary = ErrorBoundary as unknown as (props: {
 	content?: unknown;
 	children?: unknown;
 }) => OctaneNode;
-
-// Optional visibility overlays must not add a WeakMap lookup to ordinary text
-// or style updates. Their writers are installed only while hidden hosts exist.
-export let hiddenTextWriter: ((node: Text, value: string) => boolean) | null = null;
-export let hiddenStyleWriter:
-	((el: HTMLElement | SVGElement, value: any, previous: any, property?: string) => boolean) | null =
-	null;
 
 // ---------------------------------------------------------------------------
 // Control flow: tryBlock — error boundary, catches render + effect errors
@@ -786,7 +781,7 @@ export function retainHiddenDisplay(el: HTMLElement, important: boolean): void {
 	const existing = HIDDEN_DISPLAYS.get(el);
 	if (existing === undefined) {
 		hiddenDisplayNodes++;
-		hiddenStyleWriter = writeHiddenStyle;
+		setHiddenStyleWriter(writeHiddenStyle);
 		HIDDEN_DISPLAYS.set(el, {
 			owners: 1,
 			importantOwners: important ? 1 : 0,
@@ -807,7 +802,7 @@ export function releaseHiddenDisplay(el: HTMLElement, important: boolean, restor
 	if (important) display.importantOwners--;
 	if (--display.owners === 0) {
 		HIDDEN_DISPLAYS.delete(el);
-		if (--hiddenDisplayNodes === 0) hiddenStyleWriter = null;
+		if (--hiddenDisplayNodes === 0) setHiddenStyleWriter(null);
 		if (restore) restoreHiddenDisplayValue(el, display);
 	} else {
 		enforceHiddenDisplay(el);
@@ -822,7 +817,7 @@ export function retainHiddenText(text: Text): void {
 	const existing = HIDDEN_TEXTS.get(text);
 	if (existing === undefined) {
 		hiddenTextNodes++;
-		hiddenTextWriter = writeHiddenText;
+		setHiddenTextWriter(writeHiddenText);
 		HIDDEN_TEXTS.set(text, { owners: 1, data: text.data });
 	} else existing.owners++;
 }
@@ -832,7 +827,7 @@ export function releaseHiddenText(text: Text, restore = true): void {
 	if (saved === undefined) return;
 	if (--saved.owners === 0) {
 		HIDDEN_TEXTS.delete(text);
-		if (--hiddenTextNodes === 0) hiddenTextWriter = null;
+		if (--hiddenTextNodes === 0) setHiddenTextWriter(null);
 		if (restore) text.data = saved.data;
 	} else {
 		enforceHiddenText(text);
@@ -1292,7 +1287,7 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 		if (state.parentBlock.disposed || state.block !== null) return;
 	}
 	// Only the boundary's first render adopts the server's range.
-	const adopting = hydration !== null && state.branch === -1;
+	const adopting = hydrationStarted ? hydration !== null && state.branch === -1 : false;
 	setTryBranch(state, 1);
 	let armParent = state.domParent;
 	let start: Node | null = null;
@@ -1331,7 +1326,8 @@ function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | n
 	state.block = body;
 	// A boundary the server left to the client renders there, catch arm included,
 	// so a body that throws takes its client-built DOM with it.
-	if (freshBoundary) hydration!.suspend(() => renderErrorBody(state, body, hydration));
+	if (hydrationStarted && freshBoundary)
+		hydration!.suspend(() => renderErrorBody(state, body, hydration));
 	else renderErrorBody(state, body, hydration);
 }
 
@@ -1356,7 +1352,8 @@ function renderErrorBody(
 ): void {
 	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
 	try {
-		if (hydration !== null) ensureHydrationSuspense().renderTryBody(hydration, body, true);
+		if (hydrationStarted && hydration !== null)
+			ensureHydrationSuspense().renderTryBody(hydration, body, true);
 		else renderBlock(body);
 		if (
 			TRANSITION_ROOT_DRIVER &&

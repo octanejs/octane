@@ -1,23 +1,19 @@
 /** Compiler-owned DOM presentation markers. This leaf is shared by client and SSR. */
 import { formatClientError } from './error-codes.client.generated.js';
-import {
-	HYDRATION_FOR_ARM_INDEX,
-	HYDRATION_FOR_EMPTY,
-	HYDRATION_FOR_ITEMS,
-	HYDRATION_START,
-} from './hydration-protocol.js';
+import { HYDRATION_FOR_ARM_INDEX } from './hydration-protocol.js';
 
 export type BindingKey = string | number;
 
+// Plain literals rather than cross-module concatenations from hydration-protocol.ts
+// so importing BINDING_OPEN_PREFIX does not retain dead top-level string expressions.
 /** Payload prefix opening a presentation-binding range. */
-export const BINDING_OPEN_PREFIX = HYDRATION_START + 'b;';
-const BINDING_RECEIPT = ';b;';
-const BINDING_FOR_EMPTY_PREFIX = HYDRATION_FOR_EMPTY + BINDING_RECEIPT;
-const BINDING_FOR_ITEMS_PREFIX = HYDRATION_FOR_ITEMS + BINDING_RECEIPT;
-const BINDING_FOR_ID_START = BINDING_FOR_EMPTY_PREFIX.length;
-const BINDING_ID_START = BINDING_OPEN_PREFIX.length;
+export const BINDING_OPEN_PREFIX = '[b;';
+const BINDING_FOR_EMPTY_PREFIX = '[f0;b;';
+const BINDING_FOR_ITEMS_PREFIX = '[f1;b;';
+const BINDING_FOR_ID_START = 6;
+const BINDING_ID_START = 3;
 const BINDING_ROOT_SITE = 'root';
-const BINDING_ROOT_SUFFIX = ';' + BINDING_ROOT_SITE;
+const BINDING_ROOT_SUFFIX = ';root';
 
 /**
  * Comment payload opening an authored presentation view's own component range.
