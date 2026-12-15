@@ -111,6 +111,8 @@ export interface SubmitDispatchRec {
 	submitter: HTMLElement | null;
 	/** Transitions started synchronously during this dispatch, not yet settled. */
 	transitions: number;
+	/** A write counts even when it joins a block already queued by another transition. */
+	updates: number;
 	/** Pending status was published for this dispatch (manual-action path). */
 	published: boolean;
 	/** handleFormSubmit ran for this dispatch — status is its responsibility. */
@@ -138,6 +140,7 @@ export function snapshotSubmitDispatch(
 		action,
 		submitter: submitter ?? null,
 		transitions: 0,
+		updates: 0,
 		published: false,
 		intercepted: false,
 	};

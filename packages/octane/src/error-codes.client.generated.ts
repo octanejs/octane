@@ -336,6 +336,7 @@ type ClientErrorArguments = {
 	374: [];
 	375: [unknown];
 	376: [];
+	377: [];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1491,6 +1492,11 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 			case 376:
 				return formatDevErrorMessage(
 					'This build disables function-valued action and formAction props. Remove the __OCTANE_FUNCTION_FORM_ACTIONS__ define to enable them.',
+					args,
+				);
+			case 377:
+				return formatDevErrorMessage(
+					'Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.',
 					args,
 				);
 			default:

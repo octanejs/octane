@@ -26,6 +26,7 @@ import type {
 } from './types.js';
 import type { ForSlot, ForSliceRange } from './lists.js';
 import {
+	SUBMIT_DISPATCH_DRIVER,
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
 	TRANSITION_HOOK_DRIVER,
@@ -129,7 +130,7 @@ import {
 } from './commit.js';
 import { EPOCH_CELL } from '../context-epoch.js';
 import type { SubmitDispatchRec } from './actions.js';
-import { _dispatchDepth, reportListenerError } from './events.js';
+import { _dispatchDepth, reportListenerError, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
@@ -368,6 +369,7 @@ export function transitionBatchReady(batch: TransitionActionBatch): boolean {
 
 /** Record a Block whose render must process this batch's queued work. */
 export function noteTransitionBlock(batch: TransitionActionBatch, block: Block): void {
+	if (SUBMIT_DISPATCH_DRIVER && ACTIVE_SUBMIT_DISPATCH) ACTIVE_SUBMIT_DISPATCH.updates++;
 	if (batch.blocks.indexOf(block) === -1) batch.blocks.push(block);
 }
 

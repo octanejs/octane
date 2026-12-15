@@ -528,6 +528,22 @@ export let NATIVE_READ_DRIVER: NativeReadDriver | null = null;
 let NATIVE_READ_PUBLICATIONS_FACTORY: (() => NativeReadPublications) | null = null;
 export let NATIVE_READ_PUBLICATIONS: NativeReadPublications | null = null;
 export let NATIVE_READ_WITNESSES: NativeReadWitnessController | null = null;
+// Installed only by cache(fn). No per-root or per-block fields for other applications.
+interface ClientCacheDriver {
+	schedule(owner: RootRenderOwner): void;
+	suspend(transaction: RootRenderTransaction): void;
+	claim(transaction: RootRenderTransaction): void;
+	release(owner: RootRenderOwner, commit?: RootRenderTransaction): void;
+	layout(transactions: RootRenderTransaction[], active: boolean): void;
+	hold(boundary: object): void;
+	reveal(boundary: object): void;
+}
+
+export let CLIENT_CACHE_DRIVER: ClientCacheDriver | null = null;
+export function installClientCache(driver: ClientCacheDriver): void {
+	CLIENT_CACHE_DRIVER = driver;
+}
+
 // Until withSlot first runs, the private path stack is empty. Direct component
 // hooks use their own slot; only custom-hook callers retain path composition.
 export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookSlot | undefined = (
@@ -536,6 +552,27 @@ export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookS
 	if (process.env.NODE_ENV !== 'production' && slot !== undefined) checkHookOwner();
 	return slot;
 };
+
+// Swap the slot resolver only on a cache miss. use() and useContext() have
+// no slots, so they consult the same throwing function directly.
+export let rejectCachedHook: (() => never) | undefined;
+
+function invalidCacheHook(): never {
+	throw new Error(formatClientError(377));
+}
+
+export function callCachedFunction(fn: (...args: any[]) => unknown, args: unknown[]): unknown {
+	const previous = resolveSlot;
+	const previousGuard = rejectCachedHook;
+	resolveSlot = rejectCachedHook = invalidCacheHook;
+	try {
+		return fn.apply(null, args);
+	} finally {
+		resolveSlot = previous;
+		rejectCachedHook = previousGuard;
+	}
+}
+
 // Only controlled bindings install event restoration. Keeping its concrete
 // entry points at that owner lets event-only applications drop the restore
 // graph without adding a wrapper call to dispatch. Read the live capability:
@@ -1058,6 +1095,8 @@ export function invokeManualHook<T>(
 
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
+	// A custom hook inside a cached call must not replace its throwing resolver.
+	if (rejectCachedHook) rejectCachedHook();
 	resolveSlot = resolveCustomSlot;
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;

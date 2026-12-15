@@ -125,6 +125,8 @@ export {
 	useDebugValue,
 	memo,
 	lazy,
+	cache,
+	cacheSignal,
 	startTransition,
 	flushSync,
 	RenderingPhase,

@@ -76,6 +76,7 @@ import {
 	ensureHydrationSuspense,
 	ensureHydrationSlots,
 	BAGS_STAGED,
+	CLIENT_CACHE_DRIVER,
 } from './drivers.js';
 import {
 	EFFECT_HOOKS,
@@ -565,6 +566,7 @@ let DEHYDRATED_TRY: TrySlot | null = null;
 
 export function recordSuspenseCommit(state: TrySlot): void {
 	if (state.parentBlock.disposed || state === DEHYDRATED_TRY) return;
+	if (CLIENT_CACHE_DRIVER && state.branch === 1) CLIENT_CACHE_DRIVER.reveal(state);
 	if (WIP_CAPTURE !== null) {
 		PUBLISH_SUSPENSE_COMMIT ??= recordSuspenseCommit;
 		(WIP_CAPTURE.suspenseCommits ??= new Set()).add(state);
@@ -3392,6 +3394,7 @@ function flushStagedReveals(group: TrySlot[]): void {
  * don't queue two retries.
  */
 export function attachResume(state: TrySlot, thenable: TrackedThenable<any>): void {
+	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);
 	if (state.pendingThenable === thenable) return;
 	state.pendingThenable = thenable;
 	const retry = () => {
