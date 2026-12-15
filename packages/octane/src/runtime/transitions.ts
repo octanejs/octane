@@ -985,9 +985,10 @@ function holdsBatchHook(batch: TransitionActionBatch, block: Block): boolean {
 
 /**
  * A new root.render (`render`), or the root's unmount, supersedes its latest
- * request: every holder stops holding that request's transition, which falls
- * with the next drain. A transition request entangles that transition into its
- * own, so both stay pending until the new request commits; an urgent one ends it.
+ * request: the root's holders stop holding that request's transition, which
+ * falls with the next drain unless another root it rendered still holds it. A
+ * transition request entangles that transition into its own, so both stay
+ * pending until the new request commits; an urgent one ends it.
  */
 export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): void {
 	const previous = rootRequestBatch(owner);
@@ -1004,8 +1005,14 @@ function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatc
 	if (TRANSITION_HOLDERS === null) return;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
 		const held = hold.requestBatch;
+		if (held === null) continue;
+		// Another root the transition rendered keeps holding its own request.
+		const root =
+			(holder as TrySlot).__kind === 'trySlotSlot'
+				? (holder as TrySlot).parentBlock.idState.renderOwner
+				: holder;
 		// The held batch may have entangled into `batch` since it was held.
-		if (held === null || rootTransitionBatch(held) !== batch) continue;
+		if (root !== owner || rootTransitionBatch(held) !== batch) continue;
 		hold.requestBatch = null;
 		// A root holding nothing else stops holding: its retry would be stale.
 		if (holder === owner && hold.batches.size === 0) {
