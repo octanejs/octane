@@ -326,6 +326,14 @@ export const AUDITED_FRESH = new Map(
 			1,
 			'ownEnd identifies the compiler-owned placeholder; freshSlotEnd redirects a committed parent',
 		],
+		'templates.ts:parseTemplate:write:innerHTML:t.innerHTML': [
+			2,
+			't is the detached module-level SHARED_TEMPLATE element, never connected to document',
+		],
+		'templates.ts:parseTemplate:call:removeChild:t.content.removeChild': [
+			2,
+			't.content is the detached DocumentFragment of SHARED_TEMPLATE, never connected to document',
+		],
 	}),
 );
 

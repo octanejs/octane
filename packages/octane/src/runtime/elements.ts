@@ -509,10 +509,14 @@ function enableHostDescriptorProps(): void {
 	enableOrderedInputProps();
 }
 
+let DESCRIPTOR_CAPS_ENABLED = false;
+
 // Public factories accept arbitrary props, so they install every descriptor
 // capability a prop can select. Compiled JSX and compiler-classified
 // createElement/cloneElement calls install only what their types and props name.
 function enableDescriptorCapabilities(): void {
+	if (DESCRIPTOR_CAPS_ENABLED) return;
+	DESCRIPTOR_CAPS_ENABLED = true;
 	enableHostDescriptorProps();
 	enableDescriptorFragmentRefs();
 	enableHostDescriptors();

@@ -1141,6 +1141,16 @@ const SUITES = [
 		runs: [{ script: 'run.mjs', args: (n) => [String(n)] }],
 	},
 	{
+		// Untimed V8 fast-properties gate for the attached native-read witness
+		// record. run.mjs in the same directory takes a prebuilt runtime path
+		// and stays a manual diagnostic.
+		name: 'runtime-object-shapes',
+		cwd: 'runtime-object-shapes',
+		servers: [],
+		iter: { normal: 1, quick: 1 },
+		runs: [{ script: 'native-read-witness.mjs', args: () => [] }],
+	},
+	{
 		// Native universal external-store hooks: stable subscription lifetimes and
 		// bounded state-projection work across parent renders and notification bursts.
 		name: 'universal-external-store',

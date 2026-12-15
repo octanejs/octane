@@ -194,8 +194,58 @@ export function __serverFunction(fn: (...args: unknown[]) => unknown, name: stri
 	const encode = seedEncoder('Server', name);
 	return (...args: unknown[]) => {
 		const result = fn(...args);
-		return result instanceof Promise ? seededCall(result, encode) : result;
+		return result instanceof Promise ? serverCall(result, encode) : result;
 	};
+}
+
+/** How a promise settled, in the fields React-style instrumentation uses. */
+type Settlement = { status: 'fulfilled'; value: unknown } | { status: 'rejected'; reason: unknown };
+
+/**
+ * How each promise that server functions returned has settled. An export may
+ * return the same promise again, such as one it memoizes. Before results were
+ * wrapped, `use()` recorded the settlement on that promise, so a later render
+ * read it at once. Each call's new seeded promise starts out settled the
+ * same way. Keeping the settlement, not a seeded promise, keeps no caller's
+ * async context alive.
+ */
+const settlements = new WeakMap<Promise<unknown>, Settlement>();
+
+function serverCall(result: Promise<unknown>, encode: (value: unknown) => string) {
+	const call = seed(
+		new Promise<unknown>((resolve, reject) =>
+			result.then(
+				(value) => {
+					settlements.set(result, { status: 'fulfilled', value });
+					resolve(value);
+				},
+				(reason) => {
+					settlements.set(result, { status: 'rejected', reason });
+					reject(reason);
+				},
+			),
+		),
+		encode,
+	);
+	const settled = settlements.get(result) ?? reactFulfillment(result);
+	if (settled !== undefined) {
+		Object.assign(call, settled);
+		// `use()` throws a recorded rejection without observing this promise. The
+		// wrapper that saw the promise reject observed it, and reports it if nothing
+		// handles that wrapper, so this copy is not reported again.
+		if (settled.status === 'rejected') call.catch(() => {});
+	}
+	return call;
+}
+
+/**
+ * A promise's fulfillment, when React-style instrumentation already marks it.
+ * One marked rejected is left to settle its wrapper as usual: nothing shows
+ * that its rejection was observed, so the wrapper must still report it.
+ */
+function reactFulfillment(promise: Promise<unknown>): Settlement | undefined {
+	const { status, value } = promise as { status?: unknown; value?: unknown };
+	return status === 'fulfilled' ? { status, value } : undefined;
 }
 
 /**
@@ -229,9 +279,12 @@ const seededPrototype = Object.create(Promise.prototype, {
 });
 
 function seededCall(call: Promise<unknown>, encode: (value: unknown) => string) {
-	const seeded = new Promise<unknown>((resolve, reject) => call.then(resolve, reject));
-	Object.setPrototypeOf(seeded, seededPrototype);
-	return Object.assign(seeded, { [HYDRATION_SEED_ENCODER]: encode });
+	return seed(new Promise<unknown>((resolve, reject) => call.then(resolve, reject)), encode);
+}
+
+function seed(promise: Promise<unknown>, encode: (value: unknown) => string) {
+	Object.setPrototypeOf(promise, seededPrototype);
+	return Object.assign(promise, { [HYDRATION_SEED_ENCODER]: encode });
 }
 
 function seedEncoder(kind: string, name: string) {

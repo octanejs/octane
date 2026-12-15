@@ -1711,7 +1711,7 @@ describe('renderable holes in production bundles', { timeout: 60_000 }, () => {
 				'deoptItemBody',
 				'mappedDeoptItemBody',
 				'reconcileKeyed',
-				'normalizePortalBody',
+				'renderPortalState',
 				'genericPortalBody',
 			].map((name) => ({ name, source: 'runtime.ts' })),
 		);
@@ -1842,7 +1842,7 @@ export async function run(container: Element) {
 				'deoptItemBody',
 				'mappedDeoptItemBody',
 				'reconcileKeyed',
-				'normalizePortalBody',
+				'renderPortalState',
 				'genericPortalBody',
 			].filter((name) => retained.has(name)),
 		).toEqual([]);

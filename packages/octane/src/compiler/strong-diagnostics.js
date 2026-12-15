@@ -16,6 +16,8 @@
 // Text is Markdown. Recipe sources are complete `.tsrx` modules without the
 // `"use strong"` directive, which the test and the renderers add.
 
+/** @typedef {'Security' | 'Bugs' | 'Performance' | 'Accessibility' | 'Maintainability'} StrongCategory */
+
 /** @typedef {'effects' | 'state' | 'render' | 'templates' | 'dom' | 'coverage' | 'data'} StrongSectionId */
 
 /**
@@ -23,6 +25,10 @@
  * @property {string} code
  * @property {StrongSectionId} section
  * @property {'error' | 'hint'} severity the strongest severity the code reports
+ * @property {StrongCategory} category what the code protects, in React Doctor's five groups
+ * @property {'advisory' | 'opt-in-only'} [doctor] whether `octane doctor` reports the code in modules
+ *   that have not opted into Strong (`advisory`) or only in modules that have (`opt-in-only`).
+ *   The `data` section is not Strong and has no class.
  * @property {string} detects
  * @property {string} replacement
  * @property {readonly string[]} [primitives] Octane APIs the replacement names
@@ -57,6 +63,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_STATE_UPDATE',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"Effect setup calls a state updater or a signal handle's `.set()` synchronously. This includes updaters and callbacks returned by same-module custom hooks, and callbacks that only defer setup: `startTransition`, a `useTransition` start function, `queueMicrotask`, `.then`/`.catch`/`.finally` on `Promise.resolve(value)` or `Promise.reject()`, `setTimeout` with any delay, `requestAnimationFrame`, `requestIdleCallback`, and code after an `await` that resumes without waiting on any path, such as `await null` or `await (flag ? load() : null)`.",
 		replacement:
@@ -73,6 +81,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_REF_STATE_UPDATE',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"A host element's callback ref calls a state updater or a signal handle's `.set()` synchronously: an inline or local function, a state setter passed as the ref, or a function in a `ref={[...]}` list. Octane calls a callback ref while the element commits, before paint, so it follows the effect setup rules, and callbacks it defers, such as `startTransition`, `queueMicrotask`, `setTimeout` with any delay, `requestAnimationFrame`, and `requestIdleCallback`, count too. A component's `ref` prop is not checked, because the component decides when to call it.",
 		replacement:
@@ -83,6 +93,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_DATA_FETCH',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A state update runs after an `await`, or in a `.then`, `.catch`, or `.finally` callback, of work the effect started, and the returned cleanup does not provably cancel or ignore it. An async effect callback returns a promise, so it cannot return cleanup.',
 		replacement:
@@ -93,6 +105,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_HIDDEN_DEPENDENCY',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"Synchronous effect setup reads a reassigned module `let` or `var`. It is not an inferred dependency, so the effect does not re-run when it changes, and every instance shares it. Calling a state getter and reading or writing a ref's `current` in an effect stay legal; neither is a dependency.",
 		replacement:
@@ -103,6 +117,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_RESOURCE_LEAK',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'Effect setup acquires a platform listener, timer, observer, connection, or geolocation watch that the returned cleanup does not release. A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is checked like effect setup, but its return value is the snapshot, so it can never release one.',
 		replacement:
@@ -112,6 +128,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_LAYOUT_SNAPSHOT_ASYNC',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement is an `async` or generator function. It returns a new promise or iterator on every measurement, so the snapshot never converges.',
 		replacement:
@@ -122,6 +140,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_LAYOUT_SNAPSHOT_WRITE',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A `useLayoutSnapshot` or `useTrackedLayoutSnapshot` measurement writes to an element the template renders: its style, class, attributes, children, or scroll offset. Octane runs the queued measurements together so the browser lays out once, and a write between them makes every later read lay out again.',
 		replacement:
@@ -132,6 +152,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_FORCED_LAYOUT',
 		section: 'effects',
 		severity: 'hint',
+		category: 'Performance',
+		doctor: 'advisory',
 		detects:
 			'A function writes to an element the template renders (its style, class, attributes, children, or scroll offset) and then reads its layout, such as `offsetHeight` or `getBoundingClientRect()`, before the browser has laid out. The read makes the browser lay out synchronously. In a loop that does both, every pass lays out again. A read whose value is dropped, such as `void element.offsetHeight`, is a deliberate flush and is not reported.',
 		replacement:
@@ -141,6 +163,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_CHAIN',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"An effect reads state written by another effect's own execution or promise continuation in the same component.",
 		replacement:
@@ -151,6 +175,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_UNLINKED_PROP_STATE',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'An eager `useState` initializer or two-argument `useReducer` initial state is derived from component props.',
 		replacement:
@@ -161,6 +187,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EXPLICIT_DEPENDENCIES',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"An effect, imperative handle, or tracked layout snapshot dependency argument differs from the compiler's inferred inputs, or cannot be proven equivalent; or an explicit `useMemo` dependency array omits a captured reactive value. An effect array the compiler proves equivalent is reported as a **hint** instead, and its authored behavior is preserved.",
 		replacement:
@@ -170,6 +198,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_REACT_HOOK_ORDER',
 		section: 'effects',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'In React mode (a `/** @jsxImportSource react */` module, a React renderer target, or a React-rendered component such as a `ReactCompat` island), an order-sensitive React hook or custom hook is called conditionally, in a loop, or after an early return or throw. Native Octane components are unaffected because Octane keys hooks by call-site slot.',
 		replacement:
@@ -180,6 +210,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_UNTRACKED_EFFECT',
 		section: 'effects',
 		severity: 'error',
+		category: 'Performance',
+		doctor: 'advisory',
 		detects:
 			'An effect, imperative handle, or tracked layout snapshot receives `null` dependencies, or omits them while its callback reads a binding declared after the hook, or a variable the component assigns after the hook or from a nested function. Inference cannot read that value where the hook is called, so the hook would run on every render.',
 		replacement:
@@ -189,6 +221,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EFFECT_EVENT_DEPENDENCY',
 		section: 'effects',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects: 'A statically known Effect Event is listed in an explicit hook dependency array.',
 		replacement: 'Remove it. Effect Events are non-reactive, so they never belong in dependencies.',
 		primitives: ['useEffectEvent'],
@@ -197,6 +231,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_AUTOMATIC_MEMO_UNSUPPORTED',
 		section: 'effects',
 		severity: 'error',
+		category: 'Performance',
+		doctor: 'advisory',
 		detects:
 			'A module compiled through the `manualSlots` integration option has a declaration Strong compilation would cache. That option cannot allocate the extra hook slots the cache needs.',
 		replacement:
@@ -206,6 +242,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_IMPURE_UPDATER',
 		section: 'state',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A `useState`, `useLinkedState`, or signal `.set()` updater, a `useReducer` reducer, or a `useOptimistic` reducer calls `fetch`, schedules a timer, microtask, or promise callback, updates state or writes a signal, calls a state getter or Effect Event, reads or writes `useRef.current`, reads a browser global or reassigned module variable, or calls `Date.now()`, `Math.random()`, `performance.now()`, or `new Date()`. Octane can run updaters and reducers more than once.',
 		replacement:
@@ -215,6 +253,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_SNAPSHOT_MUTATION',
 		section: 'state',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"A state value is mutated outside render: in an event handler, effect, cleanup, deferred callback, or an updater or reducer's own state argument. Covers assignments, updates, `delete`, destructuring targets, `Object.assign` and `Reflect.set`-style targets, array mutators on state initialized with an array literal, and `Map`/`Set` mutators on state created with `new Map()` or `new Set()`.",
 		replacement:
@@ -225,6 +265,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_STALE_STATE_UPDATE',
 		section: 'state',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'After an `await`, or in a timer or promise callback, a setter or dispatch argument reads the render snapshot of the same state, including through a local computed from it, a copied alias, or a closure.',
 		replacement:
@@ -234,6 +276,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_READ_AFTER_SET',
 		section: 'state',
 		severity: 'hint',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A function calls a state setter or reducer dispatch as a statement, then reads that state later in the same block or a nested one, for example `setDraft(""); if (draft) send(draft)` or `setCount(count + 1); log(count)`. The read sees the render snapshot, not the value just set. Reads in the setter argument, in updater functions, in nested functions, through the state getter, through a parameter or local alias, and in a sibling branch are not reported.',
 		replacement:
@@ -243,6 +287,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_READ_ONLY_STATE',
 		section: 'state',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'A declaration takes the value from a `useState` call and discards its setter, for example `const [value] = useState(initial)` or `const value = useState(initial)[0]`. This includes lazy initializers.',
 		replacement:
@@ -253,6 +299,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_WRITE_ONLY_STATE',
 		section: 'state',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'A state tuple whose value is elided, unused, or read only to compute its own next value, whose getter is absent or unused, and whose setter is used. This is the force-update pattern, including `useReducer((x) => x + 1, 0)` and `useState(0)[1]`.',
 		replacement:
@@ -263,6 +311,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_DERIVED_WRITE',
 		section: 'state',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A `derived$` computation writes to a signal (`.set()`), calls a component state updater or reducer dispatch, or performs a DOM write (such as `textContent`, `innerHTML`, `className`, `classList`, `style`, `setAttribute`, `appendChild`, `scrollTop`, or `document.title`), whether the `derived$` is declared at module scope, inside a store factory, or inside a component, and both before and after `await` in an async `derived$`. Async `derived$` loaders that await `fetch` or `module server` functions without writing, and writes inside `action$` or event handlers, remain valid.',
 		replacement:
@@ -273,6 +323,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_LOCAL_REASSIGNMENT',
 		section: 'state',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'A `let` or `var` declared in a component or hook body is assigned or updated (`=`, compound assignment, `++`/`--`, destructuring target, or `for…in`/`for…of` target) inside code that runs after render: an event handler, effect setup or cleanup, ref callback, timer, microtask, promise callback, or code after an `await`. Reassignment during render, inside synchronous render callbacks (known array methods, IIFEs), or on a local declared inside the callback itself remains valid.',
 		replacement:
@@ -283,6 +335,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_UNCACHED_STORE_SNAPSHOT',
 		section: 'state',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'Every return of a `useSyncExternalStore` `getSnapshot` or `getServerSnapshot` provably allocates: an object or array literal, `.map()`, `.filter()`, or another array copy, `Object.keys()`-style results, a standard constructor, or a same-module function or local constant that does so.',
 		replacement:
@@ -293,6 +347,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_STATE_UPDATE',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"A `useState`, `useReducer`, or `useLinkedState` updater, or a signal handle's `.set()`, is called during render, including inside callbacks that known array methods run synchronously. A signal handle is a value whose name ends in `$`, such as `count$` or `props.value$`. A module function that writes a signal is checked only where a component or hook calls it while rendering, so actions called from events stay valid.",
 		replacement:
@@ -303,6 +359,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_STATE_GETTER_CALL',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A known third-tuple state getter is called during render. It can return scheduled state that differs from the render snapshot.',
 		replacement:
@@ -312,6 +370,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_REF_READ',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"A `useRef` or `useLazyRef` object's `current` is read during render, including React's lazy initialization test `if (ref.current === null)`.",
 		replacement:
@@ -322,6 +382,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_REF_WRITE',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"A `useRef` object's `current` is assigned during render, including React's lazy initialization `ref.current = create()` and `ref.current ??= create()`, and the latest-value pattern `latest.current = value`.",
 		replacement:
@@ -332,6 +394,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_MODULE_STATE_READ',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A reassigned module-scope `let` or `var` is read during render. It can change without a witnessed render input.',
 		replacement:
@@ -341,6 +405,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_MODULE_STATE_WRITE',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A module-level variable is assigned or mutated during render (including property writes, deletions, and known array, `Map`, or `Set` mutators), even when the component never reads it back.',
 		replacement:
@@ -350,6 +416,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_AMBIENT_READ',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'Unshadowed `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, `location`, or `matchMedia` is read during render, including `typeof` guards and constant browser handle aliases, and `globalThis` properties other than standard language builtins.',
 		replacement:
@@ -360,6 +428,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_SNAPSHOT_MUTATION',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects: 'A provable state snapshot is mutated during render.',
 		replacement: 'Derive a local copy, or pass a new value to the state updater from an event.',
 	},
@@ -367,6 +437,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_PROP_MUTATION',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A component prop is mutated during render, directly, through destructuring or a local alias, through a synchronous helper call, or via `Object.assign`, `Reflect.set`, or an array mutator. Mutating a fresh local copy remains valid.',
 		replacement:
@@ -376,6 +448,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RETAINED_ROW_MUTATION',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A retained keyed `@for` row mutates a binding declared outside that row. A retained row does not re-run when its item is unchanged.',
 		replacement:
@@ -385,6 +459,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_IMPURE_CALL',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'Unshadowed `Date.now()`, `Math.random()`, `performance.now()`, `Date()`, `new Date()`, `crypto.randomUUID()`, or `crypto.getRandomValues()` during render, including inside callbacks that known array methods run synchronously. A `key` or `@for` key built from one of these gets its own message.',
 		replacement:
@@ -395,6 +471,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_LOCALE_FORMAT',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'During render, `toLocaleString()`, `toLocaleDateString()`, or `toLocaleTimeString()` on a provable `Date` without both a locale and a visible `timeZone` option; `toString()` or `toTimeString()` on a provable `Date`; an `Intl` service constructed without a locale (a `DateTimeFormat` also needs a `timeZone`); or a call on a module-level formatter created that way.',
 		replacement:
@@ -404,6 +482,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_SIDE_EFFECT',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'Unshadowed `setTimeout()`, `setInterval()`, `queueMicrotask()`, `requestAnimationFrame()`, or `requestIdleCallback()` during render, directly, on `window` or `globalThis`, or through an unreassigned alias. Lazy state and ref initializers are part of render for this check.',
 		replacement:
@@ -413,6 +493,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RENDER_EFFECT_EVENT_CALL',
 		section: 'render',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects: 'A statically known `useEffectEvent` result is called during render.',
 		replacement: 'Call it from an effect, or from a later event or subscription callback.',
 		primitives: ['useEffectEvent'],
@@ -421,6 +503,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_MAP_JSX',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects: 'In `.tsrx`, a `.map()` callback returns JSX, including known local callback aliases.',
 		replacement: 'Use `@for` with a stable item key. Data-only mapping remains valid.',
 	},
@@ -428,6 +512,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_LOGICAL_JSX',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'In `.tsrx`, a template child expression renders JSX through `&&` short-circuiting (`{cond && <X />}`, including parenthesized JSX and `&&` chains). `&&` outside template children, `||`, `??`, and ternaries remain valid.',
 		replacement:
@@ -437,6 +523,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_INDEX_KEY',
 		section: 'templates',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'An `@for` key uses the loop position as its identity, including arithmetic or text derived from the index.',
 		replacement:
@@ -446,6 +534,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_SINGLE_ITEM_FOR',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'An `@for` iterates a one-item array literal, such as `@for (const item of [value]; key item)`, or a `const` holding one that nothing but `@for` headers reads. A one-row loop is a workaround for a keyed remount or a local binding.',
 		replacement:
@@ -455,6 +545,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_FOR_STATIC_ID',
 		section: 'templates',
 		severity: 'error',
+		category: 'Accessibility',
+		doctor: 'advisory',
 		detects:
 			'A DOM element that every row of an `@for` renders has a static `id`: a string literal, a template literal, or a `const` holding one. The document then holds duplicate IDs, and a `<label>`, `aria-labelledby`, or `aria-describedby` that points at one finds only the first row.',
 		replacement:
@@ -465,6 +557,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_HOOK_LOCALITY',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'In `.tsrx`, a built-in hook value, or an effect that depends on it, is declared outside the sole nested `@{…}` block that uses it.',
 		replacement:
@@ -474,6 +568,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_EVENT_HANDLER_LOCALITY',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'In `.tsrx`, a named native event handler is declared outside the sole deeper nested `@{…}` block that contains its direct `onX` use.',
 		replacement: 'Move the handler into that block, before the JSX that uses it, or inline it.',
@@ -482,6 +578,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_DIRECTIVE_PLACEMENT',
 		section: 'templates',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'`"use strong"` appears somewhere other than the module\'s directive prologue, such as inside a function or after an import. It applies to a whole module, so the misplaced directive enables nothing.',
 		replacement: 'Move `"use strong"` to the top of the file, before imports or other code.',
@@ -490,6 +588,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_TSX_MODULE',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'A `.tsx` or `.jsx` module is Strong, through its own `"use strong"` directive or the application\'s `compiler.strong` setting. Its JSX lowers to element descriptors, which render through the generic descriptor renderer instead of compiled templates. Installed dependencies keep their own mode.',
 		replacement:
@@ -499,6 +599,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_SUPPRESSION_PROP',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			'A DOM intrinsic uses `suppressHydrationWarning` or `suppressNativeChangeWarning`, including statically visible object spreads.',
 		replacement:
@@ -508,6 +610,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_NATIVE_TEXT_ONCHANGE',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			'A native text `onChange` handler, which fires on blur rather than per edit. The compatibility-mode warning is an error in Strong mode.',
 		replacement:
@@ -517,6 +621,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_COMPAT_IMPORT',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			'Imports or known namespace accesses for `unstable_batchedUpdates` or `StrictMode` from `octane`.',
 		replacement: 'Use normal Octane scheduling and component semantics.',
@@ -525,6 +631,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_FLUSH_SYNC',
 		section: 'templates',
 		severity: 'error',
+		category: 'Performance',
+		doctor: 'advisory',
 		detects:
 			'A `flushSync` call that runs during render, including in render callbacks, updaters, and reducers, or in effect setup or cleanup or a callback ref. These run as part of a render or commit, where the runtime also reports `flushSync` in development. Callbacks that setup defers count as setup, as they do for `OCTANE_STRONG_EFFECT_STATE_UPDATE`.',
 		replacement:
@@ -534,6 +642,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_ELEMENT_API',
 		section: 'templates',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'Imports or known namespace accesses for `createElement`, `cloneElement`, `isValidElement`, `Children`, or `descriptorChildren` from `octane`, or for `jsx`, `jsxs`, `jsxDEV`, or `Fragment` from an Octane JSX runtime entry. The module creates or inspects element descriptors, which render through the generic descriptor renderer instead of compiled templates.',
 		replacement:
@@ -543,6 +653,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_WRONG_RENDERER_HOOK',
 		section: 'templates',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A hook imported from `react` or `react-dom` (including aliased, destructured, or namespace calls) is called in a component or hook rendered by Octane, or an `octane` hook is called in a React-rendered component. Type imports, shadowed bindings, and React-rendered components in the same file stay valid.',
 		replacement:
@@ -552,6 +664,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_NESTED_COMPONENT',
 		section: 'templates',
 		severity: 'error',
+		category: 'Performance',
+		doctor: 'advisory',
 		detects:
 			'A component function (or `memo`/`lazy` wrapper) is defined during render and rendered as `<Child />`, creating a new component identity on every render so its subtree unmounts and remounts. Local helpers called as ordinary functions remain valid.',
 		replacement:
@@ -561,6 +675,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_TRY_JSX',
 		section: 'templates',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'JSX is constructed directly inside a JavaScript `try`/`catch` block during render. A JS `try`/`catch` cannot catch errors thrown while rendering child components. Ordinary non-JSX `try`/`catch`, `try`/`finally`, and native `@try`/`@catch` template boundaries remain valid.',
 		replacement:
@@ -571,6 +687,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_MANAGED_DOM_WRITE',
 		section: 'dom',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			'A write through a ref to what the template owns on its element: its children, its class, an attribute it sets, or a `style` property it sets.',
 		replacement: 'Render the value from state or props in the template.',
@@ -579,6 +697,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_RAW_HTML_WRITE',
 		section: 'dom',
 		severity: 'error',
+		category: 'Security',
+		doctor: 'advisory',
 		detects:
 			'`innerHTML`, `outerHTML`, `insertAdjacentHTML()`, or `setHTMLUnsafe()` on an element Octane renders. A direct empty-string `innerHTML` assignment is allowed on a self-closing HTML element with one local object ref and no JSX spread, children, raw HTML, or custom-element props, when only such elements, never a fragment, component, or directive, sit between it and the component root.',
 		replacement:
@@ -589,6 +709,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_OWN_MARKUP_QUERY',
 		section: 'dom',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'advisory',
 		detects:
 			'`document.getElementById()`, `querySelector()`, `querySelectorAll()`, or `getElementsByClassName()` with a literal selector that matches a literal `id` or class rendered by the same component.',
 		replacement: 'Attach a ref to the element and use `ref.current` in the event or effect.',
@@ -597,6 +719,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_DEFERRED_CURRENT_TARGET',
 		section: 'dom',
 		severity: 'error',
+		category: 'Bugs',
+		doctor: 'advisory',
 		detects:
 			"An event handler on a rendered element reads its event's `currentTarget` after it has returned: after an `await`, or in a timer or promise callback. `currentTarget` names the element only while the event is dispatched, so the read is empty.",
 		replacement:
@@ -606,6 +730,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_UNTRUSTED_HTML',
 		section: 'dom',
 		severity: 'error',
+		category: 'Security',
+		doctor: 'advisory',
 		detects: "A visibly raw value is passed to a Strong DOM intrinsic's `dangerouslySetInnerHTML`.",
 		replacement:
 			"Pass `trustHTML(html)` after applying the application's sanitization policy. `trustHTML` marks trust and does not sanitize.",
@@ -615,6 +741,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_COVERAGE_REGRESSION',
 		section: 'coverage',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			"`octane analyze` with an `octane-strong-baseline.json`: a module compiles without Strong mode and is not listed. It is new, or it lost its directive or moved out of `compiler.strong`'s reach.",
 		replacement:
@@ -624,6 +752,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_COVERAGE_STALE',
 		section: 'coverage',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			'A module listed in `octane-strong-baseline.json` is now Strong, no longer exists, or is no longer compiled by Octane. A stale name would let that module leave Strong mode again unnoticed.',
 		replacement: 'Run `octane analyze --strong-baseline update`.',
@@ -632,6 +762,8 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_STRONG_DEPENDENCY',
 		section: 'coverage',
 		severity: 'error',
+		category: 'Maintainability',
+		doctor: 'opt-in-only',
 		detects:
 			"With `compiler.strongDependencies.require`, an application import reaches a module in another Octane package that compiles without Strong mode, directly, through re-exports, or behind that package's own Strong modules, or it reaches an `octane/react` (ReactCompat) boundary. The build fails at the import, and `octane analyze` reports the same error.",
 		replacement:
@@ -641,6 +773,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_DECLARATION',
 		section: 'data',
 		severity: 'error',
+		category: 'Bugs',
 		detects:
 			"A call to `entity`, `read`, `view`, `write`, or `feed` from `octane/data` is not the whole initializer of an exported module-level `const`, its `name` (or an entity's first argument) is not a string literal, its options object spreads another object, or two contracts share a name, in one module or across the application's contract modules. The build cannot list a contract it cannot read without running the module.",
 		replacement:
@@ -650,6 +783,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_MODULE',
 		section: 'data',
 		severity: 'error',
+		category: 'Bugs',
 		detects:
 			'A contract is declared in a module whose file name does not end in `.data.ts` or `.data.js`, or a contract module has a top-level statement other than an import, a type, or a `const` declaration or export, or imports values from `octane/server` or `octane/data/server`. The browser and the server both import a contract module, so it must stay inert.',
 		replacement:
@@ -659,6 +793,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_ARGUMENT',
 		section: 'data',
 		severity: 'error',
+		category: 'Bugs',
 		detects:
 			"A contract site, such as `store.write`, `store.read`, `useForm`, `handle`, `pages`, `listen`, `view({ of })`, a feed change's `put`, or the store options `feeds`, `journal.writes`, and `journal.receipt`, receives a contract chosen at runtime: a conditional, a logical expression, or a computed member such as `contracts[name]`. Sites are matched by method, import, or property name, never by the receiver.",
 		replacement:
@@ -668,6 +803,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_ESCAPE',
 		section: 'data',
 		severity: 'error',
+		category: 'Bugs',
 		detects:
 			'A contract binding is used somewhere other than a contract site, an inline array a site loops over, an import or export, a type, or the object of a property read: for example passed to an app helper, stored in a variable, array, or map, or passed as a prop. The build could no longer find every use of the contract.',
 		replacement:
@@ -677,6 +813,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_UNHANDLED',
 		section: 'data',
 		severity: 'error',
+		category: 'Bugs',
 		detects:
 			"A read, view, write, or feed is used by the app, such as in `store.read` or `useForm`, but no `handle(…)` or `defineHandler(…)` in any `createDataHandler` serves it, or two of them do. The build checks the whole application, so a client build sees the server's handlers. Development builds report it as a warning.",
 		replacement:
@@ -686,6 +823,7 @@ export const STRONG_DIAGNOSTICS = [
 		code: 'OCTANE_DATA_CONTRACT_UNUSED',
 		section: 'data',
 		severity: 'hint',
+		category: 'Bugs',
 		detects:
 			'A contract nothing in the application uses: a read, view, write, or feed no module calls, though a handler may serve it, or an entity no contract names.',
 		replacement: 'Remove the contract and its handler, or use it from the app.',

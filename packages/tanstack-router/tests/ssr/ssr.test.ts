@@ -344,4 +344,66 @@ describe('@octanejs/tanstack-router SSR', () => {
 			'<!DOCTYPE html><!--3--><html><head><title>t</title><style data-octane="a">.a{}</style></head><body></body></html>',
 		);
 	});
+
+	it('emits <!DOCTYPE html> and folds styles into <head> on streaming routes with pending Suspense', async () => {
+		const router = makeSsrRouter({ staggeredSuspense: true });
+		attachRouterServerSsrUtils({ router, manifest: undefined });
+		await router.load();
+		await router.serverSsr.dehydrate();
+
+		const streamResult = await renderRouterToStream({
+			request: new Request('http://localhost/', {
+				headers: {
+					'user-agent':
+						'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+				},
+			}),
+			router,
+			responseHeaders: new Headers({ 'content-type': 'text/html' }),
+			App: RouterServer,
+		});
+		const response =
+			streamResult instanceof Response
+				? streamResult
+				: (streamResult as { response: Response }).response;
+		const html = await response.text();
+		expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+		const docStart = html.indexOf('<html');
+		const headStart = html.indexOf('<head');
+		const styleStart = html.indexOf('<style data-octane=');
+		const headClose = html.indexOf('</head>');
+		expect(styleStart).toBeGreaterThan(headStart);
+		expect(headClose).toBeGreaterThan(styleStart);
+		expect(html.slice(0, docStart)).not.toContain('<style data-octane=');
+		expect(html.slice(styleStart, headClose)).toContain('rgb(34, 56, 78)');
+		expect(html).toContain('wave-one');
+		expect(html).toContain('wave-two');
+		expect(html).toContain('wave-three');
+	}, 3000);
+
+	it('drains bot-mode streams without deadlocking across staggered Suspense waves', async () => {
+		const router = makeSsrRouter({ staggeredSuspense: true });
+		attachRouterServerSsrUtils({ router, manifest: undefined });
+		await router.load();
+		await router.serverSsr.dehydrate();
+
+		const streamResult = await renderRouterToStream({
+			request: new Request('http://localhost/', {
+				headers: { 'user-agent': 'Mozilla/5.0 HeadlessChrome/120.0.0.0' },
+			}),
+			router,
+			responseHeaders: new Headers({ 'content-type': 'text/html' }),
+			App: RouterServer,
+		});
+		const response =
+			streamResult instanceof Response
+				? streamResult
+				: (streamResult as { response: Response }).response;
+		const html = await response.text();
+		expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+		expect(html.indexOf('<style data-octane=')).toBeLessThan(html.indexOf('</head>'));
+		expect(html).toContain('wave-one');
+		expect(html).toContain('wave-two');
+		expect(html).toContain('wave-three');
+	}, 3000);
 });

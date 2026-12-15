@@ -244,6 +244,33 @@ describe.each([
 	});
 });
 
+// JSX in a parameter default is lowered before the body compilers copy the
+// parameters, so a default element maps to the element the author wrote.
+const PARAM_DEFAULT_SOURCE = `export function Card({ label, icon = <aside title={label}>{label}</aside> }: { label: string; icon?: unknown }) @{
+	<p>{icon}</p>
+}
+export function Badge({ mark = <b>{'!'}</b> }: { mark?: unknown }) {
+	return <i>{mark}</i>;
+}
+`;
+
+describe.each([
+	['client', { mode: 'client' as const }],
+	['client dev', { mode: 'client' as const, dev: true }],
+	['server', { mode: 'server' as const }],
+	['server dev', { mode: 'server' as const, dev: true }],
+])('parameter default map coverage — %s', (_label, options) => {
+	it('maps a JSX default to its authored element', () => {
+		const { code, map } = compile(PARAM_DEFAULT_SOURCE, 'ParamDefault.tsrx', options);
+		const at = (needle: string, offset: number, src: string, srcOffset = 0) =>
+			expectMappedIn(PARAM_DEFAULT_SOURCE, code, map, needle, offset, src, srcOffset);
+
+		at('icon = _$', 'icon = '.length, '<aside');
+		at('{ title: label }', '{ title: '.length, 'title={label}', 'title={'.length);
+		at('mark = _$', 'mark = '.length, `<b>{'!'}</b>`);
+	});
+});
+
 describe.each([
 	['server', { mode: 'server' as const }],
 	['server dev', { mode: 'server' as const, dev: true }],
