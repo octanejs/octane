@@ -39611,6 +39611,38 @@ function isCompiledHydrateTemplate(node, ctx, attrs) {
 	return binding?.scope === lexical.rootScope && binding.importSource?.value === 'octane';
 }
 
+// Compiled children render inside the callee, so a cache that skips the call
+// skips them too. They join the callee's proof the way a body's own components
+// do (see the autoMemoSafe fixed point): each same-module component they name
+// must be proven and adds its captures, and each import adds its witness.
+// Undefined declines the cache.
+function autoMemoChildrenCallee(callee, node, reads, ctx) {
+	if (callee.autoMemoSafe !== true) return undefined;
+	const captures = new Set(callee.autoMemoCaptures);
+	const imported = new Set(callee.autoMemoImportedComponents);
+	for (const name of reads) {
+		if (ctx.currentComponentLocals.has(name)) continue;
+		if (ctx._octaneBoundaryNames.has(name)) return undefined;
+		const info = ctx.componentInfo.get(name);
+		if (info === undefined) continue;
+		if (info.autoMemoSafe !== true) return undefined;
+		for (const capture of info.autoMemoCaptures) captures.add(capture);
+		for (const witness of info.autoMemoImportedComponents) imported.add(witness);
+	}
+	for (const name of scanComponentBody(node.children, ctx.importedNames).importedComponents)
+		imported.add(name);
+	return {
+		...callee,
+		// The stable-hookful proof covers a callee's own state, not children.
+		stableHookfulChild: undefined,
+		autoMemoCaptures: [...captures].sort(),
+		autoMemoImportedComponents: [...imported].sort(),
+		// The callee renders the children through an opaque hole, which may
+		// hold a context reader, so a cache hit must refresh context.
+		autoMemoMayReadContext: true,
+	};
+}
+
 function makeCompCall(
 	node,
 	ctx,
@@ -40122,6 +40154,17 @@ function makeCompCall(
 				}
 			}
 		}
+		let childReads = null;
+		if (
+			compiledChildren &&
+			memoCallee !== undefined &&
+			keyExpr == null &&
+			ctx.autoMemo &&
+			ctx.currentComponentLocals
+		) {
+			childReads = collectFreeIdentifiers(sourceChildren, []);
+			memoCallee = autoMemoChildrenCallee(memoCallee, node, childReads, ctx);
+		}
 		if (memoCallee !== undefined && keyExpr == null) {
 			const ordinaryMemoSafe =
 				ctx.currentAutoMemoCallsitesSafe !== false && memoCallee.autoMemoSafe === true;
@@ -40136,7 +40179,8 @@ function makeCompCall(
 			if (
 				ctx.autoMemo &&
 				ctx.currentComponentLocals &&
-				callSiteOk &&
+				!hasSpreadProp &&
+				(!hasChildrenProp || childReads !== null) &&
 				(ordinaryMemoSafe || stableHookful) &&
 				!containsRenderCall([node], ctx) &&
 				!containsAutoMemoUnsafeStructure([node], ctx) &&
@@ -40180,7 +40224,9 @@ function makeCompCall(
 					) {
 						depsSafe = false;
 					} else if (ctx.currentComponentLocals.has(name) || ctx.importedNames.has(name)) {
-						if (!callsiteDeps.coveredRoots.has(name)) deps.add(name);
+						// A prop's member path covers only what the props read. Children
+						// read the whole binding when the callee renders them.
+						if (!callsiteDeps.coveredRoots.has(name) || childReads?.has(name)) deps.add(name);
 					} else if (
 						ctx.componentInfo.has(name) ||
 						ctx.defaultMemoBindings.has(name) ||
@@ -40247,7 +40293,7 @@ function makeCompCall(
 						// hookful path does.
 						if (autoMemoContextAware || ctx.nativeReads) liteEligible = false;
 						else autoMemoLite = liteEligible;
-						singleRoot = memoCallee.singleRoot === true;
+						singleRoot = callSiteOk && memoCallee.singleRoot === true;
 					}
 				}
 			}
