@@ -373,4 +373,110 @@ describe('dev hydration source-LOC plumbing (P1)', () => {
 			expect(withNote('{ test: keep }', before)).toBe(false);
 		}
 	});
+
+	// A shorter run of statements can have work a longer one lacks: without the
+	// helper's declaration, the call reaches the helper's recursive body.
+	it('notes a call to a local recursive helper', () => {
+		const source = `'use strong';
+export function App(props: { n: number }) @{
+	const fib = (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2));
+	const answer = fib(props.n);
+	<p>{String(answer)}</p>
+}`;
+		expect(compile(source, 'App.tsrx', { dev: true }).code).toContain(
+			'The code at line 4 reads only `props.n`, and can move, with `fib`, to a `module worker` export that takes `(n)`',
+		);
+	});
+
+	// A run long enough to use up the site's search budget still notes a call
+	// to a local recursive helper that is a statement of its own.
+	it('notes a call to a local recursive helper after a long run of statements', () => {
+		const filler = Array.from(
+			{ length: 120 },
+			(_, index) => `\tconst v${index} = props.n * ${index};`,
+		);
+		const source = `'use strong';
+export function App(props: { n: number }) @{
+${filler.join('\n')}
+	const fib = (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2));
+	const answer = fib(props.n);
+	<p>{String(answer)}</p>
+}`;
+		expect(compile(source, 'App.tsrx', { dev: true }).code).toContain(
+			`The code at line ${filler.length + 4} reads only \`props.n\`, and can move, with \`fib\`, to a \`module worker\` export that takes \`(n)\``,
+		);
+	});
+
+	// A region of several statements after a long run has work only in windows
+	// that start after the helper's declaration and keep the `let` it writes.
+	// The search finds it without scanning every window, however long the run.
+	it('notes a four-statement region after a long run of statements', () => {
+		const filler = Array.from(
+			{ length: 300 },
+			(_, index) => `\t\t\tconst v${index} = (props.n * ${index + 1}) % 7;`,
+		);
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Fib(props: { n: number }) @{
+	const [value, setValue] = useState(0);
+	<button
+		onClick={() => {
+${filler.join('\n')}
+			function fib(k: number): number {
+				return k < 2 ? k : fib(k - 1) + fib(k - 2);
+			}
+			let answer = props.n;
+			answer *= 2;
+			answer += 1;
+			answer = fib(answer);
+			setValue(answer);
+		}}
+	>
+		{String(value)}
+	</button>
+}`;
+		const line = filler.length + 10;
+		expect(compile(source, 'Fib.tsrx', { dev: true }).code).toContain(
+			`The code at lines ${line}\u2013${line + 3} in the \`onClick\` handler reads only \`props.n\`, and can move, with \`fib\`, to a \`module worker\` export that takes \`(n)\``,
+		);
+	});
+
+	// Scanning every window of a long run of statements without work cost the
+	// cube of its length: a handler of 400 took 12 seconds to compile in
+	// development and 60 ms in production. The test compares the two on one
+	// machine, so a slow or loaded runner slows both. At 200 statements the
+	// development compile took 37 times as long when it scanned every window, and
+	// takes about twice as long with the search budget.
+	it('keeps the development compile of a long Strong handler near the production one', () => {
+		const names = Array.from({ length: 200 }, (_, index) => `v${index}`);
+		const source = `'use strong';
+import { useState } from 'octane';
+export function Big(props: { a: number; b: number }) @{
+	const [total, setTotal] = useState(0);
+	<button
+		onClick={() => {
+${names.map((name, index) => `\t\t\tconst ${name} = props.a * ${index} + props.b;`).join('\n')}
+			setTotal([${names.join(', ')}].length);
+		}}
+	>
+		{String(total)}
+	</button>
+}`;
+		const time = (dev: boolean) => {
+			const start = performance.now();
+			compile(source, 'Big.tsrx', { dev });
+			return performance.now() - start;
+		};
+		// Time the analysis, not the compiler's first-use setup.
+		compile(`'use strong';\nexport function Warm() @{\n\t<p />\n}`, 'Warm.tsrx', { dev: true });
+		time(false);
+		// The fastest of three interleaved rounds, so one stall cannot decide it.
+		let development = Infinity;
+		let production = Infinity;
+		for (let round = 0; round < 3; round++) {
+			production = Math.min(production, time(false));
+			development = Math.min(development, time(true));
+		}
+		expect(development / production).toBeLessThan(6);
+	}, 60_000);
 });

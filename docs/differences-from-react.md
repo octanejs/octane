@@ -533,6 +533,19 @@ can be observed, preserving the existing runtime path and allocation profile for
 ordinary two-item destructuring. Escaped or ambiguous tuples conservatively
 receive the complete three-item shape.
 
+## Experimental shared stores
+
+Octane's `createStore` from `octane/signals/client` supports readers in
+multiple roots. [React's experimental store proposal](https://github.com/react/react/pull/38728)
+limits a store to one root at a time. Each Octane root hydrates independently.
+A visible server snapshot can delay readers in its own root while readers
+in another root already show the latest value. Unmounting one root leaves
+subscribers in other roots connected.
+
+Octane enforces the Signals write guard. Calling `store.update` during a
+render or in a reducer throws `SignalWriteError`. Dispatch in an event or
+effect instead.
+
 ## Linked state updates without a render-time setter
 
 React sometimes keeps local state in sync with a changing prop by calling a
@@ -1602,7 +1615,17 @@ transition's components, or when the transition updates nothing. When `flushSync
 first and the falling edge takes a later task. A cue keeps transition priority and renders the
 transition's work with it when that work is not hook state, inside a Suspense
 boundary that is holding a suspended transition, when `flushSync` drains both, or
-when the cue starts during a render, a commit, or the transition's task. An urgent
+when the cue starts during a render, a commit, or the transition's task. If that
+combined render suspends into a hold, the cue renders again on its own, against
+the committed work. A `root.render` inside a transition is part of the transition,
+as React queues it in the transition's lane: `isPending` falls when the request
+commits and stays raised while its render is held. A later `root.render`
+supersedes a held one, as both share the root's queue. A transition request keeps
+the earlier transition pending with its own, and an urgent request ends it, so
+that transition's `isPending` falls after the urgent commit. A `root.render` made
+after `await` in an Action joins the pending Action like Octane's other post-`await`
+updates, so a held render keeps the screen and `isPending`; React renders it at
+default priority. An urgent
 update to a component whose transition is waiting renders it in the microtask
 flush. `flushSync` and `act()` drain both priorities.
 
@@ -2180,6 +2203,18 @@ function Search({ ref }) @{
 
 A ref may be a callback, a `{ current }` object, or an array of refs as shown
 above.
+
+In both compatibility and Strong modes, the compiler can keep an inline
+arrow or a local `const` arrow used only as a DOM ref attached across renders.
+When the node stays mounted and the values captured by the arrow stay the same,
+an unrelated update leaves its cleanup alone. A changed capture replaces the
+callback and runs the previous cleanup before attaching the new one.
+
+A ref can still reattach if it reads a nested or computed field such as
+`item.meta.id` or `item[key]`, or if later render code could change a captured
+field. To make the dependency explicit, read the value into a local before
+creating the callback. Use `useCallback(callback, null)` to request a fresh
+callback on every render.
 
 Octane also supports lazy initialization of a mutable ref with
 `useLazyRef(() => createValue())`. Plain `useRef(callback)` retains React-compatible

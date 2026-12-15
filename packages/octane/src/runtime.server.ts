@@ -1,5 +1,6 @@
 declare const process: { env: { NODE_ENV?: string } };
 
+import { getStoreData, type Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
 /**
@@ -845,6 +846,13 @@ let DEV_SSR_CUSTOM_HOST_DEPTH = 0;
 // including every production and discovery pass, so each witness site costs
 // one null check on a branch that already drops or reads the construct. The
 // environment check after it lets a production bundle drop the site entirely.
+// Cached per-pass dev check so Node SSR (where bundlers leave NODE_ENV live at
+// runtime) avoids repeated C++ `getenv()` lookups on hot paths. Defaults to
+// `true` outside a pass so direct helper calls still observe live NODE_ENV, and
+// every guarded site retains the inline production check so bundler DCE folds
+// dev branches away completely.
+let PASS_DEV = true;
+
 let SHELL_WITNESS: ShellWitnessSink | null = null;
 
 // Walk a frame to its dotted path ('' for the root). Memoized per frame.
@@ -859,25 +867,14 @@ function asyncFramePath(frame: Frame | null): string {
 	return (frame === null ? '' : framePath(frame)) + ASYNC_SCOPE;
 }
 
-// Scoped counters live in a flat [key, count, …] pair list until they outgrow
-// it: keys are the frame-relative scope suffix (short — see the call sites
-// below), so a short scan compares them directly while a Map would still pay a
-// hash per get/set. Frames seeing more distinct scopes than the limit promote
-// to a Map so a pathological fan-out still gets O(1) lookups.
-type ScopedCounts = (string | number)[] | Map<string, number>;
+// Scoped counters start as a bare string for the common single-occurrence case
+// (zero allocation on components with one @try/use/child scope), promote to a
+// flat [key, count, …] pair list for a handful of distinct scopes, and promote
+// to a Map when fan-out grows past the limit.
+type ScopedCounts = string | (string | number)[] | Map<string, number>;
 const SCOPED_COUNTS_ARRAY_LIMIT = 8;
 
-function nextScopedCount(frame: Frame, slot: 'occ' | 'scopedChildren', key: string): number {
-	let counts = frame[slot];
-	if (counts === null) {
-		frame[slot] = [key, 1];
-		return 0;
-	}
-	if (!Array.isArray(counts)) {
-		const next = counts.get(key) ?? 0;
-		counts.set(key, next + 1);
-		return next;
-	}
+function nextScopedArrayCount(counts: (string | number)[], key: string): number {
 	for (let i = 0; i < counts.length; i += 2) {
 		if (counts[i] === key) {
 			const next = counts[i + 1] as number;
@@ -885,42 +882,84 @@ function nextScopedCount(frame: Frame, slot: 'occ' | 'scopedChildren', key: stri
 			return next;
 		}
 	}
-	if (counts.length === SCOPED_COUNTS_ARRAY_LIMIT * 2) {
-		const promoted = new Map<string, number>();
-		for (let i = 0; i < counts.length; i += 2) {
-			promoted.set(counts[i] as string, counts[i + 1] as number);
-		}
-		promoted.set(key, 1);
-		frame[slot] = promoted;
-		return 0;
-	}
+	if (counts.length === SCOPED_COUNTS_ARRAY_LIMIT * 2) return -1;
 	counts.push(key, 1);
 	return 0;
 }
 
-// Every scope key reaching nextScopedCount under `frame` is frame.asyncScope or
-// a membrane extension of it (all ASYNC_SCOPE writes append to, or restore
-// toward, the active frame's scope). The suffix alone discriminates between
-// this frame's scopes, so counters key on it rather than re-scanning a shared
-// path prefix that grows with component depth. Development asserts the prefix
-// invariant: a violated scope would slice to a colliding key and silently merge
-// counters where the old full-path keys stayed unique.
+function promoteScopedCounts(counts: (string | number)[], key: string): Map<string, number> {
+	const promoted = new Map<string, number>();
+	for (let i = 0; i < counts.length; i += 2) {
+		promoted.set(counts[i] as string, counts[i + 1] as number);
+	}
+	promoted.set(key, 1);
+	return promoted;
+}
+
+// Every scope key reaching nextFrameOccurrence/nextChildSegment under `frame`
+// is frame.asyncScope or a membrane extension of it (all ASYNC_SCOPE writes
+// append to, or restore toward, the active frame's scope). The suffix alone
+// discriminates between this frame's scopes, so counters key on it rather than
+// re-scanning a shared path prefix that grows with component depth.
 function scopeSuffix(frame: Frame): string {
 	const scope = ASYNC_SCOPE;
-	if (process.env.NODE_ENV !== 'production' && !scope.startsWith(frame.asyncScope)) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && !scope.startsWith(frame.asyncScope)) {
 		throw new Error(formatServerError(65));
 	}
 	return scope.slice(frame.asyncScope.length);
 }
 
 function nextFrameOccurrence(frame: Frame, base: string): number {
-	const scopedBase = ASYNC_SCOPE === frame.asyncScope ? base : scopeSuffix(frame) + '\0' + base;
-	return nextScopedCount(frame, 'occ', scopedBase);
+	const key = ASYNC_SCOPE === frame.asyncScope ? base : scopeSuffix(frame) + '\0' + base;
+	const counts = frame.occ;
+	if (counts === null) {
+		frame.occ = key;
+		return 0;
+	}
+	if (typeof counts === 'string') {
+		if (counts === key) {
+			frame.occ = [key, 2];
+			return 1;
+		}
+		frame.occ = [counts, 1, key, 1];
+		return 0;
+	}
+	if (!Array.isArray(counts)) {
+		const next = counts.get(key) ?? 0;
+		counts.set(key, next + 1);
+		return next;
+	}
+	const next = nextScopedArrayCount(counts, key);
+	if (next >= 0) return next;
+	frame.occ = promoteScopedCounts(counts, key);
+	return 0;
 }
 
 function nextChildSegment(frame: Frame): number {
 	if (ASYNC_SCOPE === frame.asyncScope) return frame.nextChild++;
-	return nextScopedCount(frame, 'scopedChildren', scopeSuffix(frame));
+	const key = scopeSuffix(frame);
+	const counts = frame.scopedChildren;
+	if (counts === null) {
+		frame.scopedChildren = key;
+		return 0;
+	}
+	if (typeof counts === 'string') {
+		if (counts === key) {
+			frame.scopedChildren = [key, 2];
+			return 1;
+		}
+		frame.scopedChildren = [counts, 1, key, 1];
+		return 0;
+	}
+	if (!Array.isArray(counts)) {
+		const next = counts.get(key) ?? 0;
+		counts.set(key, next + 1);
+		return next;
+	}
+	const next = nextScopedArrayCount(counts, key);
+	if (next >= 0) return next;
+	frame.scopedChildren = promoteScopedCounts(counts, key);
+	return 0;
 }
 
 function ssrScope(parent: SSRScope | null): SSRScope {
@@ -1052,7 +1091,9 @@ export function ssrElement(
 	htmlIntegrationPoint?: boolean,
 	clientWork?: string,
 ): string {
-	if (process.env.NODE_ENV === 'production' || SSR_NESTING_WARNINGS === null) return render();
+	if (!PASS_DEV || SSR_NESTING_WARNINGS === null || process.env.NODE_ENV === 'production') {
+		return render();
+	}
 	if (clientWork !== undefined && SHELL_WITNESS !== null) {
 		for (const name of clientWork.split(' ')) {
 			reportShellWitness(
@@ -1174,7 +1215,7 @@ function witnessShellControls(tag: string, prop: (name: string) => unknown): voi
 /** Compiler ABI: validate one authored static or dynamic text child in DEV SSR. */
 export function ssrNestingText(value: unknown): string {
 	const text = ssrText(value);
-	if (process.env.NODE_ENV !== 'production' && text !== '') {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && text !== '') {
 		const parent = CURRENT_SSR_ELEMENT;
 		if (parent !== null && parent.namespace === 'html' && SSR_NESTING_WARNINGS !== null) {
 			const message = invalidHtmlTextNesting(text, parent.tag, parent.location);
@@ -1422,7 +1463,7 @@ function copyElementConfig(config: any): any {
 }
 
 function finalizeElementDescriptor(descriptor: ElementDescriptor): ElementDescriptor {
-	if (process.env.NODE_ENV !== 'production') {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') {
 		Object.freeze(descriptor.props);
 		Object.freeze(descriptor);
 	}
@@ -1518,7 +1559,7 @@ function scopedValueDescriptor(resolve: () => ElementDescriptor): ElementDescrip
 		'__octaneInvocationSite',
 		SCOPED_VALUE_PROPERTIES['__octaneInvocationSite'],
 	);
-	if (process.env.NODE_ENV !== 'production') Object.freeze(descriptor);
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') Object.freeze(descriptor);
 	return descriptor;
 }
 
@@ -1634,7 +1675,7 @@ export function createElementFromConfig(
 	let kids = hasPositional ? (children.length === 1 ? children[0] : children) : src?.children;
 	if (children !== undefined && children.length > 1) {
 		POSITIONAL_CHILDREN.add(children);
-		if (process.env.NODE_ENV !== 'production') Object.freeze(children);
+		if (PASS_DEV && process.env.NODE_ENV !== 'production') Object.freeze(children);
 	}
 	// Lift `key` OUT of props (React semantics — key is never a real prop), and mirror
 	// positional children into `props.children` for the same React element shape as the
@@ -3159,15 +3200,15 @@ function asyncIdentityKey(value: unknown, objectIs: boolean, positionFallback?: 
 				const ids = RESOLVED.asyncIdentities;
 				let id = ids.get(value);
 				if (id === undefined) {
-					id = RESOLVED.nextAsyncIdentity++;
+					id = 't' + (RESOLVED.nextAsyncIdentity++).toString(36);
 					ids.set(value, id);
 				}
-				return 't' + id.toString(36);
+				return id;
 			}
 			return 's' + encodeAsyncIdentityString(value);
 		}
 		case 'number':
-			return 'n' + (objectIs && Object.is(value, -0) ? '-0' : String(value));
+			return value === 0 && objectIs && 1 / value === -Infinity ? 'n-0' : 'n' + value;
 		case 'bigint':
 			return 'i' + String(value);
 		case 'boolean':
@@ -3186,12 +3227,12 @@ function asyncIdentityKey(value: unknown, objectIs: boolean, positionFallback?: 
 					positionFallback === undefined
 						? undefined
 						: RESOLVED!.asyncPositionIdentities.get(positionFallback);
-				if (id === undefined) id = RESOLVED!.nextAsyncIdentity++;
+				if (id === undefined) id = 'o' + (RESOLVED!.nextAsyncIdentity++).toString(36);
 				ids.set(value, id);
 			}
 			if (positionFallback !== undefined)
 				RESOLVED!.asyncPositionIdentities.set(positionFallback, id);
-			return 'o' + id.toString(36);
+			return id;
 		}
 	}
 }
@@ -3511,14 +3552,15 @@ export function ssrAttr(
 	tag?: string,
 	namespace: AttributeNamespace = 'html',
 ): string {
-	// Hoisted env check: each `dev` use would otherwise be a fresh
-	// `process.env` lookup. Must stay the first statement — bundlers only
-	// fold the check into its uses (keeping prod bundles free of dev
-	// warnings) while it syntactically precedes other statements.
-	const dev = process.env.NODE_ENV !== 'production';
 	namespace = resolveAttributeNamespace(namespace);
 	const isCustomTag = namespace === 'html' && tag !== undefined && tag.indexOf('-') !== -1;
-	if (dev && !isCustomTag && tag !== undefined && DEV_SSR_CUSTOM_HOST_DEPTH === 0) {
+	if (
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		!isCustomTag &&
+		tag !== undefined &&
+		DEV_SSR_CUSTOM_HOST_DEPTH === 0
+	) {
 		const warning = isAriaAttributeName(name)
 			? ariaAttributeWarning(name, tag)
 			: hostPropertyWarning(
@@ -3544,7 +3586,12 @@ export function ssrAttr(
 		}
 		const alias = ATTRIBUTE_ALIASES.get(name);
 		if (alias !== undefined) name = alias;
-		else if (dev && (tag === 'button' || tag === 'input') && name === 'formAction') {
+		else if (
+			PASS_DEV &&
+			process.env.NODE_ENV !== 'production' &&
+			(tag === 'button' || tag === 'input') &&
+			name === 'formAction'
+		) {
 			name = 'formaction';
 		}
 	}
@@ -3597,11 +3644,11 @@ export function ssrAttr(
 			((tag === 'form' && name === 'action') ||
 				((tag === 'button' || tag === 'input') && name === 'formaction'))
 		) {
-			if (SHELL_WITNESS !== null && dev)
+			if (SHELL_WITNESS !== null && PASS_DEV && process.env.NODE_ENV !== 'production')
 				witnessShellHost('event', name === 'action' ? name : 'formAction', tag);
 			return '';
 		}
-		if (dev && !isCustomTag && tag !== undefined) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 			if (
 				t === 'function' &&
 				name.length > 2 &&
@@ -3638,7 +3685,7 @@ export function ssrAttr(
 		// the canonical `attr=""` presence form, falsy drops — mirroring the
 		// client's coerceAttrValue byte-for-byte (hydration parity).
 		if (BOOLEAN_ATTR_PROPS.has(lower)) {
-			if (dev && tag !== undefined) {
+			if (PASS_DEV && process.env.NODE_ENV !== 'production' && tag !== undefined) {
 				const warning = booleanAttributeStringWarning(name, v);
 				if (warning !== null) devWarnSsrAttributeOnce(name, warning);
 			}
@@ -3659,7 +3706,7 @@ export function ssrAttr(
 		// Booleans on non-boolean attributes never serialize (client parity:
 		// `title={true}` removes).
 		if (t === 'boolean') {
-			if (dev && tag !== undefined) {
+			if (PASS_DEV && process.env.NODE_ENV !== 'production' && tag !== undefined) {
 				devWarnSsrAttributeOnce(
 					name,
 					`Received \`${v}\` for a non-boolean attribute \`${name}\`. ` +
@@ -3679,7 +3726,8 @@ export function ssrAttr(
 	// A plain object has no useful attribute representation. Objects with an
 	// intentional toString retain their normal coercion and stay silent.
 	if (
-		dev &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
 		!isCustomTag &&
 		tag !== undefined &&
 		t === 'object' &&
@@ -3691,14 +3739,21 @@ export function ssrAttr(
 				'"[object Object]". Pass a string (or a value with a meaningful toString) instead.',
 		);
 	}
-	if (dev && !isCustomTag && tag !== undefined && t === 'number' && Number.isNaN(v)) {
+	if (
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		!isCustomTag &&
+		tag !== undefined &&
+		t === 'number' &&
+		Number.isNaN(v)
+	) {
 		devWarnSsrAttributeOnce(
 			name,
 			`Received NaN for the \`${name}\` attribute. If this is expected, cast the value to a string.`,
 		);
 	}
 	let s: string;
-	if (dev && !isCustomTag && tag !== undefined) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 		try {
 			s = v === true ? '' : String(v);
 		} catch (error) {
@@ -3720,7 +3775,7 @@ export function ssrAttr(
 			(name === 'href' && tag !== undefined && tag !== 'a' && tag !== 'area') ||
 			(name === 'data' && tag === 'object'))
 	) {
-		if (dev && !isCustomTag && tag !== undefined) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && !isCustomTag && tag !== undefined) {
 			devWarnSsrAttributeOnce('empty:' + name, emptyResourceUrlWarning(name));
 		}
 		return '';
@@ -3730,7 +3785,6 @@ export function ssrAttr(
 }
 
 function styleObjectToCss(obj: Record<string, unknown>): string {
-	const dev = process.env.NODE_ENV !== 'production';
 	let out = '';
 	for (const k in obj) {
 		const val = obj[k];
@@ -3739,7 +3793,7 @@ function styleObjectToCss(obj: Record<string, unknown>): string {
 		if (val == null || typeof val === 'boolean') continue;
 		// React parity: numeric values get `px` (except 0 / unitless / custom props).
 		let serialized: string;
-		if (dev && SSR_NESTING_WARNINGS !== null) {
+		if (PASS_DEV && process.env.NODE_ENV !== 'production' && SSR_NESTING_WARNINGS !== null) {
 			devWarnStyleProperty(k, val, true);
 			try {
 				serialized = cssStyleValue(k, val);
@@ -3856,7 +3910,6 @@ export function ssrAttrs(
 	skipFormControls = false,
 	readStyle?: (value: unknown) => unknown,
 ): string {
-	const dev = process.env.NODE_ENV !== 'production';
 	namespace = resolveAttributeNamespace(namespace);
 	interface PropWriter {
 		name: string;
@@ -3905,7 +3958,7 @@ export function ssrAttrs(
 		}
 	}
 
-	if (!dev && classMerges === null) {
+	if ((!PASS_DEV || process.env.NODE_ENV === 'production') && classMerges === null) {
 		let canonical = true;
 		for (const name of props.keys()) {
 			if (
@@ -3943,7 +3996,12 @@ export function ssrAttrs(
 	let needsWinningOrderSort = false;
 	// Spread writers reach the server only here; direct handler and ref props
 	// were erased by the compiler (see ssrElement).
-	if (SHELL_WITNESS !== null && dev && tag !== undefined) {
+	if (
+		SHELL_WITNESS !== null &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
+		tag !== undefined
+	) {
 		for (const { name, value } of props.values()) {
 			if (name === 'ref' ? value != null : isEventPropName(name) && typeof value === 'function')
 				witnessShellHost(name === 'ref' ? 'ref' : 'event', name, tag);
@@ -3980,7 +4038,12 @@ export function ssrAttrs(
 			// an earlier normalized identity without moving its Map entry.
 			needsWinningOrderSort = true;
 		}
-		writer.name = dev && (rawName === 'tabIndex' || rawName === 'htmlFor') ? rawName : name;
+		writer.name =
+			PASS_DEV &&
+			process.env.NODE_ENV !== 'production' &&
+			(rawName === 'tabIndex' || rawName === 'htmlFor')
+				? rawName
+				: name;
 		resolved.set(identity, writer);
 	}
 	if (classMerges !== null) {
@@ -4003,9 +4066,12 @@ export function ssrAttrs(
 	const style = resolved.get('style');
 	if (readStyle !== undefined && style !== undefined) style.value = readStyle(style.value);
 	let out = '';
-	const ordered = dev || needsWinningOrderSort ? [...resolved.values()] : resolved.values();
+	const ordered =
+		(PASS_DEV && process.env.NODE_ENV !== 'production') || needsWinningOrderSort
+			? [...resolved.values()]
+			: resolved.values();
 	if (needsWinningOrderSort) (ordered as PropWriter[]).sort((a, b) => a.firstOrder - b.firstOrder);
-	if (dev) {
+	if (PASS_DEV && process.env.NODE_ENV !== 'production') {
 		devValidateSsrAriaProps(
 			(ordered as PropWriter[]).map(({ name }) => name),
 			tag,
@@ -4025,7 +4091,8 @@ export function ssrAttrs(
 		}
 	}
 	if (
-		dev &&
+		PASS_DEV &&
+		process.env.NODE_ENV !== 'production' &&
 		(ordered as PropWriter[]).some(({ name, value }) => name === 'is' && typeof value === 'string')
 	) {
 		DEV_SSR_CUSTOM_HOST_DEPTH++;
@@ -4967,14 +5034,14 @@ function snapshotVtStack(): Array<{ candidate: VtSsrCandidate; consumed: boolean
 		: VT_SSR_STACK.map((candidate) => ({ candidate, consumed: candidate.consumed }));
 }
 function snapshotScopedCounts(counts: ScopedCounts | null | undefined): ScopedCounts | null {
-	if (counts == null) return null;
+	if (counts == null || typeof counts === 'string') return counts ?? null;
 	if (Array.isArray(counts)) {
 		return counts.length === 0 ? EMPTY_SNAPSHOT_LIST : counts.slice();
 	}
 	return snapshotMap(counts);
 }
 function restoreScopedCounts(snapshot: ScopedCounts | null): ScopedCounts | null {
-	if (snapshot === null) return null;
+	if (snapshot === null || typeof snapshot === 'string') return snapshot;
 	// Copy, never alias: the live list mutates in place, and a snapshot must
 	// restore identically on every retry that rewinds to it.
 	return Array.isArray(snapshot) ? snapshot.slice() : new Map(snapshot);
@@ -6916,7 +6983,7 @@ function normalizeThrownServerThenable(error: unknown): unknown {
 const HYDRATION_SITE_EVENT = Symbol('octane.ssr.hydration-site');
 
 interface HydrationSiteEvent {
-	[HYDRATION_SITE_EVENT]: string;
+	[HYDRATION_SITE_EVENT]: string | number;
 	value: unknown;
 }
 
@@ -6964,16 +7031,16 @@ function hasExternalHydrationOwner(thenable: PromiseLike<unknown>): boolean {
 // promise protocol is type-level-only (the React 19 tag gate) and poisoned —
 // mirrors the client runtime's `use()` (see NotAnElementDescriptor there).
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T;
 export function use<T>(
-	usable: Context<T> | (PromiseLike<T> & { $$kind?: never }),
+	usable: Context<T> | Store<T, never> | (PromiseLike<T> & { $$kind?: never }),
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T {
-	if (process.env.NODE_ENV !== 'production' && devMemoComputeDepth !== 0) {
+	if (devMemoComputeDepth !== 0 && PASS_DEV && process.env.NODE_ENV !== 'production') {
 		console.error(
 			'Do not call use() inside a useMemo() factory. Cached factories can skip context or promise reads; call use() before useMemo() and memoize the returned value instead.',
 		);
@@ -6987,6 +7054,21 @@ export function use<T>(
 	if (externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
 	if (usable == null || typeof (usable as any).then !== 'function') {
 		if (!externalOwner) recordSkippedHydrationSite(SERIAL, directSite);
+		const store = getStoreData<T>(usable);
+		if (store) {
+			// A client boundary can suspend before reaching this read. Record
+			// which snapshots its visible HTML depends on, without sending values.
+			if (MARKERS && SERIAL !== null && RESOLVED !== null) {
+				const ids = (RESOLVED.storeIds ??= new Map());
+				let id = ids.get(store);
+				if (id === undefined) {
+					id = ids.size + 1;
+					ids.set(store, id);
+				}
+				SERIAL.push({ [HYDRATION_SITE_EVENT]: id });
+			}
+			return store.initial;
+		}
 		// Cold path: a FOREIGN host context inside a hosted server pass reads
 		// through the installed host hook (§6.4); anything else diagnoses.
 		return readHostedForeignContext(usable, 'use');
@@ -8866,10 +8948,28 @@ export function getSsrSuspenseTimeout(): number {
 	return SUSPENSE_TIMEOUT_MS;
 }
 
-function serializeSuspenseSeedJson(values: unknown[]): string {
+const SUSPENSE_SEED_UNDEFINED_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 'u';
+const SUSPENSE_SEED_ESCAPED_STRING_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 's';
+const SUSPENSE_SEED_ENCODED_WIRE = SUSPENSE_SEED_WIRE_PREFIX + 'c';
+
+function suspenseSeedReplacer(_key: string, value: unknown): unknown {
+	if (value === undefined) return SUSPENSE_SEED_UNDEFINED_WIRE;
+	if (typeof value === 'string') {
+		return value.charCodeAt(0) === 0 && value.startsWith(SUSPENSE_SEED_WIRE_PREFIX)
+			? SUSPENSE_SEED_ESCAPED_STRING_WIRE + value
+			: value;
+	}
+	if (value !== null && typeof value === 'object' && value instanceof EncodedSeed) {
+		return SUSPENSE_SEED_ENCODED_WIRE + value.text;
+	}
+	return value;
+}
+
+function serializeSuspenseSeedJson(values: unknown[], boundary = false): string {
 	let wireValues: unknown[] | null = null;
 	let sites: Array<[string, number]> | null = null;
 	let hasSeededSite = false;
+	let stores: number[] | undefined;
 	for (let i = 0; i < values.length; i++) {
 		let value = values[i];
 		if (
@@ -8878,15 +8978,22 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 			hasOwnProp.call(value, HYDRATION_SITE_EVENT)
 		) {
 			wireValues ??= values.slice(0, i);
-			sites ??= [];
 			const event = value as HydrationSiteEvent;
+			const site = event[HYDRATION_SITE_EVENT];
+			if (typeof site === 'number') {
+				// Positive ids match this arm's reads in order. Negative ids
+				// belong to nested arms whose HTML can be waiting behind it.
+				if (site > 0 || boundary) (stores ??= []).push(site);
+				continue;
+			}
+			sites ??= [];
 			value = event.value;
 			if (value === HYDRATION_SITE_EVENT) {
-				sites.push([event[HYDRATION_SITE_EVENT], -1]);
+				sites.push([site, -1]);
 				continue;
 			}
 			hasSeededSite = true;
-			sites.push([event[HYDRATION_SITE_EVENT], wireValues.length]);
+			sites.push([site, wireValues.length]);
 		}
 		if (wireValues !== null) wireValues.push(value);
 	}
@@ -8896,20 +9003,19 @@ function serializeSuspenseSeedJson(values: unknown[]): string {
 	// fulfilled user values cannot collide with the protocol. Unseeded site
 	// outcomes matter only when a seeded site exists in the same scope;
 	// otherwise the client can safely execute every request factory.
-	const payload = !hasSeededSite
-		? actualValues
-		: { [REJECTION_SENTINEL_KEY]: { version: 2, values: actualValues, sites: sites! } };
-	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
-	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
-	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
-	return JSON.stringify(payload, (_key, value) => {
-		if (value === undefined) return undefinedWire;
-		if (value instanceof EncodedSeed) return encodedWire + value.text;
-		if (typeof value === 'string' && value.startsWith(SUSPENSE_SEED_WIRE_PREFIX)) {
-			return escapedStringWire + value;
-		}
-		return value;
-	}).replace(/</g, '\\u003c');
+	const payload =
+		!hasSeededSite && !stores
+			? actualValues
+			: {
+					[REJECTION_SENTINEL_KEY]: {
+						version: 2,
+						values: actualValues,
+						sites: sites ?? [],
+						...(stores && { stores }),
+					},
+				};
+	const json = JSON.stringify(payload, suspenseSeedReplacer);
+	return json.indexOf('<') === -1 ? json : json.replace(/</g, '\\u003c');
 }
 
 // The comment that opens every hydratable root's output names the range
@@ -8933,7 +9039,7 @@ function serializeSuspenseSeeds(
 	// `use(thenable)` that resolved to `undefined` round-trips to `undefined` on
 	// the client — not `null`. Prefix-leading user strings are escaped first, so
 	// neither sentinel-shaped objects nor user strings can collide with it.
-	const json = serializeSuspenseSeedJson(values);
+	const json = serializeSuspenseSeedJson(values, attr === SUSPENSE_RESOLVED_SEED_ATTR);
 	if (json === '[]') return '';
 	return '<script type="application/json" ' + attr + nonceAttr + '>' + json + '</script>';
 }
@@ -8983,6 +9089,8 @@ type SuspenseOutcome = SuspenseResult & {
 //              can't know the unwraps' string keys, but puMemo makes instance
 //              identity stable across passes);
 type ResolvedMap = Map<string, SuspenseOutcome> & {
+	/** Request-local store identities, shared across the shell and its boundaries. */
+	storeIds?: Map<object, number>;
 	/** Pending streaming subscriptions shared across this request's settle waves. */
 	streamSettlements?: StreamSettlements | undefined;
 	/** Recoverable buffered-boundary errors are reported once across async retries. */
@@ -9001,9 +9109,9 @@ type ResolvedMap = Map<string, SuspenseOutcome> & {
 	signalIdentityKeys?: Map<string, ServerOpaqueSignalKeys>;
 	hasSignalControls?: boolean;
 	/** Render-local stable ids for non-primitive and long string control/list keys. */
-	asyncIdentities: Map<unknown, number>;
+	asyncIdentities: Map<unknown, string>;
 	/** Cross-pass fallback ids for transient object keys at one lexical position. */
-	asyncPositionIdentities: Map<string, number>;
+	asyncPositionIdentities: Map<string, string>;
 	nextAsyncIdentity: number;
 	/** Lazily allocated DEV SSR invalid-nesting warnings reported by this render. */
 	nestingWarnings?: Set<string>;
@@ -9228,6 +9336,7 @@ interface Ambient {
 	asyncScope: string;
 	ssrElement: SsrElementContext | null;
 	nestingWarnings: Set<string> | null | undefined;
+	passDev: boolean;
 	shellWitness: ShellWitnessSink | null;
 	vtTrySeq: number;
 	vtHasCandidates: boolean;
@@ -9268,6 +9377,7 @@ function saveAmbient(): Ambient {
 		asyncScope: ASYNC_SCOPE,
 		ssrElement: CURRENT_SSR_ELEMENT,
 		nestingWarnings: SSR_NESTING_WARNINGS,
+		passDev: PASS_DEV,
 		shellWitness: SHELL_WITNESS,
 		vtTrySeq: VT_SSR_TRY_SEQ,
 		vtHasCandidates: VT_SSR_HAS_CANDIDATES,
@@ -9328,6 +9438,7 @@ function restoreAmbient(a: Ambient): void {
 	ASYNC_SCOPE = a.asyncScope;
 	CURRENT_SSR_ELEMENT = a.ssrElement;
 	SSR_NESTING_WARNINGS = a.nestingWarnings;
+	PASS_DEV = a.passDev;
 	SHELL_WITNESS = a.shellWitness;
 	VT_SSR_TRY_SEQ = a.vtTrySeq;
 	VT_SSR_HAS_CANDIDATES = a.vtHasCandidates;
@@ -9399,10 +9510,11 @@ function runFullFramedPass(
 	RESOLVED = resolved;
 	CURRENT_SSR_ELEMENT = null;
 	SSR_NESTING_WARNINGS = resolved.nestingWarnings;
+	PASS_DEV = process.env.NODE_ENV !== 'production';
 	// A render that did not ask pays one property read; production never asks.
 	const shellWitness = resolved.resourceOptions?.shellWitness;
 	SHELL_WITNESS =
-		shellWitness === undefined || process.env.NODE_ENV === 'production'
+		shellWitness === undefined || !PASS_DEV || process.env.NODE_ENV === 'production'
 			? null
 			: (resolved.shellWitness ??= { report: shellWitness, seen: new Set(), islands: 0 });
 	const root = ssrScope(null);
@@ -9563,6 +9675,7 @@ function runDiscoveryRound(
 	RESOLVED = resolved;
 	CURRENT_SSR_ELEMENT = null;
 	SSR_NESTING_WARNINGS = null;
+	PASS_DEV = process.env.NODE_ENV !== 'production';
 	SHELL_WITNESS = null;
 	FRAME = null;
 	CURRENT_COMP = null;
@@ -9802,16 +9915,11 @@ function waveLanded(suspended: SuspendedList, settlements: StreamSettlements): b
 	return false;
 }
 
-async function recordStreamSettlement(
+function finishStreamSettlement(
 	settlements: StreamSettlements,
 	recorder: StreamSettlementRecorder,
-): Promise<void> {
-	let outcome: SuspenseOutcome;
-	try {
-		outcome = { value: await recorder.promise, thenable: recorder.promise };
-	} catch (reason) {
-		outcome = { reason, thenable: recorder.promise };
-	}
+	outcome: SuspenseOutcome,
+): void {
 	const resolved = settlements.resolved;
 	if (resolved === null) return;
 	if (!resolved.has(recorder.key)) resolved.set(recorder.key, outcome);
@@ -9832,6 +9940,20 @@ async function recordStreamSettlement(
 	// Only a member of the current suspended list may end its wait. A vanished
 	// branch's late result can warm replay state without starting another pass.
 	if (recorder.wave === settlements.wave) settlements.wake?.();
+}
+
+function attachStreamSettlement(
+	settlements: StreamSettlements,
+	recorder: StreamSettlementRecorder,
+): void {
+	// Promise.resolve() returns native Promises directly and wraps custom
+	// thenables so even synchronous thenables resume after this loop installs
+	// the wave wake-up.
+	Promise.resolve(recorder.promise).then(
+		(value) => finishStreamSettlement(settlements, recorder, { value, thenable: recorder.promise }),
+		(reason) =>
+			finishStreamSettlement(settlements, recorder, { reason, thenable: recorder.promise }),
+	);
 }
 
 // The STREAMING settle: await only until the FIRST unresolved thenable
@@ -9892,7 +10014,7 @@ async function settleFirstOfWave(
 			// Attach once per thenable, preserving a first-writer outcome for each
 			// occurrence key. Even non-native thenables resume after this loop has
 			// installed the wake-up. A shared producer never merges its use sites.
-			void recordStreamSettlement(settlements, recorder);
+			attachStreamSettlement(settlements, recorder);
 		} else {
 			if (key !== recorder.key) (recorder.keys ??= new Set()).add(key);
 			if (key.startsWith('|pu#')) recorder.batch = true;
@@ -10697,6 +10819,8 @@ interface StreamBoundary {
 	html: string;
 	/** Whether the accepted segment requires quote-aware candidate stripping. */
 	rawHtml: boolean;
+	/** Whether ViewTransition candidates were active when this segment finalized. */
+	vtCandidates: boolean;
 	/** This boundary's `use()` seed slice from the resolving pass. */
 	seeds: unknown[];
 	/** Ready native values captured with this exact accepted segment. */
@@ -10717,6 +10841,8 @@ interface StreamState {
 	boundaryChildren: Map<string, Set<string>>;
 	/** Gates guard capture work; stale true values only cost one scan. */
 	hasUncapturedCatchGuards: boolean;
+	/** Gates errored-boundary scans when no boundary has errored in this stream. */
+	hasErroredBoundaries: boolean;
 	nextId: number;
 	token: string;
 	/** Boundary positions reached by the active full-tree pass, when tracked. */
@@ -10778,6 +10904,7 @@ function rewindStreamBoundaryReplay(stream: StreamState, checkpoint: number): vo
 			boundary.abandoned = value.abandoned;
 			if (value.state === 'guard' && !value.catchGuardCaptured)
 				stream.hasUncapturedCatchGuards = true;
+			if (value.state === 'errored') stream.hasErroredBoundaries = true;
 			if (!stream.boundaries.has(saved.key)) restoredDeletion = true;
 			stream.boundaries.set(saved.key, boundary);
 		}
@@ -10986,6 +11113,190 @@ const SSR_RECOVER_ERRORS = false;
  * a presentation-binding view). A registered streaming boundary keeps returning
  * its pending form while the completed content or catch arm ships via its segment.
  */
+function renderSsrTryFallback(
+	stream: StreamState | null,
+	key: string,
+	armScope: string,
+	scope: SSRScope,
+	pendFn: ((arg: unknown, scope: SSRScope) => string) | null,
+	bindingMarker: string | undefined,
+	commitNative: boolean,
+): string {
+	const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
+	const previousNativeReads = NATIVE_SERVER_READS;
+	if (nativeCapture < 0) NATIVE_SERVER_READS = null;
+	let completed = false;
+	const prevScope = ASYNC_SCOPE;
+	ASYNC_SCOPE = armScope + 'pending';
+	FALLBACK_HOIST_DEPTH++;
+	if (stream !== null) stream.activeOwnerKeys.push(key);
+	try {
+		const fallback =
+			pendFn !== null
+				? vtSsrClaimArm(ssrTryBody(pendFn(undefined, scope), bindingMarker), 'exit')
+				: '';
+		completed = true;
+		return fallback;
+	} finally {
+		if (stream !== null) stream.activeOwnerKeys.pop();
+		FALLBACK_HOIST_DEPTH--;
+		ASYNC_SCOPE = prevScope;
+		// A stream placeholder is always replaced or mounted fresh by the
+		// client. Its reads never seed the root or the later content segment.
+		finishNativeSeedCapture(nativeCapture, previousNativeReads, completed && commitNative);
+	}
+}
+
+function renderSsrTryPendingForm(
+	stream: StreamState | null,
+	key: string,
+	armScope: string,
+	scope: SSRScope,
+	entry: StreamBoundary | undefined,
+	pendFn: ((arg: unknown, scope: SSRScope) => string) | null,
+	bindingMarker: string | undefined,
+	nativeFresh: boolean,
+	freshReason: string,
+	serialStart: number,
+	boundaryIds: boolean,
+	outerIdCounter: number,
+): string {
+	// In post-shell waves at shell level, pass.body is discarded; skip rendering
+	// placeholders for already-completed boundaries and for still-pending/errored
+	// boundaries that have no nested streaming descendants in their fallback.
+	if (
+		stream !== null &&
+		stream.discardBody &&
+		stream.activeTryKeys.length === 0 &&
+		entry !== undefined &&
+		(entry.state === 'done' ||
+			((entry.state === 'pending' || entry.state === 'errored') &&
+				!stream.boundaryChildren.has(key)))
+	) {
+		return '';
+	}
+	let fallback: string;
+	if (entry !== undefined && entry.state === 'done') {
+		// Once content completes, the fallback is permanently unobservable, but
+		// its HTML still supplies the balanced placeholder shape for this pass.
+		// Snapshot every pass-local output/work queue it can touch and rewind in
+		// `finally`: a nested @try may catch its own suspension and return normally,
+		// so cleanup cannot live only in the outer-suspension catch path.
+		const suspendedStart = SUSPENDED?.length ?? 0;
+		const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
+		const previousNativeReads = NATIVE_SERVER_READS;
+		if (nativeCapture < 0) NATIVE_SERVER_READS = null;
+		const deferredStart = DEFERRED?.length ?? 0;
+		const fallbackSerialStart = SERIAL?.length ?? 0;
+		const css = CSS;
+		const cssSnapshot = snapshotStyles(css);
+		const head = HEAD;
+		const headCollections = snapshotHeadCollections(head);
+		const headHtml = head?.html;
+		const headCharset = head?.charset;
+		const headViewport = head?.viewport;
+		const headHints = headCollections?.hints ?? null;
+		const headSheets = headCollections?.sheets ?? null;
+		const headHintHtml = headCollections?.hintHtml ?? null;
+		const headXfer = headCollections?.preloadXfer ?? null;
+		const vtTrySeq = VT_SSR_TRY_SEQ;
+		const vtHasCandidates = VT_SSR_HAS_CANDIDATES;
+		const vtStack = snapshotVtStack();
+		const previousStream = STREAM;
+		STREAM = null;
+		try {
+			fallback = renderSsrTryFallback(null, key, armScope, scope, pendFn, bindingMarker, false);
+		} catch (error) {
+			// A direct suspension has no nested pending arm whose HTML can be kept.
+			// The outer template remains balanced with an empty fallback range.
+			// Inline resource reads can throw before a component normalizes them;
+			// the finally below discards their registration along with use() work.
+			error = normalizeThrownServerThenable(error);
+			if (!ssrIsSuspense(error)) throw error;
+			fallback = '';
+		} finally {
+			STREAM = previousStream;
+			finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
+			if (SUSPENDED !== null) SUSPENDED.length = suspendedStart;
+			if (DEFERRED !== null) DEFERRED.length = deferredStart;
+			rewindSerial(fallbackSerialStart);
+			if (css !== null && cssSnapshot !== null) {
+				css.replay = null;
+				css.clear();
+				for (const [hash, sheet] of cssSnapshot) css.set(hash, sheet);
+			}
+			if (head !== null && headHints !== null) {
+				head.replay = null;
+				head.html = headHtml!;
+				head.charset = headCharset!;
+				head.viewport = headViewport!;
+				head.hints.clear();
+				for (const hint of headHints) head.hints.add(hint);
+				if (headSheets === null) head.sheets = null;
+				else {
+					const sheets = (head.sheets ??= new Map());
+					sheets.clear();
+					for (const [href, sheetEntry] of headSheets) sheets.set(href, sheetEntry);
+				}
+				if (headHintHtml === null) head.hintHtml = null;
+				else {
+					const hintHtml = (head.hintHtml ??= new Map());
+					hintHtml.clear();
+					for (const [k, v] of headHintHtml) hintHtml.set(k, v);
+				}
+				if (headXfer === null) head.preloadXfer = null;
+				else {
+					const xfer = (head.preloadXfer ??= new Map());
+					xfer.clear();
+					for (const [k, v] of headXfer) xfer.set(k, v);
+				}
+			}
+			VT_SSR_TRY_SEQ = vtTrySeq;
+			VT_SSR_HAS_CANDIDATES = vtHasCandidates;
+			// The fallback HTML still supplies the transport placeholder, so its
+			// raw-HTML requirement survives even though its side effects do not.
+			VT_SSR_STACK.length = 0;
+			for (const snapshot of vtStack) {
+				snapshot.candidate.consumed = snapshot.consumed;
+				VT_SSR_STACK.push(snapshot.candidate);
+			}
+		}
+	} else {
+		fallback = renderSsrTryFallback(
+			stream,
+			key,
+			armScope,
+			scope,
+			pendFn,
+			bindingMarker,
+			entry === undefined && !nativeFresh,
+		);
+	}
+	if (entry !== undefined) {
+		return ssrTryArm(
+			'<template ' + STREAM_BOUNDARY_ATTR + '="' + entry.id + '"></template>' + fallback,
+			BOUNDARY_STREAMED + entry.id,
+			1,
+			bindingMarker,
+		);
+	}
+	if (pendFn === null) fallback = '';
+	if (!MARKERS || !nativeFresh) return ssrTryArm(fallback, HYDRATION_START, 1, bindingMarker);
+	// This body cannot be replayed from ready values alone. Remove its
+	// positional seeds too; the fresh client body must not shift a sibling's
+	// use() cursor. Its original useId range remains reserved by the marker.
+	rewindSerial(serialStart);
+	const idCount = Math.max(0, ID_COUNTER - (boundaryIds ? 0 : outerIdCounter));
+	return bindingMarker === undefined
+		? ssrTryArm(fallback, BOUNDARY_CLIENT + freshReason + idCount, 1, bindingMarker)
+		: ssrTryArm(
+				'<!--' + NATIVE_SIGNAL_FRESH_COMMENT + idCount + '-->' + fallback,
+				HYDRATION_START,
+				1,
+				bindingMarker,
+			);
+}
+
 export function ssrTry(
 	scope: SSRScope,
 	siteKey: string,
@@ -11030,6 +11341,7 @@ export function ssrTry(
 	const serialStart = SERIAL?.length ?? 0;
 	let ancestorKeys: string[] = EMPTY_SNAPSHOT_LIST;
 	let ownerKeys: string[] = EMPTY_SNAPSHOT_LIST;
+	let entryRecorded = false;
 	if (stream !== null) {
 		stream.activePassBoundaryKeys?.add(key);
 		entry = stream.boundaries.get(key);
@@ -11046,52 +11358,21 @@ export function ssrTry(
 		ancestorKeys = snapshotList(stream.activeTryKeys);
 		ownerKeys = snapshotList(stream.activeOwnerKeys);
 		if (entry !== undefined) {
-			recordStreamBoundaryMutation(stream, key);
 			if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-			entry.namespace = namespace;
-		}
-		if (entry !== undefined && entry.state === 'pending') {
-			entry.ancestors = ancestorKeys;
-			entry.owners = ownerKeys;
+			const pendingMetadataChanged =
+				entry.state === 'pending' &&
+				(entry.ancestors !== ancestorKeys || entry.owners !== ownerKeys);
+			if (entry.namespace !== namespace || pendingMetadataChanged) {
+				recordStreamBoundaryMutation(stream, key);
+				entryRecorded = true;
+				entry.namespace = namespace;
+				if (pendingMetadataChanged) {
+					entry.ancestors = ancestorKeys;
+					entry.owners = ownerKeys;
+				}
+			}
 		}
 	}
-	const withArmScope = <T>(arm: 'content' | 'pending' | 'catch', fn: () => T): T => {
-		const prev = ASYNC_SCOPE;
-		ASYNC_SCOPE = armScope + arm;
-		try {
-			return fn();
-		} finally {
-			ASYNC_SCOPE = prev;
-		}
-	};
-	const withContentArm = <T>(fn: () => T, arm: 'content' | 'catch' = 'content'): T =>
-		withArmScope(arm, () => {
-			if (stream === null) return fn();
-			stream.activeTryKeys.push(key);
-			stream.activeOwnerKeys.push(key);
-			try {
-				return fn();
-			} finally {
-				stream.activeOwnerKeys.pop();
-				stream.activeTryKeys.pop();
-			}
-		});
-	const withPendingArm = <T>(fn: () => T): T => {
-		return withArmScope('pending', () => {
-			FALLBACK_HOIST_DEPTH++;
-			try {
-				if (stream === null) return fn();
-				stream.activeOwnerKeys.push(key);
-				try {
-					return fn();
-				} finally {
-					stream.activeOwnerKeys.pop();
-				}
-			} finally {
-				FALLBACK_HOIST_DEPTH--;
-			}
-		});
-	};
 	// A boundary that actually suspends owns a useId namespace derived from its
 	// opaque stream id. That keeps sibling/content IDs independent of resolution
 	// order and prevents a pending branch from shifting already-flushed shell IDs.
@@ -11099,165 +11380,17 @@ export function ssrTry(
 	const outerIdPrefix = ID_PREFIX;
 	const outerIdCounter = ID_COUNTER;
 	let boundaryIds = false;
-	const enterBoundaryIds = (next: number): void => {
-		if (entry === undefined) return;
+	if (entry !== undefined && entry.catchGuardIdCount === undefined) {
 		ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
-		ID_COUNTER = next;
+		ID_COUNTER = 0;
 		boundaryIds = true;
-	};
-	const restoreOuterIds = (): void => {
-		ID_PREFIX = outerIdPrefix;
-		ID_COUNTER = outerIdCounter;
-		boundaryIds = false;
-	};
-	if (entry !== undefined && entry.catchGuardIdCount === undefined) enterBoundaryIds(0);
+	}
 	let nativeFresh = false;
 	// Why the client renders an arm the server could not finish: it read values
 	// that cannot be sent, which the client does not report, or it suspended or
 	// threw, which the client reports once.
 	let freshReason = BOUNDARY_CLIENT_NATIVE;
 	const nativeFailureStart = NATIVE_SERVER_FAILURES;
-	const pendingForm = (): string => {
-		// A ViewTransition at the top of the FALLBACK arm exits when the boundary
-		// reveals — claim its vt-exit candidate (see vtSsrClaimArm).
-		const renderFallback = (): string => {
-			const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
-			const previousNativeReads = NATIVE_SERVER_READS;
-			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
-			let completed = false;
-			try {
-				const fallback = withPendingArm(() =>
-					pendFn !== null
-						? vtSsrClaimArm(ssrTryBody(pendFn(undefined, scope), bindingMarker), 'exit')
-						: '',
-				);
-				completed = true;
-				return fallback;
-			} finally {
-				// A stream placeholder is always replaced or mounted fresh by the
-				// client. Its reads never seed the root or the later content segment.
-				finishNativeSeedCapture(
-					nativeCapture,
-					previousNativeReads,
-					completed && entry === undefined && !nativeFresh,
-				);
-			}
-		};
-		// Once this boundary has final content, any fallback-only descendants are
-		// doomed. Render the placeholder shape without registering new stream work.
-		let fallback: string;
-		if (entry !== undefined && entry.state === 'done') {
-			// In post-shell waves at shell level, pass.body is discarded; skip the
-			// snapshot, fallback render, and rewind of an already-completed boundary.
-			if (stream !== null && stream.discardBody && stream.activeTryKeys.length === 0) return '';
-			// Once content completes, the fallback is permanently unobservable, but
-			// its HTML still supplies the balanced placeholder shape for this pass.
-			// Snapshot every pass-local output/work queue it can touch and rewind in
-			// `finally`: a nested @try may catch its own suspension and return normally,
-			// so cleanup cannot live only in the outer-suspension catch path.
-			const suspendedStart = SUSPENDED?.length ?? 0;
-			const nativeCapture = NATIVE_READ_COLLECTOR?.beginCapture() ?? -1;
-			const previousNativeReads = NATIVE_SERVER_READS;
-			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
-			const deferredStart = DEFERRED?.length ?? 0;
-			const serialStart = SERIAL?.length ?? 0;
-			const css = CSS;
-			const cssSnapshot = snapshotStyles(css);
-			const head = HEAD;
-			const headCollections = snapshotHeadCollections(head);
-			const headHtml = head?.html;
-			const headCharset = head?.charset;
-			const headViewport = head?.viewport;
-			const headHints = headCollections?.hints ?? null;
-			const headSheets = headCollections?.sheets ?? null;
-			const headHintHtml = headCollections?.hintHtml ?? null;
-			const headXfer = headCollections?.preloadXfer ?? null;
-			const vtTrySeq = VT_SSR_TRY_SEQ;
-			const vtHasCandidates = VT_SSR_HAS_CANDIDATES;
-			const vtStack = snapshotVtStack();
-			try {
-				fallback = withStream(null, renderFallback);
-			} catch (error) {
-				// A direct suspension has no nested pending arm whose HTML can be kept.
-				// The outer template remains balanced with an empty fallback range.
-				// Inline resource reads can throw before a component normalizes them;
-				// the finally below discards their registration along with use() work.
-				error = normalizeThrownServerThenable(error);
-				if (!ssrIsSuspense(error)) throw error;
-				fallback = '';
-			} finally {
-				finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
-				if (SUSPENDED !== null) SUSPENDED.length = suspendedStart;
-				if (DEFERRED !== null) DEFERRED.length = deferredStart;
-				rewindSerial(serialStart);
-				if (css !== null && cssSnapshot !== null) {
-					css.replay = null;
-					css.clear();
-					for (const [hash, sheet] of cssSnapshot) css.set(hash, sheet);
-				}
-				if (head !== null && headHints !== null) {
-					head.replay = null;
-					head.html = headHtml!;
-					head.charset = headCharset!;
-					head.viewport = headViewport!;
-					head.hints.clear();
-					for (const hint of headHints) head.hints.add(hint);
-					if (headSheets === null) head.sheets = null;
-					else {
-						const sheets = (head.sheets ??= new Map());
-						sheets.clear();
-						for (const [href, entry] of headSheets) sheets.set(href, entry);
-					}
-					if (headHintHtml === null) head.hintHtml = null;
-					else {
-						const hintHtml = (head.hintHtml ??= new Map());
-						hintHtml.clear();
-						for (const [k, v] of headHintHtml) hintHtml.set(k, v);
-					}
-					if (headXfer === null) head.preloadXfer = null;
-					else {
-						const xfer = (head.preloadXfer ??= new Map());
-						xfer.clear();
-						for (const [k, v] of headXfer) xfer.set(k, v);
-					}
-				}
-				VT_SSR_TRY_SEQ = vtTrySeq;
-				VT_SSR_HAS_CANDIDATES = vtHasCandidates;
-				// The fallback HTML still supplies the transport placeholder, so its
-				// raw-HTML requirement survives even though its side effects do not.
-				VT_SSR_STACK.length = 0;
-				for (const snapshot of vtStack) {
-					snapshot.candidate.consumed = snapshot.consumed;
-					VT_SSR_STACK.push(snapshot.candidate);
-				}
-			}
-		} else {
-			fallback = renderFallback();
-		}
-		if (entry !== undefined) {
-			return ssrTryArm(
-				'<template ' + STREAM_BOUNDARY_ATTR + '="' + entry.id + '"></template>' + fallback,
-				BOUNDARY_STREAMED + entry.id,
-				1,
-				bindingMarker,
-			);
-		}
-		if (pendFn === null) fallback = '';
-		if (!MARKERS || !nativeFresh) return ssrTryArm(fallback, HYDRATION_START, 1, bindingMarker);
-		// This body cannot be replayed from ready values alone. Remove its
-		// positional seeds too; the fresh client body must not shift a sibling's
-		// use() cursor. Its original useId range remains reserved by the marker.
-		rewindSerial(serialStart);
-		const idCount = Math.max(0, ID_COUNTER - (boundaryIds ? 0 : outerIdCounter));
-		return bindingMarker === undefined
-			? ssrTryArm(fallback, BOUNDARY_CLIENT + freshReason + idCount, 1, bindingMarker)
-			: ssrTryArm(
-					'<!--' + NATIVE_SIGNAL_FRESH_COMMENT + idCount + '-->' + fallback,
-					HYDRATION_START,
-					1,
-					bindingMarker,
-				);
-	};
 	try {
 		try {
 			// A ViewTransition at the top of the CONTENT arm enters when the content
@@ -11267,17 +11400,21 @@ export function ssrTry(
 			if (nativeCapture < 0) NATIVE_SERVER_READS = null;
 			let nativeReads: NativeSeedReads | null = null;
 			let inner: string;
+			ASYNC_SCOPE = armScope + 'content';
+			if (stream !== null) {
+				stream.activeTryKeys.push(key);
+				stream.activeOwnerKeys.push(key);
+			}
 			try {
-				inner = vtSsrClaimArm(
-					ssrTryBody(
-						withContentArm(() =>
-							catchFn === null ? tryFn(undefined, scope) : renderWithSsrCatchScope(scope, tryFn),
-						),
-						bindingMarker,
-					),
-					'enter',
-				);
+				const rawInner =
+					catchFn === null ? tryFn(undefined, scope) : renderWithSsrCatchScope(scope, tryFn);
+				inner = vtSsrClaimArm(ssrTryBody(rawInner, bindingMarker), 'enter');
 			} finally {
+				if (stream !== null) {
+					stream.activeOwnerKeys.pop();
+					stream.activeTryKeys.pop();
+				}
+				ASYNC_SCOPE = outerAsyncScope;
 				nativeReads = finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
 			}
 			if (
@@ -11300,6 +11437,7 @@ export function ssrTry(
 						serverOwnedStatic: PERMANENT_STATIC_HYDRATE_DEPTH !== 0,
 						html: '',
 						rawHtml: false,
+						vtCandidates: false,
 						seeds: [],
 						pendingIdOffset: 0,
 						namespace,
@@ -11307,11 +11445,16 @@ export function ssrTry(
 						owners: ownerKeys,
 					};
 					recordStreamBoundaryMutation(stream, key);
+					entryRecorded = true;
 					stream.boundaries.set(key, entry);
 					stream.hasUncapturedCatchGuards = true;
 					if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
 				}
 				if (!entry.catchGuardCaptured) {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
+					}
 					entry.catchGuardIdCount = Math.max(0, ID_COUNTER - outerIdCounter);
 					entry.catchGuardSeedCount = (SERIAL?.length ?? serialStart) - serialStart;
 				}
@@ -11328,6 +11471,10 @@ export function ssrTry(
 				// this boundary's seed slice for its segment; the surrounding pass
 				// keeps seeing the pending form so the shell shape stays stable.
 				if (entry.state === 'pending') {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream!, key);
+						entryRecorded = true;
+					}
 					if (!entry.serverOwnedStatic)
 						entry.signals = NATIVE_READ_COLLECTOR?.serialize(
 							nativeReads,
@@ -11335,6 +11482,7 @@ export function ssrTry(
 						);
 					entry.state = 'done';
 					entry.rawHtml = VT_SSR_HAS_RAW_HTML;
+					entry.vtCandidates = VT_SSR_HAS_CANDIDATES || vtOuter !== null;
 					entry.html =
 						vtOuter !== null
 							? vtSsrAnnotate(inner, [
@@ -11352,7 +11500,20 @@ export function ssrTry(
 					isolateSerial(serialStart);
 				}
 				ID_COUNTER = entry.pendingIdOffset;
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			// Accepted boundary reads still belong to this result's HTML and its
 			// revision checks. The sidecar also keeps them available to a boundary
@@ -11363,6 +11524,14 @@ export function ssrTry(
 				// A client-owned promise can suspend even though the server resolved it.
 				const idCount = ID_COUNTER - outerIdCounter;
 				const seeds = isolateSerial(serialStart);
+				// A parent can suspend before discovering this boundary. Preserve
+				// its dependencies separately from the parent's positional reads.
+				if (SERIAL && RESOLVED?.storeIds) {
+					for (const seed of seeds) {
+						const site = (seed as HydrationSiteEvent | null)?.[HYDRATION_SITE_EVENT];
+						if (typeof site === 'number') SERIAL.push({ [HYDRATION_SITE_EVENT]: -Math.abs(site) });
+					}
+				}
 				const native = NATIVE_READ_COLLECTOR?.serialize(
 					nativeReads,
 					RESOLVED?.initialDocumentSignals,
@@ -11395,7 +11564,9 @@ export function ssrTry(
 					rewindSerial(serialStart);
 					if (entry === undefined) {
 						const pendingIdOffset = Math.max(0, ID_COUNTER - outerIdCounter);
-						restoreOuterIds();
+						ID_PREFIX = outerIdPrefix;
+						ID_COUNTER = outerIdCounter;
+						boundaryIds = false;
 						const order = stream.nextId++;
 						entry = {
 							id: stream.token + '-' + order.toString(36),
@@ -11404,6 +11575,7 @@ export function ssrTry(
 							serverOwnedStatic: PERMANENT_STATIC_HYDRATE_DEPTH !== 0,
 							html: '',
 							rawHtml: false,
+							vtCandidates: false,
 							seeds: [],
 							pendingIdOffset,
 							namespace,
@@ -11411,9 +11583,12 @@ export function ssrTry(
 							owners: ownerKeys,
 						};
 						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
 						stream.boundaries.set(key, entry);
 						if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-						enterBoundaryIds(pendingIdOffset);
+						ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+						ID_COUNTER = pendingIdOffset;
+						boundaryIds = true;
 					} else {
 						ID_COUNTER = entry.pendingIdOffset;
 					}
@@ -11426,7 +11601,20 @@ export function ssrTry(
 					nativeFresh = true;
 					freshReason = BOUNDARY_CLIENT_SUSPENDED;
 				}
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			if (catchFn !== null) {
 				// The failed body's positional values cannot seed a sibling, and the
@@ -11435,13 +11623,17 @@ export function ssrTry(
 				rewindSerial(serialStart);
 				if (entry?.catchGuardIdCount !== undefined) {
 					if (entry.catchGuardCaptured) {
-						restoreOuterIds();
-						enterBoundaryIds(0);
+						ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+						ID_COUNTER = 0;
+						boundaryIds = true;
 					} else {
 						// No retained output contains this guard: render the catch inline
 						// instead of sending a replacement for an absent sentinel.
 						pruneUnrepresentedStreamDescendants(stream!, key, '');
-						recordStreamBoundaryMutation(stream!, key);
+						if (!entryRecorded) {
+							recordStreamBoundaryMutation(stream!, key);
+							entryRecorded = true;
+						}
 						stream!.boundaries.delete(key);
 						entry = undefined;
 					}
@@ -11450,19 +11642,34 @@ export function ssrTry(
 				const previousNativeReads = NATIVE_SERVER_READS;
 				if (nativeCapture < 0) NATIVE_SERVER_READS = null;
 				let caught: string;
+				ASYNC_SCOPE = armScope + 'catch';
+				if (stream !== null) {
+					stream.activeTryKeys.push(key);
+					stream.activeOwnerKeys.push(key);
+				}
 				try {
 					caught = ssrTryBody(
-						withContentArm(() => renderCatchEntry(() => catchFn(e, scope, NOOP)), 'catch'),
+						renderCatchEntry(() => catchFn(e, scope, NOOP)),
 						bindingMarker,
 					);
 				} finally {
+					if (stream !== null) {
+						stream.activeOwnerKeys.pop();
+						stream.activeTryKeys.pop();
+					}
+					ASYNC_SCOPE = outerAsyncScope;
 					finishNativeSeedCapture(nativeCapture, previousNativeReads, false);
 					rewindSerial(serialStart);
 				}
 				if (entry !== undefined) {
 					if (entry.state === 'pending' || entry.state === 'guard') {
+						if (!entryRecorded) {
+							recordStreamBoundaryMutation(stream!, key);
+							entryRecorded = true;
+						}
 						entry.state = 'done';
 						entry.rawHtml = VT_SSR_HAS_RAW_HTML;
+						entry.vtCandidates = VT_SSR_HAS_CANDIDATES;
 						entry.html =
 							(entry.serverOwnedStatic
 								? ''
@@ -11478,12 +11685,26 @@ export function ssrTry(
 						if (stream!.hasUncapturedCatchGuards) captureCatchGuards(stream!, entry.html);
 					}
 					if (entry.catchGuardIdCount !== undefined) {
-						restoreOuterIds();
-						ID_COUNTER += entry.catchGuardIdCount;
+						ID_PREFIX = outerIdPrefix;
+						ID_COUNTER = outerIdCounter + entry.catchGuardIdCount;
+						boundaryIds = false;
 						return ssrTryArm('', BOUNDARY_CATCH_GUARD + entry.id, 0, bindingMarker);
 					}
 					ID_COUNTER = entry.pendingIdOffset;
-					return pendingForm();
+					return renderSsrTryPendingForm(
+						stream,
+						key,
+						armScope,
+						scope,
+						entry,
+						pendFn,
+						bindingMarker,
+						nativeFresh,
+						freshReason,
+						serialStart,
+						boundaryIds,
+						outerIdCounter,
+					);
 				}
 				const idCount = Math.max(0, ID_COUNTER - outerIdCounter);
 				return bindingMarker === undefined
@@ -11511,7 +11732,9 @@ export function ssrTry(
 				if (entry === undefined && PERMANENT_STATIC_HYDRATE_DEPTH !== 0) throw e;
 				if (entry === undefined) {
 					const pendingIdOffset = Math.max(0, ID_COUNTER - outerIdCounter);
-					restoreOuterIds();
+					ID_PREFIX = outerIdPrefix;
+					ID_COUNTER = outerIdCounter;
+					boundaryIds = false;
 					const order = stream.nextId++;
 					entry = {
 						id: stream.token + '-' + order.toString(36),
@@ -11521,6 +11744,7 @@ export function ssrTry(
 						error: e,
 						html: '',
 						rawHtml: false,
+						vtCandidates: false,
 						seeds: [],
 						pendingIdOffset,
 						namespace,
@@ -11528,19 +11752,41 @@ export function ssrTry(
 						owners: ownerKeys,
 					};
 					recordStreamBoundaryMutation(stream, key);
+					entryRecorded = true;
 					stream.boundaries.set(key, entry);
+					stream.hasErroredBoundaries = true;
 					if (ownerKeys.length !== 0) recordStreamBoundaryOwners(stream, key, ownerKeys);
-					enterBoundaryIds(pendingIdOffset);
+					ID_PREFIX = outerIdPrefix + 'b' + entry.id + '-';
+					ID_COUNTER = pendingIdOffset;
+					boundaryIds = true;
 				} else if (entry.state === 'pending') {
+					if (!entryRecorded) {
+						recordStreamBoundaryMutation(stream, key);
+						entryRecorded = true;
+					}
 					entry.state = 'errored';
 					entry.error = e;
+					stream.hasErroredBoundaries = true;
 					ID_COUNTER = entry.pendingIdOffset;
 				} else if (entry.state === 'errored') {
 					ID_COUNTER = entry.pendingIdOffset;
 				} else {
 					throw e;
 				}
-				const fallback = pendingForm();
+				const fallback = renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 				pruneUnrepresentedStreamDescendants(stream, key, fallback);
 				return fallback;
 			}
@@ -11554,13 +11800,29 @@ export function ssrTry(
 				if (!reports.has(key)) reports.set(key, { error: e, reported: false });
 				nativeFresh = true;
 				if (bindingMarker === undefined) freshReason = BOUNDARY_CLIENT_ERROR;
-				return pendingForm();
+				return renderSsrTryPendingForm(
+					stream,
+					key,
+					armScope,
+					scope,
+					entry,
+					pendFn,
+					bindingMarker,
+					nativeFresh,
+					freshReason,
+					serialStart,
+					boundaryIds,
+					outerIdCounter,
+				);
 			}
 			throw e;
 		}
 	} finally {
 		ASYNC_SCOPE = outerAsyncScope;
-		if (boundaryIds) restoreOuterIds();
+		if (boundaryIds) {
+			ID_PREFIX = outerIdPrefix;
+			ID_COUNTER = outerIdCounter;
+		}
 	}
 }
 
@@ -11614,14 +11876,11 @@ function streamRuntimeJs(): string {
 		STREAM_ABANDON_ATTR +
 		'");s.remove();if(a){a=a.split(",");for(var i=0;i<a.length;i++)X(a[i],0,1);}return;}' +
 		'var c=P(s);if(!c)return;' +
-		'var sd=c.querySelector("script[' +
+		'for(var k=s.firstElementChild;k;){var kn=k.nextElementSibling;if(k.localName==="script"){if(k.hasAttribute("' +
 		STREAM_SEED_ATTR +
-		']");' +
-		'if(sd){S[id]=sd.textContent;sd.parentNode.removeChild(sd);}' +
-		'var ns=c.firstElementChild;while(ns&&!(ns.localName==="script"&&ns.hasAttribute("' +
+		'")){S[id]=k.textContent;k.parentNode.removeChild(k);}else if(k.hasAttribute("' +
 		NATIVE_SIGNAL_SEED_ATTR +
-		'")))ns=ns.nextElementSibling;' +
-		'if(ns){S[id+"$signals"]=ns.textContent;ns.parentNode.removeChild(ns);}' +
+		'")){S[id+"$signals"]=k.textContent;k.parentNode.removeChild(k);}}k=kn;}' +
 		'c=C(c,nc);if(!c)return;' +
 		'var n=t.nextSibling,depth=1;' +
 		'while(n){var x=n.nextSibling,v=n.nodeType===8?n.data:null;' +
@@ -11807,7 +12066,7 @@ function drain(){
    if(!rect.width&&!rect.height&&!rect.left&&!rect.top)continue;
    var parsed=reveal.parse(s);
    if(!parsed)continue;
-   if(parsed!==s)s.replaceChildren(parsed);
+   if(parsed!==s)s.firstElementChild.replaceWith(parsed);
    var content=reveal.content(s,nc);
    if(!content)continue;
    group.prepared.push([t,content,parent]);
@@ -11907,7 +12166,7 @@ interface StreamSink {
 		terminal?: boolean | 'recovery',
 		onUnaccepted?: (chunk: string) => void,
 	): void | Promise<void>;
-	shellReady(): void;
+	shellReady(hasPending: boolean): void;
 	shellError(err: unknown): void;
 	allReady(): void;
 	fatal(err: unknown): void;
@@ -12200,10 +12459,13 @@ function findFragmentHeadClose(body: string, from: number): number {
 	return -1;
 }
 
+const SCRIPT_TAG_TEST_RE = /<\/?script/i;
+const SCRIPT_TAG_ESCAPE_RE = /<(\/?script)/gi;
+
 function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 	let seedScript = '';
 	if (b.seeds.length > 0) {
-		const json = serializeSuspenseSeedJson(b.seeds);
+		const json = serializeSuspenseSeedJson(b.seeds, true);
 		if (json !== '[]') {
 			seedScript =
 				'<script type="application/json" ' +
@@ -12219,28 +12481,32 @@ function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 	// them while this is still markup: once the parsing-safe carrier below turns
 	// the segment into a JSON string, vtSsrStrip can no longer recognize quoted
 	// HTML attributes inside it.
-	const html = vtSsrStrip(b.html, b.rawHtml);
+	const html = b.vtCandidates ? vtSsrStrip(b.html, b.rawHtml) : b.html;
 	const content =
 		b.namespace === 'svg'
-			? seedScript + '<svg>' + html + '</svg>'
+			? '<svg>' + html + '</svg>'
 			: b.namespace === 'mathml'
-				? seedScript + '<math>' + html + '</math>'
-				: seedScript + html;
+				? '<math>' + html + '</math>'
+				: html;
 	const hasNamespaceCarrier = b.namespace === 'html' ? '' : ',1';
 	// The resolved arm may contain trusted raw HTML with a literal `</template>`.
 	// Putting it directly inside the protocol carrier would let the HTML parser
 	// terminate that carrier early and strand nodes outside the revealed content.
-	// Store the complete markup as script-safe JSON and parse it into a detached
-	// template in $OCTRC instead. Escape both script-token directions: a closing
-	// token could terminate the carrier, while `<!--<script` could otherwise enter
-	// the HTML tokenizer's double-escaped state and swallow its real closing tag.
-	// Ordinary markup and hydration comments need no expansion.
-	const payload = JSON.stringify(content).replace(/<(?=\/?script)/gi, '\\u003c');
+	// Store the markup as script-safe JSON and parse it into a detached template
+	// in $OCTRC instead; seed scripts are already `<`-escaped JSON and ride as
+	// direct siblings inside the hidden carrier so they are never double-escaped.
+	// Escape both script-token directions: a closing token could terminate the
+	// carrier, while `<!--<script` could otherwise enter the HTML tokenizer's
+	// double-escaped state and swallow its real closing tag.
+	const rawPayload = JSON.stringify(content);
+	const payload = SCRIPT_TAG_TEST_RE.test(rawPayload)
+		? rawPayload.replace(SCRIPT_TAG_ESCAPE_RE, '\\u003c$1')
+		: rawPayload;
 	return (
 		'<div hidden ' +
 		STREAM_SEGMENT_ATTR +
 		'="' +
-		escapeAttr(b.id) +
+		b.id +
 		'"' +
 		(b.abandoned === undefined
 			? ''
@@ -12250,11 +12516,14 @@ function segmentChunk(b: StreamBoundary, nonceAttr: string): string {
 		nonceAttr +
 		'>' +
 		payload +
-		'</script></div><script ' +
+		'</script>' +
+		seedScript +
+		'</div><script ' +
 		STREAM_SCRIPT_ATTR +
 		nonceAttr +
-		'>$OCTRC(' +
-		JSON.stringify(b.id).replace(/</g, '\\u003c') +
+		'>$OCTRC("' +
+		b.id +
+		'"' +
 		hasNamespaceCarrier +
 		')</script>'
 	);
@@ -12330,6 +12599,7 @@ async function runStream(
 		boundaries: new Map(),
 		boundaryChildren: new Map(),
 		hasUncapturedCatchGuards: false,
+		hasErroredBoundaries: false,
 		nextId: 0,
 		token: createStreamToken(),
 		activePassBoundaryKeys: null,
@@ -12338,11 +12608,13 @@ async function runStream(
 		replay: null,
 		discardBody: false,
 	};
-	const renderFullPass = (): {
+	const renderFullPass = (
+		trackBoundaryKeys: boolean,
+	): {
 		pass: FullPassResult;
-		boundaryKeys: Set<string>;
+		boundaryKeys: Set<string> | null;
 	} => {
-		const boundaryKeys = new Set<string>();
+		const boundaryKeys = trackBoundaryKeys ? new Set<string>() : null;
 		// This pass consumes everything that has landed (see StreamSettlements.landed).
 		resolved.streamSettlements?.landed.clear();
 		const previousBoundaryKeys = stream.activePassBoundaryKeys;
@@ -12501,6 +12773,20 @@ async function runStream(
 	const observedDone = new Set<string>();
 	const reachableDoneSegments = (): StreamBoundary[] => {
 		const done: StreamBoundary[] = [];
+		// Flat sibling boundaries (no nested owners): every done boundary is
+		// immediately reachable in one pass, and discovery order is already sorted.
+		if (stream.boundaryChildren.size === 0) {
+			let lastOrder = -1;
+			let sorted = true;
+			for (const boundary of stream.boundaries.values()) {
+				if (boundary.state !== 'done' || flushedSegments.has(boundary.id)) continue;
+				if (boundary.order < lastOrder) sorted = false;
+				lastOrder = boundary.order;
+				done.push(boundary);
+			}
+			if (!sorted) done.sort((a, b) => a.order - b.order);
+			return done;
+		}
 		const reachable = new Set(flushedSegments);
 		for (;;) {
 			const next: StreamBoundary[] = [];
@@ -12527,6 +12813,7 @@ async function runStream(
 		}
 	};
 	const reportRecoverableBoundaryErrors = (): void => {
+		if (!stream.hasErroredBoundaries) return;
 		for (const boundary of stream.boundaries.values()) {
 			if (boundary.state !== 'errored' || boundary.errorReported) continue;
 			boundary.errorReported = true;
@@ -12534,6 +12821,7 @@ async function runStream(
 		}
 	};
 	const reachableErroredBoundaries = (): StreamBoundary[] => {
+		if (!stream.hasErroredBoundaries) return [];
 		const errors: StreamBoundary[] = [];
 		for (const boundary of stream.boundaries.values()) {
 			if (boundary.state !== 'errored' || boundary.errorFlushed) continue;
@@ -12566,7 +12854,7 @@ async function runStream(
 	};
 
 	let pass: FullPassResult;
-	let shellBoundaryKeys: Set<string>;
+	let shellBoundaryKeys: Set<string> | null;
 	let preShellSuspended: SuspendedList = [];
 	// One-shot retry when batching is disabled. Keep it across shell publication
 	// so the final root retry cannot strand the same obsolete batch in the
@@ -12578,7 +12866,7 @@ async function runStream(
 	const stall: SuspenseStall = { waves: 0, since: 0, width: 0 };
 	try {
 		signal?.throwIfAborted();
-		({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass());
+		({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass(true));
 		preShellSuspended = pass.suspended;
 		// An AbortSignal can fire from user code during the shell pass. It is still
 		// a pre-shell abort: do not publish the fallback produced later in that pass.
@@ -12606,13 +12894,13 @@ async function runStream(
 			) {
 				rootAttempts--;
 			}
-			({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass());
+			({ pass, boundaryKeys: shellBoundaryKeys } = renderFullPass(true));
 			preShellSuspended = pass.suspended;
 			retryWithoutSettling = observeSuspenseWave(resolved, settledWave, pass.suspended, false);
 			signal?.throwIfAborted();
 		}
 		stall.waves = 0;
-		pruneStreamBoundariesAbsentFromShell(stream, shellBoundaryKeys);
+		if (shellBoundaryKeys !== null) pruneStreamBoundariesAbsentFromShell(stream, shellBoundaryKeys);
 	} catch (err) {
 		try {
 			completeInjection();
@@ -12751,7 +13039,7 @@ async function runStream(
 		return;
 	}
 	try {
-		sink.shellReady();
+		sink.shellReady(hasPendingStreamBoundary(stream));
 	} catch (err) {
 		try {
 			completeInjection();
@@ -12819,7 +13107,7 @@ async function runStream(
 			) {
 				attempt--;
 			}
-			pass = renderFullPass().pass;
+			pass = renderFullPass(false).pass;
 			suspended = pass.suspended;
 			reportRecoverableBoundaryErrors();
 			let chunk = '';
@@ -13045,6 +13333,7 @@ export function renderToPipeableStream(
 		}
 	}
 	let destination: Destination | null = null;
+	let pendingPipeDest: Destination | null = null;
 	const buffered: {
 		chunk: string;
 		terminal: boolean | 'recovery';
@@ -13202,6 +13491,28 @@ export function renderToPipeableStream(
 		return operation === undefined ? undefined : trackWrite(operation);
 	};
 
+	const attachDestination = (nodeDest: Destination): void => {
+		destination = nodeDest;
+		if (nodeDest.once !== undefined) {
+			nodeDest.once('error', (err: unknown) => destinationFailure(err));
+			nodeDest.once('close', () => {
+				// close after our end() is the normal Writable lifecycle. Before
+				// end(), it means the consumer disconnected and rendering must stop.
+				if (!endCalled) destinationFailure(new Error(formatServerError(38)));
+			});
+		}
+		// Chunks accepted into the pre-pipe buffer remain deliverable even if
+		// abort() ran meanwhile (the final item is the degraded $OCTRX tail).
+		for (const item of buffered) {
+			queueWrite(
+				item.chunk,
+				item.terminal === 'recovery' ? 'recovery' : item.terminal || controller.signal.aborted,
+				item.onUnaccepted,
+			);
+		}
+		buffered.length = 0;
+		finishEnd();
+	};
 	const flushEnd = (): void => {
 		if (ended) return;
 		ended = true;
@@ -13237,8 +13548,16 @@ export function renderToPipeableStream(
 				write(chunk, terminal, onUnaccepted) {
 					return queueWrite(chunk, terminal, onUnaccepted);
 				},
-				shellReady() {
+				shellReady(hasPending) {
 					options?.onShellReady?.();
+					// Direct pipe(): flush the buffered shell onto the destination before
+					// runStream sets up wave settlement listeners/timers so TTFB is not
+					// delayed by pending-boundary bookkeeping.
+					if (hasPending && pendingPipeDest !== null && destination === null) {
+						const nodeDest = pendingPipeDest;
+						pendingPipeDest = null;
+						attachDestination(nodeDest);
+					}
 				},
 				shellError(err) {
 					cancelInjection(err);
@@ -13289,31 +13608,17 @@ export function renderToPipeableStream(
 		pipe(dest) {
 			if (pipeCalled) throw new Error(formatServerError(41));
 			pipeCalled = true;
+			const nodeDest = dest as Destination;
 			// Produce the shell into the pre-pipe buffer first. Besides retaining the
 			// established synchronous direct-pipe behavior for late destination errors,
 			// this prevents destination pressure from delaying shell readiness itself.
-			startRender();
-			const nodeDest = dest as Destination;
-			destination = nodeDest;
-			if (nodeDest.once !== undefined) {
-				nodeDest.once('error', (err: unknown) => destinationFailure(err));
-				nodeDest.once('close', () => {
-					// close after our end() is the normal Writable lifecycle. Before
-					// end(), it means the consumer disconnected and rendering must stop.
-					if (!endCalled) destinationFailure(new Error(formatServerError(38)));
-				});
+			pendingPipeDest = nodeDest;
+			try {
+				startRender();
+			} finally {
+				pendingPipeDest = null;
 			}
-			// Chunks accepted into the pre-pipe buffer remain deliverable even if
-			// abort() ran meanwhile (the final item is the degraded $OCTRX tail).
-			for (const item of buffered) {
-				queueWrite(
-					item.chunk,
-					item.terminal === 'recovery' ? 'recovery' : item.terminal || controller.signal.aborted,
-					item.onUnaccepted,
-				);
-			}
-			buffered.length = 0;
-			finishEnd();
+			if (destination === null) attachDestination(nodeDest);
 			return dest;
 		},
 		abort(reason?: unknown) {

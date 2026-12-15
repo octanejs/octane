@@ -83,3 +83,32 @@ Removing only the two list constructors' seeded optional fields from a separate
 bundle makes the structural guard fail with three list maps instead of one.
 That negative control changes no shared source. Behavioral tests continue to
 allow alternative internal layouts that preserve the same observable contract.
+
+## Native-read witness record
+
+`native-read-witness.mjs` is the `runtime-object-shapes` suite in
+`benchmarks/bench.mjs`. It bundles `native-read-collector.ts` with the package's
+esbuild, attaches witnesses, and runs nested, detached, and replayed witnesses
+for twelve rounds. Inside an open witness it enters a scope for another owner,
+a nested render of the same owner, and a suspended region; inside a detached
+witness it enters helper scopes before and after a nested component render.
+Witness contents and each owner's collected reads are the semantic control.
+Dropping the collector's owner-change, render, or leave-time base update, the
+leave-time detached restore, or the detached reset on render fails it. The base
+reset in `suspend` has no observable effect in this probe. It matters only for a
+`replay` that runs directly in a region suspended inside a detached witness,
+which this probe does not exercise. `dictionary_records` counts which of the shared witness
+record, the controller, and the collector fail V8's `%HasFastProperties`; the
+`witness-work` reference makes those zero-ratio guards.
+
+Once witnesses are attached (always on the server, after the first memo witness
+on the client), every scope and native read touches the shared record. #3319
+gave it a `get detached()` accessor, which put the literal in dictionary mode
+and made attached collection two to three times slower in the collector
+microbenchmark. `BENCH_SOURCE_REF` substitutes the collector from a Git
+revision; `--observe` records a revision without failing.
+
+```sh
+node benchmarks/runtime-object-shapes/native-read-witness.mjs
+BENCH_SOURCE_REF=9fcbff2e3 node benchmarks/runtime-object-shapes/native-read-witness.mjs --observe
+```

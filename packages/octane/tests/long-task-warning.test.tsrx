@@ -10,15 +10,19 @@ import {
 	Brightness,
 	FirstRows,
 	Gaps,
+	HandleBeside,
 	HookedSimulation,
 	MeasureRows,
 	SearchRows,
 	SelectedRows,
 	Simulation,
+	SnapshotBeside,
 	SortRows,
 	SpaceCount,
 	SpreadButton,
+	StoreBeside,
 	TagInput,
+	TrackedSnapshotBeside,
 	TreeTotals,
 	TwoEffects,
 	WordCount,
@@ -293,7 +297,8 @@ describe('development long-task warning in a Strong module', () => {
 		// A handler that reads a ref, beside one that could move, and calls the
 		// warning cannot tell from a movable one, keep the generic advice: a
 		// handler sharing its element with another, or with a spread, and an
-		// effect beside another effect or a custom hook's.
+		// effect beside another effect, a custom hook's, or a built-in hook's
+		// that runs the callback it is passed.
 		['a handler reading layout', MeasureRows, { rows }, click, GENERIC],
 		['a handler beside a movable one', TagInput, undefined, fire('input', 'keydown'), GENERIC],
 		[
@@ -305,6 +310,22 @@ describe('development long-task warning in a Strong module', () => {
 		],
 		['one of two effects', TwoEffects, { steps: 10 }, () => {}, GENERIC],
 		['an effect beside a custom hook', HookedSimulation, { steps: 10 }, () => {}, GENERIC],
+		['an effect beside a layout snapshot', SnapshotBeside, { steps: 10 }, () => {}, GENERIC],
+		[
+			'an effect beside a tracked layout snapshot',
+			TrackedSnapshotBeside,
+			{ steps: 10 },
+			() => {},
+			GENERIC,
+		],
+		['an effect beside an external store', StoreBeside, { steps: 10 }, () => {}, GENERIC],
+		[
+			'an effect beside an imperative handle',
+			HandleBeside,
+			{ steps: 10, handle: { current: null } },
+			() => {},
+			GENERIC,
+		],
 	] as const)('explains %s', (_, App, props, act, expected) => {
 		const mounted = mount(App as ComponentBody<unknown>, props);
 		try {
