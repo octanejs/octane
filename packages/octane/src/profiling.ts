@@ -295,13 +295,21 @@ export interface ProfileSummary {
  */
 export interface ProfileTiming {
 	kind: 'handler' | 'effect' | 'cleanup' | 'render';
-	/** The event type, the effect hook, or the rendered component. */
+	/**
+	 * The event type, the effect hook, or the rendered component. A render of
+	 * element children passed to `<Card>` reads `children of Card`.
+	 */
 	name: string;
-	/** The component that owns the call site, when known. */
+	/**
+	 * The component that owns the call site, when known. For element children
+	 * passed to `<Card>`, `children of Card`.
+	 */
 	component: string | null;
 	/**
 	 * `file:line:column` of the call site. An effect cleanup, and an effect
-	 * outside a profile compile, gives its component's. Empty when unknown.
+	 * outside a profile compile, gives its component's; element children give
+	 * the element that passes them. Empty when unknown, as for handlers and
+	 * renders in a production-mode profile build.
 	 */
 	source: string;
 	calls: number;
