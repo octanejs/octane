@@ -1841,7 +1841,8 @@ export function renderPortalChild(
 	}
 	const portalDesc = value as PortalDescriptor;
 	if (state.forSlot !== null) {
-		if (ROOT_RENDER_TRANSACTION !== null && hydration === null) clearChildContent(state);
+		if (ROOT_RENDER_TRANSACTION !== null && !(hydrationStarted && hydration !== null))
+			clearChildContent(state);
 		else teardownChildForSlot(state);
 	}
 	if (state.block !== null || state.text !== null || state.hostNode !== null) {

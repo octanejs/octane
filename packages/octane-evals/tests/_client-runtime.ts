@@ -56,7 +56,7 @@ export {
 	bagRecord,
 	bagRecordSignal,
 	bagRecordHost,
-	signalOwnerUse,
+	SIGNAL_OWNER_ACTIVE,
 	bagDone,
 	setEventSlot,
 	commitEventBundle,
