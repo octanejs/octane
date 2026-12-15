@@ -1789,7 +1789,7 @@ export function bagHole(
 ): any[] | null {
 	if (
 		value === prev &&
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE || value == null) &&
 		(next === null ? bag.$ <= BAG_SIZE : next[cell] === bag) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	)
@@ -1827,7 +1827,7 @@ export function bagChildHole(
 ): any[] | null {
 	if (
 		value === prev &&
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE || value == null) &&
 		(next === null ? bag.$ <= BAG_SIZE : next[cell] === bag) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	)
@@ -1863,7 +1863,7 @@ function recordHole(
 		if (next[cell + 1] !== bag) text = next[cell + 1];
 	}
 	if (
-		always !== true &&
+		(always !== true || !DANGER_HTML_EVER_ACTIVE || value == null) &&
 		(value === null || (typeof value !== 'object' && typeof value !== 'function'))
 	) {
 		if (value === last) return next;

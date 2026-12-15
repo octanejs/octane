@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { snapshotSpread, setHostPropSources } from '../src/runtime/host-props.js';
 import { mount } from './_helpers.js';
 import * as client from './_fixtures/spread-host-unchanged.tsrx';
 
@@ -215,5 +216,151 @@ describe.each(['test', 'production'])('spread hosts with %s runtime semantics', 
 		} finally {
 			r.unmount();
 		}
+	});
+
+	it('updates validated data-* strings and rejects invalid data-* names in spreads', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		const r = mount(client.SvgRow, {
+			row: { cls: 'edge', d: 'M0 0', attrs: { 'data-flow': 'f0', 'data-kind': 'rpc' } },
+		});
+		const path = r.find('#svg-row');
+		try {
+			expect(path.getAttribute('data-flow')).toBe('f0');
+			// Second update hits the validated data-* string fast path.
+			r.update(client.SvgRow, {
+				row: { cls: 'edge', d: 'M0 0', attrs: { 'data-flow': 'f1', 'data-kind': 'rpc' } },
+			});
+			expect(path.getAttribute('data-flow')).toBe('f1');
+			// Removing and re-adding a data-* attribute still round-trips.
+			r.update(client.SvgRow, {
+				row: { cls: 'edge', d: 'M0 0', attrs: { 'data-flow': null, 'data-kind': 'rpc' } },
+			});
+			expect(path.hasAttribute('data-flow')).toBe(false);
+			// Hostile attribute name with spaces is never accepted even via data-* prefix.
+			r.update(client.SvgRow, {
+				row: { cls: 'edge', d: 'M0 0', attrs: { 'data-x onload=1': 'bad', 'data-flow': 'f2' } },
+			});
+			expect(path.getAttribute('data-flow')).toBe('f2');
+			expect(path.attributes.getNamedItem('data-x onload=1')).toBeNull();
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('evaluates spread getters once even when a later source collides or aliases', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		let compiledReads = 0;
+		const compiledSpread = {
+			get 'data-a'() {
+				compiledReads++;
+				return 'one';
+			},
+			// Collides with direct `class` binding on DivRow.
+			className: 'override',
+		};
+		const r = mount(client.DivRow, { row: { cls: 'base', attrs: compiledSpread } });
+		const div = r.find('#div-row');
+		try {
+			expect(compiledReads).toBe(1);
+			expect(div.getAttribute('data-a')).toBe('one');
+			expect(div.getAttribute('class')).toBe('override');
+		} finally {
+			r.unmount();
+		}
+
+		// Direct dynamic setHostPropSources caller (un-snapshotted spread with getter + collision).
+		let dynamicReads = 0;
+		const el = document.createElement('div');
+		const dynamicSpread = {
+			get 'data-a'() {
+				dynamicReads++;
+				return 'dyn';
+			},
+			className: 'later',
+		};
+		setHostPropSources(
+			el,
+			[
+				[false, 'class', 'first'],
+				[true, dynamicSpread],
+			],
+			undefined,
+			{} as never,
+			false,
+		);
+		expect(dynamicReads).toBe(1);
+		expect(el.getAttribute('data-a')).toBe('dyn');
+		expect(el.getAttribute('class')).toBe('later');
+	});
+
+	it('keeps spread-supplied children and raw HTML mutually exclusive across renders', () => {
+		vi.stubEnv('NODE_ENV', environment);
+		const r = mount(client.SpreadHtml, {
+			row: { attrs: { 'data-a': '1' } },
+		});
+		const div = r.find('#spread-html');
+		try {
+			expect(div.textContent).toBe('');
+			// Transition empty -> spread children -> empty -> raw HTML.
+			r.update(client.SpreadHtml, { row: { attrs: { children: 'hello' } } });
+			expect(div.textContent).toBe('hello');
+			r.update(client.SpreadHtml, { row: { attrs: { 'data-a': '2' } } });
+			expect(div.textContent).toBe('');
+			r.update(client.SpreadHtml, {
+				row: { attrs: { dangerouslySetInnerHTML: { __html: '<em>raw</em>' } } },
+			});
+			expect(div.innerHTML).toBe('<em>raw</em>');
+			// Coexisting spread raw HTML + non-nullish children still throws.
+			expect(() =>
+				r.update(client.SpreadHtml, {
+					row: {
+						attrs: { dangerouslySetInnerHTML: { __html: '<em>raw</em>' }, children: 'conflict' },
+					},
+				}),
+			).toThrow();
+		} finally {
+			r.unmount();
+		}
+	});
+});
+
+describe('snapshotSpread semantics', () => {
+	it('preserves own enumerable __proto__, symbol getter reads, null-proto objects, and skips non-enumerable getters', () => {
+		expect(snapshotSpread(null)).toBeNull();
+		expect(snapshotSpread(undefined)).toBeNull();
+
+		const protoOwn = Object.defineProperty({}, '__proto__', {
+			value: 'own-proto',
+			enumerable: true,
+		});
+		const snapProto = snapshotSpread(protoOwn)!;
+		expect(Object.hasOwn(snapProto, '__proto__')).toBe(true);
+		expect(snapProto['__proto__']).toBe('own-proto');
+		expect(Object.getPrototypeOf(snapProto)).toBe(Object.prototype);
+
+		let symReads = 0;
+		const sym = Symbol('spread-sym');
+		const withGetters: Record<PropertyKey, unknown> = { 'data-a': 'ok' };
+		Object.defineProperty(withGetters, sym, {
+			enumerable: true,
+			get() {
+				symReads++;
+				return 'sym-val';
+			},
+		});
+		Object.defineProperty(withGetters, 'hidden', {
+			enumerable: false,
+			get() {
+				throw new Error('non-enumerable getter must not run');
+			},
+		});
+		const snapGetters = snapshotSpread(withGetters)!;
+		expect(symReads).toBe(1);
+		expect(snapGetters['data-a']).toBe('ok');
+		expect(Object.hasOwn(snapGetters, 'hidden')).toBe(false);
+
+		const nullProto = Object.assign(Object.create(null), { 'data-k': 'v' });
+		expect(snapshotSpread(nullProto)).toEqual({ 'data-k': 'v' });
+		expect(snapshotSpread('ab')).toEqual({ '0': 'a', '1': 'b' });
 	});
 });
