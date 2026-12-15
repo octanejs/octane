@@ -1,5 +1,11 @@
 # @octanejs/mcp-server
 
+## 0.5.1
+
+### Patch Changes
+
+- 64fae12: The `octane-doctor` skill tells an agent that when `scope.baseKind` is `HEAD` its commits are not checked, and to run again with `--base` and the commit the task started from.
+
 ## 0.5.0
 
 ### Minor Changes

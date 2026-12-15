@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/aria",
-  "version": "0.0.86",
+  "version": "0.0.87",
   "license": "MIT AND Apache-2.0",
   "type": "module",
   "sideEffects": [
@@ -57,7 +57,7 @@
     "clsx": "catalog:default"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.37.0"
+    "octane": "workspace:^0.38.0"
   },
   "devDependencies": {
     "@tsrx/react": "catalog:default",
