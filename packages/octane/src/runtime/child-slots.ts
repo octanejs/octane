@@ -69,7 +69,12 @@ import {
 } from './signal-owners.js';
 import { journalRootProperty, isCreatedInRootRender } from './engine.js';
 import { type TrackedThenable, useThenable } from './use.js';
-import { CONTEXT_CHILD, type Context, promoteMemoAncestry } from './context.js';
+import {
+	CONTEXT_CHILD,
+	CONTEXT_DEPENDENCIES,
+	type Context,
+	promoteMemoAncestry,
+} from './context.js';
 import { KEPT_TEXT_CONTENT, clearKeptTextContent, CURSOR } from './hydration.js';
 import { isBlockOpen } from '../stream-protocol.js';
 import { PORTAL_CHILD } from './portals.js';
@@ -94,6 +99,7 @@ import {
 	HTML_NS,
 	isHostElementOfType,
 	deoptChildNamespace,
+	lookupGetter,
 } from './host-props.js';
 import {
 	activityDescriptorDispatch,
@@ -359,7 +365,8 @@ export function mapSlot(
 			Object.getPrototypeOf(receiver) !== Array.prototype ||
 			hasOwnProp.call(receiver, 'constructor') ||
 			Object.getOwnPropertyDescriptor(Array.prototype, 'constructor')?.value !== Array ||
-			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER
+			Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER ||
+			lookupGetter === undefined
 		) {
 			return false;
 		}
@@ -368,18 +375,19 @@ export function mapSlot(
 		if (accessor === undefined || accessor.length !== length) {
 			let found = false;
 			for (let index = 0; index < length; index++) {
-				const descriptor = Object.getOwnPropertyDescriptor(receiver, index);
-				if (descriptor === undefined || descriptor.get !== undefined) {
+				if (!hasOwnProp.call(receiver, index) || lookupGetter.call(receiver, index) !== undefined) {
 					found = true;
 					break;
 				}
 			}
 			accessor = { length, accessor: found };
 			NATIVE_ARRAY_ACCESSORS.set(receiver, accessor);
-		}
-		if (accessor.accessor) return false;
-		for (let index = 0; index < length; index++) {
-			if (!(index in receiver)) return false;
+			if (found) return false;
+		} else {
+			if (accessor.accessor) return false;
+			for (let index = 0; index < length; index++) {
+				if (!(index in receiver)) return false;
+			}
 		}
 		return true;
 	}
@@ -1282,9 +1290,11 @@ export function childSlot(
 			const wasImplicitlyArmed = state.block.$$implicitBail;
 			if (taggedChildren && !wasImplicitlyArmed) {
 				// The slot previously hosted an arbitrary render function. Arm before
-				// rendering the tagged body so its context reads stamp this block.
+				// rendering the tagged body so its context reads stamp this block, and
+				// collect the reads its retained subtree already made.
 				state.block.$$implicitBail = true;
 				if (CONTEXT_USED && !state.block.memoInChain) promoteMemoAncestry(state.block);
+				if (CONTEXT_DEPENDENCIES) CONTEXT_DEPENDENCIES.restampSubtree(state.block);
 			}
 			if (
 				wasImplicitlyArmed &&

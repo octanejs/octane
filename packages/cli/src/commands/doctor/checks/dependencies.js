@@ -7,6 +7,8 @@ import { fail, pass, skip, warn } from '../check.js';
 export const dependencyChecks = [
 	{
 		id: 'deps.octane-installed',
+		docs: 'check-deps-octane-installed',
+		scoreCategory: 'Bugs',
 		title: 'Octane runtime',
 		category: 'dependencies',
 		severity: 'error',
@@ -24,6 +26,8 @@ export const dependencyChecks = [
 	},
 	{
 		id: 'deps.octane-duplicates',
+		docs: 'check-deps-octane-duplicates',
+		scoreCategory: 'Bugs',
 		title: 'Single Octane runtime',
 		category: 'dependencies',
 		severity: 'error',
@@ -42,6 +46,8 @@ export const dependencyChecks = [
 	},
 	{
 		id: 'deps.vite-peer',
+		docs: 'check-deps-vite-peer',
+		scoreCategory: 'Bugs',
 		title: 'Vite peer range',
 		category: 'dependencies',
 		severity: 'error',
@@ -65,6 +71,8 @@ export const dependencyChecks = [
 	},
 	{
 		id: 'deps.binding-peers',
+		docs: 'check-deps-binding-peers',
+		scoreCategory: 'Bugs',
 		title: 'Binding peer ranges',
 		category: 'dependencies',
 		severity: 'error',
@@ -99,6 +107,8 @@ export const dependencyChecks = [
 	},
 	{
 		id: 'deps.tsrx-toolchain',
+		docs: 'check-deps-tsrx-toolchain',
+		scoreCategory: 'Maintainability',
 		title: 'TSRX toolchain',
 		category: 'dependencies',
 		severity: 'error',

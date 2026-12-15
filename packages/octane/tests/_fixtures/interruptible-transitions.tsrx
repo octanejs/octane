@@ -2102,3 +2102,208 @@ export function TwoDeferredOriginsApp(props: {
 		/>
 	</section>
 }
+
+const PreemptedTheme = createContext('light');
+
+export function PreemptedThemeReader(props: {
+	id: number;
+	mark?: number | undefined;
+	onRender?: ((id: number, theme: string) => void) | undefined;
+}) @{
+	const theme = useContext(PreemptedTheme);
+	props.onRender?.(props.id, theme);
+	<b data-mark={props.mark}>{theme}</b>
+}
+
+function PreemptedRow(props: { content: OctaneNode; workMs: number }) @{
+	burn(props.workMs);
+	<li>{props.content}</li>
+}
+
+export interface PreemptedProviderControls {
+	startTheme: (theme: string) => void;
+	setUrgent: (value: number) => void;
+}
+
+// Readers arrive as element values, so a row re-render reaches each one through
+// the identity-equal value-position bailout rather than re-running it.
+export function PreemptedProviderApp(props: {
+	readers: OctaneNode[];
+	workMs: number;
+	expose: (controls: PreemptedProviderControls) => void;
+}) @{
+	const [theme, setTheme] = useState('light');
+	const [urgent, setUrgent] = useState(0);
+	const [isPending, start] = useTransition();
+	props.expose({ startTheme: (next) => start(() => setTheme(next)), setUrgent });
+	<section>
+		<p id="preempted-status">{isPending ? 'pending' : 'idle'}</p>
+		<p id="preempted-urgent">{urgent}</p>
+		<PreemptedTheme value={theme}>
+			<ul id="preempted-readers">
+				@for (const reader of props.readers) {
+					<PreemptedRow content={reader} workMs={props.workMs} />
+				}
+			</ul>
+		</PreemptedTheme>
+	</section>
+}
+
+const PreemptedUrgentTheme = createContext('u0');
+
+function PreemptedUrgentReader() @{
+	const value = useContext(PreemptedUrgentTheme);
+	<i class="urgent-reader">{value}</i>
+}
+
+function PreemptedMemoRow(props: {
+	id: number;
+	sel: number;
+	workMs: number;
+	last: boolean;
+	onRowRender: (id: number) => void;
+	onReaderRender: (id: number, theme: string) => void;
+}) @{
+	burn(props.workMs);
+	props.onRowRender(props.id);
+	<li>
+		<PreemptedThemeReader id={props.id} mark={props.sel} onRender={props.onReaderRender} />
+		{props.id === props.sel ? 'on' : 'off'}
+		@if (props.last) {
+			<PreemptedUrgentReader />
+		}
+	</li>
+}
+
+export interface PreemptedMemoOwnerControls {
+	select: (id: number) => void;
+	setUrgent: (value: string) => void;
+	setNote: (value: string) => void;
+}
+
+const PreemptedMemoList = memo(function PreemptedMemoList(props: {
+	count: number;
+	workMs: number;
+	sel: number;
+	onRowRender: (id: number) => void;
+	onReaderRender: (id: number, theme: string) => void;
+}) @{
+	const ids = Array.from({ length: props.count }, (_, id) => id);
+	<ul id="preempted-memo-rows">
+		@for (const id of ids; key id) {
+			<PreemptedMemoRow
+				id={id}
+				sel={props.sel}
+				workMs={props.workMs}
+				last={id === props.count - 1}
+				onRowRender={props.onRowRender}
+				onReaderRender={props.onReaderRender}
+			/>
+		}
+	</ul>
+});
+
+// Every row reads the unchanged PreemptedTheme; only the last row reads the
+// urgent context, so rows a paused attempt reaches first never record it.
+export function PreemptedMemoOwnerApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: PreemptedMemoOwnerControls) => void;
+	onRowRender: (id: number) => void;
+	onReaderRender: (id: number, theme: string) => void;
+}) @{
+	const [sel, setSel] = useState(-1);
+	const [urgent, setUrgent] = useState('u0');
+	const [note, setNote] = useState('');
+	const [isPending, start] = useTransition();
+	props.expose({ select: (id) => start(() => setSel(id)), setUrgent, setNote });
+	<section>
+		<p id="preempted-memo-status">{isPending ? 'pending' : 'idle'}</p>
+		<p id="preempted-memo-note">{note}</p>
+		<PreemptedTheme value="light">
+			<PreemptedUrgentTheme value={urgent}>
+				<PreemptedMemoList
+					count={props.count}
+					workMs={props.workMs}
+					sel={sel}
+					onRowRender={props.onRowRender}
+					onReaderRender={props.onReaderRender}
+				/>
+			</PreemptedUrgentTheme>
+		</PreemptedTheme>
+	</section>
+}
+
+const PreemptedCondTheme = createContext('light');
+
+// The selected row skips its context read, so a render that selects it
+// records no read for that row.
+function PreemptedCondReader(props: {
+	id: number;
+	sel: number;
+	onRender: (id: number, value: string) => void;
+}) @{
+	const value = props.id === props.sel ? 'none' : useContext(PreemptedCondTheme);
+	props.onRender(props.id, value);
+	<b>{value}</b>
+}
+
+function PreemptedCondRow(props: {
+	id: number;
+	sel: number;
+	workMs: number;
+	onRender: (id: number, value: string) => void;
+}) @{
+	burn(props.workMs);
+	<li>
+		<PreemptedCondReader id={props.id} sel={props.sel} onRender={props.onRender} />
+	</li>
+}
+
+const PreemptedCondList = memo(function PreemptedCondList(props: {
+	count: number;
+	sel: number;
+	workMs: number;
+	onRender: (id: number, value: string) => void;
+}) @{
+	const ids = Array.from({ length: props.count }, (_, id) => id);
+	<ul id="preempted-cond-rows">
+		@for (const id of ids; key id) {
+			<PreemptedCondRow id={id} sel={props.sel} workMs={props.workMs} onRender={props.onRender} />
+		}
+	</ul>
+});
+
+export interface PreemptedCondControls {
+	select: (id: number) => void;
+	darken: (deselect: boolean) => void;
+}
+
+export function PreemptedCondApp(props: {
+	count: number;
+	workMs: number;
+	expose: (controls: PreemptedCondControls) => void;
+	onRender: (id: number, value: string) => void;
+}) @{
+	const [theme, setTheme] = useState('light');
+	const [sel, setSel] = useState(-1);
+	const [isPending, start] = useTransition();
+	props.expose({
+		select: (id) => start(() => setSel(id)),
+		darken: (deselect) => {
+			setTheme('dark');
+			if (deselect) setSel(-1);
+		},
+	});
+	<section>
+		<p id="preempted-cond-status">{isPending ? 'pending' : 'idle'}</p>
+		<PreemptedCondTheme value={theme}>
+			<PreemptedCondList
+				count={props.count}
+				sel={sel}
+				workMs={props.workMs}
+				onRender={props.onRender}
+			/>
+		</PreemptedCondTheme>
+	</section>
+}

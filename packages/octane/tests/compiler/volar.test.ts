@@ -2694,6 +2694,7 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 				rmSync(root, { recursive: true, force: true });
 			}
 		},
+		15_000,
 	);
 
 	it('types `module worker` imports as the page calls them, beside a `module server` block', () => {

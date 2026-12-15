@@ -762,7 +762,8 @@ export function detachRegisteredSubtreeRefs(
 						el = bag[rm[j + 2]];
 						if (el == null) continue;
 						const spread = bag[rm[j + 1]];
-						ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] === true ? spread.resolved : spread)?.ref;
+						ref = (spread?.[SIGNAL_HOST_PROP_SOURCES] !== undefined ? spread.resolved : spread)
+							?.ref;
 					} else {
 						// 'f' — <Fragment ref>: detach the FragmentInstance's current ref;
 						// reveal re-attaches the same instance.

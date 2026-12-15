@@ -57,6 +57,8 @@ const hasOctaneConfig = (project) =>
 export const configChecks = [
 	{
 		id: 'config.loads',
+		docs: 'check-config-loads',
+		scoreCategory: 'Bugs',
 		title: 'octane.config loads',
 		category: 'config',
 		severity: 'error',
@@ -77,6 +79,8 @@ export const configChecks = [
 	},
 	{
 		id: 'config.routes-resolve',
+		docs: 'check-config-routes-resolve',
+		scoreCategory: 'Bugs',
 		title: 'Route entries',
 		category: 'config',
 		severity: 'error',
@@ -119,6 +123,8 @@ export const configChecks = [
 	},
 	{
 		id: 'config.adapter-installed',
+		docs: 'check-config-adapter-installed',
+		scoreCategory: 'Bugs',
 		title: 'Deployment adapter',
 		category: 'config',
 		severity: 'warning',
