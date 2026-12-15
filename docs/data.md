@@ -394,6 +394,11 @@ by itself after a restart; within a session, deciding it is the app's.
 
 ### Write order and dependencies
 
+- `store.write` copies plain input data before validation. If the input
+  includes a class instance or shared memory, keep it unchanged until the
+  write settles. A validator may need the original instance to read private
+  fields. If the store detects a change during asynchronous validation,
+  it rejects the write with code `'invalid'` before showing or sending it.
 - Writes with an effect on the same record are sent one at a time, in the
   order they were submitted, so the last edit wins on the server too. Each
   shows its optimistic edit at once.

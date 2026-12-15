@@ -39,6 +39,7 @@
  *   its age: freshness and expiry count from when the server loaded it.
  */
 import * as devalue from 'devalue';
+import { cloneable } from './codec.js';
 import {
 	DataError,
 	parse,
@@ -420,11 +421,12 @@ export interface Entry {
 export interface Operation {
 	readonly id: string;
 	readonly write: Write<any, any>;
-	/** The validated input the optimistic edit uses. */
+	/** The validated input for computing invalidations. */
 	input: unknown;
 	/** What the caller passed, which is what the server validates. */
 	raw: unknown;
 	entityId: string;
+	/** The created row or the fields to apply to the edited record. */
 	draft: unknown;
 	/** A create's hold on later writes to its record; settles when the create does. */
 	gate: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | null;
@@ -659,7 +661,11 @@ export function createDataStore(options: DataStoreOptions): DataStore {
 }
 
 /** @internal A replica forwards persistence and handles cancellation through its transport. */
-export function createStore(options: DataStoreOptions, forwarded?: PersistenceFactory): DataStore {
+export function createStore(
+	options: DataStoreOptions,
+	forwarded?: PersistenceFactory,
+	hasOwner?: () => boolean,
+): DataStore {
 	if (options.persist) checkCacheKey(options.persist.key);
 	const { transport } = options;
 	const entries = new Map<string, Entry>();
@@ -817,7 +823,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			if (!shows(operation, entry)) continue;
 			if (effect.kind === 'remove') value = undefined;
 			else if (effect.kind === 'create') value ??= operation.draft;
-			else if (value !== undefined) value = { ...value, ...(operation.input as object) };
+			else if (value !== undefined) value = { ...value, ...(operation.draft as object) };
 		}
 		return value;
 	}
@@ -1075,7 +1081,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			const current = merged.get(id);
 			if (effect.kind === 'patch') {
 				if (current === undefined) continue;
-				merged.set(id, { ...(current as object), ...(operation.input as object) });
+				merged.set(id, { ...(current as object), ...(operation.draft as object) });
 			} else if (effect.kind === 'remove') {
 				merged.delete(id);
 			} else if (current === undefined) {
@@ -1188,7 +1194,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				if (effect.kind === 'patch') {
 					if (index < 0) continue;
 					items = items.slice();
-					items[index] = { ...(items[index] as object), ...(operation.input as object) };
+					items[index] = { ...(items[index] as object), ...(operation.draft as object) };
 				} else if (effect.kind === 'remove') {
 					// A single selected item stays until the reload: the read's output has
 					// no shape for "absent", so removing it could not satisfy its schema.
@@ -2216,6 +2222,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			raw = renameId(effect!.entity, raw, entityId, serverId);
 			entityId = serverId;
 		}
+		// Replaying a patch must use the fields it had at submission, even
+		// if the validator returned the caller's class instance unchanged.
 		return {
 			id,
 			write,
@@ -2226,7 +2234,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				? write.draft
 					? write.draft(input, id)
 					: { ...(input as object), [effect!.entity.key]: id }
-				: undefined,
+				: effect?.kind === 'patch'
+					? { ...(input as object) }
+					: undefined,
 			gate: null,
 			status,
 			settledSeq: 0,
@@ -2390,15 +2400,23 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		prefetch,
 		write(write, input) {
 			assertLive();
+			let raw: unknown = input;
+			let borrowed = false;
 			let parsed: unknown;
 			try {
-				parsed = parse(write.input, input);
+				// Capture before validation can yield or a caller can reuse its edit.
+				// Private fields need the original instance, but a port sends public data.
+				if (input !== null && typeof input === 'object') {
+					borrowed = !cloneable(input, true);
+					if (!borrowed || hasOwner?.()) raw = structuredClone(input);
+				}
+				parsed = parse(write.input, borrowed ? input : raw);
 			} catch (error) {
 				return Promise.reject(error);
 			}
 			// A synchronous validator keeps the optimistic edit in the caller's task.
-			if (!(parsed instanceof Promise)) return send(write, parsed, input);
-			const before = validatingInput(input);
+			if (!(parsed instanceof Promise)) return send(write, parsed, raw);
+			const before = borrowed ? validatingInput(input) : undefined;
 			return parsed.then((value) => {
 				assertLive();
 				if (before !== undefined && before !== validatingInput(input)) {
@@ -2406,7 +2424,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 						{ message: 'Write input changed during validation' },
 					]);
 				}
-				return send(write, value, input);
+				return send(write, value, raw);
 			});
 		},
 		form(write, key = '') {

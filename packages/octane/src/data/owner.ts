@@ -80,7 +80,7 @@ import {
 	type Stored,
 } from './persist.js';
 import type { DATA_WORKER_PATH } from './worker-path.js';
-import { jsonExact } from './codec.js';
+import { cloneable, jsonExact } from './codec.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
 export interface OwnerPort {
@@ -332,7 +332,8 @@ export function createDataOwner(options: {
 		beside?: unknown,
 	): T | null => {
 		const seen = new Set<object>();
-		if (!jsonExact(checked, seen)) return outputs.every(cloneable) ? checked : null;
+		if (!jsonExact(checked, seen))
+			return outputs.every((value) => cloneable(value)) ? checked : null;
 		exact.add(checked);
 		if (beside !== undefined && jsonExact(beside, seen)) exactBeside.add(checked);
 		return checked;
@@ -1397,6 +1398,7 @@ export function createReplica(
 			listen: listen && ((request, signal) => (port ? viaOwner : listen)(request, signal)),
 		},
 		forwarded,
+		() => port !== null,
 	);
 	const inner = internals.get(store)!;
 	inner.onSettle((op, confirmed, value) => send({ t: 'settle', op, confirmed, value }));
@@ -1880,74 +1882,6 @@ const KEPT = 2;
 const trust = (value: unknown) => {
 	if (typeof value === 'object' && value !== null) validatedReplies.add(value);
 };
-
-/**
- * How many objects, and how deep, `cloneable` walks without tracking which it
- * has seen. Tracking costs most of the walk, and only a value that shares or
- * cycles needs it: a cycle runs past the depth, and enough sharing to matter
- * past the count.
- */
-const QUICK_OBJECTS = 1 << 20;
-const QUICK_DEPTH = 256;
-/** Thrown when an untracked walk passes either limit, to start it over tracking. */
-const TRACK = {};
-let quickLeft = 0;
-
-/**
- * Whether a structured clone of `value` equals it: plain data, with nothing a
- * clone would drop or turn into a plain object, such as a class instance.
- */
-function cloneable(value: unknown): boolean {
-	quickLeft = QUICK_OBJECTS;
-	try {
-		return walk(value, undefined, 0);
-	} catch (error) {
-		if (error !== TRACK) throw error;
-		return walk(value, new Set(), 0);
-	}
-}
-
-function walk(value: unknown, seen: Set<object> | undefined, depth: number): boolean {
-	if (typeof value !== 'object' || value === null)
-		return typeof value !== 'function' && typeof value !== 'symbol';
-	if (seen) {
-		if (seen.has(value)) return true;
-		seen.add(value);
-	} else if (--quickLeft < 0 || ++depth > QUICK_DEPTH) throw TRACK;
-	const proto = Object.getPrototypeOf(value);
-	if (proto === Array.prototype) {
-		// Items by index: reading a long list through the string keys `for...in`
-		// gives costs several times as much.
-		const array = value as unknown[];
-		let present = array.length;
-		for (let index = 0; index < array.length; index++) {
-			const item = array[index];
-			if (item === undefined && !(index in array)) present--;
-			else if (!walk(item, seen, depth)) return false;
-		}
-		// A clone also copies a list's other properties, which `for...in` gives
-		// after its indices. Counting the keys first is cheaper than enumerating them.
-		if (Object.keys(array).length === present) return true;
-		let keys = 0;
-		for (const key in array)
-			if (++keys > present && !walk((array as any)[key], seen, depth)) return false;
-		return true;
-	}
-	if (proto === Object.prototype) {
-		for (const key in value) if (!walk((value as any)[key], seen, depth)) return false;
-		return true;
-	}
-	if (proto === Map.prototype) {
-		for (const [key, item] of value as Map<unknown, unknown>)
-			if (!walk(key, seen, depth) || !walk(item, seen, depth)) return false;
-		return true;
-	}
-	if (proto === Set.prototype) {
-		for (const item of value as Set<unknown>) if (!walk(item, seen, depth)) return false;
-		return true;
-	}
-	return proto === Date.prototype || proto === RegExp.prototype || ArrayBuffer.isView(value);
-}
 
 /** Each partition's dedicated data worker, where the page has no SharedWorker. */
 const dedicated = new Map<string, Worker>();

@@ -5,6 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
+import { Blob } from 'node:buffer';
 import { postHostTask } from '../src/host-task.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -297,6 +298,74 @@ describe('octane/data owner and replicas', () => {
 		// The create was refused, so the edit to its record is never sent.
 		expect(writeCount(server.log)).toBe(0);
 		await vi.waitFor(() => expect(two()).toHaveLength(1));
+	});
+
+	it('validates and sends one snapshot even when the caller restores the row before validation finishes', async () => {
+		const input = { id: 'a', names: Object.assign(['row'], { id: 'a' }), file: new Blob(['a']) };
+		const check = async (edit: typeof input) => [edit.id, edit.names.id, await edit.file.text()];
+		const checked = Promise.withResolvers<string[]>();
+		const finish = Promise.withResolvers<void>();
+		const save = write({
+			name: 'save',
+			input: {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					async validate(value) {
+						await Promise.resolve();
+						checked.resolve(await check(value as typeof input));
+						await finish.promise;
+						return { value };
+					},
+				},
+			},
+		});
+		const { port1, port2 } = new MessageChannel();
+		const store = createReplica(port2, { transport: unshared, contracts: [save] });
+		closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+		createDataOwner({
+			transport: async ({ input: edit }) => ({
+				ok: true,
+				value: await check(edit as typeof input),
+			}),
+		}).connect(port1);
+		const saved = store.write(save, input);
+		input.id = input.names.id = 'b';
+		input.file = new Blob(['b']);
+		const validated = await checked.promise;
+		input.id = 'a';
+		finish.resolve();
+		await expect(saved).resolves.toEqual(['a', 'a', 'a']);
+		expect(validated).toEqual(['a', 'a', 'a']);
+	});
+
+	it('keeps the submitted row when the caller reuses a class after synchronous validation', async () => {
+		class Edit {
+			id = 'a';
+			done = true;
+		}
+		const [store] = tabs(async ({ input }) => ({ ok: true, value: input }), 1);
+		await store!.publish(todos, undefined, [
+			{ id: 'a', title: 'Tides', done: false },
+			{ id: 'b', title: 'Lagoon', done: false },
+		]);
+		const rows = () =>
+			store!
+				.read(todos)
+				.getSnapshot()
+				.value?.map(({ id, done }) => [id, done]);
+		const edit = new Edit();
+		const saved = store!.write(setDone, edit);
+		expect(rows()).toEqual([
+			['a', true],
+			['b', false],
+		]);
+		edit.id = 'b';
+		await expect(saved).resolves.toEqual({ id: 'a', done: true });
+		expect(rows()).toEqual([
+			['a', true],
+			['b', false],
+		]);
 	});
 
 	it.each(['before the change', 'after the change', 'without a change'])(
