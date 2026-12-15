@@ -4420,30 +4420,34 @@ describe('compiler-owned component-region memoization', () => {
 	// Strong rejects the mutable module reads these fixtures depend on.
 	const SUFFIX_LEAF = `let suffix = 'a';
 		 export function setSuffix(next) { suffix = next; }
-		 export function Leaf({ title }) @{ <i id="children-cache-leaf">{(title + suffix) as string}</i> }`;
-	const SUFFIX_PANEL = `function SidePanel({ children }) @{ <aside>{children}</aside> }
+		 export function Leaf() @{ <i id="children-cache-leaf">{('t' + suffix) as string}</i> }`;
+	const suffixPanel = (child: string, setup = '') => `
+		 function SidePanel({ children }) @{ <aside>{children}</aside> }
 		 export function App({ name }) @{
-			<div><SidePanel><Leaf title="t" /></SidePanel><span>{name as string}</span></div>
+			${setup}
+			<div><SidePanel>${child}</SidePanel><span>{name as string}</span></div>
 		 }`;
+	const sameModule = (child: string, setup?: string) => () =>
+		loadChildrenCacheFixture(
+			`${SUFFIX_LEAF}\n${suffixPanel(child, setup)}`,
+			'children-cache-local.tsrx',
+		);
+	const imported = (child: string) => () => {
+		const leaf = loadChildrenCacheFixture(SUFFIX_LEAF, 'children-cache-leaf.tsrx');
+		const { App } = loadChildrenCacheFixture(
+			`import { Leaf } from './leaf';\n${suffixPanel(child)}`,
+			'children-cache-imported.tsrx',
+			false,
+			{ './leaf': leaf },
+		);
+		return { App, setSuffix: leaf.setSuffix };
+	};
 	it.each([
-		[
-			'a same-module child that reads module state',
-			() =>
-				loadChildrenCacheFixture(`${SUFFIX_LEAF}\n${SUFFIX_PANEL}`, 'children-cache-local.tsrx'),
-		],
-		[
-			'an imported child whose module state changed',
-			() => {
-				const leaf = loadChildrenCacheFixture(SUFFIX_LEAF, 'children-cache-leaf.tsrx');
-				const { App } = loadChildrenCacheFixture(
-					`import { Leaf } from './leaf';\n${SUFFIX_PANEL}`,
-					'children-cache-imported.tsrx',
-					false,
-					{ './leaf': leaf },
-				);
-				return { App, setSuffix: leaf.setSuffix };
-			},
-		],
+		['a same-module child that reads module state', sameModule('<Leaf />')],
+		['an imported child whose module state changed', imported('<Leaf />')],
+		// A local tag hides which component it renders from the proof.
+		['a local alias of an unproven child', sameModule('<Child />', 'const Child = Leaf;')],
+		['an imported component rendered as a bare value', imported('{Leaf}')],
 	])('re-renders %s in the children of a cached call', (_label, load) => {
 		const { App, setSuffix } = load();
 		const root = mount(App, { name: 'Ada' });

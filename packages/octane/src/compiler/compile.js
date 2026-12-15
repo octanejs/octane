@@ -39614,8 +39614,9 @@ function isCompiledHydrateTemplate(node, ctx, attrs) {
 // Compiled children render inside the callee, so a cache that skips the call
 // skips them too. They join the callee's proof the way a body's own components
 // do (see the autoMemoSafe fixed point): each same-module component they name
-// must be proven and adds its captures, and each import adds its witness.
-// Undefined declines the cache.
+// must be proven and adds its captures, and each imported tag adds its witness.
+// A tag bound to a local, or an import rendered as a bare value, hides which
+// component renders. Undefined declines the cache.
 function autoMemoChildrenCallee(callee, node, reads, ctx) {
 	if (callee.autoMemoSafe !== true) return undefined;
 	const captures = new Set(callee.autoMemoCaptures);
@@ -39629,8 +39630,44 @@ function autoMemoChildrenCallee(callee, node, reads, ctx) {
 		for (const capture of info.autoMemoCaptures) captures.add(capture);
 		for (const witness of info.autoMemoImportedComponents) imported.add(witness);
 	}
-	for (const name of scanComponentBody(node.children, ctx.importedNames).importedComponents)
-		imported.add(name);
+	// The values a hole renders, read as isOpaqueRenderable reads them.
+	const rendersImport = (expression) => {
+		const value = unwrapTsExpr(expression);
+		if (value?.type === 'Identifier') return ctx.importedNames.has(value.name);
+		if (value?.type === 'ConditionalExpression')
+			return rendersImport(value.consequent) || rendersImport(value.alternate);
+		if (value?.type === 'LogicalExpression')
+			return rendersImport(value.left) || rendersImport(value.right);
+		return value?.type === 'ArrayExpression' && value.elements.some(rendersImport);
+	};
+	let hidden = false;
+	const seen = new WeakSet();
+	const walk = (child, hole) => {
+		if (hidden || !child || typeof child !== 'object' || seen.has(child)) return;
+		seen.add(child);
+		if (Array.isArray(child)) {
+			for (const item of child) walk(item, hole);
+			return;
+		}
+		if ((child.type === 'Element' || child.type === 'JSXElement') && isComponentTag(child)) {
+			const name = tagBindingName(child);
+			if (name === null || !reads.has(name) || ctx.currentComponentLocals.has(name)) {
+				hidden = true;
+				return;
+			}
+			if (ctx.importedNames.has(name)) imported.add(name);
+		} else if (hole && child.type === 'JSXExpressionContainer' && rendersImport(child.expression)) {
+			hidden = true;
+			return;
+		}
+		for (const key in child) {
+			if (AST_WALK_SKIP_KEYS.has(key)) continue;
+			// A `@switch` case holds its output hole directly, not under `children`.
+			walk(child[key], key === 'children' || (key === 'consequent' && child.type === 'SwitchCase'));
+		}
+	};
+	walk(node.children, true);
+	if (hidden) return undefined;
 	return {
 		...callee,
 		// The stable-hookful proof covers a callee's own state, not children.
