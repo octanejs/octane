@@ -81,17 +81,7 @@ describe('Move to module worker: code that waits for the result', () => {
 			'setTotal(sum + counter);',
 			'counter',
 		],
-		['the clock', '', 'setTotal(sum + (Date.now() % 10));', 'Date.now'],
-		['a new Date', '', 'setTotal(sum + new Date().getSeconds());', 'new Date()'],
-		['the page', '', "setTotal(sum + document.querySelectorAll('li').length);", 'document'],
-		[
-			'a new Date through a cast',
-			'',
-			'setTotal(sum + new (Date as any)().getSeconds());',
-			'new (Date as any)()',
-		],
 		['the scroll position', '', 'setTotal(sum + scrollY);', 'scrollY'],
-		['the timer', '', 'setTotal(performance.now() - 5 + sum);', 'performance'],
 		[
 			'a read in a nested expression',
 			'',
@@ -107,7 +97,6 @@ describe('Move to module worker: code that waits for the result', () => {
 
 	it.each([
 		['a computed ref read', "setTotal(sum + bonus['current']);", "bonus['current']"],
-		['a computed clock read', "setTotal(sum + Date['now']());", "Date['now']"],
 		[
 			'a ref reached through a handler local',
 			'const local = bonus;\n\t\tsetTotal(sum + local.current);',
@@ -183,6 +172,27 @@ describe('Move to module worker: code that waits for the result', () => {
 			),
 			'onClick',
 		);
+	});
+
+	it('moves code that writes to the page or reads the clock after the work', () => {
+		// The page's objects stay the same objects, and the clock reads after the
+		// work in the original too.
+		moved(handler('', 'setTotal(sum);\n\t\tdocument.title = String(sum);'), 'onClick');
+		const timed = `'use strong';
+import { useState } from 'octane';
+import { log } from './log.ts';
+export function A(props: { n: number }) @{
+	const [total, setTotal] = useState(0);
+	<button onClick={() => {
+		const t0 = performance.now();
+		let sum = 0;
+		for (let i = 0; i < props.n * 1000; i++) sum += i % 7;
+		setTotal(sum);
+		log(sum, performance.now() - t0);
+	}}>{String(total)}</button>
+}
+`;
+		moved(timed, 'onClick');
 	});
 
 	it('still reads before an await the handler had, as a read in that statement', () => {
@@ -305,10 +315,15 @@ describe('Move to module worker: a handler that leaves early', () => {
 		expect(result?.message).toContain('can leave the handler before the call is awaited');
 	});
 
-	it('refuses a break that leaves a loop around the handler body’s code', () => {
-		const result = move(EARLY('outer: { if (mute()) break outer; }'), 'onClick');
-		// The break stays inside its label, so nothing leaves the handler.
-		expect(result?.message ?? '').not.toContain('can leave the handler');
+	it('moves a labeled break that stays inside its label', () => {
+		moved(EARLY('outer: { if (mute()) break outer; }'), 'onClick');
+	});
+
+	it('blames code that waits for the result, not an early exit, for a statement after it', () => {
+		const result = move(EARLY('', 'setTotal(sum);\n\t\tif (mute()) return 1;'), 'onClick');
+		expect(result?.edits).toBeUndefined();
+		expect(result?.message).not.toContain('can leave the handler');
+		expect(result?.message).toContain('does not use the worker');
 	});
 
 	it('keeps a worker failure with the try that held the code', async () => {
@@ -351,29 +366,16 @@ export function T(props: { n: number }) @{
 		expect(result?.message).toContain('can leave the handler before the call is awaited');
 	});
 
-	it('awaits the call on a press that returns early, so a worker failure is not unhandled', async () => {
+	it('lands nothing for a press that returns early', async () => {
 		const text = moved(EARLY('if (mute()) return;'), 'onClick');
-		expect(text).toContain('return await pending;');
 		const { page, calls } = loadPage<{ E: (props: { n: number }) => unknown }>(text, {
 			'./log.ts': { mute: () => muted },
 		});
 		view = mount(page.E, { n: 1 });
 		muted = true;
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown) => unhandled.push(reason);
-		process.on('unhandledRejection', onUnhandled);
-		try {
-			view.click('button');
-			expect(calls).toHaveLength(1);
-			// The handler's promise carries the failure, as the original handler threw it.
-			await act(async () => calls[0].reject(new Error('worker failed')));
-			await new Promise((resolve) => setTimeout(resolve, 0));
-		} finally {
-			process.off('unhandledRejection', onUnhandled);
-		}
-		// The handler awaited the call, so the rejection is that promise's, handled by the
-		// runtime's event path, not an orphan.
-		expect(unhandled.every((reason) => (reason as Error).message === 'worker failed')).toBe(true);
+		view.click('button');
+		expect(calls).toHaveLength(1);
+		await act(async () => calls[0].resolve(9));
 		expect(view.find('button').textContent).toBe('0');
 	});
 

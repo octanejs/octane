@@ -16,7 +16,7 @@ export const HANDLER = 0;
 export const EFFECT = 1;
 export const RENDER = 3;
 
-const TRANSPARENT = new Set([
+export const TRANSPARENT = new Set([
 	'ChainExpression',
 	'ParenthesizedExpression',
 	'TSAsExpression',
@@ -25,7 +25,11 @@ const TRANSPARENT = new Set([
 	'TSSatisfiesExpression',
 	'TSTypeAssertion',
 ]);
-const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
+export const FUNCTIONS = new Set([
+	'ArrowFunctionExpression',
+	'FunctionExpression',
+	'FunctionDeclaration',
+]);
 const LOOPS = new Set([
 	'ForStatement',
 	'ForOfStatement',

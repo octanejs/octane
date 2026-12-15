@@ -28,47 +28,27 @@ import {
 	awaits,
 	children,
 	EFFECT,
+	FUNCTIONS,
 	HANDLER,
 	memberName,
 	RENDER,
+	TRANSPARENT,
 	unwrap,
 } from './strong-worker.js';
 
 const STATEMENT = /(?:Statement|Declaration)$/;
 // Calls that decide what the browser does with the event.
 const DECISIONS = new Set(['preventDefault', 'stopPropagation', 'stopImmediatePropagation']);
-const TRANSPARENT_NODES = new Set([
-	'ParenthesizedExpression',
-	'TSAsExpression',
-	'TSNonNullExpression',
-	'TSSatisfiesExpression',
-	'TSTypeAssertion',
-]);
-const FUNCTION_NODES = new Set([
-	'ArrowFunctionExpression',
-	'FunctionExpression',
-	'FunctionDeclaration',
-]);
 const TARGETS = new Set(['currentTarget', 'target']);
-// Names a handler reads from the page or the clock, which change while a
-// worker call runs.
+// Globals whose value scrolling or resizing the page changes while a worker
+// call runs. The objects that name the page, such as `document`, stay the same
+// objects, and the clock reads after the work either way.
 const ENVIRONMENT = new Set([
-	'document',
-	'window',
-	'navigator',
-	'location',
-	'localStorage',
-	'sessionStorage',
-	'history',
-	'screen',
-	'performance',
 	'scrollX',
 	'scrollY',
 	'innerWidth',
 	'innerHeight',
 	'devicePixelRatio',
-	'self',
-	'globalThis',
 ]);
 // The event and target fields a region may read that are not numbers.
 const EVENT_TYPES = new Map([
@@ -226,6 +206,8 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	const after = [];
 	const dependent = new Set();
 	const early = [];
+	// The early statement that can leave the handler, which stops the early ones.
+	let exit = null;
 	if (kind === HANDLER) {
 		if (valued) after.push(statement);
 		for (let node = expression ? statement : last; node !== fn.body;) {
@@ -247,11 +229,14 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		}
 		const siblings = braced ? statementList(parents.get(expression ? statement : last)) : null;
 		// Code that leaves the handler by any way but a bare `return` stays where
-		// it is: the call would go unawaited, and a failure it raises would be
-		// unhandled, not thrown from the handler as it was. A bare `return`
-		// awaits the call first.
+		// it is: the call would go unawaited, outside a `try` that held the code.
+		// A bare `return` awaits the call first.
 		for (const node of after) {
-			if (dependent.has(node) || !siblings?.includes(node) || leaves(node)) break;
+			if (dependent.has(node) || !siblings?.includes(node)) break;
+			if (leaves(node)) {
+				exit = node;
+				break;
+			}
 			early.push(node);
 		}
 	}
@@ -278,8 +263,6 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			const at = binding ? declarations.get(binding)?.pos : undefined;
 			return at !== undefined && at >= fn.start && at < fn.end;
 		};
-		const unbound = (node, name) =>
-			node?.type === 'Identifier' && node.name === name && !bindingOf(node);
 		// Whether `node` is assigned to, directly or inside a pattern.
 		const assigned = (node) => {
 			let at = node;
@@ -300,18 +283,18 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				((up?.type === 'ForOfStatement' || up?.type === 'ForInStatement') && up.left === at)
 			);
 		};
-		// The first node in `node` that reads a value another event, or time,
-		// can change: a ref's `current`, a name something assigns, the page, the
-		// clock. A function it holds is read only if the code calls it here, as
+		// The first node in `node` that reads a value another event can change:
+		// a ref's `current`, a name something assigns, the scroll position or
+		// the viewport. A function it holds is read only if the code calls it here, as
 		// an argument or on the spot; one it stores is not.
 		const changing = (node) => {
 			const parent = parents.get(node);
 			const stored =
 				parent?.type === 'AssignmentExpression' && parent.left === node && parent.operator === '=';
-			if (FUNCTION_NODES.has(node.type)) {
+			if (FUNCTIONS.has(node.type)) {
 				let held = node;
 				let holder = parent;
-				while (holder && TRANSPARENT_NODES.has(holder.type)) {
+				while (holder && TRANSPARENT.has(holder.type)) {
 					held = holder;
 					holder = parents.get(holder);
 				}
@@ -347,7 +330,6 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				const property = propertyName(node);
 				const object = unwrap(node.object);
 				if (property === 'current' && !stored && !settledObject(object)) return node;
-				if (unbound(object, 'Date') && property === 'now') return node;
 			} else if (
 				(node.type === 'VariableDeclarator' || node.type === 'AssignmentExpression') &&
 				(node.type === 'VariableDeclarator' ? node.id : node.left)?.type === 'ObjectPattern' &&
@@ -363,8 +345,6 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 				!settledObject(unwrap(node.type === 'VariableDeclarator' ? node.init : node.right))
 			) {
 				return node;
-			} else if (node.type === 'NewExpression') {
-				if (unbound(unwrap(node.callee), 'Date') && node.arguments.length === 0) return node;
 			} else if (
 				node.type === 'Identifier' &&
 				isReference(parent, keyOf(parent, node)) &&
@@ -661,8 +641,8 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 			// a call a later event has replaced skips it.
 			const rest = after.filter((node) => !early.includes(node) && !hoisted.includes(node));
 			const waits = rest.find((node) => !dependent.has(node));
-			if (waits && leaves(waits))
-				return `Line ${waits.loc.start.line} can leave the handler before the call is awaited, so a failed call would go unhandled. Move it above this code first.`;
+			if (exit !== null)
+				return `Line ${exit.loc.start.line} can leave the handler before the call is awaited, so the handler would not see the call fail. Move it above this code first.`;
 			if (waits) {
 				const using = rest.find((node) => dependent.has(node) && node.start < waits.start);
 				return using
@@ -1046,8 +1026,8 @@ function propertyName(member) {
 // The `return;` statements in `node`, outside the functions it holds.
 function bareReturns(node) {
 	if (node.type === 'ReturnStatement') return node.argument === null ? [node] : [];
-	if (FUNCTION_NODES.has(node.type)) return [];
-	return children(node).flatMap(bareReturns);
+	if (FUNCTIONS.has(node.type)) return [];
+	return [...children(node)].flatMap(bareReturns);
 }
 
 // Whether running `node` can leave the function, or the loop, switch or label
