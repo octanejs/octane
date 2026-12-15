@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "nextCode": 378,
+  "nextCode": 379,
   "codes": {
     "1": {
       "message": "Maximum update depth exceeded. Octane limits the number of nested updates to prevent infinite loops.",
@@ -2266,6 +2266,12 @@
       "message": "Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.",
       "argumentCount": 0,
       "runtime": ["client"],
+      "status": "active"
+    },
+    "378": {
+      "message": "storeBinding requires a store from createStore.",
+      "argumentCount": 0,
+      "runtime": ["client", "server"],
       "status": "active"
     }
   }

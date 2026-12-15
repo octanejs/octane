@@ -28,6 +28,9 @@ import {
 	useSignalScope,
 	useSignalValue,
 } from '../../src/signals/react.js';
+import { createStore, type Store } from '../../src/signals/client.js';
+import { storeBinding } from '../../src/signals/renderer.js';
+import { act as octaneAct, startTransition as startOctaneTransition } from '../../src/index.js';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const act: <T>(scope: () => T | Promise<T>) => Promise<T> = (React as any).act;
@@ -131,6 +134,43 @@ describe('octane/signals/react', () => {
 		await act(() => React.startTransition(() => value$.set(1)));
 		expect(container.textContent).toBe('1:1');
 		expect(seen.every((pair) => pair[0] === pair[2])).toBe(true);
+	});
+
+	it('reads a store through its binding and hands a pending write to a replacement reader', async () => {
+		const route = vi.fn((_previous: string, next: string) => next);
+		const city = createStore('London', route);
+		const binding = storeBinding(city);
+		expect(storeBinding(city)).toBe(binding);
+		expect(() => storeBinding({} as Store<string>)).toThrow(TypeError);
+		const notified: string[] = [];
+		function Destination(props: { name: string }) {
+			const listen = React.useMemo(
+				() => (notify: () => void) =>
+					binding.subscribe(() => {
+						notified.push(props.name);
+						notify();
+					}),
+				[props.name],
+			);
+			const subscribe = useSignalSubscription(listen);
+			const value = React.useSyncExternalStore(subscribe, binding.getSnapshot, () => 'Paris');
+			return h('output', null, `${props.name}:${value}`);
+		}
+		const { root, container } = mount(h(Destination, { key: 'a', name: 'a' }));
+		expect(container.textContent).toBe('a:London');
+
+		const gate = deferred<void>();
+		startOctaneTransition(() => {
+			city.update('Kyoto');
+			return gate.promise;
+		});
+		await act(() => root.render(h(Destination, { key: 'b', name: 'b' })));
+		expect(container.textContent).toBe('b:London');
+
+		await act(() => octaneAct(() => gate.resolve()));
+		expect(container.textContent).toBe('b:Kyoto');
+		expect(route).toHaveBeenCalledTimes(1);
+		expect(notified).toEqual(['b']);
 	});
 
 	it('holds one subscription under StrictMode and none after unmount', async () => {

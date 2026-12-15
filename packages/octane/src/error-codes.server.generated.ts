@@ -264,6 +264,7 @@ type ServerErrorArguments = {
 	372: [];
 	373: [];
 	374: [];
+	378: [];
 };
 
 export function formatServerError<Code extends keyof ServerErrorArguments>(
@@ -1088,6 +1089,8 @@ export function formatServerError<Code extends keyof ServerErrorArguments>(
 					'useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.',
 					args,
 				);
+			case 378:
+				return formatDevErrorMessage('storeBinding requires a store from createStore.', args);
 			default:
 				return formatUnknownDevErrorMessage(code);
 		}

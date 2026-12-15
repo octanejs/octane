@@ -161,6 +161,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'installUniversalLocalHook',
 		'getCanonicalBindingHandle',
 		'resolveCurrentSignalHandle',
+		'storeBinding',
 		'signalBatch',
 		'registerSignalDeclarationStage',
 		'setSignalDeclarationInvocation',

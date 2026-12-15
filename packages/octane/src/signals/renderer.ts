@@ -1,5 +1,12 @@
+import { formatClientError } from '../error-codes.client.generated.js';
+import { getStoreData, type Store } from '../store.js';
 import { resolveCurrentSignalHandle as resolveDescriptor } from './facade.js';
-import { SIGNAL_OWNER_RESOLVE, type SignalHandle } from './types.js';
+import {
+	SIGNAL_BINDING_READ,
+	SIGNAL_BINDING_SUBSCRIBE,
+	SIGNAL_OWNER_RESOLVE,
+	type SignalHandle,
+} from './types.js';
 
 /** Signal integration for custom renderers sharing the application's graph. */
 export {
@@ -24,6 +31,35 @@ export {
 } from './read-protocol.js';
 export { isThenable } from './handle-protocol.js';
 export type { SignalOwner, SignalRendererOwnerIdentity } from './types.js';
+
+/** A store's committed value for a host that renders outside Octane. */
+export interface StoreBinding<T> {
+	/** Notifies after the store's value may have changed. The returned function stops it. */
+	readonly subscribe: (notify: () => void) => () => void;
+	/** The committed value. A pending transition's update shows once it commits. */
+	readonly getSnapshot: () => T;
+}
+
+const bindings = /* @__PURE__ */ new WeakMap<object, StoreBinding<unknown>>();
+
+/**
+ * Read-only access to `store`, such as for React's `useSyncExternalStore`.
+ * Writes still go through `store.update`. Every call for one store returns the
+ * same binding, so its subscribe function stays stable across host renders.
+ */
+export function storeBinding<T>(store: Store<T, never>): StoreBinding<T> {
+	let binding = bindings.get(store) as StoreBinding<T> | undefined;
+	if (binding === undefined) {
+		const value$ = getStoreData<T>(store)?.value$;
+		if (value$ === undefined) throw new TypeError(formatClientError(378));
+		binding = {
+			subscribe: (notify: () => void) => value$[SIGNAL_BINDING_SUBSCRIBE](notify),
+			getSnapshot: () => value$[SIGNAL_BINDING_READ](),
+		};
+		bindings.set(store, binding);
+	}
+	return binding;
+}
 
 /** Cells already carry an owner. Only descriptors need the current render owner. */
 export function resolveCurrentSignalHandle<T>(handle: SignalHandle<T>): SignalHandle<T> {
