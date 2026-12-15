@@ -1,4 +1,5 @@
 import {
+	Activity,
 	useState as octaneUseState,
 	useReducer,
 	useEffect,
@@ -8,6 +9,7 @@ import {
 	useCallback,
 	useRef as octaneUseRef,
 } from 'octane';
+import type { OctaneNode } from 'octane';
 
 // Lazy initial value
 export function LazyInit() @{
@@ -220,4 +222,65 @@ export function EffectArguments(props) @{
 	useLayoutEffect(props.layout, props.deps);
 	useEffect(props.passive, props.deps);
 	<span>{props.label as string}</span>
+}
+
+function Frame(props: { children: OctaneNode }) @{
+	<section>{props.children}</section>
+}
+
+function Echo(props: { value: string; other: string }) @{
+	<i>{(props.value + '|' + props.other) as string}</i>
+}
+
+type Compute = (site: string, label: string) => string;
+
+function useSiteValue(site: string, label: string, compute: Compute) {
+	return octaneUseMemo(() => compute(site, label));
+}
+
+// A hook called in each place a template evaluates an expression: an attribute,
+// a text hole, component props, each directive head, a JSX ternary's test, a
+// `.map` receiver, and the nested bodies of an arm, component children and @for
+// items. Each call site keeps its own state.
+export function TemplateHooks({
+	label,
+	tick,
+	compute,
+}: {
+	label: string;
+	tick: number;
+	compute: Compute;
+}) @{
+	<div data-tick={tick}>
+		<p title={octaneUseMemo(() => compute('attribute', label))}>
+			{octaneUseMemo(() => compute('text', label)) as string}
+		</p>
+		<Echo
+			value={useSiteValue('prop', label, compute)}
+			other={useSiteValue('other', label, compute)}
+		/>
+		@if (octaneUseMemo(() => compute('if', label))) {
+			<b title={octaneUseMemo(() => compute('arm', label))} />
+		}
+		@switch (octaneUseMemo(() => compute('switch', label))) {
+			@default: {
+				<s />
+			}
+		}
+		<Activity mode={octaneUseMemo(() => compute('activity', label)) ? 'visible' : 'hidden'}>
+			<q />
+		</Activity>
+		{octaneUseMemo(() => compute('ternary', label)) ? <em /> : null}
+		<Frame>{octaneUseMemo(() => compute('children', label)) as string}</Frame>
+		<ul>
+			@for (const item of octaneUseMemo(() => compute('for', label)) ? ['x', 'y'] : []; key item) {
+				<li title={octaneUseMemo(() => compute(item, label))} />
+			}
+		</ul>
+		<ol>
+			{octaneUseMemo(() => [compute('map', label)]).map((value) => (
+				<li key={value}>{value as string}</li>
+			))}
+		</ol>
+	</div>
 }
