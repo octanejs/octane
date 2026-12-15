@@ -151,9 +151,10 @@ let sharedUrl: string = SHARED_WORKER_HOST_PATH;
 /**
  * How long a tab waits for the shared worker it connects to to take its calls
  * and name its lock. A worker that stops before then leaves the tab nothing to
- * watch, so the tab takes it for stopped. Starting one fetches a host file of a few kilobytes,
- * which loads its blocks only on their first calls, but a dev server can hold
- * that fetch while it optimizes dependencies, and a worker can be busy.
+ * watch, so the tab takes it for stopped. Starting one fetches a host file of a
+ * few kilobytes, which loads its blocks only on their first calls, but a dev
+ * server can hold that fetch while it optimizes dependencies, and a worker can
+ * be busy.
  */
 const SHARED_WORKER_STARTUP_MS = 30_000;
 

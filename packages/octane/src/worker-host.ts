@@ -215,11 +215,10 @@ export function serveWorkerCalls(
  * blocks' module state. Each side holds a lock while it runs and requests the
  * other's, which the browser grants once that side has gone: the host names
  * its lock to each tab whose calls it takes, which then fails the calls a lost
- * host never answers,
- * and a tab sends the port for its calls with the name of its own, so the host
- * ends the calls of a tab that closed. A tab whose code changed asks the host
- * to close, with `null`. A page that can't share a worker starts this as its
- * own dedicated one, which serves only that page.
+ * host never answers, and a tab sends the port for its calls with the name of
+ * its own, so the host ends the calls of a tab that closed. A tab whose code
+ * changed asks the host to close, with `null`. A page that can't share a
+ * worker starts this as its own dedicated one, which serves only that page.
  * @internal
  */
 export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
