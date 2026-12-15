@@ -16370,10 +16370,11 @@ function ssrCompileBodyWithMapTemps(
 	// it is lowered after the body template so body-call output is unchanged.
 	let directCall = null;
 	let directCallKind = directCallRoot === null ? null : directCallReturnKind(directCallRoot, ctx);
-	if (directCallKind === null && directCallRoot !== null && returnedOutput) {
-		// A body call's HTML is never a returned template's value. Like the
-		// client's lowerReturnJsx, a host root renders through a fragment and any
-		// other root is a value.
+	if (directCallKind === null && directCallRoot !== null) {
+		// A body call's HTML is never a direct call's value, even for static
+		// markup: the caller's child slot renders that value in a range of its own.
+		// Like the client's lowerReturnJsx, a host root renders through a fragment
+		// and any other root is a value.
 		directCallKind =
 			(directCallRoot.type === 'Element' || directCallRoot.type === 'JSXElement') &&
 			!isComponentTag(directCallRoot)
@@ -25674,9 +25675,10 @@ function requiresTemplateNormalization(
 // value instead, which must resolve where it renders, like the value an arrow
 // function returns. Both emitters classify the same authored root: 'fragment'
 // defers the compiled fragment record, 'value' uses ordinary value lowering, and
-// null marks static host markup that renders the same anywhere. The server's
-// body call renders the whole tree to HTML, so every non-literal hole and every
-// component below the root needs deferral there.
+// null marks static markup that renders the same anywhere, so the client's
+// body-call record also serves a direct call. The server's body call renders the
+// whole tree to HTML, so every non-literal hole and every component below the
+// root needs deferral there, and even static markup returns as a value.
 function directCallReturnKind(node, ctx, stableNames = null) {
 	if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type)) return 'fragment';
 	if (requiresTemplateNormalization(node, 'html', true, ctx)) return 'fragment';
