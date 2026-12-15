@@ -1,17 +1,7 @@
 import { atCommit } from './runtime/commit.js';
 import {
-	wrapCache,
-	find,
-	lookup,
-	readScoped,
-	universalCacheScope,
-	type Cache,
-	type Entry,
-	type Fn,
-} from './client-cache-shared.js';
-import {
+	callCachedFunction,
 	installClientCache,
-	computeClientCache,
 	SCHEDULED_VISIBILITY_DRIVER,
 } from './runtime/drivers.js';
 import { ACTIVE_TRANSITION_ACTION_BATCH } from './runtime/engine.js';
@@ -28,7 +18,41 @@ import type {
 	TransitionActionBatch,
 } from './runtime/types.js';
 
-export { cacheSignal } from './client-cache-shared.js';
+type Fn = (...args: any[]) => any;
+type Cache = WeakMap<Fn, Node>;
+interface Node {
+	objects?: WeakMap<object, Node>;
+	primitives?: Map<unknown, Node>;
+	entry?: Entry;
+}
+interface Entry {
+	threw: boolean;
+	value: unknown;
+	expired?: boolean;
+}
+
+// Key by the original function and every argument, including arity. Probing
+// another render must not populate it with empty paths on a miss.
+function lookup(storage: Cache, fn: Fn, args: unknown[], create = false): Node | undefined {
+	let node = storage.get(fn);
+	if (!node && create) storage.set(fn, (node = {}));
+	for (const arg of args) {
+		if (!node) break;
+		const weak = typeof arg === 'function' || (typeof arg === 'object' && arg !== null);
+		let children = weak ? node.objects : node.primitives;
+		if (!children && create) {
+			children = weak ? (node.objects = new WeakMap()) : (node.primitives = new Map());
+		}
+		node = children?.get(arg as object);
+		if (!node && create) children!.set(arg as object, (node = {}));
+	}
+	return node;
+}
+
+function find(storage: Cache, fn: Fn, args: unknown[]): Entry | undefined {
+	const entry = lookup(storage, fn, args)?.entry;
+	return entry?.expired ? undefined : entry;
+}
 
 // Only a pending root or transition is visible to other renders. A committed
 // fallback and a hidden Activity keep their storage privately until reveal.
@@ -123,14 +147,25 @@ const driver = {
 	},
 };
 
+function compute(fn: Fn, args: unknown[]): Entry {
+	try {
+		return { threw: false, value: callCachedFunction(fn, args) };
+	} catch (value) {
+		const entry: Entry = { threw: true, value };
+		// A thrown wakeable asks the renderer to retry the function. A returned
+		// promise is the result itself and must remain stable through settlement.
+		if (value != null && typeof (value as PromiseLike<unknown>).then === 'function') {
+			const expire = () => {
+				entry.expired = true;
+			};
+			(value as PromiseLike<unknown>).then(expire, expire);
+		}
+		return entry;
+	}
+}
+
 function read(fn: Fn, args: unknown[]): unknown {
 	const transaction = ROOT_RENDER_TRANSACTION;
-	if (!transaction && !CURRENT_BLOCK) {
-		const scope = universalCacheScope?.();
-		if (scope) return readScoped(scope, fn, args, computeClientCache);
-		// Node can run a client renderer, but has no ambient browser event cache.
-		if (typeof window === 'undefined') return fn.apply(null, args);
-	}
 	let own = transaction ? renderCache(transaction) : CURRENT_BLOCK ? undefined : outsideCache();
 	let holders: Cache[] | undefined;
 	for (
@@ -181,7 +216,7 @@ function read(fn: Fn, args: unknown[]): unknown {
 				if (entry) break;
 			}
 		}
-		if (!entry) entry = computeClientCache(fn, args);
+		if (!entry) entry = compute(fn, args);
 		if (own) lookup(own, fn, args, true)!.entry = entry;
 	}
 	// A miss seeds all enclosing holders. Never promote an inner hit into
@@ -196,5 +231,11 @@ function read(fn: Fn, args: unknown[]): unknown {
 /** Share a result across pending client work and its Suspense retries. */
 export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
 	installClientCache(driver);
-	return wrapCache(fn, read);
+	return ((...args: never[]) =>
+		typeof window === 'undefined' ? fn.apply(null, args) : read(fn, args)) as F;
+}
+
+/** Client cache entries have no abortable request lifetime. */
+export function cacheSignal(): AbortSignal | null {
+	return null;
 }

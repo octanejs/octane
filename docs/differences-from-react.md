@@ -1924,6 +1924,10 @@ across roots while work is pending. Suspense and hidden Activity boundaries
 keep entries for retries until the content becomes visible. The compiler still
 memoizes ordinary promise creations feeding `use()` independently.
 
+Universal renderers such as Ink and OpenTUI have their own render state.
+Calling an Octane client wrapper there behaves like calling it outside a DOM
+render. Without `window`, each call runs the wrapped function.
+
 Octane's server renderer calls the wrapped function directly on every call.
 There is no request-scoped Server Components cache. `cacheSignal()` returns
 `null` on both entry points.

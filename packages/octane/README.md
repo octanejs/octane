@@ -121,11 +121,9 @@ skips the function body.
 
 A fallback or hidden Activity can keep results for its own retries. A later
 independent update can fetch fresh data after the work commits. Ordinary
-promise reads still use Octane's existing compiler optimizations.
-
-Windowless clients share results within a universal render, its retries
-and explicit transitions. Outside those scopes in Node, and on the server,
-the wrapper calls the function directly. `cacheSignal()` returns `null`.
+promise reads still use Octane's existing compiler optimizations. On the
+server the wrapper calls the function directly. `cacheSignal()` returns
+`null`.
 
 ## Dynamically selected compiled views
 

@@ -11,7 +11,6 @@ import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
-import { rejectCachedHook } from '../client-cache-shared.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -39,6 +38,7 @@ import {
 	SLICE_ACTIVE,
 	RENDERER_REGION_OWNER_COUNT,
 	updateRendererRegionOwnerCount,
+	rejectCachedHook,
 } from './drivers.js';
 import {
 	beginNativeReadScope,

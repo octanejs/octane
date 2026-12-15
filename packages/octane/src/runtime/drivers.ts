@@ -11,7 +11,6 @@
 import { hydrating, startHydration } from '../hydration-flag.js';
 import { RESTORE_EVENT_LIST, RESTORE_EVENT_FLAGS } from '../event-names.js';
 import { __devtoolsSetNativeReadInspector } from '../devtools-hook.js';
-import { compute, rejectCachedHook, type Entry, type Fn } from '../client-cache-shared.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	type NativeReadDriver,
@@ -553,17 +552,23 @@ export let resolveSlot: (slot: HookSlot | undefined, derived?: boolean) => HookS
 	return slot;
 };
 
+// Swap the slot resolver only on a cache miss. use() and useContext() have
+// no slots, so they consult the same throwing function directly.
+export let rejectCachedHook: (() => never) | undefined;
+
 function invalidCacheHook(): never {
 	throw new Error(formatClientError(377));
 }
 
-export function computeClientCache(fn: Fn, args: unknown[]): Entry {
+export function callCachedFunction(fn: (...args: any[]) => unknown, args: unknown[]): unknown {
 	const previous = resolveSlot;
-	resolveSlot = invalidCacheHook;
+	const previousGuard = rejectCachedHook;
+	resolveSlot = rejectCachedHook = invalidCacheHook;
 	try {
-		return compute(fn, args, invalidCacheHook);
+		return fn.apply(null, args);
 	} finally {
 		resolveSlot = previous;
+		rejectCachedHook = previousGuard;
 	}
 }
 
@@ -1088,8 +1093,9 @@ export function invokeManualHook<T>(
 
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: HookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
-	// A cached function may itself call a custom hook. Preserve its throwing resolver.
-	if (!rejectCachedHook) resolveSlot = resolveCustomSlot;
+	// A custom hook inside a cached call must not replace its throwing resolver.
+	if (rejectCachedHook) rejectCachedHook();
+	resolveSlot = resolveCustomSlot;
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;
 	const active = driver?.active ?? false;

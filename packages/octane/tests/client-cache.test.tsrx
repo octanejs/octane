@@ -578,18 +578,18 @@ it('renders a fresh outside value but retries the suspended reader with its orig
 // Per ReactClientCache-test.js:745,766.
 it('rejects hooks and use(context) inside a cached function', () => {
 	const theme = createContext('light');
+	const message = /cannot be called inside a function wrapped by `cache\(\)`/;
 	function useCount() {
 		return String(useState(0)[0]);
 	}
-	const message = /Hooks.*cache\(\).*cache hit skips the function body/i;
-	for (const read of [
-		cache(() => String(useState(0)[0])),
-		cache(() => useCount()),
-		cache(() => use(theme)),
-		cache(() => useContext(theme)),
-	]) {
-		expect(() => mount(Value, { read })).toThrow(message);
-	}
+	const withState = cache(() => String(useState(0)[0]));
+	const withCustomHook = cache(() => useCount());
+	const withUse = cache(() => use(theme));
+	const withContext = cache(() => useContext(theme));
+	expect(() => mount(Value, { read: withState })).toThrow(message);
+	expect(() => mount(Value, { read: withCustomHook })).toThrow(message);
+	expect(() => mount(Value, { read: withUse })).toThrow(message);
+	expect(() => mount(Value, { read: withContext })).toThrow(message);
 });
 
 function WithHook({ read }: { read: Read }) @{

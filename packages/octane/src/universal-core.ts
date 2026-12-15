@@ -31,13 +31,6 @@ import {
 	__profileTrackComponent,
 } from './profiling.js';
 import { getRendererHostFlusher } from './renderer-bridge.js';
-import {
-	carryCache,
-	readScoped,
-	registerUniversalCacheScope,
-	rejectCachedHook,
-	wrapCache,
-} from './client-cache-shared.js';
 import { createUniversalChildren } from './universal-children.js';
 import { resolveLazyDefaultProps } from './shared-value-helpers.js';
 import {
@@ -7055,24 +7048,6 @@ function findSuspendedMemo(
 	return entry !== null && depsEqual(entry.deps, deps) ? entry : null;
 }
 
-// Each fresh render has its own replay array. A suspended attempt passes
-// its storage to the next array alongside its compiler-memoized promises.
-function cacheScope(attempt = CURRENT_ATTEMPT): object | undefined {
-	if (ACTIVE_UNIVERSAL_TRANSITION_BATCH) return ACTIVE_UNIVERSAL_TRANSITION_BATCH;
-	if (!attempt) return universalTransitionBatchForUpdate() ?? undefined;
-	for (const batch of attempt.transitionBatches) return batch;
-	return attempt.replayEntries;
-}
-
-export { cacheSignal } from './client-cache-shared.js';
-
-export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
-	return wrapCache(fn, (fn, args) => {
-		const scope = cacheScope();
-		return scope ? readScoped(scope, fn, args) : fn.apply(null, args);
-	});
-}
-
 function collectSuspendedMemos(attempt: RenderAttempt): readonly SuspendedMemoEntry[] {
 	const entries: SuspendedMemoEntry[] = [];
 	let index: SuspendedReplayIndex | null = null;
@@ -7119,7 +7094,12 @@ function markUniversalTreeFeature(feature: number): void {
 	currentAttempt().treeFeatures |= feature;
 }
 
-function resolveHookSlot(slot: unknown, owner = currentDraftOwner()): unknown {
+function resolveHookSlot(slot: unknown): unknown {
+	currentAttempt();
+	const owner = activateLazyLeafOwner();
+	if (owner === null) {
+		throw new Error('Universal hooks require an active component owner.');
+	}
 	const own = slot ?? `implicit:${owner.implicitSlot++}`;
 	const depth = UNIVERSAL_SLOT_STACK.length;
 	if (depth === 0) return own;
@@ -7409,7 +7389,6 @@ function scheduleOwner(owner: UniversalOwnerRecord, slot?: unknown): void {
 }
 
 function currentDraftOwner(): DraftOwner {
-	if (rejectCachedHook) rejectCachedHook();
 	currentAttempt();
 	const owner = activateLazyLeafOwner();
 	if (owner === null) {
@@ -7606,7 +7585,7 @@ export function useState<T>(
 		initial = undefined as T;
 	}
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	let hook = cloneStateHook<T>(owner, resolved);
 	if (hook?.kind !== 'state') {
 		const record = owner.record;
@@ -7669,7 +7648,7 @@ function universalLinkedStateHook<Source, Value>(
 			: undefined;
 	const slot = maybeSlot ?? (options === undefined ? optionsOrSlot : undefined);
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	let hook = owner.hooks.get(resolved) as LinkedStateHook<Source, Value> | undefined;
 	const sourceEqual = options?.sourceEqual ?? Object.is;
 	const valueEqual = options?.valueEqual ?? Object.is;
@@ -7905,7 +7884,7 @@ export function useReducer<S, A, I = S>(
 	const init = typeof initOrSlot === 'function' ? (initOrSlot as (value: I) => S) : null;
 	const slot = maybeSlot ?? (init === null ? initOrSlot : undefined);
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	let hook = owner.hooks.get(resolved) as ReducerHook<S, A> | undefined;
 	if (hook?.kind !== 'reducer') {
 		const record = owner.record;
@@ -7992,7 +7971,7 @@ function enqueueUniversalEffect(
 	slot?: unknown,
 ): void {
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	const previous = owner.record.hooks.get(resolved) as EffectHook | undefined;
 	const hook: EffectHook = {
 		kind: 'effect',
@@ -8206,7 +8185,7 @@ function memoHookValue<T>(
 	slot?: unknown,
 ): T {
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	const previous = owner.hooks.get(resolved) as MemoHook<T> | undefined;
 	const normalized = deps === undefined ? null : deps;
 	if (previous?.kind === 'memo' && depsEqual(previous.deps, normalized)) return previous.value;
@@ -8260,14 +8239,14 @@ export function useRef<T>(initial: T, slot?: unknown): { current: T } {
 		initial = undefined as T;
 	}
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	const hook = owner.hooks.get(resolved) as RefHook<T> | undefined;
 	return hook?.kind === 'ref' ? hook.value : createRefHook(owner, resolved, initial);
 }
 
 export function useLazyRef<T>(factory: () => T, slot?: unknown): { current: T } {
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	const hook = owner.hooks.get(resolved) as RefHook<T> | undefined;
 	return hook?.kind === 'ref' ? hook.value : createRefHook(owner, resolved, factory());
 }
@@ -8323,7 +8302,7 @@ function createRefHook<T>(owner: DraftOwner, resolved: unknown, initial: T): { c
 
 export function useId(slot?: unknown): string {
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	let hook = owner.hooks.get(resolved) as IdHook | undefined;
 	if (hook?.kind !== 'id') {
 		const attempt = currentAttempt();
@@ -9231,7 +9210,7 @@ export function useImperativeHandle<T>(
 
 export function useEffectEvent<T extends (...args: any[]) => any>(fn: T, slot?: unknown): T {
 	const owner = currentDraftOwner();
-	const resolved = resolveHookSlot(slot, owner);
+	const resolved = resolveHookSlot(slot);
 	let hook = owner.hooks.get(resolved) as EffectEventHook | undefined;
 	if (hook?.kind !== 'effect-event') {
 		const cell = { impl: fn as (...args: any[]) => any, active: false };
@@ -9252,7 +9231,6 @@ export function useDebugValue(): void {}
 
 export function startTransition(fn: () => void | Promise<unknown>): void {
 	if (typeof fn !== 'function') throw new TypeError('startTransition expected a function.');
-	registerUniversalCacheScope(cacheScope);
 	tickUniversalTransitionCount(+1);
 	const parentBatch = ACTIVE_UNIVERSAL_TRANSITION_BATCH;
 	const pendingBatch = IN_FLIGHT_UNIVERSAL_TRANSITION_BATCH;
@@ -11991,7 +11969,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 			const suspendedMemos = attempt.retainedCount !== 0 ? [] : collectSuspendedMemos(attempt);
 			this.discardDraftOwners(attempt.owners);
 			if (error instanceof UniversalSuspense) {
-				carryCache(cacheScope(attempt)!, suspendedMemos);
 				return this.suspend(
 					error.thenable,
 					component,
@@ -14043,7 +14020,6 @@ class UniversalRootImpl<Container, PublicInstance> implements UniversalRoot<any>
 		);
 		const retryThenables = [...attempt.retryThenables];
 		const retryMemos = retryThenables.length === 0 ? ([] as const) : collectSuspendedMemos(attempt);
-		if (retryThenables.length) carryCache(cacheScope(attempt)!, retryMemos);
 
 		const refDetaches: {
 			record: LogicalRecord;
@@ -16443,7 +16419,6 @@ export function createUniversalRoot<Container, PublicInstance>(
 		scheduleMicrotask,
 		options.scheduleTask ?? null,
 	);
-	registerUniversalCacheScope(cacheScope);
 	registerUniversalRootErrorHandlers(root, options);
 	return root;
 }
