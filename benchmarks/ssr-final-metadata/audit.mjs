@@ -80,10 +80,6 @@ function instrument(source) {
 			'globalThis.__metadataWork.hook_positions++; return { hp, list, index };',
 		],
 		[
-			'const render = (): string => {',
-			'globalThis.__metadataWork.descriptor_render_closures += 2; const render = (): string => {',
-		],
-		[
 			'export function encodeAsyncIdentityString(value: string): string {',
 			'export function encodeAsyncIdentityString(value: string): string { globalThis.__metadataWork.encoded_units += value.length;',
 		],
@@ -113,6 +109,50 @@ function instrument(source) {
 		],
 	])
 		source = replaceOnce(source, needle, replacement);
+	// Descriptor children entered their child-key/child-type membranes through two
+	// closures and withAsyncIdentity, and @if/@switch/@for entered their control
+	// membrane through withAsyncIdentity. Newer sources enter both inline, without
+	// the closures, so count each inline membrane where withAsyncIdentity used to.
+	// The two sites changed together but are matched independently, so a source
+	// that inlines only one of them still counts every membrane.
+	source = replaceShape(source, 'descriptor child membranes', [
+		[
+			[
+				'const render = (): string => {',
+				'globalThis.__metadataWork.descriptor_render_closures += 2; const render = (): string => {',
+			],
+		],
+		[
+			[
+				"if (d.key != null) ASYNC_SCOPE = previous + '|@child-key:'",
+				"if (d.key != null) ASYNC_SCOPE = (globalThis.__metadataWork.identity_membranes++, previous) + '|@child-key:'",
+			],
+			[
+				"ASYNC_SCOPE = ASYNC_SCOPE + '|@child-type:'",
+				"globalThis.__metadataWork.identity_membranes++; ASYNC_SCOPE = ASYNC_SCOPE + '|@child-type:'",
+			],
+		],
+	]);
+	return replaceShape(source, 'control membrane', [
+		// withAsyncIdentity's own observer counts this one.
+		[["withAsyncIdentity('control:' + siteKey,", "withAsyncIdentity('control:' + siteKey,"]],
+		[
+			[
+				"ASYNC_SCOPE = ASYNC_SCOPE + '|@control:'",
+				"globalThis.__metadataWork.identity_membranes++; ASYNC_SCOPE = ASYNC_SCOPE + '|@control:'",
+			],
+		],
+	]);
+}
+// Applies the one shape whose needles all occur once. Any needle of another
+// shape occurring as well means a mixed source the observers would miscount.
+function replaceShape(source, label, shapes) {
+	const matches = shapes.filter((shape) => shape.every(([needle]) => source.includes(needle)));
+	assert.equal(matches.length, 1, 'observer shape: ' + label);
+	for (const shape of shapes)
+		if (shape !== matches[0])
+			for (const [needle] of shape) assert.ok(!source.includes(needle), 'mixed shape: ' + needle);
+	for (const [needle, replacement] of matches[0]) source = replaceOnce(source, needle, replacement);
 	return source;
 }
 function rejected(source, kind) {
@@ -138,11 +178,14 @@ function rejected(source, kind) {
 			'Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get !== NATIVE_ARRAY_SPECIES_GETTER',
 			'false',
 		);
+	// Every child segment takes the direct counter, so scoped frames lose their
+	// per-scope counts. Anchored on the function header because the scoped body
+	// has been both a nextScopedCount call and an inlined counter.
 	if (kind === 'unscoped-child-segments')
 		return replaceOnce(
 			source,
-			"return nextScopedCount(frame, 'scopedChildren', scopeSuffix(frame));",
-			'return frame.nextChild++;',
+			'function nextChildSegment(frame: Frame): number {',
+			'function nextChildSegment(frame: Frame): number { return frame.nextChild++;',
 		);
 	if (kind === 'skip-children-mark')
 		return replaceOnce(source, '(fn as any)[CHILDREN_BLOCK] = true;', '');
@@ -636,14 +679,18 @@ try {
 	assert.deepEqual(control(cached.rt), expectedControls);
 	assert.deepEqual(await asyncControl(cached.rt), asyncControls);
 	const rejectedControls = {};
-	for (const kind of [
-		'shared-hook-position',
-		'skip-element-guards',
-		'skip-constructor-guard',
-		'skip-species-guard',
-		'skip-children-mark',
-		'unscoped-child-segments',
-	]) {
+	// Each variant must fail the control it targets, not merely some control.
+	const rejectedFailures = {
+		'shared-hook-position':
+			'memo storage keeps its owner across a reentrant factory and render-phase retry',
+		'skip-element-guards': 'native map snapshots length before invoking accessors',
+		'skip-constructor-guard': 'Expected values to be strictly deep-equal:',
+		'skip-species-guard': 'Expected values to be strictly equal:',
+		'skip-children-mark': 'Expected values to be strictly equal:',
+		'unscoped-child-segments':
+			'keyed async identities retain their first settled value when every retry reorders',
+	};
+	for (const kind of Object.keys(rejectedFailures)) {
 		const variant = await bundle(kind);
 		let failure;
 		try {
@@ -654,6 +701,7 @@ try {
 		}
 		assert.ok(failure, kind + ' must violate a consumer control');
 		rejectedControls[kind] = failure.split('\n')[0];
+		assert.equal(rejectedControls[kind], rejectedFailures[kind], kind + ' failed another control');
 	}
 	const targets = [];
 	for (const name of [

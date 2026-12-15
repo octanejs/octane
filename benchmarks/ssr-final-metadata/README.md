@@ -34,7 +34,7 @@ how many objects or strings survive V8 optimization, or measure GC or IC state.
 | --- | --- |
 | Native mapped rows | 128 element descriptor queries; one constructor and one species probe |
 | Compiled keyed component rows | 128 scoped child segments; 129 occurrence queries; 257 identity-key encodings |
-| Flat component descriptors | 386 callback identity membranes; 514 identity-key encodings; 258 render-closure source events |
+| Flat component descriptors | 386 identity membranes; 514 identity-key encodings; 258 render-closure source events (the closures were removed later; see below) |
 | Nested keyed component descriptors | 6,712 encoded UTF-16 units; 257 descriptor prop copies |
 | Compiled children blocks | 128 children marks; 128 direct and 256 scoped child segments |
 | Four direct attributes per input | 512 attribute lowercase calls and 512 URL-name lowercase calls |
@@ -96,14 +96,17 @@ by `ssr-throughput/nested-work.mjs`, `ssr-deopt-list-identity.test.ts`, and the
 async-identity encoding/surrogate tests. Replacing those encodings with raw
 separator concatenation or ordinal positions would discard these distinctions.
 
-`ssrChildValue` retains its descriptor callbacks and outer identity scope.
-Component invocation then installs its own component scope. The 258 closure
-events and 514 key encodings in the descriptor fixture make that remaining cost
-explicit. Collapsing the scopes is a change to replay identity, descendant
+`ssrChildValue` kept its descriptor callbacks when this audit was recorded. They
+were removed later, when SSR render frames were reduced for stack depth: an
+element descriptor child now enters its child-key and child-type membranes
+inline, without the two render closures, so the observed bundle records 0
+closure events where the baseline recorded 258. The identity scopes are
+unchanged. The outer descriptor scope and the component scope are still both
+installed, and the 514 key encodings in the descriptor fixture still make that
+cost explicit. Collapsing the scopes is a change to replay identity, descendant
 evaluation context, and cleanup boundaries, not merely removal of a duplicate
 lookup. Existing reordered/nested deopt-list and suspension-isolation tests cover
-those boundaries; no allocation or throughput result justifies a new callback
-ABI here. In the coordinated #1069 work, raw structural signal keys remain a
+those boundaries. In the coordinated #1069 work, raw structural signal keys remain a
 separate protocol from reconciler key coercion, including exception restoration.
 
 ### Duplicate component key after async signals
