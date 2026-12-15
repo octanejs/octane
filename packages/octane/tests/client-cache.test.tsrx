@@ -224,6 +224,42 @@ it.each([false, true])(
 	},
 );
 
+function Cleanup({ onRemove }: { onRemove: () => void }) @{
+	useLayoutEffect(() => onRemove, []);
+	<span />
+}
+
+function Toggle({ show, onRemove }: { show: boolean; onRemove: () => void }) @{
+	@if (show) {
+		<Cleanup onRemove={onRemove} />
+	}
+}
+
+it('releases a suspended root’s result when another commit queues its next update', () => {
+	const read = versioned();
+	const trigger = createView();
+	const view = createView();
+	const next = versioned();
+	const onRemove = () => {
+		next('Y');
+		view.render(Value, { read: () => read('X') + next('Y') });
+	};
+	flushSync(() => {
+		trigger.render(Toggle, { show: true, onRemove });
+		view.render(Value, { read: () => 'ready' });
+	});
+	flushSync(() => view.render(Value, { read, after: deferred<void>().promise }));
+	expect(view.text()).toBe('ready');
+	// Removing the first root's child schedules another read before the
+	// second root accepts its recovery render. That read belongs to a new commit.
+	flushSync(() => {
+		trigger.render(Toggle, { show: false, onRemove });
+		view.render(Value, { read: () => 'done' });
+	});
+	// X was committed, while Y belongs to the newly queued update.
+	expect(view.text()).toBe('X2Y1');
+});
+
 // Per ReactClientCache-test.js:528,543.
 it.each([false, true])(
 	'shares a transition across roots (first suspends before reading: %s)',

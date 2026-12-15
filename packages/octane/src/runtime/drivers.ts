@@ -532,7 +532,7 @@ interface ClientCacheDriver {
 	calling: boolean;
 	schedule(owner: RootRenderOwner): void;
 	suspend(transaction: RootRenderTransaction): void;
-	release(owner: RootRenderOwner): void;
+	release(owner: RootRenderOwner, commit?: RootRenderTransaction): void;
 	layout(held: RootRenderTransaction[], active: boolean): void;
 	hold(boundary: object): void;
 	reveal(boundary: object): void;

@@ -53,7 +53,7 @@ function find(storage: Cache, fn: Fn, args: unknown[]): Entry | undefined {
 // Only a pending root or transition is visible to other renders. A committed
 // fallback and a hidden Activity keep their storage privately until reveal.
 const pending = new Map<object, Cache>();
-const scheduled = new WeakMap<RootRenderOwner, Cache>();
+const scheduled = new WeakMap<RootRenderOwner, { storage: Cache; after: number | undefined }>();
 const renders = new WeakMap<RootRenderTransaction, Cache>();
 const held = new WeakMap<object, Cache>();
 let preload: Cache | undefined;
@@ -73,7 +73,7 @@ function renderCache(transaction: RootRenderTransaction): Cache {
 	if (!storage) {
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
 		storage =
-			scheduled.get(transaction.owner) ??
+			scheduled.get(transaction.owner)?.storage ??
 			(batch
 				? transitionCache(batch)
 				: (pending.get(transaction.owner) ?? preload ?? new WeakMap()));
@@ -103,8 +103,8 @@ const driver = {
 	calling: false,
 	schedule(owner: RootRenderOwner) {
 		const batch = transitionActionBatchForUpdate();
-		if (batch) scheduled.set(owner, transitionCache(batch));
-		else if (preload) scheduled.set(owner, preload);
+		const storage = batch ? transitionCache(batch) : preload;
+		if (storage) scheduled.set(owner, { storage, after: owner.transaction?.createdStamp });
 	},
 	suspend(transaction: RootRenderTransaction) {
 		pending.set(transaction.owner, renderCache(transaction));
@@ -116,10 +116,16 @@ const driver = {
 			else pending.delete(transaction);
 		}
 	},
-	release(owner: RootRenderOwner) {
-		if (preload && scheduled.get(owner) === preload) preload = undefined;
-		scheduled.delete(owner);
+	release(owner: RootRenderOwner, commit?: RootRenderTransaction) {
+		// The empty commit of a queued first mount precedes the actual render.
+		if (commit && owner.current?.pending && !owner.current.mounted) return;
 		pending.delete(owner);
+		// Another root's cleanup can schedule fresh work after this render
+		// finished but before it committed. Only retire our own preload.
+		const queued = scheduled.get(owner);
+		if (!queued || (commit && queued.after === commit.createdStamp)) return;
+		if (queued.storage === preload) preload = undefined;
+		scheduled.delete(owner);
 	},
 	hold(boundary: object) {
 		if (ROOT_RENDER_TRANSACTION && !held.has(boundary))
