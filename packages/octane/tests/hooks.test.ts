@@ -23,6 +23,7 @@ import {
 	EffectAlways,
 	EffectArguments,
 	LayoutVsEffect,
+	TemplateHooks,
 } from './_fixtures/hooks.tsrx';
 
 describe('useState', () => {
@@ -213,6 +214,44 @@ describe('useMemo', () => {
 	it('does not infer dependencies for arbitrary custom-hook callbacks', () => {
 		const r = mount(CustomSelectorCallback, { value: 'selected' });
 		expect(r.find('span').textContent).toBe('selected');
+		r.unmount();
+	});
+
+	it('keeps the state of hooks called inside template expressions', () => {
+		const computed: string[] = [];
+		const compute = (site: string, label: string) => {
+			computed.push(site);
+			return `${site}:${label}`;
+		};
+		const sites = ['activity', 'arm', 'attribute', 'children', 'for', 'if', 'map', 'other']
+			.concat(['prop', 'switch', 'ternary', 'text', 'x', 'y'])
+			.sort();
+		const rendered = (r: ReturnType<typeof mount>) => [
+			r.find('p').getAttribute('title'),
+			r.find('p').textContent,
+			r.find('i').textContent,
+			r.find('b').getAttribute('title'),
+			r.find('section').textContent,
+			r.find('ol li').textContent,
+			...r.findAll('ul li').map((li) => li.getAttribute('title')),
+		];
+		const expected = (label: string) =>
+			['attribute', 'text', 'prop', 'arm', 'children', 'map', 'x', 'y'].map((site) =>
+				site === 'prop' ? `prop:${label}|other:${label}` : `${site}:${label}`,
+			);
+		const r = mount(TemplateHooks, { label: 'a', tick: 0, compute });
+		expect(computed.splice(0).sort()).toEqual(sites);
+		expect(rendered(r)).toEqual(expected('a'));
+		expect(r.findAll('s, q, em')).toHaveLength(3);
+
+		// An unrelated update re-renders every site without recomputing any of them.
+		r.update(TemplateHooks, { label: 'a', tick: 1, compute });
+		expect(r.find('div').getAttribute('data-tick')).toBe('1');
+		expect(computed).toEqual([]);
+
+		r.update(TemplateHooks, { label: 'b', tick: 2, compute });
+		expect(computed.splice(0).sort()).toEqual(sites);
+		expect(rendered(r)).toEqual(expected('b'));
 		r.unmount();
 	});
 });
