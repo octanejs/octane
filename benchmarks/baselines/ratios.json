@@ -1880,8 +1880,8 @@
     "op": "worker_script_gzip_bytes",
     "target": "octane-tsrx",
     "reference": "react",
-    "maxRatio": 0.62,
-    "note": "Fully-bundled Worker script (gzip): octane measured 39593 / 65268 = 0.607x react+react-dom on 2026-10-03 (31KB vs 87KB, 0.36x, on 2026-07-20). Script size drives Workers isolate cold start; 0.62 protects the advantage while the server-render reachability budget (measured + 32) ratchets the server runtime itself. Deterministic size op."
+    "maxRatio": 0.637,
+    "note": "Fully-bundled Worker script (gzip): octane measured 40979 / 65326 = 0.627x react+react-dom on 2026-12-15, up from 39593 / 65268 = 0.607x on 2026-10-03 (31KB vs 87KB, 0.36x, on 2026-07-20). The growth came from streaming SSR document-root detection behind @try and @catch arms, concurrent stores, and the streaming shell and wave rewrite; the document-root check reads only the @try arm, so the full binding-marker parser stays out of the server bundle. 0.637 is the measured ratio plus 1.5%. Script size drives Workers isolate cold start; the ceiling protects that advantage. Deterministic size op."
   },
   {
     "suite": "ssr-workerd",

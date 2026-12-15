@@ -41,10 +41,9 @@ import type {
 } from './layout-snapshot-types.js';
 import type { ReducerDispatch } from './reducer-dispatch.js';
 import {
-	BINDING_OPEN_PREFIX,
 	bindingRootMarker,
+	bindingTryArm,
 	encodeBindingKey,
-	parseBindingMarker,
 	type BindingKey,
 } from './dom-binding-protocol.js';
 import {
@@ -12360,12 +12359,12 @@ function skipLeadingDocumentPreamble(body: string): number {
 		const data = body.slice(i + 4, end);
 		const isCatchGuard = data.startsWith(BOUNDARY_CATCH_GUARD);
 		const isCaught = data.startsWith(BOUNDARY_CAUGHT_PREFIX);
-		const binding = data.startsWith(BINDING_OPEN_PREFIX) ? parseBindingMarker(data) : null;
+		const tryArm = bindingTryArm(data);
 		// Never treat a pending or client-fallback arm as the document root.
 		if (
 			data.startsWith(BOUNDARY_STREAMED) ||
 			(data.startsWith(BOUNDARY_CLIENT) && !isCatchGuard && !isCaught) ||
-			(binding?.kind === 'try' && binding.arm === 1)
+			tryArm === 1
 		) {
 			break;
 		}
@@ -12373,13 +12372,11 @@ function skipLeadingDocumentPreamble(body: string): number {
 		if (isCatchGuard) {
 			const guardId = data.slice(BOUNDARY_CATCH_GUARD.length);
 			if (guardId !== '') i = skipEmptyStreamBoundaryTemplate(body, i, guardId);
-		} else if (binding?.kind === 'try') {
-			if (binding.arm === 0) {
-				i = skipEmptyStreamBoundaryTemplate(body, i);
-				i = skipCommentWithPrefix(body, i, BINDING_SUSPENSE_COMMENT_OPEN);
-			} else if (binding.arm === 2) {
-				i = skipCommentWithPrefix(body, i, BINDING_CATCH_COMMENT_OPEN);
-			}
+		} else if (tryArm === 0) {
+			i = skipEmptyStreamBoundaryTemplate(body, i);
+			i = skipCommentWithPrefix(body, i, BINDING_SUSPENSE_COMMENT_OPEN);
+		} else if (tryArm === 2) {
+			i = skipCommentWithPrefix(body, i, BINDING_CATCH_COMMENT_OPEN);
 		}
 	}
 	return i;

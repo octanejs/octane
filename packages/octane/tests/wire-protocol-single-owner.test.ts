@@ -41,6 +41,7 @@ import {
 } from '../src/hydration-protocol.js';
 import {
 	bindingRootMarker,
+	bindingTryArm,
 	BINDING_OPEN_PREFIX,
 	isBindingTryPrimaryMarker,
 	parseBindingMarker,
@@ -207,6 +208,32 @@ describe('presentation binding markers', () => {
 			const expected = parsed?.kind === 'try' && parsed.arm === 0;
 			expect(isBindingTryPrimaryMarker(sample), sample).toBe(expected);
 		}
+	});
+
+	it('bindingTryArm agrees with parseBindingMarker on every marker form', () => {
+		const heads = ['[b;', '[f0;b;', '[f1;b;', '[c;', 'b;', '[', ''];
+		const ids = ['v1', 'id-with-dash', ''];
+		const sites = ['s0', 'nested/site', 'root', 'a;b', ''];
+		const kinds = [
+			...['y', 'y0', 'y1', 'y2', 'y3', 'y00', 'yy', 'Y0', 'y-1', ';y0', 'y0;'],
+			...['t', 'v', 's', 'o', '0', '-1', '12', 'k;s:"a"', 'k;n:1', 'k;bad', ''],
+		];
+		const samples = ['', '[b;v1;root', '[b;v1;y0', '[b;v1;s0;', '[b;v1;'];
+		for (const head of heads)
+			for (const id of ids)
+				for (const site of sites)
+					for (const kind of kinds) {
+						samples.push(head + id + ';' + site + ';' + kind, head + id + ';' + kind);
+					}
+		const arms = new Set<number | null | undefined>();
+		for (const sample of samples) {
+			const parsed = parseBindingMarker(sample);
+			const expected = parsed?.kind === 'try' ? parsed.arm : null;
+			arms.add(expected);
+			expect(bindingTryArm(sample), sample).toBe(expected);
+		}
+		// The samples must keep reaching every arm, not only the rejections.
+		expect([-1, 0, 1, 2].filter((arm) => !arms.has(arm))).toEqual([]);
 	});
 });
 
