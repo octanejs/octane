@@ -60,11 +60,12 @@ import {
 	DESCRIPTOR_HOSTS_USED,
 	DANGER_HTML_EVER_ACTIVE,
 	markDangerHtmlEverActive,
+	hiddenTextWriter,
+	hiddenStyleWriter,
 } from '../capability-flags.js';
 import { queueRefDetach, attachRef } from './refs.js';
 import { VIEW_TRANSITION_DRIVER, journalRootProperty, reportEffectError } from './engine.js';
 import { HYDRATION_PASS, CURSOR } from './hydration.js';
-import { hiddenTextWriter, hiddenStyleWriter } from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -111,7 +112,7 @@ declare const process: { env: { NODE_ENV?: string } };
 // ---------------------------------------------------------------------------
 
 export function updateTextValue(node: Text, value: string): void {
-	if (hiddenTextWriter !== null && hiddenTextWriter(node, value)) return;
+	if (hiddenTextWriter && hiddenTextWriter(node, value)) return;
 	const previous = node.nodeValue;
 	if (previous !== value) {
 		// A held window restores the bag that chose this write, not the DOM: a
@@ -130,7 +131,7 @@ export function updateTextValue(node: Text, value: string): void {
  * Compiled text commits the same way (commitSetText).
  */
 export function writeComparedText(node: Text, value: string): void {
-	if (hiddenTextWriter !== null && hiddenTextWriter(node, value)) return;
+	if (hiddenTextWriter && hiddenTextWriter(node, value)) return;
 	if (TRANSITION_JOURNAL) journalBag();
 	node.nodeValue = value;
 }
@@ -159,7 +160,7 @@ export function setText(node: Text | null, value: any, host?: Node): void {
 	// lives on `CharacterData` one prototype hop deeper) — it's measurably faster
 	// for the hot text-update path.
 	const text = coerceText(value);
-	if (hiddenTextWriter !== null && hiddenTextWriter(target, text)) return;
+	if (hiddenTextWriter && hiddenTextWriter(target, text)) return;
 	target.nodeValue = text;
 }
 
@@ -180,7 +181,7 @@ export function renderText(block: Block, node: Text, str: string): void {
 	const queued = transaction.texts;
 	if (queued === null || !queued.has(node)) {
 		// A hidden Text keeps its value aside (hiddenTextWriter), so the DOM shows ''.
-		if (hiddenTextWriter === null && node.nodeValue === str) return;
+		if (!hiddenTextWriter && node.nodeValue === str) return;
 		(transaction.texts ??= new Set()).add(node);
 	}
 	if (VIEW_TRANSITION_DRIVER) VIEW_TRANSITION_DRIVER.markDirty();
@@ -1415,7 +1416,7 @@ export function setStyle(el: HTMLElement | SVGElement, value: any, prev: any): v
 		if (process.env.NODE_ENV !== 'production') unpatchedStyle(CURSOR, el, expectedStyle(el, value));
 		return;
 	}
-	if (hiddenStyleWriter !== null && hiddenStyleWriter(el, value, prev)) return;
+	if (hiddenStyleWriter && hiddenStyleWriter(el, value, prev)) return;
 	// A render writes only fresh DOM here (setRenderStyle stages the rest), so a
 	// held window restores the bag that chose the write.
 	if (TRANSITION_JOURNAL) journalBag();
@@ -1447,7 +1448,7 @@ export function setStyleProperty(
 	// genuinely absent initial longhand from a preserved suspended-mount retry.
 	// A commit function passes the rendering scope it recorded.
 	if (remove && previous === scope) return;
-	if (hiddenStyleWriter !== null && hiddenStyleWriter(el, value, previous, name)) return;
+	if (hiddenStyleWriter && hiddenStyleWriter(el, value, previous, name)) return;
 	if (TRANSITION_JOURNAL) journalBag();
 	const style = (el as HTMLElement).style;
 	if (remove) style.removeProperty(styleName(name));
@@ -1525,7 +1526,7 @@ export function setStyleProperties(
 		// could erase a longhand supplied by the baked static prefix.
 		if (value == null || typeof value === 'boolean') continue;
 		const name = entries[i] as string;
-		if (hiddenStyleWriter !== null && hiddenStyleWriter(el, value, undefined, name)) continue;
+		if (hiddenStyleWriter && hiddenStyleWriter(el, value, undefined, name)) continue;
 		applyStyleProperty(el, style, name, value);
 	}
 }
@@ -1819,8 +1820,8 @@ function tryResolveHostPropSourcesFast(
 	let allSame =
 		prev !== undefined &&
 		!hydrating &&
-		hiddenStyleWriter === null &&
 		(!DANGER_HTML_EVER_ACTIVE || (el as any)[DANGER_HTML_ACTIVE] !== true);
+	if (hiddenStyleWriter) allSame = false;
 	let keyCount = 0;
 	let hasDangerOrChild = false;
 
@@ -2304,7 +2305,8 @@ export function bagRecordHost(
 	signals?: boolean,
 	readStyle?: (value: unknown) => unknown,
 ): any[] {
-	const resolveSignals = signals === true && (SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled);
+	const resolveSignals =
+		SIGNAL_BINDINGS_ENABLED || signalDocumentEnabled ? signals === true : false;
 	const needStyle = readStyle !== undefined || !resolveSignals;
 	let hasDangerOrChild = DANGER_HTML_EVER_ACTIVE || hasOwnProp.call(el, DANGER_HTML_SPREAD_CHILD);
 	let styleSource: HostPropSource | null = null;
@@ -2545,13 +2547,14 @@ export function setHostProps(
 	flags: number,
 ): unknown[] | null {
 	if (!DYNAMIC_HOST_PROPS_USED) markDynamicHostPropsUsed();
-	const descriptor = DESCRIPTOR_HOSTS_USED && (flags & DESCRIPTOR_HOST) !== 0;
+	const descriptor = DESCRIPTOR_HOSTS_USED ? (flags & DESCRIPTOR_HOST) !== 0 : false;
 	const input =
 		ORDERED_INPUT_PROPS && el.localName === 'input' && el.namespaceURI === HTML_NS
 			? (el as HTMLInputElement)
 			: null;
-	let needsCheckedInitialization =
-		DESCRIPTOR_HOSTS_USED && descriptor && prev === undefined && input !== null;
+	let needsCheckedInitialization = DESCRIPTOR_HOSTS_USED
+		? descriptor && prev === undefined && input !== null
+		: false;
 	let inputWrites: unknown[] | null = null;
 	if (process.env.NODE_ENV !== 'production' && value != null) {
 		devValidateAriaProps(el, Object(value) as Record<string, unknown>);
@@ -2682,7 +2685,7 @@ export function setHostProps(
 			continue;
 		}
 		if (k === 'style') {
-			if (v === pv && !initialHydration && hiddenStyleWriter === null) continue;
+			if (v === pv && !initialHydration && !hiddenStyleWriter) continue;
 			setStyle(el as HTMLElement, v, pv);
 			continue;
 		}

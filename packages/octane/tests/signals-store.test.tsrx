@@ -360,6 +360,61 @@ it('holds a companion write until the newest overlapping transition can reveal',
 	expect(pair()).toEqual(['C', '1']);
 });
 
+// octanejs/octane#3572: the newer write must not wait for the promise it replaced.
+it('reveals the newest overlapping transition before the superseded promise resolves', async () => {
+	const store = createStore(Promise.resolve('A'));
+	const companion = createStore(0);
+	const second = deferred<string>();
+	const third = deferred<string>();
+	const inbox = mount(Inbox, { store });
+	onTestFinished(inbox.unmount);
+	const badge = mount(Reader, { store: companion });
+	onTestFinished(badge.unmount);
+	const pair = () => [inbox.container.textContent, badge.container.textContent];
+	await act(() => {});
+	await act(() =>
+		startTransition(() => {
+			store.update(second.promise);
+			companion.update(1);
+		}),
+	);
+	await act(() => store.update(third.promise));
+	expect(pair()).toEqual(['A', '0']);
+	await act(() => third.resolve('C'));
+	expect(pair()).toEqual(['C', '1']);
+	await act(() => second.resolve('B'));
+	expect(pair()).toEqual(['C', '1']);
+});
+
+// octanejs/octane#3572: the superseded promise stays pending throughout, held
+// by a Suspense boundary or by a root with none.
+it.each([
+	[false, true],
+	[true, true],
+	[false, false],
+	[true, false],
+])(
+	'reveals a write that replaces a pending one while it stays pending (ready: %s, boundary: %s)',
+	async (ready, boundary) => {
+		const store = createStore(Promise.resolve('A'));
+		const unrelated = createStore(0);
+		const pending = deferred<string>();
+		const next = deferred<string>();
+		const inbox = mount(boundary ? Inbox : Message, { store });
+		onTestFinished(inbox.unmount);
+		const other = mount(Reader, { store: unrelated });
+		onTestFinished(other.unmount);
+		const texts = () => [inbox.container.textContent, other.container.textContent];
+		await act(() => {});
+		await act(() => store.update(pending.promise));
+		await act(() => store.update(ready ? Promise.resolve('C') : next.promise));
+		await act(() => unrelated.update(1));
+		expect(texts()).toEqual([ready ? 'C' : 'A', '1']);
+		await act(() => next.resolve('C'));
+		expect(texts()).toEqual(['C', '1']);
+	},
+);
+
 // OCTANE DIVERGENCE: unlike react/react#38728, a store can have readers in multiple roots.
 it('keeps the surviving reader live after the other root unmounts', async () => {
 	const store = createStore(0);

@@ -100,6 +100,7 @@ export function evaluateCompiledFixtureCode<T extends CompiledFixtureModule>(
 	// ESM imports initialize before module statements even when emitted at the
 	// module tail. Keep that ordering when replacing imports with fixture values.
 	const imports: string[] = [];
+	const liveBindings: [string, string][] = [];
 	const importBinding = (binding: string): string => {
 		imports.push(binding);
 		return '';
@@ -114,8 +115,23 @@ export function evaluateCompiledFixtureCode<T extends CompiledFixtureModule>(
 	);
 	code = code.replace(
 		/import\s*\{([^}]*)\}\s*from\s*['"]octane\/internal\/(?:client|server)['"];?/g,
-		(_match: string, names: string) =>
-			importBinding(`const {${names.replace(/\s+as\s+/g, ': ')}} = __internalRuntime;`),
+		(_match: string, names: string) => {
+			const staticNames: string[] = [];
+			for (const part of names.split(',')) {
+				const trimmed = part.trim();
+				if (!trimmed) continue;
+				const [imported, local = imported] = trimmed.split(/\s+as\s+/);
+				// Preserve ESM live-binding semantics for mutable runtime flags.
+				if (imported === 'SIGNAL_OWNER_ACTIVE') {
+					liveBindings.push([local, `__internalRuntime.${imported}`]);
+				} else {
+					staticNames.push(trimmed.replace(/\s+as\s+/g, ': '));
+				}
+			}
+			return staticNames.length > 0
+				? importBinding(`const {${staticNames.join(', ')}} = __internalRuntime;`)
+				: '';
+		},
 	);
 	code = code.replace(
 		/import\s*\{([^}]*)\}\s*from\s*['"]octane(?:\/server)?['"];?/g,
@@ -191,6 +207,11 @@ export function evaluateCompiledFixtureCode<T extends CompiledFixtureModule>(
 			return '';
 		},
 	);
+
+	for (const [local, expr] of liveBindings) {
+		const escaped = local.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		code = code.replace(new RegExp(`(?<![A-Za-z0-9_$.])${escaped}(?![A-Za-z0-9_$])`, 'g'), expr);
+	}
 
 	if (/^\s*import\s/m.test(code) || /^\s*export\s/m.test(code)) {
 		throw new Error(

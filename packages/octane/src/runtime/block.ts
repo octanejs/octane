@@ -1434,7 +1434,7 @@ export function unmountSlot(val: any, detachDom: boolean, detachPortals = true):
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
 		// never reaches it, so portals must always self-detach individually.
-		const isPortal = PORTAL_EVENTS_USED && k === 'portalSlotSlot';
+		const isPortal = PORTAL_EVENTS_USED ? k === 'portalSlotSlot' : false;
 		const childDetach = isPortal ? detachPortals : detachDom;
 		if (val.block) {
 			unmountBlock(val.block, childDetach);

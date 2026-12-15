@@ -202,3 +202,22 @@ export let STORE_HYDRATION_USED = false;
 export function markStoreHydrationUsed(): void {
 	STORE_HYDRATION_USED = true;
 }
+
+// Optional visibility overlays must not add a WeakMap lookup to ordinary text
+// or style updates. Keeping their live writers here lets oxc fold them to null
+// directly in bundles that never hide DOM nodes, with zero extra flag check.
+export let hiddenTextWriter: ((node: Text, value: string) => boolean) | null = null;
+export function setHiddenTextWriter(writer: ((node: Text, value: string) => boolean) | null): void {
+	hiddenTextWriter = writer;
+}
+
+export let hiddenStyleWriter:
+	((el: HTMLElement | SVGElement, value: any, previous: any, property?: string) => boolean) | null =
+	null;
+export function setHiddenStyleWriter(
+	writer:
+		| ((el: HTMLElement | SVGElement, value: any, previous: any, property?: string) => boolean)
+		| null,
+): void {
+	hiddenStyleWriter = writer;
+}

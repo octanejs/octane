@@ -2351,3 +2351,43 @@ export function PreemptedCondApp(props: {
 		</PreemptedCondTheme>
 	</section>
 }
+
+export interface DeferredMemoRowsControls {
+	toggle: () => void;
+}
+
+function DeferredMemoRow(props: { id: number }) @{
+	<li>{String(props.id)}</li>
+}
+const DeferredMemoCell = memo(DeferredMemoRow);
+
+function deferredMemoRowId(id: number, workMs: number): number {
+	// Spend the slice budget on the second row's prop, so the render yields
+	// after that row begins mounting and before its sole child does.
+	if (id === 1) burn(workMs);
+	return id;
+}
+
+const DeferredMemoRowList = memo(function DeferredMemoRowList(props: {
+	large: boolean;
+	workMs: number;
+}) @{
+	const rows = props.large ? [0, 1] : [0];
+	<ul>
+		@for (const id of rows; key id) {
+			<DeferredMemoCell id={deferredMemoRowId(id, props.workMs)} />
+		}
+	</ul>
+});
+
+export function DeferredMemoRowsApp(props: {
+	workMs: number;
+	expose: (controls: DeferredMemoRowsControls) => void;
+}) @{
+	const [large, setLarge] = useState(false);
+	const show = useDeferredValue(large);
+	props.expose({ toggle: () => setLarge((value) => !value) });
+	<section aria-busy={large !== show} data-count={show ? '2' : '1'}>
+		<DeferredMemoRowList large={show} workMs={props.workMs} />
+	</section>
+}
