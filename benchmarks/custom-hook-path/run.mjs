@@ -47,6 +47,9 @@ function extract(mode, ref) {
 						'UNIVERSAL_SLOT_STACK',
 						'MANUAL_HOOK_DRIVER',
 						'resolveSlot',
+						// The client withSlot checks the cached-call guard first; it stays
+						// undefined outside cached calls, as in production rendering.
+						'rejectCachedHook',
 					].includes(declaration.name.getText(ast)),
 				)),
 	);
