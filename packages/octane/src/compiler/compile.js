@@ -18709,10 +18709,11 @@ function ssrEmitIf(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs)
 		? ssrSubCall(thenSub.fnName, [b.id('undefined')], node.consequent)
 		: null;
 	// A borrowing arm passes its body and scope to ssrArm rather than a thunk,
-	// so a recursive arm adds no closure frame to each nesting level.
+	// so a recursive arm adds no closure frame to each nesting level. The body
+	// keeps its call's origin, which for an @else arm is the keyword.
 	const ssrArmBody = (fnName, call, origin) =>
 		borrowBranchRange
-			? [inheritOriginLoc(b.id(fnName), origin), b.id('__s')]
+			? [inheritOriginLoc(b.id(fnName), call), b.id('__s')]
 			: [ssrThunk(ssrCall('ssrBlock', [call], origin), origin)];
 	const thenInner = thenSub
 		? ssrCall(
