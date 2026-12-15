@@ -251,13 +251,11 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 		}
 	}
 	const runsEarly = (use) => early.some((node) => use.start >= node.start && use.end <= node.end);
-
-	// The statements that wait for the call read what they read once it
-	// resolves, so they may not read what can change in the meantime. Code
-	// after an `await` the handler already had, as a statement of its own at
-	// the top, runs late already.
-	if (kind === HANDLER) {
-		const waiting = block
+	// The handler's first `await` of its own, as a statement of its own at the
+	// top. That statement reads what it reads before it suspends; the code after
+	// it ran late in the original too.
+	const waiting =
+		kind === HANDLER && block
 			? fn.body.body.find(
 					(node) =>
 						(node.type === 'ExpressionStatement' &&
@@ -268,6 +266,11 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 							)),
 				)
 			: undefined;
+
+	// The statements that wait for the call read what they read once it
+	// resolves, so they may not read what can change in the meantime. An
+	// `await` that may not run leaves later code as early as it was.
+	if (kind === HANDLER) {
 		const late = waiting === undefined ? Infinity : waiting.end;
 		const own = (binding) => {
 			const at = binding ? declarations.get(binding)?.pos : undefined;
@@ -410,8 +413,13 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 	const captured = new Map();
 	const eventEdits = [];
 	if (event !== null) {
-		// Code after an await the handler already had runs late already.
-		const late = fn.async && block ? (fn.body.body.find(awaits)?.start ?? Infinity) : Infinity;
+		// The browser is done with the event once the handler first suspends,
+		// so later uses stay where they are. An `await` statement of its own
+		// reads what it passes first; a statement that may suspend part way,
+		// such as an `if` that awaits, keeps all of its uses.
+		const suspends = block ? fn.body.body.find(awaits) : undefined;
+		const late =
+			suspends === undefined ? Infinity : suspends === waiting ? suspends.end : suspends.start;
 		const atTop = block && fn.body.body.includes(statement);
 		for (const use of usesOf(eventBinding)) {
 			if (
