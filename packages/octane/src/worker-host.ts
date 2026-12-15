@@ -214,7 +214,8 @@ export function serveWorkerCalls(
  * tab's call ids, aborts and callbacks are its own, while every tab shares the
  * blocks' module state. Each side holds a lock while it runs and requests the
  * other's, which the browser grants once that side has gone: the host names
- * its lock to each tab, which then fails the calls a lost host never answers,
+ * its lock to each tab whose calls it takes, which then fails the calls a lost
+ * host never answers,
  * and a tab sends the port for its calls with the name of its own, so the host
  * ends the calls of a tab that closed. A tab whose code changed asks the host
  * to close, with `null`. A page that can't share a worker starts this as its
@@ -245,9 +246,12 @@ export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
 			const leave = serveWorkerCalls(calls, load);
 			calls.start();
 			void navigator.locks.request(page, leave);
+			// Named only to a tab whose calls this copy serves: WebKit starts a
+			// stopped worker's code again on its tabs' ports, and a copy that
+			// never had a tab's calls must not answer for the one that did (#3599).
+			void held.then(() => port.postMessage(lock));
 		});
 		port.start();
-		void held.then(() => port.postMessage(lock));
 	});
 }
 

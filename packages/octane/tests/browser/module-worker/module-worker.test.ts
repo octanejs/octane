@@ -370,6 +370,10 @@ async function openTabs(url: string) {
 }
 
 const next = (page: Page) => page.evaluate(() => window.__moduleWorker.next());
+/** `next`, or the message it rejects with. */
+const settle = (page: Page) =>
+	page.evaluate(() => window.__moduleWorker.next().catch((error: Error) => error.message));
+const STOPPED = 'Worker function `next` did not return: the shared worker stopped.';
 const seen = (page: Page) => page.evaluate(() => window.__moduleWorker.seen());
 /** Starts a call the worker holds in `page`'s tab, which `abortHeld` there aborts. */
 const hold = (page: Page, key: string) =>
@@ -433,56 +437,12 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await held(d)).toBe('kept');
 			expect(await held(c)).toMatch(/^AbortError: /);
 
-			// WebKit can stop the worker when one of its tabs leaves, so it checks
-			// only tabs that stay open (#3599).
-			if (browserName === 'webkit') {
-				// TEMPORARY #3599 diagnostics: trace every step, never throw.
-				const t0 = Date.now();
-				const step = async (label: string, run: () => Promise<unknown>) => {
-					const result = await Promise.race([
-						run().then(
-							(value) => JSON.stringify(value),
-							(error: Error) => `THREW ${error.message.split('\n')[0]}`,
-						),
-						new Promise((resolve) => setTimeout(() => resolve('HUNG 40s'), 40_000)),
-					]);
-					console.log(`[3599 ${bundlerName}] +${Date.now() - t0}ms ${label}: ${result}`);
-				};
-				const nextOrError = (page: Page) =>
-					page.evaluate(() => window.__moduleWorker.next().catch((e: Error) => e.message));
-				await step('close a', () => a.close());
-				await step('next b', () => nextOrError(b));
-				await step('next c', () => nextOrError(c));
-				await step('next d', () => nextOrError(d));
-				let e!: Page;
-				await step('open e', async () => void (e = await tab()));
-				await step('next e', () => nextOrError(e));
-				await step('close e', () => e.close());
-				await step('next b', () => nextOrError(b));
-				await step('hold b', () => hold(b, 'b'));
-				await step('seen c', () => seen(c).catch((e: Error) => e.message));
-				await step('scope b', () => b.evaluate(() => window.__moduleWorker.scope('alice')));
-				await step('held b', () => held(b));
-				await step('next b', () => nextOrError(b));
-				await step('release b from c', () =>
-					c.evaluate(() =>
-						window.__moduleWorker.release('b', 'late').catch((e: Error) => e.message),
-					),
-				);
-				await step('next b', () => nextOrError(b));
-				await step('next c', () => nextOrError(c));
-				await step('next d', () => nextOrError(d));
-				return;
-			}
-			// The tab that started the worker closes, and the others keep it.
-			await a.close();
+			// The newest tab closes, and the others keep the worker.
+			await d.close();
 			expect(await next(b)).toBe(6);
 			// A reopened tab joins it.
 			const e = await tab();
 			expect(await next(e)).toBe(7);
-			// The newest tab closes this time, and the oldest keeps it.
-			await e.close();
-			expect(await next(b)).toBe(8);
 
 			// A new scope moves the tab to another worker, and a reply from the old
 			// one to a call it started there never reaches it.
@@ -495,7 +455,34 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await next(b)).toBe(1);
 			await c.evaluate(() => window.__moduleWorker.release('b', 'late'));
 			expect(await next(b)).toBe(2);
-			expect(await next(c)).toBe(9);
+			expect(await next(c)).toBe(8);
+
+			// The tab that started the worker closes, then another.
+			await a.close();
+			await e.close();
+			let count = 9;
+			if (browserName === 'webkit') {
+				// WebKit stops the worker once the tab that started it has gone: at
+				// once on macOS, and on Linux when another tab leaves after it
+				// (#3599). A call it never answered rejects, and is never sent
+				// again, and the next call starts the worker afresh.
+				const results: unknown[] = [];
+				const call = async () => {
+					results.push(await settle(c));
+					return results.at(-1);
+				};
+				await expect.poll(call, { timeout: 10_000 }).toBe(1);
+				for (const result of results) {
+					if (typeof result !== 'number') expect(result).toBe(STOPPED);
+				}
+				count = 1;
+			} else {
+				// The others keep it.
+				expect(await next(c)).toBe(count);
+			}
+			// A reopened tab joins the worker the others use.
+			const f = await tab();
+			expect([await next(f), await next(c)]).toEqual([count + 1, count + 2]);
 		} finally {
 			await close(app);
 		}

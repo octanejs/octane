@@ -24,17 +24,19 @@ jobs:
       - run: |
           bash scripts/ci-apt-https.sh
           pnpm exec playwright install --with-deps ${{ matrix.browser }}
-      - name: Plain SharedWorker + locks reduction
-        env:
-          PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
-          RUNS: "3"
-        run: node scripts/tmp-3599/reduce.ts newConnectionAfterStop newConnectionsDuringStop octaneOrderPing
-      - name: Octane shared worker test, traced
-        if: ${{ matrix.browser == 'webkit' }}
+      - name: Shared worker test, repeated
         env:
           PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
         run: |
-          for i in 1 2 3 4 5 6; do
-            echo "=== traced run $i"
-            pnpm vitest run packages/octane/tests/browser/module-worker/module-worker.test.ts -t "shares one worker between" --silent=false --maxWorkers=1 --testTimeout=600000 || true
+          fails=0
+          for i in 1 2 3 4 5 6 7 8; do
+            echo "=== run $i"
+            pnpm vitest run packages/octane/tests/browser/module-worker/module-worker.test.ts -t "shares one worker between" --maxWorkers=1 || fails=$((fails+1))
           done
+          echo "failed runs: $fails"
+          test "$fails" = 0
+      - name: Whole module-worker browser file
+        if: ${{ always() }}
+        env:
+          PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
+        run: pnpm vitest run packages/octane/tests/browser/module-worker/module-worker.test.ts --maxWorkers=1

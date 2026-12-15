@@ -149,9 +149,9 @@ let sharedPort: MessagePort | undefined;
 let sharedUrl: string = SHARED_WORKER_HOST_PATH;
 
 /**
- * How long a tab waits for a shared worker it connects to to name its lock. A
- * worker that stops before then leaves the tab nothing to watch, so the tab
- * takes it for stopped. Starting one fetches a host file of a few kilobytes,
+ * How long a tab waits for the shared worker it connects to to take its calls
+ * and name its lock. A worker that stops before then leaves the tab nothing to
+ * watch, so the tab takes it for stopped. Starting one fetches a host file of a few kilobytes,
  * which loads its blocks only on their first calls, but a dev server can hold
  * that fetch while it optimizes dependencies, and a worker can be busy.
  */
@@ -219,7 +219,8 @@ function sharedHost(): Host {
 			return new Promise((resolve) => signal.addEventListener('abort', resolve));
 		})
 		.catch(() => {});
-	// The host's message names the lock it holds while it runs.
+	// The host names the lock it holds while it runs once it has the page's
+	// channel, so the lock is that of the copy that runs the page's calls.
 	port.addEventListener('message', (event) => {
 		clearTimeout(startup);
 		locks!

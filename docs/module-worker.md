@@ -227,16 +227,17 @@ import { visit } from 'sharedWorker';
   tab's calls (their `signal` aborts), stops its streams and rejects its
   callbacks, and the other tabs keep the worker.
 - **When the worker stops.** The browser stops the worker once no tab uses it,
-  and may stop it sooner: WebKit can stop it when one of its tabs leaves
+  and may stop it sooner: WebKit stops it once the tab that started it has
+  gone, at once on macOS and on Linux when another tab leaves after it
   ([#3599](https://github.com/octanejs/octane/issues/3599)). A call it never
   answered rejects with
   ``Worker function `f` did not return: the shared worker stopped.``, and the
   next call starts a new worker, whose module state starts again. Octane never
   sends a call twice, so a call that changes data either ran or failed. Keep
   what the app must not lose in storage such as IndexedDB. A tab learns the
-  worker has stopped through a lock the worker names when the tab connects. A
-  worker that hasn't named it 30 seconds after the tab connected counts as
-  stopped too.
+  worker has stopped through a lock the worker names once it has the tab's
+  calls. A worker that hasn't named it 30 seconds after the tab connected
+  counts as stopped too.
 - **Blocks calling blocks.** A shared block that imports another file's
   shared exports calls them in the same worker, on the one copy every tab
   shares.
