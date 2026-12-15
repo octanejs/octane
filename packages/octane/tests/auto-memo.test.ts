@@ -18,6 +18,7 @@ import { AutoMemoApp } from './_fixtures/auto-memo.tsrx';
 import { CompilerNameCollisionApp } from './_fixtures/auto-memo-name-collisions.tsrx';
 import { ParentCaptureApp } from './_fixtures/auto-memo-parent-capture.tsrx';
 import { EffectImportRow } from './_fixtures/auto-memo-effect-row.tsrx';
+import { LiveValueApp } from './_fixtures/auto-memo-value-component.tsrx';
 import { setEffectRowImports } from './_fixtures/auto-memo-effect-imports';
 import { AutoMemoCycleA } from './_fixtures/auto-memo-cycle-a.tsrx';
 import { setAutoMemoCycleValue } from './_fixtures/auto-memo-cycle-b.tsrx';
@@ -9952,6 +9953,20 @@ describe('components handed to a cached call as values', () => {
 			expect(root.find('#value-probe').textContent).toBe('tb');
 		} finally {
 			root.unmount();
+		}
+	});
+
+	it('re-renders a same-module component handed as a value after a live import it reads changes', () => {
+		setEffectRowImports(() => {}, 1);
+		const root = mount(LiveValueApp, { name: 'Ada' });
+		try {
+			expect(root.find('#live-value').textContent).toBe('1');
+			setEffectRowImports(() => {}, 2);
+			root.update(LiveValueApp, { name: 'Grace' });
+			expect(root.find('#live-value').textContent).toBe('2');
+		} finally {
+			root.unmount();
+			setEffectRowImports(() => {}, 0);
 		}
 	});
 
