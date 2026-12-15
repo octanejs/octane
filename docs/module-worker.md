@@ -233,7 +233,13 @@ import { visit } from 'sharedWorker';
   ``Worker function `f` did not return: the shared worker stopped.``, and the
   next call starts a new worker, whose module state starts again. Octane never
   sends a call twice, so a call that changes data either ran or failed. Keep
-  what the app must not lose in storage such as IndexedDB.
+  what the app must not lose in storage such as IndexedDB. A tab learns the
+  worker has stopped through a lock the worker names when the tab connects, so
+  if the worker stops before naming it, that tab's calls wait until the page
+  reloads.
+- **Blocks calling blocks.** A shared block that imports another file's
+  shared exports calls them in the same worker, on the one copy every tab
+  shares.
 - **One writer.** Tabs call the worker independently, so two calls to one
   export can run together, interleaving at each `await`. Where only one should
   write at a time, take a Web Lock in the block:

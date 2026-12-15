@@ -7,6 +7,7 @@ import {
 	namedCloneError,
 	reply,
 	rethrown,
+	sharedScope,
 	thrown,
 	transfersOf,
 	type StepMethod,
@@ -214,25 +215,20 @@ export function serveWorkerCalls(
  * blocks' module state. Each side holds a lock while it runs and requests the
  * other's, which the browser grants once that side has gone: the host names
  * its lock to each tab, which then fails the calls a lost host never answers,
- * and a tab names its own, so the host ends the calls of a tab that closed. A
- * tab whose code changed asks the host to close, with `null`. A page that
- * can't share a worker starts this as its own dedicated one, which serves only
- * that page.
+ * and a tab sends the port for its calls with the name of its own, so the host
+ * ends the calls of a tab that closed. A tab whose code changed asks the host
+ * to close, with `null`. A page that can't share a worker starts this as its
+ * own dedicated one, which serves only that page.
  * @internal
  */
 export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
-	const serve = (port: WorkerScope) => {
-		// Registered before the calls' listener, so only this one sees these.
-		port.addEventListener('message', (event) => {
-			const message = event.data as unknown;
-			if (message === null) scope.close();
-			else if (typeof message === 'string') void navigator.locks.request(message, leave);
-			else return;
-			event.stopImmediatePropagation();
-		});
-		const leave = serveWorkerCalls(port, load);
+	// A block's call to another block's export runs here too, on the one copy of
+	// the blocks that the tabs share.
+	sharedScope.serve = (port) => {
+		serveWorkerCalls(port, load);
+		port.start();
 	};
-	if (!('onconnect' in scope)) return serve(scope);
+	if (!('onconnect' in scope)) return void serveWorkerCalls(scope, load);
 	const lock = `octane-shared-worker:${crypto.randomUUID()}`;
 	const held = new Promise<void>((resolve) => {
 		void navigator.locks.request(lock, () => {
@@ -242,7 +238,14 @@ export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
 	});
 	scope.addEventListener('connect', (event) => {
 		const port = event.ports[0]!;
-		serve(port);
+		port.addEventListener('message', (event) => {
+			const message = event.data as [page: string, calls: MessagePort] | null;
+			if (message === null) return scope.close();
+			const [page, calls] = message;
+			const leave = serveWorkerCalls(calls, load);
+			calls.start();
+			void navigator.locks.request(page, leave);
+		});
 		port.start();
 		void held.then(() => port.postMessage(lock));
 	});

@@ -30,9 +30,13 @@ export const CALLED = 5;
  * The key `sharedWorkerScope` last set, which names the `module sharedWorker`
  * host a page joins, and what the page's calls do when it changes. Here, so
  * the page's entry and `octane/worker` share it without either loading the
- * other.
+ * other. In the shared host, `serve` answers the calls its own blocks make.
  */
-export const sharedScope = { key: '', changed: () => {} };
+export const sharedScope = {
+	key: '',
+	changed: () => {},
+	serve: undefined as ((port: MessagePort) => void) | undefined,
+};
 
 /** A step the page takes through a generator's call. */
 export type StepMethod = 'next' | 'return' | 'throw';

@@ -97,7 +97,7 @@ function startHost(): Host {
  * Hears the calls a host answers on `port`. `end` lets the host's `worker` go
  * once the page stops using it.
  */
-function connect(port: HostPort, worker: Worker | SharedWorker, end: () => void): Host {
+function connect(port: HostPort, worker: Worker | SharedWorker | undefined, end: () => void): Host {
 	const host: Host = {
 		port,
 		busy: 0,
@@ -116,8 +116,7 @@ function connect(port: HostPort, worker: Worker | SharedWorker, end: () => void)
 	port.addEventListener('message', (event) => {
 		const [id, state, value] = event.data as [number, number, unknown];
 		const call = calls.get(id);
-		// A stopped host's calls have settled. A shared host's first message
-		// names its lock, which is no call's.
+		// A stopped host's calls have settled.
 		if (call === undefined) return;
 		if (state === PROGRESS) {
 			call.onProgress?.(value as number);
@@ -136,15 +135,17 @@ function connect(port: HostPort, worker: Worker | SharedWorker, end: () => void)
 	// An error a block throws outside a call reaches the page as an ErrorEvent,
 	// and the worker carries on. Any other error means the worker stopped or
 	// never loaded: its calls fail, and the next call starts another.
-	worker.addEventListener('error', (event) => {
+	worker?.addEventListener('error', (event) => {
 		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
 		host.stop('the worker stopped');
 	});
 	return host;
 }
 
-// The page's `module sharedWorker` host, until it stops or the scope changes.
+// The page's `module sharedWorker` host, until it stops or the scope changes,
+// and the port the shared worker connected it on.
 let shared: Host | undefined;
+let sharedPort: MessagePort | undefined;
 let sharedUrl: string = SHARED_WORKER_HOST_PATH;
 
 /**
@@ -158,6 +159,13 @@ let sharedUrl: string = SHARED_WORKER_HOST_PATH;
  */
 function sharedHost(): Host {
 	if (shared) return shared;
+	if (sharedScope.serve) {
+		// The shared host itself, where a block calls another's export.
+		const { port1, port2 } = new MessageChannel();
+		sharedScope.serve(port2);
+		port1.start();
+		return (shared = connect(port1, undefined, () => (shared = undefined)));
+	}
 	// A new scope gets another host, and what the old one sends goes unheard.
 	sharedScope.changed = () => shared?.stop('the shared worker scope changed');
 	const { key } = sharedScope;
@@ -174,29 +182,36 @@ function sharedHost(): Host {
 			dedicated.terminate();
 		}));
 	}
-	const { port } = worker;
+	const port = (sharedPort = worker.port);
+	// The page's calls go on a channel of their own, whose far end reaches the
+	// host only with the lock the page holds until it leaves: the host runs no
+	// call from a tab it can't tell has gone.
+	const { port1, port2 } = new MessageChannel();
 	const leaving = new AbortController();
 	const { signal } = leaving;
-	const host = (shared = connect(port, worker, () => {
-		shared = undefined;
+	const host = (shared = connect(port1, worker, () => {
+		shared = sharedPort = undefined;
 		leaving.abort();
+		port1.close();
 		port.close();
 	}));
-	// Held until the page leaves the host, which requests it to hear that.
 	const mine = `octane-shared-worker-page:${crypto.randomUUID()}`;
 	locks!
 		.request(mine, { signal }, () => {
-			port.postMessage(mine);
+			// A grant can still run once the page has left.
+			if (signal.aborted) return;
+			port.postMessage([mine, port2], [port2]);
 			return new Promise((resolve) => signal.addEventListener('abort', resolve));
 		})
 		.catch(() => {});
+	// The host's message names the lock it holds while it runs.
 	port.addEventListener('message', (event) => {
-		if (typeof event.data !== 'string') return;
 		locks!
-			.request(event.data, { signal }, () => host.stop('the shared worker stopped'))
+			.request(event.data as string, { signal }, () => host.stop('the shared worker stopped'))
 			.catch(() => {});
 	});
 	port.start();
+	port1.start();
 	return host;
 }
 
@@ -272,7 +287,7 @@ export function __restartWorker(): void {
  * @internal
  */
 export function __restartSharedWorker(): void {
-	shared?.port.postMessage(null);
+	sharedPort?.postMessage(null);
 	shared?.stop('the worker restarted');
 }
 
@@ -444,10 +459,11 @@ function start(
 	const onProgress = options?.onProgress;
 	const host = pick();
 	// A cross-origin isolated page also sets a flag it shares with the call,
-	// which a loop in the worker that never awaits can poll. A shared worker
-	// runs outside the page's agent cluster, where no memory is shared.
+	// which a loop in the worker that never awaits can poll. Only a dedicated
+	// worker shares the page's memory: a port reaches a shared worker, which runs
+	// outside the page's agent cluster, or this worker's own blocks.
 	const flag =
-		signal && globalThis.crossOriginIsolated && host !== shared
+		signal && globalThis.crossOriginIsolated && !(host.port instanceof MessagePort)
 			? new Int32Array(new SharedArrayBuffer(4))
 			: undefined;
 	const id = nextId++;
