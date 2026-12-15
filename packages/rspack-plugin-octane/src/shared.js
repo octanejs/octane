@@ -50,8 +50,13 @@ const SHARED_OPTION_KEYS = [
 	'layerSpecializations',
 	'textTypes',
 ];
-// The plugin sets `crossOriginWorkerHost` from Rspack's `output.publicPath`.
-const LOADER_OPTION_KEYS = new Set([...SHARED_OPTION_KEYS, 'crossOriginWorkerHost']);
+// The plugin sets `crossOriginWorkerHost` from Rspack's `output.publicPath`,
+// and passes `sharedWorkerHost` on.
+const LOADER_OPTION_KEYS = new Set([
+	...SHARED_OPTION_KEYS,
+	'crossOriginWorkerHost',
+	'sharedWorkerHost',
+]);
 const PLUGIN_OPTION_KEYS = new Set([
 	...SHARED_OPTION_KEYS,
 	'parallel',
@@ -61,6 +66,7 @@ const PLUGIN_OPTION_KEYS = new Set([
 	'clientBuildMode',
 	'dataWorker',
 	'dataClient',
+	'sharedWorkerHost',
 	'data',
 	'routes',
 ]);
@@ -212,6 +218,19 @@ function normalizeOptions(value, plugin) {
 	if (plugin && options.dataClient !== undefined && options.dataWorker !== undefined) {
 		throw new TypeError('@octanejs/rspack-plugin: pass `dataClient` or `dataWorker`, not both.');
 	}
+	if (options.sharedWorkerHost !== undefined && options.sharedWorkerHost !== 'dataWorker') {
+		throw new TypeError("@octanejs/rspack-plugin: `sharedWorkerHost` must be 'dataWorker'.");
+	}
+	if (
+		plugin &&
+		options.sharedWorkerHost !== undefined &&
+		options.dataWorker === undefined &&
+		options.dataClient === undefined
+	) {
+		throw new TypeError(
+			"@octanejs/rspack-plugin: `sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`.",
+		);
+	}
 	if (
 		plugin &&
 		options.routes !== undefined &&
@@ -315,6 +334,9 @@ function normalizeOptions(value, plugin) {
 		...(options.crossOriginWorkerHost === undefined
 			? null
 			: { crossOriginWorkerHost: options.crossOriginWorkerHost }),
+		...(options.sharedWorkerHost === undefined
+			? null
+			: { sharedWorkerHost: options.sharedWorkerHost }),
 		...(plugin && parallel !== undefined ? { parallel } : null),
 		...(plugin && options.clientBuildMode !== undefined
 			? { clientBuildMode: options.clientBuildMode }

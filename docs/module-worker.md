@@ -263,6 +263,47 @@ import { visit } from 'sharedWorker';
   `signal.aborted`, and editors type its body as the page's code, not as a
   worker's.
 
+### Serving them from the data worker
+
+An app with an [`octane/data` owner](data.md#cross-tab-owner) already runs a
+SharedWorker per account, `_octane/data-worker.js`. Its build can serve the
+shared blocks from that worker too, so a tab's calls and its store share one
+worker, and a block can import the module that holds the worker's
+authenticated connection instead of opening another:
+
+```ts
+octane({ dataWorker: 'src/data-worker.ts', sharedWorkerHost: 'dataWorker' });
+```
+
+`sharedWorkerHost: 'dataWorker'` is an option of `octane()` from
+`octane/compiler/vite` and `@octanejs/vite-plugin`, and of
+`OctaneRspackPlugin`, and needs `dataWorker` or `dataClient`. The data worker
+bundles the shared blocks, loads each on its first call, and serves a tab's
+calls on a port apart from its store's, with the same guarantees as above.
+
+- **Scope.** Set `sharedWorkerScope(key)` to the name the tab opens its store
+  with, such as the account it passes `openDataStore`: the tab then joins the
+  worker `sharedOwner(key)` starts. A tab with another key, or none, starts a
+  data worker of its own for its calls, which serves no store. The owner's
+  account fence doesn't cover shared calls, so a block that must know the
+  account checks it itself.
+- **Deploys.** The data worker serves only the blocks it was built with. Every
+  deploy's tabs join the data worker running at its stable path, so a tab of a
+  deploy whose blocks changed finds an older build's worker, which refuses its
+  calls. The tab then runs them in its build's own host,
+  `_octane/shared-worker-<hash>.js`, which every build still emits. A tab's
+  calls wait until a worker accepts them, so none runs twice. The new tabs'
+  stores keep the old data worker running, so their calls stay in their own
+  host until every tab of the app has closed.
+- **Liveness.** The calls keep their Web Locks, and the store its heartbeats.
+  The worker answers both on one thread, so a call that runs for seconds
+  without awaiting also delays the store's heartbeats: keep long CPU work in a
+  `module worker`.
+- **Dev server.** The dev server serves the blocks from the data worker too,
+  until an edit reaches one. The data worker keeps the code it loaded, so from
+  then on each tab runs its calls in `_octane/shared-worker.js`, which hot
+  updates restart as before.
+
 ## Cross-origin isolation
 
 A page is cross-origin isolated (`crossOriginIsolated` is true) when its
