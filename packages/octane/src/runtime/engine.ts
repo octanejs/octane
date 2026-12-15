@@ -889,23 +889,6 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
 }
-
-/**
- * A batch that joined a held one is a new update to the held work (React's
- * markRootUpdated). Its holders render it again in the transition task, so the
- * newest value can reveal without waiting for the data the held render
- * suspended on.
- */
-function wakeBatchHolders(root: TransitionActionBatch): void {
-	for (const [holder, hold] of TRANSITION_HOLDERS!) {
-		for (const held of hold.batches)
-			if (rootTransitionBatch(held) === root) {
-				(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
-				break;
-			}
-	}
-	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
-}
 /**
  * True only while useDeferredValue's spawned swap dispatches its re-render
  * (the posted task's startTransition(scheduleRender) call — see
@@ -1181,6 +1164,23 @@ export function wakeHeldTransitions(block: Block): void {
 				: holder === owner
 		)
 			(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+	}
+	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
+}
+
+/**
+ * A batch that joined a held one is a new update to the held work (React's
+ * markRootUpdated). Its holders render it again in the transition task, so the
+ * newest value can reveal without waiting for the data the held render
+ * suspended on.
+ */
+function wakeBatchHolders(root: TransitionActionBatch): void {
+	for (const [holder, hold] of TRANSITION_HOLDERS!) {
+		for (const held of hold.batches)
+			if (rootTransitionBatch(held) === root) {
+				(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				break;
+			}
 	}
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
