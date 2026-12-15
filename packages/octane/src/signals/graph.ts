@@ -5,6 +5,7 @@ import {
 	PRESENT_DURING_FLUSH_USED,
 	SIGNAL_EFFECTS_USED,
 	SIGNAL_LEAN_COMPUTED_USED,
+	SIGNAL_MAP_USED,
 	SIGNAL_SCOPE_DERIVED_USED,
 	SIGNAL_PENDING_USED,
 	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
@@ -531,6 +532,7 @@ function attachLink(newLink: Link, prevSub: Link | undefined): void {
 	if (plainCellReady && !prevSub && dep.flags & REACTIVE_KEYLESS_CELL) {
 		const cell = dep as PlainCell;
 		(cell.owner.heldCells ??= new Set()).add(cell);
+		if (SIGNAL_MAP_USED) cell._retain?.();
 	}
 	if (prevSub !== undefined) {
 		prevSub.nextSub = newLink;
@@ -584,6 +586,7 @@ function detached(dep: ReactiveNode, sub: ReactiveNode): void {
 	if (plainCellReady && !dep.subs && dep.flags & REACTIVE_KEYLESS_CELL) {
 		const cell = dep as PlainCell;
 		cell.owner.heldCells?.delete(cell);
+		if (SIGNAL_MAP_USED) cell._release?.();
 	}
 	if (watchDriver) watchDriver.unlink(dep, sub);
 }
@@ -926,6 +929,12 @@ export function startSignalBatch(): void {
 export function endSignalBatch(): void {
 	// Most batches queue nothing: a write nothing observes, or a read-only action.
 	if (--batchDepth === 0 && (queueLength | effectLength) !== 0) flush();
+}
+
+/** Keep one journal address through nested writes, including rollback. */
+export function afterSignalBatch(release: () => void): void {
+	if (batchDepth) queue[queueLength++] = release;
+	else release();
 }
 
 export function signalBatch<T>(run: () => T): T {
@@ -2916,6 +2925,10 @@ function runObserver(observer: SignalObserver): void {
  * owns it, so it stops answering once the scope retires.
  */
 export class PlainCell<T = any> implements ReactiveNode {
+	/** Only sparse map cells resolve a key and retain it for the lifetime of a reverse edge. */
+	_current?(): PlainCell<T>;
+	_retain?(): void;
+	_release?(): void;
 	// Assigned in the constructor, not as class fields, which would compile a separate
 	// initializer function: a cell is as cheap to create as alien-signals' signal.
 	declare subs: ReactiveNode['subs'];
@@ -3034,7 +3047,7 @@ function installPlainCell(): void {
 	});
 	prototype[SIGNAL_BINDING_READ] = function () {
 		assertAlive(this.owner);
-		return this.last;
+		return SIGNAL_MAP_USED ? currentCell(this).last : this.last;
 	};
 	prototype[SIGNAL_BINDING_SUBSCRIBE] = function (
 		notify: () => void,
@@ -3042,9 +3055,10 @@ function installPlainCell(): void {
 		speculative?: boolean,
 	): NativeReadSubscription {
 		assertAlive(this.owner);
+		const cell = SIGNAL_MAP_USED ? currentCell(this) : this;
 		return attachObserver(
-			this as unknown as ScopedNode,
-			onRetire === undefined ? notify : () => (this.owner.retired ? onRetire() : notify()),
+			cell as unknown as ScopedNode,
+			onRetire === undefined ? notify : () => (cell.owner.retired ? onRetire() : notify()),
 			true,
 			speculative,
 		);
@@ -3241,7 +3255,7 @@ function matchesKeylessNativeDomHandle(this: NativeReadSource, handle: unknown):
 	return (
 		(handle instanceof PlainCell &&
 			handle[NATIVE_DOM_VALUE] === PlainCell.prototype[NATIVE_DOM_VALUE] &&
-			cellChannels.get(handle) === this) ||
+			cellChannels.get(SIGNAL_MAP_USED ? currentCell(handle) : handle) === this) ||
 		(handle instanceof PlainComputed &&
 			handle[NATIVE_DOM_VALUE] === PlainComputed.prototype[NATIVE_DOM_VALUE] &&
 			leanChannels.get(handle) === this)
@@ -3251,15 +3265,24 @@ function matchesKeylessNativeDomHandle(this: NativeReadSource, handle: unknown):
 let inputVersion = 0;
 const cellChannels = /* @__PURE__ */ new NodeMap<PlainCell, NativeReadSource>();
 
+// Forward-only reads don't retain empty map entries. A replacement may have
+// the same numeric revision as the old cell, but cannot validate its read.
+function currentCell(node: PlainCell): PlainCell;
+function currentCell(node: ReactiveNode): ReactiveNode;
+function currentCell(node: ReactiveNode): ReactiveNode {
+	return (node as PlainCell)._current?.() ?? node;
+}
+
 function cellChannel(cell: PlainCell): NativeReadSource {
 	let channel = cellChannels.get(cell);
 	if (channel === undefined) {
 		channel = {
 			__matchesNativeDomHandle: matchesKeylessNativeDomHandle,
-			getVersion: () => cell.revision,
+			getVersion: () => (SIGNAL_MAP_USED && currentCell(cell) !== cell ? NaN : cell.revision),
 			subscribe(notify, speculative) {
 				assertAlive(cell.owner);
-				return attachObserver(cell as unknown as ScopedNode, notify, true, speculative);
+				const live = SIGNAL_MAP_USED ? currentCell(cell) : cell;
+				return attachObserver(live as unknown as ScopedNode, notify, true, speculative);
 			},
 			retired: () => cell.owner.retired,
 		} as NativeReadSource & { __matchesNativeDomHandle: typeof matchesKeylessNativeDomHandle };
@@ -3310,6 +3333,13 @@ function reconnect(node: PlainComputed): void {
 	node.flags &= ~REACTIVE_DETACHED;
 	let link = node.deps;
 	while (link) {
+		if (SIGNAL_MAP_USED) {
+			const live = currentCell(link.dep);
+			if (live !== link.dep) {
+				link.dep = live;
+				link.sub.flags |= REACTIVE_DIRTY;
+			}
+		}
 		const dep = link.dep as ScopedNode;
 		if (dep.flags & REACTIVE_DETACHED) {
 			dep.flags &= ~REACTIVE_DETACHED;
@@ -3348,7 +3378,7 @@ function refreshIdle(node: PlainComputed): boolean {
 				}
 			} else if (!(dep.flags & REACTIVE_KEYLESS_CELL) || dep.owner?.retired) return false;
 
-			if (dep.revision !== link.version) {
+			if (dep.revision !== link.version || (SIGNAL_MAP_USED && currentCell(dep) !== dep)) {
 				node.checkedAt = inputVersion;
 				if (!parent) {
 					node.flags |= REACTIVE_DIRTY;
@@ -3391,6 +3421,7 @@ function inputsCurrent(node: PlainComputed): boolean {
 		if (
 			dep.flags & (REACTIVE_DETACHED | REACTIVE_DIRTY | REACTIVE_PENDING) ||
 			dep.revision !== link.version ||
+			(SIGNAL_MAP_USED && currentCell(dep) !== dep) ||
 			dep.owner?.retired
 		)
 			return false;

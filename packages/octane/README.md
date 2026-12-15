@@ -35,6 +35,9 @@ its own runtime import from `octane/signals`, `octane/signals/client`, or
 `octane/signals/server`. No extra compiler option is needed. React components
 read the same handles through `octane/signals/react`.
 
+For per-key reads and a synchronous snapshot of only the defined entries,
+use [`createSignalMap`](../../docs/signals.md#sparse-signal-maps).
+
 [`octane/data`](https://octanejs.dev/docs/data) is the data layer for
 server-owned data. Declare reads, writes, views and feeds as contracts, serve
 them with `createDataHandler` from `octane/data/server`, and read them through

@@ -132,8 +132,44 @@ row.get('a').set((previous) => ({ ...previous, done: true })); // created on fir
 row.delete('a'); // evict and retire it; a later row.get('a') creates a new one
 ```
 
-`create` must return a new keyless `signal$(null, …)` or `derived$(null, …)` handle of the family's scope. Keys match as a `Map` matches them, or by the value `keyOf` returns. A member is evicted by `delete`, by `clear`, by the scope's disposal, or, with `idle`, that many milliseconds after it was last observed, as a `watched` hook counts observers (an effect, a subscription or a renderer binding, directly or through derived values); an observer that returns in time keeps it, and a derived value nothing observes does not. Eviction retires the member as a scope's disposal retires its signals: reading it throws `ScopeDisposedError`, renderer bindings and `useSignalValue` invalidate once and then find it retired, public subscriptions end silently, effects that read it stop, and a derived member lets go of its dependencies, so an evicted member can be collected. Evicting is a write, so a computation or render cannot do it. An application that never calls `createFamily` ships none of its code. Members are keyless, so a family's state is not serialized or seeded across the server boundary.
+`create` must return a new keyless `signal$(null, …)` or `derived$(null, …)` handle of the family's scope. Keys match as a `Map` matches them, or by the value `keyOf` returns. A member is evicted by `delete`, by `clear`, by the scope's disposal, or, with `idle`, that many milliseconds after it was last observed, as a `watched` hook counts observers (an effect, a subscription or a renderer binding, directly or through derived values); an observer that returns in time keeps it, and a derived value nothing observes does not. Eviction retires the member as a scope's disposal retires its signals: reading it throws `ScopeDisposedError`, renderer bindings and `useSignalValue` invalidate once and then find it retired, public subscriptions end silently, effects that read it stop, and a derived member lets go of its dependencies, so an evicted member can be collected. Evicting is a write, so a computation or render cannot do it. An application that uses neither `createFamily` nor `createSignalMap` ships no family code. Members are keyless, so a family's state is not serialized or seeded across the server boundary.
 
+### Sparse signal maps
+
+Use `createSignalMap` when each reader needs one key and saving needs all
+currently defined entries. Each key addresses a writable signal. Setting
+`undefined` clears the choice without disconnecting readers.
+
+```ts
+import { createScope, createSignalMap } from 'octane/signals';
+
+const scope = createScope({ scopeKey: 'rows' });
+const choices = createSignalMap<string, boolean>(scope);
+const row = choices.get('Worked');
+const edit = scope.transaction(() => row.set(false));
+const saved = choices.snapshot(); // Map { 'Worked' => false }
+edit.undo(); // choices.snapshot() is empty; saved is unchanged
+edit.redo();
+```
+
+Read `choices.get(id).get()` in a component. Use `snapshot()` for an imperative
+save: it returns a fresh, shallow, **untracked** map, not a subscription to
+future additions. It visits only defined entries, even inside a batch or a
+transaction started by another scope. Undo and redo restore values, not
+iteration order. Keep display order separately.
+
+Members are keyless: writes are immediate, not staged by transitions or
+included in hydration seeds. The map retains a cell while it has a value
+(including `false`) or a connected reader. When both are gone, it drops the
+entry synchronously, or as the enclosing batch drains so that nested
+transactions still record one change per key. No timer or garbage collection
+is involved in removing the entry.
+
+A handle still addresses its key after release. A subsequent `get` of an
+empty, unconnected key can return a different handle, so compare keys, not
+handle identity. Handles, cached computations and undo receipts can keep
+objects alive independently of the map. Release those references when you
+no longer need them.
 
 ### Opt in to family hydration
 
