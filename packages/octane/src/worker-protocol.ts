@@ -27,6 +27,14 @@ export const YIELDED = 4;
 export const CALLED = 5;
 
 /**
+ * A tab's first message to a `module sharedWorker` host, `[SHARED_JOIN, build]`,
+ * where `build` names the blocks the tab's build bundled into the data worker,
+ * when it joins that worker. A data replica's first message is a `hello`
+ * object, so the data worker tells the two apart.
+ */
+export const SHARED_JOIN = 'octane-shared-worker';
+
+/**
  * The key `sharedWorkerScope` last set, which names the `module sharedWorker`
  * host a page joins, and what the page's calls do when it changes. Here, so
  * the page's entry and `octane/worker` share it without either loading the

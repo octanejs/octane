@@ -1709,7 +1709,9 @@ export function Total(props: { rows: number[] }) @{
   worker, and a call a stopped worker never answered rejects rather than running again.
   `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key their
   own worker. It never runs on the server, and a browser without `SharedWorker` runs it
-  as each tab's own worker.
+  as each tab's own worker. With `sharedWorkerHost: 'dataWorker'` in the bundler plugin's
+  options, the `octane/data` worker serves the blocks too, for the tabs of the build it
+  was built with, when `sharedWorkerScope` names the account the tab opens its store with.
 
 <h3 id="worker-context-and-streaming">Call context, streaming, and callbacks</h3>
 

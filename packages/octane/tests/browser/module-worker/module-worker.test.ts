@@ -18,6 +18,7 @@ import {
 } from '../../../../app-core/src/server/node-http.js';
 import { createServerFunctions } from '../../../../app-core/src/server/server-functions.js';
 import { octane } from '../../../src/compiler/vite.js';
+import { DATA_WORKER_PATH } from '../../../src/data/worker-path.js';
 import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../../../src/worker-path.js';
 import { createTempProject, type TempProject } from '../../_temp-project.js';
 
@@ -645,3 +646,81 @@ it.each(['before', 'after'] as const)(
 		await expectBlocks(browser, await buildSharingPlugin(project.root, outDir, wait), builtHost());
 	},
 );
+
+/** The app's `module sharedWorker` blocks, which the data worker serves too. */
+const servedFromDataWorker = {
+	dataWorker: 'data-worker.ts',
+	sharedWorkerHost: 'dataWorker',
+} as const;
+const where = (page: Page) => page.evaluate(() => window.__moduleWorker.where());
+/** `tally.tsrx` with its count from 100, as a later deploy, or an edit, has it. */
+function editTally(edited: boolean) {
+	const path = join(project.root, 'tally.tsrx');
+	const [count, from100] = ['return ++count;', 'return 100 + ++count;'] as const;
+	const source = readFileSync(path, 'utf8');
+	writeFileSync(path, edited ? source.replace(count, from100) : source.replace(from100, count));
+}
+
+it('serves a Vite build’s shared calls from its data worker, and a later deploy’s from their own', async () => {
+	const outDir = join(project.root, 'dist-vite-data-worker');
+	const deploy = () =>
+		build({
+			root: project.root,
+			configFile: false,
+			logLevel: 'silent',
+			plugins: [octane({ hmr: false, ...servedFromDataWorker })],
+			build: { outDir, minify: false },
+		});
+	await deploy();
+	// Each request reads the file the latest deploy wrote.
+	const app = await serveFiles((path) => join(outDir, path === '/' ? 'index.html' : path));
+	try {
+		const tab = await openTabs(`${app.origin}/`);
+		const [a, b] = [await tab(), await tab()];
+		expect(await where(a)).toEqual({ path: DATA_WORKER_PATH, shared: true });
+		const counts = [];
+		for (const page of [a, b, a, b, a]) counts.push(await next(page));
+		expect(counts).toEqual([1, 2, 3, 4, 5]);
+
+		// A new deploy's tab finds the data worker the old one's tabs started,
+		// which runs the old blocks, so the new build's own host runs its calls.
+		editTally(true);
+		await deploy();
+		const c = await tab();
+		expect(await where(c)).toEqual({ path: builtSharedHost(), shared: true });
+		expect(await next(c)).toBe(101);
+		expect(await next(a)).toBe(6);
+	} finally {
+		editTally(false);
+		await Promise.all(contexts.splice(0).map((context) => context.close()));
+		await app.close();
+	}
+});
+
+it('serves the Vite dev server’s shared calls from its data worker until a block’s code changes', async () => {
+	const server = await createServer({
+		root: project.root,
+		configFile: false,
+		logLevel: 'silent',
+		plugins: [octane(servedFromDataWorker), serverCalls],
+		server: { host: '127.0.0.1', port: 0 },
+	});
+	await server.listen();
+	const app = { url: server.resolvedUrls!.local[0]!, close: () => server.close() };
+	try {
+		const tab = await openTabs(app.url);
+		const [a, b] = [await tab(), await tab()];
+		expect(await where(a)).toEqual({ path: DATA_WORKER_PATH, shared: true });
+		expect([await next(a), await next(b)]).toEqual([1, 2]);
+
+		// The data worker keeps the code it loaded, so the tabs take their calls
+		// to the shared host, which runs the new code.
+		editTally(true);
+		await expect.poll(() => a.evaluate(() => window.__moduleWorker.next().catch(String))).toBe(101);
+		expect(await where(a)).toEqual({ path: SHARED_WORKER_HOST_PATH, shared: true });
+		await expect.poll(() => b.evaluate(() => window.__moduleWorker.next().catch(String))).toBe(102);
+	} finally {
+		editTally(false);
+		await close(app);
+	}
+});

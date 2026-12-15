@@ -2354,7 +2354,7 @@ export function App(p) @{ <><Boundary fallback={<span>static</span>}><span>ok</s
 		});
 		expect(mixedServer?.code).toContain('ErrorBoundary as Boundary');
 		expect(mixedServer?.code).toContain('_$ssrTry(');
-		expect(mixedServer?.code).toContain('_$ssrComponent(');
+		expect(mixedServer?.code).toContain('_$ssrEnterComponent(');
 
 		const asyncFallback = compiler.transform(
 			`import { ErrorBoundary as Boundary } from 'octane';

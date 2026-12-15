@@ -3,6 +3,7 @@ import {
 	CALLED,
 	PROGRESS,
 	RESOLVED,
+	SHARED_JOIN,
 	YIELDED,
 	namedCloneError,
 	reply,
@@ -212,23 +213,40 @@ export function serveWorkerCalls(
  * plugins emit at SHARED_WORKER_HOST_PATH calls with `self`. It serves each tab
  * that connects on that tab's port as `serveWorkerCalls` serves a page, so a
  * tab's call ids, aborts and callbacks are its own, while every tab shares the
- * blocks' module state. Each side holds a lock while it runs and requests the
- * other's, which the browser grants once that side has gone: the host names
- * its lock to each tab whose calls it takes, which then fails the calls a lost
- * host never answers, and a tab sends the port for its calls with the name of
- * its own, so the host ends the calls of a tab that closed. A tab whose code
- * changed asks the host to close, with `null`. A page that can't share a
- * worker starts this as its own dedicated one, which serves only that page.
+ * blocks' module state. A tab joins with `[SHARED_JOIN, build]`, and the host
+ * answers with the name of a lock it holds while it runs. The tab then sends
+ * the port for its calls with the name of its own, and each requests the
+ * other's, which the browser grants once that side has gone: the tab fails the
+ * calls a lost host never answers, and the host ends the calls of a tab that
+ * closed. A tab whose code changed asks the host to close, with `null`. A page
+ * that can't share a worker starts this as its own dedicated one, which serves
+ * only that page.
+ *
+ * With `build`, the app's data worker calls this before it serves its owner,
+ * so it also runs the blocks its build bundled, for the tabs of that build.
+ * Its name and path stay the same across deploys, so a tab of another build
+ * can join it: the host answers that tab `false` instead of its lock, and the
+ * tab takes its calls, which it has not sent yet, to its own build's host. A
+ * port whose first message is not a join is a data replica's, left to the
+ * owner. A tab's messages never reach the owner, and `null` never closes the
+ * worker the owner runs in. WebKit can start a stopped worker's code again on
+ * its tabs' old ports, which never join again, so the new copy names its lock
+ * to none of the tabs whose calls the stopped one had (#3599).
  * @internal
  */
-export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
+export function serveSharedWorkerCalls(scope: SharedScope, load?: Load, build?: string): void {
 	// A block's call to another block's export runs here too, on the one copy of
 	// the blocks that the tabs share.
 	sharedScope.serve = (port) => {
 		serveWorkerCalls(port, load);
 		port.start();
 	};
-	if (!('onconnect' in scope)) return void serveWorkerCalls(scope, load);
+	if (!('onconnect' in scope)) {
+		// A data worker that can't be shared serves its owner on `self`, and the
+		// page then runs its blocks in a dedicated worker of their own.
+		if (build === undefined) serveWorkerCalls(scope, load);
+		return;
+	}
 	const lock = `octane-shared-worker:${crypto.randomUUID()}`;
 	const held = new Promise<void>((resolve) => {
 		void navigator.locks.request(lock, () => {
@@ -238,18 +256,31 @@ export function serveSharedWorkerCalls(scope: SharedScope, load?: Load): void {
 	});
 	scope.addEventListener('connect', (event) => {
 		const port = event.ports[0]!;
-		port.addEventListener('message', (event) => {
-			const message = event.data as [page: string, calls: MessagePort] | null;
-			if (message === null) return scope.close();
-			const [page, calls] = message;
-			const leave = serveWorkerCalls(calls, load);
-			calls.start();
-			void navigator.locks.request(page, leave);
-			// Named only to a tab whose calls this copy serves: WebKit starts a
-			// stopped worker's code again on its tabs' ports, and a copy that
-			// never had a tab's calls must not answer for the one that did (#3599).
-			void held.then(() => port.postMessage(lock));
-		});
+		// Whether the tab joined for this host's blocks, once it has asked.
+		let joined: boolean | undefined;
+		const hear = (event: MessageEvent) => {
+			const message = event.data as
+				[typeof SHARED_JOIN, string | undefined] | [page: string, calls: MessagePort] | null;
+			if (joined === undefined) {
+				if (!Array.isArray(message) || message[0] !== SHARED_JOIN) {
+					port.removeEventListener('message', hear);
+					return;
+				}
+				joined = build === undefined || message[1] === build;
+				if (joined) void held.then(() => port.postMessage(lock));
+				else port.postMessage(false);
+			} else if (message === null) {
+				if (build === undefined) scope.close();
+			} else if (joined) {
+				const [page, calls] = message as [string, MessagePort];
+				const leave = serveWorkerCalls(calls, load);
+				calls.start();
+				void navigator.locks.request(page, leave);
+			}
+			// The data owner hears each port after this host.
+			event.stopImmediatePropagation();
+		};
+		port.addEventListener('message', hear);
 		port.start();
 	});
 }

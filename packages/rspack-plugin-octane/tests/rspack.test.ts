@@ -436,7 +436,7 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			root,
 			'node_modules/octane/worker-rpc.cjs',
 			'exports.__setWorkerHost = (url) => (globalThis.host = url);\n' +
-				'exports.__setSharedWorkerHost = (url) => (globalThis.sharedHost = url);\n' +
+				'exports.__setSharedWorkerHost = (url, ...dataHost) => Object.assign(globalThis, { sharedHost: url, dataHost });\n' +
 				'exports.__workerCall = exports.__sharedWorkerCall = (url, name, args) => [1, url, name, args, -1];\n' +
 				'exports.__restartWorker = exports.__restartSharedWorker = () => {};\n',
 		);
@@ -463,6 +463,7 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			tally?: (value: number) => unknown;
 			host?: string;
 			sharedHost?: string;
+			dataHost?: string[];
 			self?: unknown;
 		} = {};
 		// A hot page's runtime names its global `self`, as a browser's does.
@@ -490,6 +491,7 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 			page: file.name as string,
 			host: page.host!,
 			sharedHost: page.sharedHost,
+			dataHost: page.dataHost,
 			call,
 			worker,
 		};
@@ -522,6 +524,100 @@ new Worker(new URL('./worker.ts', import.meta.url));`,
 		expect(changed.host).toBe(built.host);
 		expect(changed.sharedHost).not.toBe(built.sharedHost);
 		expect(await changed.call(1, true)).toEqual([1, 0, 'changed 1']);
+	});
+
+	it('serves `module sharedWorker` calls from the data worker, ahead of it, for its own build alone', async () => {
+		write(
+			root,
+			'src/tally.tsrx',
+			"module sharedWorker {\n\tself.ran?.push('tally');\n\texport function tally(value: number) {\n\t\treturn 'shared ' + value;\n\t}\n}\n",
+		);
+		write(
+			root,
+			'src/page.js',
+			"import { tally } from './tally.tsrx?octane-shared-worker';\nglobalThis.tally = tally;\n",
+		);
+		// As a data owner does, it answers every message on each port it hears.
+		write(
+			root,
+			'src/worker.js',
+			"self.ran.push('data worker');\n" +
+				"self.addEventListener('connect', ({ ports: [port] }) => {\n" +
+				"\tport.addEventListener('message', () => port.postMessage({ t: 'retired' }));\n" +
+				'\tport.start();\n' +
+				'});\n',
+		);
+		const outputPath = join(root, 'dist-shared-data');
+		const built = await buildWorkerPage(outputPath, {
+			plugins: [
+				new OctaneRspackPlugin({
+					parallel: false,
+					hmr: false,
+					dataWorker: './src/worker.js',
+					sharedWorkerHost: 'dataWorker',
+				}),
+			],
+		});
+		const [dataWorker, build] = built.dataHost!;
+		expect(dataWorker).toBe('/app/_octane/data-worker.js');
+		// The build's own host, for tabs the data worker refuses.
+		expect(built.sharedHost).toMatch(/^\/app\/_octane\/shared-worker-[0-9a-f]{8}\.js$/);
+		expect(await built.call(1, true)).toEqual([1, 0, 'shared 1']);
+
+		const ran: string[] = [];
+		const connect: Array<(event: { ports: MessagePort[] }) => void> = [];
+		const self = {
+			onconnect: null,
+			ran,
+			addEventListener: (type: string, listener: (typeof connect)[number]) =>
+				type === 'connect' && connect.push(listener),
+		};
+		runInNewContext(readFileSync(join(outputPath, dataWorker!.slice('/app/'.length)), 'utf8'), {
+			self,
+			crypto,
+			navigator,
+			DOMException,
+		});
+		const joinWorker = (build: string) => {
+			const { port1, port2 } = new MessageChannel();
+			for (const listener of connect) listener({ ports: [port2] });
+			const reply = new Promise((resolve) => (port1.onmessage = ({ data }) => resolve(data)));
+			port1.postMessage(['octane-shared-worker', build]);
+			return { port: port1, reply };
+		};
+		expect(await joinWorker('another build').reply).toBe(false);
+		const tab = joinWorker(build!);
+		expect(await tab.reply).toMatch(/^octane-shared-worker:/);
+		expect(ran).toEqual(['data worker']);
+
+		// The tab's calls, which the worker serves while the tab holds its lock.
+		const page = `octane-shared-worker-page:${crypto.randomUUID()}`;
+		let leave!: () => void;
+		await new Promise<void>((held) =>
+			navigator.locks.request(page, () => {
+				held();
+				return new Promise<void>((resolve) => (leave = resolve));
+			}),
+		);
+		const calls = new MessageChannel();
+		const reply = new Promise((resolve) => (calls.port1.onmessage = ({ data }) => resolve(data)));
+		tab.port.postMessage([page, calls.port2], [calls.port2]);
+		// [call id, block, export, arguments, context]
+		calls.port1.postMessage([1, 'src/tally.tsrx', 'tally', [2], -1]);
+		expect(await reply).toEqual([1, 0, 'shared 2']);
+		expect(ran).toEqual(['data worker', 'tally']);
+		leave();
+		for (const port of [tab.port, calls.port1]) port.close();
+	});
+
+	it('needs a data worker to serve `module sharedWorker` calls from', () => {
+		expect(() => new OctaneRspackPlugin({ sharedWorkerHost: 'dataWorker' })).toThrow(
+			"`sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`",
+		);
+		expect(
+			() =>
+				new OctaneRspackPlugin({ dataWorker: './w.js', sharedWorkerHost: 'page' as 'dataWorker' }),
+		).toThrow(TypeError);
 	});
 
 	it('serves a page call to a `module worker` block whose path goes through a symlink', async () => {
@@ -716,15 +812,17 @@ exports.update = () => module.hot.check(true);
 	it('restarts a worker host on a hot update only when it reaches that host’s code', async () => {
 		// The page's runtime counts the restarts its `?octane-worker-url` and
 		// `?octane-shared-worker-url` modules ask for, and a call answers with the
-		// count when it was made: the worker it reached.
+		// count when it was made: the worker it reached. It also records each
+		// build of the shared blocks it names to the data worker.
 		write(
 			root,
 			'node_modules/octane/worker-rpc.cjs',
-			'exports.__setWorkerHost = exports.__setSharedWorkerHost = () => {};\n' +
+			'exports.__setWorkerHost = () => {};\n' +
+				'exports.__setSharedWorkerHost = (url, dataWorker, build) => (globalThis.builds = [build]);\n' +
 				'exports.__workerCall = () => globalThis.workerRestarts;\n' +
 				'exports.__sharedWorkerCall = () => globalThis.sharedRestarts;\n' +
 				'exports.__restartWorker = () => globalThis.workerRestarts++;\n' +
-				'exports.__restartSharedWorker = () => globalThis.sharedRestarts++;\n',
+				'exports.__restartSharedWorker = (build) => (globalThis.sharedRestarts++, globalThis.builds.push(build));\n',
 		);
 		const manifest = join(root, 'node_modules/octane/package.json');
 		const octanePackage = JSON.parse(readFileSync(manifest, 'utf8'));
@@ -737,6 +835,7 @@ exports.update = () => module.hot.check(true);
 		write(root, 'src/shared.js', "export const label = 'one';\n");
 		write(root, 'src/page-only.js', "export const title = 'one';\n");
 		write(root, 'src/tally.tsrx', tallyBlock('one'));
+		write(root, 'src/worker.js', 'self.ran = true;\n');
 		write(
 			root,
 			'src/page.js',
@@ -768,7 +867,14 @@ exports.update = () => module.hot.check(true);
 				publicPath: '/',
 				library: { type: 'commonjs2' },
 			},
-			plugins: [new OctaneRspackPlugin({ parallel: false, environment: 'client' })],
+			plugins: [
+				new OctaneRspackPlugin({
+					parallel: false,
+					environment: 'client',
+					dataWorker: './src/worker.js',
+					sharedWorkerHost: 'dataWorker',
+				}),
+			],
 		})!;
 		// As `rspack serve` applies it, outside the configured plugins.
 		new rspack.HotModuleReplacementPlugin().apply(compiler);
@@ -808,10 +914,23 @@ exports.update = () => module.hot.check(true);
 			// An edit only the worker's code sees.
 			expect(await edit('src/block.tsrx', block('label.toUpperCase()'))).toEqual([2, 0]);
 			// An edit to a shared block restarts only the shared worker.
+			expect((globalThis as any).builds).toEqual([expect.any(String)]);
+			const [first] = (globalThis as any).builds;
+			const dataWorker = () =>
+				readFileSync(join(root, 'dist-worker-hmr/_octane/data-worker.js'), 'utf8');
+			expect(dataWorker()).toContain(JSON.stringify(first));
 			expect(await edit('src/tally.tsrx', tallyBlock('two'))).toEqual([2, 1]);
+			// The new code has a new name, which the data worker built with it
+			// serves, and which the page names from now on.
+			expect((globalThis as any).builds).toEqual([first, expect.any(String)]);
+			const [, next] = (globalThis as any).builds;
+			expect(next).not.toBe(first);
+			expect(dataWorker()).toContain(JSON.stringify(next));
 			expect(await edit('src/page-only.js', "export const title = 'three';\n")).toEqual([2, 1]);
+			expect((globalThis as any).builds).toEqual([first, next]);
 		} finally {
 			Reflect.deleteProperty(globalThis, 'page');
+			Reflect.deleteProperty(globalThis, 'builds');
 			Reflect.deleteProperty(globalThis, 'workerRestarts');
 			Reflect.deleteProperty(globalThis, 'sharedRestarts');
 			await new Promise<void>((resolve, reject) =>

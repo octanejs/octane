@@ -79,7 +79,7 @@ import {
 	type Saving,
 	type Stored,
 } from './persist.js';
-import type { DATA_WORKER_PATH } from './worker-path.js';
+import type { DATA_WORKER_NAME, DATA_WORKER_PATH } from './worker-path.js';
 import { jsonExact } from './codec.js';
 
 /** The part of a `MessagePort` the owner and its replicas use. */
@@ -1757,12 +1757,14 @@ export function createReplica(
 }
 
 /**
- * The owner protocol's version, in the worker's name, so a tab on another
- * protocol never shares it. 3: `hello` carries the build's contract identity,
- * and each side checks the other is still there. 4: the owner keeps the
- * account's cache and journal, which tabs reach through `persist`.
+ * The data worker's name before its partition, with the owner protocol's
+ * version, so a tab on another protocol never shares it. 3: `hello` carries the
+ * build's contract identity, and each side checks the other is still there. 4:
+ * the owner keeps the account's cache and journal, which tabs reach through
+ * `persist`. Checked against `DATA_WORKER_NAME`, which a page's `module
+ * sharedWorker` calls join the worker by.
  */
-const PROTOCOL = 5;
+const NAME = 'octane-data:5:' satisfies typeof DATA_WORKER_NAME;
 const RETIRED: ToReplica = { t: 'retired' };
 const ERASE_SKIPPED = Symbol();
 /** What a persistence call answers when there is nothing: no entries to recover, no cursor, no value. */
@@ -1825,7 +1827,7 @@ export function __setDataWorker(url: string): void {
  * it does once a worker that failed to load reports it.
  */
 export function sharedOwner(name: string, url: string | URL = dataWorker): OwnerPort | null {
-	const options = { type: 'module', name: `octane-data:${PROTOCOL}:${name}` } as const;
+	const options = { type: 'module', name: `${NAME}${name}` } as const;
 	let port: MessagePort | null = null;
 	let worker: SharedWorker | Worker;
 	try {

@@ -73,6 +73,27 @@ Call `store.update` from an event or effect. Dispatch during client or server
 rendering, or from inside a reducer, throws `SignalWriteError`. A consumer
 that only reads a store can accept `Store<T, never>`.
 
+A host that renders outside Octane, such as a React tree, reads a store through
+`storeBinding(store)` from `octane/signals/renderer`. Its `getSnapshot` returns
+the committed value, so a pending update shows only once its transition
+commits. Its `subscribe` notifies then and returns a cleanup function. Each call
+for the same store returns the same binding. The host supplies its own server
+snapshot.
+
+```tsx
+import { useSyncExternalStore } from 'react';
+import { storeBinding } from 'octane/signals/renderer';
+import { useSignalSubscription } from 'octane/signals/react';
+
+const binding = storeBinding(city);
+
+function Destination({ serverCity }: { serverCity: string }) {
+	const subscribe = useSignalSubscription(binding.subscribe);
+	const name = useSyncExternalStore(subscribe, binding.getSnapshot, () => serverCity);
+	return <span>{name}</span>;
+}
+```
+
 A store uses a private signal. It can have readers in multiple roots. The server
 and initial hydration render the value passed to `createStore`. If a visible
 Suspense boundary still shows that server snapshot, other readers of the same

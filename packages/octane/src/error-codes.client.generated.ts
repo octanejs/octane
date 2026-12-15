@@ -337,6 +337,7 @@ type ClientErrorArguments = {
 	375: [unknown];
 	376: [];
 	377: [];
+	379: [];
 };
 
 export function formatClientError<Code extends keyof ClientErrorArguments>(
@@ -1499,6 +1500,8 @@ export function formatClientError<Code extends keyof ClientErrorArguments>(
 					'Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.',
 					args,
 				);
+			case 379:
+				return formatDevErrorMessage('storeBinding requires a store from createStore.', args);
 			default:
 				return formatUnknownDevErrorMessage(code);
 		}
