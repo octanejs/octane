@@ -160,12 +160,16 @@ describe('octane/signals/react', () => {
 		expect(container.textContent).toBe('a:London');
 
 		const gate = deferred<void>();
-		startOctaneTransition(() => {
-			city.update('Kyoto');
-			return gate.promise;
+		await act(() => {
+			startOctaneTransition(() => {
+				city.update('Kyoto');
+				// The replacement reads its first snapshot inside the transition's callback.
+				flushSync(() => root.render(h(Destination, { key: 'b', name: 'b' })));
+				return gate.promise;
+			});
 		});
-		await act(() => root.render(h(Destination, { key: 'b', name: 'b' })));
 		expect(container.textContent).toBe('b:London');
+		expect(notified).toEqual([]);
 
 		await act(() => octaneAct(() => gate.resolve()));
 		expect(container.textContent).toBe('b:Kyoto');

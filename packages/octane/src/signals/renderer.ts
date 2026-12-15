@@ -1,6 +1,7 @@
 import { formatClientError } from '../error-codes.client.generated.js';
 import { getStoreData, type Store } from '../store.js';
 import { resolveCurrentSignalHandle as resolveDescriptor } from './facade.js';
+import { untrackCommitted } from './graph.js';
 import {
 	SIGNAL_BINDING_READ,
 	SIGNAL_BINDING_SUBSCRIBE,
@@ -52,9 +53,11 @@ export function storeBinding<T>(store: Store<T, never>): StoreBinding<T> {
 	if (binding === undefined) {
 		const value$ = getStoreData<T>(store)?.value$;
 		if (value$ === undefined) throw new TypeError(formatClientError(379));
+		const read = () => value$[SIGNAL_BINDING_READ]();
 		binding = {
 			subscribe: (notify: () => void) => value$[SIGNAL_BINDING_SUBSCRIBE](notify),
-			getSnapshot: () => value$[SIGNAL_BINDING_READ](),
+			// A host can read inside a transition's callback, where reads see its pending value.
+			getSnapshot: () => untrackCommitted(read),
 		};
 		bindings.set(store, binding);
 	}
