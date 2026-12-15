@@ -39,6 +39,12 @@ export function markSignalLeanComputedUsed(): void {
 	SIGNAL_LEAN_COMPUTED_USED = true;
 }
 
+/** Live scope.derived$ readers, not writable-only or declaration-only bundles. */
+export let SIGNAL_SCOPE_DERIVED_USED = false;
+export function markSignalScopeDerivedUsed(): void {
+	SIGNAL_SCOPE_DERIVED_USED = true;
+}
+
 export let SIGNAL_TRACKING_USED = false;
 export function markSignalTrackingUsed(): void {
 	SIGNAL_TRACKING_USED = true;

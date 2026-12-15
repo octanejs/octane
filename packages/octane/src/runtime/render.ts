@@ -70,6 +70,7 @@ import {
 import { ELEMENT_TAG } from '../runtime-tags.js';
 import { STREAM_RETRY_PROP } from '../stream-protocol.js';
 import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
+import { SIGNAL_SCOPE_DERIVED_USED } from '../signals/signal-flags.js';
 import { type beginNativeEventBatch, endNativeEventBatch } from '../signals/native-read-events.js';
 import {
 	currentSignalOwner,
@@ -245,6 +246,7 @@ import {
 } from './hydration.js';
 import {
 	RENDER_VALID,
+	RENDER_CHECK_READS,
 	RENDER_INVALID,
 	RENDER_RETRYING,
 	takeClientRootId,
@@ -704,6 +706,27 @@ export function renderBlockInner(block: Block): true | undefined {
 	// Keep retries visible to compiler-owned cache hits throughout the body. A
 	// fresh invalidation during this attempt replaces RETRYING, so successful
 	// hidden renders cannot erase work still waiting for their reveal.
+	if (
+		SIGNAL_SCOPE_DERIVED_USED &&
+		NATIVE_READ_DRIVER &&
+		block.renderStatus === RENDER_CHECK_READS
+	) {
+		// Check inside the reader's signal owner. A parent cascade hasn't
+		// dequeued this block and may also be passing new props.
+		block.renderStatus = RENDER_INVALID;
+		if (
+			!block.pending &&
+			CURRENT_BLOCK === null &&
+			!hydrating &&
+			!RESUME_REPLAY &&
+			NATIVE_READ_DRIVER.unchangedDerivedReads(block) &&
+			!block.pending
+		) {
+			block.pendingMode = null;
+			block.renderStatus = RENDER_VALID;
+			return;
+		}
+	}
 	if (block.renderStatus === RENDER_INVALID) {
 		if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
 			journalRootProperty(block, 'renderStatus', RENDER_INVALID);

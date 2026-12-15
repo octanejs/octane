@@ -147,6 +147,8 @@ export type BlockKind = 'root' | 'control-flow' | 'dynamic' | 'portal';
 export const RENDER_VALID = 0;
 export const RENDER_INVALID = 1;
 export const RENDER_RETRYING = 2;
+/** Invalid unless the scheduled reader can prove its committed reads still current. */
+export const RENDER_CHECK_READS = 3;
 
 // Client-only roots need a namespace beyond their root-local useId counter: two
 // createRoot() calls can otherwise both emit `:in-0:` into the same document.

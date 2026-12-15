@@ -73,7 +73,11 @@ import {
 	nativeBatchHooks,
 	runNativeBatch,
 } from '../signals/read-protocol.js';
-import { NATIVE_PRODUCER_PUBLICATION_USED, signalPendingEntry } from '../signals/signal-flags.js';
+import {
+	NATIVE_PRODUCER_PUBLICATION_USED,
+	SIGNAL_SCOPE_DERIVED_USED,
+	signalPendingEntry,
+} from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
 import {
 	type NativeAdoptionState,
@@ -313,6 +317,9 @@ import {
 	blockRare,
 	createBlock,
 	invalidateRender,
+	RENDER_CHECK_READS,
+	RENDER_INVALID,
+	RENDER_VALID,
 	type LiteBlockImpl,
 	unmountBlock,
 	resetScopeChildren,
@@ -500,9 +507,15 @@ export function retireRendererSignalOwner(owner: SignalOwner): void {
 	}
 }
 
-export function scheduleNativeRead(target: Block): void {
+export function scheduleNativeRead(target: Block, checkReads?: boolean): void {
 	// The adapter records the real owning Block separately from lightweight
 	// Scope proxies. Native reads and suspended retry leases share this path.
+	const check =
+		SIGNAL_SCOPE_DERIVED_USED &&
+		checkReads &&
+		!inFlush &&
+		!target.pending &&
+		target.renderStatus === RENDER_VALID;
 	invalidateRender(target, target);
 	// Native reads belong to a versioned publication frame. Invalidating an
 	// already-held primary retries that frame coherently; it does not supersede
@@ -535,6 +548,8 @@ export function scheduleNativeRead(target: Block): void {
 		if (producer && !TRANSITION_TASK_DRIVER && TRANSITION_TASK_FACTORY)
 			setTransitionTaskDriver(TRANSITION_TASK_FACTORY());
 		scheduleRender(target, inFlush, false, producer);
+		if (check && !producer && target.pendingMode === 'urgent' && !target.pendingDeferred)
+			target.renderStatus = RENDER_CHECK_READS;
 	} finally {
 		if (retainPriority) TRANSITION_DEPTH--;
 	}
@@ -2367,6 +2382,9 @@ export function scheduleRender(
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
+		// A coalesced hook, store or second reader update still needs the body.
+		if (SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS)
+			block.renderStatus = RENDER_INVALID;
 		if (TRANSITION_ROOT_DRIVER && !background && TRANSITION_QUEUE.length !== 0)
 			TRANSITION_TASK_DRIVER!.upgrade(block, mode, cue);
 		if (mode === 'urgent') {
@@ -2937,6 +2955,12 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
+		if (
+			SIGNAL_SCOPE_DERIVED_USED &&
+			block.renderStatus === RENDER_CHECK_READS &&
+			(visibilityOwner !== null || owner?.request)
+		)
+			block.renderStatus = RENDER_INVALID;
 		const freshRootTx = owner !== undefined && owner.transaction === null;
 		const disjointBypass =
 			TRANSITION_ROOT_DRIVER &&

@@ -297,7 +297,7 @@ export interface Block extends Scope {
 	pending: boolean;
 	disposed: boolean;
 	/**
-	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING, separate from mount lifetime.
+	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING / RENDER_CHECK_READS, separate from mount lifetime.
 	 * Kept numeric because nested renders can invalidate an active retry in place.
 	 */
 	renderStatus: number;
