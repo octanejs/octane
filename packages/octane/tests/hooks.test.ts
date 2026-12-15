@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { act, mount, nextPaint, flushEffects } from './_helpers';
 import { flushSync, startTransition } from '../src/index.js';
+import { loadCompiledFixtureSource } from './_server-fixture';
 import {
 	LazyInit,
 	TwoStates,
@@ -254,6 +255,66 @@ describe('useMemo', () => {
 		expect(rendered(r)).toEqual(expected('b'));
 		r.unmount();
 	});
+
+	// Each `@{}` block compiles as a body of its own, so a remounted block computes
+	// afresh instead of reading a memo cell or state slot of its parent.
+	it.each([false, true])(
+		'keeps the hooks of a block nested in a template expression in that block (strong=%s)',
+		(strong) => {
+			const { App } = loadCompiledFixtureSource(
+				`import { useState, useMemo } from 'octane';
+				function Panel(props) @{ <div>{props.body}</div> }
+				function Counter(props) @{ <button class={props.site} onClick={props.next}>{props.value as number}</button> }
+				export function App(props) @{
+					<main>
+						<Panel
+							key={useMemo(() => props.compute('key') + props.version)}
+							body={props.open ? @{
+								const [n, setN] = useState(0);
+								<Counter site={useMemo(() => props.compute('prop', n))} value={n} next={() => setN(n + 1)} />
+							} : null}
+						/>
+						<p>
+							{props.open ? @{
+								const [n, setN] = useState(0);
+								<Counter site={useMemo(() => props.compute('text', n))} value={n} next={() => setN(n + 1)} />
+							} : null}
+						</p>
+					</main>
+				}`,
+				{
+					id: '/src/NestedBlockHooks.tsrx',
+					mode: 'client',
+					compileOptions: { strong, dev: process.env['OCTANE_TEST_COMPILE_MODE'] !== 'prod' },
+				},
+			);
+			const computed: string[] = [];
+			const compute = (site: string) => (computed.push(site), site);
+			const counts = (r: ReturnType<typeof mount>) =>
+				r.findAll('button').map((button) => button.className + button.textContent);
+			const r = mount(App, { open: true, version: 1, tick: 0, compute });
+			expect(computed.splice(0).sort()).toEqual(['key', 'prop', 'text']);
+
+			r.update(App, { open: true, version: 1, tick: 1, compute });
+			expect(computed).toEqual([]);
+
+			r.update(App, { open: false, version: 1, tick: 2, compute });
+			expect(counts(r)).toEqual([]);
+			r.update(App, { open: true, version: 1, tick: 3, compute });
+			expect(computed.splice(0).sort()).toEqual(['prop', 'text']);
+
+			r.click('.prop');
+			r.click('.text');
+			expect(counts(r)).toEqual(['prop1', 'text1']);
+			computed.length = 0;
+
+			// A new key remounts the panel and its block, and leaves the text block alone.
+			r.update(App, { open: true, version: 2, tick: 4, compute });
+			expect(computed.splice(0).sort()).toEqual(['key', 'prop']);
+			expect(counts(r)).toEqual(['prop0', 'text1']);
+			r.unmount();
+		},
+	);
 });
 
 describe('useCallback', () => {

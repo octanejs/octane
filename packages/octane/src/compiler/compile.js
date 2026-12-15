@@ -20941,9 +20941,16 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	} else {
 		// A hook called in this body's template takes its slot where planJsx first
 		// reads the expression (see slotTemplateHooks). Nested bodies publish their own.
+		// As in setup, the fold runs first: a block or directive arm it compiles as a
+		// body of its own has its own slots, and rewriteHookCalls leaves it alone.
 		const prevTemplateHookSlots = ctx._templateHookSlots;
 		ctx._templateHookSlots = (expression) =>
-			rewriteHookCalls(expression, ctx, name, options?.localHookSlots === true);
+			rewriteHookCalls(
+				lowerSetupValueDirectives(expression, lowerBodyValueDirective),
+				ctx,
+				name,
+				options?.localHookSlots === true,
+			);
 		plan = planJsx(
 			jsxNodes,
 			ctx,
@@ -39643,10 +39650,9 @@ function makeCompCall(
 			}
 		}
 	}
-	// Props evaluate in this body's render; a render-block prop is a body of its own.
+	// Props and the key evaluate in this body's render.
 	const slot = ctx._templateHookSlots;
-	const slotProp = (value) =>
-		slot && unwrapTsExpr(value).type !== 'JSXCodeBlock' ? slot(value) : value;
+	const slotProp = (value) => (slot ? slot(value) : value);
 	for (const attr of attrs) {
 		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') {
 			hasSpreadProp = true;
@@ -39671,7 +39677,7 @@ function makeCompCall(
 			// `<Foo key/>` (no value) is meaningless — skip silently.
 			if (val == null) continue;
 			const keyInner = val.type === 'JSXExpressionContainer' ? val.expression : val;
-			keyExpr = tsrxExprNode(keyInner, ctx, componentName, inlinedSubs);
+			keyExpr = tsrxExprNode(slotProp(keyInner), ctx, componentName, inlinedSubs);
 			continue;
 		}
 		if (val == null) {
@@ -39686,7 +39692,6 @@ function makeCompCall(
 		}
 		let inner = val.type === 'JSXExpressionContainer' ? val.expression : val;
 		if (inner.type !== 'Literal') propDependencyNodes.push(inner);
-		inner = slotProp(inner);
 		// Lower any JSX in the prop value to createElement(...) — e.g.
 		// `<Suspense fallback={<span/>}>` or a render-prop returning JSX — so esrap
 		// emits a real descriptor instead of raw (unprintable) JSX.
@@ -39700,7 +39705,8 @@ function makeCompCall(
 				continue;
 			}
 		} else {
-			inner = compileComponentPropValue(inner, ctx, renderBlockPropNodes);
+			// Slot after lowering: Strong compiles a render block here, not in the fold.
+			inner = slotProp(compileComponentPropValue(inner, ctx, renderBlockPropNodes));
 		}
 		inner = resolveStyleExpr(inner, cssHash);
 		propNodes.push(
