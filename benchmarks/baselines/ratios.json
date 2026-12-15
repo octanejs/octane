@@ -3262,8 +3262,8 @@
     "op": "tree/[500]/[kivi_worst_case]",
     "target": "octane-tsrx",
     "reference": "solid",
-    "maxRatio": 0.8,
-    "note": "Historical UIbench adversarial case removes both ends and reverses 498 surviving keyed nodes. Octane measured 0.35x Solid on both Solid introduction runs (2026-08-26); a move toward 0.8x signals a keyed-reconcile cliff."
+    "maxRatio": 1.39,
+    "note": "Historical UIbench adversarial case removes both ends and reverses 498 surviving keyed nodes. Octane measured 0.35x Solid on both Solid introduction runs (2026-08-26). The Solid 2 fixtures are faster on this case while Octane is unchanged against React (0.33x to 0.35x), so three quick runs on 2026-12-15 measured 0.77x, 0.90x and 0.92x Solid. The ceiling is the worst of those times 1.5; the React and Preact guards on this case still catch a keyed-reconcile cliff."
   },
   {
     "suite": "uibench",
@@ -3565,7 +3565,7 @@
     "target": "fragment-256",
     "reference": "work-model",
     "maxRatio": 1,
-    "note": "256 keyed three-root fragments mount with no more than 770 top-level insertBefore calls. Every root, text value, keyed survivor, focus, removal, and foreign-content control is checked; custom elements retain their sequential connection semantics in the real-browser gate."
+    "note": "256 keyed three-root fragments mount with no more than 771 top-level insertBefore calls (257 of them fragments: one per row plus the root mount's single insert of its off-document DocumentFragment; raised from 770 when root renders began building off-document; exact ceiling, no headroom). Every root, text value, keyed survivor, focus, removal, and foreign-content control is checked; custom elements retain their sequential connection semantics in the real-browser gate."
   },
   {
     "suite": "dom-template-mount",
@@ -3589,7 +3589,7 @@
     "target": "flat-256",
     "reference": "flat-work-model",
     "maxRatio": 1,
-    "note": "The flat single-root control stays at or below 258 insertBefore calls for 256 keyed labels; fragment work is not moved to ordinary flat templates."
+    "note": "The flat single-root control stays at or below 259 insertBefore calls for 256 keyed labels, including the root mount's off-document DocumentFragment insert (raised from 258 with it; exact ceiling); fragment work is not moved to ordinary flat templates."
   },
   {
     "suite": "dom-template-mount",
