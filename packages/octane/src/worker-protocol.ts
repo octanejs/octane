@@ -26,6 +26,14 @@ export const YIELDED = 4;
  */
 export const CALLED = 5;
 
+/**
+ * The key `sharedWorkerScope` last set, which names the `module sharedWorker`
+ * host a page joins, and what the page's calls do when it changes. Here, so
+ * the page's entry and `octane/worker` share it without either loading the
+ * other.
+ */
+export const sharedScope = { key: '', changed: () => {} };
+
 /** A step the page takes through a generator's call. */
 export type StepMethod = 'next' | 'return' | 'throw';
 

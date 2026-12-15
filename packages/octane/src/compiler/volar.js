@@ -72,9 +72,10 @@ import {
  *     `src/runtime.ts`'s ref binding), so no `mergeRefs` helper is needed.
  *   - `validation.requireUseServerForAwait: false` — no server-component
  *     concept in octane (no top-level await validation gates).
- *   - `serverModule` — octane's `module server { … }` and `module worker { … }`
- *     dialects plus their boundary `import { fn } from 'server'` and
- *     `from 'worker'` (docs/ssr.md). The shared type-only transform lowers
+ *   - `serverModule` — octane's `module server { … }`, `module worker { … }`
+ *     and `module sharedWorker { … }` dialects plus their boundary
+ *     `import { fn } from 'server'`, `from 'worker'` and `from 'sharedWorker'`
+ *     (docs/ssr.md). The shared type-only transform lowers
  *     each to plain checkable TS (hoisted block imports + a namespace-valued
  *     binding); verbatim it can never
  *     typecheck (TS1147 in-block import, TS2307 boundary import). The
@@ -123,6 +124,7 @@ const OCTANE_PLATFORM = {
 	serverModule: [
 		{ blockName: 'server', importSpecifier: 'server' },
 		{ blockName: 'worker', importSpecifier: 'worker' },
+		{ blockName: 'sharedWorker', importSpecifier: 'sharedWorker' },
 	],
 	hooks: {
 		canHoistStaticNode: (node) => !containsComponentJsx(node),
@@ -344,27 +346,30 @@ function projectComponentChildren(ast, comments) {
 const BOUNDARY_CALLERS = {
 	server: { typeName: 'ServerFunction', source: 'octane/server' },
 	worker: { typeName: 'WorkerFunction', source: 'octane/worker' },
+	sharedWorker: { typeName: 'WorkerFunction', source: 'octane/worker' },
 };
 
 /**
- * Types `module server` and `module worker` boundary imports as the page calls
- * them, before the shared type-only print; the namespace and other aliases
+ * Types `module server`, `module worker` and `module sharedWorker` boundary
+ * imports as the page calls them, before the shared type-only print; the namespace and other aliases
  * retain their authored types. A server function keeps its signature unless it
  * takes a trusted final context, which belongs to the implementation, not its
  * RPC caller. Every worker function is async on the page, and a context there
  * takes the caller's options. Recognition is shared with runtime registration
  * so editor and wire arity agree.
  *
- * The same caller-side signatures are exported as the type `_$_server_$_` or
- * `_$_worker_$_`, through which the generated declarations type another
- * module's `x.tsrx?server` or `x.tsrx?octane-worker` import
- * (`compiler/server-imports.js`).
+ * The same caller-side signatures are exported as the type `_$_server_$_`,
+ * `_$_worker_$_` or `_$_sharedWorker_$_`, through which the generated
+ * declarations type another module's `x.tsrx?server`, `x.tsrx?octane-worker`
+ * or `x.tsrx?octane-shared-worker` import (`compiler/server-imports.js`).
  */
 function projectModuleBoundaries(ast, filename) {
-	return projectModuleBoundary(projectModuleBoundary(ast, filename, 'server'), filename, 'worker');
+	for (const kind of ['server', 'worker', 'sharedWorker'])
+		ast = projectModuleBoundary(ast, filename, kind);
+	return ast;
 }
 
-/** @param {'server' | 'worker'} kind */
+/** @param {'server' | 'worker' | 'sharedWorker'} kind */
 function projectModuleBoundary(ast, filename, kind) {
 	const declaration = ast.body.find(
 		(node) =>
@@ -385,8 +390,8 @@ function projectModuleBoundary(ast, filename, kind) {
 		exportedNames.add(exported);
 		const fn = functions.get(local);
 		if (fn === undefined) return;
-		if (kind === 'worker') callerExports.add(exported);
-		if (kind === 'worker' && fn.generator) streamExports.add(exported);
+		if (kind !== 'server') callerExports.add(exported);
+		if (kind !== 'server' && fn.generator) streamExports.add(exported);
 		try {
 			if (callContextIndex(fn, imports, filename) !== -1) {
 				contextExports.add(exported);
@@ -433,7 +438,7 @@ function projectModuleBoundary(ast, filename, kind) {
 	// the same declaration.
 	const callerType = (name, type) => {
 		const params = [type];
-		if (kind === 'worker' && (contextExports.has(name) || streamExports.has(name))) {
+		if (kind !== 'server' && (contextExports.has(name) || streamExports.has(name))) {
 			params.push(b.ts_literal_type(b.literal(contextExports.has(name))));
 		}
 		if (streamExports.has(name)) params.push(b.ts_literal_type(b.literal(true)));
@@ -478,8 +483,8 @@ function projectModuleBoundary(ast, filename, kind) {
 		}
 		if (retained.length > 0) body.push({ ...statement, specifiers: retained });
 	}
-	// `?server` and `?octane-worker` imports take only identifier names (the
-	// runtime rejects others).
+	// `?server`, `?octane-worker` and `?octane-shared-worker` imports take only
+	// identifier names (the runtime rejects others).
 	const members = [];
 	for (const name of exportedNames) {
 		if (typeof name !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;

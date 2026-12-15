@@ -2697,7 +2697,7 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 		15_000,
 	);
 
-	it('types `module worker` imports as the page calls them, beside a `module server` block', () => {
+	it('types `module worker` and `module sharedWorker` imports as the page calls them, beside a `module server` block', () => {
 		const source = `module worker {
 	import type { WorkerCallContext } from 'octane/worker';
 	import { pooled } from 'octane/worker';
@@ -2715,14 +2715,22 @@ export const ordinaryResult: string = ordinary('draft', { count: 1 });
 		context.aborted ? 0 : width * 2,
 	);
 }
+module sharedWorker {
+	let count = 0;
+	export function next(step: number) {
+		return (count += step);
+	}
+}
 module server {
 	export async function save(value: number) {
 		return value > 0;
 	}
 }
 import { total, measure, maybe, resize } from 'worker';
+import { next } from 'sharedWorker';
 import { save } from 'server';
 export const saved: Promise<boolean> = save(1);
+export const counted: Promise<number> = next(1);
 export const sum: Promise<number> = total([1, 2]);
 export const size: Promise<number> = measure(new ArrayBuffer(8));
 export const aborted: Promise<number> = measure(new ArrayBuffer(8), { signal: new AbortController().signal });
@@ -2763,6 +2771,9 @@ export const reported: Promise<number> = resize(2, { onProgress: () => {} });
 			expect(check(source)).toEqual([]);
 			// A worker function's result reaches the page only as a promise.
 			expect(check(source + 'export const now: number = total([1]);\n')).toEqual([
+				expect.objectContaining({ code: 2322 }),
+			]);
+			expect(check(source + 'export const shared: number = next(1);\n')).toEqual([
 				expect.objectContaining({ code: 2322 }),
 			]);
 			// The page passes options, never a context of its own.

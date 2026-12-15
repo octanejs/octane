@@ -1,7 +1,7 @@
 import { parse } from 'devalue';
 import { installSeedDecoder } from '../hydration/use-seeds.js';
 import type { WorkerCallOptions } from '../worker.js';
-import { WORKER_HOST_PATH } from '../worker-path.js';
+import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 import {
 	CALLED,
 	PROGRESS,
@@ -12,13 +12,14 @@ import {
 	namedCloneError,
 	reply,
 	rethrown,
+	sharedScope,
 	streamSteps,
 	thrown,
 	transfersOf,
 	type Steps,
 } from '../worker-protocol.js';
 
-export { serveWorkerCalls } from '../worker-host.js';
+export { serveSharedWorkerCalls, serveWorkerCalls } from '../worker-host.js';
 
 // Server rendering seeds a worker function's result as devalue text
 // (internal/server.ts), which hydration hands back instead of calling it.
@@ -26,13 +27,24 @@ installSeedDecoder(parse);
 
 // A host worker serves every `module worker` block on the page. The first starts
 // on the page's first call, and a host imports a block's code on that block's
-// first call there. Only modules with worker stubs import this entry, so other
-// apps never load it.
+// first call there. One shared host serves every `module sharedWorker` block,
+// and every tab of the build in the same scope. Only modules with worker stubs
+// import this entry, so other apps never load it.
+
+/** What the page talks to a host through: its dedicated worker, or a shared one's port. */
+interface HostPort {
+	postMessage(message: unknown, transfer?: Transferable[]): void;
+	addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+}
 
 interface Host {
-	worker: Worker;
+	port: HostPort;
 	/** Calls the worker is running, aborted ones included. */
 	busy: number;
+	/** Whether the page still uses the host: a stopped host's calls have settled. */
+	live: boolean;
+	/** Stops using the host, and fails its calls with `reason`. */
+	stop: (reason: string) => void;
 }
 
 type Callback = (...values: unknown[]) => unknown;
@@ -73,12 +85,39 @@ function pickHost(pooled: boolean): Host {
 
 function startHost(): Host {
 	const worker = new Worker(hostUrl, { type: 'module', name: 'octane-worker' });
-	const host: Host = { worker, busy: 0 };
+	const host = connect(worker, worker, () => {
+		hosts.splice(hosts.indexOf(host), 1);
+		worker.terminate();
+	});
 	hosts.push(host);
-	worker.addEventListener('message', (event) => {
+	return host;
+}
+
+/**
+ * Hears the calls a host answers on `port`. `end` lets the host's `worker` go
+ * once the page stops using it.
+ */
+function connect(port: HostPort, worker: Worker | SharedWorker, end: () => void): Host {
+	const host: Host = {
+		port,
+		busy: 0,
+		live: true,
+		stop(reason) {
+			if (!host.live) return;
+			host.live = false;
+			end();
+			for (const [id, call] of calls) {
+				if (call.host !== host) continue;
+				finish(id, call);
+				call.reject(new Error(`Worker function \`${call.name}\` did not return: ${reason}.`));
+			}
+		},
+	};
+	port.addEventListener('message', (event) => {
 		const [id, state, value] = event.data as [number, number, unknown];
 		const call = calls.get(id);
-		// A stopped host's calls have settled.
+		// A stopped host's calls have settled. A shared host's first message
+		// names its lock, which is no call's.
 		if (call === undefined) return;
 		if (state === PROGRESS) {
 			call.onProgress?.(value as number);
@@ -99,20 +138,66 @@ function startHost(): Host {
 	// never loaded: its calls fail, and the next call starts another.
 	worker.addEventListener('error', (event) => {
 		if (typeof ErrorEvent === 'function' && event instanceof ErrorEvent) return;
-		// A stopped host's calls have settled.
-		if (hosts.includes(host)) stopHost(host, 'the worker stopped');
+		host.stop('the worker stopped');
 	});
 	return host;
 }
 
-function stopHost(host: Host, reason: string): void {
-	hosts.splice(hosts.indexOf(host), 1);
-	host.worker.terminate();
-	for (const [id, call] of calls) {
-		if (call.host !== host) continue;
-		finish(id, call);
-		call.reject(new Error(`Worker function \`${call.name}\` did not return: ${reason}.`));
+// The page's `module sharedWorker` host, until it stops or the scope changes.
+let shared: Host | undefined;
+let sharedUrl: string = SHARED_WORKER_HOST_PATH;
+
+/**
+ * The shared host: a SharedWorker that every tab of the build joins, named for
+ * the scope `sharedWorkerScope` set. Each side holds a lock while it runs and
+ * requests the other's, which the browser grants once that side has gone: a
+ * tab's calls on a host that was lost fail then, never sent again, and the host
+ * ends the calls of a tab that closed. Where the page can't share a worker or
+ * hold a lock, it runs the host as a dedicated worker of its own, as for
+ * `module worker`, so its blocks' module state is the page's alone.
+ */
+function sharedHost(): Host {
+	if (shared) return shared;
+	// A new scope gets another host, and what the old one sends goes unheard.
+	sharedScope.changed = () => shared?.stop('the shared worker scope changed');
+	const { key } = sharedScope;
+	const options = { type: 'module', name: `octane-shared-worker${key && ':'}${key}` } as const;
+	const { locks } = globalThis.navigator;
+	let worker: SharedWorker | undefined;
+	try {
+		if (typeof SharedWorker === 'function' && locks) worker = new SharedWorker(sharedUrl, options);
+	} catch {}
+	if (worker === undefined) {
+		const dedicated = new Worker(sharedUrl, options);
+		return (shared = connect(dedicated, dedicated, () => {
+			shared = undefined;
+			dedicated.terminate();
+		}));
 	}
+	const { port } = worker;
+	const leaving = new AbortController();
+	const { signal } = leaving;
+	const host = (shared = connect(port, worker, () => {
+		shared = undefined;
+		leaving.abort();
+		port.close();
+	}));
+	// Held until the page leaves the host, which requests it to hear that.
+	const mine = `octane-shared-worker-page:${crypto.randomUUID()}`;
+	locks!
+		.request(mine, { signal }, () => {
+			port.postMessage(mine);
+			return new Promise((resolve) => signal.addEventListener('abort', resolve));
+		})
+		.catch(() => {});
+	port.addEventListener('message', (event) => {
+		if (typeof event.data !== 'string') return;
+		locks!
+			.request(event.data, { signal }, () => host.stop('the shared worker stopped'))
+			.catch(() => {});
+	});
+	port.start();
+	return host;
 }
 
 /**
@@ -162,12 +247,33 @@ export function __setCrossOriginWorkerHost(url: string): void {
 }
 
 /**
+ * `__setWorkerHost` for the `module sharedWorker` host. A page can't share a
+ * worker it starts from another origin's script, so there is no cross-origin
+ * form: such a host fails to start, and its calls reject.
+ * @internal
+ */
+export function __setSharedWorkerHost(url: string): void {
+	sharedUrl = url;
+}
+
+/**
  * Dev servers call this when a block's code changes: the next call starts a
  * new worker, which loads the new code, and calls in flight reject.
  * @internal
  */
 export function __restartWorker(): void {
-	while (hosts.length > 0) stopHost(hosts[0]!, 'the worker restarted');
+	while (hosts.length > 0) hosts[0]!.stop('the worker restarted');
+}
+
+/**
+ * `__restartWorker` for a `module sharedWorker` block. Other tabs share the
+ * host, so the page also asks it to close: their calls in flight reject too,
+ * and every tab's next call starts a host with the new code.
+ * @internal
+ */
+export function __restartSharedWorker(): void {
+	shared?.port.postMessage(null);
+	shared?.stop('the worker restarted');
 }
 
 /**
@@ -184,8 +290,32 @@ export function __workerCall(
 	context = -1,
 	pooled = false,
 ): Promise<unknown> {
+	return call(url, name, args, context, () => pickHost(pooled));
+}
+
+/**
+ * Compiler target for page calls to a `module sharedWorker` export, as for
+ * `__workerCall`, on the shared host.
+ * @internal
+ */
+export function __sharedWorkerCall(
+	url: string,
+	name: string,
+	args: unknown[],
+	context = -1,
+): Promise<unknown> {
+	return call(url, name, args, context, sharedHost);
+}
+
+function call(
+	url: string,
+	name: string,
+	args: unknown[],
+	context: number,
+	pick: () => Host,
+): Promise<unknown> {
 	return new Promise((resolve, reject) => {
-		start(url, name, args, context, pooled, false, resolve, reject);
+		start(url, name, args, context, pick, false, resolve, reject);
 	});
 }
 
@@ -205,6 +335,30 @@ export function __workerStream(
 	context = -1,
 	pooled = false,
 ): Steps {
+	return stream(url, name, args, context, () => pickHost(pooled));
+}
+
+/**
+ * Compiler target for page calls to a `module sharedWorker` generator, as for
+ * `__workerStream`, on the shared host.
+ * @internal
+ */
+export function __sharedWorkerStream(
+	url: string,
+	name: string,
+	args: unknown[],
+	context = -1,
+): Steps {
+	return stream(url, name, args, context, sharedHost);
+}
+
+function stream(
+	url: string,
+	name: string,
+	args: unknown[],
+	context: number,
+	pick: () => Host,
+): Steps {
 	return streamSteps((settle, fail) => {
 		// The call has ended once the generator returns.
 		const id = start(
@@ -212,14 +366,14 @@ export function __workerStream(
 			name,
 			args,
 			context,
-			pooled,
+			pick,
 			true,
 			(value) => settle(value, !calls.has(id)),
 			fail,
 		);
 		return (method, value) => {
 			try {
-				calls.get(id)!.host.worker.postMessage([id, method, value], transfersOf([value]));
+				calls.get(id)!.host.port.postMessage([id, method, value], transfersOf([value]));
 			} catch (error) {
 				throw namedCloneError(error, name);
 			}
@@ -252,11 +406,11 @@ async function callBack(
 		[state, value] = thrown(error);
 	}
 	// A stopped worker takes no answer, so the page keeps the buffers it marked.
-	if (!hosts.includes(host)) {
+	if (!host.live) {
 		if (state === RESOLVED) transfersOf([value]);
 		return;
 	}
-	reply(host.worker, request, state, value, call.name);
+	reply(host.port, request, state, value, call.name);
 }
 
 /** Sends a call and tracks it until it settles through `resolve` or `reject`. */
@@ -265,7 +419,7 @@ function start(
 	name: string,
 	args: unknown[],
 	context: number,
-	pooled: boolean,
+	pick: () => Host,
 	generator: boolean,
 	resolve: (value: unknown) => void,
 	reject: (reason: unknown) => void,
@@ -288,14 +442,17 @@ function start(
 	}
 	const signal = options?.signal;
 	const onProgress = options?.onProgress;
+	const host = pick();
 	// A cross-origin isolated page also sets a flag it shares with the call,
-	// which a loop in the worker that never awaits can poll.
+	// which a loop in the worker that never awaits can poll. A shared worker
+	// runs outside the page's agent cluster, where no memory is shared.
 	const flag =
-		signal && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
-	const host = pickHost(pooled);
+		signal && globalThis.crossOriginIsolated && host !== shared
+			? new Int32Array(new SharedArrayBuffer(4))
+			: undefined;
 	const id = nextId++;
 	try {
-		host.worker.postMessage(
+		host.port.postMessage(
 			[id, url, name, args, context, flag, onProgress !== undefined, generator, positions],
 			transfersOf(args),
 		);
@@ -318,7 +475,7 @@ function start(
 		// it until it next awaits or polls `aborted`, but the page hears no more.
 		call.onAbort = () => {
 			if (flag) Atomics.store(flag, 0, 1);
-			host.worker.postMessage(id);
+			host.port.postMessage(id);
 			call.onProgress = undefined;
 			reject(signal.reason);
 		};

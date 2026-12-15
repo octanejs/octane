@@ -51,7 +51,8 @@ export function Total(props: { rows: number[] }) @{
   state resets and calls in flight reject.
 - **Imports from other files.** TypeScript can't resolve a query, so the Vite
   and Rspack plugins write `src/workerImports.gen.d.ts`, which types each
-  `?octane-worker` import under `src`. It works like `serverImports.gen.d.ts`
+  `?octane-worker` import under `src`, and `src/sharedWorkerImports.gen.d.ts`
+  for [`?octane-shared-worker`](#sharing-one-worker-between-tabs) imports. It works like `serverImports.gen.d.ts`
   for `?server` imports (see [server rendering](./ssr.md)): commit it, and give
   two files imported this way different file names.
 - **Values.** Arguments and results are structured clones. `transfer(value,
@@ -190,6 +191,70 @@ Each worker loads its own copy of the block, so a pooled function must not rely
 on module state that another call left behind. Module state used by exports
 that are not pooled still exists once per page. On the server, `pooled` changes
 nothing: every export runs in the same process.
+
+## Sharing one worker between tabs
+
+A `module sharedWorker { … }` block runs in one SharedWorker that every tab of
+the app shares, so its module state exists once for all of them. The page
+imports its exports from `'sharedWorker'`, and other files from
+`./file.tsrx?octane-shared-worker`, and calls them as it calls a `module
+worker`'s, with the same context, streams, callbacks and types.
+
+```tsrx
+module sharedWorker {
+	const seen = new Set<string>();
+
+	export function visit(id: string) {
+		seen.add(id);
+		return seen.size;
+	}
+}
+
+import { visit } from 'sharedWorker';
+```
+
+- **Which tabs share it.** Every shared block is in one file,
+  `_octane/shared-worker-<hash>.js` in a build and `_octane/shared-worker.js`
+  on the dev server, and a browser shares a worker between the tabs of one
+  origin that start it from the same URL and name. Tabs of two deploys get
+  two workers. `sharedWorkerScope(key)` from `octane/worker` gives the tabs
+  that set the same key a worker of their own, such as one per signed-in user.
+  Call it before the first call, and again whenever the key changes: a change
+  rejects the tab's calls in flight, and the old worker's replies never reach
+  it.
+- **Each tab's calls are its own.** A tab's aborts, progress, callbacks and
+  streams reach only its own calls. When a tab closes, the worker aborts that
+  tab's calls (their `signal` aborts), stops its streams and rejects its
+  callbacks, and the other tabs keep the worker.
+- **When the worker stops.** The browser stops the worker once no tab uses it,
+  and may stop it sooner: WebKit can stop it with the tab that started it. A
+  call it never answered rejects with
+  ``Worker function `f` did not return: the shared worker stopped.``, and the
+  next call starts a new worker, whose module state starts again. Octane never
+  sends a call twice, so a call that changes data either ran or failed. Keep
+  what the app must not lose in storage such as IndexedDB.
+- **One writer.** Tabs call the worker independently, so two calls to one
+  export can run together, interleaving at each `await`. Where only one should
+  write at a time, take a Web Lock in the block:
+  `navigator.locks.request('save', () => save(rows))`.
+- **Without SharedWorker.** A browser with no `SharedWorker` or no Web Locks
+  runs the file as each tab's own dedicated worker, so nothing is shared
+  between tabs. A block that must know can check `'onconnect' in self`.
+- **Hot updates.** On the dev server, an edit that reaches a shared block's
+  code closes the worker for every tab, and each tab's next call starts the
+  new one.
+- **Server rendering.** There is one shared worker per browser, not per
+  request, so a shared block never runs on the server. Its calls reject there
+  with ``Shared worker function `f` runs only in the browser.``, so call them
+  from effects and events, not from `use()` while rendering on the server.
+- **Limits.** A shared block can't export a `pooled` function
+  (`OCTANE_SHARED_WORKER_MODULE_POOLED`), since one worker runs it for every
+  tab. It can't start from [another origin](#serving-the-worker-from-another-origin),
+  so serve it from the page's origin. Its imports and exports follow the
+  `module worker` rules, reported with `OCTANE_SHARED_WORKER_MODULE_*` codes.
+  The page shares no memory with it, so `context.aborted` follows
+  `signal.aborted`, and editors type its body as the page's code, not as a
+  worker's.
 
 ## Cross-origin isolation
 

@@ -1853,7 +1853,13 @@ function runtimeImportModuleFor(ctx, fallback, imported, local) {
 				imported === '__serverRpcStream')
 		)
 			return 'octane/internal/server-rpc';
-		if (fallback === 'octane' && (imported === '__workerCall' || imported === '__workerStream'))
+		if (
+			fallback === 'octane' &&
+			(imported === '__workerCall' ||
+				imported === '__workerStream' ||
+				imported === '__sharedWorkerCall' ||
+				imported === '__sharedWorkerStream')
+		)
 			return 'octane/internal/worker-rpc';
 		// Compiler-emitted helpers never import from a public DOM entry. Universal
 		// output can run without the DOM runtime (Lynx's main thread), so its one
@@ -10994,14 +11000,20 @@ function runtimeExportBindings(body) {
 // ---------------------------------------------------------------------------
 
 // A file declares at most one block of each kind and imports a block's exports
-// from the kind's name: `import { f } from 'worker'`. Both kinds follow the same
-// rules; each reports them under its own codes.
+// from the kind's name: `import { f } from 'worker'`. Every kind follows the
+// same rules; each reports them under its own codes. A `module sharedWorker`
+// block is a `module worker` block whose host every compatible tab shares.
+const MODULE_BLOCK_KINDS = ['server', 'worker', 'sharedWorker'];
+
 function isModuleBlockDeclaration(node) {
 	return node?.type === 'TSModuleDeclaration' && node.declare !== true && node.kind === 'module';
 }
 
 function moduleBlockError(kind, rule, message) {
-	return codedError(`OCTANE_${kind === 'worker' ? 'WORKER' : 'SERVER'}_MODULE_${rule}`, message);
+	return codedError(
+		`OCTANE_${kind.replace(/[A-Z]/g, '_$&').toUpperCase()}_MODULE_${rule}`,
+		message,
+	);
 }
 
 // A block, or an import of a block's exports, which the compile replaces with
@@ -11009,13 +11021,26 @@ function moduleBlockError(kind, rule, message) {
 function isModuleBlockStatement(node) {
 	return (
 		isModuleBlockDeclaration(node) ||
-		(node.type === 'ImportDeclaration' &&
-			(node.source?.value === 'server' || node.source?.value === 'worker'))
+		(node.type === 'ImportDeclaration' && MODULE_BLOCK_KINDS.includes(node.source?.value))
 	);
 }
 
-// The page's binding for the URL of its file's worker code.
-const WORKER_URL_LOCAL = '_$_worker_url_$_';
+// Each worker kind's page binding for the URL of its file's code, the query
+// that answers it, and the runtime calls its stubs make.
+const WORKER_BLOCKS = {
+	worker: {
+		url: '_$_worker_url_$_',
+		query: 'octane-worker',
+		call: '__workerCall',
+		stream: '__workerStream',
+	},
+	sharedWorker: {
+		url: '_$_shared_worker_url_$_',
+		query: 'octane-shared-worker',
+		call: '__sharedWorkerCall',
+		stream: '__sharedWorkerStream',
+	},
+};
 
 function identifierName(node) {
 	if (node?.type === 'Identifier') return node.name;
@@ -11111,22 +11136,23 @@ function assertModuleBlocksAreTopLevel(ast, filename) {
 }
 
 /**
- * Validate the file-local `module server` and `module worker` contracts once,
- * before either client or server codegen rewrites the module. Read-only.
- * Returns each kind's block, or null when the file has none.
+ * Validate the file-local `module server`, `module worker` and `module
+ * sharedWorker` contracts once, before either client or server codegen rewrites
+ * the module. Read-only. Returns each kind's block, or null when the file has
+ * none.
  */
 function analyzeModuleBlocks(ast, filename) {
 	assertModuleBlocksAreTopLevel(ast, filename);
-	const declarations = { server: null, worker: null };
-	const imports = { server: [], worker: [] };
+	const declarations = { server: null, worker: null, sharedWorker: null };
+	const imports = { server: [], worker: [], sharedWorker: [] };
 
 	for (const node of ast.body) {
 		if (isModuleBlockDeclaration(node)) {
 			const kind = identifierName(node.id);
-			if (kind !== 'server' && kind !== 'worker') {
+			if (!MODULE_BLOCK_KINDS.includes(kind)) {
 				throw codedError(
 					'OCTANE_SERVER_MODULE_DECLARATION',
-					`Octane supports only \`module server\` and \`module worker\` blocks, found \`module ${kind ?? '<unknown>'}\` in ${filename}.`,
+					`Octane supports only \`module server\`, \`module worker\` and \`module sharedWorker\` blocks, found \`module ${kind ?? '<unknown>'}\` in ${filename}.`,
 				);
 			}
 			if (declarations[kind] !== null) {
@@ -11139,7 +11165,7 @@ function analyzeModuleBlocks(ast, filename) {
 			declarations[kind] = node;
 		}
 		const kind = node.type === 'ImportDeclaration' ? node.source?.value : null;
-		if ((kind === 'server' || kind === 'worker') && node.importKind !== 'type') {
+		if (MODULE_BLOCK_KINDS.includes(kind) && node.importKind !== 'type') {
 			const valueSpecifiers = (node.specifiers || []).filter(
 				(specifier) => specifier.importKind !== 'type',
 			);
@@ -11156,10 +11182,12 @@ function analyzeModuleBlocks(ast, filename) {
 		}
 	}
 
-	return {
-		server: analyzeModuleBlock(ast, 'server', declarations.server, imports.server, filename),
-		worker: analyzeModuleBlock(ast, 'worker', declarations.worker, imports.worker, filename),
-	};
+	return Object.fromEntries(
+		MODULE_BLOCK_KINDS.map((kind) => [
+			kind,
+			analyzeModuleBlock(ast, kind, declarations[kind], imports[kind], filename),
+		]),
+	);
 }
 
 function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
@@ -11176,7 +11204,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 
 	const statements = declaration.body?.body || [];
 	validateModuleBlockIsolation(ast, kind, declaration, filename);
-	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
+	if (kind !== 'server') assertWorkerBlockImports(declaration, kind, filename);
 	/** @type {Set<string>} locals bound to a `pooled(fn)` */
 	const pooledLocals = new Set();
 	const functionNodes = collectServerFunctionNodes(statements, pooledLocals);
@@ -11275,10 +11303,21 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	const streams = new Set();
 	const contextImports = callContextTypeImports(statements, kind);
 	for (const [exported, local] of exports) {
-		if (kind === 'worker' && pooledLocals.has(local)) pooled.add(exported);
+		if (kind !== 'server' && pooledLocals.has(local)) {
+			// One host runs a shared block, so its module state exists once for
+			// every tab: there are no copies for a pooled call to run on.
+			if (kind === 'sharedWorker') {
+				throw moduleBlockError(
+					kind,
+					'POOLED',
+					`\`module sharedWorker\` cannot export the pooled function \`${exported}\` in ${filename}: one shared worker runs the block for every tab. Move it to a \`module worker\` block to run calls in parallel.`,
+				);
+			}
+			pooled.add(exported);
+		}
 		const fn = functionNodes.get(local);
 		if (fn === undefined) continue;
-		if (kind === 'worker' && fn.generator) streams.add(exported);
+		if (kind !== 'server' && fn.generator) streams.add(exported);
 		const contextIndex = callContextIndex(fn, contextImports, filename);
 		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
@@ -11290,7 +11329,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
  * A worker has no document, and the renderer and stylesheets need one, so a
  * worker block imports from Octane only `octane/worker`, and no CSS.
  */
-function assertWorkerBlockImports(declaration, filename) {
+function assertWorkerBlockImports(declaration, kind, filename) {
 	forEachAstNode(declaration.body, (node) => {
 		let source = null;
 		if (
@@ -11306,16 +11345,16 @@ function assertWorkerBlockImports(declaration, filename) {
 		if (typeof source !== 'string') return;
 		if ((source === 'octane' || source.startsWith('octane/')) && source !== 'octane/worker') {
 			throw moduleBlockError(
-				'worker',
+				kind,
 				'IMPORT',
-				`\`module worker\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
+				`\`module ${kind}\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
 			);
 		}
 		if (isCssRequest(source)) {
 			throw moduleBlockError(
-				'worker',
+				kind,
 				'IMPORT',
-				`\`module worker\` cannot import the stylesheet \`${source}\` in ${filename}: it runs in a web worker, which has no document to style. Import it from the page instead.`,
+				`\`module ${kind}\` cannot import the stylesheet \`${source}\` in ${filename}: it runs in a web worker, which has no document to style. Import it from the page instead.`,
 			);
 		}
 	});
@@ -11340,6 +11379,9 @@ function assertWorkerBlockImports(declaration, filename) {
  * `WorkerCallOptions`, and a `pooled` export then passes `true`, with `-1` for
  * the position when it takes no context. A generator export calls
  * `_$__workerStream` instead, which returns its values as an async iterator.
+ * A `module sharedWorker` import calls `_$__sharedWorkerCall` or
+ * `_$__sharedWorkerStream` the same way, with its URL from
+ * `./x.tsrx?octane-shared-worker-url`.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11348,10 +11390,11 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
 	const nodes = [];
 	let devalueResults = false;
+	const worker = WORKER_BLOCKS[info.kind];
 	const call =
-		info.kind === 'worker'
+		worker !== undefined
 			? (imported) => {
-					const target = info.streams.has(imported) ? '__workerStream' : '__workerCall';
+					const target = info.streams.has(imported) ? worker.stream : worker.call;
 					ctx.runtimeNeeded.add(target);
 					const contextIndex = info.contexts.get(imported);
 					const pooled = info.pooled.has(imported);
@@ -11363,7 +11406,7 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 								: [];
 					return b.call(
 						'_$' + target,
-						b.id(WORKER_URL_LOCAL),
+						b.id(worker.url),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
 						...context,
@@ -11404,11 +11447,11 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	}
 	if (nodes.length === 0) return nodes;
 	const origin = exports === null ? info.imports[0] : info.declaration;
-	if (info.kind === 'worker') {
+	if (worker) {
 		const basename = info.filename.split(/[\\/]/).pop();
 		nodes.unshift(
 			inheritOriginLoc(
-				b.imports([['default', WORKER_URL_LOCAL]], `./${basename}?octane-worker-url`),
+				b.imports([['default', worker.url]], `./${basename}?${worker.query}-url`),
 				origin,
 			),
 		);
@@ -11424,15 +11467,16 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 }
 
 /**
- * Compile `x.tsrx?server` or `x.tsrx?octane-worker`: the exports of the file's
- * `module server` or `module worker` block and nothing else, so another module,
- * such as a route's loader, can call them without loading the component. The
- * browser gets the same stubs as the file's own `import … from 'server'` or
- * `'worker'`. The server re-exports the plain module's `_$_server_$_` or
- * `_$_worker_$_` functions, so the block still evaluates once, in that module.
+ * Compile `x.tsrx?server`, `x.tsrx?octane-worker` or
+ * `x.tsrx?octane-shared-worker`: the exports of the file's block of that kind
+ * and nothing else, so another module, such as a route's loader, can call them
+ * without loading the component. The browser gets the same stubs as the file's
+ * own `import … from 'server'`, `'worker'` or `'sharedWorker'`. The server
+ * re-exports the plain module's `_$_<kind>_$_` functions, so the block still
+ * evaluates once, in that module.
  */
 export function compileBlockExports(source, filename, mode, kind) {
-	const request = `${filename}?${kind === 'server' ? 'server' : 'octane-worker'}`;
+	const request = `${filename}?${kind === 'server' ? 'server' : WORKER_BLOCKS[kind].query}`;
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
 	const info = analyzeModuleBlocks(ast, filename)[kind];
@@ -11486,20 +11530,21 @@ export function compileBlockExports(source, filename, mode, kind) {
 }
 
 /**
- * Compile the worker's copy of a file: its `module worker` block as an ES
- * module, with the block's own imports and exports and nothing else. The page's
- * worker loads it from the URL in the page's stubs and calls its exports by
- * name, so the rest of the file, renderer included, never reaches the worker.
+ * Compile the worker's copy of a file: its `module worker` block, or its
+ * `module sharedWorker` block for `kind`, as an ES module, with the block's own
+ * imports and exports and nothing else. The page's worker loads it from the URL
+ * in the page's stubs and calls its exports by name, so the rest of the file,
+ * renderer included, never reaches the worker.
  */
-export function compileWorkerChunk(source, filename) {
+export function compileWorkerChunk(source, filename, kind = 'worker') {
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
-	const info = analyzeModuleBlocks(ast, filename).worker;
+	const info = analyzeModuleBlocks(ast, filename)[kind];
 	if (info === null) {
 		throw moduleBlockError(
-			'worker',
+			kind,
 			'IMPORT',
-			`Cannot build worker code for ${filename} because it has no \`module worker\` declaration.`,
+			`Cannot build worker code for ${filename} because it has no \`module ${kind}\` declaration.`,
 		);
 	}
 	const basename = filename.split(/[\\/]/).pop();
@@ -11531,13 +11576,16 @@ function printBlockModule(body, ast, ctx, origin) {
 	};
 }
 
-// Server-mode block namespace (`_$_server_$_` or `_$_worker_$_`) and local
-// import bindings as statement nodes. A block's imports stay module-level ESM
-// imports; its declarations execute inside the namespace initializer exactly
-// once. Server rendering calls a worker block in this process, through
-// `__workerFunction`, with the same contract as a call from the browser. A
-// server export goes through `__serverFunction`, or `__registerServerFunction`
-// when it takes a `ServerCallContext`.
+// Server-mode block namespace (`_$_server_$_`, `_$_worker_$_` or
+// `_$_sharedWorker_$_`) and local import bindings as statement nodes. A block's
+// imports stay module-level ESM imports; its declarations execute inside the
+// namespace initializer exactly once. Server rendering calls a worker block in
+// this process, through `__workerFunction`, with the same contract as a call
+// from the browser. A server export goes through `__serverFunction`, or
+// `__registerServerFunction` when it takes a `ServerCallContext`. A shared
+// worker block never loads on the server, where its module state would be
+// shared by every request: each export is a `__sharedWorkerFunction`, which
+// rejects.
 function emitModuleBlockServerNodes(info, ctx) {
 	if (info === null) return [];
 	const { kind } = info;
@@ -11553,7 +11601,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 	const importLocals = [];
 	let importIndex = 0;
 
-	for (const statement of info.declaration.body?.body || []) {
+	for (const statement of kind === 'sharedWorker' ? [] : info.declaration.body?.body || []) {
 		if (isTypeOnlyStatement(statement)) continue;
 		if (statement.type === 'ImportDeclaration') {
 			if (statement.importKind === 'type') continue;
@@ -11602,7 +11650,14 @@ function emitModuleBlockServerNodes(info, ctx) {
 	for (const [exported, local] of info.exports) {
 		const contextIndex = info.contexts.get(exported);
 		let value = b.id(local);
-		if (kind === 'worker') {
+		if (kind === 'sharedWorker') {
+			ctx.runtimeNeeded.add('__sharedWorkerFunction');
+			value = b.call(
+				'_$__sharedWorkerFunction',
+				b.literal(exported, JSON.stringify(exported)),
+				...(info.streams.has(exported) ? [b.literal(true)] : []),
+			);
+		} else if (kind === 'worker') {
 			ctx.runtimeNeeded.add('__workerFunction');
 			const stream = info.streams.has(exported);
 			value = b.call(
@@ -14778,6 +14833,7 @@ function compileInternal(
 	const bodyNodes = [
 		...emitModuleBlockClientStubs(moduleBlocks.server, ctx),
 		...emitModuleBlockClientStubs(moduleBlocks.worker, ctx),
+		...emitModuleBlockClientStubs(moduleBlocks.sharedWorker, ctx),
 	];
 	const prologue = moduleDirectives(ast.body);
 	const compileOpts = { hmrWrap: hmrEnabled, hmrMutable: hmrEnabled };
@@ -15711,6 +15767,7 @@ function compileServer(
 	const bodyNodes = [
 		...emitModuleBlockServerNodes(moduleBlocks.server, ctx),
 		...emitModuleBlockServerNodes(moduleBlocks.worker, ctx),
+		...emitModuleBlockServerNodes(moduleBlocks.sharedWorker, ctx),
 	];
 	const prologue = moduleDirectives(ast.body);
 	for (const node of ast.body.slice(prologue.end)) {
