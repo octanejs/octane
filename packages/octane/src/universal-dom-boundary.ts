@@ -44,6 +44,8 @@ interface BoundaryOwner {
 	shouldYield(): boolean;
 	/** Prepares the root; `invalidated`: the root has scheduled work to render. */
 	prepareRoot(prepare: (invalidated: boolean) => BoundaryAttempt): BoundaryAttempt;
+	/** Aborts an attempt whose DOM render was discarded, starting no DOM transition. */
+	abortDiscarded(abort: () => void): void;
 }
 
 interface BoundaryRoot extends UniversalRoot {
@@ -155,6 +157,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 			// and its lane: null for none, false once any is urgent.
 			let preparing = false;
 			let deferred: boolean | null = null;
+			let discarding = false;
 			const rerender = () => invalidate((value) => value + 1);
 			const owner: BoundaryOwner = {
 				readContext<T>(context: UniversalContext<T>) {
@@ -165,8 +168,9 @@ export function createUniversalHostBoundary(renderer: string): ((
 					if (preparing) deferred = deferred !== false && transition;
 					// The root's transitions render in a DOM transition, so in the DOM's
 					// transition task, after the urgent commit before them can paint.
-					else if (transition) startDomTransition(rerender);
-					else rerender();
+					else if (transition) {
+						if (!discarding) startDomTransition(rerender);
+					} else rerender();
 				},
 				// The root's transition render shares the budget of the DOM transition
 				// slice rendering this boundary.
@@ -193,6 +197,19 @@ export function createUniversalHostBoundary(renderer: string): ((
 								if (boundaryStates.get(scope) === state) owner.invalidate(transition);
 							});
 						}
+					}
+				},
+				// The DOM renders this boundary again when it renders the work it
+				// discarded: once the Suspense that discarded it settles, or when it
+				// restarts a preempted transition. The transitions the abort requeues
+				// wait for that render. A DOM transition started now would render the
+				// suspended work again at once, suspend again, and loop.
+				abortDiscarded(abort) {
+					discarding = true;
+					try {
+						abort();
+					} finally {
+						discarding = false;
 					}
 				},
 			};
@@ -340,6 +357,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 			[],
 			BOUNDARY_LIFETIME_SLOT,
 		);
+		let discarded = false;
 		scheduleRenderCleanup(
 			state.root.__scheduleMicrotask,
 			state.root,
@@ -347,7 +365,10 @@ export function createUniversalHostBoundary(renderer: string): ((
 				if (state!.pending !== attempt) return;
 				state!.pending = null;
 				state!.root.__runCommitTasks([
-					() => abortAttempt(state!.root, attempt),
+					() => {
+						if (discarded) state!.owner.abortDiscarded(() => abortAttempt(state!.root, attempt));
+						else abortAttempt(state!.root, attempt);
+					},
 					() => {
 						// Preserve either a prepared deletion lifetime or a suspended retry
 						// bridge when insertion committed before layout was skipped. Only an
@@ -360,6 +381,7 @@ export function createUniversalHostBoundary(renderer: string): ((
 				]);
 			},
 			() => {
+				discarded = true;
 				if (
 					scope.block.disposed &&
 					!state!.ownerCommitted &&

@@ -5,6 +5,7 @@ import {
 	createElement,
 	createRoot,
 	flushSync,
+	startTransition as startDomTransition,
 	useContext as useDomContext,
 	type ComponentBody,
 } from '../src/index.js';
@@ -55,7 +56,9 @@ import {
 	UniversalBoundaryFixture,
 	UniversalPendingBoundaryFixture,
 	UniversalSchedulerBridgeApp,
+	UniversalSuspendingSiblingFixture,
 	UniversalTheme,
+	UniversalThrowingSiblingFixture,
 } from './_fixtures/universal-boundary.tsrx';
 
 function objectRoot() {
@@ -1798,5 +1801,130 @@ describe('transitions in a universal root inside a DOM boundary', () => {
 		expect(mounted.find('.caught').textContent).toBe('caught: row 10 failed');
 		mounted.unmount();
 		expect(container.children).toEqual([]);
+	});
+
+	// The DOM discards the paused render; its cleanup aborts the root's attempt,
+	// and the DOM's next render of the boundary renders the requeued transition.
+	it.each([
+		['the same props', {}],
+		['new props', { childProps: { extra: '+' } }],
+		['a new context value', { theme: 'dark' }],
+	] as const)(
+		'lands a paused transition after an urgent DOM render with %s discards it',
+		async (_name, change: { childProps?: { extra: string }; theme?: string }) => {
+			const label = `${change.theme ?? 'light'}${change.childProps?.extra ?? ''}`;
+			let interrupted = false;
+			let midRender: number | null = null;
+			let rendered = 0;
+			let grow!: (count: number) => void;
+			const Row = defineUniversalComponent('object', (props: { index: number; label: string }) => {
+				burn(2);
+				rendered++;
+				if (props.index === 1 && !interrupted) {
+					interrupted = true;
+					void hostTask().then(() => {
+						midRender = rendered;
+						mounted.root.render(UniversalBoundaryFixture, { ...base, ...change });
+					});
+				}
+				return universalValue(rowPlan, [`r${props.index}`, props.label]);
+			});
+			const Scene = defineUniversalComponent('object', (props: { extra: string } | undefined) => {
+				const [count, setCount] = useState(1, 'count');
+				const theme = String(useContext(UniversalTheme));
+				grow = (next) => startTransition(() => setCount(next));
+				const rows = [];
+				for (let index = 0; index < count; index++) {
+					const rowLabel = `${theme}${props?.extra ?? ''}`;
+					rows.push(universalComponent('object', Row, { index, label: rowLabel }, `r${index}`));
+				}
+				return rows;
+			});
+			const { container, root } = objectRoot();
+			const base = {
+				root,
+				component: Scene,
+				childProps: undefined,
+				theme: 'light',
+				log() {},
+				failAfterPrepare: false,
+			};
+			const mounted = mount(UniversalBoundaryFixture, base);
+
+			grow(12);
+			await waitFor(() => rows(container)[11] === `r11:${label}`);
+			await settle();
+			expect(midRender).not.toBeNull();
+			expect(midRender!).toBeLessThan(12);
+			expect(rows(container)).toEqual(expected(12, label));
+			mounted.unmount();
+		},
+	);
+
+	it('waits with a DOM transition a sibling suspends instead of rendering the scene again', async () => {
+		let rendered = 0;
+		let resolve!: () => void;
+		const wait = new Promise<void>((accept) => (resolve = accept));
+		let setSuspend!: (value: boolean) => void;
+		const scene = rowsScene(() => rendered++);
+		const { container, root } = objectRoot();
+		const mounted = mount(UniversalSuspendingSiblingFixture, {
+			root,
+			component: scene.Scene,
+			wait,
+			captureUpdate: (update: typeof setSuspend) => (setSuspend = update),
+		});
+		rendered = 0;
+
+		// One DOM transition renders the scene's transition and suspends on the sibling.
+		scene.grow(12);
+		startDomTransition(() => setSuspend(true));
+		await waitFor(() => rendered === 12);
+		for (let task = 0; task < 20; task++) await hostTask();
+		// The held DOM transition keeps the old screen and renders nothing more
+		// until the sibling's promise settles.
+		expect(rendered).toBe(12);
+		expect(rows(container)).toEqual(expected(1, 'a'));
+		expect(mounted.container.querySelector('.projected-pending')).toBeNull();
+
+		resolve();
+		await waitFor(() => rows(container).length === 12);
+		expect(rows(container)).toEqual(expected(12, 'a'));
+		expect(mounted.find('.after').textContent).toBe('after');
+		mounted.unmount();
+	});
+
+	it('routes a later-slice throw to the DOM @catch when a sibling throws in the same render', async () => {
+		const uncaught: unknown[] = [];
+		let setFail!: (value: boolean) => void;
+		const scene = rowsScene((index) => {
+			if (index === 10) throw new Error('row 10 failed');
+		});
+		const { container, root } = objectRoot();
+		const element = document.createElement('div');
+		document.body.appendChild(element);
+		const domRoot = createRoot(element, { onUncaughtError: (error) => uncaught.push(error) });
+		try {
+			flushSync(() =>
+				domRoot.render(UniversalThrowingSiblingFixture, {
+					root,
+					component: scene.Scene,
+					captureUpdate: (update: typeof setFail) => (setFail = update),
+				}),
+			);
+
+			// The scene's render yields before row 10, then the sibling throws in the
+			// same pass. The @try catches it, and the scene's remaining slices never run.
+			scene.grow(12);
+			startDomTransition(() => setFail(true));
+			await waitFor(() => element.querySelector('.caught') !== null || uncaught.length !== 0);
+			await settle();
+			expect(uncaught).toEqual([]);
+			expect(element.querySelector('.caught')!.textContent).toBe('caught: later sibling failed');
+			expect(container.children).toEqual([]);
+		} finally {
+			domRoot.unmount();
+			element.remove();
+		}
 	});
 });
