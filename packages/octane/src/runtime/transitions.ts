@@ -229,11 +229,31 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 				? 'action'
 				: false;
 	}
-	return foldTransitionUpdate(
-		batch as TransitionActionBatch,
-		block.currentRenderMode === 'transition',
-		ROOT_RENDER_TRANSACTION,
-	);
+	// While transition work is queued, urgent reads see the committed value
+	// of every pending signal whose batch has blocks. A batch without blocks
+	// can still publish independently of unrelated queued work.
+	const transition = block.currentRenderMode === 'transition';
+	const root = rootTransitionBatch(batch as TransitionActionBatch);
+	const queued = !transition && TRANSITION_QUEUE.length !== 0 && root.blocks.length !== 0;
+	if (!queued && foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION)) return true;
+	// A reader that arrived after the write missed the original subscription
+	// walk. Enlist it only if this render commits, so it switches with its siblings.
+	if (!transition && ROOT_RENDER_TRANSACTION !== null) {
+		const reader = owningBlock(block);
+		if (!root.blocks.includes(reader))
+			ROOT_RENDER_TRANSACTION.ops.push(joinPendingSignalReader, [root, reader]);
+	}
+	return false;
+}
+
+function joinPendingSignalReader([batch, reader]: [TransitionActionBatch, Block]): void {
+	const root = rootTransitionBatch(batch);
+	if (reader.disposed || root.signals === null || root.blocks.includes(reader)) return;
+	noteTransitionBlock(root, reader);
+	// An open Action schedules the whole batch when it settles. An already
+	// scheduled batch needs its late reader added to the same task.
+	if (transitionBatchReady(root) && TRANSITION_QUEUE.length !== 0)
+		queuePausedBlock(reader, false, false);
 }
 
 /** A batch's signals promote once its work and holds are over and every batch entangled into it has flushed. */
@@ -758,8 +778,13 @@ function noteTransitionBatch(
  * was folded and no root request applied, or every holder already stopped
  * holding, and the transaction then commits as before, with any boundary
  * holding on its own.
+ *
+ * `resumed`: a resumed time slice suspended (resumePausedTransitions). No origin
+ * is drained then, and the drains that rendered the transaction's origins have
+ * ended, so it holds every batch and any root request the transaction applied
+ * at transition priority.
  */
-export function dropTransitionRender(transaction: RootRenderTransaction): boolean {
+export function dropTransitionRender(transaction: RootRenderTransaction, resumed = false): boolean {
 	const holders = transaction.holders!;
 	transaction.holders = null;
 	const owner = transaction.owner;
@@ -770,12 +795,14 @@ export function dropTransitionRender(transaction: RootRenderTransaction): boolea
 		(origin === null
 			? transaction.batches
 			: transaction.batches?.filter((batch) => batch.origin === origin)) ?? [];
-	// So does the root request it applied at transition priority.
+	// So does the root request it applied at transition priority; after a resumed
+	// slice, whichever origin applied it.
+	const root = owner.current;
 	const request =
 		transaction.rootRequest &&
-		origin !== null &&
-		origin === owner.current &&
-		origin.currentRenderMode === 'transition';
+		root !== null &&
+		(resumed || origin === root) &&
+		root.currentRenderMode === 'transition';
 	if ((batches.length === 0 && !request) || owner.disposed) return false;
 	// A root that suspended retries its request itself (suspendRootRender).
 	let live = false;
@@ -1855,7 +1882,7 @@ export function resumePausedTransitions(
 				discardSliceTasks(paused.work, 0, suspended);
 				// Through the driver, as drainQueue drops, so the holders' retry can
 				// release what they hold (ensureTransitionSuspense).
-				if (suspended) TRANSITION_ROOT_DRIVER!.drop(tx);
+				if (suspended) TRANSITION_ROOT_DRIVER!.drop(tx, true);
 				if (!tx.aborted && ROOT_RENDER_TRANSACTIONS.indexOf(tx) === -1)
 					ROOT_RENDER_TRANSACTIONS.push(tx);
 				if (tx.aborted && owner.transaction === tx) owner.transaction = null;

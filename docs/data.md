@@ -520,7 +520,14 @@ dependency that shows every edit at once is not built in.
   `sharedOwner(name, url?)` returns that SharedWorker's port, named by protocol
   version and `name`. Off the site root, it learns where the build serves the
   worker from the generated `octane/data/manifest`, which a page imports for
-  its `contracts`; a page built with `data: false` passes `url`. Where SharedWorker is missing or cannot start, it runs
+  its `contracts`; a page built with `data: false` passes `url`. An Rspack
+  `publicPath` relative to the page, such as `''` or `'./'`, makes that URL
+  relative too, and each page resolves it against its document's base URL, as
+  Rspack does its chunks: pages in different directories, such as `/` and
+  `/books/42`, then start different workers. Give every page of such an app
+  one absolute `<base href>`, such as `/`, or use `'auto'`, an absolute path such
+  as `/app/`, or an absolute `__webpack_public_path__` set in a module the
+  entry imports first. Where SharedWorker is missing or cannot start, it runs
   the same module as a dedicated `Worker` of the page, which the page's
   replicas of `name` share: the owner's requests, feeds and persistence stay
   off the page's thread, but each tab has its own owner, as each has its own

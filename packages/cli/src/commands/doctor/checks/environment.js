@@ -6,6 +6,8 @@ const MINIMUM_NODE_MAJOR = 22;
 export const environmentChecks = [
 	{
 		id: 'env.node-version',
+		docs: 'check-env-node-version',
+		scoreCategory: 'Bugs',
 		title: 'Node.js version',
 		category: 'environment',
 		severity: 'error',
@@ -23,6 +25,8 @@ export const environmentChecks = [
 	},
 	{
 		id: 'env.package-manager',
+		docs: 'check-env-package-manager',
+		scoreCategory: 'Maintainability',
 		title: 'Package manager',
 		category: 'environment',
 		severity: 'warning',

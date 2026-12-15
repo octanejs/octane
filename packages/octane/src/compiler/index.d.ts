@@ -351,6 +351,24 @@ export function collectDiagnostics(
 ): { diagnostics: CompileDiagnostic[]; error: unknown };
 
 /**
+ * The "Move to module worker" action at `offset` of a Strong module: the
+ * handler, effect, `useMemo` callback or render region there becomes an export
+ * of the file's `module worker` block, and its place calls that export. The
+ * result names the region's verdict, with `edits` only when a worker helps and
+ * the move keeps the code's behavior; apply them together. Null when nothing
+ * at `offset` can move, or the module is not Strong.
+ */
+export function moveToWorker(
+	source: string,
+	filename: string,
+	offset: number,
+	options?: CompileOptions & {
+		/** The export's name, in place of one derived from the region. */
+		name?: string;
+	},
+): CompileSuggestion | null;
+
+/**
  * Produce typed virtual TSX and authored-source mappings for language tooling.
  * `intrinsics` selects its JSX type namespace independently of the runtime
  * renderer and any authored pragma.

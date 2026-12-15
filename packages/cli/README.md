@@ -64,8 +64,22 @@ rather than loudly. Doctor looks for the ones that do:
 ```bash
 octane doctor              # report
 octane doctor --fix        # repair the mechanical findings
-octane doctor --json       # for CI; exits 3 when an error-severity check fails
+octane doctor --json       # for CI; exits 3 when an error-severity finding exists
 ```
+
+A full run also checks the code, with the rules of the `octane` the project has
+installed (`octane doctor` names its version and `rulesSource`). It reports every
+finding `octane analyze` reports, Strong checks as `advisory` findings in modules
+that have not opted into Strong mode (they never fail the run), and uses of APIs
+marked `@deprecated` in `octane` or an `@octanejs/*` package as warnings. Each
+finding has an `id`, `source`, `code`, `category`, `severity`, `file`, `line`,
+`column`, `message`, `fix`, and `docs` link. `--json` adds `schemaVersion`,
+`octaneVersion`, `rulesSource` (`package`, `legacy` for an older `octane`, or
+`none`), `findings`, `skipped` (scans that could not run), and `partial`
+(modules whose checking stopped early). Text output shows 30 findings and points
+to `--json` for the rest. `--only` and `--category` skip the code analysis, and
+`--fix` repairs setup findings only. The exit code is 3 when any finding has
+`error` severity.
 
 `--fix` only touches findings whose repair is unambiguous, and it edits files as
 text splices, so comments and formatting in your `tsconfig.json` survive.
@@ -153,7 +167,7 @@ other missing answers are errors naming the flag that would have supplied them,
 never a hang.
 
 Exit codes: `0` success, `1` command failure, `2` usage error, `3` doctor found
-error-severity problems.
+error-severity findings.
 
 ## `octane mcp add`
 

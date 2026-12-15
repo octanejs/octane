@@ -68,6 +68,7 @@ import {
 	forEachHoistedVarPattern,
 	isInvariantLiteral,
 	methodDepFlags,
+	methodDepNode,
 } from './hook-deps.js';
 import {
 	analyzeInlineMemoCall,
@@ -137,7 +138,7 @@ import {
 import { assertNoLiveClientOnlyImports, withoutProgramLoc } from './client-only-server.js';
 import { nsForChildren, nsForSelf } from './jsx-namespace.js';
 import { analyzeNativeChangeDiagnostics } from './native-change-diagnostics.js';
-import { analyzeStrongMode, assertStrongMode } from './strong-mode.js';
+import { analyzeStrongMode, assertStrongMode, moveStrongToWorker } from './strong-mode.js';
 import { applyStrongAutomaticMemo } from './strong-auto-memo.js';
 import {
 	assertNativeReadDiagnostics,
@@ -173,7 +174,12 @@ import {
 	compactTemplateIr,
 	serializeTemplateIr,
 } from './template-ir.js';
-import { collectProvenContextBindings, isProvenContextUse } from './context-use.js';
+import {
+	collectProvenContextBindings,
+	isProvenContextUse,
+	provenContextBindingName,
+	provenProviderContextName,
+} from './context-use.js';
 import { assertNoLegacyContextProviders } from './context-provider.js';
 import { applyCssModuleConstants } from './css-module-constants.js';
 import { isCssRequest } from './css-module-imports.js';
@@ -3358,6 +3364,8 @@ function stableHookCallName(call) {
  *     state belongs in hooks, not in module scope)
  */
 function isArrowStableOver(arrow, stable, componentLocals) {
+	// A declined ref must not regain a weaker, binding-only cache here.
+	if (arrow._octaneUncachedRef) return false;
 	const paramScope = new Set();
 	for (const p of arrow.params || []) collectBindings(p, paramScope);
 	const free = collectFreeIdentifiers(arrow.body, paramScope);
@@ -3367,6 +3375,97 @@ function isArrowStableOver(arrow, stable, componentLocals) {
 		return false;
 	}
 	return true;
+}
+
+// Ref identity controls a commit lifetime. Give direct host callbacks the same
+// cache as an authored useCallback, without putting hooks in deferred children,
+// loops, or JSX factories that can run outside a render scope.
+function memoizeHostRefCallbacks(ast, ctx) {
+	const effectsAfter = new Map();
+	const body = mapNodes(ast.body, (statement) => {
+		const fn = moduleStatementDeclaration(statement);
+		// Binding leases validate the prepared view's helpers before hydration.
+		// Adding a callback cache would invalidate that proof.
+		if (fn?._octanePresentationHydration) return statement;
+		const template = isComponentFunction(fn);
+		if (!template && !isReturnJsxFunction(fn)) return statement;
+		const setup = fn.body.body;
+		const last = setup.at(-1);
+		const firstHook = template ? -1 : setup.findIndex(establishesRenderScope);
+		if (!template && (last?.type !== 'ReturnStatement' || firstHook < 0)) return statement;
+		const root = template ? fn.body.render : last.argument;
+		let hasEffects = containsRenderCall([root], null, isRenderWrite);
+		const declarations = [];
+		const reads = new Set();
+		const names = new Set();
+		const render = mapAst(root, (node) => {
+			if (node.type === 'JSXFragment' || node.type === 'JSXOpeningElement') return null;
+			if (node.type === 'JSXElement' && !isComponentTag(node)) return null;
+			if (node.type !== 'JSXAttribute' || jsxAttrRawName(node) !== 'ref') return node;
+			const value = node.value;
+			const ref = unwrapTsExpr(value?.expression);
+			if (ref?.type === 'Identifier') {
+				names.add(ref.name);
+				reads.add(ref);
+			} else if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref)) {
+				const name = allocCompilerName(ctx, '__ref');
+				effectsAfter.set(ref, hasEffects);
+				declarations.push(inheritOriginLoc(b.const(name, ref), ref));
+				return { ...node, value: { ...value, expression: b.id(name, ref) } };
+			}
+			return node;
+		});
+		if (names.size) {
+			// A callback used elsewhere can also have its identity observed there.
+			const escaped = collectFreeIdentifiers([...setup, root], [], reads);
+			// A named ref samples at its declaration, before the rest of setup.
+			for (let index = setup.length - 1; index > firstHook; index--) {
+				const item = setup[index];
+				if (!template && item === last) continue;
+				hasEffects ||= containsRenderCall([item], null, isRenderWrite);
+				const decl = calculationDeclarator(item);
+				if (decl && names.has(decl.id.name) && !escaped.has(decl.id.name)) {
+					const ref = unwrapTsExpr(decl.init);
+					if (ref?.type === 'ArrowFunctionExpression' && isMovableHookCallback(ref))
+						effectsAfter.set(ref, hasEffects);
+				}
+			}
+		}
+		if (render === root) return statement;
+		const next = template
+			? { ...fn.body, body: [...setup, ...declarations], render }
+			: {
+					...fn.body,
+					body: [...setup.slice(0, -1), ...declarations, { ...last, argument: render }],
+				};
+		const updated = { ...fn, body: next };
+		return fn === statement ? updated : { ...statement, declaration: updated };
+	});
+	if (!effectsAfter.size) return ast;
+
+	// Attach and cleanup run after render. Never invoke their getters while
+	// computing dependencies, or read a later declaration before it initializes.
+	const inferred = analyzeCallbackDependencies(ast, effectsAfter.keys(), {
+		deferred: true,
+		evaluatedAt: (callback) => callback.start,
+	});
+	return mapAst({ ...ast, body }, (node) => {
+		if (!inferred.has(node)) return null;
+		const deps = inferred.get(node);
+		// A later call such as Object.assign can change a sampled field.
+		// Direct captures have already passed the binding reassignment check.
+		if (!deps || (effectsAfter.get(node) && deps.some((dep) => dep.method)))
+			return { ...node, _octaneUncachedRef: true };
+		const inputs = deps.map((dep) =>
+			dep.method
+				? methodDepNode(dep, requireRuntimeForContext(ctx, METHOD_DEP_IMPORT))
+				: { ...dep.node },
+		);
+		return inheritOriginLoc(
+			b.call({ ...b.id('useCallback'), _octaneGenerated: true }, node, b.array(inputs)),
+			node,
+		);
+	});
 }
 
 /**
@@ -7140,10 +7239,17 @@ function classifySameModuleWarmPotential(ctx) {
 					return;
 				}
 				const hook = stableHookCallName(node);
+				const isSyncSignalHook =
+					node.type === 'CallExpression' &&
+					!followsOptionalLink(node) &&
+					(node._octaneImportedHook ?? node._octaneHookRuntimeImportedHook) === 'useSignal$' &&
+					node.arguments.length <= 1 &&
+					(node.arguments.length === 0 || isInvariantLiteral(unwrapTsExpr(node.arguments[0])));
 				if (
-					hook !== 'useState' ||
-					node.arguments.length > 1 ||
-					(node.arguments.length === 1 && !isInvariantLiteral(unwrapTsExpr(node.arguments[0])))
+					!isSyncSignalHook &&
+					(hook !== 'useState' ||
+						node.arguments.length > 1 ||
+						(node.arguments.length === 1 && !isInvariantLiteral(unwrapTsExpr(node.arguments[0]))))
 				) {
 					opaque = true;
 					return;
@@ -7182,16 +7288,18 @@ function classifySameModuleWarmPotential(ctx) {
 				}
 				(requiredProps ??= new Set()).add(key.name);
 			} else if (node.type === 'AssignmentExpression') {
+				const rhs = unwrapTsExpr(node.right);
+				const isDeferredFn = rhs !== null && FN_TYPES.has(rhs.type);
 				if (
 					node.operator !== '=' ||
 					node.left?.type !== 'Identifier' ||
 					node.left.name === propsName ||
-					node.right?.type !== 'Identifier' ||
-					!invariant.has(node.right.name)
+					(!isDeferredFn && (rhs?.type !== 'Identifier' || !invariant.has(rhs.name)))
 				) {
 					opaque = true;
 					return;
 				}
+				if (isDeferredFn) return;
 			} else if (
 				node.type === 'AwaitExpression' ||
 				node.type === 'YieldExpression' ||
@@ -12652,6 +12760,22 @@ function prepareAuthoredAst(source, cleanFilename, options) {
 }
 
 /**
+ * The "Move to module worker" action (#3479) at `offset`: the editor offers it
+ * at a position, and the MCP server's `octane_move_to_worker` tool runs it.
+ * It reads only a Strong module, and the parsed tree is not changed.
+ *
+ * @param {string} source
+ * @param {string} filename
+ * @param {number} offset
+ * @param {any} [options] the options `compile()` would receive, and `name`
+ *   for the export
+ */
+export function moveToWorker(source, filename, offset, options) {
+	const prepared = prepareAuthoredAst(source, cleanCompileFilename(filename), options);
+	return moveStrongToWorker(prepared.ast, source, offset, prepared.options ?? {});
+}
+
+/**
  * Report every diagnostic a module produces instead of stopping at the first
  * error. `compile()` throws the first Strong violation, so a migration would
  * otherwise surface one finding per run.
@@ -13358,8 +13482,10 @@ function compileInternal(
 		options?.__universal == null;
 	// Direct eval can observe generated render-body bindings, including their
 	// TDZ before the declaration. Share the module check across both optimizations.
+	const hasRefs =
+		/\bref\b/.test(source) && options?.nativeReads !== true && options?.__universal == null;
 	const moduleHasDirectEval =
-		(inlineHookMemoEligible || options?.knownAttributeSpreads?.length > 0) &&
+		(hasRefs || inlineHookMemoEligible || options?.knownAttributeSpreads?.length > 0) &&
 		(source.includes('eval') || source.includes('\\u')) &&
 		hasInlineMemoDirectEval(ast);
 	// Same production-only gate as the tiers above, and for the same reason: a
@@ -13475,6 +13601,9 @@ function compileInternal(
 		ownedCssInjections: new Set(),
 		componentOwners: [],
 		currentComponentOwner: null,
+		blockedContextLite: null,
+		blockedContexts: null,
+		allProvenContexts: null,
 		signalBindingsUsed: ast._octaneSignalDeclarations === true,
 		signalBindingsEager: ast._octaneSignalDeclarations === true,
 		currentComponentLocals: null, // Set<string> while compiling a component body; null otherwise
@@ -13543,6 +13672,14 @@ function compileInternal(
 	if (hookDepHelperLocal !== null) {
 		ctx.runtimeNeeded.add(METHOD_DEP_IMPORT);
 		(ctx.privateRuntimeAliases ??= new Map()).set(METHOD_DEP_IMPORT, hookDepHelperLocal);
+	}
+	if (
+		hasRefs &&
+		!universalUnits.length &&
+		!moduleHasDirectEval &&
+		!ctx.usedCompilerNames.has(rtAlias('useCallback'))
+	) {
+		ast = memoizeHostRefCallbacks(ast, ctx);
 	}
 	{
 		const imports = collectOctaneImportBindings(ast.body);
@@ -14106,6 +14243,8 @@ function compileInternal(
 		// Block, which re-runs this body without an observable difference.
 		let eligible = info.voidOutput && !info.autoMemoImportedHook;
 		let liteHooks = false;
+		let liteContextOnly = false;
+		let liteContextBindings = null;
 		for (const n of free) {
 			if (
 				HOOK_NAMES.has(n) ||
@@ -14114,8 +14253,13 @@ function compileInternal(
 				n === 'memo' ||
 				n === 'createPortal'
 			) {
-				if (strongLiteHooks && STRONG_LITE_HOOKS.has(ctx.octaneImportLocals.get(n))) {
+				const imported = ctx.octaneImportLocals.get(n);
+				if (strongLiteHooks && STRONG_LITE_HOOKS.has(imported)) {
 					liteHooks = true;
+					continue;
+				}
+				if (!strongLiteHooks && (imported === 'use' || imported === 'useContext')) {
+					liteContextOnly = true;
 					continue;
 				}
 				eligible = false;
@@ -14159,21 +14303,27 @@ function compileInternal(
 				if (t === 'TryStatement' || t === 'JSXTryExpression') return true;
 				// `use` stays lite only as `use(Context)`: any other argument, or a
 				// call through `use` passed on as a value, may read a thenable.
-				if (liteHooks && t === 'Identifier' && ctx.octaneImportLocals.get(n.name) === 'use')
+				const allowLiteContext = liteHooks || liteContextOnly;
+				if (allowLiteContext && t === 'Identifier' && ctx.octaneImportLocals.get(n.name) === 'use')
 					return true;
 				if (t === 'CallExpression' && n.callee && n.callee.type === 'Identifier') {
 					const cname = n.callee.name;
-					if (liteHooks && ctx.octaneImportLocals.get(cname) === 'use')
-						return (
-							n.optional === true ||
-							n.arguments.length !== 1 ||
-							!isProvenContextUse(n.arguments[0], ctx.provenContextBindings)
-						);
+					const importedCallee = allowLiteContext ? ctx.octaneImportLocals.get(cname) : undefined;
+					if (importedCallee === 'use' || (liteContextOnly && importedCallee === 'useContext')) {
+						const ctxBinding =
+							n.optional === true || n.arguments.length !== 1
+								? null
+								: provenContextBindingName(n.arguments[0], ctx.provenContextBindings);
+						if (ctxBinding === null) return true;
+						if (liteContextOnly) (liteContextBindings ??= new Set()).add(ctxBinding);
+						return false;
+					}
 					if (
 						!locals.has(cname) &&
 						!ctx.componentInfo.has(cname) &&
 						!HOOK_NAMES.has(cname) &&
-						!(liteHooks && (cname === 'useContext' || cname === methodDepLocal)) &&
+						!(allowLiteContext && importedCallee === 'useContext') &&
+						!(liteHooks && cname === methodDepLocal) &&
 						!isConversionGlobalCall(n)
 					) {
 						return true;
@@ -14226,14 +14376,15 @@ function compileInternal(
 		}
 		info.eligible = eligible && !compNode._octaneBindingView;
 		info.liteHooks = info.eligible && liteHooks;
+		info.liteContextBindings =
+			info.eligible && liteContextOnly && liteContextBindings !== null ? liteContextBindings : null;
+		info.liteContextRead = info.liteContextBindings !== null;
 		// Whether a lite edge to this body can bring hook state into its caller's
 		// Block: settled across same-module callees below.
 		info.liteStateful =
 			info.liteHooks ||
 			(strongLiteHooks && info.eligible && [...free].some((name) => isStrongLiteImport(ctx, name)));
-		info.liteCallees = strongLiteHooks
-			? [...free].filter((name) => ctx.componentInfo.has(name))
-			: [];
+		info.liteCallees = info.eligible ? [...free].filter((name) => ctx.componentInfo.has(name)) : [];
 		// Single-ELEMENT-root output: the component's body renders exactly one plain
 		// DOM element (not a component tag, fragment, or control-flow). Such a
 		// component self-delimits via that element on CLIENT mount — its
@@ -14350,14 +14501,238 @@ function compileInternal(
 		info.autoMemoImportedComponents = [...state.importedComponents].sort();
 		info.autoMemoMayReadContext = state.mayReadContext;
 	}
-	for (let changed = strongLiteHooks; changed;) {
+	let hasLiteContextRead = false;
+	for (const info of ctx.componentInfo.values()) {
+		if (info.liteContextRead === true) {
+			hasLiteContextRead = true;
+			break;
+		}
+	}
+	for (let changed = strongLiteHooks || hasLiteContextRead; changed;) {
 		changed = false;
 		for (const info of ctx.componentInfo.values()) {
-			if (info.eligible !== true || info.liteStateful) continue;
-			if (info.liteCallees.some((name) => ctx.componentInfo.get(name).liteStateful)) {
+			if (info.eligible !== true) continue;
+			if (
+				strongLiteHooks &&
+				!info.liteStateful &&
+				info.liteCallees.some((name) => ctx.componentInfo.get(name).liteStateful)
+			) {
 				info.liteStateful = changed = true;
 			}
+			if (hasLiteContextRead) {
+				for (const calleeName of info.liteCallees) {
+					const calleeBindings = ctx.componentInfo.get(calleeName).liteContextBindings;
+					if (calleeBindings === null) continue;
+					if (info.liteContextBindings === null) info.liteContextBindings = new Set();
+					for (const b of calleeBindings) {
+						if (!info.liteContextBindings.has(b)) {
+							info.liteContextBindings.add(b);
+							info.liteContextRead = true;
+							changed = true;
+						}
+					}
+				}
+			}
 		}
+	}
+	if (hasLiteContextRead) {
+		const exportedLocals = ctx.exportedLocals ?? collectExportedLocals(ast.body);
+		const allContexts = new Set(ctx.provenContextBindings || []);
+		const externallyReachableContexts = new Set();
+		for (const c of allContexts) {
+			if (exportedLocals.has(c)) externallyReachableContexts.add(c);
+		}
+		// Any component wrapped in `memo(...)` or escaping as a value/descriptor can
+		// be placed behind a bailout boundary for any in-module context. Exported
+		// components only see bailout boundaries for contexts that can reach outside
+		// this module (exported/escaping contexts or providers wrapping dynamic children).
+		const exportedComponents = new Set();
+		const internalUnsafe = new Set();
+		for (const statement of ast.body) {
+			if (
+				(statement.type === 'ExportDefaultDeclaration' ||
+					statement.type === 'ExportNamedDeclaration') &&
+				statement.declaration?.type === 'FunctionDeclaration' &&
+				statement.declaration.id
+			) {
+				exportedComponents.add(statement.declaration.id.name);
+			}
+		}
+		for (const local of exportedLocals.keys()) {
+			if (ctx.componentInfo.has(local)) exportedComponents.add(local);
+		}
+		const memoBindings = getMemoTargetBindings(ctx);
+		if (memoBindings !== null) {
+			for (const name of memoBindings.inlineNodes.keys()) internalUnsafe.add(name);
+			for (const target of memoBindings.targets.values()) internalUnsafe.add(target);
+		}
+		const declIds = new Set();
+		const declNodes = new Map();
+		for (const [name, info] of ctx.componentInfo) {
+			if (info.node?.id) declIds.add(info.node.id);
+			if (info.node) declNodes.set(info.node, name);
+		}
+		for (const statement of ast.body) {
+			const decl =
+				statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+					? statement.declaration
+					: statement;
+			if (decl?.type === 'VariableDeclaration') {
+				for (const d of decl.declarations || []) {
+					if (d.id?.type === 'Identifier' && allContexts.has(d.id.name)) declIds.add(d.id);
+				}
+			}
+		}
+		const edges = [];
+		const seen = new WeakSet();
+		const scanEscapes = (n, inTemplate, caller, cleared, opaque) => {
+			if (!n || typeof n !== 'object') return;
+			if (Array.isArray(n)) {
+				for (const item of n) scanEscapes(item, inTemplate, caller, cleared, opaque);
+				return;
+			}
+			if (!n.type || seen.has(n)) return;
+			seen.add(n);
+			const t = n.type;
+			const compOwner = declNodes.get(n);
+			if (compOwner !== undefined) {
+				for (const k in n) {
+					if (AST_WALK_SKIP_KEYS.has(k)) continue;
+					scanEscapes(n[k], false, compOwner, null, false);
+				}
+				return;
+			}
+			if (t === 'CallExpression' && n.callee?.type === 'Identifier') {
+				const imported = ctx.octaneImportLocals.get(n.callee.name);
+				if (
+					(imported === 'use' || imported === 'useContext') &&
+					!n.optional &&
+					n.arguments.length === 1 &&
+					provenContextBindingName(n.arguments[0], allContexts) !== null
+				) {
+					return;
+				}
+			}
+			if (t === 'Identifier') {
+				if (ctx.componentInfo.has(n.name) && !declIds.has(n)) internalUnsafe.add(n.name);
+				if (allContexts.has(n.name) && !declIds.has(n)) externallyReachableContexts.add(n.name);
+				return;
+			}
+			if (t === 'JSXCodeBlock') {
+				if (n.body) scanEscapes(n.body, false, caller, null, true);
+				if (n.render) scanEscapes(n.render, true, caller, cleared, opaque);
+				return;
+			}
+			if (t === 'Element' || t === 'JSXElement') {
+				const tagId = n.openingElement?.name ?? n.id;
+				const isSimpleTag =
+					tagId && (tagId.type === 'Identifier' || tagId.type === 'JSXIdentifier');
+				const providerCtx = inTemplate ? provenProviderContextName(tagId, allContexts) : null;
+				if (isSimpleTag && ctx.componentInfo.has(tagId.name)) {
+					if (!inTemplate) internalUnsafe.add(tagId.name);
+					else edges.push([caller, tagId.name, cleared, opaque]);
+				} else if (providerCtx === null && tagId) {
+					scanEscapes(tagId, false, caller, null, true);
+				}
+				const attrs = n.openingElement?.attributes ?? n.attributes;
+				if (attrs) scanEscapes(attrs, false, caller, null, true);
+				if (n.children) {
+					let childCaller = caller;
+					let childCleared = cleared;
+					let childOpaque = opaque;
+					if (providerCtx !== null) {
+						childCleared = new Set(cleared || []);
+						childCleared.add(providerCtx);
+						// If a provider renders dynamic expression children (e.g. `{props.children}`),
+						// external components can be rendered inside this provider.
+						for (const ch of n.children) {
+							if (ch && ch.type === 'JSXExpressionContainer') {
+								externallyReachableContexts.add(providerCtx);
+								break;
+							}
+						}
+					} else if (
+						(isSimpleTag && (ctx.componentInfo.has(tagId.name) || /^[A-Z]/.test(tagId.name))) ||
+						(tagId && !isSimpleTag)
+					) {
+						childCaller = null;
+						childCleared = null;
+						childOpaque = true;
+					}
+					scanEscapes(n.children, inTemplate, childCaller, childCleared, childOpaque);
+				}
+				return;
+			}
+			if (t === 'JSXFragment' || t === 'Fragment') {
+				if (n.children) scanEscapes(n.children, inTemplate, caller, cleared, opaque);
+				return;
+			}
+			if (
+				inTemplate &&
+				(t === 'JSXIfExpression' ||
+					t === 'JSXSwitchExpression' ||
+					t === 'JSXSwitchCase' ||
+					t === 'JSXForOfExpression' ||
+					t === 'JSXTryExpression' ||
+					t === 'IfStatement' ||
+					t === 'SwitchStatement' ||
+					t === 'SwitchCase' ||
+					t === 'ForOfStatement' ||
+					t === 'TryStatement' ||
+					t === 'BlockStatement')
+			) {
+				for (const k in n) {
+					if (AST_WALK_SKIP_KEYS.has(k)) continue;
+					const childInTemplate =
+						k === 'consequent' ||
+						k === 'alternate' ||
+						k === 'cases' ||
+						k === 'body' ||
+						k === 'empty' ||
+						k === 'block' ||
+						k === 'pending' ||
+						k === 'handler' ||
+						k === 'catch';
+					scanEscapes(
+						n[k],
+						childInTemplate,
+						childInTemplate ? caller : null,
+						childInTemplate ? cleared : null,
+						childInTemplate ? opaque : true,
+					);
+				}
+				return;
+			}
+			for (const k in n) {
+				if (AST_WALK_SKIP_KEYS.has(k)) continue;
+				scanEscapes(n[k], false, null, null, true);
+			}
+		};
+		for (const statement of ast.body) scanEscapes(statement, false, null, null, false);
+		const blocked = new Map();
+		for (const name of ctx.componentInfo.keys()) {
+			if (internalUnsafe.has(name)) blocked.set(name, new Set(allContexts));
+			else if (exportedComponents.has(name))
+				blocked.set(name, new Set(externallyReachableContexts));
+			else blocked.set(name, new Set());
+		}
+		for (let changed = true; changed;) {
+			changed = false;
+			for (let i = 0; i < edges.length; i++) {
+				const [caller, callee, cleared, opaque] = edges[i];
+				const calleeBlocked = blocked.get(callee);
+				const source = opaque || caller === null ? allContexts : blocked.get(caller);
+				for (const c of source) {
+					if (cleared !== null && cleared.has(c)) continue;
+					if (!calleeBlocked.has(c)) {
+						calleeBlocked.add(c);
+						changed = true;
+					}
+				}
+			}
+		}
+		ctx.blockedContexts = blocked;
+		ctx.allProvenContexts = allContexts;
 	}
 	if (ctx.autoMemo) {
 		classifyStableHookfulChildCalls(ast.body, ctx);
@@ -14940,6 +15315,9 @@ function compileInternal(
 	const workerNoteNodes = [];
 	if (ctx.domRuntime) {
 		for (const { line, column, notes } of options?.__workerNotes ?? []) {
+			// Under HMR a component with no notes registers too, so an edit that
+			// leaves it none replaces the notes an earlier version registered.
+			if (notes.length === 0 && !ctx.hmr) continue;
 			ctx.runtimeNeeded.add('registerWorkerNotes');
 			workerNoteNodes.push(
 				inheritOriginLoc(
@@ -15716,6 +16094,7 @@ function ssrCompileBody(
 	themeTouches = [],
 	unboxedHtml = false,
 ) {
+	node = lowerParamJsxValues(node, ctx);
 	const prevMapTemps = ctx.currentMapTemps;
 	ctx.currentMapTemps = [];
 	try {
@@ -19409,6 +19788,7 @@ function collectLiteComponentExports(body, ctx, stateful) {
 		if (
 			info?.eligible !== true ||
 			info.liteStateful !== stateful ||
+			info.liteContextRead === true ||
 			(info.autoMemoSafe && info.autoMemoMayReadContext) ||
 			ctx._universalRuntimeUnitsByBinding.has(local)
 		)
@@ -19526,6 +19906,7 @@ function compileComponent(node, ctx, options) {
 	const prevKnownChildStr = ctx.knownStringChildLocals;
 	const prevProfileComponentId = ctx.currentProfileComponentId;
 	const previousComponentOwner = ctx.currentComponentOwner;
+	const prevBlockedContextLite = ctx.blockedContextLite;
 	ctx.currentComponentLocals = collectComponentLocals(node);
 	ctx.currentAutoMemoCallsitesSafe = ctx.componentInfo.get(name)?.autoMemoCallsitesSafe !== false;
 	ctx.currentAutoMemoLocalHazards = ctx.componentInfo.get(name)?.autoMemoLocalHazards ?? null;
@@ -19534,6 +19915,7 @@ function compileComponent(node, ctx, options) {
 		? collectKnownStringLocals(node, isKnownStringChildExpression, true)
 		: ctx.knownStringLocals;
 	ctx.currentComponentOwner = owner;
+	ctx.blockedContextLite = ctx.blockedContexts?.get(name) ?? ctx.allProvenContexts;
 	if (ctx.profile) ctx.currentProfileComponentId = profileComponentId(ctx, name, node);
 	let fnNode;
 	try {
@@ -19559,6 +19941,7 @@ function compileComponent(node, ctx, options) {
 		ctx.knownStringChildLocals = prevKnownChildStr;
 		ctx.currentProfileComponentId = prevProfileComponentId;
 		ctx.currentComponentOwner = previousComponentOwner;
+		ctx.blockedContextLite = prevBlockedContextLite;
 	}
 	if (owner !== null) owner.styles = ctx.cssInjections.slice(firstStyle);
 
@@ -20122,6 +20505,7 @@ function wrapRenderWriters(statements, ctx) {
  * bodies. `cssHash` selects the enclosing scoped-style expression fallback.
  */
 function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null, options = null) {
+	node = lowerParamJsxValues(node, ctx);
 	const previousScalarBindingClaims = ctx.scalarBindingClaims;
 	ctx.scalarBindingClaims = node._octaneScalarBindingClaims;
 	const previousPresentationHydration = ctx.presentationHydration;
@@ -20492,7 +20876,10 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 			? null
 			: eventCaptureLocals(node, statements, jsxNodes, prevEventCaptureLocals);
 	const prevBodyIsComponentScope = ctx.currentBodyIsComponentScope;
+	const prevBlockedContextLite = ctx.blockedContextLite;
 	ctx.currentBodyIsComponentScope = options?.autoCallback === true;
+	if (options?.autoCallback !== true && options?.preserveContextLite !== true)
+		ctx.blockedContextLite = ctx.allProvenContexts;
 	// M3 inherit-range: only a real `@{ … }` (JSXCodeBlock) component body spans
 	// its block's whole range — synthetic sub-bodies (@if/@for/@try arms,
 	// children render-fns) pass statement arrays and stay unflagged. planJsx
@@ -20569,6 +20956,7 @@ function compileFunctionBody(node, ctx, name, parentNs = 'html', cssHash = null,
 	ctx.currentEventInvariantLocals = prevEventInvariantLocals;
 	ctx.currentDirtyBindingStates = prevDirtyBindingStates;
 	ctx.currentBodyIsComponentScope = prevBodyIsComponentScope;
+	ctx.blockedContextLite = prevBlockedContextLite;
 	ctx.currentEventCaptureLocals = prevEventCaptureLocals;
 	ctx._inheritBody = prevInheritBody;
 	ctx._fnOrigin = prevFnOrigin;
@@ -21891,8 +22279,57 @@ function parallelUseMemoizePass(stmts, ctx, componentName, creations, guards, lo
 	}
 
 	function rewriteUseCall(call, activeGuards) {
-		const arg = unwrapTsExpr(call.arguments[0]);
+		let arg = unwrapTsExpr(call.arguments[0]);
 		if (isTrivialUseArg(arg)) return call;
+		const aliases = ctx._parallelUseAliases;
+		let inputs;
+		if (containsHookCall(arg, false, aliases)) {
+			// Never cache a hook itself (use(use(store))). For load(use(store)),
+			// evaluate the inputs at the creation site on each attempt, then
+			// cache the request by their values. Keep guarded calls lazy.
+			if (
+				(arg.type !== 'CallExpression' && arg.type !== 'NewExpression') ||
+				arg.optional ||
+				!isTrivialUseArg(arg.callee) ||
+				containsHookCall({ ...arg, arguments: [] }, false, aliases) ||
+				arg.arguments.some((input) => input.type === 'SpreadElement')
+			)
+				return call;
+			// Earlier arguments must still run before the hook. Leave later
+			// creations (e.g. an options literal) inside the request memo.
+			const last = arg.arguments.findLastIndex((input) => containsHookCall(input, false, aliases));
+			inputs = [];
+			// Keep literal containers inside the memo. A new object in the
+			// dependency list would force the request to restart on every retry.
+			function capture(input) {
+				if (!input || input.type === 'Literal' || FN_TYPES.has(input.type)) return input;
+				if (
+					input.type === 'ObjectExpression' &&
+					input.properties.every(
+						(p) => p.type === 'Property' && !p.computed && !p.method && p.kind === 'init',
+					)
+				) {
+					return {
+						...input,
+						properties: input.properties.map((p) => ({
+							...p,
+							shorthand: false,
+							value: capture(p.value),
+						})),
+					};
+				}
+				if (
+					input.type === 'ArrayExpression' &&
+					!input.elements.some((el) => el?.type === 'SpreadElement')
+				)
+					return { ...input, elements: input.elements.map(capture) };
+				const name = allocCompilerName(ctx, '__puInput');
+				inputs.push(inheritOriginLoc(b.const(name, input), input));
+				return inheritOriginLoc(b.id(name), input);
+			}
+			const args = arg.arguments.map((input, index) => (index > last ? input : capture(input)));
+			arg = { ...arg, arguments: args };
+		}
 		// Only a direct creation can be paired with this exact use() on both
 		// compiles. Existing thenables, conditional references, creation chains,
 		// and another renderer's runtime must retain their original ownership.
@@ -21911,11 +22348,12 @@ function parallelUseMemoizePass(stmts, ctx, componentName, creations, guards, lo
 			arg,
 			activeGuards,
 			locals,
-			creations,
+			inputs ? null : creations,
 			call,
 			null,
 			hydrationSite,
 		);
+		if (inputs) memoCall.metadata = { ...memoCall.metadata, octanePuInputs: inputs };
 		return {
 			...call,
 			arguments: [memoCall, ...call.arguments.slice(1)],
@@ -21981,7 +22419,7 @@ function makeCreationMemoCall(
 		ctx._puInlineLowering === true && !ctx.nativeReads
 			? rtAlias(memoHelper)
 			: requireRuntimeForContext(ctx, memoHelper);
-	creations.push({ symVar, expr, deps, guards: [...guards], locals });
+	creations?.push({ symVar, expr, deps, guards: [...guards], locals });
 	// Keep the original expression in the warm plan and on the server. Only
 	// the client-owned direct creation can consult its matching seeded site;
 	// production lowering places this callback strictly on the puTake miss.
@@ -22916,7 +23354,8 @@ function rewriteParallelUse(statements, ctx, componentName, warmThunk, staticPla
 			const call = stmt && typeof stmt === 'object' ? useCallOfStatement(stmt, ctx) : null;
 			if (call) {
 				const creation = unwrapTsExpr(call.arguments[0]);
-				const free = collectFreeIdentifiers(creation, []);
+				const inputs = creation.metadata?.octanePuInputs;
+				const free = collectFreeIdentifiers(inputs ? [inputs, creation] : creation, []);
 				let conflict = false;
 				if (run) {
 					for (const id of free) {
@@ -23018,6 +23457,9 @@ function rewriteParallelUse(statements, ctx, componentName, warmThunk, staticPla
 			tempOf.set(m.call, name);
 		}
 		for (const t of temps) {
+			// Keep hook reads with their creation so independent requests still start together.
+			const inputs = t.init.metadata?.octanePuInputs;
+			if (inputs) out.push(...inputs);
 			// The hoisted temp maps to the creation expression it captures.
 			out.push(inheritOriginLoc(b.const(t.name, t.init), t.init));
 		}
@@ -24456,7 +24898,7 @@ function compileReturnJsxFunction(node, ctx, options) {
 	recordProfileComponent(ctx, node, name);
 	const beforeCss = ctx.cssInjections.length;
 	const scoping = applyStyleScopes(node, ctx);
-	node = scoping.node;
+	node = lowerParamJsxValues(scoping.node, ctx);
 	const cssHash = scoping.cssHash;
 	const cssEntries =
 		ctx.mode === 'server'
@@ -26928,6 +27370,28 @@ function rewriteModuleJsxValues(node, ctx) {
 	} finally {
 		ctx._valueDirectiveLowering = previous;
 		ctx.currentComponentLocals = previousLocals;
+	}
+}
+
+// A body compiler copies a function's parameters into the function it emits,
+// so JSX in a parameter default (`{ icon = <Icon /> }`) must be lowered first,
+// as it is for an arrow component. A default runs before the body, so it can
+// use neither the body's expression temps nor its directive helpers: a
+// directive there is reported as one in a module-level callback is.
+function lowerParamJsxValues(fn, ctx) {
+	if (!containsJsxNode(fn.params)) return fn;
+	const previousLowering = ctx._valueDirectiveLowering;
+	const previousLocals = ctx.currentComponentLocals;
+	const previousMapTemps = ctx.currentMapTemps;
+	ctx._valueDirectiveLowering = null;
+	ctx.currentComponentLocals = null;
+	ctx.currentMapTemps = null;
+	try {
+		return { ...fn, params: fn.params.map((param) => rewriteJsxValues(param, ctx)) };
+	} finally {
+		ctx._valueDirectiveLowering = previousLowering;
+		ctx.currentComponentLocals = previousLocals;
+		ctx.currentMapTemps = previousMapTemps;
 	}
 }
 
@@ -37794,6 +38258,7 @@ function hoistBodyHelper(
 		// the original tuple into a nested arm. A union-only name can instead
 		// name an authored local shadow and must get a fresh environment.
 		inheritedEnvNames,
+		preserveContextLite: true,
 	};
 	if (envNames == null) {
 		inlinedSubs.push(compileFunctionBody(fake, ctx, helperName, parentNs, cssHash, helperOptions));
@@ -39240,16 +39705,37 @@ function makeCompCall(
 			// Phase 2 NOTE: children render-fns stay INLINE (envNames=null) — they are
 			// invoked through props (childrenAsBody / render-prop checks), not through
 			// a construct block, so there is no block.extra channel for captures.
-			const childrenHelperName = hoistBodyHelper(
-				ctx,
-				inlinedSubs,
-				'__children',
-				children,
-				[],
-				childrenParentNs,
-				cssHash,
-				null,
+			const prevBlockedContextLite = ctx.blockedContextLite;
+			const providerCtx = provenProviderContextName(
+				node.openingElement?.name ?? node.id,
+				ctx.provenContextBindings,
 			);
+			if (providerCtx !== null) {
+				if (prevBlockedContextLite !== null && prevBlockedContextLite.has(providerCtx)) {
+					const nextBlocked = new Set(prevBlockedContextLite);
+					nextBlocked.delete(providerCtx);
+					ctx.blockedContextLite = nextBlocked;
+				} else {
+					ctx.blockedContextLite = prevBlockedContextLite;
+				}
+			} else {
+				ctx.blockedContextLite = ctx.allProvenContexts;
+			}
+			let childrenHelperName;
+			try {
+				childrenHelperName = hoistBodyHelper(
+					ctx,
+					inlinedSubs,
+					'__children',
+					children,
+					[],
+					childrenParentNs,
+					cssHash,
+					null,
+				);
+			} finally {
+				ctx.blockedContextLite = prevBlockedContextLite;
+			}
 			// Tag the children-block render fn so a consumer can tell it from a render-prop
 			// function child (`<C>{(x) => …}</C>`, passed RAW above) — both are `typeof === 'function'`,
 			// so React-ecosystem `typeof children === 'function'` checks need `isChildrenBlock` to
@@ -39414,8 +39900,16 @@ function makeCompCall(
 			// selecting Lite could add a new runtime helper to the app's bundle.
 			voidComponent = !ctx.hmr && (calleeInfo.voidOutput === true || !!staticFragmentRenderer);
 			if (keyExpr == null) {
-				if (calleeInfo.eligible) liteEligible = callSiteOk;
-				else if (calleeInfo.singleRoot) singleRoot = callSiteOk;
+				if (
+					calleeInfo.eligible &&
+					(calleeInfo.liteContextBindings == null ||
+						ctx.blockedContextLite === null ||
+						![...calleeInfo.liteContextBindings].some((b) => ctx.blockedContextLite.has(b)))
+				) {
+					liteEligible = callSiteOk;
+				} else if (calleeInfo.singleRoot) {
+					singleRoot = callSiteOk;
+				}
 			}
 		} else if (
 			keyExpr == null &&
@@ -42080,6 +42574,11 @@ function containsHookCall(node, slotKeyed = false, hookAliases = null) {
 			return false;
 		if (value.type === 'CallExpression') {
 			if (value._octaneLocalStateAlias === true) return true;
+			const imported =
+				value._octaneImportedHook ??
+				value._octaneHookRuntimeImportedHook ??
+				value._octaneCustomHookCall;
+			if (imported && isHookName(imported)) return true;
 			const callee = value.callee;
 			if (callee?.type === 'Identifier' && isHookName(callee.name)) return true;
 			// An imported custom hook under an ordinary alias (`importedHookAliases`).

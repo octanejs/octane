@@ -1394,7 +1394,7 @@ export function unmountScopeChildrenAndSlotsOnly(scope: Scope, detachDom: boolea
 		for (; c < children.length; c++) unmountScope(children[c].scope, detachDom);
 }
 
-export function unmountSlot(val: any, detachDom: boolean): void {
+export function unmountSlot(val: any, detachDom: boolean, detachPortals = true): void {
 	if ((val.__flags & SLOT_FLAG_TEARDOWN) !== 0) val.__teardown(val, detachDom);
 	// Read __kind ONCE per slot — the property access is megamorphic across
 	// six slot shapes, so caching the local saves three repeat IC walks.
@@ -1434,9 +1434,13 @@ export function unmountSlot(val: any, detachDom: boolean): void {
 		// componentSlotSlot | portalSlotSlot | optional boundary slots
 		// Portal DOM lives in a FOREIGN target — the root-level batched clear
 		// never reaches it, so portals must always self-detach individually.
-		const childDetach = PORTAL_EVENTS_USED && k === 'portalSlotSlot' ? true : detachDom;
-		if (val.block) unmountBlock(val.block, childDetach);
-		if (PORTAL_EVENTS_USED && k === 'portalSlotSlot') releasePortalTarget(val);
+		const isPortal = PORTAL_EVENTS_USED && k === 'portalSlotSlot';
+		const childDetach = isPortal ? detachPortals : detachDom;
+		if (val.block) {
+			unmountBlock(val.block, childDetach);
+			if (isPortal) val.block = null;
+		}
+		if (isPortal) releasePortalTarget(val);
 	}
 }
 

@@ -20,6 +20,9 @@
 /**
  * @typedef {Object} Check
  * @property {string} id stable, dot-separated: `<category>.<subject>`
+ * @property {string} docs anchor on the CLI documentation page that explains the check
+ * @property {'Security' | 'Bugs' | 'Performance' | 'Accessibility' | 'Maintainability'} scoreCategory
+ *   the score category a failing check counts under, next to the `category` it is filtered by
  * @property {string} title
  * @property {'environment' | 'dependencies' | 'bundler' | 'typescript' | 'config' | 'source'} category
  * @property {'error' | 'warning' | 'info'} severity how a `fail` is scored

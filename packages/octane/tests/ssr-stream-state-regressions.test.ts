@@ -1028,4 +1028,184 @@ describe('SSR stream state regressions', () => {
 		container.remove();
 		resetStreamRuntimeGlobals();
 	});
+
+	it('emits boundary seed scripts as direct carrier siblings and stashes them on swap', async () => {
+		const first = deferred<string>();
+		const output = collector();
+		ServerRuntime.renderToPipeableStream(mod.LongKeyedBoundaries, {
+			items: [{ key: 'k0', label: 'a', promise: first.promise }],
+		}).pipe(output.destination);
+
+		first.resolve('VALUE-"quoted"');
+		await output.ended;
+
+		const segmentHtml = output.chunks.slice(1).join('');
+		const raw = document.createElement('div');
+		raw.innerHTML = segmentHtml;
+		const carrier = raw.querySelector('[data-oct-s]')!;
+		const scripts = carrier.querySelectorAll(':scope > script[type="application/json"]');
+		expect(scripts).toHaveLength(2);
+		expect(scripts[0].hasAttribute('data-octane-stream')).toBe(true);
+		expect(scripts[1].hasAttribute('data-oct-seed')).toBe(true);
+		expect(JSON.parse(scripts[1].textContent!)).toEqual(['VALUE-"quoted"']);
+
+		const container = activateChunks(output.chunks);
+		const [id] = boundaryIds(output.chunks[0]);
+		expect(container.querySelector('[data-label="a"]')?.textContent).toBe('a:VALUE-"quoted"');
+		expect(JSON.parse((window as any).$OCTS[id])).toEqual(['VALUE-"quoted"']);
+		container.remove();
+		resetStreamRuntimeGlobals();
+	});
+
+	it('direct pipe flushes the shell after onShellReady and reports synchronous destination write errors', async () => {
+		const events: string[] = [];
+		const pending = deferred<string>();
+		const onError = vi.fn();
+		const writeError = new Error('dest write failed');
+
+		const stream = ServerRuntime.renderToPipeableStream(
+			mod.LongKeyedBoundaries,
+			{ items: [{ key: 'k0', label: 'a', promise: pending.promise }] },
+			{
+				onShellReady() {
+					events.push('shellReady');
+				},
+				onError,
+			},
+		);
+		let ended = false;
+		stream.pipe({
+			write() {
+				events.push('write');
+				throw writeError;
+			},
+			end() {
+				ended = true;
+			},
+		});
+
+		await vi.waitFor(() => {
+			expect(onError).toHaveBeenCalledWith(writeError);
+		});
+		expect(events).toEqual(['shellReady', 'write']);
+		expect(ended).toBe(false);
+	});
+
+	it('direct pipe reports synchronous destination write errors on zero-pending sync streams', async () => {
+		const onError = vi.fn();
+		const writeError = new Error('sync dest write failed');
+		let ended = false;
+
+		ServerRuntime.renderToPipeableStream(() => '<div>sync</div>', {}, { onError }).pipe({
+			write() {
+				throw writeError;
+			},
+			end() {
+				ended = true;
+			},
+		});
+
+		expect(ended).toBe(false);
+		expect(onError).toHaveBeenCalledWith(writeError);
+	});
+
+	it('skips re-executing flat still-pending fallbacks on post-shell waves', async () => {
+		const compiled = evalServer(
+			`
+			import { use } from 'octane';
+
+			function Read(props: { promise: Promise<string> }) @{
+				const value = use(props.promise);
+				<span>{value as string}</span>
+			}
+
+			function SlowFallback(props: { onRender: () => void }) @{
+				props.onRender();
+				<p>{'slow-loading'}</p>
+			}
+
+			export function App(props: {
+				fast: Promise<string>;
+				slow: Promise<string>;
+				onSlowFallback: () => void;
+			}) @{
+				<div>
+					@try {
+						<Read promise={props.fast} />
+					} @pending {
+						<p>{'fast-loading'}</p>
+					}
+					@try {
+						<Read promise={props.slow} />
+					} @pending {
+						<SlowFallback onRender={props.onSlowFallback} />
+					}
+				</div>
+			}
+			`,
+			'flat-pending-fallback-skip.tsrx',
+		);
+
+		const fast = deferred<string>();
+		const slow = deferred<string>();
+		let slowFallbackRuns = 0;
+
+		const output = collector();
+		ServerRuntime.renderToPipeableStream(compiled.App, {
+			fast: fast.promise,
+			slow: slow.promise,
+			onSlowFallback: () => {
+				slowFallbackRuns++;
+			},
+		}).pipe(output.destination);
+		expect(slowFallbackRuns).toBe(1);
+
+		fast.resolve('FAST');
+		await vi.waitFor(() => {
+			expect(output.chunks.some((chunk) => chunk.includes('FAST'))).toBe(true);
+		});
+		// Resolving the fast sibling re-runs a post-shell wave while slow is still
+		// pending, without re-rendering slow's already-flushed flat fallback.
+		expect(slowFallbackRuns).toBe(1);
+
+		slow.resolve('SLOW');
+		await output.ended;
+		expect(slowFallbackRuns).toBe(1);
+
+		const container = activateChunks(output.chunks);
+		expect(container.textContent).toBe('FASTSLOW');
+		container.remove();
+		resetStreamRuntimeGlobals();
+	});
+
+	it('refreshes per-pass dev checks when NODE_ENV changes between renders', () => {
+		const compiled = evalServer(
+			`
+			export function BadAria(props: { val: string }) @{
+				<div aria-bad-toggle-test={props.val}></div>
+			}
+			`,
+			'pass-dev-toggle.tsrx',
+		);
+		const original = process.env.NODE_ENV;
+		const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			process.env.NODE_ENV = 'production';
+			const prod = ServerRuntime.renderToString(compiled.BadAria, { val: 'x' });
+			expect(prod.html).toContain('aria-bad-toggle-test="x"');
+			expect(warn).not.toHaveBeenCalled();
+
+			process.env.NODE_ENV = 'development';
+			const dev = ServerRuntime.renderToString(compiled.BadAria, { val: 'x' });
+			expect(dev.html).toContain('aria-bad-toggle-test="x"');
+			// In the non-folded dev Vitest project, restoring NODE_ENV to development
+			// re-enables the SSR attribute warning on the next render pass.
+			if (original !== 'production') {
+				expect(warn).toHaveBeenCalledTimes(1);
+			}
+		} finally {
+			warn.mockRestore();
+			process.env.NODE_ENV = original;
+		}
+	});
 });

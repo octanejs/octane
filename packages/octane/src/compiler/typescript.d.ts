@@ -108,3 +108,49 @@ export function validateNativeSignalNames(
 	file: string | { readonly fileName: string },
 	options?: NativeSignalValidationOptions,
 ): import('./index.js').CompileDiagnostic[];
+
+export interface DeprecatedUse {
+	readonly code: 'OCTANE_DEPRECATED_API';
+	readonly severity: 'warning';
+	/** Absolute filename of the authored .tsx or .tsrx source. */
+	readonly file: string;
+	/** 1-based. */
+	readonly line: number;
+	/** 0-based. */
+	readonly column: number;
+	/** The deprecated identifier, member, or prop as written. */
+	readonly name: string;
+	/** The `@deprecated` tag's text, or null when it names no replacement. */
+	readonly replacement: string | null;
+	readonly message: string;
+}
+
+export interface DeprecatedUseScan {
+	/** Why the scan could not run, when it did not: no TypeScript resolved, or TypeScript 7. */
+	readonly status: 'ok' | 'typescript-missing' | 'typescript-unsupported';
+	readonly findings: readonly DeprecatedUse[];
+	/** The uses in the `base` contents, present when `base` was given and the scan ran. */
+	readonly base?: readonly DeprecatedUse[];
+}
+
+/**
+ * Find uses of APIs marked `@deprecated` in `octane` or an `@octanejs/*`
+ * package: identifiers, property accesses, JSX attributes, object literal keys,
+ * and destructured properties, never import or export specifiers. Runs on the
+ * project's TypeScript 5.9 or 6 over its nearest tsconfig, and reports only
+ * `files`. Node-only; never throws for a missing or unsupported TypeScript.
+ */
+export function findDeprecatedUses(input: {
+	/** Absolute project root; its nearest tsconfig.json configures the program. */
+	root: string;
+	/** Absolute TypeScript, JavaScript, or .tsrx files to report on. */
+	files: readonly string[];
+	/** The TypeScript to use, as for `createTextTypeProject`. */
+	typescript?: string;
+	/**
+	 * Earlier contents of some files, such as a merge base's, by absolute path.
+	 * Each file is scanned again with that content in place of the file on disk,
+	 * reusing the program, and its uses return as `base`.
+	 */
+	base?: ReadonlyMap<string, string>;
+}): DeprecatedUseScan;

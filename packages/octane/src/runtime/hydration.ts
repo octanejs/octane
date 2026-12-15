@@ -42,7 +42,11 @@ import {
 	isRangeOpen,
 } from '../hydration-protocol.js';
 import { PORTAL_TAG } from '../runtime-tags.js';
-import { isBlockOpen, isRendererStreamBoundaryTemplate } from '../stream-protocol.js';
+import {
+	isBlockOpen,
+	isRendererStreamBoundaryTemplate,
+	STREAM_RETRY_PROP,
+} from '../stream-protocol.js';
 import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
 import type { NativeAdoptionState } from '../signals/native-adoption.js';
 import type {
@@ -52,10 +56,12 @@ import type {
 	ChildSlot,
 	TrySlot,
 	RootContainer,
+	RootRenderOwner,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED } from '../capability-flags.js';
+import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
 import { renderBlock } from './signal-owners.js';
+import { enqueueEffectEventCommitAction } from './block.js';
 import {
 	QUEUE,
 	journalUndo,
@@ -63,6 +69,7 @@ import {
 	inRootHydrationAttempt,
 	acceptHydrationHostEvents,
 	placeRun,
+	scheduleNativeRead,
 	sourceComponents,
 } from './engine.js';
 import {
@@ -433,6 +440,17 @@ export let HYDRATION_PASS: HydrationCapability | null = null;
 /** The current pass while it adopts server DOM: null while a render suspends it. */
 export let CURSOR: HydrationCapability | null = null;
 
+function wakeStoreReaders(readers: Set<Block> | undefined): void {
+	if (readers) for (const block of readers) if (!block.disposed) scheduleNativeRead(block);
+}
+
+export function bindHydratingStore(store: object): void {
+	// The server records the accepted body only. A render-phase retry may
+	// switch stores, so discard its first read with the other commit actions.
+	const pass = CURSOR;
+	if (pass !== null) enqueueEffectEventCommitAction(() => pass.bindStore(store));
+}
+
 /**
  * Make `next` the current hydration pass, keeping the `hydrating` flag in step,
  * and return the pass it replaces. Only hydration entry points and
@@ -622,7 +640,139 @@ export class HydrationCapability {
 	 */
 	replayDepth = -1;
 	seedCursor = 0;
-	seeds: unknown[] | null | undefined = undefined;
+	seeds: HydrationSeedArray | null | undefined = undefined;
+	storeCursor = 0;
+
+	private storeReads() {
+		return STORE_HYDRATION_USED ? getSeeds(this)?.stores : undefined;
+	}
+
+	private storeState(): RootRenderOwner['storeHydration'] {
+		const root = this.rootBlock.idState.renderOwner;
+		if (root)
+			return (root.storeHydration ??= { ids: new WeakMap(), bound: new Set(), pending: new Map() });
+	}
+
+	bindStore(store: object): void {
+		const ids = this.storeReads();
+		if (!ids) return;
+		// Skip repeated reads and dependencies of nested arms.
+		const state = this.storeState();
+		if (!state || state.ids.has(store)) return;
+		while (this.storeCursor < ids.length) {
+			const id = ids[this.storeCursor++];
+			if (id > 0 && !state.bound.has(id)) {
+				state.ids.set(store, id);
+				state.bound.add(id);
+				return;
+			}
+		}
+	}
+
+	/** A shell can start showing live values before its next arm arrives. */
+	watchStoreStream(): (() => void) | undefined {
+		const state = this.storeState();
+		if (!state) return;
+		const stream = (state.stream ??= { count: 0, readers: new Map() });
+		stream.count++;
+		return () => {
+			if (--stream.count === 0) {
+				state.stream = undefined;
+				for (const readers of stream.readers.values()) readers.clear();
+			}
+		};
+	}
+
+	/** Retain only the stores this still-visible server arm actually read. */
+	holdStores(start: Node, end: Node): (() => void) | undefined {
+		if (!STORE_HYDRATION_USED) return;
+		const reads = this.storeReads();
+		const stash = typeof window !== 'undefined' ? (window as any).$OCTS : undefined;
+		if (!reads && !stash) return;
+		const state = this.storeState();
+		if (!state) return;
+		const { pending } = state;
+		const ids = new Set<number>();
+		const retain = (stores: number[]) => {
+			for (const store of stores) {
+				const id = Math.abs(store);
+				if (ids.has(id)) continue;
+				ids.add(id);
+				const hold = pending.get(id);
+				if (hold) hold.count++;
+				else {
+					pending.set(id, { count: 1, readers: new Set() });
+					// A segment arriving after an update can put the server
+					// snapshot back on screen. Reconcile its live readers too.
+					const readers = state.stream?.readers;
+					if (readers) {
+						wakeStoreReaders(readers.get(id));
+						// A different segment may have identified these readers since
+						// they committed. Recheck their current bindings on reveal.
+						wakeStoreReaders(readers.get(undefined));
+					}
+				}
+			}
+		};
+		if (reads) retain(reads);
+		let cleanups: (() => void)[] | undefined;
+		// A streamed child can reveal after the parent flushed its own seeds.
+		// Read only markers inside this arm, leaving each child's seeds for its retry.
+		const parent = stash ? start.parentNode : null;
+		if (parent && parent === end.parentNode) {
+			const segment = (id: string) => {
+				const raw = stash[id];
+				const stores = typeof raw === 'string' && parseSeedJson(raw)?.stores;
+				if (stores) retain(stores);
+			};
+			const walker = start.ownerDocument!.createTreeWalker(parent, 128 /* SHOW_COMMENT */);
+			walker.currentNode = start;
+			let node: Node | null;
+			while ((node = walker.nextNode()) !== null && node !== end) {
+				const data = (node as Comment).data;
+				if (data.startsWith(STREAM_SEED_COMMENT)) {
+					segment(data.slice(STREAM_SEED_COMMENT.length));
+					continue;
+				}
+				const streamed = data.startsWith(BOUNDARY_STREAMED);
+				if (!streamed && !data.startsWith(BINDING_OPEN_PREFIX)) continue;
+				const next = getNextSibling(node);
+				if (next?.nodeType === 1 && isRendererStreamBoundaryTemplate(next as Element)) {
+					// The shell arrived first. The reveal hook runs after the stream
+					// publishes this child's seeds, before the next store update.
+					const id = (next as Element).getAttribute(STREAM_BOUNDARY_ATTR)!;
+					const open = node as Comment & { [STREAM_RETRY_PROP]?: (() => void) | undefined };
+					const previous = open[STREAM_RETRY_PROP];
+					const release = this.watchStoreStream();
+					let waiting = true;
+					const detach = () => {
+						if (!waiting) return;
+						waiting = false;
+						if (open[STREAM_RETRY_PROP] === retry) open[STREAM_RETRY_PROP] = previous;
+						release?.();
+					};
+					const retry = () => {
+						if (waiting) segment(id);
+						detach();
+						previous?.();
+					};
+					open[STREAM_RETRY_PROP] = retry;
+					(cleanups ??= []).push(detach);
+				} else if (streamed) segment(data.slice(BOUNDARY_STREAMED.length));
+			}
+		}
+		if (!ids.size && !cleanups) return;
+		return () => {
+			if (cleanups) for (const cleanup of cleanups) cleanup();
+			for (const id of ids) {
+				const hold = pending.get(id)!;
+				if (--hold.count !== 0) continue;
+				pending.delete(id);
+				wakeStoreReaders(hold.readers);
+				hold.readers.clear();
+			}
+		};
+	}
 	/** Pairs discovered while matching an outer range; released with this hydration pass. */
 	private matchingCloses: WeakMap<Node, Comment> | null = null;
 	/**
@@ -1232,13 +1382,14 @@ export interface HydrationUseSeeds {
 	): T;
 }
 
-export function createHydrationUseSeeds(): HydrationUseSeeds {
-	function getSeeds(h: HydrationCapability): unknown[] | null {
-		if (h.seeds === undefined) {
-			h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
-		}
-		return h.seeds;
+function getSeeds(h: HydrationCapability): HydrationSeedArray | null {
+	if (h.seeds === undefined) {
+		h.seeds = h.seedRaw !== null ? parseSeedJson(h.seedRaw) : null;
 	}
+	return h.seeds;
+}
+
+export function createHydrationUseSeeds(): HydrationUseSeeds {
 	return {
 		consumesSeeds: (h) => h.depth === 0 || h.depth === h.replayDepth,
 		seeds: getSeeds,
@@ -2355,7 +2506,7 @@ class EncodedSeed {
  * unescapes prefix-leading user strings. Returns null on malformed input (the
  * caller re-suspends client-side).
  */
-export function parseSeedJson(raw: string): unknown[] | null {
+export function parseSeedJson(raw: string): HydrationSeedArray | null {
 	const undefinedWire = SUSPENSE_SEED_WIRE_PREFIX + 'u';
 	const escapedStringWire = SUSPENSE_SEED_WIRE_PREFIX + 's';
 	const encodedWire = SUSPENSE_SEED_WIRE_PREFIX + 'c';
@@ -2418,8 +2569,15 @@ export function parseSeedJson(raw: string): unknown[] | null {
 			if (queue === undefined) queues.set(entry[0], [index]);
 			else queue.push(index);
 		}
-		if (seededSites.size === 0) return null;
-		values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
+		const stores = envelope.stores;
+		if (
+			Array.isArray(stores) &&
+			stores.length &&
+			stores.every((id) => Number.isSafeInteger(id) && id !== 0)
+		)
+			values.stores = stores;
+		if (seededSites.size === 0 && !values.stores) return null;
+		if (seededSites.size !== 0) values[HYDRATION_SITE_EVENTS] = { queues, offsets: new Map() };
 		return values;
 	} catch {
 		return null;

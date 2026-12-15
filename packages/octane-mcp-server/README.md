@@ -129,6 +129,26 @@ The text comes from `src/strong-diagnostics.json`, which
 `mcp.octanejs.dev` serves the same text through the `@octanejs/mcp-server/strong`
 export.
 
+### `octane_move_to_worker`
+
+Moves slow handler, effect or render work into a `module worker` block. Call it
+when the development long-task warning names a slow call in a Strong module, with
+the `file`, `line` and `column` the warning prints (`name` sets the export's name,
+and `strong` treats a module without the directive as Strong, for a project that
+compiles every module in Strong mode).
+
+```json
+{ "file": "src/Editor.tsrx", "line": 31, "column": 2 }
+```
+
+Where a worker helps, it writes the file: the work becomes an export of the
+file's `module worker` block, and its place calls the export, reading event
+fields first, keeping only the latest handler call's result, aborting an
+effect's call from its cleanup, and reading a `useMemo` or render result with
+`use()`. Where a worker would not help, it returns the warning's verdict and
+alternative, and leaves the file alone. The project's own `octane/compiler`
+makes the edits, so the server needs no compiler of its own.
+
 ### `octane_bindings`
 
 Returns the map of React packages with maintained `@octanejs/*` ports. The map
@@ -147,6 +167,9 @@ Returns a skill by name. Bundled skills (shipped with this package):
 - `migrate-to-strong`: moving a module or app to Strong mode, from
   `octane analyze --strong-preview` through the coverage baseline, with the
   React idiom replacements and the non-fixes to avoid.
+- `octane-doctor`: checking a change with `octane doctor --scope changed`
+  before finishing, fixing what it introduced from each finding's fix and docs
+  link, and keeping the score from dropping.
 - `react-divergences`: Octane's intentional differences from React.
 - `setup-ssr`: server rendering and hydration setup.
 

@@ -33,6 +33,8 @@ function readBundlerConfig(project) {
 export const bundlerChecks = [
 	{
 		id: 'bundler.plugin-present',
+		docs: 'check-bundler-plugin-present',
+		scoreCategory: 'Bugs',
 		title: 'Octane bundler plugin',
 		category: 'bundler',
 		severity: 'error',
@@ -84,6 +86,8 @@ export const bundlerChecks = [
 	},
 	{
 		id: 'bundler.build-target',
+		docs: 'check-bundler-build-target',
+		scoreCategory: 'Performance',
 		title: 'Build target',
 		category: 'bundler',
 		severity: 'warning',
