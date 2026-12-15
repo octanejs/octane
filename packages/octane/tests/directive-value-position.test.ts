@@ -772,6 +772,31 @@ export function App(props: { rows: any[] }) @{
 			}
 		}
 
+		// A parameter default runs before the body, so the body cannot own a
+		// directive in it. Report it as an arrow component's default is reported.
+		for (const [label, source] of [
+			[
+				'an @{ } component',
+				`export function App({ on, slot = <h1>@if (on) { <a /> }</h1> }) @{ <div>{slot}</div> }`,
+			],
+			[
+				'a returned-JSX component',
+				`export function App({ on, slot = <h1>@if (on) { <a /> }</h1> }) { return <div>{slot}</div>; }`,
+			],
+			[
+				'an arrow component',
+				`export const App = ({ on, slot = <h1>@if (on) { <a /> }</h1> }) => <div>{slot}</div>;`,
+			],
+		]) {
+			for (const mode of ['client', 'server'] as const) {
+				it(`reports a directive in a parameter default of ${label} (${mode})`, () => {
+					expect(() => compile(source, 'App.tsrx', { mode })).toThrow(
+						expect.objectContaining({ code: 'OCTANE_MODULE_CALLBACK_DIRECTIVE' }),
+					);
+				});
+			}
+		}
+
 		it('leaves an `@{ … }` sub-template to its own handling', () => {
 			// `() => @{ … }` is a supported sub-template owned by rewriteTsrxBlocks,
 			// not a set of directive arms, so the unowned-directive advice must not

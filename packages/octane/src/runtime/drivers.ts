@@ -886,9 +886,9 @@ export function ensureTransitionDrivers(): void {
 			splitCue: splitTransitionCue,
 			armFalls: armTransitionFalls,
 			settleFalls: settleTransitionFalls,
-			drop(transaction) {
+			drop(transaction, resumed) {
 				if (ROOT_SUSPENSE) ensureTransitionSuspense();
-				return dropTransitionRender(transaction);
+				return dropTransitionRender(transaction, resumed);
 			},
 			discard: discardHeldRoot,
 			placeUrgent: placeUrgentBeforeTransitions,

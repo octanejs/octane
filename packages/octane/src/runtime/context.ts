@@ -6,8 +6,11 @@
 
 // Evaluates after the module it names; runtime.ts explains the chain.
 export {} from './transitions.js';
-import { hydrating } from '../hydration-flag.js';
-import { CONTEXT_USED, markContextUsed } from '../capability-flags.js';
+import { getStoreData, type Store } from '../store.js';
+import { owningBlock } from './branches.js';
+import { registerHookCleanup } from './hooks.js';
+import { hydrating, hydrationStarted } from '../hydration-flag.js';
+import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
 	CONTEXT_TAG,
@@ -44,11 +47,20 @@ import {
 	replayNativeReadWitness,
 } from './signal-owners.js';
 import { blockSubtreeDisposed } from './refs.js';
-import { DOM_ROOT_DISPOSERS, journalUndo, journalRootProperty } from './engine.js';
+import {
+	DOM_ROOT_DISPOSERS,
+	journalUndo,
+	journalRootProperty,
+	scheduleNativeRead,
+} from './engine.js';
 import { ensureHooks, devMemoComputeDepth } from './hooks.js';
 import { type TrackedThenable, SuspenseException, useThenable } from './use.js';
-import { HYDRATION_PASS } from './hydration.js';
-import { setReturnedOutputOwner, resetScopeChildren } from './block.js';
+import { bindHydratingStore, HYDRATION_PASS } from './hydration.js';
+import {
+	enqueueEffectEventCommitAction,
+	setReturnedOutputOwner,
+	resetScopeChildren,
+} from './block.js';
 import { findSuspenseHiddenTry, findHiddenActivity, findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import {
@@ -62,6 +74,8 @@ import {
 	ctxDirectChanged,
 	refreshBlockForContext,
 	restampCachedSlotContext,
+	renewCtxReads,
+	restampContextSubtree,
 } from './component-slots.js';
 import { forEachSubtreeChild } from './activity.js';
 import { refreshSkippedRows } from './lists.js';
@@ -95,6 +109,8 @@ export let CONTEXT_DEPENDENCIES: {
 	refresh: typeof refreshBlockForContext;
 	restampSlot: typeof restampCachedSlotContext;
 	skippedRows: typeof refreshSkippedRows;
+	renew: typeof renewCtxReads;
+	restampSubtree: typeof restampContextSubtree;
 } | null = null;
 export let CONTEXT_CHILD: typeof useContextInternal | null = null;
 const RENDERER_REGION_DOM_OWNERS = new WeakMap<Block, RendererRegionOwnerBridge>();
@@ -483,9 +499,54 @@ export interface ForeignHostContext<T> {
  */
 type NotAnElementDescriptor = { $$kind?: never };
 
+// A first client reader can mount before any matching server read has
+// hydrated. In that case retry as each still-unidentified arm retires.
+function heldStore(block: Block, store: object, subscribe: boolean): boolean {
+	const state = block.idState.renderOwner?.storeHydration;
+	if (!state || (!state.pending.size && !state.stream)) return false;
+	const id = state.ids.get(store);
+	// A still-streaming descendant can reveal the old value after a live
+	// write. Watch only readers that have diverged from the server snapshot.
+	if (!subscribe && state.stream) {
+		const stream = state.stream;
+		const reader = owningBlock(block);
+		if (!stream.readers.get(id)?.has(reader)) {
+			enqueueEffectEventCommitAction(() => {
+				if (reader.disposed || state.stream !== stream) return;
+				let readers = stream.readers.get(id);
+				if (!readers) stream.readers.set(id, (readers = new Set()));
+				waitForStore(reader, readers);
+			});
+		}
+	}
+	if (id !== undefined) {
+		const hold = state.pending.get(id);
+		if (!hold) return false;
+		if (subscribe) waitForStore(block, hold.readers);
+		return true;
+	}
+	let held = false;
+	for (const [key, hold] of state.pending) {
+		if (state.bound.has(key)) continue;
+		if (!subscribe) return true;
+		waitForStore(block, hold.readers);
+		held = true;
+	}
+	return held;
+}
+
+function waitForStore(block: Block, readers: Set<Block>): void {
+	if (readers.has(block)) return;
+	readers.add(block);
+	registerHookCleanup(block, () => {
+		readers.delete(block);
+	});
+}
+
 export function useImpl<T>(
 	usable:
 		| Context<T>
+		| Store<T, never>
 		| (PromiseLike<T> & NotAnElementDescriptor)
 		| (TrackedThenable<T> & NotAnElementDescriptor)
 		| ForeignHostContext<T>,
@@ -499,6 +560,25 @@ export function useImpl<T>(
 		return useContextInternal(usable as Context<T>);
 	}
 	if (usable == null || typeof (usable as any).then !== 'function') {
+		const store = getStoreData<T>(usable);
+		if (store) {
+			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
+			const value = store.read();
+			// A portal suspends DOM adoption, but it still renders the snapshot.
+			if (hydrating) bindHydratingStore(store);
+			if (
+				hydrationStarted &&
+				!Object.is(value, store.initial) &&
+				(hydrating || heldStore(CURRENT_BLOCK, store, false))
+			) {
+				const block = owningBlock(CURRENT_BLOCK);
+				enqueueEffectEventCommitAction(() => {
+					if (!block.disposed && !heldStore(block, store, true)) scheduleNativeRead(block);
+				});
+				return store.initial;
+			}
+			return value;
+		}
 		// Cold path: not an Octane context, not a thenable. Under a hosted root
 		// this may be a FOREIGN host-renderer context (a real React context
 		// inside an octane/react island) — the owner bridge resolves it to a
@@ -736,6 +816,8 @@ function recordContextDependency(
 		refresh: refreshBlockForContext,
 		restampSlot: restampCachedSlotContext,
 		skippedRows: refreshSkippedRows,
+		renew: renewCtxReads,
+		restampSubtree: restampContextSubtree,
 	};
 	const direct = findDirectContextRead(block.$$ctxDirect, context);
 	const previous = direct?.read;
@@ -987,21 +1069,29 @@ function readContextFrom<T>(reader: Scope | null, block: Block | null, context: 
 		}
 	}
 
-	let scope: Scope | null = reader;
-	while (scope !== null) {
-		const values = scope.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, scope);
-			return values.get(context) as T;
+	if (SCOPE_CTX_VALUES_USED && reader !== block) {
+		let scope: Scope | null = reader;
+		while (scope !== null && scope !== block) {
+			const values = scope.$$ctxValues;
+			if (values !== null) {
+				const v = values.get(context);
+				if (v !== undefined || values.has(context)) {
+					cacheContextOwner(reader, context, scope);
+					return v as T;
+				}
+			}
+			scope = scope.parent;
 		}
-		scope = scope.parent;
 	}
-	let current = block?.parentBlock ?? null;
+	let current: Block | null = block;
 	while (current !== null) {
 		const values = current.$$ctxValues;
-		if (values !== null && values.has(context)) {
-			cacheContextOwner(reader, context, current);
-			return values.get(context) as T;
+		if (values !== null) {
+			const v = values.get(context);
+			if (v !== undefined || values.has(context)) {
+				cacheContextOwner(reader, context, current);
+				return v as T;
+			}
 		}
 		current = current.parentBlock;
 	}

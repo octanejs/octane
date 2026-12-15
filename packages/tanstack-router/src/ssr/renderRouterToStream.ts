@@ -59,7 +59,7 @@ export async function renderRouterToStream({
 		const rendererAbort = bot ? new AbortController() : undefined;
 		const responseStream = transformReadableStreamWithRouter(
 			router,
-			finalizeDocumentShell(stream as unknown as ReadableStream<Uint8Array>),
+			stream as unknown as ReadableStream<Uint8Array>,
 			{
 				rendererSafePoint: 'script-close',
 				signal,
@@ -71,7 +71,45 @@ export async function renderRouterToStream({
 		);
 
 		if (rendererAbort) {
-			await waitForRequest(stream.allReady, rendererAbort.signal);
+			// Bots wait for every suspense boundary before receiving the response.
+			// Drain `responseStream` concurrently with `stream.allReady` so Web
+			// Streams backpressure (highWaterMark=1) cannot deadlock multi-wave
+			// suspense responses before the Response body has a downstream reader.
+			const buffered: Uint8Array[] = [];
+			const reader = responseStream.getReader();
+			try {
+				await waitForRequest(
+					Promise.all([
+						(async () => {
+							for (;;) {
+								const { value, done } = await reader.read();
+								if (done) break;
+								if (value && value.byteLength > 0) buffered.push(value);
+							}
+						})(),
+						stream.allReady,
+					]),
+					rendererAbort.signal,
+				);
+			} catch (error) {
+				await reader.cancel(error).catch(() => {});
+				throw error;
+			} finally {
+				reader.releaseLock();
+			}
+			const bufferedStream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					for (const chunk of buffered) controller.enqueue(chunk);
+					controller.close();
+				},
+			});
+			return createSsrStreamResponse(
+				router,
+				new Response(bufferedStream, {
+					status: getSsrStatus(router),
+					headers: responseHeaders,
+				}),
+			);
 		}
 
 		return createSsrStreamResponse(

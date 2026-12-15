@@ -17,6 +17,7 @@ import {
 	nativeNativeReadHost,
 	validateNativeSignalNamesWith,
 } from './native-read-types.js';
+export { findDeprecatedUses } from './deprecations.js';
 import { createClassicTextTypeProject } from './text-types-classic.js';
 import { textTypeProjectPaths } from './text-types-shared.js';
 import { createNativeTextTypeProject } from './text-types-ts7.js';

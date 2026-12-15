@@ -542,6 +542,13 @@ export interface TransitionActionBatch {
 }
 
 export interface RootRenderOwner {
+	/** Only a root adopting stores can have readers waiting for their server HTML. */
+	storeHydration?: {
+		ids: WeakMap<object, number>;
+		bound: Set<number>;
+		pending: Map<number, { count: number; readers: Set<Block> }>;
+		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
+	};
 	current: Block | null;
 	/** Shared document/account data owner; distinct from this root's presentation owner. */
 	signalOwner?: SignalOwner | undefined;
@@ -625,6 +632,10 @@ export interface RootRenderTransaction {
 	 * keeps their hook updates queued but discards the renders that applied them.
 	 */
 	origins: Map<Block, number> | null;
+	/** Coalesced append-only portal frontiers keyed by target (queuePortalFrontier). */
+	portalFrontiers: Map<Node, SlotNext> | null;
+	/** Whether any deletion has been queued in this transaction. */
+	hasDeletions: boolean;
 	aborted: boolean;
 	rootRequest: boolean;
 	/** Parked reveals whose staged host events this root must accept. */

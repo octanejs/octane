@@ -144,6 +144,7 @@ import {
 	EFFECT_EVENT_ACTIONS_USED,
 	CATCH_ARM_ENABLED,
 	ROOT_SIGNAL_OPTIONS,
+	STORE_HYDRATION_USED,
 	WARM_EVER,
 	BRANCH_SLOTS_USED,
 	enableBranchSlots,
@@ -297,6 +298,7 @@ import {
 	DETACHED_ROOT,
 	newDetachedRoot,
 	listRoots,
+	atCommit,
 	journalObjectOnce,
 	journalForSlot,
 	rollbackTransitionJournal,
@@ -439,6 +441,8 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			texts: null,
 			rehides: null,
 			origins: null,
+			portalFrontiers: null,
+			hasDeletions: false,
 			aborted: false,
 			rootRequest: false,
 		};
@@ -829,12 +833,14 @@ export function renderBlockInner(block: Block): true | undefined {
 		}
 	}
 	if (ROOT_SUSPENSE) (block as any).__thenableDone = false;
-	// Clear last render's recorded context dependencies; this render repopulates
-	// them (its own reads + descendant reads propagated up). Only memo/armed
-	// blocks hold dependency collections; the common case has nothing to clear.
+	// Replace last render's direct reads and renew its transitive ones; this
+	// render records its own reads and descendant reads propagated up. Only
+	// memo/armed blocks hold dependency collections; the common case has nothing
+	// to renew.
 	if (CONTEXT_DEPENDENCIES) {
-		if (block.$$ctxReads !== null) block.$$ctxReads.clear();
-		if (block.$$ctxDirect !== null) {
+		const depsVerified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
+		const direct = block.$$ctxDirect;
+		if (direct !== null) {
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
 			const state = block.slots[0] as HydrateSlot | undefined;
@@ -844,17 +850,24 @@ export function renderBlockInner(block: Block): true | undefined {
 				!state.independent &&
 				!state.hydrated
 			) {
-				state.contextChanged =
-					block.$$ctxDepsEpoch !== EPOCH_CELL.value && CONTEXT_DEPENDENCIES.directChanged(block);
+				state.contextChanged = !depsVerified && CONTEXT_DEPENDENCIES.directChanged(block);
 			}
+			// A preempted time slice keeps this Block bail-valid while restoring
+			// its committed output, so it must restore the reads that output used.
+			if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
+				journalRootProperty(block, '$$ctxDirect', direct);
 			block.$$ctxDirect = null;
 		}
-		// Stamp the dependencies' consistency epoch: entries written during this render
-		// record live versions, so while the global epoch still equals this sample
-		// no recorded dep can be stale. Sampling at the TOP is deliberate — a
-		// provider commit mid-render advances the epoch past this stamp, so the
-		// bail scans still run and see any mixed-version entries.
+		// Stamp the dependencies' consistency epoch: kept entries are current or
+		// renewed by this render's own reads, and entries written during this
+		// render record live versions, so while the global epoch still equals this
+		// sample no recorded dep can be stale.
+		// Sampling at the TOP is deliberate — a provider commit mid-render advances
+		// the epoch past this stamp, so the bail scans still run and see any
+		// mixed-version entries. Renewing after the stamp keeps the poison a stale
+		// merged read sets.
 		block.$$ctxDepsEpoch = EPOCH_CELL.value;
+		if (block.$$ctxReads !== null && !depsVerified) CONTEXT_DEPENDENCIES.renew(block, direct);
 	}
 	// Capture the render priority. Explicit pendingMode (set by scheduleRender)
 	// wins. Otherwise INHERIT from the outer block — re-entrant renders (try,
@@ -2043,6 +2056,7 @@ export function renderVisibleTry(state: TrySlot, source?: Block): void {
 	// is still hydrating.
 	const hydration = hydrating ? CURSOR : null;
 	const transaction = ROOT_RENDER_TRANSACTION;
+	if (transaction !== null) transaction.portalFrontiers = null;
 	const opsFrom = transaction === null ? 0 : transaction.ops.length;
 	const retiredFrom = transaction?.retired?.size ?? 0;
 	if (capture !== null) WIP_CAPTURE = capture;
@@ -2299,10 +2313,30 @@ export function renderInitialSuspenseHydration(
 	if (initial.waits !== undefined) {
 		queryCapture ??= initial.queryCapture;
 		if (queryCapture !== undefined) initial.queryCapture = queryCapture;
-		const taken = waitForStreamedArm(state, initial);
-		if (taken === null) return;
-		initial = taken;
+		try {
+			const taken = waitForStreamedArm(state, initial);
+			if (taken !== null) hydrateResolvedArm(state, taken, queryCapture);
+		} finally {
+			// Observe live readers from the shell onward. A newly revealed arm
+			// takes its own holds before the previous stream wait is released.
+			if (STORE_HYDRATION_USED) {
+				atCommit(() => {
+					if (initialSuspenseHydrations?.get(state) === initial)
+						initial.releaseStores ??= initial.reader!.watchStoreStream();
+					else initial.releaseStores?.();
+				}, undefined);
+			}
+		}
+		return;
 	}
+	hydrateResolvedArm(state, initial, queryCapture);
+}
+
+function hydrateResolvedArm(
+	state: TrySlot,
+	initial: InitialSuspenseHydration,
+	queryCapture: InitialHydrationQueryCapture | undefined,
+): void {
 	state.idState.next = initial.idStart;
 	const firstAttempt = state.branch === -1;
 	const block = TRY_OPS!.createBody(state, initial.start, initial.end);
@@ -2425,6 +2459,14 @@ export function renderInitialSuspenseHydration(
 		return;
 	}
 	if (suspended !== null) {
+		// Register only after the surrounding attempt accepts this server arm.
+		// An enclosing suspension can still discard the entire attempt.
+		if (STORE_HYDRATION_USED && !initial.releaseStores) {
+			atCommit(() => {
+				if (initialSuspenseHydrations?.get(state) === initial)
+					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
+			}, undefined);
+		}
 		state.pendingThenable = suspended;
 		resumeOnSettle(suspended, () => {
 			if (

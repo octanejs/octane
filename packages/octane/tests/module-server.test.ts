@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { __setServerCallContextSource } from 'octane/internal/server';
+import { renderToStaticMarkup } from 'octane/server';
 import { prerender } from 'octane/static';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as serverRpc from '../src/internal/server-rpc.js';
@@ -65,6 +66,67 @@ export function Load() @{
 	<p>{${render}}</p>
 }
 `;
+
+// Exports that return the same promise on every call, as one that memoizes it
+// does: one that fulfills, one that rejects, and one already fulfilled
+// React-style.
+const memoizedSource = `
+module server {
+	let config: Promise<{ n: number }> | undefined;
+	export function loadConfig() {
+		return (config ??= Promise.resolve({ n: 1 }));
+	}
+
+	let failure: Promise<never> | undefined;
+	export function loadFailure() {
+		return (failure ??= Promise.reject(new Error('lost')));
+	}
+
+	const ready = Object.assign(Promise.resolve({ n: 2 }), { status: 'fulfilled', value: { n: 2 } });
+	export function loadReady() {
+		return ready;
+	}
+}
+
+import { use } from 'octane';
+import { loadConfig, loadFailure, loadReady } from 'server';
+
+function Value() @{
+	const config = use(loadConfig());
+	<p>{'n=' + config.n}</p>
+}
+
+export function Config() @{
+	<section>
+		@try {
+			<Value />
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</section>
+}
+
+export function Ready() @{
+	const ready = use(loadReady());
+	<p>{'n=' + ready.n}</p>
+}
+
+export function Failure() @{
+	const value = use(loadFailure());
+	<p>{String(value)}</p>
+}
+
+export function callFailure() {
+	loadFailure();
+}
+`;
+
+type Memoized = {
+	Config: () => unknown;
+	Ready: () => unknown;
+	Failure: () => unknown;
+	callFailure: () => void;
+};
 
 const id = '/src/App.tsrx';
 
@@ -138,6 +200,43 @@ export function Derived() @{
 		);
 		// The page computes a derived value itself, so no browser call fails on it.
 		expect((await prerender(server.Derived)).html).toContain('<p>1</p>');
+	});
+
+	it('reads a server function’s memoized promise at once once it has settled', async () => {
+		const server = loadCompiledFixtureSource<Memoized>(memoizedSource, { id, mode: 'server' });
+		// The first request waits for the promise, as for any new one.
+		expect((await collectReadableStream(server.Config)).html).toContain('n=1');
+		// A later request finds it fulfilled, so its shell holds the value, not the
+		// fallback, and a synchronous render reads it too.
+		const later = (await collectReadableStream(server.Config)).html;
+		expect(later).toContain('n=1');
+		expect(later).not.toContain('loading');
+		expect(renderToStaticMarkup(server.Config).html).toBe('<section><p>n=1</p></section>');
+	});
+
+	it('reads a server function’s promise already fulfilled React-style at once', () => {
+		const server = loadCompiledFixtureSource<Memoized>(memoizedSource, { id, mode: 'server' });
+		expect(renderToStaticMarkup(server.Ready).html).toBe('<p>n=2</p>');
+	});
+
+	it('fails each render on a server function’s memoized rejection, with nothing unhandled', async () => {
+		const server = loadCompiledFixtureSource<Memoized>(memoizedSource, { id, mode: 'server' });
+		const unhandled: unknown[] = [];
+		const onUnhandledRejection = (error: unknown) => unhandled.push(error);
+		process.on('unhandledRejection', onUnhandledRejection);
+		try {
+			await expect(prerender(server.Failure)).rejects.toThrow('lost');
+			// Once the promise has rejected, a render reads the rejection at once.
+			expect(() => renderToStaticMarkup(server.Failure)).toThrow('lost');
+			await expect(prerender(server.Failure)).rejects.toThrow('lost');
+			// A call whose promise nobody reads adds no rejection of its own: the
+			// first render observed it.
+			server.callFailure();
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandledRejection);
+		}
 	});
 
 	// A browser call cannot receive a BigInt or a Map, and a stream it reads
