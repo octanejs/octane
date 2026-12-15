@@ -29,6 +29,11 @@ export function markSignalWatchedUsed(): void {
 	SIGNAL_WATCHED_USED = true;
 }
 
+export let SIGNAL_MAP_USED = false;
+export function markSignalMapUsed(): void {
+	SIGNAL_MAP_USED = true;
+}
+
 export let SIGNAL_EFFECTS_USED = false;
 export function markSignalEffectsUsed(): void {
 	SIGNAL_EFFECTS_USED = true;
