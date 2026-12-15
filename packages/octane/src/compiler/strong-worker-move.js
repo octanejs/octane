@@ -320,7 +320,10 @@ function createMove(ast, source, callNames, worker, { site, entry }, requested) 
 					((holder?.type === 'CallExpression' || holder?.type === 'NewExpression') &&
 						(holder.callee === held || holder.arguments.includes(held)));
 				if (!called) return null;
-				// The names a parameter declares are not reads; its defaults are.
+				// The names a parameter declares are not reads, unless it takes a
+				// `current` out of its argument; its defaults are.
+				const param = node.params.find((param) => destructuresCurrent(param, () => false));
+				if (param) return param;
 				for (const child of [...node.params.flatMap(defaults), node.body]) {
 					const found = changing(child);
 					if (found) return found;

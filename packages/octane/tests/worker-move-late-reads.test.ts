@@ -145,6 +145,11 @@ describe('Move to module worker: code that waits for the result', () => {
 			'local.current',
 		],
 		[
+			'a ref destructured by a callback parameter',
+			'setTotal([bonus].map(({ current }) => current + sum)[0]);',
+			'{ current }',
+		],
+		[
 			'a ref destructured through a quoted key',
 			"if (sum > 0) {\n\t\t\tconst { 'current': c } = bonus;\n\t\t\tsetTotal(sum + c);\n\t\t}",
 			"{ 'current': c } = bonus",
