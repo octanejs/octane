@@ -1638,6 +1638,8 @@ export function commitRootRenders(): void {
 				) {
 					owner.wakeable = null;
 					owner.generation++;
+					// A later request no longer supersedes this one's transition.
+					owner.requestBatch = null;
 				}
 				if (
 					owner.wakeable === null &&
@@ -6564,9 +6566,7 @@ export function makeRoot(
 				}
 			}
 			// This request supersedes the previous one, and its transition.
-			const previousRequest = TRANSITION_ROOT_DRIVER
-				? TRANSITION_ROOT_DRIVER.abandonRequest(renderOwner)
-				: null;
+			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, true);
 			// A same-component props refresh can update the retained screen while
 			// its state transition still waits. Keep that wakeup, but retry it using
 			// the new props below. Identity changes discard the old held state.
@@ -6606,7 +6606,6 @@ export function makeRoot(
 			if (renderOwner.transaction?.aborted === true) renderOwner.transaction = null;
 			renderOwner.retry = (deferred) =>
 				renderResolved(body, props, nextKey, deferred ? 'transition' : undefined, deferred);
-			if (TRANSITION_ROOT_DRIVER) TRANSITION_ROOT_DRIVER.setRequest(renderOwner, previousRequest);
 			renderResolved(body, props, nextKey);
 		},
 		unmount() {
@@ -6667,7 +6666,7 @@ export function makeRoot(
 				clearSignalRetryOwners(renderOwner);
 			renderOwner.retry = noop;
 			if (TRANSITION_ROOT_DRIVER) {
-				TRANSITION_ROOT_DRIVER.abandonRequest(renderOwner);
+				TRANSITION_ROOT_DRIVER.supersedeRequest(renderOwner, false);
 				TRANSITION_ROOT_DRIVER.discard(renderOwner);
 			}
 			renderOwner.generation++;

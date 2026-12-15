@@ -440,3 +440,145 @@ it('keeps a useOptimistic value until a held transition root.render commits', as
 	await act(async () => {});
 	expect(handle.container.textContent).toBe('v2 saved ready');
 });
+
+describe('a root.render transition that also updates hook state', () => {
+	// The root's tree shows two transition indicators and a counter; another root
+	// shows data a transition can suspend on.
+	function setupPair() {
+		const ctx = {
+			start: null as unknown as (fn: () => void) => void,
+			start2: null as unknown as (fn: () => void) => void,
+			setCount: null as unknown as (n: number) => void,
+			setData: null as unknown as (promise: Promise<string> | null) => void,
+		};
+		function First() {
+			const [isPending, start] = useTransition();
+			ctx.start = start;
+			return h('u', null, isPending ? '*' : '-');
+		}
+		function Second() {
+			const [isPending, start] = useTransition();
+			ctx.start2 = start;
+			return h('u', null, isPending ? '+' : '.');
+		}
+		function Counter() {
+			const [count, setCount] = useState(0);
+			ctx.setCount = setCount;
+			return h('i', null, String(count));
+		}
+		function App({ label, promise }: Props) {
+			return h(
+				'div',
+				null,
+				h('em', null, `${label} `),
+				h(First, null),
+				h(Second, null),
+				h(Counter, null),
+				h(
+					Suspense,
+					{ fallback: h('s', null, 'fallback') },
+					promise ? h(Lazy, { promise }) : h('b', null, 'none'),
+				),
+			);
+		}
+		function Other() {
+			const [promise, setData] = useState<Promise<string> | null>(null);
+			ctx.setData = setData;
+			return h(
+				Suspense,
+				{ fallback: 'fallback' },
+				promise ? h(Lazy, { promise }) : h('b', null, 'idle'),
+			);
+		}
+		const main = mount(App, { label: 'v1', promise: null });
+		const other = mount(Other, {});
+		const render = (label: string, promise: Promise<string> | null) =>
+			main.root.render(App, { label, promise });
+		return { ctx, main, other, render };
+	}
+
+	it('holds its same-root hook update with the request, without tearing', async () => {
+		const { ctx, main, render } = setupPair();
+		const data = deferred();
+		await act(async () =>
+			ctx.start(() => {
+				ctx.setCount(1);
+				render('v2', data.promise);
+			}),
+		);
+		expect(main.container.textContent).toBe('v1 *.0none');
+
+		await act(async () => data.resolve('ready'));
+		await act(async () => {});
+		expect(main.container.textContent).toBe('v2 -.1ready');
+	});
+
+	it('does not tie a later request to a committed request whose transition waits elsewhere', async () => {
+		const { ctx, main, other, render } = setupPair();
+		const never = deferred();
+		await act(async () =>
+			ctx.start(() => {
+				render('v2', null);
+				ctx.setData(never.promise);
+			}),
+		);
+		// The request committed; the other root keeps the transition pending.
+		expect(main.container.textContent).toBe('v2 *.0none');
+		expect(other.container.textContent).toBe('idle');
+
+		await act(async () => ctx.start2(() => render('v3', null)));
+		expect(main.container.textContent).toBe('v3 *.0none');
+	});
+
+	it('ends with an urgent root.render once its other held work resolves', async () => {
+		const { ctx, main, other, render } = setupPair();
+		const never = deferred();
+		const data = deferred();
+		await act(async () =>
+			ctx.start(() => {
+				ctx.setData(data.promise);
+				render('v2', never.promise);
+			}),
+		);
+		await act(async () => render('v3', null));
+		expect(main.container.textContent).toBe('v3 *.0none');
+		expect(other.container.textContent).toBe('idle');
+
+		await act(async () => data.resolve('ready'));
+		await act(async () => {});
+		expect(main.container.textContent).toBe('v3 -.0none');
+		expect(other.container.textContent).toBe('ready');
+	});
+});
+
+it('shows the cue of a second transition whose request supersedes a held one', async () => {
+	let first!: (fn: () => void) => void;
+	let second!: (fn: () => void) => void;
+	function App({ label, promise }: Props) {
+		const [pending1, start1] = useTransition();
+		const [pending2, start2] = useTransition();
+		first = start1;
+		second = start2;
+		return h(
+			'div',
+			null,
+			`${label} `,
+			pending1 ? '*' : '-',
+			pending2 ? '+' : '.',
+			h(Suspense, { fallback: 'fallback' }, promise ? h(Lazy, { promise }) : 'none'),
+		);
+	}
+	const { root, container } = mount(App, { label: 'v1', promise: null });
+	const never = deferred();
+	const data = deferred();
+
+	await act(async () => first(() => root.render(App, { label: 'v2', promise: never.promise })));
+	expect(container.textContent).toBe('v1 *.none');
+
+	await act(async () => second(() => root.render(App, { label: 'v3', promise: data.promise })));
+	expect(container.textContent).toBe('v1 *+none');
+
+	await act(async () => data.resolve('ready'));
+	await act(async () => {});
+	expect(container.textContent).toBe('v3 -.ready');
+});

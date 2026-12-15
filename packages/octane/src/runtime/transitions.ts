@@ -157,8 +157,7 @@ export interface TransitionRootDriver {
 	settleFalls: typeof settleTransitionFalls;
 	drop: typeof dropTransitionRender;
 	discard: typeof discardHeldRoot;
-	abandonRequest: typeof abandonRootRequest;
-	setRequest: typeof setRootRequestBatch;
+	supersedeRequest: typeof supersedeRootRequest;
 	placeUrgent: typeof placeUrgentBeforeTransitions;
 	drainYielded: boolean;
 	paused: boolean;
@@ -303,6 +302,7 @@ export function createTransitionActionBatch(): TransitionActionBatch {
 		stamp: 0,
 		origin: null,
 		held: false,
+		cueRendered: false,
 		merged: null,
 		members: null,
 		waiting: 0,
@@ -837,10 +837,12 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		if (!batch.held) first = batch.held = true;
 	}
 	// A pending cue rendered with the request it announces is lost with it, as is
-	// urgent work: on the request's first hold its hooks' origins render again.
-	const cues = requestBatch !== null && !requestBatch.held ? requestBatch : null;
-	if (cues !== null) cues.held = true;
-	renderDroppedTransaction(transaction, first, cues);
+	// urgent work: the origins holding a cue no drop has rendered again render again.
+	renderDroppedTransaction(
+		transaction,
+		first,
+		requestBatch !== null && takeRequestCues(requestBatch) ? requestBatch : null,
+	);
 	for (const holder of holders) {
 		if ((holder as TrySlot).__kind === 'trySlotSlot') {
 			if (!(holder as TrySlot).transitionHeld) continue;
@@ -890,8 +892,7 @@ function renderDroppedTransaction(
 		if (
 			all ||
 			origin.currentRenderMode === 'urgent' ||
-			(cues !== null &&
-				(cues.hook?.block === origin || cues.hooks?.some((hook) => hook.block === origin) === true))
+			(cues !== null && holdsBatchHook(cues, origin))
 		)
 			scheduleRender(origin);
 	}
@@ -919,7 +920,7 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 // ── Root requests in transitions ─────────────────────────────────────────────
 // A root.render inside a transition belongs to that transition, as React queues
 // it on the root in the transition's lane, the lane of `setPending(false)`. The
-// owner records the transition's batch (setRootRequestBatch). A dropped render
+// owner records the transition's batch (supersedeRootRequest). A dropped render
 // of the request holds the batch (holdRootRequestBatch), so isPending stays
 // raised until the request commits. That hold keeps the batch pending but not
 // suspended: the request is retried by its holder (retryRootRequest,
@@ -954,43 +955,60 @@ function releaseRootRequestBatch(batch: TransitionActionBatch, fall: boolean): v
 }
 
 /**
- * A new root.render, or the root's unmount, supersedes its latest request:
- * every holder stops holding that request's transition, which falls with the
- * next drain unless the new request joins it (setRootRequestBatch). Returns the
- * transition, if it is unfinished.
+ * Whether `batch` or a batch entangled into it has hooks whose cue no dropped
+ * render of a request has rendered again yet, marking them all. A transition a
+ * later request entangles brings a cue of its own.
  */
-export function abandonRootRequest(owner: RootRenderOwner): TransitionActionBatch | null {
-	const batch = rootRequestBatch(owner);
-	owner.requestBatch = null;
-	if (batch === null || TRANSITION_HOLDERS === null) return batch;
+function takeRequestCues(batch: TransitionActionBatch): boolean {
+	let fresh = !batch.cueRendered;
+	batch.cueRendered = true;
+	const members = batch.members;
+	if (members !== null)
+		for (let i = 0; i < members.length; i++) if (takeRequestCues(members[i])) fresh = true;
+	return fresh;
+}
+
+/** Whether `block` holds a hook of `batch` or of a batch entangled into it. */
+function holdsBatchHook(batch: TransitionActionBatch, block: Block): boolean {
+	if (batch.hook?.block === block || batch.hooks?.some((hook) => hook.block === block) === true)
+		return true;
+	const members = batch.members;
+	if (members !== null)
+		for (let i = 0; i < members.length; i++) if (holdsBatchHook(members[i], block)) return true;
+	return false;
+}
+
+/**
+ * A new root.render (`render`), or the root's unmount, supersedes its latest
+ * request: every holder stops holding that request's transition, which falls
+ * with the next drain. A transition request entangles that transition into its
+ * own, so both stay pending until the new request commits; an urgent one ends it.
+ */
+export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): void {
+	const previous = rootRequestBatch(owner);
+	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
+	owner.requestBatch = batch;
+	if (previous === null) return;
+	releaseRequestHolds(owner, previous);
+	if (batch === null) return;
+	const root = rootTransitionBatch(batch);
+	if (root !== previous) entangleTransitionBatches(previous, root);
+}
+
+function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
+	if (TRANSITION_HOLDERS === null) return;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
-		if (hold.requestBatch !== batch) continue;
+		const held = hold.requestBatch;
+		// The held batch may have entangled into `batch` since it was held.
+		if (held === null || rootTransitionBatch(held) !== batch) continue;
 		hold.requestBatch = null;
 		// A root holding nothing else stops holding: its retry would be stale.
 		if (holder === owner && hold.batches.size === 0) {
 			TRANSITION_HOLDERS.delete(holder);
 			tickTransitionCount(-1);
 		}
-		releaseRootRequestBatch(batch, true);
+		releaseRootRequestBatch(held, true);
 	}
-	return batch;
-}
-
-/**
- * Record the transition of a root.render the owner is about to apply, after
- * abandonRootRequest returned the transition of the request it supersedes. A
- * transition request entangles that one into its own transition, so both stay
- * pending until the new request commits.
- */
-export function setRootRequestBatch(
-	owner: RootRenderOwner,
-	previous: TransitionActionBatch | null,
-): void {
-	const batch = isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
-	owner.requestBatch = batch;
-	if (batch === null || previous === null) return;
-	const root = rootTransitionBatch(batch);
-	if (root !== previous) entangleTransitionBatches(previous, root);
 }
 
 /** A replaced or unmounted root abandons what it held. */

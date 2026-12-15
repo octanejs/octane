@@ -506,6 +506,8 @@ export interface TransitionActionBatch {
 	origin: Block | null;
 	/** Whether a dropped render held this batch before (dropTransitionRender). */
 	held: boolean;
+	/** Whether a dropped root request rendered its hooks' cues again (takeRequestCues). */
+	cueRendered: boolean;
 	/** The batch this one entangled into by sharing a hook cell, and its own members. */
 	merged: TransitionActionBatch | null;
 	members: TransitionActionBatch[] | null;
@@ -569,7 +571,7 @@ export interface RootRenderOwner {
 	/** Render the latest request again; `deferred` renders it as a spawned deferred pass. */
 	retry: (deferred?: boolean) => void;
 	request: ((mode: 'urgent' | 'transition') => void) | null;
-	/** The transition the latest root.render request belongs to, or null (setRootRequestBatch). */
+	/** The transition the latest root.render request belongs to, or null (supersedeRootRequest). */
 	requestBatch: TransitionActionBatch | null;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
