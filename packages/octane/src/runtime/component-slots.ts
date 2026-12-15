@@ -151,7 +151,13 @@ import {
 	invalidElementTypeError,
 } from './elements.js';
 import { childSlot } from './child-slots.js';
-import { sharesBlockBoundary, freshSlotEnd, settleFreshSlot, removeAfter } from './branches.js';
+import {
+	sharesBlockBoundary,
+	replaceSharedBlockBoundary,
+	freshSlotEnd,
+	settleFreshSlot,
+	removeAfter,
+} from './branches.js';
 import { hostElementBody, hostStringTagBody, journalRootChildShape } from './deopt.js';
 import { forEachSubtreeChild } from './activity.js';
 import { type ForSlot, removeRange } from './lists.js';
@@ -1415,6 +1421,9 @@ function deferSingleRootSlot(
 				const last = tmp.previousSibling;
 				tmp.remove();
 				if (last !== null && last !== beforeMount) {
+					// A self-marked parent, such as a keyed row whose only child is
+					// this component, took `tmp` as its boundary at mount.
+					replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, last, last);
 					b.startMarker = last;
 					b.endMarker = last;
 				} else if (b.endMarker === tmp) {

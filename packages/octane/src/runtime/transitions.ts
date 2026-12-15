@@ -2640,8 +2640,17 @@ export function useDeferredValue<T>(
 	// not defer during a transition` semantics — both Original and Deferred
 	// values update in the same paint.
 	if (block.currentRenderMode === 'transition') {
-		// The swap's own render: a hold of it holds the swap's transition.
-		if (s.swap !== null && Object.is(s.swapValue, value) && ROOT_RENDER_TRANSACTION !== null)
+		// The swap's own render: a hold of it holds the swap's transition. So does
+		// the held swap's retry once an urgent update has scheduled a newer value's
+		// swap: the retry renders that value first, and committing it around the
+		// held boundary would leave the boundary on stale content with no batch
+		// to retry.
+		if (
+			s.swap !== null &&
+			ROOT_RENDER_TRANSACTION !== null &&
+			(Object.is(s.swapValue, value) ||
+				(s.scheduled && (rootTransitionBatch(s.swap).pendingHolds ?? 0) !== 0))
+		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
 		s.value = value;
 		return value;
