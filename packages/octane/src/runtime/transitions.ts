@@ -703,22 +703,29 @@ export function stagedRevealGroup(flushed: Set<TrySlot>): TrySlot[] | null {
 	for (const start of STAGED_REVEALS) {
 		if (seen.has(start) || flushed.has(start)) continue;
 		const group = [start];
-		if (TRANSITION_HOLDERS?.get(start) === undefined) {
-			for (const other of HELD_TRANSITIONS)
-				if (other !== start && TRANSITION_HOLDERS?.get(other) === undefined) group.push(other);
-		} else {
-			const batches = new Set<TransitionActionBatch>();
-			for (let i = 0; i < group.length; i++) {
-				for (const batch of TRANSITION_HOLDERS!.get(group[i])!.batches)
-					batches.add(rootTransitionBatch(batch));
-				for (const other of HELD_TRANSITIONS) {
-					const peer = TRANSITION_HOLDERS!.get(other);
-					if (peer === undefined || group.includes(other)) continue;
-					for (const batch of peer.batches)
-						if (batches.has(rootTransitionBatch(batch))) {
-							group.push(other);
-							break;
-						}
+		// A sole held boundary is its own group, with or without a hold.
+		if (HELD_TRANSITIONS.size !== 1 || !HELD_TRANSITIONS.has(start)) {
+			const holder = TRANSITION_HOLDERS?.get(start);
+			if (holder === undefined) {
+				for (const other of HELD_TRANSITIONS)
+					if (other !== start && TRANSITION_HOLDERS?.get(other) === undefined) group.push(other);
+			} else {
+				const batches = new Set<TransitionActionBatch>();
+				// holders[i] is group[i]'s hold, read once when the member joins.
+				const holders = [holder];
+				for (let i = 0; i < group.length; i++) {
+					for (const batch of holders[i].batches) batches.add(rootTransitionBatch(batch));
+					for (const other of HELD_TRANSITIONS) {
+						if (group.includes(other)) continue;
+						const peer = TRANSITION_HOLDERS!.get(other);
+						if (peer === undefined) continue;
+						for (const batch of peer.batches)
+							if (batches.has(rootTransitionBatch(batch))) {
+								group.push(other);
+								holders.push(peer);
+								break;
+							}
+					}
 				}
 			}
 		}
