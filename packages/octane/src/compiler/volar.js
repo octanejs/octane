@@ -559,10 +559,6 @@ function projectWorkerScopes(ast) {
 					const typeOnly = node.importKind === 'type' || specifier.importKind === 'type';
 					(typeOnly ? boundTypes : bound).add(specifier.local.name);
 				}
-			} else if (node?.type === 'VariableDeclaration') {
-				for (const item of node.declarations) {
-					for (const id of extractIdentifiers(item.id)) bound.add(id.name);
-				}
 			} else if (
 				node?.type === 'TSInterfaceDeclaration' ||
 				node?.type === 'TSTypeAliasDeclaration'
@@ -570,6 +566,8 @@ function projectWorkerScopes(ast) {
 				boundTypes.add(node.id.name);
 			} else if (node?.id?.type === 'Identifier') {
 				bound.add(node.id.name);
+			} else {
+				collectScopeBindings(node, bound, false);
 			}
 		}
 		const read = new Set();
@@ -626,8 +624,29 @@ function projectWorkerScopes(ast) {
 	};
 }
 
+// Adds the names statement `node` binds in its scope to `names`: its own
+// variables, and each `var` in a block nested in it, which hoists out. A
+// function, class or namespace has a scope of its own.
+function collectScopeBindings(node, names, nested) {
+	if (!node || typeof node !== 'object') return;
+	if (Array.isArray(node)) {
+		for (const child of node) collectScopeBindings(child, names, nested);
+		return;
+	}
+	if (node.type === 'VariableDeclaration' && (!nested || node.kind === 'var')) {
+		for (const item of node.declarations) {
+			for (const id of extractIdentifiers(item.id)) names.add(id.name);
+		}
+	}
+	if (/Function|Class|TSModuleDeclaration/.test(node.type)) return;
+	for (const key in node) {
+		if (key !== 'metadata' && key !== 'loc' && key !== 'parent')
+			collectScopeBindings(node[key], names, true);
+	}
+}
+
 // Adds every identifier name under `node` to `names`, and to `types` each one a
-// type reference names.
+// type reference or heritage clause names.
 function collectIdentifiers(node, names, types) {
 	if (!node || typeof node !== 'object') return;
 	if (Array.isArray(node)) {
@@ -635,8 +654,13 @@ function collectIdentifiers(node, names, types) {
 		return;
 	}
 	if (node.type === 'Identifier') names.add(node.name);
-	if (types && node.type === 'TSTypeReference' && node.typeName?.type === 'Identifier')
-		types.add(node.typeName.name);
+	const type =
+		node.type === 'TSTypeReference'
+			? node.typeName
+			: node.type === 'TSExpressionWithTypeArguments'
+				? node.expression
+				: null;
+	if (types && type?.type === 'Identifier') types.add(type.name);
 	for (const key in node) {
 		if (key !== 'metadata' && key !== 'loc' && key !== 'parent')
 			collectIdentifiers(node[key], names, types);

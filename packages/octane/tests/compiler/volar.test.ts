@@ -2867,6 +2867,15 @@ postMessage('ready', '*');
 					dedicated: "const kind: document = 'x'; kind; document.title;",
 				}),
 			).toEqual(missingDocument);
+			// A heritage clause names the scope as a type, and a `var` in a nested
+			// block is the block's own.
+			expect(
+				check({
+					dedicatedTop:
+						'interface Mine extends DedicatedWorkerGlobalScope {} if (Math.random()) { var name = 1; }',
+					dedicated: 'const mine: Mine = self; mine; name.toFixed();',
+				}),
+			).toEqual([]);
 			// A block's own type of a scope's name is the one its code means.
 			expect(
 				check({
