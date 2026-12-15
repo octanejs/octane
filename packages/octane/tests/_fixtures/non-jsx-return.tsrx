@@ -338,3 +338,39 @@ export function GuardedInlineChild({ shown }: { shown: boolean }) @{
 		}}
 	</main>
 }
+
+function RenderTimeHost(props: { render: (text: string) => OctaneNode; text: string }) @{
+	<p>{props.render(props.text)}</p>
+}
+
+function EventHost(props: { render: (text: string) => OctaneNode; text: string }) @{
+	const [called, setCalled] = useState<OctaneNode>(null);
+	<>
+		<button onClick={() => setCalled(props.render(props.text))}>{'call'}</button>
+		<output>{called}</output>
+	</>
+}
+
+// A template that can return is a function that returns its output, so a host
+// may call it, as it may call the same function written inline as the prop.
+export function SetupTemplateCalls({ text }: { text: string }) @{
+	const render = (value: string) => @{
+		if (!value) return null;
+		<b>{value as string}</b>
+	};
+	<main>
+		<RenderTimeHost render={render} text={text} />
+		<EventHost render={render} text={text} />
+	</main>
+}
+
+export function ValueReturnInlineChild({ mode }: { mode: 'text' | 'none' | 'template' }) @{
+	<main>
+		{() => @{
+			if (mode === 'text') return 'plain';
+			if (mode === 'none') return null;
+			const [count, setCount, getCount] = useState(1);
+			<button onClick={() => setCount(getCount() + 1)}>{count as number}</button>
+		}}
+	</main>
+}

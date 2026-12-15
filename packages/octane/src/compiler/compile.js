@@ -26994,7 +26994,6 @@ function rewriteTsrxBlocks(
 	parentNs = 'html',
 	cssHash = null,
 	leaveCallbackReads = false,
-	directRenderChild = false,
 ) {
 	return rewrite(node, null);
 
@@ -27031,12 +27030,14 @@ function rewriteTsrxBlocks(
 			);
 			fakeBody.generator = n.generator;
 			if (n.returnType !== undefined) fakeBody.returnType = n.returnType;
-			// A direct child slot consumes the return value, just as ssrChild does.
-			// Like a construct arm, the helper renders in a scope of its own, so a
-			// Strong literal such as a ref array keeps its identity there.
+			// Like a component declaration, a value-position template, and the server
+			// path, a body that can return renders its template through the return
+			// ABI, so a host may call it directly as well as render it. A direct
+			// child slot consumes that return value, just as ssrChild does. Like a
+			// construct arm, the helper renders in a scope of its own, so a Strong
+			// literal such as a ref array keeps its identity there.
 			const options = {
-				returnedOutput:
-					directRenderChild && n === node && n.async !== true && hasOnlyLowerableNullishExits(n),
+				returnedOutput: n.async !== true && hasOwnValueReturn(n),
 				memoizeRenderLiterals: true,
 			};
 			inlinedSubs.push(
@@ -38883,10 +38884,6 @@ function makeChildCall(expr, ctx, componentName, inlinedSubs, cssHash, parentNs 
 			inlinedSubs,
 			parentNs,
 			cssHash,
-			false,
-			ctx._universalRuntimeUnit == null &&
-				expr?.type === 'ArrowFunctionExpression' &&
-				expr.body?.type === 'JSXCodeBlock',
 		),
 	};
 	if (
