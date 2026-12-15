@@ -6085,12 +6085,13 @@ function rendersOpaqueChild(root, locals, ctx) {
 // component's own proof (compilerMemoWitness). `props`: the keys it renders
 // directly, through a body alias, or as a local tag; true for any. `values`:
 // the rendered expressions that read the props or an `outer` binding, for a
-// cache over part of the body. `imports`: the
-// live imports it renders, which its own proof witnesses. `forwards`: the keys
-// it hands a same-module callee, rendered when the callee renders that key
-// (null: a spread, any key). A value reached through a member or a list item
-// is compared by identity, as React.memo compares it. `children` is aside: a
-// call that passes them is not cached.
+// cache over part of the body. `imports`: the live imports it renders, which
+// its own proof witnesses. `forwards`: the keys it hands a same-module callee,
+// rendered when the callee renders that key (null: a spread, any key).
+// `componentAliases`: the same-module components each body binding may hold.
+// A value reached through a member or a list item is compared by identity, as
+// React.memo compares it. `children` is aside: a call that passes them is not
+// cached.
 function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 	const keys = new Map();
 	let rest = null;
@@ -6132,7 +6133,13 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 		for (const key in node) if (!AST_WALK_SKIP_KEYS.has(key)) collect(node[key]);
 	})(root);
 
-	const flow = { props: new Set(), values: [], imports: new Set(), forwards: [], tags: false };
+	const flow = {
+		props: new Set(),
+		values: [],
+		imports: new Set(),
+		forwards: [],
+		componentAliases: new Map(),
+	};
 	const addKey = (out, key) => {
 		if (key === 'children' || out.props === true) return;
 		if (key === null) out.props = true;
@@ -6164,6 +6171,9 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			else if (ctx.importedNames.has(name) && !locals.has(name)) {
 				out.imports.add(name);
 				return;
+			} else if (ctx.componentInfo.has(name) && !locals.has(name)) {
+				out.components?.add(name);
+				return;
 			} else if (!outer?.has(name)) return;
 			out.values?.push(node);
 		} else if (
@@ -6192,7 +6202,6 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 		if (hole && node.type === 'JSXExpressionContainer') render(node.expression);
 		else if (!nested && node.type === 'ReturnStatement') render(node.argument);
 		else if ((node.type === 'Element' || node.type === 'JSXElement') && isComponentTag(node)) {
-			flow.tags = true;
 			const tag = node.openingElement?.name || node.id;
 			const name = tagBindingName(node);
 			const module = name !== null && !locals.has(name) && !aliases.has(name);
@@ -6232,6 +6241,11 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			walk(node[key], child, inner);
 		}
 	})(root, false, false);
+	for (const name of aliases.keys()) {
+		const out = { props: new Set(), imports: new Set(), components: new Set() };
+		reads(b.id(name), out);
+		if (out.components.size > 0) flow.componentAliases.set(name, out.components);
+	}
 	return flow;
 }
 
@@ -6290,7 +6304,7 @@ function autoMemoRenderedValues(flow, ctx) {
 		for (const name of forward.imports) imports.add(name);
 		for (const node of forward.values) add(node);
 	}
-	return { imports: [...imports].sort(), values: [...values.values()], tags: flow.tags };
+	return { imports: [...imports].sort(), values: [...values.values()] };
 }
 
 // A child value that may hold a component built elsewhere: anything but text,
@@ -40442,6 +40456,39 @@ function makeCompCall(
 						if (ctx.currentComponentLocals.has(publication)) depsSafe = false;
 					}
 				}
+				// What the call renders as a value is witnessed through the proof of the
+				// component it holds (autoMemoValueFlow): a local's or an import's by
+				// compilerMemoWitness, a same-module component's by its own captures.
+				const tagWitnesses = new Set();
+				const valueWitnesses = new Map();
+				const witness = (value) => valueWitnesses.set(astStructuralKey(value), value);
+				const witnessName = (name) => {
+					if (ctx.currentComponentLocals.has(name)) depsSafe = false;
+					witness(b.id(name));
+				};
+				for (const name of memoCallee.autoMemoValueImports ?? []) witnessName(name);
+				let valueContext = false;
+				// A same-module component the call names, as a body that names it does.
+				const witnessComponent = (name) => {
+					const component = ctx.componentInfo.get(name);
+					if (component.autoMemoSafe !== true) {
+						depsSafe = false;
+						return;
+					}
+					// As for the callee's own captures, a caller-local shadow declines.
+					for (const capture of component.autoMemoCaptures) {
+						if (ctx.currentComponentLocals.has(capture)) depsSafe = false;
+						deps.add(capture);
+					}
+					for (const name of component.autoMemoImportedComponents) {
+						if (ctx.currentComponentLocals.has(name)) depsSafe = false;
+						tagWitnesses.add(name);
+					}
+					for (const name of component.autoMemoValueImports) witnessName(name);
+					valueContext ||= component.autoMemoMayReadContext;
+				};
+				const callerAliases =
+					ctx.componentInfo.get(componentName)?.autoMemoValueFlow?.componentAliases;
 				for (const name of free) {
 					if (name === compName) continue;
 					if (
@@ -40454,8 +40501,10 @@ function makeCompCall(
 						depsSafe = false;
 					} else if (ctx.currentComponentLocals.has(name) || ctx.importedNames.has(name)) {
 						if (!callsiteDeps.coveredRoots.has(name)) deps.add(name);
+						for (const component of callerAliases?.get(name) ?? []) witnessComponent(component);
+					} else if (ctx.componentInfo.has(name)) {
+						witnessComponent(name);
 					} else if (
-						ctx.componentInfo.has(name) ||
 						ctx.defaultMemoBindings.has(name) ||
 						ctx.moduleFunctionDeclarations?.has(name) ||
 						isConversionGlobal(name, ctx)
@@ -40467,18 +40516,6 @@ function makeCompCall(
 						depsSafe = false;
 					}
 				}
-				// A prop the callee renders as a value is witnessed through the proof of
-				// the component it holds (autoMemoValueFlow): a local's or an import's by
-				// compilerMemoWitness, a same-module component's by its own captures.
-				const tagWitnesses = new Set();
-				const valueWitnesses = new Map();
-				const witness = (value) => valueWitnesses.set(astStructuralKey(value), value);
-				const witnessName = (name) => {
-					if (ctx.currentComponentLocals.has(name)) depsSafe = false;
-					witness(b.id(name));
-				};
-				for (const name of memoCallee.autoMemoValueImports ?? []) witnessName(name);
-				let valueContext = false;
 				const witnessValue = (expression) => {
 					const value = unwrapTsExpr(expression);
 					if (value == null || isPrimitiveValueExpression(value)) return;
@@ -40488,14 +40525,14 @@ function makeCompCall(
 					}
 					if (INLINE_RENDER_VALUE_TYPES.has(value.type)) {
 						// An inline value witnesses what it renders, as a body does, and
-						// reads a prop as its deferred body does; a component tag in it
-						// declines, as hasComponentValue does for JSX.
+						// reads a prop as its deferred body does.
 						const locals = ctx.currentComponentLocals;
 						const rendered = autoMemoRenderedValues(
 							autoMemoValueFlow(value, locals, ctx, ctx.currentAutoMemoParam, locals),
 							ctx,
 						);
-						if (rendered.tags) depsSafe = false;
+						for (const name of collectImportedComponentReferences(value, ctx.importedNames))
+							tagWitnesses.add(name);
 						for (const name of rendered.imports) witnessName(name);
 						for (const node of rendered.values)
 							witness(node.type === 'MemberExpression' ? autoMemoGuardedLeafRead(ctx, node) : node);
@@ -40505,50 +40542,31 @@ function makeCompCall(
 					while (root.type === 'MemberExpression' && !root.computed && !root.optional)
 						root = unwrapTsExpr(root.object);
 					const name = root.type === 'Identifier' ? root.name : null;
-					const local = name !== null && ctx.currentComponentLocals.has(name);
-					const component = value === root && !local ? ctx.componentInfo.get(name) : undefined;
-					if (local) {
-						witness(value);
-					} else if (value === root && ctx.importedNames.has(name)) {
-						witnessName(name);
-					} else if (component?.autoMemoSafe === true) {
-						// As for the callee's own captures, a caller-local shadow declines.
-						for (const capture of component.autoMemoCaptures) {
-							if (ctx.currentComponentLocals.has(capture)) depsSafe = false;
-							deps.add(capture);
-						}
-						for (const witness of component.autoMemoImportedComponents) {
-							if (ctx.currentComponentLocals.has(witness)) depsSafe = false;
-							tagWitnesses.add(witness);
-						}
-						for (const witness of component.autoMemoValueImports) witnessName(witness);
-						valueContext ||= component.autoMemoMayReadContext;
-					} else if (!(
+					if (name !== null && ctx.currentComponentLocals.has(name)) witness(value);
+					else if (value === root && ctx.importedNames.has(name)) witnessName(name);
+					else if (!(
 						value === root &&
-						(ctx.defaultMemoBindings.has(name) || isConversionGlobal(name, ctx))
-					)) {
+						// Witnessed by the free-name pass above.
+						(ctx.componentInfo.has(name) ||
+							ctx.defaultMemoBindings.has(name) ||
+							isConversionGlobal(name, ctx))
+					))
 						depsSafe = false;
-					}
 				};
-				// An imported callee's rendered props are unknown here, so each
-				// same-module component it is handed is witnessed.
-				const opaque = memoCallee !== calleeInfo;
-				if (opaque || autoMemoRendersProp(memoCallee, null)) {
-					for (const attribute of attrs) {
-						const key = jsxAttrRawName(attribute);
-						const value = attribute.value?.expression ?? attribute.value;
-						if (
-							key !== 'key' &&
-							(opaque
-								? value?.type === 'Identifier' &&
-									!ctx.currentComponentLocals.has(value.name) &&
-									ctx.componentInfo.has(value.name)
-								: autoMemoRendersProp(memoCallee, key))
-						)
-							witnessValue(value);
-					}
+				// An inline value is witnessed whatever the callee does with it: a
+				// callee that is an import may render it.
+				for (const attribute of attrs) {
+					const key = jsxAttrRawName(attribute);
+					const value = attribute.value?.expression ?? attribute.value;
+					if (
+						key !== 'key' &&
+						(autoMemoRendersProp(memoCallee, key) ||
+							INLINE_RENDER_VALUE_TYPES.has(unwrapTsExpr(value)?.type))
+					)
+						witnessValue(value);
 				}
-				if (stableHookful && (tagWitnesses.size > 0 || valueWitnesses.size > 0)) depsSafe = false;
+				if (stableHookful && (tagWitnesses.size > 0 || valueWitnesses.size > 0 || valueContext))
+					depsSafe = false;
 				if (depsSafe && renderBlockPropNodes.length > 0) {
 					// Body reads are deferred until insertion. Witness own data leaves
 					// without invoking hidden accessors; deeper paths keep ordinary entry

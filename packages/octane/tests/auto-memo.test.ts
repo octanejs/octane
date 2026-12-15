@@ -9997,40 +9997,109 @@ describe('components handed to a cached call as values', () => {
 	});
 
 	const SLOT_MODULE = `export ${SLOT}`;
+	// `leaf`: import Impure rather than declare it beside App.
+	const withImportedSlot =
+		(app: string, leaf = false) =>
+		() => {
+			// The bundler admits an imported call only for an export that published a proof.
+			const options = { mode: 'client', hmr: false, dev: false } as const;
+			const proven = new Set(
+				compile(SLOT_MODULE, 'value-component-slot.tsrx', options).compilerMemoExports,
+			);
+			const modules: Record<string, Record<string, any>> = {
+				'./slot': load(SLOT_MODULE, 'value-component-slot.tsrx'),
+			};
+			if (leaf) modules['./leaf'] = load(LEAF, 'value-component-leaf.tsrx');
+			const { App, setSuffix } = load(
+				`import { Slot } from './slot';\n${leaf ? "import { Impure } from './leaf';" : LEAF}\n${app}`,
+				'value-component-imported-slot.tsrx',
+				modules,
+				{
+					isCompilerMemoImport: (request: string, name: string) =>
+						request === './slot' && proven.has(name),
+				},
+			);
+			return { App, setSuffix: leaf ? modules['./leaf']!['setSuffix'] : setSuffix };
+		};
 	it.each([
 		[
 			'a same-module component',
-			`export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`,
+			withImportedSlot(
+				`export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`,
+			),
+		],
+		[
+			'a same-module component in a type assertion',
+			withImportedSlot(`export function App({ name }) @{
+				<div><Slot content={Impure as unknown} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a local alias of a same-module component',
+			withImportedSlot(`export function App({ name }) @{
+				const C = Impure;
+				<div><Slot content={C} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a local alias of a same-module wrapper of an imported component',
+			withImportedSlot(
+				`function Wrap() @{ <Impure /> }
+				 export function App({ name }) @{
+					const C = Wrap;
+					<div><Slot content={C} /><b>{name as string}</b></div>
+				 }`,
+				true,
+			),
+		],
+		[
+			'a function rendering a same-module component',
+			withImportedSlot(`export function App({ name }) @{
+				<div><Slot content={() => @{ <p><Impure /></p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a render value holding a same-module component',
+			withImportedSlot(`export function App({ name }) @{
+				<div><Slot content={@{ <p>{Impure}</p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a function rendering an imported component',
+			withImportedSlot(
+				`export function App({ name }) @{
+				<div><Slot content={() => @{ <p><Impure /></p> }} /><b>{name as string}</b></div>
+			 }`,
+				true,
+			),
+		],
+		[
+			'a render value holding an imported component',
+			withImportedSlot(
+				`export function App({ name }) @{
+				<div><Slot content={@{ <p>{Impure}</p> }} /><b>{name as string}</b></div>
+			 }`,
+				true,
+			),
 		],
 		[
 			'a same-module component, by a callee body,',
-			`function Body() @{ <aside><Slot content={Impure} /></aside> }
-			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`,
+			withImportedSlot(`function Body() @{ <aside><Slot content={Impure} /></aside> }
+			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
 		],
-	])('re-renders %s handed to an imported callee after its module state changes', (_label, app) => {
-		const options = { mode: 'client', hmr: false, dev: false } as const;
-		// The bundler admits an imported call only for an export that published a proof.
-		const proven = new Set(
-			compile(SLOT_MODULE, 'value-component-slot.tsrx', options).compilerMemoExports,
-		);
-		const slot = load(SLOT_MODULE, 'value-component-slot.tsrx');
-		const { App, setSuffix } = load(
-			`import { Slot } from './slot';\n${LEAF}\n${app}`,
-			'value-component-imported-slot.tsrx',
-			{ './slot': slot },
-			{
-				isCompilerMemoImport: (request: string, name: string) =>
-					request === './slot' && proven.has(name),
-			},
-		);
-		const root = mount(App, { name: 'Ada' });
-		try {
-			expect(root.find('#value-probe').textContent).toBe('ta');
-			setSuffix('b');
-			root.update(App, { name: 'Grace' });
-			expect(root.find('#value-probe').textContent).toBe('tb');
-		} finally {
-			root.unmount();
-		}
-	});
+	])(
+		're-renders %s handed to an imported callee after its module state changes',
+		(_label, loadApp) => {
+			const { App, setSuffix } = loadApp();
+			const root = mount(App, { name: 'Ada' });
+			try {
+				expect(root.find('#value-probe').textContent).toBe('ta');
+				setSuffix('b');
+				root.update(App, { name: 'Grace' });
+				expect(root.find('#value-probe').textContent).toBe('tb');
+			} finally {
+				root.unmount();
+			}
+		},
+	);
 });
