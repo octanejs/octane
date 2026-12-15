@@ -326,6 +326,106 @@ export function A(props: { n: number }) @{
 		expect(view.find('button').textContent).toBe('7');
 	});
 
+	it('reads the event before the call when the statement that awaits reads it', async () => {
+		// `await save(…, event.currentTarget.value)` reads the target before it
+		// suspends, so the moved handler must too: by the time the worker call
+		// resolves, the event's dispatch is over and `currentTarget` is null.
+		const text = moved(
+			`'use strong';
+import { useState } from 'octane';
+import { save } from './log.ts';
+export function A(props: { n: number }) @{
+	const [total, setTotal] = useState(0);
+	<input data-total={String(total)} onInput={async (event) => {
+		let sum = 0;
+		for (let i = 0; i < props.n * 1000; i++) sum += i % 7;
+		await save(sum, event.currentTarget.value);
+		setTotal(sum);
+	}} />
+}
+`,
+			'onInput',
+		);
+		const saved: unknown[][] = [];
+		const { page, calls } = loadPage<{ A: (props: { n: number }) => unknown }>(text, {
+			'./log.ts': { save: async (...args: unknown[]) => void saved.push(args) },
+		});
+		view = mount(page.A, { n: 1 });
+		const input = view.find('input') as HTMLInputElement;
+		input.value = 'typed';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await act(async () => calls[0].resolve(5));
+		expect(saved).toEqual([[5, 'typed']]);
+		expect(input.dataset.total).toBe('5');
+	});
+
+	it.each([
+		['an await inside what it awaits', 'await save(sum, await other(sum), event.target.value);'],
+		[
+			'a default its pattern reads once the await resolves',
+			'const { value = event.target.value } = await other(sum);\n\t\tawait save(sum, {}, value);',
+		],
+	])('reads the event where the handler did after %s', async (_, statements) => {
+		// The statement suspends at `other` before it reads `event.target.value`,
+		// so the handler reads the input as it is once `other` resolves.
+		const text = moved(
+			`'use strong';
+import { useState } from 'octane';
+import { other, save } from './log.ts';
+export function A(props: { n: number }) @{
+	const [total, setTotal] = useState(0);
+	<input data-total={String(total)} onInput={async (event) => {
+		let sum = 0;
+		for (let i = 0; i < props.n * 1000; i++) sum += i % 7;
+		${statements}
+		setTotal(sum);
+	}} />
+}
+`,
+			'onInput',
+		);
+		const saved: unknown[][] = [];
+		let release!: () => void;
+		const { page, calls } = loadPage<{ A: (props: { n: number }) => unknown }>(text, {
+			'./log.ts': {
+				other: () => new Promise<object>((resolve) => (release = () => resolve({}))),
+				save: async (...args: unknown[]) => void saved.push(args),
+			},
+		});
+		view = mount(page.A, { n: 1 });
+		const input = view.find('input') as HTMLInputElement;
+		input.value = 'typed';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await act(async () => calls[0].resolve(5));
+		input.value = 'typed more';
+		await act(async () => release());
+		expect(saved).toEqual([[5, {}, 'typed more']]);
+		expect(input.dataset.total).toBe('5');
+	});
+
+	it('keeps an event decision after an await that may run where it is', () => {
+		// When `save` is awaited, the original decides after the browser is done
+		// with the event; hoisting the decision would change what that press does.
+		const result = move(
+			`'use strong';
+import { useState } from 'octane';
+import { save } from './log.ts';
+export function A(props: { n: number }) @{
+	const [total, setTotal] = useState(0);
+	<form data-total={String(total)} onSubmit={async (event) => {
+		let sum = 0;
+		for (let i = 0; i < props.n * 1000; i++) sum += i % 7;
+		if (props.n > 5) await save(sum);
+		event.preventDefault();
+		setTotal(sum);
+	}} />
+}
+`,
+			'onSubmit',
+		);
+		expect(result?.edits).toBeUndefined();
+	});
+
 	it('does not refuse a read in code that already ran after an await of the handler', () => {
 		moved(
 			`'use strong';
