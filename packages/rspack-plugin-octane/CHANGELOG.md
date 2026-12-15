@@ -1,5 +1,69 @@
 # @octanejs/rspack-plugin
 
+## 0.6.0
+
+### Minor Changes
+
+- 716eee7: Add `module sharedWorker { … }` blocks to `.tsrx`. Their exports run in one
+  SharedWorker that every same-origin tab of the app shares, and the page calls
+  them as typed async functions, as it does a `module worker`'s, from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker`. Each tab's calls,
+  aborts, progress, callbacks and streams stay its own. A closed tab's calls
+  abort in the worker. A call that a stopped worker never answered rejects and
+  is never sent again, and the next call starts a new worker.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key
+  a worker of their own. A browser without `SharedWorker` runs the block as each
+  tab's own worker. On the server its calls reject. A shared block can't export
+  `pooled` functions. The Vite and Rspack plugins build every shared block into
+  `_octane/shared-worker-<hash>.js`, serve it at `_octane/shared-worker.js` on
+  the dev server, restart it on hot updates, and type cross-file imports in
+  `src/sharedWorkerImports.gen.d.ts`.
+
+  `octane/compiler/bundler` no longer exports `WORKER_HOST_SOURCE`, which only
+  the Vite plugin used.
+- 124a766: Serve `module sharedWorker` calls from the `octane/data` worker with the bundler option `sharedWorkerHost: 'dataWorker'`, which needs `dataWorker` or `dataClient`. A tab whose `sharedWorkerScope(key)` names its store's account then runs its calls and its store in one SharedWorker, on separate ports. The data worker serves only the blocks it was built with, so a tab of another build, such as a later deploy or a dev edit, runs its calls in its build's own `_octane/shared-worker-<hash>.js`, and no call runs twice or against another build's code.
+
+### Patch Changes
+
+- 2ebb4e1: Check the `octane/data` contracts of modules that only the data worker imports. Since the data worker is built in its own child compilation, an Rspack build skipped the per-module contract rules for a module reached only from a `dataWorker` module, and skipped the whole-program check when only the data worker imported `octane/data/manifest`. The Vite plugin reports both.
+- Updated dependencies [fd3fa62]
+- Updated dependencies [3caf92b]
+- Updated dependencies [3bd668f]
+- Updated dependencies [ed88723]
+- Updated dependencies [159e971]
+- Updated dependencies [aebeeca]
+- Updated dependencies [7180895]
+- Updated dependencies [ffc7908]
+- Updated dependencies [6bef6fc]
+- Updated dependencies [716eee7]
+- Updated dependencies [e7aa04c]
+- Updated dependencies [207894a]
+- Updated dependencies [5755def]
+- Updated dependencies [61ae6e5]
+- Updated dependencies [7137c25]
+- Updated dependencies [124a766]
+- Updated dependencies [98ae3a9]
+- Updated dependencies [417968d]
+- Updated dependencies [2ecc291]
+- Updated dependencies [4da7395]
+- Updated dependencies [efdfd67]
+- Updated dependencies [9f344bd]
+- Updated dependencies [6dbf684]
+- Updated dependencies [61b0546]
+- Updated dependencies [148ec52]
+- Updated dependencies [67a77ee]
+- Updated dependencies [1829f39]
+- Updated dependencies [270436b]
+- Updated dependencies [3e3d1c1]
+- Updated dependencies [66e6d2d]
+- Updated dependencies [d32a9ed]
+- Updated dependencies [74efb61]
+- Updated dependencies [cb0e025]
+- Updated dependencies [95b0ab3]
+- Updated dependencies [6b4cda6]
+- Updated dependencies [249ce44]
+  - octane@0.38.0
+
 ## 0.5.4
 
 ### Patch Changes

@@ -1,5 +1,131 @@
 # octane
 
+## 0.38.0
+
+### Minor Changes
+
+- ed88723: Add `cache(fn)` to share client requests across transition preloads, renders
+  and Suspense retries. `cacheSignal()` returns `null`. The server wrapper
+  passes calls through without caching them.
+
+  A synchronous `startTransition` in a submit handler now leaves
+  `useFormStatus().pending` unchanged when it schedules no update.
+  This also applies to forms that never call `cache()`.
+- 716eee7: Add `module sharedWorker { … }` blocks to `.tsrx`. Their exports run in one
+  SharedWorker that every same-origin tab of the app shares, and the page calls
+  them as typed async functions, as it does a `module worker`'s, from
+  `'sharedWorker'` or `./file.tsrx?octane-shared-worker`. Each tab's calls,
+  aborts, progress, callbacks and streams stay its own. A closed tab's calls
+  abort in the worker. A call that a stopped worker never answered rejects and
+  is never sent again, and the next call starts a new worker.
+  `sharedWorkerScope(key)` from `octane/worker` gives the tabs that set one key
+  a worker of their own. A browser without `SharedWorker` runs the block as each
+  tab's own worker. On the server its calls reject. A shared block can't export
+  `pooled` functions. The Vite and Rspack plugins build every shared block into
+  `_octane/shared-worker-<hash>.js`, serve it at `_octane/shared-worker.js` on
+  the dev server, restart it on hot updates, and type cross-file imports in
+  `src/sharedWorkerImports.gen.d.ts`.
+
+  `octane/compiler/bundler` no longer exports `WORKER_HOST_SOURCE`, which only
+  the Vite plugin used.
+- 124a766: Serve `module sharedWorker` calls from the `octane/data` worker with the bundler option `sharedWorkerHost: 'dataWorker'`, which needs `dataWorker` or `dataClient`. A tab whose `sharedWorkerScope(key)` names its store's account then runs its calls and its store in one SharedWorker, on separate ports. The data worker serves only the blocks it was built with, so a tab of another build, such as a later deploy or a dev edit, runs its calls in its build's own `_octane/shared-worker-<hash>.js`, and no call runs twice or against another build's code.
+- 98ae3a9: Add `createSignalMap` to Signals for per-key writable signals and synchronous snapshots of defined entries. Membership follows writes, rollback, undo and redo. Empty entries are released after their last connected reader leaves, while existing handles continue to address the same key.
+- 6dbf684: Add `storeBinding(store)` to `octane/signals/renderer`. It gives a host that renders outside Octane, such as a React tree using `useSyncExternalStore`, a stable `subscribe` and a `getSnapshot` of the store's committed value. Writes still go through `store.update`.
+- 95b0ab3: Type the bodies of `module worker` and `module sharedWorker` blocks against their
+  worker's global scope in editors and `octane-tsc`, while the page's code in the
+  same file keeps the DOM. `self` is a `DedicatedWorkerGlobalScope` or a
+  `SharedWorkerGlobalScope`, so a shared block's `self.name` and `self.onconnect`
+  typecheck and its `self.postMessage` does not, and a page global the worker lacks,
+  such as `document` or `window`, is a type error. `octane/worker` exports the
+  `WorkerGlobalScope`, `DedicatedWorkerGlobalScope` and `SharedWorkerGlobalScope`
+  types.
+
+### Patch Changes
+
+- fd3fa62: Withhold a suspended hidden `<Activity>` subtree's insertion effects when that subtree holds the app's first effect hook. A sliced transition that suspended there used to run them before the content resolved.
+- 3caf92b: Re-render a component handed to a cached call as a value after its module state changes.
+
+  A production auto-memo region compared a prop by identity, so a component
+  passed as a value (`<Slot content={Icon} />`), rendered bare by a callee body
+  (`{Icon}`), or rendered by a list row kept its first output after the module
+  state it reads changed. Each prop a callee renders, directly or through a
+  same-module callee it forwards the prop to, is now witnessed through the proof
+  of the component it holds, as an imported tag already is. A component without a
+  proof misses the cache, an object still compares by identity as `React.memo`
+  compares it, and a list row that renders such a value is no longer skipped on
+  item identity alone.
+- 3bd668f: Skip re-rendering a component whose children have not changed. A pure wrapper such as `<SidePanel><Leaf title="side" /></SidePanel>` used to re-run on every parent render, because its children reached it as a fresh function. Production builds now cache that call the way they cache a call without children, so `SidePanel` and `Leaf` re-render only when a value the call or its children read changes.
+
+  The children must be provably pure: every component they name must already qualify for the same cache. Otherwise the call re-renders as before.
+- 159e971: Keep `useDeferredValue` content in step with overlapping requests. Selecting a new value while the previous value's deferred render was still suspended could commit the new deferred value around the held `@try` boundary, which then kept showing the oldest content even after every request resolved.
+- aebeeca: Avoid re-rendering a component when its only update is a synchronous derived signal that still has the same value. This also respects a custom `equals` comparison and keeps other queued updates intact.
+- 7180895: Render a transition's state update again when hydration recovery of a sibling rolls its render back, instead of leaving the old value on screen until unrelated input.
+- ffc7908: Remove a keyed `@for` row's DOM when the row is removed after its only child, a component, finished mounting in a later slice of a time-sliced render. The row used to keep a detached placeholder as its boundary, so removing it left the child's element in the list, and each later insert added another copy.
+- 6bef6fc: Fix main-thread timings in profile builds and for element children.
+
+  A production-mode profile build, such as `vite build --mode profile`, now
+  records the handler, effect and render times that `profiler.timings()` returns.
+  It never warns, and a hookless child keeps its own row. A long-task warning or
+  timing row for element children now names them as the children of the
+  component they render in, at the element that passes them, instead of a
+  compiler-generated `__children` function, and each such element stays its own
+  call site. A `console.warn` that throws no longer leaves Octane acting as if a
+  render were still running; its error is rethrown afterwards. The DevTools
+  Profiler tab now shows handler and effect timings when no component rendered.
+- e7aa04c: Tighten the "Move to module worker" action's inputs. A requested export name that
+  is not an identifier, is a reserved word, or is the name the move itself imports
+  (`useRef`, `use`, `WorkerCallContext`) is refused with a message. A CRLF file
+  keeps CRLF line endings, including in the lines the move adds. A position that
+  two handlers on one element share now moves the one that has work to move, and
+  the refusal that remains says how to pick one.
+- 207894a: Speed up spread-bearing host commits and updates by using native object spread in `snapshotSpread`, fusing unchanged-host detection and raw-HTML/style scans into single passes without per-key `propertyIsEnumerable` or `lookupGetter` overhead on compiled snapshots, adding fast paths for validated `data-*` strings and string-to-string spread classes, and skipping `always` child-hole checks when `dangerouslySetInnerHTML` has never been active.
+- 5755def: Improve production bundle tree-shaking and OXC constant-folding across the client runtime and compiler output so unused signal-owner, binding-handoff, context-epoch, layout-phase, test-clock, transition-batch, visibility-overlay, and hydration-suspense code drops cleanly from bundles that do not use those capabilities.
+- 61ae6e5: Fix hydration of a `(value) => @{ … }` render function that can `return`, such as `if (!value) return null`, when a component calls it directly. The server now returns the same value the client's call returns, so hydration adopts the server's nodes instead of silently rebuilding them, and the output renders where the component places it, inside any provider around that spot.
+- 7137c25: Fix a crash when a component calls a `(value) => @{ … }` render function that was declared in setup and can `return`, such as `if (!value) return null`. The call now returns its output, as the same function written inline as the prop already did. A `{() => @{ … }}` child that returns a non-null value now switches cleanly between that value and its template.
+- 417968d: Skip the prop diff for a spread-bearing host whose resolved props match its
+  committed props.
+
+  A host with a JSX spread re-resolves its props whenever it renders, for example
+  when a keyed row receives a fresh row object. When every resolved key and value
+  is identical to the last commit, the commit now returns the committed props
+  instead of walking them again. The comparison reads the spread's current
+  values, so an in-place mutation of the spread object is still applied.
+- 2ecc291: Server rendering nests about twice as deep before the call stack runs out. A fresh Node process with the default stack used to overflow at about 1,000 nested components that return their child, and at about 500 that render it from an `@if` arm, an `@for` row or `createElement`. Each nesting level now keeps fewer and smaller stack frames, so those trees reach past 2,000, 1,000, 850 and 1,000 levels respectively.
+
+  A render that still overflows now fails with a `RangeError` that names the nesting depth it reached and keeps the engine's error as its `cause`. Previously it failed with a bare "Maximum call stack size exceeded". React resumes such a subtree in a fresh task and Octane does not, as `docs/differences-from-react.md` now documents.
+- 4da7395: Keep the full binding-marker parser out of server bundles.
+
+  Streaming SSR checks whether a page renders a whole document by skipping the
+  markers before its `<html>`. That check needs only the arm a `@try` marker
+  records, but it parsed every binding marker in full, which kept the item-key
+  decoder in every server bundle. It now reads the `@try` arm alone, with the same
+  result for every marker. A fully bundled Cloudflare Worker that streams a page
+  shrinks by 396 gzip bytes, and the `server-render` reachability scenario by 455.
+- efdfd67: Skip the hold lookups when only one Suspense boundary holds a transition.
+
+  When a held boundary's retry is staged, Octane groups it with the other held
+  boundaries that share its transition before revealing. A boundary that is the
+  only one held is its own group, so Octane now returns it without reading any
+  hold. With several held boundaries, each member's hold is read once. In the
+  `transition-hooks` benchmark the 64 suspended hold-and-release cycles make 192
+  fewer `Map.get` calls (1,985 to 1,793).
+- 9f344bd: Fix hydration of a return-JSX function whose output is static markup, such as `function Bold() { return <b>hello</b>; }`, when a component calls it directly instead of rendering it as `<Bold />`. The server now returns that markup as the same value the client's call returns, so hydration adopts the server's nodes instead of silently rebuilding them.
+- 61b0546: Keep late store reads consistent with visible state while transitions suspend. Queued action results and their store writes now appear together, and synchronous replacements retry held readers before returning.
+- 148ec52: Show a newer `createStore` write once its own data is ready, even while the write it replaced is still suspended. A mounted `use(use(store))` reader used to stay on the old value until the superseded promise settled, and indefinitely if it never did. Writes made together in one transition still reveal together.
+- 67a77ee: Keep a Strong ref array or literal prop stable inside a nested `() => @{ … }` template, a `@{ … }` child block, or a render function. These templates rebuilt the array on every render, so a callback ref was cleaned up and attached again on each update even when its members were unchanged.
+- 1829f39: Keep `isPending` raised while a transition's `root.render` is held in one root after a later `root.render` or an unmount supersedes the transition's request to another root.
+- 270436b: Give a hook called inside a `.tsrx` template expression its own hook slot on the client, for example `<div ref={useCallback((el) => observe(el))} />`. A hook in an attribute, a text hole, a component prop or `key`, an `@if`, `@for`, `@switch` or `<Activity mode>` head, or a JSX ternary's test used to compile without a slot and threw "was called without a hook slot" on the first render. The server already slotted these sites.
+- 3e3d1c1: A `(value) => @{ … }` function passed as a component prop can now be called by that component. `<List row={(x) => @{ <li>{x}</li> }} />` used to throw `Cannot read properties of undefined (reading 'slots')` as soon as `List` called `props.row(x)`. The call now returns the function's JSX, like `(x) => <li>{x}</li>`, on the client, on the server and through hydration. A component that renders the prop instead of calling it keeps the compiled template, including Strong mode's cached literals such as `ref={[a, b]}`. A component that returns JSX and passes a nested `function body() @{ … }` as a prop no longer throws `body is not defined`.
+- 66e6d2d: Keep `useTransition`'s `isPending` raised until a `root.render` made inside the transition commits, including while its render is held suspended. A later `root.render` supersedes the held request: a transition request keeps the earlier transition pending until it commits, and an urgent one ends it.
+- d32a9ed: Fix two cases where an interrupted time-sliced transition misbehaved.
+
+  - A universal root inside a DOM boundary, such as `@octanejs/three`'s `Canvas`, no longer renders its scene over and over while a DOM sibling in the same transition is suspended. The scene's transition now waits with that DOM transition and renders once the sibling's promise settles.
+  - A catch-only `@try` that catches an error thrown during a time-sliced transition now also drops the work that render had deferred inside it. Before, that work ran later outside the `@try`. An error it threw, such as one from a later slice of a `Canvas` scene, went to the root's uncaught-error handler and unmounted the app instead of showing the `@catch`.
+- 74efb61: Make a universal `root.render` or `renderAsync` inside `startTransition` part of that transition. It used to render urgently: `useTransition`'s `isPending` fell before the request committed, and a `universalTry` boundary that already showed content switched to its fallback. Now `isPending` stays raised until the request commits, the boundary keeps its content, and `root.render` returns the suspended attempt while the new tree waits for data. Urgent work on the root while the request is held renders against the previous input.
+- cb0e025: Write the `octane/data` worker's source map for the code in its one file. Under `build.sourcemap: true` or `'hidden'`, a Vite build could write `_octane/data-worker.js.map` for the worker's code before it was bundled into one file, so its errors pointed at the wrong source, or write no map at all though the worker named one. The worker also follows an output's own `sourcemap` option when it overrides `build.sourcemap`.
+- 6b4cda6: The "Move to module worker" action now reads the event before the worker call when the handler's first `await` statement reads it, as in `await save(sum, event.currentTarget.value)`. That read used to stay after the call, where `currentTarget` is null, so a Strong module no longer compiled after the move. A statement that suspends before it reads the event, such as one with an `await` inside what it awaits, keeps the read where it was.
+- 249ce44: The "Move to module worker" action no longer changes what a handler reads or which `try` sees it fail. It refuses a move where code that waits for the worker's result reads a ref's `current`, a module `let` that something assigns, or the scroll position or viewport size, since those would be read after the call resolves instead of when the event happened. A bare `return` among the statements that run before the call is awaited now awaits the call first, so a `try` around the handler's code still catches a worker failure; any other way out (a `throw`, a `break`, a return with a value) keeps the code where it was and the move is refused with a message. The profiling docs now say that a moved `useMemo` or render region suspends on every change of its inputs.
+
 ## 0.37.0
 
 ### Minor Changes
