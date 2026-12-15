@@ -219,6 +219,12 @@ export interface HookUpdate {
 // committed readers hear of it once that commit ends.
 // ─────────────────────────────────────────────────────────────────────────────
 
+function coversStoreReader(blocks: Block[], block: Block): boolean {
+	const reader = owningBlock(block);
+	for (const owner of blocks) if (owner === reader || blockIsAncestorOf(owner, reader)) return true;
+	return false;
+}
+
 /**
  * Whether the current read sees `batch`'s pending signals (PendingHost.visible):
  * a render folds them exactly when it folds the batch's hook updates.
@@ -239,9 +245,8 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 	// Match the suspended reader, not just its root: two sibling
 	// boundaries can reveal different pairs independently.
 	if (STORE_USED && root.storePeers) {
-		const reader = owningBlock(block);
 		for (const peer of root.storePeers.keys()) {
-			if (peer.blocks.some((owner) => owner === reader || blockIsAncestorOf(owner, reader))) {
+			if (coversStoreReader(peer.blocks, block)) {
 				root = rootTransitionBatch(peer);
 				break;
 			}
@@ -257,13 +262,18 @@ function pendingSignalVisible(batch: object): boolean | 'action' | undefined {
 				((root.storeWrite === 'explicit' && !root.workComplete) ||
 					(root.storeWrite === 'implicit' &&
 						TRANSITION_CUE_EPOCH === QUEUE_REINDEX_EPOCH &&
-						TRANSITION_CUES.includes(block)))));
+						coversStoreReader(TRANSITION_CUES, block)))));
 	if (
 		!queued &&
 		(root === write || transitionBatchReady(write)) &&
 		foldTransitionUpdate(root, transition, ROOT_RENDER_TRANSACTION)
-	)
+	) {
+		// Once a reader presents this write, its value is the new base even
+		// when other possible companions remain suspended.
+		if (STORE_USED && write.storePeers?.size && ROOT_RENDER_TRANSACTION !== null)
+			ROOT_RENDER_TRANSACTION.ops.push(commitUnreadStore, write);
 		return true;
+	}
 	// A reader that arrived after the write missed the original subscription
 	// walk. Enlist it only if this render commits, so it switches with its siblings.
 	if (!transition && ROOT_RENDER_TRANSACTION !== null) {
@@ -323,6 +333,13 @@ function deferUnreadStores(peer: TransitionActionBatch): void {
 				settleTransitionSignals(batch);
 			}
 		});
+}
+
+function commitUnreadStore(write: TransitionActionBatch): void {
+	// A prior commit op can have transferred its slots to a held batch.
+	if (write.merged || !write.storePeers?.size) return;
+	forgetStorePeers(write);
+	settleTransitionSignals(write);
 }
 
 // An adopted write is no longer a candidate for other roots. An
@@ -799,7 +816,6 @@ function entangleTransitionBatches(into: TransitionActionBatch, from: Transition
 	if (STORE_USED) {
 		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
 		forgetStorePeers(from);
-		if (from.blocks.length) forgetStorePeers(into);
 	}
 	from.merged = into;
 	(into.members ??= []).push(from);
@@ -813,6 +829,8 @@ function entangleTransitionBatches(into: TransitionActionBatch, from: Transition
 		if (into.signals === null) queuePendingSignalPromotion(signals);
 		else (into.signals ??= []).push(...signals);
 	}
+	// Settle only after transferring the signals and counting pending work.
+	if (STORE_USED && from.blocks.length && into.storePeers?.size) commitUnreadStore(into);
 }
 
 /**

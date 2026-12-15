@@ -126,6 +126,32 @@ it.each(['summary first', 'detail first', 'late shared first', 'late detail firs
 	},
 );
 
+it('stops a synchronous replacement when the root suspends again', async () => {
+	const first = deferred<void>();
+	const second = deferred<void>();
+	onTestFinished(() => first.resolve());
+	onTestFinished(() => second.resolve());
+	const store = createStore(0);
+	let attempts = 0;
+	function App() @{
+		const n = use(store);
+		if (n === 1) use(first.promise);
+		// Bound the repro: a live hold iterator can revisit a reinserted root.
+		if (n === 2 && ++attempts < 5) use(second.promise);
+		<p>{String(n)}</p>
+	}
+	const view = mount(App);
+	onTestFinished(view.unmount);
+	await act(() => store.update(1));
+	flushSync(() => store.update(2));
+	expect(view.container.textContent).toBe('0');
+	expect(attempts).toBeGreaterThan(0);
+	await act(() => second.resolve());
+	expect(view.container.textContent).toBe('2');
+	await act(() => first.resolve());
+	expect(view.container.textContent).toBe('2');
+});
+
 // Per ReactUseStoreConsistency-test.js:1558.
 it('reveals the last committed pair after two rounds of overlapping writes', async () => {
 	const { summary, detail, gate, commits, reveal, view } = mountPair((n) => n === 1 || n >= 3);
@@ -234,7 +260,17 @@ it('lets independent readers commit and releases the unseen write on unmount', a
 	}
 	await act(() => peer.root.render(Late));
 	expect(peer.container.textContent).toBe('1');
-	await act(() => late.update(2));
+	const action = deferred<void>();
+	onTestFinished(() => action.resolve());
+	await act(async () => {
+		startTransition(() => {
+			late.update(2);
+			return action.promise;
+		});
+	});
+	flushSync(() => peer.root.render(Late));
+	expect(peer.container.textContent).toBe('1');
+	await act(() => action.resolve());
 	expect(peer.container.textContent).toBe('2');
 	await act(() => view.unmount());
 	function Detail() @{

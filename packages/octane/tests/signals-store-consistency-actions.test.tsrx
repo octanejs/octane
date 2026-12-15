@@ -470,35 +470,54 @@ it('publishes urgent state with its store when flushSync also drains a transitio
 });
 
 // Per ReactUseStoreConsistency-test.js:1207.
-it('applies an optimistic increment to the committed value on the first read', async () => {
-	const count = createStore(0);
-	const commits: string[] = [];
-	const ready = deferred<void>();
-	function App() @{
-		const [show, setShow] = useState(false);
-		const base = show ? use(count) : 0;
-		const [value, add] = useOptimistic(base);
-		function click() {
-			setShow(true);
-			startTransition(() => add((n) => n + 1));
-			count.update(1);
+it.each(['owner', 'child'])(
+	'applies an optimistic increment to the committed value on the first read in the %s',
+	async (reader) => {
+		const count = createStore(0);
+		const commits: string[] = [];
+		const ready = deferred<void>();
+		onTestFinished(() => ready.resolve());
+		function Child({ increment }: { increment: number }) @{
+			const base = use(count);
+			const value = base + increment;
+			if (base === 1 && value === 1) use(ready.promise);
+			useLayoutEffect(() => {
+				commits.push(base + '/' + value);
+			}, [base, value]);
+			<span>{String(value)}</span>
 		}
-		if (base === 1 && value === 1) use(ready.promise);
-		useLayoutEffect(() => {
-			if (show) commits.push(base + '/' + value);
-		}, [show, base, value]);
-		<button onClick={click}>{String(value)}</button>
-	}
-	const view = render(App);
-	(view.find('button') as HTMLButtonElement).click();
-	await Promise.resolve();
-	expect(view.container.textContent).toBe('1');
-	await act(async () => {});
-	expect(view.container.textContent).toBe('1');
-	await act(() => ready.resolve());
-	expect(view.container.textContent).toBe('1');
-	expect(commits).toEqual(['0/1', '1/1']);
-});
+		function App() @{
+			const [show, setShow] = useState(false);
+			const base = show && reader === 'owner' ? use(count) : 0;
+			const [value, add] = useOptimistic(base);
+			function click() {
+				setShow(true);
+				startTransition(() => add((n) => n + 1));
+				count.update(1);
+			}
+			if (base === 1 && value === 1) use(ready.promise);
+			useLayoutEffect(() => {
+				if (show && reader === 'owner') commits.push(base + '/' + value);
+			}, [show, base, value]);
+			<button onClick={click}>
+				@if (show && reader === 'child') {
+					<Child increment={value} />
+				} @else {
+					<>{String(value)}</>
+				}
+			</button>
+		}
+		const view = render(App);
+		(view.find('button') as HTMLButtonElement).click();
+		await Promise.resolve();
+		expect(view.container.textContent).toBe('1');
+		await act(async () => {});
+		expect(view.container.textContent).toBe('1');
+		await act(() => ready.resolve());
+		expect(view.container.textContent).toBe('1');
+		expect(commits).toEqual(['0/1', '1/1']);
+	},
+);
 
 it.each([false, true])(
 	'keeps an action pending while its result suspends (store: %s)',

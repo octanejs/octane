@@ -1157,6 +1157,7 @@ export function retryTransitionHolder(holder: TrySlot | RootRenderOwner): boolea
  */
 export function wakeHeldTransitions(source: Block | TransitionActionBatch): void {
 	if (!TRANSITION_HOLDERS) return;
+	let retries: (TrySlot | RootRenderOwner)[] | undefined;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
 		if ('idState' in source) {
 			const owner =
@@ -1169,12 +1170,14 @@ export function wakeHeldTransitions(source: Block | TransitionActionBatch): void
 			// holder may predate a later write linking two suspended batches.
 			if (!hold.suspends || !holdsBatch(hold, source)) continue;
 			if (syncFlush) {
-				retryTransitionHolder(holder as TrySlot | RootRenderOwner);
+				(retries ??= []).push(holder as TrySlot | RootRenderOwner);
 				continue;
 			}
 		}
 		(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 	}
+	// A retry can suspend again and reinsert its holder into the live map.
+	if (retries) for (const holder of retries) retryTransitionHolder(holder);
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 
