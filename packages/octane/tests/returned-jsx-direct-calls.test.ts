@@ -630,41 +630,107 @@ const returningRenders: {
 	},
 ];
 
-describe('a returning `@{}` function called directly by a host', () => {
-	returningRenders.forEach((testCase, index) => {
-		it(`hydrates ${testCase.name} in place`, () => {
-			const id = `/packages/octane/tests/_fixtures/returning-render-${index}.tsrx`;
-			const source = RETURNING_RENDER_HOSTS + testCase.app;
-			const server = loadCompiledFixtureSource<any>(source, { id, mode: 'server', compileOptions });
-			const client = loadCompiledFixtureSource<any>(source, { id, mode: 'client', compileOptions });
-			const container = serveDocument(
-				ServerRuntime.renderToString(server.App, { value: 'x' }).html,
-			);
-			const existing = Array.from(container.querySelectorAll(testCase.selector));
-			expect(existing.map((node) => node.textContent)).toEqual(testCase.text);
+// A return-JSX function's call returns its output as a value too, even when
+// that output is static markup the body call renders the same anywhere.
+const staticReturnRenders: typeof returningRenders = [
+	{
+		name: 'a static host root',
+		app: `function Bold(v) { if (!v) return null; return <b>hello</b>; }
+export function App(props) @{
+	<main><Host value={props.value} render={Bold} /></main>
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static host root whose host is the root output',
+		app: `function Bold(v) { return <b>hello</b>; }
+export function App(props) @{
+	<Host value={props.value} render={Bold} />
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static host root called in its own module',
+		app: `function Bold(v) { return <b>hello</b>; }
+export function App(props) @{
+	<main>{Bold(props.value)}</main>
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static fragment root',
+		app: `function Pair(v) { return <><b>a</b><i>b</i></>; }
+export function App(props) @{
+	<main><Host value={props.value} render={Pair} /></main>
+}`,
+		selector: 'b, i',
+		text: ['a', 'b'],
+	},
+	{
+		name: 'a static host root mapped over a list',
+		app: `function Row(v) { return <li>row</li>; }
+export function App() @{
+	<main><ListHost render={Row} /></main>
+}`,
+		selector: 'li',
+		text: ['row', 'row'],
+	},
+];
 
-			const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-			const recoverable: unknown[] = [];
-			const root = hydrateRoot(
-				container,
-				client.App,
-				{ value: 'x' },
-				{ onRecoverableError: (error) => recoverable.push(error) },
-			);
-			flushSync(() => {});
-			const hydrated = Array.from(container.querySelectorAll(testCase.selector));
-			expect(hydrated).toHaveLength(existing.length);
-			hydrated.forEach((node, at) => expect(node).toBe(existing[at]));
-			expect(recoverable).toEqual([]);
-			expect(errors).not.toHaveBeenCalled();
+for (const [title, cases] of [
+	['a returning `@{}` function called directly by a host', returningRenders],
+	['a return-JSX function with static output called directly by a host', staticReturnRenders],
+] as const) {
+	describe(title, () => {
+		cases.forEach((testCase, index) => {
+			it(`hydrates ${testCase.name} in place`, () => {
+				const id = `/packages/octane/tests/_fixtures/returning-render-${index}.tsrx`;
+				const source = RETURNING_RENDER_HOSTS + testCase.app;
+				const server = loadCompiledFixtureSource<any>(source, {
+					id,
+					mode: 'server',
+					compileOptions,
+				});
+				const client = loadCompiledFixtureSource<any>(source, {
+					id,
+					mode: 'client',
+					compileOptions,
+				});
+				const container = serveDocument(
+					ServerRuntime.renderToString(server.App, { value: 'x' }).html,
+				);
+				const existing = Array.from(container.querySelectorAll(testCase.selector));
+				expect(existing.map((node) => node.textContent)).toEqual(testCase.text);
 
-			if (testCase.updated !== undefined) {
-				flushSync(() => root.render(client.App, { value: 'y' }));
-				expect(container.querySelector(testCase.selector)).toBe(existing[0]);
-				expect(existing.map((node) => node.textContent)).toEqual(testCase.updated);
-			}
-			root.unmount();
-			container.remove();
+				const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const recoverable: unknown[] = [];
+				const root = hydrateRoot(
+					container,
+					client.App,
+					{ value: 'x' },
+					{ onRecoverableError: (error) => recoverable.push(error) },
+				);
+				flushSync(() => {});
+				const hydrated = Array.from(container.querySelectorAll(testCase.selector));
+				expect(hydrated).toHaveLength(existing.length);
+				hydrated.forEach((node, at) => expect(node).toBe(existing[at]));
+				expect(recoverable).toEqual([]);
+				expect(errors).not.toHaveBeenCalled();
+
+				if (testCase.updated !== undefined) {
+					flushSync(() => root.render(client.App, { value: 'y' }));
+					expect(container.querySelector(testCase.selector)).toBe(existing[0]);
+					expect(existing.map((node) => node.textContent)).toEqual(testCase.updated);
+				}
+				root.unmount();
+				container.remove();
+			});
 		});
 	});
-});
+}
