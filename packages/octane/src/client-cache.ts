@@ -68,25 +68,11 @@ function transitionCache(batch: TransitionActionBatch): Cache {
 	return storage;
 }
 
-function takeSchedule(owner: RootRenderOwner): Cache | undefined {
-	const storage = scheduled.get(owner);
-	if (storage) {
-		scheduled.delete(owner);
-		if (storage === preload) preload = undefined;
-	}
-	return storage;
-}
-
 function renderCache(transaction: RootRenderTransaction): Cache {
 	let storage = renders.get(transaction);
 	if (!storage) {
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH ?? transaction.batches?.[0];
-		storage =
-			takeSchedule(transaction.owner) ??
-			(batch
-				? transitionCache(batch)
-				: (pending.get(transaction.owner) ?? preload ?? new WeakMap()));
-		if (storage === preload) preload = undefined;
+		storage = batch ? transitionCache(batch) : (pending.get(transaction.owner) ?? new WeakMap());
 		renders.set(transaction, storage);
 	}
 	return storage;
@@ -114,12 +100,13 @@ const driver = {
 		const storage = batch ? transitionCache(batch) : preload;
 		if (storage) scheduled.set(owner, storage);
 	},
-	finish(transaction: RootRenderTransaction) {
-		// A render that read nothing can still be followed by another pass in
-		// the same transaction. Claim its preload before other roots commit
-		// and schedule independent work, even for a nested component.
-		const storage = takeSchedule(transaction.owner);
-		if (storage && !renders.has(transaction)) renders.set(transaction, storage);
+	// Only the scheduled render can claim a preload. A detached Suspense
+	// retry on the same root may open and close its own transaction first.
+	claim(transaction: RootRenderTransaction) {
+		const storage = scheduled.get(transaction.owner) ?? preload;
+		if (!storage) return;
+		scheduled.delete(transaction.owner);
+		if (!renders.has(transaction)) renders.set(transaction, storage);
 	},
 	suspend(transaction: RootRenderTransaction) {
 		pending.set(transaction.owner, renderCache(transaction));
@@ -131,11 +118,15 @@ const driver = {
 			else pending.delete(transaction);
 		}
 	},
-	release(owner: RootRenderOwner, committed = false) {
+	release(owner: RootRenderOwner, commit?: RootRenderTransaction) {
 		// The empty commit of a queued first mount precedes the actual render.
-		if (committed && owner.current?.pending && !owner.current.mounted) return;
+		if (commit && owner.current?.pending && !owner.current.mounted) return;
 		pending.delete(owner);
-		if (!committed) takeSchedule(owner);
+		// Urgent readers can share the preload through the whole flush. A
+		// follow-up scheduled from another root's cleanup owns a separate entry.
+		const transaction = commit ?? owner.transaction;
+		if (preload && transaction && renders.get(transaction) === preload) preload = undefined;
+		if (!commit) scheduled.delete(owner);
 	},
 	hold(boundary: object) {
 		if (ROOT_RENDER_TRANSACTION && !held.has(boundary))
@@ -194,6 +185,11 @@ function read(fn: Fn, args: unknown[]): unknown {
 	}
 	if (!entry) {
 		entry = fromHolder;
+		// A detached retry can borrow a queued entry without consuming the update.
+		if (!entry && transaction) {
+			const queued = scheduled.get(transaction.owner);
+			if (queued) entry = find(queued, fn, args);
+		}
 		if (!entry) {
 			for (const storage of pending.values()) {
 				entry = find(storage, fn, args);

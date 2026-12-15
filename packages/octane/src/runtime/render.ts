@@ -487,8 +487,6 @@ export function beginHydratingRootRender(owner: RootRenderOwner): RootRenderFram
 export function endRootRender(frame: RootRenderFrame | null): void {
 	if (frame === null) return;
 	frame.transaction.rendering--;
-	if (CLIENT_CACHE_DRIVER && frame.transaction.owner.current?.mounted)
-		CLIENT_CACHE_DRIVER.finish(frame.transaction);
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileRootExit();
 	ROOT_RENDER_TRANSACTION = frame.previous;

@@ -1643,7 +1643,7 @@ export function commitRootRenders(): void {
 						!TRANSITION_ROOT_DRIVER.paused ||
 						!TRANSITION_ROOT_DRIVER.isPaused(owner))
 				) {
-					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(owner, true);
+					if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.release(owner, transaction);
 					owner.retryKey = null;
 					if (ROOT_SUSPENSE) owner.nativeRetry?.clear();
 					// Claimed owners belong to accepted scopes. Unvisited branches from
@@ -2893,6 +2893,7 @@ function drainQueue(): { err: any } | null {
 			// Entering the frame can land a held ViewTransition commit (beginRootRender),
 			// and that commit or its layout cascade can delete this block.
 			if (block.disposed) continue;
+			if (CLIENT_CACHE_DRIVER && rootFrame) CLIENT_CACHE_DRIVER.claim(rootFrame.transaction);
 			// A first render scheduled by startTransition, or a retry of a mount
 			// that suspended, runs after makeRoot's construction window. Its hooks
 			// and partial DOM still belong to this uncommitted attempt, and must
@@ -6440,6 +6441,7 @@ export function makeRoot(
 			mountedRoot.pendingMode = mode ?? null;
 			mountedRoot.pendingDeferred = deferred;
 			try {
+				if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.claim(renderOwner.transaction!);
 				renderBlock(mountedRoot);
 				// Mount-time self-updates are part of this first commit. Replay before
 				// queued effects can publish the discarded initial state.

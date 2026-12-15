@@ -247,6 +247,72 @@ it.each([false, true])(
 	},
 );
 
+it.each([false, true])(
+	'shares an urgent preload with outside reads and other roots until commit (read: %s)',
+	async (consume) => {
+		const read = versioned();
+		const owner = createView();
+		const first = createView();
+		const other = createView();
+		const seen: string[] = [];
+		const run = () => {
+			seen.push(read('X'));
+			first.render(Value, { read: consume ? read : () => 'blank' });
+			seen.push(read('X'));
+			other.render(Value, { read });
+		};
+		await act(() => owner.render(MountPair, { run }));
+		expect(seen).toEqual(['X1', 'X1']);
+		expect(other.text()).toBe('X1');
+		flushSync(() => other.render(Value, { read }));
+		expect(other.text()).toBe('X2');
+	},
+);
+
+it('shares an urgent preload made after scheduling the render in the same event', () => {
+	const read = versioned();
+	const view = createView();
+	flushSync(() => view.render(Value, { read: () => 'ready' }));
+	flushSync(() => {
+		view.render(Value, { read });
+		expect(read('X')).toBe('X1');
+	});
+	expect(view.text()).toBe('X1');
+	flushSync(() => view.render(Value, { read }));
+	expect(view.text()).toBe('X2');
+});
+
+function RetryOrRead({ read, gate }: { read: Read; gate?: Promise<void> }) @{
+	@if (!gate) {
+		<Value read={read} />
+	} @else {
+		<Suspense fallback={<i>Loading</i>}>
+			<Value read={read} before={gate} />
+		</Suspense>
+	}
+}
+
+it.each([false, true])(
+	'keeps a queued root preload through an earlier Suspense retry (resolve first: %s)',
+	async (first) => {
+		const compute = vi.fn((id: string) => id + '1');
+		const read = cache(compute);
+		const view = createView();
+		const gate = deferred<void>();
+		await act(() => view.render(RetryOrRead, { gate: gate.promise, read }));
+		expect(view.text()).toBe('Loading');
+		await act(async () => {
+			if (first) gate.resolve();
+			expect(read('X')).toBe('X1');
+			view.render(RetryOrRead, { read });
+			if (!first) gate.resolve();
+			await Promise.resolve();
+		});
+		expect(view.text()).toBe('X1');
+		expect(compute).toHaveBeenCalledTimes(1);
+	},
+);
+
 function Cleanup({ onRemove }: { onRemove: () => void }) @{
 	useLayoutEffect(() => onRemove, []);
 	<span />
