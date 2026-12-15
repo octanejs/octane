@@ -87,7 +87,7 @@ const LYNX_BACKGROUND_VALIDATION = {
 		'react-dom',
 	],
 	// Lynx has neither a web Worker nor a server RPC transport.
-	forbiddenModuleBlocks: ['server', 'worker'],
+	forbiddenModuleBlocks: ['server', 'worker', 'sharedWorker'],
 	hostProps: {
 		'*': LYNX_STANDARD_PROPS,
 		page: [],

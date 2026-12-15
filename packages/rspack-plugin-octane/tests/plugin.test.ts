@@ -17,6 +17,9 @@ vi.mock('octane/compiler/bundler', () => ({
 	formatDataDiagnostic: () => '',
 	// No `?server` imports; tests/rspack.test.ts writes their declaration for real.
 	createServerImportTypes: () => ({ invalidate: () => false, write: () => [] }),
+	// The worker hosts' paths, which src/worker-host.js reads as it loads.
+	SHARED_WORKER_HOST_PATH: '/_octane/shared-worker.js',
+	WORKER_HOST_PATH: '/_octane/worker.js',
 }));
 
 import { OctaneRspackPlugin, octaneRspack } from '../src/index.js';

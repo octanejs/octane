@@ -224,7 +224,7 @@ export {
 	memoTake3,
 	memoTake4,
 } from './runtime/use.js';
-export { startTransition, useDeferredValue } from './runtime/transitions.js';
+export { startTransition, startStoreTransition, useDeferredValue } from './runtime/transitions.js';
 export {
 	createContext,
 	__createCompiledContext,

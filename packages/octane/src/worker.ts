@@ -7,6 +7,8 @@
  * sender's copies are detached once the call is sent. Mark the argument or the
  * result itself, not a value nested inside it.
  */
+import { sharedScope } from './worker-protocol.js';
+
 export { transfer } from './worker-protocol.js';
 
 /**
@@ -18,6 +20,19 @@ export { transfer } from './worker-protocol.js';
  */
 export function pooled<Fn extends (...args: any[]) => any>(fn: Fn): Fn {
 	return fn;
+}
+
+/**
+ * Names the scope the page shares its `module sharedWorker` blocks in, such as
+ * the signed-in account. Tabs of one build that set the same key share one
+ * worker, and the key is `''` until set. A new key leaves the old worker: the
+ * calls still running there reject, and nothing it sends later reaches the
+ * page. The page's next call starts or joins the new scope's worker.
+ */
+export function sharedWorkerScope(key: string): void {
+	if (key === sharedScope.key) return;
+	sharedScope.key = key;
+	sharedScope.changed();
 }
 
 /**

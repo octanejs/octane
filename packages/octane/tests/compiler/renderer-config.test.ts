@@ -520,7 +520,7 @@ describe('renderer configuration', () => {
 					},
 				},
 			}),
-		).toThrow(/forbiddenModuleBlocks\[0\] must be "server" or "worker"/);
+		).toThrow(/forbiddenModuleBlocks\[0\] must be "server", "worker" or "sharedWorker"/);
 		expect(() =>
 			normalizeRendererConfig({
 				registry: {

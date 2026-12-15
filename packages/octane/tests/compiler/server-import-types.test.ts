@@ -1,12 +1,13 @@
 // @vitest-environment node
 
 /**
- * TypeScript cannot resolve `x.tsrx?server` or `x.tsrx?octane-worker`, so the
- * build plugins write `src/serverImports.gen.d.ts` and
- * `src/workerImports.gen.d.ts`, which type each such import through an ambient
- * module. `typetests/server-imports` and `typetests/worker-imports` prove under
- * octane-tsc that the declarations type the imports; these tests prove the
- * plugins keep them current.
+ * TypeScript cannot resolve `x.tsrx?server`, `x.tsrx?octane-worker` or
+ * `x.tsrx?octane-shared-worker`, so the build plugins write
+ * `src/serverImports.gen.d.ts`, `src/workerImports.gen.d.ts` and
+ * `src/sharedWorkerImports.gen.d.ts`, which type each such import through an
+ * ambient module. The `typetests/*-imports` fixtures prove under octane-tsc
+ * that the declarations type the imports; these tests prove the plugins keep
+ * them current.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -36,8 +37,12 @@ function write(root: string, file: string, source: string): string {
 	return path;
 }
 
-type Kind = 'server' | 'worker';
-const QUERY = { server: '?server', worker: '?octane-worker' };
+type Kind = 'server' | 'worker' | 'sharedWorker';
+const QUERY = {
+	server: '?server',
+	worker: '?octane-worker',
+	sharedWorker: '?octane-shared-worker',
+};
 const block = (name: string, kind: Kind = 'server') =>
 	`module ${kind} {\n\texport async function ${name}(id: string) {\n\t\treturn id;\n\t}\n}\n`;
 const owner = (name: string, kind: Kind = 'server') =>
@@ -54,6 +59,7 @@ describe('`?server` import types', () => {
 		['../../typetests/server-imports', 'server', 'thread'],
 		['../../../vite-plugin-octane/tests/_fixtures/app', 'server', 'thread'],
 		['../../typetests/worker-imports', 'worker', 'stats'],
+		['../../typetests/shared-worker-imports', 'sharedWorker', 'counter'],
 	] as const)('keeps the committed declaration in %s current', (fixture, kind, name) => {
 		const root = fileURLToPath(new URL(fixture, import.meta.url));
 		const committed = declared(root, kind);
@@ -62,7 +68,7 @@ describe('`?server` import types', () => {
 		expect(declared(root, kind)).toBe(committed);
 	});
 
-	it.each(['server', 'worker'] as const)(
+	it.each(['server', 'worker', 'sharedWorker'] as const)(
 		'is written by a Vite build for a `module %s` import, whether or not the graph reaches it',
 		async (kind) => {
 			const root = project({
