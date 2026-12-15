@@ -40192,12 +40192,16 @@ function makeCompCall(
 			}
 		}
 		let childReads = null;
+		// A children cache always refreshes context (compilerCacheContext), which
+		// a presentation view's hydration does not prepare, so the view keeps the
+		// plain call.
 		if (
 			compiledChildren &&
 			memoCallee !== undefined &&
 			keyExpr == null &&
 			ctx.autoMemo &&
-			ctx.currentComponentLocals
+			ctx.currentComponentLocals &&
+			ctx.presentationHydration == null
 		) {
 			childReads = collectFreeIdentifiers(sourceChildren, []);
 			memoCallee = autoMemoChildrenCallee(memoCallee, node, childReads, ctx);
