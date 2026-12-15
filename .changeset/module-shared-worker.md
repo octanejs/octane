@@ -1,7 +1,6 @@
 ---
 'octane': minor
 '@octanejs/rspack-plugin': minor
-'@octanejs/lynx': patch
 ---
 
 Add `module sharedWorker { … }` blocks to `.tsrx`. Their exports run in one
@@ -17,8 +16,7 @@ tab's own worker. On the server its calls reject. A shared block can't export
 `pooled` functions. The Vite and Rspack plugins build every shared block into
 `_octane/shared-worker-<hash>.js`, serve it at `_octane/shared-worker.js` on
 the dev server, restart it on hot updates, and type cross-file imports in
-`src/sharedWorkerImports.gen.d.ts`. Lynx rejects the block, as it does the
-other module blocks.
+`src/sharedWorkerImports.gen.d.ts`.
 
 `octane/compiler/bundler` no longer exports `WORKER_HOST_SOURCE`, which only
 the Vite plugin used.

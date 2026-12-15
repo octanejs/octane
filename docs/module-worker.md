@@ -227,8 +227,9 @@ import { visit } from 'sharedWorker';
   tab's calls (their `signal` aborts), stops its streams and rejects its
   callbacks, and the other tabs keep the worker.
 - **When the worker stops.** The browser stops the worker once no tab uses it,
-  and may stop it sooner: WebKit can stop it with the tab that started it. A
-  call it never answered rejects with
+  and may stop it sooner: WebKit can stop it when one of its tabs leaves
+  ([#3599](https://github.com/octanejs/octane/issues/3599)). A call it never
+  answered rejects with
   ``Worker function `f` did not return: the shared worker stopped.``, and the
   next call starts a new worker, whose module state starts again. Octane never
   sends a call twice, so a call that changes data either ran or failed. Keep

@@ -382,18 +382,6 @@ const hold = (page: Page, key: string) =>
 	}, key);
 const held = (page: Page) => page.evaluate(() => window.held);
 
-/** The tab's next count, once a call reaches a running worker. */
-async function nextRunning(page: Page) {
-	let count: unknown;
-	await expect
-		.poll(
-			async () =>
-				typeof (count = await page.evaluate(() => window.__moduleWorker.next().catch(String))),
-		)
-		.toBe('number');
-	return count as number;
-}
-
 let browser: Browser;
 beforeAll(async () => {
 	browser = await launchBrowser({ headless: true });
@@ -445,18 +433,18 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await held(d)).toBe('kept');
 			expect(await held(c)).toMatch(/^AbortError: /);
 
-			// The tab that started the worker closes, and the others keep it. WebKit
-			// may stop it with that tab (#3503): the next call then starts another.
+			// WebKit can stop the worker when one of its tabs leaves, so it checks
+			// only tabs that stay open (#3599).
+			if (browserName === 'webkit') return;
+			// The tab that started the worker closes, and the others keep it.
 			await a.close();
-			const kept = await nextRunning(b);
-			if (browserName === 'webkit') expect([1, 6]).toContain(kept);
-			else expect(kept).toBe(6);
+			expect(await next(b)).toBe(6);
 			// A reopened tab joins it.
 			const e = await tab();
-			expect(await next(e)).toBe(kept + 1);
+			expect(await next(e)).toBe(7);
 			// The newest tab closes this time, and the oldest keeps it.
 			await e.close();
-			expect(await next(b)).toBe(kept + 2);
+			expect(await next(b)).toBe(8);
 
 			// A new scope moves the tab to another worker, and a reply from the old
 			// one to a call it started there never reaches it.
@@ -469,7 +457,7 @@ describe.each(BUNDLERS)('%s', (bundlerName, bundler) => {
 			expect(await next(b)).toBe(1);
 			await c.evaluate(() => window.__moduleWorker.release('b', 'late'));
 			expect(await next(b)).toBe(2);
-			expect(await next(c)).toBe(kept + 3);
+			expect(await next(c)).toBe(9);
 		} finally {
 			await close(app);
 		}

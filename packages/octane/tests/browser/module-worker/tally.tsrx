@@ -34,3 +34,8 @@ import { hold, next, release, seen, where } from 'sharedWorker';
 import { api } from './api.ts';
 
 Object.assign(api, { next, hold, release, seen, where, scope: sharedWorkerScope });
+
+// A component makes the file take its own hot updates, as the other blocks' do.
+export function Tally() @{
+	<p>tally</p>
+}
