@@ -57,3 +57,87 @@ export function jsonExact(value: unknown, seen: Set<object>): boolean {
 		if (!jsonExact((value as Record<string, unknown>)[key], seen)) return false;
 	return true;
 }
+
+/**
+ * How many objects, and how deep, `cloneable` walks without tracking which it
+ * has seen. Tracking costs most of the walk, and only a value that shares or
+ * cycles needs it: a cycle runs past the depth, and enough sharing to matter
+ * past the count.
+ */
+const QUICK_OBJECTS = 1 << 20;
+const QUICK_DEPTH = 256;
+/** Thrown when an untracked walk passes either limit, to start it over tracking. */
+const TRACK = {};
+let quickLeft = 0;
+
+/**
+ * Whether a structured clone of `value` equals it: plain data, with nothing a
+ * clone would drop or turn into a plain object, such as a class instance.
+ */
+export function cloneable(value: unknown, write = false): boolean {
+	quickLeft = QUICK_OBJECTS;
+	try {
+		return walk(value, undefined, 0, write);
+	} catch (error) {
+		if (error !== TRACK) throw error;
+		return walk(value, new Set(), 0, write);
+	}
+}
+
+function walk(
+	value: unknown,
+	seen: Set<object> | undefined,
+	depth: number,
+	write: boolean,
+): boolean {
+	if (typeof value !== 'object' || value === null)
+		return typeof value !== 'function' && typeof value !== 'symbol';
+	if (seen) {
+		if (seen.has(value)) return true;
+		seen.add(value);
+	} else if (--quickLeft < 0 || ++depth > QUICK_DEPTH) throw TRACK;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Array.prototype) {
+		// Items by index: reading a long list through the string keys `for...in`
+		// gives costs several times as much.
+		const array = value as unknown[];
+		let present = array.length;
+		for (let index = 0; index < array.length; index++) {
+			const item = array[index];
+			if (item === undefined && !(index in array)) present--;
+			else if (!walk(item, seen, depth, write)) return false;
+		}
+		// A clone also copies a list's other properties, which `for...in` gives
+		// after its indices. Counting the keys first is cheaper than enumerating them.
+		if (Object.keys(array).length === present) return true;
+		let keys = 0;
+		for (const key in array)
+			if (++keys > present && !walk((array as any)[key], seen, depth, write)) return false;
+		return true;
+	}
+	if (proto === Object.prototype || (write && proto === null)) {
+		for (const key in value) if (!walk((value as any)[key], seen, depth, write)) return false;
+		return true;
+	}
+	if (proto === Map.prototype) {
+		for (const [key, item] of value as Map<unknown, unknown>)
+			if (!walk(key, seen, depth, write) || !walk(item, seen, depth, write)) return false;
+		return true;
+	}
+	if (proto === Set.prototype) {
+		for (const item of value as Set<unknown>) if (!walk(item, seen, depth, write)) return false;
+		return true;
+	}
+	if (proto === Date.prototype || proto === RegExp.prototype || ArrayBuffer.isView(value))
+		return true;
+	// Writes can include browser values such as Blobs. Only validate a copy
+	// when this platform preserves its type.
+	if (!write) return false;
+	if (proto === ArrayBuffer.prototype) return true;
+	if (Object.prototype.toString.call(value) === '[object Object]' || 'cause' in value) return false;
+	try {
+		return Object.getPrototypeOf(structuredClone(value)) === proto;
+	} catch {
+		return false;
+	}
+}

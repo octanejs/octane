@@ -683,6 +683,12 @@ Call `store.write(contract, input)` to request the change and get a
 promise for the reply. In a component, get the store with `useDataStore()`
 and call `store.write` just as you would anywhere else.
 
+The store copies plain data before validation. If your input includes a
+class instance or shared memory, keep it unchanged until the write settles.
+A validator may need the original instance to read private fields. If the
+store detects a change during asynchronous validation, it rejects the write
+with code `'invalid'` before showing or sending it.
+
 ```ts
 import { write } from 'octane/data';
 import { z } from 'zod';
