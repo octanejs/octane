@@ -155,6 +155,9 @@ describe('octane/data owner and replicas', () => {
 					);
 					closers.push(stop);
 					document.dispatchEvent(new Event('resume'));
+					// The owner's answer to the hello sent while frozen confirms nothing: it may predate a
+					// sign-out the tab missed. The caller's next answer is to the resume ping.
+					if (!fallback) receive({ data: { t: 'live' } });
 					return stop;
 				},
 			};
@@ -392,6 +395,26 @@ describe('octane/data owner and replicas', () => {
 				expect(list.getSnapshot().value?.[0]?.done).toBe(true);
 			},
 		);
+
+		it('waits for its resume ping, not a hello it sent during a freeze, to admit the owner', async () => {
+			const { verification, store, port, send, messages } = pending();
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			document.dispatchEvent(new Event('freeze'));
+			verification.resolve(port);
+			await verification.promise;
+			document.dispatchEvent(new Event('resume'));
+			expect(messages.at(-1)?.t).toBe('ping');
+			// The answer to hello may have been sent before a sign-out the frozen tab missed.
+			send({ t: 'live' });
+			expect(messages.some((m) => m.t === 'request')).toBe(false);
+			expect(list.getSnapshot().status).toBe('pending');
+			send({ t: 'live' });
+			const request = messages.find((m) => m.t === 'request')!;
+			send({ t: 'reply', id: request.id, reply: { ok: true, value: undefined } });
+			await edit;
+			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+		});
 
 		it.each(['publish', 'seed', 'failed save'])(
 			'saves confirmed values when a resume subscriber disposes the replica (%s)',
@@ -3970,6 +3993,84 @@ describe('octane/data in a SharedWorker', () => {
 		document.dispatchEvent(new Event('resume'));
 		await vi.waitFor(() => expect(tab.retired).toBe(true));
 		expect(list.getSnapshot().status).toBe('pending');
+	});
+
+	it('takes no answer to a ping sent before a tab froze as confirming its account', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const server = createServer();
+		const owner = createDataOwner({ transport: server.transport, fence: true });
+		// A frozen tab runs no tasks: what the owner sends the first tab waits until it resumes.
+		let frozen = false;
+		const held: Array<{ data: unknown }> = [];
+		let deliver!: (event: { data: unknown }) => void;
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: OwnerPort;
+				constructor() {
+					super();
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					closers.push(() => (port1.close(), port2.close()));
+					const first = !deliver;
+					this.port = {
+						postMessage: (message) => port2.postMessage(message),
+						addEventListener(_, listener) {
+							if (first) deliver = listener;
+							port2.addEventListener('message', (event) =>
+								first && frozen ? held.push(event) : listener(event),
+							);
+						},
+						start: () => port2.start(),
+						close: () => port2.close(),
+					};
+				}
+			},
+		);
+		const open = (account: string) => {
+			const store = createReplica(sharedOwner(account), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const heldKinds = () => held.map(({ data }) => (data as { t: string }).t);
+		/** The tab's heartbeat pings the owner, and the tab freezes before the answer arrives. */
+		const freezeAfterPing = async () => {
+			vi.advanceTimersByTime(5_000);
+			frozen = true;
+			document.dispatchEvent(new Event('freeze'));
+			await vi.waitFor(() => expect(heldKinds()).toContain('live'));
+		};
+		const resume = () => {
+			document.dispatchEvent(new Event('resume'));
+			frozen = false;
+			for (const event of held.splice(0)) deliver(event);
+		};
+		try {
+			const tab = open('ada');
+			const list = tab.read(todos, undefined);
+			await observed(list);
+
+			// The account is unchanged: the tab shows what it holds once the owner answers the ping
+			// it sent on resuming, not the one it sent before it froze.
+			await freezeAfterPing();
+			resume();
+			expect(list.getSnapshot().status).toBe('pending');
+			await vi.waitFor(() => expect(list.getSnapshot().status).toBe('ready'));
+			expect(server.log).toEqual(['list']);
+
+			// Signed out while the tab is frozen, it never shows the account's data again.
+			const seen: string[] = [];
+			closers.push(list.subscribe(() => seen.push(list.getSnapshot().status)));
+			await freezeAfterPing();
+			await open('ada').retire();
+			await vi.waitFor(() => expect(heldKinds()).toContain('retired'));
+			resume();
+			await vi.waitFor(() => expect(tab.retired).toBe(true));
+			expect(seen).not.toContain('ready');
+			expect(list.getSnapshot().status).toBe('pending');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('asks the owner again until it confirms a sign-out', async () => {

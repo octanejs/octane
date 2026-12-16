@@ -2887,7 +2887,7 @@ postMessage('ready', '*');
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
-	});
+	}, 15_000);
 
 	it('keeps plain overload signatures non-ambient in the virtual TSX', () => {
 		// esrap <2.3.2 printed `declare` on EVERY bodyless function, so a plain

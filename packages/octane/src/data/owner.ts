@@ -1695,11 +1695,21 @@ export function createReplica(
 	// that hears nothing from a tab drops it.
 	let unanswered = 0;
 	let beat: unknown;
+	/**
+	 * The answers the owner owes this tab: one to its `hello` and one to each ping, in the order
+	 * asked, each `live` unless it ends the connection. Those asked before the tab last froze are
+	 * `stale`: one may have been sent before a sign-out the tab missed, so it confirms nothing.
+	 */
+	let owed = 0;
+	let stale = 0;
+	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
+	let frozen = false;
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
 		if (!port) return;
 		unanswered++;
+		owed++;
 		send({ t: 'ping' });
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	};
@@ -1711,16 +1721,19 @@ export function createReplica(
 		document.addEventListener(
 			'freeze',
 			() => {
+				frozen = true;
 				if (!port && !waiting) return;
 				if (waiting) paused = true;
 				inner.fence(true);
 				clearHostTimeout(beat);
+				stale = owed;
 			},
 			listening,
 		);
 		document.addEventListener(
 			'resume',
 			() => {
+				frozen = false;
 				if (paused) {
 					paused = false;
 					if (port === null) return becomeLocal(true);
@@ -1877,6 +1890,11 @@ export function createReplica(
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
 			switch (message.t) {
 				case 'live':
+					owed--;
+					if (stale > 0) {
+						stale--;
+						break;
+					}
 					if (paused) return;
 					accept();
 					if (reconnecting) {
@@ -1950,6 +1968,9 @@ export function createReplica(
 			}
 		});
 		next.start?.();
+		// The new owner answers this first: what an earlier one owed went with it.
+		owed = 1;
+		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',
 			account: opened.get(next)?.account,
