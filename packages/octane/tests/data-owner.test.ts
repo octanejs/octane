@@ -227,6 +227,31 @@ describe('octane/data owner and replicas', () => {
 			expect(messages.map((m) => m.t)).not.toContain('request');
 		});
 
+		it.each(['dispose', 'retire', 'owner', 'late'])(
+			'ends a waiting replica even if port cleanup fails (%s)',
+			async (mode) => {
+				const { verification, port, store, local, send } = pending();
+				const fail = () => {
+					throw new Error('broken port');
+				};
+				vi.mocked(port.close!).mockImplementation(fail);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'late') await store.dispose();
+				verification.resolve(port);
+				await verification.promise;
+				vi.spyOn(port, 'postMessage').mockImplementation(fail);
+				if (mode === 'dispose') await store.dispose();
+				if (mode === 'retire') await expect(store.retire()).rejects.toThrow(/sign.out/);
+				if (mode === 'owner') send({ t: 'retired' });
+				expect(port.close).toHaveBeenCalled();
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(() => store.write(setDone, { id: 'a', done: false })).toThrow(DataRetiredError);
+				expect(local).not.toHaveBeenCalled();
+			},
+		);
+
 		it('keeps live subscriptions in order and skips canceled reads and feeds', async () => {
 			const { verification, port, messages, store, send } = pending();
 			const list = store.read(todos);

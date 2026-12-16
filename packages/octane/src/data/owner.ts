@@ -1467,6 +1467,12 @@ export function createReplica(
 	// a sign-out must not be lost to a busy or restarting owner.
 	const retireHere = store.retire;
 	const disposeHere = store.dispose;
+	// A failed or late port cannot prevent local shutdown.
+	function closePending(connection: OwnerPort | null | undefined) {
+		try {
+			connection?.close?.();
+		} catch {}
+	}
 	let unconfirmed: Promise<void> | undefined;
 	let asking: unknown;
 	const signOut = () => {
@@ -1488,10 +1494,18 @@ export function createReplica(
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
-		if (waiting) marked.clear();
-		else flush();
+		if (waiting) {
+			const connection = port;
+			port = null;
+			const done = retired();
+			try {
+				connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
+			} catch {}
+			closePending(connection);
+			return done;
+		}
+		flush();
 		disposed = true;
-		drain();
 		send({ t: 'disconnect' });
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
@@ -1545,20 +1559,22 @@ export function createReplica(
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
 	function retired() {
+		const connection = waiting && port;
 		disposed = true;
 		marked.clear();
-		if (waiting) port?.close?.();
 		drain();
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
 		decide(false);
-		void disposeHere();
+		const done = disposeHere();
+		if (connection) closePending(connection);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
+		return done;
 	}
 
 	/**
@@ -1852,7 +1868,7 @@ export function createReplica(
 	} else {
 		waiting = new Set();
 		void owner.then((verified) => {
-			if (disposed) return verified?.close?.();
+			if (disposed) return closePending(verified);
 			if (!verified) return becomeLocal(true);
 			try {
 				connect(verified);
