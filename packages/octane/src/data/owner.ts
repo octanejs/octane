@@ -1772,15 +1772,18 @@ export function createReplica(
 					inner.fence(false);
 					if (waiting) {
 						// A seed arriving after a fast write's outcome can undo the edit on a peer.
-						for (const entry of inner.entries.values()) {
-							try {
-								offer(entry);
-							} catch (error) {
-								// One schema's local-only output must not block the other offers.
-								if ((error as Error | null)?.name !== 'DataCloneError') throw error;
+						try {
+							for (const entry of inner.entries.values()) {
+								try {
+									offer(entry);
+								} catch (error) {
+									// One schema's local-only output must not block the other offers.
+									if ((error as Error | null)?.name !== 'DataCloneError') throw error;
+								}
 							}
+						} finally {
+							drain();
 						}
-						drain();
 					}
 					if (reconnecting) {
 						reconnecting = false;

@@ -339,6 +339,23 @@ describe('octane/data owner and replicas', () => {
 			await edit;
 		});
 
+		it('still sends a queued write when the port fails to share the seed', async () => {
+			const { verification, store, port, send, messages } = pending();
+			store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			verification.resolve(port);
+			await verification.promise;
+			const failure = new Error('offer failed');
+			vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+				throw failure;
+			});
+			expect(() => send({ t: 'live' })).toThrow(failure);
+			const request = messages.find((message) => message.t === 'request');
+			expect(request).toBeDefined();
+			send({ t: 'reply', id: request!.id, reply: { ok: true, value: undefined } });
+			expect(await edit).toBeUndefined();
+		});
+
 		it('keeps a function local and still offers later values on admission', async () => {
 			class Label {
 				title = 'Atoll';
