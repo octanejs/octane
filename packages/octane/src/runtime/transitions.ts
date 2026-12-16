@@ -158,6 +158,7 @@ export interface TransitionRootDriver {
 	keep: typeof keepTransitionWork;
 	splitCue: typeof splitTransitionCue;
 	armFalls: typeof armTransitionFalls;
+	deferOverlappingStores: typeof deferOverlappingStores;
 	settleFalls: typeof settleTransitionFalls;
 	drop: typeof dropTransitionRender;
 	discard: typeof discardHeldRoot;
@@ -316,9 +317,13 @@ function joinPendingSignalReader([batch, reader, write]: [
 // value until its first reader identifies a suspended companion. Don't
 // entangle unrelated roots just because both suspended in the same drain.
 function deferUnreadStores(peer: TransitionActionBatch): void {
+	// An effect can queue the unread write before its companion wakes the
+	// held render and joins the active drain directly.
+	const armed = ARMED_TRANSITION_FALLS;
+	const queued = TRANSITION_FALLS;
 	let unread: Set<TransitionActionBatch> | undefined;
-	for (let i = 0; i < ARMED_TRANSITION_FALLS.length; i += 2) {
-		const write = ARMED_TRANSITION_FALLS[i] as TransitionActionBatch;
+	for (let i = 0; i < armed.length + queued.length; i += 2) {
+		const write = (i < armed.length ? armed[i] : queued[i - armed.length]) as TransitionActionBatch;
 		if (write.storeWrite !== 'implicit') continue;
 		const batch = rootTransitionBatch(write);
 		if (batch.storeWrite !== 'implicit' || batch.blocks.length || !batch.signals || batch === peer)
@@ -335,6 +340,22 @@ function deferUnreadStores(peer: TransitionActionBatch): void {
 				settleTransitionSignals(batch);
 			}
 		});
+}
+
+// A standalone write can join a held transition through an unread store,
+// even if the value is unchanged. Recognize the overlap before a
+// first reader renders or an empty drain publishes either write.
+export function deferOverlappingStores(): void {
+	const armed = ARMED_TRANSITION_FALLS;
+	if (armed.length + TRANSITION_FALLS.length <= 2) return;
+	let overlaps: Set<TransitionActionBatch> | undefined;
+	for (let i = 0; i < armed.length; i += 2) {
+		const write = armed[i] as TransitionActionBatch;
+		if (write.storeWrite !== 'implicit' || !write.merged) continue;
+		const peer = rootTransitionBatch(write);
+		if (peer.held && !peer.finished) (overlaps ??= new Set()).add(peer);
+	}
+	if (overlaps) for (const peer of overlaps) deferUnreadStores(peer);
 }
 
 function commitUnreadStore(write: TransitionActionBatch): void {
@@ -2518,8 +2539,10 @@ export function armTransitionFalls(): void {
 	falls.length = waiting;
 	if (waiting !== 0) scheduleTransitionTask();
 	// Nothing renders in this drain, so nothing can hold these batches.
-	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions())
+	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions()) {
+		if (STORE_USED) deferOverlappingStores();
 		settleTransitionFalls();
+	}
 }
 
 /**

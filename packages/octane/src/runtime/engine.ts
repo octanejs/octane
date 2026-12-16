@@ -2914,6 +2914,8 @@ function drainQueue(): { err: any } | null {
 			return pendingError;
 		}
 	}
+	if (TRANSITION_ROOT_DRIVER && STORE_USED && ARMED_TRANSITION_FALLS.length !== 0)
+		TRANSITION_ROOT_DRIVER.deferOverlappingStores();
 	if (QUEUE.length > 1) sortRenderWave(QUEUE, drainId);
 	// Iterate by index. A render may enqueue MORE work (e.g. a setState during
 	// render) — it appends to QUEUE, and `i < QUEUE.length` is re-evaluated every

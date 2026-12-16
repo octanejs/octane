@@ -62,6 +62,85 @@ it('keeps a first read consistent with state while another root holds an older t
 	expect(peer.container.textContent).toBe('done');
 });
 
+// https://github.com/react/react/blob/d78144c0bc14ebd3ea4b67bb242075c9a36a1783/packages/react-reconciler/src/__tests__/ReactUseStoreRoots-test.js#L159-L218
+// Neither store has a reader when the second event overlaps the navigation.
+it.each([
+	[1, 'before', 'event'],
+	[1, 'after', 'event'],
+	[2, 'before', 'event'],
+	[2, 'after', 'event'],
+	[2, 'before', 'flushSync'],
+	[2, 'after', 'layout'],
+	[2, 'after', 'immediate reveal'],
+	[1, 'unrelated', 'event'],
+] as const)(
+	'reveals unread stores together (shared=%i, %s detail, %s)',
+	async (second, order, mode) => {
+		const shared = createStore(0);
+		const detail = createStore(0);
+		const unrelated = createStore(0);
+		const pending = deferred<void>();
+		onTestFinished(() => pending.resolve());
+		const commits: [boolean, string][] = [];
+		let navigate!: () => void;
+		let reveal!: () => void;
+		function App() @{
+			const [page, setPage] = useState(false);
+			const [show, setShow] = useState(false);
+			if (page) use(pending.promise);
+			const text = show ? [use(shared), use(detail), use(unrelated)].join('/') : '-';
+			useLayoutEffect(() => {
+				navigate = () => setPage(true);
+				reveal = () => setShow(true);
+				commits.push([page, text]);
+			}, [page, text]);
+			<output>{text}</output>
+		}
+		function write() {
+			if (order === 'before') shared.update(second);
+			detail.update(2);
+			if (order === 'after') shared.update(second);
+		}
+		function WriteOnMount() @{
+			useLayoutEffect(write, []);
+			<span />
+		}
+		const view = mount(App);
+		onTestFinished(view.unmount);
+		await act(() =>
+			startTransition(() => {
+				shared.update(1);
+				navigate();
+			}),
+		);
+		if (mode === 'layout') {
+			const writer = mount(WriteOnMount);
+			onTestFinished(writer.unmount);
+			await act(() => {});
+		} else if (mode === 'flushSync') await act(() => flushSync(write));
+		else if (mode === 'immediate reveal') {
+			await act(() => {
+				write();
+				flushSync(reveal);
+			});
+			expect(view.container.textContent).toBe('0/0/0');
+		} else await act(write);
+		await act(() => unrelated.update(3));
+		if (mode !== 'immediate reveal') await act(() => flushSync(reveal));
+		const preview = order === 'unrelated' ? '0/2/3' : '0/0/3';
+		expect(view.container.textContent).toBe(preview);
+		await act(() => pending.resolve());
+		const final = second + '/2/3';
+		expect(commits).toEqual([
+			[false, '-'],
+			...(mode === 'immediate reveal' ? [[false, '0/0/0']] : []),
+			[false, preview],
+			[true, final],
+		]);
+		expect(view.container.textContent).toBe(final);
+	},
+);
+
 function createPair(blocked: (revision: number) => boolean, initialDetail = 0) {
 	const summary = createStore(0);
 	const detail = createStore(initialDetail);
