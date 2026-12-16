@@ -7,7 +7,7 @@
 import { isSuspenseException } from './use.js';
 import { STORE_HYDRATION_USED as STORE_USED } from '../capability-flags.js';
 import { ROOT_SUSPENSE } from '../rollback-flag.js';
-import { hydrating } from '../hydration-flag.js';
+import { hydrating, hydrationStarted } from '../hydration-flag.js';
 import { postHostTask } from '../host-task.js';
 import { __profileSchedule, __profileCount, ProfileCounter } from '../profiling.js';
 import { hasNativeReadCapture } from '../signals/native-read-client.js';
@@ -27,6 +27,7 @@ import type {
 } from './types.js';
 import type { ForSlot, ForSliceRange } from './lists.js';
 import {
+	HYDRATION_SUSPENSE,
 	SUBMIT_DISPATCH_DRIVER,
 	TRANSITION_TASK_DRIVER,
 	TRANSITION_ROOT_DRIVER,
@@ -856,7 +857,17 @@ export function foldTransitionUpdate(
 			CUE_RENDERS[CUE_RENDERS.length - 1] === CURRENT_BLOCK)
 	)
 		return false;
-	if (transaction !== null) noteTransitionBatch(transaction, rootTransitionBatch(batch));
+	if (transaction !== null) {
+		const root = rootTransitionBatch(batch);
+		if (
+			hydrationStarted &&
+			STORE_USED &&
+			transaction.owner.storeHydration?.pending.size &&
+			HYDRATION_SUSPENSE?.holdStoreBatch(transaction.owner, root)
+		)
+			return false;
+		noteTransitionBatch(transaction, root);
+	}
 	return true;
 }
 
@@ -929,6 +940,14 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		(resumed || origin === root) &&
 		root.currentRenderMode === 'transition';
 	if ((batches.length === 0 && !request) || owner.disposed) return false;
+	// A first read can discover the dependency only after folding a hook.
+	// Drop just this origin's work. Retrying the entire root would replace
+	// sibling server arms that never read this store.
+	if (hydrationStarted && STORE_USED && holders.length === 0 && HYDRATION_SUSPENSE) {
+		for (const batch of batches) HYDRATION_SUSPENSE.holdStoreBatch(owner, batch, true);
+		renderDroppedTransaction(transaction, true);
+		return true;
+	}
 	// The request keeps the transition that issued it pending (rootRequestBatch).
 	const requestBatch = request ? rootRequestBatch(owner) : null;
 	// A root that suspended retries its request itself (suspendRootRender).

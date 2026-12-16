@@ -2325,6 +2325,25 @@ function acceptInitialHydrationQuery(
 	query.refined = true;
 }
 
+export function flushHydratingStores(batch: TransitionActionBatch): void {
+	if (!STORE_HYDRATION_USED || !batch.storeWrite || !batch.signals) return;
+	// A synchronous write cannot keep its stale server snapshot.
+	// Only take over arms known to read the updated store.
+	for (const block of batch.blocks) {
+		const state = block.idState.renderOwner?.storeHydration;
+		if (!state?.pending.size) continue;
+		for (const { node } of batch.signals) {
+			const id = state.ids.get(node);
+			const hold = id === undefined ? undefined : state.pending.get(id);
+			if (!hold) continue;
+			for (const arm of hold.arms) {
+				const initial = initialSuspenseHydrations?.get(arm);
+				if (initial) TRY_OPS!.inBoundary(arm, retryInitialSuspenseHydration, initial, true);
+			}
+		}
+	}
+}
+
 export function renderInitialSuspenseHydration(
 	state: TrySlot,
 	initial: InitialSuspenseHydration,
@@ -2518,7 +2537,7 @@ function hydrateResolvedArm(
 		if (STORE_HYDRATION_USED && !initial.releaseStores) {
 			atCommit(() => {
 				if (initialSuspenseHydrations?.get(state) === initial)
-					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
+					initial.releaseStores ??= hydration.holdStores(state, initial.start, initial.end);
 			}, undefined);
 		}
 		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);

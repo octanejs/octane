@@ -529,7 +529,13 @@ function heldStore(block: Block, store: object, subscribe: boolean): boolean {
 	let held = false;
 	for (const [key, hold] of state.pending) {
 		if (state.bound.has(key)) continue;
-		if (!subscribe) return true;
+		if (!subscribe) {
+			// A transition revealing its first reader must keep the previous
+			// UI, not mount a fresh copy of an obsolete snapshot.
+			if (block.currentRenderMode === 'transition' && ROOT_RENDER_TRANSACTION?.batches)
+				ROOT_RENDER_TRANSACTION.holders ??= [];
+			return true;
+		}
 		waitForStore(block, hold.readers);
 		held = true;
 	}
@@ -567,15 +573,15 @@ export function useImpl<T>(
 			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
 			const value = store.read();
 			// A portal suspends DOM adoption, but it still renders the snapshot.
-			if (hydrating) bindHydratingStore(store);
+			if (hydrating) bindHydratingStore(store.value$);
 			if (
 				hydrationStarted &&
 				!Object.is(value, store.initial) &&
-				(hydrating || heldStore(CURRENT_BLOCK, store, false))
+				(hydrating || heldStore(CURRENT_BLOCK, store.value$, false))
 			) {
 				const block = owningBlock(CURRENT_BLOCK);
 				enqueueEffectEventCommitAction(() => {
-					if (!block.disposed && !heldStore(block, store, true)) scheduleNativeRead(block);
+					if (!block.disposed && !heldStore(block, store.value$, true)) scheduleNativeRead(block);
 				});
 				return store.initial;
 			}

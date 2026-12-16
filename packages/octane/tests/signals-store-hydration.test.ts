@@ -1,7 +1,8 @@
-import { beforeEach, expect, it, vi } from 'vitest';
-import { act, createRoot, hydrateRoot, startTransition } from 'octane';
-import { renderToReadableStream, renderToString } from 'octane/server';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { act, createRoot, flushSync, hydrateRoot, startTransition } from 'octane';
+import { renderToReadableStream, renderToStaticMarkup, renderToString } from 'octane/server';
 import { mount } from './_helpers';
+import { createStore } from 'octane/signals/client';
 import * as ServerSignals from 'octane/signals/server';
 import { prerender } from 'octane/static';
 import {
@@ -90,36 +91,60 @@ for (const suspended of [false, true]) {
 	});
 }
 
-// ReactDOMStore-test.js:732,824,834. A visible server copy can suspend on either side
-// of use(store). Match the store by identity even when two initial values are equal.
+// Behavioral ports of ReactDOMStore-test.js's dehydrated boundaries:
+// https://github.com/react/react/blob/7e52f52e80bbfaad4a277140805ed4943cf28918/packages/react-dom/src/__tests__/ReactDOMStore-test.js
+// OCTANE DIVERGENCE: store identities distinguish unrelated server snapshots,
+// even when two stores have identical initial values.
 function hydratePair(
 	early: boolean,
-	kind: 'shared' | 'other' | 'unrelated',
-	{ abort, ...options }: { controls?: boolean; nested?: boolean; abort?: Promise<void> } = {},
+	kind: 'shared' | 'other store' | 'unrelated' | 'state',
+	options: {
+		controls?: boolean;
+		nested?: boolean;
+		activity?: boolean;
+		reveal?: boolean;
+		abort?: Promise<void>;
+		store?: ReturnType<typeof client.makeStore>;
+	} = {},
 ) {
+	const { abort, store = client.makeStore(), ...layout } = options;
 	const wait = deferred<void>();
 	const gate = { pending: true, promise: wait.promise };
 	const container = document.createElement('div');
-	const props = { early, unrelated: kind === 'unrelated', ...options };
+	let select!: () => void;
+	let start!: typeof startTransition;
+	const ready = (choose: () => void, begin: typeof startTransition) => {
+		select = choose;
+		start = begin;
+	};
+	const props = {
+		early,
+		unrelated: kind === 'unrelated',
+		ready: kind === 'state' ? ready : undefined,
+		...layout,
+	};
 	container.innerHTML = renderToString(server.Pair, {
 		...props,
 		store: server.makeStore(),
-		second: kind === 'other' ? server.makeStore() : undefined,
+		second: kind === 'other store' ? server.makeStore() : undefined,
 	}).html;
-	const hosts = () => Array.from(container.querySelectorAll('output,button'));
+	const hosts = () => Array.from(container.querySelectorAll('output,button,i'));
 	const original = hosts();
-	const store = client.makeStore();
+	const second = kind === 'other store' ? client.makeStore() : undefined;
 	const errors: unknown[] = [];
 	const root = hydrateRoot(
 		container,
 		client.Pair,
-		{ ...props, store, gate, abort, second: kind === 'other' ? client.makeStore() : undefined },
+		{ ...props, store, gate, abort, second },
 		{ onRecoverableError: (error: unknown) => errors.push(error) },
 	);
 	return {
 		container,
 		root,
 		store,
+		detail: second ?? store,
+		updateSibling: () => (kind === 'state' ? select() : store.update('B')),
+		start: (fn: () => void) => start(fn),
 		errors,
 		values: () => hosts().map((node) => node.textContent),
 		release() {
@@ -136,18 +161,20 @@ function hydratePair(
 }
 
 it.each([
-	['before read', true, 'shared', false],
-	['after read', false, 'shared', false],
-	['no read', true, 'unrelated', false],
-	['different store', true, 'other', false],
-	['nested shared store', true, 'shared', true],
-	['nested different store', true, 'other', true],
+	['before read', true, 'shared', {}],
+	['after read', false, 'shared', {}],
+	['no read', true, 'unrelated', {}],
+	['different store', true, 'other store', {}],
+	['nested shared store', true, 'shared', { nested: true }],
+	['nested different store', true, 'other store', { nested: true }],
+	['inner boundary', false, 'shared', { nested: true }],
+	['visible Activity', true, 'shared', { activity: true }],
 ] as const)(
 	'keeps visible values consistent through suspended hydration (%s)',
-	async (_, early, kind, nested) => {
-		const pair = hydratePair(early, kind, { nested });
+	async (_, early, kind, options) => {
+		const pair = hydratePair(early, kind, options);
 		const second = (value: string) =>
-			kind === 'unrelated' ? 'other' : kind === 'other' ? 'A' : value;
+			kind === 'unrelated' ? 'other' : kind === 'other store' ? 'A' : value;
 		try {
 			await act(() => {});
 			pair.check('A', second('A'));
@@ -163,6 +190,140 @@ it.each([
 		}
 	},
 );
+
+// The dehydrated reader may not yet have a client subscription.
+it.each([
+	['state', true],
+	['state', false],
+	['useTransition', true],
+	['other store', true],
+	['other store', false],
+] as const)(
+	'keeps %s updates and a dehydrated store in one transition (suspends before read=%s)',
+	async (kind, early) => {
+		const hook = kind === 'useTransition';
+		const pair = hydratePair(early, hook ? 'state' : kind);
+		onTestFinished(() => pair.root.unmount());
+		await act(() => {});
+		pair.check('A', 'A');
+		const start = hook ? pair.start : startTransition;
+		const live = pair.container.querySelector('output')!;
+		await act(() =>
+			start(() => {
+				if (early) pair.updateSibling();
+				pair.detail.update('B');
+				if (!early) pair.updateSibling();
+			}),
+		);
+		pair.check('A', 'A');
+		if (hook) expect(live.getAttribute('aria-busy')).toBe('true');
+		await act(pair.release);
+		pair.check('B', 'B');
+		if (hook) expect(live.getAttribute('aria-busy')).toBe('false');
+		await act(() => pair.detail.update('C'));
+		pair.check('B', 'C');
+		expect(pair.errors).toEqual([]);
+	},
+);
+
+it.each(['urgent', 'transition'])('allows unrelated %s state during hydration', async (mode) => {
+	const pair = hydratePair(true, 'state');
+	onTestFinished(() => pair.root.unmount());
+	await act(() => pair.detail.update('C'));
+	await act(() =>
+		mode === 'urgent' ? flushSync(pair.updateSibling) : startTransition(pair.updateSibling),
+	);
+	pair.check('B', 'A');
+	await act(pair.release);
+	pair.check('B', 'C');
+	expect(pair.errors).toEqual([]);
+});
+
+// ReactDOMStore-test.js:955. The first client read happens in a later transition.
+it('waits to reveal a first read of an already updated store', async () => {
+	const pair = hydratePair(true, 'state', { reveal: true });
+	onTestFinished(() => pair.root.unmount());
+	await act(() => {});
+	pair.check('-', 'A');
+	await act(() => pair.store.update('B'));
+	pair.check('-', 'A');
+	await act(() => startTransition(pair.updateSibling));
+	pair.check('-', 'A');
+	await act(pair.release);
+	pair.check('B', 'B');
+	expect(pair.errors).toEqual([]);
+});
+
+it.each(['shared', 'other store'] as const)(
+	'only replaces matching server HTML with a fallback in flushSync (%s)',
+	async (kind) => {
+		const pair = hydratePair(true, kind);
+		onTestFinished(() => pair.root.unmount());
+		await act(() => {});
+		const live = pair.container.querySelector('output');
+		flushSync(() => pair.store.update('B'));
+		if (kind === 'shared') expect(pair.values()).toEqual(['B', 'Loading']);
+		else pair.check('B', 'A');
+		expect(pair.container.querySelector('output')).toBe(live);
+		await act(pair.release);
+		if (kind === 'shared') expect(pair.values()).toEqual(['B', 'B']);
+		else pair.check('B', 'A');
+		expect(pair.errors).toEqual([]);
+	},
+);
+
+it('catches up with repeated writes before and during hydration', async () => {
+	const store = client.makeStore();
+	await act(() => store.update('B'));
+	store.update('C');
+	const pair = hydratePair(true, 'shared', { store });
+	onTestFinished(() => pair.root.unmount());
+	await act(() => {});
+	pair.check('A', 'A');
+	for (const value of ['D', 'E']) {
+		await act(() => store.update(value));
+		pair.check('A', 'A');
+	}
+	await act(pair.release);
+	pair.check('E', 'E');
+	expect(pair.errors).toEqual([]);
+});
+
+it('joins a pending transition during hydration despite a rejected write', async () => {
+	const store = createStore('A', (_, value: string) => {
+		if (value === 'reject') throw new Error('rejected');
+		return value;
+	});
+	const action = deferred<void>();
+	onTestFinished(() => action.resolve());
+	await act(() =>
+		startTransition(() => {
+			store.update('B');
+			return action.promise;
+		}),
+	);
+	expect(() => store.update('reject')).toThrow('rejected');
+	const pair = hydratePair(true, 'shared', { store });
+	onTestFinished(() => pair.root.unmount());
+	await act(pair.release);
+	pair.check('A', 'A');
+	await act(() => action.resolve());
+	pair.check('B', 'B');
+	expect(pair.errors).toEqual([]);
+});
+
+it('only emits the visible store values in static markup', () => {
+	const props = {
+		store: server.makeStore(),
+		early: true,
+		unrelated: false,
+		activity: true,
+		nested: true,
+	};
+	expect(renderToStaticMarkup(server.Pair, props).html).toBe(
+		'<output>A</output><section><output>A</output></section>',
+	);
+});
 
 it.each([
 	['before hydration', false],
@@ -327,9 +488,9 @@ it.each(['render', 'suspended transition'] as const)(
 	},
 );
 
-// ReactDOMStore-test.js:812,967. Octane also supports independent roots.
-it('releases a removed reader without blocking urgent state or another root', async () => {
-	const pair = hydratePair(true, 'shared', { controls: true });
+// OCTANE DIVERGENCE: a second root can show the new value independently.
+it.each(['shared', 'other store'] as const)('releases a removed %s reader', async (kind) => {
+	const pair = hydratePair(true, kind, { controls: true });
 	const host = document.createElement('div');
 	const other = createRoot(host);
 	document.body.append(pair.container);
@@ -337,7 +498,14 @@ it('releases a removed reader without blocking urgent state or another root', as
 		await act(() => other.render(client.Reader, { store: pair.store }));
 		const first = pair.container.querySelector('output')!;
 		const [increment, remove] = pair.container.querySelectorAll('input');
-		await act(() => pair.store.update('B'));
+		await act(() => {
+			if (kind === 'shared') pair.store.update('B');
+			else
+				startTransition(() => {
+					pair.store.update('B');
+					pair.detail.update('B');
+				});
+		});
 		pair.check('A', 'A');
 		expect(host.querySelector('output')?.textContent).toBe('B');
 		await act(() => increment.click());
@@ -435,7 +603,7 @@ it.each([false, true])(
 	},
 );
 
-it('holds a new reader until its initially unidentified server sibling hydrates', async () => {
+it.each(['urgent', 'linked', 'later'])('releases the second reader first (%s)', async (mode) => {
 	const container = document.createElement('div');
 	container.innerHTML = renderToString(server.UnboundPair, {
 		first: { store: server.makeStore() },
@@ -447,13 +615,23 @@ it('holds a new reader until its initially unidentified server sibling hydrates'
 		gate: { pending: true, promise: new Promise<void>(() => {}) },
 	};
 	const second = { store: client.makeStore(), gate: { pending: true, promise: wait.promise } };
-	const root = hydrateRoot(container, client.UnboundPair, { first, second });
+	const onOpen = (reveal: () => void) => {
+		if (mode === 'urgent') return reveal();
+		startTransition(() => {
+			if (mode === 'linked') second.store.update('B');
+			reveal();
+		});
+	};
+	const original = container.querySelectorAll('output');
+	const root = hydrateRoot(container, client.UnboundPair, { first, second, onOpen });
 	const values = () => Array.from(container.querySelectorAll('output'), (node) => node.textContent);
 	document.body.append(container);
 	try {
-		await act(() => second.store.update('B'));
+		if (mode !== 'linked') await act(() => second.store.update('B'));
+		else await act(() => {});
+		expect(values()).toEqual(['A', 'A']);
 		await act(() => container.querySelector('button')!.click());
-		expect(values()).toEqual(['A', 'A', 'A']);
+		expect(values()).toEqual(mode === 'urgent' ? ['A', 'A', 'A'] : ['A', 'A']);
 		// The first gate stays pending. Once identified, the second store need
 		// not wait for any remaining unmatched server ids.
 		second.gate.pending = false;
@@ -461,6 +639,7 @@ it('holds a new reader until its initially unidentified server sibling hydrates'
 		expect(values()).toEqual(['A', 'B', 'B']);
 		await act(() => second.store.update('C'));
 		expect(values()).toEqual(['A', 'C', 'C']);
+		original.forEach((node, i) => expect(container.querySelectorAll('output')[i]).toBe(node));
 	} finally {
 		root.unmount();
 		container.remove();
