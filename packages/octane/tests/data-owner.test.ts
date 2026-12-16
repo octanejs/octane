@@ -801,7 +801,10 @@ describe('octane/data owner and replicas', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
-	it('saves a newer value that lands after a failed cache erase', async () => {
+	it.each([
+		['saves a newer value that lands while every cache erase fails', false, 'Reef'],
+		['erases a newer value that lands before a later cache erase succeeds', true, undefined],
+	])('%s', async (_, secondErases, title) => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -834,20 +837,29 @@ describe('octane/data owner and replicas', () => {
 		const refreshed = peer!.read(todos).refresh();
 		await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
 		held = undefined;
+		const erase = Promise.withResolvers<void>();
 		const commit = storage.commit.bind(storage);
+		let erases = 0;
 		const fail = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
-			if (remove.length) return Promise.reject(Symbol());
+			if (remove.length && (erases++ === 0 || !secondErases)) return erase.promise;
 			return commit(partition, put, remove);
 		});
 		try {
-			await expect(store!.forget(todos, undefined)).rejects.toThrow(/erase/);
+			// Two erases are under way when the refresh, started before both, lands.
+			const first = store!.forget(todos, undefined);
+			const second = store!.forget(todos, undefined);
+			release.resolve();
+			await refreshed;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			erase.reject(Symbol());
+			await expect(first).rejects.toThrow(/erase/);
+			if (secondErases) await second;
+			else await expect(second).rejects.toThrow(/erase/);
 		} finally {
 			fail.mockRestore();
 		}
-		// Nothing was erased, so the refresh started before the erase still saves its newer value.
-		release.resolve();
-		await refreshed;
-		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
+		// The refresh's value is saved unless an erase after it succeeded.
+		await vi.waitFor(async () => expect(await saved()).toBe(title));
 	});
 
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {

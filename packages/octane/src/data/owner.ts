@@ -257,6 +257,14 @@ interface Asking {
 	previewing: Promise<void>;
 }
 
+/** The erases of one key under way, which outrank every value loaded before the latest. */
+interface Erasure {
+	count: number;
+	mark: number;
+	/** The newest save of a value loaded before `mark`, made only if no erase succeeds. */
+	held: readonly [at: number, saving: Saving | null] | undefined;
+}
+
 interface Upstream {
 	readonly members: Map<OwnerPort, number>;
 	readonly abort: AbortController;
@@ -544,6 +552,7 @@ export function createDataOwner(options: {
 	const saves = new Map<string, Saving | null>();
 	/** When the newest request whose value was saved for each key started, or the key was erased. */
 	const newestSaved = new Map<string, number>();
+	const erasing = new Map<string, Erasure>();
 	/**
 	 * The replies to each read a tab saves, by when their request started, until
 	 * a tab saves that reply or a newer one: one that validated it unchanged says
@@ -603,6 +612,12 @@ export function createDataOwner(options: {
 					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
 					if (held.size === 0) kept.delete(key);
 				}
+				// Loaded before an erase under way: saved only if no erase succeeds.
+				const pending = erasing.get(key);
+				if (pending && at < pending.mark) {
+					if (!pending.held || pending.held[0] <= at) pending.held = [at, saving];
+					return;
+				}
 				// A reply to an older request can land after a newer one's value was saved.
 				if (at < (newestSaved.get(key) ?? 0)) return;
 				newestSaved.set(key, at);
@@ -611,11 +626,23 @@ export function createDataOwner(options: {
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
-		let outranked: number | undefined, erased: number | undefined;
+		let erasure: Erasure | undefined,
+			erased = 0;
 		if (op === 'forget') {
-			outranked = newestSaved.get(key);
-			newestSaved.set(key, (erased = lastStart = Math.max(lastStart, hostDateNow()) + 1));
+			erasure = erasing.get(key) ?? { count: 0, mark: 0, held: undefined };
+			erasure.count++;
+			erasure.mark = erased = lastStart = Math.max(lastStart, hostDateNow()) + 1;
+			erasing.set(key, erasure);
 		}
+		const settled = (done: boolean) => {
+			if (erasing.get(key) !== erasure) return;
+			if (done) newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, erased));
+			if (--erasure!.count) return;
+			erasing.delete(key);
+			const held = erasure!.held;
+			if (held && held[0] >= (newestSaved.get(key) ?? 0))
+				(newestSaved.set(key, held[0]), saves.set(key, held[1]), p.mark(key));
+		};
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -638,13 +665,13 @@ export function createDataOwner(options: {
 							),
 						)),
 					);
+				if (op === 'forget') settled(true);
 				answer(value);
 			},
 			() => {
 				if (op !== 'forget') return answer(nothing(op));
-				// Nothing was erased, so the value the tabs hold may be saved again.
-				if (newestSaved.get(key) === erased)
-					outranked === undefined ? newestSaved.delete(key) : newestSaved.set(key, outranked);
+				// Nothing was erased, so a value loaded before it may be saved after all.
+				settled(false);
 				// Storage errors need not be cloneable. Older tabs ignore the flag.
 				if (id) post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
 			},
@@ -662,6 +689,7 @@ export function createDataOwner(options: {
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
+		erasing.clear();
 		kept.clear();
 		shown.clear();
 		journaled.clear();
