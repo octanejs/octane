@@ -1,5 +1,13 @@
 declare const process: { env: { NODE_ENV?: string } };
 
+import {
+	CACHE_CONTEXT,
+	cacheHost,
+	type CacheStorage,
+	type RequestCache,
+	requestCache,
+	readRequest,
+} from './function-cache.js';
 import { getStoreData, type Store } from './store.js';
 export { trustHTML, type TrustedHTML } from './trusted-html.js';
 export { readNativeDomStyle, readNativeDomProps } from './signals/read-protocol.js';
@@ -8664,9 +8672,12 @@ export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args
 	}
 }
 
-// Only the client renderer owns cache lifetimes. Never share calls across SSR requests.
+/** Share results across this request's components, discovery and retries. */
 export function cache<F extends (...args: never[]) => unknown>(fn: F): F {
-	return ((...args: never[]) => fn.apply(null, args)) as F;
+	return ((...args: never[]) => {
+		const storage = requestCache();
+		return storage ? readRequest(storage, fn, args) : fn.apply(null, args);
+	}) as F;
 }
 
 export function cacheSignal(): AbortSignal | null {
@@ -9300,6 +9311,7 @@ type SuspenseOutcome = SuspenseResult & {
 //              can't know the unwraps' string keys, but puMemo makes instance
 //              identity stable across passes);
 type ResolvedMap = Map<string, SuspenseOutcome> & {
+	requestCache?: RequestCache;
 	/** Request-local store identities, shared across the shell and its boundaries. */
 	storeIds?: Map<object, number>;
 	/** Pending streaming subscriptions shared across this request's settle waves. */
@@ -9448,6 +9460,7 @@ export function getServerRenderResourceContext(): ServerRenderResourceContext | 
 }
 
 function releaseServerRenderResources(resolved: ResolvedMap): void {
+	if (resolved.requestCache) resolved.requestCache.entries = null;
 	const settlements = resolved.streamSettlements;
 	if (settlements !== undefined) {
 		// Promise callbacks cannot be detached, but a late outcome must not retain
@@ -10437,7 +10450,7 @@ async function runBuffered(
 		// no-suspense fast path returns here after exactly one pass.
 		let pass: FullPassResult;
 		try {
-			pass = withStream(null, () =>
+			pass = withStream(null, resolved, () =>
 				runFullFramedPass(component, props, resolved, nonceAttr, identifierPrefix),
 			);
 		} catch (err) {
@@ -10486,7 +10499,9 @@ async function runBuffered(
 			}
 			lastSettled = pending;
 			if (jobs.length === 0 || !jobs.every((j) => j.frame.parent !== null)) break;
-			const round = withStream(null, () => runDiscoveryRound(jobs, resolved, identifierPrefix));
+			const round = withStream(null, resolved, () =>
+				runDiscoveryRound(jobs, resolved, identifierPrefix),
+			);
 			if (round.suspended.length === 0) break; // fully discovered → next full pass is canonical
 			pending = round.suspended;
 			jobs = round.deferred;
@@ -10841,7 +10856,7 @@ export function renderHostedAttempt(
 	HOSTED_SESSION = session;
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, session.resolved, () =>
 			runFullFramedPass(
 				component,
 				props,
@@ -10889,7 +10904,7 @@ export function renderToString(
 	const resolved: ResolvedMap = newResolvedMap(options ?? null);
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, resolved, () =>
 			runFullFramedPass(component, props, resolved, nonceAttr, options?.identifierPrefix ?? ''),
 		);
 		if (pass.rootSuspended) throw new Error(formatServerError(60));
@@ -10925,7 +10940,7 @@ export function renderToStaticMarkup(
 	const resolved: ResolvedMap = newResolvedMap(options ?? null);
 	let pass: FullPassResult;
 	try {
-		pass = withStream(null, () =>
+		pass = withStream(null, resolved, () =>
 			runFullFramedPass(
 				component,
 				props,
@@ -12496,12 +12511,33 @@ async function prepareAutomaticSignalInjection(options: StreamOptions): Promise<
 	};
 }
 
-function withStream<T>(stream: StreamState | null, fn: () => T): T {
+// No static Node import: edge runtimes may supply their own async context,
+// or support only the synchronous part of a render.
+function createCacheStorage(): CacheStorage | undefined {
+	const host = globalThis as typeof globalThis & { AsyncLocalStorage?: new () => CacheStorage };
+	const Storage: (new () => CacheStorage) | undefined =
+		host.AsyncLocalStorage ??
+		host.process?.getBuiltinModule?.('node:async_hooks')?.AsyncLocalStorage;
+	if (Storage) return new Storage();
+}
+
+function withStream<T>(stream: StreamState | null, resolved: ResolvedMap, fn: () => T): T {
+	const context = (cacheHost[CACHE_CONTEXT] ??= { current: undefined, storage: undefined });
+	const storage = (context.storage ??= createCacheStorage());
+	// An externally hosted pass has no request lifetime of its own. It
+	// must still shadow an outer render rather than borrow its cache.
+	const request =
+		resolved.resourceOptions === undefined
+			? undefined
+			: (resolved.requestCache ??= { entries: undefined });
+	const previous = context.current;
 	const prev = STREAM;
 	STREAM = stream;
+	context.current = storage ? null : request;
 	try {
-		return fn();
+		return storage ? storage.run(request, fn) : fn();
 	} finally {
+		context.current = previous;
 		STREAM = prev;
 	}
 }
@@ -12836,7 +12872,7 @@ async function runStream(
 		stream.replay = [];
 		try {
 			return {
-				pass: withStream(stream, () =>
+				pass: withStream(stream, resolved, () =>
 					runFullFramedPass(component, props, resolved, nonceAttr, identifierPrefix),
 				),
 				boundaryKeys,
