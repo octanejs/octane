@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/html-react-parser",
-  "version": "0.0.44",
+  "version": "0.0.45",
   "description": "Octane binding for html-react-parser 6.1.7.",
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,7 @@
     "style-to-js": "2.0.2"
   },
   "peerDependencies": {
-    "octane": "workspace:^0.37.0"
+    "octane": "workspace:^0.38.0"
   },
   "devDependencies": {
     "octane": "workspace:*",

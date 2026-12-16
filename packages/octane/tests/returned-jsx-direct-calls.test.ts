@@ -551,3 +551,186 @@ for (const fixture of fixtures) {
 		});
 	});
 }
+
+// A `@{ … }` function value that can return renders its template through the
+// return ABI, so a host may call it directly. The client's call returns that
+// template as a value, which renders where the host places it. The server's
+// call must return the same value rather than a body call's HTML, or
+// hydration discards the server's nodes.
+const RETURNING_RENDER_HOSTS = `import { createContext, use } from 'octane';
+const Value = createContext('outer');
+function Reader() @{ <i>{use(Value) as string}</i> }
+function Host(props) @{ <p>{props.render(props.value)}</p> }
+function ProvidedHost(props) @{
+	const value = props.render(props.value);
+	<p><Value value="inner">{value}</Value></p>
+}
+function ListHost(props) @{ <ul>{['a', 'b'].map((item) => props.render(item))}</ul> }
+`;
+
+const returningRenders: {
+	name: string;
+	app: string;
+	selector: string;
+	text: string[];
+	updated?: string[];
+}[] = [
+	{
+		name: 'an inline function',
+		app: `export function App(props) @{
+	<main><Host value={props.value} render={(v) => @{ if (!v) return null; <b>{v as string}</b> }} /></main>
+}`,
+		selector: 'b',
+		text: ['x'],
+		updated: ['y'],
+	},
+	{
+		name: 'a setup-position function',
+		app: `export function App(props) @{
+	const render = (v) => @{ if (!v) return null; <b>{v as string}</b> };
+	<main><Host value={props.value} render={render} /></main>
+}`,
+		selector: 'b',
+		text: ['x'],
+		updated: ['y'],
+	},
+	{
+		name: 'a function whose host is the root output',
+		app: `export function App(props) @{
+	<Host value={props.value} render={(v) => @{ if (!v) return null; <b>{v as string}</b> }} />
+}`,
+		selector: 'b',
+		text: ['x'],
+		updated: ['y'],
+	},
+	{
+		name: 'a function returning a component',
+		app: `export function App(props) @{
+	<main><Host value={props.value} render={(v) => @{ if (!v) return null; <Reader /> }} /></main>
+}`,
+		selector: 'i',
+		text: ['outer'],
+	},
+	{
+		name: 'a function whose value renders inside a provider',
+		app: `export function App(props) @{
+	<main><ProvidedHost value={props.value} render={(v) => @{ if (!v) return null; <b><Reader /></b> }} /></main>
+}`,
+		selector: 'i',
+		text: ['inner'],
+	},
+	{
+		name: 'a setup-position function mapped over a list',
+		app: `export function App() @{
+	const render = (v) => @{ if (!v) return null; <li key={v}>{v as string}</li> };
+	<main><ListHost render={render} /></main>
+}`,
+		selector: 'li',
+		text: ['a', 'b'],
+	},
+];
+
+// A return-JSX function's call returns its output as a value too, even when
+// that output is static markup the body call renders the same anywhere.
+const staticReturnRenders: typeof returningRenders = [
+	{
+		name: 'a static host root',
+		app: `function Bold(v) { if (!v) return null; return <b>hello</b>; }
+export function App(props) @{
+	<main><Host value={props.value} render={Bold} /></main>
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static host root whose host is the root output',
+		app: `function Bold(v) { return <b>hello</b>; }
+export function App(props) @{
+	<Host value={props.value} render={Bold} />
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static host root called in its own module',
+		app: `function Bold(v) { return <b>hello</b>; }
+export function App(props) @{
+	<main>{Bold(props.value)}</main>
+}`,
+		selector: 'b',
+		text: ['hello'],
+		updated: ['hello'],
+	},
+	{
+		name: 'a static fragment root',
+		app: `function Pair(v) { return <><b>a</b><i>b</i></>; }
+export function App(props) @{
+	<main><Host value={props.value} render={Pair} /></main>
+}`,
+		selector: 'b, i',
+		text: ['a', 'b'],
+	},
+	{
+		name: 'a static host root mapped over a list',
+		app: `function Row(v) { return <li>row</li>; }
+export function App() @{
+	<main><ListHost render={Row} /></main>
+}`,
+		selector: 'li',
+		text: ['row', 'row'],
+	},
+];
+
+for (const [title, cases] of [
+	['a returning `@{}` function called directly by a host', returningRenders],
+	['a return-JSX function with static output called directly by a host', staticReturnRenders],
+] as const) {
+	describe(title, () => {
+		cases.forEach((testCase, index) => {
+			it(`hydrates ${testCase.name} in place`, () => {
+				const id = `/packages/octane/tests/_fixtures/returning-render-${index}.tsrx`;
+				const source = RETURNING_RENDER_HOSTS + testCase.app;
+				const server = loadCompiledFixtureSource<any>(source, {
+					id,
+					mode: 'server',
+					compileOptions,
+				});
+				const client = loadCompiledFixtureSource<any>(source, {
+					id,
+					mode: 'client',
+					compileOptions,
+				});
+				const container = serveDocument(
+					ServerRuntime.renderToString(server.App, { value: 'x' }).html,
+				);
+				const existing = Array.from(container.querySelectorAll(testCase.selector));
+				expect(existing.map((node) => node.textContent)).toEqual(testCase.text);
+
+				const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+				const recoverable: unknown[] = [];
+				const root = hydrateRoot(
+					container,
+					client.App,
+					{ value: 'x' },
+					{ onRecoverableError: (error) => recoverable.push(error) },
+				);
+				flushSync(() => {});
+				const hydrated = Array.from(container.querySelectorAll(testCase.selector));
+				expect(hydrated).toHaveLength(existing.length);
+				hydrated.forEach((node, at) => expect(node).toBe(existing[at]));
+				expect(recoverable).toEqual([]);
+				expect(errors).not.toHaveBeenCalled();
+
+				if (testCase.updated !== undefined) {
+					flushSync(() => root.render(client.App, { value: 'y' }));
+					expect(container.querySelector(testCase.selector)).toBe(existing[0]);
+					expect(existing.map((node) => node.textContent)).toEqual(testCase.updated);
+				}
+				root.unmount();
+				container.remove();
+			});
+		});
+	});
+}

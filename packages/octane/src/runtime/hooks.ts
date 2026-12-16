@@ -416,7 +416,7 @@ export function queueHookUpdate(
 	block: Block,
 	batch: TransitionActionBatch | null,
 	action: unknown,
-	type: 'state' | 'reducer',
+	type: 'state' | 'reducer' | 'action-state',
 	slot: HookSlot,
 ): void {
 	if (CURRENT_BLOCK === block) captureRenderPhaseUpdate(cell);
@@ -1325,10 +1325,12 @@ export function markCompilerMemo<T extends Function>(
 /**
  * One witness per cached region, outside its component/list work. An unproven
  * component answers a value no earlier call returned, so every region over it,
- * and every proof that reads its witness, misses.
+ * and every proof that reads its witness, misses. A `value` a region renders
+ * or hands on is its own witness unless it is a function: React.memo compares
+ * it by identity, and only a component needs a proof.
  */
-export function compilerMemoWitness(component: any): unknown[] | Function | number {
-	if (typeof component !== 'function') return --unprovenCompilerMemo;
+export function compilerMemoWitness(component: any, value?: true): unknown {
+	if (typeof component !== 'function') return value ? component : --unprovenCompilerMemo;
 	if (component.__memo === true && component.__compare === undefined) return component;
 	const proof = COMPILER_MEMO_PROOFS?.get(component);
 	if (proof === undefined || 'defaultProps' in component) return --unprovenCompilerMemo;

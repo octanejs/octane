@@ -1853,7 +1853,13 @@ function runtimeImportModuleFor(ctx, fallback, imported, local) {
 				imported === '__serverRpcStream')
 		)
 			return 'octane/internal/server-rpc';
-		if (fallback === 'octane' && (imported === '__workerCall' || imported === '__workerStream'))
+		if (
+			fallback === 'octane' &&
+			(imported === '__workerCall' ||
+				imported === '__workerStream' ||
+				imported === '__sharedWorkerCall' ||
+				imported === '__sharedWorkerStream')
+		)
 			return 'octane/internal/worker-rpc';
 		// Compiler-emitted helpers never import from a public DOM entry. Universal
 		// output can run without the DOM runtime (Lynx's main thread), so its one
@@ -6073,6 +6079,265 @@ function rendersOpaqueChild(root, locals, ctx) {
 	);
 }
 
+// How a body renders values that no proof names. A cached call compares a prop
+// by identity, which proves nothing about a component the prop holds, so the
+// call witnesses each prop the body renders as a value through that
+// component's own proof (compilerMemoWitness). `props`: the keys it renders
+// directly, through a body alias, or as a local tag; true for any. `values`:
+// the rendered expressions that read the props or an `outer` binding, for a
+// cache over part of the body. `imports`: the live imports it renders, which
+// its own proof witnesses. `forwards`: the keys it hands a same-module or
+// imported callee, rendered when the callee renders that key (null: a spread,
+// any key).
+// `componentAliases`: the same-module components each body binding may hold.
+// A value reached through a member or a list item is compared by identity, as
+// React.memo compares it. `children` is aside: a cached call witnesses the
+// children it passes as an inline value.
+function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
+	// Every source of each binding: a key destructured from the props, an
+	// initializer, an assignment, or a default. A name destructured from anything
+	// else may hold any part of it. Names are not scoped, so a nested binding
+	// adds to the sources of the name it shadows.
+	const aliases = new Map();
+	const alias = (name, source) => {
+		const sources = aliases.get(name);
+		if (sources === undefined) aliases.set(name, [source]);
+		else sources.push(source);
+	};
+	const destructureProps = (pattern) => {
+		for (const property of pattern.properties) {
+			const value =
+				property.value?.type === 'AssignmentPattern' ? property.value.left : property.value;
+			if (property.type === 'RestElement') alias(property.argument.name, { key: null });
+			else if (value?.type === 'Identifier')
+				alias(value.name, { key: property.key?.name ?? property.key?.value });
+		}
+	};
+	if (param?.type === 'ObjectPattern') destructureProps(param);
+	const propsName = param?.type === 'Identifier' ? param.name : null;
+	const seen = new WeakSet();
+	(function collect(node) {
+		if (!node || typeof node !== 'object' || seen.has(node)) return;
+		seen.add(node);
+		if (Array.isArray(node)) {
+			for (const item of node) collect(item);
+			return;
+		}
+		if (node.type === 'VariableDeclarator' && node.init) {
+			if (node.id.type === 'ObjectPattern' && unwrapTsExpr(node.init)?.name === propsName)
+				destructureProps(node.id);
+			else
+				for (const name of collectPatternNames(node.id, new Set()))
+					alias(name, { expression: node.init });
+		} else if (node.type === 'AssignmentExpression') {
+			for (const name of collectPatternNames(node.left, new Set()))
+				alias(name, { expression: node.right });
+		} else if (node.type === 'AssignmentPattern' && node.left.type === 'Identifier') {
+			alias(node.left.name, { expression: node.right });
+		}
+		for (const key in node) if (!AST_WALK_SKIP_KEYS.has(key)) collect(node[key]);
+	})(root);
+
+	const flow = {
+		props: new Set(),
+		values: [],
+		imports: new Set(),
+		forwards: [],
+		componentAliases: new Map(),
+	};
+	const addKey = (out, key) => {
+		if (key === 'children' || out.props === true) return;
+		if (key === null) out.props = true;
+		else out.props.add(key);
+	};
+	const reads = (expression, out, visited = new Set()) => {
+		const node = unwrapTsExpr(expression);
+		if (node?.type === 'ConditionalExpression') {
+			reads(node.consequent, out, visited);
+			reads(node.alternate, out, visited);
+		} else if (node?.type === 'LogicalExpression') {
+			reads(node.left, out, visited);
+			reads(node.right, out, visited);
+		} else if (node?.type === 'ArrayExpression') {
+			for (const element of node.elements) reads(element, out, visited);
+		} else if (node?.type === 'ObjectExpression') {
+			for (const property of node.properties)
+				reads(property.type === 'SpreadElement' ? property.argument : property.value, out, visited);
+		} else if (node?.type === 'Identifier' || node?.type === 'JSXIdentifier') {
+			const name = node.name;
+			if (aliases.has(name)) {
+				if (visited.has(name)) return;
+				visited.add(name);
+				let prop = false;
+				for (const source of aliases.get(name)) {
+					if (source.expression !== undefined) reads(source.expression, out, visited);
+					else {
+						addKey(out, source.key);
+						prop = true;
+					}
+				}
+				// A binding of the props in the cache's scope is rendered as itself.
+				if (prop && (outer === null || outer.has(name))) out.values?.push(node);
+				return;
+			}
+			if (name === propsName) addKey(out, null);
+			else if (ctx.importedNames.has(name) && !locals.has(name)) {
+				out.imports.add(name);
+				return;
+			} else if (ctx.componentInfo.has(name) && !locals.has(name)) {
+				out.components?.add(name);
+				return;
+			} else if (!outer?.has(name)) return;
+			out.values?.push(node);
+		} else if (
+			(node?.type === 'MemberExpression' || node?.type === 'JSXMemberExpression') &&
+			!node.computed &&
+			!node.optional &&
+			unwrapTsExpr(node.object)?.name === propsName &&
+			propsName !== null
+		) {
+			addKey(out, node.property.name);
+			out.values?.push(node);
+		}
+	};
+	const render = (expression) => {
+		if (isOpaqueRenderable(expression)) reads(expression, flow);
+	};
+	const walked = new WeakSet();
+	// `nested`: inside a function the body creates, whose returns render nothing here.
+	(function walk(node, hole, nested) {
+		if (!node || typeof node !== 'object' || walked.has(node)) return;
+		walked.add(node);
+		if (Array.isArray(node)) {
+			for (const item of node) walk(item, hole, nested);
+			return;
+		}
+		if (hole && node.type === 'JSXExpressionContainer') render(node.expression);
+		else if (!nested && node.type === 'ReturnStatement') render(node.argument);
+		else if ((node.type === 'Element' || node.type === 'JSXElement') && isComponentTag(node)) {
+			const tag = node.openingElement?.name || node.id;
+			const name = tagBindingName(node);
+			const module = name !== null && !locals.has(name) && !aliases.has(name);
+			const callee =
+				module && (ctx.componentInfo.has(name) || ctx.importedComponentBindings.has(name))
+					? name
+					: null;
+			if (!module) reads(tag, flow);
+			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
+				const spread =
+					attribute.type === 'JSXSpreadAttribute' || attribute.type === 'SpreadAttribute';
+				const value = spread
+					? attribute.argument
+					: (attribute.value?.expression ?? attribute.value);
+				if (value == null || typeof value !== 'object') continue;
+				const key = spread ? null : jsxAttrRawName(attribute);
+				if (key === 'children') render(value);
+				else if (callee !== null) {
+					const out = { props: new Set(), values: [], imports: new Set() };
+					reads(value, out);
+					if (out.props === true || out.props.size > 0 || out.imports.size > 0)
+						flow.forwards.push({ callee, key, ...out });
+				}
+			}
+		} else if (node.type === 'Element' || node.type === 'JSXElement') {
+			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
+				if (attribute.name && jsxAttrRawName(attribute) === 'children')
+					render(attribute.value?.expression ?? attribute.value);
+			}
+		}
+		const inner =
+			nested ||
+			node.type === 'ArrowFunctionExpression' ||
+			node.type === 'FunctionExpression' ||
+			node.type === 'FunctionDeclaration';
+		for (const key in node) {
+			if (AST_WALK_SKIP_KEYS.has(key)) continue;
+			// A `@switch` case holds its output hole directly, not under `children`.
+			const child = key === 'children' || (key === 'consequent' && node.type === 'SwitchCase');
+			walk(node[key], child, inner);
+		}
+	})(root, false, false);
+	for (const name of aliases.keys()) {
+		const out = { props: new Set(), imports: new Set(), components: new Set() };
+		reads(b.id(name), out);
+		if (out.components.size > 0) flow.componentAliases.set(name, out.components);
+	}
+	return flow;
+}
+
+const INLINE_RENDER_VALUE_TYPES = new Set([
+	'JSXElement',
+	'JSXFragment',
+	'JSXCodeBlock',
+	'Element',
+	'JSXIfExpression',
+	'JSXForExpression',
+	'JSXSwitchExpression',
+	'JSXTryExpression',
+	'ArrowFunctionExpression',
+	'FunctionExpression',
+]);
+
+// `member`'s own data value, read without invoking an accessor (__methodDep),
+// for a body whose reads wait until it is inserted.
+function autoMemoGuardedLeafRead(ctx, member) {
+	return inheritOriginLoc(
+		b.call(
+			requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
+			member.object,
+			b.literal(member.property.name),
+			...methodDepFlags({ guarded: true, read: true }).map((flag) => b.literal(flag)),
+		),
+		member,
+	);
+}
+
+// A region's witness for a value it renders or hands on (compilerMemoWitness).
+function autoMemoValueWitness(ctx, value) {
+	return b.call(requireRuntimeForContext(ctx, 'compilerMemoWitness'), value, b.literal(true));
+}
+
+// Whether a component that renders the props `props` (autoMemoRenderedProps)
+// renders the value its prop `key` holds (null: any prop, as a spread hands them
+// all).
+function autoMemoRendersProp(props, key) {
+	return props === true || (props != null && (key === null ? props.size > 0 : props.has(key)));
+}
+
+// The props the component `name` names renders as values: a same-module
+// component's autoMemoRenderedProps, or what an import's module published next
+// to its memo proof (compilerMemoRenderedProps).
+function autoMemoCalleeRenderedProps(ctx, name) {
+	const info = ctx.componentInfo.get(name);
+	if (info !== undefined) return info.autoMemoRenderedProps;
+	const binding = ctx.importedComponentBindings.get(name);
+	const props =
+		binding === undefined
+			? undefined
+			: ctx.compilerMemoImportRenderedProps?.(binding.request, binding.imported);
+	return props === true || (Array.isArray(props) ? new Set(props) : null);
+}
+
+// What a flow (autoMemoValueFlow) renders as a value, directly or through a
+// callee that renders the prop it is handed: the live imports, and
+// for a cache over part of a body, the reads of props and `outer` bindings.
+function autoMemoRenderedValues(flow, ctx) {
+	const imports = new Set(flow.imports);
+	const values = new Map();
+	const add = (node) => {
+		const value = jsxNameToExpr(node);
+		values.set(astStructuralKey(value), value);
+	};
+	for (const node of flow.values) add(node);
+	for (const forward of flow.forwards) {
+		if (!autoMemoRendersProp(autoMemoCalleeRenderedProps(ctx, forward.callee), forward.key))
+			continue;
+		for (const name of forward.imports) imports.add(name);
+		for (const node of forward.values) add(node);
+	}
+	return { imports: [...imports].sort(), values: [...values.values()] };
+}
+
 // A child value that may hold a component built elsewhere: anything but text,
 // JSX written here, nullish/boolean literals, and lists of those.
 function isOpaqueRenderable(expression) {
@@ -7438,6 +7703,60 @@ function stableHookfulStateSetter(statement, ctx) {
 	return setter.name;
 }
 
+function addComponentDependent(dependents, dependency, name) {
+	let parents = dependents.get(dependency);
+	if (parents === undefined) dependents.set(dependency, (parents = []));
+	parents.push(name);
+}
+
+// Only the first invalidation of a component propagates to its callers.
+// Cycles with no invalid member remain eligible.
+function propagateComponentInvalidation(dependents, queue, invalidate) {
+	for (let index = 0; index < queue.length; index++) {
+		const name = queue[index];
+		if (!invalidate(name)) continue;
+		const parents = dependents.get(name);
+		if (parents === undefined) continue;
+		for (const parent of parents) queue.push(parent);
+	}
+}
+
+// Imported components remain an explicit pure-render contract. The runtime
+// still taints known custom-comparator/Suspense/transition boundaries.
+function propagateAutoMemoPurity(componentInfo) {
+	const dependents = new Map();
+	const queue = [];
+	for (const [name, info] of componentInfo) {
+		if (!info.autoMemoSafe) continue;
+		for (const dependency of info.autoMemoComponentDeps) {
+			if (componentInfo.get(dependency)?.autoMemoSafe !== true) {
+				queue.push(name);
+				break;
+			}
+			addComponentDependent(dependents, dependency, name);
+		}
+	}
+	if (queue.length === 0) return dependents;
+	propagateComponentInvalidation(dependents, queue, (name) => {
+		const info = componentInfo.get(name);
+		if (!info.autoMemoSafe) return false;
+		info.autoMemoSafe = false;
+		info.autoMemoCaptures = [];
+		info.autoMemoImportedComponents = [];
+		return true;
+	});
+	// The live-import worklist allocates state only for safe components, so
+	// every listed caller must still be safe after invalidation propagates.
+	for (const parents of dependents.values()) {
+		let count = 0;
+		for (const parent of parents) {
+			if (componentInfo.get(parent).autoMemoSafe) parents[count++] = parent;
+		}
+		parents.length = count;
+	}
+	return dependents;
+}
+
 function classifyStableHookfulChildCalls(moduleBody, ctx) {
 	let stateOwner = false;
 	for (const info of ctx.componentInfo.values()) {
@@ -7595,23 +7914,11 @@ function classifyStableHookfulChildCalls(moduleBody, ctx) {
 				invalid = true;
 				continue;
 			}
-			let childDependents = dependents.get(childName);
-			if (childDependents === undefined) {
-				dependents.set(childName, (childDependents = []));
-			}
-			childDependents.push(name);
+			addComponentDependent(dependents, childName, name);
 		}
 		if (invalid) removalQueue.push(name);
 	}
-	for (let index = 0; index < removalQueue.length; index++) {
-		const name = removalQueue[index];
-		if (!candidates.delete(name)) continue;
-		const parentNames = dependents.get(name);
-		if (parentNames === undefined) continue;
-		for (const parentName of parentNames) {
-			if (candidates.has(parentName)) removalQueue.push(parentName);
-		}
-	}
+	propagateComponentInvalidation(dependents, removalQueue, (name) => candidates.delete(name));
 
 	const captureOwners = [];
 	const captureValues = [];
@@ -10994,14 +11301,20 @@ function runtimeExportBindings(body) {
 // ---------------------------------------------------------------------------
 
 // A file declares at most one block of each kind and imports a block's exports
-// from the kind's name: `import { f } from 'worker'`. Both kinds follow the same
-// rules; each reports them under its own codes.
+// from the kind's name: `import { f } from 'worker'`. Every kind follows the
+// same rules; each reports them under its own codes. A `module sharedWorker`
+// block is a `module worker` block whose host every compatible tab shares.
+const MODULE_BLOCK_KINDS = ['server', 'worker', 'sharedWorker'];
+
 function isModuleBlockDeclaration(node) {
 	return node?.type === 'TSModuleDeclaration' && node.declare !== true && node.kind === 'module';
 }
 
 function moduleBlockError(kind, rule, message) {
-	return codedError(`OCTANE_${kind === 'worker' ? 'WORKER' : 'SERVER'}_MODULE_${rule}`, message);
+	return codedError(
+		`OCTANE_${kind.replace(/[A-Z]/g, '_$&').toUpperCase()}_MODULE_${rule}`,
+		message,
+	);
 }
 
 // A block, or an import of a block's exports, which the compile replaces with
@@ -11009,13 +11322,26 @@ function moduleBlockError(kind, rule, message) {
 function isModuleBlockStatement(node) {
 	return (
 		isModuleBlockDeclaration(node) ||
-		(node.type === 'ImportDeclaration' &&
-			(node.source?.value === 'server' || node.source?.value === 'worker'))
+		(node.type === 'ImportDeclaration' && MODULE_BLOCK_KINDS.includes(node.source?.value))
 	);
 }
 
-// The page's binding for the URL of its file's worker code.
-const WORKER_URL_LOCAL = '_$_worker_url_$_';
+// Each worker kind's page binding for the URL of its file's code, the query
+// that answers it, and the runtime calls its stubs make.
+const WORKER_BLOCKS = {
+	worker: {
+		url: '_$_worker_url_$_',
+		query: 'octane-worker',
+		call: '__workerCall',
+		stream: '__workerStream',
+	},
+	sharedWorker: {
+		url: '_$_shared_worker_url_$_',
+		query: 'octane-shared-worker',
+		call: '__sharedWorkerCall',
+		stream: '__sharedWorkerStream',
+	},
+};
 
 function identifierName(node) {
 	if (node?.type === 'Identifier') return node.name;
@@ -11111,22 +11437,23 @@ function assertModuleBlocksAreTopLevel(ast, filename) {
 }
 
 /**
- * Validate the file-local `module server` and `module worker` contracts once,
- * before either client or server codegen rewrites the module. Read-only.
- * Returns each kind's block, or null when the file has none.
+ * Validate the file-local `module server`, `module worker` and `module
+ * sharedWorker` contracts once, before either client or server codegen rewrites
+ * the module. Read-only. Returns each kind's block, or null when the file has
+ * none.
  */
 function analyzeModuleBlocks(ast, filename) {
 	assertModuleBlocksAreTopLevel(ast, filename);
-	const declarations = { server: null, worker: null };
-	const imports = { server: [], worker: [] };
+	const declarations = { server: null, worker: null, sharedWorker: null };
+	const imports = { server: [], worker: [], sharedWorker: [] };
 
 	for (const node of ast.body) {
 		if (isModuleBlockDeclaration(node)) {
 			const kind = identifierName(node.id);
-			if (kind !== 'server' && kind !== 'worker') {
+			if (!MODULE_BLOCK_KINDS.includes(kind)) {
 				throw codedError(
 					'OCTANE_SERVER_MODULE_DECLARATION',
-					`Octane supports only \`module server\` and \`module worker\` blocks, found \`module ${kind ?? '<unknown>'}\` in ${filename}.`,
+					`Octane supports only \`module server\`, \`module worker\` and \`module sharedWorker\` blocks, found \`module ${kind ?? '<unknown>'}\` in ${filename}.`,
 				);
 			}
 			if (declarations[kind] !== null) {
@@ -11139,7 +11466,7 @@ function analyzeModuleBlocks(ast, filename) {
 			declarations[kind] = node;
 		}
 		const kind = node.type === 'ImportDeclaration' ? node.source?.value : null;
-		if ((kind === 'server' || kind === 'worker') && node.importKind !== 'type') {
+		if (MODULE_BLOCK_KINDS.includes(kind) && node.importKind !== 'type') {
 			const valueSpecifiers = (node.specifiers || []).filter(
 				(specifier) => specifier.importKind !== 'type',
 			);
@@ -11156,10 +11483,12 @@ function analyzeModuleBlocks(ast, filename) {
 		}
 	}
 
-	return {
-		server: analyzeModuleBlock(ast, 'server', declarations.server, imports.server, filename),
-		worker: analyzeModuleBlock(ast, 'worker', declarations.worker, imports.worker, filename),
-	};
+	return Object.fromEntries(
+		MODULE_BLOCK_KINDS.map((kind) => [
+			kind,
+			analyzeModuleBlock(ast, kind, declarations[kind], imports[kind], filename),
+		]),
+	);
 }
 
 function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
@@ -11176,7 +11505,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 
 	const statements = declaration.body?.body || [];
 	validateModuleBlockIsolation(ast, kind, declaration, filename);
-	if (kind === 'worker') assertWorkerBlockImports(declaration, filename);
+	if (kind !== 'server') assertWorkerBlockImports(declaration, kind, filename);
 	/** @type {Set<string>} locals bound to a `pooled(fn)` */
 	const pooledLocals = new Set();
 	const functionNodes = collectServerFunctionNodes(statements, pooledLocals);
@@ -11275,10 +11604,21 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
 	const streams = new Set();
 	const contextImports = callContextTypeImports(statements, kind);
 	for (const [exported, local] of exports) {
-		if (kind === 'worker' && pooledLocals.has(local)) pooled.add(exported);
+		if (kind !== 'server' && pooledLocals.has(local)) {
+			// One host runs a shared block, so its module state exists once for
+			// every tab: there are no copies for a pooled call to run on.
+			if (kind === 'sharedWorker') {
+				throw moduleBlockError(
+					kind,
+					'POOLED',
+					`\`module sharedWorker\` cannot export the pooled function \`${exported}\` in ${filename}: one shared worker runs the block for every tab. Move it to a \`module worker\` block to run calls in parallel.`,
+				);
+			}
+			pooled.add(exported);
+		}
 		const fn = functionNodes.get(local);
 		if (fn === undefined) continue;
-		if (kind === 'worker' && fn.generator) streams.add(exported);
+		if (kind !== 'server' && fn.generator) streams.add(exported);
 		const contextIndex = callContextIndex(fn, contextImports, filename);
 		if (contextIndex !== -1) contexts.set(exported, contextIndex);
 	}
@@ -11290,7 +11630,7 @@ function analyzeModuleBlock(ast, kind, declaration, imports, filename) {
  * A worker has no document, and the renderer and stylesheets need one, so a
  * worker block imports from Octane only `octane/worker`, and no CSS.
  */
-function assertWorkerBlockImports(declaration, filename) {
+function assertWorkerBlockImports(declaration, kind, filename) {
 	forEachAstNode(declaration.body, (node) => {
 		let source = null;
 		if (
@@ -11306,16 +11646,16 @@ function assertWorkerBlockImports(declaration, filename) {
 		if (typeof source !== 'string') return;
 		if ((source === 'octane' || source.startsWith('octane/')) && source !== 'octane/worker') {
 			throw moduleBlockError(
-				'worker',
+				kind,
 				'IMPORT',
-				`\`module worker\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
+				`\`module ${kind}\` cannot import \`${source}\` in ${filename}: it runs in a web worker, which has no document. Import only \`octane/worker\` from Octane there.`,
 			);
 		}
 		if (isCssRequest(source)) {
 			throw moduleBlockError(
-				'worker',
+				kind,
 				'IMPORT',
-				`\`module worker\` cannot import the stylesheet \`${source}\` in ${filename}: it runs in a web worker, which has no document to style. Import it from the page instead.`,
+				`\`module ${kind}\` cannot import the stylesheet \`${source}\` in ${filename}: it runs in a web worker, which has no document to style. Import it from the page instead.`,
 			);
 		}
 	});
@@ -11340,6 +11680,9 @@ function assertWorkerBlockImports(declaration, filename) {
  * `WorkerCallOptions`, and a `pooled` export then passes `true`, with `-1` for
  * the position when it takes no context. A generator export calls
  * `_$__workerStream` instead, which returns its values as an async iterator.
+ * A `module sharedWorker` import calls `_$__sharedWorkerCall` or
+ * `_$__sharedWorkerStream` the same way, with its URL from
+ * `./x.tsrx?octane-shared-worker-url`.
  *
  * `exports` instead lists the `[exported, local]` pairs to stub, for the
  * `x.tsrx?server` module that serves every export of the block.
@@ -11348,10 +11691,11 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	if (info === null) return [];
 	const nodes = [];
 	let devalueResults = false;
+	const worker = WORKER_BLOCKS[info.kind];
 	const call =
-		info.kind === 'worker'
+		worker !== undefined
 			? (imported) => {
-					const target = info.streams.has(imported) ? '__workerStream' : '__workerCall';
+					const target = info.streams.has(imported) ? worker.stream : worker.call;
 					ctx.runtimeNeeded.add(target);
 					const contextIndex = info.contexts.get(imported);
 					const pooled = info.pooled.has(imported);
@@ -11363,7 +11707,7 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 								: [];
 					return b.call(
 						'_$' + target,
-						b.id(WORKER_URL_LOCAL),
+						b.id(worker.url),
 						b.literal(imported, JSON.stringify(imported)),
 						b.id('args'),
 						...context,
@@ -11404,11 +11748,11 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 	}
 	if (nodes.length === 0) return nodes;
 	const origin = exports === null ? info.imports[0] : info.declaration;
-	if (info.kind === 'worker') {
+	if (worker) {
 		const basename = info.filename.split(/[\\/]/).pop();
 		nodes.unshift(
 			inheritOriginLoc(
-				b.imports([['default', WORKER_URL_LOCAL]], `./${basename}?octane-worker-url`),
+				b.imports([['default', worker.url]], `./${basename}?${worker.query}-url`),
 				origin,
 			),
 		);
@@ -11424,15 +11768,16 @@ function emitModuleBlockClientStubs(info, ctx, exports = null) {
 }
 
 /**
- * Compile `x.tsrx?server` or `x.tsrx?octane-worker`: the exports of the file's
- * `module server` or `module worker` block and nothing else, so another module,
- * such as a route's loader, can call them without loading the component. The
- * browser gets the same stubs as the file's own `import … from 'server'` or
- * `'worker'`. The server re-exports the plain module's `_$_server_$_` or
- * `_$_worker_$_` functions, so the block still evaluates once, in that module.
+ * Compile `x.tsrx?server`, `x.tsrx?octane-worker` or
+ * `x.tsrx?octane-shared-worker`: the exports of the file's block of that kind
+ * and nothing else, so another module, such as a route's loader, can call them
+ * without loading the component. The browser gets the same stubs as the file's
+ * own `import … from 'server'`, `'worker'` or `'sharedWorker'`. The server
+ * re-exports the plain module's `_$_<kind>_$_` functions, so the block still
+ * evaluates once, in that module.
  */
 export function compileBlockExports(source, filename, mode, kind) {
-	const request = `${filename}?${kind === 'server' ? 'server' : 'octane-worker'}`;
+	const request = `${filename}?${kind === 'server' ? 'server' : WORKER_BLOCKS[kind].query}`;
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
 	const info = analyzeModuleBlocks(ast, filename)[kind];
@@ -11486,20 +11831,21 @@ export function compileBlockExports(source, filename, mode, kind) {
 }
 
 /**
- * Compile the worker's copy of a file: its `module worker` block as an ES
- * module, with the block's own imports and exports and nothing else. The page's
- * worker loads it from the URL in the page's stubs and calls its exports by
- * name, so the rest of the file, renderer included, never reaches the worker.
+ * Compile the worker's copy of a file: its `module worker` block, or its
+ * `module sharedWorker` block for `kind`, as an ES module, with the block's own
+ * imports and exports and nothing else. The page's worker loads it from the URL
+ * in the page's stubs and calls its exports by name, so the rest of the file,
+ * renderer included, never reaches the worker.
  */
-export function compileWorkerChunk(source, filename) {
+export function compileWorkerChunk(source, filename, kind = 'worker') {
 	const parsed = adoptParserAst(parseModule(source, filename));
 	const ast = { ...parsed, body: dropTypeOnlyCode(parsed.body, filename) };
-	const info = analyzeModuleBlocks(ast, filename).worker;
+	const info = analyzeModuleBlocks(ast, filename)[kind];
 	if (info === null) {
 		throw moduleBlockError(
-			'worker',
+			kind,
 			'IMPORT',
-			`Cannot build worker code for ${filename} because it has no \`module worker\` declaration.`,
+			`Cannot build worker code for ${filename} because it has no \`module ${kind}\` declaration.`,
 		);
 	}
 	const basename = filename.split(/[\\/]/).pop();
@@ -11531,13 +11877,16 @@ function printBlockModule(body, ast, ctx, origin) {
 	};
 }
 
-// Server-mode block namespace (`_$_server_$_` or `_$_worker_$_`) and local
-// import bindings as statement nodes. A block's imports stay module-level ESM
-// imports; its declarations execute inside the namespace initializer exactly
-// once. Server rendering calls a worker block in this process, through
-// `__workerFunction`, with the same contract as a call from the browser. A
-// server export goes through `__serverFunction`, or `__registerServerFunction`
-// when it takes a `ServerCallContext`.
+// Server-mode block namespace (`_$_server_$_`, `_$_worker_$_` or
+// `_$_sharedWorker_$_`) and local import bindings as statement nodes. A block's
+// imports stay module-level ESM imports; its declarations execute inside the
+// namespace initializer exactly once. Server rendering calls a worker block in
+// this process, through `__workerFunction`, with the same contract as a call
+// from the browser. A server export goes through `__serverFunction`, or
+// `__registerServerFunction` when it takes a `ServerCallContext`. A shared
+// worker block never loads on the server, where its module state would be
+// shared by every request: each export is a `__sharedWorkerFunction`, which
+// rejects.
 function emitModuleBlockServerNodes(info, ctx) {
 	if (info === null) return [];
 	const { kind } = info;
@@ -11553,7 +11902,7 @@ function emitModuleBlockServerNodes(info, ctx) {
 	const importLocals = [];
 	let importIndex = 0;
 
-	for (const statement of info.declaration.body?.body || []) {
+	for (const statement of kind === 'sharedWorker' ? [] : info.declaration.body?.body || []) {
 		if (isTypeOnlyStatement(statement)) continue;
 		if (statement.type === 'ImportDeclaration') {
 			if (statement.importKind === 'type') continue;
@@ -11602,7 +11951,14 @@ function emitModuleBlockServerNodes(info, ctx) {
 	for (const [exported, local] of info.exports) {
 		const contextIndex = info.contexts.get(exported);
 		let value = b.id(local);
-		if (kind === 'worker') {
+		if (kind === 'sharedWorker') {
+			ctx.runtimeNeeded.add('__sharedWorkerFunction');
+			value = b.call(
+				'_$__sharedWorkerFunction',
+				b.literal(exported, JSON.stringify(exported)),
+				...(info.streams.has(exported) ? [b.literal(true)] : []),
+			);
+		} else if (kind === 'worker') {
 			ctx.runtimeNeeded.add('__workerFunction');
 			const stream = info.streams.has(exported);
 			value = b.call(
@@ -13567,7 +13923,12 @@ function compileInternal(
 				: null,
 		isCompilerMemoImport:
 			typeof options?.isCompilerMemoImport === 'function' ? options.isCompilerMemoImport : null,
+		compilerMemoImportRenderedProps:
+			typeof options?.compilerMemoImportRenderedProps === 'function'
+				? options.compilerMemoImportRenderedProps
+				: null,
 		compilerMemoExports: [],
+		compilerMemoRenderedProps: [],
 		descriptorChildrenBindings: collectDescriptorChildrenBindings(
 			ast,
 			options?.isDescriptorChildrenImport,
@@ -13962,6 +14323,9 @@ function compileInternal(
 				autoMemoComponentDeps: [],
 				autoMemoImportedComponents: [],
 				autoMemoMayReadContext: false,
+				autoMemoRenderedProps: null,
+				autoMemoValueFlow: null,
+				autoMemoValueImports: [],
 				node: compNode,
 				returnJsx: isReturnJsxFunction(compNode),
 				voidOutput:
@@ -14226,6 +14590,9 @@ function compileInternal(
 		info.autoMemoCaptures = autoMemoSafe ? autoMemoCaptures.sort() : [];
 		info.autoMemoComponentDeps = autoMemoSafe ? autoMemoComponentDeps.sort() : [];
 		info.autoMemoImportedComponents = autoMemoSafe ? [...autoMemoImportedComponents].sort() : [];
+		info.autoMemoValueFlow = ctx.autoMemo
+			? autoMemoValueFlow(root, locals, ctx, compNode.params?.[0])
+			: null;
 		const contextReads = autoMemoSafe
 			? autoMemoContextReads(root, ctx, ctx.strongMemo === true && info.voidOutput)
 			: 0;
@@ -14404,31 +14771,40 @@ function compileInternal(
 				? collectSingleRootIfDeps(compNode.body.render, locals, ctx)
 				: null;
 	}
-	// Purity is transitive for same-module component calls. Iterate to a fixed
-	// point so declaration order and mutually recursive pure components do not
-	// matter. Imported components remain an explicit pure-render contract; the
-	// runtime still taints known custom-comparator/Suspense/transition boundaries.
-	let autoMemoChanged = true;
-	while (autoMemoChanged) {
-		autoMemoChanged = false;
-		for (const [, info] of ctx.componentInfo) {
-			if (!info.autoMemoSafe) continue;
-			for (const name of info.autoMemoComponentDeps) {
-				if (ctx.componentInfo.get(name)?.autoMemoSafe !== true) {
-					info.autoMemoSafe = false;
-					info.autoMemoCaptures = [];
-					info.autoMemoImportedComponents = [];
-					autoMemoChanged = true;
-					break;
+	const autoMemoDependents = propagateAutoMemoPurity(ctx.componentInfo);
+	// A body also renders the props it hands a callee that renders them (see
+	// autoMemoValueFlow).
+	for (const info of ctx.componentInfo.values()) {
+		const props = info.autoMemoValueFlow?.props;
+		info.autoMemoRenderedProps = props === undefined ? null : props === true || new Set(props);
+	}
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const info of ctx.componentInfo.values()) {
+			if (info.autoMemoRenderedProps === true || info.autoMemoValueFlow === null) continue;
+			for (const forward of info.autoMemoValueFlow.forwards) {
+				if (!autoMemoRendersProp(autoMemoCalleeRenderedProps(ctx, forward.callee), forward.key))
+					continue;
+				for (const key of forward.props === true ? [null] : forward.props) {
+					if (key === null) info.autoMemoRenderedProps = true;
+					else if (!info.autoMemoRenderedProps.has(key)) info.autoMemoRenderedProps.add(key);
+					else continue;
+					changed = true;
 				}
+				if (info.autoMemoRenderedProps === true) break;
 			}
 		}
+	}
+	// A live import the body renders or hands on joins its proof as a value
+	// witness, so a cache over the body misses when the import's own proof does.
+	for (const info of ctx.componentInfo.values()) {
+		if (info.autoMemoSafe && info.autoMemoValueFlow !== null)
+			info.autoMemoValueImports = autoMemoRenderedValues(info.autoMemoValueFlow, ctx).imports;
 	}
 	// Pull live imported captures through the safe same-module call graph. Work
 	// flows from a dependency to its dependents, so declaration order cannot turn
 	// an A -> B -> C chain into one whole-module scan per edge. Pending deltas also
 	// let recursive components converge without repeatedly copying settled sets.
-	const autoMemoDependents = new Map();
 	const autoMemoPropagation = new Map();
 	const autoMemoQueue = [];
 	const enqueueAutoMemo = (name, state) => {
@@ -14441,9 +14817,11 @@ function compileInternal(
 		const state = {
 			captures: new Set(info.autoMemoCaptures),
 			importedComponents: new Set(info.autoMemoImportedComponents),
+			valueImports: new Set(info.autoMemoValueImports),
 			mayReadContext: info.autoMemoMayReadContext,
 			pendingCaptures: [...info.autoMemoCaptures],
 			pendingImportedComponents: [...info.autoMemoImportedComponents],
+			pendingValueImports: [...info.autoMemoValueImports],
 			pendingContext: info.autoMemoMayReadContext,
 			queued: false,
 		};
@@ -14451,17 +14829,10 @@ function compileInternal(
 		if (
 			state.pendingCaptures.length > 0 ||
 			state.pendingImportedComponents.length > 0 ||
+			state.pendingValueImports.length > 0 ||
 			state.pendingContext
 		) {
 			enqueueAutoMemo(name, state);
-		}
-		for (const dependency of info.autoMemoComponentDeps) {
-			if (ctx.componentInfo.get(dependency)?.autoMemoSafe !== true) continue;
-			let dependents = autoMemoDependents.get(dependency);
-			if (dependents === undefined) {
-				autoMemoDependents.set(dependency, (dependents = []));
-			}
-			dependents.push(name);
 		}
 	}
 	for (let index = 0; index < autoMemoQueue.length; index++) {
@@ -14470,9 +14841,11 @@ function compileInternal(
 		state.queued = false;
 		const pendingCaptures = state.pendingCaptures;
 		const pendingImportedComponents = state.pendingImportedComponents;
+		const pendingValueImports = state.pendingValueImports;
 		const pendingContext = state.pendingContext;
 		state.pendingCaptures = [];
 		state.pendingImportedComponents = [];
+		state.pendingValueImports = [];
 		state.pendingContext = false;
 		for (const dependent of autoMemoDependents.get(name) ?? []) {
 			const dependentState = autoMemoPropagation.get(dependent);
@@ -14489,6 +14862,12 @@ function compileInternal(
 				dependentState.pendingImportedComponents.push(component);
 				changed = true;
 			}
+			for (const name of pendingValueImports) {
+				if (dependentState.valueImports.has(name)) continue;
+				dependentState.valueImports.add(name);
+				dependentState.pendingValueImports.push(name);
+				changed = true;
+			}
 			if (pendingContext && !dependentState.mayReadContext) {
 				dependentState.mayReadContext = true;
 				dependentState.pendingContext = true;
@@ -14501,6 +14880,7 @@ function compileInternal(
 		const info = ctx.componentInfo.get(name);
 		info.autoMemoCaptures = [...state.captures].sort();
 		info.autoMemoImportedComponents = [...state.importedComponents].sort();
+		info.autoMemoValueImports = [...state.valueImports].sort();
 		info.autoMemoMayReadContext = state.mayReadContext;
 	}
 	let hasLiteContextRead = false;
@@ -14778,6 +15158,7 @@ function compileInternal(
 	const bodyNodes = [
 		...emitModuleBlockClientStubs(moduleBlocks.server, ctx),
 		...emitModuleBlockClientStubs(moduleBlocks.worker, ctx),
+		...emitModuleBlockClientStubs(moduleBlocks.sharedWorker, ctx),
 	];
 	const prologue = moduleDirectives(ast.body);
 	const compileOpts = { hmrWrap: hmrEnabled, hmrMutable: hmrEnabled };
@@ -15465,6 +15846,8 @@ function compileInternal(
 		diagnostics: nativeChangeDiagnostics,
 	};
 	if (ctx.compilerMemoExports.length > 0) result.compilerMemoExports = ctx.compilerMemoExports;
+	if (ctx.compilerMemoRenderedProps.length > 0)
+		result.compilerMemoRenderedProps = ctx.compilerMemoRenderedProps;
 	if (ctx.autoMemo) {
 		const { lite, anchorless } = collectLiteComponentExports(ast.body, ctx, false);
 		if (lite.length > 0) result.liteComponentExports = lite;
@@ -15711,6 +16094,7 @@ function compileServer(
 	const bodyNodes = [
 		...emitModuleBlockServerNodes(moduleBlocks.server, ctx),
 		...emitModuleBlockServerNodes(moduleBlocks.worker, ctx),
+		...emitModuleBlockServerNodes(moduleBlocks.sharedWorker, ctx),
 	];
 	const prologue = moduleDirectives(ast.body);
 	for (const node of ast.body.slice(prologue.end)) {
@@ -16148,6 +16532,11 @@ function ssrCompileBodyWithMapTemps(
 		jsxNodes = node.body.render
 			? [returnedOutput ? ssrReturnedJsxNode(node.body.render, ctx) : node.body.render]
 			: [];
+		// The client's return ABI hands a direct call its template as a value, so
+		// the server's direct call returns that value too, not the body's HTML.
+		if (returnedOutput && node.body.render && node._octaneDirectCallReturn === 'nested') {
+			directCallRoot = node.body.render;
+		}
 	} else {
 		// `node.body` may be a BlockStatement (`function f() { … return <jsx> }`, the
 		// desugared `@{}` form) or, for legacy/synthetic callers, the statement array
@@ -16307,7 +16696,18 @@ function ssrCompileBodyWithMapTemps(
 	// body call renders now. Its fragment sub is declared only in that branch, and
 	// it is lowered after the body template so body-call output is unchanged.
 	let directCall = null;
-	const directCallKind = directCallRoot === null ? null : directCallReturnKind(directCallRoot, ctx);
+	let directCallKind = directCallRoot === null ? null : directCallReturnKind(directCallRoot, ctx);
+	if (directCallKind === null && directCallRoot !== null) {
+		// A body call's HTML is never a direct call's value, even for static
+		// markup: the caller's child slot renders that value in a range of its own.
+		// Like the client's lowerReturnJsx, a host root renders through a fragment
+		// and any other root is a value.
+		directCallKind =
+			(directCallRoot.type === 'Element' || directCallRoot.type === 'JSXElement') &&
+			!isComponentTag(directCallRoot)
+				? 'fragment'
+				: 'value';
+	}
 	if (directCallKind === 'value') {
 		// Directives in the returned value fold into helpers owned by the direct
 		// call, so a body call never declares them.
@@ -16424,7 +16824,12 @@ function ssrCompileBodyWithMapTemps(
 			[...rewritten, ...inlinedSubs],
 			new Set([...mapTemps, '__s', '__extra']),
 		);
-		const captures = directCallCaptures(node, scopeNames, directCall.subs, directCall.value);
+		// A nested function's branch can read its enclosing body's bindings, which a
+		// module-level helper cannot see.
+		const captures =
+			node._octaneDirectCallReturn === 'nested'
+				? null
+				: directCallCaptures(node, scopeNames, directCall.subs, directCall.value);
 		const branch =
 			captures === null
 				? [...directCall.subs, b.return(directCall.value)]
@@ -16669,6 +17074,23 @@ function ssrThunk(expression, origin) {
 
 function ssrSubCall(fnName, args, origin) {
 	return inheritOriginLoc(b.call(fnName, ...args, b.id('__s')), origin);
+}
+
+/**
+ * `ssrRenderComponent(ssrEnterComponent(scope, comp, props, site, ...optional))`:
+ * a component call's setup completes before its body renders, so the call site
+ * adds no runtime frame of its own to each level of a recursive tree, which
+ * bounds how deeply a cold server render can nest. `optional` is
+ * `[inherit, key, identityScoped, bindingMarker]`, null where absent; trailing
+ * absent arguments are left out, which keeps the calling frame small too.
+ */
+function ssrComponentCall(required, optional, ctx, origin) {
+	let end = optional.length;
+	while (end > 0 && optional[end - 1] === null) end--;
+	const args = [...required, ...optional.slice(0, end).map((arg) => arg ?? undefinedNode())];
+	ctx.runtimeNeeded.add('ssrEnterComponent');
+	ctx.runtimeNeeded.add('ssrRenderComponent');
+	return ssrCall('ssrRenderComponent', [ssrCall('ssrEnterComponent', args, origin)], origin);
 }
 
 function ssrSourcePair(present, value, origin) {
@@ -18250,18 +18672,10 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// Component identity participates in SSR async replay keys, so this body
 		// must stay stable when an ancestor suspends and renders again.
 		ctx.hoistedHelpers.push(sub.fn);
-		ctx.runtimeNeeded.add('ssrComponent');
-		return ssrCall(
-			'ssrComponent',
-			[
-				b.id('__s'),
-				b.id(sub.fnName),
-				fragment.propsExpr,
-				b.literal(false),
-				fragment.keyExpr,
-				undefinedNode(),
-				b.literal(invocationSite),
-			],
+		return ssrComponentCall(
+			[b.id('__s'), b.id(sub.fnName), fragment.propsExpr, b.literal(invocationSite)],
+			[null, fragment.keyExpr],
+			ctx,
 			node,
 		);
 	}
@@ -18464,25 +18878,31 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 			node,
 		);
 	}
-	const explicitNamespace = componentNs !== null;
-	const helper = explicitNamespace ? 'ssrComponentNS' : 'ssrComponent';
-	ctx.runtimeNeeded.add(helper);
-	const args = [b.id('__s'), compExpr, inheritOriginLoc(b.object(propNodes), node)];
+	const props = inheritOriginLoc(b.object(propNodes), node);
 	const inheritArg = b.literal(inherit, inherit === 2 ? '2' : inherit ? 'true' : 'false');
-	if (explicitNamespace) {
-		args.push(
-			b.literal(componentNs, JSON.stringify(componentNs)),
-			inheritArg,
-			keyExpr ?? undefinedNode(),
-			b.literal(invocationSite),
+	const marker = node._octaneBindingSite
+		? b.literal(bindingMarker(node._octaneBindingSite, 'v'))
+		: null;
+	if (componentNs === null) {
+		return ssrComponentCall(
+			[b.id('__s'), compExpr, props, b.literal(invocationSite)],
+			[inherit ? inheritArg : null, keyExpr ?? null, null, marker],
+			ctx,
+			node,
 		);
-	} else {
-		args.push(inheritArg, keyExpr ?? undefinedNode(), undefinedNode(), b.literal(invocationSite));
 	}
-	if (node._octaneBindingSite) {
-		args.push(b.literal(bindingMarker(node._octaneBindingSite, 'v')));
-	}
-	return ssrCall(helper, args, node);
+	ctx.runtimeNeeded.add('ssrComponentNS');
+	const args = [
+		b.id('__s'),
+		compExpr,
+		props,
+		b.literal(componentNs, JSON.stringify(componentNs)),
+		inheritArg,
+		keyExpr ?? undefinedNode(),
+		b.literal(invocationSite),
+	];
+	if (marker !== null) args.push(marker);
+	return ssrCall('ssrComponentNS', args, node);
 }
 
 function bindingMarker(site, kind) {
@@ -18615,29 +19035,24 @@ function ssrEmitIf(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs)
 	const thenCall = thenSub
 		? ssrSubCall(thenSub.fnName, [b.id('undefined')], node.consequent)
 		: null;
+	// A borrowing arm passes its body and scope to ssrArm rather than a thunk,
+	// so a recursive arm adds no closure frame to each nesting level. The body
+	// keeps its call's origin, which for an @else arm is the keyword.
+	const ssrArmBody = (fnName, call, origin) =>
+		borrowBranchRange
+			? [inheritOriginLoc(b.id(fnName), call), b.id('__s')]
+			: [ssrThunk(ssrCall('ssrBlock', [call], origin), origin)];
 	const thenInner = thenSub
 		? ssrCall(
 				'ssrArm',
-				[
-					b.literal('then', '"then"'),
-					ssrThunk(
-						borrowBranchRange ? thenCall : ssrCall('ssrBlock', [thenCall], node.consequent),
-						node.consequent,
-					),
-				],
+				[b.literal('then', '"then"'), ...ssrArmBody(thenSub.fnName, thenCall, node.consequent)],
 				node.consequent,
 			)
 		: ssrHtmlTemplate([], node, ctx);
 	const elseInner = node.alternate
 		? ssrCall(
 				'ssrArm',
-				[
-					b.literal('else', '"else"'),
-					ssrThunk(
-						borrowBranchRange ? elseCall : ssrCall('ssrBlock', [elseCall], node.alternate),
-						node.alternate,
-					),
-				],
+				[b.literal('else', '"else"'), ...ssrArmBody(elseFnName, elseCall, node.alternate)],
 				node.alternate,
 			)
 		: ssrHtmlTemplate([], node, ctx);
@@ -18881,7 +19296,7 @@ function ssrEmitFor(node, ctx, name, inlinedSubs, parentNs, cssHash, componentNs
 	const itemNeedsIdentity =
 		containsComponentCallOrControlFlow(itemBody) ||
 		containsRenderCall(itemBody) ||
-		ssrAstCallsAny(itemSub.fn, ['_$ssrChild', '_$ssrComponent']);
+		ssrAstCallsAny(itemSub.fn, ['_$ssrChild', '_$ssrComponent', '_$ssrEnterComponent']);
 	const explicitKey = forRowKeyAttribute(node, ctx) ?? node.key ?? null;
 	const snapshot =
 		itemId.type !== 'Identifier' && explicitKey !== null && (itemNeedsIdentity || bindingSite)
@@ -19390,20 +19805,17 @@ function ssrEmitTsrxExpression(node, ctx, name, inlinedSubs, parentNs, cssHash, 
 			true,
 		);
 		inlinedSubs.push(sub.fn);
-		ctx.runtimeNeeded.add('ssrComponent');
-		return ssrCall(
-			'ssrComponent',
+		return ssrComponentCall(
 			[
 				b.id('__s'),
 				b.id(sub.fnName),
 				b.object([]),
-				returnedRoot ? b.literal(2) : b.literal(false),
-				undefinedNode(),
-				undefinedNode(),
 				// Like the client's lowerHostFragment renderer, this one keeps the
 				// enclosing component's signal identity.
 				b.literal(RENDERER_INVOCATION_SITE),
 			],
+			[returnedRoot ? b.literal(2) : null],
+			ctx,
 			node,
 		);
 	}
@@ -19836,6 +20248,7 @@ function compilerMemoCaptures(ctx, info, name, exported) {
 		...info.autoMemoImportedComponents.map((component) =>
 			b.call(requireRuntimeForContext(ctx, 'compilerMemoWitness'), b.id(component)),
 		),
+		...info.autoMemoValueImports.map((name) => autoMemoValueWitness(ctx, b.id(name))),
 	];
 }
 
@@ -19912,6 +20325,8 @@ function compileComponent(node, ctx, options) {
 	ctx.currentComponentLocals = collectComponentLocals(node);
 	ctx.currentAutoMemoCallsitesSafe = ctx.componentInfo.get(name)?.autoMemoCallsitesSafe !== false;
 	ctx.currentAutoMemoLocalHazards = ctx.componentInfo.get(name)?.autoMemoLocalHazards ?? null;
+	const prevAutoMemoParam = ctx.currentAutoMemoParam;
+	ctx.currentAutoMemoParam = node.params?.[0] ?? null;
 	ctx.knownStringLocals = collectKnownStringLocals(node);
 	ctx.knownStringChildLocals = ctx.hasStringChildProofs
 		? collectKnownStringLocals(node, isKnownStringChildExpression, true)
@@ -19939,6 +20354,7 @@ function compileComponent(node, ctx, options) {
 		ctx.currentComponentLocals = prevLocals;
 		ctx.currentAutoMemoCallsitesSafe = prevAutoMemoCallsitesSafe;
 		ctx.currentAutoMemoLocalHazards = prevAutoMemoLocalHazards;
+		ctx.currentAutoMemoParam = prevAutoMemoParam;
 		ctx.knownStringLocals = prevKnownStr;
 		ctx.knownStringChildLocals = prevKnownChildStr;
 		ctx.currentProfileComponentId = prevProfileComponentId;
@@ -19959,10 +20375,18 @@ function compileComponent(node, ctx, options) {
 	const hydrationCandidate = !ctx.hmr ? ctx.hydrationPropsPlans?.get(name) : undefined;
 	const hydrationPlan = hydrationCandidate?.exported ? hydrationCandidate : undefined;
 	const memoCaptures = compilerMemoCaptures(ctx, componentInfo, name, isExported);
-	// Importers admit a cached region only for an export that carries a proof.
+	// Importers admit a cached region only for an export that carries a proof,
+	// and witness what they hand a prop it renders as a value, as a same-module
+	// call does.
 	if (memoCaptures !== null) {
+		const first = ctx.compilerMemoExports.length;
 		if (isExported) ctx.compilerMemoExports.push(isDefault ? 'default' : name);
 		ctx.compilerMemoExports.push(...(ctx.exportedLocals?.get(name) ?? []));
+		const props = componentInfo.autoMemoRenderedProps;
+		if (props === true || props?.size > 0) {
+			for (const exported of ctx.compilerMemoExports.slice(first))
+				ctx.compilerMemoRenderedProps.push([exported, props === true || [...props].sort()]);
+		}
 	}
 	const memoInitializer = (component) =>
 		b.call(
@@ -25597,9 +26021,10 @@ function requiresTemplateNormalization(
 // value instead, which must resolve where it renders, like the value an arrow
 // function returns. Both emitters classify the same authored root: 'fragment'
 // defers the compiled fragment record, 'value' uses ordinary value lowering, and
-// null marks static host markup that renders the same anywhere. The server's
-// body call renders the whole tree to HTML, so every non-literal hole and every
-// component below the root needs deferral there.
+// null marks static markup that renders the same anywhere, so the client's
+// body-call record also serves a direct call. The server's body call renders the
+// whole tree to HTML, so every non-literal hole and every component below the
+// root needs deferral there, and even static markup returns as a value.
 function directCallReturnKind(node, ctx, stableNames = null) {
 	if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type)) return 'fragment';
 	if (requiresTemplateNormalization(node, 'html', true, ctx)) return 'fragment';
@@ -25749,7 +26174,10 @@ function collectFunctionScopeBindings(params, statements, into) {
 					}
 				}
 				return;
+			// A compiled nested `function F() @{ … }` stands as a statement in its
+			// expression form, which prints as the declaration it was.
 			case 'FunctionDeclaration':
+			case 'FunctionExpression':
 			case 'ClassDeclaration':
 				if (topLevel && statement.id) into.add(statement.id.name);
 				return;
@@ -26641,6 +27069,15 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				// Its lexical witnesses therefore need the same component-side holes as
 				// the runtime deps tuple; otherwise it would read dangling setup locals.
 				rec.autoMemoDeps = rec.autoMemoDeps.map(captureDependency);
+				// So does a rendered value's witness: a name shares its dependency
+				// hole, and any other expression is read component-side into its own.
+				rec.autoMemoWitnesses = rec.autoMemoWitnesses.map((witness) => {
+					if (typeof witness === 'string') return witness;
+					if (witness.type === 'Identifier') return helperRefNode(captureDependency(witness.name));
+					const witnessHole = `h${holeProps.length}`;
+					holeProps.push(objectProp(witnessHole, witness));
+					return b.member(b.id('props'), witnessHole);
+				});
 			}
 			fc.directiveCalls.forCalls.push(rec);
 			newChildren.push({
@@ -26937,7 +27374,6 @@ function rewriteTsrxBlocks(
 	parentNs = 'html',
 	cssHash = null,
 	leaveCallbackReads = false,
-	directRenderChild = false,
 ) {
 	return rewrite(node, null);
 
@@ -26974,14 +27410,23 @@ function rewriteTsrxBlocks(
 			);
 			fakeBody.generator = n.generator;
 			if (n.returnType !== undefined) fakeBody.returnType = n.returnType;
-			// A direct child slot consumes the return value, just as ssrChild does.
-			const options =
-				directRenderChild && n === node && n.async !== true && hasOnlyLowerableNullishExits(n)
-					? { returnedOutput: true }
-					: null;
+			// Like a component declaration, a value-position template, and the server
+			// path, a body that can return renders its template through the return
+			// ABI, so a host may call it directly as well as render it. A direct
+			// child slot consumes that return value, just as ssrChild does. Like a
+			// construct arm, the helper renders in a scope of its own, so a Strong
+			// literal such as a ref array keeps its identity there.
+			const options = {
+				returnedOutput: n.async !== true && hasOwnValueReturn(n),
+				memoizeRenderLiterals: true,
+			};
 			inlinedSubs.push(
 				withNestedTemplateScope(fakeBody, ctx, () =>
-					compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
+					withCallableTwin(
+						compileFunctionBody(fakeBody, ctx, helperName, parentNs, cssHash, options),
+						n,
+						ctx,
+					),
 				),
 			);
 			return inheritOriginLoc(b.id(helperName), n);
@@ -27532,15 +27977,27 @@ function rewriteJsxValues(node, ctx, eagerMapCallbackRoots = false, eagerMapCall
 			const previousWarm = ctx._pendingWarm;
 			// Like a component declaration (and the server path), a body that can
 			// return a value renders its template through the same return ABI.
+			// Otherwise it renders in a scope of its own and keeps Strong literals.
 			const returnedOutput = ctx.mode !== 'server' && hasOwnValueReturn(n);
+			// A host can also call the value directly. isRenderCall tells that call
+			// from a body call only until an await has run.
+			const serverNode = n.async || n.generator ? n : { ...n, _octaneDirectCallReturn: 'nested' };
 			const compile = () =>
 				ctx.mode === 'server'
-					? ssrCompileBody(n, ctx, name, null, [], 'opaque')
-					: compileFunctionBody(n, ctx, name, 'opaque', null, { returnedOutput });
+					? ssrCompileBody(serverNode, ctx, name, null, [], 'opaque')
+					: compileFunctionBody(n, ctx, name, 'opaque', null, {
+							returnedOutput,
+							memoizeRenderLiterals: true,
+						});
 			try {
 				// A missing fold marks a module-level callback, whose names only this
 				// function's closure can reach.
-				const compiled = withNestedTemplateScope(n, ctx, compile, lower == null);
+				const compiled = withNestedTemplateScope(
+					n,
+					ctx,
+					() => withCallableTwin(compile(), n, ctx),
+					lower == null,
+				);
 				// The body pass above slotted this function's hooks. The server's
 				// expression-position hook pass (tsrxExprNode) runs over JSX-lowered
 				// prop values afterwards and must leave the compiled body alone.
@@ -31017,10 +31474,12 @@ function emitAutoMemoRegion(
 		depDecls.push(
 			b.const(
 				componentNames[index],
-				b.call(
-					requireRuntimeForContext(ctx, 'compilerMemoWitness'),
-					b.id(componentWitnesses[index]),
-				),
+				typeof componentWitnesses[index] === 'string'
+					? b.call(
+							requireRuntimeForContext(ctx, 'compilerMemoWitness'),
+							b.id(componentWitnesses[index]),
+						)
+					: autoMemoValueWitness(ctx, componentWitnesses[index]),
 			),
 		);
 	}
@@ -38819,10 +39278,6 @@ function makeChildCall(expr, ctx, componentName, inlinedSubs, cssHash, parentNs 
 			inlinedSubs,
 			parentNs,
 			cssHash,
-			false,
-			ctx._universalRuntimeUnit == null &&
-				expr?.type === 'ArrowFunctionExpression' &&
-				expr.body?.type === 'JSXCodeBlock',
 		),
 	};
 	if (
@@ -39513,6 +39968,75 @@ function isCompiledHydrateTemplate(node, ctx, attrs) {
 	return binding?.scope === lexical.rootScope && binding.importSource?.value === 'octane';
 }
 
+// Compiled children render inside the callee, so a cache that skips the call
+// skips them too. They join the callee's proof the way a body's own components
+// do (see the autoMemoSafe fixed point): each same-module component they name
+// must be proven and adds its captures, and each imported tag adds its witness.
+// A tag bound to a local, or an import rendered as a bare value, hides which
+// component renders. Undefined declines the cache.
+function autoMemoChildrenCallee(callee, node, reads, ctx) {
+	if (callee.autoMemoSafe !== true) return undefined;
+	const captures = new Set(callee.autoMemoCaptures);
+	const imported = new Set(callee.autoMemoImportedComponents);
+	for (const name of reads) {
+		if (ctx.currentComponentLocals.has(name)) continue;
+		if (ctx._octaneBoundaryNames.has(name)) return undefined;
+		const info = ctx.componentInfo.get(name);
+		if (info === undefined) continue;
+		if (info.autoMemoSafe !== true) return undefined;
+		for (const capture of info.autoMemoCaptures) captures.add(capture);
+		for (const witness of info.autoMemoImportedComponents) imported.add(witness);
+	}
+	// The values a hole renders, read as isOpaqueRenderable reads them.
+	const rendersImport = (expression) => {
+		const value = unwrapTsExpr(expression);
+		if (value?.type === 'Identifier') return ctx.importedNames.has(value.name);
+		if (value?.type === 'ConditionalExpression')
+			return rendersImport(value.consequent) || rendersImport(value.alternate);
+		if (value?.type === 'LogicalExpression')
+			return rendersImport(value.left) || rendersImport(value.right);
+		return value?.type === 'ArrayExpression' && value.elements.some(rendersImport);
+	};
+	let hidden = false;
+	const seen = new WeakSet();
+	const walk = (child, hole) => {
+		if (hidden || !child || typeof child !== 'object' || seen.has(child)) return;
+		seen.add(child);
+		if (Array.isArray(child)) {
+			for (const item of child) walk(item, hole);
+			return;
+		}
+		if ((child.type === 'Element' || child.type === 'JSXElement') && isComponentTag(child)) {
+			const name = tagBindingName(child);
+			if (name === null || !reads.has(name) || ctx.currentComponentLocals.has(name)) {
+				hidden = true;
+				return;
+			}
+			if (ctx.importedNames.has(name)) imported.add(name);
+		} else if (hole && child.type === 'JSXExpressionContainer' && rendersImport(child.expression)) {
+			hidden = true;
+			return;
+		}
+		for (const key in child) {
+			if (AST_WALK_SKIP_KEYS.has(key)) continue;
+			// A `@switch` case holds its output hole directly, not under `children`.
+			walk(child[key], key === 'children' || (key === 'consequent' && child.type === 'SwitchCase'));
+		}
+	};
+	walk(node.children, true);
+	if (hidden) return undefined;
+	return {
+		...callee,
+		// The stable-hookful proof covers a callee's own state, not children.
+		stableHookfulChild: undefined,
+		autoMemoCaptures: [...captures].sort(),
+		autoMemoImportedComponents: [...imported].sort(),
+		// The callee renders the children through an opaque hole, which may
+		// hold a context reader, so a cache hit must refresh context.
+		autoMemoMayReadContext: true,
+	};
+}
+
 function makeCompCall(
 	node,
 	ctx,
@@ -40008,8 +40532,9 @@ function makeCompCall(
 			maybeSingleRoot = callSiteOk;
 			// An imported body is opaque here. When its module published a
 			// definition-site proof, compilerMemoWitness reads it in place of the
-			// same-module summary; an import without one keeps the plain call. A
-			// presentation view keeps it too: hydration prepares only its own helpers.
+			// same-module summary, and the props it renders are the ones its module
+			// published; an import without one keeps the plain call. A presentation
+			// view keeps it too: hydration prepares only its own helpers.
 			if (ctx._universalRuntimeUnit == null && ctx.presentationHydration == null) {
 				// A proven lite export renders like a same-module lite callee.
 				const lite = isProvenLiteImport(ctx, compName);
@@ -40020,9 +40545,25 @@ function makeCompCall(
 						autoMemoCaptures: [],
 						autoMemoImportedComponents: [compName],
 						autoMemoMayReadContext: !lite,
+						autoMemoRenderedProps: autoMemoCalleeRenderedProps(ctx, compName),
 					};
 				}
 			}
+		}
+		let childReads = null;
+		// A children cache always refreshes context (compilerCacheContext), which
+		// a presentation view's hydration does not prepare, so the view keeps the
+		// plain call.
+		if (
+			compiledChildren &&
+			memoCallee !== undefined &&
+			keyExpr == null &&
+			ctx.autoMemo &&
+			ctx.currentComponentLocals &&
+			ctx.presentationHydration == null
+		) {
+			childReads = collectFreeIdentifiers(sourceChildren, []);
+			memoCallee = autoMemoChildrenCallee(memoCallee, node, childReads, ctx);
 		}
 		if (memoCallee !== undefined && keyExpr == null) {
 			const ordinaryMemoSafe =
@@ -40038,7 +40579,8 @@ function makeCompCall(
 			if (
 				ctx.autoMemo &&
 				ctx.currentComponentLocals &&
-				callSiteOk &&
+				!hasSpreadProp &&
+				(!hasChildrenProp || childReads !== null) &&
 				(ordinaryMemoSafe || stableHookful) &&
 				!containsRenderCall([node], ctx) &&
 				!containsAutoMemoUnsafeStructure([node], ctx) &&
@@ -40071,6 +40613,39 @@ function makeCompCall(
 						if (ctx.currentComponentLocals.has(publication)) depsSafe = false;
 					}
 				}
+				// What the call renders as a value is witnessed through the proof of the
+				// component it holds (autoMemoValueFlow): a local's or an import's by
+				// compilerMemoWitness, a same-module component's by its own captures.
+				const tagWitnesses = new Set();
+				const valueWitnesses = new Map();
+				const witness = (value) => valueWitnesses.set(astStructuralKey(value), value);
+				const witnessName = (name) => {
+					if (ctx.currentComponentLocals.has(name)) depsSafe = false;
+					witness(b.id(name));
+				};
+				for (const name of memoCallee.autoMemoValueImports ?? []) witnessName(name);
+				let valueContext = false;
+				// A same-module component the call names, as a body that names it does.
+				const witnessComponent = (name) => {
+					const component = ctx.componentInfo.get(name);
+					if (component.autoMemoSafe !== true) {
+						depsSafe = false;
+						return;
+					}
+					// As for the callee's own captures, a caller-local shadow declines.
+					for (const capture of component.autoMemoCaptures) {
+						if (ctx.currentComponentLocals.has(capture)) depsSafe = false;
+						deps.add(capture);
+					}
+					for (const name of component.autoMemoImportedComponents) {
+						if (ctx.currentComponentLocals.has(name)) depsSafe = false;
+						tagWitnesses.add(name);
+					}
+					for (const name of component.autoMemoValueImports) witnessName(name);
+					valueContext ||= component.autoMemoMayReadContext;
+				};
+				const callerAliases =
+					ctx.componentInfo.get(componentName)?.autoMemoValueFlow?.componentAliases;
 				for (const name of free) {
 					if (name === compName) continue;
 					if (
@@ -40082,9 +40657,13 @@ function makeCompCall(
 					) {
 						depsSafe = false;
 					} else if (ctx.currentComponentLocals.has(name) || ctx.importedNames.has(name)) {
-						if (!callsiteDeps.coveredRoots.has(name)) deps.add(name);
+						// A prop's member path covers only what the props read. Children
+						// read the whole binding when the callee renders them.
+						if (!callsiteDeps.coveredRoots.has(name) || childReads?.has(name)) deps.add(name);
+						for (const component of callerAliases?.get(name) ?? []) witnessComponent(component);
+					} else if (ctx.componentInfo.has(name)) {
+						witnessComponent(name);
 					} else if (
-						ctx.componentInfo.has(name) ||
 						ctx.defaultMemoBindings.has(name) ||
 						ctx.moduleFunctionDeclarations?.has(name) ||
 						isConversionGlobal(name, ctx)
@@ -40096,6 +40675,59 @@ function makeCompCall(
 						depsSafe = false;
 					}
 				}
+				const witnessValue = (expression) => {
+					const value = unwrapTsExpr(expression);
+					if (value == null || isPrimitiveValueExpression(value)) return;
+					if (value.type === 'ArrayExpression') {
+						for (const element of value.elements) witnessValue(element);
+						return;
+					}
+					if (INLINE_RENDER_VALUE_TYPES.has(value.type)) {
+						// An inline value witnesses what it renders, as a body does, and
+						// reads a prop as its deferred body does.
+						const locals = ctx.currentComponentLocals;
+						const rendered = autoMemoRenderedValues(
+							autoMemoValueFlow(value, locals, ctx, ctx.currentAutoMemoParam, locals),
+							ctx,
+						);
+						for (const name of collectImportedComponentReferences(value, ctx.importedNames))
+							tagWitnesses.add(name);
+						for (const name of rendered.imports) witnessName(name);
+						for (const node of rendered.values)
+							witness(node.type === 'MemberExpression' ? autoMemoGuardedLeafRead(ctx, node) : node);
+						return;
+					}
+					let root = value;
+					while (root.type === 'MemberExpression' && !root.computed && !root.optional)
+						root = unwrapTsExpr(root.object);
+					const name = root.type === 'Identifier' ? root.name : null;
+					if (name !== null && ctx.currentComponentLocals.has(name)) witness(value);
+					else if (value === root && ctx.importedNames.has(name)) witnessName(name);
+					else if (!(
+						value === root &&
+						// Witnessed by the free-name pass above.
+						(ctx.componentInfo.has(name) ||
+							ctx.defaultMemoBindings.has(name) ||
+							isConversionGlobal(name, ctx))
+					))
+						depsSafe = false;
+				};
+				// An inline value is witnessed whatever the callee does with it: a
+				// callee that is an import may render it.
+				for (const attribute of attrs) {
+					const key = jsxAttrRawName(attribute);
+					const value = attribute.value?.expression ?? attribute.value;
+					if (
+						key !== 'key' &&
+						(autoMemoRendersProp(memoCallee.autoMemoRenderedProps, key) ||
+							INLINE_RENDER_VALUE_TYPES.has(unwrapTsExpr(value)?.type))
+					)
+						witnessValue(value);
+				}
+				// Compiled children are an inline value the callee renders.
+				if (childReads !== null) witnessValue(b.jsx_fragment(sourceChildren));
+				if (stableHookful && (tagWitnesses.size > 0 || valueWitnesses.size > 0 || valueContext))
+					depsSafe = false;
 				if (depsSafe && renderBlockPropNodes.length > 0) {
 					// Body reads are deferred until insertion. Witness own data leaves
 					// without invoking hidden accessors; deeper paths keep ordinary entry
@@ -40108,18 +40740,7 @@ function makeCompCall(
 							depsSafe = false;
 							break;
 						}
-						callsiteDeps.dependencyNodes.set(
-							key,
-							inheritOriginLoc(
-								b.call(
-									requireRuntimeForContext(ctx, METHOD_DEP_IMPORT),
-									member.object,
-									b.literal(member.property.name),
-									...methodDepFlags({ guarded: true, read: true }).map((flag) => b.literal(flag)),
-								),
-								member,
-							),
-						);
+						callsiteDeps.dependencyNodes.set(key, autoMemoGuardedLeafRead(ctx, member));
 					}
 				}
 				if (depsSafe) {
@@ -40139,8 +40760,13 @@ function makeCompCall(
 						autoMemoLite = liteEligible;
 						autoMemoPublicationWitnesses = memoCallee.stableHookfulChild.publications;
 					} else {
-						autoMemoWitnesses = [...(memoCallee.autoMemoImportedComponents || [])];
-						autoMemoContextAware = memoCallee.autoMemoMayReadContext === true;
+						autoMemoWitnesses = [
+							...[
+								...new Set([...(memoCallee.autoMemoImportedComponents || []), ...tagWitnesses]),
+							].sort(),
+							...valueWitnesses.values(),
+						];
+						autoMemoContextAware = memoCallee.autoMemoMayReadContext === true || valueContext;
 						// A context-aware cache hit refreshes, retries, or reconnects
 						// the skipped child's Block (compilerCacheContext), so that
 						// child needs a real one. So do native reads: a lite callee's
@@ -40149,7 +40775,7 @@ function makeCompCall(
 						// hookful path does.
 						if (autoMemoContextAware || ctx.nativeReads) liteEligible = false;
 						else autoMemoLite = liteEligible;
-						singleRoot = memoCallee.singleRoot === true;
+						singleRoot = callSiteOk && memoCallee.singleRoot === true;
 					}
 				}
 			}
@@ -41404,6 +42030,16 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hasRenderCall &&
 			!containsAutoMemoUnsafeStructure(subStmts, ctx) &&
 			!containsImportedMemberRead(bodyAst, ctx.importedNames);
+		// Item identity proves nothing about a component the row renders as a value.
+		const outerScope = new Set([...rowLocals].filter((name) => !bodyScope.has(name)));
+		const rowScope = new Set([...rowLocals, ...bodyScope]);
+		const param = ctx.currentAutoMemoParam;
+		const rowValues = autoMemoRenderedValues(
+			autoMemoValueFlow(bodyAst, rowScope, ctx, param, outerScope),
+			ctx,
+		);
+		const rowRendersValue = rowValues.imports.length > 0 || rowValues.values.length > 0;
+		if (rowRendersValue) itemMemo = false;
 		if (itemMemo) {
 			itemMemoWitnesses = [
 				...collectImportedComponentReferences(bodyAst, ctx.importedNames),
@@ -41490,6 +42126,14 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!containsImportedMemberRead(regionAst, ctx.importedNames);
 		const listDeps = new Set();
 		const witnesses = collectImportedComponentReferences(regionAst, ctx.importedNames);
+		const listValues = autoMemoRenderedValues(
+			autoMemoValueFlow(regionAst, rowScope, ctx, param, outerScope),
+			ctx,
+		);
+		const listValueWitnesses = new Map();
+		const witnessListValue = (value) => listValueWitnesses.set(astStructuralKey(value), value);
+		for (const name of listValues.imports) witnessListValue(b.id(name));
+		for (const value of listValues.values) witnessListValue(value);
 		let listMayReadContext =
 			witnesses.size > 0 ||
 			autoMemoContextReads(regionAst, ctx) ||
@@ -41521,6 +42165,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 					for (const witness of child.autoMemoImportedComponents || []) {
 						witnesses.add(witness);
 					}
+					for (const name of child.autoMemoValueImports) witnessListValue(b.id(name));
 					if (child.autoMemoMayReadContext) listMayReadContext = true;
 					continue;
 				}
@@ -41539,7 +42184,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		}
 		if (listSafe) {
 			autoMemoDeps = [...listDeps].sort();
-			autoMemoWitnesses = [...witnesses].sort();
+			autoMemoWitnesses = [...[...witnesses].sort(), ...listValueWitnesses.values()];
 			autoMemoContextAware = listMayReadContext;
 		}
 
@@ -41568,6 +42213,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hasHook &&
 			!hasRenderCall &&
 			!hasAmbientRead &&
+			!rowRendersValue &&
 			(!hasNestedComp || hostConditionalPure);
 		const structuredHostDepEligible =
 			ctx.autoMemo === true &&
@@ -41594,6 +42240,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			!hostPure &&
 			!hasHook &&
 			!hasAmbientRead &&
+			!rowRendersValue &&
 			hasParentClosure &&
 			(!hasNestedComp || structuredHostDepEligible) &&
 			!hasRenderCall;
@@ -43054,9 +43701,9 @@ function lowerJsxReturnBranchComponents(ast) {
  * function, or written inline as an argument, normally compiles as a render
  * body instead, which receives its Scope as an argument and renders into it.
  * That is sound only while the runtime is the one calling it: a `{helper}`
- * child, a `<Helper />` tag, a render prop, or a portal body. A direct call
- * `helper(v)` passes no Scope, so the body reads `__s.slots` of undefined, and
- * `rows.map(helper)` passes the row index where the Scope would go.
+ * child, a `<Helper />` tag, or a portal body. A direct call `helper(v)` passes
+ * no Scope, so the body reads `__s.slots` of undefined, and `rows.map(helper)`
+ * passes the row index where the Scope would go.
  *
  * Lower such a function to its returned-JSX form, so a call returns a JSX value
  * exactly as the `=> <jsx>` form does on the client and the server, whenever
@@ -43077,6 +43724,12 @@ function lowerJsxReturnBranchComponents(ast) {
  * `Object.assign(Button, { Item })` does: the component is rendered later, and
  * inside a module-level function only its template body can own a directive.
  *
+ * A component prop, `<List row={helper} />` or `<List row={(row) => @{ … }} />`,
+ * may be called, as a React render prop is, or rendered, and the compiler cannot
+ * see which. It keeps its template body for the runtime to render, whose Scope
+ * holds Strong literals among the rest, and withCallableTwin gives a direct call
+ * the returned-JSX form, on the client and the server alike.
+ *
  * Module-level template bindings are components, which this pass leaves to
  * the component pipeline. Async and generator functions keep their bodies,
  * because their returned-JSX forms return a promise or an iterator instead of
@@ -43084,8 +43737,15 @@ function lowerJsxReturnBranchComponents(ast) {
  */
 function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
 	const portalBinding = portalImportBinding(ast);
-	const lowered = findDirectlyCalledTemplateFunctions(ast, portalBinding);
-	if (lowered.size === 0 && portalBinding === null && localStateAliases === undefined) return ast;
+	const passed = new Set();
+	const lowered = findDirectlyCalledTemplateFunctions(ast, passed, portalBinding);
+	if (
+		lowered.size === 0 &&
+		passed.size === 0 &&
+		portalBinding === null &&
+		localStateAliases === undefined
+	)
+		return ast;
 	const markSetup =
 		localStateAliases === undefined ? null : localStateSetupMarker(ast, localStateAliases);
 	const moduleStatements =
@@ -43097,6 +43757,10 @@ function lowerDirectlyCalledTemplateFunctions(ast, localStateAliases) {
 				return returnedJsxFunction(body === n.body ? n : { ...n, body }, (node) =>
 					lower(node, markNested),
 				);
+			}
+			if (passed.has(n)) {
+				const body = markNested ? markSetup(n.body) : n.body;
+				return { ...n, body: lower(body, markNested), _octaneCallableTemplate: true };
 			}
 			if (markNested && n._octaneDirectCallTwin === true) {
 				const body = markSetup(n.body);
@@ -43253,6 +43917,33 @@ function withDirectCallGuard(fn, node, ctx) {
 			body: [...body.slice(0, bound), directCallGuard(node, ctx), ...body.slice(bound)],
 		},
 	};
+}
+
+// A template function passed as a component prop keeps its body for the
+// runtime to render, and a direct call runs its returned-JSX form, as a module
+// component's does. The body has bound the parameters, so the form needs none,
+// and its own scope keeps its setup apart from the template's.
+//
+// The form compiles in the function's nested template scope, and its
+// directives fold to helpers its owner declares, where the parameters are not
+// in scope. They reach those helpers as an authored callback's do: the client
+// threads the scope's locals, and the server threads the callback scope's names.
+function withCallableTwin(fn, node, ctx) {
+	if (node._octaneCallableTemplate !== true) return fn;
+	const twin = returnedJsxFunction(
+		inheritOriginLoc(b.arrow([], cloneAstNode(node.body)), node),
+		(value) => value,
+	);
+	const previousCallbackScope = ctx._callbackScopeNames;
+	const callbackScope = new Set(previousCallbackScope);
+	for (const param of node.params) collectBindings(param, callbackScope);
+	ctx._callbackScopeNames = callbackScope;
+	try {
+		const name = rewriteJsxValues(twin, ctx);
+		return withDirectCallGuard(fn, { ...node, _octaneDirectCall: { name, args: [] } }, ctx);
+	} finally {
+		ctx._callbackScopeNames = previousCallbackScope;
+	}
 }
 
 function isJsxNode(node) {

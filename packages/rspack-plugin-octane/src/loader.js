@@ -21,7 +21,7 @@ import {
 } from './shared.js';
 import { loadDescriptorChildrenImports } from './descriptor-children.js';
 import { textTypeFactsForLoader } from './text-types.js';
-import { workerBlockKey, workerUrlModule } from './worker-host.js';
+import { WORKER_HOSTS, workerBlockKey, workerUrlModule } from './worker-host.js';
 import {
 	clearVoidComponentBuildInfo,
 	finishVoidComponents,
@@ -155,7 +155,7 @@ export default function octaneLoader(source, inputSourceMap) {
 		const id = realModuleId(this.resource ?? this.resourcePath);
 		const authoredSource = String(source);
 		const blockRequest = moduleBlockRequest(id);
-		if (blockRequest === 'worker-url') {
+		if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') {
 			const key = workerBlockKey(root, cleanModuleId(id));
 			this.callback(
 				null,
@@ -163,6 +163,8 @@ export default function octaneLoader(source, inputSourceMap) {
 					key,
 					environment === 'client' && this.hot === true,
 					options.crossOriginWorkerHost,
+					WORKER_HOSTS[blockRequest],
+					options.sharedWorkerHost === 'dataWorker',
 				),
 			);
 			return;

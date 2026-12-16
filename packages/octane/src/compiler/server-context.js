@@ -70,6 +70,7 @@ export function collectServerFunctionNodes(statements, pooled = null) {
 const CALL_CONTEXTS = {
 	server: { source: 'octane/server', typeName: 'ServerCallContext' },
 	worker: { source: 'octane/worker', typeName: 'WorkerCallContext' },
+	sharedWorker: { source: 'octane/worker', typeName: 'WorkerCallContext' },
 };
 
 export function callContextTypeImports(statements, kind) {
@@ -152,7 +153,7 @@ export function callContextIndex(fn, imports, filename) {
 				new Error(
 					`${imports.type} must be the final parameter of a \`module ${imports.kind}\` function (${filename}).`,
 				),
-				{ code: `OCTANE_${imports.kind.toUpperCase()}_CALL_CONTEXT` },
+				{ code: `OCTANE_${imports.kind.replace(/[A-Z]/g, '_$&').toUpperCase()}_CALL_CONTEXT` },
 			);
 		}
 		contextIndex = index;

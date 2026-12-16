@@ -97,6 +97,7 @@ export interface OctaneTransformOptions
 			| 'preserveCssModuleReferences'
 			| 'isVoidComponentImport'
 			| 'isCompilerMemoImport'
+			| 'compilerMemoImportRenderedProps'
 			| 'isLiteComponentImport'
 			| 'isStrongLiteComponentImport'
 			| 'isAnchorlessComponentImport'
@@ -126,7 +127,12 @@ export interface OctaneTransformResult
 		OctaneWatchDependencies,
 		Pick<
 			CompileResult,
-			'lang' | 'streamedSignals' | 'universalRuntime' | 'compilerMemoExports' | 'bindingConstants'
+			| 'lang'
+			| 'streamedSignals'
+			| 'universalRuntime'
+			| 'compilerMemoExports'
+			| 'compilerMemoRenderedProps'
+			| 'bindingConstants'
 		> {
 	code: string;
 	map: CompileSourceMap | null;
@@ -135,10 +141,12 @@ export interface OctaneTransformResult
 	 * module. `client-only-stub`: an export-preserving server stub.
 	 * `runtime-requests`: only runtime requests were rewritten. `data-client`:
 	 * a `*.data.ts` module without the functions serving its contracts.
-	 * `server-stubs` and `worker-stubs`: an `x.tsrx?server` or
-	 * `x.tsrx?octane-worker` module holding only the exports of the file's
-	 * `module server` or `module worker` block. `worker-chunk`: an
-	 * `x.tsrx?octane-worker-chunk` module, the worker block's own code. `none`:
+	 * `server-stubs` and `worker-stubs`: an `x.tsrx?server`,
+	 * `x.tsrx?octane-worker` or `x.tsrx?octane-shared-worker` module holding
+	 * only the exports of the file's `module server`, `module worker` or
+	 * `module sharedWorker` block. `worker-chunk`: an
+	 * `x.tsrx?octane-worker-chunk` or `x.tsrx?octane-shared-worker-chunk`
+	 * module, the worker block's own code. `none`:
 	 * the source is unchanged and returned only to report watch dependencies.
 	 */
 	kind:
@@ -303,15 +311,21 @@ export function isServerExportsRequest(id: string): boolean;
  * `module server` or `module worker` block (`x.tsrx?server`,
  * `x.tsrx?octane-worker`), the worker block's own code
  * (`x.tsrx?octane-worker-chunk`), or that code's URL
- * (`x.tsrx?octane-worker-url`, which the bundler plugin answers). `null` for
- * the file itself.
+ * (`x.tsrx?octane-worker-url`, which the bundler plugin answers), and the
+ * same for its `module sharedWorker` block under `?octane-shared-worker`.
+ * `null` for the file itself.
  */
 export function moduleBlockRequest(
 	id: string,
-): 'server' | 'worker' | 'worker-chunk' | 'worker-url' | null;
-
-/** The source of the worker the Vite dev server serves at `WORKER_HOST_PATH`. */
-export const WORKER_HOST_SOURCE: string;
+):
+	| 'server'
+	| 'worker'
+	| 'worker-chunk'
+	| 'worker-url'
+	| 'sharedWorker'
+	| 'shared-worker-chunk'
+	| 'shared-worker-url'
+	| null;
 
 /** The stable module ID embedded in compiler output: root-relative POSIX inside the root. */
 export function canonicalModuleId(id: string, projectRoot?: string): string;
@@ -336,7 +350,7 @@ export { DATA_WORKER_PATH } from '../data/worker-path.js';
  * under the app's base path. A `?octane-worker-url` module passes the URL it
  * is served from to `__setWorkerHost` from `octane/internal/worker-rpc`.
  */
-export { WORKER_HOST_PATH } from '../worker-path.js';
+export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 
 /** A diagnostic from the octane/data contract check. */
 export interface DataContractDiagnostic {

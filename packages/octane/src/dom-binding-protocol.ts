@@ -69,6 +69,25 @@ export function isBindingTryPrimaryMarker(data: string): boolean {
 	return data.slice(siteEnd + 1) === 'y0';
 }
 
+/**
+ * The arm a binding-view `@try` marker (`[b;<id>;<site>;y<arm>`) records: -1
+ * for a bare `y`, 0 to 2 for a rendered arm, or null for any other payload.
+ * Equals `parseBindingMarker(data)?.arm` for a `try` marker, without retaining
+ * the item-key decoder that parser needs.
+ */
+export function bindingTryArm(data: string): number | null {
+	if (!data.startsWith(BINDING_OPEN_PREFIX)) return null;
+	const idEnd = data.indexOf(';', BINDING_OPEN_PREFIX.length);
+	if (idEnd <= BINDING_OPEN_PREFIX.length) return null;
+	const siteEnd = data.indexOf(';', idEnd + 1);
+	if (siteEnd <= idEnd + 1) return null;
+	const kind = data.slice(siteEnd + 1);
+	if (kind === 'y') return -1;
+	return kind.length === 2 && kind[0] === 'y' && kind[1]! >= '0' && kind[1]! <= '2'
+		? kind.charCodeAt(1) - 48
+		: null;
+}
+
 export function parseBindingMarker(data: string): BindingMarker | null {
 	const forEmptyPrefix = HYDRATION_FOR_EMPTY + BINDING_RECEIPT;
 	const forItemsPrefix = HYDRATION_FOR_ITEMS + BINDING_RECEIPT;

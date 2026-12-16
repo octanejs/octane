@@ -1,5 +1,14 @@
 import { createStore } from 'octane/signals/client';
-import { createPortal, Suspense, use, useLayoutEffect, useState } from 'octane';
+import {
+	Activity,
+	createPortal,
+	Suspense,
+	use,
+	useLayoutEffect,
+	useState,
+	useTransition,
+	type startTransition,
+} from 'octane';
 
 export function makeStore() {
 	return createStore('A');
@@ -33,13 +42,17 @@ interface PairProps extends Props {
 	unrelated: boolean;
 	second?: Props['store'] | undefined;
 	controls?: boolean;
+	ready?: ((select: () => void, start: typeof startTransition) => void) | undefined;
+	reveal?: 'first' | 'bound' | 'early';
 	nested?: boolean;
+	activity?: boolean;
 	slow?: Promise<void>;
 	abort?: Promise<void> | undefined;
 }
 
 function Inner(props: PairProps) @{
 	if (props.slow) use(props.slow);
+	if (!props.early && props.gate?.pending) use(props.gate.promise);
 	@if (props.unrelated) {
 		<button>other</button>
 	} @else {
@@ -85,14 +98,34 @@ export function PortalPair(props: Props & { target: HTMLElement }) @{
 	</>
 }
 
+function StateReader({ ready, reveal, store }: Pick<PairProps, 'ready' | 'reveal' | 'store'>) @{
+	const early = reveal === 'early' ? use(store) : undefined;
+	const [selected, setSelected] = useState(false);
+	const [pending, start] = useTransition();
+	useLayoutEffect(() => ready?.(() => setSelected(true), start), [ready, start]);
+	const value = reveal ? (selected ? (early ?? use(store)) : '-') : selected ? 'B' : 'A';
+	<output aria-busy={pending ? 'true' : 'false'}>{value}</output>
+}
+
 export function Pair(props: PairProps) @{
 	const [removed, setRemoved] = useState(false);
 	<>
-		<Reader store={props.store} onCommit={props.onCommit} />
-		@if (!removed) {
+		@if (props.ready) {
+			<StateReader {...props} />
+		} @else {
+			<Reader store={props.store} onCommit={props.onCommit} />
+		}
+		@if (!removed && props.activity) {
+			<Activity mode="visible">
+				<BehindGate {...props} />
+			</Activity>
+		} @else if (!removed) {
 			<Suspense fallback={<i>Loading</i>}>
 				<BehindGate {...props} />
 			</Suspense>
+		}
+		@if (props.reveal === 'bound') {
+			<Reader store={props.store} />
 		}
 		<Sibling abort={props.abort} />
 		@if (props.controls) {
@@ -101,6 +134,31 @@ export function Pair(props: PairProps) @{
 				<input type="button" value="Remove" onClick={() => setRemoved(true)} />
 			</>
 		}
+	</>
+}
+
+function Tail({ text, commit }: { text: string; commit: Props['onCommit'] }) @{
+	useLayoutEffect(() => commit?.(text), [text, commit]);
+	<output>{text}</output>
+}
+
+function SlicedReader(props: Props & { other: Props['store']; slow?: () => void }) @{
+	const held = use(props.store);
+	props.slow?.();
+	const text = use(props.other);
+	<>
+		<output>{held}</output>
+		<output>{text}</output>
+		<Tail text={text} commit={props.onCommit} />
+	</>
+}
+
+export function SlicedPair(props: Props & { other: Props['store']; slow?: () => void }) @{
+	<>
+		<SlicedReader {...props} />
+		<Suspense fallback={<i>Loading</i>}>
+			<BehindGate {...props} early={true} unrelated={false} />
+		</Suspense>
 	</>
 }
 
@@ -122,17 +180,20 @@ export function ReplayPair(props: Props & { other: Props['store']; repeat: boole
 	</>
 }
 
-function Opener(props: Props) @{
+type OnOpen = (reveal: () => void) => void;
+
+function Opener(props: Props & { onOpen?: OnOpen | undefined }) @{
 	const [open, setOpen] = useState(false);
+	const reveal = () => setOpen(true);
 	<>
-		<button onClick={() => setOpen(true)}>Open</button>
+		<button onClick={() => (props.onOpen ? props.onOpen(reveal) : reveal())}>Open</button>
 		@if (open) {
 			<Reader store={props.store} />
 		}
 	</>
 }
 
-export function UnboundPair(props: { first: Props; second: Props }) @{
+export function UnboundPair(props: { first: Props; second: Props; onOpen?: OnOpen }) @{
 	<>
 		<Suspense fallback={<i>Waiting</i>}>
 			<BehindGate {...props.first} early={true} unrelated={false} />
@@ -140,7 +201,7 @@ export function UnboundPair(props: { first: Props; second: Props }) @{
 		<Suspense fallback={<i>Waiting</i>}>
 			<BehindGate {...props.second} early={true} unrelated={false} />
 		</Suspense>
-		<Opener store={props.second.store} />
+		<Opener store={props.second.store} onOpen={props.onOpen} />
 	</>
 }
 

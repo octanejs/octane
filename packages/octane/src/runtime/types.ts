@@ -297,7 +297,7 @@ export interface Block extends Scope {
 	pending: boolean;
 	disposed: boolean;
 	/**
-	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING, separate from mount lifetime.
+	 * RENDER_VALID / RENDER_INVALID / RENDER_RETRYING / RENDER_CHECK_READS, separate from mount lifetime.
 	 * Kept numeric because nested renders can invalidate an active retry in place.
 	 */
 	renderStatus: number;
@@ -496,6 +496,10 @@ export interface QueuedCell {
 }
 
 export interface TransitionActionBatch {
+	/** Only standalone store writes share the drain's unread companions. */
+	storeWrite: 'implicit' | 'explicit' | undefined;
+	// Suspended peers and their still-unclaimed writes (deferUnreadStores).
+	storePeers?: Map<TransitionActionBatch, Set<TransitionActionBatch>>;
 	/** Blocks whose hook cells queued this batch's updates; they render when it is ready. */
 	blocks: Block[];
 	pendingActions: number;
@@ -548,7 +552,8 @@ export interface RootRenderOwner {
 	storeHydration?: {
 		ids: WeakMap<object, number>;
 		bound: Set<number>;
-		pending: Map<number, { count: number; readers: Set<Block> }>;
+		pending: Map<number, { arms: Set<TrySlot>; readers: Set<Block> }>;
+		batches: Set<TransitionActionBatch> | undefined;
 		stream?: { count: number; readers: Map<number | undefined, Set<Block>> } | undefined;
 	};
 	current: Block | null;
@@ -621,7 +626,10 @@ export interface RootRenderTransaction {
 	cells: any[] | null;
 	/** Transition batches folded into this transaction (noteTransitionBatch). */
 	batches: TransitionActionBatch[] | null;
-	/** Boundaries or the root that held a transition render; it drops at the origin's end. */
+	/**
+	 * Holders that drop a render at the origin's end. An empty list
+	 * requests a local retry for a store's first read during hydration.
+	 */
 	holders: Array<TrySlot | RootRenderOwner> | null;
 	/** Memo entries and cells transition renders replaced, three slots each (setMemoEntry). */
 	memos: any[] | null;

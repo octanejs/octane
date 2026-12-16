@@ -86,7 +86,8 @@ choices, not gaps, and they are written down in
   during render.
 - **Promises in render are safe.** The compiler memoizes creations feeding
   `use()` at their declarations, including local `.then` chains. Use `cache(fn)`
-  to share a request across client components and transition preloads.
+  to share a result across client components and transition preloads or
+  within one [server render](./docs/ssr.md#share-data-within-one-server-render).
   Independent requests start together, one suspension per stratum, and descendant
   fetch trees prefetch while an ancestor is still suspended.
 - **Streaming SSR and byte-stable hydration**, with out-of-order Suspense
@@ -287,7 +288,8 @@ In this repository:
 - [Data](./docs/data.md): the `octane/data` reference: entry points, store
   guarantees, the wire protocol, and the cross-tab owner.
 - [`module worker` blocks](./docs/module-worker.md): calling worker code from
-  the page, aborts and progress, and the cross-origin isolation headers.
+  the page, aborts and progress, the cross-origin isolation headers, and
+  `module sharedWorker` blocks, which every tab shares.
 - [Router](./docs/router.md): `octane/router`, the data router: nested routes
   with parallel loaders, validated search, preloading, actions and forms, and
   SSR seeds that hydration adopts without refetching.

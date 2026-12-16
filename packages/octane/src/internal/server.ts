@@ -185,6 +185,23 @@ export function __workerFunction(
 }
 
 /**
+ * A `module sharedWorker` export as server rendering calls it. The block never
+ * loads on the server, where its module state would be shared by every
+ * request, so the call rejects, and a `generator` export's stream fails its
+ * first step.
+ */
+export function __sharedWorkerFunction(name: string, generator = false) {
+	const fail = () => new Error(`Shared worker function \`${name}\` runs only in the browser.`);
+	return generator
+		? async function* () {
+				throw fail();
+			}
+		: async () => {
+				throw fail();
+			};
+}
+
+/**
  * A `module server` export without a `ServerCallContext`, as server rendering
  * calls it: directly, as before. A browser call reads its result as devalue
  * text, so `use()` seeds a returned promise's value as the same text, and

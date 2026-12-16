@@ -1,13 +1,16 @@
 import { markStoreHydrationUsed } from './capability-flags.js';
 import type { createLocalScope } from './signals/engine.js';
+import type { SignalHandle } from './signals/types.js';
 
 declare const STORE_VALUE: unique symbol;
 
 interface StoreData<T> {
 	readonly initial: T;
+	readonly value$: SignalHandle<T>;
 	read(): T;
 }
 
+export const STORE_SCOPE = 'octane/createStore';
 const stores = /* @__PURE__ */ new WeakMap<object, StoreData<unknown>>();
 
 export function getStoreData<T>(value: unknown): StoreData<T> | undefined {
@@ -32,7 +35,7 @@ export function storeFactory(
 		markStoreHydrationUsed();
 		enable?.();
 		// A key enables staging, while a private scope keeps stores out of serialized seeds.
-		const value$ = scope('octane/createStore').signal$('value', initial);
+		const value$ = scope(STORE_SCOPE).signal$('value', initial);
 		const store = {
 			update(action: A) {
 				// Keep writes in the same pending slot even inside flushSync. An urgent
@@ -52,7 +55,7 @@ export function storeFactory(
 				if (failure) throw failure.cause;
 			},
 		};
-		stores.set(store, { initial, read: () => value$.get() });
+		stores.set(store, { initial, value$, read: () => value$.get() });
 		return store as Store<T, A>;
 	}
 	return createStore;

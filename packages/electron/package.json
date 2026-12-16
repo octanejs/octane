@@ -1,6 +1,6 @@
 {
   "name": "@octanejs/electron",
-  "version": "0.0.66",
+  "version": "0.0.67",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -46,7 +46,7 @@
   },
   "peerDependencies": {
     "electron": ">=33.0.0",
-    "octane": "workspace:^0.37.0"
+    "octane": "workspace:^0.38.0"
   },
   "devDependencies": {
     "electron": "catalog:default",

@@ -5,12 +5,15 @@ import {
 	PRESENT_DURING_FLUSH_USED,
 	SIGNAL_EFFECTS_USED,
 	SIGNAL_LEAN_COMPUTED_USED,
+	SIGNAL_MAP_USED,
+	SIGNAL_SCOPE_DERIVED_USED,
 	SIGNAL_PENDING_USED,
 	SIGNAL_STORED_STATE_USED as STORED_STATE_USED,
 	SIGNAL_TRACKING_USED,
 	SIGNAL_WATCHED_USED,
 	markSignalEffectsUsed,
 	markSignalLeanComputedUsed,
+	markSignalScopeDerivedUsed,
 	markSignalStoredStateUsed,
 	markSignalTrackingUsed,
 	markSignalWatchedUsed,
@@ -63,6 +66,7 @@ import {
 	REACTIVE_SIGNAL,
 	REACTIVE_STORED_STATE,
 	REACTIVE_HAS_PENDING,
+	REACTIVE_UNREAD_THENABLE,
 	REACTIVE_SCOPED_STATIC,
 	REACTIVE_RECURSED,
 	REACTIVE_RECURSED_CHECK,
@@ -313,6 +317,7 @@ let declarationViews: NodeMap<ScopedNode, DeclarationView> | null = null;
 let plainDerivedUpdate: typeof updatePlain | null = null;
 export function installPlainDerived(): void {
 	if (plainDerivedUpdate !== null) return;
+	markSignalScopeDerivedUsed();
 	installDerivedGraph();
 	plainDerivedUpdate = updatePlain;
 	const prototype = ScopedNode.prototype;
@@ -527,6 +532,7 @@ function attachLink(newLink: Link, prevSub: Link | undefined): void {
 	if (plainCellReady && !prevSub && dep.flags & REACTIVE_KEYLESS_CELL) {
 		const cell = dep as PlainCell;
 		(cell.owner.heldCells ??= new Set()).add(cell);
+		if (SIGNAL_MAP_USED) cell._retain?.();
 	}
 	if (prevSub !== undefined) {
 		prevSub.nextSub = newLink;
@@ -580,6 +586,7 @@ function detached(dep: ReactiveNode, sub: ReactiveNode): void {
 	if (plainCellReady && !dep.subs && dep.flags & REACTIVE_KEYLESS_CELL) {
 		const cell = dep as PlainCell;
 		cell.owner.heldCells?.delete(cell);
+		if (SIGNAL_MAP_USED) cell._release?.();
 	}
 	if (watchDriver) watchDriver.unlink(dep, sub);
 }
@@ -922,6 +929,12 @@ export function startSignalBatch(): void {
 export function endSignalBatch(): void {
 	// Most batches queue nothing: a write nothing observes, or a read-only action.
 	if (--batchDepth === 0 && (queueLength | effectLength) !== 0) flush();
+}
+
+/** Keep one journal address through nested writes, including rollback. */
+export function afterSignalBatch(release: () => void): void {
+	if (batchDepth) queue[queueLength++] = release;
+	else release();
 }
 
 export function signalBatch<T>(run: () => T): T {
@@ -1792,6 +1805,21 @@ class GraphReadSource implements NativeReadSource {
 		return view?.promoted ? view.canonical.nativeReadSource(this.read) : undefined;
 	}
 
+	refreshDerived(): boolean {
+		if (!SIGNAL_SCOPE_DERIVED_USED) return false;
+		const node = this.node;
+		return (
+			this.read === 'value' &&
+			this.view === undefined &&
+			node.plain !== undefined &&
+			!(signalMode & (READS_SPECIAL | CHANGE_OBSERVED)) &&
+			(node.flags &
+				(REACTIVE_VALUE_ONLY | REACTIVE_WATCHING | REACTIVE_SLOW | REACTIVE_RECURSED_CHECK)) ===
+				REACTIVE_VALUE_ONLY &&
+			node._fresh!()
+		);
+	}
+
 	getVersion(): number {
 		const view = this.view;
 		if (declarationViews && view !== undefined) {
@@ -1813,7 +1841,12 @@ class GraphReadSource implements NativeReadSource {
 		const canonical = declarationViews ? this.canonicalSource() : undefined;
 		if (canonical) return canonical.subscribe(notify, speculative);
 		assertAlive(this.node.owner);
-		return attachObserver(this.node, notify, true, speculative);
+		const derived =
+			SIGNAL_SCOPE_DERIVED_USED &&
+			this.read === 'value' &&
+			this.view === undefined &&
+			this.node.plain !== undefined;
+		return attachObserver(this.node, notify, derived ? 'derived' : true, speculative);
 	}
 
 	serialize(revision: number): readonly NativeSerializedScope[] | undefined {
@@ -2198,7 +2231,11 @@ function evaluate(node: ScopedNode, stabilizing?: boolean): boolean {
 		if (next === PLAIN_RESULT) plainValue = undefined;
 		return stabilizing ? false : stabilizeScoped(node);
 	}
-	return settle(node, failure === NO_FAILURE ? next! : thrownState(node, failure), owners);
+	const changed = settle(node, failure === NO_FAILURE ? next! : thrownState(node, failure), owners);
+	// A native read collects through evaluate rather than updatePlain. Give
+	// the same live plain value the same revision semantics on either path.
+	if (SIGNAL_SCOPE_DERIVED_USED && node.plain !== undefined && presentsLive()) quietPlain(node);
+	return changed;
 }
 
 /** What a computation that threw leaves: pending on a thenable, failed on anything else. */
@@ -2371,13 +2408,17 @@ function settlePlain(
 			: isThenable(value)
 				? settle(node, errorState(new TypeError(formatClientError(166))), owners)
 				: settle(node, derivedResult(node, value), owners);
+	quietPlain(node);
+	return changed;
+}
+
+function quietPlain(node: ScopedNode): void {
 	// A node with a plain value is quiet: a change that reaches it marks it stale
 	// without telling it (notifyNode), and its native readers learn that it may
 	// have changed from its flags (GraphReadSource.getVersion). A waiter or a trace
 	// still needs telling.
 	if (node.valueOnly && getNodeWakeup(node) === undefined && node.owner.traceLimit === 0)
 		node.flags &= ~REACTIVE_WATCHING;
-	return changed;
 }
 
 /** Prototype `_update` installed by installDerivedGraph (never references updatePlain). */
@@ -2652,16 +2693,19 @@ export function derivedValueState<T>(
 	return readyState(value, { refreshing, complete, connection });
 }
 
+/** Only a live derived read can ask the renderer to check a pending invalidation. */
+type NativeObserver = boolean | 'derived';
+
 export class SignalObserver implements ReactiveNode {
 	// Assigned in constructor, aligned with PlainCell/PlainComputed/EffectNode (flags@0, deps@3, depsTail@4).
 	declare flags: ReactiveFlags;
-	declare notify: (() => void) | undefined;
+	declare notify: ((checkDerived?: boolean) => void) | undefined;
 	declare node: ScopedNode | undefined;
 	declare deps: ReactiveNode['deps'];
 	declare depsTail: ReactiveNode['depsTail'];
 	/** This observer's place in the batch's queue, counted from one; zero when it is not queued. */
 	declare queuedAt: number;
-	declare readonly native: boolean;
+	declare readonly native: NativeObserver;
 	/**
 	 * What a public subscriber last heard of: the plain ready value of a
 	 * value-only node while `plain`, otherwise the state in `previous`.
@@ -2673,7 +2717,7 @@ export class SignalObserver implements ReactiveNode {
 	constructor(
 		node: ScopedNode | undefined,
 		notify: (() => void) | undefined,
-		native: boolean,
+		native: NativeObserver,
 		previous: NodeState | undefined,
 	) {
 		this.flags = REACTIVE_WATCHING | REACTIVE_OBSERVER;
@@ -2682,7 +2726,7 @@ export class SignalObserver implements ReactiveNode {
 		this.deps = undefined;
 		this.depsTail = undefined;
 		this.queuedAt = 0;
-		(this as { native: boolean }).native = native;
+		this.native = native;
 		this.plain = false;
 		this.value = undefined;
 		this.previous = previous;
@@ -2791,7 +2835,7 @@ function observeScoped(observer: SignalObserver, node: ScopedNode): boolean {
 export function attachObserver(
 	node: ScopedNode,
 	notify: () => void,
-	native: boolean,
+	native: NativeObserver,
 	speculative = false,
 ): NativeReadSubscription {
 	const observer = new SignalObserver(node, notify, native, undefined);
@@ -2822,6 +2866,7 @@ export function subscribeNode(node: ScopedNode, notify: () => void): () => void 
 function runObserver(observer: SignalObserver): void {
 	const node = observer.node;
 	if (!node || !observer.flags) return;
+	const pending = observer.flags & (REACTIVE_PENDING | REACTIVE_DIRTY);
 	observer.flags = REACTIVE_WATCHING | REACTIVE_OBSERVER | (observer.flags & REACTIVE_SPECULATIVE);
 	if (!observer.native) {
 		const flags = node.flags;
@@ -2865,7 +2910,11 @@ function runObserver(observer: SignalObserver): void {
 	}
 	// Its callers deliver untracked.
 	const notify = observer.notify;
-	if (notify) notify();
+	if (notify) {
+		if (SIGNAL_SCOPE_DERIVED_USED && observer.native === 'derived' && pending === REACTIVE_PENDING)
+			notify(true);
+		else notify();
+	}
 }
 
 /**
@@ -2876,6 +2925,10 @@ function runObserver(observer: SignalObserver): void {
  * owns it, so it stops answering once the scope retires.
  */
 export class PlainCell<T = any> implements ReactiveNode {
+	/** Only sparse map cells resolve a key and retain it for the lifetime of a reverse edge. */
+	_current?(): PlainCell<T>;
+	_retain?(): void;
+	_release?(): void;
 	// Assigned in the constructor, not as class fields, which would compile a separate
 	// initializer function: a cell is as cheap to create as alien-signals' signal.
 	declare subs: ReactiveNode['subs'];
@@ -2994,7 +3047,7 @@ function installPlainCell(): void {
 	});
 	prototype[SIGNAL_BINDING_READ] = function () {
 		assertAlive(this.owner);
-		return this.last;
+		return SIGNAL_MAP_USED ? currentCell(this).last : this.last;
 	};
 	prototype[SIGNAL_BINDING_SUBSCRIBE] = function (
 		notify: () => void,
@@ -3002,9 +3055,10 @@ function installPlainCell(): void {
 		speculative?: boolean,
 	): NativeReadSubscription {
 		assertAlive(this.owner);
+		const cell = SIGNAL_MAP_USED ? currentCell(this) : this;
 		return attachObserver(
-			this as unknown as ScopedNode,
-			onRetire === undefined ? notify : () => (this.owner.retired ? onRetire() : notify()),
+			cell as unknown as ScopedNode,
+			onRetire === undefined ? notify : () => (cell.owner.retired ? onRetire() : notify()),
 			true,
 			speculative,
 		);
@@ -3201,7 +3255,7 @@ function matchesKeylessNativeDomHandle(this: NativeReadSource, handle: unknown):
 	return (
 		(handle instanceof PlainCell &&
 			handle[NATIVE_DOM_VALUE] === PlainCell.prototype[NATIVE_DOM_VALUE] &&
-			cellChannels.get(handle) === this) ||
+			cellChannels.get(SIGNAL_MAP_USED ? currentCell(handle) : handle) === this) ||
 		(handle instanceof PlainComputed &&
 			handle[NATIVE_DOM_VALUE] === PlainComputed.prototype[NATIVE_DOM_VALUE] &&
 			leanChannels.get(handle) === this)
@@ -3211,15 +3265,24 @@ function matchesKeylessNativeDomHandle(this: NativeReadSource, handle: unknown):
 let inputVersion = 0;
 const cellChannels = /* @__PURE__ */ new NodeMap<PlainCell, NativeReadSource>();
 
+// Forward-only reads don't retain empty map entries. A replacement may have
+// the same numeric revision as the old cell, but cannot validate its read.
+function currentCell(node: PlainCell): PlainCell;
+function currentCell(node: ReactiveNode): ReactiveNode;
+function currentCell(node: ReactiveNode): ReactiveNode {
+	return (node as PlainCell)._current?.() ?? node;
+}
+
 function cellChannel(cell: PlainCell): NativeReadSource {
 	let channel = cellChannels.get(cell);
 	if (channel === undefined) {
 		channel = {
 			__matchesNativeDomHandle: matchesKeylessNativeDomHandle,
-			getVersion: () => cell.revision,
+			getVersion: () => (SIGNAL_MAP_USED && currentCell(cell) !== cell ? NaN : cell.revision),
 			subscribe(notify, speculative) {
 				assertAlive(cell.owner);
-				return attachObserver(cell as unknown as ScopedNode, notify, true, speculative);
+				const live = SIGNAL_MAP_USED ? currentCell(cell) : cell;
+				return attachObserver(live as unknown as ScopedNode, notify, true, speculative);
 			},
 			retired: () => cell.owner.retired,
 		} as NativeReadSource & { __matchesNativeDomHandle: typeof matchesKeylessNativeDomHandle };
@@ -3270,6 +3333,21 @@ function reconnect(node: PlainComputed): void {
 	node.flags &= ~REACTIVE_DETACHED;
 	let link = node.deps;
 	while (link) {
+		if (SIGNAL_MAP_USED) {
+			const live = currentCell(link.dep);
+			if (live !== link.dep) {
+				// Only empty cells are released. Another reader can retain a different
+				// empty cell between the read and subscribe, without a write. Rebase
+				// that unchanged read instead of leaving a dirty node with no notice.
+				const next = live as PlainCell;
+				if ((link.dep as PlainCell).revision === link.version && next.last === undefined) {
+					link.version = next.revision;
+				} else {
+					link.sub.flags |= REACTIVE_DIRTY;
+				}
+				link.dep = live;
+			}
+		}
 		const dep = link.dep as ScopedNode;
 		if (dep.flags & REACTIVE_DETACHED) {
 			dep.flags &= ~REACTIVE_DETACHED;
@@ -3308,7 +3386,7 @@ function refreshIdle(node: PlainComputed): boolean {
 				}
 			} else if (!(dep.flags & REACTIVE_KEYLESS_CELL) || dep.owner?.retired) return false;
 
-			if (dep.revision !== link.version) {
+			if (dep.revision !== link.version || (SIGNAL_MAP_USED && currentCell(dep) !== dep)) {
 				node.checkedAt = inputVersion;
 				if (!parent) {
 					node.flags |= REACTIVE_DIRTY;
@@ -3351,6 +3429,7 @@ function inputsCurrent(node: PlainComputed): boolean {
 		if (
 			dep.flags & (REACTIVE_DETACHED | REACTIVE_DIRTY | REACTIVE_PENDING) ||
 			dep.revision !== link.version ||
+			(SIGNAL_MAP_USED && currentCell(dep) !== dep) ||
 			dep.owner?.retired
 		)
 			return false;
@@ -3769,6 +3848,7 @@ export class PlainComputed<T = any> implements ReactiveNode {
 let leanComputedReady = false;
 function installLeanComputed(): void {
 	leanComputedReady = true;
+	markSignalScopeDerivedUsed();
 	markSignalLeanComputedUsed();
 	markSignalTrackingUsed();
 	untrackActive = runWithoutActive;
@@ -3811,6 +3891,20 @@ function leanChannel(node: PlainComputed): NativeReadSource {
 	if (channel === undefined) {
 		channel = {
 			__matchesNativeDomHandle: matchesKeylessNativeDomHandle,
+			refreshDerived() {
+				const flags = node.flags;
+				if (
+					signalMode & READS_SPECIAL ||
+					flags & (REACTIVE_RECURSED_CHECK | REACTIVE_DETACHED | REACTIVE_FAILED)
+				)
+					return false;
+				if (node._refreshObserver(flags)) return true;
+				// A check isn't the read that suspends. Deliver its thenable to
+				// the component before allowing the next read to retry.
+				if (node.flags & REACTIVE_FAILED && node.flags & REACTIVE_DIRTY)
+					node.flags = (node.flags & ~REACTIVE_DIRTY) | REACTIVE_UNREAD_THENABLE;
+				return false;
+			},
 			// Not told of a change, so while one may have reached it no earlier read is reusable.
 			getVersion: () => {
 				if (node.flags & REACTIVE_RECURSED_CHECK) return NaN;
@@ -3821,7 +3915,7 @@ function leanChannel(node: PlainComputed): NativeReadSource {
 				return node.flags & (REACTIVE_DIRTY | REACTIVE_PENDING) ? NaN : node.revision;
 			},
 			subscribe: (notify, speculative) =>
-				attachObserver(node as unknown as ScopedNode, notify, true, speculative),
+				attachObserver(node as unknown as ScopedNode, notify, 'derived', speculative),
 		} as NativeReadSource & { __matchesNativeDomHandle: typeof matchesKeylessNativeDomHandle };
 		leanChannels.set(node, channel);
 	}
@@ -3865,6 +3959,8 @@ function refreshLean(node: PlainComputed, trackFailure = false): void {
 	)
 		disconnect(node);
 	if (node.flags & REACTIVE_FAILED) {
+		if (node.flags & REACTIVE_UNREAD_THENABLE)
+			node.flags = (node.flags & ~REACTIVE_UNREAD_THENABLE) | REACTIVE_DIRTY;
 		if (trackFailure) {
 			if (activeNode !== undefined) linkDependency(node, activeNode, trackingCycle);
 			if ((signalMode & READ_OBSERVED) !== 0) reportLeanRead(node);

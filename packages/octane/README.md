@@ -35,6 +35,9 @@ its own runtime import from `octane/signals`, `octane/signals/client`, or
 `octane/signals/server`. No extra compiler option is needed. React components
 read the same handles through `octane/signals/react`.
 
+For per-key reads and a synchronous snapshot of only the defined entries,
+use [`createSignalMap`](../../docs/signals.md#sparse-signal-maps).
+
 [`octane/data`](https://octanejs.dev/docs/data) is the data layer for
 server-owned data. Declare reads, writes, views and feeds as contracts, serve
 them with `createDataHandler` from `octane/data/server`, and read them through
@@ -72,6 +75,27 @@ the input can revert to its previous value until the transition commits.
 Call `store.update` from an event or effect. Dispatch during client or server
 rendering, or from inside a reducer, throws `SignalWriteError`. A consumer
 that only reads a store can accept `Store<T, never>`.
+
+A host that renders outside Octane, such as a React tree, reads a store through
+`storeBinding(store)` from `octane/signals/renderer`. Its `getSnapshot` returns
+the committed value, so a pending update shows only once its transition
+commits. Its `subscribe` notifies then and returns a cleanup function. Each call
+for the same store returns the same binding. The host supplies its own server
+snapshot.
+
+```tsx
+import { useSyncExternalStore } from 'react';
+import { storeBinding } from 'octane/signals/renderer';
+import { useSignalSubscription } from 'octane/signals/react';
+
+const binding = storeBinding(city);
+
+function Destination({ serverCity }: { serverCity: string }) {
+	const subscribe = useSignalSubscription(binding.subscribe);
+	const name = useSyncExternalStore(subscribe, binding.getSnapshot, () => serverCity);
+	return <span>{name}</span>;
+}
+```
 
 A store uses a private signal. It can have readers in multiple roots. The server
 and initial hydration render the value passed to `createStore`. If a visible
@@ -121,9 +145,12 @@ skips the function body.
 
 A fallback or hidden Activity can keep results for its own retries. A later
 independent update can fetch fresh data after the work commits. Ordinary
-promise reads still use Octane's existing compiler optimizations. On the
-server the wrapper calls the function directly. `cacheSignal()` returns
-`null`.
+promise reads still use Octane's existing compiler optimizations.
+
+On the server, each render gets its own cache. Siblings and Suspense retries
+can share the same promise without sharing it with another request or sending
+it to the client. Calls after an `await` require async context support to reuse
+the result. `cacheSignal()` returns `null`.
 
 ## Dynamically selected compiled views
 

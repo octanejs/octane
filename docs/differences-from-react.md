@@ -1692,6 +1692,32 @@ commit; a `Canvas` prop change or first mount still renders whole. A host with n
 `scheduleTask`; without it, the root renders that work on its microtask
 scheduler.
 
+A universal `root.render` (or `renderAsync`, or `prepare`) inside a universal
+`startTransition` is part of that transition, as on DOM roots: `isPending` stays
+raised until the request commits, including while its render is held, and a
+`universalTry` boundary that already shows content keeps it. Unlike React, the
+call still renders at once: it returns its attempt, `suspended` while the new tree
+waits for data, without committing a fallback, and the retry commits in a later
+host task. Aborting the returned attempt, or a transport rejecting it before
+acknowledgement, ends the request; state its transition staged on that root still
+commits. A later
+`root.render` supersedes a held one: a transition request keeps the earlier
+transition pending with its own, and an urgent request ends it. Urgent work on the
+root while a request is held renders against the input the request has not
+replaced yet. When one transition renders several universal roots, `isPending`
+stays raised until every one of them commits, as for DOM roots. Only the
+synchronous `startTransition` scope counts: a `root.render` after an Action's
+`await` is urgent, as in React. A DOM root's `root.render` instead joins the
+pending Action (see above). Universal hook setters called after `await` still join
+the in-flight Action; only a universal `root.render` does not. A root's first
+render, and a root inside a DOM boundary such as Three's `Canvas`, stay urgent.
+
+DOM and universal transitions are separate systems. Each runtime tracks its own
+`startTransition` scopes and its own `isPending`: a universal `root.render` inside
+the DOM's `startTransition` renders urgently, a DOM `useTransition` does not track
+universal work, and a universal `useTransition` does not track DOM work. React has
+one transition across every root, custom renderers included.
+
 Ready query and asynchronous `derived$` publications coalesce native component
 rendering in the same host-task queue. Source subscriptions, graph effects, and
 direct signal bindings still observe every publication. Plain signal writes,
@@ -1938,9 +1964,13 @@ Universal renderers such as Ink and OpenTUI have their own render state.
 Calling an Octane client wrapper there behaves like calling it outside a DOM
 render. Without `window`, each call runs the wrapped function.
 
-Octane's server renderer calls the wrapped function directly on every call.
-There is no request-scoped Server Components cache. `cacheSignal()` returns
-`null` on both entry points.
+## Server `cache(fn)`
+
+Octane also follows the experimental [React SSR proposal](https://github.com/react/react/pull/38730).
+Each [server render](./ssr.md#share-data-within-one-server-render) owns a
+cache, including static markup. This does not require Server Components.
+Without async storage, calls after an `await` run uncached. `cacheSignal()`
+returns `null` on both entry points.
 
 ## Parallel `use()`: no suspense waterfalls
 
@@ -2336,6 +2366,17 @@ Server `useSyncExternalStore` falls back to `getSnapshot` when
 server hooks are no-ops; a server hook's transition starter does not invoke its
 callback. Portals emit an empty placeholder. A pending promise with no boundary
 makes a synchronous buffered render throw instead of returning partial HTML.
+
+Server rendering recurses once per nested component, so the JavaScript call
+stack bounds how deeply a tree can nest. Fizz resumes a subtree that overflows
+the stack in a fresh task; Octane does not, so the overflow fails the render
+with a `RangeError` that names the depth it reached and keeps the engine's error
+as its `cause` (production error 378). In a fresh Node process with the default
+stack, a component that returns its child nests past 2,000 levels, one that
+renders its child from an `@if` arm or through `createElement` past 1,000, and
+an `@for` row past 850. Levels that keep more of their own frames reach less,
+and a process the JIT has warmed reaches more. For deeper trees, flatten the
+nesting or render in a `Worker` created with a larger `resourceLimits.stackSizeMb`.
 
 ### Streaming
 

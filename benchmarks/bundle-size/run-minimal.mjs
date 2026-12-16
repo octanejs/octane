@@ -680,6 +680,13 @@ const phase5uScalarDerivedDeclarations = [
 	'retainedScopeSeed',
 ];
 const featureControls = {
+	// Streaming SSR's document-root check reads only a @try marker's arm, so
+	// server rendering keeps that narrow reader and drops the full marker parser
+	// with its item-key decoder.
+	'server-render': {
+		dropped: ['parseBindingMarker', 'decodeBindingKey'],
+		kept: ['bindingTryArm'],
+	},
 	'descriptor-children': {
 		dropped: [
 			'renderPortalChild',
@@ -1087,6 +1094,9 @@ const splitControls = {
 };
 // Feature controls declared outside runtime.ts, by their owning module.
 const declarationSources = {
+	parseBindingMarker: 'dom-binding-protocol.ts',
+	decodeBindingKey: 'dom-binding-protocol.ts',
+	bindingTryArm: 'dom-binding-protocol.ts',
 	DerivedBinding: 'signals/computations.ts',
 	presentDerivedView: 'signals/computations.ts',
 	presentScalarView: 'signals/scalar-computations.ts',

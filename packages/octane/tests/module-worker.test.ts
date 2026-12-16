@@ -1,13 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compile } from 'octane/compiler';
 import { prerender } from 'octane/static';
 import * as octaneWorker from 'octane/worker';
 import { transfer } from 'octane/worker';
 import { compileWorkerChunk } from '../src/compiler/compile.js';
+import { createDataOwner, createReplica, sharedOwner, type Transport } from '../src/data/index.js';
+import { DATA_WORKER_PATH } from '../src/data/worker-path.js';
 import { flushSync, hydrateRoot, type Root } from '../src/index.js';
 import * as workerRpc from '../src/internal/worker-rpc.js';
-import { WORKER_HOST_PATH } from '../src/worker-path.js';
+import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../src/worker-path.js';
 import { PROGRESS, RESOLVED } from '../src/worker-protocol.js';
+import { createServer, todos } from './_data-todos.js';
 import { evaluateCompiledFixtureCode, loadCompiledFixtureSource } from './_server-fixture.js';
 import {
 	activateStreamedMarkup,
@@ -1278,4 +1281,664 @@ export function Fail() @{
 			}
 		},
 	);
+});
+
+// A file with both worker blocks. The shared block's module state exists once,
+// in the one worker every tab shares; `log` lets a test see it from any tab.
+const sharedSource = `
+module worker {
+	export function square(value: number) {
+		return value * value;
+	}
+}
+
+module sharedWorker {
+	import type { WorkerCallContext } from 'octane/worker';
+
+	let count = 0;
+	const held = new Map<string, (value: string) => void>();
+	const log: string[] = [];
+	(globalThis as { sharedBlockLoaded?: boolean }).sharedBlockLoaded = true;
+
+	export function next() {
+		return ++count;
+	}
+	export function hold(key: string, context: WorkerCallContext) {
+		return new Promise((resolve, reject) => {
+			held.set(key, resolve);
+			context.signal.addEventListener('abort', () => {
+				log.push(\`aborted \${key}\`);
+				reject(context.signal.reason);
+			});
+		});
+	}
+	export function release(key: string, value: string) {
+		held.get(key)?.(value);
+	}
+	export function seen() {
+		return [...held.keys(), ...log];
+	}
+	// What the call sees of an abort before it awaits.
+	export function check(context: WorkerCallContext) {
+		log.push(\`checked \${context.aborted}\`);
+	}
+	export async function ask(question: (value: number) => Promise<number>) {
+		return (await question(2)) + 1;
+	}
+	export async function* ticks(to: number) {
+		for (let i = 1; i <= to; i++) yield i;
+	}
+}
+
+import { square } from 'worker';
+import { ask, check, hold, next, release, seen, ticks } from 'sharedWorker';
+export const api = { square, next, hold, release, seen, check, ask, ticks };
+`;
+
+/** The shared block as its worker loads it. */
+const sharedBlock = () =>
+	evaluateCompiledFixtureCode<Record<string, unknown>>(
+		compileWorkerChunk(sharedSource, id, 'sharedWorker').code,
+		id,
+		'client',
+		{},
+	);
+
+interface SharedApi {
+	square(value: number): Promise<number>;
+	next(): Promise<number>;
+	hold(key: string, options?: { signal?: AbortSignal }): Promise<string>;
+	release(key: string, value: string): Promise<void>;
+	seen(): Promise<string[]>;
+	check(options?: { signal?: AbortSignal }): Promise<void>;
+	ask(question: (value: number) => number): Promise<number>;
+	ticks(to: number): Stream;
+}
+
+/**
+ * Web Locks for the test's tabs and workers, which share this thread. The test
+ * ends a holder as a browser does once the tab or worker holding it has gone.
+ */
+class Locks {
+	held = new Map<string, () => void>();
+	waiting = new Map<string, (() => void)[]>();
+	request(name: string, ...rest: unknown[]): Promise<unknown> {
+		const callback = rest.pop() as () => unknown;
+		const signal = (rest[0] as { signal?: AbortSignal } | undefined)?.signal;
+		return new Promise((resolve, reject) => {
+			if (signal?.aborted) return reject(signal.reason);
+			const queue = this.waiting.get(name) ?? [];
+			this.waiting.set(name, queue);
+			const abort = () => {
+				queue.splice(queue.indexOf(grant), 1);
+				reject(signal!.reason);
+			};
+			const grant = () => {
+				signal?.removeEventListener('abort', abort);
+				const release = () => {
+					if (this.held.get(name) !== release) return;
+					this.held.delete(name);
+					queue.shift()?.();
+				};
+				this.held.set(name, release);
+				Promise.resolve().then(callback).then(resolve, reject).finally(release);
+			};
+			if (!this.held.has(name)) grant();
+			else {
+				queue.push(grant);
+				signal?.addEventListener('abort', abort);
+			}
+		});
+	}
+	/** The newest lock held under `prefix`. */
+	newest(prefix: string) {
+		return [...this.held.keys()].filter((name) => name.startsWith(prefix)).at(-1)!;
+	}
+	end(name: string) {
+		this.held.get(name)?.();
+	}
+}
+
+type SharedScope = Parameters<typeof workerRpc.serveSharedWorkerCalls>[0];
+
+/**
+ * The page's SharedWorker on this thread: every one of a URL and name joins one
+ * host, serving the block with `serveSharedWorkerCalls` over a channel per tab,
+ * until that host closes or the test ends it. A URL in `runs` runs that instead,
+ * as the data worker does.
+ */
+class FakeSharedWorker {
+	static started: [string, unknown][] = [];
+	static hosts = new Map<string, { connect(port: MessagePort): void; end(): void }>();
+	static locks: Locks;
+	static runs = new Map<string, (scope: SharedScope, block: Record<string, unknown>) => void>();
+	port: MessagePort;
+	constructor(url: string, options: { name: string }) {
+		FakeSharedWorker.started.push([url, options]);
+		const key = `${url} ${options.name}`;
+		let host = FakeSharedWorker.hosts.get(key);
+		if (host === undefined) {
+			const connects: ((event: unknown) => void)[] = [];
+			const before = new Set(FakeSharedWorker.locks.held.keys());
+			const end = () => {
+				FakeSharedWorker.hosts.delete(key);
+				// A worker that has gone releases its lock.
+				for (const name of FakeSharedWorker.locks.held.keys())
+					if (name.startsWith('octane-shared-worker:') && !before.has(name))
+						FakeSharedWorker.locks.end(name);
+			};
+			host = {
+				connect: (port) => connects.forEach((listener) => listener({ ports: [port] })),
+				end,
+			};
+			const run =
+				FakeSharedWorker.runs.get(url) ??
+				((scope, block) => workerRpc.serveSharedWorkerCalls(scope, async () => block));
+			run(
+				{
+					onconnect: null,
+					addEventListener(type: string, listener: (event: MessageEvent) => void) {
+						if (type === 'connect') connects.push(listener as (event: unknown) => void);
+					},
+					postMessage() {},
+					close: end,
+				} as SharedScope,
+				sharedBlock(),
+			);
+			FakeSharedWorker.hosts.set(key, host);
+		}
+		const { port1, port2 } = new MessageChannel();
+		this.port = port1;
+		host.connect(port2);
+	}
+	addEventListener() {}
+}
+
+/** Opens a tab: the file's page module, on a runtime of its own. */
+async function openTab() {
+	vi.resetModules();
+	const rpc = await import('../src/internal/worker-rpc.js');
+	const { sharedWorkerScope } = await import('../src/worker.js');
+	const { api } = loadCompiledFixtureSource<{ api: SharedApi }>(sharedSource, {
+		id,
+		mode: 'client',
+		runtimeModules: {
+			'octane/internal/worker-rpc': rpc,
+			'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
+			'./App.tsrx?octane-shared-worker-url': { default: 'App.tsrx' },
+		},
+	});
+	return { ...api, rpc, sharedWorkerScope };
+}
+
+function shareWorkers() {
+	FakeSharedWorker.started = [];
+	FakeSharedWorker.hosts.clear();
+	FakeSharedWorker.runs.clear();
+	FakeSharedWorker.locks = new Locks();
+	vi.stubGlobal('SharedWorker', FakeSharedWorker);
+	vi.stubGlobal('navigator', { hardwareConcurrency: 4, locks: FakeSharedWorker.locks });
+	return FakeSharedWorker.locks;
+}
+
+type Tab = Awaited<ReturnType<typeof openTab>>;
+
+/** Two new tabs' calls share ids, yet each tab's aborts, callbacks and streams reach only its own. */
+async function expectCallsTheirOwn(a: Tab, b: Tab) {
+	// Each tab's first call has the same id.
+	const controller = new AbortController();
+	const first = a.hold('a', { signal: controller.signal });
+	const second = b.hold('b');
+	await vi.waitFor(async () => expect(await b.seen()).toEqual(['a', 'b']));
+	controller.abort();
+	await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+	// Tabs' ports keep no order between them, so the abort lands in its own time.
+	await vi.waitFor(async () => expect(await b.seen()).toEqual(['a', 'b', 'aborted a']));
+	await b.release('b', 'kept');
+	expect(await second).toBe('kept');
+	const [asked, answered] = await Promise.all([
+		a.ask((value) => value * 10),
+		b.ask((value) => value + 1),
+	]);
+	expect([asked, answered]).toEqual([21, 4]);
+	expect(await Promise.all([drain(a.ticks(2)), drain(b.ticks(3))])).toEqual([
+		[1, 2],
+		[1, 2, 3],
+	]);
+}
+
+const PAGE_LOCK = 'octane-shared-worker-page:';
+const stopped = (name: string, reason: string) =>
+	`Worker function \`${name}\` did not return: ${reason}.`;
+
+describe('module sharedWorker', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		delete (globalThis as { sharedBlockLoaded?: boolean }).sharedBlockLoaded;
+	});
+
+	it('sends page calls to the shared worker, and a file’s worker block calls to its own', () => {
+		const workerCall = vi.fn(() => Promise.resolve(null));
+		const sharedCall = vi.fn(() => Promise.resolve(null));
+		const sharedStream = vi.fn();
+		const { api } = loadCompiledFixtureSource<{ api: SharedApi }>(sharedSource, {
+			id,
+			mode: 'client',
+			runtimeModules: {
+				'octane/internal/worker-rpc': {
+					__workerCall: workerCall,
+					__sharedWorkerCall: sharedCall,
+					__sharedWorkerStream: sharedStream,
+				},
+				'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
+				'./App.tsrx?octane-shared-worker-url': { default: '/App.shared.js' },
+			},
+		});
+		void api.square(2);
+		void api.next();
+		void api.hold('a', {});
+		api.ticks(3);
+		expect(workerCall.mock.calls).toEqual([['/App.worker.js', 'square', [2]]]);
+		// An export with a WorkerCallContext also gets its position.
+		expect(sharedCall.mock.calls).toEqual([
+			['/App.shared.js', 'next', []],
+			['/App.shared.js', 'hold', ['a', {}], 1],
+		]);
+		expect(sharedStream.mock.calls).toEqual([['/App.shared.js', 'ticks', [3]]]);
+	});
+
+	it('builds the shared worker’s code from its block alone', async () => {
+		const block = sharedBlock();
+		expect(Object.keys(block).sort()).toEqual([
+			'ask',
+			'check',
+			'hold',
+			'next',
+			'release',
+			'seen',
+			'ticks',
+		]);
+	});
+
+	it('runs every tab’s calls in one worker, so the block’s state is shared', async () => {
+		shareWorkers();
+		const [a, b] = [await openTab(), await openTab()];
+		const counts = [];
+		for (const tab of [a, a, b, a, b]) counts.push(await tab.next());
+		expect(counts).toEqual([1, 2, 3, 4, 5]);
+		expect(FakeSharedWorker.started).toEqual([
+			[SHARED_WORKER_HOST_PATH, { type: 'module', name: 'octane-shared-worker' }],
+			[SHARED_WORKER_HOST_PATH, { type: 'module', name: 'octane-shared-worker' }],
+		]);
+		// A file's `module worker` block still runs in the tab's own worker.
+		vi.stubGlobal('Worker', ChannelWorker);
+		ChannelWorker.block = evaluateCompiledFixtureCode(
+			compileWorkerChunk(sharedSource, id).code,
+			id,
+			'client',
+			{},
+		);
+		expect(await a.square(3)).toBe(9);
+	});
+
+	it('keeps each tab’s calls, aborts, callbacks and streams its own, though their ids repeat', async () => {
+		shareWorkers();
+		await expectCallsTheirOwn(await openTab(), await openTab());
+	});
+
+	it('ends a closed tab’s calls in the worker, and leaves it to the other tabs', async () => {
+		const locks = shareWorkers();
+		const a = await openTab();
+		expect(await a.next()).toBe(1);
+		const tabA = locks.newest(PAGE_LOCK);
+		const b = await openTab();
+		expect(await b.next()).toBe(2);
+		// The tab's page is still here to hear the abort, which a closed one would not.
+		void a.hold('a').catch(() => {});
+		const kept = b.hold('b');
+		// Tabs' ports keep no order between them.
+		await vi.waitFor(async () => expect((await b.seen()).sort()).toEqual(['a', 'b']));
+		// The tab closes: its lock goes, so the worker hears of it and aborts the tab's calls.
+		locks.end(tabA);
+		await vi.waitFor(async () => expect(await b.seen()).toContain('aborted a'));
+		// What the tab sent once it had gone never runs.
+		void a.hold('late');
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect((await b.seen()).sort()).toEqual(['a', 'aborted a', 'b']);
+		await b.release('b', 'kept');
+		expect(await kept).toBe('kept');
+		// A reopened tab joins the worker, state and all.
+		const reopened = await openTab();
+		expect(await reopened.next()).toBe(3);
+	});
+
+	it('never runs the calls of a tab that leaves before the worker can tell', async () => {
+		const locks = shareWorkers();
+		const [a, b] = [await openTab(), await openTab()];
+		expect(await b.next()).toBe(1);
+		// The tab's first call connects it, and it moves to another scope before
+		// the worker can hear that it left: the call must not run there.
+		const early = a.hold('early');
+		a.sharedWorkerScope('alice');
+		await expect(early).rejects.toThrow(stopped('hold', 'the shared worker scope changed'));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(await b.seen()).toEqual([]);
+		expect(await b.next()).toBe(2);
+		// Nor does the tab keep a lock for the worker it left.
+		expect([...locks.held.keys()].filter((name) => name.startsWith(PAGE_LOCK))).toHaveLength(1);
+	});
+
+	it('runs a shared block’s call to another file’s shared export on the worker they share', async () => {
+		shareWorkers();
+		const a = await openTab();
+		expect(await a.next()).toBe(1);
+		// The worker's own call, as a block importing `?octane-shared-worker`
+		// makes it there, where no SharedWorker can be started.
+		vi.stubGlobal('SharedWorker', undefined);
+		const { api } = loadCompiledFixtureSource<{ api: SharedApi }>(sharedSource, {
+			id,
+			mode: 'client',
+			runtimeModules: {
+				'octane/internal/worker-rpc': workerRpc,
+				'./App.tsrx?octane-worker-url': { default: '/App.worker.js' },
+				'./App.tsrx?octane-shared-worker-url': { default: 'App.tsrx' },
+			},
+		});
+		expect(await api.next()).toBe(2);
+		expect(await a.next()).toBe(3);
+	});
+
+	it.each([
+		[
+			'takes the tab’s connection and stops before answering it',
+			class {
+				port = new MessageChannel().port1;
+				addEventListener() {}
+			},
+		],
+		[
+			'stops, and is started again on the tab’s port by a copy that never had its calls',
+			// WebKit starts a stopped worker's code again and connects it to the
+			// ports of its tabs, though what a tab sent went to the old copy (#3599).
+			class {
+				port: MessagePort;
+				constructor(url: string, options: { name: string }) {
+					const { port1, port2 } = new MessageChannel();
+					this.port = port1;
+					const copy = new MessageChannel();
+					copy.port1.onmessage = (event) => port2.postMessage(event.data);
+					FakeSharedWorker.hosts.get(`${url} ${options.name}`)!.connect(copy.port2);
+				}
+				addEventListener() {}
+			},
+		],
+	])('fails the calls of a worker that %s, once it has had time to answer', async (_, stub) => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			shareWorkers();
+			// A tab whose worker named its lock keeps it past the wait.
+			const b = await openTab();
+			const kept = b.hold('b');
+			await vi.waitFor(async () => expect(await b.seen()).toEqual(['b']));
+			vi.stubGlobal('SharedWorker', stub);
+			const a = await openTab();
+			let outcome: string | undefined;
+			void a.hold('a').then(String, (error: Error) => (outcome = error.message));
+			// Whatever the worker sends the tab arrives before the wait runs out.
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+			await vi.advanceTimersByTimeAsync(29_999);
+			expect(outcome).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(outcome).toBe(stopped('hold', 'the shared worker stopped'));
+			// The next call starts a worker afresh, and the call that failed never ran.
+			vi.stubGlobal('SharedWorker', FakeSharedWorker);
+			expect(await a.next()).toBe(1);
+			expect(await a.seen()).toEqual(['b']);
+			await b.release('b', 'kept');
+			expect(await kept).toBe('kept');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('fails the calls a lost worker never answers, without sending them again', async () => {
+		shareWorkers();
+		const [a, b] = [await openTab(), await openTab()];
+		expect(await a.next()).toBe(1);
+		const lost = [a.hold('a'), b.hold('b')];
+		FakeSharedWorker.hosts.values().next().value!.end();
+		await expect(lost[0]).rejects.toThrow(stopped('hold', 'the shared worker stopped'));
+		await expect(lost[1]).rejects.toThrow(stopped('hold', 'the shared worker stopped'));
+		// The next call starts a new worker, which has none of the old one's
+		// state and never ran the calls that failed.
+		expect(await b.next()).toBe(1);
+		expect(await a.seen()).toEqual([]);
+	});
+
+	it('moves a tab to its new scope’s worker, where the old one’s replies never reach it', async () => {
+		shareWorkers();
+		const [a, b] = [await openTab(), await openTab()];
+		expect(await a.next()).toBe(1);
+		const pending = a.hold('x');
+		expect(await b.seen()).toEqual(['x']);
+		a.sharedWorkerScope('');
+		a.sharedWorkerScope('alice');
+		await expect(pending).rejects.toThrow(stopped('hold', 'the shared worker scope changed'));
+		expect(await a.next()).toBe(1);
+		expect(FakeSharedWorker.started.at(-1)).toEqual([
+			SHARED_WORKER_HOST_PATH,
+			{ type: 'module', name: 'octane-shared-worker:alice' },
+		]);
+		// The old worker still serves the other tab, and its late reply goes nowhere.
+		await b.release('x', 'late');
+		expect(await b.next()).toBe(2);
+		expect(await a.seen()).toEqual([]);
+	});
+
+	it('closes the worker for every tab when a block’s code changes', async () => {
+		shareWorkers();
+		const [a, b] = [await openTab(), await openTab()];
+		expect(await a.next()).toBe(1);
+		const pending = b.hold('b');
+		const restarted = a.hold('a');
+		a.rpc.__restartSharedWorker();
+		await expect(restarted).rejects.toThrow(stopped('hold', 'the worker restarted'));
+		await expect(pending).rejects.toThrow(stopped('hold', 'the shared worker stopped'));
+		expect(await b.next()).toBe(1);
+	});
+
+	it.each([
+		['SharedWorker is missing', { locks: new Locks() }, undefined],
+		['the page can hold no lock', {}, FakeSharedWorker],
+	])('runs the worker as the page’s own where %s', async (_name, navigator, sharedWorker) => {
+		vi.stubGlobal('navigator', { hardwareConcurrency: 4, ...navigator });
+		vi.stubGlobal('SharedWorker', sharedWorker);
+		const started: unknown[] = [];
+		vi.stubGlobal(
+			'Worker',
+			class extends ChannelWorker {
+				constructor(url: string, options: unknown) {
+					super();
+					started.push([url, options]);
+				}
+			},
+		);
+		ChannelWorker.block = sharedBlock();
+		const [a, b] = [await openTab(), await openTab()];
+		expect([await a.next(), await b.next(), await a.next()]).toEqual([1, 2, 3]);
+		expect(started).toEqual([
+			[SHARED_WORKER_HOST_PATH, { type: 'module', name: 'octane-shared-worker' }],
+			[SHARED_WORKER_HOST_PATH, { type: 'module', name: 'octane-shared-worker' }],
+		]);
+		// The page's own worker shares its memory, so in a cross-origin isolated
+		// page a call sees its abort before the worker hears of it.
+		vi.stubGlobal('crossOriginIsolated', true);
+		const controller = new AbortController();
+		const checked = a.check({ signal: controller.signal });
+		controller.abort();
+		await expect(checked).rejects.toMatchObject({ name: 'AbortError' });
+		await vi.waitFor(async () => expect(await a.seen()).toEqual(['checked true']));
+	});
+
+	it('never loads a shared block on the server, where its calls reject', async () => {
+		const { api } = loadCompiledFixtureSource<{ api: SharedApi }>(sharedSource, {
+			id,
+			mode: 'server',
+		});
+		expect((globalThis as { sharedBlockLoaded?: boolean }).sharedBlockLoaded).toBeUndefined();
+		const message = 'Shared worker function `next` runs only in the browser.';
+		await expect(api.next()).rejects.toThrow(message);
+		await expect(api.ticks(1).next()).rejects.toThrow(message.replace('next', 'ticks'));
+		// A file's `module worker` block still runs in this process.
+		expect(await api.square(3)).toBe(9);
+	});
+});
+
+// The build's host file, whose name names the blocks it bundled, and another build's.
+const BUILT = '/_octane/shared-worker-built.js';
+const ANOTHER = '/_octane/shared-worker-another.js';
+const fileName = (url: string) => url.slice(url.lastIndexOf('/') + 1);
+const DATA_WORKER = { type: 'module', name: 'octane-data:5:alice' };
+
+/**
+ * The app's data worker, at DATA_WORKER_PATH. It runs the shared blocks it was
+ * built with as `build`, unless it was built without them, then serves its
+ * owner, as the app's worker module does after the generated entry imports
+ * `serveSharedWorkerCalls` first.
+ */
+function runDataWorker(build: string | undefined) {
+	const server = createServer();
+	FakeSharedWorker.runs.set(DATA_WORKER_PATH, (scope, block) => {
+		if (build !== undefined) workerRpc.serveSharedWorkerCalls(scope, async () => block, build);
+		const owner = createDataOwner({ transport: server.transport });
+		scope.addEventListener('connect', (event) => owner.connect(event.ports[0]!));
+	});
+}
+
+/** A tab of the build whose host file is `host`, which serves its blocks from the data worker too. */
+async function openDataTab(host = BUILT, build?: string) {
+	const tab = await openTab();
+	tab.rpc.__setSharedWorkerHost(host, DATA_WORKER_PATH, build);
+	tab.sharedWorkerScope('alice');
+	return tab;
+}
+
+/** A tab's data store for the scope, which reads only through the data worker's owner. */
+async function expectReplicaServed() {
+	const unshared: Transport = () => Promise.reject(new Error('the store did not share its owner'));
+	const store = createReplica(sharedOwner('alice'), { transport: unshared, contracts: [todos] });
+	try {
+		const list = store.read(todos, undefined);
+		const unsubscribe = list.subscribe(() => {});
+		await vi.waitFor(() => expect(list.getSnapshot().status).toBe('ready'));
+		unsubscribe();
+	} finally {
+		await store.dispose();
+	}
+}
+
+describe('module sharedWorker in the data worker', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		delete (globalThis as { sharedBlockLoaded?: boolean }).sharedBlockLoaded;
+	});
+
+	it('serves the build’s calls and the data store from one worker per scope', async () => {
+		shareWorkers();
+		runDataWorker(fileName(BUILT));
+		const [a, b] = [await openDataTab(), await openDataTab()];
+		const counts = [];
+		for (const tab of [a, a, b, a, b]) counts.push(await tab.next());
+		expect(counts).toEqual([1, 2, 3, 4, 5]);
+		await expectReplicaServed();
+		// Both tabs and the store joined the scope's one data worker, and nothing else.
+		expect(FakeSharedWorker.started).toEqual(Array(3).fill([DATA_WORKER_PATH, DATA_WORKER]));
+		expect(FakeSharedWorker.hosts.size).toBe(1);
+	});
+
+	it('keeps each tab’s calls, aborts, callbacks and streams its own there', async () => {
+		shareWorkers();
+		runDataWorker(fileName(BUILT));
+		await expectCallsTheirOwn(await openDataTab(), await openDataTab());
+		expect(FakeSharedWorker.started.every(([url]) => url === DATA_WORKER_PATH)).toBe(true);
+	});
+
+	it.each([
+		['runs another build’s blocks', fileName(ANOTHER)],
+		['was built without them', undefined],
+	])(
+		'runs a tab’s calls once, in its build’s own worker, where the data worker %s',
+		async (_name, served) => {
+			shareWorkers();
+			runDataWorker(served);
+			// The tab's first calls stay on the page until the data worker answers.
+			const a = await openDataTab();
+			const held = a.hold('a');
+			expect(await a.next()).toBe(1);
+			const b = await openDataTab();
+			expect(await b.next()).toBe(2);
+			expect(await b.seen()).toEqual(['a']);
+			await b.release('a', 'once');
+			expect(await held).toBe('once');
+			expect(FakeSharedWorker.started.filter(([url]) => url !== DATA_WORKER_PATH)).toEqual([
+				[BUILT, { type: 'module', name: 'octane-shared-worker:alice' }],
+				[BUILT, { type: 'module', name: 'octane-shared-worker:alice' }],
+			]);
+			// The data worker ran none of them, and still serves its own build and its owner.
+			if (served !== undefined) expect(await (await openDataTab(ANOTHER)).next()).toBe(1);
+			await expectReplicaServed();
+		},
+	);
+
+	it('keeps serving its owner when a block’s code changes, and runs the new code in the build’s own worker', async () => {
+		shareWorkers();
+		runDataWorker('dev-1');
+		const [a, b] = [await openDataTab(BUILT, 'dev-1'), await openDataTab(BUILT, 'dev-1')];
+		expect(await a.next()).toBe(1);
+		const restarted = a.hold('a');
+		await vi.waitFor(async () => expect(await b.seen()).toEqual(['a']));
+		a.rpc.__restartSharedWorker('dev-2');
+		// The update then runs the block's URL module again, which names the code
+		// the page loaded with, from the module the browser already has.
+		a.rpc.__setSharedWorkerHost(BUILT, DATA_WORKER_PATH, 'dev-1');
+		await expect(restarted).rejects.toThrow(stopped('hold', 'the worker restarted'));
+		// The data worker ends the tab's call there, and keeps serving the others.
+		await vi.waitFor(async () => expect(await b.seen()).toEqual(['a', 'aborted a']));
+		expect(await b.next()).toBe(2);
+		await expectReplicaServed();
+		// It runs the old code, so the tab's next call starts its build's own worker.
+		expect(await a.next()).toBe(1);
+		expect(FakeSharedWorker.started.at(-1)).toEqual([
+			BUILT,
+			{ type: 'module', name: 'octane-shared-worker:alice' },
+		]);
+	});
+
+	it('fails the calls a lost data worker never answers, without sending them again', async () => {
+		shareWorkers();
+		runDataWorker(fileName(BUILT));
+		const a = await openDataTab();
+		expect(await a.next()).toBe(1);
+		const lost = a.hold('a');
+		await vi.waitFor(async () => expect(await a.seen()).toEqual(['a']));
+		FakeSharedWorker.hosts.get(`${DATA_WORKER_PATH} ${DATA_WORKER.name}`)!.end();
+		await expect(lost).rejects.toThrow(stopped('hold', 'the shared worker stopped'));
+		// The next call starts the data worker again, which never ran the call that failed.
+		expect(await a.next()).toBe(1);
+		expect(await a.seen()).toEqual([]);
+	});
+
+	it('leaves a data worker that can’t be shared to its owner, which hears every page there', () => {
+		const heard: string[] = [];
+		workerRpc.serveSharedWorkerCalls(
+			{
+				addEventListener: (type: string) => heard.push(type),
+				postMessage() {},
+				close() {},
+			} as SharedScope,
+			undefined,
+			fileName(BUILT),
+		);
+		expect(heard).toEqual([]);
+	});
 });

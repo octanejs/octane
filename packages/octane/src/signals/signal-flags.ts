@@ -29,6 +29,11 @@ export function markSignalWatchedUsed(): void {
 	SIGNAL_WATCHED_USED = true;
 }
 
+export let SIGNAL_MAP_USED = false;
+export function markSignalMapUsed(): void {
+	SIGNAL_MAP_USED = true;
+}
+
 export let SIGNAL_EFFECTS_USED = false;
 export function markSignalEffectsUsed(): void {
 	SIGNAL_EFFECTS_USED = true;
@@ -37,6 +42,12 @@ export function markSignalEffectsUsed(): void {
 export let SIGNAL_LEAN_COMPUTED_USED = false;
 export function markSignalLeanComputedUsed(): void {
 	SIGNAL_LEAN_COMPUTED_USED = true;
+}
+
+/** Live scope.derived$ readers, not writable-only or declaration-only bundles. */
+export let SIGNAL_SCOPE_DERIVED_USED = false;
+export function markSignalScopeDerivedUsed(): void {
+	SIGNAL_SCOPE_DERIVED_USED = true;
 }
 
 export let SIGNAL_TRACKING_USED = false;

@@ -669,6 +669,205 @@ export function App(props) @{
 		},
 	);
 
+	const subTemplateInput = 'data-revision={props.revision} defaultValue="initial" />';
+	const subTemplates: Record<string, string> = {
+		inline: `const field = () => @{
+    <input ref={[props.elementRef, props.observe]} ${subTemplateInput}
+  };
+  <section>{field}</section>`,
+		named: `const field = () => @{
+    const refs = [props.elementRef, props.observe];
+    <input ref={refs} ${subTemplateInput}
+  };
+  <section>{field}</section>`,
+		'code block': `<section>@{
+    const refs = [props.elementRef, props.observe];
+    <input ref={refs} ${subTemplateInput}
+  }</section>`,
+	};
+
+	it.each(
+		[false, true].flatMap((dev) => Object.keys(subTemplates).map((form) => [dev, form] as const)),
+	)('keeps sub-template refs attached until their inputs change (dev=%s, %s)', (dev, form) => {
+		const { App } = loadCompiledFixtureSource(
+			`"use strong";
+export function App(props) @{
+  ${subTemplates[form]}
+}`,
+			{
+				id: '/src/StrongSubTemplateRefs.tsrx',
+				mode: 'client',
+				compileOptions: { dev, hmr: false },
+			},
+		);
+		const lifecycle: string[] = [];
+		const first = { current: null as Element | null };
+		const second = { current: null as Element | null };
+		const observe = (element: Element | null) => {
+			lifecycle.push(element ? 'attach' : 'null');
+			return () => lifecycle.push('cleanup');
+		};
+		const mounted = mount(App, { revision: 'one', elementRef: first, observe });
+		try {
+			const input = mounted.find('input') as HTMLInputElement;
+			input.value = 'edited';
+			expect(first.current).toBe(input);
+			expect(lifecycle).toEqual(['attach']);
+
+			mounted.update(App, { revision: 'two', elementRef: first, observe });
+			expect(mounted.find('input')).toBe(input);
+			expect(input.getAttribute('data-revision')).toBe('two');
+			expect(input.value).toBe('edited');
+			expect(first.current).toBe(input);
+			expect(lifecycle).toEqual(['attach']);
+
+			mounted.update(App, { revision: 'three', elementRef: second, observe });
+			expect(mounted.find('input')).toBe(input);
+			expect(first.current).toBeNull();
+			expect(second.current).toBe(input);
+			expect(lifecycle).toEqual(['attach', 'cleanup', 'attach']);
+		} finally {
+			mounted.unmount();
+		}
+		expect(second.current).toBeNull();
+		expect(lifecycle).toEqual(['attach', 'cleanup', 'attach', 'cleanup']);
+	});
+
+	it.each([false, true])(
+		"keeps a render prop's refs attached while its host rerenders (dev=%s)",
+		(dev) => {
+			const { App } = loadCompiledFixtureSource(
+				`"use strong";
+import { useState } from 'octane';
+function Host(props) @{
+  const [count, setCount] = useState(0);
+  <div>
+    <button onClick={() => setCount(count + 1)}>{count as string}</button>
+    {props.render}
+  </div>
+}
+export function App(props) @{
+  <Host render={() => @{ <input ref={[props.elementRef, props.observe]} /> }} />
+}`,
+				{
+					id: '/src/StrongRenderPropRefs.tsrx',
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				},
+			);
+			const lifecycle: string[] = [];
+			const elementRef = { current: null as Element | null };
+			const observe = (element: Element | null) => {
+				lifecycle.push(element ? 'attach' : 'null');
+				return () => lifecycle.push('cleanup');
+			};
+			const mounted = mount(App, { elementRef, observe });
+			try {
+				const input = mounted.find('input');
+				expect(elementRef.current).toBe(input);
+				mounted.click('button');
+				expect(mounted.find('button').textContent).toBe('1');
+				expect(mounted.find('input')).toBe(input);
+				expect(elementRef.current).toBe(input);
+				expect(lifecycle).toEqual(['attach']);
+			} finally {
+				mounted.unmount();
+			}
+			expect(elementRef.current).toBeNull();
+			expect(lifecycle).toEqual(['attach', 'cleanup']);
+		},
+	);
+
+	// The host renders the prop, so the owner's rerender passes a fresh function.
+	it.each(
+		[
+			{
+				shape: 'an inline render prop',
+				render: `<Host render={() => @{ <button ref={[anchor, props.observe]}>{props.label as string}</button> }} />`,
+			},
+			{
+				shape: 'a setup helper passed as a render prop',
+				render: `const view = () => @{ <button ref={[anchor, props.observe]}>{props.label as string}</button> };
+  <Host render={view} />`,
+			},
+		].flatMap((row) => [false, true].map((dev) => ({ ...row, dev }))),
+	)('keeps the refs of $shape attached while its owner rerenders (dev=$dev)', ({ render, dev }) => {
+		const { App } = loadCompiledFixtureSource(
+			`"use strong";
+import { useRef } from 'octane';
+function Host(props) @{ <div>{props.render}</div> }
+export function App(props) @{
+  const anchor = useRef(null);
+  ${render}
+}`,
+			{
+				id: '/src/StrongRenderPropOwnerRefs.tsrx',
+				mode: 'client',
+				compileOptions: { dev, hmr: false },
+			},
+		);
+		const lifecycle: string[] = [];
+		const observe = (element: Element | null) => {
+			lifecycle.push(element ? 'attach' : 'null');
+			return () => lifecycle.push('cleanup');
+		};
+		const mounted = mount(App, { label: 'A', observe });
+		try {
+			const button = mounted.find('button');
+			mounted.update(App, { label: 'B', observe });
+			expect(mounted.find('button')).toBe(button);
+			expect(button.textContent).toBe('B');
+			expect(lifecycle).toEqual(['attach']);
+		} finally {
+			mounted.unmount();
+		}
+		expect(lifecycle).toEqual(['attach', 'cleanup']);
+	});
+
+	it.each([false, true])(
+		'lets a host call a render function that can return early outside render (dev=%s)',
+		(dev) => {
+			// An early return gives the function the value ABI: a host may call it
+			// for an element at any time, including from an event handler.
+			const { App } = loadCompiledFixtureSource(
+				`"use strong";
+import { useState } from 'octane';
+function Host(props) @{
+  const [saved, setSaved] = useState(null);
+  <div>
+    <button onClick={() => setSaved(props.render('saved'))}>save</button>
+    <p>{props.render(props.label)}</p>
+    <footer>{saved}</footer>
+  </div>
+}
+export function App(props) @{
+  <Host label={props.label} render={(label) => @{
+    if (!label) return null;
+    const refs = [props.elementRef];
+    <input ref={refs} data-label={label as string} />
+  }} />
+}`,
+				{
+					id: '/src/StrongCallableRender.tsrx',
+					mode: 'client',
+					compileOptions: { dev, hmr: false },
+				},
+			);
+			const elementRef = { current: null as Element | null };
+			const mounted = mount(App, { label: 'live', elementRef });
+			try {
+				expect(mounted.find('p input').getAttribute('data-label')).toBe('live');
+				mounted.click('button');
+				expect(mounted.find('footer input').getAttribute('data-label')).toBe('saved');
+				mounted.update(App, { label: '', elementRef });
+				expect(mounted.container.querySelector('p input')).toBeNull();
+				expect(mounted.find('footer input').getAttribute('data-label')).toBe('saved');
+			} finally {
+				mounted.unmount();
+			}
+		},
+	);
+
 	it('adopts keyed server refs in a conditional and retains them on a live client update', () => {
 		const source = `"use strong";
 export function App(props) @{

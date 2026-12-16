@@ -70,6 +70,7 @@ import {
 import { ELEMENT_TAG } from '../runtime-tags.js';
 import { STREAM_RETRY_PROP } from '../stream-protocol.js';
 import { setNativeAdoptionResolver, NativeAdoptionMiss } from '../signals/read-protocol.js';
+import { SIGNAL_SCOPE_DERIVED_USED } from '../signals/signal-flags.js';
 import { type beginNativeEventBatch, endNativeEventBatch } from '../signals/native-read-events.js';
 import {
 	currentSignalOwner,
@@ -245,6 +246,7 @@ import {
 } from './hydration.js';
 import {
 	RENDER_VALID,
+	RENDER_CHECK_READS,
 	RENDER_INVALID,
 	RENDER_RETRYING,
 	takeClientRootId,
@@ -704,6 +706,27 @@ export function renderBlockInner(block: Block): true | undefined {
 	// Keep retries visible to compiler-owned cache hits throughout the body. A
 	// fresh invalidation during this attempt replaces RETRYING, so successful
 	// hidden renders cannot erase work still waiting for their reveal.
+	if (
+		SIGNAL_SCOPE_DERIVED_USED &&
+		NATIVE_READ_DRIVER &&
+		block.renderStatus === RENDER_CHECK_READS
+	) {
+		// Check inside the reader's signal owner. A parent cascade hasn't
+		// dequeued this block and may also be passing new props.
+		block.renderStatus = RENDER_INVALID;
+		if (
+			!block.pending &&
+			CURRENT_BLOCK === null &&
+			!hydrating &&
+			!RESUME_REPLAY &&
+			NATIVE_READ_DRIVER.unchangedDerivedReads(block) &&
+			!block.pending
+		) {
+			block.pendingMode = null;
+			block.renderStatus = RENDER_VALID;
+			return;
+		}
+	}
 	if (block.renderStatus === RENDER_INVALID) {
 		if (TRANSITION_JOURNAL && ROOT_RENDER_TRANSACTION !== null)
 			journalRootProperty(block, 'renderStatus', RENDER_INVALID);
@@ -2302,6 +2325,25 @@ function acceptInitialHydrationQuery(
 	query.refined = true;
 }
 
+export function flushHydratingStores(batch: TransitionActionBatch): void {
+	if (!STORE_HYDRATION_USED || !batch.storeWrite || !batch.signals) return;
+	// A synchronous write cannot keep its stale server snapshot.
+	// Only take over arms known to read the updated store.
+	for (const block of batch.blocks) {
+		const state = block.idState.renderOwner?.storeHydration;
+		if (!state?.pending.size) continue;
+		for (const { node } of batch.signals) {
+			const id = state.ids.get(node);
+			const hold = id === undefined ? undefined : state.pending.get(id);
+			if (!hold) continue;
+			for (const arm of hold.arms) {
+				const initial = initialSuspenseHydrations?.get(arm);
+				if (initial) TRY_OPS!.inBoundary(arm, retryInitialSuspenseHydration, initial, true);
+			}
+		}
+	}
+}
+
 export function renderInitialSuspenseHydration(
 	state: TrySlot,
 	initial: InitialSuspenseHydration,
@@ -2495,7 +2537,7 @@ function hydrateResolvedArm(
 		if (STORE_HYDRATION_USED && !initial.releaseStores) {
 			atCommit(() => {
 				if (initialSuspenseHydrations?.get(state) === initial)
-					initial.releaseStores ??= hydration.holdStores(initial.start, initial.end);
+					initial.releaseStores ??= hydration.holdStores(state, initial.start, initial.end);
 			}, undefined);
 		}
 		if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);

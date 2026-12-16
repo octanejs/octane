@@ -280,6 +280,47 @@ describe('octane doctor --scope changed', () => {
 		expect(codeFindings(remote, 'OCTANE_STRONG_INDEX_KEY')).toHaveLength(1);
 	});
 
+	it('counts commits since --base as the change when there is no remote default branch', async () => {
+		const { root, gitRoot, write } = repo({ 'src/Rows.tsrx': KEYED });
+		const start = git(gitRoot, 'rev-parse', 'HEAD').trim();
+		write('src/Rows.tsrx', INDEX_KEY);
+		commitAll(gitRoot, 'feature');
+
+		// Against HEAD, the committed finding is not part of the change.
+		expect(codeOnly((await scoped(root)).json())).toEqual([]);
+
+		const report = (await scoped(root, ['--base', start])).json();
+		expect(report.scope.baseKind).toBe('merge-base');
+		expect(report.scope.base).toBe(start);
+		expect(report.scope.changedFiles).toEqual(['src/Rows.tsrx']);
+		expect(codeOnly(report)).toEqual([
+			expect.objectContaining({ code: 'OCTANE_STRONG_INDEX_KEY', compared: true }),
+		]);
+	});
+
+	it('rejects --base without --scope changed, and a ref git cannot find, before fixing anything', async () => {
+		// `--fix` would rewrite this bare tsc to tsrx-tsc.
+		const { root } = repo({
+			'src/Rows.tsrx': KEYED,
+			'package.json': { ...SETUP['package.json'], scripts: { typecheck: 'tsc --noEmit' } },
+		});
+		const typecheck = () =>
+			JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.typecheck;
+
+		const full = await runCli(['doctor', '--cwd', root, '--base', 'HEAD', '--json'], { env: ENV });
+		expect(full.exitCode).toBe(2);
+		expect(JSON.parse(full.stderr).error).toMatch(/only with `--scope changed`/);
+
+		const missing = await scoped(root, ['--base', 'no-such-branch', '--fix', '--yes']);
+		expect(missing.exitCode).toBe(2);
+		expect(JSON.parse(missing.stderr).error).toMatch(/no merge base of HEAD and `no-such-branch`/);
+		expect(typecheck()).toBe('tsc --noEmit');
+
+		// The same fix does apply once the base resolves.
+		await scoped(root, ['--base', 'HEAD', '--fix', '--yes']);
+		expect(typecheck()).toBe('tsrx-tsc --noEmit');
+	});
+
 	it('runs full scope outside a git work tree and says so', async () => {
 		const { root } = repo({ 'src/Rows.tsrx': INDEX_KEY }, { git: false });
 

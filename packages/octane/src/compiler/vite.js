@@ -20,7 +20,7 @@ import * as nodePath from 'node:path';
 import * as nodeUrl from 'node:url';
 import { parseModule } from '@tsrx/core';
 import { DATA_WORKER_PATH } from '../data/worker-path.js';
-import { WORKER_HOST_PATH } from '../worker-path.js';
+import { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 import { DATA_CLIENT_MODULE, dataClientModule, dataClientWorker } from './data-client.js';
 import {
 	CLIENT_REFERENCE_MANIFEST_FILENAME,
@@ -41,7 +41,6 @@ import {
 	packageReachesCommonJs,
 	resolveRendererForFile,
 	ROUTE_FILES_DEFAULTS,
-	WORKER_HOST_SOURCE,
 	writeRouteTree,
 } from './bundler.js';
 import {
@@ -61,18 +60,60 @@ const INDEPENDENT_WIDGETS_META = 'octane:independent-widgets';
 const DATA_MANIFEST_ID = '\0octane:data-manifest';
 const DATA_CLIENT_ID = '\0octane:data-client';
 const DATA_CLIENT_WORKER_ID = '\0octane:data-client-worker';
-const WORKER_HOST_ID = '\0octane:worker-host';
 /**
- * A build names its `module worker` host by its content, so it can be cached as
- * immutable. The dev server serves it at `WORKER_HOST_PATH`.
+ * With `sharedWorkerHost: 'dataWorker'`, the data worker's entry: it serves the
+ * app's `module sharedWorker` blocks, from `DATA_WORKER_SHARED`, before it runs
+ * the app's data worker module, so the tabs' ports are claimed before the data
+ * owner hears them.
  */
-const WORKER_HOST_FILE_NAMES = '_octane/worker-[hash].js';
-/** A build's map from each block's key to its chunk, which the host's chunk writes as it renders. */
-const WORKER_BLOCKS_ID = 'octane:worker-blocks';
-const WORKER_HOST_BUILD_SOURCE =
-	"import { serveWorkerCalls } from 'octane/internal/worker-rpc';\n" +
-	`import blocks from '${WORKER_BLOCKS_ID}';\n` +
-	'serveWorkerCalls(self, (key) => blocks[key]());\n';
+const DATA_WORKER_ID = '\0octane:data-worker';
+const DATA_WORKER_SHARED = 'octane:data-worker-shared';
+/**
+ * On the dev server, the name of the shared blocks' code, which changes with
+ * each edit that reaches it: the data worker serves the tabs of the name it
+ * started with.
+ */
+const SHARED_WORKER_BUILD = 'octane:shared-worker-build';
+/**
+ * The host of each worker block kind, by the block request naming its code:
+ * its module, and in a build its map from each block's key to its chunk, which
+ * the host's chunk writes as it renders. A build names a host by its content,
+ * so it can be cached as immutable; the dev server serves it at `path`. Its
+ * page calls `setHost` with where it is served, and `restart` when the dev
+ * server sends `event`, as a block's code changed.
+ */
+const WORKER_HOSTS = {
+	'worker-chunk': {
+		kind: 'worker',
+		id: '\0octane:worker-host',
+		blocks: 'octane:worker-blocks',
+		fileNames: '_octane/worker-[hash].js',
+		path: WORKER_HOST_PATH,
+		serve: 'serveWorkerCalls',
+		setHost: '__setWorkerHost',
+		restart: '__restartWorker',
+		event: 'octane:worker-change',
+	},
+	'shared-worker-chunk': {
+		kind: 'sharedWorker',
+		id: '\0octane:shared-worker-host',
+		blocks: 'octane:shared-worker-blocks',
+		fileNames: '_octane/shared-worker-[hash].js',
+		path: SHARED_WORKER_HOST_PATH,
+		serve: 'serveSharedWorkerCalls',
+		setHost: '__setSharedWorkerHost',
+		restart: '__restartSharedWorker',
+		event: 'octane:shared-worker-change',
+	},
+};
+const workerHostById = (id) =>
+	Object.values(WORKER_HOSTS).find((host) => host.id === id || host.blocks === id);
+/** A host's code: a build's imports each block from its map, the dev server's by URL. */
+const workerHostSource = (host, build) =>
+	`import { ${host.serve} } from 'octane/internal/worker-rpc';\n` +
+	(build
+		? `import blocks from '${host.blocks}';\n${host.serve}(self, (key) => blocks[key]());\n`
+		: `${host.serve}(self);\n`);
 const DESCRIPTOR_PREFLIGHT_AUTHORITY = Symbol('octane.descriptor-preflight');
 const NODE_MODULES_PATH = /(?:^|[\\/])node_modules(?:[\\/]|$)/;
 
@@ -494,10 +535,14 @@ async function loadImportMetadata(
 			const moduleInfo = context.getModuleInfo?.(resolved.id) ?? loadedModuleInfo;
 			// Hints ride on the same load. An importer reads one only as an
 			// optimization the runtime still checks, so it needs no final-code proof.
-			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey]?.exports;
-			if (Array.isArray(hinted)) {
+			// Each carries the props the export renders, which the target's own
+			// transform settled before this load returned.
+			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey];
+			if (Array.isArray(hinted?.exports)) {
+				const renderedProps = new Map(hinted.renderedProps);
 				for (const { imported } of candidates) {
-					if (hinted.includes(imported)) hints.exports.add(voidImportKey(request, imported));
+					if (hinted.exports.includes(imported))
+						hints.exports.set(voidImportKey(request, imported), renderedProps.get(imported));
 				}
 			}
 			const metadata = moduleInfo?.meta?.[metadataKey];
@@ -948,12 +993,13 @@ function viteRolldown() {
 }
 
 /**
- * The `module worker` host's chunk as it renders: its map of blocks, an import
- * nothing resolves until every block is built, becomes an `import()` of each
- * block's chunk. The chunk then runs as it is, and its name's hash covers every
- * block's chunk, and so the code `bundleWorker` later puts in it.
+ * A worker host's chunk as it renders: its map of blocks, an import of `id`
+ * that nothing resolves until every block is built, becomes an `import()` of
+ * each block's chunk. The chunk then runs as it is, and its name's hash covers
+ * every block's chunk, and so the code `bundleWorker` later puts in it. The data
+ * worker's import also names `build`, which names those blocks.
  */
-async function renderWorkerHost(context, code, chunk, blocks) {
+async function renderWorkerHost(context, code, chunk, id, blocks, build = '') {
 	const { RolldownMagicString } = await viteRolldown();
 	const source = new RolldownMagicString(code);
 	const dir = nodePath.posix.dirname(chunk.fileName);
@@ -965,12 +1011,12 @@ async function renderWorkerHost(context, code, chunk, blocks) {
 			return `${JSON.stringify(key)}: () => import(${JSON.stringify(file.startsWith('.') ? file : `./${file}`)})`;
 		});
 	for (const node of context.parse(code).body) {
-		if (node.type === 'ImportDeclaration' && node.source.value === WORKER_BLOCKS_ID)
-			source.overwrite(
-				node.start,
-				node.end,
-				`const ${node.specifiers[0].local.name} = { ${entries.join(', ')} };`,
-			);
+		if (node.type !== 'ImportDeclaration' || node.source.value !== id) continue;
+		const values = node.specifiers.map(
+			(specifier) =>
+				`${specifier.local.name} = ${specifier.type === 'ImportDefaultSpecifier' ? `{ ${entries.join(', ')} }` : JSON.stringify(build)}`,
+		);
+		source.overwrite(node.start, node.end, `const ${values.join(', ')};`);
 	}
 	const map = source.generateMap({ hires: 'boundary', source: chunk.fileName }).toString();
 	return { code: source.toString(), map };
@@ -1188,32 +1234,55 @@ export function octane(options = {}) {
 			workerChunks.get(environment)?.has(hook.hostId) ? [] : (resolve?.(file, deps, hook) ?? deps);
 	};
 	/**
-	 * Each environment's `module worker` build: the host chunk it emitted, and
-	 * its blocks' chunks, by the key a page call names a block with, and the
+	 * Each environment's worker builds, by host: the host chunk each emitted,
+	 * and its blocks' chunks, by the key a page call names a block with, and the
 	 * key each chunk's name was given for.
 	 */
 	const workerBuilds = new Map();
 	/**
 	 * `x.tsrx?octane-worker-url`: what a call passes to name the file's `module
-	 * worker` block. A build's host holds every block, by key; the dev server's
-	 * imports each by URL. It also tells the page where the host is served,
-	 * which `base` moves. The host sits beside the page's chunks, so it can be
-	 * on another origin only where they are: under a URL `base`, or wherever
-	 * `renderBuiltUrl` puts them. The dev server serves `base`'s path alone.
+	 * worker` block, or its `module sharedWorker` block for
+	 * `?octane-shared-worker-url`, whose code `request` names. A build's host
+	 * holds every block, by key; the dev server's imports each by URL. It also
+	 * tells the page where the host is served, which `base` moves. The host sits
+	 * beside the page's chunks, so it can be on another origin only where they
+	 * are: under a URL `base`, or wherever `renderBuiltUrl` puts them. The dev
+	 * server serves `base`'s path alone.
 	 */
-	const workerUrlModule = (context, file) => {
+	const workerUrlModule = (context, file, request) => {
+		const host = WORKER_HOSTS[request];
+		// The data worker serves the shared blocks too, under `build`, which a
+		// build takes from the host's name.
+		const dataWorker =
+			sharesDataWorker && host.kind === 'sharedWorker'
+				? resolvedConfig.command === 'build'
+					? dataWorkers.has(context.environment) &&
+						`import.meta.ROLLUP_FILE_URL_${dataWorkers.get(context.environment)}`
+					: JSON.stringify(resolvedConfig.base + DATA_WORKER_PATH.slice(1))
+				: false;
 		const setHost = (url, crossOrigin = false) => {
-			const setter = crossOrigin ? '__setCrossOriginWorkerHost' : '__setWorkerHost';
-			return `import { ${setter} } from 'octane/internal/worker-rpc';\n${setter}(${url});\n`;
+			// A page can't share a worker from another origin, so the shared host never starts that way.
+			const setter =
+				crossOrigin && host.kind === 'worker' ? '__setCrossOriginWorkerHost' : host.setHost;
+			if (!dataWorker)
+				return `import { ${setter} } from 'octane/internal/worker-rpc';\n${setter}(${url});\n`;
+			const build = resolvedConfig.command === 'build' ? '' : ', build';
+			return (
+				`import { ${setter} } from 'octane/internal/worker-rpc';\n` +
+				(build && `import build from '${SHARED_WORKER_BUILD}';\n`) +
+				`${setter}(${url}, ${dataWorker}${build});\n`
+			);
 		};
 		if (resolvedConfig.command === 'build') {
 			exemptWorkerChunks(context);
-			let worker = workerBuilds.get(context.environment);
+			let builds = workerBuilds.get(context.environment);
+			if (builds === undefined) workerBuilds.set(context.environment, (builds = new Map()));
+			let worker = builds.get(host);
 			if (worker === undefined) {
-				// Named by `WORKER_HOST_FILE_NAMES`.
-				const host = context.emitFile({ type: 'chunk', id: WORKER_HOST_ID, name: 'worker' });
-				worker = { host, blocks: new Map(), names: new Map() };
-				workerBuilds.set(context.environment, worker);
+				// Named by the host's `fileNames`.
+				const chunk = context.emitFile({ type: 'chunk', id: host.id, name: host.kind });
+				worker = { host: chunk, blocks: new Map(), names: new Map() };
+				builds.set(host, worker);
 			}
 			const key = nodePath.relative(resolvedConfig.root, file).replaceAll('\\', '/');
 			// Built as a chunk first, so every plugin processes it, then bundled into
@@ -1222,12 +1291,12 @@ export function octane(options = {}) {
 			// `posts/rows.tsrx` would both be `rows.worker`. A key whose hash starts
 			// as another's does, which takes a search to find, gets all of its hash.
 			const hash = nodeCrypto.createHash('sha256').update(key).digest('hex');
-			let name = `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.worker-${hash.slice(0, 8)}`;
+			let name = `${nodePath.basename(file).replace(/\.[^.]+$/, '')}.${host.kind}-${hash.slice(0, 8)}`;
 			if ((worker.names.get(name) ?? key) !== key) name += hash.slice(8);
 			worker.names.set(name, key);
 			const chunk = context.emitFile({
 				type: 'chunk',
-				id: `${file}?octane-worker-chunk`,
+				id: `${file}?octane-${request}`,
 				name,
 				preserveSignature: 'strict',
 			});
@@ -1246,15 +1315,15 @@ export function octane(options = {}) {
 		const path = file.startsWith(root)
 			? file.slice(root.length)
 			: `@fs/${file.replaceAll('\\', '/').replace(/^\/+/, '')}`;
-		const url = `${resolvedConfig.base}${path}?octane-worker-chunk&import`;
+		const url = `${resolvedConfig.base}${path}?octane-${request}&import`;
 		return (
-			setHost(JSON.stringify(resolvedConfig.base + WORKER_HOST_PATH.slice(1))) +
-			"import { __restartWorker } from 'octane/internal/worker-rpc';\n" +
+			setHost(JSON.stringify(resolvedConfig.base + host.path.slice(1))) +
+			`import { ${host.restart} } from 'octane/internal/worker-rpc';\n` +
 			`export default ${JSON.stringify(url)};\n` +
-			"import.meta.hot?.on('octane:worker-change', __restartWorker);\n"
+			`import.meta.hot?.on('${host.event}', ${host.restart});\n`
 		);
 	};
-	/** Whether the dev server has served a `module worker` block's URL. */
+	/** Whether the dev server has served a worker block's URL. */
 	let workerBlocksServed = false;
 	let tsconfigPaths = false;
 	// Whether each installed source package, by root, depends on CommonJS.
@@ -1430,6 +1499,16 @@ export function octane(options = {}) {
 		throw new Error(
 			'octane: `dataClient` needs the generated `octane/data/manifest`; drop `data: false`.',
 		);
+	if (options.sharedWorkerHost !== undefined && options.sharedWorkerHost !== 'dataWorker')
+		throw new TypeError(
+			"octane/compiler/vite: `sharedWorkerHost` must be 'dataWorker' when provided.",
+		);
+	/** Whether the data worker also serves the app's `module sharedWorker` blocks. */
+	const sharesDataWorker = options.sharedWorkerHost === 'dataWorker';
+	if (sharesDataWorker && !options.dataWorker && !options.dataClient)
+		throw new Error("octane: `sharedWorkerHost: 'dataWorker'` needs `dataWorker` or `dataClient`.");
+	/** The name of the dev server's shared blocks, which each edit that reaches one changes. */
+	let sharedWorkerBuild = `dev-${nodeCrypto.randomUUID()}`;
 	/** The data worker's entry: the app's own module, or the one generated from its data client. */
 	const dataWorkerEntry = () =>
 		options.dataWorker
@@ -1714,15 +1793,18 @@ export function octane(options = {}) {
 			// Workers keep fixed paths, which import their real entries. This middleware
 			// runs before Vite strips `base`, so the paths carry it.
 			const { base } = server.config;
-			const workers = new Map([
-				[base + WORKER_HOST_PATH.slice(1), `${base}@id/__x00__${WORKER_HOST_ID.slice(1)}`],
-			]);
+			const workers = new Map(
+				Object.values(WORKER_HOSTS).map((host) => [
+					base + host.path.slice(1),
+					`${base}@id/__x00__${host.id.slice(1)}`,
+				]),
+			);
 			const entry = dataWorkerEntry();
 			if (entry !== null) {
 				workers.set(
 					base + DATA_WORKER_PATH.slice(1),
-					entry === DATA_CLIENT_WORKER_ID
-						? `${base}@id/__x00__${DATA_CLIENT_WORKER_ID.slice(1)}`
+					sharesDataWorker || entry === DATA_CLIENT_WORKER_ID
+						? `${base}@id/__x00__${(sharesDataWorker ? DATA_WORKER_ID : entry).slice(1)}`
 						: `${base}@fs/${entry.replaceAll('\\', '/').replace(/^\/+/, '')}`,
 				);
 			}
@@ -1741,22 +1823,34 @@ export function octane(options = {}) {
 		// The host imports a block's worker code by URL at run time, so that code
 		// has no importer in Vite's graph, and Vite would take an update reaching
 		// it for a dead end and reload the page. It is marked as taking its own
-		// updates instead, so the page's boundaries update as usual, and the worker
-		// restarts, importing the new code on its next call.
+		// updates instead, so the page's boundaries update as usual, and the host
+		// of each block it reached restarts, importing the new code on its next call.
 		hotUpdate({ modules }) {
 			if (!workerBlocksServed) return;
-			let restart = false;
+			const restart = new Set();
 			const seen = new Set();
 			const walk = (node) => {
 				if (seen.has(node)) return;
 				seen.add(node);
-				if (moduleBlockRequest(node.id ?? '') === 'worker-chunk') {
+				const host = WORKER_HOSTS[moduleBlockRequest(node.id ?? '')];
+				if (host !== undefined) {
 					node.isSelfAccepting = true;
-					restart = true;
+					restart.add(host.event);
 				} else for (const importer of node.importers) walk(importer);
 			};
 			for (const module of modules) walk(module);
-			if (restart) this.environment.hot.send('octane:worker-change');
+			const shared = WORKER_HOSTS['shared-worker-chunk'];
+			if (sharesDataWorker && restart.has(shared.event)) {
+				// The data worker keeps the code it loaded, so the new code gets a new
+				// name, which it refuses: each tab, and each page loaded from now on,
+				// takes its calls to the shared host, which restarts.
+				sharedWorkerBuild = `dev-${nodeCrypto.randomUUID()}`;
+				const { moduleGraph } = this.environment;
+				const build = moduleGraph.getModuleById(`\0${SHARED_WORKER_BUILD}`);
+				if (build) moduleGraph.invalidateModule(build);
+			}
+			for (const event of restart)
+				this.environment.hot.send(event, event === shared.event ? sharedWorkerBuild : undefined);
 		},
 		configResolved(config) {
 			resolvedConfig = config;
@@ -1841,7 +1935,11 @@ export function octane(options = {}) {
 				exemptWorkerChunks(this);
 				dataWorkers.set(
 					this.environment,
-					this.emitFile({ type: 'chunk', id: entry, fileName: DATA_WORKER_PATH.slice(1) }),
+					this.emitFile({
+						type: 'chunk',
+						id: sharesDataWorker ? DATA_WORKER_ID : entry,
+						fileName: DATA_WORKER_PATH.slice(1),
+					}),
 				);
 			}
 			workerBuilds.delete(this.environment);
@@ -1915,17 +2013,22 @@ export function octane(options = {}) {
 			return {
 				...output,
 				chunkFileNames: (chunk) =>
-					chunk.facadeModuleId === WORKER_HOST_ID
-						? WORKER_HOST_FILE_NAMES
-						: typeof names === 'function'
-							? names(chunk)
-							: names,
+					(chunk.facadeModuleId && workerHostById(chunk.facadeModuleId)?.fileNames) ??
+					(typeof names === 'function' ? names(chunk) : names),
 			};
 		},
 		renderChunk(code, chunk) {
-			const worker = workerBuilds.get(this.environment);
-			if (worker === undefined || chunk.facadeModuleId !== WORKER_HOST_ID) return null;
-			return renderWorkerHost(this, code, chunk, worker.blocks);
+			if (chunk.facadeModuleId === DATA_WORKER_ID) {
+				// The shared host's blocks, named by its file, whose hash covers them.
+				const shared = WORKER_HOSTS['shared-worker-chunk'];
+				const worker = workerBuilds.get(this.environment)?.get(shared);
+				const build = worker ? nodePath.posix.basename(this.getFileName(worker.host)) : '';
+				return renderWorkerHost(this, code, chunk, shared.blocks, worker?.blocks ?? [], build);
+			}
+			const host = chunk.facadeModuleId && workerHostById(chunk.facadeModuleId);
+			const worker = host && workerBuilds.get(this.environment)?.get(host);
+			if (!worker) return null;
+			return renderWorkerHost(this, code, chunk, host.blocks, worker.blocks);
 		},
 		async generateBundle(outputOptions, bundle) {
 			if (!emitClientReferenceManifest) return;
@@ -1938,8 +2041,7 @@ export function octane(options = {}) {
 				add(file);
 				await bundleWorker(this, outputOptions, bundle, file, new Map(), chunks);
 			}
-			const worker = workerBuilds.get(this.environment);
-			if (worker !== undefined) {
+			for (const worker of workerBuilds.get(this.environment)?.values() ?? []) {
 				const file = this.getFileName(worker.host);
 				add(file);
 				for (const chunk of worker.blocks.values()) add(this.getFileName(chunk));
@@ -1987,8 +2089,13 @@ export function octane(options = {}) {
 			if (dataClientOption && (source === DATA_CLIENT_MODULE || source === DATA_CLIENT_ID))
 				return DATA_CLIENT_ID;
 			if (dataClientOption && source === DATA_CLIENT_WORKER_ID) return DATA_CLIENT_WORKER_ID;
-			if (source === WORKER_HOST_ID) return WORKER_HOST_ID;
-			if (source === WORKER_BLOCKS_ID) return { id: source, external: true };
+			if (sharesDataWorker) {
+				if (source === DATA_WORKER_ID) return source;
+				if (source === DATA_WORKER_SHARED || source === SHARED_WORKER_BUILD) return `\0${source}`;
+			}
+			const host = workerHostById(source);
+			if (host?.id === source) return source;
+			if (host !== undefined) return { id: source, external: true };
 			if (source === DATA_MANIFEST_MODULE && dataProgram !== null) {
 				manifestResolved = true;
 				return DATA_MANIFEST_ID;
@@ -2055,9 +2162,31 @@ export function octane(options = {}) {
 		load(id) {
 			if (id === DATA_CLIENT_ID) return dataClientModule(dataClientFile());
 			if (id === DATA_CLIENT_WORKER_ID) return dataClientWorker(dataClientFile());
-			if (id === WORKER_HOST_ID)
-				return resolvedConfig.command === 'build' ? WORKER_HOST_BUILD_SOURCE : WORKER_HOST_SOURCE;
-			if (moduleBlockRequest(id) === 'worker-url') return workerUrlModule(this, cleanModuleId(id));
+			if (sharesDataWorker) {
+				if (id === DATA_WORKER_ID) {
+					const entry = dataWorkerEntry().replaceAll('\\', '/');
+					return `import '${DATA_WORKER_SHARED}';\nimport ${JSON.stringify(entry)};\n`;
+				}
+				if (id === `\0${DATA_WORKER_SHARED}`) {
+					// A build's blocks are in its data worker, under the shared host's
+					// name; the dev server's load by URL, under the current name.
+					return (
+						"import { serveSharedWorkerCalls } from 'octane/internal/worker-rpc';\n" +
+						(resolvedConfig.command === 'build'
+							? `import blocks, { build } from '${WORKER_HOSTS['shared-worker-chunk'].blocks}';\n` +
+								'serveSharedWorkerCalls(self, (key) => blocks[key](), build);\n'
+							: `import build from '${SHARED_WORKER_BUILD}';\n` +
+								'serveSharedWorkerCalls(self, undefined, build);\n')
+					);
+				}
+				if (id === `\0${SHARED_WORKER_BUILD}`)
+					return `export default ${JSON.stringify(sharedWorkerBuild)};\n`;
+			}
+			const host = workerHostById(id);
+			if (host?.id === id) return workerHostSource(host, resolvedConfig.command === 'build');
+			const request = moduleBlockRequest(id);
+			if (request === 'worker-url' || request === 'shared-worker-url')
+				return workerUrlModule(this, cleanModuleId(id), request.replace(/url$/, 'chunk'));
 			if (id !== DATA_MANIFEST_ID) return null;
 			const { code, files } = dataProgram.manifest();
 			for (const file of files) this.addWatchFile(file);
@@ -2084,7 +2213,7 @@ export function octane(options = {}) {
 			// `x.tsrx?server` and the worker's requests hold only a block, so none
 			// of the component preflight below applies.
 			const blockRequest = moduleBlockRequest(id);
-			if (blockRequest === 'worker-url') return null;
+			if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') return null;
 			if (blockRequest !== null) {
 				const result = compiler.transform(code, id, { environment });
 				return { code: result.code, map: result.map };
@@ -2166,9 +2295,15 @@ export function octane(options = {}) {
 					};
 				}
 				// A hint, not a proof: the importer's region still reads the runtime
-				// witness, so a stale entry costs only a region that misses.
+				// witness, so a stale entry costs only a region that misses. The props
+				// an export renders describe the same body its runtime proof covers.
 				if (result.kind === 'compile' && Array.isArray(result.compilerMemoExports)) {
-					meta[COMPILER_MEMO_EXPORTS_META] = { exports: result.compilerMemoExports };
+					meta[COMPILER_MEMO_EXPORTS_META] = {
+						exports: result.compilerMemoExports,
+						...(result.compilerMemoRenderedProps === undefined
+							? null
+							: { renderedProps: result.compilerMemoRenderedProps }),
+					};
 				}
 				if (
 					(result.kind === 'compile' && Array.isArray(result.descriptorChildrenExports)) ||
@@ -2246,14 +2381,8 @@ export function octane(options = {}) {
 						? {
 								isCompilerMemoImport: (request, imported) =>
 									memoProven?.has(voidImportKey(request, imported)) === true,
-							}
-						: {}),
-					// Production client output always answers this, so a component over
-					// an import without a proof publishes none of its own.
-					...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
-						? {
-								isCompilerMemoImport: (request, imported) =>
-									memoProven?.has(voidImportKey(request, imported)) === true,
+								compilerMemoImportRenderedProps: (request, imported) =>
+									memoProven?.get(voidImportKey(request, imported)),
 							}
 						: {}),
 					...(descriptorProven.size
@@ -2339,7 +2468,8 @@ export function octane(options = {}) {
 			if (voidImports.length === 0 && descriptorImports.length === 0 && cssRequests.length === 0) {
 				return transformWithProof(null);
 			}
-			const memoProven = new Set();
+			// Each hinted memo import, with the props its export renders.
+			const memoProven = new Map();
 			return Promise.all([
 				loadVoidComponentImports(
 					this,

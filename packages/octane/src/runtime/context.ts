@@ -567,15 +567,24 @@ export function useImpl<T>(
 			if (CURRENT_BLOCK === null) throw new Error(formatClientError(362));
 			const value = store.read();
 			// A portal suspends DOM adoption, but it still renders the snapshot.
-			if (hydrating) bindHydratingStore(store);
+			if (hydrating) bindHydratingStore(store.value$);
 			if (
 				hydrationStarted &&
 				!Object.is(value, store.initial) &&
-				(hydrating || heldStore(CURRENT_BLOCK, store, false))
+				(hydrating || heldStore(CURRENT_BLOCK, store.value$, false))
 			) {
+				// The reader can reveal an obsolete snapshot even if a sibling
+				// has already bound the store. A hook may fold after this read:
+				// decide which batches to hold at the end of the origin's render.
+				if (
+					!hydrating &&
+					CURRENT_BLOCK.currentRenderMode === 'transition' &&
+					ROOT_RENDER_TRANSACTION
+				)
+					ROOT_RENDER_TRANSACTION.holders ??= [];
 				const block = owningBlock(CURRENT_BLOCK);
 				enqueueEffectEventCommitAction(() => {
-					if (!block.disposed && !heldStore(block, store, true)) scheduleNativeRead(block);
+					if (!block.disposed && !heldStore(block, store.value$, true)) scheduleNativeRead(block);
 				});
 				return store.initial;
 			}

@@ -135,6 +135,8 @@ export interface NativeReadSource {
 	 * of the live source whose value was captured.
 	 */
 	getVersion(): number;
+	/** At render time only, bring an ordinary derived value current before validating its revision. */
+	refreshDerived?(): boolean;
 	/** Subscribe without evaluating a user computation; speculative reads do not observe. */
 	subscribe(notify: () => void, speculative?: boolean): NativeReadSubscription;
 	/** Ready values from the observed revision, without running computations. */

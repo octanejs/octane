@@ -75,7 +75,7 @@ export {
 } from './css-module-imports.js';
 export { HYDRATE_QUERY_PARAM } from './hydrate-boundaries.js';
 export { DATA_WORKER_PATH } from '../data/worker-path.js';
-export { WORKER_HOST_PATH } from '../worker-path.js';
+export { SHARED_WORKER_HOST_PATH, WORKER_HOST_PATH } from '../worker-path.js';
 export { createDataProgram, DATA_MANIFEST_MODULE, formatDataDiagnostic } from './data-contracts.js';
 export { ROUTE_FILES_DEFAULTS, routeTreeSource, writeRouteTree } from './router-files.js';
 export { createServerImportTypes } from './server-imports.js';
@@ -147,6 +147,9 @@ const MODULE_BLOCK_REQUESTS = [
 	['octane-worker', 'worker'],
 	['octane-worker-chunk', 'worker-chunk'],
 	['octane-worker-url', 'worker-url'],
+	['octane-shared-worker', 'sharedWorker'],
+	['octane-shared-worker-chunk', 'shared-worker-chunk'],
+	['octane-shared-worker-url', 'shared-worker-url'],
 ];
 
 /**
@@ -155,7 +158,10 @@ const MODULE_BLOCK_REQUESTS = [
  * `module worker` block (`x.tsrx?server`, `x.tsrx?octane-worker`), which other
  * modules import to call the block without loading the component;
  * `'worker-chunk'` for the worker block's own code, which the worker imports;
- * or `'worker-url'` for that code's URL, which the bundler plugin answers.
+ * or `'worker-url'` for that code's URL, which the bundler plugin answers. A
+ * `module sharedWorker` block's are `'sharedWorker'`,
+ * `'shared-worker-chunk'` and `'shared-worker-url'`, under
+ * `?octane-shared-worker`.
  */
 export function moduleBlockRequest(id) {
 	const file = cleanModuleId(id);
@@ -171,13 +177,6 @@ export function moduleBlockRequest(id) {
 export function isServerExportsRequest(id) {
 	return moduleBlockRequest(id) === 'server';
 }
-
-/**
- * The worker the Vite dev server serves at `WORKER_HOST_PATH`, which answers
- * the page's calls to `module worker` exports, importing each block by URL.
- */
-export const WORKER_HOST_SOURCE =
-	"import { serveWorkerCalls } from 'octane/internal/worker-rpc';\nserveWorkerCalls(self);\n";
 
 function isPathInside(root, file) {
 	const relativeFile = nodePath.relative(root, file);
@@ -1957,23 +1956,27 @@ class OctaneBundlerCompiler {
 			return targetRuntimeRequests(code, 'runtime-requests') ?? this._passThrough(code, collected);
 		};
 		const blockRequest = moduleBlockRequest(id);
-		if (blockRequest === 'worker-url') {
-			throw new Error('Octane `?octane-worker-url` modules come from the bundler plugin.');
+		if (blockRequest === 'worker-url' || blockRequest === 'shared-worker-url') {
+			throw new Error(`Octane \`?octane-${blockRequest}\` modules come from the bundler plugin.`);
 		}
 		if (blockRequest !== null) {
 			if (hydrateBoundaryPath !== null || bindingRequest !== null || islandRequest !== null) {
 				throw new Error(
-					'Octane `?server` and `?octane-worker` imports cannot be combined with other Octane queries.',
+					'Octane `?server`, `?octane-worker` and `?octane-shared-worker` imports cannot be combined with other Octane queries.',
 				);
 			}
 			const out =
-				blockRequest === 'worker-chunk'
-					? compileWorkerChunk(code, filename)
+				blockRequest === 'worker-chunk' || blockRequest === 'shared-worker-chunk'
+					? compileWorkerChunk(
+							code,
+							filename,
+							blockRequest === 'worker-chunk' ? 'worker' : 'sharedWorker',
+						)
 					: compileBlockExports(code, filename, environment, blockRequest);
 			const kind =
 				blockRequest === 'server'
 					? 'server-stubs'
-					: blockRequest === 'worker'
+					: blockRequest === 'worker' || blockRequest === 'sharedWorker'
 						? 'worker-stubs'
 						: 'worker-chunk';
 			return { code: out.code, map: out.map, kind, ...finishMetadata(collected) };
@@ -2120,6 +2123,10 @@ class OctaneBundlerCompiler {
 				...(environment === 'client' && typeof options.isCompilerMemoImport === 'function'
 					? { isCompilerMemoImport: options.isCompilerMemoImport }
 					: null),
+				...(environment === 'client' &&
+				typeof options.compilerMemoImportRenderedProps === 'function'
+					? { compilerMemoImportRenderedProps: options.compilerMemoImportRenderedProps }
+					: null),
 				...(typeof options.isDescriptorChildrenImport === 'function'
 					? { isDescriptorChildrenImport: options.isDescriptorChildrenImport }
 					: null),
@@ -2170,6 +2177,9 @@ class OctaneBundlerCompiler {
 				...(out.compilerMemoExports === undefined
 					? null
 					: { compilerMemoExports: out.compilerMemoExports }),
+				...(out.compilerMemoRenderedProps === undefined
+					? null
+					: { compilerMemoRenderedProps: out.compilerMemoRenderedProps }),
 				...(out.liteComponentExports === undefined
 					? null
 					: { liteComponentExports: out.liteComponentExports }),

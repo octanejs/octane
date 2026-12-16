@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { compile } from 'octane/compiler';
 import * as ServerRT from 'octane/server';
-import { mount, act } from './_helpers';
-import { createElement, hydrateRoot, flushSync } from '../src/index.js';
+import { mount, act, type MountResult } from './_helpers';
+import { createElement, hydrateRoot, flushSync, type ComponentBody } from '../src/index.js';
 import {
 	App,
 	EscapedGuardedMemoApp,
@@ -29,6 +29,8 @@ import {
 	UndefinedBranch,
 	type OptionalReturnProps,
 	GuardedInlineChild,
+	SetupTemplateCalls,
+	ValueReturnInlineChild,
 } from './_fixtures/non-jsx-return.tsrx';
 import {
 	OptionalTransition as TSXOptionalTransition,
@@ -387,6 +389,111 @@ function optionalProps(
 ): OptionalReturnProps {
 	return { shown, item: shown ? { title: label } : undefined, label, log, onRef, empty };
 }
+
+// A `() => @{ … }` whose body can return is a function that returns its output,
+// wherever it is written. Declared in setup, a host may call it while rendering
+// or from an event handler, as it may call the same function written inline as
+// the prop. Rendered directly as a child, it switches between its returned
+// values and its template.
+describe('a template function that can return', () => {
+	function expectCalls(r: MountResult) {
+		expect(r.find('p b').textContent).toBe('x');
+		r.click('button');
+		expect(r.find('output b').textContent).toBe('x');
+	}
+
+	it('is callable from setup at render time and from an event handler', () => {
+		const r = mount(SetupTemplateCalls, { text: 'x' });
+		try {
+			expectCalls(r);
+			r.update(SetupTemplateCalls, { text: '' });
+			expect(r.find('p').textContent).toBe('');
+			r.click('button');
+			expect(r.find('output').textContent).toBe('');
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('is callable from setup in a Strong module', () => {
+		const strong = loadCompiledFixtureSource<{ App: ComponentBody }>(
+			`'use strong';
+import { useState, type OctaneNode } from 'octane';
+function RenderTimeHost(props: { render: (text: string) => OctaneNode }) @{
+	<p>{props.render('x')}</p>
+}
+function EventHost(props: { render: (text: string) => OctaneNode }) @{
+	const [called, setCalled] = useState<OctaneNode>(null);
+	<>
+		<button onClick={() => setCalled(props.render('x'))}>{'call'}</button>
+		<output>{called}</output>
+	</>
+}
+export function App() @{
+	const render = (value: string) => @{
+		if (!value) return null;
+		<b>{value as string}</b>
+	};
+	<main>
+		<RenderTimeHost render={render} />
+		<EventHost render={render} />
+	</main>
+}`,
+			{ id: 'strong-setup-template-calls.tsrx', mode: 'client' },
+		);
+		const r = mount(strong.App);
+		try {
+			expectCalls(r);
+		} finally {
+			r.unmount();
+		}
+	});
+
+	it('server-renders the call and hydrates it', async () => {
+		const { html } = await ServerRT.renderToString(serverModule()['SetupTemplateCalls'], {
+			text: 'x',
+		});
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = html;
+		expect(container.querySelector('p b')?.textContent).toBe('x');
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			SetupTemplateCalls,
+			{ text: 'x' },
+			{
+				onRecoverableError: (error) => errors.push(error),
+			},
+		);
+		try {
+			flushSync(() => {});
+			expect(container.querySelector('p b')?.textContent).toBe('x');
+			flushSync(() => container.querySelector('button')!.click());
+			expect(container.querySelector('output b')?.textContent).toBe('x');
+			expect(errors).toEqual([]);
+		} finally {
+			root.unmount();
+			container.remove();
+		}
+	});
+
+	it('switches a direct child between its returned values and its template', () => {
+		const r = mount(ValueReturnInlineChild, { mode: 'template' });
+		try {
+			r.click('button');
+			expect(r.find('main').textContent).toBe('2');
+			r.update(ValueReturnInlineChild, { mode: 'text' });
+			expect(r.find('main').textContent).toBe('plain');
+			r.update(ValueReturnInlineChild, { mode: 'none' });
+			expect(r.find('main').textContent).toBe('');
+			r.update(ValueReturnInlineChild, { mode: 'template' });
+			expect(r.find('main').textContent).toBe('2');
+		} finally {
+			r.unmount();
+		}
+	});
+});
 
 describe('undefined component output', () => {
 	it('preserves its committed child when a later sibling suspends before empty output commits', async () => {

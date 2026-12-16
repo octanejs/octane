@@ -73,7 +73,11 @@ import {
 	nativeBatchHooks,
 	runNativeBatch,
 } from '../signals/read-protocol.js';
-import { NATIVE_PRODUCER_PUBLICATION_USED, signalPendingEntry } from '../signals/signal-flags.js';
+import {
+	NATIVE_PRODUCER_PUBLICATION_USED,
+	SIGNAL_SCOPE_DERIVED_USED,
+	signalPendingEntry,
+} from '../signals/signal-flags.js';
 import type { NativeSignalManifest } from '../signals/native-read-seeds.js';
 import {
 	type NativeAdoptionState,
@@ -175,6 +179,7 @@ import {
 	CATCH_ARM_ENABLED,
 	HOOK_CELLS_USED,
 	COMMIT_ERROR_REPORTED,
+	STORE_HYDRATION_USED as STORE_USED,
 	STORE_SYNC_ENABLED,
 	markStoreSyncEnabled,
 	CONTEXT_USED,
@@ -312,6 +317,9 @@ import {
 	blockRare,
 	createBlock,
 	invalidateRender,
+	RENDER_CHECK_READS,
+	RENDER_INVALID,
+	RENDER_VALID,
 	type LiteBlockImpl,
 	unmountBlock,
 	resetScopeChildren,
@@ -499,9 +507,15 @@ export function retireRendererSignalOwner(owner: SignalOwner): void {
 	}
 }
 
-export function scheduleNativeRead(target: Block): void {
+export function scheduleNativeRead(target: Block, checkReads?: boolean): void {
 	// The adapter records the real owning Block separately from lightweight
 	// Scope proxies. Native reads and suspended retry leases share this path.
+	const check =
+		SIGNAL_SCOPE_DERIVED_USED &&
+		checkReads &&
+		!inFlush &&
+		!target.pending &&
+		target.renderStatus === RENDER_VALID;
 	invalidateRender(target, target);
 	// Native reads belong to a versioned publication frame. Invalidating an
 	// already-held primary retries that frame coherently; it does not supersede
@@ -534,6 +548,8 @@ export function scheduleNativeRead(target: Block): void {
 		if (producer && !TRANSITION_TASK_DRIVER && TRANSITION_TASK_FACTORY)
 			setTransitionTaskDriver(TRANSITION_TASK_FACTORY());
 		scheduleRender(target, inFlush, false, producer);
+		if (check && !producer && target.pendingMode === 'urgent' && !target.pendingDeferred)
+			target.renderStatus = RENDER_CHECK_READS;
 	} finally {
 		if (retainPriority) TRANSITION_DEPTH--;
 	}
@@ -883,9 +899,12 @@ export function flushTransitionActionBatch(batch: TransitionActionBatch): void {
 	}
 	// An entangled batch renders once the batch it joined has every member.
 	const root = rootTransitionBatch(batch);
-	if (root !== batch) {
-		root.waiting--;
-		if (ROOT_SUSPENSE && root.waiting === 0 && root.suspended !== 0) wakeBatchHolders(root);
+	if (root !== batch) root.waiting--;
+	// Either a member or the root's own Action can be the last to flush.
+	// A linked store can still have a holder on a member, not the root.
+	if (ROOT_SUSPENSE && root.members !== null && root.flushed && root.waiting === 0) {
+		const store = STORE_USED && root.storeWrite !== undefined;
+		if (root.suspended || store) wakeBatchHolders(root, store && syncFlush);
 	}
 	if (transitionBatchReady(root)) scheduleTransitionBatch(root);
 }
@@ -1174,14 +1193,19 @@ export function wakeHeldTransitions(block: Block): void {
  * newest value can reveal without waiting for the data the held render
  * suspended on.
  */
-function wakeBatchHolders(root: TransitionActionBatch): void {
-	for (const [holder, hold] of TRANSITION_HOLDERS!) {
+function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
+	if (!TRANSITION_HOLDERS) return;
+	let retries: (TrySlot | RootRenderOwner)[] | undefined;
+	for (const [holder, hold] of TRANSITION_HOLDERS) {
 		for (const held of hold.batches)
 			if (rootTransitionBatch(held) === root) {
-				(WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
+				if (sync && hold.suspends) (retries ??= []).push(holder as TrySlot | RootRenderOwner);
+				else (WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);
 				break;
 			}
 	}
+	// A retry can suspend again and reinsert its holder into the live map.
+	if (retries) for (const holder of retries) retryTransitionHolder(holder);
 	if (WOKEN_TRANSITION_HOLDERS !== null) scheduleTransitionTask();
 }
 
@@ -2358,6 +2382,9 @@ export function scheduleRender(
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
+		// A coalesced hook, store or second reader update still needs the body.
+		if (SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS)
+			block.renderStatus = RENDER_INVALID;
 		if (TRANSITION_ROOT_DRIVER && !background && TRANSITION_QUEUE.length !== 0)
 			TRANSITION_TASK_DRIVER!.upgrade(block, mode, cue);
 		if (mode === 'urgent') {
@@ -2928,6 +2955,12 @@ function drainQueue(): { err: any } | null {
 				hiddenActivity = visibilityOwner;
 		}
 		const owner = block.idState.renderOwner;
+		if (
+			SIGNAL_SCOPE_DERIVED_USED &&
+			block.renderStatus === RENDER_CHECK_READS &&
+			(visibilityOwner !== null || owner?.request)
+		)
+			block.renderStatus = RENDER_INVALID;
 		const freshRootTx = owner !== undefined && owner.transaction === null;
 		const disjointBypass =
 			TRANSITION_ROOT_DRIVER &&
@@ -4257,7 +4290,13 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 	let result: T | void;
 	try {
 		try {
+			// Only writes inside the callback can take over a dehydrated arm.
+			const firstBatch = STORE_USED && hydrationStarted ? FLUSHED_TRANSITION_BATCHES.length : 0;
 			result = nativeBatchHooks ? runNativeBatch(callback) : callback();
+			if (STORE_USED && hydrationStarted && HYDRATION_SUSPENSE) {
+				for (let i = firstBatch; i < FLUSHED_TRANSITION_BATCHES.length; i++)
+					HYDRATION_SUSPENSE.flushStores(FLUSHED_TRANSITION_BATCHES[i]);
+			}
 			// Work the callback queued is sync, as in React; work already waiting is
 			// not, unless a discrete dispatch left it (maybeFlushDiscrete drains here).
 			if (
@@ -5989,7 +6028,11 @@ function failSyncTransition(
 	reportTransitionError(err, hook);
 }
 
-export function runTransition(fn: () => void | Promise<unknown>, hook?: TransitionHookSlot): void {
+export function runTransition(
+	fn: () => void | Promise<unknown>,
+	hook?: TransitionHookSlot,
+	store?: boolean,
+): void {
 	// Install the optional off-screen swap graph before any listener or user
 	// update can observe transition priority.
 	ensureTransitionDrivers();
@@ -6000,6 +6043,9 @@ export function runTransition(fn: () => void | Promise<unknown>, hook?: Transiti
 	const pendingActionBatch = IN_FLIGHT_TRANSITION_ACTION_BATCH;
 	const actionBatch = parentActionBatch ?? pendingActionBatch ?? createTransitionActionBatch();
 	const ownsActionBatch = parentActionBatch === null && pendingActionBatch === null;
+	// An earlier hook or signal write may have already linked this action.
+	if (STORE_USED && store && actionBatch.storeWrite === undefined)
+		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);

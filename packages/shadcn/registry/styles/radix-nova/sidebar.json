@@ -12,8 +12,8 @@
     }
   ],
   "dependencies": [
-    "@octanejs/lucide@0.1.83",
-    "@octanejs/radix@0.1.91",
+    "@octanejs/lucide@0.1.84",
+    "@octanejs/radix@0.1.92",
     "class-variance-authority",
     "cn"
   ],

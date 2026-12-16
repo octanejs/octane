@@ -255,7 +255,11 @@ sees what its edit did and whether the score dropped. `--scope full` is the
 default.
 
 - **The base** is the merge base of `HEAD` with the remote default branch
-  (`origin/HEAD`), or `HEAD` when there is none. The changed files are the diff
+  (`origin/HEAD`), or `HEAD` when there is none. Without a remote default
+  branch, commits are not part of the change, so pass `--base <ref>` to take the
+  merge base with that branch or commit instead, such as the commit a task
+  started from. `--base` is a usage error when git finds no merge base with it,
+  and without `--scope changed`. The changed files are the diff
   against the base (committed, staged, and unstaged) plus untracked files git
   does not ignore. Deleted files and files outside the project root are
   ignored, and a renamed file is compared with its old path. A `.tsx` file that

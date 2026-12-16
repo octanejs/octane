@@ -528,7 +528,9 @@ dependency that shows every edit at once is not built in.
   `dataClient` option emits a worker generated from the data client module
   instead, which calls `serveDataOwner` with the client's `transport`,
   `listen`, `persist` and the manifest's `contracts`. The two options are
-  exclusive, and `dataClient` refuses `data: false`.
+  exclusive, and `dataClient` refuses `data: false`. With
+  `sharedWorkerHost: 'dataWorker'`, the worker also serves the app's `module
+  sharedWorker` blocks ([module-worker.md](module-worker.md#serving-them-from-the-data-worker)).
   `sharedOwner(name, url?)` returns that SharedWorker's port, named by protocol
   version and `name`. Off the site root, it learns where the build serves the
   worker from the generated `octane/data/manifest`, which a page imports for

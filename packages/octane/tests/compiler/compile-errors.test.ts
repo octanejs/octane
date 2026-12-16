@@ -1534,6 +1534,42 @@ export function A() @{ <input value={v$} data-octane-input="x" /> }`,
 }`,
 		],
 		[
+			'OCTANE_SHARED_WORKER_MODULE_CAPTURE',
+			`import { rows } from './rows.js'; module sharedWorker { export function count() { return rows.length; } }`,
+		],
+		['OCTANE_SHARED_WORKER_MODULE_DECLARATION', 'module sharedWorker {} module sharedWorker {}'],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { export function ok() {} } import { nope } from 'sharedWorker';`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { import { useState } from 'octane'; export function hook() { return useState; } }`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_IMPORT',
+			`module sharedWorker { import './theme.css'; export function f() {} }`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_MODULE_EXPORT',
+			'module sharedWorker { export default function f() {} }',
+		],
+		// One worker runs a shared block for every tab, so there are no copies to pool calls across.
+		[
+			'OCTANE_SHARED_WORKER_MODULE_POOLED',
+			`module sharedWorker {
+	import { pooled } from 'octane/worker';
+	export const resize = pooled((width: number) => width);
+}`,
+		],
+		[
+			'OCTANE_SHARED_WORKER_CALL_CONTEXT',
+			`module sharedWorker {
+	import type { WorkerCallContext } from 'octane/worker';
+	export function invalid(context: WorkerCallContext, value: string) { return value; }
+}`,
+		],
+		[
 			'OCTANE_SIGNAL_ATTEMPT_READ',
 			`import { signal$, derived$ } from 'octane/signals';
 import { inspectSignal } from './opaque';

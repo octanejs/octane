@@ -4,6 +4,7 @@ import type { Block, Scope } from '../runtime.js';
 import {
 	NATIVE_READ_REBASE_USED,
 	SIGNAL_PENDING_USED,
+	SIGNAL_SCOPE_DERIVED_USED,
 	SIGNAL_WATCHED_USED,
 	nativeReadRebaseEntry,
 } from './signal-flags.js';
@@ -91,7 +92,7 @@ export function createNativeReadRefTracker(host: NativeReadRefHost): NativeReadR
 interface NativeReadHost {
 	capture(): object | null;
 	cleanup(scope: Scope, dispose: () => void): void;
-	schedule(block: Block): void;
+	schedule(block: Block, checkReads: boolean): void;
 	/** Failed reads may outlive a discarded mount while its existing owner retries. */
 	suspended(block: Block, reads: NativeReadWitness): void;
 }
@@ -375,8 +376,13 @@ export function createNativeReadDriver(host: NativeReadHost) {
 				scope,
 				block,
 				disposed: false,
-				notify: () => {
-					if (!consumer!.disposed && !consumer!.block.disposed) host.schedule(consumer!.block);
+				notify: (checkDerived = false) => {
+					const reader = consumer!;
+					if (!reader.disposed && !reader.block.disposed)
+						host.schedule(
+							reader.block,
+							checkDerived && reader.scope === reader.block && reader.pending === null,
+						);
 				},
 				subscriptions: new Map(),
 				committed: null,
@@ -533,6 +539,25 @@ export function createNativeReadDriver(host: NativeReadHost) {
 	}
 
 	return {
+		// Only a settled reader whose own notification was the sole reason for
+		// this render can reuse its output. Pull here, not on each write: an
+		// intermediate value may never be observed.
+		unchangedDerivedReads(block: Block): boolean {
+			if (!SIGNAL_SCOPE_DERIVED_USED) return false;
+			const consumer = consumers.get(block);
+			if (!consumer || consumer.pending !== null || !consumer.committed) return false;
+			const candidate = consumer.committed;
+			try {
+				for (const [source, version] of candidate.reads) {
+					if (source.retired?.()) return false;
+					if (source.getVersion() !== version && !source.refreshDerived?.()) return false;
+				}
+				return validateNativeReadWitness(candidate);
+			} catch {
+				// A failed read belongs to the component and its boundary.
+				return false;
+			}
+		},
 		/** DevTools only: selected-node inspection reads this Scope's existing records only. */
 		inspectScope:
 			typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__

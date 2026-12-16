@@ -64,6 +64,8 @@ export interface OctanePluginOptions {
 	dataWorker?: OctaneVitePluginOptions['dataWorker'];
 	/** The app's data client module; see `OctaneVitePluginOptions['dataClient']`. */
 	dataClient?: OctaneVitePluginOptions['dataClient'];
+	/** Where `module sharedWorker` blocks run; see `OctaneVitePluginOptions['sharedWorkerHost']`. */
+	sharedWorkerHost?: OctaneVitePluginOptions['sharedWorkerHost'];
 	/** The `octane/data` contract check and generated `octane/data/manifest`. */
 	data?: OctaneVitePluginOptions['data'];
 	/**
