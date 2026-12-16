@@ -264,6 +264,7 @@ type ServerErrorArguments = {
 	372: [];
 	373: [];
 	374: [];
+	377: [];
 	378: [unknown];
 	379: [];
 };
@@ -1088,6 +1089,11 @@ export function formatServerError<Code extends keyof ServerErrorArguments>(
 			case 374:
 				return formatDevErrorMessage(
 					'useSignal$ in a universal renderer module requires a renderer with the signal-bindings capability.',
+					args,
+				);
+			case 377:
+				return formatDevErrorMessage(
+					'Hooks, including `use`, cannot be called inside a function wrapped by `cache()`. A cache hit skips the function body, so its hooks would run only on a miss. Call the hook in the component and pass the value to the cached function.',
 					args,
 				);
 			case 378:
