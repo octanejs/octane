@@ -29,7 +29,6 @@ import { type FragmentInstance, fragmentDirectNodes } from './refs.js';
 import {
 	journalUndo,
 	journalRootProperty,
-	isCreatedInRootRender,
 	activeFragments,
 	registerPortalEventRange,
 	unregisterPortalEventRange,
@@ -40,7 +39,13 @@ import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { renderPortalChild } from './signal-bindings.js';
 import { childSlot } from './child-slots.js';
 import { nodeAfterPortalRange } from './deopt.js';
-import { queueFrontier, noteFrontierMember, atCommit, queueRootDeletion } from './commit.js';
+import {
+	queueFrontier,
+	noteFrontierMember,
+	atCommit,
+	queueRootDeletion,
+	defersRootUnmount,
+} from './commit.js';
 import { getNextSibling } from './templates.js';
 import {
 	retireHostRange,
@@ -121,7 +126,7 @@ function movePortalToEnd(state: PortalSlot): void {
 	if (parent === null || end === null || end.parentNode !== parent) return;
 	if (state.interleavedFragment !== undefined || parent.lastChild === end) return;
 	const range: Node[] = [];
-	for (let node: Node | null = start; node !== null; node = node.nextSibling) {
+	for (let node: Node | null = start; node !== null; node = getNextSibling(node)) {
 		range.push(node);
 		if (node === end) break;
 	}
@@ -805,15 +810,9 @@ const renderPortalStateImpl: typeof renderPortalStateCore =
 // markers) from the target, and release the target's delegated listeners. Idempotent
 // — safe to call twice (childSlot teardown + a later scope-unmount sweep).
 function teardownRegisteredPortalState(state: PortalSlot): void {
-	const transaction = ROOT_RENDER_TRANSACTION;
-	if (
-		transaction !== null &&
-		!transaction.aborted &&
-		!ROOT_RENDER_ROLLBACK &&
-		state.block?.mounted &&
-		!isCreatedInRootRender(transaction, state.block) &&
-		state.target !== null
-	) {
+	// A suspended first mount can already own a committed range. A discarded
+	// render must leave both that range and its portal slot intact.
+	if (state.block !== null && state.target !== null && defersRootUnmount(state.block)) {
 		queueRootDeletion(state, state.start, state.end);
 		return;
 	}

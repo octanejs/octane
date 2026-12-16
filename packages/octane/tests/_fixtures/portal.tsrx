@@ -235,7 +235,10 @@ interface LatePortalProps extends PortalTargetProps {
 
 function LatePortalBody(props: { promise: Promise<number> }) @{
 	const value = use(props.promise);
-	<b class="late">{value as unknown as string}</b>
+	<form class="late">
+		<input name="nextSibling" />
+		{value as unknown as string}
+	</form>
 }
 
 export function LatePortalOrderApp(props: LatePortalProps) @{

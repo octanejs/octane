@@ -641,6 +641,37 @@ describe('portal — late-commit ordering does not disturb portals already place
 		}
 	});
 
+	it('keeps a held portal when a render moving it to another target is discarded', async () => {
+		const target = document.createElement('section');
+		const other = document.createElement('section');
+		const pending = deferred<number>();
+		const sibling = deferred<number>();
+		const props = {
+			target,
+			open: true,
+			sibling: false,
+			promise: pending.promise,
+			siblingPromise: sibling.promise,
+		};
+		const r = mount(DiscardedRetryApp, { ...props, open: false });
+		await act(() => r.update(DiscardedRetryApp, props));
+		expect(r.find('.fallback').textContent).toBe('loading');
+		// An outer sibling suspends, so the new target must never take ownership.
+		r.update(DiscardedRetryApp, {
+			...props,
+			target: other,
+			promise: Promise.resolve(1),
+			sibling: true,
+		});
+		expect(other.childNodes).toHaveLength(0);
+		await act(() => r.update(DiscardedRetryApp, props));
+		await act(() => pending.resolve(1));
+		expect(target.querySelector('.a')?.textContent).toBe('1');
+		r.unmount();
+		expect(target.childNodes).toHaveLength(0);
+		expect(other.childNodes).toHaveLength(0);
+	});
+
 	it('appends a late portal after one added meanwhile when it suspends twice before resolving', async () => {
 		const target = document.createElement('section');
 		document.body.append(target);

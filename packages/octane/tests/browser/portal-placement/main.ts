@@ -1,5 +1,6 @@
 import { createRoot, flushSync } from '../../../src/index.js';
 import {
+	LatePortalOrderApp,
 	PortalPlacementApp,
 	type PortalPlacementControls,
 	type PortalPlacementMode,
@@ -82,6 +83,13 @@ async function stableRerender() {
 }
 
 window.__portalPlacement = {
+	showLateForm() {
+		const { promise, resolve } = Promise.withResolvers<number>();
+		flushSync(() => root.render(LatePortalOrderApp, { target: portalTarget, open: true, promise }));
+		const held = container.querySelector('.fallback') !== null;
+		resolve(1);
+		return held;
+	},
 	setMode,
 	snapshot,
 	stableRerender,
@@ -93,6 +101,7 @@ window.__portalPlacement = {
 declare global {
 	interface Window {
 		__portalPlacement: {
+			showLateForm(): boolean;
 			setMode: typeof setMode;
 			snapshot: typeof snapshot;
 			stableRerender: typeof stableRerender;
