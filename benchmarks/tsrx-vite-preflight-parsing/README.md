@@ -128,7 +128,12 @@ output changes with no fixture change: numbered name suffixes (#2245),
 `octane/internal/client` and `octane/internal/server` (#3073), plus denser
 source maps from upgraded TSRX and printer dependencies. The client metadata
 changed only in its compiled-code fingerprint; classification and dependency
-checksums did not change.
+checksums did not change. A fourth refresh followed the server
+compiler's switch from one `ssrComponent` call to
+`ssrRenderComponent(ssrEnterComponent(...))` per component (#3619), which keeps
+deep server trees within the default stack. Only the server entries' output and
+map checksums changed; the client entries and every classification, dependency,
+and metadata checksum did not.
 
 The wall-clock targets and local baseline are machine-specific evidence, not
 portable budgets. CI enforces the same-run, checksum-backed classification
