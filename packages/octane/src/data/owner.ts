@@ -1173,6 +1173,7 @@ export function createReplica(
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
 	let waiting: Set<() => void> | undefined;
+	let deferredOffers: WeakSet<Entry> | undefined;
 	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
@@ -1271,6 +1272,7 @@ export function createReplica(
 			run();
 		}
 		waiting = undefined;
+		deferredOffers = undefined;
 	}
 
 	const transport: Transport = (request, signal, preview) => {
@@ -1680,14 +1682,20 @@ export function createReplica(
 	}
 
 	/** Offer the others what this tab holds for `entry`. */
-	const offer = (entry: Entry) => {
+	const sendOffer = (entry: Entry) => {
 		const held = inner.held(entry);
 		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
+	};
+	const offer = (entry: Entry) => {
+		if (!waiting) return sendOffer(entry);
+		// Both callers have a loaded value. Skip stale seeds and views as held() would,
+		// without projecting the value early or retaining an evicted entry.
+		if (!entry.stale && !entry.span) (deferredOffers ??= new WeakSet()).add(entry);
 	};
 	inner.onSeed((entry, wireKey) => {
 		// A reload of a seeded read must not join a request that may predate what it reloads for.
 		askedFor.add(`read\n${wireKey}`);
-		if (!waiting) offer(entry);
+		offer(entry);
 	});
 
 	/**
@@ -1703,10 +1711,7 @@ export function createReplica(
 			entry = inner.wireEntry(key);
 		}
 		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
-		if (at < entry.fetchedAt) {
-			if (!waiting) offer(entry);
-			return;
-		}
+		if (at < entry.fetchedAt) return offer(entry);
 		let parsed: unknown = value;
 		if (!validated) {
 			try {
@@ -1774,8 +1779,9 @@ export function createReplica(
 						// A seed arriving after a fast write's outcome can undo the edit on a peer.
 						try {
 							for (const entry of inner.entries.values()) {
+								if (!deferredOffers?.has(entry)) continue;
 								try {
-									offer(entry);
+									sendOffer(entry);
 								} catch (error) {
 									// One schema's local-only output must not block the other offers.
 									if ((error as Error | null)?.name !== 'DataCloneError') throw error;
