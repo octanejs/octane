@@ -191,7 +191,8 @@ export type Saving = {
 	readonly read: PersistedRead;
 	/**
 	 * When the request that read the value started, in a tab that shares an
-	 * owner. The owner keeps the value of the newest, and none older than an erase.
+	 * owner. The owner keeps the value of the newest, and none older than an erase,
+	 * dating a value no request read by `stored.savedAt`.
 	 */
 	readonly requestedAt?: number | undefined;
 };

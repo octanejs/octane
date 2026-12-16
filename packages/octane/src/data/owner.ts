@@ -612,19 +612,21 @@ export function createDataOwner(options: {
 					for (const waiting of held.keys()) if (waiting <= at) held.delete(waiting);
 					if (held.size === 0) kept.delete(key);
 				}
+			}
+			// When the value loaded: when its request started, or, for a server render or a publish
+			// that no request here read, the end of the millisecond the tab gave it, since a tab's
+			// clock is no finer and a value published just after an erase must outrank it.
+			const loaded = at ?? (saving ? Math.floor(saving.stored.savedAt) + 1 - 2 ** -10 : undefined);
+			if (loaded !== undefined) {
 				// Loaded before an erase under way: saved only if no erase succeeds.
 				const pending = erasing.get(key);
-				if (pending && at < pending.mark) {
-					if (!pending.held || pending.held[0] <= at) pending.held = [at, saving];
+				if (pending && loaded < pending.mark) {
+					if (!pending.held || pending.held[0] <= loaded) pending.held = [loaded, saving];
 					return;
 				}
-				// A reply to an older request can land after a newer one's value was saved.
-				if (at < (newestSaved.get(key) ?? 0)) return;
-				newestSaved.set(key, at);
-			} else {
-				// No request read this value, such as a publish: it outranks any held for an erase.
-				const pending = erasing.get(key);
-				if (pending) pending.held = undefined;
+				// An older value can land after a newer one, or an erase, was saved.
+				if (loaded < (newestSaved.get(key) ?? 0)) return;
+				newestSaved.set(key, loaded);
 			}
 			return (saves.set(key, saving), p.mark(key));
 		}

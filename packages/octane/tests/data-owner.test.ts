@@ -1626,6 +1626,59 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(async () => expect(await saved()).toBe(title));
 	});
 
+	it.each([
+		['before the tab first saves it', false],
+		['when the tab saves it again', true],
+	])('erases a server render another tab adopted before the erase, %s', async (_, again) => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
+		function connect(seed?: string) {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
+			closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+			return store;
+		}
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const other = connect();
+		const seeded = connect(
+			devalue.stringify({
+				reads: [
+					{ name: todos.name, age: 1_000, value: [{ id: 'a', title: 'Rendered', done: false }] },
+				],
+			}),
+		);
+		// Reading the server render adopts it, which saves it.
+		const rendered = seeded.read(todos);
+		if (again) {
+			await vi.waitFor(async () => expect(await saved()).toBe('Rendered'));
+			await other.forget(todos, undefined);
+			expect(await saved()).toBeUndefined();
+			// A change elsewhere marks the value it still holds stale, so the tab saves it again.
+			seeded.invalidate(['todo']);
+		} else {
+			// The erase reaches the owner before the seeded tab's first save of the render.
+			await other.forget(todos, undefined);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(rendered.getSnapshot().value?.[0]?.title).toBe('Rendered');
+		expect(await saved()).toBeUndefined();
+	});
+
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
