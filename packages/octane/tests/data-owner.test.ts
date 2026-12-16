@@ -1687,15 +1687,39 @@ describe('octane/data owner and replicas', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
-	it('saves a publish made after requests stamped ahead of the clock', async () => {
+	it.each([
+		[
+			'saves a publish made after requests stamped ahead of the clock',
+			async (tab: DataStore, requests: DataStore) => {
+				// Each request starts a step after the last, so ahead of the clock.
+				await requests.prefetch(todos, undefined);
+				await requests.read(todos).refresh();
+				await landed();
+				await tab.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+				return 'Published';
+			},
+		],
+		[
+			'saves a read that started after a publish in the same millisecond',
+			async (tab: DataStore, requests: DataStore) => {
+				await tab.publish(todos, undefined, [{ id: 'a', title: 'Published', done: false }]);
+				await landed();
+				const read = requests.read(todos);
+				// The first refresh finds the published value in the cache; the second asks the server.
+				await read.refresh();
+				await read.refresh();
+				expect(read.getSnapshot().value?.[0]?.title).toBe('Tides');
+				return 'Tides';
+			},
+		],
+	])('%s', async (_, scenario) => {
 		const persist = {
 			storage: memoryStorage(),
 			partition: 'ada',
 			key: 'a session secret of at least sixteen bytes',
 			delay: 0,
 		};
-		const server = createServer();
-		const [tab, requests] = tabs(server.transport, 2, undefined, persist);
+		const [tab, requests] = tabs(createServer().transport, 2, undefined, persist);
 		async function saved() {
 			const offline = createDataStore({ transport: unshared, persist });
 			try {
@@ -1709,16 +1733,13 @@ describe('octane/data owner and replicas', () => {
 		// the empty cache.
 		closers.push(tab!.read(todos).subscribe(() => {}, { fetch: false }));
 		await landed();
-		// The clock stands still, so each request starts a step after the last, ahead of it.
-		// Nothing polls with vi.waitFor before the last check, which would move it on.
+		// The clock stands still, so all of this happens in one millisecond. Nothing polls with
+		// vi.waitFor before the last check, which would move it on.
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
-			await requests!.prefetch(todos, undefined);
-			await requests!.read(todos).refresh();
+			const title = await scenario(tab!, requests!);
 			await landed();
-			await tab!.publish(todos, undefined, [{ ...server.rows[0]!, title: 'Published' }]);
-			await landed();
-			await vi.waitFor(async () => expect(await saved()).toBe('Published'));
+			await vi.waitFor(async () => expect(await saved()).toBe(title));
 		} finally {
 			vi.useRealTimers();
 		}
