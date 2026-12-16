@@ -138,6 +138,33 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('does not count the wait for its owner to connect against a read’s expiry', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const server = createServer();
+			const brief = read({ name: todos.name, output: todos.output, expire: 100 });
+			const owner = createDataOwner({ transport: server.transport });
+			const { port1, port2 } = new MessageChannel();
+			const store = createReplica(port2, { ...replicaOptions, contracts: [...contracts, brief] });
+			closers.push(() => {
+				void store.retire();
+				port1.close();
+				port2.close();
+			});
+			const loaded = store.prefetch(brief, undefined);
+			vi.setSystemTime(Date.now() + 125);
+			// The owner sends the request now, and the server answers at once.
+			owner.connect(port1);
+			await loaded;
+			expect(store.read(brief).getSnapshot()).toMatchObject({
+				status: 'ready',
+				value: server.rows,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
@@ -400,6 +427,79 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		/** A tab whose worker connection the owner takes only once `join` is called. */
+		function late(owner: DataOwner, seed?: string) {
+			const channel = new MessageChannel();
+			const store = createReplica(channel.port2, { ...options, seed });
+			closers.push(() => {
+				void store.retire();
+				channel.port1.close();
+				channel.port2.close();
+			});
+			return { store, join: () => owner.connect(channel.port1) };
+		}
+
+		it('dates a load from when its owner sent it, so a seed rendered while it waited is older', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const server = createServer();
+				const owner = createDataOwner({ transport: server.transport });
+				const waiting = late(owner);
+				const loaded = waiting.store.prefetch(list, undefined);
+				// A page renders 1.5 s in, the title changes, and the load is sent at 3 s.
+				vi.setSystemTime(Date.now() + 3_000);
+				server.rows[0]!.title = 'Atoll';
+				waiting.join();
+				await loaded;
+				const seeded = await observed(connect(owner, seedOf('Tides', 1_500)).read(list));
+				await vi.waitFor(() => expect(seeded()[0]!.title).toBe('Atoll'));
+				expect(waiting.store.read(list).getSnapshot().value?.[0]?.title).toBe('Atoll');
+				expect(server.log).toEqual(['list']);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([
+			['before', [{ id: 'a', title: 'Tides', done: true }], true],
+			['after', [{ id: 'a', title: 'Atoll', done: true }], false],
+		] as const)(
+			'shows the newer of an edit it confirmed and a seed a tab offers once it connects: a page rendered %s the edit',
+			async (when, shown, stale) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const owner = createDataOwner({ transport: server.transport });
+					const editor = connect(owner);
+					await editor.prefetch(list, undefined);
+					/** A page the server renders a second later, which hydrates before its worker connects. */
+					const page = async () => {
+						vi.setSystemTime(Date.now() + 1_000);
+						const rendered = createDataStore({ transport: server.transport });
+						await rendered.prefetch(list, undefined);
+						const tab = late(owner, rendered.dehydrate());
+						await rendered.dispose();
+						expect(tab.store.read(list).getSnapshot().status).toBe('ready');
+						return tab;
+					};
+					const early = when === 'before' ? await page() : null;
+					vi.setSystemTime(Date.now() + 1_000);
+					await editor.write(setDone, { id: 'a', done: true });
+					server.rows[0]!.title = 'Atoll';
+					const tab = early ?? (await page());
+					tab.join();
+					await new Promise((resolve) => setTimeout(resolve, 50));
+					await vi.waitFor(() =>
+						expect(editor.read(list).getSnapshot()).toMatchObject({ value: shown, stale }),
+					);
+					expect(server.rows[0]!.done).toBe(true);
+					expect(writeCount(server.log)).toBe(1);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
 		it.each([
 			['stands at another position', { cursor: 'after-render' }],
 			['has no position yet', {}],
@@ -496,6 +596,33 @@ describe('octane/data owner and replicas', () => {
 			});
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			expect(shown()[0]!.title).toBe('Lagoon');
+		});
+
+		it('keeps an edit it confirmed over another tab’s value read before it, and takes one read after it', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			try {
+				const { store, post } = playedOwner(() => titled('Tides'), [...contracts, list]);
+				await store.prefetch(list, undefined);
+				const before = Date.now() + 1_000;
+				vi.setSystemTime(Date.now() + 2_000);
+				await store.write(setDone, { id: 'a', done: true });
+				const value = { t: 'value', name: list.name, input: undefined };
+				post({ ...value, value: titled('Atoll'), at: before });
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(store.read(list).getSnapshot()).toMatchObject({
+					value: [{ title: 'Tides', done: true }],
+					stale: true,
+				});
+				post({ ...value, value: [{ id: 'a', title: 'Atoll', done: true }], at: Date.now() + 1 });
+				await vi.waitFor(() =>
+					expect(store.read(list).getSnapshot()).toMatchObject({
+						value: [{ title: 'Atoll', done: true }],
+						stale: false,
+					}),
+				);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		/** The server's transport, holding each list reply, read when it was asked, until released. */

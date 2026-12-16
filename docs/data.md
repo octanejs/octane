@@ -508,7 +508,8 @@ dependency that shows every edit at once is not built in.
   its store aborts the request's signal, and the owner aborts its transport's
   signal once the last replica waiting has let go. Each preview reaches every
   replica waiting on the request, and one that joins it starts from the
-  newest.
+  newest. A value is as old as the owner's request for it, so time a tab
+  spends waiting for its owner counts against neither `fresh` nor `expire`.
 - `serveDataOwner(options)` is the data worker module's entry. The `dataWorker`
   option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`,
   and of `OctaneRspackPlugin`, emits it at `_octane/data-worker.js` under the
@@ -603,8 +604,10 @@ dependency that shows every edit at once is not built in.
   through the current owner: they belong to the tab that sent them.
 - A replica hydrates from its page's seed without waiting on the owner, then
   offers each seeded read (not view) to the other tabs with its load time. A tab holding
-  an older value takes it; one holding a newer value offers its own back, so
-  every tab ends up showing the newest. Joining a feed connection that stands
+  an older value takes it, unless the tab has found the read outdated since
+  the seed loaded, such as by confirming a write, whose edit it keeps showing.
+  One holding a newer value offers its own back, so every tab ends up showing
+  the newest. Joining a feed connection that stands
   at another position than the seed's cursor is a gap: the replica reloads
   what the feed covers.
 

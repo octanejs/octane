@@ -1594,7 +1594,8 @@ export function createReplica(
 
 	/**
 	 * Take a value another replica holds, if it loaded later than the one held
-	 * here; offer this one back if it loaded later.
+	 * here and than this tab last found it outdated, such as by a write it
+	 * confirmed, which it keeps showing; offer this one back if it loaded later.
 	 */
 	async function offered({ name, input, value, at, validated }: Offer) {
 		const key = entryKey(name, input);
@@ -1615,7 +1616,7 @@ export function createReplica(
 			}
 		}
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= entry.fetchedAt) return;
+		if (at <= entry.fetchedAt || at <= entry.invalidatedAt) return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
 		inner.finish(reload, [entry], entry.names);
@@ -1623,7 +1624,8 @@ export function createReplica(
 
 	/**
 	 * Take a value another replica loaded, for a read held here and not loading,
-	 * unless what is held was read by a request that started later.
+	 * unless what is held was read by a request that started later, or this tab
+	 * found the read outdated after this one started.
 	 */
 	async function value(
 		name: string,
@@ -1634,7 +1636,7 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
-		const older = () => entry!.hasBase && at < entry!.fetchedAt;
+		const older = () => (entry!.hasBase && at < entry!.fetchedAt) || at <= entry!.invalidatedAt;
 		if (!entry || entry.inflight || store.retired || older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {

@@ -1,0 +1,19 @@
+---
+'octane': patch
+---
+
+Keep a confirmed edit when another tab offers an older copy, and stop a tab's wait for its data worker from aging its reads.
+
+A tab that saved an edit could lose it when another tab, rendered from the
+server before the edit, connected to the data worker afterwards: its seed
+replaced the edited list, so a checkbox the server had saved showed unchecked
+again and the read was no longer marked stale. A tab now declines a copy from
+another tab, a seed or a read, loaded before it last found that read outdated,
+such as by confirming a write; it keeps showing the edit and reloads on the
+next read. A copy loaded after that still replaces the value.
+
+A read a tab started before its data worker connected was dated from when the
+tab asked, not from when the worker sent the request. A read with a short
+`expire` could stay pending even though the server answered at once, and a seed
+rendered while the tab waited could replace the newer value it loaded. A value
+a tab loads through its worker is now as old as the worker's request for it.

@@ -388,6 +388,8 @@ export interface Entry {
 	fetchedAt: number;
 	/** When the shared owner's request that read `base` started; undefined for a value from anywhere else. */
 	requestedAt: number | undefined;
+	/** When this store last found the value outdated: a value another tab loaded before then is too. */
+	invalidatedAt: number;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	error: unknown;
@@ -1687,7 +1689,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 		const startup = entry.startup;
 		const startedSeq = ++sequence;
-		// A value is as old as the request that read it, so tabs compare loads by when they started.
+		// A value is as old as the request that read it, so tabs compare loads by when they started:
+		// a replica's by when its owner sent it, however long the tab waited for the owner first.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
 		const abort = (entry.abort = new AbortController());
@@ -1733,7 +1736,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					const age = hostDateNow() - startedAt;
+					const age = Math.max(0, hostDateNow() - (requestedAt ?? startedAt));
 					let selected: EntitySelection[];
 					try {
 						selected = selections(read, value);
@@ -1801,6 +1804,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry): void {
 		entry.stale = true;
+		entry.invalidatedAt = hostDateNow();
 		if (restoringCache(entry)) return;
 		supersede(entry);
 		// Marking an unread entry would persist a deletion. Tag invalidation
@@ -1920,6 +1924,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
+			invalidatedAt: 0,
 			baseSeq: 0,
 			error: undefined,
 			stale: false,
