@@ -62,6 +62,116 @@ it('keeps a first read consistent with state while another root holds an older t
 	expect(peer.container.textContent).toBe('done');
 });
 
+// https://github.com/react/react/blob/d78144c0bc14ebd3ea4b67bb242075c9a36a1783/packages/react-reconciler/src/__tests__/ReactUseStoreRoots-test.js#L159-L218
+// Neither store has a reader when the second event overlaps the navigation.
+it.each([
+	[1, 'before', 'event'],
+	[1, 'after', 'event'],
+	[2, 'before', 'event'],
+	[2, 'after', 'event'],
+	[2, 'before', 'flushSync'],
+	[2, 'after', 'layout'],
+	[2, 'before', 'layout'],
+	[2, 'before', 'earlier event'],
+	[2, 'after', 'later event'],
+	[2, 'after', 'same event'],
+	[2, 'after', 'immediate reveal'],
+	[1, 'unrelated', 'event'],
+] as const)(
+	'reveals unread stores together (shared=%i, %s detail, %s)',
+	async (second, order, mode) => {
+		const shared = createStore(0);
+		const detail = createStore(0);
+		const unrelated = createStore(0);
+		const pending = deferred<void>();
+		onTestFinished(() => pending.resolve());
+		const commits: [boolean, string][] = [];
+		let navigate!: () => void;
+		let reveal!: () => void;
+		function App() @{
+			const [page, setPage] = useState(false);
+			const [show, setShow] = useState(false);
+			if (page) use(pending.promise);
+			const text = show ? [use(shared), use(detail), use(unrelated)].join('/') : '-';
+			useLayoutEffect(() => {
+				navigate = () => setPage(true);
+				reveal = () => setShow(true);
+				commits.push([page, text]);
+			}, [page, text]);
+			<output>{text}</output>
+		}
+		function write() {
+			if (order === 'before') shared.update(second);
+			detail.update(2);
+			if (order === 'after') shared.update(second);
+		}
+		function WriteOnMount() @{
+			useLayoutEffect(write, []);
+			<span />
+		}
+		const written = deferred<void>();
+		function SplitWrite() @{
+			const [n, setN] = useState(0);
+			useLayoutEffect(() => {
+				shared.update(second);
+				// Wake the writer so detail joins the active drain, not the queue.
+				setN(1);
+				detail.update(2);
+				written.resolve();
+			}, []);
+			<span>{n as number}</span>
+		}
+		const view = mount(App);
+		onTestFinished(view.unmount);
+		await act(() =>
+			startTransition(() => {
+				shared.update(1);
+				navigate();
+			}),
+		);
+		if (mode === 'layout' && order === 'before') {
+			const writer = mount(Peer, {});
+			onTestFinished(writer.unmount);
+			writer.root.render(SplitWrite);
+			await written.promise;
+		} else if (mode === 'layout') {
+			const writer = mount(WriteOnMount);
+			onTestFinished(writer.unmount);
+			await act(() => {});
+		} else if (mode === 'flushSync') await act(() => flushSync(write));
+		else if (mode === 'immediate reveal') {
+			await act(() => {
+				write();
+				flushSync(reveal);
+			});
+			expect(view.container.textContent).toBe('0/0/0');
+		} else if (mode === 'earlier event') {
+			unrelated.update(3);
+			await Promise.resolve();
+			write();
+		} else if (mode === 'later event' || mode === 'same event') {
+			write();
+			if (mode === 'later event') await Promise.resolve();
+			unrelated.update(3);
+		} else await act(write);
+		if (mode === 'earlier event' || mode === 'later event' || mode === 'same event') {
+			await act(() => {});
+		} else await act(() => unrelated.update(3));
+		if (mode !== 'immediate reveal') await act(() => flushSync(reveal));
+		const preview = mode === 'same event' ? '0/0/0' : order === 'unrelated' ? '0/2/3' : '0/0/3';
+		expect(view.container.textContent).toBe(preview);
+		await act(() => pending.resolve());
+		const final = second + '/2/3';
+		expect(commits).toEqual([
+			[false, '-'],
+			...(mode === 'immediate reveal' ? [[false, '0/0/0']] : []),
+			[false, preview],
+			[true, final],
+		]);
+		expect(view.container.textContent).toBe(final);
+	},
+);
+
 function createPair(blocked: (revision: number) => boolean, initialDetail = 0) {
 	const summary = createStore(0);
 	const detail = createStore(initialDetail);
@@ -89,6 +199,24 @@ function mountPair(blocked: (n: number) => boolean, initialDetail = 0) {
 	onTestFinished(view.unmount);
 	return { ...pair, view };
 }
+
+it('keeps an unread layout write with a mounted reader that suspends next', async () => {
+	const { summary, detail, gate, reveal, commits, view } = mountPair((n) => n === 1);
+	function Writer() @{
+		useLayoutEffect(() => {
+			detail.update(1);
+			summary.update(1);
+		}, []);
+		<span />
+	}
+	const writer = mount(Writer);
+	onTestFinished(writer.unmount);
+	await act(() => {});
+	flushSync(reveal);
+	expect(view.container.textContent).toBe('0/0');
+	await act(() => gate.resolve());
+	expect(commits).toEqual(['0/-', '0/0', '1/1']);
+});
 
 // Per ReactUseStoreConsistency-test.js:1287,1332,1337. Octane retains the
 // committed signal even when a peer root is still pending. A first reader

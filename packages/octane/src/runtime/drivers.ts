@@ -113,6 +113,7 @@ import {
 	splitsTransitionCue,
 	splitTransitionCue,
 	armTransitionFalls,
+	deferOverlappingStores,
 	cancelTransitionFall,
 	addTransitionHookToBatch,
 	publishTransitionHookBatch,
@@ -925,6 +926,7 @@ export function ensureTransitionDrivers(): void {
 			keep: keepTransitionWork,
 			splitCue: splitTransitionCue,
 			armFalls: armTransitionFalls,
+			deferOverlappingStores,
 			settleFalls: settleTransitionFalls,
 			drop(transaction, resumed) {
 				if (ROOT_SUSPENSE) ensureTransitionSuspense();
