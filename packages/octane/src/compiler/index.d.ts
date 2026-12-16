@@ -105,6 +105,9 @@ export interface BuiltinHookImport {
 	hook: string;
 }
 
+/** The props a compiler memo export renders as values: their keys, or `true` for any. */
+export type CompilerMemoRenderedProps = readonly string[] | true;
+
 export interface CompileOptions {
 	/** Preserve TypeScript syntax and declaration comments for DOM/SSR and Valdi. */
 	output?: 'js' | 'ts';
@@ -176,6 +179,14 @@ export interface CompileOptions {
 	isVoidComponentImport?: (request: string, imported: string) => boolean;
 	/** Whether an imported component's module published a compiler memo proof for it. */
 	isCompilerMemoImport?: (request: string, imported: string) => boolean;
+	/**
+	 * The props an imported memo export renders as values, as its module published
+	 * them in `compilerMemoRenderedProps`: a key list, or `true` for any prop.
+	 */
+	compilerMemoImportRenderedProps?: (
+		request: string,
+		imported: string,
+	) => CompilerMemoRenderedProps | null | undefined;
 	/** Whether an imported component's module published it as a lite export. */
 	isLiteComponentImport?: (request: string, imported: string) => boolean;
 	/** Whether a Strong module published an export whose lite subtree holds hook state. */
@@ -322,6 +333,11 @@ export interface CompileResult {
 	streamedSignals?: true;
 	/** Exports carrying a production compiler memo proof; build-time adapter metadata. */
 	compilerMemoExports?: readonly string[];
+	/**
+	 * `[export, props]` for each `compilerMemoExports` entry that renders a prop as
+	 * a value; build-time adapter metadata for `compilerMemoImportRenderedProps`.
+	 */
+	compilerMemoRenderedProps?: readonly (readonly [string, CompilerMemoRenderedProps])[];
 	/** Production client constants used by compiled binding views; build-time adapter metadata. */
 	bindingConstants?: {
 		version: 1;

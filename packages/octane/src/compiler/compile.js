@@ -6086,8 +6086,9 @@ function rendersOpaqueChild(root, locals, ctx) {
 // directly, through a body alias, or as a local tag; true for any. `values`:
 // the rendered expressions that read the props or an `outer` binding, for a
 // cache over part of the body. `imports`: the live imports it renders, which
-// its own proof witnesses. `forwards`: the keys it hands a same-module callee,
-// rendered when the callee renders that key (null: a spread, any key).
+// its own proof witnesses. `forwards`: the keys it hands a same-module or
+// imported callee, rendered when the callee renders that key (null: a spread,
+// any key).
 // `componentAliases`: the same-module components each body binding may hold.
 // A value reached through a member or a list item is compared by identity, as
 // React.memo compares it. `children` is aside: a cached call witnesses the
@@ -6217,7 +6218,10 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			const tag = node.openingElement?.name || node.id;
 			const name = tagBindingName(node);
 			const module = name !== null && !locals.has(name) && !aliases.has(name);
-			const callee = module && ctx.componentInfo.has(name) ? name : null;
+			const callee =
+				module && (ctx.componentInfo.has(name) || ctx.importedComponentBindings.has(name))
+					? name
+					: null;
 			if (!module) reads(tag, flow);
 			for (const attribute of node.openingElement?.attributes ?? node.attributes ?? []) {
 				const spread =
@@ -6293,15 +6297,29 @@ function autoMemoValueWitness(ctx, value) {
 	return b.call(requireRuntimeForContext(ctx, 'compilerMemoWitness'), value, b.literal(true));
 }
 
-// Whether a same-module component renders the value its prop `key` holds (null:
-// any prop, as a spread hands them all).
-function autoMemoRendersProp(info, key) {
-	const props = info?.autoMemoRenderedProps;
+// Whether a component that renders the props `props` (autoMemoRenderedProps)
+// renders the value its prop `key` holds (null: any prop, as a spread hands them
+// all).
+function autoMemoRendersProp(props, key) {
 	return props === true || (props != null && (key === null ? props.size > 0 : props.has(key)));
 }
 
+// The props the component `name` names renders as values: a same-module
+// component's autoMemoRenderedProps, or what an import's module published next
+// to its memo proof (compilerMemoRenderedProps).
+function autoMemoCalleeRenderedProps(ctx, name) {
+	const info = ctx.componentInfo.get(name);
+	if (info !== undefined) return info.autoMemoRenderedProps;
+	const binding = ctx.importedComponentBindings.get(name);
+	const props =
+		binding === undefined
+			? undefined
+			: ctx.compilerMemoImportRenderedProps?.(binding.request, binding.imported);
+	return props === true || (Array.isArray(props) ? new Set(props) : null);
+}
+
 // What a flow (autoMemoValueFlow) renders as a value, directly or through a
-// same-module callee that renders the prop it is handed: the live imports, and
+// callee that renders the prop it is handed: the live imports, and
 // for a cache over part of a body, the reads of props and `outer` bindings.
 function autoMemoRenderedValues(flow, ctx) {
 	const imports = new Set(flow.imports);
@@ -6312,7 +6330,8 @@ function autoMemoRenderedValues(flow, ctx) {
 	};
 	for (const node of flow.values) add(node);
 	for (const forward of flow.forwards) {
-		if (!autoMemoRendersProp(ctx.componentInfo.get(forward.callee), forward.key)) continue;
+		if (!autoMemoRendersProp(autoMemoCalleeRenderedProps(ctx, forward.callee), forward.key))
+			continue;
 		for (const name of forward.imports) imports.add(name);
 		for (const node of forward.values) add(node);
 	}
@@ -13904,7 +13923,12 @@ function compileInternal(
 				: null,
 		isCompilerMemoImport:
 			typeof options?.isCompilerMemoImport === 'function' ? options.isCompilerMemoImport : null,
+		compilerMemoImportRenderedProps:
+			typeof options?.compilerMemoImportRenderedProps === 'function'
+				? options.compilerMemoImportRenderedProps
+				: null,
 		compilerMemoExports: [],
+		compilerMemoRenderedProps: [],
 		descriptorChildrenBindings: collectDescriptorChildrenBindings(
 			ast,
 			options?.isDescriptorChildrenImport,
@@ -14748,8 +14772,8 @@ function compileInternal(
 				: null;
 	}
 	const autoMemoDependents = propagateAutoMemoPurity(ctx.componentInfo);
-	// A body also renders the props it hands a same-module callee that renders
-	// them (see autoMemoValueFlow).
+	// A body also renders the props it hands a callee that renders them (see
+	// autoMemoValueFlow).
 	for (const info of ctx.componentInfo.values()) {
 		const props = info.autoMemoValueFlow?.props;
 		info.autoMemoRenderedProps = props === undefined ? null : props === true || new Set(props);
@@ -14759,7 +14783,8 @@ function compileInternal(
 		for (const info of ctx.componentInfo.values()) {
 			if (info.autoMemoRenderedProps === true || info.autoMemoValueFlow === null) continue;
 			for (const forward of info.autoMemoValueFlow.forwards) {
-				if (!autoMemoRendersProp(ctx.componentInfo.get(forward.callee), forward.key)) continue;
+				if (!autoMemoRendersProp(autoMemoCalleeRenderedProps(ctx, forward.callee), forward.key))
+					continue;
 				for (const key of forward.props === true ? [null] : forward.props) {
 					if (key === null) info.autoMemoRenderedProps = true;
 					else if (!info.autoMemoRenderedProps.has(key)) info.autoMemoRenderedProps.add(key);
@@ -15821,6 +15846,8 @@ function compileInternal(
 		diagnostics: nativeChangeDiagnostics,
 	};
 	if (ctx.compilerMemoExports.length > 0) result.compilerMemoExports = ctx.compilerMemoExports;
+	if (ctx.compilerMemoRenderedProps.length > 0)
+		result.compilerMemoRenderedProps = ctx.compilerMemoRenderedProps;
 	if (ctx.autoMemo) {
 		const { lite, anchorless } = collectLiteComponentExports(ast.body, ctx, false);
 		if (lite.length > 0) result.liteComponentExports = lite;
@@ -20348,10 +20375,18 @@ function compileComponent(node, ctx, options) {
 	const hydrationCandidate = !ctx.hmr ? ctx.hydrationPropsPlans?.get(name) : undefined;
 	const hydrationPlan = hydrationCandidate?.exported ? hydrationCandidate : undefined;
 	const memoCaptures = compilerMemoCaptures(ctx, componentInfo, name, isExported);
-	// Importers admit a cached region only for an export that carries a proof.
+	// Importers admit a cached region only for an export that carries a proof,
+	// and witness what they hand a prop it renders as a value, as a same-module
+	// call does.
 	if (memoCaptures !== null) {
+		const first = ctx.compilerMemoExports.length;
 		if (isExported) ctx.compilerMemoExports.push(isDefault ? 'default' : name);
 		ctx.compilerMemoExports.push(...(ctx.exportedLocals?.get(name) ?? []));
+		const props = componentInfo.autoMemoRenderedProps;
+		if (props === true || props?.size > 0) {
+			for (const exported of ctx.compilerMemoExports.slice(first))
+				ctx.compilerMemoRenderedProps.push([exported, props === true || [...props].sort()]);
+		}
 	}
 	const memoInitializer = (component) =>
 		b.call(
@@ -40497,8 +40532,9 @@ function makeCompCall(
 			maybeSingleRoot = callSiteOk;
 			// An imported body is opaque here. When its module published a
 			// definition-site proof, compilerMemoWitness reads it in place of the
-			// same-module summary; an import without one keeps the plain call. A
-			// presentation view keeps it too: hydration prepares only its own helpers.
+			// same-module summary, and the props it renders are the ones its module
+			// published; an import without one keeps the plain call. A presentation
+			// view keeps it too: hydration prepares only its own helpers.
 			if (ctx._universalRuntimeUnit == null && ctx.presentationHydration == null) {
 				// A proven lite export renders like a same-module lite callee.
 				const lite = isProvenLiteImport(ctx, compName);
@@ -40509,6 +40545,7 @@ function makeCompCall(
 						autoMemoCaptures: [],
 						autoMemoImportedComponents: [compName],
 						autoMemoMayReadContext: !lite,
+						autoMemoRenderedProps: autoMemoCalleeRenderedProps(ctx, compName),
 					};
 				}
 			}
@@ -40682,7 +40719,7 @@ function makeCompCall(
 					const value = attribute.value?.expression ?? attribute.value;
 					if (
 						key !== 'key' &&
-						(autoMemoRendersProp(memoCallee, key) ||
+						(autoMemoRendersProp(memoCallee.autoMemoRenderedProps, key) ||
 							INLINE_RENDER_VALUE_TYPES.has(unwrapTsExpr(value)?.type))
 					)
 						witnessValue(value);

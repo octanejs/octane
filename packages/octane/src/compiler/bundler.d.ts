@@ -97,6 +97,7 @@ export interface OctaneTransformOptions
 			| 'preserveCssModuleReferences'
 			| 'isVoidComponentImport'
 			| 'isCompilerMemoImport'
+			| 'compilerMemoImportRenderedProps'
 			| 'isLiteComponentImport'
 			| 'isStrongLiteComponentImport'
 			| 'isAnchorlessComponentImport'
@@ -126,7 +127,12 @@ export interface OctaneTransformResult
 		OctaneWatchDependencies,
 		Pick<
 			CompileResult,
-			'lang' | 'streamedSignals' | 'universalRuntime' | 'compilerMemoExports' | 'bindingConstants'
+			| 'lang'
+			| 'streamedSignals'
+			| 'universalRuntime'
+			| 'compilerMemoExports'
+			| 'compilerMemoRenderedProps'
+			| 'bindingConstants'
 		> {
 	code: string;
 	map: CompileSourceMap | null;

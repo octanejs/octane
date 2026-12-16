@@ -2123,6 +2123,10 @@ class OctaneBundlerCompiler {
 				...(environment === 'client' && typeof options.isCompilerMemoImport === 'function'
 					? { isCompilerMemoImport: options.isCompilerMemoImport }
 					: null),
+				...(environment === 'client' &&
+				typeof options.compilerMemoImportRenderedProps === 'function'
+					? { compilerMemoImportRenderedProps: options.compilerMemoImportRenderedProps }
+					: null),
 				...(typeof options.isDescriptorChildrenImport === 'function'
 					? { isDescriptorChildrenImport: options.isDescriptorChildrenImport }
 					: null),
@@ -2173,6 +2177,9 @@ class OctaneBundlerCompiler {
 				...(out.compilerMemoExports === undefined
 					? null
 					: { compilerMemoExports: out.compilerMemoExports }),
+				...(out.compilerMemoRenderedProps === undefined
+					? null
+					: { compilerMemoRenderedProps: out.compilerMemoRenderedProps }),
 				...(out.liteComponentExports === undefined
 					? null
 					: { liteComponentExports: out.liteComponentExports }),

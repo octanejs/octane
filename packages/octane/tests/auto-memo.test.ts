@@ -10258,27 +10258,32 @@ describe('components handed to a cached call as values', () => {
 		}
 	});
 
-	const SLOT_MODULE = `export ${SLOT}`;
+	// Label hands its callback to an event rather than rendering it.
+	const SLOT_MODULE = `export ${SLOT}
+		 export function Label(props) @{ <em id="label-probe" onClick={props.onPick}>{props.item.text as string}</em> }`;
 	// `leaf`: import Impure rather than declare it beside App.
 	const withImportedSlot =
 		(app: string, leaf = false) =>
 		() => {
-			// The bundler admits an imported call only for an export that published a proof.
+			// The bundler admits an imported call only for an export that published a
+			// proof, and hands on the props that export renders.
 			const options = { mode: 'client', hmr: false, dev: false } as const;
-			const proven = new Set(
-				compile(SLOT_MODULE, 'value-component-slot.tsrx', options).compilerMemoExports,
-			);
+			const slot = compile(SLOT_MODULE, 'value-component-slot.tsrx', options);
+			const proven = new Set(slot.compilerMemoExports);
+			const renderedProps = new Map(slot.compilerMemoRenderedProps);
 			const modules: Record<string, Record<string, any>> = {
 				'./slot': load(SLOT_MODULE, 'value-component-slot.tsrx'),
 			};
 			if (leaf) modules['./leaf'] = load(LEAF, 'value-component-leaf.tsrx');
 			const { App, setSuffix } = load(
-				`import { Slot } from './slot';\n${leaf ? "import { Impure } from './leaf';" : LEAF}\n${app}`,
+				`import { Label, Slot } from './slot';\n${leaf ? "import { Impure, setSuffix } from './leaf';" : LEAF}\n${app}`,
 				'value-component-imported-slot.tsrx',
 				modules,
 				{
 					isCompilerMemoImport: (request: string, name: string) =>
 						request === './slot' && proven.has(name),
+					compilerMemoImportRenderedProps: (request: string, name: string) =>
+						request === './slot' ? renderedProps.get(name) : undefined,
 				},
 			);
 			return { App, setSuffix: leaf ? modules['./leaf']!['setSuffix'] : setSuffix };
@@ -10356,6 +10361,39 @@ describe('components handed to a cached call as values', () => {
 			withImportedSlot(`function Body() @{ <aside><Slot content={Impure} /></aside> }
 			 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`),
 		],
+		[
+			'an imported component',
+			withImportedSlot(
+				`export function App({ name }) @{ <div><Slot content={Impure} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, by a callee body,',
+			withImportedSlot(
+				`function Body() @{ <aside><Slot content={Impure} /></aside> }
+				 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, by a same-module callee that forwards it,',
+			withImportedSlot(
+				`function Mid({ comp }) @{ <aside><Slot content={comp} /></aside> }
+				 export function App({ name }) @{ <div><Mid comp={Impure} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, by a function handed to another callee,',
+			withImportedSlot(
+				`function Frame(props) @{ <section>{props.content}</section> }
+				 export function App({ name }) @{
+					<div><Frame content={() => @{ <p><Slot content={Impure} /></p> }} /><b>{name as string}</b></div>
+				 }`,
+				true,
+			),
+		],
 	])(
 		're-renders %s handed to an imported callee after its module state changes',
 		(_label, loadApp) => {
@@ -10371,4 +10409,26 @@ describe('components handed to a cached call as values', () => {
 			}
 		},
 	);
+
+	it('keeps the cache for an imported callback handed to a prop an imported callee does not render', () => {
+		const { App } = withImportedSlot(
+			`export function App({ name, item }) @{
+				<div><Label item={item} onPick={setSuffix} /><b>{name as string}</b></div>
+			 }`,
+			true,
+		)();
+		const item = { text: 'a' };
+		const root = mount(App, { name: 'Ada', item });
+		try {
+			expect(root.find('#label-probe').textContent).toBe('a');
+			// Equal props skip the call, as React.memo does, so an in-place edit stays
+			// unseen: Label hands the callback to an event rather than rendering it.
+			item.text = 'b';
+			root.update(App, { name: 'Grace', item });
+			expect(root.find('b').textContent).toBe('Grace');
+			expect(root.find('#label-probe').textContent).toBe('a');
+		} finally {
+			root.unmount();
+		}
+	});
 });
