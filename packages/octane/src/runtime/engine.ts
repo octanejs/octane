@@ -961,20 +961,22 @@ export function suspendingTransitionHold(holder: object): TransitionHold {
 	if (hold === undefined)
 		holders.set(
 			holder,
-			(hold = { batches: new Set(), suspends: true, request: -1, requestBatch: null }),
+			(hold = { batches: new Map(), suspends: true, request: -1, requestBatch: null }),
 		);
 	else if (!hold.suspends) {
 		// The holder suspended its retried work again.
 		hold.suspends = true;
-		for (const held of hold.batches) held.suspended++;
+		for (const held of hold.batches.keys()) held.suspended++;
 	}
 	return hold;
 }
 
 export function holdTransitionBatch(holder: object, batch: TransitionActionBatch): void {
 	const hold = suspendingTransitionHold(holder);
-	if (hold.batches.has(batch)) return;
-	hold.batches.add(batch);
+	// A retry can suspend on a new promise without adding another hold.
+	const previous = hold.batches.size;
+	hold.batches.set(batch, (holder as TrySlot).pendingThenable ?? null);
+	if (hold.batches.size === previous) return;
 	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
 	if (hold.suspends) batch.suspended++;
 	raiseHeldTransitionBatch(batch);
@@ -1038,7 +1040,7 @@ export function unsuspendTransitionHolder(holder: object): void {
 	const hold = TRANSITION_HOLDERS?.get(holder);
 	if (hold === undefined || !hold.suspends) return;
 	hold.suspends = false;
-	for (const batch of hold.batches)
+	for (const batch of hold.batches.keys())
 		if (--batch.suspended === 0) {
 			(RETRIED_TRANSITION_BATCHES ??= []).push(batch, true, false);
 			scheduleTransitionTask();
@@ -1171,9 +1173,13 @@ export function restoreTransitionMemos(transaction: RootRenderTransaction, harve
  * retries its latest request, which the held state may sit below. Returns
  * whether `holder` held anything.
  */
-export function retryTransitionHolder(holder: TrySlot | RootRenderOwner): boolean {
+export function retryTransitionHolder(
+	holder: TrySlot | RootRenderOwner,
+	ping?: TrySlot['pendingThenable'],
+): boolean {
 	if (TRANSITION_HOLDERS?.has(holder) !== true) return false;
-	if ((holder as TrySlot).__kind === 'trySlotSlot') return releaseTransitionHookHolder(holder);
+	if ((holder as TrySlot).__kind === 'trySlotSlot')
+		return releaseTransitionHookHolder(holder, true, ping);
 	tickTransitionCount(-1);
 	releaseTransitionHookHolder(holder);
 	TRANSITION_DEPTH++;
@@ -1213,7 +1219,7 @@ function wakeBatchHolders(root: TransitionActionBatch, sync: boolean): void {
 	if (!TRANSITION_HOLDERS) return;
 	let retries: (TrySlot | RootRenderOwner)[] | undefined;
 	for (const [holder, hold] of TRANSITION_HOLDERS) {
-		for (const held of hold.batches)
+		for (const held of hold.batches.keys())
 			if (rootTransitionBatch(held) === root) {
 				if (sync && hold.suspends) (retries ??= []).push(holder as TrySlot | RootRenderOwner);
 				else (WOKEN_TRANSITION_HOLDERS ??= new Set()).add(holder);

@@ -621,7 +621,8 @@ export const finishTransitionHookBatch = function finishTransitionHookBatch(
  * fallback only keeps isPending (unsuspendTransitionHolder).
  */
 export interface TransitionHold {
-	batches: Set<TransitionActionBatch>;
+	/** The promise each batch suspended on, for independent pings within one boundary. */
+	batches: Map<TransitionActionBatch, TrySlot['pendingThenable']>;
 	suspends: boolean;
 	/** The owner generation of the root request a boundary holds, or -1 (dropTransitionRender). */
 	request: number;
@@ -652,11 +653,37 @@ export function raiseHeldTransitionBatch(batch: TransitionActionBatch): void {
  * or is abandoned (`retry` false, a discarded root). Work that already
  * rendered lets its batch finish now.
  */
-export function releaseTransitionHookHolder(holder: object, retry = true): boolean {
+export function releaseTransitionHookHolder(
+	holder: object,
+	retry = true,
+	ping?: TrySlot['pendingThenable'],
+): boolean {
 	const hold = TRANSITION_HOLDERS?.get(holder);
 	if (hold === undefined) return false;
-	TRANSITION_HOLDERS!.delete(holder);
-	for (const batch of hold.batches) {
+	// Retrying all the queues of a shared primary would let a still-pending
+	// sibling suspend the ready update again, including its falling edge.
+	let partial = false;
+	if (ping) {
+		const slot = holder as TrySlot;
+		if (hold.suspends && hold.request === -1 && !hold.requestBatch) {
+			for (const wait of hold.batches.values()) {
+				if (wait && wait !== ping) {
+					partial = true;
+					if (slot.pendingThenable === ping) slot.pendingThenable = wait;
+					break;
+				}
+			}
+		}
+		// The current ping normally goes through the staged reveal barrier.
+		if (slot.pendingThenable === ping) return false;
+	}
+	if (!partial) TRANSITION_HOLDERS!.delete(holder);
+	for (const batch of hold.batches.keys()) {
+		if (partial) {
+			// Even a lone remaining batch must ignore a duplicate ping for its peer.
+			if (hold.batches.get(batch) !== ping) continue;
+			hold.batches.delete(batch);
+		}
 		const unblocked = hold.suspends && --batch.suspended === 0;
 		const settled = --batch.pendingHolds! === 0;
 		if (hold.suspends && retry) {
@@ -727,12 +754,12 @@ export function stagedRevealGroup(flushed: Set<TrySlot>): TrySlot[] | null {
 				// holders[i] is group[i]'s hold, read once when the member joins.
 				const holders = [holder];
 				for (let i = 0; i < group.length; i++) {
-					for (const batch of holders[i].batches) batches.add(rootTransitionBatch(batch));
+					for (const batch of holders[i].batches.keys()) batches.add(rootTransitionBatch(batch));
 					for (const other of HELD_TRANSITIONS) {
 						if (group.includes(other)) continue;
 						const peer = TRANSITION_HOLDERS!.get(other);
 						if (peer === undefined) continue;
-						for (const batch of peer.batches)
+						for (const batch of peer.batches.keys())
 							if (batches.has(rootTransitionBatch(batch))) {
 								group.push(other);
 								holders.push(peer);
@@ -1063,7 +1090,7 @@ export function holdsUnrenderedTransition(state: TrySlot): boolean {
 		state.parentBlock.idState.renderOwner!.generation === hold.request
 	)
 		return true;
-	for (const batch of hold.batches)
+	for (const batch of hold.batches.keys())
 		if (transaction === null || rootTransitionBatch(batch).stamp !== transaction.createdStamp)
 			return true;
 	return false;

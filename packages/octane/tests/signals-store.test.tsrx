@@ -551,3 +551,35 @@ it('rejects dispatch from a store reducer', () => {
 	});
 	expect(() => store.update(1)).toThrow(SignalWriteError);
 });
+
+// Octane uses the native input event for text edits. Port of
+// https://github.com/react/react/blob/7e52f52e80bbfaad4a277140805ed4943cf28918/packages/react-dom/src/__tests__/ReactDOMStore-test.js#L388-L436
+it.each([
+	{ initial: '', edit: 'hello', accept: true },
+	{ initial: 'locked', edit: 'changed', accept: false },
+])(
+	'restores a store-controlled input until its transition commits (accept: $accept)',
+	async ({ initial, edit, accept }) => {
+		const store = createStore(initial);
+		function Field() @{
+			const value = use(store);
+			<input
+				value={value}
+				onInput={(event: Event) => {
+					if (accept) store.update((event.currentTarget as HTMLInputElement).value);
+				}}
+			/>
+		}
+		const view = mount(Field);
+		onTestFinished(view.unmount);
+		const input = view.find('input') as HTMLInputElement;
+		expect(input.value).toBe(initial);
+		await act(() => {
+			input.value = edit;
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			expect(input.value).toBe(initial);
+		});
+		expect(view.find('input')).toBe(input);
+		expect(input.value).toBe(accept ? edit : initial);
+	},
+);
