@@ -105,8 +105,12 @@ export interface BuiltinHookImport {
 	hook: string;
 }
 
-/** The props a compiler memo export renders as values: their keys, or `true` for any. */
-export type CompilerMemoRenderedProps = readonly string[] | true;
+/**
+ * The values a compiler memo export renders from its props, each a member path
+ * joined with dots: `content` is a prop, `config.icon` a member of one, and `''`
+ * the props object itself, so every prop.
+ */
+export type CompilerMemoRenderedProps = readonly string[];
 
 export interface CompileOptions {
 	/** Preserve TypeScript syntax and declaration comments for DOM/SSR and Valdi. */
@@ -180,8 +184,8 @@ export interface CompileOptions {
 	/** Whether an imported component's module published a compiler memo proof for it. */
 	isCompilerMemoImport?: (request: string, imported: string) => boolean;
 	/**
-	 * The props an imported memo export renders as values, as its module published
-	 * them in `compilerMemoRenderedProps`: a key list, or `true` for any prop.
+	 * The values an imported memo export renders from its props, as its module
+	 * published them in `compilerMemoRenderedProps`.
 	 */
 	compilerMemoImportRenderedProps?: (
 		request: string,
@@ -334,8 +338,9 @@ export interface CompileResult {
 	/** Exports carrying a production compiler memo proof; build-time adapter metadata. */
 	compilerMemoExports?: readonly string[];
 	/**
-	 * `[export, props]` for each `compilerMemoExports` entry that renders a prop as
-	 * a value; build-time adapter metadata for `compilerMemoImportRenderedProps`.
+	 * `[export, paths]` for each `compilerMemoExports` entry that renders a value
+	 * from its props; build-time adapter metadata for
+	 * `compilerMemoImportRenderedProps`.
 	 */
 	compilerMemoRenderedProps?: readonly (readonly [string, CompilerMemoRenderedProps])[];
 	/** Production client constants used by compiled binding views; build-time adapter metadata. */

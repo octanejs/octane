@@ -9343,8 +9343,9 @@ describe('compiler-owned component-region memoization', () => {
 				{ hmr: false, autoMemo: true },
 			).code;
 			expectCompilerRegion(code);
+			// A member the callee renders (`list.length`) joins the guard as a witness.
 			expect(code).toMatch(
-				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)\) \{\s*_\$componentSlot/,
+				/!_\$hookMemoEqual\(__memoCache[\w$]*\[\d+\], __memoDep[\w$]*\)(?: \|\| __memoCache[\w$]*\[\d+\] !== __memoComponent[\w$]*)*\) \{\s*_\$componentSlot/,
 			);
 		}
 
@@ -10024,7 +10025,9 @@ describe('components handed to a cached call as values', () => {
 	// Strong rejects the mutable module read these fixtures depend on.
 	const LEAF = `let suffix = 'a';
 		 export function setSuffix(next) { suffix = next; }
-		 export function Impure() @{ <i id="value-probe">{('t' + suffix) as string}</i> }`;
+		 export function Impure() @{ <i id="value-probe">{('t' + suffix) as string}</i> }
+		 export const ICONS = { icon: Impure };
+		 export const DEEP = { a: { b: { c: { icon: Impure } } } };`;
 	const SLOT = `function Slot(props) @{ <span>{props.content}</span> }`;
 	const load = (
 		source: string,
@@ -10044,8 +10047,11 @@ describe('components handed to a cached call as values', () => {
 		() => {
 			const leaf = load(LEAF, 'value-component-leaf.tsrx');
 			const { App } = load(`import { Impure } from './leaf';\n${app}`, id, { './leaf': leaf });
-			return { App, setSuffix: leaf['setSuffix'] };
+			return { App, setSuffix: leaf['setSuffix'], Impure: leaf['Impure'] };
 		};
+	// The props each case renders with: a config holding Impure below a member.
+	const withConfig = (Impure: unknown) => ({ icon: Impure, nested: { icon: Impure } });
+	const CARD_APP = `export function App({ name, config }) @{ <div><Card config={config} /><b>{name as string}</b></div> }`;
 
 	it.each([
 		[
@@ -10204,14 +10210,103 @@ describe('components handed to a cached call as values', () => {
 				</div>
 			 }`),
 		],
+		[
+			'a component a callee renders from a member of a prop',
+			imported(`function Card(props) @{ <span>{props.config.icon}</span> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a callee renders as a tag from a member of a destructured prop',
+			imported(`function Card({ config }) @{ const Icon = config.icon; <span><Icon /></span> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a callee renders from a member two levels below a prop',
+			imported(`function Card(props) @{ <span>{props.config.nested.icon}</span> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a callee destructures from a member of a prop',
+			imported(`function Card({ config: { icon } }) @{ <span>{icon}</span> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a callee renders from a member of its rest props',
+			imported(`function Card({ title, ...rest }) @{ <span>{rest.config.icon}</span> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a callee renders from a member of an inline object',
+			imported(`function Card(props) @{ <span>{props.config.icon}</span> }
+			 export function App({ name }) @{ <div><Card config={{ icon: Impure }} /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a component a callee forwards from a member of a prop to a callee that renders it',
+			imported(`${SLOT}
+			 function Card(props) @{ <section><Slot content={props.config.icon} /></section> }
+			 ${CARD_APP}`),
+		],
+		[
+			'a component a list renders from a member of a prop',
+			imported(`export function App({ name, rows, config }) @{
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{row as string}{config.icon}</li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+		[
+			'a component a render value holds from a member of a prop',
+			imported(`${SLOT}
+			 export function App({ name, config }) @{
+				<div><Slot content={@{ <p>{config.icon}</p> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a component a callee in a list row renders from a member of a local',
+			imported(`function Card(props) @{ <span>{props.config.icon}</span> }
+			 export function App({ name, rows, config }) @{
+				const settings = config;
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{row as string}<Card config={settings} /></li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+		[
+			'a component a callee in a render value renders from a member of a local',
+			imported(`${SLOT}
+			 function Card(props) @{ <em>{props.config.icon}</em> }
+			 export function App({ name, config }) @{
+				const settings = config;
+				<div><Slot content={@{ <Card config={settings} /> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a component a callee renders from the default of a prop',
+			imported(`function Card({ icon: Icon = Impure }) @{ <span><Icon /></span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a component a callee renders from a member of the default of a prop',
+			imported(`function Card({ config: { icon: Icon } = { icon: Impure } }) @{ <span><Icon /></span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a component a callee renders from four members below an import',
+			imported(`import { DEEP } from './leaf';
+			 function Card() @{ const icons = DEEP; <span>{icons.a.b.c.icon}</span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
+		],
 	])('re-renders %s after its module state changes', (_label, loadApp) => {
-		const { App, setSuffix } = loadApp();
+		const { App, setSuffix, Impure } = loadApp();
 		const rows = ['r'];
-		const root = mount(App, { name: 'Ada', rows });
+		const config = withConfig(Impure);
+		const root = mount(App, { name: 'Ada', rows, config });
 		try {
 			expect(root.find('#value-probe').textContent).toBe('ta');
 			setSuffix('b');
-			root.update(App, { name: 'Grace', rows });
+			root.update(App, { name: 'Grace', rows, config });
 			expect(root.find('#value-probe').textContent).toBe('tb');
 		} finally {
 			root.unmount();
@@ -10229,6 +10324,62 @@ describe('components handed to a cached call as values', () => {
 		} finally {
 			root.unmount();
 			setEffectRowImports(() => {}, 0);
+		}
+	});
+
+	it.each([
+		[
+			'a callee',
+			`function Card(props) @{ <span>{props.config?.icon}</span> }
+			 ${CARD_APP}`,
+		],
+		[
+			'a list',
+			`export function App({ name, rows, config }) @{
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{row as string}{config && config.icon}</li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`,
+		],
+	])('reads a member %s renders through a missing object without throwing', (_label, app) => {
+		const { App, setSuffix, Impure } = imported(app)();
+		const rows = ['r'];
+		const root = mount(App, { name: 'Ada', rows, config: undefined });
+		try {
+			expect(root.find('b').textContent).toBe('Ada');
+			const config = withConfig(Impure);
+			root.update(App, { name: 'Grace', rows, config });
+			expect(root.find('#value-probe').textContent).toBe('ta');
+			setSuffix('b');
+			root.update(App, { name: 'Ada', rows, config });
+			expect(root.find('#value-probe').textContent).toBe('tb');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	it('keeps the cache for a member that holds a proven component', () => {
+		const { App, Pure } = load(
+			`export function Pure() @{ <i>{'pure'}</i> }
+			 function Card(props) @{ <span id="value-card">{props.config.icon}{props.config.label as string}</span> }
+			 ${CARD_APP}`,
+			'value-component-member-kept.tsrx',
+		);
+		const config = { icon: Pure, label: 'a' };
+		const root = mount(App, { name: 'Ada', config });
+		try {
+			expect(root.find('#value-card').textContent).toBe('purea');
+			// The member's witness is Pure's own proof, which holds, so an in-place
+			// edit of the text beside it stays unseen until config itself changes.
+			config.label = 'b';
+			root.update(App, { name: 'Grace', config });
+			expect(root.find('b').textContent).toBe('Grace');
+			expect(root.find('#value-card').textContent).toBe('purea');
+			root.update(App, { name: 'Grace', config: { ...config } });
+			expect(root.find('#value-card').textContent).toBe('pureb');
+		} finally {
+			root.unmount();
 		}
 	});
 
@@ -10260,7 +10411,8 @@ describe('components handed to a cached call as values', () => {
 
 	// Label hands its callback to an event rather than rendering it.
 	const SLOT_MODULE = `export ${SLOT}
-		 export function Label(props) @{ <em id="label-probe" onClick={props.onPick}>{props.item.text as string}</em> }`;
+		 export function Label(props) @{ <em id="label-probe" onClick={props.onPick}>{props.item.text as string}</em> }
+		 export function Badge(props) @{ <u>{props.config.icon}</u> }`;
 	// `leaf`: import Impure rather than declare it beside App.
 	const withImportedSlot =
 		(app: string, leaf = false) =>
@@ -10275,8 +10427,8 @@ describe('components handed to a cached call as values', () => {
 				'./slot': load(SLOT_MODULE, 'value-component-slot.tsrx'),
 			};
 			if (leaf) modules['./leaf'] = load(LEAF, 'value-component-leaf.tsrx');
-			const { App, setSuffix } = load(
-				`import { Label, Slot } from './slot';\n${leaf ? "import { Impure, setSuffix } from './leaf';" : LEAF}\n${app}`,
+			const { App, setSuffix, Impure } = load(
+				`import { Badge, Label, Slot } from './slot';\n${leaf ? "import { ICONS, Impure, setSuffix } from './leaf';" : LEAF}\n${app}`,
 				'value-component-imported-slot.tsrx',
 				modules,
 				{
@@ -10286,7 +10438,8 @@ describe('components handed to a cached call as values', () => {
 						request === './slot' ? renderedProps.get(name) : undefined,
 				},
 			);
-			return { App, setSuffix: leaf ? modules['./leaf']!['setSuffix'] : setSuffix };
+			const source = leaf ? modules['./leaf']! : { setSuffix, Impure };
+			return { App, setSuffix: source['setSuffix'], Impure: source['Impure'] };
 		};
 	it.each([
 		[
@@ -10394,15 +10547,53 @@ describe('components handed to a cached call as values', () => {
 				true,
 			),
 		],
+		[
+			'an imported component, in a member of a prop,',
+			withImportedSlot(
+				`export function App({ name, config }) @{ <div><Badge config={config} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, in a member of an inline object,',
+			withImportedSlot(
+				`export function App({ name }) @{ <div><Badge config={{ icon: Impure }} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, in a member of an imported object,',
+			withImportedSlot(
+				`export function App({ name }) @{ <div><Badge config={ICONS} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, in a member of an imported object, by a callee body,',
+			withImportedSlot(
+				`function Body() @{ <aside><Badge config={ICONS} /></aside> }
+				 export function App({ name }) @{ <div><Body /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
+		[
+			'an imported component, in a member of a prop a same-module callee forwards,',
+			withImportedSlot(
+				`function Mid({ settings }) @{ <aside><Badge config={settings} /></aside> }
+				 export function App({ name, config }) @{ <div><Mid settings={config} /><b>{name as string}</b></div> }`,
+				true,
+			),
+		],
 	])(
 		're-renders %s handed to an imported callee after its module state changes',
 		(_label, loadApp) => {
-			const { App, setSuffix } = loadApp();
-			const root = mount(App, { name: 'Ada' });
+			const { App, setSuffix, Impure } = loadApp();
+			const config = withConfig(Impure);
+			const root = mount(App, { name: 'Ada', config });
 			try {
 				expect(root.find('#value-probe').textContent).toBe('ta');
 				setSuffix('b');
-				root.update(App, { name: 'Grace' });
+				root.update(App, { name: 'Grace', config });
 				expect(root.find('#value-probe').textContent).toBe('tb');
 			} finally {
 				root.unmount();
