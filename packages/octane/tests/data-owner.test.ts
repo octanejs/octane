@@ -1547,9 +1547,20 @@ describe('octane/data owner and replicas', () => {
 	});
 
 	it.each([
-		['saves a newer value that lands while every cache erase fails', false, 'Reef'],
-		['erases a newer value that lands before a later cache erase succeeds', true, undefined],
-	])('%s', async (_, secondErases, title) => {
+		['saves a newer value that lands while every cache erase fails', false, undefined, 'Reef'],
+		[
+			'erases a newer value that lands before a later cache erase succeeds',
+			true,
+			undefined,
+			undefined,
+		],
+		[
+			'keeps a value published while every cache erase fails over one loaded before it',
+			false,
+			'Harbor',
+			'Harbor',
+		],
+	])('%s', async (_, secondErases, published, title) => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -1596,6 +1607,14 @@ describe('octane/data owner and replicas', () => {
 			release.resolve();
 			await refreshed;
 			await new Promise((resolve) => setTimeout(resolve, 20));
+			if (published) {
+				// A value no request read, newer than any loaded before the erases.
+				await peer!.publish(todos, undefined, [
+					{ ...server.rows[0]!, title: published },
+					...server.rows.slice(1),
+				]);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
 			erase.reject(Symbol());
 			await expect(first).rejects.toThrow(/erase/);
 			if (secondErases) await second;

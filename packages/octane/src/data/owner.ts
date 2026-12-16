@@ -621,6 +621,10 @@ export function createDataOwner(options: {
 				// A reply to an older request can land after a newer one's value was saved.
 				if (at < (newestSaved.get(key) ?? 0)) return;
 				newestSaved.set(key, at);
+			} else {
+				// No request read this value, such as a publish: it outranks any held for an erase.
+				const pending = erasing.get(key);
+				if (pending) pending.held = undefined;
 			}
 			return (saves.set(key, saving), p.mark(key));
 		}
