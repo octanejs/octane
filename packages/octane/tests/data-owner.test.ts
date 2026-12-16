@@ -23,6 +23,7 @@ import {
 	write,
 	type DataOwner,
 	type DataReply,
+	type DataRequest,
 	type DataStore,
 	type FeedFrame,
 	type Listener,
@@ -98,6 +99,199 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	describe('a replica waiting for its owner', () => {
+		function pending() {
+			const verification = Promise.withResolvers<OwnerPort | null>();
+			const messages: { t: string; id: number; request: DataRequest; fresh: boolean }[] = [];
+			let receive!: (event: { data: unknown }) => void;
+			const port: OwnerPort = {
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage: (message) => messages.push(message as (typeof messages)[number]),
+				close: vi.fn(),
+			};
+			const rows = [
+				{ id: 'a', title: 'Tides', done: false },
+				{ id: 'b', title: 'Atoll', done: false },
+			];
+			const local = vi.fn(createServer().transport);
+			const store = createReplica(verification.promise, {
+				...replicaOptions,
+				transport: local,
+				seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: rows }] }),
+			});
+			closers.push(() => void store.dispose());
+			return {
+				verification,
+				port,
+				messages,
+				store,
+				local,
+				rows,
+				send: (data: unknown) => receive({ data }),
+			};
+		}
+
+		it('shows edits immediately and sends them once, with the refresh between them, after acceptance', async () => {
+			const { verification, port, messages, store, local, rows, send } = pending();
+			const list = store.read(todos);
+			const first = store.write(setDone, { id: 'a', done: true });
+			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+			const refresh = list.refresh();
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(local).not.toHaveBeenCalled();
+			verification.resolve(port);
+			await verification.promise;
+			const second = store.write(setDone, { id: 'b', done: true });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(messages.map((m) => m.t)).toEqual(['hello']);
+			expect(list.getSnapshot().value?.map((row) => row.done)).toEqual([true, true]);
+			send({ t: 'live' });
+			send({ t: 'live' });
+			const requests = messages.filter((m) => m.t === 'request');
+			expect(requests.map((m) => m.request.input)).toEqual([
+				{ id: 'a', done: true },
+				undefined,
+				{ id: 'b', done: true },
+			]);
+			expect(requests[1]!.fresh).toBe(true);
+			for (const { id, request } of requests)
+				send({
+					t: 'reply',
+					id,
+					reply: { ok: true, value: request.kind === 'read' ? rows : undefined },
+				});
+			await Promise.all([first, refresh, second]);
+			expect(store.read(todos)).toBe(list);
+			expect(local).not.toHaveBeenCalled();
+		});
+
+		it.each(['local', 'refused'])('starts work once on verified %s fallback', async (mode) => {
+			const { verification, port, store, local, send } = pending();
+			const list = store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(local).not.toHaveBeenCalled();
+			verification.resolve(mode === 'local' ? null : port);
+			await verification.promise;
+			if (mode === 'refused') send({ t: 'refused' });
+			await edit;
+			expect(local).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.done).toBe(true));
+		});
+
+		it.each(['rejected', 'disposed', 'disconnected', 'retired', 'sign-out'])(
+			'discards unsent work when %s',
+			async (mode) => {
+				const { verification, port, messages, store, local, send } = pending();
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'rejected') verification.reject(new Error('verification failed'));
+				else {
+					if (mode === 'disposed') await store.dispose();
+					verification.resolve(port);
+					await verification.promise;
+					if (mode === 'disposed') expect(port.close).toHaveBeenCalled();
+					if (mode === 'disconnected') await store.dispose();
+					if (mode === 'retired') send({ t: 'retired' });
+					if (mode === 'sign-out') await expect(store.retire()).rejects.toThrow(/sign.out/);
+				}
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(store.retired).toBe(true);
+				await store.retire();
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.map((m) => m.t)).not.toContain('request');
+			},
+		);
+
+		it('keeps live subscriptions in order and skips canceled reads and feeds', async () => {
+			const { verification, port, messages, store, send } = pending();
+			const list = store.read(todos);
+			const old = list.refresh();
+			const feed = listen(store, todoChanges);
+			const stop = feed.subscribe(() => {});
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			stop();
+			const current = list.refresh();
+			await old;
+			closers.push(feed.subscribe(() => {}));
+			const edit = store.write(setDone, { id: 'a', done: true });
+			verification.resolve(port);
+			await verification.promise;
+			send({ t: 'live' });
+			expect(messages.map((m) => m.t)).toEqual(['hello', 'request', 'listen', 'request']);
+			send({ t: 'reply', id: messages[1]!.id, reply: { ok: true, value: [] } });
+			send({ t: 'reply', id: messages[3]!.id, reply: { ok: true, value: undefined } });
+			await Promise.all([current, edit]);
+		});
+
+		it('validates the original input and queues a structured clone for the transport', async () => {
+			const { verification, store, local } = pending();
+			class Edit {
+				id = 'a';
+				done = true;
+				when = new Date();
+			}
+			const input = new Edit();
+			const change = write({
+				name: setDone.name,
+				input: schema<Edit>((value) => value === input),
+				patches: Todo,
+			});
+			const edit = store.write(change, input);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			verification.resolve(null);
+			await edit;
+			const copy = local.mock.calls[0]![0].input as typeof input;
+			expect(copy).toEqual(input);
+			expect(copy).not.toBeInstanceOf(Edit);
+			expect(copy.when).not.toBe(input.when);
+		});
+
+		it.each(['owner', 'local'])(
+			'waits for resume if the %s becomes available during a freeze',
+			async (mode) => {
+				const { verification, store, port, local, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true });
+				document.dispatchEvent(new Event('freeze'));
+				verification.resolve(mode === 'owner' ? port : null);
+				await verification.promise;
+				if (mode === 'owner') send({ t: 'live' });
+				expect(list.getSnapshot().status).toBe('pending');
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.some((m) => m.t === 'request')).toBe(false);
+				document.dispatchEvent(new Event('resume'));
+				if (mode === 'owner') {
+					expect(messages.some((m) => m.t === 'request')).toBe(false);
+					send({ t: 'live' });
+					const request = messages.find((m) => m.t === 'request')!;
+					send({ t: 'reply', id: request.id, reply: { ok: true, value: undefined } });
+				}
+				await edit;
+				expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+			},
+		);
+
+		it('shares the latest confirmed value, without the optimistic edit, on admission', async () => {
+			const { verification, store, port, send, messages, rows } = pending();
+			const updated = [{ ...rows[0]!, title: 'Updated' }];
+			await store.publish(todos, undefined, updated);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			verification.resolve(port);
+			await verification.promise;
+			expect(messages.map((m) => m.t)).toEqual(['hello']);
+			send({ t: 'live' });
+			expect(messages.find((m) => m.t === 'offer')).toMatchObject({ value: updated });
+			send({
+				t: 'reply',
+				id: messages.find((m) => m.t === 'request')!.id,
+				reply: { ok: true, value: undefined },
+			});
+			await edit;
+		});
+	});
+
 	it.each(['store', 'replica without an owner'])(
 		'skips a local read replaced before dispatch in a %s',
 		async (mode) => {

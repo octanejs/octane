@@ -1161,15 +1161,19 @@ export function contractIdentity(contracts: ReadonlyArray<Contract>): string {
  * is lost and cannot be reopened, the tab carries on as a local store with
  * them. `contracts` lists every read, write and feed the app uses, so the
  * owner can tell compatible builds apart and this tab can show the others'
- * writes.
+ * writes. Pass a promise to show the seed and edits while the caller verifies
+ * the session. Requests wait for acceptance or verified local use. Rejection
+ * ends the replica without sending them.
  */
 export function createReplica(
-	owner: OwnerPort | null,
+	owner: OwnerPort | null | Promise<OwnerPort | null>,
 	options: DataStoreOptions & { readonly contracts: ReadonlyArray<Contract> },
 ): DataStore {
 	const { contracts, ...local } = options;
-	/** The owner's port, or `null` once this tab is a local store. */
-	let port: OwnerPort | null = null;
+	/** Undefined during verification, null for local use. A port still needs to accept us. */
+	let port: OwnerPort | null | undefined;
+	let waiting: Set<() => void> | undefined;
+	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
 	const replies = new Map<
@@ -1236,8 +1240,41 @@ export function createReplica(
 			send({ t: 'request', id, request, fresh, receipt, keep: saves });
 		});
 
+	// Queue only work that reached the transport or listener. The store still
+	// owns validation, per-record ordering, the journal and cursor restoration.
+	function defer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+		return new Promise((resolve, reject) => {
+			if (signal.aborted) return reject(signal.reason);
+			const cancel = () => {
+				waiting!.delete(run);
+				reject(signal.reason);
+			};
+			const run = () => {
+				signal.removeEventListener('abort', cancel);
+				if (disposed) return reject(new DataRetiredError());
+				try {
+					resolve(start());
+				} catch (error) {
+					reject(error);
+				}
+			};
+			waiting!.add(run);
+			signal.addEventListener('abort', cancel, { once: true });
+		});
+	}
+
+	function drain() {
+		if (!waiting) return;
+		for (const run of waiting) {
+			if (paused && !disposed) return;
+			waiting.delete(run);
+			run();
+		}
+		waiting = undefined;
+	}
+
 	const transport: Transport = (request, signal, preview) => {
-		if (!port) {
+		if (!waiting && !port) {
 			if (request.kind === 'read' && signal.aborted) return Promise.reject(signal.reason);
 			return local.transport(request, signal, preview);
 		}
@@ -1247,6 +1284,12 @@ export function createReplica(
 			fresh = askedFor.delete(key);
 			askedFor.add(key);
 			if (askedFor.size > 512) askedFor.delete(askedFor.values().next().value!);
+		}
+		if (waiting) {
+			const copy = structuredClone(request);
+			return defer(signal, () =>
+				port ? ask(copy, fresh, signal, preview) : local.transport(copy, signal, preview),
+			);
 		}
 		return ask(request, fresh, signal, preview);
 	};
@@ -1390,11 +1433,30 @@ export function createReplica(
 	};
 
 	const listen = local.listen;
+	const deferredFeed: Listener = (request, signal) => ({
+		[Symbol.asyncIterator]() {
+			const copy = structuredClone(request);
+			let source: AsyncIterator<FeedFrame>;
+			return {
+				next() {
+					if (source) return source.next();
+					// A lazy listener starts on next(), not when its iterable is created.
+					return defer(signal, () => {
+						source = (port ? viaOwner : listen!)(copy, signal)[Symbol.asyncIterator]();
+						return source.next();
+					});
+				},
+				return: () => source.return?.() ?? Promise.resolve({ done: true, value: undefined }),
+			};
+		},
+	});
 	const store = createStore(
 		{
 			...local,
 			transport,
-			listen: listen && ((request, signal) => (port ? viaOwner : listen)(request, signal)),
+			listen:
+				listen &&
+				((request, signal) => (waiting ? deferredFeed : port ? viaOwner : listen)(request, signal)),
 		},
 		forwarded,
 	);
@@ -1411,14 +1473,21 @@ export function createReplica(
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
 	};
 	store.retire = () => {
+		if (waiting && !store.retired) {
+			return store.dispose().then(() => {
+				throw new Error('octane/data: sign-out could not be confirmed');
+			});
+		}
 		if (!store.retired) flush();
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
-		flush();
+		if (waiting) marked.clear();
+		else flush();
 		disposed = true;
+		drain();
 		send({ t: 'disconnect' });
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
@@ -1462,16 +1531,20 @@ export function createReplica(
 	/** Carry on as a local store: the owner refused this build, or is gone for good. */
 	function becomeLocal(refused: boolean) {
 		port = null;
+		if (waiting && paused) return;
 		decide(false);
 		clearHostTimeout(beat);
 		inner.fence(false);
 		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
+		drain();
 	}
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
 	function retired() {
 		disposed = true;
 		marked.clear();
+		if (waiting) port?.close?.();
+		drain();
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
@@ -1520,7 +1593,8 @@ export function createReplica(
 		document.addEventListener(
 			'freeze',
 			() => {
-				if (!port) return;
+				if (!port && !waiting) return;
+				if (waiting) paused = true;
 				inner.fence(true);
 				clearHostTimeout(beat);
 			},
@@ -1529,6 +1603,10 @@ export function createReplica(
 		document.addEventListener(
 			'resume',
 			() => {
+				if (paused) {
+					paused = false;
+					if (port === null) return becomeLocal(true);
+				}
 				if (!port) return;
 				clearHostTimeout(beat);
 				unanswered = 0;
@@ -1583,6 +1661,7 @@ export function createReplica(
 
 	/** Offer the others what this tab holds for `entry`. */
 	const offer = (entry: Entry) => {
+		if (waiting) return;
 		const held = inner.held(entry);
 		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
 	};
@@ -1657,6 +1736,7 @@ export function createReplica(
 		port = next;
 		unanswered = 0;
 		opened.get(next)?.failed(() => port === next && becomeLocal(true));
+		if (port !== next) return;
 		// What an earlier owner kept went with it.
 		kept = new WeakMap();
 		next.addEventListener('message', ({ data }) => {
@@ -1665,8 +1745,14 @@ export function createReplica(
 			const message = (typeof data === 'string' ? JSON.parse(data) : data) as ToReplica;
 			switch (message.t) {
 				case 'live':
+					if (paused) return;
 					decide(true);
 					inner.fence(false);
+					if (waiting) {
+						drain();
+						// Share what is still held, including a seed replaced by publish().
+						for (const entry of inner.entries.values()) offer(entry);
+					}
 					if (reconnecting) {
 						reconnecting = false;
 						inner.resettle();
@@ -1746,12 +1832,24 @@ export function createReplica(
 		} satisfies ToOwner);
 	}
 
-	if (owner) {
+	if (!owner) {
+		port = null;
+		decide(false);
+	} else if ('postMessage' in owner) {
 		connect(owner);
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	} else {
-		// No owner to share: this tab is a local store from the start.
-		decide(false);
+		waiting = new Set();
+		void owner.then((verified) => {
+			if (disposed) return verified?.close?.();
+			if (!verified) return becomeLocal(true);
+			try {
+				connect(verified);
+			} catch {
+				return retired();
+			}
+			if (port && !paused) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+		}, retired);
 	}
 	return store;
 }
