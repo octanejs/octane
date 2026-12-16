@@ -252,7 +252,8 @@ octane doctor --scope changed
 
 `--scope changed` reports the code findings a change introduced, so an agent
 sees what its edit did and whether the score dropped. `--scope full` is the
-default.
+default. An agent connected through [`octane mcp`](#mcp) runs the same check
+with the `octane_doctor` tool, without installing this CLI.
 
 - **The base** is the merge base of `HEAD` with the remote default branch
   (`origin/HEAD`), or `HEAD` when there is none. Without a remote default
@@ -532,7 +533,8 @@ octane explain OCTANE_STRONG_RENDER_REF_READ
 <h2 id="mcp">octane mcp</h2>
 
 Registers the Octane MCP server with your coding agent, so it can reach the
-Octane skills, the bindings catalog, and the React-to-Octane bridging tools.
+Octane skills, the bindings catalog, the React-to-Octane bridging tools, and
+`octane doctor`.
 
 ```bash
 octane mcp add            # pick from the agents it finds

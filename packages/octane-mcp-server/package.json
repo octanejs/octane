@@ -38,6 +38,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.21.0",
+    "@octanejs/cli": "workspace:*",
     "zod": "^4.4.3"
   },
   "peerDependencies": {

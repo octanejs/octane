@@ -519,8 +519,9 @@ export function scheduleNativeRead(target: Block, checkReads?: boolean): void {
 		SIGNAL_SCOPE_DERIVED_USED &&
 		checkReads &&
 		!inFlush &&
-		!target.pending &&
-		target.renderStatus === RENDER_VALID;
+		// Only another derived check can share the bailout. A pending valid
+		// block may already have a state update that needs the body.
+		target.renderStatus === (target.pending ? RENDER_CHECK_READS : RENDER_VALID);
 	invalidateRender(target, target);
 	// Native reads belong to a versioned publication frame. Invalidating an
 	// already-held primary retries that frame coherently; it does not supersede
@@ -2404,7 +2405,7 @@ export function scheduleRender(
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
 	if (block.pending) {
-		// A coalesced hook, store or second reader update still needs the body.
+		// A coalesced hook or store update still needs the body.
 		if (SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS)
 			block.renderStatus = RENDER_INVALID;
 		if (TRANSITION_ROOT_DRIVER && !background && TRANSITION_QUEUE.length !== 0)
@@ -2914,6 +2915,8 @@ function drainQueue(): { err: any } | null {
 			return pendingError;
 		}
 	}
+	if (TRANSITION_ROOT_DRIVER && STORE_USED && ARMED_TRANSITION_FALLS.length !== 0)
+		TRANSITION_ROOT_DRIVER.deferOverlappingStores();
 	if (QUEUE.length > 1) sortRenderWave(QUEUE, drainId);
 	// Iterate by index. A render may enqueue MORE work (e.g. a setState during
 	// render) — it appends to QUEUE, and `i < QUEUE.length` is re-evaluated every

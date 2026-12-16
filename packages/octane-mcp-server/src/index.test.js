@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -221,6 +222,26 @@ describe('@octanejs/mcp-server helpers', () => {
 		expect(applicationPlan.requiredSkills).not.toContain('react-library-port');
 	});
 
+	it('hands application and library work in a project off through doctor', () => {
+		for (const scope of ['application', 'library']) {
+			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
+			expect(gate).toContain("octane_doctor with scope 'changed'");
+			// The skill's stop condition: Strong findings are advisories, and the
+			// change must not lower the score, which doctor leaves null when it
+			// had nothing to compare.
+			expect(gate).toContain('advisories included');
+			expect(gate).toContain('scope.difference is not negative');
+			expect(gate).toContain('a null difference means there was nothing to compare');
+			// Inside the monorepo, the repository's validation commands own the handoff.
+			expect(engineeringPlanFor({ scope }, true).gates.handoff.join('\n')).not.toContain(
+				'octane_doctor',
+			);
+		}
+		expect(engineeringPlanFor({ scope: 'framework-core' }).gates.handoff.join('\n')).not.toContain(
+			'octane_doctor',
+		);
+	});
+
 	it('blocks framework-core plans when maintainer tools are unavailable', () => {
 		const plan = engineeringPlanFor({ scope: 'framework-core', changeKind: 'bug' });
 
@@ -369,7 +390,9 @@ describe('@octanejs/mcp-server helpers', () => {
 				arguments: { name: 'octane-doctor' },
 			});
 			const body = result.content[0].text;
-			expect(body).toContain('octane doctor --scope changed');
+			// The tool first, then a command that runs where no `octane` bin is installed.
+			expect(body).toContain('`octane_doctor` tool');
+			expect(body).toContain('npx @octanejs/cli doctor --scope changed --json');
 			// Rules ship with the installed octane, so a skill that named them would go stale.
 			expect(body).not.toMatch(/OCTANE_[A-Z]/);
 		} finally {
@@ -593,6 +616,59 @@ describe('octane_strong_explain', () => {
 			});
 			expect(recipe.isError).toBe(true);
 			expect(recipe.content[0].text).toContain('`lazy-ref`');
+		} finally {
+			await close();
+		}
+	});
+});
+
+describe('octane_doctor', () => {
+	/** A project with no octane installed, which doctor fails on its setup. */
+	async function bareProject() {
+		const root = await realpath(await mkdtemp(join(tmpdir(), 'octane-mcp-doctor-')));
+		await writeFile(join(root, 'package.json'), '{ "name": "app", "private": true }\n');
+		return root;
+	}
+
+	it("returns doctor's report for the server's project, also when a finding fails the run", async () => {
+		const root = await bareProject();
+		const { client, close } = await connectUserServer(root);
+		try {
+			const result = await client.callTool({ name: 'octane_doctor', arguments: { scope: 'full' } });
+			expect(result.isError).toBeFalsy();
+			const report = JSON.parse(result.content[0].text);
+			expect(report.project.root).toBe(root);
+			expect(report.ok).toBe(false);
+			expect(report.findings.length).toBeGreaterThan(0);
+			expect(report.score.value).toBeLessThan(100);
+			expect(report.scope.mode).toBe('full');
+		} finally {
+			await close();
+		}
+	});
+
+	it('checks the changed scope against a given base, and reports a base git cannot use as an error', async () => {
+		const root = await bareProject();
+		const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+		git('init', '-q');
+		git('add', '-A');
+		git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+		const { client, close } = await connectUserServer();
+		try {
+			const changed = await client.callTool({
+				name: 'octane_doctor',
+				arguments: { projectRoot: root, base: 'HEAD' },
+			});
+			const report = JSON.parse(changed.content[0].text);
+			expect(report.project.root).toBe(root);
+			expect(report.scope).toMatchObject({ mode: 'changed', baseKind: 'merge-base' });
+
+			const missing = await client.callTool({
+				name: 'octane_doctor',
+				arguments: { projectRoot: root, base: 'no-such-branch' },
+			});
+			expect(missing.isError).toBe(true);
+			expect(missing.content[0].text).toContain('no merge base of HEAD and `no-such-branch`');
 		} finally {
 			await close();
 		}
