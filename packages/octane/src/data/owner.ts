@@ -631,7 +631,7 @@ export function createDataOwner(options: {
 		if (op === 'forget') {
 			erasure = erasing.get(key) ?? { count: 0, mark: 0, held: undefined };
 			erasure.count++;
-			erasure.mark = erased = lastStart = Math.max(lastStart, hostDateNow()) + 1;
+			erasure.mark = erased = lastStart = Math.max(lastStart, hostDateNow()) + 2 ** -10;
 			erasing.set(key, erasure);
 		}
 		const settled = (done: boolean) => {
