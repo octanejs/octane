@@ -442,23 +442,30 @@ export function Impure() @{ <i>{('t' + suffix) as string}</i> }
 `,
 	'Slot.tsrx': `export function Slot(props) @{ <span>{props.content}</span> }
 export function Label(props) @{ <em onClick={props.onPick}>{props.item.text as string}</em> }
+export function Badge(props) @{ <u>{props.config.icon}</u> }
 `,
 	'App.tsrx': `import { Impure, setSuffix } from './Leaf.tsrx';
-import { Label, Slot } from './Slot.tsrx';
-export function App({ name, item }) @{
-	<div><Slot content={Impure} /><Label item={item} onPick={setSuffix} /><b>{name as string}</b></div>
+import { Badge, Label, Slot } from './Slot.tsrx';
+export function App({ name, item, config }) @{
+	<div>
+		<Slot content={Impure} />
+		<Label item={item} onPick={setSuffix} />
+		<Badge config={config} />
+		<b>{name as string}</b>
+	</div>
 }
 `,
 	'entry.ts': `import { createRoot, flushSync } from 'octane';
 import { App } from './App.tsrx';
-import { setSuffix } from './Leaf.tsrx';
+import { Impure, setSuffix } from './Leaf.tsrx';
 export function run(host) {
 	const root = createRoot(host);
 	const item = { text: 'a' };
-	root.render(App, { name: 'Ada', item });
+	const config = { icon: Impure };
+	root.render(App, { name: 'Ada', item, config });
 	setSuffix('b');
 	item.text = 'b';
-	flushSync(() => root.render(App, { name: 'Grace', item }));
+	flushSync(() => root.render(App, { name: 'Grace', item, config }));
 	const text = host.textContent;
 	root.unmount();
 	return text;
@@ -467,8 +474,8 @@ export function run(host) {
 };
 
 describe('production Vite compiler memo facts across imports', { timeout: 30_000 }, () => {
-	it('witnesses an imported component handed to a prop an imported callee renders', async () => {
+	it('witnesses an imported component handed to a prop, or a member of one, an imported callee renders', async () => {
 		const { chunks } = await buildFixture(fixture(MEMO_FACT_FILES), ['entry.ts']);
-		expect(run(chunks[0])).toBe('tbaGrace');
+		expect(run(chunks[0])).toBe('tbatbGrace');
 	});
 });
