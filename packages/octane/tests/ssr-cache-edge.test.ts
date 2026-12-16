@@ -22,6 +22,14 @@ function renderer(context = createContext({ ...globals })) {
 	return context['Octane'] as typeof import('octane/server');
 }
 
+it('protects hooks when the cache and renderer come from different bundles', () => {
+	const context = createContext({ ...globals });
+	const { cache } = renderer(context);
+	const { renderToStaticMarkup, useState } = renderer(context);
+	const read = cache(() => useState('invalid')[0]);
+	expect(() => renderToStaticMarkup(read)).toThrow(/Minified Octane error #377/);
+});
+
 it('does not share reads after await across requests without async storage', async () => {
 	const { cache, renderToReadableStream, use, createElement: h } = renderer();
 	const user = new AsyncLocalStorage<string>();

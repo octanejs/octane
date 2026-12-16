@@ -2,16 +2,23 @@
 // Behavioral ports from https://github.com/react/react/pull/38730
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cache as clientCache } from 'octane';
+import { createStore } from 'octane/signals/server';
 import { expect, it } from 'vitest';
 import {
 	cache,
 	cacheSignal,
+	createContext,
 	createElement as h,
 	renderToReadableStream,
 	renderToStaticMarkup,
 	renderToString,
 	Suspense,
 	use,
+	useContext,
+	useId,
+	useLinkedState,
+	useMemo,
+	useState,
 } from 'octane/server';
 import { prerender } from 'octane/static';
 import { collectPipeableStream, deferred } from './_server-stream.js';
@@ -47,6 +54,55 @@ it('scopes cached values to one static render', () => {
 	const Page = () => h('div', null, `${read()}${read()}`);
 	expect(renderToStaticMarkup(Page).html).toBe('<div>00</div>');
 	expect(renderToStaticMarkup(Page).html).toBe('<div>11</div>');
+});
+
+// Server counterparts of the cached hook checks in react/react#38698.
+for (const [name, wrap] of [
+	['octane', clientCache],
+	['octane/server', cache],
+] as const) {
+	it(`rejects hooks in a cached function during SSR (${name})`, () => {
+		const theme = createContext('light');
+		const store = createStore('ready');
+		const hooks = [
+			() => use(theme),
+			() => useContext(theme),
+			() => use(store),
+			() => useState(1)[0],
+			() => useLinkedState(1, (value) => value)[0],
+			() => useMemo(() => 1),
+			() => useId(),
+		];
+		for (const hook of hooks) {
+			const read = wrap(hook);
+			expect(() => renderToStaticMarkup(() => h('b', null, String(read())))).toThrow(
+				/cannot be called inside a function wrapped by `cache\(\)`/,
+			);
+		}
+	});
+
+	it(`keeps provider values distinct when read before a cached call (${name})`, () => {
+		const theme = createContext('light');
+		const format = wrap((value: string) => value.toUpperCase());
+		const Label = () => h('b', null, format(use(theme)));
+		const App = () =>
+			h('main', null, h(theme, { value: 'a' }, h(Label)), h(theme, { value: 'b' }, h(Label)));
+		expect(renderToStaticMarkup(App).html).toBe('<main><b>A</b><b>B</b></main>');
+	});
+}
+
+it('restores hooks across a nested render, a cached return and a caught failure', () => {
+	const nested = cache(() => renderToStaticMarkup(() => h('i', null, useState('inner')[0])).html);
+	const fail = clientCache(() => {
+		nested();
+		return useState('invalid')[0];
+	});
+	const Page = () => {
+		expect(fail).toThrow(/cannot be called inside a function wrapped by `cache\(\)`/);
+		const value = nested();
+		return h('b', null, useState('outer')[0] + ':' + value);
+	};
+	expect(renderToStaticMarkup(Page).html).toBe('<b>outer:&lt;i&gt;inner&lt;/i&gt;</b>');
 });
 
 it('reuses the same argument tuple across wrappers during prerender', async () => {
