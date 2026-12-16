@@ -3336,8 +3336,16 @@ function reconnect(node: PlainComputed): void {
 		if (SIGNAL_MAP_USED) {
 			const live = currentCell(link.dep);
 			if (live !== link.dep) {
+				// Only empty cells are released. Another reader can retain a different
+				// empty cell between the read and subscribe, without a write. Rebase
+				// that unchanged read instead of leaving a dirty node with no notice.
+				const next = live as PlainCell;
+				if ((link.dep as PlainCell).revision === link.version && next.last === undefined) {
+					link.version = next.revision;
+				} else {
+					link.sub.flags |= REACTIVE_DIRTY;
+				}
 				link.dep = live;
-				link.sub.flags |= REACTIVE_DIRTY;
 			}
 		}
 		const dep = link.dep as ScopedNode;

@@ -95,6 +95,78 @@ it.each([null, 'named'])('refreshes a cached %s derived read after a key is recr
 	expect(heard).toEqual([true, false]);
 });
 
+it.each([false, true])('notifies both pre-read views of an unset key (reverse: %s)', (reverse) => {
+	const scope = createScope({ scopeKey: 'two-views' });
+	onTestFinished(() => scope.dispose());
+	const choices = createSignalMap<string, boolean>(scope);
+	const defaultOpen$ = scope.signal$(null, false);
+	const view$ = () => scope.derived$(null, () => choices.get('row').get() ?? defaultOpen$.get());
+	const views = [view$(), view$()];
+	expect(views.map((view$) => view$.get())).toEqual([false, false]);
+	if (reverse) views.reverse();
+	const heard = views.map((view$) => {
+		const changes: boolean[] = [];
+		onTestFinished(view$.subscribe(() => changes.push(view$.get())));
+		return changes;
+	});
+
+	// Reading a view again here could repair a missed notification.
+	defaultOpen$.set(true);
+	const edit = scope.transaction(() => choices.get('row').set(false));
+	edit.undo();
+	expect(heard).toEqual([
+		[true, false, true],
+		[true, false, true],
+	]);
+});
+
+it('keeps an effect live when another reader retains a previously cleared handle', () => {
+	const scope = createScope({ scopeKey: 'effect' });
+	onTestFinished(() => scope.dispose());
+	const choices = createSignalMap<string, boolean>(scope);
+	const retained = choices.get('row');
+	retained.set(true);
+	retained.set(undefined);
+	const defaultOpen$ = scope.signal$(null, false);
+	const open$ = scope.derived$(null, () => choices.get('row').get() ?? defaultOpen$.get());
+	expect(open$.get()).toBe(false);
+	// Both handles are empty but the retained one has a different revision.
+	onTestFinished(retained.subscribe(() => {}));
+	const visible: boolean[] = [];
+	onTestFinished(
+		scope.effect(() => {
+			visible.push(open$.get());
+		}),
+	);
+	defaultOpen$.set(true);
+	expect(visible).toEqual([false, true]);
+});
+
+it.each([
+	[false, undefined],
+	[undefined, false],
+] as const)(
+	'revalidates a speculative read when %s is replaced by %s at the same revision',
+	(before, after) => {
+		const scope = createScope({ scopeKey: 'same-revision' });
+		onTestFinished(() => scope.dispose());
+		const choices = createSignalMap<string, boolean>(scope);
+		const old = choices.get('row');
+		old.set(true);
+		old.set(before);
+		const open$ = scope.derived$(null, () => old.get() ?? true);
+		expect(open$[SIGNAL_BINDING_READ]()).toBe(before ?? true);
+
+		if (before !== undefined) old.set(undefined);
+		const live = choices.get('row');
+		onTestFinished(live.subscribe(() => {}));
+		live.set(true);
+		live.set(after);
+		onTestFinished(open$[SIGNAL_BINDING_SUBSCRIBE](() => {}, undefined, true));
+		expect(open$[SIGNAL_BINDING_READ]()).toBe(after ?? true);
+	},
+);
+
 it('keeps a reader first linked by an updater on the key being written', () => {
 	const scope = createScope({ scopeKey: 'update' });
 	onTestFinished(() => scope.dispose());
