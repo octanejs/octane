@@ -10026,7 +10026,8 @@ describe('components handed to a cached call as values', () => {
 	const LEAF = `let suffix = 'a';
 		 export function setSuffix(next) { suffix = next; }
 		 export function Impure() @{ <i id="value-probe">{('t' + suffix) as string}</i> }
-		 export const ICONS = { icon: Impure };`;
+		 export const ICONS = { icon: Impure };
+		 export const DEEP = { a: { b: { c: { icon: Impure } } } };`;
 	const SLOT = `function Slot(props) @{ <span>{props.content}</span> }`;
 	const load = (
 		source: string,
@@ -10260,6 +10261,42 @@ describe('components handed to a cached call as values', () => {
 			 export function App({ name, config }) @{
 				<div><Slot content={@{ <p>{config.icon}</p> }} /><b>{name as string}</b></div>
 			 }`),
+		],
+		[
+			'a component a callee in a list row renders from a member of a local',
+			imported(`function Card(props) @{ <span>{props.config.icon}</span> }
+			 export function App({ name, rows, config }) @{
+				const settings = config;
+				<div>
+					<ul>@for (const row of rows; key row) { <li>{row as string}<Card config={settings} /></li> }</ul>
+					<b>{name as string}</b>
+				</div>
+			 }`),
+		],
+		[
+			'a component a callee in a render value renders from a member of a local',
+			imported(`${SLOT}
+			 function Card(props) @{ <em>{props.config.icon}</em> }
+			 export function App({ name, config }) @{
+				const settings = config;
+				<div><Slot content={@{ <Card config={settings} /> }} /><b>{name as string}</b></div>
+			 }`),
+		],
+		[
+			'a component a callee renders from the default of a prop',
+			imported(`function Card({ icon: Icon = Impure }) @{ <span><Icon /></span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a component a callee renders from a member of the default of a prop',
+			imported(`function Card({ config: { icon: Icon } = { icon: Impure } }) @{ <span><Icon /></span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
+		],
+		[
+			'a component a callee renders from four members below an import',
+			imported(`import { DEEP } from './leaf';
+			 function Card() @{ const icons = DEEP; <span>{icons.a.b.c.icon}</span> }
+			 export function App({ name }) @{ <div><Card /><b>{name as string}</b></div> }`),
 		],
 	])('re-renders %s after its module state changes', (_label, loadApp) => {
 		const { App, setSuffix, Impure } = loadApp();

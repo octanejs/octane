@@ -6199,7 +6199,7 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 			}
 			if (name === propsName) addPath(out, path);
 			else if (ctx.importedNames.has(name) && !locals.has(name)) {
-				out.imports.add(autoMemoJoinPath(name, path));
+				out.imports.add(path === '' ? name : `${name}.${path}`);
 				return;
 			} else if (ctx.componentInfo.has(name) && !locals.has(name)) {
 				if (path === '') out.components?.add(name);
@@ -6251,8 +6251,7 @@ function autoMemoValueFlow(root, locals, ctx, param, outer = null) {
 						reads(value, out, new Set(), path);
 						return out;
 					};
-					const out = read('');
-					if (out.props.size > 0 || out.imports.size > 0) flow.forwards.push({ callee, key, read });
+					flow.forwards.push({ callee, key, read });
 				}
 			}
 		} else if (node.type === 'Element' || node.type === 'JSXElement') {
@@ -40791,7 +40790,7 @@ function makeCompCall(
 					if (name !== null && ctx.currentComponentLocals.has(name))
 						witness(autoMemoPathRead(ctx, value, path));
 					else if (value === root && ctx.importedNames.has(name))
-						witnessName(autoMemoJoinPath(name, path));
+						witnessName(path === '' ? name : `${name}.${path}`);
 					else if (!(
 						value === root &&
 						path === '' &&
@@ -42218,13 +42217,18 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 			autoMemoValueFlow(regionAst, rowScope, ctx, param, outerScope),
 			ctx,
 		);
+		// Each witness is built only if the region is: a guarded read imports its
+		// runtime helper. An import entry never starts with the `{` of a structural key.
 		const listValueWitnesses = new Map();
-		const witnessListValue = (value) => listValueWitnesses.set(astStructuralKey(value), value);
-		for (const entry of listValues.imports) witnessListValue(autoMemoImportRead(ctx, entry));
+		const witnessListImport = (entry) =>
+			listValueWitnesses.set(entry, () => autoMemoImportRead(ctx, entry));
+		for (const entry of listValues.imports) witnessListImport(entry);
 		// A member of the props reads as itself; a deeper one, as a witness reads it.
 		const propsName = param?.type === 'Identifier' ? param.name : null;
 		for (const value of listValues.values)
-			witnessListValue(autoMemoGuardedRead(ctx, value, propsName));
+			listValueWitnesses.set(astStructuralKey(value), () =>
+				autoMemoGuardedRead(ctx, value, propsName),
+			);
 		let listMayReadContext =
 			witnesses.size > 0 ||
 			autoMemoContextReads(regionAst, ctx) ||
@@ -42256,8 +42260,7 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 					for (const witness of child.autoMemoImportedComponents || []) {
 						witnesses.add(witness);
 					}
-					for (const entry of child.autoMemoValueImports)
-						witnessListValue(autoMemoImportRead(ctx, entry));
+					for (const entry of child.autoMemoValueImports) witnessListImport(entry);
 					if (child.autoMemoMayReadContext) listMayReadContext = true;
 					continue;
 				}
@@ -42276,7 +42279,10 @@ function makeForCall(node, ctx, inlinedSubs, parentNs = 'html', cssHash = null) 
 		}
 		if (listSafe) {
 			autoMemoDeps = [...listDeps].sort();
-			autoMemoWitnesses = [...[...witnesses].sort(), ...listValueWitnesses.values()];
+			autoMemoWitnesses = [
+				...[...witnesses].sort(),
+				...[...listValueWitnesses.values()].map((read) => read()),
+			];
 			autoMemoContextAware = listMayReadContext;
 		}
 
