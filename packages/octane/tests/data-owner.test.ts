@@ -2719,13 +2719,21 @@ describe('octane/data in a SharedWorker', () => {
 		opening = slow.promise;
 		const [tab, peer] = [open('ada'), open('ada')];
 		await observed(tab.read(unsaved));
-		let signedOut = false;
-		const retiring = tab.retire().then(() => (signedOut = true));
-		await vi.waitFor(() => expect(peer.retired).toBe(true));
-		await new Promise((resolve) => setTimeout(resolve, 10));
-		expect(signedOut).toBe(false);
-		slow.resolve();
-		await retiring;
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			let signedOut = false;
+			const retiring = tab.retire().then(() => (signedOut = true));
+			await vi.waitFor(() => expect(peer.retired).toBe(true));
+			// The tab asks again while the erase is under way.
+			await vi.advanceTimersByTimeAsync(5_000);
+			// MessageChannel delivery is independent of the fake host timers.
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+			expect(signedOut).toBe(false);
+			slow.resolve();
+			await retiring;
+		} finally {
+			vi.useRealTimers();
+		}
 		expect(await saved()).toBeUndefined();
 	});
 
