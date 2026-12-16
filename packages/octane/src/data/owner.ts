@@ -1233,7 +1233,12 @@ export function createReplica(
 			);
 			const receipt = request.kind === 'read' && request.name === receiptName;
 			const saves = request.kind === 'read' && saved.has(request.name);
-			send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			try {
+				send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			} catch (error) {
+				// Unless an answer or a refusal during the send took it, nothing asks it again.
+				if (replies.delete(id)) throw error;
+			}
 		});
 
 	const transport: Transport = (request, signal, preview) => {
@@ -1407,29 +1412,36 @@ export function createReplica(
 	const disposeHere = store.dispose;
 	let asking: unknown;
 	const signOut = () => {
-		send({ t: 'retire' });
+		if (!port) return;
+		// Ask again first: the owner can confirm before the send returns, or the send can throw.
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
+		send({ t: 'retire' });
 	};
+	// A port that throws stops neither the sign-out nor this tab's end; the error still surfaces.
 	store.retire = () => {
-		if (!store.retired) flush();
-		if (port && !store.retired) signOut();
+		if (store.retired) return retireHere();
+		try {
+			flush();
+		} finally {
+			try {
+				signOut();
+			} finally {
+				void retireHere();
+				// A retired store takes no reply, so nothing waits on an owner that may be gone.
+				release();
+			}
+		}
 		return retireHere();
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
-		flush();
-		disposed = true;
-		send({ t: 'disconnect' });
-		clearHostTimeout(asking);
-		clearHostTimeout(beat);
-		port?.close?.();
-		port = null;
-		decide(false);
-		for (const pending of replies.values()) pending.reject(new DataRetiredError());
-		replies.clear();
-		for (const call of asked.values()) call.resolve(skipped(call.op));
-		asked.clear();
-		for (const feed of feeds.values()) feed.end();
+		try {
+			flush();
+			send({ t: 'disconnect' });
+			port?.close?.();
+		} finally {
+			retired();
+		}
 		return disposeHere();
 	};
 
@@ -1468,7 +1480,7 @@ export function createReplica(
 		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
-	/** The account was signed out, or another signed in: nothing more is shown. */
+	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
 	function retired() {
 		disposed = true;
 		marked.clear();
@@ -1477,6 +1489,11 @@ export function createReplica(
 		port = null;
 		decide(false);
 		void disposeHere();
+		release();
+	}
+
+	/** End every request, persistence call and feed still waiting on the owner. */
+	function release() {
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));

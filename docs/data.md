@@ -549,8 +549,16 @@ dependency that shows every edit at once is not built in.
   `DataRetiredError`, feeds end, and nothing in flight reaches a replica.
 - `dispose()` on a replica detaches only that window, stops its heartbeat and preserves its peers and owner persistence.
 - `retire()` on a legacy-fenced replica signs its account out in every tab and repeats the
-  request every 5 seconds until the owner confirms. A sign-out records only if
+  request every 5 seconds until the owner confirms, or the tab carries on as a
+  local store. A sign-out records only if
   its generation is still current, so it never undoes a newer sign-in.
+- The tab that calls `retire()` ends at once, without waiting for the owner:
+  its writes still waiting reject with `DataRetiredError`, and none still
+  queued in the tab is sent.
+- A replica's `retire()` and `dispose()` end the tab even if its port throws
+  while sending its last saves, the sign-out or the disconnect, or while
+  closing; the call then rethrows the port's error. A sign-out the port
+  failed to send is asked again 5 seconds later.
 - For trusted host account lifecycle, opt into `createDataOwner({ fence: 'explicit' })` or `serveDataOwner({ fence: 'explicit' })`. Explicit mode uses a separate account database/channel and a separate persistence partition for each durable account generation, so migration starts with a cold cache and late prior-generation commits cannot appear in a new grant. Only trusted code holding the owner object calls `activate(account)` or `activate(null)`; activation rotates the durable generation, clears the prior generation, and publishes the grant only after that cleanup succeeds. A separate old owner can still finish a previously started commit into its isolated old partition before receiving revocation; the new grant cannot restore it. For physical deletion to be complete when activation resolves, the trusted host must stop and await all old owners before activating the replacement. Replica hello/reopen only joins the active grant. Replica `retire()` and raw persistence-clear messages cannot revoke or erase peers in this mode. Never expose `activate` over an untrusted replica port; explicit mode does not itself authenticate the host, and the host must serialize its account transitions and revoke old windows. The trusted host must authenticate port/account admission and keep one live owner per grant; a fresh owner may adopt the durable grant only when replacing a stopped worker.
 - A replica's reads show pending while its page is frozen. On `resume` it asks
   the owner, and shows them again only once the account is confirmed.
@@ -563,7 +571,8 @@ dependency that shows every edit at once is not built in.
   pings, a tab fences its reads, reopens the worker and asks the new owner
   for each unanswered read. The tab rejects unanswered writes sent to the
   old owner as uncertain and never resends them. Writes still queued in the
-  tab can go to the new owner.
+  tab can go to the new owner. A write whose send to the owner throws is
+  uncertain too, and is never sent again.
 - After three silent intervals, the owner drops the tab's feed subscriptions
   and stops sending it replies. Pending reads and writes keep going. An
   unfinished read can stay open at the owner indefinitely. If the tab resumes
