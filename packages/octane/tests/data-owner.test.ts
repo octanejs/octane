@@ -5,6 +5,7 @@
  */
 import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
+import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -23,6 +24,7 @@ import {
 	write,
 	type DataOwner,
 	type DataReply,
+	type DataRequest,
 	type DataStore,
 	type FeedFrame,
 	type Listener,
@@ -98,6 +100,712 @@ const done = (list: () => TodoItem[]) => list()[0]!.done;
 const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('setDone')).length;
 
 describe('octane/data owner and replicas', () => {
+	function signOutCache() {
+		const storage = memoryStorage();
+		return {
+			persist: { storage, partition: 'ada', key: 'a session secret of at least sixteen bytes' },
+			clear: vi.spyOn(storage, 'clear'),
+		};
+	}
+
+	describe('a replica waiting for its owner', () => {
+		function pending(
+			declared: Parameters<typeof createReplica>[1]['contracts'] = contracts,
+			persist?: PersistOptions,
+		) {
+			const verification = Promise.withResolvers<OwnerPort | null>();
+			const messages: { t: string; id: number; request: DataRequest; fresh: boolean }[] = [];
+			let receive!: (event: { data: unknown }) => void;
+			const port: OwnerPort = {
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage: (message) =>
+					messages.push(structuredClone(message) as (typeof messages)[number]),
+				close: vi.fn(),
+			};
+			const rows = [
+				{ id: 'a', title: 'Tides', done: false },
+				{ id: 'b', title: 'Atoll', done: false },
+			];
+			const local = vi.fn(createServer().transport);
+			const store = createReplica(verification.promise, {
+				...replicaOptions,
+				contracts: declared,
+				transport: local,
+				persist,
+				seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: rows }] }),
+			});
+			closers.push(() => void store.dispose());
+			return {
+				verification,
+				port,
+				messages,
+				store,
+				local,
+				rows,
+				send: (data: unknown) => receive({ data }),
+				async resume(handle: ReadHandle<unknown>, ready: () => void, fallback = false) {
+					document.dispatchEvent(new Event('freeze'));
+					verification.resolve(fallback ? null : port);
+					await verification.promise;
+					const stop = handle.subscribe(
+						() => {
+							if (handle.getSnapshot().status === 'ready') ready();
+						},
+						{ fetch: false },
+					);
+					closers.push(stop);
+					document.dispatchEvent(new Event('resume'));
+					return stop;
+				},
+			};
+		}
+
+		it('shows edits immediately and sends them once, with the refresh between them, after acceptance', async () => {
+			const { verification, port, messages, store, local, rows, send } = pending();
+			const list = store.read(todos);
+			const first = store.write(setDone, { id: 'a', done: true });
+			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+			const refresh = list.refresh();
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(local).not.toHaveBeenCalled();
+			verification.resolve(port);
+			await verification.promise;
+			const second = store.write(setDone, { id: 'b', done: true });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(messages.map((m) => m.t)).toEqual(['hello']);
+			expect(list.getSnapshot().value?.map((row) => row.done)).toEqual([true, true]);
+			send({ t: 'live' });
+			send({ t: 'live' });
+			const requests = messages.filter((m) => m.t === 'request');
+			expect(requests.map((m) => m.request.input)).toEqual([
+				{ id: 'a', done: true },
+				undefined,
+				{ id: 'b', done: true },
+			]);
+			expect(requests[1]!.fresh).toBe(true);
+			for (const { id, request } of requests)
+				send({
+					t: 'reply',
+					id,
+					reply: { ok: true, value: request.kind === 'read' ? rows : undefined },
+				});
+			await Promise.all([first, refresh, second]);
+			expect(store.read(todos)).toBe(list);
+			expect(local).not.toHaveBeenCalled();
+		});
+
+		it.each(['local', 'refused'])('starts work once on verified %s fallback', async (mode) => {
+			const { verification, port, store, local, send, messages } = pending();
+			const list = store.read(todos);
+			closers.push(list.subscribe(() => {}));
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			expect(local).not.toHaveBeenCalled();
+			verification.resolve(mode === 'local' ? null : port);
+			await verification.promise;
+			if (mode === 'refused') send({ t: 'refused' });
+			await edit;
+			expect(local).toHaveBeenCalledTimes(1);
+			expect(messages.some((m) => m.t === 'offer')).toBe(false);
+			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.done).toBe(true));
+		});
+
+		it.each(['rejected', 'disposed', 'disconnected', 'retired'])(
+			'discards unsent work when %s',
+			async (mode) => {
+				const { verification, port, messages, store, local, send } = pending();
+				store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'rejected') verification.reject(new Error('verification failed'));
+				else {
+					if (mode === 'disposed') await store.dispose();
+					verification.resolve(port);
+					await verification.promise;
+					if (mode === 'disposed') expect(port.close).toHaveBeenCalled();
+					if (mode === 'disconnected') await store.dispose();
+					if (mode === 'retired') send({ t: 'retired' });
+				}
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(store.retired).toBe(true);
+				await store.retire();
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
+			},
+		);
+
+		it('reports the same unconfirmed sign-out to every caller, even during cleanup', async () => {
+			const { verification, port, store, messages } = pending();
+			verification.resolve(port);
+			await verification.promise;
+			const report = vi.fn();
+			vi.stubGlobal('reportError', report);
+			closers.push(() => vi.unstubAllGlobals());
+			const failure = new Error('cleanup failed');
+			let duringCleanup: Promise<void> | undefined;
+			closers.push(
+				store.read(todos).subscribe(() => {
+					if (!store.retired) return;
+					duringCleanup = store.retire();
+					throw failure;
+				}),
+			);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			const first = store.retire();
+			const second = store.retire();
+			await expect(first).rejects.toThrow(/sign.out/);
+			expect(second).toBe(first);
+			expect(duringCleanup).toBe(first);
+			expect(store.retire()).toBe(first);
+			expect(report).toHaveBeenCalledWith(failure);
+			expect(port.close).toHaveBeenCalled();
+			expect(messages.at(-1)?.t).toBe('disconnect');
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(messages.map((m) => m.t)).not.toContain('request');
+		});
+
+		it.each(['dispose', 'owner'])(
+			'closes a waiting port when a cleanup subscriber throws (%s)',
+			async (mode) => {
+				const { verification, port, store, messages, send } = pending();
+				verification.resolve(port);
+				await verification.promise;
+				const failure = new Error('cleanup failed');
+				let retiredAtClose;
+				vi.mocked(port.close!).mockImplementation(() => {
+					retiredAtClose = store.retired;
+				});
+				closers.push(
+					store.read(todos).subscribe(() => {
+						if (store.retired) throw failure;
+					}),
+				);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'dispose') {
+					expect(() => store.dispose()).toThrow(failure);
+					expect(messages.at(-1)?.t).toBe('disconnect');
+				} else expect(() => send({ t: 'retired' })).toThrow(failure);
+				expect(retiredAtClose).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+			},
+		);
+
+		it.each(['dispose', 'retire', 'owner', 'late'])(
+			'ends a waiting replica even if port cleanup fails (%s)',
+			async (mode) => {
+				const { verification, port, store, local, send } = pending();
+				const fail = () => {
+					throw new Error('broken port');
+				};
+				vi.mocked(port.close!).mockImplementation(fail);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'late') await store.dispose();
+				verification.resolve(port);
+				await verification.promise;
+				vi.spyOn(port, 'postMessage').mockImplementation(fail);
+				if (mode === 'dispose') await store.dispose();
+				if (mode === 'retire') await expect(store.retire()).rejects.toThrow(/sign.out/);
+				if (mode === 'owner') send({ t: 'retired' });
+				expect(port.close).toHaveBeenCalled();
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(() => store.write(setDone, { id: 'a', done: false })).toThrow(DataRetiredError);
+				expect(local).not.toHaveBeenCalled();
+			},
+		);
+
+		it('keeps live subscriptions in order and skips canceled reads and feeds', async () => {
+			const { verification, port, messages, store, send } = pending();
+			const list = store.read(todos);
+			const old = list.refresh();
+			const feed = listen(store, todoChanges);
+			const stop = feed.subscribe(() => {});
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			stop();
+			const current = list.refresh();
+			await old;
+			closers.push(feed.subscribe(() => {}));
+			const edit = store.write(setDone, { id: 'a', done: true });
+			verification.resolve(port);
+			await verification.promise;
+			// A synchronous reply must not let the rest of the queue overtake this message.
+			const post = port.postMessage.bind(port);
+			vi.spyOn(port, 'postMessage').mockImplementationOnce((message) => {
+				send({ t: 'live' });
+				post(message);
+			});
+			send({ t: 'live' });
+			expect(messages.map((m) => m.t)).toEqual(['hello', 'offer', 'request', 'listen', 'request']);
+			send({ t: 'reply', id: messages[2]!.id, reply: { ok: true, value: [] } });
+			send({ t: 'reply', id: messages[4]!.id, reply: { ok: true, value: undefined } });
+			await Promise.all([current, edit]);
+		});
+
+		it('validates the original input and queues a structured clone for the transport', async () => {
+			const { verification, store, local } = pending();
+			class Edit {
+				id = 'a';
+				done = true;
+				when = new Date();
+			}
+			const input = new Edit();
+			const change = write({
+				name: setDone.name,
+				input: schema<Edit>((value) => value === input),
+				patches: Todo,
+			});
+			const edit = store.write(change, input);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			verification.resolve(null);
+			await edit;
+			const copy = local.mock.calls[0]![0].input as typeof input;
+			expect(copy).toEqual(input);
+			expect(copy).not.toBeInstanceOf(Edit);
+			expect(copy.when).not.toBe(input.when);
+		});
+
+		it.each(['owner', 'local'])(
+			'waits for resume if the %s becomes available during a freeze',
+			async (mode) => {
+				const { verification, store, port, local, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true });
+				document.dispatchEvent(new Event('freeze'));
+				verification.resolve(mode === 'owner' ? port : null);
+				await verification.promise;
+				if (mode === 'owner') send({ t: 'live' });
+				expect(list.getSnapshot().status).toBe('pending');
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.some((m) => m.t === 'request')).toBe(false);
+				document.dispatchEvent(new Event('resume'));
+				if (mode === 'owner') {
+					expect(messages.some((m) => m.t === 'request')).toBe(false);
+					send({ t: 'live' });
+					const request = messages.find((m) => m.t === 'request')!;
+					send({ t: 'reply', id: request.id, reply: { ok: true, value: undefined } });
+				}
+				await edit;
+				expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+			},
+		);
+
+		it.each(['publish', 'seed', 'failed save'])(
+			'saves confirmed values when a resume subscriber disposes the replica (%s)',
+			async (source) => {
+				const marker = read({
+					name: 'marker',
+					output: schema<number>(Number.isInteger),
+					persist: false,
+				});
+				const { resume, store, port, messages, rows, send } = pending(
+					[...contracts, marker],
+					signOutCache().persist,
+				);
+				await store.publish(marker, undefined, 1);
+				const watched = store.read(marker);
+				if (source === 'publish') {
+					rows[0]!.title = 'Latest';
+					await store.publish(todos, undefined, rows);
+				}
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				await resume(watched, () => {
+					store.read(todos);
+					void store.dispose();
+				});
+				if (source === 'failed save') {
+					const failure = new Error('save failed');
+					vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+						throw failure;
+					});
+					expect(() => send({ t: 'live' })).toThrow(failure);
+				} else {
+					const post = port.postMessage.bind(port);
+					vi.spyOn(port, 'postMessage').mockImplementationOnce((message) => {
+						post(message);
+						send({ t: 'live' });
+					});
+					send({ t: 'live' });
+					expect(messages.filter((m) => m.t === 'persist')).toMatchObject([
+						{ op: 'save', args: [expect.any(String), { stored: { value: rows } }] },
+					]);
+				}
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(messages.at(-1)?.t).toBe('disconnect');
+				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
+			},
+		);
+
+		it.each(['live', 'refused'])(
+			'starts queued and later work when a resume subscriber throws (%s)',
+			async (response) => {
+				const { resume, store, port, local, messages, send } = pending();
+				const list = store.read(todos);
+				const first = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const failure = new Error('subscriber failed');
+				const stop = await resume(list, () => {
+					throw failure;
+				});
+				if (response === 'live')
+					vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+						throw new Error('offer failed');
+					});
+				expect(() => send({ t: response })).toThrow(failure);
+				stop();
+				const second = list.refresh().catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (response === 'refused') expect(local).toHaveBeenCalledTimes(2);
+				else {
+					const requests = messages.filter((m) => m.t === 'request');
+					expect(requests).toHaveLength(2);
+					for (const { id, request } of requests)
+						send({
+							t: 'reply',
+							id,
+							reply: { ok: true, value: request.kind === 'read' ? [] : undefined },
+						});
+				}
+				expect(await Promise.all([first, second])).toEqual([undefined, undefined]);
+			},
+		);
+
+		it.each(['owner', 'local', 'subscriber error', 'save error'])(
+			'discards unsent work on sign-out from a resume notification (%s)',
+			async (mode) => {
+				const { persist, clear } = signOutCache();
+				const { resume, store, port, local, send, messages } = pending(contracts, persist);
+				const list = store.read(todos);
+				const erase = store.forget({ ...todos, name: 'other' }, undefined).catch((error) => error);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const failure = new Error(mode);
+				let signedOut: Promise<void> | undefined;
+				await resume(
+					list,
+					() => {
+						signedOut = store.retire();
+						if (mode === 'subscriber error') throw failure;
+					},
+					mode === 'local',
+				);
+				if (mode !== 'local') {
+					if (mode === 'save error')
+						vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+							throw failure;
+						});
+					if (mode === 'owner') send({ t: 'live' });
+					else expect(() => send({ t: 'live' })).toThrow(failure);
+					expect(messages.map((m) => m.t)).toContain('retire');
+					await new Promise<void>((resolve) => postHostTask(resolve));
+					send({ t: 'retired' });
+				}
+				expect(store.retired).toBe(true);
+				await expect(signedOut ?? store.retire()).resolves.toBeUndefined();
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(await erase).toBeInstanceOf(DataRetiredError);
+				if (mode === 'local') expect(clear).toHaveBeenCalled();
+				else expect(messages).not.toContainEqual(expect.objectContaining({ op: 'forget' }));
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
+			},
+		);
+
+		it.each(['retry', 'lost owner'])(
+			'keeps a failed sign-out visible after local shutdown (%s)',
+			async (mode) => {
+				const { resume, store, port, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				await resume(list, () => void store.retire());
+				const failure = new Error('sign-out failed');
+				const fail = () => {
+					throw failure;
+				};
+				vi.spyOn(port, 'postMessage').mockImplementationOnce(fail).mockImplementationOnce(fail);
+				expect(() => send({ t: 'live' })).toThrow(failure);
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(() => store.retire()).toThrow(failure);
+				if (mode === 'lost owner') {
+					send({ t: 'refused' });
+					await expect(store.retire()).rejects.toThrow(/sign.out/);
+				} else {
+					const signedOut = store.retire();
+					expect(store.retire()).toBe(signedOut);
+					expect(messages.filter((m) => m.t === 'retire')).toHaveLength(1);
+					send({ t: 'retired' });
+					await signedOut;
+				}
+			},
+		);
+
+		it('discards a queued write on sign-out after local resume pauses again', async () => {
+			const { resume, store, local } = pending();
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			await resume(list, () => document.dispatchEvent(new Event('freeze')), true);
+			await store.retire();
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(local).not.toHaveBeenCalled();
+		});
+
+		it('shares the original seed without a later publish or optimistic edit', async () => {
+			const { verification, store, port, send, messages, rows } = pending();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			expect(store.read(todos).getSnapshot().value?.[0]?.done).toBe(true);
+			const updated = [{ ...rows[0]!, title: 'Updated' }];
+			await store.publish(todos, undefined, updated);
+			verification.resolve(port);
+			await verification.promise;
+			expect(messages.map((m) => m.t)).toEqual(['hello']);
+			send({ t: 'live' });
+			expect(messages.filter((m) => m.t === 'offer')).toMatchObject([{ value: rows }]);
+			send({
+				t: 'reply',
+				id: messages.find((m) => m.t === 'request')!.id,
+				reply: { ok: true, value: undefined },
+			});
+			await edit;
+		});
+
+		it('does not share a local publish in place of an invalidated seed', async () => {
+			const { verification, store, port, send, messages, rows } = pending();
+			store.invalidate(['todo']);
+			store.read(todos);
+			await store.publish(todos, undefined, rows);
+			verification.resolve(port);
+			await verification.promise;
+			send({ t: 'live' });
+			expect(messages.some((m) => m.t === 'offer')).toBe(false);
+		});
+
+		it('still sends a queued write when the port fails to share the seed', async () => {
+			const { verification, store, port, send, messages } = pending();
+			store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			verification.resolve(port);
+			await verification.promise;
+			const failure = new Error('offer failed');
+			vi.spyOn(port, 'postMessage').mockImplementationOnce(() => {
+				throw failure;
+			});
+			expect(() => send({ t: 'live' })).toThrow(failure);
+			const request = messages.find((message) => message.t === 'request');
+			expect(request).toBeDefined();
+			send({ t: 'reply', id: request!.id, reply: { ok: true, value: undefined } });
+			expect(await edit).toBeUndefined();
+		});
+
+		it.each(['subscriber', 'offer'])(
+			'keeps the write live when the owner accepts synchronously and the %s throws',
+			async (source) => {
+				const { verification, store, port, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const report = vi.fn();
+				vi.stubGlobal('reportError', report);
+				closers.push(() => vi.unstubAllGlobals());
+				const failure = new Error(source);
+				const post = vi
+					.spyOn(port, 'postMessage')
+					.mockImplementationOnce(() => send({ t: 'live' }));
+				if (source === 'offer')
+					post.mockImplementationOnce(() => {
+						throw failure;
+					});
+				else {
+					document.dispatchEvent(new Event('freeze'));
+					closers.push(
+						list.subscribe(
+							() => {
+								if (list.getSnapshot().status === 'ready') throw failure;
+							},
+							{ fetch: false },
+						),
+					);
+					document.dispatchEvent(new Event('resume'));
+				}
+				verification.resolve(port);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				expect(report).toHaveBeenCalledWith(failure);
+				expect(store.retired).toBe(false);
+				const requests = messages.filter((m) => m.t === 'request');
+				expect(requests).toHaveLength(1);
+				send({ t: 'reply', id: requests[0]!.id, reply: { ok: true, value: undefined } });
+				expect(await edit).toBeUndefined();
+			},
+		);
+
+		it('keeps a function local and still answers other older offers on admission', async () => {
+			class Label {
+				title = 'Atoll';
+			}
+			const label = read({
+				name: 'label',
+				input: schema<string>(() => true),
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate: (value) => ({ value: value ? new Label() : { text: () => 'Tides' } }),
+					},
+				},
+			});
+			const { verification, store, port, send, messages, rows } = pending([...contracts, label]);
+			await store.publish(label, 'local', false);
+			await store.publish(label, 'shared', true);
+			verification.resolve(port);
+			await verification.promise;
+			for (const input of ['local', 'shared'])
+				send({ t: 'offer', name: label.name, input, value: false, at: 0 });
+			store.read(todos);
+			expect(messages.map((m) => m.t)).toEqual(['hello']);
+			send({ t: 'live' });
+			expect(messages.filter((m) => m.t === 'offer')).toMatchObject([
+				{ input: 'shared', value: { title: 'Atoll' }, validated: false },
+				{ name: todos.name, value: rows },
+			]);
+		});
+	});
+
+	describe.each(['direct', 'promised'])('a late connection with a %s port', (mode) => {
+		const list = { ...todos, fresh: 60_000 };
+		function pair(seeded = false, persist?: PersistOptions) {
+			const clock = installTestClock();
+			const server = createServer();
+			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
+			let revision = 0;
+			const owner = createDataOwner({
+				persist: persist && (() => persist),
+				transport: (request, signal) =>
+					request.name === marker.name
+						? Promise.resolve({ ok: true, value: ++revision })
+						: server.transport(request, signal),
+			});
+			const options = { ...replicaOptions, contracts: [list, setDone, marker] };
+			const verified = Promise.withResolvers<OwnerPort>();
+			const a = new MessageChannel();
+			const b = new MessageChannel();
+			const store = createReplica(mode === 'direct' ? a.port2 : verified.promise, {
+				...options,
+				persist,
+				seed: seeded
+					? devalue.stringify({ reads: [{ name: list.name, age: 0, value: server.rows }] })
+					: undefined,
+			});
+			owner.connect(b.port1);
+			const peer = createReplica(b.port2, options);
+			closers.push(() => {
+				void store.dispose();
+				void peer.dispose();
+				for (const channel of [a, b]) {
+					channel.port1.close();
+					channel.port2.close();
+				}
+				clock.uninstall();
+			});
+			const there = peer.read(list);
+			const seen = peer.read(marker);
+			async function loadPeer() {
+				await clock.advance(10);
+				await there.refresh();
+				expect(there.getSnapshot().value?.[0]?.done).toBe(false);
+				await seen.refresh();
+			}
+			function connect() {
+				owner.connect(a.port1);
+				verified.resolve(a.port2);
+			}
+			async function checkEdit() {
+				// Wait for each tab to receive all messages before the other tab's marker.
+				const sent = store.read(marker);
+				await sent.refresh();
+				await vi.waitFor(() => expect(seen.getSnapshot().value).toBe(2));
+				await seen.refresh();
+				await vi.waitFor(() => expect(sent.getSnapshot().value).toBe(3));
+				expect(server.log).toEqual(['list', 'setDone true']);
+				expect(server.rows[0]!.done).toBe(true);
+				expect(there.getSnapshot().value?.[0]?.done).toBe(true);
+			}
+			return { store, peer, server, clock, loadPeer, connect, checkEdit };
+		}
+
+		it('signs out both tabs and clears the cache from a resume notification', async () => {
+			const { persist, clear } = signOutCache();
+			const { store, peer, loadPeer, connect } = pair(true, persist);
+			await loadPeer();
+			const here = store.read(list);
+			const signedOut = Promise.withResolvers<void>();
+			document.dispatchEvent(new Event('freeze'));
+			expect(here.getSnapshot().status).toBe('pending');
+			closers.push(
+				here.subscribe(
+					() => {
+						if (here.getSnapshot().status === 'ready') signedOut.resolve(store.retire());
+					},
+					{ fetch: false },
+				),
+			);
+			document.dispatchEvent(new Event('resume'));
+			connect();
+			await signedOut.promise;
+			expect(store.retired).toBe(true);
+			await vi.waitFor(() => expect(peer.retired).toBe(true));
+			expect(() => peer.write(setDone, { id: 'a', done: true })).toThrow(DataRetiredError);
+			await vi.waitFor(() => expect(clear).toHaveBeenCalled());
+		});
+
+		it('keeps a confirmed edit when a peer loaded after a local publish', async () => {
+			const { store, server, loadPeer, connect, checkEdit } = pair();
+			const here = store.read(list);
+			closers.push(here.subscribe(() => {}, { fetch: false }));
+			await store.publish(list, undefined, structuredClone(server.rows));
+			await loadPeer();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise((resolve) => setImmediate(resolve));
+			connect();
+			await edit;
+			await checkEdit();
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+		});
+
+		it('keeps a peer’s confirmed edit after a seeded tab publishes locally', async () => {
+			const { store, peer, server, clock, loadPeer, connect, checkEdit } = pair(true);
+			store.read(list);
+			await loadPeer();
+			await clock.advance(10);
+			await store.publish(list, undefined, structuredClone(server.rows));
+			await peer.write(setDone, { id: 'a', done: true });
+			expect(peer.read(list).getSnapshot().value?.[0]?.done).toBe(true);
+			connect();
+			await checkEdit();
+		});
+
+		it('keeps an edit sent before the writer first reads its older seed', async () => {
+			const { store, loadPeer, connect, checkEdit } = pair(true);
+			await loadPeer();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise((resolve) => setImmediate(resolve));
+			const here = store.read(list);
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+			connect();
+			await edit;
+			await checkEdit();
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+		});
+	});
+
 	it.each(['store', 'replica without an owner'])(
 		'skips a local read replaced before dispatch in a %s',
 		async (mode) => {
@@ -440,6 +1148,43 @@ describe('octane/data owner and replicas', () => {
 			});
 			return store;
 		}
+
+		it('keeps a queued edit over the newer seed the writer shares on admission', async () => {
+			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
+			let revision = 0;
+			const owner = createDataOwner({
+				transport: async (request) => ({
+					ok: true,
+					value: request.kind === 'write' ? undefined : ++revision,
+				}),
+			});
+			const verified = Promise.withResolvers<OwnerPort>();
+			function tab(seed: string, pending: boolean) {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const store = createReplica(pending ? verified.promise : port2, {
+					...options,
+					contracts: [...options.contracts, marker],
+					seed,
+				});
+				closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+				return { store, port2 };
+			}
+			const peer = tab(seedOf('Older', 10_000), false).store;
+			const shown = peer.read(list);
+			const seen = peer.read(marker);
+			await seen.refresh();
+			const { store, port2 } = tab(seedOf('Newer', 100), true);
+			const here = store.read(list);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+			verified.resolve(port2);
+			await edit;
+			// The peer must have processed both the offer and the outcome before this later read.
+			await store.read(marker).refresh();
+			await vi.waitFor(() => expect(seen.getSnapshot().value).toBe(2));
+			expect(shown.getSnapshot().value).toEqual([{ id: 'a', title: 'Newer', done: true }]);
+		});
 
 		it.each([
 			['newer than', 'Lagoon', 0, ['Lagoon', 'Lagoon']],
