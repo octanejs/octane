@@ -647,8 +647,13 @@ export function createDataOwner(options: {
 		// A silent replica may still share a read. Capture this grant's requests
 		// before notifying ports or aborting transports, which can reenter the owner.
 		const retiring = [...flying];
-		// Signing out, or another account signing in, leaves nothing of this one on the device.
-		const clearing = persistence?.clear() ?? Promise.resolve();
+		// Signing out, or another account signing in, leaves nothing of this one on the device,
+		// even a cache no tab opened here. Under an explicit fence, activation clears the grant
+		// it replaces, so only a cache opened here is cleared. Opening one calls the app's
+		// `persist`, which fails the clear, not the retirement, if it throws.
+		const clearing = new Promise<void>((resolve) =>
+			resolve((fence === 'explicit' ? persistence : persistenceFor())?.clear()),
+		);
 		clearing.catch(() => {});
 		persistence = null;
 		saves.clear();
@@ -751,12 +756,19 @@ export function createDataOwner(options: {
 		);
 	}
 
-	/** Sign the account out: recorded first, then announced, then every replica retired. */
-	function signOut(): void {
+	/**
+	 * Sign the account out: recorded first, then announced, then every replica
+	 * retired. `from` ended its own store when it asked, and hears last, once the
+	 * cache is erased, so its `retire()` resolves only then.
+	 */
+	function signOut(from: OwnerPort): void {
 		const current = serving;
 		if (!current) return;
 		void (fence ? decide(null, generation) : Promise.resolve(0)).then(() => {
-			if (serving === current) retireAll();
+			if (serving !== current) return;
+			replicas.delete(from);
+			const tell = () => from.postMessage(RETIRED);
+			retireAll().then(tell, tell);
 		});
 	}
 
@@ -1102,7 +1114,7 @@ export function createDataOwner(options: {
 					if (fence === 'explicit') {
 						disconnect(port);
 						port.postMessage(RETIRED);
-					} else signOut();
+					} else signOut(port);
 				} else if (message.t === 'disconnect') disconnect(port);
 				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
 				else if (message.t === 'persist') persist(port, message);

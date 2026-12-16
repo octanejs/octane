@@ -27,6 +27,7 @@ import {
 	type FeedFrame,
 	type Listener,
 	type OwnerPort,
+	type PersistentStorage,
 	type PersistOptions,
 	type ReadHandle,
 	type StandardSchema,
@@ -860,7 +861,11 @@ describe('octane/data owner and replicas', () => {
  * the browser keeps one worker per name, each recording the origin's account in
  * IndexedDB. Returns a function that opens a tab's replica for an account.
  */
-function sharedWorkers(transport: Transport, local: Transport = unshared) {
+function sharedWorkers(
+	transport: Transport,
+	local: Transport = unshared,
+	persist?: (account: string) => PersistOptions,
+) {
 	const owners = new Map<string, DataOwner>();
 	vi.stubGlobal(
 		'SharedWorker',
@@ -869,7 +874,8 @@ function sharedWorkers(transport: Transport, local: Transport = unshared) {
 			constructor(_url: string, { name }: { name: string }) {
 				super();
 				let owner = owners.get(name);
-				if (!owner) owners.set(name, (owner = createDataOwner({ transport, fence: true })));
+				if (!owner)
+					owners.set(name, (owner = createDataOwner({ transport, fence: true, persist })));
 				const channel = new MessageChannel();
 				owner.connect(channel.port1);
 				this.port = channel.port2;
@@ -878,7 +884,11 @@ function sharedWorkers(transport: Transport, local: Transport = unshared) {
 		},
 	);
 	return (account: string) =>
-		createReplica(sharedOwner(account)!, { ...replicaOptions, transport: local });
+		createReplica(sharedOwner(account)!, {
+			...replicaOptions,
+			transport: local,
+			persist: persist?.(account),
+		});
 }
 
 async function accountStore<T>(
@@ -2664,6 +2674,99 @@ describe('octane/data in a SharedWorker', () => {
 		const again = open('ada');
 		await observed(again.read(todos, undefined));
 		expect(await recordedAccount()).toEqual({ account: 'ada', generation: 3 });
+	});
+
+	/**
+	 * Workers that keep each account's cache in `storage`, holding the todo list
+	 * an earlier session of `ada` saved, which none of them has opened yet.
+	 */
+	async function savedEarlier(storage: PersistentStorage = memoryStorage()) {
+		const server = createServer();
+		const persist = (account: string): PersistOptions => ({
+			storage,
+			partition: account,
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const earlier = createDataStore({ transport: server.transport, persist: persist('ada') });
+		await earlier.prefetch(todos, undefined);
+		await earlier.dispose();
+		/** The todo list a later session of `ada` restores. */
+		async function saved() {
+			const later = createDataStore({ transport: unshared, persist: persist('ada') });
+			try {
+				await later.prefetch(todos, undefined);
+				return later.read(todos).getSnapshot().value;
+			} finally {
+				await later.dispose();
+			}
+		}
+		expect((await saved())?.[0]?.title).toBe('Tides');
+		return { server, saved, open: sharedWorkers(server.transport, unshared, persist) };
+	}
+	/** A read the cache never keeps, which a tab loads without its worker opening the cache. */
+	const unsaved = { ...todos, persist: false };
+
+	it('resolves a tab’s sign-out only once what the account saved is erased, though its worker never opened the cache', async () => {
+		const backing = memoryStorage();
+		// A fresh worker's first look at the cache, such as opening IndexedDB, can outlast
+		// recording the sign-out.
+		let opening: Promise<void> | undefined;
+		const { open, saved } = await savedEarlier({
+			...backing,
+			index: async (partition) => (await opening, backing.index(partition)),
+		});
+		const slow = Promise.withResolvers<void>();
+		opening = slow.promise;
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		let signedOut = false;
+		const retiring = tab.retire().then(() => (signedOut = true));
+		await vi.waitFor(() => expect(peer.retired).toBe(true));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(signedOut).toBe(false);
+		slow.resolve();
+		await retiring;
+		expect(await saved()).toBeUndefined();
+	});
+
+	it.each([
+		['another account signs in', (open: (account: string) => DataStore) => open('grace')],
+		[
+			'a tab that keeps no cache signs it out',
+			() => void createReplica(sharedOwner('ada')!, replicaOptions).retire(),
+		],
+	])(
+		'erases what an account saved when %s, though its worker never opened the cache',
+		async (_, end) => {
+			const { open, saved } = await savedEarlier();
+			const tab = open('ada');
+			await observed(tab.read(unsaved));
+			end(open);
+			await vi.waitFor(() => expect(tab.retired).toBe(true));
+			await vi.waitFor(async () => expect(await saved()).toBeUndefined());
+		},
+	);
+
+	it('retires every tab on sign-out even where the app cannot give the account’s cache', async () => {
+		sharedWorkers(createServer().transport, unshared, () => {
+			throw new Error('no session key');
+		});
+		const [tab, peer] = [0, 0].map(() => createReplica(sharedOwner('ada')!, replicaOptions));
+		await observed(peer!.read(unsaved));
+		await tab!.retire();
+		await vi.waitFor(() => expect(peer!.retired).toBe(true));
+	});
+
+	it('keeps what an account saved for its other tabs when one tab is disposed', async () => {
+		const { server, open } = await savedEarlier();
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		await tab.dispose();
+		server.rows[0]!.title = 'Atoll';
+		// Fresh for a minute, so the saved value shows without loading.
+		const list = await observed(peer.read({ ...todos, fresh: 60_000 }));
+		expect(list()[0]!.title).toBe('Tides');
+		expect(peer.retired).toBe(false);
 	});
 
 	it('never lets a late sign-out undo a newer sign-in', async () => {
