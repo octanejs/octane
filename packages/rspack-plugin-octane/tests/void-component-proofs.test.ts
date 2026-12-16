@@ -341,6 +341,39 @@ const MEMO_HTML = '<p data-tick="2"><span><b>b</b></span><i>b0</i></p>';
 const CARD_PROOF =
 	/_\$markCompilerMemo\([\s\S]*return \[\s*Leaf,\s*_\$compilerMemoWitness\(Leaf\)\s*\]/;
 
+// Leaf's mutable module state never reaches a proof, so a cached call must see
+// Impure handed to the prop Slot renders as a value, while Label's call, whose
+// callback only reaches an event, keeps its cache and so its in-place edit.
+function memoValueFixture() {
+	const root = createFixture({
+		'Leaf.tsrx': `let suffix = 'a';
+export function setSuffix(next) { suffix = next; }
+export function Impure() @{ <i>{('t' + suffix) as string}</i> }`,
+		'Slot.tsrx': `export function Slot(props) @{ <span>{props.content}</span> }
+export function Label(props) @{ <em onClick={props.onPick}>{props.item.text as string}</em> }`,
+		'App.tsrx': `import { Impure, setSuffix } from './Leaf.tsrx';
+import { Label, Slot } from './Slot.tsrx';
+export function App({ name, item }) @{
+	<div><Slot content={Impure} /><Label item={item} onPick={setSuffix} /><b>{name as string}</b></div>
+}`,
+		'entry.ts': `/** @jsxImportSource octane */
+import { createRoot, flushSync } from 'octane';
+import { App } from './App.tsrx';
+import { setSuffix } from './Leaf.tsrx';
+export function render(container: HTMLElement) {
+	const root = createRoot(container);
+	const item = { text: 'a' };
+	flushSync(() => root.render(App, { name: 'Ada', item }));
+	setSuffix('b');
+	item.text = 'b';
+	flushSync(() => root.render(App, { name: 'Grace', item }));
+	return () => root.unmount();
+}`,
+	});
+	roots.push(root);
+	return root;
+}
+
 describe.each(parallelModes)('imported compiler memo hints on %s', (_name, parallel) => {
 	it('admits regions only at imports whose modules published a memo proof', async () => {
 		const root = memoFixture();
@@ -351,6 +384,11 @@ describe.each(parallelModes)('imported compiler memo hints on %s', (_name, paral
 		expect(app).toContain('var __memoComponent = _$compilerMemoWitness(Card);');
 		expect(app).not.toContain('compilerMemoWitness(Stateful)');
 		expect(render(directory)).toBe(MEMO_HTML);
+	}, 60_000);
+
+	it('witnesses an imported component handed to a prop an imported callee renders', async () => {
+		const { directory } = await build(memoValueFixture(), { parallel });
+		expect(render(directory)).toBe('<div><span><i>tb</i></span><em>a</em><b>Grace</b></div>');
 	}, 60_000);
 });
 

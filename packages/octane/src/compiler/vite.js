@@ -535,10 +535,14 @@ async function loadImportMetadata(
 			const moduleInfo = context.getModuleInfo?.(resolved.id) ?? loadedModuleInfo;
 			// Hints ride on the same load. An importer reads one only as an
 			// optimization the runtime still checks, so it needs no final-code proof.
-			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey]?.exports;
-			if (Array.isArray(hinted)) {
+			// Each carries the props the export renders, which the target's own
+			// transform settled before this load returned.
+			const hinted = hints === null ? null : moduleInfo?.meta?.[hints.metadataKey];
+			if (Array.isArray(hinted?.exports)) {
+				const renderedProps = new Map(hinted.renderedProps);
 				for (const { imported } of candidates) {
-					if (hinted.includes(imported)) hints.exports.add(voidImportKey(request, imported));
+					if (hinted.exports.includes(imported))
+						hints.exports.set(voidImportKey(request, imported), renderedProps.get(imported));
 				}
 			}
 			const metadata = moduleInfo?.meta?.[metadataKey];
@@ -2291,9 +2295,15 @@ export function octane(options = {}) {
 					};
 				}
 				// A hint, not a proof: the importer's region still reads the runtime
-				// witness, so a stale entry costs only a region that misses.
+				// witness, so a stale entry costs only a region that misses. The props
+				// an export renders describe the same body its runtime proof covers.
 				if (result.kind === 'compile' && Array.isArray(result.compilerMemoExports)) {
-					meta[COMPILER_MEMO_EXPORTS_META] = { exports: result.compilerMemoExports };
+					meta[COMPILER_MEMO_EXPORTS_META] = {
+						exports: result.compilerMemoExports,
+						...(result.compilerMemoRenderedProps === undefined
+							? null
+							: { renderedProps: result.compilerMemoRenderedProps }),
+					};
 				}
 				if (
 					(result.kind === 'compile' && Array.isArray(result.descriptorChildrenExports)) ||
@@ -2371,14 +2381,8 @@ export function octane(options = {}) {
 						? {
 								isCompilerMemoImport: (request, imported) =>
 									memoProven?.has(voidImportKey(request, imported)) === true,
-							}
-						: {}),
-					// Production client output always answers this, so a component over
-					// an import without a proof publishes none of its own.
-					...(specializeProductionRoots && !server && !hmrEnabled && !profileEnabled
-						? {
-								isCompilerMemoImport: (request, imported) =>
-									memoProven?.has(voidImportKey(request, imported)) === true,
+								compilerMemoImportRenderedProps: (request, imported) =>
+									memoProven?.get(voidImportKey(request, imported)),
 							}
 						: {}),
 					...(descriptorProven.size
@@ -2464,7 +2468,8 @@ export function octane(options = {}) {
 			if (voidImports.length === 0 && descriptorImports.length === 0 && cssRequests.length === 0) {
 				return transformWithProof(null);
 			}
-			const memoProven = new Set();
+			// Each hinted memo import, with the props its export renders.
+			const memoProven = new Map();
 			return Promise.all([
 				loadVoidComponentImports(
 					this,
