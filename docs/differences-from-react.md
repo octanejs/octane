@@ -1964,9 +1964,13 @@ Universal renderers such as Ink and OpenTUI have their own render state.
 Calling an Octane client wrapper there behaves like calling it outside a DOM
 render. Without `window`, each call runs the wrapped function.
 
-Octane's server renderer calls the wrapped function directly on every call.
-There is no request-scoped Server Components cache. `cacheSignal()` returns
-`null` on both entry points.
+## Server `cache(fn)`
+
+Octane also follows the experimental [React SSR proposal](https://github.com/react/react/pull/38730).
+Each [server render](./ssr.md#share-data-within-one-server-render) owns a
+cache, including static markup. This does not require Server Components.
+Without async storage, calls after an `await` run uncached. `cacheSignal()`
+returns `null` on both entry points.
 
 ## Parallel `use()`: no suspense waterfalls
 

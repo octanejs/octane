@@ -65,6 +65,34 @@ renderer through [compiled DOM bindings](./deferred-hydration.md#compiled-presen
 This updates declared properties on matching existing SSR nodes; structural
 rendering and application event ownership remain separate.
 
+### Share data within one server render
+
+Wrap a loader once at module scope. Two components that call `use(getProduct(id))`
+for the same ID during a render share one promise, even when Suspense retries.
+
+```tsx
+import { cache, use } from 'octane';
+import { loadProduct } from './products';
+
+const getProduct = cache(loadProduct);
+
+function Title({ id }: { id: string }) @{
+	const product = use(getProduct(id));
+	<h1>{product.title}</h1>
+}
+```
+
+Each string, static, prerender or streaming call owns a separate cache. Octane
+keys results by the original function and arguments, comparing objects by
+identity. The cache ends when rendering finishes, fails or is cancelled. It
+does not seed the client cache.
+
+In runtimes with `AsyncLocalStorage` (global or available through Node's
+`process.getBuiltinModule`), a loader can call another cached function after
+an `await` and still use the same request. Elsewhere, start shared reads before
+the first `await`. Calls after it run uncached rather than risk reading data
+from a different request.
+
 ### Stream data with signals
 
 Use `query$` from `octane/signals` for data that the page needs. Read it with

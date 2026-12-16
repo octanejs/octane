@@ -86,7 +86,8 @@ choices, not gaps, and they are written down in
   during render.
 - **Promises in render are safe.** The compiler memoizes creations feeding
   `use()` at their declarations, including local `.then` chains. Use `cache(fn)`
-  to share a request across client components and transition preloads.
+  to share a result across client components and transition preloads or
+  within one [server render](./docs/ssr.md#share-data-within-one-server-render).
   Independent requests start together, one suspension per stratum, and descendant
   fetch trees prefetch while an ancestor is still suspended.
 - **Streaming SSR and byte-stable hydration**, with out-of-order Suspense

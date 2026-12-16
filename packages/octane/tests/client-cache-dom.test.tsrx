@@ -12,7 +12,7 @@ import {
 	use,
 	ViewTransition,
 } from 'octane';
-import { renderToString } from 'octane/server';
+import { renderToStaticMarkup, renderToString } from 'octane/server';
 import { collectGarbage } from './_helpers';
 import { loadServerFixture } from './_server-fixture.js';
 import { deferred } from './_server-stream.js';
@@ -41,6 +41,18 @@ function counter() {
 
 type Read = () => string;
 type Mode = 'visible' | 'hidden';
+
+it('isolates a nested server render from the active client render', async () => {
+	const { root, container } = testRoot();
+	const read = counter();
+	function pair() {
+		const before = read();
+		const inner = renderToStaticMarkup(() => read() + read()).html;
+		return before + '/' + inner + '/' + read();
+	}
+	await act(() => root.render(Value, { read: pair }));
+	expect(container.textContent).toBe('X1/X2X2/X1');
+});
 
 // DOM:100.
 it('releases a suspended transition when its last root unmounts', async () => {
