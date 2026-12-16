@@ -74,6 +74,8 @@ risk reporting. In repo mode, the response also includes validation commands for
 the supplied paths. A framework-core request outside repo mode returns a blocking
 condition directing the client to configure `OCTANE_REPO_ROOT`, because the
 required maintainer skills and repository validation are otherwise unavailable.
+Outside the monorepo, application and library plans hand off through
+`octane_doctor`.
 
 ```json
 {
@@ -129,6 +131,24 @@ The text comes from `src/strong-diagnostics.json`, which
 `mcp.octanejs.dev` serves the same text through the `@octanejs/mcp-server/strong`
 export.
 
+### `octane_doctor`
+
+Runs `octane doctor --json` on the project and returns its report: setup
+checks, compiler diagnostics, Strong advisories, and deprecations, each with its
+fix, and a 0–100 score. Call it after changing code and before reporting the
+task done. `scope` is `changed` by default, which reports only what the change
+introduced against the merge base, or against `base` when given; `full` checks
+the whole project. `projectRoot` defaults to the server's working directory.
+
+```json
+{ "scope": "changed" }
+```
+
+The doctor is the `@octanejs/cli` this package depends on. It reads its rules
+from the `octane` the project has installed, and runs in a child process, so the
+project's compiler never writes to the MCP channel. A failing run still returns
+the report; a usage error, such as a `base` git cannot find, returns an error.
+
 ### `octane_move_to_worker`
 
 Moves slow handler, effect or render work into a `module worker` block. Call it
@@ -167,8 +187,8 @@ Returns a skill by name. Bundled skills (shipped with this package):
 - `migrate-to-strong`: moving a module or app to Strong mode, from
   `octane analyze --strong-preview` through the coverage baseline, with the
   React idiom replacements and the non-fixes to avoid.
-- `octane-doctor`: checking a change with `octane doctor --scope changed`
-  before finishing, fixing what it introduced from each finding's fix and docs
+- `octane-doctor`: checking a change with `octane_doctor`, or
+  `npx @octanejs/cli doctor --scope changed`, before finishing, fixing what it introduced from each finding's fix and docs
   link, and keeping the score from dropping.
 - `react-divergences`: Octane's intentional differences from React.
 - `setup-ssr`: server rendering and hydration setup.
