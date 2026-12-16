@@ -1858,6 +1858,7 @@ export function renderPortalChild(
 		domParent,
 		undefined,
 		portalDesc.key,
+		state,
 	);
 	// Conditional portals and portals inside directive helpers use childSlot
 	// rather than the compiler's direct portal helper. Their retained end anchor
