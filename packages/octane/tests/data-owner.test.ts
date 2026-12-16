@@ -1352,6 +1352,7 @@ describe('octane/data owner and replicas', () => {
 			owner.connect(port1);
 			const failure = new Error('port unavailable');
 			let failing: string | undefined;
+			let closed = false;
 			const fail = (at: string) => {
 				if (at !== failing) return;
 				failing = undefined;
@@ -1366,7 +1367,7 @@ describe('octane/data owner and replicas', () => {
 					},
 					addEventListener: (type, listener) => port2.addEventListener(type, listener),
 					start: () => port2.start(),
-					close: () => (fail('close'), port2.close()),
+					close: () => ((closed = true), fail('close'), port2.close()),
 				},
 				{ ...replicaOptions, persist },
 			);
@@ -1386,6 +1387,8 @@ describe('octane/data owner and replicas', () => {
 				failing = step;
 				expect(() => store[end]()).toThrow(failure);
 				expect(store.retired).toBe(true);
+				// A disposed tab closes its port whatever threw; a signing-out one keeps asking on it.
+				expect(closed).toBe(end === 'dispose');
 				release.resolve();
 				expect(await first).toBeInstanceOf(DataRetiredError);
 				expect(await second).toBeInstanceOf(DataRetiredError);
@@ -2445,8 +2448,8 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(writeCount(server.log)).toBe(0);
 	});
 
-	/** A tab whose worker answers nothing but `live()`, sent by the test. */
-	function quietTab(journaled: boolean) {
+	/** A tab whose worker answers nothing but `live()`, sent by the test, and whose port throws at `failing`. */
+	function quietTab(journaled: boolean, failing?: string) {
 		const receipt = read({
 			name: 'receipt',
 			input: schema<{ operationId: string }>(() => true),
@@ -2457,7 +2460,10 @@ describe('octane/data owners across builds and crashes', () => {
 		const store = createReplica(
 			{
 				addEventListener: (_, listener) => (reply = listener),
-				postMessage: (message) => void sent.push(message as (typeof sent)[number]),
+				postMessage(message) {
+					if ((message as { t: string }).t === failing) throw new Error('port unavailable');
+					sent.push(message as (typeof sent)[number]);
+				},
 			},
 			{
 				...replicaOptions,
@@ -2497,6 +2503,16 @@ describe('octane/data owners across builds and crashes', () => {
 			expect(requests()).toHaveLength(journaled ? 0 : 1);
 		},
 	);
+
+	it('settles a read in flight when its tab signs out, though the port cannot send its cancel', async () => {
+		const { store, sent, live } = quietTab(false, 'cancel');
+		live();
+		let settled = false;
+		void store.prefetch(todos, undefined).finally(() => (settled = true));
+		await vi.waitFor(() => expect(sent.some(({ t }) => t === 'request')).toBe(true));
+		void store.retire();
+		await vi.waitFor(() => expect(settled).toBe(true));
+	});
 
 	it.each([
 		['in the turn it signs out', true],

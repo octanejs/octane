@@ -1232,7 +1232,10 @@ export function createReplica(
 				() => {
 					// Unless it was answered, or asked again of another owner under a new ID.
 					if (!replies.delete(id)) return;
-					send({ t: 'cancel', id });
+					// The request settles whatever the port does: the cancel is only a courtesy.
+					try {
+						send({ t: 'cancel', id });
+					} catch {}
 					reject(signal.reason);
 				},
 				{ once: true },
@@ -1567,9 +1570,13 @@ export function createReplica(
 		try {
 			flush();
 			send({ t: 'disconnect' });
-			port?.close?.();
 		} finally {
-			retired();
+			// Close the port whatever threw, so nothing keeps it open; the error still surfaces.
+			try {
+				port?.close?.();
+			} finally {
+				retired();
+			}
 		}
 		return disposeHere();
 	};
