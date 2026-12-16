@@ -101,7 +101,10 @@ const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('se
 
 describe('octane/data owner and replicas', () => {
 	describe('a replica waiting for its owner', () => {
-		function pending(declared: Parameters<typeof createReplica>[1]['contracts'] = contracts) {
+		function pending(
+			declared: Parameters<typeof createReplica>[1]['contracts'] = contracts,
+			persist?: PersistOptions,
+		) {
 			const verification = Promise.withResolvers<OwnerPort | null>();
 			const messages: { t: string; id: number; request: DataRequest; fresh: boolean }[] = [];
 			let receive!: (event: { data: unknown }) => void;
@@ -120,6 +123,7 @@ describe('octane/data owner and replicas', () => {
 				...replicaOptions,
 				contracts: declared,
 				transport: local,
+				persist,
 				seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: rows }] }),
 			});
 			closers.push(() => void store.dispose());
@@ -325,6 +329,49 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		it.each(['owner', 'local'])(
+			'discards unsent work on %s sign-out from a resume notification',
+			async (mode) => {
+				const storage = memoryStorage();
+				const clear = vi.spyOn(storage, 'clear');
+				const { verification, store, port, local, send, messages } = pending(contracts, {
+					storage,
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+				});
+				const list = store.read(todos);
+				const erase = store.forget({ ...todos, name: 'other' }, undefined).catch((error) => error);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				document.dispatchEvent(new Event('freeze'));
+				verification.resolve(mode === 'owner' ? port : null);
+				await verification.promise;
+				let signedOut: Promise<void> | undefined;
+				closers.push(
+					list.subscribe(
+						() => {
+							if (list.getSnapshot().status === 'ready') signedOut = store.retire();
+						},
+						{ fetch: false },
+					),
+				);
+				document.dispatchEvent(new Event('resume'));
+				if (mode === 'owner') {
+					send({ t: 'live' });
+					await new Promise<void>((resolve) => postHostTask(resolve));
+					send({ t: 'retired' });
+				}
+				await expect(signedOut).resolves.toBeUndefined();
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(await erase).toBeInstanceOf(DataRetiredError);
+				if (mode === 'local') expect(clear).toHaveBeenCalled();
+				else expect(messages.filter((m) => m.t === 'persist')).toMatchObject([{ op: 'clear' }]);
+				expect(local).not.toHaveBeenCalled();
+				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
+			},
+		);
+
 		it('shares the original seed without a later publish or optimistic edit', async () => {
 			const { verification, store, port, send, messages, rows } = pending();
 			const edit = store.write(setDone, { id: 'a', done: true });
@@ -463,6 +510,29 @@ describe('octane/data owner and replicas', () => {
 			}
 			return { store, peer, server, clock, loadPeer, connect, checkEdit };
 		}
+
+		it('signs out both tabs from a resume notification', async () => {
+			const { store, peer, loadPeer, connect } = pair(true);
+			await loadPeer();
+			const here = store.read(list);
+			const signedOut = Promise.withResolvers<void>();
+			document.dispatchEvent(new Event('freeze'));
+			expect(here.getSnapshot().status).toBe('pending');
+			closers.push(
+				here.subscribe(
+					() => {
+						if (here.getSnapshot().status === 'ready') signedOut.resolve(store.retire());
+					},
+					{ fetch: false },
+				),
+			);
+			document.dispatchEvent(new Event('resume'));
+			connect();
+			await signedOut.promise;
+			expect(store.retired).toBe(true);
+			await vi.waitFor(() => expect(peer.retired).toBe(true));
+			expect(() => peer.write(setDone, { id: 'a', done: true })).toThrow(DataRetiredError);
+		});
 
 		it('keeps a confirmed edit when a peer loaded after a local publish', async () => {
 			const { store, server, loadPeer, connect, checkEdit } = pair();

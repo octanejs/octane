@@ -1173,6 +1173,8 @@ export function createReplica(
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
 	let waiting: Set<Offer | (() => void)> | undefined;
+	// Acceptance can notify subscribers before the queue drains.
+	let awaitingAcceptance = false;
 	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
@@ -1251,7 +1253,7 @@ export function createReplica(
 			};
 			const run = () => {
 				signal.removeEventListener('abort', cancel);
-				if (disposed) return reject(new DataRetiredError());
+				if (ending) return reject(new DataRetiredError());
 				try {
 					resolve(start());
 				} catch (error) {
@@ -1267,10 +1269,10 @@ export function createReplica(
 		if (!waiting) return;
 		let failure: { error: unknown } | undefined;
 		for (const item of waiting) {
-			if (paused && !disposed) break;
+			if (paused && !ending) break;
 			waiting.delete(item);
 			if (typeof item === 'function') item();
-			else if (!disposed && port) {
+			else if (!ending && port) {
 				try {
 					send(item);
 				} catch (error) {
@@ -1345,7 +1347,7 @@ export function createReplica(
 	}
 	const asked = new Map<number, PersistCall>();
 	let own: Persistence | null = null;
-	let disposed = false;
+	let ending: 'dispose' | 'retire' | undefined;
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
@@ -1353,7 +1355,7 @@ export function createReplica(
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			disposed || retry?.failed
+			ending === 'dispose' || (ending === 'retire' && op !== 'clear') || retry?.failed
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
@@ -1373,13 +1375,13 @@ export function createReplica(
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
-			if (!disposed)
+			if (!ending)
 				port ? send({ t: 'persist', id: 0, op, args }) : (ownPersistence() as any)[op](...args);
 		});
 	const marked = new Set<string>();
 	/** Send what changed once per host task, as a local store saves once per task. */
 	const flush = () => {
-		if (disposed) return (marked.clear(), released.clear());
+		if (ending) return (marked.clear(), released.clear());
 		const keys = [...marked];
 		marked.clear();
 		for (const key of keys) {
@@ -1414,7 +1416,7 @@ export function createReplica(
 		return {
 			restore: (key, read) => persistAsk('restore', [key, read]),
 			mark(key) {
-				if (disposed) return;
+				if (ending) return;
 				if (marked.size === 0) void served.then(() => postHostTask(flush));
 				marked.add(key);
 				released.delete(key);
@@ -1491,14 +1493,18 @@ export function createReplica(
 	};
 	store.retire = () => {
 		if (unconfirmed) return unconfirmed;
-		if (waiting && !store.retired) {
+		if (awaitingAcceptance && !store.retired) {
 			// Disposal notifies subscribers, which can call retire() again.
 			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			unconfirmed.catch(() => {});
 			void store.dispose();
 			return unconfirmed;
 		}
-		if (!store.retired) flush();
+		if (!store.retired) {
+			// Discard work still waiting for dispatch, but let retirement clear persistence.
+			if (waiting) ending = 'retire';
+			flush();
+		}
 		if (port && !store.retired) signOut();
 		return retireHere();
 	};
@@ -1515,7 +1521,7 @@ export function createReplica(
 			return done;
 		}
 		flush();
-		disposed = true;
+		ending = 'dispose';
 		send({ t: 'disconnect' });
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
@@ -1560,6 +1566,7 @@ export function createReplica(
 	function becomeLocal(refused: boolean) {
 		port = null;
 		if (waiting && paused) return;
+		awaitingAcceptance = false;
 		decide(false);
 		clearHostTimeout(beat);
 		inner.fence(false);
@@ -1570,7 +1577,7 @@ export function createReplica(
 	/** The account was signed out, or another signed in: nothing more is shown. */
 	function retired() {
 		const connection = waiting && port;
-		disposed = true;
+		ending = 'dispose';
 		marked.clear();
 		drain();
 		clearHostTimeout(asking);
@@ -1784,6 +1791,7 @@ export function createReplica(
 			switch (message.t) {
 				case 'live':
 					if (paused) return;
+					awaitingAcceptance = false;
 					decide(true);
 					inner.fence(false);
 					drain();
@@ -1873,9 +1881,10 @@ export function createReplica(
 		connect(owner);
 		beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
 	} else {
+		awaitingAcceptance = true;
 		waiting = new Set();
 		void owner.then((verified) => {
-			if (disposed) return closePending(verified);
+			if (ending) return closePending(verified);
 			if (!verified) return becomeLocal(true);
 			try {
 				connect(verified);
