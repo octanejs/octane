@@ -3482,6 +3482,39 @@ describe('octane/data in a SharedWorker', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
+	it('resolves a tab’s sign-out only once its cache is erased, though a later sign-out’s erase settles first', async () => {
+		const backing = memoryStorage();
+		// Only the first sign-out's look at the cache is slow.
+		let opening: Promise<void> | undefined;
+		const { open, saved } = await savedEarlier({
+			...backing,
+			index: async (partition) => (await opening, backing.index(partition)),
+		});
+		const slow = Promise.withResolvers<void>();
+		opening = slow.promise;
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			let signedOut = false;
+			const retiring = tab.retire().then(() => (signedOut = true));
+			await vi.waitFor(() => expect(peer.retired).toBe(true));
+			opening = undefined;
+			// The account signs in again through the same worker, and out, while the first erase is under way.
+			const again = open('ada');
+			await observed(again.read(unsaved));
+			await again.retire();
+			await vi.advanceTimersByTimeAsync(5_000);
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+			expect(signedOut).toBe(false);
+			slow.resolve();
+			await retiring;
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(await saved()).toBeUndefined();
+	});
+
 	it.each([
 		['another account signs in', (open: (account: string) => DataStore) => open('grace')],
 		[

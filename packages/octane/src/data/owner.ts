@@ -541,7 +541,7 @@ export function createDataOwner(options: {
 
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
-	/** The erase of the last retired account's cache, which a tab signing out hears after. */
+	/** The erases of every retired account's cache begun so far, which a tab signing out hears after. */
 	let signingOut: Promise<void> = Promise.resolve();
 	const saves = new Map<string, Saving | null>();
 	/** When the newest request whose value was saved for each key started. */
@@ -656,8 +656,9 @@ export function createDataOwner(options: {
 		const clearing = new Promise<void>((resolve) =>
 			resolve((fence === 'explicit' ? persistence : persistenceFor())?.clear()),
 		);
-		clearing.catch(() => {});
-		signingOut = clearing;
+		const cleared = clearing.catch(() => {});
+		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
+		signingOut = signingOut.then(() => cleared);
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
