@@ -239,10 +239,16 @@ describe('octane/data owner and replicas', () => {
 			const { verification, port, store, messages } = pending();
 			verification.resolve(port);
 			await verification.promise;
+			const report = vi.fn();
+			vi.stubGlobal('reportError', report);
+			closers.push(() => vi.unstubAllGlobals());
+			const failure = new Error('cleanup failed');
 			let duringCleanup: Promise<void> | undefined;
 			closers.push(
 				store.read(todos).subscribe(() => {
-					if (store.retired) duringCleanup = store.retire();
+					if (!store.retired) return;
+					duringCleanup = store.retire();
+					throw failure;
 				}),
 			);
 			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
@@ -253,9 +259,39 @@ describe('octane/data owner and replicas', () => {
 			expect(second).toBe(first);
 			expect(duringCleanup).toBe(first);
 			expect(store.retire()).toBe(first);
+			expect(report).toHaveBeenCalledWith(failure);
+			expect(port.close).toHaveBeenCalled();
+			expect(messages.at(-1)?.t).toBe('disconnect');
 			expect(await edit).toBeInstanceOf(DataRetiredError);
 			expect(messages.map((m) => m.t)).not.toContain('request');
 		});
+
+		it.each(['dispose', 'owner'])(
+			'closes a waiting port when a cleanup subscriber throws (%s)',
+			async (mode) => {
+				const { verification, port, store, messages, send } = pending();
+				verification.resolve(port);
+				await verification.promise;
+				const failure = new Error('cleanup failed');
+				let retiredAtClose;
+				vi.mocked(port.close!).mockImplementation(() => {
+					retiredAtClose = store.retired;
+				});
+				closers.push(
+					store.read(todos).subscribe(() => {
+						if (store.retired) throw failure;
+					}),
+				);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				if (mode === 'dispose') {
+					expect(() => store.dispose()).toThrow(failure);
+					expect(messages.at(-1)?.t).toBe('disconnect');
+				} else expect(() => send({ t: 'retired' })).toThrow(failure);
+				expect(retiredAtClose).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+			},
+		);
 
 		it.each(['dispose', 'retire', 'owner', 'late'])(
 			'ends a waiting replica even if port cleanup fails (%s)',
@@ -528,6 +564,47 @@ describe('octane/data owner and replicas', () => {
 			send({ t: 'reply', id: request!.id, reply: { ok: true, value: undefined } });
 			expect(await edit).toBeUndefined();
 		});
+
+		it.each(['subscriber', 'offer'])(
+			'keeps the write live when the owner accepts synchronously and the %s throws',
+			async (source) => {
+				const { verification, store, port, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				const report = vi.fn();
+				vi.stubGlobal('reportError', report);
+				closers.push(() => vi.unstubAllGlobals());
+				const failure = new Error(source);
+				const post = vi
+					.spyOn(port, 'postMessage')
+					.mockImplementationOnce(() => send({ t: 'live' }));
+				if (source === 'offer')
+					post.mockImplementationOnce(() => {
+						throw failure;
+					});
+				else {
+					document.dispatchEvent(new Event('freeze'));
+					closers.push(
+						list.subscribe(
+							() => {
+								if (list.getSnapshot().status === 'ready') throw failure;
+							},
+							{ fetch: false },
+						),
+					);
+					document.dispatchEvent(new Event('resume'));
+				}
+				verification.resolve(port);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				expect(report).toHaveBeenCalledWith(failure);
+				expect(store.retired).toBe(false);
+				const requests = messages.filter((m) => m.t === 'request');
+				expect(requests).toHaveLength(1);
+				send({ t: 'reply', id: requests[0]!.id, reply: { ok: true, value: undefined } });
+				expect(await edit).toBeUndefined();
+			},
+		);
 
 		it('keeps a function local and still answers other older offers on admission', async () => {
 			class Label {

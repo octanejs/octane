@@ -1514,11 +1514,14 @@ export function createReplica(
 		} else {
 			const connection = port;
 			port = null;
-			done = retired();
 			try {
-				connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
-			} catch {}
-			closePending(connection);
+				done = retired();
+			} finally {
+				try {
+					connection?.postMessage({ t: 'disconnect' } satisfies ToOwner);
+				} catch {}
+				closePending(connection);
+			}
 		}
 		if (failure) throw failure.error;
 		return done;
@@ -1529,7 +1532,11 @@ export function createReplica(
 			// Disposal notifies subscribers, which can call retire() again.
 			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			unconfirmed.catch(() => {});
-			void store.dispose();
+			try {
+				void store.dispose();
+			} catch (error) {
+				reportPendingError(error);
+			}
 			return unconfirmed;
 		}
 		if (waiting && !store.retired) return endWaiting('retire');
@@ -1612,7 +1619,8 @@ export function createReplica(
 
 	/** The account was signed out, or another signed in: nothing more is shown. */
 	function retired() {
-		const connection = waiting && port;
+		const pending = waiting;
+		const connection = port;
 		ending = 'dispose';
 		marked.clear();
 		drain();
@@ -1620,14 +1628,26 @@ export function createReplica(
 		clearHostTimeout(beat);
 		port = null;
 		decide(false);
+		if (pending) {
+			// Mark the store retired before closing a port that can call back synchronously.
+			try {
+				return disposeHere();
+			} finally {
+				if (connection) closePending(connection);
+				release();
+			}
+		}
 		const done = disposeHere();
-		if (connection) closePending(connection);
+		release();
+		return done;
+	}
+
+	function release() {
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));
 		asked.clear();
 		for (const feed of feeds.values()) feed.end();
-		return done;
 	}
 
 	/**
@@ -1917,18 +1937,32 @@ export function createReplica(
 	} else {
 		admission = 'pending';
 		waiting = new Set();
-		void owner.then((verified) => {
-			if (ending) return closePending(verified);
-			if (!verified) return becomeLocal(true);
-			try {
-				connect(verified);
-			} catch {
-				return retired();
-			}
-			if (port && !paused) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
-		}, retired);
+		void owner
+			.then((verified) => {
+				if (ending) return closePending(verified);
+				if (!verified) return becomeLocal(true);
+				try {
+					connect(verified);
+				} catch (error) {
+					// A synchronous port can accept us and send work before hello returns.
+					if (admission === 'pending' && !ending) return retired();
+					throw error;
+				} finally {
+					if (port && !paused && !store.retired) beat = setHostTimeout(heartbeat, HEARTBEAT_MS);
+				}
+			}, retired)
+			.catch(reportPendingError);
 	}
 	return store;
+}
+
+/** Surface a callback failure when the caller only has the verification or sign-out promise. */
+function reportPendingError(error: unknown) {
+	if (typeof reportError === 'function') reportError(error);
+	else
+		queueMicrotask(() => {
+			throw error;
+		});
 }
 
 /**
