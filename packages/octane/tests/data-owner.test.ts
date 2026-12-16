@@ -1915,7 +1915,18 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(async () => expect(await saved()).toBe(title));
 	});
 
-	it('saves a value loaded between two cache erases when only the later one fails', async () => {
+	it.each([
+		[
+			'saves a value loaded between two cache erases when only the later one fails',
+			undefined,
+			'Reef',
+		],
+		[
+			'keeps a value published after the later of two cache erases over one loaded before it, when only the later fails',
+			'Harbor',
+			'Harbor',
+		],
+	])('%s', async (_, published, title) => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -1962,6 +1973,11 @@ describe('octane/data owner and replicas', () => {
 			held = undefined;
 			const second = store!.forget(todos, undefined);
 			await landed();
+			// A value published once both erases are under way is newer than the refresh.
+			if (published) {
+				await store!.publish(todos, undefined, [{ ...server.rows[0]!, title: published }]);
+				await landed();
+			}
 			release.resolve();
 			await refreshed;
 			await landed();
@@ -1972,8 +1988,79 @@ describe('octane/data owner and replicas', () => {
 		} finally {
 			gate.mockRestore();
 		}
-		// Only the erase that failed began after the refresh.
-		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
+		// Only the erase that failed began after the refresh, and only a publish began after that.
+		await vi.waitFor(async () => expect(await saved()).toBe(title));
+	});
+
+	it('keeps a value published after the later of two cache erases over a server render adopted later but loaded before it', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
+		function connect(seed?: string) {
+			const channel = new MessageChannel();
+			owner.connect(channel.port1);
+			const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
+			closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+			return store;
+		}
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const [erasing, publishing] = [connect(), connect()];
+		await observed(publishing.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const commit = storage.commit.bind(storage);
+		let erases = 0;
+		const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (!remove.length) return commit(partition, put, remove);
+			if (erases++) return later.promise;
+			return earlier.promise.then(() => commit(partition, put, remove));
+		});
+		try {
+			void erasing.forget(todos, undefined).catch(() => {});
+			await landed();
+			// The server render loads between the two erases.
+			const between = Date.now();
+			await landed();
+			void erasing.forget(todos, undefined).catch(() => {});
+			await landed();
+			await publishing.publish(todos, undefined, [{ id: 'a', title: 'Harbor', done: false }]);
+			await landed();
+			// The publishing tab leaves, so it offers the seeded tab nothing newer to save instead.
+			await publishing.dispose();
+			const seeded = connect(
+				devalue.stringify({
+					reads: [
+						{
+							name: todos.name,
+							age: Date.now() - between,
+							value: [{ id: 'a', title: 'Rendered', done: false }],
+						},
+					],
+				}),
+			);
+			expect(seeded.read(todos).getSnapshot().value?.[0]?.title).toBe('Rendered');
+			await landed();
+			earlier.resolve();
+			await landed();
+			later.reject(Symbol());
+			await landed();
+		} finally {
+			gate.mockRestore();
+		}
+		expect(await saved()).toBe('Harbor');
 	});
 
 	it.each([

@@ -268,6 +268,8 @@ interface Erasure {
 	 * request's, or the last of a value no request read, which has no `at`.
 	 */
 	held: readonly [at: number | undefined, saving: Saving] | undefined;
+	/** The latest erase a value saved since was not older than, which anything loaded before it is. */
+	surpassed: readonly [mark: number, wall: number] | undefined;
 }
 
 interface Upstream {
@@ -637,6 +639,7 @@ export function createDataOwner(options: {
 			if (at !== undefined) {
 				// Loaded before an erase under way: saved only if no erase succeeds.
 				if (pending && at < pending.mark) {
+					if (at < (pending.surpassed?.[0] ?? -Infinity)) return;
 					if (pending.held?.[0] === undefined || pending.held[0] <= at)
 						pending.held = [at, saving!];
 					return;
@@ -650,12 +653,16 @@ export function createDataOwner(options: {
 				const loaded = saving.stored.savedAt;
 				if (loaded <= (erased.get(key) ?? -Infinity)) return;
 				if (pending && loaded <= pending.wall) {
-					pending.held = [undefined, saving];
+					if (loaded > (pending.surpassed?.[1] ?? -Infinity)) pending.held = [undefined, saving];
 					return;
 				}
 			}
-			// Not older than an erase under way, so it outranks what was held for it.
-			if (pending) pending.held = undefined;
+			// Not older than an erase under way, so it outranks what was held for it, and anything
+			// loaded before that erase that lands later.
+			if (pending) {
+				pending.held = undefined;
+				pending.surpassed = [pending.mark, pending.wall];
+			}
 			return (saves.set(key, saving), p.mark(key));
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
@@ -664,7 +671,13 @@ export function createDataOwner(options: {
 			mark = 0,
 			wall = 0;
 		if (op === 'forget') {
-			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
+			erasure = erasing.get(key) ?? {
+				count: 0,
+				mark: 0,
+				wall: 0,
+				held: undefined,
+				surpassed: undefined,
+			};
 			erasure.count++;
 			erasure.wall = wall = hostDateNow();
 			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
