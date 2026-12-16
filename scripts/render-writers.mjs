@@ -41,6 +41,7 @@ export const WRITERS = new Map(
 		removeRange: 'commit',
 		clearItems: 'commit',
 		moveBlockBefore: 'commit',
+		movePortalToEnd: 'commit',
 		removeNodes: 'commit',
 		dropHydrateIdCount: 'commit',
 		placeKeptIsland: 'commit',
