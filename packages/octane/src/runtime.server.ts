@@ -4927,11 +4927,21 @@ function basicStateReducer(s: unknown, a: unknown): unknown {
 	return typeof a === 'function' ? (a as (v: unknown) => unknown)(s) : a;
 }
 
+// Keep the renderer's reference to the shared host so hooks do not need a
+// global lookup or an async storage read. A nested pass can call hooks again.
+let renderCacheContext: (typeof cacheHost)[typeof CACHE_CONTEXT];
+
+function checkCachedHook(): void {
+	if ((renderCacheContext ?? cacheHost[CACHE_CONTEXT])?.inCachedCall)
+		throw new Error(formatServerError(377));
+}
+
 function hookPosition(slot: unknown): {
 	hp: HookPass;
 	list: AnyHookRec[];
 	index: number;
 } | null {
+	checkCachedHook();
 	const hp = HOOK_PASS;
 	if (hp === null) return null;
 	const key = resolveHookSlot(slot);
@@ -4975,14 +4985,13 @@ function stateHook<S, A>(
 	slot: unknown,
 	withGetter = false,
 ): [S, (action: A) => void, (() => S)?] {
-	const hp = HOOK_PASS;
+	const position = hookPosition(slot);
 	// Defensive: a hook invoked outside any component body — single-pass shape.
-	if (hp === null) {
+	if (position === null) {
 		const value = create();
 		return withGetter ? [value, NOOP, () => value] : [value, NOOP];
 	}
-	const position = hookPosition(slot)!;
-	const { list, index: n } = position;
+	const { hp, list, index: n } = position;
 	let rec = list[n] as HookRec | undefined;
 	if (rec === undefined) {
 		const value = create();
@@ -7117,6 +7126,7 @@ function readContext<T>(ctx: Context<T>): T {
 }
 
 export function useContext<T>(ctx: Context<T>): T {
+	checkCachedHook();
 	if (ctx && (ctx as any).$$kind === CONTEXT_TAG) return readContext(ctx);
 	// Same cold foreign-context path as `use()` (§6.4).
 	return readHostedForeignContext(ctx, 'useContext');
@@ -7250,6 +7260,7 @@ export function use<T>(
 	siteKey?: ServerHookSlot,
 	directSite?: string,
 ): T {
+	checkCachedHook();
 	if (devMemoComputeDepth !== 0 && PASS_DEV && process.env.NODE_ENV !== 'production') {
 		console.error(
 			'Do not call use() inside a useMemo() factory. Cached factories can skip context or promise reads; call use() before useMemo() and memoize the returned value instead.',
@@ -8077,14 +8088,13 @@ function linkedStateHook<Source, Value>(
 	const options =
 		optionsOrSlot !== null && typeof optionsOrSlot === 'object' ? optionsOrSlot : undefined;
 	const slot = maybeSlot ?? (options === undefined ? optionsOrSlot : undefined);
-	const hp = HOOK_PASS;
-	if (hp === null) {
+	const position = hookPosition(slot);
+	if (position === null) {
 		const value = reconcile(source, undefined);
 		return withGetter ? [value, NOOP, () => value] : [value, NOOP];
 	}
 
-	const position = hookPosition(slot)!;
-	const { list, index } = position;
+	const { hp, list, index } = position;
 	let record = list[index] as LinkedHookRec<Source, Value> | undefined;
 	const sourceEqual = options?.sourceEqual ?? Object.is;
 	const valueEqual = options?.valueEqual ?? Object.is;
@@ -8228,6 +8238,7 @@ export function useEffect(
 	slot?: ServerHookSlot,
 ): void;
 export function useEffect(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useEffect', useEffect);
 }
@@ -8237,6 +8248,7 @@ export function useLayoutEffect(
 	slot?: ServerHookSlot,
 ): void;
 export function useLayoutEffect(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useLayoutEffect', useLayoutEffect);
 }
@@ -8308,7 +8320,9 @@ export function useInsertionEffect(
 	deps?: readonly unknown[] | null,
 	slot?: ServerHookSlot,
 ): void;
-export function useInsertionEffect(): void {}
+export function useInsertionEffect(): void {
+	checkCachedHook();
+}
 export function useImperativeHandle<T>(
 	ref: Parameters<typeof ClientUseImperativeHandle<T>>[0],
 	factory: () => T,
@@ -8316,6 +8330,7 @@ export function useImperativeHandle<T>(
 	slot?: ServerHookSlot,
 ): void;
 export function useImperativeHandle(): void {
+	checkCachedHook();
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useImperativeHandle', useImperativeHandle);
 }
@@ -8333,7 +8348,10 @@ function memoHookValue<T>(
 		maybeSlot ?? (Array.isArray(depsOrSlot) || depsOrSlot === null ? undefined : depsOrSlot);
 	// `null` means recompute every pass. Omitted dependency arrays reach the
 	// runtime as compiler-inferred arrays, preserving Octane's documented API.
-	if (deps === null) return compute ? (input as () => T)() : (input as T);
+	if (deps === null) {
+		checkCachedHook();
+		return compute ? (input as () => T)() : (input as T);
+	}
 	const position = hookPosition(slot);
 	if (position === null)
 		return compute ? (input as (...deps: readonly unknown[]) => T)(...deps) : (input as T);
@@ -8432,7 +8450,9 @@ export function useInitialValue<T>(initial: T | (() => T), slot?: symbol): NoInf
 
 /** React's `useDebugValue` — devtools-only on the client, no-op everywhere. */
 export function useDebugValue(_value?: unknown, _format?: unknown, _slot?: ServerHookSlot): void;
-export function useDebugValue(_value?: unknown, _format?: unknown): void {}
+export function useDebugValue(_value?: unknown, _format?: unknown): void {
+	checkCachedHook();
+}
 
 /**
  * React DOM's `requestFormReset` — a server no-op (there is no DOM form to
@@ -8443,6 +8463,7 @@ export function requestFormReset(_form?: unknown): void {}
 
 export function useId(slot?: ServerHookSlot): string;
 export function useId(): string {
+	checkCachedHook();
 	// Same root-local namespace/counter shape as the client hydration pass.
 	return formatUseId(ID_PREFIX, ID_COUNTER++);
 }
@@ -8453,6 +8474,7 @@ function throwOnServerEffectEventCall(): never {
 
 export function useEffectEvent<F extends (...args: any[]) => any>(fn: F, slot?: ServerHookSlot): F;
 export function useEffectEvent<F>(_fn: F): F {
+	checkCachedHook();
 	// A server pass may declare an Effect Event so the same component can hydrate,
 	// but invoking it during render is forbidden. React deliberately returns one
 	// shared thrower here, so server-rendered Effect Event identities are not a
@@ -8464,6 +8486,7 @@ export function useTransition(
 	slot?: ServerHookSlot,
 ): [boolean, (fn: () => void | Promise<unknown>) => void];
 export function useTransition(): [boolean, (fn: () => void | Promise<unknown>) => void] {
+	checkCachedHook();
 	return [false, NOOP];
 }
 
@@ -8473,6 +8496,7 @@ export function useDeferredValue<T>(
 	initialValueOrSlot: unknown = undefined,
 	_slot?: unknown,
 ): T {
+	checkCachedHook();
 	// Optional initialValue precedes the trailing slot symbol.
 	return arguments.length >= 3 ? (initialValueOrSlot as T) : value;
 }
@@ -8488,6 +8512,7 @@ export function useSyncExternalStore<T>(
 	serverSnapshotOrSlot: unknown = undefined,
 	_slot?: unknown,
 ): T {
+	checkCachedHook();
 	// The client subscribes in a passive effect.
 	if (SHELL_WITNESS !== null && process.env.NODE_ENV !== 'production')
 		witnessShellHook('useSyncExternalStore', useSyncExternalStore);
@@ -8506,6 +8531,7 @@ export function useActionState<S>(
 	_action: unknown,
 	initialState: S,
 ): [S, (payload?: any) => void, boolean] {
+	checkCachedHook();
 	return [initialState, NOOP, false];
 }
 
@@ -8517,6 +8543,7 @@ export interface FormStatus {
 }
 export function useFormStatus(slot?: ServerHookSlot): FormStatus;
 export function useFormStatus(): FormStatus {
+	checkCachedHook();
 	return { pending: false, data: null, method: null, action: null };
 }
 
@@ -8533,6 +8560,7 @@ export function useOptimistic<S, V = S>(
 	slot?: ServerHookSlot,
 ): [S, (value: V) => void];
 export function useOptimistic<S>(passthrough: S): [S, (value: never) => void] {
+	checkCachedHook();
 	return [passthrough, NOOP];
 }
 
@@ -8652,6 +8680,7 @@ export function callWithReceiver<T>(
 
 export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args: any[]): T;
 export function withSlot<T>(sym: ServerHookSlot, fn: (...a: any[]) => T, ...args: any[]): T {
+	checkCachedHook();
 	const driver = MANUAL_HOOK_DRIVER;
 	const pending = driver?.pending;
 	const active = driver?.active ?? false;
@@ -12521,7 +12550,12 @@ function createCacheStorage(): CacheStorage | undefined {
 }
 
 function withStream<T>(stream: StreamState | null, resolved: ResolvedMap, fn: () => T): T {
-	const context = (cacheHost[CACHE_CONTEXT] ??= { current: undefined, storage: undefined });
+	const context = (cacheHost[CACHE_CONTEXT] ??= {
+		current: undefined,
+		storage: undefined,
+		inCachedCall: false,
+	});
+	renderCacheContext = context;
 	const storage = (context.storage ??= createCacheStorage());
 	// An externally hosted pass has no request lifetime of its own. It
 	// must still shadow an outer render rather than borrow its cache.
@@ -12530,6 +12564,8 @@ function withStream<T>(stream: StreamState | null, resolved: ResolvedMap, fn: ()
 			? undefined
 			: (resolved.requestCache ??= { entries: undefined });
 	const previous = context.current;
+	const wasCalling = context.inCachedCall;
+	context.inCachedCall = false;
 	const prev = STREAM;
 	STREAM = stream;
 	context.current = storage ? null : request;
@@ -12537,6 +12573,7 @@ function withStream<T>(stream: StreamState | null, resolved: ResolvedMap, fn: ()
 		return storage ? storage.run(request, fn) : fn();
 	} finally {
 		context.current = previous;
+		context.inCachedCall = wasCalling;
 		STREAM = prev;
 	}
 }
