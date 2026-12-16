@@ -104,6 +104,17 @@ export interface PendingSlotLike {
 	refreshDeclaration(): void;
 }
 
+export type PendingHold =
+	| PendingSlotLike
+	| {
+			readonly ref: WeakRef<PendingSlotLike>;
+			readonly observers: GraphOwner['observers'];
+	  };
+
+export function heldSlot(hold: PendingHold): PendingSlotLike | undefined {
+	return 'node' in hold ? hold : hold.ref.deref();
+}
+
 /** A forked binding runs and resolves its reads in its slot's batch. */
 export interface CandidateContext {
 	run<T>(callback: () => T): T;
@@ -126,7 +137,7 @@ export interface PendingSignals {
 	/** A committed node whose pending state the current read sees instead. */
 	hides(node: ScopedNode): boolean;
 	source(shadow: ScopedNode, read: SignalReadMode): NativeReadSource;
-	drop(slot: PendingSlotLike): void;
+	drop(slot: PendingSlotLike | undefined): void;
 	promote(slots: readonly PendingSlotLike[]): void;
 }
 

@@ -63,7 +63,12 @@ import {
 import { formatClientError } from '../error-codes.client.generated.js';
 import { rebaseNativeRead } from '../signals/native-read-client.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
-import { type PendingSlotLike, pendingSignals } from '../signals/transition-state.js';
+import {
+	heldSlot,
+	type PendingHold,
+	type PendingSlotLike,
+	pendingSignals,
+} from '../signals/transition-state.js';
 import {
 	nativeProducerPublication,
 	nativeSignalHydration as NATIVE_SIGNAL_HYDRATION,
@@ -854,9 +859,9 @@ export function __createDiscreteEventListener(listener: EventListener): EventLis
 }
 
 /** Slots whose batches finished, promoted by the next commit (promotePendingSignals). */
-export let PENDING_SIGNAL_PROMOTIONS: PendingSlotLike[] | null = null;
+export let PENDING_SIGNAL_PROMOTIONS: PendingHold[] | null = null;
 
-export function queuePendingSignalPromotion(slots: PendingSlotLike[]): void {
+export function queuePendingSignalPromotion(slots: PendingHold[]): void {
 	if (PENDING_SIGNAL_PROMOTIONS === null) PENDING_SIGNAL_PROMOTIONS = slots;
 	else PENDING_SIGNAL_PROMOTIONS.push(...slots);
 	// A flush promotes them with the commit it drains.
@@ -871,7 +876,18 @@ export function promotePendingSignals(): void {
 	const slots = PENDING_SIGNAL_PROMOTIONS;
 	if (slots === null) return;
 	PENDING_SIGNAL_PROMOTIONS = null;
-	pendingSignals!.promote(slots);
+	if (STORE_USED) {
+		// The commit owns the queue now. Compact it in order, balancing
+		// createSlot once for each private store collected before promotion.
+		let next = 0;
+		for (const hold of slots) {
+			const slot = heldSlot(hold);
+			if (slot) slots[next++] = slot;
+			else pendingSignals!.drop(undefined);
+		}
+		slots.length = next;
+	}
+	pendingSignals!.promote(slots as PendingSlotLike[]);
 }
 
 /**
