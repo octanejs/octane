@@ -1467,16 +1467,20 @@ export function createReplica(
 	// a sign-out must not be lost to a busy or restarting owner.
 	const retireHere = store.retire;
 	const disposeHere = store.dispose;
+	let unconfirmed: Promise<void> | undefined;
 	let asking: unknown;
 	const signOut = () => {
 		send({ t: 'retire' });
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
 	};
 	store.retire = () => {
+		if (unconfirmed) return unconfirmed;
 		if (waiting && !store.retired) {
-			return store.dispose().then(() => {
-				throw new Error('octane/data: sign-out could not be confirmed');
-			});
+			// Disposal notifies subscribers, which can call retire() again.
+			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
+			unconfirmed.catch(() => {});
+			void store.dispose();
+			return unconfirmed;
 		}
 		if (!store.retired) flush();
 		if (port && !store.retired) signOut();
@@ -1751,7 +1755,14 @@ export function createReplica(
 					if (waiting) {
 						drain();
 						// Share what is still held, including a seed replaced by publish().
-						for (const entry of inner.entries.values()) offer(entry);
+						for (const entry of inner.entries.values()) {
+							try {
+								offer(entry);
+							} catch (error) {
+								// One schema's local-only output must not block the other offers.
+								if ((error as Error | null)?.name !== 'DataCloneError') throw error;
+							}
+						}
 					}
 					if (reconnecting) {
 						reconnecting = false;

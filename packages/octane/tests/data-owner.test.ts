@@ -100,13 +100,14 @@ const writeCount = (log: string[]) => log.filter((entry) => entry.startsWith('se
 
 describe('octane/data owner and replicas', () => {
 	describe('a replica waiting for its owner', () => {
-		function pending() {
+		function pending(declared: Parameters<typeof createReplica>[1]['contracts'] = contracts) {
 			const verification = Promise.withResolvers<OwnerPort | null>();
 			const messages: { t: string; id: number; request: DataRequest; fresh: boolean }[] = [];
 			let receive!: (event: { data: unknown }) => void;
 			const port: OwnerPort = {
 				addEventListener: (_, listener) => (receive = listener),
-				postMessage: (message) => messages.push(message as (typeof messages)[number]),
+				postMessage: (message) =>
+					messages.push(structuredClone(message) as (typeof messages)[number]),
 				close: vi.fn(),
 			};
 			const rows = [
@@ -116,6 +117,7 @@ describe('octane/data owner and replicas', () => {
 			const local = vi.fn(createServer().transport);
 			const store = createReplica(verification.promise, {
 				...replicaOptions,
+				contracts: declared,
 				transport: local,
 				seed: devalue.stringify({ reads: [{ name: todos.name, age: 0, value: rows }] }),
 			});
@@ -180,7 +182,7 @@ describe('octane/data owner and replicas', () => {
 			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.done).toBe(true));
 		});
 
-		it.each(['rejected', 'disposed', 'disconnected', 'retired', 'sign-out'])(
+		it.each(['rejected', 'disposed', 'disconnected', 'retired'])(
 			'discards unsent work when %s',
 			async (mode) => {
 				const { verification, port, messages, store, local, send } = pending();
@@ -194,7 +196,6 @@ describe('octane/data owner and replicas', () => {
 					if (mode === 'disposed') expect(port.close).toHaveBeenCalled();
 					if (mode === 'disconnected') await store.dispose();
 					if (mode === 'retired') send({ t: 'retired' });
-					if (mode === 'sign-out') await expect(store.retire()).rejects.toThrow(/sign.out/);
 				}
 				expect(await edit).toBeInstanceOf(DataRetiredError);
 				expect(store.retired).toBe(true);
@@ -203,6 +204,28 @@ describe('octane/data owner and replicas', () => {
 				expect(messages.map((m) => m.t)).not.toContain('request');
 			},
 		);
+
+		it('reports the same unconfirmed sign-out to every caller, even during cleanup', async () => {
+			const { verification, port, store, messages } = pending();
+			verification.resolve(port);
+			await verification.promise;
+			let duringCleanup: Promise<void> | undefined;
+			closers.push(
+				store.read(todos).subscribe(() => {
+					if (store.retired) duringCleanup = store.retire();
+				}),
+			);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			const first = store.retire();
+			const second = store.retire();
+			await expect(first).rejects.toThrow(/sign.out/);
+			expect(second).toBe(first);
+			expect(duringCleanup).toBe(first);
+			expect(store.retire()).toBe(first);
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(messages.map((m) => m.t)).not.toContain('request');
+		});
 
 		it('keeps live subscriptions in order and skips canceled reads and feeds', async () => {
 			const { verification, port, messages, store, send } = pending();
@@ -289,6 +312,34 @@ describe('octane/data owner and replicas', () => {
 				reply: { ok: true, value: undefined },
 			});
 			await edit;
+		});
+
+		it('keeps a function local and still offers later values on admission', async () => {
+			class Label {
+				title = 'Atoll';
+			}
+			const label = read({
+				name: 'label',
+				input: schema<string>(() => true),
+				output: {
+					'~standard': {
+						version: 1,
+						vendor: 'test',
+						validate: (value) => ({ value: value ? new Label() : { text: () => 'Tides' } }),
+					},
+				},
+			});
+			const { verification, store, port, send, messages, rows } = pending([...contracts, label]);
+			await store.publish(label, 'local', false);
+			await store.publish(label, 'shared', true);
+			await store.publish(todos, undefined, rows);
+			verification.resolve(port);
+			await verification.promise;
+			send({ t: 'live' });
+			expect(messages.filter((m) => m.t === 'offer')).toMatchObject([
+				{ input: 'shared', value: { title: 'Atoll' }, validated: false },
+				{ name: todos.name, value: rows },
+			]);
 		});
 	});
 

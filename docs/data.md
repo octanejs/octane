@@ -507,8 +507,10 @@ dependency that shows every edit at once is not built in.
   Until then, the replica keeps requests and feed subscriptions in memory in
   the order they reach the transport or listener, after any store dependencies.
   Keep inputs stable. The replica uses `structuredClone` for work that waits.
-  Disposal discards unsent work. Calling `retire()` while waiting also ends
-  the replica and rejects because it cannot confirm sign-out.
+  Disposal discards unsent work. If `retire()` ends a waiting replica,
+  sign-out cannot be confirmed. That call and later calls to `retire()`
+  return the same rejected promise. If disposal, failed verification or the
+  owner already ended the replica, `retire()` only cleans up.
 - The owner sends each write once. Other replicas show it from the moment it is
   sent and settle it the same way. Equal reads in flight are one request,
   except a replica's reload never joins a request that may predate it. One
