@@ -3300,6 +3300,62 @@ describe('octane/data in a SharedWorker', () => {
 		},
 	);
 
+	it('never shares an abandoned receipt lookup’s late answer once a newer lookup started', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		// The first two lookups of the edit answer when released; every other lookup at once.
+		const held: Array<PromiseWithResolvers<DataReply>> = [];
+		const transport = vi.fn<Transport>(({ input }) => {
+			if ((input as { operationId: string }).operationId !== 'edit' || held.length === 2)
+				return Promise.resolve({ ok: true, value: { applied: true } });
+			held.push(Promise.withResolvers<DataReply>());
+			return held.at(-1)!.promise;
+		});
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const newer = tab();
+		closers.push(newer.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		// The owner's recent receipts move on past the newer lookup, which is still in flight.
+		await Promise.all(
+			Array.from({ length: 256 }, (_, i) =>
+				newer.store.read(receipt, { operationId: String(i) }).refresh(),
+			),
+		);
+		// The abandoned lookup's answer comes last, and differs.
+		held[0]!.resolve({ ok: true, value: { applied: false } });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		const later = tab();
+		expect((await observed(later.lookup))()).toEqual({ applied: true });
+		held[1]!.resolve({ ok: true, value: { applied: true } });
+		expect((await observed(newer.lookup))()).toEqual({ applied: true });
+	});
+
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {
 		const reply = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>((_, _signal, show) => {

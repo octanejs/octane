@@ -875,6 +875,8 @@ export function createDataOwner(options: {
 					post(port, { t: 'preview', id: member, value, validated });
 			};
 			const read = outputs.get(payload.name);
+			/** Whether the transport answered: an aborted receipt lookup it answered is still the write's outcome. */
+			let replied = false;
 			const started = (shared = Promise.resolve()
 				.then(() =>
 					transport(payload, asking.abort.signal, (raw) => {
@@ -889,7 +891,10 @@ export function createDataOwner(options: {
 							);
 					}),
 				)
-				.then((reply) => check(payload.name, reply, payload.input)));
+				.then((reply) => {
+					replied = true;
+					return check(payload.name, reply, payload.input);
+				}));
 			asked.set(started, asking);
 			flying.add(asking);
 			reading.set(key, started);
@@ -902,23 +907,17 @@ export function createDataOwner(options: {
 			// A request no replica waits on is no longer one to join.
 			asking.abort.signal.addEventListener('abort', done, { once: true });
 			if (receipt) {
+				receipts.set(key, started);
 				// An answer that is not an outcome is asked for again; the oldest outcomes are forgotten.
-				const remember = () => {
-					receipts.set(key, started);
-					if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
-				};
 				const forget = () => {
 					if (receipts.get(key) === started) receipts.delete(key);
 				};
-				remember();
 				started.then((reply) => {
 					if (!reply.ok) forget();
-					// An outcome that lands after its lookup was aborted is still the write's, for this grant.
-					else if (asking.abort.signal.aborted && serving === grant && !receipts.has(key))
-						remember();
 				}, forget);
-				// A lookup no tab waits on any longer is aborted, and is no longer one to join.
-				asking.abort.signal.addEventListener('abort', forget, { once: true });
+				// A lookup no tab waits on any longer is no longer one to join, unless it was answered.
+				asking.abort.signal.addEventListener('abort', () => replied || forget(), { once: true });
+				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
 				started.then(
