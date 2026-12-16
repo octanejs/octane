@@ -611,7 +611,11 @@ export function createDataOwner(options: {
 		}
 		// An erase outranks every value loaded before it: no tab saves one back, such as a reply
 		// landing later or a value it took from an offer sent before the erase.
-		if (op === 'forget') newestSaved.set(key, (lastStart = Math.max(lastStart, hostDateNow()) + 1));
+		let outranked: number | undefined, erased: number | undefined;
+		if (op === 'forget') {
+			outranked = newestSaved.get(key);
+			newestSaved.set(key, (erased = lastStart = Math.max(lastStart, hostDateNow()) + 1));
+		}
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
 		if (op === 'unjournal') journaled.delete(key);
 		if (op === 'recover') {
@@ -637,10 +641,12 @@ export function createDataOwner(options: {
 				answer(value);
 			},
 			() => {
+				if (op !== 'forget') return answer(nothing(op));
+				// Nothing was erased, so the value the tabs hold may be saved again.
+				if (newestSaved.get(key) === erased)
+					outranked === undefined ? newestSaved.delete(key) : newestSaved.set(key, outranked);
 				// Storage errors need not be cloneable. Older tabs ignore the flag.
-				if (op === 'forget' && id)
-					post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
-				else answer(nothing(op));
+				if (id) post(port, { t: 'persisted', id, value: undefined, eraseFailed: true });
 			},
 		);
 	}

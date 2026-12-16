@@ -801,6 +801,55 @@ describe('octane/data owner and replicas', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
+	it('saves a newer value that lands after a failed cache erase', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const [store, peer] = tabs(transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await observed(peer!.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		server.rows[0]!.title = 'Reef';
+		const release = Promise.withResolvers<void>();
+		held = release.promise;
+		const refreshed = peer!.read(todos).refresh();
+		await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+		held = undefined;
+		const commit = storage.commit.bind(storage);
+		const fail = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (remove.length) return Promise.reject(Symbol());
+			return commit(partition, put, remove);
+		});
+		try {
+			await expect(store!.forget(todos, undefined)).rejects.toThrow(/erase/);
+		} finally {
+			fail.mockRestore();
+		}
+		// Nothing was erased, so the refresh started before the erase still saves its newer value.
+		release.resolve();
+		await refreshed;
+		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
+	});
+
 	it('forwards a replica’s save whose read is let go before the host task that sends it', async () => {
 		const server = createServer();
 		const backing = memoryStorage();
