@@ -38,6 +38,7 @@ import {
 import {
 	addTodo,
 	createServer,
+	firstTodo,
 	removeTodo,
 	schema,
 	setDone,
@@ -3528,8 +3529,8 @@ describe('octane/data in a SharedWorker', () => {
 			const retiring = tab.retire().then(() => (signedOut = true));
 			await vi.waitFor(() => expect(peer.retired).toBe(true));
 			opening = undefined;
-			// The account signs in again, waiting for its erase, and another account signs in after
-			// it, erasing the waiting sign-in's cache at once.
+			// The account signs in again, and another account signs in after it, erasing the second
+			// sign-in's cache at once.
 			open('ada');
 			open('grace');
 			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
@@ -3544,7 +3545,7 @@ describe('octane/data in a SharedWorker', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
-	it('keeps what the account saves after signing in again while its last sign-out was still erasing', async () => {
+	it('serves an account signing in again while its last sign-out is still erasing, and keeps what it saves', async () => {
 		const backing = memoryStorage();
 		let opening: Promise<void> | undefined;
 		const { open, saved } = await savedEarlier({
@@ -3558,14 +3559,118 @@ describe('octane/data in a SharedWorker', () => {
 		const retiring = tab.retire();
 		await vi.waitFor(() => expect(peer.retired).toBe(true));
 		opening = undefined;
-		// The account signs in again through the same worker and loads what it shows.
+		const { generation } = await recordedAccount();
+		// The account signs in again through the same worker, and is recorded and served at once:
+		// a read the cache keeps no copy of loads while the erase runs.
 		const again = open('ada');
+		expect((await observed(again.read({ ...firstTodo, persist: false })))().todo.title).toBe(
+			'Tides',
+		);
+		expect(await recordedAccount()).toMatchObject({ account: 'ada', generation: generation + 1 });
 		const list = again.read(todos);
 		closers.push(list.subscribe(() => {}));
 		// Long enough for a save to land, were one made before the erase.
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		slow.resolve();
 		await retiring;
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Tides'));
+		await vi.waitFor(async () => expect((await saved())?.[0]?.title).toBe('Tides'));
+	});
+
+	it('keeps what an account saves during an earlier erase out of the cache of the account after it', async () => {
+		const backing = memoryStorage();
+		let opening: Promise<void> | undefined;
+		const storage = {
+			...backing,
+			index: async (partition: string) => (await opening, backing.index(partition)),
+		};
+		const persistFor = (account: string) => ({
+			storage,
+			partition: account,
+			key: 'a session secret of at least sixteen bytes',
+		});
+		const { server } = await savedEarlier(storage);
+		// One worker serves every account, as when an app opens it under one name.
+		const owner = createDataOwner({
+			transport: server.transport,
+			fence: true,
+			persist: persistFor,
+		});
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const channel = new MessageChannel();
+					owner.connect(channel.port1);
+					this.port = channel.port2;
+					closers.push(() => (channel.port1.close(), channel.port2.close()));
+				}
+			},
+		);
+		const open = (account: string) =>
+			createReplica(sharedOwner(account)!, { ...replicaOptions, persist: persistFor(account) });
+		async function cached(account: string) {
+			const offline = createDataStore({ transport: unshared, persist: persistFor(account) });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		const slow = Promise.withResolvers<void>();
+		opening = slow.promise;
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		const retiring = tab.retire();
+		await vi.waitFor(() => expect(peer.retired).toBe(true));
+		opening = undefined;
+		// Another account signs in while the erase runs and publishes what it shows. Its save waits.
+		const grace = open('grace');
+		await observed(grace.read({ ...firstTodo, persist: false }));
+		closers.push(grace.read(todos).subscribe(() => {}, { fetch: false }));
+		await grace.publish(todos, undefined, [{ id: 'a', title: 'Grace', done: false }]);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// A third account signs in before the erase ends, retiring the second.
+		open('hopper');
+		await vi.waitFor(() => expect(grace.retired).toBe(true));
+		slow.resolve();
+		await retiring;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(await cached('hopper')).toBeUndefined();
+		expect(await cached('grace')).toBeUndefined();
+	});
+
+	it('keeps what the account saves once every earlier sign-out’s erase ends, though one ends first', async () => {
+		const backing = memoryStorage();
+		let opening: Promise<void> | undefined;
+		const { open, saved } = await savedEarlier({
+			...backing,
+			index: async (partition) => (await opening, backing.index(partition)),
+		});
+		const [first, second] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		opening = first.promise;
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		const firstOut = tab.retire();
+		await vi.waitFor(() => expect(peer.retired).toBe(true));
+		// The account signs in and out again while the first erase runs, so a second one starts.
+		opening = second.promise;
+		const [again, other] = [open('ada'), open('ada')];
+		await observed(again.read({ ...firstTodo, persist: false }));
+		const secondOut = again.retire();
+		await vi.waitFor(() => expect(other.retired).toBe(true));
+		opening = undefined;
+		const list = open('ada').read(todos);
+		closers.push(list.subscribe(() => {}));
+		first.resolve();
+		await firstOut;
+		// Long enough for a save to land, were one made before the second erase ends.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		second.resolve();
+		await secondOut;
 		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Tides'));
 		await vi.waitFor(async () => expect((await saved())?.[0]?.title).toBe('Tides'));
 	});

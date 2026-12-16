@@ -543,6 +543,11 @@ export function createDataOwner(options: {
 	let persistence: Persistence | null = null;
 	/** The erases of every retired account's cache begun so far, which a tab signing out hears after. */
 	let signingOut: Promise<void> = Promise.resolve();
+	/**
+	 * The cache calls tabs sent while an erase was under way, in order. They wait for it, since
+	 * an erase of the same partition would otherwise erase what the next session saves.
+	 */
+	let deferred: (() => void)[] | null = null;
 	const saves = new Map<string, Saving | null>();
 	/** When the newest request whose value was saved for each key started. */
 	const newestSaved = new Map<string, number>();
@@ -658,7 +663,14 @@ export function createDataOwner(options: {
 		);
 		const cleared = clearing.catch(() => {});
 		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
-		signingOut = signingOut.then(() => cleared);
+		const after = (signingOut = signingOut.then(() => cleared));
+		deferred ??= [];
+		void after.then(() => {
+			if (signingOut !== after) return;
+			const calls = deferred!;
+			deferred = null;
+			for (const call of calls) call();
+		});
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
@@ -736,10 +748,8 @@ export function createDataOwner(options: {
 	/** Serve `port` as a replica of `account`, signing it in if another account is recorded. */
 	function join(port: OwnerPort, account: string): Promise<void> {
 		if (serving && serving.account !== account) retireAll();
-		// An abort listener may already have joined the new account during retirement. Signing
-		// in waits for every erase begun so far, which would otherwise erase what it saves.
-		if (serving?.account !== account)
-			serving = { account, ready: signingOut.then(() => decide(account)) };
+		// An abort listener may already have joined the new account during retirement.
+		if (serving?.account !== account) serving = { account, ready: decide(account) };
 		const current = serving;
 		return current.ready.then(
 			(recorded) => {
@@ -1127,8 +1137,11 @@ export function createDataOwner(options: {
 					} else signOut(port);
 				} else if (message.t === 'disconnect') disconnect(port);
 				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
-				else if (message.t === 'persist') persist(port, message);
-				else if (message.t !== 'hello') others(port, message);
+				else if (message.t === 'persist') {
+					// A call from a tab retired while it waited has nothing left to answer.
+					if (deferred) deferred.push(() => replicas.has(port) && persist(port, message));
+					else persist(port, message);
+				} else if (message.t !== 'hello') others(port, message);
 			};
 			port.addEventListener('message', ({ data }) => {
 				const message = data as ToOwner;
