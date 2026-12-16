@@ -16,7 +16,7 @@ import type {
 import type { HydrationIntentBoundary, HydrationReplayIntent } from '../hydration/event-capture.js';
 import type { ELEMENT_TAG } from '../runtime-tags.js';
 import type { NativeReadRetry } from '../signals/native-read-retry.js';
-import type { PendingSlotLike } from '../signals/transition-state.js';
+import type { PendingHold } from '../signals/transition-state.js';
 import type { SignalRendererOwnerIdentity, SignalOwner, ScopeSeed } from '../signals/types.js';
 import type { SignalRetryNode, OpaqueSignalKeys } from './signal-owners.js';
 import type { FragmentInstance } from './refs.js';
@@ -544,7 +544,7 @@ export interface TransitionActionBatch {
 	 * Signal nodes pending in this batch (signals/pending.ts), promoted once it
 	 * and every batch entangled into it finish; null once they have been.
 	 */
-	signals?: PendingSlotLike[] | null | undefined;
+	signals?: PendingHold[] | null | undefined;
 }
 
 export interface RootRenderOwner {
