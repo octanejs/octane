@@ -542,7 +542,7 @@ export function createDataOwner(options: {
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
 	/** The erase of the last retired account's cache, which a tab signing out hears after. */
-	let erasing: Promise<void> = Promise.resolve();
+	let signingOut: Promise<void> = Promise.resolve();
 	const saves = new Map<string, Saving | null>();
 	/** When the newest request whose value was saved for each key started. */
 	const newestSaved = new Map<string, number>();
@@ -657,7 +657,7 @@ export function createDataOwner(options: {
 			resolve((fence === 'explicit' ? persistence : persistenceFor())?.clear()),
 		);
 		clearing.catch(() => {});
-		erasing = clearing;
+		signingOut = clearing;
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
@@ -1106,7 +1106,7 @@ export function createDataOwner(options: {
 					if (!serving || dropped.get(port) !== generation) {
 						// A tab asking again to sign out hears once the cache is erased, as it did first.
 						const tell = () => port.postMessage(RETIRED);
-						return message.t === 'retire' ? void erasing.then(tell, tell) : tell();
+						return message.t === 'retire' ? void signingOut.then(tell, tell) : tell();
 					}
 					dropped.delete(port);
 					replicas.add(port);
