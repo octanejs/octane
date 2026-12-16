@@ -1683,6 +1683,8 @@ export function createReplica(
 	 */
 	let owed = 0;
 	let stale = 0;
+	/** Between `freeze` and `resume`: an answer to what the tab asks then confirms nothing either. */
+	let frozen = false;
 	const heartbeat = () => {
 		if (!port || store.retired) return;
 		if (unanswered >= 3) lost();
@@ -1700,6 +1702,7 @@ export function createReplica(
 		document.addEventListener(
 			'freeze',
 			() => {
+				frozen = true;
 				if (!port && !waiting) return;
 				if (waiting) paused = true;
 				inner.fence(true);
@@ -1711,6 +1714,7 @@ export function createReplica(
 		document.addEventListener(
 			'resume',
 			() => {
+				frozen = false;
 				if (paused) {
 					paused = false;
 					if (port === null) return becomeLocal(true);
@@ -1865,7 +1869,6 @@ export function createReplica(
 					owed--;
 					if (stale > 0) {
 						stale--;
-						if (!paused) decide(true);
 						break;
 					}
 					if (paused) return;
@@ -1943,7 +1946,7 @@ export function createReplica(
 		next.start?.();
 		// The new owner answers this first: what an earlier one owed went with it.
 		owed = 1;
-		stale = 0;
+		stale = frozen ? 1 : 0;
 		next.postMessage({
 			t: 'hello',
 			account: opened.get(next)?.account,

@@ -155,6 +155,9 @@ describe('octane/data owner and replicas', () => {
 					);
 					closers.push(stop);
 					document.dispatchEvent(new Event('resume'));
+					// The owner's answer to the hello sent while frozen confirms nothing: it may predate a
+					// sign-out the tab missed. The caller's next answer is to the resume ping.
+					if (!fallback) receive({ data: { t: 'live' } });
 					return stop;
 				},
 			};
@@ -392,6 +395,26 @@ describe('octane/data owner and replicas', () => {
 				expect(list.getSnapshot().value?.[0]?.done).toBe(true);
 			},
 		);
+
+		it('waits for its resume ping, not a hello it sent during a freeze, to admit the owner', async () => {
+			const { verification, store, port, send, messages } = pending();
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			document.dispatchEvent(new Event('freeze'));
+			verification.resolve(port);
+			await verification.promise;
+			document.dispatchEvent(new Event('resume'));
+			expect(messages.at(-1)?.t).toBe('ping');
+			// The answer to hello may have been sent before a sign-out the frozen tab missed.
+			send({ t: 'live' });
+			expect(messages.some((m) => m.t === 'request')).toBe(false);
+			expect(list.getSnapshot().status).toBe('pending');
+			send({ t: 'live' });
+			const request = messages.find((m) => m.t === 'request')!;
+			send({ t: 'reply', id: request.id, reply: { ok: true, value: undefined } });
+			await edit;
+			expect(list.getSnapshot().value?.[0]?.done).toBe(true);
+		});
 
 		it.each(['publish', 'seed', 'failed save'])(
 			'saves confirmed values when a resume subscriber disposes the replica (%s)',
