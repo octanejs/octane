@@ -1,5 +1,13 @@
 # octane
 
+## 0.38.1
+
+### Patch Changes
+
+- 094a758: Keep state and store updates in the same transition consistent with visible server HTML while a Suspense boundary hydrates. A synchronous store update can show the matching boundary's fallback instead of leaving stale content visible.
+- b985432: Speed up compilation of long component chains when parents are declared before their children.
+- 0b7210a: Fix missed updates when multiple derived signals read the same unset `createSignalMap` key before subscribing. Each reader now follows changes to its fallback and to the saved value.
+
 ## 0.38.0
 
 ### Minor Changes
