@@ -50,6 +50,43 @@ for (const key of [null, 'count']) {
 	});
 }
 
+function Page({
+	page$,
+	total$,
+	commit,
+}: {
+	page$: SignalHandle<number>;
+	total$: SignalHandle<number>;
+	commit: () => void;
+}) @{
+	const page = page$.get();
+	const total = total$.get();
+	useLayoutEffect(commit, null);
+	<output>
+		{page}/{total}
+	</output>
+}
+
+it('skips the commit when two derived reads of the same source stay equal', async () => {
+	const scope = createScope({ scopeKey: 'pages' });
+	onTestFinished(() => scope.dispose());
+	const result$ = scope.signal$(null, { page: 1, total: 2, loading: false });
+	const page$ = scope.derived$(null, () => result$.get().page);
+	const total$ = scope.derived$(null, () => result$.get().total);
+	const commit = vi.fn();
+	const view = mount(Page, { page$, total$, commit });
+	onTestFinished(view.unmount);
+	expect(view.container.textContent).toBe('1/2');
+	commit.mockClear();
+
+	await act(() => result$.set({ page: 1, total: 2, loading: true }));
+	expect(commit).not.toHaveBeenCalled();
+	await act(() => result$.set({ page: 1, total: 3, loading: false }));
+	expect(view.container.textContent).toBe('1/3');
+	await act(() => result$.set({ page: 2, total: 3, loading: false }));
+	expect(view.container.textContent).toBe('2/3');
+});
+
 it('keeps the previous equal value across writes without dropping a queued state update', async () => {
 	const scope = createScope({ scopeKey: 'coalesced' });
 	onTestFinished(() => scope.dispose());
@@ -74,6 +111,20 @@ it('keeps the previous equal value across writes without dropping a queued state
 	expect(view.container.textContent).toBe('11');
 	await act(() => input$.set(6));
 	expect(view.container.textContent).toBe('66');
+});
+
+it('preserves a state update queued before an equal derived read', async () => {
+	const scope = createScope({ scopeKey: 'state-first' });
+	onTestFinished(() => scope.dispose());
+	const input$ = scope.signal$(null, 1);
+	const count$ = scope.derived$(null, () => input$.get() % 2);
+	const view = mount(Counter, { count$, commit: vi.fn() });
+	onTestFinished(view.unmount);
+	await act(() => {
+		(view.find('button') as HTMLButtonElement).click();
+		input$.set(3);
+	});
+	expect(view.container.textContent).toBe('11');
 });
 
 function PendingCounter({ count$ }: { count$: SignalHandle<number> }) @{

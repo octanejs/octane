@@ -49,6 +49,10 @@ export declare function scaffoldReactPort(
 	repoRoot: string,
 	input: { reactTestFile: string; outFile?: string; timeoutMs?: number },
 ): Promise<CommandResult & { command: string[] }>;
+export declare function runDoctor(
+	projectRoot: string,
+	input: { scope: 'changed' | 'full'; base?: string; projectRoot?: string; timeoutMs?: number },
+): Promise<CommandResult>;
 export declare function runBenchmark(
 	repoRoot: string,
 	input: { benchmark?: string; quick?: boolean; timeoutMs?: number },
