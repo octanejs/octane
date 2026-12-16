@@ -1700,36 +1700,42 @@ describe('octane/data owners across builds and crashes', () => {
 		expect(writeCount(server.log)).toBe(0);
 	});
 
+	/** A tab whose worker answers nothing but `live()`, sent by the test. */
+	function quietTab(journaled: boolean) {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+		});
+		let reply!: Parameters<OwnerPort['addEventListener']>[1];
+		const sent: Array<{ t: string; op?: string }> = [];
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (reply = listener),
+				postMessage: (message) => void sent.push(message as (typeof sent)[number]),
+			},
+			{
+				...replicaOptions,
+				persist: journaled
+					? {
+							storage: memoryStorage(),
+							partition: 'ada',
+							key: 'a session secret of at least sixteen bytes',
+							journal: { writes: [setDone], receipt },
+						}
+					: undefined,
+			},
+		);
+		return { store, sent, live: () => reply({ data: { t: 'live' } }) };
+	}
+
 	it.each([false, true])(
 		'settles every write of a tab that signs out, though its worker stops answering first (journaled: %s)',
 		async (journaled) => {
 			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-			const receipt = read({
-				name: 'receipt',
-				input: schema<{ operationId: string }>(() => true),
-				output: schema<{ applied: boolean }>(() => true),
-			});
-			let reply!: Parameters<OwnerPort['addEventListener']>[1];
-			const sent: Array<{ t: string; op?: string }> = [];
 			// The worker accepts the tab and takes the first write or its journal entry, then answers nothing more.
-			const store = createReplica(
-				{
-					addEventListener: (_, listener) => (reply = listener),
-					postMessage: (message) => void sent.push(message as (typeof sent)[number]),
-				},
-				{
-					...replicaOptions,
-					persist: journaled
-						? {
-								storage: memoryStorage(),
-								partition: 'ada',
-								key: 'a session secret of at least sixteen bytes',
-								journal: { writes: [setDone], receipt },
-							}
-						: undefined,
-				},
-			);
-			reply({ data: { t: 'live' } });
+			const { store, sent, live } = quietTab(journaled);
+			live();
 			const outcomes: unknown[] = [];
 			for (const done of [true, false])
 				store.write(setDone, { id: 'a', done }).catch((error) => outcomes.push(error));
@@ -1746,6 +1752,30 @@ describe('octane/data owners across builds and crashes', () => {
 			expect(requests()).toHaveLength(journaled ? 0 : 1);
 		},
 	);
+
+	it.each([
+		['in the turn it signs out', true],
+		['before its worker accepts it', false],
+	])('settles a journaled write a tab starts %s, and sends it nowhere', async (_, accepted) => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const { store, sent, live } = quietTab(true);
+		if (accepted) live();
+		// A write and a stale mark, each still to reach the worker when the tab signs out.
+		const outcomes: unknown[] = [];
+		store.write(setDone, { id: 'a', done: true }).catch((error) => outcomes.push(error));
+		store.invalidate(['todos']);
+		if (!accepted) await vi.advanceTimersByTimeAsync(1_000);
+		const signedOut = sent.length;
+		void store.retire();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(outcomes).toEqual([expect.any(DataRetiredError)]);
+		// A late answer sends neither: after the sign-out, the tab asks only to clear its cache.
+		live();
+		await vi.advanceTimersByTimeAsync(0);
+		const after = sent.slice(signedOut).map(({ t, op }) => op ?? t);
+		expect(new Set(after)).toEqual(new Set(['retire', 'clear']));
+		expect(sent.filter(({ t, op }) => t === 'request' || op === 'journal')).toEqual([]);
+	});
 
 	it('finishes the same pending read when a suspended tab resumes before the reply', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });

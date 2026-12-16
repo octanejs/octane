@@ -1303,9 +1303,10 @@ export function createReplica(
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
+	// Once this tab signs out, it asks the owner only to clear the account's cache.
 	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			disposed || retry?.failed
+			disposed || retry?.failed || (store.retired && op !== 'clear')
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
@@ -1325,7 +1326,7 @@ export function createReplica(
 		);
 	const persistTell = (op: PersistOp, args: readonly unknown[]) =>
 		void served.then(() => {
-			if (!disposed)
+			if (!disposed && !store.retired)
 				port ? send({ t: 'persist', id: 0, op, args }) : (ownPersistence() as any)[op](...args);
 		});
 	const marked = new Set<string>();
@@ -1487,13 +1488,14 @@ export function createReplica(
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
-		decide(false);
 		void disposeHere();
 		release();
 	}
 
 	/** End every request, persistence call and feed still waiting on the owner. */
 	function release() {
+		// A call still waiting for the owner to accept this tab goes on, and finds the tab ended.
+		decide(false);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));
