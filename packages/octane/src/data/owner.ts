@@ -1681,14 +1681,13 @@ export function createReplica(
 
 	/** Offer the others what this tab holds for `entry`. */
 	const offer = (entry: Entry) => {
-		if (waiting) return;
 		const held = inner.held(entry);
 		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
 	};
 	inner.onSeed((entry, wireKey) => {
 		// A reload of a seeded read must not join a request that may predate what it reloads for.
 		askedFor.add(`read\n${wireKey}`);
-		offer(entry);
+		if (!waiting) offer(entry);
 	});
 
 	/**
@@ -1704,7 +1703,10 @@ export function createReplica(
 			entry = inner.wireEntry(key);
 		}
 		if (!entry?.hasBase || entry.inflight || store.retired || at === entry.fetchedAt) return;
-		if (at < entry.fetchedAt) return offer(entry);
+		if (at < entry.fetchedAt) {
+			if (!waiting) offer(entry);
+			return;
+		}
 		let parsed: unknown = value;
 		if (!validated) {
 			try {
@@ -1769,8 +1771,7 @@ export function createReplica(
 					decide(true);
 					inner.fence(false);
 					if (waiting) {
-						drain();
-						// Share what is still held, including a seed replaced by publish().
+						// A seed arriving after a fast write's outcome can undo the edit on a peer.
 						for (const entry of inner.entries.values()) {
 							try {
 								offer(entry);
@@ -1779,6 +1780,7 @@ export function createReplica(
 								if ((error as Error | null)?.name !== 'DataCloneError') throw error;
 							}
 						}
+						drain();
 					}
 					if (reconnecting) {
 						reconnecting = false;

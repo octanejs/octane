@@ -653,6 +653,43 @@ describe('octane/data owner and replicas', () => {
 			return store;
 		}
 
+		it('keeps a queued edit over the newer seed the writer shares on admission', async () => {
+			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
+			let revision = 0;
+			const owner = createDataOwner({
+				transport: async (request) => ({
+					ok: true,
+					value: request.kind === 'write' ? undefined : ++revision,
+				}),
+			});
+			const verified = Promise.withResolvers<OwnerPort>();
+			function tab(seed: string, pending: boolean) {
+				const { port1, port2 } = new MessageChannel();
+				owner.connect(port1);
+				const store = createReplica(pending ? verified.promise : port2, {
+					...options,
+					contracts: [...options.contracts, marker],
+					seed,
+				});
+				closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+				return { store, port2 };
+			}
+			const peer = tab(seedOf('Older', 10_000), false).store;
+			const shown = peer.read(list);
+			const seen = peer.read(marker);
+			await seen.refresh();
+			const { store, port2 } = tab(seedOf('Newer', 100), true);
+			const here = store.read(list);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+			verified.resolve(port2);
+			await edit;
+			// The peer must have processed both the offer and the outcome before this later read.
+			await store.read(marker).refresh();
+			await vi.waitFor(() => expect(seen.getSnapshot().value).toBe(2));
+			expect(shown.getSnapshot().value).toEqual([{ id: 'a', title: 'Newer', done: true }]);
+		});
+
 		it.each([
 			['newer than', 'Lagoon', 0, ['Lagoon', 'Lagoon']],
 			['older than', 'Tides', 30_000, ['Atoll', 'Atoll']],
