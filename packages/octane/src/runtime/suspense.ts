@@ -2223,12 +2223,14 @@ export function clientRenderDehydratedTry(
 export function retryInitialSuspenseHydration(
 	state: TrySlot,
 	initial: InitialSuspenseHydration,
+	force = false,
 ): void {
 	const hiddenActivity = TRY_OPS!.hiddenActivity(state.parentBlock);
 	try {
 		const query = initial.query;
 		const updated =
-			query?.refined === true && state.pendingThenable === query.waiting && !query.retains();
+			force ||
+			(query?.refined === true && state.pendingThenable === query.waiting && !query.retains());
 		if (updated) supersedeSignalRetryOwners(state);
 		HYDRATION_SUSPENSE!.renderInitialSuspense(state, initial, updated);
 	} catch (error) {

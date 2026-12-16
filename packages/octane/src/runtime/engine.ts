@@ -4290,7 +4290,13 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 	let result: T | void;
 	try {
 		try {
+			// Only writes inside the callback can take over a dehydrated arm.
+			const firstBatch = STORE_USED && hydrationStarted ? FLUSHED_TRANSITION_BATCHES.length : 0;
 			result = nativeBatchHooks ? runNativeBatch(callback) : callback();
+			if (STORE_USED && hydrationStarted && HYDRATION_SUSPENSE) {
+				for (let i = firstBatch; i < FLUSHED_TRANSITION_BATCHES.length; i++)
+					HYDRATION_SUSPENSE.flushStores(FLUSHED_TRANSITION_BATCHES[i]);
+			}
 			// Work the callback queued is sync, as in React; work already waiting is
 			// not, unless a discrete dispatch left it (maybeFlushDiscrete drains here).
 			if (

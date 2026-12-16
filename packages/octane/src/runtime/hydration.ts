@@ -57,9 +57,12 @@ import type {
 	TrySlot,
 	RootContainer,
 	RootRenderOwner,
+	TransitionActionBatch,
 } from './types.js';
 import { HOST_BODY, installHydrationDriver, ROOT_RENDER_ROLLBACK } from './drivers.js';
 import { ELEMENT_DESCRIPTORS, FOR_SLOTS_USED, STORE_HYDRATION_USED } from '../capability-flags.js';
+import { STORE_SCOPE } from '../store.js';
+import { rootTransitionBatch, raiseHeldTransitionBatch } from './transitions.js';
 import { renderBlock } from './signal-owners.js';
 import { enqueueEffectEventCommitAction } from './block.js';
 import {
@@ -70,6 +73,7 @@ import {
 	acceptHydrationHostEvents,
 	placeRun,
 	scheduleNativeRead,
+	retryTransitionBatch,
 	sourceComponents,
 } from './engine.js';
 import {
@@ -88,6 +92,7 @@ import {
 	ROOT_RENDER_TRANSACTION,
 	WIP_CAPTURE,
 	preserveRootCreatedDom,
+	flushHydratingStores,
 	renderInitialSuspenseHydration,
 } from './render.js';
 import { noteRecoverableHydrationError, isDocumentSingleton } from './roots.js';
@@ -650,7 +655,12 @@ export class HydrationCapability {
 	private storeState(): RootRenderOwner['storeHydration'] {
 		const root = this.rootBlock.idState.renderOwner;
 		if (root)
-			return (root.storeHydration ??= { ids: new WeakMap(), bound: new Set(), pending: new Map() });
+			return (root.storeHydration ??= {
+				ids: new WeakMap(),
+				bound: new Set(),
+				pending: new Map(),
+				batches: undefined,
+			});
 	}
 
 	bindStore(store: object): void {
@@ -684,7 +694,7 @@ export class HydrationCapability {
 	}
 
 	/** Retain only the stores this still-visible server arm actually read. */
-	holdStores(start: Node, end: Node): (() => void) | undefined {
+	holdStores(arm: TrySlot, start: Node, end: Node): (() => void) | undefined {
 		if (!STORE_HYDRATION_USED) return;
 		const reads = this.storeReads();
 		const stash = typeof window !== 'undefined' ? (window as any).$OCTS : undefined;
@@ -699,9 +709,9 @@ export class HydrationCapability {
 				if (ids.has(id)) continue;
 				ids.add(id);
 				const hold = pending.get(id);
-				if (hold) hold.count++;
+				if (hold) hold.arms.add(arm);
 				else {
-					pending.set(id, { count: 1, readers: new Set() });
+					pending.set(id, { arms: new Set([arm]), readers: new Set() });
 					// A segment arriving after an update can put the server
 					// snapshot back on screen. Reconcile its live readers too.
 					const readers = state.stream?.readers;
@@ -766,10 +776,19 @@ export class HydrationCapability {
 			if (cleanups) for (const cleanup of cleanups) cleanup();
 			for (const id of ids) {
 				const hold = pending.get(id)!;
-				if (--hold.count !== 0) continue;
+				hold.arms.delete(arm);
+				if (hold.arms.size) continue;
 				pending.delete(id);
 				wakeStoreReaders(hold.readers);
 				hold.readers.clear();
+				// Any arm can identify a first reader. Recheck against the
+				// remaining IDs instead of waiting for an unrelated arm.
+				const batches = state.batches;
+				state.batches = undefined;
+				if (batches)
+					for (const batch of batches) {
+						retryTransitionBatch(rootTransitionBatch(batch), true, --batch.pendingHolds! === 0);
+					}
 			}
 		};
 	}
@@ -1764,7 +1783,38 @@ export function createHydrationOptionalDom(): HydrationOptionalDom {
 	};
 }
 
+// A visible server arm can still be showing a store's initial value even
+// before it has a client reader. Hold linked hooks and signals in this
+// root only, without suspending the batch in other roots.
+function holdStoreBatch(
+	owner: RootRenderOwner,
+	batch: TransitionActionBatch,
+	firstRead = false,
+): boolean {
+	const state = owner.storeHydration;
+	if (!STORE_HYDRATION_USED || !state?.pending.size) return false;
+	if (state.batches?.has(batch)) return true;
+	if (!firstRead) {
+		if (batch.storeWrite !== 'explicit' || !batch.signals) return false;
+		// Only a private store can match an as yet unidentified server read.
+		const linked = batch.signals.some(({ node }) => {
+			const id = state.ids.get(node);
+			if (id !== undefined) return state.pending.has(id);
+			if (node.owner.seedable || node.owner.scopeKey !== STORE_SCOPE) return false;
+			for (const key of state.pending.keys()) if (!state.bound.has(key)) return true;
+			return false;
+		});
+		if (!linked) return false;
+	}
+	(state.batches ??= new Set()).add(batch);
+	batch.pendingHolds = (batch.pendingHolds ?? 0) + 1;
+	raiseHeldTransitionBatch(batch);
+	return true;
+}
+
 export interface HydrationSuspense {
+	holdStoreBatch: typeof holdStoreBatch;
+	flushStores: typeof flushHydratingStores;
 	renderInitialSuspense: typeof renderInitialSuspenseHydration;
 	acceptHostEvents: typeof acceptHydrationHostEvents;
 	renderTryBody(h: HydrationCapability, block: Block, catches: boolean): void;
@@ -1822,6 +1872,8 @@ export function createHydrationSuspense(): HydrationSuspense {
 		return HYDRATION_START;
 	}
 	return {
+		holdStoreBatch,
+		flushStores: flushHydratingStores,
 		renderInitialSuspense: renderInitialSuspenseHydration,
 		acceptHostEvents: acceptHydrationHostEvents,
 		renderTryBody(h, block, catches) {

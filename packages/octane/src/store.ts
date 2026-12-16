@@ -10,6 +10,7 @@ interface StoreData<T> {
 	read(): T;
 }
 
+export const STORE_SCOPE = 'octane/createStore';
 const stores = /* @__PURE__ */ new WeakMap<object, StoreData<unknown>>();
 
 export function getStoreData<T>(value: unknown): StoreData<T> | undefined {
@@ -34,7 +35,7 @@ export function storeFactory(
 		markStoreHydrationUsed();
 		enable?.();
 		// A key enables staging, while a private scope keeps stores out of serialized seeds.
-		const value$ = scope('octane/createStore').signal$('value', initial);
+		const value$ = scope(STORE_SCOPE).signal$('value', initial);
 		const store = {
 			update(action: A) {
 				// Keep writes in the same pending slot even inside flushSync. An urgent
