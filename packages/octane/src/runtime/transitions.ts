@@ -158,6 +158,7 @@ export interface TransitionRootDriver {
 	keep: typeof keepTransitionWork;
 	splitCue: typeof splitTransitionCue;
 	armFalls: typeof armTransitionFalls;
+	deferOverlappingStores: typeof deferOverlappingStores;
 	settleFalls: typeof settleTransitionFalls;
 	drop: typeof dropTransitionRender;
 	discard: typeof discardHeldRoot;
@@ -315,10 +316,14 @@ function joinPendingSignalReader([batch, reader, write]: [
 // written in either order in this drain. Preserve that store's committed
 // value until its first reader identifies a suspended companion. Don't
 // entangle unrelated roots just because both suspended in the same drain.
-function deferUnreadStores(peer: TransitionActionBatch): void {
+function deferUnreadStores(
+	peer: TransitionActionBatch,
+	writes: typeof TRANSITION_FALLS,
+	stride = 2,
+): void {
 	let unread: Set<TransitionActionBatch> | undefined;
-	for (let i = 0; i < ARMED_TRANSITION_FALLS.length; i += 2) {
-		const write = ARMED_TRANSITION_FALLS[i] as TransitionActionBatch;
+	for (let i = 0; i < writes.length; i += stride) {
+		const write = writes[i] as TransitionActionBatch;
 		if (write.storeWrite !== 'implicit') continue;
 		const batch = rootTransitionBatch(write);
 		if (batch.storeWrite !== 'implicit' || batch.blocks.length || !batch.signals || batch === peer)
@@ -335,6 +340,37 @@ function deferUnreadStores(peer: TransitionActionBatch): void {
 				settleTransitionSignals(batch);
 			}
 		});
+}
+
+// The same event can split across the queued and armed completions, and
+// different events can drain together. Record candidates before routing them.
+let storeEvent: TransitionActionBatch[] | undefined;
+
+function noteStoreWrite(write: TransitionActionBatch): void {
+	if (!write.merged && (write.blocks.length || !write.signals)) return;
+	if (!storeEvent) {
+		const writes: TransitionActionBatch[] = [];
+		storeEvent = writes;
+		queueMicrotask(() => {
+			if (writes === storeEvent) deferOverlappingStores();
+		});
+	}
+	storeEvent.push(write);
+}
+
+// A synchronous drain must close the event before a first reader renders
+// or the empty drain publishes a write. Otherwise the microtask closes it.
+export function deferOverlappingStores(): void {
+	const writes = storeEvent;
+	storeEvent = undefined;
+	if (!writes || writes.length < 2) return;
+	let overlaps: Set<TransitionActionBatch> | undefined;
+	for (const write of writes) {
+		if (!write.merged) continue;
+		const peer = rootTransitionBatch(write);
+		if (peer.held && !peer.finished) (overlaps ??= new Set()).add(peer);
+	}
+	if (overlaps) for (const peer of overlaps) deferUnreadStores(peer, writes, 1);
 }
 
 function commitUnreadStore(write: TransitionActionBatch): void {
@@ -1011,8 +1047,13 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		for (let i = 0; i < TRANSITION_HARVEST.length; i++) TRANSITION_HARVEST[i].taken = false;
 	let first = false;
 	for (const batch of batches) {
+		if (STORE_USED && batch.storeWrite === 'implicit') {
+			deferUnreadStores(batch, ARMED_TRANSITION_FALLS);
+			// In a layout effect the first write can still be queued when a
+			// mounted reader suspends on the second one.
+			if (!batch.held && TRANSITION_FALLS.length) deferUnreadStores(batch, TRANSITION_FALLS);
+		}
 		if (!batch.held) first = batch.held = true;
-		if (STORE_USED && batch.storeWrite === 'implicit') deferUnreadStores(batch);
 	}
 	// A pending cue rendered with the request it announces is lost with it, as is
 	// urgent work: the origins holding a cue no drop has rendered again render again.
@@ -2483,6 +2524,8 @@ export function queueTransitionFall(
 	batch: TransitionActionBatch,
 	submit: SubmitDispatchRec | null | undefined,
 ): void {
+	// A retry or async completion (undefined submit) isn't a fresh write.
+	if (STORE_USED && submit !== undefined && batch.storeWrite === 'implicit') noteStoreWrite(batch);
 	// Work scheduled inside a flush or the task joins the drain on the stack
 	// (queueTransitionBlock), which settles the completion with it, unless that
 	// drain also renders the cue announcing it.
@@ -2518,8 +2561,10 @@ export function armTransitionFalls(): void {
 	falls.length = waiting;
 	if (waiting !== 0) scheduleTransitionTask();
 	// Nothing renders in this drain, so nothing can hold these batches.
-	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions())
+	if (QUEUE.length === 0 && ARMED_TRANSITION_FALLS.length !== 0 && !hasPausedTransitions()) {
+		if (STORE_USED) deferOverlappingStores();
 		settleTransitionFalls();
+	}
 }
 
 /**
