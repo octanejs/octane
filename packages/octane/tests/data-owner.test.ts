@@ -492,6 +492,61 @@ describe('octane/data owner and replicas', () => {
 		});
 
 		it.each([
+			['once the load lands', false],
+			['before the tab asked, then a page rendered earlier', true],
+		])(
+			'orders a load that joined a read in flight by when that read started, so a page rendered since wins in every tab: it connects %s',
+			async (_, early) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const { transport, release } = held(server);
+					const owner = createDataOwner({ transport });
+					const first = connect(owner);
+					const started = first.prefetch(list, undefined);
+					// Polled on real timers: `vi.waitFor` would move the faked clock.
+					while (server.log.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+					const readAt = Date.now();
+					server.rows[0]!.title = 'Atoll';
+					const page = (title: string, renderedAt: number) =>
+						observed(connect(owner, seedOf(title, Date.now() - renderedAt)).read(list));
+					const pages: (() => TodoItem[])[] = [];
+					// A page renders a second after the read started.
+					vi.setSystemTime(readAt + 1_500);
+					if (early) pages.push(await page('Atoll', readAt + 1_000));
+					// Two seconds in, another tab asks for the list and shares the read in flight.
+					vi.setSystemTime(readAt + 2_000);
+					const { port1, port2 } = new MessageChannel();
+					owner.connect(port1);
+					const asked = new Promise<void>((resolve) =>
+						port1.addEventListener('message', ({ data }) => data.t === 'request' && resolve()),
+					);
+					const second = createReplica(port2, options);
+					closers.push(() => {
+						void second.retire();
+						port1.close();
+						port2.close();
+					});
+					const joined = second.prefetch(list, undefined);
+					await asked;
+					release();
+					await Promise.all([started, joined]);
+					// The page connects now, or one older than every copy has each tab offer its own.
+					vi.setSystemTime(readAt + 3_000);
+					pages.push(await (early ? page('Shoal', readAt - 2_000) : page('Atoll', readAt + 1_000)));
+					const titles = () => [
+						...[first, second].map((tab) => tab.read(list).getSnapshot().value?.[0]?.title),
+						...pages.map((value) => value()[0]!.title),
+					];
+					await vi.waitFor(() => expect(titles()).toEqual(titles().map(() => 'Atoll')));
+					expect(server.log).toEqual(['list']);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
+		it.each([
 			['before', [{ id: 'a', title: 'Tides', done: true }], true],
 			['after', [{ id: 'a', title: 'Atoll', done: true }], false],
 		] as const)(
