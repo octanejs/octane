@@ -837,6 +837,8 @@ export function releaseHiddenText(text: Text, restore = true): void {
 // Keep Suspense-specific teardown out of the always-live generic slot walk.
 // The visible arm must still unmount before its preserved hidden primary.
 export function teardownTrySlot(state: TrySlot, detachDom: boolean): void {
+	const owner = resumeOwners?.get(state);
+	if (owner) owner.current = null;
 	if (state.retrySignalOwners !== undefined) clearSignalRetryOwners(state);
 	if (hydrationStarted) retireInitialSuspenseHydration(state);
 	cancelSuspenseRetry(state);
@@ -3387,6 +3389,13 @@ function flushStagedReveals(group: TrySlot[]): void {
 	}
 }
 
+// Listeners outlive the render that attached them. Keep their shared owner
+// outside the slot snapshot so a rollback cannot hide it from teardown.
+interface ResumeOwner {
+	current: TrySlot | null;
+}
+let resumeOwners: WeakMap<TrySlot, ResumeOwner> | undefined;
+
 /**
  * Wire up a `.then` listener that retries the try body when the thenable
  * settles. Dedupes by `pendingThenable` so two suspends on the same promise
@@ -3396,7 +3405,17 @@ export function attachResume(state: TrySlot, thenable: TrackedThenable<any>): vo
 	if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.hold(state);
 	if (state.pendingThenable === thenable) return;
 	state.pendingThenable = thenable;
+	const owners = (resumeOwners ??= new WeakMap());
+	let owner = owners.get(state);
+	if (!owner) owners.set(state, (owner = { current: state }));
+	listenForResume(owner, thenable);
+}
+
+// Keep superseded pings for live transitions, but detach every ping together on teardown.
+function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): void {
 	const retry = () => {
+		const state = owner.current;
+		if (state === null) return;
 		if (state.pendingThenable !== thenable) {
 			// A fresher suspend supersedes this one. A boundary holding transitions
 			// on screen holds each one's batches (Transition holds), though, and this

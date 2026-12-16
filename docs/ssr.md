@@ -82,6 +82,11 @@ function Title({ id }: { id: string }) @{
 }
 ```
 
+Read hooks in the component, not inside the cached function. For example,
+pass `use(Theme)` as an argument to a cached formatter. A cache hit skips the
+function body, so reading context or a store there could reuse another
+component's value.
+
 Each string, static, prerender or streaming call owns a separate cache. Octane
 keys results by the original function and arguments, comparing objects by
 identity. The cache ends when rendering finishes, fails or is cancelled. It

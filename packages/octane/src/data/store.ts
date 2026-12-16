@@ -260,8 +260,8 @@ export interface StoreInternals {
 	record(entity: Entity<any>, id: string, value: unknown, reload: Set<Entry>): void;
 	/**
 	 * Give a read a new confirmed value; `edited` keeps its load's age and sequence, for a value
-	 * changed in part, and otherwise it loaded `age` milliseconds ago, by a request that started
-	 * at `requestedAt` where the shared owner or another of its tabs says when.
+	 * changed in part, and otherwise it loaded `age` milliseconds ago, by the shared owner's
+	 * request that started at `requestedAt` where one read it.
 	 */
 	rebase(
 		entry: Entry,
@@ -272,8 +272,8 @@ export interface StoreInternals {
 		requestedAt?: number,
 	): void;
 	/**
-	 * A read's confirmed value as its load returned it, and when it loaded; `null` while it
-	 * has none, is stale or loading, or is a view, whose rows need their window's bounds.
+	 * A read's confirmed value as its load returned it, and when the request that read it started;
+	 * `null` while it has none, is stale or loading, or is a view, whose rows need their window's bounds.
 	 */
 	held(entry: Entry): { name: string; input: unknown; value: unknown; at: number } | null;
 	/** Called after a server render's seed gives a read its value, with the key a load of it is sent under. */
@@ -385,9 +385,19 @@ export interface Entry {
 	hasBase: boolean;
 	/** Entity names the confirmed value selects. */
 	names: Set<string>;
+	/** When `base` loaded, as far as its age goes: never before this tab asked for it. */
 	fetchedAt: number;
-	/** When the request that read `base` started, as the shared owner or another of its tabs said; undefined otherwise. */
+	/**
+	 * When the shared owner's request that read `base` started, which orders it among tabs' copies;
+	 * undefined for a value from anywhere else, which `fetchedAt` dates.
+	 */
 	requestedAt: number | undefined;
+	/**
+	 * The millisecond after this store last found the value outdated: a value another tab's request
+	 * started before then, even in the same millisecond, may be outdated too. A load sent since then
+	 * clears it once it lands, and its request's start orders the copies from there.
+	 */
+	invalidatedAt: number;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
 	error: unknown;
@@ -1687,7 +1697,9 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		}
 		const startup = entry.startup;
 		const startedSeq = ++sequence;
-		// A value is as old as the request that read it, so tabs compare loads by when they started.
+		// A replica's value ages from when its owner sent the request, however long the tab waited
+		// for the owner first, but never from before the tab asked, as for a read it joined or a
+		// receipt the owner looked up for another tab. Tabs order copies by the request's own start.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
 		const abort = (entry.abort = new AbortController());
@@ -1733,7 +1745,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					const age = hostDateNow() - startedAt;
+					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
 					let selected: EntitySelection[];
 					try {
 						selected = selections(read, value);
@@ -1747,6 +1759,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					}
 					adopt(entry, value, startedSeq, age, undefined, undefined, selected);
 					entry.requestedAt = requestedAt;
+					entry.invalidatedAt = 0;
 					save(entry);
 				},
 				(error) => {
@@ -1801,6 +1814,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry): void {
 		entry.stale = true;
+		entry.invalidatedAt = hostDateNow() + 1;
 		if (restoringCache(entry)) return;
 		supersede(entry);
 		// Marking an unread entry would persist a deletion. Tag invalidation
@@ -1920,6 +1934,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
+			invalidatedAt: 0,
 			baseSeq: 0,
 			error: undefined,
 			stale: false,
@@ -2568,7 +2583,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 				name: entry.read.name,
 				input: entry.input,
 				value: project(entry, true),
-				at: entry.fetchedAt,
+				at: entry.requestedAt ?? entry.fetchedAt,
 			};
 		},
 		onSeed(notify) {

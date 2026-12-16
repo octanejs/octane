@@ -30,15 +30,12 @@ function strings(value) {
 	return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
-// `[export, props]` pairs, as Octane publishes compilerMemoRenderedProps.
+// `[export, paths]` pairs, as Octane publishes compilerMemoRenderedProps.
 function renderedPropsEntries(value) {
 	return (
 		Array.isArray(value) &&
 		value.every(
-			(entry) =>
-				Array.isArray(entry) &&
-				typeof entry[0] === 'string' &&
-				(entry[1] === true || strings(entry[1])),
+			(entry) => Array.isArray(entry) && typeof entry[0] === 'string' && strings(entry[1]),
 		)
 	);
 }
