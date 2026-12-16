@@ -1,5 +1,20 @@
 # @octanejs/tanstack-devtools
 
+## 0.0.86
+
+### Patch Changes
+
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+
 ## 0.0.85
 
 ### Patch Changes
