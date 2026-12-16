@@ -2358,6 +2358,11 @@ describe('octane/data in a SharedWorker', () => {
 		);
 		return ports;
 	}
+	// The owner handles a message before a listener added after its own hears it.
+	const received = (port: MessagePort, type: string) =>
+		new Promise<void>((resolve) =>
+			port.addEventListener('message', ({ data }) => data.t === type && resolve()),
+		);
 
 	it('admits a peer joining the new account when an old read is aborted', async () => {
 		const old = Promise.withResolvers<DataReply>();
@@ -2405,11 +2410,6 @@ describe('octane/data in a SharedWorker', () => {
 			.mockReturnValueOnce(previous.promise);
 		const owner = createDataOwner({ fence: true, transport });
 		const ports = serveTabs(owner);
-		// The owner handles a message before a listener added after its own hears it.
-		const received = (port: MessagePort, type: string) =>
-			new Promise<void>((resolve) =>
-				port.addEventListener('message', ({ data }) => data.t === type && resolve()),
-			);
 		const tab = () => {
 			const store = createReplica(sharedOwner('ada'), replicaOptions);
 			closers.push(() => void store.dispose());
@@ -2434,6 +2434,51 @@ describe('octane/data in a SharedWorker', () => {
 		expect(transport.mock.calls[0]![1].aborted).toBe(true);
 		// The new session's tabs share one request.
 		expect(server.log).toEqual(['list']);
+	});
+
+	it('starts its own receipt lookup in a tab asking after the only tab waiting on one was disposed', async () => {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+			persist: false,
+		});
+		const abandoned = Promise.withResolvers<DataReply>();
+		const value = { applied: true };
+		const transport = vi
+			.fn<Transport>()
+			.mockReturnValueOnce(abandoned.promise)
+			.mockResolvedValue({ ok: true, value });
+		const ports = serveTabs(createDataOwner({ fence: true, transport }));
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), {
+				transport: unshared,
+				contracts: [receipt],
+				persist: {
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+					storage: memoryStorage(),
+					journal: { writes: [], receipt },
+				},
+			});
+			closers.push(() => void store.dispose());
+			return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+		};
+		const old = tab();
+		closers.push(old.lookup.subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.store.dispose();
+		await left;
+
+		const next = tab();
+		const asked = received(ports[1]!, 'request');
+		const loaded = observed(next.lookup);
+		await asked;
+		// The abandoned lookup fails only after the next tab asked.
+		abandoned.reject(new Error('offline'));
+		expect((await loaded)()).toEqual(value);
+		expect(transport).toHaveBeenCalledTimes(2);
 	});
 
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {

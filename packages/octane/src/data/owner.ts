@@ -910,6 +910,8 @@ export function createDataOwner(options: {
 				started.then((reply) => {
 					if (!reply.ok) forget();
 				}, forget);
+				// A lookup no tab waits on any longer is aborted, and is no longer one to join.
+				asking.abort.signal.addEventListener('abort', forget, { once: true });
 				if (receipts.size > 256) receipts.delete(receipts.keys().next().value!);
 			}
 			if (payload.kind === 'read') {
