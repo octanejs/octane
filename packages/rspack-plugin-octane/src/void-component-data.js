@@ -214,10 +214,7 @@ export function finishVoidComponents(context, prepared, result) {
 		sourceHash: prepared.sourceHash ?? sourceHash(prepared.source),
 		exports: [...exports],
 		memoExports: [...memoExports],
-		memoRenderedProps: memoRenderedProps.map(([name, props]) => [
-			name,
-			props === true || [...props],
-		]),
+		memoRenderedProps: memoRenderedProps.map(([name, paths]) => [name, [...paths]]),
 		lite: [...lite],
 		anchorless: [...anchorless],
 		imports: imports.map(({ request, imported }) => ({ request, imported })),

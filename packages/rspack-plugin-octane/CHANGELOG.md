@@ -1,5 +1,46 @@
 # @octanejs/rspack-plugin
 
+## 0.6.1
+
+### Patch Changes
+
+- a4acb39: Re-render a component a callee renders from a member of a prop after its module state changes.
+
+  A production auto-memo region over a component call compared the props it
+  passed by identity. A callee that rendered a member of one, such as
+  `{props.config.icon}` or `const Icon = config.icon; <Icon />`, therefore kept
+  its first output when the member held a component reading module state that
+  then changed. The compiler now records each value a body renders as a member
+  path from its props (`config.icon`). That covers destructured and aliased
+  members, members handed to another callee, and members a list or render value
+  reads. A cached call witnesses the value at that path, read without invoking a
+  getter. Compiler memo exports publish the same paths to importers through the
+  Vite and Rspack plugins. Text and other values that keep their identity still
+  hit the cache. A list item's members (`{row.icon}` in a row) are still
+  compared by item identity.
+- 9b0d3ec: Re-render a component handed to an imported callee as a value after its module state changes.
+
+  A production auto-memo region over a call to an imported component compared
+  the props it passed by identity, because the compiler could not see which props
+  the imported body renders. So `<Slot content={Impure} />`, where both are
+  imported and `Impure` reads module state, kept its first output after that
+  state changed, whether written directly, in a callee body, or inside a function
+  handed to another callee. Each compiler memo export now publishes the props it
+  renders next to its proof, and the Vite and Rspack plugins hand them to
+  importers, which witness a value passed to such a prop as they do for a
+  same-module callee. A callback passed to a prop the callee does not render,
+  such as an event handler, still compares by identity and keeps the cache.
+- Updated dependencies [a4acb39]
+- Updated dependencies [9b0d3ec]
+- Updated dependencies [6adb54d]
+- Updated dependencies [0ff87ab]
+- Updated dependencies [4351449]
+- Updated dependencies [df436ff]
+- Updated dependencies [0bfba22]
+- Updated dependencies [932bea7]
+- Updated dependencies [7fead42]
+  - octane@0.39.0
+
 ## 0.6.0
 
 ### Minor Changes

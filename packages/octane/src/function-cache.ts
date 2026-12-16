@@ -74,6 +74,8 @@ export const cacheHost = globalThis as typeof globalThis & {
 		// Undefined outside a pass, null when async storage owns this pass.
 		current: RequestCache | null | undefined;
 		storage: CacheStorage | undefined;
+		// Synchronous hook restriction shared by both wrappers and renderer copies.
+		inCachedCall: boolean;
 	};
 };
 
@@ -88,10 +90,21 @@ export function requestCache(allowAsync = true): Cache | undefined {
 	if (request && request.entries !== null) return (request.entries ??= new WeakMap());
 }
 
+function callRequestFunction(fn: Fn, args: unknown[]): unknown {
+	const context = cacheHost[CACHE_CONTEXT]!;
+	const previous = context.inCachedCall;
+	context.inCachedCall = true;
+	try {
+		return fn.apply(null, args);
+	} finally {
+		context.inCachedCall = previous;
+	}
+}
+
 export function readRequest(storage: Cache, fn: Fn, args: unknown[]): unknown {
 	const node = lookup(storage, fn, args, true)!;
 	let entry = node.entry;
-	if (!entry || entry.expired) node.entry = entry = compute(fn, args);
+	if (!entry || entry.expired) node.entry = entry = compute(fn, args, callRequestFunction);
 	if (entry.threw) throw entry.value;
 	return entry.value;
 }
