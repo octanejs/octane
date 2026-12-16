@@ -567,6 +567,15 @@ export function createDataOwner(options: {
 
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
+	/** The erases of every retired account's cache begun so far, which a tab signing out hears after. */
+	let signingOut: Promise<void> = Promise.resolve();
+	/**
+	 * The erases of each account's cache under way, after which its next session's cache calls
+	 * run, in order: an erase still running would otherwise erase what that session saves.
+	 */
+	const unerased = new Map<string | null, Promise<void>>();
+	/** Tabs signing out, which hear they are retired only once their cache is erased. */
+	const leaving = new Set<OwnerPort>();
 	const saves = new Map<string, Saving | null>();
 	/**
 	 * Before when no request's value of each key is saved: the newest saved one's start, or that of
@@ -738,9 +747,22 @@ export function createDataOwner(options: {
 		// A silent replica may still share a read. Capture this grant's requests
 		// before notifying ports or aborting transports, which can reenter the owner.
 		const retiring = [...flying];
-		// Signing out, or another account signing in, leaves nothing of this one on the device.
-		const clearing = persistence?.clear() ?? Promise.resolve();
-		clearing.catch(() => {});
+		// Signing out, or another account signing in, leaves nothing of this one on the device,
+		// even a cache no tab opened here. Under an explicit fence, activation clears the grant
+		// it replaces, so only a cache opened here is cleared. Opening one calls the app's
+		// `persist`, which fails the clear, not the retirement, if it throws.
+		const clearing = new Promise<void>((resolve) =>
+			resolve((fence === 'explicit' ? persistence : persistenceFor())?.clear()),
+		);
+		const cleared = clearing.catch(() => {});
+		// After every erase begun so far: a later sign-out's can settle before an earlier one's.
+		signingOut = signingOut.then(() => cleared);
+		if (serving) {
+			const { account } = serving;
+			const after = (unerased.get(account) ?? Promise.resolve()).then(() => cleared);
+			unerased.set(account, after);
+			void after.then(() => unerased.get(account) === after && unerased.delete(account));
+		}
 		persistence = null;
 		saves.clear();
 		newestSaved.clear();
@@ -760,6 +782,7 @@ export function createDataOwner(options: {
 		// Report a broken port after the other waiters and transports are released.
 		let failure: { error: unknown } | undefined;
 		for (const port of replicas) {
+			if (leaving.has(port)) continue;
 			try {
 				port.postMessage(RETIRED);
 			} catch (error) {
@@ -844,12 +867,21 @@ export function createDataOwner(options: {
 		);
 	}
 
-	/** Sign the account out: recorded first, then announced, then every replica retired. */
-	function signOut(): void {
+	/**
+	 * Sign the account out: recorded first, then announced, then every replica
+	 * retired. `from` ended its own store when it asked, and hears last, once the
+	 * cache is erased, so its `retire()` resolves only then.
+	 */
+	function signOut(from: OwnerPort): void {
 		const current = serving;
 		if (!current) return;
+		leaving.add(from);
+		const tell = () => (leaving.delete(from), from.postMessage(RETIRED));
 		void (fence ? decide(null, generation) : Promise.resolve(0)).then(() => {
-			if (serving === current) retireAll();
+			// Another sign-in retired the account first, and began erasing its cache.
+			if (serving !== current) return void signingOut.then(tell, tell);
+			replicas.delete(from);
+			retireAll().then(tell, tell);
 		});
 	}
 
@@ -1188,7 +1220,11 @@ export function createDataOwner(options: {
 				if (refused.has(port)) return port.postMessage(REFUSED);
 				// A replica of a retired account is told so, whatever it asks.
 				if (!replicas.has(port)) {
-					if (!serving || dropped.get(port) !== generation) return port.postMessage(RETIRED);
+					if (!serving || dropped.get(port) !== generation) {
+						// A tab asking again to sign out hears once the cache is erased, as it did first.
+						const tell = () => port.postMessage(RETIRED);
+						return message.t === 'retire' ? void signingOut.then(tell, tell) : tell();
+					}
 					dropped.delete(port);
 					replicas.add(port);
 					watch(port);
@@ -1202,11 +1238,15 @@ export function createDataOwner(options: {
 					if (fence === 'explicit') {
 						disconnect(port);
 						port.postMessage(RETIRED);
-					} else signOut();
+					} else signOut(port);
 				} else if (message.t === 'disconnect') disconnect(port);
 				else if (message.t === 'ping') port.postMessage({ t: 'live' } satisfies ToReplica);
-				else if (message.t === 'persist') persist(port, message);
-				else if (message.t !== 'hello') others(port, message);
+				else if (message.t === 'persist') {
+					const erasing = serving && unerased.get(serving.account);
+					// A call from a tab retired while it waited has nothing left to answer.
+					if (erasing) void erasing.then(() => replicas.has(port) && persist(port, message));
+					else persist(port, message);
+				} else if (message.t !== 'hello') others(port, message);
 			};
 			port.addEventListener('message', ({ data }) => {
 				const message = data as ToOwner;
