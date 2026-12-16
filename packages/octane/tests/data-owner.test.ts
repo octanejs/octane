@@ -169,7 +169,7 @@ describe('octane/data owner and replicas', () => {
 		});
 
 		it.each(['local', 'refused'])('starts work once on verified %s fallback', async (mode) => {
-			const { verification, port, store, local, send } = pending();
+			const { verification, port, store, local, send, messages } = pending();
 			const list = store.read(todos);
 			closers.push(list.subscribe(() => {}));
 			const edit = store.write(setDone, { id: 'a', done: true });
@@ -180,6 +180,7 @@ describe('octane/data owner and replicas', () => {
 			if (mode === 'refused') send({ t: 'refused' });
 			await edit;
 			expect(local).toHaveBeenCalledTimes(1);
+			expect(messages.some((m) => m.t === 'offer')).toBe(false);
 			await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.done).toBe(true));
 		});
 
@@ -187,6 +188,7 @@ describe('octane/data owner and replicas', () => {
 			'discards unsent work when %s',
 			async (mode) => {
 				const { verification, port, messages, store, local, send } = pending();
+				store.read(todos);
 				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
 				await new Promise<void>((resolve) => postHostTask(resolve));
 				if (mode === 'rejected') verification.reject(new Error('verification failed'));
@@ -203,6 +205,7 @@ describe('octane/data owner and replicas', () => {
 				await store.retire();
 				expect(local).not.toHaveBeenCalled();
 				expect(messages.map((m) => m.t)).not.toContain('request');
+				expect(messages.map((m) => m.t)).not.toContain('offer');
 			},
 		);
 
@@ -268,9 +271,9 @@ describe('octane/data owner and replicas', () => {
 			verification.resolve(port);
 			await verification.promise;
 			send({ t: 'live' });
-			expect(messages.map((m) => m.t)).toEqual(['hello', 'request', 'listen', 'request']);
-			send({ t: 'reply', id: messages[1]!.id, reply: { ok: true, value: [] } });
-			send({ t: 'reply', id: messages[3]!.id, reply: { ok: true, value: undefined } });
+			expect(messages.map((m) => m.t)).toEqual(['hello', 'offer', 'request', 'listen', 'request']);
+			send({ t: 'reply', id: messages[2]!.id, reply: { ok: true, value: [] } });
+			send({ t: 'reply', id: messages[4]!.id, reply: { ok: true, value: undefined } });
 			await Promise.all([current, edit]);
 		});
 
@@ -322,17 +325,17 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
-		it('shares the latest confirmed value, without the optimistic edit, on admission', async () => {
+		it('shares the original seed without a later publish or optimistic edit', async () => {
 			const { verification, store, port, send, messages, rows } = pending();
-			store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true });
+			expect(store.read(todos).getSnapshot().value?.[0]?.done).toBe(true);
 			const updated = [{ ...rows[0]!, title: 'Updated' }];
 			await store.publish(todos, undefined, updated);
-			const edit = store.write(setDone, { id: 'a', done: true });
 			verification.resolve(port);
 			await verification.promise;
 			expect(messages.map((m) => m.t)).toEqual(['hello']);
 			send({ t: 'live' });
-			expect(messages.find((m) => m.t === 'offer')).toMatchObject({ value: updated });
+			expect(messages.filter((m) => m.t === 'offer')).toMatchObject([{ value: rows }]);
 			send({
 				t: 'reply',
 				id: messages.find((m) => m.t === 'request')!.id,
@@ -401,12 +404,11 @@ describe('octane/data owner and replicas', () => {
 		});
 	});
 
-	it.each(['direct', 'promised'])(
-		'keeps a confirmed edit when a peer loaded after a local publish (%s port)',
-		async (mode) => {
+	describe.each(['direct', 'promised'])('a late connection with a %s port', (mode) => {
+		const list = { ...todos, fresh: 60_000 };
+		function pair(seeded = false) {
 			const clock = installTestClock();
 			const server = createServer();
-			const list = { ...todos, fresh: 60_000 };
 			const marker = read({ name: 'marker', output: schema<number>(Number.isInteger) });
 			let revision = 0;
 			const owner = createDataOwner({
@@ -419,26 +421,38 @@ describe('octane/data owner and replicas', () => {
 			const verified = Promise.withResolvers<OwnerPort>();
 			const a = new MessageChannel();
 			const b = new MessageChannel();
-			const writer = createReplica(mode === 'direct' ? a.port2 : verified.promise, options);
+			const store = createReplica(mode === 'direct' ? a.port2 : verified.promise, {
+				...options,
+				seed: seeded
+					? devalue.stringify({ reads: [{ name: list.name, age: 0, value: server.rows }] })
+					: undefined,
+			});
 			owner.connect(b.port1);
 			const peer = createReplica(b.port2, options);
-			const here = writer.read(list);
+			closers.push(() => {
+				void store.dispose();
+				void peer.dispose();
+				for (const channel of [a, b]) {
+					channel.port1.close();
+					channel.port2.close();
+				}
+				clock.uninstall();
+			});
 			const there = peer.read(list);
-			const stop = here.subscribe(() => {}, { fetch: false });
-			try {
-				await writer.publish(list, undefined, structuredClone(server.rows));
+			const seen = peer.read(marker);
+			async function loadPeer() {
 				await clock.advance(10);
 				await there.refresh();
 				expect(there.getSnapshot().value?.[0]?.done).toBe(false);
-				const seen = peer.read(marker);
 				await seen.refresh();
-				const edit = writer.write(setDone, { id: 'a', done: true });
-				await new Promise((resolve) => setImmediate(resolve));
+			}
+			function connect() {
 				owner.connect(a.port1);
 				verified.resolve(a.port2);
-				await edit;
+			}
+			async function checkEdit() {
 				// Wait for each tab to receive all messages before the other tab's marker.
-				const sent = writer.read(marker);
+				const sent = store.read(marker);
 				await sent.refresh();
 				await vi.waitFor(() => expect(seen.getSnapshot().value).toBe(2));
 				await seen.refresh();
@@ -446,18 +460,49 @@ describe('octane/data owner and replicas', () => {
 				expect(server.log).toEqual(['list', 'setDone true']);
 				expect(server.rows[0]!.done).toBe(true);
 				expect(there.getSnapshot().value?.[0]?.done).toBe(true);
-				expect(here.getSnapshot().value?.[0]?.done).toBe(true);
-			} finally {
-				stop();
-				await Promise.all([writer.dispose(), peer.dispose()]);
-				for (const channel of [a, b]) {
-					channel.port1.close();
-					channel.port2.close();
-				}
-				clock.uninstall();
 			}
-		},
-	);
+			return { store, peer, server, clock, loadPeer, connect, checkEdit };
+		}
+
+		it('keeps a confirmed edit when a peer loaded after a local publish', async () => {
+			const { store, server, loadPeer, connect, checkEdit } = pair();
+			const here = store.read(list);
+			closers.push(here.subscribe(() => {}, { fetch: false }));
+			await store.publish(list, undefined, structuredClone(server.rows));
+			await loadPeer();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise((resolve) => setImmediate(resolve));
+			connect();
+			await edit;
+			await checkEdit();
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+		});
+
+		it('keeps a peer’s confirmed edit after a seeded tab publishes locally', async () => {
+			const { store, peer, server, clock, loadPeer, connect, checkEdit } = pair(true);
+			store.read(list);
+			await loadPeer();
+			await clock.advance(10);
+			await store.publish(list, undefined, structuredClone(server.rows));
+			await peer.write(setDone, { id: 'a', done: true });
+			expect(peer.read(list).getSnapshot().value?.[0]?.done).toBe(true);
+			connect();
+			await checkEdit();
+		});
+
+		it('keeps an edit sent before the writer first reads its older seed', async () => {
+			const { store, loadPeer, connect, checkEdit } = pair(true);
+			await loadPeer();
+			const edit = store.write(setDone, { id: 'a', done: true });
+			await new Promise((resolve) => setImmediate(resolve));
+			const here = store.read(list);
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+			connect();
+			await edit;
+			await checkEdit();
+			expect(here.getSnapshot().value?.[0]?.done).toBe(true);
+		});
+	});
 
 	it.each(['store', 'replica without an owner'])(
 		'skips a local read replaced before dispatch in a %s',

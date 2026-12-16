@@ -1172,8 +1172,7 @@ export function createReplica(
 	const { contracts, ...local } = options;
 	/** Undefined during verification, null for local use. A port still needs to accept us. */
 	let port: OwnerPort | null | undefined;
-	let waiting: Set<() => void> | undefined;
-	let deferredOffers: WeakSet<Entry> | undefined;
+	let waiting: Set<Offer | (() => void)> | undefined;
 	let paused = false;
 	let next = 0;
 	/** Requests the owner has not answered, so a new owner can be asked again. */
@@ -1241,7 +1240,7 @@ export function createReplica(
 			send({ t: 'request', id, request, fresh, receipt, keep: saves });
 		});
 
-	// Queue only work that reached the transport or listener. The store still
+	// Defer requests once they reach the transport or listener. The store still
 	// owns validation, per-record ordering, the journal and cursor restoration.
 	function defer<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
 		return new Promise((resolve, reject) => {
@@ -1266,13 +1265,22 @@ export function createReplica(
 
 	function drain() {
 		if (!waiting) return;
-		for (const run of waiting) {
-			if (paused && !disposed) return;
-			waiting.delete(run);
-			run();
+		let failure: { error: unknown } | undefined;
+		for (const item of waiting) {
+			if (paused && !disposed) break;
+			waiting.delete(item);
+			if (typeof item === 'function') item();
+			else if (!disposed && port) {
+				try {
+					send(item);
+				} catch (error) {
+					// A failed offer must not strand later requests.
+					if ((error as Error | null)?.name !== 'DataCloneError') failure ??= { error };
+				}
+			}
 		}
-		waiting = undefined;
-		deferredOffers = undefined;
+		if (!waiting?.size) waiting = undefined;
+		if (failure) throw failure.error;
 	}
 
 	const transport: Transport = (request, signal, preview) => {
@@ -1682,15 +1690,18 @@ export function createReplica(
 	}
 
 	/** Offer the others what this tab holds for `entry`. */
-	const sendOffer = (entry: Entry) => {
-		const held = inner.held(entry);
-		if (held) send({ t: 'offer', ...held, validated: cloneable(held.value) });
-	};
 	const offer = (entry: Entry) => {
-		if (!waiting) return sendOffer(entry);
-		// Both callers have a loaded value. Skip stale seeds and views as held() would,
-		// without projecting the value early or retaining an evicted entry.
-		if (!entry.stale && !entry.span) (deferredOffers ??= new WeakSet()).add(entry);
+		const held = inner.held(entry);
+		if (!held) return;
+		const message: Offer = { t: 'offer', ...held, validated: cloneable(held.value) };
+		if (!waiting) return send(message);
+		// Preserve both the value and its order relative to writes, just as postMessage does.
+		try {
+			waiting.add(structuredClone(message));
+		} catch (error) {
+			// A schema can produce a local-only value.
+			if ((error as Error | null)?.name !== 'DataCloneError') throw error;
+		}
 	};
 	inner.onSeed((entry, wireKey) => {
 		// A reload of a seeded read must not join a request that may predate what it reloads for.
@@ -1775,22 +1786,7 @@ export function createReplica(
 					if (paused) return;
 					decide(true);
 					inner.fence(false);
-					if (waiting) {
-						// A seed arriving after a fast write's outcome can undo the edit on a peer.
-						try {
-							for (const entry of inner.entries.values()) {
-								if (!deferredOffers?.has(entry)) continue;
-								try {
-									sendOffer(entry);
-								} catch (error) {
-									// One schema's local-only output must not block the other offers.
-									if ((error as Error | null)?.name !== 'DataCloneError') throw error;
-								}
-							}
-						} finally {
-							drain();
-						}
-					}
+					drain();
 					if (reconnecting) {
 						reconnecting = false;
 						inner.resettle();
