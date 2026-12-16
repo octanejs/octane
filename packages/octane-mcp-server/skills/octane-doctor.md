@@ -7,11 +7,17 @@ a docs link, and the run ends with a 0–100 score.
 
 ## Workflow
 
-1. **Run doctor on the change.** From the project root:
+1. **Run doctor on the change.** Call the `octane_doctor` tool; its `scope`
+   defaults to `changed`. Without the Octane MCP server, run from the project
+   root:
 
    ```sh
-   octane doctor --scope changed --json
+   npx @octanejs/cli doctor --scope changed --json
    ```
+
+   The `octane` commands in this skill come from `@octanejs/cli`, not the
+   `octane` package, so run them as `npx @octanejs/cli <command>` unless the
+   project depends on `@octanejs/cli`.
 
    `--scope changed` compares the working tree with the merge base of the
    default branch, or with `HEAD` when there is no remote default branch. It
@@ -19,11 +25,12 @@ a docs link, and the run ends with a 0–100 score.
    finding, and gives the score before and after the change in
    `scope.before`, `scope.after`, and `scope.difference`. Outside a git work
    tree doctor checks the whole project instead, and `scope.notes` says so.
-   `octane doctor --json` always checks the whole project.
+   Scope `full` (`octane doctor --json`) always checks the whole project.
 
    When `scope.baseKind` is `HEAD`, the base is the last commit, so anything
    you committed during the task is not checked. Run again with the commit the
-   task started from: `octane doctor --scope changed --base <commit> --json`.
+   task started from as `base`: `octane doctor --scope changed --base <commit>
+   --json`.
 
 2. **Read each finding.** Every entry in `findings` has a `severity`, a
    position (`file`, `line`, `column`), a `message`, a `fix`, and a `docs`

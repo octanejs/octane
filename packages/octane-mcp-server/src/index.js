@@ -383,6 +383,12 @@ export function engineeringPlanFor(input, repoMode = false) {
 	if (scope === 'framework-core' && repoMode) {
 		plan.requiredSkills.push('octane-core-extend', 'performance-audit');
 	}
+	// Inside the monorepo, validationCommands own the handoff instead.
+	if (scope !== 'framework-core' && !repoMode) {
+		plan.gates.handoff.unshift(
+			"Call octane_doctor with scope 'changed' and fix every error and warning the change introduced; the octane-doctor skill explains its report.",
+		);
+	}
 	// Choose evidence after distinguishing imported APIs, adapters, and copied code.
 	if (plan.areas.some((entry) => entry.area === 'ecosystem-binding')) {
 		plan.gates.parity = [
@@ -455,6 +461,19 @@ export function runCommand(command, args, options = {}) {
 
 function commandResult(result) {
 	return text(JSON.stringify(result, null, 2));
+}
+
+// Doctor loads the project's own compiler, so it runs in a child process: no
+// output of the compiler's may reach this server's stdout, the MCP channel.
+export async function runDoctor(projectRoot, input) {
+	const manifest = fileURLToPath(import.meta.resolve('@octanejs/cli/package.json'));
+	const { bin } = JSON.parse(await readFile(manifest, 'utf8'));
+	const args = [resolve(dirname(manifest), bin.octane), 'doctor', '--json', '--scope', input.scope];
+	if (input.base) args.push('--base', input.base);
+	return runCommand(process.execPath, args, {
+		cwd: resolve(projectRoot, input.projectRoot ?? '.'),
+		timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+	});
 }
 
 export async function scaffoldReactPort(repoRoot, input) {
@@ -612,6 +631,40 @@ function registerUserTools(server, repoRoot, repoMode) {
 		async (input) => {
 			const { ok, text: body } = explainStrong(input);
 			return ok ? text(body) : { ...text(body), isError: true };
+		},
+	);
+
+	server.registerTool(
+		'octane_doctor',
+		{
+			title: 'Run octane doctor',
+			description:
+				"Check an Octane project's setup and code with octane doctor and return its JSON report: each finding with its fix, and a 0-100 score. Call after changing code and before reporting the task done, with scope 'changed' for the findings the change introduced. The octane-doctor skill explains the report.",
+			inputSchema: {
+				scope: z
+					.enum(['changed', 'full'])
+					.default('changed')
+					.describe("'changed' compares with the merge base; 'full' checks the whole project."),
+				base: z
+					.string()
+					.optional()
+					.describe(
+						"With scope 'changed', the branch or commit to take the merge base with, in place of origin/HEAD.",
+					),
+				projectRoot: z
+					.string()
+					.optional()
+					.describe('Project to check. Defaults to the server cwd.'),
+				timeoutMs: z.number().int().positive().optional(),
+			},
+		},
+		async (input) => {
+			const { code, stdout, stderr } = await runDoctor(repoRoot, input);
+			// The report is on stdout even when a finding fails the run; a usage
+			// error is on stderr alone.
+			return stdout.trim()
+				? text(stdout)
+				: { ...text(stderr.trim() || `octane doctor exited with code ${code}.`), isError: true };
 		},
 	);
 
