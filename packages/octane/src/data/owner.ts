@@ -1347,7 +1347,7 @@ export function createReplica(
 	}
 	const asked = new Map<number, PersistCall>();
 	let own: Persistence | null = null;
-	let ending: 'dispose' | 'retire' | undefined;
+	let ending: 'dispose' | 'retire' | 'retry' | undefined;
 	let collect!: Parameters<PersistenceFactory>[0];
 	let inUse!: Parameters<PersistenceFactory>[1];
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
@@ -1355,7 +1355,7 @@ export function createReplica(
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
 	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
-			ending === 'dispose' || (ending === 'retire' && op !== 'clear') || retry?.failed
+			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
 				? skipped(op)
 				: port
 					? new Promise((resolve) => {
@@ -1499,17 +1499,21 @@ export function createReplica(
 		ending = reason;
 		let failure;
 		try {
-			if (admission !== 'pending') saveMarked();
+			if (admission !== 'pending' && !store.retired) saveMarked();
 		} catch (error) {
 			failure = { error };
 		}
 		let done;
 		if (reason === 'retire') {
 			try {
-				if (port && !store.retired) signOut();
+				if (port) signOut();
 			} catch (error) {
+				// No retry timer started. A later retire() must still sign out the owner.
+				if (ending === 'retire') ending = 'retry';
 				failure ??= { error };
 			}
+			// A second freeze can leave work waiting after acceptance returns.
+			drain();
 			done = retireHere();
 		} else {
 			const connection = port;
@@ -1528,7 +1532,9 @@ export function createReplica(
 	}
 	store.retire = () => {
 		if (unconfirmed) return unconfirmed;
-		if (admission === 'pending' && !store.retired) {
+		if (ending === 'retire') return retireHere();
+		if (ending === 'retry' && port) return endWaiting('retire');
+		if (ending === 'retry' || (admission === 'pending' && !store.retired)) {
 			// Disposal notifies subscribers, which can call retire() again.
 			unconfirmed = Promise.reject(new Error('octane/data: sign-out could not be confirmed'));
 			unconfirmed.catch(() => {});

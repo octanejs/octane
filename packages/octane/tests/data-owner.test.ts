@@ -518,6 +518,47 @@ describe('octane/data owner and replicas', () => {
 			},
 		);
 
+		it.each(['retry', 'lost owner'])(
+			'keeps a failed sign-out visible after local shutdown (%s)',
+			async (mode) => {
+				const { resume, store, port, send, messages } = pending();
+				const list = store.read(todos);
+				const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				await new Promise<void>((resolve) => postHostTask(resolve));
+				await resume(list, () => void store.retire());
+				const failure = new Error('sign-out failed');
+				const fail = () => {
+					throw failure;
+				};
+				vi.spyOn(port, 'postMessage').mockImplementationOnce(fail).mockImplementationOnce(fail);
+				expect(() => send({ t: 'live' })).toThrow(failure);
+				expect(store.retired).toBe(true);
+				expect(await edit).toBeInstanceOf(DataRetiredError);
+				expect(() => store.retire()).toThrow(failure);
+				if (mode === 'lost owner') {
+					send({ t: 'refused' });
+					await expect(store.retire()).rejects.toThrow(/sign.out/);
+				} else {
+					const signedOut = store.retire();
+					expect(store.retire()).toBe(signedOut);
+					expect(messages.filter((m) => m.t === 'retire')).toHaveLength(1);
+					send({ t: 'retired' });
+					await signedOut;
+				}
+			},
+		);
+
+		it('discards a queued write on sign-out after local resume pauses again', async () => {
+			const { resume, store, local } = pending();
+			const list = store.read(todos);
+			const edit = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			await new Promise<void>((resolve) => postHostTask(resolve));
+			await resume(list, () => document.dispatchEvent(new Event('freeze')), true);
+			await store.retire();
+			expect(await edit).toBeInstanceOf(DataRetiredError);
+			expect(local).not.toHaveBeenCalled();
+		});
+
 		it('shares the original seed without a later publish or optimistic edit', async () => {
 			const { verification, store, port, send, messages, rows } = pending();
 			const edit = store.write(setDone, { id: 'a', done: true });
