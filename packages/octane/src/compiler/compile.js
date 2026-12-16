@@ -7684,6 +7684,60 @@ function stableHookfulStateSetter(statement, ctx) {
 	return setter.name;
 }
 
+function addComponentDependent(dependents, dependency, name) {
+	let parents = dependents.get(dependency);
+	if (parents === undefined) dependents.set(dependency, (parents = []));
+	parents.push(name);
+}
+
+// Only the first invalidation of a component propagates to its callers.
+// Cycles with no invalid member remain eligible.
+function propagateComponentInvalidation(dependents, queue, invalidate) {
+	for (let index = 0; index < queue.length; index++) {
+		const name = queue[index];
+		if (!invalidate(name)) continue;
+		const parents = dependents.get(name);
+		if (parents === undefined) continue;
+		for (const parent of parents) queue.push(parent);
+	}
+}
+
+// Imported components remain an explicit pure-render contract. The runtime
+// still taints known custom-comparator/Suspense/transition boundaries.
+function propagateAutoMemoPurity(componentInfo) {
+	const dependents = new Map();
+	const queue = [];
+	for (const [name, info] of componentInfo) {
+		if (!info.autoMemoSafe) continue;
+		for (const dependency of info.autoMemoComponentDeps) {
+			if (componentInfo.get(dependency)?.autoMemoSafe !== true) {
+				queue.push(name);
+				break;
+			}
+			addComponentDependent(dependents, dependency, name);
+		}
+	}
+	if (queue.length === 0) return dependents;
+	propagateComponentInvalidation(dependents, queue, (name) => {
+		const info = componentInfo.get(name);
+		if (!info.autoMemoSafe) return false;
+		info.autoMemoSafe = false;
+		info.autoMemoCaptures = [];
+		info.autoMemoImportedComponents = [];
+		return true;
+	});
+	// The live-import worklist allocates state only for safe components, so
+	// every listed caller must still be safe after invalidation propagates.
+	for (const parents of dependents.values()) {
+		let count = 0;
+		for (const parent of parents) {
+			if (componentInfo.get(parent).autoMemoSafe) parents[count++] = parent;
+		}
+		parents.length = count;
+	}
+	return dependents;
+}
+
 function classifyStableHookfulChildCalls(moduleBody, ctx) {
 	let stateOwner = false;
 	for (const info of ctx.componentInfo.values()) {
@@ -7841,23 +7895,11 @@ function classifyStableHookfulChildCalls(moduleBody, ctx) {
 				invalid = true;
 				continue;
 			}
-			let childDependents = dependents.get(childName);
-			if (childDependents === undefined) {
-				dependents.set(childName, (childDependents = []));
-			}
-			childDependents.push(name);
+			addComponentDependent(dependents, childName, name);
 		}
 		if (invalid) removalQueue.push(name);
 	}
-	for (let index = 0; index < removalQueue.length; index++) {
-		const name = removalQueue[index];
-		if (!candidates.delete(name)) continue;
-		const parentNames = dependents.get(name);
-		if (parentNames === undefined) continue;
-		for (const parentName of parentNames) {
-			if (candidates.has(parentName)) removalQueue.push(parentName);
-		}
-	}
+	propagateComponentInvalidation(dependents, removalQueue, (name) => candidates.delete(name));
 
 	const captureOwners = [];
 	const captureValues = [];
@@ -14705,26 +14747,7 @@ function compileInternal(
 				? collectSingleRootIfDeps(compNode.body.render, locals, ctx)
 				: null;
 	}
-	// Purity is transitive for same-module component calls. Iterate to a fixed
-	// point so declaration order and mutually recursive pure components do not
-	// matter. Imported components remain an explicit pure-render contract; the
-	// runtime still taints known custom-comparator/Suspense/transition boundaries.
-	let autoMemoChanged = true;
-	while (autoMemoChanged) {
-		autoMemoChanged = false;
-		for (const [, info] of ctx.componentInfo) {
-			if (!info.autoMemoSafe) continue;
-			for (const name of info.autoMemoComponentDeps) {
-				if (ctx.componentInfo.get(name)?.autoMemoSafe !== true) {
-					info.autoMemoSafe = false;
-					info.autoMemoCaptures = [];
-					info.autoMemoImportedComponents = [];
-					autoMemoChanged = true;
-					break;
-				}
-			}
-		}
-	}
+	const autoMemoDependents = propagateAutoMemoPurity(ctx.componentInfo);
 	// A body also renders the props it hands a same-module callee that renders
 	// them (see autoMemoValueFlow).
 	for (const info of ctx.componentInfo.values()) {
@@ -14757,7 +14780,6 @@ function compileInternal(
 	// flows from a dependency to its dependents, so declaration order cannot turn
 	// an A -> B -> C chain into one whole-module scan per edge. Pending deltas also
 	// let recursive components converge without repeatedly copying settled sets.
-	const autoMemoDependents = new Map();
 	const autoMemoPropagation = new Map();
 	const autoMemoQueue = [];
 	const enqueueAutoMemo = (name, state) => {
@@ -14786,14 +14808,6 @@ function compileInternal(
 			state.pendingContext
 		) {
 			enqueueAutoMemo(name, state);
-		}
-		for (const dependency of info.autoMemoComponentDeps) {
-			if (ctx.componentInfo.get(dependency)?.autoMemoSafe !== true) continue;
-			let dependents = autoMemoDependents.get(dependency);
-			if (dependents === undefined) {
-				autoMemoDependents.set(dependency, (dependents = []));
-			}
-			dependents.push(name);
 		}
 	}
 	for (let index = 0; index < autoMemoQueue.length; index++) {
