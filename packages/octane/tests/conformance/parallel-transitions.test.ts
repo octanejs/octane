@@ -167,24 +167,24 @@ describe('parallel transitions', () => {
 			expect(counter(r, 'b')).toBe('idle|1|b: 1');
 		});
 
-		it('keeps the fallback deadline when a superseded thenable settles', async () => {
+		it.each(['a', 'b'])('keeps the fallback deadline when %s settles first', async (first) => {
 			const { r, resolve } = await mountCounters(SharedBoundary);
 			await act(() => r.click('.a .go'));
 			await act(() => r.click('.b .go'));
 			await act(() => vi.advanceTimersByTime(60));
 
-			// B's data lets B commit; A, the boundary's current wait, is still pending.
-			await resolve('b: 1');
-			expect(counter(r, 'b')).toBe('idle|1|b: 1');
-			expect(counter(r, 'a')).toBe('pending|saving|a: 0');
+			const other = first === 'a' ? 'b' : 'a';
+			await resolve(`${first}: 1`);
+			expect(counter(r, first)).toBe(`idle|1|${first}: 1`);
+			expect(counter(r, other)).toBe(`pending|saving|${other}: 0`);
 
-			// A's budget started with its suspension, not with B's settle.
+			// Settling one counter must not restart the boundary's budget.
 			await act(() => vi.advanceTimersByTime(50));
 			expect(r.findAll('.fallback')).toHaveLength(1);
 
-			await resolve('a: 1');
+			await resolve(`${other}: 1`);
 			expect(r.findAll('.fallback')).toHaveLength(0);
-			expect(counter(r, 'a')).toBe('idle|1|a: 1');
+			expect(counter(r, other)).toBe(`idle|1|${other}: 1`);
 		});
 
 		it('keeps a waiting transition pending when a superseded thenable settles behind its fallback', async () => {
