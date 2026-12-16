@@ -2481,6 +2481,80 @@ describe('octane/data in a SharedWorker', () => {
 		expect(transport).toHaveBeenCalledTimes(2);
 	});
 
+	it.each([
+		['shares it with the next tab once its only tab was disposed', 'disposed'],
+		['never gives it to a tab of the next sign-in', 'signed out'],
+	] as const)(
+		'keeps a receipt the server returned while the owner validated it: %s',
+		async (_, end) => {
+			const validating = Promise.withResolvers<void>();
+			const validated = Promise.withResolvers<void>();
+			let held = false;
+			const output: StandardSchema<unknown, { applied: boolean }> = {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					// The owner's first validation waits until the tab that asked is gone.
+					validate: async (value) => {
+						if (!held) {
+							held = true;
+							validating.resolve();
+							await validated.promise;
+						}
+						return { value: value as { applied: boolean } };
+					},
+				},
+			};
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output,
+				persist: false,
+			});
+			// A second lookup answers differently, so the test can tell which one a tab shows.
+			const transport = vi
+				.fn<Transport>()
+				.mockResolvedValueOnce({ ok: true, value: { applied: true } })
+				.mockResolvedValue({ ok: true, value: { applied: false } });
+			const ports = serveTabs(createDataOwner({ fence: true, transport, contracts: [receipt] }));
+			const tab = () => {
+				const store = createReplica(sharedOwner('ada'), {
+					transport: unshared,
+					contracts: [receipt],
+					persist: {
+						partition: 'ada',
+						key: 'a session secret of at least sixteen bytes',
+						storage: memoryStorage(),
+						journal: { writes: [], receipt },
+					},
+				});
+				closers.push(() => void store.dispose());
+				return { store, lookup: store.read(receipt, { operationId: 'edit' }) };
+			};
+			const old = tab();
+			closers.push(old.lookup.subscribe(() => {}));
+			await validating.promise;
+			if (end === 'disposed') {
+				const left = received(ports[0]!, 'disconnect');
+				await old.store.dispose();
+				await left;
+			} else {
+				await old.store.retire();
+				await vi.waitFor(async () =>
+					expect(await recordedAccount()).toEqual({ account: null, generation: 2 }),
+				);
+			}
+			validated.resolve();
+			// The owner finishes validating before the next tab asks.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			const next = tab();
+			const same = end === 'disposed';
+			expect((await observed(next.lookup))()).toEqual({ applied: same });
+			expect(transport).toHaveBeenCalledTimes(same ? 1 : 2);
+		},
+	);
+
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {
 		const reply = Promise.withResolvers<DataReply>();
 		const transport = vi.fn<Transport>((_, _signal, show) => {
