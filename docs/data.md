@@ -508,8 +508,9 @@ dependency that shows every edit at once is not built in.
   its store aborts the request's signal, and the owner aborts its transport's
   signal once the last replica waiting has let go. Each preview reaches every
   replica waiting on the request, and one that joins it starts from the
-  newest. A value is as old as the owner's request for it, so time a tab
-  spends waiting for its owner counts against neither `fresh` nor `expire`.
+  newest. A value ages from when the owner sent its request, or from when the
+  tab asked if that was later, so time a tab spends waiting for its owner
+  counts against neither `fresh` nor `expire`.
 - `serveDataOwner(options)` is the data worker module's entry. The `dataWorker`
   option of `octane()` from `octane/compiler/vite` or `@octanejs/vite-plugin`,
   and of `OctaneRspackPlugin`, emits it at `_octane/data-worker.js` under the

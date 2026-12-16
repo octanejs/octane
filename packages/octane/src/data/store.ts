@@ -388,7 +388,10 @@ export interface Entry {
 	fetchedAt: number;
 	/** When the shared owner's request that read `base` started; undefined for a value from anywhere else. */
 	requestedAt: number | undefined;
-	/** When this store last found the value outdated: a value another tab loaded before then is too. */
+	/**
+	 * The millisecond after this store last found the value outdated: a value another tab's request
+	 * started before then, even in the same millisecond, may be outdated too.
+	 */
 	invalidatedAt: number;
 	/** Store sequence when the load that produced `base` started. */
 	baseSeq: number;
@@ -1690,7 +1693,8 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 		const startup = entry.startup;
 		const startedSeq = ++sequence;
 		// A value is as old as the request that read it, so tabs compare loads by when they started:
-		// a replica's by when its owner sent it, however long the tab waited for the owner first.
+		// a replica's by when its owner sent it, however long the tab waited for the owner first, but
+		// never by an earlier time, such as a receipt the owner looked up for another tab.
 		const startedAt = hostDateNow();
 		const attempt = (entry.attempt = startedSeq);
 		const abort = (entry.abort = new AbortController());
@@ -1736,7 +1740,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 					settled = true;
 					if (!current()) return;
 					entry.preview = null;
-					const age = Math.max(0, hostDateNow() - (requestedAt ?? startedAt));
+					const age = Math.max(0, hostDateNow() - Math.max(startedAt, requestedAt ?? 0));
 					let selected: EntitySelection[];
 					try {
 						selected = selections(read, value);
@@ -1804,7 +1808,7 @@ export function createStore(options: DataStoreOptions, forwarded?: PersistenceFa
 	/** Discard any load in flight, since it may predate the change, and reload if observed. */
 	function invalidateEntry(entry: Entry): void {
 		entry.stale = true;
-		entry.invalidatedAt = hostDateNow();
+		entry.invalidatedAt = hostDateNow() + 1;
 		if (restoringCache(entry)) return;
 		supersede(entry);
 		// Marking an unread entry would persist a deletion. Tag invalidation

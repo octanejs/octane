@@ -440,7 +440,10 @@ export function createDataOwner(options: {
 	const asked = new WeakMap<Promise<DataReply>, Asking>();
 	/** The requests that have not ended, where a replica letting go of one finds it. */
 	const flying = new Set<Asking>();
-	/** When the last read started: each starts later than every read before it, so they have an order. */
+	/**
+	 * When the last read started: each starts later than every read before it, so they have an
+	 * order, by a fraction of a millisecond in a burst, so a tab can compare it with its own clock.
+	 */
 	let lastStart = 0;
 	/** The newest read started for each wire key: only its value is told to the others. */
 	const newest = new Map<string, Promise<DataReply>>();
@@ -849,7 +852,7 @@ export function createDataOwner(options: {
 		const key = `${payload.kind}\n${cacheKey}`;
 		let shared = receipt ? receipts.get(key) : fresh ? undefined : reading.get(key);
 		if (!shared) {
-			const at = (lastStart = Math.max(lastStart + 1, hostDateNow()));
+			const at = (lastStart = Math.max(lastStart + 2 ** -10, hostDateNow()));
 			const asking: Asking = {
 				cacheKey,
 				at,
@@ -1616,7 +1619,7 @@ export function createReplica(
 			}
 		}
 		if (store.retired || entry.inflight || inner.entries.get(entry.key) !== entry) return;
-		if (at <= entry.fetchedAt || at <= entry.invalidatedAt) return;
+		if (at <= entry.fetchedAt || at < entry.invalidatedAt) return;
 		const reload = new Set<Entry>();
 		inner.rebase(entry, parsed, false, reload, Math.max(0, hostDateNow() - at));
 		inner.finish(reload, [entry], entry.names);
@@ -1636,7 +1639,7 @@ export function createReplica(
 	) {
 		const at = requestedAt ?? hostDateNow();
 		const entry: Entry | undefined = inner.wireEntry(entryKey(name, input));
-		const older = () => (entry!.hasBase && at < entry!.fetchedAt) || at <= entry!.invalidatedAt;
+		const older = () => (entry!.hasBase && at < entry!.fetchedAt) || at < entry!.invalidatedAt;
 		if (!entry || entry.inflight || store.retired || older()) return;
 		let parsed: unknown = raw;
 		if (!validated) {

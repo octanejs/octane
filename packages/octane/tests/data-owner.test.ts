@@ -165,6 +165,37 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
+	it('shows a receipt the owner looked up for another tab long ago as of when this tab asked', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>(() => true),
+				output: schema<{ applied: boolean }>((value) => typeof value?.applied === 'boolean'),
+				expire: 1_000,
+			});
+			const persist: PersistOptions = {
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				storage: memoryStorage(),
+				delay: 0,
+				journal: { writes: [setDone], receipt },
+			};
+			let lookups = 0;
+			const lookup: Transport = async () => (lookups++, { ok: true, value: { applied: true } });
+			const [first, second] = tabs(lookup, 2, undefined, persist);
+			const edit = { operationId: 'edit' };
+			await first!.prefetch(receipt, edit);
+			vi.setSystemTime(Date.now() + 5_000);
+			// The owner answers every tab that asks for a receipt with its first lookup.
+			const shown = await observed(second!.read(receipt, edit));
+			expect(shown()).toEqual({ applied: true });
+			expect(lookups).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('makes one request for a read two tabs load at once, and shows one tab’s reload in the other', async () => {
 		const server = createServer();
 		// A little latency, so the second tab asks while the first tab's read is in flight.
@@ -635,6 +666,60 @@ describe('octane/data owner and replicas', () => {
 			};
 			return { transport, release: () => waiting.splice(0).forEach((go) => go()) };
 		}
+
+		it.each([
+			['10 ms before', 10],
+			['in the same millisecond as', 0],
+		] as const)(
+			'keeps an edit it confirmed over a read another tab started %s it, after a burst of reads',
+			async (_, gap) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				try {
+					const server = createServer();
+					const { transport, release } = held(server);
+					const owner = createDataOwner({ transport });
+					const editor = connect(owner);
+					const loading = editor.prefetch(list, undefined);
+					await vi.waitFor(() => expect(server.log).toEqual(['list']));
+					release();
+					await loading;
+					vi.setSystemTime(Date.now() + 1_000);
+					const reader = connect(owner);
+					await Promise.all(
+						Array.from({ length: 20 }, (_, offset) => reader.prefetch(todoPages, { offset })),
+					);
+					// The same list under a contract that selects no records, which the edit leaves loading.
+					const plain = read({ name: list.name, output: list.output });
+					const lists = () => server.log.filter((entry) => entry === 'list').length;
+					const older = reader.prefetch(plain, undefined);
+					// Polled on real timers: `vi.waitFor` would move the faked clock past the burst.
+					while (lists() < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+					vi.setSystemTime(Date.now() + gap);
+					await editor.write(setDone, { id: 'a', done: true });
+					release();
+					await older;
+					await new Promise((resolve) => setTimeout(resolve, 20));
+					expect(editor.read(list).getSnapshot()).toMatchObject({
+						value: [{ done: true }],
+						stale: true,
+					});
+					// A read started in the next millisecond replaces the value.
+					vi.setSystemTime(Date.now() + 1);
+					const newer = reader.read(plain).refresh();
+					await vi.waitFor(() => expect(lists()).toBe(3));
+					release();
+					await newer;
+					await vi.waitFor(() =>
+						expect(editor.read(list).getSnapshot()).toMatchObject({
+							value: [{ done: true }],
+							stale: false,
+						}),
+					);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
 
 		it('shows a newer seed in a tab that was loading, once its older load lands', async () => {
 			const server = createServer();
