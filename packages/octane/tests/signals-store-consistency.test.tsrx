@@ -71,6 +71,10 @@ it.each([
 	[2, 'after', 'event'],
 	[2, 'before', 'flushSync'],
 	[2, 'after', 'layout'],
+	[2, 'before', 'layout'],
+	[2, 'before', 'earlier event'],
+	[2, 'after', 'later event'],
+	[2, 'after', 'same event'],
 	[2, 'after', 'immediate reveal'],
 	[1, 'unrelated', 'event'],
 ] as const)(
@@ -105,6 +109,18 @@ it.each([
 			useLayoutEffect(write, []);
 			<span />
 		}
+		const written = deferred<void>();
+		function SplitWrite() @{
+			const [n, setN] = useState(0);
+			useLayoutEffect(() => {
+				shared.update(second);
+				// Wake the writer so detail joins the active drain, not the queue.
+				setN(1);
+				detail.update(2);
+				written.resolve();
+			}, []);
+			<span>{n as number}</span>
+		}
 		const view = mount(App);
 		onTestFinished(view.unmount);
 		await act(() =>
@@ -113,7 +129,12 @@ it.each([
 				navigate();
 			}),
 		);
-		if (mode === 'layout') {
+		if (mode === 'layout' && order === 'before') {
+			const writer = mount(Peer, {});
+			onTestFinished(writer.unmount);
+			writer.root.render(SplitWrite);
+			await written.promise;
+		} else if (mode === 'layout') {
 			const writer = mount(WriteOnMount);
 			onTestFinished(writer.unmount);
 			await act(() => {});
@@ -124,10 +145,20 @@ it.each([
 				flushSync(reveal);
 			});
 			expect(view.container.textContent).toBe('0/0/0');
+		} else if (mode === 'earlier event') {
+			unrelated.update(3);
+			await Promise.resolve();
+			write();
+		} else if (mode === 'later event' || mode === 'same event') {
+			write();
+			if (mode === 'later event') await Promise.resolve();
+			unrelated.update(3);
 		} else await act(write);
-		await act(() => unrelated.update(3));
+		if (mode === 'earlier event' || mode === 'later event' || mode === 'same event') {
+			await act(() => {});
+		} else await act(() => unrelated.update(3));
 		if (mode !== 'immediate reveal') await act(() => flushSync(reveal));
-		const preview = order === 'unrelated' ? '0/2/3' : '0/0/3';
+		const preview = mode === 'same event' ? '0/0/0' : order === 'unrelated' ? '0/2/3' : '0/0/3';
 		expect(view.container.textContent).toBe(preview);
 		await act(() => pending.resolve());
 		const final = second + '/2/3';
@@ -168,6 +199,24 @@ function mountPair(blocked: (n: number) => boolean, initialDetail = 0) {
 	onTestFinished(view.unmount);
 	return { ...pair, view };
 }
+
+it('keeps an unread layout write with a mounted reader that suspends next', async () => {
+	const { summary, detail, gate, reveal, commits, view } = mountPair((n) => n === 1);
+	function Writer() @{
+		useLayoutEffect(() => {
+			detail.update(1);
+			summary.update(1);
+		}, []);
+		<span />
+	}
+	const writer = mount(Writer);
+	onTestFinished(writer.unmount);
+	await act(() => {});
+	flushSync(reveal);
+	expect(view.container.textContent).toBe('0/0');
+	await act(() => gate.resolve());
+	expect(commits).toEqual(['0/-', '0/0', '1/1']);
+});
 
 // Per ReactUseStoreConsistency-test.js:1287,1332,1337. Octane retains the
 // committed signal even when a peer root is still pending. A first reader
