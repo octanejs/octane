@@ -224,9 +224,12 @@ describe('@octanejs/mcp-server helpers', () => {
 
 	it('hands application and library work in a project off through doctor', () => {
 		for (const scope of ['application', 'library']) {
-			expect(engineeringPlanFor({ scope }).gates.handoff[0]).toContain(
-				"octane_doctor with scope 'changed'",
-			);
+			const [gate] = engineeringPlanFor({ scope }).gates.handoff;
+			expect(gate).toContain("octane_doctor with scope 'changed'");
+			// The skill's stop condition: Strong findings are advisories, and the
+			// change must not lower the score.
+			expect(gate).toContain('advisories included');
+			expect(gate).toContain('scope.difference is not negative');
 			// Inside the monorepo, the repository's validation commands own the handoff.
 			expect(engineeringPlanFor({ scope }, true).gates.handoff.join('\n')).not.toContain(
 				'octane_doctor',
