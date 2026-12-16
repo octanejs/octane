@@ -473,12 +473,16 @@ function moveReaders(slot: PendingSlot): void {
 	}
 }
 
+function finishSlot(): void {
+	if (--live === 0) setPendingWorld(false);
+}
+
 function release(slot: PendingSlot, installed: boolean): void {
 	if (slot.dead) return;
 	slot.dead = true;
 	const { node, shadow } = slot;
 	if (getPending(node) === slot) setPending(node, undefined);
-	if (--live === 0) setPendingWorld(false);
+	finishSlot();
 	if (shadow === undefined) return;
 	graph.removeQueued(shadow);
 	while (shadow.deps) graph.unlink(shadow.deps, shadow);
@@ -502,8 +506,10 @@ function release(slot: PendingSlot, installed: boolean): void {
 	if (producer !== undefined) withCommittedSignals(() => producer.dispose());
 }
 
-function drop(slot: PendingSlotLike): void {
-	release(slot as PendingSlot, false);
+function drop(slot: PendingSlotLike | undefined): void {
+	// A collected private store has no graph edges left to detach.
+	if (slot === undefined) finishSlot();
+	else release(slot as PendingSlot, false);
 }
 
 interface Install {
