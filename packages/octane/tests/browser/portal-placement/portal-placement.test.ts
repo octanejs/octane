@@ -67,8 +67,27 @@ describe.sequential('portal absolute placement in a real browser', () => {
 			await page.waitForSelector('form.late', { state: 'attached' });
 			// A named control can shadow form.nextSibling in browsers.
 			expect(await page.locator('form.late > input[name=nextSibling]').count()).toBe(1);
+			expect(await page.locator('portal-meter').getAttribute('data-connections')).toBe('1');
 			await page.evaluate(() => window.__portalPlacement.unmount());
 			expect(await target.innerHTML()).toBe(before);
+			expect(failures).toEqual([]);
+		} finally {
+			await Promise.allSettled([page.close(), server.close()]);
+		}
+	});
+
+	it('appends a late portal to a form whose input shadows appendChild', async () => {
+		const { failures, page, server } = await openPage('prod');
+		try {
+			await page.evaluate(() => {
+				const form = document.createElement('form');
+				document.body.append(form);
+				window.__portalPlacement.showLateField(form);
+			});
+			await page.waitForSelector('form .a', { state: 'attached' });
+			expect(
+				await page.locator('form > *').evaluateAll((nodes) => nodes.map((node) => node.tagName)),
+			).toEqual(['I', 'INPUT', 'B']);
 			expect(failures).toEqual([]);
 		} finally {
 			await Promise.allSettled([page.close(), server.close()]);

@@ -3440,8 +3440,12 @@ function lastBefore(parent: Node, anchor: Node | null): ChildNode | null {
 	return anchor === null ? parent.lastChild : anchor.previousSibling;
 }
 
-export function moveBlockBefore(block: Block, anchor: Node): void {
-	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+export function moveBlockBefore(block: Block, anchor: Node | null): void {
+	if (
+		typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' &&
+		__OCTANE_PROFILE_ENABLED__ &&
+		block.kind !== 'portal'
+	)
 		__profileCount(ProfileCounter.LIST_MOVE);
 	const start = block.startMarker!;
 	const parent = start.parentNode!;

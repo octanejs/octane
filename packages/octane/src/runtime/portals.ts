@@ -39,6 +39,7 @@ import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { renderPortalChild } from './signal-bindings.js';
 import { childSlot } from './child-slots.js';
 import { nodeAfterPortalRange } from './deopt.js';
+import { moveBlockBefore } from './lists.js';
 import {
 	queueFrontier,
 	noteFrontierMember,
@@ -124,13 +125,13 @@ function movePortalToEnd(state: PortalSlot): void {
 	const end = state.end;
 	const parent = start === null ? null : start.parentNode;
 	if (parent === null || end === null || end.parentNode !== parent) return;
-	if (state.interleavedFragment !== undefined || parent.lastChild === end) return;
-	const range: Node[] = [];
-	for (let node: Node | null = start; node !== null; node = getNextSibling(node)) {
-		range.push(node);
-		if (node === end) break;
-	}
-	for (const node of range) parent.appendChild(node);
+	if (
+		state.block === null ||
+		state.interleavedFragment !== undefined ||
+		getNextSibling(end) === null
+	)
+		return;
+	moveBlockBefore(state.block, null);
 }
 
 export function installPortalEvents(): void {

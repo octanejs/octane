@@ -237,6 +237,7 @@ function LatePortalBody(props: { promise: Promise<number> }) @{
 	const value = use(props.promise);
 	<form class="late">
 		<input name="nextSibling" />
+		<portal-meter />
 		{value as unknown as string}
 	</form>
 }
