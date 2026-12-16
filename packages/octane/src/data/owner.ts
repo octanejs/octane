@@ -736,8 +736,10 @@ export function createDataOwner(options: {
 	/** Serve `port` as a replica of `account`, signing it in if another account is recorded. */
 	function join(port: OwnerPort, account: string): Promise<void> {
 		if (serving && serving.account !== account) retireAll();
-		// An abort listener may already have joined the new account during retirement.
-		if (serving?.account !== account) serving = { account, ready: decide(account) };
+		// An abort listener may already have joined the new account during retirement. Signing
+		// in waits for every erase begun so far, which would otherwise erase what it saves.
+		if (serving?.account !== account)
+			serving = { account, ready: signingOut.then(() => decide(account)) };
 		const current = serving;
 		return current.ready.then(
 			(recorded) => {

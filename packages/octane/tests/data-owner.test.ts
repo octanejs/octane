@@ -3482,14 +3482,42 @@ describe('octane/data in a SharedWorker', () => {
 		expect(await saved()).toBeUndefined();
 	});
 
-	it('resolves a tab’s sign-out only once its cache is erased, though a later sign-out’s erase settles first', async () => {
+	it('resolves a tab’s sign-out only once its cache is erased, though another account’s erase on its worker settles first', async () => {
 		const backing = memoryStorage();
-		// Only the first sign-out's look at the cache is slow.
 		let opening: Promise<void> | undefined;
-		const { open, saved } = await savedEarlier({
+		const storage = {
 			...backing,
-			index: async (partition) => (await opening, backing.index(partition)),
+			index: async (partition: string) => (await opening, backing.index(partition)),
+		};
+		const { server, saved } = await savedEarlier(storage);
+		// One worker serves every account, as when an app opens it under one name.
+		const owner = createDataOwner({
+			transport: server.transport,
+			fence: true,
+			persist: (account: string) => ({
+				storage,
+				partition: account,
+				key: 'a session secret of at least sixteen bytes',
+			}),
 		});
+		vi.stubGlobal(
+			'SharedWorker',
+			class extends EventTarget {
+				port: MessagePort;
+				constructor() {
+					super();
+					const channel = new MessageChannel();
+					owner.connect(channel.port1);
+					this.port = channel.port2;
+					closers.push(() => (channel.port1.close(), channel.port2.close()));
+				}
+			},
+		);
+		const open = (account: string) =>
+			createReplica(sharedOwner(account)!, {
+				...replicaOptions,
+				persist: { storage, partition: account, key: 'a session secret of at least sixteen bytes' },
+			});
 		const slow = Promise.withResolvers<void>();
 		opening = slow.promise;
 		const [tab, peer] = [open('ada'), open('ada')];
@@ -3500,10 +3528,11 @@ describe('octane/data in a SharedWorker', () => {
 			const retiring = tab.retire().then(() => (signedOut = true));
 			await vi.waitFor(() => expect(peer.retired).toBe(true));
 			opening = undefined;
-			// The account signs in again through the same worker, and out, while the first erase is under way.
-			const again = open('ada');
-			await observed(again.read(unsaved));
-			await again.retire();
+			// The account signs in again, waiting for its erase, and another account signs in after
+			// it, erasing the waiting sign-in's cache at once.
+			open('ada');
+			open('grace');
+			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
 			await vi.advanceTimersByTimeAsync(5_000);
 			for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
 			expect(signedOut).toBe(false);
@@ -3513,6 +3542,32 @@ describe('octane/data in a SharedWorker', () => {
 			vi.useRealTimers();
 		}
 		expect(await saved()).toBeUndefined();
+	});
+
+	it('keeps what the account saves after signing in again while its last sign-out was still erasing', async () => {
+		const backing = memoryStorage();
+		let opening: Promise<void> | undefined;
+		const { open, saved } = await savedEarlier({
+			...backing,
+			index: async (partition) => (await opening, backing.index(partition)),
+		});
+		const slow = Promise.withResolvers<void>();
+		opening = slow.promise;
+		const [tab, peer] = [open('ada'), open('ada')];
+		await observed(tab.read(unsaved));
+		const retiring = tab.retire();
+		await vi.waitFor(() => expect(peer.retired).toBe(true));
+		opening = undefined;
+		// The account signs in again through the same worker and loads what it shows.
+		const again = open('ada');
+		const list = again.read(todos);
+		closers.push(list.subscribe(() => {}));
+		// Long enough for a save to land, were one made before the erase.
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		slow.resolve();
+		await retiring;
+		await vi.waitFor(() => expect(list.getSnapshot().value?.[0]?.title).toBe('Tides'));
+		await vi.waitFor(async () => expect((await saved())?.[0]?.title).toBe('Tides'));
 	});
 
 	it.each([
