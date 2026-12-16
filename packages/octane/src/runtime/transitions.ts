@@ -940,11 +940,17 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		(resumed || origin === root) &&
 		root.currentRenderMode === 'transition';
 	if ((batches.length === 0 && !request) || owner.disposed) return false;
-	// A first read can discover the dependency only after folding a hook.
+	// A transition can read a held store before or after folding a hook.
 	// Drop just this origin's work. Retrying the entire root would replace
 	// sibling server arms that never read this store.
 	if (hydrationStarted && STORE_USED && holders.length === 0 && HYDRATION_SUSPENSE) {
-		for (const batch of batches) HYDRATION_SUSPENSE.holdStoreBatch(owner, batch, true);
+		// A standalone write already masks just the reader. Holding the slot
+		// too would hide the divergence from a later transition.
+		let held = false;
+		for (const batch of batches)
+			if (batch.storeWrite !== 'implicit' && HYDRATION_SUSPENSE.holdStoreBatch(owner, batch, true))
+				held = true;
+		if (!held) return false;
 		renderDroppedTransaction(transaction, true);
 		return true;
 	}
@@ -1724,7 +1730,7 @@ export function wrapSliceBoundary(
 					while (SLICE_UNWIND.length > subMark) boundaryWork.push(SLICE_UNWIND.pop()!);
 					if (
 						ROOT_RENDER_TRANSACTION !== null &&
-						(ROOT_RENDER_TRANSACTION.aborted || ROOT_RENDER_TRANSACTION.holders !== null)
+						(ROOT_RENDER_TRANSACTION.aborted || ROOT_RENDER_TRANSACTION.holders?.length)
 					)
 						break;
 					if (boundaryWork.length !== 0 && checkSliceYield()) break;
@@ -1745,7 +1751,7 @@ export function wrapSliceBoundary(
 			if (
 				!threw &&
 				(ROOT_RENDER_TRANSACTION === null ||
-					(!ROOT_RENDER_TRANSACTION.aborted && ROOT_RENDER_TRANSACTION.holders === null))
+					(!ROOT_RENDER_TRANSACTION.aborted && !ROOT_RENDER_TRANSACTION.holders?.length))
 			) {
 				if (boundaryWork.length !== 0) SLICE_UNWIND.push(resume);
 				else {
@@ -1935,7 +1941,9 @@ export function finishTransitionSlice(
 		SLICE_UNWIND.length !== 0 &&
 		transaction !== null &&
 		!transaction.aborted &&
-		transaction.holders === null &&
+		// A masked store read (empty holders) is not a suspension. Finish
+		// the origin before deciding whether it folded a linked update.
+		!transaction.holders?.length &&
 		!hadUncaught
 	) {
 		const revealBlock = requeueReveal?.state.tryBlock;
@@ -2109,7 +2117,7 @@ export function resumePausedTransitions(
 			while (paused.work.length !== 0 && !SLICE_YIELDED) {
 				runSliceTask(paused.work);
 				flushSliceUnwind(paused.work);
-				if (paused.transaction.aborted || paused.transaction.holders !== null) break;
+				if (paused.transaction.aborted || paused.transaction.holders?.length) break;
 				if (paused.work.length !== 0 && checkSliceYield()) break;
 			}
 		} catch (err) {
@@ -2125,7 +2133,7 @@ export function resumePausedTransitions(
 			setTransitionOrigin(null);
 			setCurrentWarmEpisode(prevWarmEpisode);
 			const tx = paused.transaction;
-			if (!tx.aborted && tx.holders === null && uncaughtRoot === null && paused.work.length !== 0) {
+			if (!tx.aborted && !tx.holders?.length && uncaughtRoot === null && paused.work.length !== 0) {
 				paused.bailedBlocks = bailedBlocks;
 				paused.contextMutated = contextMutated;
 				flushSliceUnwind(paused.work);

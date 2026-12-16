@@ -529,13 +529,7 @@ function heldStore(block: Block, store: object, subscribe: boolean): boolean {
 	let held = false;
 	for (const [key, hold] of state.pending) {
 		if (state.bound.has(key)) continue;
-		if (!subscribe) {
-			// A transition revealing its first reader must keep the previous
-			// UI, not mount a fresh copy of an obsolete snapshot.
-			if (block.currentRenderMode === 'transition' && ROOT_RENDER_TRANSACTION?.batches)
-				ROOT_RENDER_TRANSACTION.holders ??= [];
-			return true;
-		}
+		if (!subscribe) return true;
 		waitForStore(block, hold.readers);
 		held = true;
 	}
@@ -579,6 +573,15 @@ export function useImpl<T>(
 				!Object.is(value, store.initial) &&
 				(hydrating || heldStore(CURRENT_BLOCK, store.value$, false))
 			) {
+				// The reader can reveal an obsolete snapshot even if a sibling
+				// has already bound the store. A hook may fold after this read:
+				// decide which batches to hold at the end of the origin's render.
+				if (
+					!hydrating &&
+					CURRENT_BLOCK.currentRenderMode === 'transition' &&
+					ROOT_RENDER_TRANSACTION
+				)
+					ROOT_RENDER_TRANSACTION.holders ??= [];
 				const block = owningBlock(CURRENT_BLOCK);
 				enqueueEffectEventCommitAction(() => {
 					if (!block.disposed && !heldStore(block, store.value$, true)) scheduleNativeRead(block);

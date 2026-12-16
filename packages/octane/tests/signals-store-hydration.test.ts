@@ -102,7 +102,7 @@ function hydratePair(
 		controls?: boolean;
 		nested?: boolean;
 		activity?: boolean;
-		reveal?: boolean;
+		reveal?: 'first' | 'bound' | 'early';
 		abort?: Promise<void>;
 		store?: ReturnType<typeof client.makeStore>;
 	} = {},
@@ -153,9 +153,9 @@ function hydratePair(
 		},
 		check(first: string, second: string) {
 			const current = hosts();
-			expect(current.map((node) => node.textContent)).toEqual([first, second]);
-			expect(current[0]).toBe(original[0]);
-			expect(current[1]).toBe(original[1]);
+			const expected = options.reveal === 'bound' ? [first, second, second] : [first, second];
+			expect(current.map((node) => node.textContent)).toEqual(expected);
+			original.forEach((node, i) => expect(current[i]).toBe(node));
 		},
 	};
 }
@@ -239,20 +239,24 @@ it.each(['urgent', 'transition'])('allows unrelated %s state during hydration', 
 	expect(pair.errors).toEqual([]);
 });
 
-// ReactDOMStore-test.js:955. The first client read happens in a later transition.
-it('waits to reveal a first read of an already updated store', async () => {
-	const pair = hydratePair(true, 'state', { reveal: true });
-	onTestFinished(() => pair.root.unmount());
-	await act(() => {});
-	pair.check('-', 'A');
-	await act(() => pair.store.update('B'));
-	pair.check('-', 'A');
-	await act(() => startTransition(pair.updateSibling));
-	pair.check('-', 'A');
-	await act(pair.release);
-	pair.check('B', 'B');
-	expect(pair.errors).toEqual([]);
-});
+// ReactDOMStore-test.js:955. Reveal in a later transition, including
+// an already bound ID and a store read before folding the state hook.
+it.each(['first', 'bound', 'early'] as const)(
+	'waits to reveal an already updated store (%s)',
+	async (reveal) => {
+		const pair = hydratePair(true, 'state', { reveal });
+		onTestFinished(() => pair.root.unmount());
+		await act(() => {});
+		pair.check('-', 'A');
+		await act(() => pair.store.update('B'));
+		pair.check('-', 'A');
+		await act(() => startTransition(pair.updateSibling));
+		pair.check('-', 'A');
+		await act(pair.release);
+		pair.check('B', 'B');
+		expect(pair.errors).toEqual([]);
+	},
+);
 
 it.each(['shared', 'other store'] as const)(
 	'only replaces matching server HTML with a fallback in flushSync (%s)',
@@ -271,6 +275,51 @@ it.each(['shared', 'other store'] as const)(
 		expect(pair.errors).toEqual([]);
 	},
 );
+
+it('finishes independent child work when a masked read yields', async () => {
+	const container = document.createElement('div');
+	container.innerHTML = renderToString(server.SlicedPair, {
+		store: server.makeStore(),
+		other: server.makeStore(),
+	}).html;
+	const store = client.makeStore();
+	const other = client.makeStore();
+	const wait = deferred<void>();
+	const gate = { pending: true, promise: wait.promise };
+	let slow = false;
+	const commits: string[] = [];
+	const root = hydrateRoot(container, client.SlicedPair, {
+		store,
+		other,
+		gate,
+		onCommit: (text: string) => {
+			commits.push(text);
+		},
+		slow() {
+			if (!slow) return;
+			// Cross the 5 ms transition slice budget before rendering Tail.
+			const until = performance.now() + 14;
+			while (performance.now() < until) {
+				/* deliberate work */
+			}
+		},
+	});
+	onTestFinished(() => root.unmount());
+	const values = () => Array.from(container.querySelectorAll('output'), (node) => node.textContent);
+	await act(() => {});
+	expect(values()).toEqual(['A', 'A', 'A', 'A']);
+	slow = true;
+	await act(async () => {
+		store.update('B');
+		other.update('1');
+	});
+	expect(values()).toEqual(['A', '1', '1', 'A']);
+	expect(commits.at(-1)).toBe('1');
+	slow = false;
+	gate.pending = false;
+	await act(() => wait.resolve());
+	expect(values()).toEqual(['B', '1', '1', 'B']);
+});
 
 it('catches up with repeated writes before and during hydration', async () => {
 	const store = client.makeStore();

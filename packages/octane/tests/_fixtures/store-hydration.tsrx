@@ -43,7 +43,7 @@ interface PairProps extends Props {
 	second?: Props['store'] | undefined;
 	controls?: boolean;
 	ready?: ((select: () => void, start: typeof startTransition) => void) | undefined;
-	reveal?: boolean;
+	reveal?: 'first' | 'bound' | 'early';
 	nested?: boolean;
 	activity?: boolean;
 	slow?: Promise<void>;
@@ -99,10 +99,11 @@ export function PortalPair(props: Props & { target: HTMLElement }) @{
 }
 
 function StateReader({ ready, reveal, store }: Pick<PairProps, 'ready' | 'reveal' | 'store'>) @{
+	const early = reveal === 'early' ? use(store) : undefined;
 	const [selected, setSelected] = useState(false);
 	const [pending, start] = useTransition();
 	useLayoutEffect(() => ready?.(() => setSelected(true), start), [ready, start]);
-	const value = reveal ? (selected ? use(store) : '-') : selected ? 'B' : 'A';
+	const value = reveal ? (selected ? (early ?? use(store)) : '-') : selected ? 'B' : 'A';
 	<output aria-busy={pending ? 'true' : 'false'}>{value}</output>
 }
 
@@ -123,6 +124,9 @@ export function Pair(props: PairProps) @{
 				<BehindGate {...props} />
 			</Suspense>
 		}
+		@if (props.reveal === 'bound') {
+			<Reader store={props.store} />
+		}
 		<Sibling abort={props.abort} />
 		@if (props.controls) {
 			<>
@@ -130,6 +134,31 @@ export function Pair(props: PairProps) @{
 				<input type="button" value="Remove" onClick={() => setRemoved(true)} />
 			</>
 		}
+	</>
+}
+
+function Tail({ text, commit }: { text: string; commit: Props['onCommit'] }) @{
+	useLayoutEffect(() => commit?.(text), [text, commit]);
+	<output>{text}</output>
+}
+
+function SlicedReader(props: Props & { other: Props['store']; slow?: () => void }) @{
+	const held = use(props.store);
+	props.slow?.();
+	const text = use(props.other);
+	<>
+		<output>{held}</output>
+		<output>{text}</output>
+		<Tail text={text} commit={props.onCommit} />
+	</>
+}
+
+export function SlicedPair(props: Props & { other: Props['store']; slow?: () => void }) @{
+	<>
+		<SlicedReader {...props} />
+		<Suspense fallback={<i>Loading</i>}>
+			<BehindGate {...props} early={true} unrelated={false} />
+		</Suspense>
 	</>
 }
 
