@@ -2381,7 +2381,9 @@ Here's how it plays out for Ada and Grace.
   their feeds.
 - If Ada calls `store.retire()` on a replica to sign out, it signs her out in
   all her tabs. The tab keeps asking until the owner confirms, even if the
-  worker is busy or restarting.
+  worker is busy or restarting. Her store in that tab ends at once: its
+  pending writes reject with `DataRetiredError`, and none still waiting in
+  the tab is sent.
 - Suppose Ada's sign-out arrives after Grace has signed in. The worker checks
   the generation on the sign-out against the one on record. Ada's request
   belongs to an earlier generation, so Grace stays signed in.

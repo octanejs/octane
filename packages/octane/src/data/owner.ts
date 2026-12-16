@@ -1332,14 +1332,22 @@ export function createReplica(
 				() => {
 					// Unless it was answered, or asked again of another owner under a new ID.
 					if (!replies.delete(id)) return;
-					send({ t: 'cancel', id });
+					// The request settles whatever the port does: the cancel is only a courtesy.
+					try {
+						send({ t: 'cancel', id });
+					} catch {}
 					reject(signal.reason);
 				},
 				{ once: true },
 			);
 			const receipt = request.kind === 'read' && request.name === receiptName;
 			const saves = request.kind === 'read' && saved.has(request.name);
-			send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			try {
+				send({ t: 'request', id, request, fresh, receipt, keep: saves });
+			} catch (error) {
+				// Unless an answer or a refusal during the send took it, nothing asks it again.
+				if (replies.delete(id)) throw error;
+			}
 		});
 
 	// Defer requests once they reach the transport or listener. The store still
@@ -1453,6 +1461,7 @@ export function createReplica(
 	const ownPersistence = () => (own ??= createPersistence(local.persist!, collect, inUse));
 	// A skipped erase must not tell the caller that the durable copy is gone.
 	const skipped = (op: PersistOp) => (op === 'forget' ? ERASE_SKIPPED : nothing(op));
+	// Once this tab signs out, it asks the owner only to clear the account's cache.
 	const persistAsk = (op: PersistOp, args: readonly unknown[], retry?: PersistCall): Promise<any> =>
 		served.then(() =>
 			ending === 'dispose' || (ending && op !== 'clear') || retry?.failed
@@ -1591,30 +1600,37 @@ export function createReplica(
 	let unconfirmed: Promise<void> | undefined;
 	let asking: unknown;
 	const signOut = () => {
-		send({ t: 'retire' });
+		if (!port) return;
+		// Ask again first: the owner can confirm before the send returns, or the send can throw.
+		clearHostTimeout(asking);
 		asking = setHostTimeout(signOut, SIGN_OUT_RETRY_MS);
+		send({ t: 'retire' });
 	};
 	// Close the queue before a final save: a port can answer synchronously, or throw.
+	// A port that throws stops neither the sign-out nor this tab's end; the error still surfaces.
 	function endWaiting(reason: 'retire' | 'dispose') {
 		ending = reason;
+		const live = !store.retired;
 		let failure;
 		try {
-			if (admission !== 'pending' && !store.retired) saveMarked();
+			if (admission !== 'pending' && live) saveMarked();
 		} catch (error) {
 			failure = { error };
 		}
 		let done;
 		if (reason === 'retire') {
 			try {
-				if (port) signOut();
+				signOut();
 			} catch (error) {
-				// No retry timer started. A later retire() must still sign out the owner.
+				// The timer asks again, and a later retire() asks at once.
 				if (ending === 'retire') ending = 'retry';
 				failure ??= { error };
 			}
 			// A second freeze can leave work waiting after acceptance returns.
 			drain();
 			done = retireHere();
+			// A retired store takes no reply, so nothing waits on an owner that may be gone.
+			if (live) release();
 		} else {
 			const connection = port;
 			port = null;
@@ -1645,28 +1661,23 @@ export function createReplica(
 			}
 			return unconfirmed;
 		}
-		if (waiting && !store.retired) return endWaiting('retire');
-		// Flush confirmed saves first: the owner opens the cache lazily and must clear it.
-		if (!store.retired) flush();
-		if (port && !store.retired) signOut();
-		return retireHere();
+		// Save confirmed values first: the owner opens the cache lazily and must clear it.
+		return store.retired ? retireHere() : endWaiting('retire');
 	};
 	store.dispose = () => {
 		if (store.retired) return disposeHere();
 		if (waiting) return endWaiting('dispose');
-		flush();
-		ending = 'dispose';
-		send({ t: 'disconnect' });
-		clearHostTimeout(asking);
-		clearHostTimeout(beat);
-		port?.close?.();
-		port = null;
-		decide(false);
-		for (const pending of replies.values()) pending.reject(new DataRetiredError());
-		replies.clear();
-		for (const call of asked.values()) call.resolve(skipped(call.op));
-		asked.clear();
-		for (const feed of feeds.values()) feed.end();
+		try {
+			flush();
+			send({ t: 'disconnect' });
+		} finally {
+			// Close the port whatever threw, so nothing keeps it open; the error still surfaces.
+			try {
+				port?.close?.();
+			} finally {
+				retired();
+			}
+		}
 		return disposeHere();
 	};
 
@@ -1723,7 +1734,7 @@ export function createReplica(
 		abandon((request, _, signal, preview) => transport(request, signal, preview), refused);
 	}
 
-	/** The account was signed out, or another signed in: nothing more is shown. */
+	/** The account was signed out, another signed in, or the tab was disposed: nothing more is shown. */
 	function retired() {
 		const pending = waiting;
 		const connection = port;
@@ -1733,7 +1744,6 @@ export function createReplica(
 		clearHostTimeout(asking);
 		clearHostTimeout(beat);
 		port = null;
-		decide(false);
 		if (pending) {
 			// Mark the store retired before closing a port that can call back synchronously.
 			try {
@@ -1748,7 +1758,10 @@ export function createReplica(
 		return done;
 	}
 
+	/** End every request, persistence call and feed still waiting on the owner. */
 	function release() {
+		// A call still waiting for the owner to accept this tab goes on, and finds the tab ended.
+		decide(false);
 		for (const pending of replies.values()) pending.reject(new DataRetiredError());
 		replies.clear();
 		for (const call of asked.values()) call.resolve(skipped(call.op));

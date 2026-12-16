@@ -1718,7 +1718,91 @@ describe('octane/data owner and replicas', () => {
 		}
 	});
 
-	it('reports a skipped erase without retiring a replica that falls back after a failed disconnect', async () => {
+	it.each([
+		['retire', 'save'],
+		['retire', 'retire'],
+		['dispose', 'save'],
+		['dispose', 'disconnect'],
+		['dispose', 'close'],
+	] as const)(
+		'ends a connected tab on %s when its port throws at the %s, and sends no queued edit',
+		async (end, step) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const server = createServer();
+			const started = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const persist = {
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+			};
+			const owner = createDataOwner({
+				transport: async (request, signal) => {
+					if (request.kind === 'write') {
+						started.resolve();
+						await release.promise;
+					}
+					return server.transport(request, signal);
+				},
+				persist: () => persist,
+			});
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const failure = new Error('port unavailable');
+			let failing: string | undefined;
+			let closed = false;
+			const fail = (at: string) => {
+				if (at !== failing) return;
+				failing = undefined;
+				throw failure;
+			};
+			const store = createReplica(
+				{
+					postMessage(message) {
+						const { t, op } = message as { t: string; op?: string };
+						fail(t === 'persist' ? op! : t);
+						port2.postMessage(message);
+					},
+					addEventListener: (type, listener) => port2.addEventListener(type, listener),
+					start: () => port2.start(),
+					close: () => ((closed = true), fail('close'), port2.close()),
+				},
+				{ ...replicaOptions, persist },
+			);
+			closers.push(() => (void store.dispose(), port1.close(), port2.close()));
+			const other = new MessageChannel();
+			owner.connect(other.port1);
+			const peer = createReplica(other.port2, { ...replicaOptions, persist });
+			closers.push(() => (void peer.dispose(), other.port1.close(), other.port2.close()));
+			try {
+				await observed(store.read(todos));
+				await observed(peer.read(todos));
+				const first = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				const second = store.write(setDone, { id: 'a', done: false }).catch((error) => error);
+				await started.promise;
+				// The save waits for the next task, so shutting down sends it.
+				await store.publish(todos, undefined, [{ id: 'a', title: 'Latest', done: false }]);
+				failing = step;
+				expect(() => store[end]()).toThrow(failure);
+				expect(store.retired).toBe(true);
+				// A disposed tab closes its port whatever threw; a signing-out one keeps asking on it.
+				expect(closed).toBe(end === 'dispose');
+				release.resolve();
+				expect(await first).toBeInstanceOf(DataRetiredError);
+				expect(await second).toBeInstanceOf(DataRetiredError);
+				expect(server.log).not.toContain('setDone false');
+				if (end === 'retire') {
+					// The sign-out reaches the owner all the same, if need be when it is asked again.
+					await vi.advanceTimersByTimeAsync(5_000);
+					await vi.waitFor(() => expect(peer.retired).toBe(true));
+				}
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it('disposes a replica whose disconnect fails instead of falling back to a local store', async () => {
 		const persist = {
 			storage: memoryStorage(),
 			partition: 'ada',
@@ -1741,13 +1825,8 @@ describe('octane/data owner and replicas', () => {
 			throw failure;
 		});
 		expect(() => store.dispose()).toThrow(failure);
-		const erase = store.forget(todos, undefined);
-		await expect(erase).rejects.toThrow(/erase/);
-		await expect(erase).rejects.not.toBeInstanceOf(DataRetiredError);
-		await store.prefetch(todos, undefined);
-		expect(store.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
-		await store.dispose();
 		expect(store.retired).toBe(true);
+		expect(() => store.forget(todos, undefined)).toThrow(DataRetiredError);
 	});
 
 	it('rejects an unconfirmed erase when the replica leaves', async () => {
@@ -2414,6 +2493,38 @@ describe('octane/data owner and replicas', () => {
 		expect(offline.read(todos).getSnapshot().value?.[0]?.title).toBe('Tides');
 		await offline.dispose();
 	});
+
+	it.each([false, true])(
+		'sends a write whose send to the owner failed at most once (refused during the send: %s)',
+		async (refusedDuringSend) => {
+			const server = createServer();
+			let reply!: Parameters<OwnerPort['addEventListener']>[1];
+			const failure = new Error('port unavailable');
+			const port: OwnerPort = {
+				addEventListener: (_, listener) => (reply = listener),
+				postMessage(message) {
+					if ((message as { t: string }).t !== 'request') return;
+					if (refusedDuringSend) reply({ data: { t: 'refused' } });
+					throw failure;
+				},
+			};
+			const store = createReplica(port, { ...replicaOptions, transport: server.transport });
+			const write = store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+			if (refusedDuringSend) {
+				// The owner never served it, so the tab's own transport sends it, and the caller hears how.
+				expect(await write).toBeUndefined();
+			} else {
+				// It may have reached the owner: uncertain, and never sent again.
+				const error = await write;
+				expect(error).toBeInstanceOf(DataUncertainError);
+				expect((error as DataUncertainError).cause).toBe(failure);
+				reply({ data: { t: 'refused' } });
+				await store.prefetch(todos, undefined);
+			}
+			expect(writeCount(server.log)).toBe(refusedDuringSend ? 1 : 0);
+			await store.dispose();
+		},
+	);
 
 	it('holds one feed connection for every tab, and closes it when the last tab stops listening', async () => {
 		const server = createServer();
@@ -3185,6 +3296,96 @@ describe('octane/data owners across builds and crashes', () => {
 		// The write may have reached the server before the crash, so it is uncertain, never resent.
 		expect(await write).toBeInstanceOf(DataUncertainError);
 		expect(writeCount(server.log)).toBe(0);
+	});
+
+	/** A tab whose worker answers nothing but `live()`, sent by the test, and whose port throws at `failing`. */
+	function quietTab(journaled: boolean, failing?: string) {
+		const receipt = read({
+			name: 'receipt',
+			input: schema<{ operationId: string }>(() => true),
+			output: schema<{ applied: boolean }>(() => true),
+		});
+		let reply!: Parameters<OwnerPort['addEventListener']>[1];
+		const sent: Array<{ t: string; op?: string }> = [];
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (reply = listener),
+				postMessage(message) {
+					if ((message as { t: string }).t === failing) throw new Error('port unavailable');
+					sent.push(message as (typeof sent)[number]);
+				},
+			},
+			{
+				...replicaOptions,
+				persist: journaled
+					? {
+							storage: memoryStorage(),
+							partition: 'ada',
+							key: 'a session secret of at least sixteen bytes',
+							journal: { writes: [setDone], receipt },
+						}
+					: undefined,
+			},
+		);
+		return { store, sent, live: () => reply({ data: { t: 'live' } }) };
+	}
+
+	it.each([false, true])(
+		'settles every write of a tab that signs out, though its worker stops answering first (journaled: %s)',
+		async (journaled) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+			// The worker accepts the tab and takes the first write or its journal entry, then answers nothing more.
+			const { store, sent, live } = quietTab(journaled);
+			live();
+			const outcomes: unknown[] = [];
+			for (const done of [true, false])
+				store.write(setDone, { id: 'a', done }).catch((error) => outcomes.push(error));
+			const requests = () => sent.filter(({ t }) => t === 'request');
+			// The first write is in flight, or both wait for their journal entries.
+			await vi.waitFor(() =>
+				expect(journaled ? sent.filter(({ op }) => op === 'journal') : requests()).toHaveLength(
+					journaled ? 2 : 1,
+				),
+			);
+			void store.retire();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(outcomes).toEqual([expect.any(DataRetiredError), expect.any(DataRetiredError)]);
+			expect(requests()).toHaveLength(journaled ? 0 : 1);
+		},
+	);
+
+	it('settles a read in flight when its tab signs out, though the port cannot send its cancel', async () => {
+		const { store, sent, live } = quietTab(false, 'cancel');
+		live();
+		let settled = false;
+		void store.prefetch(todos, undefined).finally(() => (settled = true));
+		await vi.waitFor(() => expect(sent.some(({ t }) => t === 'request')).toBe(true));
+		void store.retire();
+		await vi.waitFor(() => expect(settled).toBe(true));
+	});
+
+	it.each([
+		['in the turn it signs out', true],
+		['before its worker accepts it', false],
+	])('settles a journaled write a tab starts %s, and sends it nowhere', async (_, accepted) => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		const { store, sent, live } = quietTab(true);
+		if (accepted) live();
+		// A write and a stale mark, each still to reach the worker when the tab signs out.
+		const outcomes: unknown[] = [];
+		store.write(setDone, { id: 'a', done: true }).catch((error) => outcomes.push(error));
+		store.invalidate(['todos']);
+		if (!accepted) await vi.advanceTimersByTimeAsync(1_000);
+		const signedOut = sent.length;
+		void store.retire();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(outcomes).toEqual([expect.any(DataRetiredError)]);
+		// A late answer sends neither: after the sign-out, the tab asks only to clear its cache.
+		live();
+		await vi.advanceTimersByTimeAsync(0);
+		const after = sent.slice(signedOut).map(({ t, op }) => op ?? t);
+		expect(new Set(after)).toEqual(new Set(['retire', 'clear']));
+		expect(sent.filter(({ t, op }) => t === 'request' || op === 'journal')).toEqual([]);
 	});
 
 	it('finishes the same pending read when a suspended tab resumes before the reply', async () => {
@@ -4634,6 +4835,115 @@ describe('octane/data in a SharedWorker', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	/** A replica on a port that hands each sign-out request to `retire`. */
+	function signingOut(retire: (answer: (message: unknown) => void) => void) {
+		let receive!: (event: { data: unknown }) => void;
+		const answer = (data: unknown) => receive({ data });
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage: (message) =>
+					void ((message as { t: string }).t === 'retire' && retire(answer)),
+			},
+			replicaOptions,
+		);
+		return { store, answer };
+	}
+
+	it.each([
+		['confirms it', 'retired'],
+		['turns the tab away', 'refused'],
+	])(
+		'stops asking for a sign-out once the owner %s before the request returns',
+		async (_, reply) => {
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				let retires = 0;
+				const { store } = signingOut((answer) => (retires++, answer({ t: reply })));
+				await store.retire();
+				for (let step = 0; step < 3; step++) {
+					await vi.advanceTimersByTimeAsync(5_000);
+					expect(vi.getTimerCount()).toBe(0);
+				}
+				expect(retires).toBe(1);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it('keeps asking the owner to confirm a sign-out after a request fails', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const failure = new Error('port unavailable');
+			let retires = 0;
+			const { store, answer } = signingOut(() => {
+				if (++retires === 2) throw failure;
+			});
+			void store.retire();
+			expect(() => vi.advanceTimersByTime(5_000)).toThrow(failure);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(retires).toBe(3);
+			answer({ t: 'retired' });
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('asks again when retire() follows a failed sign-out request, without doubling the retries', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const failure = new Error('port unavailable');
+			let retires = 0;
+			const { store, answer } = signingOut(() => {
+				if (++retires === 1) throw failure;
+			});
+			expect(() => store.retire()).toThrow(failure);
+			void store.retire();
+			expect(retires).toBe(2);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(retires).toBe(3);
+			answer({ t: 'retired' });
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('still waits for the owner to clear the cache when retire() follows a failed sign-out', async () => {
+		const failure = new Error('port unavailable');
+		const clears: number[] = [];
+		let receive!: (event: { data: unknown }) => void;
+		const store = createReplica(
+			{
+				addEventListener: (_, listener) => (receive = listener),
+				postMessage(message) {
+					const { t, id, op } = message as { t: string; id: number; op?: string };
+					if (t === 'retire' && clears.length === 0) throw failure;
+					if (op === 'clear') clears.push(id);
+				},
+			},
+			{
+				...replicaOptions,
+				persist: {
+					storage: memoryStorage(),
+					partition: 'ada',
+					key: 'a session secret of at least sixteen bytes',
+				},
+			},
+		);
+		receive({ data: { t: 'live' } });
+		expect(() => store.retire()).toThrow(failure);
+		await vi.waitFor(() => expect(clears).toHaveLength(1));
+		let cleared = false;
+		void store.retire().then(() => (cleared = true));
+		await new Promise<void>((resolve) => postHostTask(resolve));
+		expect(cleared).toBe(false);
+		receive({ data: { t: 'persisted', id: clears[0], value: undefined } });
+		await vi.waitFor(() => expect(cleared).toBe(true));
 	});
 
 	/**
