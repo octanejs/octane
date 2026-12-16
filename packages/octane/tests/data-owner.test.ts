@@ -1915,6 +1915,67 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(async () => expect(await saved()).toBe(title));
 	});
 
+	it('saves a value loaded between two cache erases when only the later one fails', async () => {
+		const storage = memoryStorage();
+		const persist = {
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const [store, peer] = tabs(transport, 2, undefined, persist);
+		async function saved() {
+			const offline = createDataStore({ transport: unshared, persist });
+			try {
+				await offline.prefetch(todos, undefined);
+				return offline.read(todos).getSnapshot().value?.[0]?.title;
+			} finally {
+				await offline.dispose();
+			}
+		}
+		await observed(peer!.read(todos));
+		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+		server.rows[0]!.title = 'Reef';
+		const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const commit = storage.commit.bind(storage);
+		let erases = 0;
+		const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+			if (!remove.length) return commit(partition, put, remove);
+			if (erases++) return later.promise;
+			return earlier.promise.then(() => commit(partition, put, remove));
+		});
+		try {
+			const first = store!.forget(todos, undefined);
+			await landed();
+			// A refresh starts between the two erases and lands while both are under way.
+			const release = Promise.withResolvers<void>();
+			held = release.promise;
+			const refreshed = peer!.read(todos).refresh();
+			await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+			held = undefined;
+			const second = store!.forget(todos, undefined);
+			await landed();
+			release.resolve();
+			await refreshed;
+			await landed();
+			earlier.resolve();
+			await first;
+			later.reject(Symbol());
+			await expect(second).rejects.toThrow(/erase/);
+		} finally {
+			gate.mockRestore();
+		}
+		// Only the erase that failed began after the refresh.
+		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
+	});
+
 	it.each([
 		['before the tab first saves it', false, 1_000],
 		['when the tab saves it again', true, 1_000],

@@ -267,7 +267,7 @@ interface Erasure {
 	 * The save of a value loaded before the latest, made only if no erase succeeds: the newest
 	 * request's, or the last of a value no request read, which has no `at`.
 	 */
-	held: readonly [at: number | undefined, saving: Saving | null] | undefined;
+	held: readonly [at: number | undefined, saving: Saving] | undefined;
 }
 
 interface Upstream {
@@ -637,7 +637,8 @@ export function createDataOwner(options: {
 			if (at !== undefined) {
 				// Loaded before an erase under way: saved only if no erase succeeds.
 				if (pending && at < pending.mark) {
-					if (pending.held?.[0] === undefined || pending.held[0] <= at) pending.held = [at, saving];
+					if (pending.held?.[0] === undefined || pending.held[0] <= at)
+						pending.held = [at, saving!];
 					return;
 				}
 				// A reply to an older request can land after a newer one's value was saved.
@@ -674,17 +675,20 @@ export function createDataOwner(options: {
 			if (done) {
 				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, mark));
 				erased.set(key, Math.max(erased.get(key) ?? 0, wall));
-				erasure!.held = undefined;
 			}
 			if (--erasure!.count) return;
 			erasing.delete(key);
-			const held = erasure!.held;
-			if (!held) return;
-			if (held[0] !== undefined) {
-				if (held[0] < (newestSaved.get(key) ?? 0)) return;
-				newestSaved.set(key, held[0]);
-			}
-			saves.set(key, held[1]);
+			// Saved after all, unless an erase that succeeded began after it loaded.
+			if (!erasure!.held) return;
+			const [at, saving] = erasure!.held;
+			if (
+				at === undefined
+					? saving.stored.savedAt <= (erased.get(key) ?? -Infinity)
+					: at < (newestSaved.get(key) ?? 0)
+			)
+				return;
+			if (at !== undefined) newestSaved.set(key, at);
+			saves.set(key, saving);
 			p.mark(key);
 		};
 		if (op === 'journal') journaled.add((args[0] as { id: string }).id);
