@@ -196,6 +196,8 @@ describe('octane/data owner and replicas', () => {
 		await collectGarbage();
 		expect(ref.deref()).toBeUndefined();
 		expect(transport).toHaveBeenCalledTimes(1);
+		// The first tab still waits on the read.
+		expect(transport.mock.calls[0]![1].aborted).toBe(false);
 
 		answer.resolve({ ok: true, value: 3 });
 		await loaded;
@@ -2388,6 +2390,50 @@ describe('octane/data in a SharedWorker', () => {
 		old.resolve({ ok: true, value: [] });
 		expect(signal.aborted).toBe(true);
 		expect(await joined.promise).toEqual({ t: 'live' });
+	});
+
+	it('gives tabs signing back in to the same account their own read, not one a disposed tab left pending', async () => {
+		const server = createServer();
+		const previous = Promise.withResolvers<DataReply>();
+		const transport = vi
+			.fn<Transport>(async (request, signal) => {
+				// Long enough for both new tabs to ask while one request is in flight.
+				await new Promise((resolve) => setTimeout(resolve, 30));
+				return server.transport(request, signal);
+			})
+			// The previous session's request ignores its signal and answers late.
+			.mockReturnValueOnce(previous.promise);
+		const owner = createDataOwner({ fence: true, transport });
+		const ports = serveTabs(owner);
+		// The owner handles a message before a listener added after its own hears it.
+		const received = (port: MessagePort, type: string) =>
+			new Promise<void>((resolve) =>
+				port.addEventListener('message', ({ data }) => data.t === type && resolve()),
+			);
+		const tab = () => {
+			const store = createReplica(sharedOwner('ada'), replicaOptions);
+			closers.push(() => void store.dispose());
+			return store;
+		};
+		const old = tab();
+		closers.push(old.read(todos).subscribe(() => {}));
+		await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+		const left = received(ports[0]!, 'disconnect');
+		await old.dispose();
+		await left;
+
+		// The same account signs back in, served by the same worker.
+		const [first, second] = [tab(), tab()];
+		const asked = Promise.all(ports.slice(1).map((port) => received(port, 'request')));
+		const loaded = Promise.all([observed(first.read(todos)), observed(second.read(todos))]);
+		await asked;
+		previous.resolve({ ok: true, value: [{ id: 'a', title: 'Previous session', done: false }] });
+		const [one, two] = await loaded;
+		expect(one()[0]!.title).toBe('Tides');
+		expect(two()[0]!.title).toBe('Tides');
+		expect(transport.mock.calls[0]![1].aborted).toBe(true);
+		// The new session's tabs share one request.
+		expect(server.log).toEqual(['list']);
 	});
 
 	it('retires other waiters and stops their read if a retirement notification throws', async () => {

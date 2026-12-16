@@ -500,6 +500,15 @@ export function createDataOwner(options: {
 			const id = upstream.members.get(port);
 			if (id !== undefined) unsubscribe(port, id);
 		}
+		// Its store let go of every read it waited on. One no other replica waits on stops, so a
+		// replica that connects later, such as the same account signing back in, never joins it.
+		for (const asking of flying) {
+			const { waiting } = asking;
+			const before = waiting.length;
+			for (let index = before; index-- > 0;)
+				if (waiting[index]![0] === port) waiting.splice(index, 1);
+			if (waiting.length === 0 && before > 0) asking.abort.abort();
+		}
 		if (heard.size === 0) {
 			clearHostTimeout(sweeping);
 			sweeping = undefined;
