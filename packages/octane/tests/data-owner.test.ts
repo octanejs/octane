@@ -7,6 +7,7 @@ import * as devalue from 'devalue';
 import { IDBFactory } from 'fake-indexeddb';
 import { installTestClock } from 'octane/testing';
 import { postHostTask } from '../src/host-task.js';
+import { entryKey } from '../src/data/store.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	contractIdentity,
@@ -1926,7 +1927,13 @@ describe('octane/data owner and replicas', () => {
 			'Harbor',
 			'Harbor',
 		],
-	])('%s', async (_, published, title) => {
+		[
+			'keeps a value published after the later of two cache erases over one loaded before it that lands once both settle',
+			'Harbor',
+			'Harbor',
+			true,
+		],
+	])('%s', async (_, published, title, landsAfter = false) => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -1978,13 +1985,20 @@ describe('octane/data owner and replicas', () => {
 				await store!.publish(todos, undefined, [{ ...server.rows[0]!, title: published }]);
 				await landed();
 			}
-			release.resolve();
-			await refreshed;
-			await landed();
+			if (!landsAfter) {
+				release.resolve();
+				await refreshed;
+				await landed();
+			}
 			earlier.resolve();
 			await first;
 			later.reject(Symbol());
 			await expect(second).rejects.toThrow(/erase/);
+			if (landsAfter) {
+				release.resolve();
+				await refreshed;
+				await landed();
+			}
 		} finally {
 			gate.mockRestore();
 		}
@@ -1992,7 +2006,7 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(async () => expect(await saved()).toBe(title));
 	});
 
-	it('keeps a value published after the later of two cache erases over a server render adopted later but loaded before it', async () => {
+	it('restores a value loaded before a cache erase that fails, though a tab saves nothing for it meanwhile', async () => {
 		const storage = memoryStorage();
 		const persist = {
 			storage,
@@ -2000,14 +2014,31 @@ describe('octane/data owner and replicas', () => {
 			key: 'a session secret of at least sixteen bytes',
 			delay: 0,
 		};
-		const owner = createDataOwner({ transport: createServer().transport, persist: () => persist });
-		function connect(seed?: string) {
+		const server = createServer();
+		let held: Promise<void> | undefined;
+		const transport: Transport = async (request, signal) => {
+			const reply = server.transport(request, signal);
+			await held;
+			return reply;
+		};
+		const owner = createDataOwner({ transport, persist: () => persist });
+		const connect = () => {
 			const channel = new MessageChannel();
 			owner.connect(channel.port1);
-			const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
-			closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
-			return store;
-		}
+			closers.push(() => (channel.port1.close(), channel.port2.close()));
+			return channel.port2;
+		};
+		const [store, peer] = [0, 1].map(() => {
+			const tab = createReplica(connect(), { ...replicaOptions, persist });
+			closers.push(() => void tab.retire());
+			return tab;
+		});
+		// A tab with no value for the entry, as once it lets the entry go, saves nothing for it.
+		const empty = connect();
+		const live = Promise.withResolvers<void>();
+		empty.onmessage = ({ data }) => data.t === 'live' && live.resolve();
+		empty.postMessage({ t: 'hello', account: undefined, identity: contractIdentity(contracts) });
+		await live.promise;
 		async function saved() {
 			const offline = createDataStore({ transport: unshared, persist });
 			try {
@@ -2017,51 +2048,126 @@ describe('octane/data owner and replicas', () => {
 				await offline.dispose();
 			}
 		}
-		const [erasing, publishing] = [connect(), connect()];
-		await observed(publishing.read(todos));
+		await observed(peer!.read(todos));
 		await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
-		const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		server.rows[0]!.title = 'Reef';
 		const commit = storage.commit.bind(storage);
-		let erases = 0;
-		const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
-			if (!remove.length) return commit(partition, put, remove);
-			if (erases++) return later.promise;
-			return earlier.promise.then(() => commit(partition, put, remove));
-		});
-		try {
-			void erasing.forget(todos, undefined).catch(() => {});
-			await landed();
-			// The server render loads between the two erases.
-			const between = Date.now();
-			await landed();
-			void erasing.forget(todos, undefined).catch(() => {});
-			await landed();
-			await publishing.publish(todos, undefined, [{ id: 'a', title: 'Harbor', done: false }]);
-			await landed();
-			// The publishing tab leaves, so it offers the seeded tab nothing newer to save instead.
-			await publishing.dispose();
-			const seeded = connect(
-				devalue.stringify({
-					reads: [
-						{
-							name: todos.name,
-							age: Date.now() - between,
-							value: [{ id: 'a', title: 'Rendered', done: false }],
-						},
-					],
-				}),
+		const failing = Promise.withResolvers<void>();
+		const gate = vi
+			.spyOn(storage, 'commit')
+			.mockImplementation((partition, put, remove) =>
+				remove.length ? failing.promise : commit(partition, put, remove),
 			);
-			expect(seeded.read(todos).getSnapshot().value?.[0]?.title).toBe('Rendered');
+		try {
+			// A refresh starts before the erase and lands while it is under way.
+			const release = Promise.withResolvers<void>();
+			held = release.promise;
+			const refreshed = peer!.read(todos).refresh();
+			await vi.waitFor(() => expect(server.log.filter((line) => line === 'list')).toHaveLength(2));
+			held = undefined;
+			const erase = store!.forget(todos, undefined);
 			await landed();
-			earlier.resolve();
+			empty.postMessage({
+				t: 'persist',
+				id: 0,
+				op: 'save',
+				args: [entryKey(todos.name, undefined), null],
+			});
 			await landed();
-			later.reject(Symbol());
+			release.resolve();
+			await refreshed;
 			await landed();
+			failing.reject(Symbol());
+			await expect(erase).rejects.toThrow(/erase/);
 		} finally {
 			gate.mockRestore();
 		}
-		expect(await saved()).toBe('Harbor');
+		await vi.waitFor(async () => expect(await saved()).toBe('Reef'));
 	});
+
+	it.each([
+		['while both are under way', false],
+		['once both settle', true],
+	])(
+		'keeps a value published after the later of two cache erases over a server render loaded before it and adopted %s',
+		async (_, adoptAfter) => {
+			const storage = memoryStorage();
+			const persist = {
+				storage,
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				delay: 0,
+			};
+			const owner = createDataOwner({
+				transport: createServer().transport,
+				persist: () => persist,
+			});
+			function connect(seed?: string) {
+				const channel = new MessageChannel();
+				owner.connect(channel.port1);
+				const store = createReplica(channel.port2, { ...replicaOptions, persist, seed });
+				closers.push(() => (void store.retire(), channel.port1.close(), channel.port2.close()));
+				return store;
+			}
+			async function saved() {
+				const offline = createDataStore({ transport: unshared, persist });
+				try {
+					await offline.prefetch(todos, undefined);
+					return offline.read(todos).getSnapshot().value?.[0]?.title;
+				} finally {
+					await offline.dispose();
+				}
+			}
+			const [erasing, publishing] = [connect(), connect()];
+			await observed(publishing.read(todos));
+			await vi.waitFor(async () => expect(await saved()).toBe('Tides'));
+			const [earlier, later] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const commit = storage.commit.bind(storage);
+			let erases = 0;
+			const gate = vi.spyOn(storage, 'commit').mockImplementation((partition, put, remove) => {
+				if (!remove.length) return commit(partition, put, remove);
+				if (erases++) return later.promise;
+				return earlier.promise.then(() => commit(partition, put, remove));
+			});
+			try {
+				void erasing.forget(todos, undefined).catch(() => {});
+				await landed();
+				// The server render loads between the two erases.
+				const between = Date.now();
+				await landed();
+				void erasing.forget(todos, undefined).catch(() => {});
+				await landed();
+				await publishing.publish(todos, undefined, [{ id: 'a', title: 'Harbor', done: false }]);
+				await landed();
+				// The publishing tab leaves, so it offers the seeded tab nothing newer to save instead.
+				await publishing.dispose();
+				const adopt = async () => {
+					const seeded = connect(
+						devalue.stringify({
+							reads: [
+								{
+									name: todos.name,
+									age: Date.now() - between,
+									value: [{ id: 'a', title: 'Rendered', done: false }],
+								},
+							],
+						}),
+					);
+					expect(seeded.read(todos).getSnapshot().value?.[0]?.title).toBe('Rendered');
+					await landed();
+				};
+				if (!adoptAfter) await adopt();
+				earlier.resolve();
+				await landed();
+				later.reject(Symbol());
+				await landed();
+				if (adoptAfter) await adopt();
+			} finally {
+				gate.mockRestore();
+			}
+			expect(await saved()).toBe('Harbor');
+		},
+	);
 
 	it.each([
 		['before the tab first saves it', false, 1_000],

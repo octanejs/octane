@@ -268,8 +268,6 @@ interface Erasure {
 	 * request's, or the last of a value no request read, which has no `at`.
 	 */
 	held: readonly [at: number | undefined, saving: Saving] | undefined;
-	/** The latest erase a value saved since was not older than, which anything loaded before it is. */
-	surpassed: readonly [mark: number, wall: number] | undefined;
 }
 
 interface Upstream {
@@ -570,10 +568,13 @@ export function createDataOwner(options: {
 	/** The account's persistence, opened on first use; what each tab last asked to save. */
 	let persistence: Persistence | null = null;
 	const saves = new Map<string, Saving | null>();
-	/** When the newest request whose value was saved for each key started, or the key was erased. */
+	/**
+	 * Before when no request's value of each key is saved: the newest saved one's start, or that of
+	 * an erase that succeeded or that a value saved since was not older than.
+	 */
 	const newestSaved = new Map<string, number>();
 	const erasing = new Map<string, Erasure>();
-	/** When each key was last erased, by the clock tabs date a value no request read with. */
+	/** The same for a value no request read, by the clock tabs date it with. */
 	const erased = new Map<string, number>();
 	/**
 	 * The replies to each read a tab saves, by when their request started, until
@@ -637,15 +638,14 @@ export function createDataOwner(options: {
 			}
 			const pending = erasing.get(key);
 			if (at !== undefined) {
+				// A reply to an older request can land after a newer one's value was saved.
+				if (at < (newestSaved.get(key) ?? 0)) return;
 				// Loaded before an erase under way: saved only if no erase succeeds.
 				if (pending && at < pending.mark) {
-					if (at < (pending.surpassed?.[0] ?? -Infinity)) return;
 					if (pending.held?.[0] === undefined || pending.held[0] <= at)
 						pending.held = [at, saving!];
 					return;
 				}
-				// A reply to an older request can land after a newer one's value was saved.
-				if (at < (newestSaved.get(key) ?? 0)) return;
 				newestSaved.set(key, at);
 			} else if (saving) {
 				// A value no request read, such as a publish or a server render, is dated by the
@@ -653,15 +653,15 @@ export function createDataOwner(options: {
 				const loaded = saving.stored.savedAt;
 				if (loaded <= (erased.get(key) ?? -Infinity)) return;
 				if (pending && loaded <= pending.wall) {
-					if (loaded > (pending.surpassed?.[1] ?? -Infinity)) pending.held = [undefined, saving];
+					pending.held = [undefined, saving];
 					return;
 				}
 			}
-			// Not older than an erase under way, so it outranks what was held for it, and anything
-			// loaded before that erase that lands later.
-			if (pending) {
-				pending.held = undefined;
-				pending.surpassed = [pending.mark, pending.wall];
+			// A value not older than an erase under way outranks everything loaded before it, held
+			// or still to land, even once the erase ends. Saving nothing outranks nothing.
+			if (pending && saving) {
+				newestSaved.set(key, Math.max(newestSaved.get(key) ?? 0, pending.mark));
+				erased.set(key, Math.max(erased.get(key) ?? 0, pending.wall));
 			}
 			return (saves.set(key, saving), p.mark(key));
 		}
@@ -671,13 +671,7 @@ export function createDataOwner(options: {
 			mark = 0,
 			wall = 0;
 		if (op === 'forget') {
-			erasure = erasing.get(key) ?? {
-				count: 0,
-				mark: 0,
-				wall: 0,
-				held: undefined,
-				surpassed: undefined,
-			};
+			erasure = erasing.get(key) ?? { count: 0, mark: 0, wall: 0, held: undefined };
 			erasure.count++;
 			erasure.wall = wall = hostDateNow();
 			erasure.mark = mark = lastStart = Math.max(lastStart, wall) + 2 ** -10;
